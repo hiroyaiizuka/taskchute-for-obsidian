@@ -154,6 +154,13 @@ export const ja = {
       defaultMinutesName: "デフォルトのリマインダー時間（分）",
       defaultMinutesDesc: "新規リマインダー設定時のデフォルト値です。",
     },
+    goals: {
+      heading: "ゴール",
+      enable: "ゴール機能を有効化",
+      enableDesc: "1 ゴール 1 ノートで、親ゴールをたどって木になります。オフにするとゴールはどこにも出ませんが、ノートに書いたつながりは消えません。",
+      folderName: "ゴールのフォルダ",
+      folderDesc: "ゴールのノートを置くフォルダ。この中のノートを、すべてゴールとして扱います。",
+    },
     projectCandidates: {
       heading: "プロジェクト",
       titlePrefixName: "ファイル名の接頭辞",
@@ -187,6 +194,8 @@ export const ja = {
     },
   },
   commands: {
+    createGoal: "ゴールを作る",
+    changeGoalParent: "親ゴールを変える",
     openView: "TaskChuteを開く",
     openSettings: "TaskChute設定",
     duplicateSelected: "選択されたタスクを複製",
@@ -1125,6 +1134,34 @@ export const ja = {
       notices: {
         loadFailed: "レシピを読み込めませんでした",
       },
+    },
+  },
+  // LEV-420: 1 ゴール 1 ノート。parent_goal で親子になる。
+  goals: {
+    parentLabel: "親ゴール",
+    noParent: "なし（いちばん上のゴール）",
+    create: {
+      title: "ゴールを作る",
+      nameLabel: "ゴールの名前",
+      namePlaceholder: "例: 講座をローンチする",
+      dueLabel: "期限（任意）",
+      submit: "作る",
+      nameRequired: "ゴールの名前を入力してください。",
+    },
+    parent: {
+      title: "「{name}」の親ゴール",
+      submit: "保存",
+    },
+    template: {
+      purpose: "目的",
+      successLine: "達成ライン",
+      notes: "メモ",
+    },
+    notices: {
+      folderUnset: "先に、設定でゴールのフォルダを選んでください。",
+      created: "ゴール「{name}」を作りました。",
+      createFailed: "ゴールを作れませんでした。",
+      parentFailed: "親ゴールを変えられませんでした。",
     },
   },
   // LEV-419: プロジェクトの AI タスクに毎回渡す指示。

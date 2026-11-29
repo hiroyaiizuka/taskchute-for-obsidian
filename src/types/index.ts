@@ -24,6 +24,10 @@ export interface TaskChuteSettings {
   projectTitlePrefix?: string
   /** How "Projects" opens: TaskChute's own board (default) or a Bases kanban (Obsidian 1.14+). */
   projectBoardView?: 'board' | 'bases'
+  /** LEV-420: goals (one note per goal, nested by `parent_goal`). Off by default. */
+  goalFeatureEnabled?: boolean
+  /** Folder holding the goal notes; can be unset. */
+  goalsFolder?: string | null
 
   // Legacy (kept for migration/compat; UI should not expose)
   taskFolderPath?: string
