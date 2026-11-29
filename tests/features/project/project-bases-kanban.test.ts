@@ -3,11 +3,13 @@ import {
   PROJECT_BASE_FILE_NAME,
   ensureProjectBase,
   isBasesKanbanSupported,
+  legacyProjectBaseContent,
   projectBaseContent,
 } from '@/features/project/services/ProjectBasesKanban'
 
-function vault(files: Record<string, unknown> = {}) {
+function vault(files: Record<string, unknown> = {}, contents: Record<string, string> = {}) {
   const created: Array<[string, string]> = []
+  const modified: Array<[string, string]> = []
   const folders: string[] = []
   const app = {
     vault: {
@@ -21,9 +23,13 @@ function vault(files: Record<string, unknown> = {}) {
       createFolder: jest.fn(async (path: string) => {
         folders.push(path)
       }),
+      read: jest.fn(async (file: TFile) => contents[file.path] ?? ''),
+      modify: jest.fn(async (file: TFile, data: string) => {
+        modified.push([file.path, data])
+      }),
     },
   } as unknown as App
-  return { app, created, folders }
+  return { app, created, folders, modified }
 }
 
 describe('ProjectBasesKanban', () => {
@@ -35,6 +41,8 @@ describe('ProjectBasesKanban', () => {
         '  and:',
         `    - 'file.inFolder("Projects")'`,
         `    - 'file.ext == "md"'`,
+        // Project AI instructions notes (LEV-419) are not projects.
+        `    - 'note.taskchute_kind != "project-instructions"'`,
         'views:',
         '  - type: kanban',
         `    name: 'プロジェクト'`,
@@ -67,9 +75,24 @@ describe('ProjectBasesKanban', () => {
   test('an existing base is opened as it is, never rewritten', async () => {
     const existing = new TFile()
     existing.path = `Projects/${PROJECT_BASE_FILE_NAME}`
-    const { app, created } = vault({ Projects: {}, [existing.path]: existing })
+    const { app, created, modified } = vault(
+      { Projects: {}, [existing.path]: existing },
+      { [existing.path]: 'filters:\n  and:\n    - my own filter\n' },
+    )
     await expect(ensureProjectBase(app, 'Projects', 'Projects')).resolves.toBe(existing)
     expect(created).toEqual([])
+    expect(modified).toEqual([])
+  })
+
+  test('a base still exactly as an older TaskChute wrote it gains the instructions filter', async () => {
+    const existing = new TFile()
+    existing.path = `Projects/${PROJECT_BASE_FILE_NAME}`
+    const { app, modified } = vault(
+      { Projects: {}, [existing.path]: existing },
+      { [existing.path]: legacyProjectBaseContent('Projects', 'Projects') },
+    )
+    await expect(ensureProjectBase(app, 'Projects', 'Projects')).resolves.toBe(existing)
+    expect(modified).toEqual([[existing.path, projectBaseContent('Projects', 'Projects')]])
   })
 
   test('the kanban needs Obsidian 1.14', () => {

@@ -5360,6 +5360,9 @@ body.is-phone .taskchute-modal .modal-button-container {
 }
 
 .project-board-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
   text-align: left;
   border: 1px solid var(--background-modifier-border);
@@ -9866,4 +9869,51 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 .task-actions-fields input.is-invalid {
   border-color: var(--text-error);
   box-shadow: 0 0 0 1px var(--text-error);
+}
+
+/* LEV-419: a project's AI instructions — the card control and the dialog. */
+.project-board-card__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-board-card__instructions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-s);
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.project-board-card__instructions:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.project-board-card__instructions.has-instructions {
+  color: var(--interactive-accent);
+}
+
+.project-board-card__instructions svg {
+  width: 15px;
+  height: 15px;
+}
+
+.project-instructions-description,
+.ai-task-project-instructions-status {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.project-instructions-input {
+  width: 100%;
+  min-height: 9em;
+  resize: vertical;
+  font-family: var(--font-text);
+  line-height: 1.5;
 }

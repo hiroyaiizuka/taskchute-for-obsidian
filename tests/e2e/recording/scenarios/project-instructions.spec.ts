@@ -1,0 +1,134 @@
+import type { Page } from "@playwright/test"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow } from "../../helpers/aiTask"
+import { expect, test } from "../fixtures"
+import { createNotes, waitForTerminalOutput, writeSwitchableFakeClaude } from "../helpers"
+
+// LEV-419: write a project's AI instructions in the project board, and every
+// AI task of that project gets them first. Follows the issue's acceptance
+// list: the field, the instructions note, the AI task settings, the prompt.
+
+const PROJECTS = "Projects"
+const PROJECT = "講座サイト"
+const projectPath = `${PROJECTS}/${PROJECT}.md`
+const notePath = `${PROJECTS}/${PROJECT} の指示.md`
+const taskPath = `${TASK_FOLDER}/申込ページを書く.md`
+const INSTRUCTIONS = "です・ます調で書く。ファイルを消す前に必ず確認する。"
+
+function localDateKey(): string {
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+}
+
+async function frontmatterOf(page: Page, path: string): Promise<Record<string, unknown> | undefined> {
+  return page.evaluate((p) => {
+    const app = window.app as unknown as {
+      metadataCache: { getCache(path: string): { frontmatter?: Record<string, unknown> } | null }
+    }
+    return app.metadataCache.getCache(p)?.frontmatter
+  }, path)
+}
+
+test("project-instructions", async ({ obsidian, recorder }, testInfo) => {
+  const { page } = obsidian
+  const fake = writeSwitchableFakeClaude(testInfo.outputPath("bin"))
+  await enableAiTasks(page, fake.file, "terminal")
+  await page.evaluate(
+    ([id, folder]) => {
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+      plugin.settings.projectsFolder = folder
+      plugin.settings.projectBoardView = "board"
+    },
+    [PLUGIN_ID, PROJECTS] as const,
+  )
+  await createNotes(page, {
+    [projectPath]: ["---", "status: in-progress", "---", ""].join("\n"),
+    [taskPath]: [
+      "---",
+      "tags:",
+      "  - task",
+      `target_date: "${localDateKey()}"`,
+      `project: "[[${PROJECT}]]"`,
+      "ai_task: true",
+      "ai_task_host: claude",
+      "---",
+      "",
+      "## Prompt",
+      "",
+      "講座の申込ページの文章を書いてください。",
+      "",
+    ].join("\n"),
+  })
+  await page.evaluate(() => {
+    const workspace = window.app.workspace as unknown as { leftSplit?: { collapse?: () => void } }
+    workspace.leftSplit?.collapse?.()
+  })
+  await openTaskChute(page)
+  const view = page.locator(".taskchute-view-root")
+  await view.locator(".drawer-toggle").click()
+  await view.locator('.navigation-nav-item[data-section="projects"]').click()
+  const card = page.locator(".project-board-card", { hasText: PROJECT })
+  await expect(card).toBeVisible()
+
+  await recorder.start("プロジェクト「講座サイト」に、AI への指示を書く", {
+    sub: "AI タスク「申込ページを書く」は、このプロジェクトのタスク。AI は偽の CLI",
+    say: "プロジェクト「講座サイト」に、AI への指示を書きます。AI タスク「申込ページを書く」は、このプロジェクトのタスクです。",
+  })
+
+  await recorder.chapter("① プロジェクトのカードの鉛筆を押す", { sub: "「AI への指示」の入力欄が開く" })
+  await recorder.click(card.locator(".project-board-card__instructions"))
+  const modal = page.locator(".modal.project-edit-modal")
+  await expect(modal).toBeVisible()
+  const input = modal.locator(".project-instructions-input")
+  await expect(input).toBeFocused()
+
+  await recorder.chapter("② 毎回守ってほしいルールを書く", { sub: "書いたものは、指示ノートに保存される" })
+  await input.pressSequentially(INSTRUCTIONS, { delay: 40 })
+  await expect(input).toHaveValue(INSTRUCTIONS)
+
+  await recorder.chapter("③ 保存する", { sub: "カードの印が変わり、隣に指示ノートができる。一覧には出ない" })
+  await recorder.click(modal.getByRole("button", { name: "保存" }))
+  await expect(modal).toHaveCount(0)
+  await expect(card.locator(".project-board-card__instructions.has-instructions")).toBeVisible()
+  await expect(page.locator(".project-board-card")).toHaveCount(1)
+  await expect.poll(async () => (await frontmatterOf(page, notePath))?.["taskchute_kind"]).toBe("project-instructions")
+  await recorder.hover(card.locator(".project-board-card__instructions"))
+  await recorder.pause(800)
+  await recorder.caption("③ 保存する", {
+    sub: "指示ノート「講座サイト の指示」を開くと、書いた中身が入っている",
+    say: "指示ノートを開くと、書いた中身が入っています。",
+  })
+  await page.evaluate(async (p) => {
+    const workspace = window.app.workspace as unknown as {
+      openLinkText(link: string, source: string, newLeaf: string): Promise<void>
+    }
+    await workspace.openLinkText(p, "", "split")
+  }, notePath)
+  await expect(page.locator(".workspace-leaf.mod-active .view-header-title")).toContainText(`${PROJECT} の指示`)
+  await recorder.pause(2500)
+
+  await recorder.chapter("④ AI タスクの設定を開く", { sub: "プロジェクトの指示が渡ることが書いてある" })
+  await page.evaluate(() => {
+    const workspace = window.app.workspace as unknown as { activeLeaf?: { detach(): void } }
+    workspace.activeLeaf?.detach()
+  })
+  await openTaskChute(page)
+  const row = taskRow(page, taskPath)
+  await expect(row).toBeVisible()
+  await recorder.click(row.locator(".ai-task-edit-button"))
+  const status = page.locator(".ai-task-project-instructions-status")
+  await expect(status).toContainText(PROJECT)
+  await recorder.hover(status)
+  await recorder.pause(1500)
+  await page.keyboard.press("Escape")
+  await expect(status).toHaveCount(0)
+
+  await recorder.chapter("⑤ AI タスクを開始する", {
+    sub: "AI が最初に受け取る依頼文の先頭に、プロジェクトの指示が入っている",
+    say: "AI タスクを開始します。AI が最初に受け取る依頼文の先頭に、プロジェクトの指示が入っています。",
+  })
+  await recorder.click(row.locator(".play-stop-button"))
+  await expect.poll(() => rowState(row)).toBe("running")
+  await waitForTerminalOutput(page, taskPath, "です・ます調で書く")
+  await recorder.pause(3000)
+})

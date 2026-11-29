@@ -236,6 +236,10 @@ export const en = {
       settings: "Settings",
     },
     aiTask: {
+      projectInstructionsLabel: "Project AI instructions",
+      projectInstructionsSent: 'The AI instructions of the project "{project}" are sent first, at the start of every run.',
+      projectInstructionsNone: "None. This task's project has no AI instructions.",
+      projectInstructionsDisclosure: "The project's AI instructions are sent to the selected CLI at run time; don't include secrets.",
       paneTitle: "AI runs",
       picker: {
         selectDirectory: "Select working directory",
@@ -1126,6 +1130,20 @@ export const en = {
         loadFailed: "Failed to load recipe",
       },
     },
+  },
+  // LEV-419: a project's standing instructions for its AI tasks.
+  projectInstructions: {
+    noteSuffix: " AI instructions",
+    heading: "AI instructions",
+    description: "Handed to this project's AI at the start of every run. Saved in the instructions note, which you can also edit directly.",
+    placeholder: "Example: reply in plain words and ask before deleting files.",
+    editTitle: 'Edit "{name}"',
+    save: "Save",
+    saved: "Saved the AI instructions.",
+    saveFailed: "Could not save the AI instructions.",
+    editMenu: "Edit AI instructions",
+    cardHas: "AI instructions set. Click to edit",
+    cardNone: "Add AI instructions",
   },
   // LEV-338: what runs when a task starts.
   taskActions: {
