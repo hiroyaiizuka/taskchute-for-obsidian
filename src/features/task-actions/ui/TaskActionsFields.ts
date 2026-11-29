@@ -64,7 +64,8 @@ interface AiTaskOption {
 /**
  * The "⚡ Actions" editor (LEV-338), shared by the task menu's modal and the
  * routine settings modal: a list of actions to run when the task starts,
- * with add, reorder and remove.
+ * with add and remove. New rows go to the bottom; the order on screen is
+ * the order they run in.
  */
 export function createTaskActionsFields(
   options: TaskActionsFieldsOptions,
@@ -190,12 +191,6 @@ export function createTaskActionsFields(
         render()
       })
     }
-    addControl(t('taskActions.moveUp', 'Move up'), '↑', index === 0, () => {
-      ;[rows[index - 1], rows[index]] = [rows[index], rows[index - 1]]
-    })
-    addControl(t('taskActions.moveDown', 'Move down'), '↓', index === rows.length - 1, () => {
-      ;[rows[index], rows[index + 1]] = [rows[index + 1], rows[index]]
-    })
     addControl(t('taskActions.remove', 'Remove'), '✕', false, () => {
       rows.splice(index, 1)
     })

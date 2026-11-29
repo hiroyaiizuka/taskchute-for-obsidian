@@ -1139,8 +1139,6 @@ export const ja = {
     aiTask: "AI タスク",
     chooseAiTask: "AI タスクを選ぶ",
     missingAiTask: "見つからない AI タスク",
-    moveUp: "上へ",
-    moveDown: "下へ",
     remove: "削除",
     errors: {
       urlInvalid: "この URL は開けません。https:// のように、先頭にスキームを書いてください。",

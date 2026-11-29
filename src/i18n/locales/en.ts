@@ -1143,8 +1143,6 @@ export const en = {
     aiTask: "AI task",
     chooseAiTask: "Choose an AI task",
     missingAiTask: "Missing AI task",
-    moveUp: "Move up",
-    moveDown: "Move down",
     remove: "Remove",
     errors: {
       urlInvalid: "This URL cannot be opened. Include the scheme at the start.",
