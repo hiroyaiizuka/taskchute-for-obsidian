@@ -14,6 +14,7 @@ const COMMAND_IDS = [
   "delete-selected-task",
   "reset-selected-task",
   "restart-ai-terminals",
+  "edit-project-ai-instructions",
 ].map((id) => `${PLUGIN_ID}:${id}`)
 
 test("loads the plugin outside restricted mode", async ({ obsidian }) => {

@@ -1142,6 +1142,7 @@ export const en = {
     saved: "Saved the AI instructions.",
     saveFailed: "Could not save the AI instructions.",
     editMenu: "Edit AI instructions",
+    editCommand: "Edit project AI instructions",
     cardHas: "AI instructions set. Click to edit",
     cardNone: "Add AI instructions",
   },

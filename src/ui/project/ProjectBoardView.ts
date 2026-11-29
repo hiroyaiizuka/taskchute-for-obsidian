@@ -10,6 +10,7 @@ import {
 import { ProjectBoardService } from '@/services/projects'
 import { t, type TranslationKey, type Variables } from '@/i18n'
 import { ProjectEditModal } from '@/features/project/instructions/ui/ProjectEditModal'
+import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { ProjectInstructionsStore } from '@/features/project/instructions/ProjectInstructionsStore'
 
 function formatDateStamp(date: Date = new Date()): string {
@@ -366,29 +367,10 @@ export class ProjectBoardView extends ItemView {
   private async handleEditProject(item: ProjectBoardItem): Promise<void> {
     const file = item.file ?? this.app.vault.getAbstractFileByPath(item.path)
     if (!(file instanceof TFile)) return
-    let instructions = ''
-    try {
-      instructions = await this.instructionsStore.read(file)
-    } catch (error) {
-      console.error('[ProjectBoard] Failed to read project instructions', error)
-    }
-    new ProjectEditModal({
-      app: this.app,
-      mode: 'edit',
+    await openProjectInstructionsEditor(this.plugin, file, {
       projectName: item.displayTitle,
-      instructions,
-      onSubmit: async ({ instructions: next }) => {
-        try {
-          await this.instructionsStore.save(file, next)
-        } catch (error) {
-          console.error('[ProjectBoard] Failed to save project instructions', error)
-          new Notice(t('projectInstructions.saveFailed', 'Could not save the AI instructions.'))
-          throw error
-        }
-        new Notice(t('projectInstructions.saved', 'Saved the AI instructions.'), 1500)
-        this.renderWhenIndexed(file.path)
-      },
-    }).openWithFocus()
+      onSaved: () => this.renderWhenIndexed(file.path),
+    })
   }
 
   private async handleOpenProject(item: ProjectBoardItem): Promise<void> {
