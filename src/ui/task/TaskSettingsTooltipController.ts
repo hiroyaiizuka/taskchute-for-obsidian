@@ -25,6 +25,10 @@ export interface TaskSettingsTooltipHost {
   isAiTaskFeatureEnabled?: () => boolean
   /** "⚡ Actions": what runs when the task starts (LEV-338). */
   showTaskActionsModal?: (inst: TaskInstance) => void
+  /** LEV-421: the task's goal, offered only while goals are on and have a folder. */
+  isGoalFeatureAvailable?: () => boolean
+  describeTaskGoal?: (inst: TaskInstance) => { goalName: string; inheritedFromProject: string | null } | null
+  showGoalPicker?: (inst: TaskInstance) => void
 }
 
 export default class TaskSettingsTooltipController {
@@ -51,6 +55,7 @@ export default class TaskSettingsTooltipController {
     void this.appendDelete(inst, tooltip)
     this.appendReset(inst, tooltip)
     this.appendProject(inst, tooltip)
+    this.appendGoal(inst, tooltip)
     this.appendRecipe(inst, tooltip)
     this.appendTaskActions(inst, tooltip)
     this.appendChangeType(inst, tooltip)
@@ -153,6 +158,28 @@ export default class TaskSettingsTooltipController {
       event.stopPropagation()
       tooltip.remove()
       this.host.showProjectModal!(inst)
+    })
+  }
+
+  private appendGoal(inst: TaskInstance, tooltip: HTMLElement): void {
+    if (!this.host.showGoalPicker || this.host.isGoalFeatureAvailable?.() !== true) return
+    const goal = this.host.describeTaskGoal?.(inst) ?? null
+    const label = !goal
+      ? this.host.tv('buttons.setGoal', '🎯 Set goal')
+      : goal.inheritedFromProject
+        ? this.host.tv('buttons.goalInherited', '🎯 Goal: {goal} (from project)', { goal: goal.goalName })
+        : this.host.tv('buttons.goalSet', '🎯 Goal: {goal}', { goal: goal.goalName })
+    const item = tooltip.createDiv({
+      cls: 'tooltip-item task-goal-menu-item',
+      text: label,
+      attr: {
+        title: this.host.tv('forms.goalDescription', 'Choose what this task is for'),
+      },
+    })
+    item.addEventListener('click', (event) => {
+      event.stopPropagation()
+      tooltip.remove()
+      this.host.showGoalPicker!(inst)
     })
   }
 
