@@ -42,6 +42,7 @@ export class TaskActionsModal extends Modal {
       aiAvailability: this.options.aiAvailability,
       taskFolderPath: this.options.taskFolderPath,
       excludePath: file.path,
+      startWithEmptyRow: true,
     })
     createModalFooter(this.contentEl, [
       {
@@ -57,6 +58,15 @@ export class TaskActionsModal extends Modal {
         },
       },
     ])
+  }
+
+  /**
+   * Opens the dialog with the cursor in the first row. Obsidian moves focus
+   * while open() runs, so focusing inside onOpen would not stick.
+   */
+  openWithFocus(): void {
+    this.open()
+    this.fields?.focus()
   }
 
   onClose(): void {

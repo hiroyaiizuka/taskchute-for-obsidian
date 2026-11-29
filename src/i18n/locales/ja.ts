@@ -1126,7 +1126,6 @@ export const ja = {
   // LEV-338: タスクを開始したときに動くもの。
   taskActions: {
     heading: "⚡ アクション",
-    description: "このタスクを開始したとき、上から順に実行します。",
     add: "＋ アクションを追加",
     empty: "アクションはまだありません。",
     type: "アクションの種類",
@@ -1144,14 +1143,8 @@ export const ja = {
     moveDown: "下へ",
     remove: "削除",
     errors: {
-      urlRequired: "URL を入力してください。",
       urlInvalid: "この URL は開けません。https:// のように、先頭にスキームを書いてください。",
       aiTaskRequired: "AI タスクを選んでください。",
-    },
-    unavailable: {
-      desktopOnly: "AI タスクの起動はデスクトップのみです。",
-      pro: "AI タスクの起動には Pro へのアップグレードが必要です。",
-      disabled: "AI タスクを起動するには、設定で AI タスクをオンにしてください。",
     },
     modalTitle: "「{name}」のアクション",
     cancel: "キャンセル",
@@ -1159,6 +1152,7 @@ export const ja = {
     badgeTitle: "開始したときのアクション:",
     describe: {
       openUrl: "{url} を開く",
+      openNamedUrl: "{name}（{url}）を開く",
       runAiTask: "AI タスク「{name}」を起動",
     },
     notices: {

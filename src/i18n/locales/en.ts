@@ -1130,7 +1130,6 @@ export const en = {
   // LEV-338: what runs when a task starts.
   taskActions: {
     heading: "⚡ Actions",
-    description: "Runs from the top when you start this task.",
     add: "Add action",
     empty: "No actions yet.",
     type: "Action type",
@@ -1148,14 +1147,8 @@ export const en = {
     moveDown: "Move down",
     remove: "Remove",
     errors: {
-      urlRequired: "Enter a URL.",
       urlInvalid: "This URL cannot be opened. Include the scheme at the start.",
       aiTaskRequired: "Choose an AI task.",
-    },
-    unavailable: {
-      desktopOnly: "Starting an AI task works on desktop only.",
-      pro: "Starting an AI task requires a TaskChute Plus Pro license.",
-      disabled: "Turn on AI tasks in the settings to start an AI task.",
     },
     modalTitle: 'Actions for "{name}"',
     cancel: "Cancel",
@@ -1163,6 +1156,7 @@ export const en = {
     badgeTitle: "Actions when started:",
     describe: {
       openUrl: "Open {url}",
+      openNamedUrl: "Open {name} ({url})",
       runAiTask: 'Start AI task "{name}"',
     },
     notices: {

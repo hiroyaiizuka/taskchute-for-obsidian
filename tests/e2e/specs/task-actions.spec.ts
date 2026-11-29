@@ -161,8 +161,17 @@ test("the task menu's ⚡ Actions dialog saves the actions to the note", async (
   await page.locator(".task-settings-tooltip .tooltip-item", { hasText: "Actions" }).click()
   const modal = page.locator(".modal.task-actions-modal")
   await expect(modal).toBeVisible()
+  // It opens on one empty row with the cursor in it.
+  await expect(modal.locator(".task-actions-row")).toHaveCount(1)
+  await expect(modal.locator(".task-actions-url")).toBeFocused()
+  await modal.locator(".task-actions-url").fill("zoom.us/j/1")
+  // An empty row is ignored on save.
   await modal.locator(".task-actions-add").click()
-  await modal.locator(".task-actions-url").fill(MEETING_URL)
+  await modal.getByRole("button", { name: "Save" }).click()
+  // A URL that cannot be opened turns red and keeps the dialog open.
+  await expect(modal.locator(".task-actions-url").first()).toHaveClass(/is-invalid/)
+  await expect(modal).toBeVisible()
+  await modal.locator(".task-actions-url").first().fill(MEETING_URL)
   await modal.getByRole("button", { name: "Save" }).click()
   await expect(modal).toHaveCount(0)
 

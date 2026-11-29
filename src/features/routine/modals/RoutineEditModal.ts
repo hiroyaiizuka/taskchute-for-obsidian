@@ -422,6 +422,7 @@ export default class RoutineEditModal extends Modal {
         : { available: false, reason: "disabled" },
       taskFolderPath: this.plugin.pathManager?.getTaskFolderPath?.(),
       excludePath: this.file.path,
+      showHeading: true,
     })
 
     // Cancel is declared first so the row reads Cancel-then-Save like every

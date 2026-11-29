@@ -22,19 +22,38 @@ export interface TaskActionsFieldsOptions {
   taskFolderPath?: string
   /** The note being edited; it is never offered as its own AI task. */
   excludePath?: string
+  /** With no actions yet, start from one empty row to fill in. */
+  startWithEmptyRow?: boolean
+  /** "⚡ Actions" above the list; the task menu's modal has it as its title. */
+  showHeading?: boolean
 }
 
 export interface TaskActionsFieldsController {
   readonly element: HTMLElement
+  /** The filled-in actions; empty rows are dropped. */
   getValue: () => TaskAction[]
-  /** The first problem to show, or null when every row is complete. */
+  /**
+   * Marks URLs that cannot be opened red and returns what to tell the user,
+   * or null when nothing needs fixing. Empty rows are not an error.
+   */
   validate: () => string | null
+  /** Puts the cursor in the first row's URL (or AI task) field. */
+  focus: () => void
 }
 
 interface Row {
   type: TaskActionType
   url: string
   taskId: string
+  invalidUrl: boolean
+}
+
+function emptyRow(): Row {
+  return { type: 'open_url', url: '', taskId: '', invalidUrl: false }
+}
+
+function isEmptyRow(row: Row): boolean {
+  return row.type === 'open_url' ? row.url.trim() === '' : row.taskId === ''
 }
 
 interface AiTaskOption {
@@ -50,36 +69,30 @@ interface AiTaskOption {
 export function createTaskActionsFields(
   options: TaskActionsFieldsOptions,
 ): TaskActionsFieldsController {
-  const rows: Row[] = readTaskActions(options.frontmatter).map((action) =>
+  const rows: Row[] = readTaskActions(options.frontmatter).map((action): Row =>
     action.type === 'open_url'
-      ? { type: 'open_url', url: action.url, taskId: '' }
-      : { type: 'run_ai_task', url: '', taskId: action.taskId },
+      ? { ...emptyRow(), url: action.url }
+      : { ...emptyRow(), type: 'run_ai_task', taskId: action.taskId },
   )
+  if (rows.length === 0 && options.startWithEmptyRow) rows.push(emptyRow())
   const aiTasks = collectAiTasks(options.app, options.taskFolderPath, options.excludePath)
   const aiAvailable = options.aiAvailability.available
-  const aiUnavailableReason = describeUnavailable(options.aiAvailability)
 
   const root = options.parent.createEl('section', {
     cls: 'form-group task-actions-fields',
   })
-  root.createDiv({
-    cls: 'task-actions-heading',
-    text: t('taskActions.heading', '⚡ Actions'),
-  })
-  root.createDiv({
-    cls: 'task-actions-description',
-    text: t(
-      'taskActions.description',
-      'Runs from the top when you start this task.',
-    ),
-  })
+  if (options.showHeading) {
+    root.createDiv({
+      cls: 'task-actions-heading',
+      text: t('taskActions.heading', '⚡ Actions'),
+    })
+  }
   const list = root.createDiv({ cls: 'task-actions-list' })
   const addButton = root.createEl('button', {
     cls: 'task-actions-add',
     text: t('taskActions.add', 'Add action'),
     attr: { type: 'button' },
   })
-  const note = root.createDiv({ cls: 'task-actions-note' })
 
   const render = () => {
     list.replaceChildren()
@@ -90,9 +103,6 @@ export function createTaskActionsFields(
       })
     }
     rows.forEach((row, index) => renderRow(row, index))
-    const showNote = !aiAvailable && aiUnavailableReason !== null
-    note.classList.toggle('is-hidden', !showNote)
-    note.textContent = showNote ? aiUnavailableReason : ''
   }
 
   const renderRow = (row: Row, index: number) => {
@@ -123,7 +133,7 @@ export function createTaskActionsFields(
 
     if (row.type === 'open_url') {
       const input = rowEl.createEl('input', {
-        cls: 'task-actions-url',
+        cls: `task-actions-url${row.invalidUrl ? ' is-invalid' : ''}`,
         type: 'text',
         value: row.url,
         attr: {
@@ -132,8 +142,13 @@ export function createTaskActionsFields(
           spellcheck: 'false',
         },
       })
+      if (row.invalidUrl) input.setAttribute('aria-invalid', 'true')
       input.addEventListener('input', () => {
         row.url = input.value
+        if (!row.invalidUrl) return
+        row.invalidUrl = false
+        input.classList.remove('is-invalid')
+        input.removeAttribute('aria-invalid')
       })
     } else {
       const select = rowEl.createEl('select', {
@@ -188,7 +203,7 @@ export function createTaskActionsFields(
 
   addButton.addEventListener('click', (event) => {
     event.preventDefault()
-    rows.push({ type: 'open_url', url: '', taskId: '' })
+    rows.push(emptyRow())
     render()
     const inputs = list.querySelectorAll<HTMLInputElement>('.task-actions-url')
     inputs[inputs.length - 1]?.focus()
@@ -199,45 +214,32 @@ export function createTaskActionsFields(
   return {
     element: root,
     getValue: () =>
-      rows.map((row): TaskAction =>
-        row.type === 'open_url'
-          ? { type: 'open_url', url: row.url.trim() }
-          : { type: 'run_ai_task', taskId: row.taskId },
-      ),
+      rows
+        .filter((row) => !isEmptyRow(row))
+        .map((row): TaskAction =>
+          row.type === 'open_url'
+            ? { type: 'open_url', url: row.url.trim() }
+            : { type: 'run_ai_task', taskId: row.taskId },
+        ),
     validate: () => {
       for (const row of rows) {
-        if (row.type === 'open_url') {
-          const url = row.url.trim()
-          if (!url) return t('taskActions.errors.urlRequired', 'Enter a URL.')
-          if (!isOpenableTaskActionUrl(url)) {
-            return t(
-              'taskActions.errors.urlInvalid',
-              'This URL cannot be opened. Include the scheme at the start.',
-            )
-          }
-        } else if (!row.taskId) {
-          return t('taskActions.errors.aiTaskRequired', 'Choose an AI task.')
-        }
+        row.invalidUrl =
+          row.type === 'open_url' &&
+          !isEmptyRow(row) &&
+          !isOpenableTaskActionUrl(row.url.trim())
       }
-      return null
-    },
-  }
-}
-
-function describeUnavailable(availability: AiTaskAvailability): string | null {
-  if (availability.available) return null
-  switch (availability.reason) {
-    case 'not-desktop':
-      return t('taskActions.unavailable.desktopOnly', 'Starting an AI task works on desktop only.')
-    case 'unlicensed':
-      return t('taskActions.unavailable.pro', 'Starting an AI task requires a TaskChute Plus Pro license.')
-    case 'disabled':
+      render()
+      const invalid = list.querySelector<HTMLInputElement>('input.is-invalid')
+      if (!invalid) return null
+      invalid.focus()
       return t(
-        'taskActions.unavailable.disabled',
-        'Turn on AI tasks in the settings to start an AI task.',
+        'taskActions.errors.urlInvalid',
+        'This URL cannot be opened. Include the scheme at the start.',
       )
-    default:
-      return null
+    },
+    focus: () => {
+      list.querySelector<HTMLElement>('.task-actions-url, .task-actions-ai-task')?.focus()
+    },
   }
 }
 

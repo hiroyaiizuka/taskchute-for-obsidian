@@ -3641,7 +3641,7 @@ export class TaskChuteView
       aiAvailability: evaluateAiTaskAvailability(this.plugin),
       taskFolderPath: this.plugin.pathManager.getTaskFolderPath?.(),
       onSaved: () => this.reloadTasksAndRestore(),
-    }).open()
+    }).openWithFocus()
   }
 
   /** Gives a non-routine task from another day today's date (LEV-338). */

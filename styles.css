@@ -9796,15 +9796,9 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   font-weight: 600;
 }
 
-.task-actions-description,
-.task-actions-empty,
-.task-actions-note {
+.task-actions-empty {
   color: var(--text-muted);
   font-size: var(--font-ui-small);
-}
-
-.task-actions-note.is-hidden {
-  display: none;
 }
 
 .task-actions-list {
@@ -9847,4 +9841,9 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   font-size: 13px;
   line-height: 1;
   cursor: help;
+}
+
+.task-actions-fields input.is-invalid {
+  border-color: var(--text-error);
+  box-shadow: 0 0 0 1px var(--text-error);
 }

@@ -119,10 +119,9 @@ test("task-actions", async ({ obsidian, recorder }, testInfo) => {
   const modal = page.locator(".modal.task-actions-modal")
   await expect(modal).toBeVisible()
 
-  await recorder.chapter("② 「URL を開く」を足して、Zoom の URL を入れる", { sub: "1 つ目のアクション" })
-  await recorder.click(modal.locator(".task-actions-add"))
+  await recorder.chapter("② 最初の空の行に、Zoom の URL を入れる", { sub: "開いた時点で、カーソルが URL の欄にある" })
   const firstRow = modal.locator(".task-actions-row").nth(0)
-  await recorder.click(firstRow.locator(".task-actions-url"))
+  await expect(firstRow.locator(".task-actions-url")).toBeFocused()
   await firstRow.locator(".task-actions-url").pressSequentially(MEETING_URL, { delay: 25 })
   await expect(firstRow.locator(".task-actions-url")).toHaveValue(MEETING_URL)
 
