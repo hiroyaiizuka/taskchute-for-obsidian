@@ -1,3 +1,4 @@
+import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
 import { Notice, TFile } from 'obsidian'
 import { TaskData, TaskInstance, TaskChutePluginLike, ProjectBoardStatus } from '@/types'
 import ProjectPickerModal from '../modals/ProjectPickerModal'
@@ -139,6 +140,7 @@ export default class ProjectController {
 
     const filtered = inScope.filter((file) => {
       const cache = this.host.app.metadataCache.getFileCache(file)
+      if (isProjectInstructionsFrontmatter(cache?.frontmatter)) return false
       const statusValue = cache?.frontmatter?.status as unknown
       const status = normalizeProjectModalStatus(statusValue)
       return status === 'todo' || status === 'in-progress'

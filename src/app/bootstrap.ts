@@ -1,3 +1,4 @@
+import { registerProjectInstructionsSync } from "@/features/project/instructions/registerProjectInstructionsSync"
 import 'obsidian'
 import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
@@ -197,6 +198,7 @@ export async function bootstrapPlugin(
   ribbonManager.initialize()
   commandRegistrar.initialize()
   registerAiTaskCommands(plugin)
+  registerProjectInstructionsSync(plugin)
 
   // Initialize reminder system (always enabled)
   let reminderManager: ReminderSystemManager | undefined

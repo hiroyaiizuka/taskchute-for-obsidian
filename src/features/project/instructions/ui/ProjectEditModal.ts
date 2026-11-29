@@ -1,0 +1,129 @@
+import { Modal, Notice, type App } from 'obsidian'
+import { t } from '@/i18n'
+import { createModalFooter } from '@/ui/components/modalFooter'
+
+export interface ProjectEditModalOptions {
+  app: App
+  /** 'create' asks for a name as well; 'edit' changes the instructions only. */
+  mode: 'create' | 'edit'
+  /** The project's name, shown in the title when editing. */
+  projectName?: string
+  instructions?: string
+  /** Rejects to keep the dialog open (the error is reported by the caller). */
+  onSubmit: (value: { title: string; instructions: string }) => Promise<void>
+}
+
+/**
+ * Creates a project, or edits one's AI instructions (LEV-419). The
+ * instructions field works like Copilot for Obsidian's "Project
+ * instructions": what is written here is saved to the project's
+ * instructions note and handed to its AI tasks at the start of every run.
+ */
+export class ProjectEditModal extends Modal {
+  private titleInput: HTMLInputElement | null = null
+  private instructionsInput: HTMLTextAreaElement | null = null
+  private saving = false
+
+  constructor(private readonly options: ProjectEditModalOptions) {
+    super(options.app)
+  }
+
+  /** Opens with the cursor in the first field (Obsidian moves focus during open()). */
+  openWithFocus(): void {
+    this.open()
+    ;(this.titleInput ?? this.instructionsInput)?.focus()
+  }
+
+  onOpen(): void {
+    const { mode } = this.options
+    this.contentEl.empty()
+    this.modalEl.addClass('taskchute-modal', 'project-edit-modal')
+    this.setTitle(
+      mode === 'create'
+        ? t('projectCreate.heading', 'Create project')
+        : t('projectInstructions.editTitle', 'Edit "{name}"', {
+            name: this.options.projectName ?? '',
+          }),
+    )
+    const form = this.contentEl.createDiv({ cls: 'task-form project-edit-form' })
+
+    if (mode === 'create') {
+      const group = form.createDiv({ cls: 'form-group' })
+      group.createEl('label', {
+        cls: 'form-label',
+        text: t('projectCreate.titleLabel', 'Project title'),
+      })
+      this.titleInput = group.createEl('input', {
+        cls: 'form-input project-edit-title',
+        type: 'text',
+        attr: { placeholder: t('projectCreate.titlePlaceholder', 'e.g., Launch marketing site') },
+      })
+    }
+
+    const group = form.createDiv({ cls: 'form-group project-instructions-field' })
+    group.createEl('label', {
+      cls: 'form-label',
+      text: t('projectInstructions.heading', 'AI instructions'),
+    })
+    group.createDiv({
+      cls: 'project-instructions-description',
+      text: t(
+        'projectInstructions.description',
+        "Handed to this project's AI at the start of every run. Saved in the instructions note, which you can also edit directly.",
+      ),
+    })
+    this.instructionsInput = group.createEl('textarea', {
+      cls: 'form-input project-instructions-input',
+      attr: {
+        rows: '8',
+        placeholder: t(
+          'projectInstructions.placeholder',
+          'Example: reply in plain words and ask before deleting files.',
+        ),
+      },
+    })
+    this.instructionsInput.value = this.options.instructions ?? ''
+
+    createModalFooter(this.contentEl, [
+      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
+      {
+        text:
+          mode === 'create'
+            ? t('projectCreate.create', 'Create')
+            : t('projectInstructions.save', 'Save'),
+        role: 'primary',
+        onClick: () => {
+          void this.submit()
+        },
+      },
+    ])
+  }
+
+  onClose(): void {
+    this.titleInput = null
+    this.instructionsInput = null
+    this.contentEl.empty()
+  }
+
+  private async submit(): Promise<void> {
+    if (this.saving) return
+    const title = this.titleInput?.value.trim() ?? this.options.projectName ?? ''
+    if (this.options.mode === 'create' && !title) {
+      new Notice(t('projectCreate.validation.title', 'Enter a project title'))
+      this.titleInput?.focus()
+      return
+    }
+    this.saving = true
+    try {
+      await this.options.onSubmit({
+        title,
+        instructions: this.instructionsInput?.value ?? '',
+      })
+      this.close()
+    } catch {
+      // The caller has already told the user what went wrong.
+    } finally {
+      this.saving = false
+    }
+  }
+}

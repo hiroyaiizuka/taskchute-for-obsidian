@@ -1,3 +1,4 @@
+import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig';
 import { Notice, TFile, TFolder, App, TAbstractFile, EventRef } from 'obsidian'
 ;
 import { t } from '@/i18n';
@@ -223,7 +224,13 @@ export class TaskNameAutocomplete {
     
     const processFolder = (folder: TFolder) => {
       for (const child of folder.children) {
-        if (child instanceof TFile && child.extension === 'md') {
+        if (
+          child instanceof TFile &&
+          child.extension === 'md' &&
+          !isProjectInstructionsFrontmatter(
+            this.plugin.app.metadataCache.getFileCache(child)?.frontmatter,
+          )
+        ) {
           suggestions.push({
             type: 'project',
             name: child.basename,

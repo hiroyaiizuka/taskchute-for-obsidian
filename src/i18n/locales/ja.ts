@@ -234,6 +234,10 @@ export const ja = {
       settings: "設定",
     },
     aiTask: {
+      projectInstructionsLabel: "プロジェクトの AI への指示",
+      projectInstructionsSent: "プロジェクト「{project}」の AI への指示を、実行のたびに最初に渡します。",
+      projectInstructionsNone: "なし。このタスクのプロジェクトには、AI への指示がありません。",
+      projectInstructionsDisclosure: `プロジェクトの AI への指示は、実行時に選択したエージェント（${CLAUDE_CODE_NAME}・Codex・Cursor）へ送信されます。秘密情報を含めないでください。`,
       paneTitle: "AI実行",
       picker: {
         selectDirectory: "ワーキングディレクトリを選択",
@@ -1122,6 +1126,20 @@ export const ja = {
         loadFailed: "レシピを読み込めませんでした",
       },
     },
+  },
+  // LEV-419: プロジェクトの AI タスクに毎回渡す指示。
+  projectInstructions: {
+    noteSuffix: " の指示",
+    heading: "AI への指示",
+    description: "このプロジェクトの AI を始めるたびに、最初に渡します。指示ノートに保存され、ノートとして直接直すこともできます。",
+    placeholder: "例: 日本語で書く。ファイルを消す前に確認する。",
+    editTitle: "「{name}」を編集",
+    save: "保存",
+    saved: "AI への指示を保存しました。",
+    saveFailed: "AI への指示を保存できませんでした。",
+    editMenu: "AI への指示を編集",
+    cardHas: "AI への指示あり。押すと編集できます",
+    cardNone: "AI への指示を書く",
   },
   // LEV-338: タスクを開始したときに動くもの。
   taskActions: {
