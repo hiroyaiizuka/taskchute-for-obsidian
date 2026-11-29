@@ -22,6 +22,7 @@ type NavigationViewStub = {
     manifest: { id: string };
     settings: {
       recipeFeatureEnabled?: boolean;
+      goalFeatureEnabled?: boolean;
     };
     app?: unknown;
     pathManager: {
@@ -64,7 +65,7 @@ describe('NavigationController', () => {
     }) as unknown as HTMLElement['createEl'];
   }
 
-  function createController(recipeFeatureEnabled = false) {
+  function createController(recipeFeatureEnabled = false, goalFeatureEnabled = false) {
     const registerManagedDomEvent: NavigationViewStub['registerManagedDomEvent'] = jest.fn(
       (target, event, handler) => {
         target.addEventListener(event, handler);
@@ -96,6 +97,7 @@ describe('NavigationController', () => {
         manifest: { id: 'taskchute-plus' },
         settings: {
           recipeFeatureEnabled,
+          goalFeatureEnabled,
         },
         app: undefined,
         pathManager: {
@@ -167,11 +169,23 @@ describe('NavigationController', () => {
       'routine',
       'review',
       'log',
-      'recipes',
       'projects',
+      'recipes',
       'settings',
     ]);
     expect(Array.from(container.querySelectorAll('.navigation-nav-label')).map((item) => item.textContent)).toContain('Recipes');
+  });
+
+  test('LEV-426: Goals sits after Log, before Projects and Recipes, only while goals are on', () => {
+    const sections = (goals: boolean) => {
+      const { controller } = createController(true, goals);
+      const container = document.createElement('div');
+      attachCreateEl(container);
+      controller.createNavigationUI(container);
+      return Array.from(container.querySelectorAll('.navigation-nav-item')).map((item) => item.getAttribute('data-section'));
+    };
+    expect(sections(true)).toEqual(['routine', 'review', 'log', 'goals', 'projects', 'recipes', 'settings']);
+    expect(sections(false)).not.toContain('goals');
   });
 
   test('initializeNavigationEventListeners connects overlay handler', () => {
