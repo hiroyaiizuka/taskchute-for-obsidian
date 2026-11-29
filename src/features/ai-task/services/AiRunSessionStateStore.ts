@@ -252,6 +252,18 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
   assignString('cwd')
   assignString('recipePath')
   assignString('recipeContentHash', 512)
+  assignString('promptInstructionsNote')
+  assignNumber('promptContextChars')
+  if (typeof source.promptContextTruncated === 'boolean') {
+    record.promptContextTruncated = source.promptContextTruncated
+  }
+  if (Array.isArray(source.promptGoalNotes)) {
+    const notes = source.promptGoalNotes
+      .slice(0, 8)
+      .map((note) => boundedString(note, 8 * 1024))
+      .filter((note): note is string => note !== undefined)
+    if (notes.length > 0) record.promptGoalNotes = notes
+  }
   assignString('parentRunId', 512)
   if (source.viewClosed === true) record.viewClosed = true
   assignString('instanceId', 512)
