@@ -1,13 +1,14 @@
 /**
- * The first prompt an AI task gets, assembled in one place (LEV-419):
+ * The first prompt an AI task gets, assembled in one place:
  *
- *   1. the project's AI instructions (when the task's project has them)
- *   2. the task's own request (its Prompt section)
- *   3. the recipe's execution contract (when a recipe is attached)
+ *   1. the goal path (LEV-425; when the task has a goal)
+ *   2. the project's AI instructions (LEV-419; when its project has them)
+ *   3. the task's own request (its Prompt section)
+ *   4. the recipe's execution contract (when a recipe is attached)
  *
- * Later additions (the goal path, LEV-425; project memory, LEV-422) slot in
- * here too. The prompt is the same for Claude Code, Codex and Cursor. A task
- * without project instructions gets exactly the prompt it got before.
+ * Project memory (LEV-422) slots in here too. The prompt is the same for
+ * Claude Code, Codex and Cursor. A task with neither a goal nor project
+ * instructions gets exactly the prompt it got before.
  */
 
 /** Longest instructions text passed inline; the rest is left in the note. */
@@ -46,17 +47,115 @@ export function buildProjectInstructionsBlock(
   return lines.join('\n')
 }
 
+/** Longest goal path passed inline; past it, the top goals are shortened first. */
+export const GOAL_PATH_LIMIT = 3000
+/** What a shortened purpose or success line keeps. */
+const GOAL_FIELD_SHORT = 160
+
+export interface GoalPathEntryForPrompt {
+  name: string
+  purpose: string
+  successLine: string
+  /** Absolute path of the goal note, so the AI can read the rest itself. */
+  notePath?: string
+}
+
+export interface GoalPathBlock {
+  text: string
+  truncated: boolean
+}
+
+/**
+ * The goal path, top-level goal first. Over GOAL_PATH_LIMIT, the goals are
+ * shortened from the top down — first to a short purpose and success line,
+ * then to the name and note alone — so the task's own goal stays whole the
+ * longest.
+ */
+export function buildGoalPathBlock(entries: readonly GoalPathEntryForPrompt[]): GoalPathBlock | null {
+  if (entries.length === 0) return null
+  const fields = entries.map((entry) => ({
+    purpose: entry.purpose.trim(),
+    successLine: entry.successLine.trim(),
+  }))
+  const render = () => {
+    const lines = [
+      '# Goal path',
+      '',
+      'This task serves the goals below, from the top-level goal down to the goal this task is for. Keep them in mind while you work, and read a goal note when you need more detail.',
+    ]
+    entries.forEach((entry, index) => {
+      lines.push('', `## ${index + 1}. ${entry.name}`)
+      if (fields[index].purpose) lines.push('', `Purpose: ${fields[index].purpose}`)
+      if (fields[index].successLine) lines.push('', `Success line: ${fields[index].successLine}`)
+      if (entry.notePath) lines.push('', `Note: ${entry.notePath}`)
+    })
+    return lines.join('\n')
+  }
+  let text = render()
+  let truncated = false
+  for (const step of ['short', 'none'] as const) {
+    for (let index = 0; index < fields.length && text.length > GOAL_PATH_LIMIT; index += 1) {
+      const field = fields[index]
+      field.purpose = shorten(field.purpose, step)
+      field.successLine = shorten(field.successLine, step)
+      truncated = true
+      text = render()
+    }
+  }
+  return { text, truncated }
+}
+
+function shorten(value: string, step: 'short' | 'none'): string {
+  if (step === 'none') return ''
+  const chars = Array.from(value)
+  return chars.length > GOAL_FIELD_SHORT ? `${chars.slice(0, GOAL_FIELD_SHORT).join('')}…` : value
+}
+
 /**
  * `taskPrompt` is the task request with the execution contract already
  * appended (buildRecipeDelegationPrompt).
  */
 export function composeAiTaskInitialPrompt(input: {
+  goalPath?: readonly GoalPathEntryForPrompt[] | null
   projectInstructions: ProjectInstructionsForPrompt | null
   taskPrompt: string
 }): string {
-  const block = input.projectInstructions
+  return composeAiTaskInitialPromptWithContext(input).prompt
+}
+
+export interface InitialPromptContext {
+  /** Characters the goal path and project instructions added. 0: none. */
+  chars: number
+  /** Whether either was cut to fit. */
+  truncated: boolean
+}
+
+/** The prompt, and what was put in front of the task's own request. */
+export function composeAiTaskInitialPromptWithContext(input: {
+  goalPath?: readonly GoalPathEntryForPrompt[] | null
+  projectInstructions: ProjectInstructionsForPrompt | null
+  taskPrompt: string
+}): { prompt: string; context: InitialPromptContext } {
+  const goalBlock = input.goalPath ? buildGoalPathBlock(input.goalPath) : null
+  const instructionsBlock = input.projectInstructions
     ? buildProjectInstructionsBlock(input.projectInstructions)
     : null
-  if (!block) return input.taskPrompt
-  return input.taskPrompt.length > 0 ? `${block}\n\n---\n\n${input.taskPrompt}` : block
+  const blocks = [goalBlock?.text ?? null, instructionsBlock].filter(
+    (block): block is string => block !== null,
+  )
+  if (blocks.length === 0) {
+    return { prompt: input.taskPrompt, context: { chars: 0, truncated: false } }
+  }
+  const context = blocks.join('\n\n---\n\n')
+  const prompt = input.taskPrompt.length > 0 ? `${context}\n\n---\n\n${input.taskPrompt}` : context
+  const instructionsCut =
+    input.projectInstructions !== null &&
+    Array.from(input.projectInstructions.text.trim()).length > PROJECT_INSTRUCTIONS_LIMIT
+  return {
+    prompt,
+    context: {
+      chars: Array.from(prompt).length - Array.from(input.taskPrompt).length,
+      truncated: (goalBlock?.truncated ?? false) || instructionsCut,
+    },
+  }
 }

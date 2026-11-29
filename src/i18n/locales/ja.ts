@@ -246,6 +246,10 @@ export const ja = {
       settings: "設定",
     },
     aiTask: {
+      goalPathLabel: "ゴールの道筋",
+      goalPathSent: "{path}。それぞれの目的と達成ラインを、実行のたびに最初に渡します。",
+      goalPathNone: "なし。このタスクにはゴールがありません。",
+      goalPathDisclosure: `ゴールの目的と達成ラインは、実行時に選択したエージェント（${CLAUDE_CODE_NAME}・Codex・Cursor）へ送信されます。秘密情報を含めないでください。`,
       projectInstructionsLabel: "プロジェクトの AI への指示",
       foldedNone: "なし",
       projectInstructionsSent: "プロジェクト「{project}」の AI への指示を、実行のたびに最初に渡します。",
