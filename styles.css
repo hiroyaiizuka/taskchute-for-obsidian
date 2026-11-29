@@ -10206,3 +10206,126 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-muted);
   font-size: var(--font-ui-small);
 }
+
+/* LEV-426: the goal tree. */
+.goal-tree-view .view-content {
+  padding: 16px max(16px, env(safe-area-inset-right, 0px)) 24px max(16px, env(safe-area-inset-left, 0px));
+}
+
+.goal-tree-view__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.goal-tree-view__title {
+  margin: 0;
+  font-size: var(--h2-size);
+}
+
+.goal-tree-view__period {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.goal-tree-view__message {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 24px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.goal-tree-view__hint {
+  max-width: 40em;
+}
+
+.goal-tree {
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+}
+
+.goal-tree__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 32px;
+  padding: 4px 8px 4px calc(8px + var(--goal-tree-depth, 0) * 20px);
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.goal-tree__row--goal {
+  font-weight: 600;
+}
+
+.goal-tree__toggle {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--text-muted);
+}
+
+.goal-tree__spacer {
+  width: 22px;
+  flex: 0 0 22px;
+}
+
+.goal-tree__name {
+  flex: 1 1 12em;
+  min-width: 0;
+  color: var(--text-normal);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.goal-tree__name:hover {
+  text-decoration: underline;
+}
+
+.goal-tree__status,
+.goal-tree__inherited {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.goal-tree__status.is-in-progress,
+.goal-tree__today {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.goal-tree__status.is-done {
+  text-decoration: line-through;
+}
+
+.goal-tree__due {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.goal-tree__stats {
+  display: inline-flex;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
