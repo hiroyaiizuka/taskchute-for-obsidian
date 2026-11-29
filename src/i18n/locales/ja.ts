@@ -197,6 +197,7 @@ export const ja = {
     },
   },
   commands: {
+    openGoalTree: "ゴールを開く",
     createGoal: "ゴールを作る",
     changeGoalParent: "親ゴールを変える",
     openView: "TaskChuteを開く",
@@ -238,6 +239,7 @@ export const ja = {
       terminalPluginMissing: `${TERMINAL_NAME} プラグインが見つかりません。インストールしてください。`,
     },
     navigation: {
+      goals: "ゴール",
       routine: "ルーチン",
       projects: "プロジェクト",
       recipes: "レシピ",
@@ -1149,6 +1151,27 @@ export const ja = {
   },
   // LEV-420: 1 ゴール 1 ノート。parent_goal で親子になる。
   goals: {
+    tree: {
+      title: "ゴール",
+      disabled: "ゴールを見るには、設定でゴール機能をオンにしてください。",
+      empty: "ゴールはまだありません。",
+      emptyHint: "上のボタンでゴールを作れます。親ゴールを選ぶと入れ子になり、プロジェクトとタスクはそれぞれのメニューからゴールにつなげます。",
+      period: "使った時間: 今月",
+      create: "ゴールを作る",
+      collapse: "たたむ",
+      expand: "開く",
+      due: "期限 {date}",
+      projectCount: "プロジェクト",
+      taskCount: "タスク",
+      timeSpent: "今月使った時間",
+      today: "今日",
+      viaProject: "プロジェクトから",
+    },
+    status: {
+      todo: "未着手",
+      inProgress: "進行中",
+      done: "完了",
+    },
     projectGoalLabel: "ゴール",
     projectGoalDesc: "このプロジェクトのタスクは、自分のゴールがなければ、このゴールを受け継ぎます。",
     noGoal: "ゴールなし",

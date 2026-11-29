@@ -4,7 +4,8 @@ import { registerProjectInstructionsCommand } from "@/features/project/instructi
 import 'obsidian'
 import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
-import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, type TaskChutePlugin } from "../types"
+import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, type TaskChutePlugin } from "../types"
+import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
 import { createCommandRegistrar } from "../commands/registerTaskCommands"
 import type { CommandRegistrar } from "../types/Commands"
@@ -186,6 +187,11 @@ export async function bootstrapPlugin(
   plugin.registerView(
     VIEW_TYPE_PROJECT_BOARD,
     (leaf) => new ProjectBoardView(leaf, plugin),
+  )
+
+  plugin.registerView(
+    VIEW_TYPE_GOAL_TREE,
+    (leaf) => new GoalTreeView(leaf, plugin),
   )
 
   const viewController = new TaskChuteViewController(plugin)
