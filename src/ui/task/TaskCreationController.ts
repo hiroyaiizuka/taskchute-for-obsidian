@@ -1,3 +1,4 @@
+import { renderProUpgradePrompt, shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
 import { describeTaskGoalPath } from "@/features/goal/GoalPath"
 import { goalFolderForUi, setNoteGoal } from "@/features/goal/GoalLinks"
 import { ProjectInstructionsProvider } from "@/features/project/instructions/ProjectInstructionsProvider"
@@ -254,6 +255,54 @@ export default class TaskCreationController {
     }
   }
 
+  /** "Human task / AI task (Pro)" for a person without a license (LEV-432). */
+  private createLockedTaskTypeSelector(doc: Document): HTMLElement {
+    const group = doc.win.createDiv()
+    group.className = "task-type-group task-type-group--locked"
+    const label = doc.win.createDiv()
+    label.className = "task-type-label"
+    label.textContent = this.host.tv("addTask.typeLabel", "Task type")
+    group.appendChild(label)
+    const options = doc.win.createDiv()
+    options.className = "task-type-options"
+    group.appendChild(options)
+    const human = doc.win.createEl("button")
+    human.type = "button"
+    human.className = "task-type-option"
+    human.dataset.taskType = "human"
+    human.textContent = this.host.tv("addTask.typeHuman", "Human task")
+    human.setAttribute("aria-pressed", "true")
+    options.appendChild(human)
+    const ai = doc.win.createEl("button")
+    ai.type = "button"
+    ai.className = "task-type-option task-type-option--pro"
+    ai.dataset.taskType = "ai"
+    ai.textContent = this.host.tv("addTask.typeAiPro", "AI task")
+    ai.setAttribute("aria-pressed", "false")
+    ai.setAttribute("aria-expanded", "false")
+    options.appendChild(ai)
+    let prompt: HTMLElement | null = null
+    ai.addEventListener("click", (event) => {
+      event.preventDefault()
+      if (prompt) {
+        prompt.remove()
+        prompt = null
+        ai.setAttribute("aria-expanded", "false")
+        return
+      }
+      prompt = renderProUpgradePrompt(group, {
+        app: this.host.plugin.app,
+        pluginId: this.host.plugin.manifest.id,
+        message: this.host.tv(
+          "addTask.aiProMessage",
+          "AI tasks, which an AI agent runs for you, need TaskChute Plus Pro.",
+        ),
+      })
+      ai.setAttribute("aria-expanded", "true")
+    })
+    return group
+  }
+
   /** The goal path the task's runs carry (LEV-425); undefined while goals are off. */
   private describeGoalPath(file: TFile): string[] | null | undefined {
     try {
@@ -402,6 +451,11 @@ export default class TaskCreationController {
     if (aiControls) {
       form.insertBefore(aiControls.typeGroup, nameGroup.nextSibling)
       form.insertBefore(aiControls.section, aiControls.typeGroup.nextSibling)
+    } else if (!editTarget && shouldOfferProUpgrade(this.host.plugin)) {
+      // LEV-432: no license (on desktop). The AI choice is shown; picking it
+      // explains Pro instead of switching. Nothing of the AI runtime starts.
+      const locked = this.createLockedTaskTypeSelector(doc)
+      form.insertBefore(locked, nameGroup.nextSibling)
     }
 
     let selectedSuggestion: TaskNameSuggestion | null = null

@@ -687,12 +687,27 @@ describe('task-type selector gating', () => {
    * `aiTaskEnabled: true` from a licensed machine — via sync, or because the
    * license later lapsed — kept offering an AI mode it could not run.
    */
-  test('renders no selector without an active license, even when enabled on desktop', () => {
+  test('offers no AI mode without an active license, even when enabled on desktop', () => {
     const { host } = createHost({ aiTaskEnabled: true }, { licensed: false })
     const modal = openModal(host)
 
-    expect(modal.querySelector('.task-type-group')).toBeNull()
+    // LEV-432: the choice is shown, locked; picking it explains Pro instead of
+    // switching, and no AI section (or runtime) ever appears.
+    expect(modal.querySelector('.task-type-group--locked')).not.toBeNull()
     expect(modal.querySelector('.ai-task-section')).toBeNull()
+    const ai = modal.querySelector<HTMLButtonElement>('.task-type-option--pro')!
+    ai.click()
+    expect(modal.querySelector('.taskchute-pro-upgrade')).not.toBeNull()
+    expect(modal.querySelector('.ai-task-section')).toBeNull()
+    expect(ai.getAttribute('aria-pressed')).toBe('false')
+    ai.click()
+    expect(modal.querySelector('.taskchute-pro-upgrade')).toBeNull()
+  })
+
+  test('with a license, the locked selector never shows', () => {
+    const { host } = createHost({ aiTaskEnabled: true }, { licensed: true })
+    const modal = openModal(host)
+    expect(modal.querySelector('.task-type-group--locked')).toBeNull()
   })
 
   test('renders no selector while no AI runtime exists', () => {

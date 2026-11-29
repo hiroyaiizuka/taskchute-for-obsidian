@@ -101,6 +101,8 @@ import type { TaskActionRunner } from "@/features/task-actions/TaskActionRunner"
 import { readTaskActions } from "@/features/task-actions/TaskActionsConfig"
 import { TaskActionsModal } from "@/features/task-actions/ui/TaskActionsModal"
 import { TaskGoalController } from "@/features/goal/ui/TaskGoalController"
+import { shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
+import { ProUpgradeModal } from "@/features/license/ui/ProUpgradeModal"
 import { readObsidianTaskLinkConfig } from "@/features/ai-task/services/ObsidianTaskLinkConfig"
 import { collectAiTaskWorkingDirectoryCandidates } from "@/features/ai-task/services/AiTaskWorkingDirectoryCandidates"
 import { matchesAiTaskBoardView } from "@/features/ai-task/services/BoardViewFilter"
@@ -609,6 +611,17 @@ export class TaskChuteView
       isGoalFeatureAvailable: () => this.taskGoalController.isAvailable(),
       describeTaskGoal: (inst) => this.taskGoalController.describe(inst),
       showGoalPicker: (inst) => this.taskGoalController.showPicker(inst),
+      shouldOfferProUpgrade: () => shouldOfferProUpgrade(this.plugin),
+      showProUpgradeForTaskType: () => {
+        new ProUpgradeModal(this.app, {
+          pluginId: this.plugin.manifest.id,
+          title: this.tv('changeType.proTitle', 'Make it an AI task'),
+          message: this.tv(
+            'changeType.proMessage',
+            'Turning a task into an AI task, which an AI agent runs for you, needs TaskChute Plus Pro.',
+          ),
+        }).open()
+      },
     })
     this.taskHeaderController = new TaskHeaderController({
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
@@ -3653,6 +3666,9 @@ export class TaskChuteView
       taskTitle: inst.task.displayTitle ?? inst.task.name,
       aiAvailability: evaluateAiTaskAvailability(this.plugin),
       taskFolderPath: this.plugin.pathManager.getTaskFolderPath?.(),
+      proUpgrade: shouldOfferProUpgrade(this.plugin)
+        ? { app: this.app, pluginId: this.plugin.manifest.id }
+        : null,
       onSaved: () => this.reloadTasksAndRestore(),
     }).openWithFocus()
   }
