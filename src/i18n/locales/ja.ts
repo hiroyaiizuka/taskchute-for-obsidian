@@ -426,6 +426,9 @@ export const ja = {
       weekLabelJoiner: "・",
     },
     buttons: {
+      setGoal: "🎯 ゴールを設定",
+      goalSet: "🎯 ゴール: {goal}",
+      goalInherited: "🎯 ゴール: {goal}（プロジェクトから）",
       taskActions: "⚡ アクション",
       start: "スタート",
       stop: "ストップ",
@@ -679,6 +682,7 @@ export const ja = {
       aiCwdReset: "デフォルトに戻す",
     },
     forms: {
+      goalDescription: "このタスクが何のためかを選ぶ",
       taskActionsDescription: "このタスクを開始したときに起きることを決める",
       taskSettings: "タスク設定",
       routineType: "ルーチンタイプ:",
@@ -1139,6 +1143,21 @@ export const ja = {
   },
   // LEV-420: 1 ゴール 1 ノート。parent_goal で親子になる。
   goals: {
+    projectGoalLabel: "ゴール",
+    projectGoalDesc: "このプロジェクトのタスクは、自分のゴールがなければ、このゴールを受け継ぎます。",
+    noGoal: "ゴールなし",
+    badge: "ゴール: {goal}",
+    badgeInherited: "ゴール: {goal}（プロジェクト「{project}」から受け継ぎ）",
+    picker: {
+      placeholder: "「{title}」のゴールを探す",
+      placeholderInherited: "「{title}」のゴール（今はプロジェクト「{project}」から「{goal}」を受け継ぎ）",
+      empty: "ゴールはまだありません。コマンド「ゴールを作る」で作れます。",
+      move: "移動",
+      choose: "選ぶ",
+      close: "変えずに閉じる",
+      remove: "ゴールを外す",
+      removeTask: "このタスク自身のゴールを外す",
+    },
     parentLabel: "親ゴール",
     noParent: "なし（いちばん上のゴール）",
     create: {
@@ -1163,6 +1182,7 @@ export const ja = {
       created: "ゴール「{name}」を作りました。",
       createFailed: "ゴールを作れませんでした。",
       parentFailed: "親ゴールを変えられませんでした。",
+      linkFailed: "ゴールを変えられませんでした。",
     },
   },
   // LEV-419: プロジェクトの AI タスクに毎回渡す指示。
@@ -1173,10 +1193,11 @@ export const ja = {
     placeholder: "例: 日本語で書く。ファイルを消す前に確認する。",
     editTitle: "「{name}」を編集",
     save: "保存",
-    saved: "AI への指示を保存しました。",
+    saved: "保存しました。",
     saveFailed: "AI への指示を保存できませんでした。",
     renameTaken: "「{name}」というプロジェクトがもうあります。",
     renameFailed: "プロジェクトの名前を変えられませんでした。",
+    editMenuWithGoal: "ゴールと AI への指示を編集",
     editMenu: "AI への指示を編集",
     editCommand: "プロジェクトの AI への指示を編集",
     cardHas: "AI への指示あり。押すと編集できます",
