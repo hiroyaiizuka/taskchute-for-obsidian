@@ -10371,3 +10371,58 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+/* LEV-432: "Upgrade to Pro" at AI entry points. */
+.taskchute-pro-upgrade {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--interactive-accent);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.taskchute-pro-upgrade.is-dismissible {
+  padding-right: 40px;
+}
+
+.taskchute-pro-upgrade__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.taskchute-pro-upgrade__title {
+  font-weight: 600;
+}
+
+.taskchute-pro-upgrade__message {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.taskchute-pro-upgrade__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.taskchute-pro-upgrade__dismiss {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
+.task-type-option--pro::after {
+  content: "Pro";
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: var(--font-ui-smaller);
+}

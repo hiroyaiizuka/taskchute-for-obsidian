@@ -24,6 +24,7 @@ import {
   type ObsidianTaskLinkFieldsController,
 } from "@/features/ai-task/ui/ObsidianTaskLinkFields"
 import { evaluateAiTaskAvailability } from "@/features/ai-task/availability"
+import { shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
 import { applyTaskActionsToFrontmatter } from "@/features/task-actions/TaskActionsConfig"
 import {
   createTaskActionsFields,
@@ -423,6 +424,10 @@ export default class RoutineEditModal extends Modal {
       taskFolderPath: this.plugin.pathManager?.getTaskFolderPath?.(),
       excludePath: this.file.path,
       showHeading: true,
+      proUpgrade:
+        (this.plugin as Partial<TaskChutePluginLike>).settings && shouldOfferProUpgrade(this.plugin)
+          ? { app: this.app, pluginId: this.plugin.manifest.id }
+          : null,
     })
 
     // Cancel is declared first so the row reads Cancel-then-Save like every

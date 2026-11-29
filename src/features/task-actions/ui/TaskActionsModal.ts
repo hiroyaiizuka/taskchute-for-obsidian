@@ -14,6 +14,8 @@ export interface TaskActionsModalOptions {
   taskTitle: string
   aiAvailability: AiTaskAvailability
   taskFolderPath?: string
+  /** LEV-432: set when the person has no license (on desktop). */
+  proUpgrade?: { app: App; pluginId: string } | null
   onSaved: () => Promise<void> | void
 }
 
@@ -43,6 +45,7 @@ export class TaskActionsModal extends Modal {
       taskFolderPath: this.options.taskFolderPath,
       excludePath: file.path,
       startWithEmptyRow: true,
+      proUpgrade: this.options.proUpgrade ?? null,
     })
     createModalFooter(this.contentEl, [
       {
