@@ -1,3 +1,5 @@
+import { describeTaskGoalPath } from "@/features/goal/GoalPath"
+import { goalFolderForUi } from "@/features/goal/GoalLinks"
 import { ProjectInstructionsProvider } from "@/features/project/instructions/ProjectInstructionsProvider"
 import { App, Notice } from 'obsidian'
 import type { TFile } from "obsidian"
@@ -162,6 +164,11 @@ interface AiTaskControlsInitialValue {
    * name, or null when none are sent. Undefined (a new task) shows nothing.
    */
   projectInstructions?: { projectName: string } | null
+  /**
+   * LEV-425: the goal names handed to the AI, top-down; null when the task
+   * has no goal. Undefined (goals off, or a new task) shows nothing.
+   */
+  goalPath?: string[] | null
 }
 
 /** Opening the edit modal to change a task's type (#182): what it is now. */
@@ -240,6 +247,19 @@ export default class TaskCreationController {
     } catch (error) {
       console.error("[TaskCreationController] Failed to load the task for a type change", error)
       new Notice(this.host.tv("changeType.failed", "Could not change the task type."))
+    }
+  }
+
+  /** The goal path the task's runs carry (LEV-425); undefined while goals are off. */
+  private describeGoalPath(file: TFile): string[] | null | undefined {
+    try {
+      const folder = goalFolderForUi(this.host.plugin.settings)
+      if (!folder) return undefined
+      const app = this.host.plugin.app
+      return describeTaskGoalPath(app, file.path, app.metadataCache.getFileCache(file)?.frontmatter, folder)
+    } catch (error) {
+      console.warn("[TaskCreationController] Could not look up the goal path", error)
+      return undefined
     }
   }
 
@@ -371,6 +391,7 @@ export default class TaskCreationController {
           lockTaskType: !typeChange,
           initialType: typeChange?.currentType ?? "ai",
           projectInstructions: this.describeProjectInstructions(editTarget.file),
+          goalPath: this.describeGoalPath(editTarget.file),
         }
         : undefined,
     )
@@ -993,6 +1014,31 @@ export default class TaskCreationController {
             "None. This task's project has no AI instructions.",
           )
       instructionsField.appendChild(status)
+    }
+
+    if (initialValue?.goalPath !== undefined) {
+      // LEV-425: the goals whose purpose and success line open every run.
+      const goalField = buildField(this.host.tv("aiTask.goalPathLabel", "Goal path"))
+      const status = doc.win.createDiv()
+      status.className = "ai-task-goal-path-status"
+      const goalPath = initialValue.goalPath
+      status.textContent = goalPath
+        ? this.host.tv(
+            "aiTask.goalPathSent",
+            "{path}. Each goal's purpose and success line are sent first, at the start of every run.",
+            { path: goalPath.join(" › ") },
+          )
+        : this.host.tv("aiTask.goalPathNone", "None. This task has no goal.")
+      goalField.appendChild(status)
+      if (goalPath) {
+        const disclosure = doc.win.createDiv()
+        disclosure.className = "ai-task-field-description"
+        disclosure.textContent = this.host.tv(
+          "aiTask.goalPathDisclosure",
+          "The goals' purpose and success line are sent to the selected CLI at run time; don't include secrets.",
+        )
+        goalField.appendChild(disclosure)
+      }
     }
 
     let recipeSelect: HTMLSelectElement | null = null
