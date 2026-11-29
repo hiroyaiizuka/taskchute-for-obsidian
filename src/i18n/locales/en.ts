@@ -1088,7 +1088,7 @@ export const en = {
       nameLabel: "Recipe name",
       namePlaceholder: "A name that makes the task easy to start",
       goalLabel: "Definition of done",
-      goalDescription: "Describe what must be true before this task is complete.",
+      goalDescription: "Describe what must be true before this task is complete. This is not a goal's success line (why and how far): it is when this one task is done.",
       goalPlaceholder: "For example, the review is approved and the published URL is shared",
       stepsLabel: "Steps",
       stepsDescription: "Put the procedure in execution order. Check items while working.",

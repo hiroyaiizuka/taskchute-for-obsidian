@@ -15,6 +15,21 @@ export interface RecipeDelegationPayload {
   constraints: string[]
 }
 
+/**
+ * LEV-430: the goal the task is for, added to the contract at run time. It
+ * is not part of the recipe (whose `goal` is the definition of done) and
+ * never enters the snapshot or its content hash, so existing recipes and
+ * their audit hashes stay exactly as they were.
+ */
+export interface RecipeDelegationObjective {
+  /** The goal note's name. */
+  name: string
+  purpose: string
+  successLine: string
+  /** Absolute path of the goal note. */
+  note?: string
+}
+
 export interface RecipeContextSnapshot {
   recipePath: string
   recipeVersion: RecipeSchemaVersion
@@ -34,6 +49,11 @@ const CONTRACT_PREAMBLE = [
   '',
 ].join('\n')
 
+/** Added to the preamble only when the task has a goal (LEV-430). */
+const OBJECTIVE_RULE =
+  "6. The objective is the goal this task serves (not the recipe's definition of done). End your final report with how far this work moved toward the objective's success line.\n"
+
+
 function pickFence(content: string): string {
   let longestRun = 0
   for (const match of content.matchAll(/`+/gu)) {
@@ -49,12 +69,17 @@ function pickFence(content: string): string {
 export function buildRecipeDelegationPrompt(
   taskRequest: string,
   snapshot: RecipeContextSnapshot | null,
+  objective: RecipeDelegationObjective | null = null,
 ): string {
   if (!snapshot) return taskRequest
 
-  const json = JSON.stringify(snapshot.payload, null, 2)
+  const payload = objective ? { ...snapshot.payload, objective } : snapshot.payload
+  const json = JSON.stringify(payload, null, 2)
   const fence = pickFence(json)
-  const contract = `${CONTRACT_PREAMBLE}${fence}json\n${json}\n${fence}`
+  const preamble = objective
+    ? `${CONTRACT_PREAMBLE}${OBJECTIVE_RULE}`
+    : CONTRACT_PREAMBLE
+  const contract = `${preamble}${fence}json\n${json}\n${fence}`
   return taskRequest.length > 0 ? `${taskRequest}\n\n${contract}` : contract
 }
 

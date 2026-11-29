@@ -958,18 +958,32 @@ export class AiTaskManager {
       ? await this.deps.goalPathProvider.getGoalPath(file, cache?.frontmatter)
       : null
     this.throwIfDisposed()
+    const ownGoal = goalPath?.entries[goalPath.entries.length - 1] ?? null
     const { prompt, context } = composeAiTaskInitialPromptWithContext({
       goalPath: goalPath?.entries.map((entry) => ({
         ...entry,
         notePath: this.toAbsoluteVaultPath(entry.notePath),
       })) ?? null,
+      // With a recipe, the contract's objective asks for the report (LEV-430).
+      askForProgress: recipeSnapshot === null,
       projectInstructions: projectInstructions
         ? {
             ...projectInstructions,
             notePath: this.toAbsoluteVaultPath(projectInstructions.notePath),
           }
         : null,
-      taskPrompt: buildRecipeDelegationPrompt(extractedPrompt ?? '', recipeSnapshot),
+      taskPrompt: buildRecipeDelegationPrompt(
+        extractedPrompt ?? '',
+        recipeSnapshot,
+        ownGoal
+          ? {
+              name: ownGoal.name,
+              purpose: ownGoal.purpose,
+              successLine: ownGoal.successLine,
+              note: this.toAbsoluteVaultPath(ownGoal.notePath),
+            }
+          : null,
+      ),
     })
     const promptContext =
       context.chars > 0
