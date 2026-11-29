@@ -171,4 +171,14 @@ describe('AiTaskManager project instructions', () => {
     expect(record.promptGoalNotes).toBeUndefined()
     expect(record.promptContextChars).toBeUndefined()
   })
+
+  test('LEV-430: without a recipe, the goal path asks for the progress report', async () => {
+    const goalPath = {
+      entries: [{ name: 'Launch', purpose: 'Open', successLine: 'Live by 12/23', notePath: 'Goals/Launch.md' }],
+    }
+    const { manager } = createManager('claude', null, goalPath)
+    const prepared = await manager.prepareRun(taskFile(), { mode: 'headless' })
+    expect(prepared.prompt).toContain('how far this work moved toward the success line of "Launch"')
+    expect(prepared.prompt).not.toContain('# TaskChute execution contract')
+  })
 })
