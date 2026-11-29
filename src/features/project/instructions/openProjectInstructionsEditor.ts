@@ -4,6 +4,7 @@ import type { TaskChutePluginLike } from '@/types'
 import { resolveTaskProjectFile } from './ProjectInstructionsProvider'
 import { ProjectInstructionsStore } from './ProjectInstructionsStore'
 import { ProjectEditModal } from './ui/ProjectEditModal'
+import { projectGoalFieldOptions, saveProjectGoal } from './projectGoalField'
 
 type EditorPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings'>
 
@@ -38,9 +39,10 @@ export function projectDisplayName(plugin: EditorPlugin, file: TFile): string {
 }
 
 /**
- * Opens the "AI instructions" dialog for a project. The project board's
- * pencil and the "Edit project AI instructions" command both come here, so
- * the dialog is the same wherever it is opened from.
+ * Opens a project's "Edit" dialog: its AI instructions (LEV-419) and, while
+ * goals are on, its goal (LEV-421). The project board's pencil and the
+ * "Edit project AI instructions" command both come here, so the dialog is
+ * the same wherever it is opened from.
  */
 export async function openProjectInstructionsEditor(
   plugin: EditorPlugin,
@@ -60,15 +62,17 @@ export async function openProjectInstructionsEditor(
     mode: 'edit',
     projectName: options.projectName ?? projectDisplayName(plugin, projectFile),
     instructions,
-    onSubmit: async ({ instructions: next }) => {
+    ...projectGoalFieldOptions(app, plugin.settings, projectFile),
+    onSubmit: async ({ instructions: next, goalPath }) => {
       try {
         await store.save(projectFile, next)
+        await saveProjectGoal(app, plugin.settings, projectFile, goalPath)
       } catch (error) {
         console.error('[ProjectInstructions] Failed to save project instructions', error)
         new Notice(t('projectInstructions.saveFailed', 'Could not save the AI instructions.'))
         throw error
       }
-      new Notice(t('projectInstructions.saved', 'Saved the AI instructions.'), 1500)
+      new Notice(t('projectInstructions.saved', 'Saved.'), 1500)
       options.onSaved?.()
     },
   }).openWithFocus()

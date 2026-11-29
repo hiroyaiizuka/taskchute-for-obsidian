@@ -100,6 +100,7 @@ import { createTaskActionRunner, findTaskFileByTaskId } from "@/features/task-ac
 import type { TaskActionRunner } from "@/features/task-actions/TaskActionRunner"
 import { readTaskActions } from "@/features/task-actions/TaskActionsConfig"
 import { TaskActionsModal } from "@/features/task-actions/ui/TaskActionsModal"
+import { TaskGoalController } from "@/features/goal/ui/TaskGoalController"
 import { readObsidianTaskLinkConfig } from "@/features/ai-task/services/ObsidianTaskLinkConfig"
 import { collectAiTaskWorkingDirectoryCandidates } from "@/features/ai-task/services/AiTaskWorkingDirectoryCandidates"
 import { matchesAiTaskBoardView } from "@/features/ai-task/services/BoardViewFilter"
@@ -202,6 +203,7 @@ export class TaskChuteView
   private readonly aiTaskObsidianLinkCoordinator: AiTaskObsidianLinkCoordinator
   private readonly aiTaskLinkSync: AiTaskLinkSync
   private readonly taskActionRunner: TaskActionRunner
+  private readonly taskGoalController: TaskGoalController
   public readonly recipeService: RecipeService
   private readonly recipeRunPopover: RecipeRunPopover
   public sectionConfig: SectionConfigService
@@ -573,6 +575,11 @@ export class TaskChuteView
       updateRunningComment: (_inst, comment, text, redraw) =>
         this.commentsController?.updateRunningComment(comment, text, redraw),
     })
+    this.taskGoalController = new TaskGoalController(
+      this.app,
+      () => this.plugin.settings,
+      () => this.renderTaskList(),
+    )
     this.taskSettingsTooltipController = new TaskSettingsTooltipController({
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       resetTaskToIdle: (inst) => this.resetTaskToIdle(inst),
@@ -599,6 +606,9 @@ export class TaskChuteView
       },
       isAiTaskFeatureEnabled: () => this.isAiTaskFeatureEnabled(),
       showTaskActionsModal: (inst) => this.showTaskActionsModal(inst),
+      isGoalFeatureAvailable: () => this.taskGoalController.isAvailable(),
+      describeTaskGoal: (inst) => this.taskGoalController.describe(inst),
+      showGoalPicker: (inst) => this.taskGoalController.showPicker(inst),
     })
     this.taskHeaderController = new TaskHeaderController({
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
@@ -785,6 +795,7 @@ export class TaskChuteView
       renderRowComments: (inst) => view.commentsController?.renderPanel(inst) ?? null,
       resolveTaskTitleById: (taskId) => view.resolveTaskTitleById(taskId),
       showTaskActions: (inst) => view.showTaskActionsModal(inst),
+      describeTaskGoal: (inst) => view.taskGoalController.describe(inst),
     }
   }
 
@@ -4427,6 +4438,12 @@ export class TaskChuteView
   async onSectionSettingsChanged(): Promise<void> {
     this.sectionConfig.updateBoundaries(this.plugin.settings.customSections)
     await this.reloadTasksAndRestore({ runBoundaryCheck: true })
+  }
+
+  /** LEV-420/421: goal entry points come and go with the setting. */
+  public onGoalFeatureSettingsChanged(): void {
+    this.navigationController.refreshNavigationItems()
+    this.renderTaskList()
   }
 
   public onRecipeFeatureSettingsChanged(): void {
