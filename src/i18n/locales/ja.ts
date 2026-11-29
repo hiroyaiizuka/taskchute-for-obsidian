@@ -562,6 +562,9 @@ export const ja = {
       noteNotFound: "プロジェクトノートが見つかりません: {path}",
     },
     changeType: {
+      menuItemPro: "🔁 タスクの種類を変更（Pro）",
+      proTitle: "AI タスクにする",
+      proMessage: "タスクを AI タスク（AI エージェントが代わりに実行するタスク）にするには、TaskChute Plus Pro が必要です。",
       menuItem: "🔁 種別を変更",
       menuItemTitle: "人間のタスクと AI タスクを切り替えます",
       runningTitle: "種別を変えるには、タスクを止めてください",
@@ -612,6 +615,8 @@ export const ja = {
       saved: "コメントを保存しました",
     },
     addTask: {
+      typeAiPro: "AI タスク",
+      aiProMessage: "AI タスク（AI エージェントが代わりに実行するタスク）を使うには、TaskChute Plus Pro が必要です。",
       title: "新しいタスクを追加",
       nameLabel: "タスク名:",
       namePlaceholder: "タスク名を入力",
@@ -1245,8 +1250,17 @@ export const ja = {
     cardHas: "AI への指示あり。押すと編集できます",
     cardNone: "AI への指示を書く",
   },
+  // LEV-432: AI の入口に出す「Pro へのアップグレードが必要です」。
+  proUpgrade: {
+    title: "Pro へのアップグレードが必要です",
+    message: "この AI 機能を使うには、TaskChute Plus Pro が必要です。",
+    learnMore: "Pro について見る",
+    enterLicense: "ライセンスコードを入力",
+    dismiss: "閉じる",
+  },
   // LEV-338: タスクを開始したときに動くもの。
   taskActions: {
+    proUpgrade: "アクションで AI タスクを起動するには、TaskChute Plus Pro へのアップグレードが必要です。",
     heading: "⚡ アクション",
     add: "＋ アクションを追加",
     empty: "アクションはまだありません。",

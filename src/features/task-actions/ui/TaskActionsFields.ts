@@ -5,6 +5,7 @@ import { resolveTaskDisplayTitle } from '@/utils/taskDisplayTitle'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import type { AiTaskAvailability } from '@/features/ai-task/availability'
+import { renderProUpgradePrompt } from '@/features/license/ui/ProUpgradePrompt'
 import {
   isOpenableTaskActionUrl,
   readTaskActions,
@@ -27,6 +28,11 @@ export interface TaskActionsFieldsOptions {
   startWithEmptyRow?: boolean
   /** "⚡ Actions" above the list; the task menu's modal has it as its title. */
   showHeading?: boolean
+  /**
+   * LEV-432: without a license (on desktop), a closable note says that
+   * starting an AI task needs Pro.
+   */
+  proUpgrade?: { app: App; pluginId: string } | null
 }
 
 export interface TaskActionsFieldsController {
@@ -88,6 +94,16 @@ export function createTaskActionsFields(
     root.createDiv({
       cls: 'task-actions-heading',
       text: t('taskActions.heading', '⚡ Actions'),
+    })
+  }
+  if (options.proUpgrade) {
+    renderProUpgradePrompt(root, {
+      ...options.proUpgrade,
+      message: t(
+        'taskActions.proUpgrade',
+        'To start an AI task from an action, upgrade to TaskChute Plus Pro.',
+      ),
+      dismissKey: 'task-actions',
     })
   }
   const list = root.createDiv({ cls: 'task-actions-list' })
