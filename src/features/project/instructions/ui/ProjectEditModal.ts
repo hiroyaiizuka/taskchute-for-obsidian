@@ -9,8 +9,14 @@ export interface ProjectEditModalOptions {
   /** The project's name, shown in the title when editing. */
   projectName?: string
   instructions?: string
+  /**
+   * LEV-421: the goals the project may link to, shown only while goals are
+   * on. Undefined hides the field.
+   */
+  goals?: ReadonlyArray<{ path: string; name: string }>
+  currentGoalPath?: string | null
   /** Rejects to keep the dialog open (the error is reported by the caller). */
-  onSubmit: (value: { title: string; instructions: string }) => Promise<void>
+  onSubmit: (value: { title: string; instructions: string; goalPath: string | null }) => Promise<void>
 }
 
 /**
@@ -22,6 +28,7 @@ export interface ProjectEditModalOptions {
 export class ProjectEditModal extends Modal {
   private titleInput: HTMLInputElement | null = null
   private instructionsInput: HTMLTextAreaElement | null = null
+  private goalSelect: HTMLSelectElement | null = null
   private saving = false
 
   constructor(private readonly options: ProjectEditModalOptions) {
@@ -58,6 +65,21 @@ export class ProjectEditModal extends Modal {
         type: 'text',
         attr: { placeholder: t('projectCreate.titlePlaceholder', 'e.g., Launch marketing site') },
       })
+    }
+
+    if (this.options.goals) {
+      const goalGroup = form.createDiv({ cls: 'form-group project-goal-field' })
+      goalGroup.createEl('label', { cls: 'form-label', text: t('goals.projectGoalLabel', 'Goal') })
+      goalGroup.createDiv({
+        cls: 'project-instructions-description',
+        text: t('goals.projectGoalDesc', "The project's tasks take this goal unless they have one of their own."),
+      })
+      this.goalSelect = goalGroup.createEl('select', { cls: 'dropdown project-goal-select' })
+      this.goalSelect.createEl('option', { value: '', text: t('goals.noGoal', 'No goal') })
+      for (const goal of this.options.goals) {
+        this.goalSelect.createEl('option', { value: goal.path, text: goal.name })
+      }
+      this.goalSelect.value = this.options.currentGoalPath ?? ''
     }
 
     const group = form.createDiv({ cls: 'form-group project-instructions-field' })
@@ -102,6 +124,7 @@ export class ProjectEditModal extends Modal {
   onClose(): void {
     this.titleInput = null
     this.instructionsInput = null
+    this.goalSelect = null
     this.contentEl.empty()
   }
 
@@ -118,6 +141,7 @@ export class ProjectEditModal extends Modal {
       await this.options.onSubmit({
         title,
         instructions: this.instructionsInput?.value ?? '',
+        goalPath: this.goalSelect ? this.goalSelect.value || null : null,
       })
       this.close()
     } catch {
