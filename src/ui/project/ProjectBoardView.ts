@@ -12,6 +12,8 @@ import { t, type TranslationKey, type Variables } from '@/i18n'
 import { ProjectEditModal } from '@/features/project/instructions/ui/ProjectEditModal'
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { ProjectInstructionsStore } from '@/features/project/instructions/ProjectInstructionsStore'
+import { projectGoalFieldOptions, saveProjectGoal } from '@/features/project/instructions/projectGoalField'
+import { goalFolderForUi } from '@/features/goal/GoalLinks'
 
 function formatDateStamp(date: Date = new Date()): string {
   const year = date.getFullYear()
@@ -239,7 +241,11 @@ export class ProjectBoardView extends ItemView {
         const menu = new Menu()
         menu.addItem((menuItem) =>
           menuItem
-            .setTitle(t('projectInstructions.editMenu', 'Edit AI instructions'))
+            .setTitle(
+              goalFolderForUi(this.plugin.settings)
+                ? t('projectInstructions.editMenuWithGoal', 'Edit goal and AI instructions')
+                : t('projectInstructions.editMenu', 'Edit AI instructions'),
+            )
             .setIcon('pencil')
             .onClick(() => {
               void this.handleEditProject(item)
@@ -319,7 +325,8 @@ export class ProjectBoardView extends ItemView {
     new ProjectEditModal({
       app: this.app,
       mode: 'create',
-      onSubmit: async ({ title, instructions }) => {
+      ...projectGoalFieldOptions(this.app, this.plugin.settings, null),
+      onSubmit: async ({ title, instructions, goalPath }) => {
         let createdItem: ProjectBoardItem
         try {
           createdItem = await this.boardService.createProject({ title, status })
@@ -327,6 +334,7 @@ export class ProjectBoardView extends ItemView {
             await this.instructionsStore.save(createdItem.file, instructions)
             this.renderWhenIndexed(createdItem.path)
           }
+          if (goalPath) await saveProjectGoal(this.app, this.plugin.settings, createdItem.file, goalPath)
         } catch (error) {
           console.error('[ProjectBoard] Failed to create project', error)
           new Notice(this.translate('projectCreate.error', 'Failed to create project'))
@@ -363,7 +371,9 @@ export class ProjectBoardView extends ItemView {
     const timer = window.setTimeout(finish, 3000)
   }
 
-  /** The project's "Edit" dialog: its AI instructions (LEV-419). */
+  /** LEV-421: the goal field of the project dialog, while goals are on. */
+  /** Links the project to the goal at `goalPath`; null removes the link. */
+  /** The project's "Edit" dialog: its AI instructions (LEV-419) and goal (LEV-421). */
   private async handleEditProject(item: ProjectBoardItem): Promise<void> {
     const file = item.file ?? this.app.vault.getAbstractFileByPath(item.path)
     if (!(file instanceof TFile)) return

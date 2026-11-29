@@ -9842,7 +9842,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   align-self: flex-start;
 }
 
-.task-actions-badge {
+.task-actions-badge,
+.task-goal-badge {
   display: inline-flex;
   align-items: center;
   padding-left: 5px;
@@ -9960,4 +9961,13 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   resize: vertical;
   font-family: var(--font-text);
   line-height: 1.5;
+}
+
+/* LEV-421: an inherited goal is shown fainter than a task's own. */
+.task-goal-badge.is-inherited {
+  opacity: 0.55;
+}
+
+.project-goal-select {
+  width: 100%;
 }
