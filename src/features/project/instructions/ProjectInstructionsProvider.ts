@@ -1,4 +1,5 @@
 import { TFile, normalizePath, type App } from 'obsidian'
+import { readWikilinkPath } from '@/utils/wikilink'
 import { ProjectInstructionsStore } from './ProjectInstructionsStore'
 
 type ProviderApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
@@ -19,10 +20,7 @@ export function resolveTaskProjectFile(
     const found = app.vault.getAbstractFileByPath(normalizePath(explicit.trim()))
     if (found instanceof TFile) return found
   }
-  const raw = frontmatter['project']
-  if (typeof raw !== 'string') return null
-  const inner = /^\[\[(.*)\]\]$/.exec(raw.trim())?.[1] ?? raw.trim()
-  const linkpath = inner.split('|')[0].split('#')[0].trim()
+  const linkpath = readWikilinkPath(frontmatter['project'])
   if (!linkpath) return null
   const dest = app.metadataCache.getFirstLinkpathDest(linkpath, taskPath)
   return dest instanceof TFile ? dest : null

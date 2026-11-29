@@ -8,6 +8,8 @@ export const DEFAULT_SETTINGS: TaskChuteSettings = {
   projectTitlePrefix: 'Project - ',
   projectTemplatePath: null,
   projectBoardView: 'board',
+  goalFeatureEnabled: false,
+  goalsFolder: null,
 
   useOrderBasedSort: true,
   slotKeys: {},

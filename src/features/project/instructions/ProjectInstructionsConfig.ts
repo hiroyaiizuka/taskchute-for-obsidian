@@ -11,6 +11,8 @@
  * - When the wanted name is taken by another note, " 2", " 3", … is added.
  */
 
+import { readWikilinkPath } from '@/utils/wikilink'
+
 export const PROJECT_INSTRUCTIONS_LINK_KEY = 'ai_instructions'
 export const TASKCHUTE_KIND_KEY = 'taskchute_kind'
 export const PROJECT_INSTRUCTIONS_KIND = 'project-instructions'
@@ -29,12 +31,7 @@ export function isProjectInstructionsFrontmatter(
 export function readProjectInstructionsLink(
   frontmatter: Record<string, unknown> | null | undefined,
 ): string | null {
-  const raw = frontmatter?.[PROJECT_INSTRUCTIONS_LINK_KEY]
-  if (typeof raw !== 'string') return null
-  const trimmed = raw.trim()
-  const inner = /^\[\[(.*)\]\]$/.exec(trimmed)?.[1] ?? trimmed
-  const linkpath = inner.split('|')[0].split('#')[0].trim()
-  return linkpath.length > 0 ? linkpath : null
+  return readWikilinkPath(frontmatter?.[PROJECT_INSTRUCTIONS_LINK_KEY])
 }
 
 /** The base name (no extension) the instructions note of `projectBasename` wants. */
