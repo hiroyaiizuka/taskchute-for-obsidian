@@ -273,12 +273,13 @@ describe('ProjectBoardView', () => {
     expect(addButton).not.toBeNull()
     addButton.click()
 
+    // The create dialog asks for the name and, optionally, AI instructions (LEV-419).
     const overlay = document.querySelector('.modal-container') as HTMLElement
-    const form = overlay.querySelector('form') as HTMLFormElement
-    const input = overlay.querySelector('input') as HTMLInputElement
+    const input = overlay.querySelector('.project-edit-title') as HTMLInputElement
     input.value = 'New project'
+    expect(overlay.querySelector('.project-instructions-input')).not.toBeNull()
 
-    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    ;(overlay.querySelector('.modal-button-container .create') as HTMLButtonElement).click()
 
     await flushMicrotasks()
 
@@ -294,7 +295,7 @@ describe('ProjectBoardView', () => {
       '.project-board-column[data-status="todo"] .project-board-card',
     )
     expect(inProgressCards.length).toBe(1)
-    expect(inProgressCards[0].textContent).toBe('New project')
+    expect(inProgressCards[0].querySelector('.project-board-card__title')?.textContent).toBe('New project')
     expect(todoCards.length).toBe(0)
     expect(scheduleMetadataRefresh).toHaveBeenCalledWith(createdItem.path, 'in-progress')
   })

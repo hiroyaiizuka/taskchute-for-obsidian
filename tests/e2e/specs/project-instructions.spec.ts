@@ -1,0 +1,139 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Page } from "@playwright/test"
+import { expect, test } from "../fixtures"
+import {
+  PLUGIN_ID,
+  TASK_FOLDER,
+  enableAiTasks,
+  openTaskChute,
+  rowState,
+  taskRow,
+  todayKey,
+  writeNodeCli,
+} from "../helpers/aiTask"
+
+// LEV-419: a project's AI instructions, written in the project board's edit
+// dialog, open the first prompt of that project's AI tasks.
+
+const PROJECTS = "Projects"
+const PROJECT_PATH = `${PROJECTS}/Site.md`
+const NOTE_PATH = `${PROJECTS}/Site AI instructions.md`
+const TASK_PATH = `${TASK_FOLDER}/Write the page.md`
+const INSTRUCTIONS = "Write in plain words. Never delete files."
+
+async function createNote(page: Page, file: string, lines: string[]): Promise<void> {
+  await page.evaluate(
+    async ([target, data]) => {
+      const vault = window.app.vault as unknown as {
+        getAbstractFileByPath(path: string): unknown
+        createFolder(path: string): Promise<unknown>
+        create(path: string, data: string): Promise<unknown>
+      }
+      const folder = target.slice(0, target.lastIndexOf("/"))
+      if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder).catch(() => undefined)
+      await vault.create(target, data)
+    },
+    [file, lines.join("\n")] as const,
+  )
+  await page.waitForFunction((p) => {
+    const app = window.app as unknown as { metadataCache: { getCache(path: string): { frontmatter?: unknown } | null } }
+    return !!app.metadataCache.getCache(p)?.frontmatter
+  }, file)
+}
+
+/** A stand-in `claude` that saves the arguments it was started with, then finishes. */
+function writeArgvRecordingCli(dir: string, argvFile: string): string {
+  const init = `{"type":"system","subtype":"init","session_id":"e2e","model":"fake"}`
+  const result = `{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"e2e"}`
+  return writeNodeCli(
+    dir,
+    "claude-argv",
+    [
+      `require("node:fs").writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)))`,
+      `console.log(${JSON.stringify(init)})`,
+      `setTimeout(() => { console.log(${JSON.stringify(result)}); process.exit(0) }, 500)`,
+    ].join("\n"),
+  )
+}
+
+async function openProjectBoard(page: Page): Promise<void> {
+  const view = page.locator(".taskchute-view-root")
+  await view.locator(".drawer-toggle").click()
+  await view.locator('.navigation-nav-item[data-section="projects"]').click()
+  await expect(page.locator(".project-board-card", { hasText: "Site" })).toBeVisible()
+}
+
+test("instructions written for a project open the first prompt of its AI tasks", async ({ obsidian }, testInfo) => {
+  const { page, vaultDir } = obsidian
+  const argvFile = testInfo.outputPath("argv.json")
+  await enableAiTasks(page, writeArgvRecordingCli(testInfo.outputPath("bin"), argvFile))
+  await page.evaluate(
+    ([id, folder]) => {
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+      plugin.settings.projectsFolder = folder
+    },
+    [PLUGIN_ID, PROJECTS] as const,
+  )
+  await createNote(page, PROJECT_PATH, ["---", "status: todo", "---", ""])
+  await createNote(page, TASK_PATH, [
+    "---",
+    "tags:",
+    "  - task",
+    `target_date: "${await todayKey(page)}"`,
+    'project: "[[Site]]"',
+    "ai_task: true",
+    "ai_task_host: claude",
+    "---",
+    "",
+    "## Prompt",
+    "",
+    "Write the landing page.",
+    "",
+  ])
+  await openTaskChute(page)
+  await openProjectBoard(page)
+
+  // The card's pencil opens the edit dialog.
+  const card = page.locator(".project-board-card", { hasText: "Site" })
+  await card.locator(".project-board-card__instructions").click()
+  const modal = page.locator(".modal.project-edit-modal")
+  await expect(modal).toBeVisible()
+  await expect(modal.locator(".project-instructions-input")).toBeFocused()
+  await modal.locator(".project-instructions-input").fill(INSTRUCTIONS)
+  await modal.getByRole("button", { name: "Save" }).click()
+  await expect(modal).toHaveCount(0)
+
+  // Saved in the instructions note beside the project, which is not a card.
+  await expect.poll(() => fs.existsSync(path.join(vaultDir, NOTE_PATH))).toBe(true)
+  const note = fs.readFileSync(path.join(vaultDir, NOTE_PATH), "utf8")
+  expect(note).toContain("taskchute_kind: project-instructions")
+  expect(note).toContain(INSTRUCTIONS)
+  expect(fs.readFileSync(path.join(vaultDir, PROJECT_PATH), "utf8")).toContain("ai_instructions: \"[[Site AI instructions]]\"")
+  await expect(page.locator(".project-board-card")).toHaveCount(1)
+  await expect(card.locator(".project-board-card__instructions.has-instructions")).toBeVisible()
+
+  // Edited directly in the note, the dialog shows the new text.
+  await page.evaluate(async (p) => {
+    const vault = window.app.vault as unknown as {
+      getAbstractFileByPath(path: string): unknown
+      process(file: unknown, fn: (data: string) => string): Promise<string>
+    }
+    await vault.process(vault.getAbstractFileByPath(p), (data) => data.replace("Never delete files.", "Never delete files. Ask first."))
+  }, NOTE_PATH)
+  await card.locator(".project-board-card__instructions").click()
+  await expect(modal.locator(".project-instructions-input")).toHaveValue(`${INSTRUCTIONS} Ask first.`)
+  await modal.getByRole("button", { name: "Cancel" }).click()
+
+  // Starting the project's AI task sends the instructions first.
+  await openTaskChute(page)
+  const row = taskRow(page, TASK_PATH)
+  await row.locator(".play-stop-button").click()
+  await expect.poll(() => fs.existsSync(argvFile), { timeout: 15_000 }).toBe(true)
+  const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
+  const prompt = argv[argv.length - 1]
+  expect(prompt.startsWith("# Project instructions")).toBe(true)
+  expect(prompt).toContain(`${INSTRUCTIONS} Ask first.`)
+  expect(prompt.indexOf("Ask first.")).toBeLessThan(prompt.indexOf("Write the landing page."))
+  expect(await rowState(row)).toBe("running")
+})

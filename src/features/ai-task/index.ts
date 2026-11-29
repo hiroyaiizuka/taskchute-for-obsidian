@@ -8,6 +8,7 @@
  * completely inert.
  */
 
+import { ProjectInstructionsProvider } from '@/features/project/instructions/ProjectInstructionsProvider'
 import type { App } from 'obsidian'
 import type { PathManagerLike, PluginLogFn, TaskChutePluginLike, TaskChuteSettings } from '@/types'
 import { evaluateAiTaskAvailability } from './availability'
@@ -288,6 +289,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
           }),
     },
     workspaceFiles: new WorkspaceFileService(gateway),
+    projectInstructionsProvider: new ProjectInstructionsProvider(plugin.app),
     recipeContextProvider: new RecipeContextProvider({
       isFeatureEnabled: () => plugin.settings.recipeFeatureEnabled === true,
       getRecipeFolderPath: () => recipeService.getRecipeFolderPath(),
