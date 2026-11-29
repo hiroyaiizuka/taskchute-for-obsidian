@@ -9775,3 +9775,76 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   resize: vertical;
 }
 
+
+/* LEV-338: task actions (⚡) — the editor shared by the task menu and the
+   routine settings, and the row badge. */
+.task-actions-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.routine-form .task-actions-fields {
+  margin-top: 8px;
+  padding-top: 18px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.task-actions-heading {
+  color: var(--text-normal);
+  font-size: 1.05em;
+  font-weight: 600;
+}
+
+.task-actions-description,
+.task-actions-empty,
+.task-actions-note {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.task-actions-note.is-hidden {
+  display: none;
+}
+
+.task-actions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.task-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.task-actions-type {
+  flex: 0 0 auto;
+}
+
+.task-actions-url,
+.task-actions-ai-task {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.task-actions-row-controls {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.task-actions-add {
+  align-self: flex-start;
+}
+
+.task-actions-badge {
+  display: inline-flex;
+  align-items: center;
+  padding-left: 5px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: help;
+}

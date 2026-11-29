@@ -440,6 +440,7 @@ async function createNonRoutineTask(
   file: TFile,
   metadata: TaskFrontmatterWithLegacy | undefined,
   dateKey: string,
+  options: { candidateOnly?: boolean } = {},
 ): Promise<void> {
   const isRoutineTask = metadata?.isRoutine === true
   const projectInfo = resolveProjectInfo(context, metadata)
@@ -467,7 +468,7 @@ async function createNonRoutineTask(
     taskId,
   }
 
-  context.tasks.push(taskData)
+  if (!options.candidateOnly) context.tasks.push(taskData)
 
   let rawStoredSlot: string | undefined
   if (isRoutineTask) {
@@ -536,8 +537,36 @@ async function createNonRoutineTask(
   }
 
   if (isVisibleInstance(context, instance.instanceId, file.path, dateKey, taskData.taskId)) {
-    context.taskInstances.push(instance)
+    if (options.candidateOnly) {
+      context.linkedAiTaskCandidates?.push(instance)
+    } else {
+      context.taskInstances.push(instance)
+    }
   }
+}
+
+/**
+ * Loads one task note as a hidden candidate for `dateKey` (LEV-338): the
+ * instance it would have on that date, kept in `linkedAiTaskCandidates`
+ * instead of the visible list. Resolves null when the note is not a task, is
+ * a disabled routine, or is deleted/hidden on that date.
+ */
+export async function loadTaskCandidateForDate(
+  context: TaskLoaderHost,
+  file: TFile,
+  dateKey: string,
+): Promise<TaskInstance | null> {
+  const frontmatter = getFrontmatter(context, file)
+  if (!frontmatter) return null
+  context.linkedAiTaskCandidates ??= []
+  const candidates = context.linkedAiTaskCandidates
+  const before = candidates.length
+  if (frontmatter.isRoutine === true) {
+    await createRoutineTask(context, file, frontmatter, dateKey, { candidateOnly: true })
+  } else {
+    await createNonRoutineTask(context, file, frontmatter, dateKey, { candidateOnly: true })
+  }
+  return candidates.length > before ? candidates[candidates.length - 1] : null
 }
 
 function normalizeRoutineWeeks(metadata: TaskFrontmatterWithLegacy): RoutineWeek[] | undefined {

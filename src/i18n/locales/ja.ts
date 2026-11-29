@@ -412,6 +412,7 @@ export const ja = {
       weekLabelJoiner: "・",
     },
     buttons: {
+      taskActions: "⚡ アクション",
       start: "スタート",
       stop: "ストップ",
       remeasureCompleted: "完了タスクを再計測",
@@ -664,6 +665,7 @@ export const ja = {
       aiCwdReset: "デフォルトに戻す",
     },
     forms: {
+      taskActionsDescription: "このタスクを開始したときに起きることを決める",
       taskSettings: "タスク設定",
       routineType: "ルーチンタイプ:",
       routineDaily: "日ごと",
@@ -1119,6 +1121,51 @@ export const ja = {
       notices: {
         loadFailed: "レシピを読み込めませんでした",
       },
+    },
+  },
+  // LEV-338: タスクを開始したときに動くもの。
+  taskActions: {
+    heading: "⚡ アクション",
+    description: "このタスクを開始したとき、上から順に実行します。",
+    add: "＋ アクションを追加",
+    empty: "アクションはまだありません。",
+    type: "アクションの種類",
+    types: {
+      openUrl: "URL を開く",
+      runAiTask: "AI タスクを起動",
+      runAiTaskUnavailable: "AI タスクを起動（使えません）",
+    },
+    url: "URL",
+    urlPlaceholder: "リンクを貼り付ける（https://… / zoommtg://… など）",
+    aiTask: "AI タスク",
+    chooseAiTask: "AI タスクを選ぶ",
+    missingAiTask: "見つからない AI タスク",
+    moveUp: "上へ",
+    moveDown: "下へ",
+    remove: "削除",
+    errors: {
+      urlRequired: "URL を入力してください。",
+      urlInvalid: "この URL は開けません。https:// のように、先頭にスキームを書いてください。",
+      aiTaskRequired: "AI タスクを選んでください。",
+    },
+    unavailable: {
+      desktopOnly: "AI タスクの起動はデスクトップのみです。",
+      pro: "AI タスクの起動には Pro へのアップグレードが必要です。",
+      disabled: "AI タスクを起動するには、設定で AI タスクをオンにしてください。",
+    },
+    modalTitle: "「{name}」のアクション",
+    cancel: "キャンセル",
+    save: "保存",
+    badgeTitle: "開始したときのアクション:",
+    describe: {
+      openUrl: "{url} を開く",
+      runAiTask: "AI タスク「{name}」を起動",
+    },
+    notices: {
+      openUrlFailed: "{url} を開けませんでした",
+      aiTaskNotFound: "アクションの AI タスクが見つかりませんでした。",
+      aiTaskFailed: "AI タスクを起動できませんでした。",
+      saveFailed: "アクションを保存できませんでした。",
     },
   },
   // Shared by every entry point that renders createObsidianTaskLinkFields.

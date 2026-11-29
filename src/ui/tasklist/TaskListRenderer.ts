@@ -1,4 +1,5 @@
 import { Platform } from 'obsidian'
+import { renderTaskActionsBadge } from '@/features/task-actions/ui/TaskActionsBadge'
 import { TaskInstance } from '@/types'
 import TaskItemActionController from './TaskItemActionController'
 import TaskRowController from './TaskRowController'
@@ -69,6 +70,8 @@ export type TaskListRendererHost = {
   getRunningComments?: (inst: TaskInstance) => { count: number; open: boolean } | null
   toggleRunningComments?: (inst: TaskInstance) => void
   renderRowComments?: (inst: TaskInstance) => HTMLElement | null
+  /** Names the task with this taskId, for the ⚡ tooltip (LEV-338). */
+  resolveTaskTitleById?: (taskId: string) => string | undefined
 }
 
 export default class TaskListRenderer {
@@ -327,6 +330,9 @@ export default class TaskListRenderer {
     const main = taskItem.createDiv({ cls: 'task-item__main' })
     const taskNameContainer = this.rowController.renderTaskName(main, inst)
     this.aiTaskRowRenderer?.render(taskNameContainer, inst)
+    renderTaskActionsBadge(taskNameContainer, inst.task.frontmatter, (taskId) =>
+      this.host.resolveTaskTitleById?.(taskId),
+    )
     this.actions.renderProject(main, inst)
     this.rowController.renderTimeRangeDisplay(main, inst)
     this.rowController.renderDurationDisplay(main, inst)

@@ -23,6 +23,12 @@ import {
   createObsidianTaskLinkFields,
   type ObsidianTaskLinkFieldsController,
 } from "@/features/ai-task/ui/ObsidianTaskLinkFields"
+import { evaluateAiTaskAvailability } from "@/features/ai-task/availability"
+import { applyTaskActionsToFrontmatter } from "@/features/task-actions/TaskActionsConfig"
+import {
+  createTaskActionsFields,
+  type TaskActionsFieldsController,
+} from "@/features/task-actions/ui/TaskActionsFields"
 
 interface TaskChuteViewLike {
   reloadTasksAndRestore?(options?: { runBoundaryCheck?: boolean }): unknown
@@ -55,6 +61,7 @@ export default class RoutineEditModal extends Modal {
   private monthdayOutsideClickHandler: ((event: MouseEvent) => void) | null = null
   private monthdayOutsideClickDocument: Document | null = null
   private obsidianTaskLinkFields: ObsidianTaskLinkFieldsController | null = null
+  private taskActionsFields: TaskActionsFieldsController | null = null
 
   constructor(
     app: App,
@@ -131,6 +138,7 @@ export default class RoutineEditModal extends Modal {
   onClose(): void {
     this.obsidianTaskLinkFields?.destroy()
     this.obsidianTaskLinkFields = null
+    this.taskActionsFields = null
     if (this.monthdayOutsideClickHandler) {
       const listenerDocument = this.monthdayOutsideClickDocument ?? activeDocument
       listenerDocument.removeEventListener(
@@ -403,6 +411,19 @@ export default class RoutineEditModal extends Modal {
       })
     }
 
+    // LEV-338: e.g. a daily stand-up that opens the meeting when it starts.
+    this.taskActionsFields = createTaskActionsFields({
+      parent: form,
+      app: this.app,
+      frontmatter: frontmatter,
+      // Lightweight plugin stand-ins can come without settings.
+      aiAvailability: (this.plugin as Partial<TaskChutePluginLike>).settings
+        ? evaluateAiTaskAvailability(this.plugin)
+        : { available: false, reason: "disabled" },
+      taskFolderPath: this.plugin.pathManager?.getTaskFolderPath?.(),
+      excludePath: this.file.path,
+    })
+
     // Cancel is declared first so the row reads Cancel-then-Save like every
     // other dialog; this one used to build them the other way round.
     let saveButton!: HTMLButtonElement
@@ -429,6 +450,8 @@ export default class RoutineEditModal extends Modal {
         const errors: string[] = []
         const obsidianTaskLinkError = this.obsidianTaskLinkFields?.validate()
         if (obsidianTaskLinkError) errors.push(obsidianTaskLinkError)
+        const taskActionsError = this.taskActionsFields?.validate()
+        if (taskActionsError) errors.push(taskActionsError)
         const routineType = this.normalizeRoutineType(typeSelect.value)
         const interval = Math.max(1, Number(intervalInput.value || 1))
         if (!Number.isFinite(interval) || interval < 1) {
@@ -633,6 +656,12 @@ export default class RoutineEditModal extends Modal {
               fm.obsidian_sync = obsidianTaskLink
             } else {
               delete fm.obsidian_sync
+            }
+            if (this.taskActionsFields) {
+              applyTaskActionsToFrontmatter(
+                fm,
+                this.taskActionsFields.getValue(),
+              )
             }
 
             // Notify only when target_date is truly removed from final frontmatter

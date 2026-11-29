@@ -23,6 +23,8 @@ export interface TaskSettingsTooltipHost {
   /** Human ↔ AI (#182); only offered where the AI Task feature is available. */
   showChangeTaskTypeModal?: (inst: TaskInstance) => void
   isAiTaskFeatureEnabled?: () => boolean
+  /** "⚡ Actions": what runs when the task starts (LEV-338). */
+  showTaskActionsModal?: (inst: TaskInstance) => void
 }
 
 export default class TaskSettingsTooltipController {
@@ -50,6 +52,7 @@ export default class TaskSettingsTooltipController {
     this.appendReset(inst, tooltip)
     this.appendProject(inst, tooltip)
     this.appendRecipe(inst, tooltip)
+    this.appendTaskActions(inst, tooltip)
     this.appendChangeType(inst, tooltip)
     this.appendStartTime(inst, tooltip)
     this.appendReminder(inst, tooltip)
@@ -150,6 +153,22 @@ export default class TaskSettingsTooltipController {
       event.stopPropagation()
       tooltip.remove()
       this.host.showProjectModal!(inst)
+    })
+  }
+
+  private appendTaskActions(inst: TaskInstance, tooltip: HTMLElement): void {
+    if (!this.host.showTaskActionsModal) return
+    const item = tooltip.createDiv({
+      cls: 'tooltip-item task-actions-menu-item',
+      text: this.host.tv('buttons.taskActions', '⚡ Actions'),
+      attr: {
+        title: this.host.tv('forms.taskActionsDescription', 'Choose what happens when this task starts'),
+      },
+    })
+    item.addEventListener('click', (event) => {
+      event.stopPropagation()
+      tooltip.remove()
+      this.host.showTaskActionsModal!(inst)
     })
   }
 

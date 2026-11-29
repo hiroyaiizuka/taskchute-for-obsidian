@@ -418,6 +418,7 @@ export const en = {
       weekLabelJoiner: " / ",
     },
     buttons: {
+      taskActions: "⚡ Actions",
       start: "Start",
       stop: "Stop",
       remeasureCompleted: "Re-measure completed task",
@@ -670,6 +671,7 @@ export const en = {
       aiCwdReset: 'Reset to default',
     },
     forms: {
+      taskActionsDescription: "Choose what happens when this task starts",
       taskSettings: "Task settings",
       routineType: "Routine type:",
       routineDaily: "Daily",
@@ -1123,6 +1125,51 @@ export const en = {
       notices: {
         loadFailed: "Failed to load recipe",
       },
+    },
+  },
+  // LEV-338: what runs when a task starts.
+  taskActions: {
+    heading: "⚡ Actions",
+    description: "Runs from the top when you start this task.",
+    add: "Add action",
+    empty: "No actions yet.",
+    type: "Action type",
+    types: {
+      openUrl: "Open URL",
+      runAiTask: "Start AI task",
+      runAiTaskUnavailable: "Start AI task (unavailable)",
+    },
+    url: "URL",
+    urlPlaceholder: "Paste a link",
+    aiTask: "AI task",
+    chooseAiTask: "Choose an AI task",
+    missingAiTask: "Missing AI task",
+    moveUp: "Move up",
+    moveDown: "Move down",
+    remove: "Remove",
+    errors: {
+      urlRequired: "Enter a URL.",
+      urlInvalid: "This URL cannot be opened. Include the scheme at the start.",
+      aiTaskRequired: "Choose an AI task.",
+    },
+    unavailable: {
+      desktopOnly: "Starting an AI task works on desktop only.",
+      pro: "Starting an AI task requires a TaskChute Plus Pro license.",
+      disabled: "Turn on AI tasks in the settings to start an AI task.",
+    },
+    modalTitle: 'Actions for "{name}"',
+    cancel: "Cancel",
+    save: "Save",
+    badgeTitle: "Actions when started:",
+    describe: {
+      openUrl: "Open {url}",
+      runAiTask: 'Start AI task "{name}"',
+    },
+    notices: {
+      openUrlFailed: "Could not open {url}",
+      aiTaskNotFound: "The AI task for this action was not found.",
+      aiTaskFailed: "Could not start the AI task.",
+      saveFailed: "Could not save the actions.",
     },
   },
   // Shared by every entry point that renders createObsidianTaskLinkFields.
