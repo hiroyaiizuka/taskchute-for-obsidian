@@ -1,3 +1,5 @@
+import { isGoalFeatureEnabled } from '@/features/goal/GoalConfig'
+import { openGoalTree } from '@/features/goal/registerGoalCommands'
 import { App, Notice, WorkspaceLeaf } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import RoutineManagerModal from '@/features/routine/modals/RoutineManagerModal'
@@ -28,7 +30,7 @@ export interface NavigationSectionHost {
   leaf: WorkspaceLeaf
 }
 
-export type NavigationSection = 'routine' | 'recipes' | 'projects' | 'review' | 'log' | 'settings'
+export type NavigationSection = 'routine' | 'goals' | 'recipes' | 'projects' | 'review' | 'log' | 'settings'
 
 interface NavigationCallbacks {
   closeNavigation: () => void
@@ -92,6 +94,16 @@ export default class NavigationSectionController {
   }
 
   async handleNavigationItemClick(section: NavigationSection): Promise<void> {
+    if (section === 'goals') {
+      // LEV-426: only offered while goals are on.
+      if (isGoalFeatureEnabled(this.host.plugin.settings)) {
+        await openGoalTree(this.host.plugin).catch((error: unknown) => {
+          console.error('[Navigation] Failed to open the goal tree:', error)
+        })
+      }
+      this.callbacks.closeNavigation()
+      return
+    }
     if (section === 'projects') {
       if (await this.openProjectBase()) {
         this.callbacks.closeNavigation()
