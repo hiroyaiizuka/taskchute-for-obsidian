@@ -1,3 +1,4 @@
+import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
 import { registerProjectInstructionsSync } from "@/features/project/instructions/registerProjectInstructionsSync"
 import { registerProjectInstructionsCommand } from "@/features/project/instructions/registerProjectInstructionsCommand"
 import 'obsidian'
@@ -201,6 +202,7 @@ export async function bootstrapPlugin(
   registerAiTaskCommands(plugin)
   registerProjectInstructionsSync(plugin)
   registerProjectInstructionsCommand(plugin)
+  registerGoalCommands(plugin)
 
   // Initialize reminder system (always enabled)
   let reminderManager: ReminderSystemManager | undefined
