@@ -432,6 +432,9 @@ export const en = {
       weekLabelJoiner: " / ",
     },
     buttons: {
+      setGoal: "🎯 Set goal",
+      goalSet: "🎯 Goal: {goal}",
+      goalInherited: "🎯 Goal: {goal} (from project)",
       taskActions: "⚡ Actions",
       start: "Start",
       stop: "Stop",
@@ -685,6 +688,7 @@ export const en = {
       aiCwdReset: 'Reset to default',
     },
     forms: {
+      goalDescription: "Choose what this task is for",
       taskActionsDescription: "Choose what happens when this task starts",
       taskSettings: "Task settings",
       routineType: "Routine type:",
@@ -1143,6 +1147,21 @@ export const en = {
   },
   // LEV-420: one note per goal, nested by parent_goal.
   goals: {
+    projectGoalLabel: "Goal",
+    projectGoalDesc: "The project's tasks take this goal unless they have one of their own.",
+    noGoal: "No goal",
+    badge: "Goal: {goal}",
+    badgeInherited: 'Goal: {goal} (from the project "{project}")',
+    picker: {
+      placeholder: 'Find a goal for "{title}"',
+      placeholderInherited: 'Goal for "{title}" (now inherited from the project "{project}": {goal})',
+      empty: 'No goals yet. Create one from the command palette.',
+      move: "Move",
+      choose: "Choose",
+      close: "Close without changes",
+      remove: "Remove goal",
+      removeTask: "Remove this task's own goal",
+    },
     parentLabel: "Parent goal",
     noParent: "None (a top-level goal)",
     create: {
@@ -1167,6 +1186,7 @@ export const en = {
       created: 'Created the goal "{name}".',
       createFailed: "Could not create the goal.",
       parentFailed: "Could not change the parent goal.",
+      linkFailed: "Could not change the goal.",
     },
   },
   // LEV-419: a project's standing instructions for its AI tasks.
@@ -1177,11 +1197,12 @@ export const en = {
     placeholder: "Example: reply in plain words and ask before deleting files.",
     editTitle: 'Edit "{name}"',
     save: "Save",
-    saved: "Saved the AI instructions.",
+    saved: "Saved.",
     saveFailed: "Could not save the AI instructions.",
     renameTaken: 'A project named "{name}" already exists.',
     renameEmpty: 'That name cannot be used for a project note.',
     renameFailed: "Could not rename the project.",
+    editMenuWithGoal: "Edit goal and AI instructions",
     editMenu: "Edit AI instructions",
     editCommand: "Edit project AI instructions",
     cardHas: "AI instructions set. Click to edit",

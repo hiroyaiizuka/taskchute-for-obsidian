@@ -1,0 +1,174 @@
+import type { Page } from "@playwright/test"
+import { expect, test } from "../fixtures"
+import { PLUGIN_ID, TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../helpers/aiTask"
+
+// LEV-421: tasks and projects link to a goal. A task takes its project's
+// goal unless it has its own; the row shows which, and the ⚙ menu picks it.
+
+const GOALS = "Goals"
+const PROJECTS = "Projects"
+const IN_PROJECT = `${TASK_FOLDER}/Write the page.md`
+const ALONE = `${TASK_FOLDER}/Walk.md`
+
+async function createNote(page: Page, file: string, lines: string[]): Promise<void> {
+  await page.evaluate(
+    async ([target, data]) => {
+      const vault = window.app.vault as unknown as {
+        getAbstractFileByPath(path: string): unknown
+        createFolder(path: string): Promise<unknown>
+        create(path: string, data: string): Promise<unknown>
+      }
+      const folder = target.slice(0, target.lastIndexOf("/"))
+      if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder).catch(() => undefined)
+      await vault.create(target, data)
+    },
+    [file, lines.join("\n")] as const,
+  )
+  await page.waitForFunction((p) => {
+    const app = window.app as unknown as { metadataCache: { getCache(path: string): { frontmatter?: unknown } | null } }
+    return !!app.metadataCache.getCache(p)?.frontmatter
+  }, file)
+}
+
+async function frontmatterOf(page: Page, file: string): Promise<Record<string, unknown> | undefined> {
+  return page.evaluate((p) => {
+    const app = window.app as unknown as {
+      metadataCache: { getCache(path: string): { frontmatter?: Record<string, unknown> } | null }
+    }
+    return app.metadataCache.getCache(p)?.frontmatter
+  }, file)
+}
+
+async function setGoals(page: Page, on: boolean): Promise<void> {
+  await page.evaluate(
+    ([id, enabled, goals, projects]) => {
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+      plugin.settings.goalFeatureEnabled = enabled
+      plugin.settings.goalsFolder = goals
+      plugin.settings.projectsFolder = projects
+      plugin.settings.projectBoardView = "board"
+    },
+    [PLUGIN_ID, on, GOALS, PROJECTS] as const,
+  )
+}
+
+async function setUp(page: Page, extra: Record<string, string[]> = {}): Promise<void> {
+  await setGoals(page, true)
+  await createNote(page, `${GOALS}/Launch the course.md`, ["---", "status: in-progress", "---", ""])
+  await createNote(page, `${GOALS}/Get students.md`, ["---", 'parent_goal: "[[Launch the course]]"', "---", ""])
+  await createNote(page, `${PROJECTS}/Course site.md`, ["---", "status: in-progress", "---", ""])
+  const today = await todayKey(page)
+  await createNote(page, IN_PROJECT, ["---", "tags:", "  - task", `target_date: "${today}"`, 'project: "[[Course site]]"', "---", ""])
+  await createNote(page, ALONE, ["---", "tags:", "  - task", `target_date: "${today}"`, "---", ""])
+  for (const [file, lines] of Object.entries(extra)) await createNote(page, file, lines)
+  await page.evaluate(() => {
+    const vault = window.app.vault as unknown as { setConfig(key: string, value: unknown): void }
+    vault.setConfig("alwaysUpdateLinks", true)
+  })
+  await openTaskChute(page)
+}
+
+const badge = (page: Page, path: string) => taskRow(page, path).locator(".task-goal-badge")
+
+async function openGoalMenu(page: Page, path: string) {
+  await taskRow(page, path).locator(".settings-task-button").click()
+  return page.locator(".task-settings-tooltip .task-goal-menu-item")
+}
+
+test("a project's goal is inherited by its tasks, and a task can pick its own", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setUp(page)
+  await expect(badge(page, IN_PROJECT)).toHaveCount(0)
+
+  // The project picks its goal in the project dialog.
+  const view = page.locator(".taskchute-view-root")
+  await view.locator(".drawer-toggle").click()
+  await view.locator('.navigation-nav-item[data-section="projects"]').click()
+  const card = page.locator(".project-board-card", { hasText: "Course site" })
+  await card.locator(".project-board-card__instructions").click()
+  const dialog = page.locator(".modal.project-edit-modal")
+  await dialog.locator(".project-goal-select").selectOption({ label: "Launch the course" })
+  await dialog.getByRole("button", { name: "Save" }).click()
+  await expect.poll(async () => (await frontmatterOf(page, `${PROJECTS}/Course site.md`))?.["goal"]).toBe(
+    "[[Launch the course]]",
+  )
+
+  // Its task inherits it, and says so.
+  await openTaskChute(page)
+  await expect(badge(page, IN_PROJECT)).toHaveAttribute("title", 'Goal: Launch the course (from the project "Course site")')
+  await expect(badge(page, ALONE)).toHaveCount(0)
+  const item = await openGoalMenu(page, IN_PROJECT)
+  await expect(item).toHaveText("🎯 Goal: Launch the course (from project)")
+
+  // Picking a goal of its own overrides the project's.
+  await item.click()
+  const picker = page.locator(".taskchute-goal-picker")
+  await expect(picker.locator(".prompt-input")).toHaveAttribute("placeholder", /inherited from the project "Course site"/)
+  await picker.locator(".suggestion-item", { hasText: "Get students" }).click()
+  await expect.poll(async () => (await frontmatterOf(page, IN_PROJECT))?.["goal"]).toBe("[[Get students]]")
+  await expect(badge(page, IN_PROJECT)).toHaveAttribute("title", "Goal: Get students")
+
+  // Removing it goes back to the project's goal.
+  await (await openGoalMenu(page, IN_PROJECT)).click()
+  await picker.locator(".suggestion-item", { hasText: "Remove this task's own goal" }).click()
+  await expect.poll(async () => (await frontmatterOf(page, IN_PROJECT))?.["goal"]).toBeUndefined()
+  await expect(badge(page, IN_PROJECT)).toHaveAttribute("title", /from the project "Course site"/)
+
+  // A task with no project: "Set goal".
+  await expect(await openGoalMenu(page, ALONE)).toHaveText("🎯 Set goal")
+  await page.keyboard.press("Escape")
+
+  // Renaming the goal keeps the project's link.
+  await page.evaluate(async ([from, to]) => {
+    const app = window.app as unknown as {
+      vault: { getAbstractFileByPath(path: string): unknown }
+      fileManager: { renameFile(file: unknown, path: string): Promise<void> }
+    }
+    await app.fileManager.renameFile(app.vault.getAbstractFileByPath(from), to)
+  }, [`${GOALS}/Launch the course.md`, `${GOALS}/Launch the December course.md`] as const)
+  await expect
+    .poll(async () => (await frontmatterOf(page, `${PROJECTS}/Course site.md`))?.["goal"])
+    .toBe("[[Launch the December course]]")
+})
+
+test("with goals off, no goal menu or mark shows", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setUp(page, {
+    [`${TASK_FOLDER}/Linked.md`]: [
+      "---",
+      "tags:",
+      "  - task",
+      `target_date: "${await todayKey(page)}"`,
+      'goal: "[[Get students]]"',
+      "---",
+      "",
+    ],
+  })
+  await expect(badge(page, `${TASK_FOLDER}/Linked.md`)).toHaveCount(1)
+  await setGoals(page, false)
+  await page.evaluate(() => {
+    const leaf = window.app.workspace.getLeavesOfType("taskchute-view")[0] as { view: { renderTaskList(): void } }
+    leaf.view.renderTaskList()
+  })
+  await expect(badge(page, `${TASK_FOLDER}/Linked.md`)).toHaveCount(0)
+  await taskRow(page, `${TASK_FOLDER}/Linked.md`).locator(".settings-task-button").click()
+  await expect(page.locator(".task-settings-tooltip .task-goal-menu-item")).toHaveCount(0)
+  expect(await frontmatterOf(page, `${TASK_FOLDER}/Linked.md`)).toMatchObject({ goal: "[[Get students]]" })
+})
+
+test("a task's goal can be picked in the phone layout", async ({ obsidian }) => {
+  const { page } = obsidian
+  await page.evaluate(() => {
+    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
+  })
+  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  // Switching layouts reloads the plugins; wait until ours is back.
+  await page.waitForFunction(
+    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    PLUGIN_ID,
+  )
+  await setUp(page)
+  await (await openGoalMenu(page, ALONE)).click()
+  await page.locator(".taskchute-goal-picker .suggestion-item", { hasText: "Get students" }).click()
+  await expect.poll(async () => (await frontmatterOf(page, ALONE))?.["goal"]).toBe("[[Get students]]")
+})
