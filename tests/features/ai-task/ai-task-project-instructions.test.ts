@@ -32,9 +32,14 @@ function taskFile(): TFile {
   return file
 }
 
+type GoalPathResult = {
+  entries: Array<{ name: string; purpose: string; successLine: string; notePath: string }>
+} | null
+
 function createManager(
   host: 'claude' | 'codex' | 'cursor',
   instructions: { projectName: string; text: string; notePath: string } | null,
+  goalPath: GoalPathResult = null,
 ) {
   const dispatcher = new CapturingDispatcher()
   const deps: AiTaskManagerDeps = {
@@ -58,6 +63,7 @@ function createManager(
       pruneOldLogs: async () => undefined,
     },
     projectInstructionsProvider: { getInstructions: async () => instructions },
+    goalPathProvider: { getGoalPath: async () => goalPath },
   }
   return { manager: new AiTaskManager(deps), dispatcher }
 }
@@ -117,5 +123,52 @@ describe('AiTaskManager project instructions', () => {
     dispatcher.callbacks[0].onExit({ status: 'succeeded', exitCode: 0, signal: null })
     await manager.followUp(record.id, 'One more thing')
     expect(dispatcher.requests[1].prompt).toBe('One more thing')
+  })
+
+  test('LEV-425: the goal path comes first and the run records what was sent', async () => {
+    const goalPath = {
+      entries: [
+        { name: 'Launch', purpose: 'Open the course', successLine: 'Live on 12/23', notePath: 'Goals/Launch.md' },
+        { name: 'Get students', purpose: 'Fill the seats', successLine: '50 sign-ups', notePath: 'Goals/Get students.md' },
+      ],
+    }
+    const { manager } = createManager(
+      'claude',
+      { projectName: 'Site', text: 'Rule.', notePath: 'Projects/Site AI instructions.md' },
+      goalPath,
+    )
+    const prepared = await manager.prepareRun(taskFile(), { mode: 'headless' })
+    expect(prepared.prompt.startsWith('# Goal path')).toBe(true)
+    expect(prepared.prompt.indexOf('Purpose: Fill the seats')).toBeLessThan(
+      prepared.prompt.indexOf('# Project instructions'),
+    )
+    expect(prepared.prompt).toContain('Note: /vault/Goals/Get students.md')
+    const record = await manager.startPreparedRun(prepared)
+    expect(record).toMatchObject({
+      promptGoalNotes: ['Goals/Launch.md', 'Goals/Get students.md'],
+      promptInstructionsNote: 'Projects/Site AI instructions.md',
+      promptContextTruncated: false,
+    })
+    expect(record.promptContextChars).toBe(prepared.prompt.length - 'Write the page.'.length)
+  })
+
+  test('LEV-425: Claude Code, Codex and Cursor get the same goal path', async () => {
+    const goalPath = {
+      entries: [{ name: 'Launch', purpose: 'Open', successLine: 'Live', notePath: 'Goals/Launch.md' }],
+    }
+    const prompts = await Promise.all(
+      (['claude', 'codex', 'cursor'] as const).map(async (host) => {
+        const { manager } = createManager(host, null, goalPath)
+        return (await manager.prepareRun(taskFile(), { mode: 'headless' })).prompt
+      }),
+    )
+    expect(new Set(prompts).size).toBe(1)
+  })
+
+  test('a run with neither goal nor instructions records nothing extra', async () => {
+    const { manager } = createManager('claude', null, null)
+    const record = await manager.startPreparedRun(await manager.prepareRun(taskFile(), { mode: 'headless' }))
+    expect(record.promptGoalNotes).toBeUndefined()
+    expect(record.promptContextChars).toBeUndefined()
   })
 })
