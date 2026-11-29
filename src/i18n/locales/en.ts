@@ -568,6 +568,9 @@ export const en = {
       noteNotFound: 'Project note not found: {path}',
     },
     changeType: {
+      menuItemPro: "🔁 Change task type",
+      proTitle: "Make it an AI task",
+      proMessage: "Turning a task into an AI task, which an AI agent runs for you, needs TaskChute Plus Pro.",
       menuItem: "🔁 Change task type",
       menuItemTitle: "Switch between a human task and an AI task",
       runningTitle: "Stop the task to change its type",
@@ -618,6 +621,8 @@ export const en = {
       saved: 'Comment saved',
     },
     addTask: {
+      typeAiPro: "AI task",
+      aiProMessage: "AI tasks, which an AI agent runs for you, need TaskChute Plus Pro.",
       title: 'Add new task',
       nameLabel: 'Task name:',
       namePlaceholder: 'Enter task name',
@@ -1249,8 +1254,17 @@ export const en = {
     cardHas: "AI instructions set. Click to edit",
     cardNone: "Add AI instructions",
   },
+  // LEV-432: the "upgrade to Pro" prompt at AI entry points.
+  proUpgrade: {
+    title: "Upgrade to TaskChute Plus Pro",
+    message: "This AI feature needs TaskChute Plus Pro.",
+    learnMore: "About TaskChute Plus Pro",
+    enterLicense: "Enter a license code",
+    dismiss: "Close",
+  },
   // LEV-338: what runs when a task starts.
   taskActions: {
+    proUpgrade: "To start an AI task from an action, upgrade to TaskChute Plus Pro.",
     heading: "⚡ Actions",
     add: "Add action",
     empty: "No actions yet.",
