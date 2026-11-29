@@ -1138,6 +1138,7 @@ export const ja = {
     saved: "AI への指示を保存しました。",
     saveFailed: "AI への指示を保存できませんでした。",
     editMenu: "AI への指示を編集",
+    editCommand: "プロジェクトの AI への指示を編集",
     cardHas: "AI への指示あり。押すと編集できます",
     cardNone: "AI への指示を書く",
   },
