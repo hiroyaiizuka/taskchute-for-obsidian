@@ -1,0 +1,121 @@
+import { Notice, TFile, type Plugin } from 'obsidian'
+import { t } from '@/i18n'
+import type { TaskChutePluginLike } from '@/types'
+import { getGoalFolderPath, isGoalFeatureEnabled } from './GoalConfig'
+import { GoalRepository } from './GoalRepository'
+import { GoalFormModal } from './ui/GoalFormModal'
+
+type GoalPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest'> &
+  Pick<Plugin, 'addCommand'>
+
+/**
+ * "Create goal" and "Change parent goal" (LEV-420). Both exist only while the
+ * goal feature is on: checkCallback keeps them out of the palette otherwise.
+ * The ids are stable once released.
+ */
+export function registerGoalCommands(plugin: GoalPlugin): void {
+  plugin.addCommand({
+    id: 'create-goal',
+    name: t('commands.createGoal', 'Create goal'),
+    checkCallback: (checking) => {
+      if (!isGoalFeatureEnabled(plugin.settings)) return false
+      if (!checking) openCreateGoal(plugin)
+      return true
+    },
+  })
+  plugin.addCommand({
+    id: 'change-goal-parent',
+    name: t('commands.changeGoalParent', 'Change parent goal'),
+    checkCallback: (checking) => {
+      if (!isGoalFeatureEnabled(plugin.settings)) return false
+      const folder = getGoalFolderPath(plugin.settings)
+      const file = plugin.app.workspace.getActiveFile()
+      if (!folder || !(file instanceof TFile)) return false
+      const repository = new GoalRepository(plugin.app, folder)
+      if (!repository.isGoal(file)) return false
+      if (!checking) openChangeParent(plugin, repository, file)
+      return true
+    },
+  })
+}
+
+export function openCreateGoal(plugin: GoalPlugin, onCreated?: (file: TFile) => void): void {
+  const folder = getGoalFolderPath(plugin.settings)
+  if (!folder) {
+    new Notice(
+      t('goals.notices.folderUnset', 'Choose a folder for goal notes in the settings first.'),
+    )
+    openSettings(plugin)
+    return
+  }
+  const repository = new GoalRepository(plugin.app, folder)
+  new GoalFormModal({
+    app: plugin.app,
+    mode: 'create',
+    parents: repository.list(),
+    onSubmit: async (value) => {
+      try {
+        const parent = resolveGoal(plugin, value.parentPath)
+        const file = await repository.create({
+          name: value.name,
+          parent,
+          due: value.due,
+          headings: {
+            purpose: t('goals.template.purpose', 'Purpose'),
+            successLine: t('goals.template.successLine', 'Success line'),
+            notes: t('goals.template.notes', 'Notes'),
+          },
+        })
+        new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: file.basename }), 2000)
+        if (onCreated) {
+          onCreated(file)
+        } else {
+          await plugin.app.workspace.getLeaf(false).openFile(file)
+        }
+      } catch (error) {
+        console.error('[Goals] Failed to create a goal', error)
+        new Notice(t('goals.notices.createFailed', 'Could not create the goal.'))
+        throw error
+      }
+    },
+  }).openWithFocus()
+}
+
+function openChangeParent(plugin: GoalPlugin, repository: GoalRepository, goal: TFile): void {
+  const goals = repository.list()
+  const current = goals.find((note) => note.file === goal)
+  new GoalFormModal({
+    app: plugin.app,
+    mode: 'parent',
+    goalName: goal.basename,
+    parents: repository.selectableParents(goal, goals),
+    initialParentPath: current?.parent?.path ?? '',
+    onSubmit: async (value) => {
+      try {
+        await repository.setParent(goal, resolveGoal(plugin, value.parentPath))
+      } catch (error) {
+        console.error('[Goals] Failed to change the parent goal', error)
+        new Notice(t('goals.notices.parentFailed', 'Could not change the parent goal.'))
+        throw error
+      }
+    },
+  }).openWithFocus()
+}
+
+function resolveGoal(plugin: GoalPlugin, path: string): TFile | null {
+  if (!path) return null
+  const file = plugin.app.vault.getAbstractFileByPath(path)
+  return file instanceof TFile ? file : null
+}
+
+function openSettings(plugin: GoalPlugin): void {
+  const setting = (plugin.app as unknown as {
+    setting?: { open(): void; openTabById(id: string): void }
+  }).setting
+  try {
+    setting?.open()
+    setting?.openTabById(plugin.manifest.id)
+  } catch (error) {
+    console.warn('[Goals] Could not open the settings', error)
+  }
+}

@@ -156,6 +156,13 @@ export const en = {
       defaultMinutesName: "Default reminder time (minutes)",
       defaultMinutesDesc: "Default value when setting a new reminder.",
     },
+    goals: {
+      heading: "Goals",
+      enable: "Enable goal feature",
+      enableDesc: "One note per goal, nested by parent goal. Turning it off hides goals everywhere; the links written in your notes stay.",
+      folderName: "Goal files location",
+      folderDesc: "Folder where goal notes are saved. Every note in it is a goal.",
+    },
     projectCandidates: {
       heading: "Projects",
       titlePrefixName: "File name prefix",
@@ -189,6 +196,8 @@ export const en = {
     },
   },
   commands: {
+    createGoal: "Create goal",
+    changeGoalParent: "Change parent goal",
     openView: "Open TaskChute",
     openSettings: "TaskChute settings",
     duplicateSelected: "Duplicate selected task",
@@ -1129,6 +1138,34 @@ export const en = {
       notices: {
         loadFailed: "Failed to load recipe",
       },
+    },
+  },
+  // LEV-420: one note per goal, nested by parent_goal.
+  goals: {
+    parentLabel: "Parent goal",
+    noParent: "None (a top-level goal)",
+    create: {
+      title: "Create goal",
+      nameLabel: "Goal name",
+      namePlaceholder: "Example: launch the course",
+      dueLabel: "Due date (optional)",
+      submit: "Create",
+      nameRequired: "Enter a goal name.",
+    },
+    parent: {
+      title: 'Parent goal of "{name}"',
+      submit: "Save",
+    },
+    template: {
+      purpose: "Purpose",
+      successLine: "Success line",
+      notes: "Notes",
+    },
+    notices: {
+      folderUnset: "Choose a folder for goal notes in the settings first.",
+      created: 'Created the goal "{name}".',
+      createFailed: "Could not create the goal.",
+      parentFailed: "Could not change the parent goal.",
     },
   },
   // LEV-419: a project's standing instructions for its AI tasks.
