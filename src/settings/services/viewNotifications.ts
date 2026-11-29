@@ -33,7 +33,7 @@ function taskChuteLeaves(app: App): LeafLike[] {
 /** Calls `hook` on every open view, or renderTaskList() where it is absent. */
 function notifyOrRerender(
   app: App,
-  hook: "onRecipeFeatureSettingsChanged",
+  hook: "onRecipeFeatureSettingsChanged" | "onGoalFeatureSettingsChanged",
 ): void {
   taskChuteLeaves(app).forEach((leaf) => {
     const view = leaf.view as
@@ -52,6 +52,11 @@ function notifyOrRerender(
 
 export function notifyRecipeFeatureSettingsChanged(app: App): void {
   notifyOrRerender(app, "onRecipeFeatureSettingsChanged")
+}
+
+/** LEV-420: goal entry points appear and disappear with the setting. */
+export function notifyGoalFeatureSettingsChanged(app: App): void {
+  notifyOrRerender(app, "onGoalFeatureSettingsChanged")
 }
 
 /** Used where the change only affects layout, so a plain re-render suffices. */
