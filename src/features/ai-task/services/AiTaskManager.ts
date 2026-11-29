@@ -55,7 +55,7 @@ import type {
 import type { AiBinaryResolution } from './BinaryLocator'
 import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
-import { composeAiTaskInitialPrompt } from './AiTaskInitialPrompt'
+import { composeAiTaskInitialPromptWithContext } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
 import { resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
 import { folderKey, resolveTaskFolder, type RunFolder } from './AiFolderConsent'
@@ -340,6 +340,19 @@ export interface AiTaskManagerDeps {
       frontmatter: Record<string, unknown> | undefined,
     ): Promise<{ projectName: string; text: string; notePath: string } | null>
   }
+  /**
+   * The goal path of the task (LEV-425): its effective goal and the goals
+   * above it, top-down. Null when goals are off or the task has no goal.
+   * Note paths are vault-relative.
+   */
+  goalPathProvider?: {
+    getGoalPath(
+      taskFile: TFile,
+      frontmatter: Record<string, unknown> | undefined,
+    ): Promise<{
+      entries: Array<{ name: string; purpose: string; successLine: string; notePath: string }>
+    } | null>
+  }
   /** Optional Recipe v2 preflight. Disabled/missing recipes return null. */
   recipeContextProvider?: {
     getSnapshot(
@@ -425,6 +438,13 @@ export interface PreparedAiRun {
   readonly binaryEnvPatch?: Readonly<Record<string, string | undefined>>
   readonly terminalCommand?: AiTaskHost
   readonly recipeSnapshot: RecipeContextSnapshot | null
+  /** What the first prompt carried besides the task request (LEV-425). */
+  readonly promptContext?: {
+    readonly goalNotes: readonly string[]
+    readonly instructionsNote?: string
+    readonly chars: number
+    readonly truncated: boolean
+  }
 }
 
 /**
@@ -934,7 +954,15 @@ export class AiTaskManager {
         )
       : null
     this.throwIfDisposed()
-    const prompt = composeAiTaskInitialPrompt({
+    const goalPath = this.deps.goalPathProvider
+      ? await this.deps.goalPathProvider.getGoalPath(file, cache?.frontmatter)
+      : null
+    this.throwIfDisposed()
+    const { prompt, context } = composeAiTaskInitialPromptWithContext({
+      goalPath: goalPath?.entries.map((entry) => ({
+        ...entry,
+        notePath: this.toAbsoluteVaultPath(entry.notePath),
+      })) ?? null,
       projectInstructions: projectInstructions
         ? {
             ...projectInstructions,
@@ -943,6 +971,15 @@ export class AiTaskManager {
         : null,
       taskPrompt: buildRecipeDelegationPrompt(extractedPrompt ?? '', recipeSnapshot),
     })
+    const promptContext =
+      context.chars > 0
+        ? Object.freeze({
+            goalNotes: Object.freeze(goalPath?.entries.map((entry) => entry.notePath) ?? []),
+            ...(projectInstructions ? { instructionsNote: projectInstructions.notePath } : {}),
+            chars: context.chars,
+            truncated: context.truncated,
+          })
+        : undefined
 
     const cwd = this.resolveCwd(config.cwd)
     const vaultPath = this.getVaultBasePath()
@@ -986,6 +1023,7 @@ export class AiTaskManager {
           : Object.freeze({ ...binaryEnvPatch }),
       terminalCommand,
       recipeSnapshot,
+      ...(promptContext ? { promptContext } : {}),
     })
   }
 
@@ -1027,6 +1065,16 @@ export class AiTaskManager {
             recipePath: recipeSnapshot.recipePath,
             recipeVersion: recipeSnapshot.recipeVersion,
             recipeContentHash: recipeSnapshot.recipeContentHash,
+          }
+        : {}),
+      ...(prepared.promptContext
+        ? {
+            promptGoalNotes: [...prepared.promptContext.goalNotes],
+            ...(prepared.promptContext.instructionsNote
+              ? { promptInstructionsNote: prepared.promptContext.instructionsNote }
+              : {}),
+            promptContextChars: prepared.promptContext.chars,
+            promptContextTruncated: prepared.promptContext.truncated,
           }
         : {}),
     }
