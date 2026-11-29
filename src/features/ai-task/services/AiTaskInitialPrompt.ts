@@ -71,7 +71,10 @@ export interface GoalPathBlock {
  * then to the name and note alone — so the task's own goal stays whole the
  * longest.
  */
-export function buildGoalPathBlock(entries: readonly GoalPathEntryForPrompt[]): GoalPathBlock | null {
+export function buildGoalPathBlock(
+  entries: readonly GoalPathEntryForPrompt[],
+  options: { askForProgress?: boolean } = {},
+): GoalPathBlock | null {
   if (entries.length === 0) return null
   const fields = entries.map((entry) => ({
     purpose: entry.purpose.trim(),
@@ -89,6 +92,14 @@ export function buildGoalPathBlock(entries: readonly GoalPathEntryForPrompt[]): 
       if (fields[index].successLine) lines.push('', `Success line: ${fields[index].successLine}`)
       if (entry.notePath) lines.push('', `Note: ${entry.notePath}`)
     })
+    if (options.askForProgress) {
+      // LEV-430: a task without a recipe contract reports progress here.
+      const own = entries[entries.length - 1]
+      lines.push(
+        '',
+        `When you finish, end your final report with how far this work moved toward the success line of "${own.name}".`,
+      )
+    }
     return lines.join('\n')
   }
   let text = render()
@@ -117,6 +128,8 @@ function shorten(value: string, step: 'short' | 'none'): string {
  */
 export function composeAiTaskInitialPrompt(input: {
   goalPath?: readonly GoalPathEntryForPrompt[] | null
+  /** Ask for a progress report in the goal path (when no contract asks). */
+  askForProgress?: boolean
   projectInstructions: ProjectInstructionsForPrompt | null
   taskPrompt: string
 }): string {
@@ -133,10 +146,13 @@ export interface InitialPromptContext {
 /** The prompt, and what was put in front of the task's own request. */
 export function composeAiTaskInitialPromptWithContext(input: {
   goalPath?: readonly GoalPathEntryForPrompt[] | null
+  askForProgress?: boolean
   projectInstructions: ProjectInstructionsForPrompt | null
   taskPrompt: string
 }): { prompt: string; context: InitialPromptContext } {
-  const goalBlock = input.goalPath ? buildGoalPathBlock(input.goalPath) : null
+  const goalBlock = input.goalPath
+    ? buildGoalPathBlock(input.goalPath, { askForProgress: input.askForProgress })
+    : null
   const instructionsBlock = input.projectInstructions
     ? buildProjectInstructionsBlock(input.projectInstructions)
     : null

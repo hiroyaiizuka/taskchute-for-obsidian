@@ -1084,7 +1084,7 @@ export const ja = {
       nameLabel: "レシピ名",
       namePlaceholder: "タスクを迷わず実行できる名前",
       goalLabel: "完了基準",
-      goalDescription: "どうなったら、このタスクを完了にできるかを記述します。",
+      goalDescription: "どうなったら、このタスクを完了にできるかを記述します。ゴールの「達成ライン」（何のために、どこまでやるか）とは別のもので、このタスク 1 回分の終わりの条件です。",
       goalPlaceholder: "例: 公開前レビューを通過し、URLを共有できている",
       stepsLabel: "手順",
       stepsDescription: "実行する順番に並べます。実行時にチェックできます。",
