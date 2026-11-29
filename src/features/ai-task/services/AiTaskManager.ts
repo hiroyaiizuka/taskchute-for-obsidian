@@ -55,6 +55,7 @@ import type {
 import type { AiBinaryResolution } from './BinaryLocator'
 import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
+import { composeAiTaskInitialPrompt } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
 import { resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
 import { folderKey, resolveTaskFolder, type RunFolder } from './AiFolderConsent'
@@ -329,6 +330,16 @@ export interface AiTaskManagerDeps {
     AiRunSessionStateStore,
     'load' | 'scheduleSave' | 'saveNow' | 'flush'
   >
+  /**
+   * The AI instructions of the task's project (LEV-419), or null when the
+   * task has no project or the project has none. `notePath` is vault-relative.
+   */
+  projectInstructionsProvider?: {
+    getInstructions(
+      taskFile: TFile,
+      frontmatter: Record<string, unknown> | undefined,
+    ): Promise<{ projectName: string; text: string; notePath: string } | null>
+  }
   /** Optional Recipe v2 preflight. Disabled/missing recipes return null. */
   recipeContextProvider?: {
     getSnapshot(
@@ -880,6 +891,15 @@ export class AiTaskManager {
     }
   }
 
+  /** `relative` under the vault folder, in the vault path's own separators. */
+  private toAbsoluteVaultPath(relative: string): string | undefined {
+    const base = this.getVaultBasePath()
+    if (!base) return undefined
+    const separator = base.includes('\\') && !base.includes('/') ? '\\' : '/'
+    const trimmed = base.replace(/[\\/]+$/, '')
+    return `${trimmed}${separator}${relative.split('/').join(separator)}`
+  }
+
   private async prepareRunCore(
     file: TFile,
     requestedMode?: AiRunMode,
@@ -907,10 +927,22 @@ export class AiTaskManager {
     if (extractedPrompt === null && mode !== 'terminal' && recipeSnapshot === null) {
       throw new AiPromptNotFoundError(taskPath)
     }
-    const prompt = buildRecipeDelegationPrompt(
-      extractedPrompt ?? '',
-      recipeSnapshot,
-    )
+    const projectInstructions = this.deps.projectInstructionsProvider
+      ? await this.deps.projectInstructionsProvider.getInstructions(
+          file,
+          cache?.frontmatter,
+        )
+      : null
+    this.throwIfDisposed()
+    const prompt = composeAiTaskInitialPrompt({
+      projectInstructions: projectInstructions
+        ? {
+            ...projectInstructions,
+            notePath: this.toAbsoluteVaultPath(projectInstructions.notePath),
+          }
+        : null,
+      taskPrompt: buildRecipeDelegationPrompt(extractedPrompt ?? '', recipeSnapshot),
+    })
 
     const cwd = this.resolveCwd(config.cwd)
     const vaultPath = this.getVaultBasePath()

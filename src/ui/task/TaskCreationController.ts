@@ -1,3 +1,4 @@
+import { ProjectInstructionsProvider } from "@/features/project/instructions/ProjectInstructionsProvider"
 import { App, Notice } from 'obsidian'
 import type { TFile } from "obsidian"
 import { t, type ScopedKey, type ScopedTranslator } from "@/i18n"
@@ -156,6 +157,11 @@ interface AiTaskControlsInitialValue {
   lockTaskType?: boolean
   /** The type selected when the modal opens; defaults to AI when there is an initial value. */
   initialType?: TaskType
+  /**
+   * Whose AI instructions this task's runs carry (LEV-419): the project's
+   * name, or null when none are sent. Undefined (a new task) shows nothing.
+   */
+  projectInstructions?: { projectName: string } | null
 }
 
 /** Opening the edit modal to change a task's type (#182): what it is now. */
@@ -234,6 +240,20 @@ export default class TaskCreationController {
     } catch (error) {
       console.error("[TaskCreationController] Failed to load the task for a type change", error)
       new Notice(this.host.tv("changeType.failed", "Could not change the task type."))
+    }
+  }
+
+  /** Whose AI instructions the task's runs carry (LEV-419); undefined when unknown. */
+  private describeProjectInstructions(file: TFile): { projectName: string } | null | undefined {
+    try {
+      const app = this.host.plugin.app
+      return new ProjectInstructionsProvider(app).describe(
+        file.path,
+        app.metadataCache.getFileCache(file)?.frontmatter,
+      )
+    } catch (error) {
+      console.warn("[TaskCreationController] Could not look up the project instructions", error)
+      return undefined
     }
   }
 
@@ -350,6 +370,7 @@ export default class TaskCreationController {
           recipePath: editTarget.recipePath,
           lockTaskType: !typeChange,
           initialType: typeChange?.currentType ?? "ai",
+          projectInstructions: this.describeProjectInstructions(editTarget.file),
         }
         : undefined,
     )
@@ -922,6 +943,36 @@ export default class TaskCreationController {
 
     // Recipe v2 is intentionally outside Advanced settings: it is part of
     // the task request sent to the agent, not a CLI tuning option.
+    if (initialValue?.projectInstructions !== undefined) {
+      // LEV-419: whether this task's runs also carry its project's instructions.
+      const instructionsField = buildField(
+        this.host.tv("aiTask.projectInstructionsLabel", "Project AI instructions"),
+      )
+      const status = doc.win.createDiv()
+      status.className = "ai-task-project-instructions-status"
+      const projectInstructions = initialValue.projectInstructions
+      status.textContent = projectInstructions
+        ? this.host.tv(
+            "aiTask.projectInstructionsSent",
+            'The AI instructions of the project "{project}" are sent first, at the start of every run.',
+            { project: projectInstructions.projectName },
+          )
+        : this.host.tv(
+            "aiTask.projectInstructionsNone",
+            "None. This task's project has no AI instructions.",
+          )
+      instructionsField.appendChild(status)
+      if (projectInstructions) {
+        const disclosure = doc.win.createDiv()
+        disclosure.className = "ai-task-field-description"
+        disclosure.textContent = this.host.tv(
+          "aiTask.projectInstructionsDisclosure",
+          "The project's AI instructions are sent to the selected CLI at run time; don't include secrets.",
+        )
+        instructionsField.appendChild(disclosure)
+      }
+    }
+
     let recipeSelect: HTMLSelectElement | null = null
     let recipeDetails: HTMLDetailsElement | null = null
     let recipeLoadDisposed = false
