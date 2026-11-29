@@ -137,3 +137,68 @@ test("instructions written for a project open the first prompt of its AI tasks",
   expect(prompt.indexOf("Ask first.")).toBeLessThan(prompt.indexOf("Write the landing page."))
   expect(await rowState(row)).toBe("running")
 })
+
+// With the Bases kanban the cards have no pencil, so a project's instructions
+// are edited from its note: the command, or the note's "…" menu.
+test("a project note's command and menu open its instructions, whatever the board", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await page.evaluate(
+    ([id, folder]) => {
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+      plugin.settings.projectsFolder = folder
+    },
+    [PLUGIN_ID, PROJECTS] as const,
+  )
+  await createNote(page, PROJECT_PATH, ["---", "status: todo", "---", ""])
+  await createNote(page, "Elsewhere.md", ["---", "status: todo", "---", ""])
+  const commandId = `${PLUGIN_ID}:edit-project-ai-instructions`
+  const offered = (file: string) =>
+    page.evaluate(
+      async ([target, id]) => {
+        const app = window.app as unknown as {
+          vault: { getAbstractFileByPath(path: string): unknown }
+          workspace: { getLeaf(kind: string): { openFile(file: unknown): Promise<void> } }
+          commands: { findCommand(id: string): { checkCallback?: (checking: boolean) => boolean } | undefined }
+        }
+        await app.workspace.getLeaf("tab").openFile(app.vault.getAbstractFileByPath(target))
+        return app.commands.findCommand(id)?.checkCallback?.(true) === true
+      },
+      [file, commandId] as const,
+    )
+
+  // Not offered on a note outside the projects folder.
+  expect(await offered("Elsewhere.md")).toBe(false)
+
+  // On the project note, the command opens the same dialog as the board's pencil.
+  expect(await offered(PROJECT_PATH)).toBe(true)
+  await page.evaluate((id) => window.app.commands.executeCommandById(id), commandId)
+  const modal = page.locator(".modal.project-edit-modal")
+  await expect(modal).toBeVisible()
+  await expect(modal.locator(".modal-title")).toHaveText('Edit "Site"')
+  await expect(modal.locator(".project-instructions-input")).toBeFocused()
+  await modal.locator(".project-instructions-input").fill(INSTRUCTIONS)
+  await modal.getByRole("button", { name: "Save" }).click()
+  await expect(modal).toHaveCount(0)
+  await expect.poll(() => fs.existsSync(path.join(vaultDir, NOTE_PATH))).toBe(true)
+  expect(fs.readFileSync(path.join(vaultDir, NOTE_PATH), "utf8")).toContain(INSTRUCTIONS)
+  await expect
+    .poll(() => fs.readFileSync(path.join(vaultDir, PROJECT_PATH), "utf8"))
+    .toContain('ai_instructions: "[[Site AI instructions]]"')
+
+  // The note's "…" menu has the same item.
+  await page.locator(".workspace-leaf.mod-active .view-action[aria-label='More options']").click()
+  await page.locator(".menu .menu-item", { hasText: "Edit project AI instructions" }).click()
+  await expect(modal.locator(".project-instructions-input")).toHaveValue(INSTRUCTIONS)
+  await modal.getByRole("button", { name: "Cancel" }).click()
+
+  // From the instructions note itself, it edits the project it belongs to.
+  await page.waitForFunction((p) => {
+    const app = window.app as unknown as { metadataCache: { getCache(path: string): { frontmatter?: Record<string, unknown> } | null } }
+    return app.metadataCache.getCache(p)?.frontmatter?.taskchute_kind === "project-instructions"
+  }, NOTE_PATH)
+  expect(await offered(NOTE_PATH)).toBe(true)
+  await page.evaluate((id) => window.app.commands.executeCommandById(id), commandId)
+  await expect(modal.locator(".modal-title")).toHaveText('Edit "Site"')
+  await expect(modal.locator(".project-instructions-input")).toHaveValue(INSTRUCTIONS)
+  await modal.getByRole("button", { name: "Cancel" }).click()
+})
