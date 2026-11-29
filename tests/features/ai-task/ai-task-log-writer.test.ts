@@ -208,6 +208,29 @@ describe('AiTaskLogWriter.writeRunLog', () => {
     expect(content).not.toContain('procedureChecklist')
   })
 
+  test('records what the first prompt carried besides the task request (LEV-425)', async () => {
+    const harness = createHarness()
+    await harness.writer.writeRunLog(
+      makeRecord({
+        promptGoalNotes: ['Goals/Launch.md', 'Goals/Get students.md'],
+        promptInstructionsNote: 'Projects/Site AI instructions.md',
+        promptContextChars: 812,
+        promptContextTruncated: false,
+      }),
+    )
+    const content = harness.created[0].content
+    expect(content).toContain('prompt_goal_notes:\n  - "Goals/Launch.md"\n  - "Goals/Get students.md"')
+    expect(content).toContain('prompt_instructions_note: "Projects/Site AI instructions.md"')
+    expect(content).toContain('prompt_context_chars: 812')
+    expect(content).toContain('prompt_context_truncated: false')
+  })
+
+  test('a run with nothing added has no prompt context lines', async () => {
+    const harness = createHarness()
+    await harness.writer.writeRunLog(makeRecord())
+    expect(harness.created[0].content).not.toContain('prompt_')
+  })
+
   test('omits unavailable numeric fields instead of writing placeholders', async () => {
     const harness = createHarness()
 

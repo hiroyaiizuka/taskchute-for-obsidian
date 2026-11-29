@@ -1,0 +1,114 @@
+/**
+ * The goal path an AI task is given (LEV-425): from the task's effective
+ * goal up through its parents, at most GOAL_PATH_MAX_DEPTH goals, written
+ * top-down. Each goal brings its name, purpose and success line — read from
+ * the "Purpose" / "Success line" sections of its note — and where the note
+ * is, so the AI can read the rest itself.
+ */
+import { TFile, type App } from 'obsidian'
+import { GoalRepository } from './GoalRepository'
+import { resolveTaskGoal, type EffectiveGoalSource } from './EffectiveGoal'
+
+export const GOAL_PATH_MAX_DEPTH = 3
+
+/** Heading names of the template's sections, in every language the plugin writes. */
+const PURPOSE_HEADINGS = ['目的', 'purpose']
+const SUCCESS_LINE_HEADINGS = ['達成ライン', 'success line']
+
+export interface GoalPathEntry {
+  name: string
+  purpose: string
+  successLine: string
+  /** Vault-relative path of the goal note. */
+  notePath: string
+}
+
+export interface GoalPath {
+  /** Top-level goal first, the task's own goal last. */
+  entries: GoalPathEntry[]
+  source: EffectiveGoalSource
+  /** The project the goal was inherited from, when it was. */
+  projectNotePath: string | null
+}
+
+type GoalPathApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
+
+/** `goal`, then its parent, grandparent, … — stops at a loop or after `max`. */
+export function collectGoalChain(
+  goal: TFile,
+  parentOf: (goal: TFile) => TFile | null,
+  max = GOAL_PATH_MAX_DEPTH,
+): TFile[] {
+  const chain: TFile[] = []
+  let current: TFile | null = goal
+  while (current && chain.length < max && !chain.includes(current)) {
+    chain.push(current)
+    current = parentOf(current)
+  }
+  return chain
+}
+
+/**
+ * The text under the first heading named one of `names` (any level, case
+ * ignored), up to the next heading of the same or a higher level. '' when
+ * there is no such section.
+ */
+export function extractSection(content: string, names: readonly string[]): string {
+  const lines = content.split(/\r?\n/)
+  const wanted = names.map((name) => name.toLowerCase())
+  let level = 0
+  const body: string[] = []
+  for (const line of lines) {
+    const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line)
+    if (level === 0) {
+      if (heading && wanted.includes(heading[2].trim().toLowerCase())) level = heading[1].length
+      continue
+    }
+    if (heading && heading[1].length <= level) break
+    body.push(line)
+  }
+  return body.join('\n').trim()
+}
+
+/** A task's goal path, or null when goals are off or the task has no goal. */
+export async function buildTaskGoalPath(
+  app: GoalPathApp,
+  taskPath: string,
+  frontmatter: Record<string, unknown> | undefined,
+  goalFolder: string,
+): Promise<GoalPath | null> {
+  const resolved = resolveTaskGoal(app, taskPath, frontmatter, goalFolder)
+  if (!resolved) return null
+  const repository = new GoalRepository(app, goalFolder)
+  const chain = collectGoalChain(resolved.goal, (goal) => repository.read(goal).parent)
+  const entries: GoalPathEntry[] = []
+  for (const goal of chain.reverse()) {
+    const content = await app.vault.cachedRead(goal)
+    entries.push({
+      name: goal.basename,
+      purpose: extractSection(content, PURPOSE_HEADINGS),
+      successLine: extractSection(content, SUCCESS_LINE_HEADINGS),
+      notePath: goal.path,
+    })
+  }
+  return {
+    entries,
+    source: resolved.source,
+    projectNotePath: resolved.source === 'project' ? resolved.project?.path ?? null : null,
+  }
+}
+
+/** The names along a task's goal path, top-down, without reading any note body. */
+export function describeTaskGoalPath(
+  app: GoalPathApp,
+  taskPath: string,
+  frontmatter: Record<string, unknown> | undefined,
+  goalFolder: string,
+): string[] | null {
+  const resolved = resolveTaskGoal(app, taskPath, frontmatter, goalFolder)
+  if (!resolved) return null
+  const repository = new GoalRepository(app, goalFolder)
+  return collectGoalChain(resolved.goal, (goal) => repository.read(goal).parent)
+    .reverse()
+    .map((goal) => goal.basename)
+}
