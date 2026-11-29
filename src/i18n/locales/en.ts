@@ -198,6 +198,7 @@ export const en = {
     },
   },
   commands: {
+    openGoalTree: "Open goals",
     createGoal: "Create goal",
     changeGoalParent: "Change parent goal",
     openView: "Open TaskChute",
@@ -239,6 +240,7 @@ export const en = {
       terminalPluginMissing: "Terminal plugin not found. Please install it.",
     },
     navigation: {
+      goals: "Goals",
       routine: "Routine",
       projects: "Projects",
       recipes: "Recipes",
@@ -1151,6 +1153,27 @@ export const en = {
   },
   // LEV-420: one note per goal, nested by parent_goal.
   goals: {
+    tree: {
+      title: "Goals",
+      disabled: "Turn on the goal feature in the settings to see your goals.",
+      empty: "No goals yet.",
+      emptyHint: "Create a goal with the button above. Give it a parent goal to nest it, and link projects and tasks to it from their menus.",
+      period: "Time spent: this month",
+      create: "Create goal",
+      collapse: "Collapse",
+      expand: "Expand",
+      due: "Due {date}",
+      projectCount: "Projects",
+      taskCount: "Tasks",
+      timeSpent: "Time spent this month",
+      today: "Today",
+      viaProject: "Via project",
+    },
+    status: {
+      todo: "To do",
+      inProgress: "In progress",
+      done: "Done",
+    },
     projectGoalLabel: "Goal",
     projectGoalDesc: "The project's tasks take this goal unless they have one of their own.",
     noGoal: "No goal",

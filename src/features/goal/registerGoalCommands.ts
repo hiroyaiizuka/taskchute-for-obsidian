@@ -1,12 +1,13 @@
 import { Notice, TFile, type Plugin } from 'obsidian'
 import { t } from '@/i18n'
-import type { TaskChutePluginLike } from '@/types'
+import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
+import { showLeaf } from '@/utils/showLeaf'
 import { getGoalFolderPath, isGoalFeatureEnabled } from './GoalConfig'
 import { GoalRepository } from './GoalRepository'
 import { GoalFormModal } from './ui/GoalFormModal'
 
-type GoalPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest'> &
-  Pick<Plugin, 'addCommand'>
+type GoalHost = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest'>
+type GoalPlugin = GoalHost & Pick<Plugin, 'addCommand'>
 
 /**
  * "Create goal" and "Change parent goal" (LEV-420). Both exist only while the
@@ -20,6 +21,15 @@ export function registerGoalCommands(plugin: GoalPlugin): void {
     checkCallback: (checking) => {
       if (!isGoalFeatureEnabled(plugin.settings)) return false
       if (!checking) openCreateGoal(plugin)
+      return true
+    },
+  })
+  plugin.addCommand({
+    id: 'open-goal-tree',
+    name: t('commands.openGoalTree', 'Open goals'),
+    checkCallback: (checking) => {
+      if (!isGoalFeatureEnabled(plugin.settings)) return false
+      if (!checking) void openGoalTree(plugin)
       return true
     },
   })
@@ -39,7 +49,16 @@ export function registerGoalCommands(plugin: GoalPlugin): void {
   })
 }
 
-export function openCreateGoal(plugin: GoalPlugin, onCreated?: (file: TFile) => void): void {
+/** Opens (or brings forward) the goal tree (LEV-426). */
+export async function openGoalTree(plugin: Pick<TaskChutePluginLike, 'app'>): Promise<void> {
+  const workspace = plugin.app.workspace
+  const existing = workspace.getLeavesOfType(VIEW_TYPE_GOAL_TREE)[0]
+  const leaf = existing ?? workspace.getLeaf('tab')
+  if (!existing) await leaf.setViewState({ type: VIEW_TYPE_GOAL_TREE, active: true })
+  await showLeaf(workspace, leaf)
+}
+
+export function openCreateGoal(plugin: GoalHost, onCreated?: (file: TFile) => void): void {
   const folder = getGoalFolderPath(plugin.settings)
   if (!folder) {
     new Notice(
@@ -81,7 +100,7 @@ export function openCreateGoal(plugin: GoalPlugin, onCreated?: (file: TFile) => 
   }).openWithFocus()
 }
 
-function openChangeParent(plugin: GoalPlugin, repository: GoalRepository, goal: TFile): void {
+function openChangeParent(plugin: GoalHost, repository: GoalRepository, goal: TFile): void {
   const goals = repository.list()
   const current = goals.find((note) => note.file === goal)
   new GoalFormModal({
@@ -102,13 +121,13 @@ function openChangeParent(plugin: GoalPlugin, repository: GoalRepository, goal: 
   }).openWithFocus()
 }
 
-function resolveGoal(plugin: GoalPlugin, path: string): TFile | null {
+function resolveGoal(plugin: GoalHost, path: string): TFile | null {
   if (!path) return null
   const file = plugin.app.vault.getAbstractFileByPath(path)
   return file instanceof TFile ? file : null
 }
 
-function openSettings(plugin: GoalPlugin): void {
+function openSettings(plugin: GoalHost): void {
   const setting = (plugin.app as unknown as {
     setting?: { open(): void; openTabById(id: string): void }
   }).setting
