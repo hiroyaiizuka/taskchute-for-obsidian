@@ -1,12 +1,16 @@
 import { getGoalFolderPath, isGoalFeatureEnabled, readGoalFields } from '@/features/goal/GoalConfig'
 
 describe('GoalConfig', () => {
-  test('reads parent, status and due', () => {
-    expect(readGoalFields({ parent_goal: '[[講座ローンチ]]', status: 'in-progress', due: '2026-12-23' })).toEqual({
+  test('reads parent, status, due and order', () => {
+    expect(
+      readGoalFields({ parent_goal: '[[講座ローンチ]]', status: 'in-progress', due: '2026-12-23', order: 2 }),
+    ).toEqual({
       parentLink: '講座ローンチ',
       status: 'in-progress',
       due: '2026-12-23',
+      order: 2,
     })
+    expect(readGoalFields({ order: '3' }).order).toBe(3)
   })
 
   test.each([
@@ -15,12 +19,13 @@ describe('GoalConfig', () => {
     [{}],
     [{ parent_goal: 3, status: ['x'], due: 'tomorrow' }],
     [{ parent_goal: '[[]]', status: 'weird', due: 20261223 }],
-    [{ parent_goal: { a: 1 }, status: null, due: '2026-1-2' }],
+    [{ parent_goal: { a: 1 }, status: null, due: '2026-1-2', order: 'first' }],
   ])('a malformed frontmatter reads as "not set": %p', (frontmatter) => {
     expect(readGoalFields(frontmatter as Record<string, unknown>)).toEqual({
       parentLink: null,
       status: 'todo',
       due: null,
+      order: null,
     })
   })
 

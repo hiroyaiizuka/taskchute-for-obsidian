@@ -170,6 +170,52 @@ test("a goal row's pencil and menu edit its parent, status and due date", async 
   await expect.poll(() => read("Launch the course")).toContain("status: done")
 })
 
+test("dragging a goal by its grip reorders it, or moves it under another goal", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await setGoals(page, true)
+  await createNotes(page, {
+    [`${GOALS}/Alpha.md`]: ["---", "status: todo", "---", ""],
+    [`${GOALS}/Bravo.md`]: ["---", "status: todo", "---", ""],
+    [`${GOALS}/Charlie.md`]: ["---", "status: todo", "---", ""],
+  })
+  await openTaskChute(page)
+  await openGoalsFromMenu(page)
+  const tree = page.locator(".goal-tree")
+  const row = (name: string) =>
+    tree.locator(`.goal-tree__item[data-goal-path="Goals/${name}.md"]`).first().locator(":scope > .goal-tree__row")
+  const topLevel = () =>
+    tree.locator(":scope > .goal-tree__item").evaluateAll((items) => items.map((item) => item.getAttribute("data-goal-path")))
+  const read = (name: string) => fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")
+  const drag = async (name: string, onto: string, at: number) => {
+    const grip = row(name).locator(".goal-tree__grip")
+    await row(name).hover()
+    const from = (await grip.boundingBox())!
+    const to = (await row(onto).boundingBox())!
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height * at, { steps: 12 })
+    await page.mouse.up()
+  }
+  expect(await topLevel()).toEqual(["Goals/Alpha.md", "Goals/Bravo.md", "Goals/Charlie.md"])
+
+  // The bottom edge of a row: right after it.
+  await drag("Alpha", "Charlie", 0.9)
+  await expect.poll(topLevel).toEqual(["Goals/Bravo.md", "Goals/Charlie.md", "Goals/Alpha.md"])
+  expect(read("Alpha")).toContain("order: 3")
+  expect(read("Bravo")).toContain("order: 1")
+
+  // The middle of a row: under it, and it opens to show the goal.
+  await drag("Charlie", "Bravo", 0.5)
+  await expect.poll(() => read("Charlie")).toContain('parent_goal: "[[Bravo]]"')
+  await expect(tree.locator('.goal-tree__item[data-goal-path="Goals/Bravo.md"] .goal-tree__item[data-goal-path="Goals/Charlie.md"]')).toBeVisible()
+  await expect.poll(topLevel).toEqual(["Goals/Bravo.md", "Goals/Alpha.md"])
+
+  // A goal cannot go under one below it: nothing changes.
+  await drag("Bravo", "Charlie", 0.5)
+  await page.waitForTimeout(500)
+  expect(read("Bravo")).not.toContain("parent_goal")
+})
+
 test("a goal row's + and menu create a goal right under it", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   await setGoals(page, true)
