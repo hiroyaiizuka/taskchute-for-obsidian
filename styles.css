@@ -9984,6 +9984,9 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   --taskchute-tree-gap: 12px;
   /* Space left between an elbow's end and what it points at, so a line never runs into a fill. */
   --taskchute-tree-clearance: 4px;
+  /* How far into a row an elbow may run. A tree whose whole row takes a fill
+     on hover sets 0px, so the line stops before the row. */
+  --taskchute-tree-reach: 999px;
   --taskchute-tree-indent: calc(var(--taskchute-tree-pad) + var(--taskchute-tree-toggle) / 2);
   /* Where a row's content starts, measured from the row's left edge. */
   --taskchute-tree-content: calc(var(--taskchute-tree-pad) + var(--taskchute-tree-toggle) + 2px);
@@ -10047,7 +10050,9 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   top: 0;
   left: calc(-1 * var(--taskchute-tree-gap) - var(--taskchute-tree-line-width) / 2);
   /* Stops short of the toggle, whose hover fill starts at the row's padding. */
-  width: calc(var(--taskchute-tree-gap) + var(--taskchute-tree-pad) - var(--taskchute-tree-clearance));
+  width: calc(
+    var(--taskchute-tree-gap) + min(var(--taskchute-tree-pad), var(--taskchute-tree-reach)) - var(--taskchute-tree-clearance)
+  );
   height: calc(50% + var(--taskchute-tree-line-width) / 2);
   border-left: var(--taskchute-tree-line-width) solid var(--taskchute-tree-line);
   border-bottom: var(--taskchute-tree-line-width) solid var(--taskchute-tree-line);
@@ -10058,7 +10063,10 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 /* With nothing to open (or no toggles at all), the elbow runs on toward the content. */
 .taskchute-tree__children > .taskchute-tree__item.is-leaf > .taskchute-tree__row::before,
 .taskchute-tree.is-fixed .taskchute-tree__children > .taskchute-tree__item > .taskchute-tree__row::before {
-  width: calc(var(--taskchute-tree-gap) + var(--taskchute-tree-content) - var(--taskchute-tree-clearance));
+  width: calc(
+    var(--taskchute-tree-gap) + min(var(--taskchute-tree-content), var(--taskchute-tree-reach)) -
+      var(--taskchute-tree-clearance)
+  );
 }
 
 .taskchute-tree__children > .taskchute-tree__item:not(:last-child)::after {
