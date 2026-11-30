@@ -144,4 +144,37 @@ describe('GoalRepository', () => {
     expect(file.path).toBe('Goals/ブログ 2.md')
     expect(vault.notes.get(file.path)!.frontmatter).toEqual({ status: 'todo' })
   })
+
+  test('move puts a goal under a new parent and numbers the new siblings in order', async () => {
+    const vault = createVault(TREE)
+    const repository = new GoalRepository(vault.app, 'Goals')
+    await repository.move(vault.file('ブログ'), vault.file('講座ローンチ'), [
+      vault.file('集客する'),
+      vault.file('ブログ'),
+      vault.file('教材を作る'),
+    ])
+    const fm = (name: string) => vault.notes.get(`Goals/${name}.md`)!.frontmatter
+    expect(fm('ブログ')).toEqual({ parent_goal: '[[講座ローンチ]]', order: 2 })
+    expect(fm('集客する')['order']).toBe(1)
+    expect(fm('教材を作る')['order']).toBe(3)
+    const children = repository
+      .list()
+      .filter((goal) => goal.parent?.basename === '講座ローンチ')
+      .map((goal) => goal.name)
+    expect(children).toEqual(['集客する', 'ブログ', '教材を作る'])
+  })
+
+  test('move to the top level clears the parent', async () => {
+    const vault = createVault(TREE)
+    const repository = new GoalRepository(vault.app, 'Goals')
+    await repository.move(vault.file('集客する'), null, [vault.file('集客する'), vault.file('ブログ'), vault.file('講座ローンチ')])
+    expect(vault.notes.get('Goals/集客する.md')!.frontmatter).toEqual({ order: 1 })
+  })
+
+  test('move refuses a goal below the moved one as its parent', async () => {
+    const vault = createVault(TREE)
+    const repository = new GoalRepository(vault.app, 'Goals')
+    await expect(repository.move(vault.file('講座ローンチ'), vault.file('第1回'), [vault.file('講座ローンチ')])).rejects.toThrow()
+    expect(vault.notes.get('Goals/講座ローンチ.md')!.frontmatter).toEqual({})
+  })
 })

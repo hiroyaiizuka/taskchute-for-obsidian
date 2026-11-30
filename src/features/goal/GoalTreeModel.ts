@@ -6,7 +6,7 @@
  * Tasks are counted under their effective goal (LEV-421): their own goal, or
  * else their project's.
  */
-import type { GoalStatus } from './GoalConfig'
+import { compareGoals, type GoalStatus } from './GoalConfig'
 import type { EffectiveGoalSource } from './EffectiveGoal'
 
 export interface TreeGoalInput {
@@ -15,6 +15,8 @@ export interface TreeGoalInput {
   parentPath: string | null
   status: GoalStatus
   due: string | null
+  /** Place among its siblings (`order`), or null. */
+  order?: number | null
 }
 
 export interface TreeProjectInput {
@@ -76,9 +78,10 @@ export function buildGoalTree(input: {
     }
   }
 
-  const byName = (a: GoalTreeNode, b: GoalTreeNode) => a.goal.name.localeCompare(b.goal.name, 'ja')
+  const byOrder = (a: GoalTreeNode, b: GoalTreeNode) =>
+    compareGoals({ name: a.goal.name, order: a.goal.order ?? null }, { name: b.goal.name, order: b.goal.order ?? null })
   const total = (node: GoalTreeNode): GoalTreeNode['totals'] => {
-    node.children.sort(byName)
+    node.children.sort(byOrder)
     node.projects.sort((a, b) => a.name.localeCompare(b.name, 'ja'))
     node.tasks.sort((a, b) => Number(b.isToday) - Number(a.isToday) || a.name.localeCompare(b.name, 'ja'))
     const own = {
@@ -95,7 +98,7 @@ export function buildGoalTree(input: {
     node.totals = own
     return own
   }
-  roots.sort(byName)
+  roots.sort(byOrder)
   roots.forEach(total)
   return roots
 }
