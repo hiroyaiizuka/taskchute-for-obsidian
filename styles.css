@@ -10247,7 +10247,6 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 .goal-tree {
   --taskchute-tree-pad: 8px;
   --taskchute-tree-gap: 14px;
-  --taskchute-tree-elbow: 20px;
   margin-top: 8px;
 }
 
