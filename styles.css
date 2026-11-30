@@ -10223,7 +10223,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 /* The lines and folding come from the shared tree (.taskchute-tree). */
 .goal-tree {
   --taskchute-tree-pad: 8px;
-  --taskchute-tree-gap: 14px;
+  --taskchute-tree-gap: 20px;
   /* The whole row takes a fill on hover, so a line stops before the row. */
   --taskchute-tree-reach: 0px;
   margin-top: 8px;
