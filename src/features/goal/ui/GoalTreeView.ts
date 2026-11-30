@@ -4,8 +4,14 @@ import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { readGoalTreeInputs } from '../GoalTreeData'
 import { buildGoalTree, formatSeconds, type GoalTreeNode } from '../GoalTreeModel'
+
+type TreeEntry =
+  | { kind: 'goal'; node: GoalTreeNode }
+  | { kind: 'project'; project: GoalTreeNode['projects'][number] }
+  | { kind: 'task'; task: GoalTreeNode['tasks'][number] }
 import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
 import { goalStatusLabel } from './GoalFormModal'
+import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
 
 /**
  * The goal tree (LEV-426): from the top-level goals down to today's tasks on
@@ -107,8 +113,26 @@ export class GoalTreeView extends ItemView {
       cls: 'goal-tree-view__period',
       text: t('goals.tree.period', 'Time spent: this month'),
     })
-    const list = root.createDiv({ cls: 'goal-tree', attr: { role: 'tree' } })
-    tree.forEach((node) => this.renderGoal(list, node, 0))
+    renderTreeView<TreeEntry>(root, {
+      nodes: tree.map((node) => this.toTreeNode(node)),
+      className: 'goal-tree',
+      isExpanded: (id) => this.expanded.has(id),
+      onToggle: (id) => {
+        if (this.expanded.has(id)) this.expanded.delete(id)
+        else this.expanded.add(id)
+        void this.refresh()
+      },
+      toggleClass: 'goal-tree__toggle',
+      itemClass: (entry) => (entry.data.kind === 'goal' ? 'goal-tree__item' : ''),
+      itemAttrs: (entry): Record<string, string> =>
+        entry.data.kind === 'goal' ? { 'data-goal-path': entry.data.node.goal.path } : {},
+      rowClass: (entry) => `goal-tree__row goal-tree__row--${entry.data.kind}`,
+      renderRow: (row, entry) => {
+        if (entry.data.kind === 'goal') this.renderGoalRow(row, entry.data.node)
+        else if (entry.data.kind === 'project') this.renderProjectRow(row, entry.data.project)
+        else this.renderTaskRow(row, entry.data.task)
+      },
+    })
   }
 
   private renderHeader(root: HTMLElement, canCreate: boolean): void {
@@ -125,30 +149,25 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  private renderGoal(parent: HTMLElement, node: GoalTreeNode, depth: number): void {
+  /** A goal opens to its child goals, then its projects, then its tasks. */
+  private toTreeNode(node: GoalTreeNode): TreeViewNode<TreeEntry> {
+    return {
+      id: node.goal.path,
+      data: { kind: 'goal', node },
+      children: [
+        ...node.children.map((child) => this.toTreeNode(child)),
+        ...node.projects.map((project) => ({
+          id: `project:${project.path}`,
+          data: { kind: 'project' as const, project },
+          children: [],
+        })),
+        ...node.tasks.map((task) => ({ id: `task:${task.path}`, data: { kind: 'task' as const, task }, children: [] })),
+      ],
+    }
+  }
+
+  private renderGoalRow(row: HTMLElement, node: GoalTreeNode): void {
     const { goal } = node
-    const hasBody = node.children.length + node.projects.length + node.tasks.length > 0
-    const open = hasBody && this.expanded.has(goal.path)
-    const item = parent.createDiv({
-      // A goal with nothing to open is a leaf: its tree line runs to its icon.
-      cls: hasBody ? 'goal-tree__item' : 'goal-tree__item is-leaf',
-      attr: { role: 'treeitem', 'aria-expanded': hasBody ? String(open) : null, 'data-goal-path': goal.path },
-    })
-    const row = item.createDiv({ cls: 'goal-tree__row goal-tree__row--goal' })
-    const toggle = row.createEl('button', {
-      cls: 'clickable-icon goal-tree__toggle',
-      text: hasBody ? (open ? '▾' : '▸') : '',
-      attr: {
-        type: 'button',
-        'aria-label': open ? t('goals.tree.collapse', 'Collapse') : t('goals.tree.expand', 'Expand'),
-      },
-    })
-    toggle.disabled = !hasBody
-    toggle.addEventListener('click', () => {
-      if (open) this.expanded.delete(goal.path)
-      else this.expanded.add(goal.path)
-      void this.refresh()
-    })
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
     row.createSpan({
       cls: `goal-tree__status is-${goal.status}`,
@@ -213,26 +232,21 @@ export class GoalTreeView extends ItemView {
       this.editGoal(goal.path)
     })
 
-    if (!open) return
-    const body = item.createDiv({ cls: 'goal-tree__body', attr: { role: 'group' } })
-    node.children.forEach((child) => this.renderGoal(body, child, depth + 1))
-    for (const project of node.projects) {
-      const projectRow = body.createDiv({ cls: 'goal-tree__row goal-tree__row--project' })
-      projectRow.createSpan({ cls: 'goal-tree__spacer' })
-      this.renderLink(projectRow, `📁 ${project.name}`, project.path, 'goal-tree__name')
-      projectRow.createSpan({ cls: 'goal-tree__status', text: projectStatusLabel(project.status) })
-    }
-    for (const task of node.tasks) {
-      const taskRow = body.createDiv({ cls: 'goal-tree__row goal-tree__row--task' })
-      taskRow.createSpan({ cls: 'goal-tree__spacer' })
-      this.renderLink(taskRow, `📝 ${task.name}`, task.path, 'goal-tree__name')
-      if (task.isToday) taskRow.createSpan({ cls: 'goal-tree__today', text: t('goals.tree.today', 'Today') })
-      if (task.goalSource === 'project') {
-        taskRow.createSpan({
-          cls: 'goal-tree__inherited',
-          text: t('goals.tree.viaProject', 'Via project'),
-        })
-      }
+  }
+
+  private renderProjectRow(row: HTMLElement, project: GoalTreeNode['projects'][number]): void {
+    this.renderLink(row, `📁 ${project.name}`, project.path, 'goal-tree__name')
+    row.createSpan({ cls: 'goal-tree__status', text: projectStatusLabel(project.status) })
+  }
+
+  private renderTaskRow(row: HTMLElement, task: GoalTreeNode['tasks'][number]): void {
+    this.renderLink(row, `📝 ${task.name}`, task.path, 'goal-tree__name')
+    if (task.isToday) row.createSpan({ cls: 'goal-tree__today', text: t('goals.tree.today', 'Today') })
+    if (task.goalSource === 'project') {
+      row.createSpan({
+        cls: 'goal-tree__inherited',
+        text: t('goals.tree.viaProject', 'Via project'),
+      })
     }
   }
 
