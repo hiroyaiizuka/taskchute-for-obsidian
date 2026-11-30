@@ -2,6 +2,7 @@ import type { Page } from "@playwright/test"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, taskRow } from "../../helpers/aiTask"
 import { expect, test } from "../fixtures"
 import { createNotes } from "../helpers"
+import { sampleGoalNotes } from "../sampleGoals"
 
 // LEV-421: projects and tasks link to a goal. A task takes its project's
 // goal unless it has its own. Follows the issue's acceptance list: the
@@ -44,11 +45,7 @@ test("goal-links", async ({ obsidian, recorder }) => {
     [`${GOALS}/講座をローンチする.md`]: ["---", "status: in-progress", "---", "", "## 目的", "", "## 達成ライン", ""].join("\n"),
     [`${GOALS}/集客する.md`]: ["---", 'parent_goal: "[[講座をローンチする]]"', "status: todo", "---", ""].join("\n"),
     [`${GOALS}/教材を作る.md`]: ["---", 'parent_goal: "[[講座をローンチする]]"', "status: todo", "---", ""].join("\n"),
-    ...Object.fromEntries(
-      ["本を書く", "体力をつける", "家を片づける", "英語を話せるようにする", "副業の売上を伸ばす", "チームの採用を進める"].map(
-        (name) => [`${GOALS}/${name}.md`, ["---", "status: todo", "---", ""].join("\n")],
-      ),
-    ),
+    ...sampleGoalNotes(GOALS),
     [`${PROJECTS}/講座サイト.md`]: ["---", "status: in-progress", "---", ""].join("\n"),
     [taskPath]: ["---", "tags:", "  - task", `target_date: "${today}"`, 'project: "[[講座サイト]]"', "---", ""].join("\n"),
     [`${TASK_FOLDER}/散歩.md`]: ["---", "tags:", "  - task", `target_date: "${today}"`, "---", ""].join("\n"),
@@ -70,7 +67,7 @@ test("goal-links", async ({ obsidian, recorder }) => {
   })
 
   await recorder.chapter("① プロジェクト「講座サイト」のゴールの欄を開く", {
-    sub: "ゴールはツリーで、たたんだ状態。▸ で子のゴールが開く。多いときは欄の中でスクロールする",
+    sub: "ゴールはツリーで、たたんだ状態。▸ で子と孫のゴールが開く。多いときは欄の中でスクロールする",
   })
   await recorder.click(card.locator(".project-board-card__instructions"))
   const dialog = page.locator(".modal.project-edit-modal")
@@ -80,11 +77,30 @@ test("goal-links", async ({ obsidian, recorder }) => {
   const option = (name: string) =>
     goalField.locator(".goal-tree-picker__option").filter({ has: page.locator(".goal-tree-picker__name", { hasText: name }) })
   await expect(option("集客する")).toHaveCount(0)
+  const toggleOf = (name: string) =>
+    goalField
+      .locator(".taskchute-tree__row")
+      .filter({ has: page.locator(".goal-tree-picker__name", { hasText: name }) })
+      .locator(".taskchute-tree__toggle")
   await recorder.hover(list)
   await recorder.pause(800)
   await recorder.click(goalField.locator(".taskchute-tree__row").filter({ hasText: "講座をローンチする" }).locator(".taskchute-tree__toggle"))
   await expect(option("集客する")).toBeVisible()
   await expect(option("教材を作る")).toBeVisible()
+  await recorder.pause(600)
+  // Scroll only the list (not the dialog), so the opened branch sits at its top.
+  const scrollListTo = (name: string) =>
+    toggleOf(name).evaluate((el) => {
+      const box = el.closest(".goal-tree-picker__list") as HTMLElement
+      box.scrollTo({ top: box.scrollTop + el.getBoundingClientRect().top - box.getBoundingClientRect().top - 4, behavior: "smooth" })
+    })
+  await scrollListTo("副業の売上を伸ばす")
+  await recorder.pause(700)
+  await recorder.click(toggleOf("副業の売上を伸ばす"))
+  await recorder.click(toggleOf("単価を上げる"))
+  await expect(option("見積もりのひな形を見直す")).toBeVisible()
+  await scrollListTo("副業の売上を伸ばす")
+  await recorder.pause(1500)
   expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
   await recorder.pause(800)
   await list.evaluate((el) => el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }))
@@ -97,6 +113,10 @@ test("goal-links", async ({ obsidian, recorder }) => {
   })
   const search = goalField.locator(".goal-tree-picker__search")
   await recorder.click(search)
+  await search.pressSequentially("作る", { delay: 150 })
+  await expect.poll(() => goalField.locator(".goal-tree-picker__option").count()).toBeGreaterThanOrEqual(2)
+  await recorder.pause(2000)
+  await search.fill("")
   await search.pressSequentially("集客", { delay: 150 })
   await expect(goalField.locator(".goal-tree-picker__option")).toHaveText(["講座をローンチする ›集客する"])
   await recorder.pause(1500)
