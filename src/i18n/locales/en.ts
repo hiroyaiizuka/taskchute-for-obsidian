@@ -1150,6 +1150,13 @@ export const en = {
     projectGoalLabel: "Goal",
     projectGoalDesc: "The project's tasks take this goal unless they have one of their own.",
     noGoal: "No goal",
+    treePicker: {
+      search: "Search goals by name",
+      current: "Chosen:",
+      noMatch: "No goal has that name.",
+      expand: "Expand",
+      collapse: "Collapse",
+    },
     badge: "Goal: {goal}",
     badgeInherited: 'Goal: {goal} (from the project "{project}")',
     picker: {
