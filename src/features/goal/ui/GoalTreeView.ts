@@ -166,6 +166,12 @@ export class GoalTreeView extends ItemView {
           .setIcon('pencil')
           .onClick(() => this.editGoal(goal.path)),
       )
+      menu.addItem((menuItem) =>
+        menuItem
+          .setTitle(t('goals.tree.addChildMenu', 'Create a goal under this one'))
+          .setIcon('plus')
+          .onClick(() => this.createChildGoal(goal.path)),
+      )
       menu.showAtMouseEvent(event)
     })
     const stats = row.createSpan({ cls: 'goal-tree__stats' })
@@ -182,6 +188,18 @@ export class GoalTreeView extends ItemView {
       attr: { title: t('goals.tree.timeSpent', 'Time spent this month') },
     })
 
+    const addChild = row.createEl('button', {
+      cls: 'clickable-icon goal-tree__add-child',
+      attr: {
+        type: 'button',
+        'aria-label': t('goals.tree.addChild', 'Create a goal under "{name}"', { name: goal.name }),
+      },
+    })
+    setIcon(addChild, 'plus')
+    addChild.addEventListener('click', (event) => {
+      event.stopPropagation()
+      this.createChildGoal(goal.path)
+    })
     const edit = row.createEl('button', {
       cls: 'clickable-icon goal-tree__edit',
       attr: {
@@ -218,6 +236,18 @@ export class GoalTreeView extends ItemView {
         })
       }
     }
+  }
+
+  /** "Create goal" with this goal as the parent; the parent opens to show the new one. */
+  private createChildGoal(parentPath: string): void {
+    openCreateGoal(
+      this.plugin,
+      () => {
+        this.expanded.add(parentPath)
+        this.scheduleRefresh()
+      },
+      { parentPath },
+    )
   }
 
   /** Opens the goal's "Edit" dialog; the tree redraws once it is saved. */
