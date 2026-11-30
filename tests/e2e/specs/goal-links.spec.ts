@@ -87,7 +87,18 @@ test("a project's goal is inherited by its tasks, and a task can pick its own", 
   const card = page.locator(".project-board-card", { hasText: "Course site" })
   await card.locator(".project-board-card__instructions").click()
   const dialog = page.locator(".modal.project-edit-modal")
-  await dialog.locator(".project-goal-select").selectOption({ label: "Launch the course" })
+  // The goal field: a search box over a folded tree that scrolls.
+  const goalField = dialog.locator(".goal-tree-picker")
+  await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText("No goal")
+  await expect(goalField.locator(".goal-tree-picker__option", { hasText: "Get students" })).toHaveCount(0)
+  await goalField.locator(".goal-tree-picker__toggle").first().click()
+  await expect(goalField.locator(".goal-tree-picker__option", { hasText: "Get students" })).toBeVisible()
+  expect(await goalField.locator(".goal-tree-picker__list").evaluate((el) => getComputedStyle(el).overflowY)).toBe("auto")
+  await goalField.locator(".goal-tree-picker__search").fill("students")
+  await expect(goalField.locator(".goal-tree-picker__option")).toHaveText(["Launch the course ›Get students"])
+  await goalField.locator(".goal-tree-picker__search").fill("")
+  await goalField.locator(".goal-tree-picker__option", { hasText: "Launch the course" }).first().click()
+  await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText("Launch the course")
   await dialog.getByRole("button", { name: "Save" }).click()
   await expect.poll(async () => (await frontmatterOf(page, `${PROJECTS}/Course site.md`))?.["goal"]).toBe(
     "[[Launch the course]]",

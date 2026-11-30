@@ -1,6 +1,7 @@
 import { Modal, Notice, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
+import { GoalTreePicker, type GoalTreePickerItem } from '@/features/goal/ui/GoalTreePicker'
 
 export interface ProjectEditModalOptions {
   app: App
@@ -13,7 +14,7 @@ export interface ProjectEditModalOptions {
    * LEV-421: the goals the project may link to, shown only while goals are
    * on. Undefined hides the field.
    */
-  goals?: ReadonlyArray<{ path: string; name: string }>
+  goals?: readonly GoalTreePickerItem[]
   currentGoalPath?: string | null
   /** Rejects to keep the dialog open (the error is reported by the caller). */
   onSubmit: (value: { title: string; instructions: string; goalPath: string | null }) => Promise<void>
@@ -28,7 +29,7 @@ export interface ProjectEditModalOptions {
 export class ProjectEditModal extends Modal {
   private titleInput: HTMLInputElement | null = null
   private instructionsInput: HTMLTextAreaElement | null = null
-  private goalSelect: HTMLSelectElement | null = null
+  private goalPicker: GoalTreePicker | null = null
   private saving = false
 
   constructor(private readonly options: ProjectEditModalOptions) {
@@ -74,12 +75,11 @@ export class ProjectEditModal extends Modal {
         cls: 'project-instructions-description',
         text: t('goals.projectGoalDesc', "The project's tasks take this goal unless they have one of their own."),
       })
-      this.goalSelect = goalGroup.createEl('select', { cls: 'dropdown project-goal-select' })
-      this.goalSelect.createEl('option', { value: '', text: t('goals.noGoal', 'No goal') })
-      for (const goal of this.options.goals) {
-        this.goalSelect.createEl('option', { value: goal.path, text: goal.name })
-      }
-      this.goalSelect.value = this.options.currentGoalPath ?? ''
+      this.goalPicker = new GoalTreePicker(goalGroup, {
+        goals: this.options.goals,
+        value: this.options.currentGoalPath ?? null,
+        noneLabel: t('goals.noGoal', 'No goal'),
+      })
     }
 
     const group = form.createDiv({ cls: 'form-group project-instructions-field' })
@@ -121,10 +121,19 @@ export class ProjectEditModal extends Modal {
     ])
   }
 
+  /**
+   * Escape while searching goals clears the search instead (Obsidian closes
+   * the dialog on Escape before the search box hears it).
+   */
+  close(): void {
+    if (this.goalPicker?.clearSearchOnEscape()) return
+    super.close()
+  }
+
   onClose(): void {
     this.titleInput = null
     this.instructionsInput = null
-    this.goalSelect = null
+    this.goalPicker = null
     this.contentEl.empty()
   }
 
@@ -141,7 +150,7 @@ export class ProjectEditModal extends Modal {
       await this.options.onSubmit({
         title,
         instructions: this.instructionsInput?.value ?? '',
-        goalPath: this.goalSelect ? this.goalSelect.value || null : null,
+        goalPath: this.goalPicker ? this.goalPicker.getValue() : null,
       })
       this.close()
     } catch {
