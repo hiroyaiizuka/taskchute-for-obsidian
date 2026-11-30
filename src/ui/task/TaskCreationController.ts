@@ -1036,10 +1036,15 @@ export default class TaskCreationController {
 
     if (initialValue?.goalPath !== undefined) {
       // LEV-425: the goals whose purpose and success line open every run.
-      const goalField = buildField(this.host.tv("aiTask.goalPathLabel", "Goal path"))
+      // Folded: the summary names the task's own goal (or none).
+      const goalPath = initialValue.goalPath
+      const goalField = buildFoldedField(
+        "ai-task-goal-path",
+        this.host.tv("aiTask.goalPathLabel", "Goal path"),
+        goalPath ? goalPath.join(" › ") : this.host.tv("aiTask.foldedNone", "None"),
+      )
       const status = doc.win.createDiv()
       status.className = "ai-task-goal-path-status"
-      const goalPath = initialValue.goalPath
       status.textContent = goalPath
         ? this.host.tv(
             "aiTask.goalPathSent",

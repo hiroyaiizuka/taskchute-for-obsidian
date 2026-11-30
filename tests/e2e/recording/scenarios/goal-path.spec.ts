@@ -83,9 +83,14 @@ test("goal-path", async ({ obsidian, recorder }, testInfo) => {
   })
 
   await recorder.chapter("① AI タスクの設定を開く", {
-    sub: "「ゴールの道筋」に、上のゴールから順に名前が出る",
+    sub: "「ゴールの道筋」は折りたたまれていて、横に上のゴールから順に名前が出る。開くと説明が出る",
   })
   await recorder.click(row.locator(".ai-task-edit-button"))
+  // Folded at first: the summary shows the path; opening it shows the rest.
+  const folded = page.locator(".ai-task-goal-path")
+  await expect(folded.locator(".ai-task-folded__note")).toHaveText("講座をローンチする › 集客する")
+  await recorder.pause(1500)
+  await recorder.click(folded.locator("summary"))
   const status = page.locator(".ai-task-goal-path-status")
   await expect(status).toContainText("講座をローンチする › 集客する")
   await recorder.hover(status)
