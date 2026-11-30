@@ -10221,6 +10221,10 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .goal-tree {
+  --goal-tree-line: var(--background-modifier-border-hover);
+  --goal-tree-indent: 19px;
+  --goal-tree-gap: 14px;
+  --goal-tree-elbow: 20px;
   display: flex;
   flex-direction: column;
   margin-top: 8px;
@@ -10232,8 +10236,57 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   align-items: center;
   gap: 4px 8px;
   min-height: 32px;
-  padding: 4px 8px 4px calc(8px + var(--goal-tree-depth, 0) * 20px);
-  border-bottom: 1px solid var(--background-modifier-border);
+  padding: 4px 8px;
+  border-radius: var(--radius-s);
+}
+
+.goal-tree__row:hover {
+  background: var(--background-modifier-hover);
+}
+
+/*
+ * Tree lines (LEV-426): each level is nested in its parent's body, which is
+ * indented to the centre of the parent's toggle. A vertical line runs down
+ * the body, and every child gets an elbow into its own row ("├" / "└").
+ * The line stops at the last child.
+ */
+.goal-tree__body {
+  position: relative;
+  margin-left: var(--goal-tree-indent);
+  padding-left: var(--goal-tree-gap);
+}
+
+.goal-tree__body > * {
+  position: relative;
+}
+
+.goal-tree__body > *::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: calc(-1 * var(--goal-tree-gap));
+  width: calc(var(--goal-tree-gap) + 6px);
+  height: var(--goal-tree-elbow);
+  border-left: 1px solid var(--goal-tree-line);
+  border-bottom: 1px solid var(--goal-tree-line);
+  border-bottom-left-radius: 6px;
+  pointer-events: none;
+}
+
+/* A row with nothing to open: the elbow runs on to its icon. */
+.goal-tree__body > .goal-tree__item:has(> .goal-tree__row > .goal-tree__toggle:disabled)::before,
+.goal-tree__body > .goal-tree__row::before {
+  width: calc(var(--goal-tree-gap) + 32px);
+}
+
+.goal-tree__body > :not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--goal-tree-gap));
+  border-left: 1px solid var(--goal-tree-line);
+  pointer-events: none;
 }
 
 .goal-tree__row--goal {
