@@ -10243,13 +10243,11 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   max-width: 40em;
 }
 
+/* The lines and folding come from the shared tree (.taskchute-tree). */
 .goal-tree {
-  --goal-tree-line: var(--background-modifier-border-hover);
-  --goal-tree-indent: 19px;
-  --goal-tree-gap: 14px;
-  --goal-tree-elbow: 20px;
-  display: flex;
-  flex-direction: column;
+  --taskchute-tree-pad: 8px;
+  --taskchute-tree-gap: 14px;
+  --taskchute-tree-elbow: 20px;
   margin-top: 8px;
 }
 
@@ -10267,60 +10265,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   background: var(--background-modifier-hover);
 }
 
-/*
- * Tree lines (LEV-426): each level is nested in its parent's body, which is
- * indented to the centre of the parent's toggle. A vertical line runs down
- * the body, and every child gets an elbow into its own row ("├" / "└").
- * The line stops at the last child.
- */
-.goal-tree__body {
-  position: relative;
-  margin-left: var(--goal-tree-indent);
-  padding-left: var(--goal-tree-gap);
-}
-
-.goal-tree__body > * {
-  position: relative;
-}
-
-.goal-tree__body > *::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: calc(-1 * var(--goal-tree-gap));
-  width: calc(var(--goal-tree-gap) + 6px);
-  height: var(--goal-tree-elbow);
-  border-left: 1px solid var(--goal-tree-line);
-  border-bottom: 1px solid var(--goal-tree-line);
-  border-bottom-left-radius: 6px;
-  pointer-events: none;
-}
-
-/* A row with nothing to open: the elbow runs on to its icon. */
-.goal-tree__body > .goal-tree__item.is-leaf::before,
-.goal-tree__body > .goal-tree__row::before {
-  width: calc(var(--goal-tree-gap) + 32px);
-}
-
-.goal-tree__body > :not(:last-child)::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: calc(-1 * var(--goal-tree-gap));
-  border-left: 1px solid var(--goal-tree-line);
-  pointer-events: none;
-}
-
 .goal-tree__row--goal {
   font-weight: 600;
-}
-
-.goal-tree__toggle {
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  color: var(--text-muted);
 }
 
 .goal-tree__add-child,
@@ -10336,11 +10282,6 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 .goal-tree__add-child:focus-visible,
 .goal-tree__edit:focus-visible {
   color: var(--text-muted);
-}
-
-.goal-tree__spacer {
-  width: 22px;
-  flex: 0 0 22px;
 }
 
 .goal-tree__name {
