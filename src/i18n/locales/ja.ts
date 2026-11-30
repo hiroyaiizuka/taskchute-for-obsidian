@@ -1145,6 +1145,13 @@ export const ja = {
     projectGoalLabel: "ゴール",
     projectGoalDesc: "このプロジェクトのタスクは、自分のゴールがなければ、このゴールを受け継ぎます。",
     noGoal: "ゴールなし",
+    treePicker: {
+      search: "ゴールを名前で探す",
+      current: "選択中:",
+      noMatch: "その名前のゴールはありません。",
+      expand: "開く",
+      collapse: "たたむ",
+    },
     badge: "ゴール: {goal}",
     badgeInherited: "ゴール: {goal}（プロジェクト「{project}」から受け継ぎ）",
     picker: {
