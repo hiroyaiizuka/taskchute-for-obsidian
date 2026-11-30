@@ -9977,14 +9977,18 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
  */
 .taskchute-tree {
   --taskchute-tree-line: var(--background-modifier-border-hover);
+  --taskchute-tree-line-width: 2px;
   /* The row's left padding, the toggle's size, and the gap after the line. */
   --taskchute-tree-pad: 0px;
   --taskchute-tree-toggle: 22px;
   --taskchute-tree-gap: 12px;
   /* From the top of a row to the middle of its first line. */
   --taskchute-tree-elbow: 14px;
+  /* Space left between an elbow's end and what it points at, so a line never runs into a fill. */
+  --taskchute-tree-clearance: 4px;
   --taskchute-tree-indent: calc(var(--taskchute-tree-pad) + var(--taskchute-tree-toggle) / 2);
-  --taskchute-tree-lead: calc(var(--taskchute-tree-pad) + var(--taskchute-tree-toggle));
+  /* Where a row's content starts, measured from the row's left edge. */
+  --taskchute-tree-content: calc(var(--taskchute-tree-pad) + var(--taskchute-tree-toggle) + 2px);
   display: flex;
   flex-direction: column;
 }
@@ -9992,7 +9996,11 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 /* A tree without folding (a goal path): no toggles, so a smaller indent. */
 .taskchute-tree.is-fixed {
   --taskchute-tree-indent: calc(var(--taskchute-tree-pad) + 8px);
-  --taskchute-tree-lead: calc(var(--taskchute-tree-pad) + 2px);
+  --taskchute-tree-content: calc(var(--taskchute-tree-pad) + 2px);
+}
+
+.taskchute-tree.is-fixed .taskchute-tree__row {
+  padding-left: calc(var(--taskchute-tree-pad) + 2px);
 }
 
 .taskchute-tree__row {
@@ -10022,23 +10030,25 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   position: relative;
 }
 
+/* The line is centred on the parent's toggle, so it starts half its width to the left. */
 .taskchute-tree__children > .taskchute-tree__item::before {
   content: "";
   position: absolute;
   top: 0;
-  left: calc(-1 * var(--taskchute-tree-gap));
-  width: calc(var(--taskchute-tree-gap) + var(--taskchute-tree-pad) + 4px);
-  height: var(--taskchute-tree-elbow);
-  border-left: 1px solid var(--taskchute-tree-line);
-  border-bottom: 1px solid var(--taskchute-tree-line);
+  left: calc(-1 * var(--taskchute-tree-gap) - var(--taskchute-tree-line-width) / 2);
+  /* Stops short of the toggle, whose hover fill starts at the row's padding. */
+  width: calc(var(--taskchute-tree-gap) + var(--taskchute-tree-pad) - var(--taskchute-tree-clearance));
+  height: calc(var(--taskchute-tree-elbow) + var(--taskchute-tree-line-width) / 2);
+  border-left: var(--taskchute-tree-line-width) solid var(--taskchute-tree-line);
+  border-bottom: var(--taskchute-tree-line-width) solid var(--taskchute-tree-line);
   border-bottom-left-radius: 6px;
   pointer-events: none;
 }
 
-/* With nothing to open (or no toggles at all), the elbow runs on to the content. */
+/* With nothing to open (or no toggles at all), the elbow runs on toward the content. */
 .taskchute-tree__children > .taskchute-tree__item.is-leaf::before,
 .taskchute-tree.is-fixed .taskchute-tree__children > .taskchute-tree__item::before {
-  width: calc(var(--taskchute-tree-gap) + var(--taskchute-tree-lead) - 2px);
+  width: calc(var(--taskchute-tree-gap) + var(--taskchute-tree-content) - var(--taskchute-tree-clearance));
 }
 
 .taskchute-tree__children > .taskchute-tree__item:not(:last-child)::after {
@@ -10046,8 +10056,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: calc(-1 * var(--taskchute-tree-gap));
-  border-left: 1px solid var(--taskchute-tree-line);
+  left: calc(-1 * var(--taskchute-tree-gap) - var(--taskchute-tree-line-width) / 2);
+  border-left: var(--taskchute-tree-line-width) solid var(--taskchute-tree-line);
   pointer-events: none;
 }
 
