@@ -68,6 +68,7 @@ import {
 } from "@/features/ai-task/services/AiFolderConsent"
 import type { Recipe, RecipeService } from "@/features/recipe/services/RecipeService"
 import { normalizeRecipeReference } from "@/features/recipe/services/RecipeService"
+import { renderTreeView, type TreeViewNode } from "@/ui/components/tree/TreeView"
 
 export interface DeletedTaskRestoreCandidate {
   entry: DeletedInstance
@@ -1025,25 +1026,30 @@ export default class TaskCreationController {
         this.host.tv("aiTask.goalPathLabel", "Goal path"),
         goalPath ? goalPath.join(" › ") : this.host.tv("aiTask.foldedNone", "None"),
       )
+      if (goalPath && goalPath.length > 0) {
+        // The goals as a tree, from the top goal down to the task's own.
+        const chain = [...goalPath].reverse().reduce<TreeViewNode<string>[]>(
+          (children, name, index) => [{ id: `${goalPath.length - 1 - index}`, data: name, children }],
+          [],
+        )
+        renderTreeView(goalField, {
+          nodes: chain,
+          className: "ai-task-goal-path-tree",
+          itemClass: (node) => (node.id === `${goalPath.length - 1}` ? "is-own-goal" : ""),
+          renderRow: (row, node) => {
+            row.createSpan({ cls: "ai-task-goal-path-tree__name", text: `🎯 ${node.data}` })
+          },
+        })
+      }
       const status = doc.win.createDiv()
       status.className = "ai-task-goal-path-status"
       status.textContent = goalPath
         ? this.host.tv(
             "aiTask.goalPathSent",
-            "{path}. Each goal's purpose and success line are sent first, at the start of every run.",
-            { path: goalPath.join(" › ") },
+            "Each goal's purpose and success line are sent first, at the start of every run.",
           )
         : this.host.tv("aiTask.goalPathNone", "None. This task has no goal.")
       goalField.appendChild(status)
-      if (goalPath) {
-        const disclosure = doc.win.createDiv()
-        disclosure.className = "ai-task-field-description"
-        disclosure.textContent = this.host.tv(
-          "aiTask.goalPathDisclosure",
-          "The goals' purpose and success line are sent to the selected CLI at run time; don't include secrets.",
-        )
-        goalField.appendChild(disclosure)
-      }
     }
 
     let recipeSelect: HTMLSelectElement | null = null
