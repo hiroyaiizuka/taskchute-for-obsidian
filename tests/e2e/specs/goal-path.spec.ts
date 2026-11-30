@@ -118,6 +118,15 @@ test("an AI task with an inherited goal starts with the goal path, and the log r
   await enableAiTasks(page, cli)
   await setUpGoalTask(page, "Write the sign-up page copy.")
 
+  // The settings show the path in a folded field; opening it explains it.
+  await taskRow(page, TASK_PATH).locator(".ai-task-edit-button").click()
+  const folded = page.locator(".ai-task-goal-path")
+  await expect(folded.locator(".ai-task-folded__note")).toHaveText("Launch the course › Get students")
+  await expect(folded.locator(".ai-task-goal-path-status")).toBeHidden()
+  await folded.locator("summary").click()
+  await expect(folded.locator(".ai-task-goal-path-status")).toContainText("Launch the course › Get students")
+  await page.keyboard.press("Escape")
+
   await taskRow(page, TASK_PATH).locator(".play-stop-button").click()
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 15_000 }).toBe(true)
   const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
