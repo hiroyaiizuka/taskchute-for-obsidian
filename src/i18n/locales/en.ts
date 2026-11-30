@@ -1163,6 +1163,8 @@ export const en = {
       period: "Time spent: this month",
       create: "Create goal",
       addChild: 'Create a goal under "{name}"',
+      dragHandle: "Drag to reorder, or onto a goal to move under it",
+      moveFailed: "Could not move the goal.",
       addChildMenu: "Create a goal under this one",
       collapse: "Collapse",
       expand: "Expand",
