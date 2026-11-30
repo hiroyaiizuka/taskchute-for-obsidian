@@ -9884,6 +9884,37 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   height: 15px;
 }
 
+.ai-task-folded__summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.ai-task-folded__summary .ai-task-folded__label {
+  margin-bottom: 0;
+}
+
+.ai-task-folded__note {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-task-folded[open] .ai-task-folded__note {
+  display: none;
+}
+
+.ai-task-folded__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
 .project-instructions-description,
 .ai-task-project-instructions-status {
   color: var(--text-muted);

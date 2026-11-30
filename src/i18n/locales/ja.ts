@@ -235,6 +235,7 @@ export const ja = {
     },
     aiTask: {
       projectInstructionsLabel: "プロジェクトの AI への指示",
+      foldedNone: "なし",
       projectInstructionsSent: "プロジェクト「{project}」の AI への指示を、実行のたびに最初に渡します。",
       projectInstructionsNone: "なし。このタスクのプロジェクトには、AI への指示がありません。",
       projectInstructionsDisclosure: `プロジェクトの AI への指示は、実行時に選択したエージェント（${CLAUDE_CODE_NAME}・Codex・Cursor）へ送信されます。秘密情報を含めないでください。`,
