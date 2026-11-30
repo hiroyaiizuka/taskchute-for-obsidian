@@ -1,3 +1,4 @@
+import { applyIcon } from '@/ui/icons'
 import { t } from '@/i18n'
 
 /** One node of a tree to draw; `data` is whatever the row shows. */
@@ -78,7 +79,6 @@ function renderLevel<T>(
       if (hasChildren) {
         const toggle = row.createEl('button', {
           cls: ['clickable-icon', 'taskchute-tree__toggle', options.toggleClass ?? ''].filter(Boolean).join(' '),
-          text: open ? '▾' : '▸',
           attr: {
             type: 'button',
             'aria-expanded': String(open),
@@ -86,6 +86,8 @@ function renderLevel<T>(
             ...(options.toggleTabbable === false ? { tabindex: '-1' } : {}),
           },
         })
+        // A Lucide chevron, not a ▸ / ▾ glyph: the glyph is drawn at the text's size and reads too small.
+        applyIcon(toggle, open ? 'chevron-down' : 'chevron-right')
         toggle.addEventListener('click', (event) => {
           event.stopPropagation()
           options.onToggle?.(node.id)

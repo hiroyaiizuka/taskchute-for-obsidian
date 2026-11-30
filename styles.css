@@ -9962,8 +9962,6 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   --taskchute-tree-pad: 0px;
   --taskchute-tree-toggle: 22px;
   --taskchute-tree-gap: 12px;
-  /* From the top of a row to the middle of its first line. */
-  --taskchute-tree-elbow: 14px;
   /* Space left between an elbow's end and what it points at, so a line never runs into a fill. */
   --taskchute-tree-clearance: 4px;
   --taskchute-tree-indent: calc(var(--taskchute-tree-pad) + var(--taskchute-tree-toggle) / 2);
@@ -9987,6 +9985,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: flex;
   align-items: center;
   gap: 2px;
+  margin-bottom: 2px;
   padding-left: var(--taskchute-tree-pad);
 }
 
@@ -9996,8 +9995,14 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   width: var(--taskchute-tree-toggle);
   height: var(--taskchute-tree-toggle);
   padding: 0;
-  font-size: 12px;
   color: var(--text-muted);
+}
+
+.taskchute-tree__toggle {
+  --taskchute-icon-size: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .taskchute-tree__children {
@@ -10010,15 +10015,20 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   position: relative;
 }
 
-/* The line is centred on the parent's toggle, so it starts half its width to the left. */
-.taskchute-tree__children > .taskchute-tree__item::before {
+/* The elbow hangs off the row, so it always meets the row's vertical middle
+   whatever the row's height. The line is centred on the parent's toggle. */
+.taskchute-tree__children > .taskchute-tree__item > .taskchute-tree__row {
+  position: relative;
+}
+
+.taskchute-tree__children > .taskchute-tree__item > .taskchute-tree__row::before {
   content: "";
   position: absolute;
   top: 0;
   left: calc(-1 * var(--taskchute-tree-gap) - var(--taskchute-tree-line-width) / 2);
   /* Stops short of the toggle, whose hover fill starts at the row's padding. */
   width: calc(var(--taskchute-tree-gap) + var(--taskchute-tree-pad) - var(--taskchute-tree-clearance));
-  height: calc(var(--taskchute-tree-elbow) + var(--taskchute-tree-line-width) / 2);
+  height: calc(50% + var(--taskchute-tree-line-width) / 2);
   border-left: var(--taskchute-tree-line-width) solid var(--taskchute-tree-line);
   border-bottom: var(--taskchute-tree-line-width) solid var(--taskchute-tree-line);
   border-bottom-left-radius: 6px;
@@ -10026,8 +10036,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 /* With nothing to open (or no toggles at all), the elbow runs on toward the content. */
-.taskchute-tree__children > .taskchute-tree__item.is-leaf::before,
-.taskchute-tree.is-fixed .taskchute-tree__children > .taskchute-tree__item::before {
+.taskchute-tree__children > .taskchute-tree__item.is-leaf > .taskchute-tree__row::before,
+.taskchute-tree.is-fixed .taskchute-tree__children > .taskchute-tree__item > .taskchute-tree__row::before {
   width: calc(var(--taskchute-tree-gap) + var(--taskchute-tree-content) - var(--taskchute-tree-clearance));
 }
 
@@ -10041,11 +10051,42 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   pointer-events: none;
 }
 
+/* The project dialog's spacing, on one scale (4 / 8 / 12 / 24 / 32):
+   24px between fields, 4px from a label to its help, 12px from the help to
+   the control, 32px before the buttons. */
+.project-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding-top: 8px;
+}
+
+.project-edit-form .form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+
+.project-edit-form .form-label {
+  margin: 0;
+  font-weight: var(--font-semibold);
+}
+
+.project-edit-form .form-group > .form-input,
+.project-edit-form .form-group > .goal-tree-picker {
+  margin-top: 8px;
+}
+
+.project-edit-modal .modal-button-container {
+  margin-top: 32px;
+}
+
 /* LEV-421: the project's goal — a search box over a folding tree that scrolls. */
 .goal-tree-picker {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 12px;
 }
 
 .goal-tree-picker__search {
@@ -10067,16 +10108,12 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .goal-tree-picker__list {
-  max-height: 240px;
+  max-height: 280px;
   overflow-y: auto;
-  padding: 4px;
+  padding: 8px;
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
   background: var(--background-primary);
-}
-
-.goal-tree-picker__tree {
-  --taskchute-tree-elbow: 14px;
 }
 
 .goal-tree-picker__option {
@@ -10086,7 +10123,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   gap: 8px;
   width: 100%;
   min-width: 0;
-  padding: 4px 8px;
+  padding: 7px 10px;
   border-radius: var(--radius-s);
   color: var(--text-normal);
   font-size: var(--font-ui-small);
