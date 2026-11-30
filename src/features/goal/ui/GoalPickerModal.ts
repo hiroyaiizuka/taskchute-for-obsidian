@@ -36,7 +36,7 @@ export class GoalPickerModal extends SuggestModal<GoalChoice> {
           )
         : t('goals.picker.placeholder', 'Find a goal for "{title}"', { title: options.displayTitle }),
     )
-    this.emptyStateText = t('goals.picker.empty', 'No goals yet. Create one from the command palette.')
+    this.emptyStateText = t('goals.picker.empty', 'No goals yet. Open goals from the menu and create one there.')
     if (!Platform.isMobile) {
       this.setInstructions([
         { command: '↑↓', purpose: t('goals.picker.move', 'Move') },

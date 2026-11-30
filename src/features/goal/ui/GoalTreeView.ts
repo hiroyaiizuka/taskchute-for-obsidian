@@ -1,10 +1,11 @@
-import { ItemView, TFile, type WorkspaceLeaf } from 'obsidian'
+import { ItemView, Menu, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
-import { getGoalFolderPath, isGoalFeatureEnabled, type GoalStatus } from '../GoalConfig'
+import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { readGoalTreeInputs } from '../GoalTreeData'
 import { buildGoalTree, formatSeconds, type GoalTreeNode } from '../GoalTreeModel'
-import { openCreateGoal } from '../registerGoalCommands'
+import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
+import { goalStatusLabel } from './GoalFormModal'
 
 /**
  * The goal tree (LEV-426): from the top-level goals down to today's tasks on
@@ -151,11 +152,22 @@ export class GoalTreeView extends ItemView {
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
     row.createSpan({
       cls: `goal-tree__status is-${goal.status}`,
-      text: statusLabel(goal.status),
+      text: goalStatusLabel(goal.status),
     })
     if (goal.due) {
       row.createSpan({ cls: 'goal-tree__due', text: t('goals.tree.due', 'Due {date}', { date: goal.due }) })
     }
+    row.addEventListener('contextmenu', (event) => {
+      event.preventDefault()
+      const menu = new Menu()
+      menu.addItem((menuItem) =>
+        menuItem
+          .setTitle(t('goals.edit.menu', 'Edit goal'))
+          .setIcon('pencil')
+          .onClick(() => this.editGoal(goal.path)),
+      )
+      menu.showAtMouseEvent(event)
+    })
     const stats = row.createSpan({ cls: 'goal-tree__stats' })
     stats.createSpan({
       text: `📁 ${node.totals.projects}`,
@@ -168,6 +180,19 @@ export class GoalTreeView extends ItemView {
     stats.createSpan({
       text: `⏱ ${formatSeconds(node.totals.seconds)}`,
       attr: { title: t('goals.tree.timeSpent', 'Time spent this month') },
+    })
+
+    const edit = row.createEl('button', {
+      cls: 'clickable-icon goal-tree__edit',
+      attr: {
+        type: 'button',
+        'aria-label': t('goals.edit.button', 'Edit parent, status and due date'),
+      },
+    })
+    setIcon(edit, 'pencil')
+    edit.addEventListener('click', (event) => {
+      event.stopPropagation()
+      this.editGoal(goal.path)
     })
 
     if (!open) return
@@ -195,6 +220,13 @@ export class GoalTreeView extends ItemView {
     }
   }
 
+  /** Opens the goal's "Edit" dialog; the tree redraws once it is saved. */
+  private editGoal(path: string): void {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile)) return
+    openEditGoal(this.plugin, file, () => this.scheduleRefresh())
+  }
+
   private renderLink(row: HTMLElement, text: string, path: string, cls: string): void {
     const link = row.createEl('a', { cls, text, href: '#' })
     link.addEventListener('click', (event) => {
@@ -205,20 +237,9 @@ export class GoalTreeView extends ItemView {
   }
 }
 
-function statusLabel(status: GoalStatus): string {
-  switch (status) {
-    case 'done':
-      return t('goals.status.done', 'Done')
-    case 'in-progress':
-      return t('goals.status.inProgress', 'In progress')
-    default:
-      return t('goals.status.todo', 'To do')
-  }
-}
-
 function projectStatusLabel(status: string): string {
   const normalized = status.trim().toLowerCase().replace(/[\s_]+/g, '-')
-  if (normalized === 'done' || normalized === 'completed') return statusLabel('done')
-  if (normalized === 'in-progress') return statusLabel('in-progress')
-  return statusLabel('todo')
+  if (normalized === 'done' || normalized === 'completed') return goalStatusLabel('done')
+  if (normalized === 'in-progress') return goalStatusLabel('in-progress')
+  return goalStatusLabel('todo')
 }
