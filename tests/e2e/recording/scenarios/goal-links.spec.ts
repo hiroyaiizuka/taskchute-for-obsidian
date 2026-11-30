@@ -43,6 +43,12 @@ test("goal-links", async ({ obsidian, recorder }) => {
   await createNotes(page, {
     [`${GOALS}/講座をローンチする.md`]: ["---", "status: in-progress", "---", "", "## 目的", "", "## 達成ライン", ""].join("\n"),
     [`${GOALS}/集客する.md`]: ["---", 'parent_goal: "[[講座をローンチする]]"', "status: todo", "---", ""].join("\n"),
+    [`${GOALS}/教材を作る.md`]: ["---", 'parent_goal: "[[講座をローンチする]]"', "status: todo", "---", ""].join("\n"),
+    ...Object.fromEntries(
+      ["本を書く", "体力をつける", "家を片づける", "英語を話せるようにする", "副業の売上を伸ばす", "チームの採用を進める"].map(
+        (name) => [`${GOALS}/${name}.md`, ["---", "status: todo", "---", ""].join("\n")],
+      ),
+    ),
     [`${PROJECTS}/講座サイト.md`]: ["---", "status: in-progress", "---", ""].join("\n"),
     [taskPath]: ["---", "tags:", "  - task", `target_date: "${today}"`, 'project: "[[講座サイト]]"', "---", ""].join("\n"),
     [`${TASK_FOLDER}/散歩.md`]: ["---", "tags:", "  - task", `target_date: "${today}"`, "---", ""].join("\n"),
@@ -63,22 +69,51 @@ test("goal-links", async ({ obsidian, recorder }) => {
     say: "プロジェクトとタスクを、ゴールにつなぎます。ゴール「講座をローンチする」と、その子の「集客する」があります。",
   })
 
-  await recorder.chapter("① プロジェクト「講座サイト」のゴールを選ぶ", {
-    sub: "プロジェクトの編集画面で「講座をローンチする」を選んで保存",
+  await recorder.chapter("① プロジェクト「講座サイト」のゴールの欄を開く", {
+    sub: "ゴールはツリーで、たたんだ状態。▸ で子のゴールが開く。多いときは欄の中でスクロールする",
   })
   await recorder.click(card.locator(".project-board-card__instructions"))
   const dialog = page.locator(".modal.project-edit-modal")
   await expect(dialog).toBeVisible()
-  const select = dialog.locator(".project-goal-select")
-  await recorder.hover(select)
-  await select.selectOption({ label: "講座をローンチする" })
+  const goalField = dialog.locator(".goal-tree-picker")
+  const list = goalField.locator(".goal-tree-picker__list")
+  const option = (name: string) =>
+    goalField.locator(".goal-tree-picker__option").filter({ has: page.locator(".goal-tree-picker__name", { hasText: name }) })
+  await expect(option("集客する")).toHaveCount(0)
+  await recorder.hover(list)
+  await recorder.pause(800)
+  await recorder.click(goalField.locator(".goal-tree-picker__row").filter({ hasText: "講座をローンチする" }).locator(".goal-tree-picker__toggle"))
+  await expect(option("集客する")).toBeVisible()
+  await expect(option("教材を作る")).toBeVisible()
+  expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
+  await recorder.pause(800)
+  await list.evaluate((el) => el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }))
+  await recorder.pause(1200)
+  await list.evaluate((el) => el.scrollTo({ top: 0, behavior: "smooth" }))
+  await recorder.pause(800)
+
+  await recorder.chapter("② 名前で探して、選んで保存する", {
+    sub: "文字を入れると、名前に含むゴールだけ。上のゴールも横に出る。消すとツリーに戻る",
+  })
+  const search = goalField.locator(".goal-tree-picker__search")
+  await recorder.click(search)
+  await search.pressSequentially("集客", { delay: 150 })
+  await expect(goalField.locator(".goal-tree-picker__option")).toHaveText(["講座をローンチする ›集客する"])
+  await recorder.pause(1500)
+  await search.press("Escape")
+  await expect(search).toHaveValue("")
+  await expect(dialog).toBeVisible()
+  await expect(option("本を書く")).toBeVisible()
+  await recorder.pause(600)
+  await recorder.click(option("講座をローンチする"))
+  await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText("講座をローンチする")
   await recorder.pause(800)
   await recorder.click(dialog.getByRole("button", { name: "保存" }))
   await expect.poll(async () => (await frontmatterOf(page, `${PROJECTS}/講座サイト.md`))?.["goal"]).toBe(
     "[[講座をローンチする]]",
   )
 
-  await recorder.chapter("② そのプロジェクトのタスクは、ゴールを受け継ぐ", {
+  await recorder.chapter("③ そのプロジェクトのタスクは、ゴールを受け継ぐ", {
     sub: "行に 🎯（薄い色）。⚙ メニューに「プロジェクトから」と出る",
   })
   await openTaskChute(page)
@@ -93,7 +128,7 @@ test("goal-links", async ({ obsidian, recorder }) => {
   await recorder.hover(item)
   await recorder.pause(1500)
 
-  await recorder.chapter("③ タスク自身のゴールに「集客する」を選ぶ", {
+  await recorder.chapter("④ タスク自身のゴールに「集客する」を選ぶ", {
     sub: "タスクのゴールが優先される。行の 🎯 が濃くなる",
   })
   await recorder.click(item)
@@ -106,7 +141,7 @@ test("goal-links", async ({ obsidian, recorder }) => {
   await recorder.hover(badge)
   await recorder.pause(1500)
 
-  await recorder.chapter("④ ゴールのノートから、つながるものにたどれる", {
+  await recorder.chapter("⑤ ゴールのノートから、つながるものにたどれる", {
     sub: "「講座をローンチする」のバックリンクに、子のゴールとプロジェクトが出る",
   })
   await page.evaluate(async (p) => {
