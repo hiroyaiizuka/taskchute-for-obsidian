@@ -7,6 +7,8 @@ export const ja = {
     yes: "はい",
     no: "いいえ",
     delete: "削除",
+    expand: "開く",
+    collapse: "たたむ",
   },
   settings: {
     heading: "タスクシュートのファイルパス",
@@ -1149,8 +1151,6 @@ export const ja = {
       search: "ゴールを名前で探す",
       current: "選択中:",
       noMatch: "その名前のゴールはありません。",
-      expand: "開く",
-      collapse: "たたむ",
     },
     badge: "ゴール: {goal}",
     badgeInherited: "ゴール: {goal}（プロジェクト「{project}」から受け継ぎ）",
