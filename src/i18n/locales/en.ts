@@ -1208,6 +1208,12 @@ export const en = {
       submit: "Create",
       nameRequired: "Enter a goal name.",
     },
+    edit: {
+      title: 'Edit "{name}"',
+      statusLabel: "Status",
+      menu: "Edit goal",
+      button: "Edit parent, status and due date",
+    },
     parent: {
       title: 'Parent goal of "{name}"',
       submit: "Save",
@@ -1222,6 +1228,8 @@ export const en = {
       created: 'Created the goal "{name}".',
       createFailed: "Could not create the goal.",
       parentFailed: "Could not change the parent goal.",
+      editFailed: "Could not save the goal.",
+      saved: "Saved.",
       linkFailed: "Could not change the goal.",
     },
   },

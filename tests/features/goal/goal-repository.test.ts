@@ -89,6 +89,26 @@ describe('GoalRepository', () => {
     expect(vault.notes.get('Goals/ブログ.md')!.frontmatter.parent_goal).toBeUndefined()
   })
 
+  test('update saves the parent, status and due, and clears them', async () => {
+    const vault = createVault(TREE)
+    const repository = new GoalRepository(vault.app, 'Goals')
+    const blog = vault.file('ブログ')
+    await repository.update(blog, { parent: vault.file('集客する'), status: 'in-progress', due: '2026-12-20' })
+    expect(vault.notes.get('Goals/ブログ.md')!.frontmatter).toMatchObject({
+      parent_goal: '[[集客する]]',
+      status: 'in-progress',
+      due: '2026-12-20',
+    })
+    await repository.update(blog, { parent: null, status: 'done', due: null })
+    const cleared = vault.notes.get('Goals/ブログ.md')!.frontmatter
+    expect(cleared.parent_goal).toBeUndefined()
+    expect(cleared.due).toBeUndefined()
+    expect(cleared.status).toBe('done')
+    await expect(
+      repository.update(vault.file('講座ローンチ'), { parent: vault.file('第1回'), status: 'todo', due: null }),
+    ).rejects.toThrow()
+  })
+
   test('a loop written by hand does not hang, and a self link is no parent', () => {
     const vault = createVault({ A: 'B', B: 'A', C: 'C' })
     const repository = new GoalRepository(vault.app, 'Goals')
