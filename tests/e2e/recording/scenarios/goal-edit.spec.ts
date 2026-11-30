@@ -4,9 +4,9 @@ import { PLUGIN_ID, openTaskChute } from "../../helpers/aiTask"
 import { expect, test } from "../fixtures"
 import { createNotes } from "../helpers"
 
-// LEV-426: a goal's parent, status and due date are edited on screen, from
-// the goal tree's pencil or right-click. "Change parent goal" in the palette
-// stays as a shortcut.
+// LEV-426: on the goal tree, a goal's parent, status and due date are edited
+// from its pencil or right-click, and a goal is created right under another
+// from its "+". "Change parent goal" in the palette stays as a shortcut.
 
 const GOALS = "Goals"
 
@@ -43,9 +43,9 @@ test("goal-edit", async ({ obsidian, recorder }) => {
   await expect(row("告知を出す")).toBeVisible()
   const read = (name: string) => fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")
 
-  await recorder.start("ゴールの親・状態・期限を、ゴールの木の画面で直す", {
+  await recorder.start("ゴールの木の画面で、ゴールを直す・下に足す", {
     sub: "「告知を出す」は、親のないいちばん上のゴールになっている",
-    say: "ゴールの親、状態、期限を、ゴールの木の画面で直します。告知を出すは、今は親のない、いちばん上のゴールです。",
+    say: "ゴールの木の画面で、ゴールの親、状態、期限を直し、ゴールの下に新しいゴールを足します。告知を出すは、今は親のない、いちばん上のゴールです。",
   })
 
   await recorder.chapter("① 「告知を出す」の行の鉛筆を押す", {
@@ -98,5 +98,23 @@ test("goal-edit", async ({ obsidian, recorder }) => {
   await expect.poll(() => read("教材を作る")).toContain("status: done")
   await expect(row("教材を作る")).toContainText("完了")
   await recorder.hover(row("教材を作る").locator(".goal-tree__status"))
+  await recorder.pause(1500)
+
+  await recorder.chapter("④ 「集客する」の行の ＋ で、その下にゴールを作る", {
+    sub: "親に「集客する」が選ばれた状態で開く。名前を入れて作ると、木の「集客する」の下に加わる",
+  })
+  await recorder.hover(row("集客する"))
+  await recorder.click(row("集客する").locator(".goal-tree__add-child"))
+  await expect(modal.locator(".modal-title")).toHaveText("ゴールを作る")
+  await expect(modal.locator(".goal-form-parent")).toHaveValue("Goals/集客する.md")
+  await modal.locator(".goal-form-name").pressSequentially("広告を出す", { delay: 60 })
+  await recorder.hover(modal.locator(".goal-form-parent"))
+  await recorder.pause(1000)
+  await recorder.click(modal.getByRole("button", { name: "作る" }))
+  await expect(modal).toHaveCount(0)
+  await expect.poll(() => fs.existsSync(path.join(vaultDir, GOALS, "広告を出す.md")) && read("広告を出す")).toContain('parent_goal: "[[集客する]]"')
+  const added = students.locator('.goal-tree__item[data-goal-path="Goals/広告を出す.md"] > .goal-tree__row')
+  await expect(added).toBeVisible()
+  await recorder.hover(added.locator(".goal-tree__name"))
   await recorder.pause(2000)
 })

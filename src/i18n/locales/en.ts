@@ -1160,6 +1160,8 @@ export const en = {
       emptyHint: "Create a goal with the button above. Give it a parent goal to nest it, and link projects and tasks to it from their menus.",
       period: "Time spent: this month",
       create: "Create goal",
+      addChild: 'Create a goal under "{name}"',
+      addChildMenu: "Create a goal under this one",
       collapse: "Collapse",
       expand: "Expand",
       due: "Due {date}",
