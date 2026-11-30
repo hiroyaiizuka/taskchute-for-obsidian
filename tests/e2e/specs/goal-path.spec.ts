@@ -124,7 +124,14 @@ test("an AI task with an inherited goal starts with the goal path, and the log r
   await expect(folded.locator(".ai-task-folded__note")).toHaveText("Launch the course › Get students")
   await expect(folded.locator(".ai-task-goal-path-status")).toBeHidden()
   await folded.locator("summary").click()
-  await expect(folded.locator(".ai-task-goal-path-status")).toContainText("Launch the course › Get students")
+  // Opened: the goals as a tree, top goal down, the task's own last.
+  await expect(folded.locator(".taskchute-tree__row")).toHaveText(["🎯 Launch the course", "🎯 Get students"])
+  await expect(folded.locator('.taskchute-tree__item[data-tree-id="1"]')).toHaveClass(/is-own-goal/)
+  await expect(
+    folded.locator('.taskchute-tree__item[data-tree-id="0"] > .taskchute-tree__children > .taskchute-tree__item[data-tree-id="1"]'),
+  ).toHaveCount(1)
+  await expect(folded.locator(".ai-task-goal-path-status")).toContainText("top goal down")
+  await expect(folded).not.toContainText("secrets")
   await page.keyboard.press("Escape")
 
   await taskRow(page, TASK_PATH).locator(".play-stop-button").click()
