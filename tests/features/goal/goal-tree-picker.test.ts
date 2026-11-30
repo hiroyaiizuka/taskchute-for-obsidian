@@ -48,9 +48,9 @@ describe('GoalTreePicker', () => {
 
   test('the toggle opens and folds a goal', () => {
     const { names, parent } = mount(null)
-    parent.querySelector<HTMLElement>('.goal-tree-picker__toggle')!.click()
+    parent.querySelector<HTMLElement>('.taskchute-tree__toggle')!.click()
     expect(names()).toEqual(['No goal', 'Launch the course', 'Get students', 'Stay healthy'])
-    parent.querySelector<HTMLElement>('.goal-tree-picker__toggle')!.click()
+    parent.querySelector<HTMLElement>('.taskchute-tree__toggle')!.click()
     expect(names()).toEqual(['No goal', 'Launch the course', 'Stay healthy'])
   })
 
@@ -97,7 +97,7 @@ describe('GoalTreePicker', () => {
     ]
     const { names, parent } = mount(null, loop)
     expect(names()).toEqual(['No goal', 'A'])
-    parent.querySelector<HTMLElement>('.goal-tree-picker__toggle')!.click()
+    parent.querySelector<HTMLElement>('.taskchute-tree__toggle')!.click()
     expect(names()).toEqual(['No goal', 'A', 'B'])
   })
 })

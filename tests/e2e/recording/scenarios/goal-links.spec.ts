@@ -82,7 +82,7 @@ test("goal-links", async ({ obsidian, recorder }) => {
   await expect(option("集客する")).toHaveCount(0)
   await recorder.hover(list)
   await recorder.pause(800)
-  await recorder.click(goalField.locator(".goal-tree-picker__row").filter({ hasText: "講座をローンチする" }).locator(".goal-tree-picker__toggle"))
+  await recorder.click(goalField.locator(".taskchute-tree__row").filter({ hasText: "講座をローンチする" }).locator(".taskchute-tree__toggle"))
   await expect(option("集客する")).toBeVisible()
   await expect(option("教材を作る")).toBeVisible()
   expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
