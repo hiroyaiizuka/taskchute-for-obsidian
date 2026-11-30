@@ -1157,6 +1157,8 @@ export const ja = {
       period: "使った時間: 今月",
       create: "ゴールを作る",
       addChild: "「{name}」の下にゴールを作る",
+      dragHandle: "ドラッグで並べかえ。ゴールの上に落とすと、その下に入る",
+      moveFailed: "ゴールを動かせませんでした。",
       addChildMenu: "この下にゴールを作る",
       collapse: "たたむ",
       expand: "開く",

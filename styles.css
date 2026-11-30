@@ -10245,6 +10245,61 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   font-weight: 600;
 }
 
+/* Drag and drop (LEV-426): a grip on each goal, and where the goal will land. */
+.goal-tree__grip {
+  --taskchute-icon-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  margin-left: -4px;
+  color: var(--text-faint);
+  cursor: grab;
+  touch-action: none;
+  opacity: 0;
+}
+
+.goal-tree__grip svg {
+  width: 14px;
+  height: 14px;
+}
+
+.goal-tree__row:hover .goal-tree__grip,
+.is-mobile .goal-tree__grip {
+  opacity: 1;
+}
+
+.goal-tree__row--goal.is-dragging {
+  opacity: 0.4;
+}
+
+.goal-tree__row--goal.is-drop-before {
+  box-shadow: inset 0 2px 0 var(--interactive-accent);
+}
+
+.goal-tree__row--goal.is-drop-after {
+  box-shadow: inset 0 -2px 0 var(--interactive-accent);
+}
+
+.goal-tree__row--goal.is-drop-inside {
+  background: var(--background-modifier-hover);
+  box-shadow: inset 0 0 0 2px var(--interactive-accent);
+}
+
+.goal-tree__ghost {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: var(--layer-popover);
+  pointer-events: none;
+  background: var(--background-primary);
+  border-radius: var(--radius-s);
+  box-shadow: var(--shadow-s);
+  opacity: 0.9;
+}
+
+.goal-tree__ghost::before {
+  display: none;
+}
+
 .goal-tree__add-child,
 .goal-tree__edit {
   width: 22px;

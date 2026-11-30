@@ -34,6 +34,7 @@ export async function readGoalTreeInputs(
     parentPath: goal.parent?.path ?? null,
     status: goal.status,
     due: goal.due,
+    order: goal.order,
   }))
 
   const projectFolder = pathManager.getProjectFolderPath()
