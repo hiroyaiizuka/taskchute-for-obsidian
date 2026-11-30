@@ -107,7 +107,7 @@ test("project-instructions", async ({ obsidian, recorder }, testInfo) => {
   await expect(page.locator(".workspace-leaf.mod-active .view-header-title")).toContainText(`${PROJECT} の指示`)
   await recorder.pause(2500)
 
-  await recorder.chapter("④ AI タスクの設定を開く", { sub: "プロジェクトの指示が渡ることが書いてある" })
+  await recorder.chapter("④ AI タスクの設定を開く", { sub: "「プロジェクトの AI への指示」は折りたたまれている。開くと、渡すことが書いてある" })
   await page.evaluate(() => {
     const workspace = window.app.workspace as unknown as { activeLeaf?: { detach(): void } }
     workspace.activeLeaf?.detach()
@@ -116,6 +116,11 @@ test("project-instructions", async ({ obsidian, recorder }, testInfo) => {
   const row = taskRow(page, taskPath)
   await expect(row).toBeVisible()
   await recorder.click(row.locator(".ai-task-edit-button"))
+  // Folded at first: the summary names the project; opening it shows the rest.
+  const folded = page.locator(".ai-task-project-instructions")
+  await expect(folded.locator(".ai-task-folded__note")).toHaveText(PROJECT)
+  await expect(folded).not.toHaveAttribute("open", "")
+  await recorder.click(folded.locator("summary"))
   const status = page.locator(".ai-task-project-instructions-status")
   await expect(status).toContainText(PROJECT)
   await recorder.hover(status)
