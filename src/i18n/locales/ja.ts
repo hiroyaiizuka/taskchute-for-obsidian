@@ -1204,6 +1204,12 @@ export const ja = {
       submit: "作る",
       nameRequired: "ゴールの名前を入力してください。",
     },
+    edit: {
+      title: "「{name}」を編集",
+      statusLabel: "状態",
+      menu: "ゴールを編集",
+      button: "親・状態・期限を編集",
+    },
     parent: {
       title: "「{name}」の親ゴール",
       submit: "保存",
@@ -1218,6 +1224,8 @@ export const ja = {
       created: "ゴール「{name}」を作りました。",
       createFailed: "ゴールを作れませんでした。",
       parentFailed: "親ゴールを変えられませんでした。",
+      editFailed: "ゴールを保存できませんでした。",
+      saved: "保存しました。",
       linkFailed: "ゴールを変えられませんでした。",
     },
   },

@@ -96,6 +96,42 @@ export function openCreateGoal(plugin: GoalHost, onCreated?: (file: TFile) => vo
   }).openWithFocus()
 }
 
+/**
+ * The goal tree's pencil (LEV-426): edit a goal's parent, status and due
+ * date on screen. "Change parent goal" stays as the palette's shortcut.
+ */
+export function openEditGoal(plugin: GoalHost, goal: TFile, onSaved?: () => void): void {
+  const folder = getGoalFolderPath(plugin.settings)
+  if (!folder) return
+  const repository = new GoalRepository(plugin.app, folder)
+  const goals = repository.list()
+  const current = goals.find((note) => note.file === goal) ?? repository.read(goal)
+  new GoalFormModal({
+    app: plugin.app,
+    mode: 'edit',
+    goalName: goal.basename,
+    parents: repository.selectableParents(goal, goals),
+    initialParentPath: current.parent?.path ?? '',
+    initialStatus: current.status,
+    initialDue: current.due,
+    onSubmit: async (value) => {
+      try {
+        await repository.update(goal, {
+          parent: resolveGoal(plugin, value.parentPath),
+          status: value.status,
+          due: value.due,
+        })
+      } catch (error) {
+        console.error('[Goals] Failed to save the goal', error)
+        new Notice(t('goals.notices.editFailed', 'Could not save the goal.'))
+        throw error
+      }
+      new Notice(t('goals.notices.saved', 'Saved.'), 1500)
+      onSaved?.()
+    },
+  }).openWithFocus()
+}
+
 function openChangeParent(plugin: GoalHost, repository: GoalRepository, goal: TFile): void {
   const goals = repository.list()
   const current = goals.find((note) => note.file === goal)
