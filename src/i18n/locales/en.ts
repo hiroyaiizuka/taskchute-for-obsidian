@@ -7,6 +7,8 @@ export const en = {
     yes: "Yes",
     no: "No",
     delete: "Delete",
+    expand: "Expand",
+    collapse: "Collapse",
   },
   settings: {
     heading: "TaskChute file paths",
@@ -1154,8 +1156,6 @@ export const en = {
       search: "Search goals by name",
       current: "Chosen:",
       noMatch: "No goal has that name.",
-      expand: "Expand",
-      collapse: "Collapse",
     },
     badge: "Goal: {goal}",
     badgeInherited: 'Goal: {goal} (from the project "{project}")',

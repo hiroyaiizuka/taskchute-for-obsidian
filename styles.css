@@ -9968,6 +9968,89 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   opacity: 0.55;
 }
 
+/*
+ * LEV-421: the shared tree (src/ui/components/tree/TreeView.ts), used by the
+ * goal field, the goal path and the goal tree screen. Each level sits in its
+ * parent's children box, indented to the parent's toggle; a vertical line
+ * runs down the box and every child gets an elbow ("├" / "└") into its row.
+ * The line stops at the last child. Callers tune it with the variables.
+ */
+.taskchute-tree {
+  --taskchute-tree-line: var(--background-modifier-border-hover);
+  /* The row's left padding, the toggle's size, and the gap after the line. */
+  --taskchute-tree-pad: 0px;
+  --taskchute-tree-toggle: 22px;
+  --taskchute-tree-gap: 12px;
+  /* From the top of a row to the middle of its first line. */
+  --taskchute-tree-elbow: 14px;
+  --taskchute-tree-indent: calc(var(--taskchute-tree-pad) + var(--taskchute-tree-toggle) / 2);
+  --taskchute-tree-lead: calc(var(--taskchute-tree-pad) + var(--taskchute-tree-toggle));
+  display: flex;
+  flex-direction: column;
+}
+
+/* A tree without folding (a goal path): no toggles, so a smaller indent. */
+.taskchute-tree.is-fixed {
+  --taskchute-tree-indent: calc(var(--taskchute-tree-pad) + 8px);
+  --taskchute-tree-lead: calc(var(--taskchute-tree-pad) + 2px);
+}
+
+.taskchute-tree__row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: var(--taskchute-tree-pad);
+}
+
+.taskchute-tree__toggle,
+.taskchute-tree__spacer {
+  flex: 0 0 var(--taskchute-tree-toggle);
+  width: var(--taskchute-tree-toggle);
+  height: var(--taskchute-tree-toggle);
+  padding: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.taskchute-tree__children {
+  position: relative;
+  margin-left: var(--taskchute-tree-indent);
+  padding-left: var(--taskchute-tree-gap);
+}
+
+.taskchute-tree__children > .taskchute-tree__item {
+  position: relative;
+}
+
+.taskchute-tree__children > .taskchute-tree__item::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: calc(-1 * var(--taskchute-tree-gap));
+  width: calc(var(--taskchute-tree-gap) + var(--taskchute-tree-pad) + 4px);
+  height: var(--taskchute-tree-elbow);
+  border-left: 1px solid var(--taskchute-tree-line);
+  border-bottom: 1px solid var(--taskchute-tree-line);
+  border-bottom-left-radius: 6px;
+  pointer-events: none;
+}
+
+/* With nothing to open (or no toggles at all), the elbow runs on to the content. */
+.taskchute-tree__children > .taskchute-tree__item.is-leaf::before,
+.taskchute-tree.is-fixed .taskchute-tree__children > .taskchute-tree__item::before {
+  width: calc(var(--taskchute-tree-gap) + var(--taskchute-tree-lead) - 2px);
+}
+
+.taskchute-tree__children > .taskchute-tree__item:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--taskchute-tree-gap));
+  border-left: 1px solid var(--taskchute-tree-line);
+  pointer-events: none;
+}
+
 /* LEV-421: the project's goal — a search box over a folding tree that scrolls. */
 .goal-tree-picker {
   display: flex;
@@ -10002,26 +10085,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   background: var(--background-primary);
 }
 
-.goal-tree-picker__row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.goal-tree-picker__toggle,
-.goal-tree-picker__spacer {
-  flex: 0 0 22px;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.goal-tree-picker__children {
-  margin-left: 10px;
-  padding-left: 8px;
-  border-left: 1px solid var(--background-modifier-border-hover);
+.goal-tree-picker__tree {
+  --taskchute-tree-elbow: 14px;
 }
 
 .goal-tree-picker__option {
