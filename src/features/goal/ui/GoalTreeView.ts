@@ -130,7 +130,8 @@ export class GoalTreeView extends ItemView {
     const hasBody = node.children.length + node.projects.length + node.tasks.length > 0
     const open = hasBody && this.expanded.has(goal.path)
     const item = parent.createDiv({
-      cls: 'goal-tree__item',
+      // A goal with nothing to open is a leaf: its tree line runs to its icon.
+      cls: hasBody ? 'goal-tree__item' : 'goal-tree__item is-leaf',
       attr: { role: 'treeitem', 'aria-expanded': hasBody ? String(open) : null, 'data-goal-path': goal.path },
     })
     const row = item.createDiv({ cls: 'goal-tree__row goal-tree__row--goal' })
