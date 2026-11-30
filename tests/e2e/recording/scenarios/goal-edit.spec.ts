@@ -3,6 +3,7 @@ import path from "node:path"
 import { PLUGIN_ID, openTaskChute } from "../../helpers/aiTask"
 import { expect, test } from "../fixtures"
 import { createNotes } from "../helpers"
+import { sampleGoalNotes } from "../sampleGoals"
 
 // LEV-426: on the goal tree, a goal's parent, status and due date are edited
 // from its pencil or right-click, and a goal is created right under another
@@ -24,6 +25,7 @@ test("goal-edit", async ({ obsidian, recorder }) => {
     [PLUGIN_ID, GOALS] as const,
   )
   await createNotes(page, {
+    ...sampleGoalNotes(GOALS),
     [`${GOALS}/講座をローンチする.md`]: goal("in-progress", undefined, "2026-12-23"),
     [`${GOALS}/集客する.md`]: goal("in-progress", "講座をローンチする"),
     [`${GOALS}/教材を作る.md`]: goal("todo", "講座をローンチする"),
