@@ -248,9 +248,8 @@ export const en = {
     },
     aiTask: {
       goalPathLabel: "Goal path",
-      goalPathSent: "{path}. Each goal's purpose and success line are sent first, at the start of every run.",
+      goalPathSent: "Each goal's purpose and success line are sent first, top goal down, at the start of every run.",
       goalPathNone: "None. This task has no goal.",
-      goalPathDisclosure: "The goals' purpose and success line are sent to the selected CLI at run time; don't include secrets.",
       projectInstructionsLabel: "Project AI instructions",
       foldedNone: "None",
       projectInstructionsSent: 'The AI instructions of the project "{project}" are sent first, at the start of every run.',
