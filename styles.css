@@ -10207,6 +10207,18 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-muted);
 }
 
+.goal-tree__edit {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--text-faint);
+}
+
+.goal-tree__row:hover .goal-tree__edit,
+.goal-tree__edit:focus-visible {
+  color: var(--text-muted);
+}
+
 .goal-tree__spacer {
   width: 22px;
   flex: 0 0 22px;
