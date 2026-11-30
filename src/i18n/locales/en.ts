@@ -240,7 +240,6 @@ export const en = {
       foldedNone: "None",
       projectInstructionsSent: 'The AI instructions of the project "{project}" are sent first, at the start of every run.',
       projectInstructionsNone: "None. This task's project has no AI instructions.",
-      projectInstructionsDisclosure: "The project's AI instructions are sent to the selected CLI at run time; don't include secrets.",
       paneTitle: "AI runs",
       picker: {
         selectDirectory: "Select working directory",

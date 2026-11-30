@@ -993,15 +993,6 @@ export default class TaskCreationController {
             "None. This task's project has no AI instructions.",
           )
       instructionsField.appendChild(status)
-      if (projectInstructions) {
-        const disclosure = doc.win.createDiv()
-        disclosure.className = "ai-task-field-description"
-        disclosure.textContent = this.host.tv(
-          "aiTask.projectInstructionsDisclosure",
-          "The project's AI instructions are sent to the selected CLI at run time; don't include secrets.",
-        )
-        instructionsField.appendChild(disclosure)
-      }
     }
 
     let recipeSelect: HTMLSelectElement | null = null
