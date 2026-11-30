@@ -10014,18 +10014,15 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .taskchute-tree__toggle,
 .taskchute-tree__spacer {
+  --taskchute-icon-size: 16px;
+  display: inline-flex;
   flex: 0 0 var(--taskchute-tree-toggle);
+  align-items: center;
+  justify-content: center;
   width: var(--taskchute-tree-toggle);
   height: var(--taskchute-tree-toggle);
   padding: 0;
   color: var(--text-muted);
-}
-
-.taskchute-tree__toggle {
-  --taskchute-icon-size: 16px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
 }
 
 .taskchute-tree__children {
@@ -10096,7 +10093,9 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   margin: 0;
 }
 
-.project-edit-form .form-label {
+/* `> label`, not `.form-label`: the routine dialog's hidden heading must stay
+   the last word over every form-label rule (style-regressions). */
+.project-edit-form .form-group > label {
   margin: 0;
   font-weight: var(--font-semibold);
 }
