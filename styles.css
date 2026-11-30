@@ -9937,10 +9937,6 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 /* LEV-425: the goal path, as a tree from the top goal down to the task's own. */
-.ai-task-goal-path-tree {
-  --taskchute-tree-elbow: 13px;
-}
-
 .ai-task-goal-path-tree .taskchute-tree__row {
   min-height: 26px;
 }
