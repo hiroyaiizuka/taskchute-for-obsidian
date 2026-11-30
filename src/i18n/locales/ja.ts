@@ -1158,6 +1158,8 @@ export const ja = {
       emptyHint: "上のボタンでゴールを作れます。親ゴールを選ぶと入れ子になり、プロジェクトとタスクはそれぞれのメニューからゴールにつなげます。",
       period: "使った時間: 今月",
       create: "ゴールを作る",
+      addChild: "「{name}」の下にゴールを作る",
+      addChildMenu: "この下にゴールを作る",
       collapse: "たたむ",
       expand: "開く",
       due: "期限 {date}",
