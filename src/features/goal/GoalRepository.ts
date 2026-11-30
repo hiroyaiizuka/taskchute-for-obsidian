@@ -2,8 +2,10 @@ import { TFile, normalizePath, type App } from 'obsidian'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import {
   GOAL_DUE_KEY,
+  GOAL_ORDER_KEY,
   GOAL_PARENT_KEY,
   GOAL_STATUS_KEY,
+  compareGoals,
   goalNoteTemplate,
   readGoalFields,
   type GoalStatus,
@@ -18,6 +20,7 @@ export interface GoalNote {
   parent: TFile | null
   status: GoalStatus
   due: string | null
+  order: number | null
 }
 
 export interface CreateGoalInput {
@@ -37,7 +40,7 @@ export class GoalRepository {
   list(): GoalNote[] {
     return listFilesInFolder(this.app, this.folder, { markdownOnly: true })
       .map((file) => this.read(file))
-      .sort((left, right) => left.name.localeCompare(right.name, 'ja'))
+      .sort(compareGoals)
   }
 
   read(file: TFile): GoalNote {
@@ -52,6 +55,7 @@ export class GoalRepository {
       parent: parent instanceof TFile && parent !== file && this.isGoal(parent) ? parent : null,
       status: fields.status,
       due: fields.due,
+      order: fields.order,
     }
   }
 
@@ -147,6 +151,33 @@ export class GoalRepository {
         delete frontmatter[GOAL_DUE_KEY]
       }
     })
+  }
+
+  /**
+   * Moves `goal` by drag and drop (LEV-426): under `parent` (null for the top
+   * level), at the place it has in `siblings` — the new parent's children in
+   * their new order, `goal` included. Each sibling's `order` is rewritten only
+   * where it changes. Refuses a parent that is the goal itself or one below it.
+   */
+  async move(goal: TFile, parent: TFile | null, siblings: readonly TFile[]): Promise<void> {
+    const goals = this.list()
+    if (parent && !this.selectableParents(goal, goals).some((note) => note.file === parent)) {
+      throw new Error('A goal cannot sit under itself or a goal below it')
+    }
+    const orderOf = new Map(goals.map((note) => [note.file, note.order]))
+    const currentParent = goals.find((note) => note.file === goal)?.parent ?? null
+    for (const [index, sibling] of siblings.entries()) {
+      const order = index + 1
+      const moveHere = sibling === goal && currentParent !== parent
+      if (orderOf.get(sibling) === order && !moveHere) continue
+      await this.app.fileManager.processFrontMatter(sibling, (frontmatter: Record<string, unknown>) => {
+        if (sibling === goal) {
+          if (parent) frontmatter[GOAL_PARENT_KEY] = this.linkTo(parent, goal)
+          else delete frontmatter[GOAL_PARENT_KEY]
+        }
+        frontmatter[GOAL_ORDER_KEY] = order
+      })
+    }
   }
 
   /** A wikilink Obsidian keeps up to date when the parent is renamed. */

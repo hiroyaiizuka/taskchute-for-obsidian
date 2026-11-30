@@ -1,8 +1,10 @@
-import { ItemView, Menu, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
+import { ItemView, Menu, Notice, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
+import { GoalRepository } from '../GoalRepository'
 import { readGoalTreeInputs } from '../GoalTreeData'
+import { canDropGoal, planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
 import { buildGoalTree, formatSeconds, type GoalTreeNode } from '../GoalTreeModel'
 
 type TreeEntry =
@@ -11,6 +13,7 @@ type TreeEntry =
   | { kind: 'task'; task: GoalTreeNode['tasks'][number] }
 import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
 import { goalStatusLabel } from './GoalFormModal'
+import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
 
 /**
@@ -24,6 +27,14 @@ export class GoalTreeView extends ItemView {
   private initialized = false
   private refreshTimer = 0
   private renderToken = 0
+  /** The tree as last drawn; drops are planned against it. */
+  private tree: GoalTreeNode[] = []
+  private readonly drag = new GoalTreePointerDrag({
+    canDrop: (source, target) => canDropGoal(this.tree, source, target),
+    onDrop: (source, target, position) => {
+      void this.moveGoal(source, target, position)
+    },
+  })
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -54,6 +65,7 @@ export class GoalTreeView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.drag.cancel()
     window.clearTimeout(this.refreshTimer)
     this.containerEl.empty()
     await Promise.resolve()
@@ -90,6 +102,8 @@ export class GoalTreeView extends ItemView {
     const inputs = await readGoalTreeInputs(this.app, this.plugin.pathManager, folder, new Date())
     if (token !== this.renderToken) return
     const tree = buildGoalTree(inputs)
+    this.drag.cancel()
+    this.tree = tree
     if (!this.initialized) {
       // First look: the top-level goals are open.
       tree.forEach((node) => this.expanded.add(node.goal.path))
@@ -168,6 +182,12 @@ export class GoalTreeView extends ItemView {
 
   private renderGoalRow(row: HTMLElement, node: GoalTreeNode): void {
     const { goal } = node
+    const grip = row.createSpan({
+      cls: 'goal-tree__grip',
+      attr: { 'aria-label': t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it') },
+    })
+    setIcon(grip, 'grip-vertical')
+    this.drag.attach(row, grip, goal.path)
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
     row.createSpan({
       cls: `goal-tree__status is-${goal.status}`,
@@ -248,6 +268,29 @@ export class GoalTreeView extends ItemView {
         text: t('goals.tree.viaProject', 'Via project'),
       })
     }
+  }
+
+  /** Saves a drop: the goal's new parent and its place among its new siblings. */
+  private async moveGoal(sourcePath: string, targetPath: string, position: GoalDropPosition): Promise<void> {
+    const folder = getGoalFolderPath(this.plugin.settings)
+    const plan = planGoalMove(this.tree, sourcePath, targetPath, position)
+    if (!folder || !plan) return
+    const fileAt = (path: string) => {
+      const file = this.app.vault.getAbstractFileByPath(path)
+      return file instanceof TFile ? file : null
+    }
+    const goal = fileAt(sourcePath)
+    const parent = plan.parentPath ? fileAt(plan.parentPath) : null
+    const siblings = plan.siblingPaths.map(fileAt).filter((file): file is TFile => file !== null)
+    if (!goal || (plan.parentPath && !parent)) return
+    try {
+      await new GoalRepository(this.app, folder).move(goal, parent, siblings)
+      if (plan.parentPath) this.expanded.add(plan.parentPath)
+    } catch (error) {
+      console.warn('[GoalTree] Could not move the goal', error)
+      new Notice(t('goals.tree.moveFailed', 'Could not move the goal.'))
+    }
+    this.scheduleRefresh()
   }
 
   /** "Create goal" with this goal as the parent; the parent opens to show the new one. */
