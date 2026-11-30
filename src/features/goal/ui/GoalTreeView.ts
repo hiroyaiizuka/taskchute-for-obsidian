@@ -134,7 +134,6 @@ export class GoalTreeView extends ItemView {
       attr: { role: 'treeitem', 'aria-expanded': hasBody ? String(open) : null, 'data-goal-path': goal.path },
     })
     const row = item.createDiv({ cls: 'goal-tree__row goal-tree__row--goal' })
-    row.style.setProperty('--goal-tree-depth', String(depth))
     const toggle = row.createEl('button', {
       cls: 'clickable-icon goal-tree__toggle',
       text: hasBody ? (open ? '▾' : '▸') : '',
@@ -218,14 +217,12 @@ export class GoalTreeView extends ItemView {
     node.children.forEach((child) => this.renderGoal(body, child, depth + 1))
     for (const project of node.projects) {
       const projectRow = body.createDiv({ cls: 'goal-tree__row goal-tree__row--project' })
-      projectRow.style.setProperty('--goal-tree-depth', String(depth + 1))
       projectRow.createSpan({ cls: 'goal-tree__spacer' })
       this.renderLink(projectRow, `📁 ${project.name}`, project.path, 'goal-tree__name')
       projectRow.createSpan({ cls: 'goal-tree__status', text: projectStatusLabel(project.status) })
     }
     for (const task of node.tasks) {
       const taskRow = body.createDiv({ cls: 'goal-tree__row goal-tree__row--task' })
-      taskRow.style.setProperty('--goal-tree-depth', String(depth + 1))
       taskRow.createSpan({ cls: 'goal-tree__spacer' })
       this.renderLink(taskRow, `📝 ${task.name}`, task.path, 'goal-tree__name')
       if (task.isToday) taskRow.createSpan({ cls: 'goal-tree__today', text: t('goals.tree.today', 'Today') })
