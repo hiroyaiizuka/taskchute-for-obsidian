@@ -122,6 +122,33 @@ export class GoalRepository {
     })
   }
 
+  /**
+   * Saves what the goal's "Edit" dialog changes (LEV-426): its parent (null
+   * for a top-level goal), status and due date (null clears it). Refuses a
+   * parent that is the goal itself or one below it.
+   */
+  async update(
+    goal: TFile,
+    value: { parent: TFile | null; status: GoalStatus; due: string | null },
+  ): Promise<void> {
+    if (value.parent && !this.selectableParents(goal).some((note) => note.file === value.parent)) {
+      throw new Error('A goal cannot sit under itself or a goal below it')
+    }
+    await this.app.fileManager.processFrontMatter(goal, (frontmatter: Record<string, unknown>) => {
+      if (value.parent) {
+        frontmatter[GOAL_PARENT_KEY] = this.linkTo(value.parent, goal)
+      } else {
+        delete frontmatter[GOAL_PARENT_KEY]
+      }
+      frontmatter[GOAL_STATUS_KEY] = value.status
+      if (value.due) {
+        frontmatter[GOAL_DUE_KEY] = value.due
+      } else {
+        delete frontmatter[GOAL_DUE_KEY]
+      }
+    })
+  }
+
   /** A wikilink Obsidian keeps up to date when the parent is renamed. */
   private linkTo(target: TFile, from: TFile): string {
     const linktext = this.app.metadataCache.fileToLinktext(target, from.path, true)

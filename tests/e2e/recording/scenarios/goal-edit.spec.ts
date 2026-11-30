@@ -1,0 +1,102 @@
+import fs from "node:fs"
+import path from "node:path"
+import { PLUGIN_ID, openTaskChute } from "../../helpers/aiTask"
+import { expect, test } from "../fixtures"
+import { createNotes } from "../helpers"
+
+// LEV-426: a goal's parent, status and due date are edited on screen, from
+// the goal tree's pencil or right-click. "Change parent goal" in the palette
+// stays as a shortcut.
+
+const GOALS = "Goals"
+
+const goal = (status: string, parent?: string, due?: string) =>
+  ["---", ...(parent ? [`parent_goal: "[[${parent}]]"`] : []), `status: ${status}`, ...(due ? [`due: ${due}`] : []), "---", ""].join("\n")
+
+test("goal-edit", async ({ obsidian, recorder }) => {
+  const { page, vaultDir } = obsidian
+  await page.evaluate(
+    ([id, goals]) => {
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+      plugin.settings.goalFeatureEnabled = true
+      plugin.settings.goalsFolder = goals
+    },
+    [PLUGIN_ID, GOALS] as const,
+  )
+  await createNotes(page, {
+    [`${GOALS}/講座をローンチする.md`]: goal("in-progress", undefined, "2026-12-23"),
+    [`${GOALS}/集客する.md`]: goal("in-progress", "講座をローンチする"),
+    [`${GOALS}/教材を作る.md`]: goal("todo", "講座をローンチする"),
+    [`${GOALS}/告知を出す.md`]: goal("todo", undefined, "2026-12-10"),
+  })
+  await page.evaluate(() => {
+    const workspace = window.app.workspace as unknown as { leftSplit?: { collapse?: () => void } }
+    workspace.leftSplit?.collapse?.()
+  })
+  await openTaskChute(page)
+  const view = page.locator(".taskchute-view-root")
+  await view.locator(".drawer-toggle").click()
+  await view.locator('.navigation-nav-item[data-section="goals"]').click()
+  const tree = page.locator(".goal-tree")
+  const item = (name: string) => tree.locator(`.goal-tree__item[data-goal-path="Goals/${name}.md"]`).first()
+  const row = (name: string) => item(name).locator(":scope > .goal-tree__row")
+  await expect(row("告知を出す")).toBeVisible()
+  const read = (name: string) => fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")
+
+  await recorder.start("ゴールの親・状態・期限を、ゴールの木の画面で直す", {
+    sub: "「告知を出す」は、親のないいちばん上のゴールになっている",
+    say: "ゴールの親、状態、期限を、ゴールの木の画面で直します。告知を出すは、今は親のない、いちばん上のゴールです。",
+  })
+
+  await recorder.chapter("① 「告知を出す」の行の鉛筆を押す", {
+    sub: "「『告知を出す』を編集」が開く。親ゴール・状態・期限を直せる",
+  })
+  await recorder.hover(row("告知を出す"))
+  await recorder.click(row("告知を出す").locator(".goal-tree__edit"))
+  const modal = page.locator(".modal.goal-form-modal")
+  await expect(modal.locator(".modal-title")).toHaveText("「告知を出す」を編集")
+  await expect(modal.locator(".goal-form-due")).toHaveValue("2026-12-10")
+  await recorder.pause(1500)
+
+  await recorder.chapter("② 親に「集客する」、状態に「進行中」を選んで保存する", {
+    sub: "木の「集客する」の下に移り、「進行中」になる",
+  })
+  const parent = modal.locator(".goal-form-parent")
+  await recorder.hover(parent)
+  await parent.selectOption({ label: "集客する" })
+  await recorder.pause(500)
+  const status = modal.locator(".goal-form-status")
+  await recorder.hover(status)
+  await status.selectOption("in-progress")
+  await recorder.pause(500)
+  await recorder.click(modal.getByRole("button", { name: "保存" }))
+  await expect(modal).toHaveCount(0)
+  await expect.poll(() => read("告知を出す")).toContain('parent_goal: "[[集客する]]"')
+  expect(read("告知を出す")).toContain("status: in-progress")
+  const students = item("集客する")
+  await expect(students.locator(":scope > .goal-tree__row .goal-tree__toggle")).toHaveText("▸")
+  await recorder.click(students.locator(":scope > .goal-tree__row .goal-tree__toggle"))
+  const moved = students.locator('.goal-tree__item[data-goal-path="Goals/告知を出す.md"] > .goal-tree__row')
+  await expect(moved).toContainText("進行中")
+  await recorder.hover(moved.locator(".goal-tree__name"))
+  await recorder.pause(1500)
+
+  await recorder.chapter("③ 右クリックの「ゴールを編集」でも開ける", {
+    sub: "「教材を作る」を「完了」にする。親の候補に、自分と自分の下のゴールは出ない",
+  })
+  await row("教材を作る").click({ button: "right", position: { x: 200, y: 12 } })
+  const menuItem = page.locator(".menu .menu-item", { hasText: "ゴールを編集" })
+  await expect(menuItem).toBeVisible()
+  await recorder.click(menuItem)
+  await expect(modal.locator(".modal-title")).toHaveText("「教材を作る」を編集")
+  await expect(modal.locator(".goal-form-parent option", { hasText: "教材を作る" })).toHaveCount(0)
+  await recorder.hover(modal.locator(".goal-form-status"))
+  await modal.locator(".goal-form-status").selectOption("done")
+  await recorder.pause(500)
+  await recorder.click(modal.getByRole("button", { name: "保存" }))
+  await expect(modal).toHaveCount(0)
+  await expect.poll(() => read("教材を作る")).toContain("status: done")
+  await expect(row("教材を作る")).toContainText("完了")
+  await recorder.hover(row("教材を作る").locator(".goal-tree__status"))
+  await recorder.pause(2000)
+})
