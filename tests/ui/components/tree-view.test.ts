@@ -34,7 +34,7 @@ describe('renderTreeView', () => {
     const root = render({ isExpanded: (id) => id === 'launch', onToggle, toggleClass: 'my-toggle' })
     expect(rows(root)).toEqual(['launch', 'students', 'materials', 'health'])
     const toggles = root.querySelectorAll<HTMLElement>('.taskchute-tree__toggle.my-toggle')
-    expect(Array.from(toggles).map((el) => el.textContent)).toEqual(['▾', '▸'])
+    expect(Array.from(toggles).map((el) => el.dataset.icon)).toEqual(['chevron-down', 'chevron-right'])
     toggles[1].click()
     expect(onToggle).toHaveBeenCalledWith('students')
     // A node with no children gets a space where the toggle would be.
