@@ -10234,7 +10234,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 /* A row with nothing to open: the elbow runs on to its icon. */
-.goal-tree__body > .goal-tree__item:has(> .goal-tree__row > .goal-tree__toggle:disabled)::before,
+.goal-tree__body > .goal-tree__item.is-leaf::before,
 .goal-tree__body > .goal-tree__row::before {
   width: calc(var(--goal-tree-gap) + 32px);
 }
