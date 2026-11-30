@@ -58,7 +58,15 @@ export async function openGoalTree(plugin: Pick<TaskChutePluginLike, 'app'>): Pr
   await showLeaf(workspace, leaf)
 }
 
-export function openCreateGoal(plugin: GoalHost, onCreated?: (file: TFile) => void): void {
+/**
+ * "Create goal". `parentPath` starts the dialog with that parent chosen: the
+ * goal tree's "＋" on a row creates a goal right under it.
+ */
+export function openCreateGoal(
+  plugin: GoalHost,
+  onCreated?: (file: TFile) => void,
+  options: { parentPath?: string } = {},
+): void {
   const folder = getGoalFolderPath(plugin.settings)
   if (!folder) {
     new Notice(
@@ -72,6 +80,7 @@ export function openCreateGoal(plugin: GoalHost, onCreated?: (file: TFile) => vo
     app: plugin.app,
     mode: 'create',
     parents: repository.list(),
+    initialParentPath: options.parentPath ?? '',
     onSubmit: async (value) => {
       try {
         const parent = resolveGoal(plugin, value.parentPath)
