@@ -9891,6 +9891,19 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   cursor: pointer;
 }
 
+/* The summary is a flex row, which drops the browser's marker: draw one
+   like the "Advanced settings" disclosure. */
+.ai-task-folded__summary::before {
+  content: "▶";
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: 0.7em;
+}
+
+.ai-task-folded[open] > .ai-task-folded__summary::before {
+  content: "▼";
+}
+
 .ai-task-folded__summary .ai-task-folded__label {
   margin-bottom: 0;
 }
