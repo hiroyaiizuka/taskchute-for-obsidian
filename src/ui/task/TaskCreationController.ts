@@ -889,6 +889,34 @@ export default class TaskCreationController {
       return field
     }
 
+    // A field folded by default: what the AI is handed besides the prompt
+    // (the project's instructions, the goal path). The summary names it and
+    // says in a word what is sent; opening it shows the details.
+    const buildFoldedField = (
+      className: string,
+      labelText: string,
+      summaryNote: string,
+    ): HTMLElement => {
+      const details = doc.win.createEl("details")
+      details.className = `ai-task-field ai-task-folded ${className}`
+      const summary = doc.win.createEl("summary")
+      summary.className = "ai-task-folded__summary"
+      const label = doc.win.createSpan()
+      label.className = "form-label ai-task-folded__label"
+      label.textContent = labelText
+      const note = doc.win.createSpan()
+      note.className = "ai-task-folded__note"
+      note.textContent = summaryNote
+      summary.appendChild(label)
+      summary.appendChild(note)
+      details.appendChild(summary)
+      const body = doc.win.createDiv()
+      body.className = "ai-task-folded__body"
+      details.appendChild(body)
+      section.appendChild(details)
+      return body
+    }
+
     // Main-agent card grid (Claude Code / Codex). The label leads with the
     // reference's 👑 emoji; the text after an emoji stays lowercase per the
     // obsidianmd sentence-case rule (the emoji counts as the sentence start).
@@ -945,12 +973,15 @@ export default class TaskCreationController {
     // the task request sent to the agent, not a CLI tuning option.
     if (initialValue?.projectInstructions !== undefined) {
       // LEV-419: whether this task's runs also carry its project's instructions.
-      const instructionsField = buildField(
+      // Folded: the summary says whose instructions go out (or none).
+      const projectInstructions = initialValue.projectInstructions
+      const instructionsField = buildFoldedField(
+        "ai-task-project-instructions",
         this.host.tv("aiTask.projectInstructionsLabel", "Project AI instructions"),
+        projectInstructions?.projectName ?? this.host.tv("aiTask.foldedNone", "None"),
       )
       const status = doc.win.createDiv()
       status.className = "ai-task-project-instructions-status"
-      const projectInstructions = initialValue.projectInstructions
       status.textContent = projectInstructions
         ? this.host.tv(
             "aiTask.projectInstructionsSent",

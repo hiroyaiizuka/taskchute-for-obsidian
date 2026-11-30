@@ -125,9 +125,18 @@ test("instructions written for a project open the first prompt of its AI tasks",
   await expect(modal.locator(".project-instructions-input")).toHaveValue(`${INSTRUCTIONS} Ask first.`)
   await modal.getByRole("button", { name: "Cancel" }).click()
 
-  // Starting the project's AI task sends the instructions first.
+  // The AI task's settings name the project in a folded field.
   await openTaskChute(page)
   const row = taskRow(page, TASK_PATH)
+  await row.locator(".ai-task-edit-button").click()
+  const folded = page.locator(".ai-task-project-instructions")
+  await expect(folded.locator(".ai-task-folded__note")).toHaveText("Site")
+  await expect(folded.locator(".ai-task-project-instructions-status")).toBeHidden()
+  await folded.locator("summary").click()
+  await expect(folded.locator(".ai-task-project-instructions-status")).toContainText('"Site"')
+  await page.keyboard.press("Escape")
+
+  // Starting the project's AI task sends the instructions first.
   await row.locator(".play-stop-button").click()
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 15_000 }).toBe(true)
   const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
