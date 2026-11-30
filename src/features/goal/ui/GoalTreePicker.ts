@@ -1,4 +1,5 @@
 import { t } from '@/i18n'
+import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
 
 export interface GoalTreePickerItem {
   path: string
@@ -169,37 +170,28 @@ export class GoalTreePicker {
       return
     }
     this.renderOption(this.listEl, null, this.options.noneLabel)
-    const roots = this.childrenOf.get(null) ?? []
-    if (roots.length > 0) this.renderLevel(this.listEl.createDiv({ cls: 'goal-tree-picker__tree' }), roots, new Set())
+    const nodes = this.treeNodes(null, new Set())
+    if (nodes.length === 0) return
+    renderTreeView(this.listEl, {
+      nodes,
+      className: 'goal-tree-picker__tree',
+      isExpanded: (id) => this.expanded.has(id),
+      onToggle: (id) => this.toggle(id),
+      toggleTabbable: false,
+      renderRow: (row, node) => {
+        this.renderOption(row, node.id, node.data.name, node.children.length > 0 ? this.expanded.has(node.id) : undefined)
+      },
+    })
   }
 
-  private renderLevel(container: HTMLElement, goals: readonly GoalTreePickerItem[], ancestors: Set<string>): void {
-    for (const goal of goals) {
-      const node = container.createDiv({ cls: 'goal-tree-picker__node' })
-      const row = node.createDiv({ cls: 'goal-tree-picker__row' })
-      const children = (this.childrenOf.get(goal.path) ?? []).filter((child) => !ancestors.has(child.path))
-      const open = this.expanded.has(goal.path)
-      if (children.length > 0) {
-        const toggle = row.createEl('button', {
-          cls: 'goal-tree-picker__toggle clickable-icon',
-          text: open ? '▾' : '▸',
-          attr: {
-            type: 'button',
-            tabindex: '-1',
-            'aria-expanded': String(open),
-            'aria-label': open ? t('goals.treePicker.collapse', 'Collapse') : t('goals.treePicker.expand', 'Expand'),
-          },
-        })
-        toggle.addEventListener('click', () => this.toggle(goal.path))
-      } else {
-        row.createSpan({ cls: 'goal-tree-picker__spacer' })
-      }
-      this.renderOption(row, goal.path, goal.name, children.length > 0 ? open : undefined)
-      if (open && children.length > 0) {
-        const next = new Set(ancestors).add(goal.path)
-        this.renderLevel(node.createDiv({ cls: 'goal-tree-picker__children' }), children, next)
-      }
-    }
+  private treeNodes(parent: string | null, ancestors: ReadonlySet<string>): TreeViewNode<GoalTreePickerItem>[] {
+    return (this.childrenOf.get(parent) ?? [])
+      .filter((goal) => !ancestors.has(goal.path))
+      .map((goal) => ({
+        id: goal.path,
+        data: goal,
+        children: this.treeNodes(goal.path, new Set(ancestors).add(goal.path)),
+      }))
   }
 
   private renderMatches(): void {

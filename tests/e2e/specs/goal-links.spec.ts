@@ -91,7 +91,7 @@ test("a project's goal is inherited by its tasks, and a task can pick its own", 
   const goalField = dialog.locator(".goal-tree-picker")
   await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText("No goal")
   await expect(goalField.locator(".goal-tree-picker__option", { hasText: "Get students" })).toHaveCount(0)
-  await goalField.locator(".goal-tree-picker__toggle").first().click()
+  await goalField.locator(".taskchute-tree__toggle").first().click()
   await expect(goalField.locator(".goal-tree-picker__option", { hasText: "Get students" })).toBeVisible()
   expect(await goalField.locator(".goal-tree-picker__list").evaluate((el) => getComputedStyle(el).overflowY)).toBe("auto")
   await goalField.locator(".goal-tree-picker__search").fill("students")
