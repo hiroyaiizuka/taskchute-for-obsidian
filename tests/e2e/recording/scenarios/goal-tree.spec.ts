@@ -1,6 +1,7 @@
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute } from "../../helpers/aiTask"
 import { expect, test } from "../fixtures"
 import { createNotes } from "../helpers"
+import { sampleGoalNotes } from "../sampleGoals"
 
 // LEV-426: the goal tree. Follows the issue's acceptance list: Goals in the
 // menu after Log, the tree from the top goal down to projects (with status)
@@ -34,6 +35,7 @@ test("goal-tree", async ({ obsidian, recorder }) => {
   )
   const today = localDateKey()
   await createNotes(page, {
+    ...sampleGoalNotes(GOALS),
     [`${GOALS}/講座をローンチする.md`]: goal("in-progress", undefined, "2026-12-23"),
     [`${GOALS}/教材を作る.md`]: goal("in-progress", "講座をローンチする"),
     [`${GOALS}/集客する.md`]: goal("todo", "講座をローンチする"),
@@ -52,7 +54,7 @@ test("goal-tree", async ({ obsidian, recorder }) => {
   const view = page.locator(".taskchute-view-root")
 
   await recorder.start("ゴールの木で、いちばん上のゴールから今日のタスクまでたどる", {
-    sub: "ゴール機能はオン。ゴール 4 つ、プロジェクト 2 つ、タスク 3 つがつながっている",
+    sub: "ゴール機能はオン。「講座をローンチする」の下に、ゴール 3 つ・プロジェクト 2 つ・タスク 3 つ。ほかのゴールもある",
     say: "ゴールの木で、いちばん上のゴールから、今日のタスクまでたどります。",
   })
 
