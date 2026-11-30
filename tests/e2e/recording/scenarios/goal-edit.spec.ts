@@ -76,7 +76,7 @@ test("goal-edit", async ({ obsidian, recorder }) => {
   await expect.poll(() => read("告知を出す")).toContain('parent_goal: "[[集客する]]"')
   expect(read("告知を出す")).toContain("status: in-progress")
   const students = item("集客する")
-  await expect(students.locator(":scope > .goal-tree__row .goal-tree__toggle")).toHaveText("▸")
+  await expect(students.locator(":scope > .goal-tree__row .goal-tree__toggle")).toHaveAttribute("aria-expanded", "false")
   await recorder.click(students.locator(":scope > .goal-tree__row .goal-tree__toggle"))
   const moved = students.locator('.goal-tree__item[data-goal-path="Goals/告知を出す.md"] > .goal-tree__row')
   await expect(moved).toContainText("進行中")
@@ -118,5 +118,37 @@ test("goal-edit", async ({ obsidian, recorder }) => {
   const added = students.locator('.goal-tree__item[data-goal-path="Goals/広告を出す.md"] > .goal-tree__row')
   await expect(added).toBeVisible()
   await recorder.hover(added.locator(".goal-tree__name"))
+  await recorder.pause(2000)
+
+  await recorder.chapter("⑤ 行のつまみをドラッグして、並べかえる・ほかのゴールの下へ動かす", {
+    sub: "行の上下の端に落とすとその前後へ。真ん中に落とすと、そのゴールの下に入る",
+  })
+  const drag = async (name: string, onto: string, at: number) => {
+    const grip = row(name).locator(".goal-tree__grip")
+    await recorder.hover(row(name))
+    await recorder.hover(grip)
+    const to = (await row(onto).boundingBox())!
+    await page.mouse.down()
+    await page.mouse.move(to.x + to.width / 3, to.y + to.height * at, { steps: 30 })
+    await recorder.pause(900)
+    await page.mouse.up()
+  }
+  // 「広告を出す」を「告知を出す」の上へ。
+  await drag("広告を出す", "告知を出す", 0.1)
+  await expect.poll(() => read("広告を出す")).toContain("order: 1")
+  await expect
+    .poll(() =>
+      students
+        .locator(":scope > .taskchute-tree__children > .goal-tree__item")
+        .evaluateAll((items) => items.map((item) => item.getAttribute("data-goal-path"))),
+    )
+    .toEqual(["Goals/広告を出す.md", "Goals/告知を出す.md"])
+  await recorder.pause(1200)
+  // 「チームの採用を進める」を「副業の売上を伸ばす」の真ん中へ。
+  await drag("チームの採用を進める", "副業の売上を伸ばす", 0.5)
+  await expect.poll(() => read("チームの採用を進める")).toContain('parent_goal: "[[副業の売上を伸ばす]]"')
+  await expect(
+    item("副業の売上を伸ばす").locator('.goal-tree__item[data-goal-path="Goals/チームの採用を進める.md"]'),
+  ).toBeVisible()
   await recorder.pause(2000)
 })
