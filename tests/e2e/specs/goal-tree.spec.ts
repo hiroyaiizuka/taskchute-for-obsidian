@@ -170,7 +170,7 @@ test("a goal row's pencil and menu edit its parent, status and due date", async 
   await expect.poll(() => read("Launch the course")).toContain("status: done")
 })
 
-test("dragging a goal by its grip reorders it, or moves it under another goal", async ({ obsidian }) => {
+test("dragging a goal's row reorders it, or moves it under another goal", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   await setGoals(page, true)
   await createNotes(page, {
@@ -187,9 +187,9 @@ test("dragging a goal by its grip reorders it, or moves it under another goal", 
     tree.locator(":scope > .goal-tree__item").evaluateAll((items) => items.map((item) => item.getAttribute("data-goal-path")))
   const read = (name: string) => fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")
   const drag = async (name: string, onto: string, at: number) => {
-    const grip = row(name).locator(".goal-tree__grip")
-    await row(name).hover()
-    const from = (await grip.boundingBox())!
+    // No grip on desktop: the row itself is grabbed, here by its name.
+    await expect(row(name).locator(".goal-tree__grip")).toHaveCount(0)
+    const from = (await row(name).locator(".goal-tree__name").boundingBox())!
     const to = (await row(onto).boundingBox())!
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
     await page.mouse.down()
@@ -203,6 +203,13 @@ test("dragging a goal by its grip reorders it, or moves it under another goal", 
   await expect.poll(topLevel).toEqual(["Goals/Bravo.md", "Goals/Charlie.md", "Goals/Alpha.md"])
   expect(read("Alpha")).toContain("order: 3")
   expect(read("Bravo")).toContain("order: 1")
+  // Letting go is not a click: the dragged goal's note does not open.
+  const openNotes = () =>
+    page.evaluate(() =>
+      (window as unknown as { app: { workspace: { getLeavesOfType: (t: string) => unknown[] } } }).app.workspace.getLeavesOfType("markdown").length,
+    )
+  await page.waitForTimeout(300)
+  expect(await openNotes()).toBe(0)
 
   // The middle of a row: under it, and it opens to show the goal.
   await drag("Charlie", "Bravo", 0.5)
@@ -214,6 +221,10 @@ test("dragging a goal by its grip reorders it, or moves it under another goal", 
   await drag("Bravo", "Charlie", 0.5)
   await page.waitForTimeout(500)
   expect(read("Bravo")).not.toContain("parent_goal")
+
+  // A plain click on the name still opens the goal's note.
+  await row("Alpha").locator(".goal-tree__name").click()
+  await expect.poll(openNotes).toBe(1)
 })
 
 test("a goal row's + and menu create a goal right under it", async ({ obsidian }) => {
