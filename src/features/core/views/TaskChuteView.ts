@@ -796,6 +796,7 @@ export class TaskChuteView
       resolveTaskTitleById: (taskId) => view.resolveTaskTitleById(taskId),
       showTaskActions: (inst) => view.showTaskActionsModal(inst),
       describeTaskGoal: (inst) => view.taskGoalController.describe(inst),
+      showTaskGoalPicker: (inst) => view.taskGoalController.showPicker(inst),
     }
   }
 

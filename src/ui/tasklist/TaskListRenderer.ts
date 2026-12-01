@@ -77,6 +77,8 @@ export type TaskListRendererHost = {
   showTaskActions?: (inst: TaskInstance) => void
   /** LEV-421: the task's effective goal, or null (also while goals are off). */
   describeTaskGoal?: (inst: TaskInstance) => { goalName: string; inheritedFromProject: string | null } | null
+  /** Opens the task's goal picker, the same one as the ⚙ menu's. */
+  showTaskGoalPicker?: (inst: TaskInstance) => void
 }
 
 export default class TaskListRenderer {
@@ -342,7 +344,12 @@ export default class TaskListRenderer {
       (taskId) => this.host.resolveTaskTitleById?.(taskId),
       showTaskActions ? () => showTaskActions(inst) : undefined,
     )
-    renderTaskGoalBadge(taskNameContainer, this.host.describeTaskGoal?.(inst) ?? null)
+    const showGoalPicker = this.host.showTaskGoalPicker
+    renderTaskGoalBadge(
+      taskNameContainer,
+      this.host.describeTaskGoal?.(inst) ?? null,
+      showGoalPicker ? () => showGoalPicker(inst) : undefined,
+    )
     this.actions.renderProject(main, inst)
     this.rowController.renderTimeRangeDisplay(main, inst)
     this.rowController.renderDurationDisplay(main, inst)
