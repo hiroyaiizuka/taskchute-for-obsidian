@@ -179,6 +179,7 @@ export const ja = {
     },
     validation: {
       missingFolder: "フォルダが見つかりません: {path}",
+      missingFile: "ファイルが見つかりません: {path}",
     },
     openFailed: "TaskChuteの設定を開けませんでした",
   },
