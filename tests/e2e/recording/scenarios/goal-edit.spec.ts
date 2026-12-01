@@ -120,13 +120,11 @@ test("goal-edit", async ({ obsidian, recorder }) => {
   await recorder.hover(added.locator(".goal-tree__name"))
   await recorder.pause(2000)
 
-  await recorder.chapter("⑤ 行のつまみをドラッグして、並べかえる・ほかのゴールの下へ動かす", {
+  await recorder.chapter("⑤ 行をドラッグして、並べかえる・ほかのゴールの下へ動かす", {
     sub: "行の上下の端に落とすとその前後へ。真ん中に落とすと、そのゴールの下に入る",
   })
   const drag = async (name: string, onto: string, at: number) => {
-    const grip = row(name).locator(".goal-tree__grip")
-    await recorder.hover(row(name))
-    await recorder.hover(grip)
+    await recorder.hover(row(name).locator(".goal-tree__name"))
     const to = (await row(onto).boundingBox())!
     await page.mouse.down()
     await page.mouse.move(to.x + to.width / 3, to.y + to.height * at, { steps: 30 })
