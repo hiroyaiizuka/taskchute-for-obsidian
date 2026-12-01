@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey, writeFakeClaude } from "../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey, writeFakeClaude } from "../helpers/aiTask"
 
 // LEV-421: tasks and projects link to a goal. A task takes its project's
 // goal unless it has its own; the row shows which, and the ⚙ menu picks it.
@@ -243,4 +243,23 @@ test("the goal picker creates a goal from the typed name and links it, even with
   await picker.locator(".prompt-input").fill("Walk every day")
   await expect(picker.locator(".taskchute-goal-picker__create")).toHaveCount(0)
   await expect(picker.locator(".suggestion-item", { hasText: "Walk every day" })).toHaveCount(1)
+})
+
+test("pressing the 🎯 on a row opens the same goal picker as the ⚙ menu", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setUp(page)
+  await expect(badge(page, IN_PROJECT)).toHaveCount(0)
+  // Give the task a goal first, then press its 🎯.
+  await (await openGoalMenu(page, ALONE)).click()
+  const picker = page.locator(".taskchute-goal-picker")
+  await picker.locator(".suggestion-item", { hasText: "Launch the course" }).click()
+  await expect(badge(page, ALONE)).toHaveAttribute("title", "Goal: Launch the course")
+
+  await badge(page, ALONE).click()
+  await expect(picker).toBeVisible()
+  await expect(picker.locator(".prompt-input")).toHaveAttribute("placeholder", 'Find a goal for "Walk"')
+  await picker.locator(".suggestion-item", { hasText: "Get students" }).click()
+  await expect.poll(async () => (await frontmatterOf(page, ALONE))?.["goal"]).toBe("[[Get students]]")
+  // The press opened the picker only; the task did not start.
+  expect(await rowState(taskRow(page, ALONE))).toBe("idle")
 })
