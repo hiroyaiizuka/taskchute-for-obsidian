@@ -1,5 +1,5 @@
 import { TFile, type App } from 'obsidian'
-import { GoalRepository } from '@/features/goal/GoalRepository'
+import { listGoalPickerItems } from '@/features/goal/goalPickerItems'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { goalFolderForUi, setNoteGoal } from '@/features/goal/GoalLinks'
 import type { GoalTreePickerItem } from '@/features/goal/ui/GoalTreePicker'
@@ -16,19 +16,16 @@ export function projectGoalFieldOptions(
   project: TFile | null,
 ): { goals?: GoalTreePickerItem[]; currentGoalPath?: string | null } {
   const folder = goalFolderForUi(settings)
-  if (!folder) return {}
+  const goals = listGoalPickerItems(app, settings)
+  if (!folder || !goals) return {}
   try {
-    const goals = new GoalRepository(app, folder).list()
     const current = project
       ? readLinkedGoal(app, project.path, app.metadataCache.getFileCache(project)?.frontmatter, folder)
       : null
-    return {
-      goals: goals.map((goal) => ({ path: goal.file.path, name: goal.name, parentPath: goal.parent?.path ?? null })),
-      currentGoalPath: current?.path ?? null,
-    }
+    return { goals, currentGoalPath: current?.path ?? null }
   } catch (error) {
-    console.warn('[ProjectGoal] Could not list goals', error)
-    return {}
+    console.warn('[ProjectGoal] Could not read the project goal', error)
+    return { goals, currentGoalPath: null }
   }
 }
 
