@@ -5,6 +5,7 @@ import type { GoalNote } from '../GoalRepository'
 export type GoalChoice =
   | { kind: 'goal'; goal: GoalNote; current: boolean }
   | { kind: 'remove' }
+  | { kind: 'create'; name: string }
 
 export interface GoalPickerModalOptions {
   /** The task or project whose goal is chosen, for the placeholder. */
@@ -16,6 +17,11 @@ export interface GoalPickerModalOptions {
   inheritedFrom?: { projectName: string; goalName: string } | null
   /** An empty path removes the note's own goal link. */
   onSubmit: (goalPath: string) => Promise<void>
+  /**
+   * Creates a top-level goal with the typed name and links it (beta.5
+   * feedback ③). Without it, the picker offers existing goals only.
+   */
+  onCreate?: (name: string) => Promise<void>
 }
 
 /** Picks a task's or a project's goal (LEV-421), like the project picker. */
@@ -36,7 +42,7 @@ export class GoalPickerModal extends SuggestModal<GoalChoice> {
           )
         : t('goals.picker.placeholder', 'Find a goal for "{title}"', { title: options.displayTitle }),
     )
-    this.emptyStateText = t('goals.picker.empty', 'No goals yet. Create one from the command palette.')
+    this.emptyStateText = t('goals.picker.empty', 'No goals yet. Type a name to create one and link it.')
     if (!Platform.isMobile) {
       this.setInstructions([
         { command: '↑↓', purpose: t('goals.picker.move', 'Move') },
@@ -55,11 +61,22 @@ export class GoalPickerModal extends SuggestModal<GoalChoice> {
         goal,
         current: goal.file.path === this.options.currentGoalPath,
       }))
-    return this.options.currentGoalPath && !needle ? [{ kind: 'remove' }, ...goals] : goals
+    const typed = query.trim()
+    // Typed text that is not already a goal's name can become a new goal.
+    const create: GoalChoice[] =
+      this.options.onCreate && typed && !this.options.goals.some((goal) => goal.name === typed)
+        ? [{ kind: 'create', name: typed }]
+        : []
+    return this.options.currentGoalPath && !needle ? [{ kind: 'remove' }, ...goals] : [...goals, ...create]
   }
 
   renderSuggestion(choice: GoalChoice, el: HTMLElement): void {
     el.addClass('taskchute-goal-picker__choice')
+    if (choice.kind === 'create') {
+      el.addClass('taskchute-goal-picker__create')
+      el.setText(t('goals.picker.create', '+ Create the goal "{name}" and link it', { name: choice.name }))
+      return
+    }
     if (choice.kind === 'remove') {
       el.setText(
         this.options.inheritedFrom === undefined
@@ -74,6 +91,10 @@ export class GoalPickerModal extends SuggestModal<GoalChoice> {
 
   onChooseSuggestion(choice: GoalChoice): void {
     if (choice.kind === 'goal' && choice.current) return
+    if (choice.kind === 'create') {
+      void this.options.onCreate?.(choice.name)
+      return
+    }
     void this.options.onSubmit(choice.kind === 'remove' ? '' : choice.goal.file.path)
   }
 }
