@@ -10222,32 +10222,66 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 /* The lines and folding come from the shared tree (.taskchute-tree). */
 .goal-tree {
-  --taskchute-tree-pad: 8px;
+  /* Kept small: the line stops before the row, so every pixel here sits between the line and the name. */
+  --taskchute-tree-pad: 4px;
   --taskchute-tree-gap: 20px;
-  /* The whole row takes a fill on hover, so a line stops before the row. */
+  /* A row with a toggle takes its fill from the row's edge, so its line stops before the row. */
   --taskchute-tree-reach: 0px;
   margin-top: 8px;
 }
 
 .goal-tree__row {
+  /* Where the hover fill starts, from the row's left edge. */
+  --goal-tree-fill-start: 0px;
+  position: relative;
+  /* The fill below is drawn under the row's content, not under the view. */
+  isolation: isolate;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
   min-height: 32px;
-  padding: 4px 8px;
+  padding: 4px 8px 4px var(--taskchute-tree-pad);
   border-radius: var(--radius-s);
 }
 
-.goal-tree__row:hover {
+/* The hover fill is a layer of its own, so a row with nothing to open can
+   start it at the name and let the line run up to the name. */
+.goal-tree__row::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 var(--goal-tree-fill-start);
+  z-index: -1;
+  border-radius: var(--radius-s);
+  pointer-events: none;
+}
+
+.goal-tree__row:hover::after {
   background: var(--background-modifier-hover);
+}
+
+/* A row with nothing to open has only an empty space where the toggle would be:
+   the line runs across it to the name, and the fill starts there. */
+.goal-tree .taskchute-tree__item.is-leaf > .goal-tree__row {
+  --taskchute-tree-reach: 999px;
+  --taskchute-tree-content: calc(var(--taskchute-tree-pad) + var(--taskchute-tree-toggle));
+  --goal-tree-fill-start: var(--taskchute-tree-content);
 }
 
 .goal-tree__row--goal {
   font-weight: 600;
+  /* The row itself is dragged with a mouse; a press-and-move must not select its text. */
+  user-select: none;
 }
 
-/* Drag and drop (LEV-426): a grip on each goal, and where the goal will land. */
+/* The toggle sits right after the line; the name follows the toggle closely. */
+.goal-tree__row > .taskchute-tree__toggle,
+.goal-tree__row > .taskchute-tree__spacer {
+  margin-right: -4px;
+}
+
+/* Drag and drop (LEV-426): a desktop drags the goal's row; a touch screen gets a
+   grip, so a swipe on the row still scrolls the list. Where the goal will land. */
 .goal-tree__grip {
   --taskchute-icon-size: 14px;
   display: inline-flex;
@@ -10256,17 +10290,11 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-faint);
   cursor: grab;
   touch-action: none;
-  opacity: 0;
 }
 
 .goal-tree__grip svg {
   width: 14px;
   height: 14px;
-}
-
-.goal-tree__row:hover .goal-tree__grip,
-.is-mobile .goal-tree__grip {
-  opacity: 1;
 }
 
 .goal-tree__row--goal.is-dragging {
