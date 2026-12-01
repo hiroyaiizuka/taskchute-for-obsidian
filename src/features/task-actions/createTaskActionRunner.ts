@@ -8,7 +8,7 @@ import {
   TaskActionTargetNotFoundError,
   type TaskActionAiTaskStarterHost,
 } from './TaskActionAiTaskStarter'
-import type { TaskAction } from './TaskActionsConfig'
+import { resolveTaskActionOpener, type TaskAction } from './TaskActionsConfig'
 import { openInDefaultBrowser } from './openInDefaultBrowser'
 
 export interface TaskActionRunnerDeps
@@ -27,14 +27,12 @@ export function createTaskActionRunner(deps: TaskActionRunnerDeps): TaskActionRu
   })
   return new TaskActionRunner({
     openUrl: async (url, openIn) => {
-      // Obsidian hands any URL window.open gets to the OS (desktop) or the
-      // system browser / app (mobile); obsidian:// comes back to Obsidian.
-      // With the Web viewer on, it keeps http(s) links for itself — which is
-      // what `browser` is for.
+      // With the Web viewer on, Obsidian keeps what window.open gets for
+      // itself; resolveTaskActionOpener says when to go to the OS instead.
       const openWithObsidian = (target: string) => {
         activeWindow.open(target)
       }
-      if (openIn === 'browser') {
+      if (resolveTaskActionOpener(url, openIn) === 'os') {
         await openInDefaultBrowser(url, openWithObsidian)
         return
       }

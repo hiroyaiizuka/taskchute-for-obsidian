@@ -137,3 +137,18 @@ export function isOpenableTaskActionUrl(url: string): boolean {
   if (!match) return false
   return !BLOCKED_SCHEMES.has(match[1].toLowerCase())
 }
+
+/**
+ * Who opens `url`: Obsidian (window.open) or the OS. "Open in" only decides
+ * for web links, the ones Obsidian's Web viewer can show. obsidian:// stays
+ * in Obsidian. Every other scheme — zoommtg:, msteams:, shortcuts:, … — is
+ * an app's link that only the OS can hand on: with the Web viewer on, giving
+ * it to Obsidian launched nothing (checked on Windows with Zoom, 2026-12-02).
+ */
+export function resolveTaskActionOpener(url: string, openIn: TaskActionOpenIn): "obsidian" | "os" {
+  // eslint-disable-next-line no-control-regex -- the same normalisation as isOpenableTaskActionUrl
+  const scheme = SCHEME_PATTERN.exec(url.replace(/[\u0000- ]+/g, ""))?.[1].toLowerCase()
+  if (scheme === "http" || scheme === "https") return openIn === "browser" ? "os" : "obsidian"
+  if (scheme === "obsidian") return "obsidian"
+  return "os"
+}

@@ -2,6 +2,7 @@ import {
   applyTaskActionsToFrontmatter,
   isOpenableTaskActionUrl,
   readTaskActions,
+  resolveTaskActionOpener,
 } from '@/features/task-actions/TaskActionsConfig'
 
 describe('readTaskActions', () => {
@@ -129,5 +130,20 @@ describe('isOpenableTaskActionUrl', () => {
     '',
   ])('refuses %p', (url) => {
     expect(isOpenableTaskActionUrl(url)).toBe(false)
+  })
+})
+
+describe('resolveTaskActionOpener', () => {
+  test.each([
+    ['https://zoom.us/j/1', 'obsidian', 'obsidian'],
+    ['https://zoom.us/j/1', 'browser', 'os'],
+    ['HTTP://example.com', 'browser', 'os'],
+    ['zoommtg://zoom.us/join?confno=1', 'obsidian', 'os'],
+    ['zoommtg://zoom.us/join?confno=1', 'browser', 'os'],
+    ['msteams://teams.microsoft.com/l/meetup-join/x', 'obsidian', 'os'],
+    ['obsidian://open?vault=v&file=f', 'browser', 'obsidian'],
+    ['obsidian://open?vault=v&file=f', 'obsidian', 'obsidian'],
+  ] as const)('%s with %s → %s', (url, openIn, expected) => {
+    expect(resolveTaskActionOpener(url, openIn)).toBe(expected)
   })
 })
