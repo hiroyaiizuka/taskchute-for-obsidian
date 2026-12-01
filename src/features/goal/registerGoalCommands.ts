@@ -60,11 +60,7 @@ export function openCreateGoal(plugin: GoalPlugin, onCreated?: (file: TFile) => 
           name: value.name,
           parent,
           due: value.due,
-          headings: {
-            purpose: t('goals.template.purpose', 'Purpose'),
-            successLine: t('goals.template.successLine', 'Success line'),
-            notes: t('goals.template.notes', 'Notes'),
-          },
+          headings: goalTemplateHeadings(),
         })
         new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: file.basename }), 2000)
         if (onCreated) {
@@ -100,6 +96,15 @@ function openChangeParent(plugin: GoalPlugin, repository: GoalRepository, goal: 
       }
     },
   }).openWithFocus()
+}
+
+/** The headings a new goal note starts with, in the UI language. */
+export function goalTemplateHeadings(): { purpose: string; successLine: string; notes: string } {
+  return {
+    purpose: t('goals.template.purpose', 'Purpose'),
+    successLine: t('goals.template.successLine', 'Success line'),
+    notes: t('goals.template.notes', 'Notes'),
+  }
 }
 
 function resolveGoal(plugin: GoalPlugin, path: string): TFile | null {

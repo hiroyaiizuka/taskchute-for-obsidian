@@ -1159,7 +1159,9 @@ export const ja = {
     picker: {
       placeholder: "「{title}」のゴールを探す",
       placeholderInherited: "「{title}」のゴール（今はプロジェクト「{project}」から「{goal}」を受け継ぎ）",
-      empty: "ゴールはまだありません。コマンド「ゴールを作る」で作れます。",
+      empty: "ゴールはまだありません。名前を入力すると、そのまま作ってつなげます。",
+      create: "＋「{name}」というゴールを作ってつなぐ",
+      createFailed: "ゴールを作れませんでした。",
       move: "移動",
       choose: "選ぶ",
       close: "変えずに閉じる",
