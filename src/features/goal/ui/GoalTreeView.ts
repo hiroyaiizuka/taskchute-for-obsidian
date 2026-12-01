@@ -1,4 +1,4 @@
-import { ItemView, Menu, Notice, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
+import { ItemView, Menu, Notice, Platform, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
@@ -182,12 +182,16 @@ export class GoalTreeView extends ItemView {
 
   private renderGoalRow(row: HTMLElement, node: GoalTreeNode): void {
     const { goal } = node
-    const grip = row.createSpan({
-      cls: 'goal-tree__grip',
-      attr: { 'aria-label': t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it') },
-    })
-    setIcon(grip, 'grip-vertical')
-    this.drag.attach(row, grip, goal.path)
+    // Desktop drags the row itself; a touch screen needs a grip, or the drag would take the scroll.
+    let grip: HTMLElement | undefined
+    if (Platform.isMobile) {
+      grip = row.createSpan({
+        cls: 'goal-tree__grip',
+        attr: { 'aria-label': t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it') },
+      })
+      setIcon(grip, 'grip-vertical')
+    }
+    this.drag.attach(row, goal.path, grip)
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
     row.createSpan({
       cls: `goal-tree__status is-${goal.status}`,
