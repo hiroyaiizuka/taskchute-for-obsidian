@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey, writeFakeClaude } from "../helpers/aiTask"
 
 // LEV-421: tasks and projects link to a goal. A task takes its project's
 // goal unless it has its own; the row shows which, and the ⚙ menu picks it.
@@ -182,4 +182,39 @@ test("a task's goal can be picked in the phone layout", async ({ obsidian }) => 
   await (await openGoalMenu(page, ALONE)).click()
   await page.locator(".taskchute-goal-picker .suggestion-item", { hasText: "Get students" }).click()
   await expect.poll(async () => (await frontmatterOf(page, ALONE))?.["goal"]).toBe("[[Get students]]")
+})
+
+test("a new AI task takes a goal from the add-task dialog, above the recipe", async ({ obsidian }, testInfo) => {
+  const { page } = obsidian
+  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
+  await setUp(page)
+  await page.locator(".taskchute-view-root .add-task-button").click()
+  const modal = page.locator(".modal-container")
+  await modal.locator("input").first().fill("Draft the sign-up mail")
+  await modal.locator('.task-type-option[data-task-type="ai"]').click()
+
+  const goalField = modal.locator(".ai-task-goal-field")
+  await expect(goalField.locator(".form-label")).toHaveText("Goal (optional)")
+  await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText("No goal")
+  await goalField.locator(".goal-tree-picker__search").fill("students")
+  await goalField.locator(".goal-tree-picker__option", { hasText: "Get students" }).click()
+  await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText("Launch the course › Get students")
+  await modal.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit())
+  await expect(modal).toHaveCount(0)
+
+  const created = `${TASK_FOLDER}/Draft the sign-up mail.md`
+  await expect.poll(async () => (await frontmatterOf(page, created))?.["goal"]).toBe("[[Get students]]")
+  await expect(badge(page, created)).toHaveAttribute("title", "Goal: Get students")
+})
+
+test("the add-task dialog has no goal field while goals are off", async ({ obsidian }, testInfo) => {
+  const { page } = obsidian
+  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
+  await setGoals(page, false)
+  await openTaskChute(page)
+  await page.locator(".taskchute-view-root .add-task-button").click()
+  const modal = page.locator(".modal-container")
+  await modal.locator('.task-type-option[data-task-type="ai"]').click()
+  await expect(modal.locator(".ai-task-prompt-input")).toBeVisible()
+  await expect(modal.locator(".ai-task-goal-field")).toHaveCount(0)
 })

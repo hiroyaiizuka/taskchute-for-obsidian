@@ -634,6 +634,7 @@ export const ja = {
       aiPromptLabel: "指示（プロンプト）（任意）",
       aiPromptPlaceholder: "このPRをレビューして、改善点を指摘してください",
       aiCommandPreviewLabel: "実行コマンド:",
+      aiGoalLabel: "ゴール（任意）",
       aiRecipeLabel: "レシピ（任意）",
       aiRecipeNone: "レシピなし",
       aiRecipeDisclosure: `選択したレシピの完了基準・手順・品質基準・制約は、実行時に選択したエージェント（${CLAUDE_CODE_NAME}・Codex・Cursor）へ送信されます。秘密情報を含めないでください。`,
