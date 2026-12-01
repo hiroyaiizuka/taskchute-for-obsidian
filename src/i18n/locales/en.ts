@@ -181,6 +181,7 @@ export const en = {
     },
     validation: {
       missingFolder: "Folder was not found: {path}",
+      missingFile: "File was not found: {path}",
     },
     openFailed: "Unable to open TaskChute settings",
   },

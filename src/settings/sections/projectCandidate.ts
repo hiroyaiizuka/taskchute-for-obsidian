@@ -1,6 +1,6 @@
 import { t } from "@/i18n"
 import { DEFAULT_SETTINGS } from "../defaults"
-import { choice, text, validateVaultPath, vaultPath } from "../controlHandlers"
+import { choice, text, validateExistingVaultPath, vaultPath } from "../controlHandlers"
 import { isBasesKanbanSupported } from "@/features/project/services/ProjectBasesKanban"
 import type { SectionModule } from "../types"
 
@@ -39,7 +39,7 @@ export const projectCandidateSection: SectionModule = {
             type: "folder",
             key: "projectsFolder",
             defaultValue: "",
-            validate: (value) => validateVaultPath(ctx, value),
+            validate: (value) => validateExistingVaultPath(ctx, value, "folder"),
           },
         },
         {
@@ -76,7 +76,7 @@ export const projectCandidateSection: SectionModule = {
             key: "projectTemplatePath",
             defaultValue: "",
             filter: (file) => file.extension === "md",
-            validate: (value) => validateVaultPath(ctx, value),
+            validate: (value) => validateExistingVaultPath(ctx, value, "file"),
           },
         },
       ],
@@ -105,10 +105,6 @@ export const projectCandidateSection: SectionModule = {
       },
       empty: null,
       kind: "folder",
-      missingNotice: (path) =>
-        t("settings.validation.missingFolder", "Folder was not found: {path}", {
-          path,
-        }),
     }),
     projectTemplatePath: vaultPath({
       read: (settings) => settings.projectTemplatePath,
@@ -117,12 +113,6 @@ export const projectCandidateSection: SectionModule = {
       },
       empty: null,
       kind: "file",
-      missingNotice: (path) =>
-        t(
-          "notices.projectTemplateMissing",
-          "Project template file was not found: {path}",
-          { path },
-        ),
     }),
   },
 }
