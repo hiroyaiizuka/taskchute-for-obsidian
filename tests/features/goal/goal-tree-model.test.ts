@@ -1,4 +1,4 @@
-import { buildGoalTree, formatSeconds, type TreeGoalInput } from '@/features/goal/GoalTreeModel'
+import { buildGoalTree, formatDue, type TreeGoalInput } from '@/features/goal/GoalTreeModel'
 
 const goal = (path: string, parentPath: string | null = null): TreeGoalInput => ({
   path,
@@ -25,22 +25,15 @@ describe('buildGoalTree', () => {
     { path: 'T/ad.md', name: 'Ad', goalPath: 'Goals/Ads.md', goalSource: 'task' as const, isToday: false },
     { path: 'T/ep1.md', name: 'Episode 1', goalPath: 'Goals/Material.md', goalSource: 'task' as const, isToday: false },
   ]
-  const seconds = new Map([
-    ['T/form.md', 600],
-    ['T/ad.md', 1200],
-    ['T/ep1.md', 1800],
-  ])
-
-  test('nests goals by parent and adds the counts up', () => {
-    const tree = buildGoalTree({ goals, projects, tasks, secondsByTask: seconds })
+  test('nests goals by parent, with their own projects and tasks', () => {
+    const tree = buildGoalTree({ goals, projects, tasks })
     expect(tree.map((node) => node.goal.name)).toEqual(['Blog', 'Launch'])
     const launch = tree[1]
     expect(launch.children.map((node) => node.goal.name)).toEqual(['Material', 'Students'])
-    expect(launch.totals).toEqual({ projects: 2, tasks: 3, seconds: 3600 })
     const students = launch.children[1]
     expect(students.projects.map((project) => project.name)).toEqual(['Site'])
-    expect(students.totals).toEqual({ projects: 1, tasks: 2, seconds: 1800 })
-    expect(tree[0].totals).toEqual({ projects: 0, tasks: 0, seconds: 0 })
+    expect(students.tasks.map((task) => task.name)).toEqual(['Form'])
+    expect(students.children[0].tasks.map((task) => task.name)).toEqual(['Ad'])
   })
 
   test("today's tasks come first under a goal", () => {
@@ -51,7 +44,6 @@ describe('buildGoalTree', () => {
         { path: 'a', name: 'A', goalPath: 'Goals/G.md', goalSource: 'task', isToday: false },
         { path: 'b', name: 'B', goalPath: 'Goals/G.md', goalSource: 'task', isToday: true },
       ],
-      secondsByTask: new Map(),
     })
     expect(tree[0].tasks.map((task) => task.name)).toEqual(['B', 'A'])
   })
@@ -61,7 +53,6 @@ describe('buildGoalTree', () => {
       goals: [goal('Goals/A.md', 'Goals/B.md'), goal('Goals/B.md', 'Goals/A.md'), goal('Goals/C.md', 'Goals/Gone.md')],
       projects: [],
       tasks: [],
-      secondsByTask: new Map(),
     })
     expect(tree.map((node) => node.goal.name).sort()).toEqual(['A', 'B', 'C'])
   })
@@ -71,14 +62,20 @@ describe('buildGoalTree', () => {
       goal(`Goals/G${index}.md`, index === 0 ? null : `Goals/G${Math.floor((index - 1) / 3)}.md`),
     )
     const started = Date.now()
-    const tree = buildGoalTree({ goals: many, projects: [], tasks: [], secondsByTask: new Map() })
+    const tree = buildGoalTree({ goals: many, projects: [], tasks: [] })
     expect(Date.now() - started).toBeLessThan(200)
     expect(tree).toHaveLength(1)
   })
 })
 
-test('formatSeconds', () => {
-  expect(formatSeconds(0)).toBe('0:00')
-  expect(formatSeconds(65 * 60)).toBe('1:05')
-  expect(formatSeconds(59)).toBe('0:00')
+describe('formatDue', () => {
+  const today = new Date(2026, 11, 1)
+  test.each([
+    ['2026-12-23', '12/23'],
+    ['2026-01-05', '1/5'],
+    ['2027-03-31', '2027/3/31'],
+    ['someday', 'someday'],
+  ])('%s → %s', (due, expected) => {
+    expect(formatDue(due, today)).toBe(expected)
+  })
 })

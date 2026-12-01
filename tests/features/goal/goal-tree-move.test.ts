@@ -19,7 +19,6 @@ const tree = buildGoalTree({
   goals: [goal('講座', null, 1), goal('教材', '講座', 1), goal('台本', '教材'), goal('集客', '講座', 2), goal('本', null, 2)],
   projects: [],
   tasks: [],
-  secondsByTask: new Map(),
 })
 
 describe('planGoalMove', () => {
