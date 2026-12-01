@@ -1,6 +1,5 @@
 import { ProjectInstructionsProvider } from "@/features/project/instructions/ProjectInstructionsProvider"
-import { App, Notice } from 'obsidian'
-import type { TFile } from "obsidian"
+import { App, Notice, TFile } from 'obsidian'
 import { t, type ScopedKey, type ScopedTranslator } from "@/i18n"
 import {
   TaskNameAutocomplete,
@@ -66,6 +65,9 @@ import {
 } from "@/features/ai-task/services/AiFolderConsent"
 import type { Recipe, RecipeService } from "@/features/recipe/services/RecipeService"
 import { normalizeRecipeReference } from "@/features/recipe/services/RecipeService"
+import { listGoalPickerItems } from "@/features/goal/goalPickerItems"
+import { setNoteGoal } from "@/features/goal/GoalLinks"
+import { GoalTreePicker } from "@/features/goal/ui/GoalTreePicker"
 
 export interface DeletedTaskRestoreCandidate {
   entry: DeletedInstance
@@ -143,6 +145,8 @@ interface AiTaskControls {
   setReuseActive(active: boolean): void
   getScheduledTime(): string | undefined
   getAiTaskOptions(): CreateTaskFileAiTaskOptions
+  /** The goal chosen for a new AI task (LEV-421), or null for none. */
+  getGoalPath(): string | null
   commit(): void
   destroy(): void
 }
@@ -611,6 +615,7 @@ export default class TaskCreationController {
             30,
             advancedOptions,
             aiMode ? aiControls?.getAiTaskOptions() : undefined,
+            aiMode ? aiControls?.getGoalPath() ?? null : null,
           )
         }
         if (created) {
@@ -996,6 +1001,20 @@ export default class TaskCreationController {
             "None. This task's project has no AI instructions.",
           )
       instructionsField.appendChild(status)
+    }
+
+    // LEV-421 feedback ⑦: a new AI task can take a goal right here, above
+    // the recipe. Only existing goals; a goal is made from the goal tree.
+    let goalPicker: GoalTreePicker | null = null
+    const goalItems = initialValue ? null : listGoalPickerItems(this.host.app, this.host.plugin.settings)
+    if (goalItems) {
+      const goalField = buildField(this.host.tv("addTask.aiGoalLabel", "Goal (optional)"))
+      goalField.classList.add("ai-task-goal-field")
+      goalPicker = new GoalTreePicker(goalField, {
+        goals: goalItems,
+        value: null,
+        noneLabel: t("goals.noGoal", "No goal"),
+      })
     }
 
     let recipeSelect: HTMLSelectElement | null = null
@@ -1578,6 +1597,7 @@ export default class TaskCreationController {
           ...(recipePath !== undefined ? { recipePath } : {}),
         }
       },
+      getGoalPath: () => goalPicker?.getValue() ?? null,
       commit: () => {
         // LEV-390: what the user chose here, on this device, needs no further
         // approval: a folder they changed to, and trust they turned on. What
@@ -1684,11 +1704,25 @@ export default class TaskCreationController {
     return addMinutesToTime(scheduledTime, -minutesBefore)
   }
 
+  /** Writes the chosen goal into the new task; a failure keeps the task and says so. */
+  private async linkGoal(file: TFile, goalPath: string | null): Promise<void> {
+    if (!goalPath) return
+    const goal = this.host.app.vault.getAbstractFileByPath(goalPath)
+    if (!(goal instanceof TFile)) return
+    try {
+      await setNoteGoal(this.host.app, file, goal)
+    } catch (error) {
+      console.error("[TaskCreationController] Failed to link the goal", error)
+      new Notice(t("goals.notices.linkFailed", "Could not change the goal."))
+    }
+  }
+
   private async createNewTask(
     taskName: string,
     estimatedMinutes: number,
     options?: TaskCreationAdvancedOptions,
     aiTask?: CreateTaskFileAiTaskOptions,
+    goalPath: string | null = null,
   ): Promise<boolean> {
     try {
       const dateStr = this.host.getCurrentDateString()
@@ -1707,6 +1741,7 @@ export default class TaskCreationController {
           },
         )
         : await this.host.taskCreationService.createTaskFile(taskName, dateStr)
+      await this.linkGoal(file, goalPath)
       await this.waitForFrontmatter(file)
       await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
       if (options?.openCalendarAfterCreate && file.path) {
