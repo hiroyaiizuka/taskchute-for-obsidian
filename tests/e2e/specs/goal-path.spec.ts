@@ -153,6 +153,45 @@ test("an AI task with an inherited goal starts with the goal path, and the log r
 })
 
 // Needs the real Claude Code and an account; run with TASKCHUTE_E2E_REAL_CLAUDE=1.
+test("a goal chosen in the add-task dialog opens the new AI task's first prompt", async ({ obsidian }, testInfo) => {
+  const { page } = obsidian
+  const argvFile = testInfo.outputPath("argv.json")
+  const init = `{"type":"system","subtype":"init","session_id":"e2e","model":"fake"}`
+  const result = `{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"e2e"}`
+  const cli = writeNodeCli(
+    testInfo.outputPath("bin"),
+    "claude-argv",
+    [
+      `require("node:fs").writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)))`,
+      `console.log(${JSON.stringify(init)})`,
+      `setTimeout(() => { console.log(${JSON.stringify(result)}); process.exit(0) }, 300)`,
+    ].join("\n"),
+  )
+  await enableAiTasks(page, cli)
+  // The goals only; the task is made in the dialog (feedback ⑦).
+  await setUpGoalTask(page, "unused")
+  await page.locator(".taskchute-view-root .add-task-button").click()
+  const modal = page.locator(".modal-container")
+  await modal.locator("input").first().fill("Write the welcome mail")
+  await modal.locator('.task-type-option[data-task-type="ai"]').click()
+  await modal.locator(".ai-task-prompt-input").fill("Write the welcome mail for new students.")
+  const goalField = modal.locator(".ai-task-goal-field")
+  await goalField.locator(".goal-tree-picker__search").fill("students")
+  await goalField.locator(".goal-tree-picker__option", { hasText: "Get students" }).click()
+  await modal.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit())
+  await expect(modal).toHaveCount(0)
+
+  const created = `${TASK_FOLDER}/Write the welcome mail.md`
+  await taskRow(page, created).locator(".play-stop-button").click()
+  await expect.poll(() => fs.existsSync(argvFile), { timeout: 15_000 }).toBe(true)
+  const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
+  const prompt = argv[argv.length - 1]
+  expect(prompt.startsWith("# Goal path")).toBe(true)
+  expect(prompt).toContain("## 1. Launch the course")
+  expect(prompt).toContain("## 2. Get students")
+  expect(prompt.indexOf("Get students")).toBeLessThan(prompt.indexOf("Write the welcome mail for new students."))
+})
+
 test("the real Claude Code can say what the goal is for, from the first prompt alone", async ({ obsidian }) => {
   test.skip(process.env.TASKCHUTE_E2E_REAL_CLAUDE !== "1", "set TASKCHUTE_E2E_REAL_CLAUDE=1 to run against the real CLI")
   test.setTimeout(180_000)
