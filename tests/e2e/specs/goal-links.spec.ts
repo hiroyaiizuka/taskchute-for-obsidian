@@ -218,3 +218,29 @@ test("the add-task dialog has no goal field while goals are off", async ({ obsid
   await expect(modal.locator(".ai-task-prompt-input")).toBeVisible()
   await expect(modal.locator(".ai-task-goal-field")).toHaveCount(0)
 })
+
+test("the goal picker creates a goal from the typed name and links it, even with no goals yet", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page, true)
+  const today = await todayKey(page)
+  await createNote(page, ALONE, ["---", "tags:", "  - task", `target_date: "${today}"`, "---", ""])
+  await openTaskChute(page)
+
+  await (await openGoalMenu(page, ALONE)).click()
+  const picker = page.locator(".taskchute-goal-picker")
+  await expect(picker.locator(".suggestion-empty")).toHaveText("No goals yet. Type a name to create one and link it.")
+  await picker.locator(".prompt-input").fill("Walk every day")
+  const create = picker.locator(".taskchute-goal-picker__create")
+  await expect(create).toHaveText('+ Create the goal "Walk every day" and link it')
+  await create.click()
+
+  await expect.poll(async () => (await frontmatterOf(page, ALONE))?.["goal"]).toBe("[[Walk every day]]")
+  await expect.poll(async () => (await frontmatterOf(page, `${GOALS}/Walk every day.md`))?.["status"]).toBe("todo")
+  await expect(badge(page, ALONE)).toHaveAttribute("title", "Goal: Walk every day")
+
+  // A name that is already a goal is chosen, not created again.
+  await (await openGoalMenu(page, ALONE)).click()
+  await picker.locator(".prompt-input").fill("Walk every day")
+  await expect(picker.locator(".taskchute-goal-picker__create")).toHaveCount(0)
+  await expect(picker.locator(".suggestion-item", { hasText: "Walk every day" })).toHaveCount(1)
+})

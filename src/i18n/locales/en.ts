@@ -1163,7 +1163,9 @@ export const en = {
     picker: {
       placeholder: 'Find a goal for "{title}"',
       placeholderInherited: 'Goal for "{title}" (now inherited from the project "{project}": {goal})',
-      empty: 'No goals yet. Create one from the command palette.',
+      empty: 'No goals yet. Type a name to create one and link it.',
+      create: '+ Create the goal "{name}" and link it',
+      createFailed: "Could not create the goal.",
       move: "Move",
       choose: "Choose",
       close: "Close without changes",

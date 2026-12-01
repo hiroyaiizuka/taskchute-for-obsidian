@@ -5,6 +5,7 @@ import { GoalRepository } from '../GoalRepository'
 import { readLinkedGoal, resolveTaskGoal } from '../EffectiveGoal'
 import { goalFolderForUi, setNoteGoal, waitForIndexed } from '../GoalLinks'
 import { GoalPickerModal } from './GoalPickerModal'
+import { goalTemplateHeadings } from '../registerGoalCommands'
 
 export interface TaskGoalSummary {
   goalName: string
@@ -57,18 +58,39 @@ export class TaskGoalController {
           : null,
       onSubmit: async (goalPath) => {
         const goal = goalPath ? this.app.vault.getAbstractFileByPath(goalPath) : null
+        await this.link(file, goal instanceof TFile ? goal : null)
+      },
+      onCreate: async (name) => {
+        let goal: TFile
         try {
-          const indexed = waitForIndexed(this.app, file.path)
-          await setNoteGoal(this.app, file, goal instanceof TFile ? goal : null)
-          await indexed
+          goal = await new GoalRepository(this.app, folder).create({
+            name,
+            parent: null,
+            due: null,
+            headings: goalTemplateHeadings(),
+          })
         } catch (error) {
-          console.error('[Goals] Failed to set the task goal', error)
-          new Notice(t('goals.notices.linkFailed', 'Could not change the goal.'))
+          console.error('[Goals] Failed to create a goal from the picker', error)
+          new Notice(t('goals.picker.createFailed', 'Could not create the goal.'))
           return
         }
-        this.onChanged()
+        new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: goal.basename }), 2000)
+        await this.link(file, goal)
       },
     }).open()
+  }
+
+  private async link(file: TFile, goal: TFile | null): Promise<void> {
+    try {
+      const indexed = waitForIndexed(this.app, file.path)
+      await setNoteGoal(this.app, file, goal)
+      await indexed
+    } catch (error) {
+      console.error('[Goals] Failed to set the task goal', error)
+      new Notice(t('goals.notices.linkFailed', 'Could not change the goal.'))
+      return
+    }
+    this.onChanged()
   }
 
   private frontmatterOf(inst: TaskInstance): Record<string, unknown> | undefined {
