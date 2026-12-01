@@ -10225,11 +10225,6 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   font-size: var(--h2-size);
 }
 
-.goal-tree-view__period {
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-}
-
 .goal-tree-view__message {
   display: flex;
   flex-direction: column;
@@ -10406,19 +10401,31 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   text-decoration: line-through;
 }
 
-.goal-tree__due {
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  font-weight: 400;
-  white-space: nowrap;
+/* A goal's state is the row's one coloured mark: outlined, so it reads at a glance without competing with the name. */
+.goal-tree__row--goal .goal-tree__status {
+  border: 1px solid var(--background-modifier-border);
+  background: transparent;
+  text-decoration: none;
 }
 
-.goal-tree__stats {
-  display: inline-flex;
-  gap: 10px;
+.goal-tree__row--goal .goal-tree__status.is-in-progress {
+  border-color: var(--color-blue);
+  background: rgba(var(--color-blue-rgb), 0.12);
+  color: var(--color-blue);
+}
+
+.goal-tree__row--goal .goal-tree__status.is-done {
+  border-color: var(--color-green);
+  background: rgba(var(--color-green-rgb), 0.12);
+  color: var(--color-green);
+}
+
+.goal-tree__due {
+  min-width: 8em;
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
+  text-align: right;
   white-space: nowrap;
 }

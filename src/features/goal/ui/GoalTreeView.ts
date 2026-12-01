@@ -5,7 +5,7 @@ import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { GoalRepository } from '../GoalRepository'
 import { readGoalTreeInputs } from '../GoalTreeData'
 import { canDropGoal, planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
-import { buildGoalTree, formatSeconds, type GoalTreeNode } from '../GoalTreeModel'
+import { buildGoalTree, formatDue, type GoalTreeNode } from '../GoalTreeModel'
 
 type TreeEntry =
   | { kind: 'goal'; node: GoalTreeNode }
@@ -26,7 +26,6 @@ export class GoalTreeView extends ItemView {
   private readonly expanded = new Set<string>()
   private initialized = false
   private refreshTimer = 0
-  private renderToken = 0
   /** The tree as last drawn; drops are planned against it. */
   private tree: GoalTreeNode[] = []
   private readonly drag = new GoalTreePointerDrag({
@@ -61,7 +60,8 @@ export class GoalTreeView extends ItemView {
     this.registerEvent(this.app.metadataCache.on('changed', schedule))
     this.registerEvent(this.app.vault.on('rename', schedule))
     this.registerEvent(this.app.vault.on('delete', schedule))
-    await this.refresh()
+    this.refresh()
+    await Promise.resolve()
   }
 
   async onClose(): Promise<void> {
@@ -79,12 +79,11 @@ export class GoalTreeView extends ItemView {
   private scheduleRefresh(): void {
     window.clearTimeout(this.refreshTimer)
     this.refreshTimer = window.setTimeout(() => {
-      void this.refresh()
+      this.refresh()
     }, 250)
   }
 
-  async refresh(): Promise<void> {
-    const token = ++this.renderToken
+  refresh(): void {
     const root = this.contentEl
     const settings = this.plugin.settings
     const folder = getGoalFolderPath(settings)
@@ -99,8 +98,7 @@ export class GoalTreeView extends ItemView {
       })
       return
     }
-    const inputs = await readGoalTreeInputs(this.app, this.plugin.pathManager, folder, new Date())
-    if (token !== this.renderToken) return
+    const inputs = readGoalTreeInputs(this.app, this.plugin.pathManager, folder, new Date())
     const tree = buildGoalTree(inputs)
     this.drag.cancel()
     this.tree = tree
@@ -123,10 +121,6 @@ export class GoalTreeView extends ItemView {
       })
       return
     }
-    root.createDiv({
-      cls: 'goal-tree-view__period',
-      text: t('goals.tree.period', 'Time spent: this month'),
-    })
     renderTreeView<TreeEntry>(root, {
       nodes: tree.map((node) => this.toTreeNode(node)),
       className: 'goal-tree',
@@ -134,7 +128,7 @@ export class GoalTreeView extends ItemView {
       onToggle: (id) => {
         if (this.expanded.has(id)) this.expanded.delete(id)
         else this.expanded.add(id)
-        void this.refresh()
+        this.refresh()
       },
       toggleClass: 'goal-tree__toggle',
       itemClass: (entry) => (entry.data.kind === 'goal' ? 'goal-tree__item' : ''),
@@ -197,8 +191,11 @@ export class GoalTreeView extends ItemView {
       cls: `goal-tree__status is-${goal.status}`,
       text: goalStatusLabel(goal.status),
     })
+    // Always there, empty without a date, so the states line up down the tree.
+    const due = row.createSpan({ cls: 'goal-tree__due' })
     if (goal.due) {
-      row.createSpan({ cls: 'goal-tree__due', text: t('goals.tree.due', 'Due {date}', { date: goal.due }) })
+      due.setText(t('goals.tree.due', 'Due {date}', { date: formatDue(goal.due, new Date()) }))
+      due.setAttr('title', goal.due)
     }
     row.addEventListener('contextmenu', (event) => {
       event.preventDefault()
@@ -217,20 +214,6 @@ export class GoalTreeView extends ItemView {
       )
       menu.showAtMouseEvent(event)
     })
-    const stats = row.createSpan({ cls: 'goal-tree__stats' })
-    stats.createSpan({
-      text: `📁 ${node.totals.projects}`,
-      attr: { title: t('goals.tree.projectCount', 'Projects') },
-    })
-    stats.createSpan({
-      text: `📝 ${node.totals.tasks}`,
-      attr: { title: t('goals.tree.taskCount', 'Tasks') },
-    })
-    stats.createSpan({
-      text: `⏱ ${formatSeconds(node.totals.seconds)}`,
-      attr: { title: t('goals.tree.timeSpent', 'Time spent this month') },
-    })
-
     const addChild = row.createEl('button', {
       cls: 'clickable-icon goal-tree__add-child',
       attr: {
