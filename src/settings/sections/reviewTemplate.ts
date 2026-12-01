@@ -1,5 +1,5 @@
 import { t } from "@/i18n"
-import { text, validateVaultPath, vaultPath } from "../controlHandlers"
+import { text, validateExistingVaultPath, vaultPath } from "../controlHandlers"
 import {
   reviewFileNamePrefix,
   reviewFileNamePatternFromPrefix,
@@ -40,7 +40,7 @@ export const reviewTemplateSection: SectionModule = {
             key: "reviewTemplatePath",
             defaultValue: "",
             filter: (file) => file.extension === "md",
-            validate: (value) => validateVaultPath(ctx, value),
+            validate: (value) => validateExistingVaultPath(ctx, value, "file"),
           },
         },
       ],
@@ -61,12 +61,6 @@ export const reviewTemplateSection: SectionModule = {
       },
       empty: null,
       kind: "file",
-      missingNotice: (path) =>
-        t(
-          "notices.reviewTemplateMissing",
-          "Review template file was not found: {path}",
-          { path },
-        ),
     }),
   },
 }

@@ -1,7 +1,7 @@
 import { t } from "@/i18n"
-import { toggle, validateVaultPath, vaultPath } from "../controlHandlers"
+import { toggle, validateExistingVaultPath, vaultPath } from "../controlHandlers"
 import { notifyGoalFeatureSettingsChanged } from "../services/viewNotifications"
-import type { SectionModule } from "../types"
+import type { SectionContext, SectionModule } from "../types"
 
 /**
  * Goals (LEV-420), right below Projects. Off by default; the folder row is
@@ -34,7 +34,7 @@ export const goalSection: SectionModule = {
             type: "folder",
             key: "goalsFolder",
             defaultValue: "",
-            validate: (value) => validateVaultPath(ctx, value),
+            validate: (value) => validateExistingVaultPath(ctx, value, "folder"),
           },
         },
       ],
@@ -47,8 +47,13 @@ export const goalSection: SectionModule = {
       write: (settings, value) => {
         settings.goalFeatureEnabled = value
       },
-      after: (_value, ctx) => {
-        ctx.refreshDomState()
+      after: async (value, ctx) => {
+        if (value && !ctx.plugin.settings.goalsFolder?.trim()) {
+          await useDefaultGoalFolder(ctx)
+          ctx.update()
+        } else {
+          ctx.refreshDomState()
+        }
         notifyGoalFeatureSettingsChanged(ctx.app)
       },
     }),
@@ -59,8 +64,24 @@ export const goalSection: SectionModule = {
       },
       empty: null,
       kind: "folder",
-      missingNotice: (path) =>
-        t("settings.validation.missingFolder", "Folder was not found: {path}", { path }),
     }),
   },
+}
+
+/**
+ * Turning goals on with no folder chosen fills one in (beta.5 feedback ②):
+ * "Goal" beside the task folder, i.e. TaskChute/Goal, made if it is not there.
+ */
+async function useDefaultGoalFolder(ctx: SectionContext): Promise<void> {
+  const taskFolder = ctx.plugin.pathManager.getTaskFolderPath()
+  const slash = taskFolder.lastIndexOf("/")
+  const folder = slash >= 0 ? `${taskFolder.slice(0, slash)}/Goal` : "Goal"
+  try {
+    await ctx.plugin.pathManager.ensureFolderExists(folder)
+  } catch (error) {
+    console.warn("[Goals] Could not create the goal folder", error)
+    return
+  }
+  ctx.plugin.settings.goalsFolder = folder
+  await ctx.plugin.saveSettings()
 }
