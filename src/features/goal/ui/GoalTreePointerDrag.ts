@@ -1,7 +1,10 @@
 import type { GoalDropPosition } from '../GoalTreeMove'
 
 /**
- * Dragging a goal in the goal tree (LEV-426), by its grip.
+ * Dragging a goal in the goal tree (LEV-426). With a mouse or a pen the whole
+ * row is what you grab; there is no grip to aim at. A touch would steal the
+ * list's scrolling that way, so on a touch screen the row carries a grip and
+ * only a press on it drags.
  *
  * Pointer Events, not the HTML5 drag-and-drop API: iPadOS and iOS never fire
  * `dragstart` for in-page content (see RecipeReorderPointerDrag). The row under
@@ -16,7 +19,6 @@ export interface GoalTreePointerDragOptions {
 
 interface Session {
   pointerId: number
-  handle: HTMLElement
   row: HTMLElement
   sourcePath: string
   startX: number
@@ -28,6 +30,7 @@ interface Session {
   target: { row: HTMLElement; path: string; position: GoalDropPosition } | null
   scroller: HTMLElement | null
   scrollFrame: number | null
+  stopListening: () => void
 }
 
 const ROW_SELECTOR = '.goal-tree__row--goal'
@@ -39,21 +42,40 @@ const EDGE_SCROLL_STEP_PX = 12
 export class GoalTreePointerDrag {
   private readonly paths = new WeakMap<HTMLElement, string>()
   private session: Session | null = null
+  /** The row whose drag just ended: the click that follows must not open its note. */
+  private swallowClickOn: HTMLElement | null = null
 
   constructor(private readonly options: GoalTreePointerDragOptions) {}
 
-  /** A goal row: a drop target, dragged by `handle`. */
-  attach(row: HTMLElement, handle: HTMLElement, path: string): void {
+  /**
+   * A goal row: a drop target, and dragged by itself. `grip`, when given, is
+   * the only place a touch starts a drag.
+   */
+  attach(row: HTMLElement, path: string, grip?: HTMLElement): void {
     this.paths.set(row, path)
-    handle.addEventListener('pointerdown', (event) => {
+    row.addEventListener('pointerdown', (event) => {
       if (!event.isPrimary || event.button !== 0 || this.session) return
-      this.begin(event, handle, row, path)
+      const target = event.target instanceof Element ? event.target : null
+      if (event.pointerType === 'touch') {
+        if (!grip || !target || !grip.contains(target)) return
+      } else if (target?.closest('button, input, select, textarea')) {
+        // The row's own buttons (open, +, edit) keep their click.
+        return
+      }
+      this.begin(event, row, path)
     })
-    handle.addEventListener('pointermove', (event) => this.move(event))
-    handle.addEventListener('pointerup', (event) => this.finish(event))
-    handle.addEventListener('pointercancel', (event) => {
-      if (this.session?.pointerId === event.pointerId) this.teardown()
-    })
+    // The name is a link; the browser's own link drag would take the gesture.
+    row.addEventListener('dragstart', (event) => event.preventDefault())
+    row.addEventListener(
+      'click',
+      (event) => {
+        if (this.swallowClickOn !== row) return
+        this.swallowClickOn = null
+        event.preventDefault()
+        event.stopPropagation()
+      },
+      true,
+    )
   }
 
   /** Drops a drag in flight (the view redraws or closes under it). */
@@ -61,11 +83,10 @@ export class GoalTreePointerDrag {
     this.teardown()
   }
 
-  private begin(event: PointerEvent, handle: HTMLElement, row: HTMLElement, path: string): void {
+  private begin(event: PointerEvent, row: HTMLElement, path: string): void {
     const rect = row.getBoundingClientRect()
     this.session = {
       pointerId: event.pointerId,
-      handle,
       row,
       sourcePath: path,
       startX: event.clientX,
@@ -77,11 +98,23 @@ export class GoalTreePointerDrag {
       target: null,
       scroller: row.closest<HTMLElement>('.view-content'),
       scrollFrame: null,
+      stopListening: () => {},
     }
-    try {
-      handle.setPointerCapture(event.pointerId)
-    } catch {
-      // Synthetic pointers in tests have no capture to take.
+    // On the document, not the row: before the drag starts nothing is captured,
+    // and a quick move can leave the row before it crosses the threshold.
+    const doc = row.ownerDocument
+    const onMove = (e: PointerEvent): void => this.move(e)
+    const onUp = (e: PointerEvent): void => this.finish(e)
+    const onCancel = (e: PointerEvent): void => {
+      if (this.session?.pointerId === e.pointerId) this.teardown()
+    }
+    doc.addEventListener('pointermove', onMove)
+    doc.addEventListener('pointerup', onUp)
+    doc.addEventListener('pointercancel', onCancel)
+    this.session.stopListening = () => {
+      doc.removeEventListener('pointermove', onMove)
+      doc.removeEventListener('pointerup', onUp)
+      doc.removeEventListener('pointercancel', onCancel)
     }
   }
 
@@ -104,6 +137,12 @@ export class GoalTreePointerDrag {
 
   private start(session: Session): void {
     session.started = true
+    // Taken only once the press is a drag, so a plain click still lands on the link or button under it.
+    try {
+      session.row.setPointerCapture(session.pointerId)
+    } catch {
+      // Synthetic pointers in tests have no capture to take.
+    }
     session.row.classList.add('is-dragging')
     const rect = session.row.getBoundingClientRect()
     const ghost = session.row.cloneNode(true) as HTMLElement
@@ -168,6 +207,14 @@ export class GoalTreePointerDrag {
     const session = this.session
     if (!session || session.pointerId !== event.pointerId) return
     const target = session.started ? session.target : null
+    if (session.started) {
+      // A drag is not a click: the row's link must not open on release.
+      this.swallowClickOn = session.row
+      const win = session.row.ownerDocument.defaultView ?? window
+      win.setTimeout(() => {
+        if (this.swallowClickOn === session.row) this.swallowClickOn = null
+      }, 0)
+    }
     this.teardown()
     if (target) this.options.onDrop(session.sourcePath, target.path, target.position)
   }
@@ -176,12 +223,13 @@ export class GoalTreePointerDrag {
     const session = this.session
     if (!session) return
     this.session = null
+    session.stopListening()
     this.stopEdgeScroll(session)
     session.row.classList.remove('is-dragging')
     session.target?.row.classList.remove(...Object.values(DROP_CLASSES))
     session.ghost?.remove()
     try {
-      session.handle.releasePointerCapture(session.pointerId)
+      session.row.releasePointerCapture(session.pointerId)
     } catch {
       // Already released.
     }
