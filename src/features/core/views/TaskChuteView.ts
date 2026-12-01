@@ -784,6 +784,7 @@ export class TaskChuteView
       toggleRunningComments: (inst) => view.commentsController?.togglePanel(inst),
       renderRowComments: (inst) => view.commentsController?.renderPanel(inst) ?? null,
       resolveTaskTitleById: (taskId) => view.resolveTaskTitleById(taskId),
+      showTaskActions: (inst) => view.showTaskActionsModal(inst),
     }
   }
 

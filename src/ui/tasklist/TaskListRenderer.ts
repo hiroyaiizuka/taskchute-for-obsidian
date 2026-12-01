@@ -72,6 +72,8 @@ export type TaskListRendererHost = {
   renderRowComments?: (inst: TaskInstance) => HTMLElement | null
   /** Names the task with this taskId, for the ⚡ tooltip (LEV-338). */
   resolveTaskTitleById?: (taskId: string) => string | undefined
+  /** Opens the task's "⚡ Actions" dialog, the same one as the ⚙ menu's. */
+  showTaskActions?: (inst: TaskInstance) => void
 }
 
 export default class TaskListRenderer {
@@ -330,8 +332,12 @@ export default class TaskListRenderer {
     const main = taskItem.createDiv({ cls: 'task-item__main' })
     const taskNameContainer = this.rowController.renderTaskName(main, inst)
     this.aiTaskRowRenderer?.render(taskNameContainer, inst)
-    renderTaskActionsBadge(taskNameContainer, inst.task.frontmatter, (taskId) =>
-      this.host.resolveTaskTitleById?.(taskId),
+    const showTaskActions = this.host.showTaskActions
+    renderTaskActionsBadge(
+      taskNameContainer,
+      inst.task.frontmatter,
+      (taskId) => this.host.resolveTaskTitleById?.(taskId),
+      showTaskActions ? () => showTaskActions(inst) : undefined,
     )
     this.actions.renderProject(main, inst)
     this.rowController.renderTimeRangeDisplay(main, inst)

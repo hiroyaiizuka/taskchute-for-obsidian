@@ -9848,6 +9848,21 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   cursor: help;
 }
 
+/* beta.5 feedback ④: a ⚡ that opens the actions dialog, like the 🔔. */
+.task-actions-badge.is-clickable {
+  cursor: pointer;
+  transition: transform 0.1s ease;
+}
+
+.task-actions-badge.is-clickable:hover {
+  transform: scale(1.15);
+}
+
+.task-actions-badge.is-clickable:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid var(--interactive-accent);
+}
+
 .task-actions-fields input.is-invalid {
   border-color: var(--text-error);
   box-shadow: 0 0 0 1px var(--text-error);

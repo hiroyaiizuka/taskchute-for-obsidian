@@ -231,3 +231,41 @@ test("the task menu's ⚡ Actions dialog saves the actions to the note", async (
     .toEqual([{ type: "open_url", url: MEETING_URL, open_in: "browser" }])
   await expect(taskRow(page, HUMAN_PATH).locator(".task-actions-badge")).toBeVisible()
 })
+
+test("pressing the ⚡ on a row opens the same Actions dialog as the ⚙ menu, without starting the task", async ({ obsidian }) => {
+  const { page } = obsidian
+  const today = await todayKey(page)
+  await createNotes(page, [
+    [
+      HUMAN_PATH,
+      [
+        "---",
+        "tags:",
+        "  - task",
+        `target_date: "${today}"`,
+        "task_actions:",
+        "  - type: open_url",
+        `    url: ${MEETING_URL}`,
+        "---",
+        "",
+      ].join("\n"),
+    ],
+  ])
+  await openTaskChute(page)
+  await recordOpenedUrls(page)
+  const human = taskRow(page, HUMAN_PATH)
+
+  await human.locator(".task-actions-badge").click()
+  const modal = page.locator(".modal.task-actions-modal")
+  await expect(modal).toBeVisible()
+  await expect(modal.locator(".task-actions-url")).toHaveValue(MEETING_URL)
+  await modal.locator(".task-actions-open-in").selectOption("browser")
+  await modal.getByRole("button", { name: "Save" }).click()
+  await expect(modal).toHaveCount(0)
+  await expect
+    .poll(async () => (await frontmatterOf(page, HUMAN_PATH))?.["task_actions"])
+    .toEqual([{ type: "open_url", url: MEETING_URL, open_in: "browser" }])
+  // Opening the dialog neither started the task nor opened the URL.
+  expect(await rowState(taskRow(page, HUMAN_PATH))).toBe("idle")
+  expect(await openedUrls(page)).toEqual([])
+})
