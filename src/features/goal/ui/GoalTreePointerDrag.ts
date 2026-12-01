@@ -55,7 +55,8 @@ export class GoalTreePointerDrag {
     this.paths.set(row, path)
     row.addEventListener('pointerdown', (event) => {
       if (!event.isPrimary || event.button !== 0 || this.session) return
-      const target = event.target instanceof Element ? event.target : null
+      const node = event.target as Node | null
+      const target = node?.instanceOf(Element) ? node : null
       if (event.pointerType === 'touch') {
         if (!grip || !target || !grip.contains(target)) return
       } else if (target?.closest('button, input, select, textarea')) {
