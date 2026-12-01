@@ -97,8 +97,12 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   const launchRow = launch.locator(":scope > .goal-tree__row")
   await expect(launchRow).toContainText("Launch the course")
   await expect(launchRow).toContainText("In progress")
-  await expect(launchRow).toContainText("Due 2026-12-23")
-  await expect(launchRow.locator(".goal-tree__stats")).toHaveText(/📁 1\s*📝 2\s*⏱ 0:00/)
+  // Only the name, the state and the due date: no counts or time (feedback ⑥).
+  const due = launchRow.locator(".goal-tree__due")
+  await expect(due).toHaveAttribute("title", "2026-12-23")
+  await expect(due).toHaveText(/^Due (2026\/)?12\/23$/)
+  await expect(launchRow).not.toContainText("📁")
+  await expect(launchRow).not.toContainText("⏱")
 
   // The child goal is closed at first; opening it shows the project and today's task.
   const students = launch.locator('.goal-tree__item[data-goal-path="Goals/Get students.md"]')
