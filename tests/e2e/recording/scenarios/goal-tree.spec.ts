@@ -69,14 +69,15 @@ test("goal-tree", async ({ obsidian, recorder }) => {
   await recorder.pause(1500)
 
   await recorder.chapter("② 「ゴール」を押す", {
-    sub: "ゴールの木が開く。行に状態・期限・プロジェクトの数・タスクの数・今月の時間",
-    say: "ゴールを押すと、ゴールの木が開きます。行には、状態、期限、プロジェクトとタスクの数、今月使った時間が出ます。",
+    sub: "ゴールの木が開く。行に出るのは、名前・状態・期日だけ",
+    say: "ゴールを押すと、ゴールの木が開きます。行には、名前と状態と期日だけが出ます。",
   })
   await recorder.click(goalsItem)
   const top = page.locator('.goal-tree__item[data-goal-path="Goals/講座をローンチする.md"]').first()
   const topRow = top.locator(":scope > .goal-tree__row")
-  await expect(topRow.locator(".goal-tree__stats")).toHaveText(/📁 2\s*📝 3/)
-  await recorder.hover(topRow.locator(".goal-tree__stats"))
+  await expect(topRow.locator(".goal-tree__status")).toBeVisible()
+  await expect(topRow).not.toContainText("⏱")
+  await recorder.hover(topRow.locator(".goal-tree__status"))
   await recorder.pause(2000)
 
   await recorder.chapter("③ 子のゴール「集客する」を開く", {
