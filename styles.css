@@ -9852,17 +9852,20 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   cursor: help;
 }
 
-/* beta.5 feedback ④: a ⚡ that opens the actions dialog, like the 🔔. */
-.task-actions-badge.is-clickable {
+/* beta.5 feedback ④: a ⚡ or 🎯 that opens its dialog, like the 🔔. */
+.task-actions-badge.is-clickable,
+.task-goal-badge.is-clickable {
   cursor: pointer;
   transition: transform 0.1s ease;
 }
 
-.task-actions-badge.is-clickable:hover {
+.task-actions-badge.is-clickable:hover,
+.task-goal-badge.is-clickable:hover {
   transform: scale(1.15);
 }
 
-.task-actions-badge.is-clickable:focus-visible {
+.task-actions-badge.is-clickable:focus-visible,
+.task-goal-badge.is-clickable:focus-visible {
   border-radius: 3px;
   outline: 2px solid var(--interactive-accent);
 }
