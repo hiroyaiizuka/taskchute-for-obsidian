@@ -640,6 +640,7 @@ export const en = {
       aiPromptLabel: 'Prompt (optional)',
       aiPromptPlaceholder: 'Review this pull request and point out improvements',
       aiCommandPreviewLabel: 'Command:',
+      aiGoalLabel: 'Goal (optional)',
       aiRecipeLabel: 'Recipe (optional)',
       aiRecipeNone: 'No recipe',
       aiRecipeDisclosure: "The selected recipe's definition of done, steps, quality checks, and constraints are sent to the selected CLI at run time; don't include secrets.",
