@@ -1136,6 +1136,12 @@ export const ja = {
     },
     url: "URL",
     urlPlaceholder: "リンクを貼り付ける（https://… / zoommtg://… など）",
+    openIn: {
+      label: "開く場所",
+      obsidian: "Obsidian で開く",
+      browser: "いつものブラウザで開く",
+      hint: "Web viewer がオンだと、Obsidian はリンクを自分の中で開きます。Zoom や Teams のリンクをアプリで開くには「いつものブラウザで開く」を選んでください。",
+    },
     aiTask: "AI タスク",
     chooseAiTask: "AI タスクを選ぶ",
     missingAiTask: "見つからない AI タスク",

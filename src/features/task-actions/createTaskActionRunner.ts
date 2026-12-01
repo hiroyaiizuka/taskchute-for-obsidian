@@ -9,6 +9,7 @@ import {
   type TaskActionAiTaskStarterHost,
 } from './TaskActionAiTaskStarter'
 import type { TaskAction } from './TaskActionsConfig'
+import { openInDefaultBrowser } from './openInDefaultBrowser'
 
 export interface TaskActionRunnerDeps
   extends Omit<TaskActionAiTaskStarterHost, 'findTaskFileByTaskId'> {
@@ -25,10 +26,19 @@ export function createTaskActionRunner(deps: TaskActionRunnerDeps): TaskActionRu
       findTaskFileByTaskId(deps.app, deps.getTaskFolderPath(), taskId),
   })
   return new TaskActionRunner({
-    openUrl: (url) => {
+    openUrl: async (url, openIn) => {
       // Obsidian hands any URL window.open gets to the OS (desktop) or the
       // system browser / app (mobile); obsidian:// comes back to Obsidian.
-      activeWindow.open(url)
+      // With the Web viewer on, it keeps http(s) links for itself — which is
+      // what `browser` is for.
+      const openWithObsidian = (target: string) => {
+        activeWindow.open(target)
+      }
+      if (openIn === 'browser') {
+        await openInDefaultBrowser(url, openWithObsidian)
+        return
+      }
+      openWithObsidian(url)
     },
     canRunAiTasks: deps.canRunAiTasks,
     startAiTask: (taskId) => starter.start(taskId),

@@ -146,6 +146,55 @@ test("starting a human task opens its URL and starts its AI task, which keeps ru
   expect(await openedUrls(page)).toEqual([MEETING_URL])
 })
 
+test("an action set to open in the default browser hands its URL to the OS, not to Obsidian", async ({
+  obsidian,
+}) => {
+  const { page } = obsidian
+  const today = await todayKey(page)
+  await createNotes(page, [
+    [
+      HUMAN_PATH,
+      [
+        "---",
+        "tags:",
+        "  - task",
+        `target_date: "${today}"`,
+        "task_actions:",
+        "  - type: open_url",
+        `    url: ${MEETING_URL}`,
+        "    open_in: browser",
+        "---",
+        "",
+      ].join("\n"),
+    ],
+  ])
+  await openTaskChute(page)
+  await recordOpenedUrls(page)
+  // Stand in for the OS: the real call would launch a browser on the runner.
+  await page.evaluate(() => {
+    const external: string[] = []
+    ;(window as unknown as { __externalUrls: string[] }).__externalUrls = external
+    const electron = (window as unknown as { require: (id: string) => unknown }).require(
+      "electron",
+    ) as { shell: { openExternal: (url: string) => Promise<void> } }
+    electron.shell.openExternal = (url: string) => {
+      external.push(url)
+      return Promise.resolve()
+    }
+  })
+
+  const human = taskRow(page, HUMAN_PATH)
+  await human.locator(".play-stop-button").click()
+  await expect.poll(() => rowState(human)).toBe("running")
+
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as { __externalUrls: string[] }).__externalUrls),
+    )
+    .toEqual([MEETING_URL])
+  expect(await openedUrls(page)).toEqual([])
+})
+
 test("the task menu's ⚡ Actions dialog saves the actions to the note", async ({ obsidian }) => {
   const { page } = obsidian
   const today = await todayKey(page)
@@ -172,11 +221,13 @@ test("the task menu's ⚡ Actions dialog saves the actions to the note", async (
   await expect(modal.locator(".task-actions-url").first()).toHaveClass(/is-invalid/)
   await expect(modal).toBeVisible()
   await modal.locator(".task-actions-url").first().fill(MEETING_URL)
+  // Meeting links go to the default browser, so Zoom's own app can take them.
+  await modal.locator(".task-actions-open-in").first().selectOption("browser")
   await modal.getByRole("button", { name: "Save" }).click()
   await expect(modal).toHaveCount(0)
 
   await expect
     .poll(async () => (await frontmatterOf(page, HUMAN_PATH))?.["task_actions"])
-    .toEqual([{ type: "open_url", url: MEETING_URL }])
+    .toEqual([{ type: "open_url", url: MEETING_URL, open_in: "browser" }])
   await expect(taskRow(page, HUMAN_PATH).locator(".task-actions-badge")).toBeVisible()
 })

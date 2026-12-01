@@ -58,7 +58,25 @@ describe('TaskActionsFields', () => {
     marked.dispatchEvent(new Event('input'))
     expect(marked.classList.contains('is-invalid')).toBe(false)
     expect(fields.validate()).toBeNull()
-    expect(fields.getValue()).toEqual([{ type: 'open_url', url: 'https://zoom.us/j/1' }])
+    expect(fields.getValue()).toEqual([
+      { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'obsidian' },
+    ])
+  })
+
+  test('keeps where a URL opens, and lets it be changed', () => {
+    const { parent, fields } = mount({
+      task_actions: [{ type: 'open_url', url: 'https://zoom.us/j/1', open_in: 'browser' }],
+    })
+    const select = parent.querySelector<HTMLSelectElement>('.task-actions-open-in')!
+    expect(select.value).toBe('browser')
+    expect(fields.getValue()).toEqual([
+      { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'browser' },
+    ])
+    select.value = 'obsidian'
+    select.dispatchEvent(new Event('change'))
+    expect(fields.getValue()).toEqual([
+      { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'obsidian' },
+    ])
   })
 
   test('shows no upgrade notice when AI tasks are unavailable', () => {

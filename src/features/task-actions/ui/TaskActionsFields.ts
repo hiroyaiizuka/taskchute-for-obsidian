@@ -9,6 +9,7 @@ import {
   isOpenableTaskActionUrl,
   readTaskActions,
   type TaskAction,
+  type TaskActionOpenIn,
   type TaskActionType,
 } from '../TaskActionsConfig'
 
@@ -44,12 +45,13 @@ export interface TaskActionsFieldsController {
 interface Row {
   type: TaskActionType
   url: string
+  openIn: TaskActionOpenIn
   taskId: string
   invalidUrl: boolean
 }
 
 function emptyRow(): Row {
-  return { type: 'open_url', url: '', taskId: '', invalidUrl: false }
+  return { type: 'open_url', url: '', openIn: 'obsidian', taskId: '', invalidUrl: false }
 }
 
 function isEmptyRow(row: Row): boolean {
@@ -72,7 +74,7 @@ export function createTaskActionsFields(
 ): TaskActionsFieldsController {
   const rows: Row[] = readTaskActions(options.frontmatter).map((action): Row =>
     action.type === 'open_url'
-      ? { ...emptyRow(), url: action.url }
+      ? { ...emptyRow(), url: action.url, openIn: action.openIn }
       : { ...emptyRow(), type: 'run_ai_task', taskId: action.taskId },
   )
   if (rows.length === 0 && options.startWithEmptyRow) rows.push(emptyRow())
@@ -151,6 +153,26 @@ export function createTaskActionsFields(
         input.classList.remove('is-invalid')
         input.removeAttribute('aria-invalid')
       })
+      const openInSelect = rowEl.createEl('select', {
+        cls: 'dropdown task-actions-open-in',
+        attr: { 'aria-label': t('taskActions.openIn.label', 'Open in') },
+      })
+      openInSelect.createEl('option', {
+        value: 'obsidian',
+        text: t('taskActions.openIn.obsidian', 'Open in Obsidian'),
+      })
+      openInSelect.createEl('option', {
+        value: 'browser',
+        text: t('taskActions.openIn.browser', 'Open in default browser'),
+      })
+      openInSelect.value = row.openIn
+      openInSelect.title = t(
+        'taskActions.openIn.hint',
+        'While the web viewer is on, web links stay inside Obsidian. Choose the default browser to open meeting links in their own apps.',
+      )
+      openInSelect.addEventListener('change', () => {
+        row.openIn = openInSelect.value === 'browser' ? 'browser' : 'obsidian'
+      })
     } else {
       const select = rowEl.createEl('select', {
         cls: 'dropdown task-actions-ai-task',
@@ -213,7 +235,7 @@ export function createTaskActionsFields(
         .filter((row) => !isEmptyRow(row))
         .map((row): TaskAction =>
           row.type === 'open_url'
-            ? { type: 'open_url', url: row.url.trim() }
+            ? { type: 'open_url', url: row.url.trim(), openIn: row.openIn }
             : { type: 'run_ai_task', taskId: row.taskId },
         ),
     validate: () => {

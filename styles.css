@@ -9809,6 +9809,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .task-actions-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -9820,8 +9821,12 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .task-actions-url,
 .task-actions-ai-task {
-  flex: 1 1 auto;
+  flex: 1 1 12em;
   min-width: 0;
+}
+
+.task-actions-open-in {
+  flex: 0 0 auto;
 }
 
 .task-actions-row-controls {

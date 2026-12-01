@@ -1,8 +1,12 @@
-import { isOpenableTaskActionUrl, type TaskAction } from './TaskActionsConfig'
+import {
+  isOpenableTaskActionUrl,
+  type TaskAction,
+  type TaskActionOpenIn,
+} from './TaskActionsConfig'
 
 export interface TaskActionRunnerHost {
-  /** Hands the URL to the OS / Obsidian; throws when it cannot. */
-  openUrl: (url: string) => void
+  /** Hands the URL to Obsidian or the OS, as `openIn` says; throws when it cannot. */
+  openUrl: (url: string, openIn: TaskActionOpenIn) => void | Promise<void>
   /**
    * Whether `run_ai_task` can run here at all (desktop, licensed, feature
    * on). When it cannot, the action is skipped without a notice: on a phone
@@ -39,7 +43,7 @@ export class TaskActionRunner {
         if (!isOpenableTaskActionUrl(action.url)) {
           throw new Error(`Refused to open URL: ${action.url}`)
         }
-        this.host.openUrl(action.url)
+        await this.host.openUrl(action.url, action.openIn)
         return
       case 'run_ai_task':
         if (!this.host.canRunAiTasks()) return

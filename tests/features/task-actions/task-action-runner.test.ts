@@ -20,9 +20,9 @@ describe('TaskActionRunner', () => {
   test('runs actions top to bottom, each once', async () => {
     const { host, calls } = createHost()
     await new TaskActionRunner(host).run([
-      { type: 'open_url', url: 'https://a.example' },
+      { type: 'open_url', url: 'https://a.example', openIn: 'obsidian' },
       { type: 'run_ai_task', taskId: 'tc-1' },
-      { type: 'open_url', url: 'zoommtg://zoom.us/join' },
+      { type: 'open_url', url: 'zoommtg://zoom.us/join', openIn: 'obsidian' },
     ])
     expect(calls).toEqual(['open https://a.example', 'ai tc-1', 'open zoommtg://zoom.us/join'])
   })
@@ -35,7 +35,7 @@ describe('TaskActionRunner', () => {
     })
     await new TaskActionRunner(host).run([
       { type: 'run_ai_task', taskId: 'tc-1' },
-      { type: 'open_url', url: 'https://a.example' },
+      { type: 'open_url', url: 'https://a.example', openIn: 'obsidian' },
     ])
     expect(host.notifyFailure).toHaveBeenCalledTimes(1)
     expect(calls).toEqual(['open https://a.example'])
@@ -44,8 +44,8 @@ describe('TaskActionRunner', () => {
   test('never opens javascript: or data: URLs', async () => {
     const { host } = createHost()
     await new TaskActionRunner(host).run([
-      { type: 'open_url', url: 'javascript:alert(1)' },
-      { type: 'open_url', url: 'data:text/html,hi' },
+      { type: 'open_url', url: 'javascript:alert(1)', openIn: 'obsidian' },
+      { type: 'open_url', url: 'data:text/html,hi', openIn: 'obsidian' },
     ])
     expect(host.openUrl).not.toHaveBeenCalled()
     expect(host.notifyFailure).toHaveBeenCalledTimes(2)
@@ -55,10 +55,20 @@ describe('TaskActionRunner', () => {
     const { host, calls } = createHost({ canRunAiTasks: () => false })
     await new TaskActionRunner(host).run([
       { type: 'run_ai_task', taskId: 'tc-1' },
-      { type: 'open_url', url: 'https://a.example' },
+      { type: 'open_url', url: 'https://a.example', openIn: 'obsidian' },
     ])
     expect(host.startAiTask).not.toHaveBeenCalled()
     expect(host.notifyFailure).not.toHaveBeenCalled()
     expect(calls).toEqual(['open https://a.example'])
+  })
+
+  test('passes where to open each URL to the host', async () => {
+    const { host } = createHost()
+    await new TaskActionRunner(host).run([
+      { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'browser' },
+      { type: 'open_url', url: 'https://a.example', openIn: 'obsidian' },
+    ])
+    expect(host.openUrl).toHaveBeenNthCalledWith(1, 'https://zoom.us/j/1', 'browser')
+    expect(host.openUrl).toHaveBeenNthCalledWith(2, 'https://a.example', 'obsidian')
   })
 })

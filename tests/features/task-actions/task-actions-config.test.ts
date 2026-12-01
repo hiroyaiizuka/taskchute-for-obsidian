@@ -14,7 +14,7 @@ describe('readTaskActions', () => {
         ],
       }),
     ).toEqual([
-      { type: 'open_url', url: 'https://zoom.us/j/1' },
+      { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'obsidian' },
       { type: 'run_ai_task', taskId: 'tc-task-1' },
     ])
   })
@@ -46,7 +46,7 @@ describe('readTaskActions', () => {
           { type: 'open_url', url: 'https://kept.example' },
         ],
       }),
-    ).toEqual([{ type: 'open_url', url: 'https://kept.example' }])
+    ).toEqual([{ type: 'open_url', url: 'https://kept.example', openIn: 'obsidian' }])
   })
 
   test.each([undefined, null, {}, { task_actions: 'x' }, { task_actions: { type: 'open_url' } }])(
@@ -65,11 +65,37 @@ describe('readTaskActions', () => {
   })
 })
 
+describe('open_in', () => {
+  test('reads browser, and anything else as the Obsidian default', () => {
+    expect(
+      readTaskActions({
+        task_actions: [
+          { type: 'open_url', url: 'https://a.example', open_in: 'browser' },
+          { type: 'open_url', url: 'https://b.example', open_in: 'somewhere' },
+          { type: 'open_url', url: 'https://c.example' },
+        ],
+      }).map((action) => (action.type === 'open_url' ? action.openIn : null)),
+    ).toEqual(['browser', 'obsidian', 'obsidian'])
+  })
+
+  test('writes open_in only for the browser, so older notes stay unchanged', () => {
+    const frontmatter: Record<string, unknown> = {}
+    applyTaskActionsToFrontmatter(frontmatter, [
+      { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'browser' },
+      { type: 'open_url', url: 'https://a.example', openIn: 'obsidian' },
+    ])
+    expect(frontmatter.task_actions).toEqual([
+      { type: 'open_url', url: 'https://zoom.us/j/1', open_in: 'browser' },
+      { type: 'open_url', url: 'https://a.example' },
+    ])
+  })
+})
+
 describe('applyTaskActionsToFrontmatter', () => {
   test('writes the list and removes the key when it is empty', () => {
     const frontmatter: Record<string, unknown> = { title: 'x' }
     applyTaskActionsToFrontmatter(frontmatter, [
-      { type: 'open_url', url: 'https://a.example' },
+      { type: 'open_url', url: 'https://a.example', openIn: 'obsidian' },
       { type: 'run_ai_task', taskId: 'tc-task-1' },
     ])
     expect(frontmatter.task_actions).toEqual([

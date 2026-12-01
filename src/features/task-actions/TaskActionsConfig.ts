@@ -6,6 +6,7 @@
  *   task_actions:
  *     - type: open_url
  *       url: https://zoom.us/j/123456789
+ *       open_in: browser
  *     - type: run_ai_task
  *       taskId: tc-task-…
  *
@@ -19,9 +20,21 @@ export const TASK_ACTIONS_FRONTMATTER_KEY = 'task_actions'
 /** The only trigger the MVP accepts; an omitted trigger means this one. */
 export type TaskActionTrigger = 'start'
 
+/**
+ * Where an `open_url` action opens its URL. `obsidian` (the default, and what
+ * an omitted `open_in` means) hands it to Obsidian, which shows http(s) links
+ * in its Web viewer when that core plugin is on. `browser` skips Obsidian and
+ * asks the OS, so the default browser — or Zoom, Teams, … for their own
+ * links — takes it.
+ */
+export type TaskActionOpenIn = 'obsidian' | 'browser'
+
+export const TASK_ACTION_OPEN_IN_KEY = 'open_in'
+
 export interface OpenUrlTaskAction {
   type: 'open_url'
   url: string
+  openIn: TaskActionOpenIn
 }
 
 export interface RunAiTaskAction {
@@ -59,7 +72,12 @@ function readTaskAction(entry: unknown): TaskAction | null {
   switch (record['type']) {
     case 'open_url': {
       const url = typeof record['url'] === 'string' ? record['url'].trim() : ''
-      return url ? { type: 'open_url', url } : null
+      if (!url) return null
+      // An unknown value reads as the default rather than dropping the
+      // action: the URL is still worth opening.
+      const openIn: TaskActionOpenIn =
+        record[TASK_ACTION_OPEN_IN_KEY] === 'browser' ? 'browser' : 'obsidian'
+      return { type: 'open_url', url, openIn }
     }
     case 'run_ai_task': {
       const taskId = typeof record['taskId'] === 'string' ? record['taskId'].trim() : ''
@@ -75,11 +93,16 @@ export function serializeTaskActions(
   actions: readonly TaskAction[],
 ): Array<Record<string, string>> | undefined {
   if (actions.length === 0) return undefined
-  return actions.map((action): Record<string, string> =>
-    action.type === 'open_url'
-      ? { type: 'open_url', url: action.url }
-      : { type: 'run_ai_task', taskId: action.taskId },
-  )
+  return actions.map((action): Record<string, string> => {
+    if (action.type === 'run_ai_task') {
+      return { type: 'run_ai_task', taskId: action.taskId }
+    }
+    // The default is left out, so notes written before open_in existed and
+    // ones that never change it look the same.
+    return action.openIn === 'browser'
+      ? { type: 'open_url', url: action.url, [TASK_ACTION_OPEN_IN_KEY]: 'browser' }
+      : { type: 'open_url', url: action.url }
+  })
 }
 
 /**

@@ -1140,6 +1140,12 @@ export const en = {
     },
     url: "URL",
     urlPlaceholder: "Paste a link",
+    openIn: {
+      label: "Open in",
+      obsidian: "Open in Obsidian",
+      browser: "Open in default browser",
+      hint: "While the web viewer is on, web links stay inside Obsidian. Choose the default browser to open meeting links in their own apps.",
+    },
     aiTask: "AI task",
     chooseAiTask: "Choose an AI task",
     missingAiTask: "Missing AI task",
