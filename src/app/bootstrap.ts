@@ -1,6 +1,7 @@
 import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
 import { registerProjectInstructionsSync } from "@/features/project/instructions/registerProjectInstructionsSync"
 import { registerProjectInstructionsCommand } from "@/features/project/instructions/registerProjectInstructionsCommand"
+import { registerProjectInstructionsMigration } from "@/features/project/instructions/migrateProjectInstructions"
 import 'obsidian'
 import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
@@ -237,6 +238,7 @@ export async function bootstrapPlugin(
   registerAiTaskCommands(plugin)
   registerProjectInstructionsSync(plugin)
   registerProjectInstructionsCommand(plugin)
+  registerProjectInstructionsMigration(plugin)
   registerGoalCommands(plugin)
 
   // Initialize reminder system (always enabled)

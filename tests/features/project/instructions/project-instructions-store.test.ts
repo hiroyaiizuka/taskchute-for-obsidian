@@ -1,5 +1,9 @@
 import { TFile, TFolder, type App } from 'obsidian'
-import { ProjectInstructionsStore } from '@/features/project/instructions/ProjectInstructionsStore'
+import {
+  ProjectInstructionsStore,
+  legacyToAgents,
+  roomName,
+} from '@/features/project/instructions/ProjectInstructionsStore'
 import { ProjectInstructionsProvider } from '@/features/project/instructions/ProjectInstructionsProvider'
 
 interface Note {
@@ -32,17 +36,34 @@ function parseFrontmatter(content: string): Record<string, unknown> {
 
 function createVault(initial: Record<string, string>) {
   const notes = new Map<string, Note>()
+  const folders = new Map<string, TFolder>()
+  const trashed: string[] = []
   const add = (path: string, content: string) => {
     notes.set(path, { file: makeFile(path), content, frontmatter: parseFrontmatter(content) })
     return notes.get(path)!.file
   }
-  for (const [path, content] of Object.entries(initial)) add(path, content)
+  for (const [path, content] of Object.entries(initial)) {
+    add(path, content)
+    // The folders above a note exist too.
+    for (let i = path.indexOf('/'); i > -1; i = path.indexOf('/', i + 1)) {
+      const folder = new TFolder()
+      folder.path = path.slice(0, i)
+      folders.set(folder.path, folder)
+    }
+  }
   const byFile = (file: TFile) => [...notes.values()].find((note) => note.file === file)!
   const app = {
     vault: {
-      getAbstractFileByPath: (path: string) => notes.get(path)?.file ?? null,
+      getAbstractFileByPath: (path: string) => notes.get(path)?.file ?? folders.get(path) ?? null,
       cachedRead: async (file: TFile) => byFile(file).content,
+      read: async (file: TFile) => byFile(file).content,
       create: async (path: string, content: string) => add(path, content),
+      createFolder: async (path: string) => {
+        const folder = new TFolder()
+        folder.path = path
+        folders.set(path, folder)
+        return folder
+      },
       process: async (file: TFile, fn: (content: string) => string) => {
         const note = byFile(file)
         note.content = fn(note.content)
@@ -67,72 +88,170 @@ function createVault(initial: Record<string, string>) {
       processFrontMatter: async (file: TFile, fn: (fm: Record<string, unknown>) => void) => {
         fn(byFile(file).frontmatter)
       },
-      renameFile: async (file: TFile, newPath: string) => {
-        const note = byFile(file)
+      trashFile: async (file: TFile) => {
+        trashed.push(file.path)
         notes.delete(file.path)
-        file.path = newPath
-        file.basename = newPath.split('/').pop()!.replace(/\.md$/, '')
-        notes.set(newPath, note)
       },
+      renameFile: async (file: TFile | TFolder, newPath: string) => move(file, newPath, true),
     },
   } as unknown as App
-  // Obsidian's vault.rename moves a note without touching links.
-  ;(app.vault as unknown as { rename: unknown }).rename = (app.fileManager as unknown as { renameFile: unknown }).renameFile
-  return { app, notes, file: (path: string) => notes.get(path)!.file }
+  // Obsidian's vault.rename moves without touching links; fileManager.renameFile updates them.
+  ;(app.vault as unknown as { rename: unknown }).rename = async (file: TFile | TFolder, newPath: string) =>
+    move(file, newPath, false)
+  async function move(file: TFile | TFolder, newPath: string, updateLinks: boolean): Promise<void> {
+        const oldPath = file.path
+        if (folders.has(oldPath)) {
+          // A folder: move it and everything under it, as Obsidian does.
+          for (const [path, folder] of [...folders]) {
+            if (path === oldPath || path.startsWith(`${oldPath}/`)) {
+              folders.delete(path)
+              folder.path = newPath + path.slice(oldPath.length)
+              folders.set(folder.path, folder)
+            }
+          }
+          for (const [path, note] of [...notes]) {
+            if (path.startsWith(`${oldPath}/`)) {
+              notes.delete(path)
+              note.file.path = newPath + path.slice(oldPath.length)
+              ;(note.file.parent as TFolder).path = note.file.path.slice(0, note.file.path.lastIndexOf('/'))
+              notes.set(note.file.path, note)
+            }
+          }
+          for (const note of updateLinks ? notes.values() : []) {
+            for (const [key, value] of Object.entries(note.frontmatter)) {
+              if (typeof value === 'string' && value.includes(oldPath)) note.frontmatter[key] = value.replace(oldPath, newPath)
+            }
+          }
+          return
+        }
+        const note = byFile(file as TFile)
+        notes.delete(oldPath)
+        file.path = newPath
+        ;(file as TFile).basename = newPath.split('/').pop()!.replace(/\.md$/, '')
+        notes.set(newPath, note)
+  }
+  return { app, notes, folders, trashed, file: (path: string) => notes.get(path)!.file }
 }
 
+const ROOT = 'TaskChute/AI/Projects'
+const LEGACY = '---\ntaskchute_kind: project-instructions\nproject: "[[Site]]"\n---\n\nOld rule.\n'
+
 describe('ProjectInstructionsStore', () => {
-  test('the first save creates the note beside the project and links it', async () => {
+  test('the first save makes the AI room and links its AGENTS.md', async () => {
     const vault = createVault({ 'Projects/Site.md': '---\nstatus: todo\n---\n' })
-    const store = new ProjectInstructionsStore(vault.app)
+    const store = new ProjectInstructionsStore(vault.app, ROOT)
     const project = vault.file('Projects/Site.md')
     const note = await store.save(project, '日本語で書く。')
-    expect(note?.path).toBe('Projects/Site AI instructions.md')
-    expect(vault.notes.get('Projects/Site.md')!.frontmatter.ai_instructions).toBe('[[Site AI instructions]]')
-    const content = vault.notes.get('Projects/Site AI instructions.md')!.content
-    expect(content).toContain('taskchute_kind: project-instructions')
-    expect(content).toContain('project: "[[Site]]"')
+    expect(note?.path).toBe(`${ROOT}/Site/AGENTS.md`)
+    expect(vault.notes.get(`${ROOT}/Site/AGENTS.md`)!.content).toBe('日本語で書く。\n')
+    expect(vault.notes.get(`${ROOT}/Site/CLAUDE.md`)!.content).toBe('@AGENTS.md\n')
+    expect(vault.folders.has(`${ROOT}/Site/sources`)).toBe(true)
+    expect(vault.notes.get('Projects/Site.md')!.frontmatter.ai_instructions).toBe(`[[${ROOT}/Site/AGENTS]]`)
     expect(await store.read(project)).toBe('日本語で書く。')
+    expect(store.isRoomNote(note!)).toBe(true)
   })
 
-  test('a taken name gets " 2"', async () => {
+  test('a taken room name gets " 2"', async () => {
     const vault = createVault({
       'Projects/Site.md': '---\nstatus: todo\n---\n',
-      'Projects/Site AI instructions.md': 'someone else’s note',
+      [`${ROOT}/Site/AGENTS.md`]: 'another project’s rules',
     })
-    const note = await new ProjectInstructionsStore(vault.app).save(vault.file('Projects/Site.md'), 'Rule.')
-    expect(note?.path).toBe('Projects/Site AI instructions 2.md')
-    expect(vault.notes.get('Projects/Site AI instructions.md')!.content).toBe('someone else’s note')
+    const note = await new ProjectInstructionsStore(vault.app, ROOT).save(vault.file('Projects/Site.md'), 'Rule.')
+    expect(note?.path).toBe(`${ROOT}/Site 2/AGENTS.md`)
+    expect(vault.notes.get(`${ROOT}/Site/AGENTS.md`)!.content).toBe('another project’s rules')
   })
 
-  test('saving again writes the same note, keeping its frontmatter; editing the note shows in read', async () => {
+  test('characters a folder can’t hold become spaces', () => {
+    expect(roomName('A/B: C?')).toBe('A B C')
+    expect(roomName('///')).toBe('Project')
+  })
+
+  test('saving again rewrites AGENTS.md; editing the file shows in read', async () => {
     const vault = createVault({ 'Projects/Site.md': '---\nstatus: todo\n---\n' })
-    const store = new ProjectInstructionsStore(vault.app)
+    const store = new ProjectInstructionsStore(vault.app, ROOT)
     const project = vault.file('Projects/Site.md')
     await store.save(project, 'First.')
     await store.save(project, 'Second.')
-    const note = vault.notes.get('Projects/Site AI instructions.md')!
-    expect(note.content).toContain('taskchute_kind: project-instructions')
-    expect(note.content.endsWith('Second.\n')).toBe(true)
-    note.content = note.content.replace('Second.', 'Edited in the note.')
-    expect(await store.read(project)).toBe('Edited in the note.')
+    const note = vault.notes.get(`${ROOT}/Site/AGENTS.md`)!
+    expect(note.content).toBe('Second.\n')
+    note.content = 'Edited in the file.\n'
+    expect(await store.read(project)).toBe('Edited in the file.')
   })
 
-  test('empty text creates nothing', async () => {
+  test('empty text makes no room', async () => {
     const vault = createVault({ 'Projects/Site.md': '---\nstatus: todo\n---\n' })
-    expect(await new ProjectInstructionsStore(vault.app).save(vault.file('Projects/Site.md'), '  ')).toBeNull()
+    expect(await new ProjectInstructionsStore(vault.app, ROOT).save(vault.file('Projects/Site.md'), '  ')).toBeNull()
     expect(vault.notes.size).toBe(1)
+    expect([...vault.folders.keys()]).toEqual(['Projects'])
   })
 
-  test('the note follows a project rename', async () => {
+  test('the room follows a project rename; a room renamed by hand stays', async () => {
     const vault = createVault({ 'Projects/Site.md': '---\nstatus: todo\n---\n' })
-    const store = new ProjectInstructionsStore(vault.app)
+    const store = new ProjectInstructionsStore(vault.app, ROOT)
     const project = vault.file('Projects/Site.md')
     await store.save(project, 'Rule.')
     project.path = 'Projects/New site.md'
     project.basename = 'New site'
     await store.followProjectRename(project, 'Site')
-    expect(vault.notes.has('Projects/New site AI instructions.md')).toBe(true)
+    expect(vault.notes.has(`${ROOT}/New site/AGENTS.md`)).toBe(true)
+    expect(vault.notes.has(`${ROOT}/New site/CLAUDE.md`)).toBe(true)
+    expect(await store.read(project)).toBe('Rule.')
+
+    project.path = 'Projects/Other.md'
+    project.basename = 'Other'
+    await store.followProjectRename(project, 'Unrelated')
+    expect(vault.notes.has(`${ROOT}/New site/AGENTS.md`)).toBe(true)
+  })
+
+  test('an old instructions note moves into a room and goes to the trash', async () => {
+    const vault = createVault({
+      'Projects/Site.md': '---\nai_instructions: "[[Site の指示]]"\n---\n',
+      'Projects/Site の指示.md': LEGACY,
+    })
+    const store = new ProjectInstructionsStore(vault.app, ROOT)
+    const project = vault.file('Projects/Site.md')
+    expect(store.needsMigration(project)).toBe(true)
+    expect(await store.read(project)).toBe('Old rule.')
+    const note = await store.migrate(project)
+    expect(note?.path).toBe(`${ROOT}/Site/AGENTS.md`)
+    expect(vault.notes.get(`${ROOT}/Site/AGENTS.md`)!.content).toBe('Old rule.\n')
+    expect(vault.trashed).toEqual(['Projects/Site の指示.md'])
+    expect(store.needsMigration(project)).toBe(false)
+    expect(await store.read(project)).toBe('Old rule.')
+  })
+
+  test('saving a project that still has an old note moves it first', async () => {
+    const vault = createVault({
+      'Projects/Site.md': '---\nai_instructions: "[[Site の指示]]"\n---\n',
+      'Projects/Site の指示.md': LEGACY,
+    })
+    const store = new ProjectInstructionsStore(vault.app, ROOT)
+    await store.save(vault.file('Projects/Site.md'), 'New rule.')
+    expect(vault.notes.get(`${ROOT}/Site/AGENTS.md`)!.content).toBe('New rule.\n')
+    expect(vault.notes.has('Projects/Site の指示.md')).toBe(false)
+  })
+
+  test('a note the person linked by hand (not an old instructions note) is written in place', async () => {
+    const vault = createVault({
+      'Projects/Site.md': '---\nai_instructions: "[[My rules]]"\n---\n',
+      'Notes/My rules.md': 'Mine.\n',
+    })
+    const store = new ProjectInstructionsStore(vault.app, ROOT)
+    const project = vault.file('Projects/Site.md')
+    expect(store.needsMigration(project)).toBe(false)
+    await store.save(project, 'Changed.')
+    expect(vault.notes.get('Notes/My rules.md')!.content).toBe('Changed.\n')
+    expect([...vault.folders.keys()].some((path) => path.startsWith(ROOT))).toBe(false)
+  })
+})
+
+describe('legacyToAgents', () => {
+  test('drops the keys TaskChute wrote and keeps the person’s own', () => {
+    expect(legacyToAgents(LEGACY)).toBe('Old rule.\n')
+    expect(legacyToAgents('---\ntaskchute_kind: project-instructions\ntags: [ai]\nproject: "[[Site]]"\n---\nRule.\n')).toBe(
+      '---\ntags: [ai]\n---\n\nRule.\n',
+    )
+    expect(legacyToAgents('No frontmatter.')).toBe('No frontmatter.\n')
   })
 
   test('a note renamed by hand keeps its name; one with a number added still follows', async () => {
@@ -207,9 +326,9 @@ describe('ProjectInstructionsProvider', () => {
 
   test('the project instructions come back with the note path', async () => {
     const vault = createVault({ 'Projects/Site.md': '---\nstatus: todo\n---\n' })
-    await new ProjectInstructionsStore(vault.app).save(vault.file('Projects/Site.md'), 'Rule.')
+    await new ProjectInstructionsStore(vault.app, ROOT).save(vault.file('Projects/Site.md'), 'Rule.')
     expect(
       await new ProjectInstructionsProvider(vault.app).getInstructions(task, { project: '[[Site]]' }),
-    ).toEqual({ projectName: 'Site', text: 'Rule.', notePath: 'Projects/Site AI instructions.md' })
+    ).toEqual({ projectName: 'Site', text: 'Rule.', notePath: `${ROOT}/Site/AGENTS.md` })
   })
 })

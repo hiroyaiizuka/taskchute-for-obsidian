@@ -1,6 +1,6 @@
 import { TFile, type EventRef } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
-import { ProjectInstructionsStore } from './ProjectInstructionsStore'
+import { ProjectInstructionsStore, aiRoomsRoot } from './ProjectInstructionsStore'
 
 /**
  * Keeps an instructions note's name in step with its project (LEV-419):
@@ -11,7 +11,7 @@ export function registerProjectInstructionsSync(
     registerEvent: (ref: EventRef) => void
   },
 ): void {
-  const store = new ProjectInstructionsStore(plugin.app)
+  const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
   plugin.registerEvent(
     plugin.app.vault.on('rename', (file, oldPath) => {
       if (!(file instanceof TFile) || file.extension !== 'md') return

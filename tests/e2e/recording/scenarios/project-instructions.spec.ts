@@ -5,13 +5,14 @@ import { createNotes, waitForTerminalOutput, writeSwitchableFakeClaude } from ".
 
 // LEV-419: write a project's AI instructions in the project board, and every
 // AI task of that project gets them first. Follows the issue's acceptance
-// list: the field, the instructions note, the AI task settings, the prompt.
+// list: the field, the AGENTS.md in the project's AI room, the AI task settings, the prompt.
 
 const PROJECTS = "Projects"
 const PROJECT = "講座サイト"
 const RENAMED = "冬の講座サイト"
 const projectPath = `${PROJECTS}/${PROJECT}.md`
-const notePath = `${PROJECTS}/${PROJECT} の指示.md`
+// Saved in the project's AI room (2026-12-02).
+const notePath = `TaskChute/AI/Projects/${PROJECT}/AGENTS.md`
 const taskPath = `${TASK_FOLDER}/申込ページを書く.md`
 const INSTRUCTIONS = "です・ます調で書く。ファイルを消す前に必ず確認する。"
 
@@ -85,21 +86,21 @@ test("project-instructions", async ({ obsidian, recorder }, testInfo) => {
   const input = modal.locator(".project-instructions-input")
   await expect(input).toBeFocused()
 
-  await recorder.chapter("② 毎回守ってほしいルールを書く", { sub: "書いたものは、指示ノートに保存される" })
+  await recorder.chapter("② 毎回守ってほしいルールを書く", { sub: "書いたものは、プロジェクトの AI の部屋の AGENTS.md に保存される" })
   await input.pressSequentially(INSTRUCTIONS, { delay: 40 })
   await expect(input).toHaveValue(INSTRUCTIONS)
 
-  await recorder.chapter("③ 保存する", { sub: "カードの印が変わり、隣に指示ノートができる。一覧には出ない" })
+  await recorder.chapter("③ 保存する", { sub: "カードの印が変わり、AI の部屋に AGENTS.md ができる" })
   await recorder.click(modal.getByRole("button", { name: "保存" }))
   await expect(modal).toHaveCount(0)
   await expect(card.locator(".project-board-card__instructions.has-instructions")).toBeVisible()
   await expect(page.locator(".project-board-card")).toHaveCount(1)
-  await expect.poll(async () => (await frontmatterOf(page, notePath))?.["taskchute_kind"]).toBe("project-instructions")
+  await expect.poll(async () => (await frontmatterOf(page, projectPath))?.["ai_instructions"]).toBe(`[[${notePath.replace(/\.md$/, "")}]]`)
   await recorder.hover(card.locator(".project-board-card__instructions"))
   await recorder.pause(800)
   await recorder.caption("③ 保存する", {
-    sub: "指示ノート「講座サイト の指示」を開くと、書いた中身が入っている",
-    say: "指示ノートを開くと、書いた中身が入っています。",
+    sub: "TaskChute/AI/Projects/講座サイト/AGENTS.md を開くと、書いた中身が入っている",
+    say: "AI の部屋の AGENTS.md を開くと、書いた中身が入っています。",
   })
   await page.evaluate(async (p) => {
     const workspace = window.app.workspace as unknown as {
@@ -107,7 +108,7 @@ test("project-instructions", async ({ obsidian, recorder }, testInfo) => {
     }
     await workspace.openLinkText(p, "", "split")
   }, notePath)
-  await expect(page.locator(".workspace-leaf.mod-active .view-header-title")).toContainText(`${PROJECT} の指示`)
+  await expect(page.locator(".workspace-leaf.mod-active .view-header-title")).toContainText("AGENTS")
   await recorder.pause(2500)
 
   await recorder.chapter("④ 同じ鉛筆で、名前も変えられる", {
