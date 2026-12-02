@@ -10552,6 +10552,19 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   overflow-wrap: anywhere;
 }
 
+/* Obsidian's dropdown under a row, lined up with the row's box. Obsidian
+   places it with inline styles, so these win with !important. */
+.suggestion-container.ai-task-link-suggest {
+  left: var(--ai-task-link-suggest-left) !important;
+  width: var(--ai-task-link-suggest-width) !important;
+  min-width: 0;
+  max-width: none;
+}
+
+.suggestion-container.ai-task-link-suggest.is-below {
+  top: var(--ai-task-link-suggest-top) !important;
+}
+
 /* The dropdown's candidates: parents, name, one-line summary. */
 .ai-task-link-suggest__context,
 .ai-task-link-suggest__summary {

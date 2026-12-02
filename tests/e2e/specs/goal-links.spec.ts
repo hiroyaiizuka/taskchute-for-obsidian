@@ -208,6 +208,12 @@ test("a new AI task picks its goal, then one of that goal's projects, from rows 
   const dropdown = page.locator(".suggestion-container")
   await expect(dropdown).toBeVisible()
   await expect(dropdown.locator(".ai-task-link-suggest__item")).toHaveCount(2)
+  // As wide as the row's box, and right under it.
+  const box = await goalRow.boundingBox()
+  const list = await dropdown.boundingBox()
+  expect(Math.abs((list?.width ?? 0) - (box?.width ?? -99))).toBeLessThanOrEqual(2)
+  expect(Math.abs((list?.x ?? 0) - (box?.x ?? -99))).toBeLessThanOrEqual(2)
+  expect(Math.abs((list?.y ?? 0) - ((box?.y ?? 0) + (box?.height ?? 0)))).toBeLessThanOrEqual(4)
   await expect(page.locator(".modal")).toHaveCount(1)
   // Escape closes only the dropdown.
   await page.keyboard.press("Escape")

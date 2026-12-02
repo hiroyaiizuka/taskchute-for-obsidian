@@ -109,6 +109,8 @@ class LinkSuggest extends AbstractInputSuggest<Suggestion> {
   constructor(
     app: App,
     input: HTMLInputElement,
+    /** The box the dropdown lines up with. */
+    private readonly anchor: HTMLElement,
     private readonly options: LinkRowOptions,
     private readonly onPick: (picked: LinkCandidate) => void,
   ) {
@@ -144,6 +146,21 @@ class LinkSuggest extends AbstractInputSuggest<Suggestion> {
   open(): void {
     super.open()
     this.isOpen = true
+    // Lined up with the row's box, which reads as the search box: same left
+    // edge and width, just under it. `suggestEl` is the dropdown's own
+    // element; it is not in the typings. Obsidian puts it above the box when
+    // there is no room below; then only the left edge and width change.
+    const dropdown = (this as unknown as { suggestEl?: HTMLElement }).suggestEl
+    if (!dropdown) return
+    const box = this.anchor.getBoundingClientRect()
+    const below = dropdown.getBoundingClientRect().top >= box.top
+    dropdown.addClass('ai-task-link-suggest')
+    dropdown.classList.toggle('is-below', below)
+    dropdown.setCssProps({
+      '--ai-task-link-suggest-left': `${Math.round(box.left + dropdown.win.scrollX)}px`,
+      '--ai-task-link-suggest-top': `${Math.round(box.bottom + dropdown.win.scrollY + 2)}px`,
+      '--ai-task-link-suggest-width': `${Math.round(box.width)}px`,
+    })
   }
 
   close(): void {
@@ -208,7 +225,7 @@ export function createLinkRow(parent: HTMLElement, options: LinkRowOptions): Lin
     options.onChange(picked)
   }
 
-  const suggest = new LinkSuggest(options.app, input, options, (picked) => pick(picked))
+  const suggest = new LinkSuggest(options.app, input, row, options, (picked) => pick(picked))
   const closeIfOpen = () => {
     if (!suggest.isOpen) return false
     suggest.close()
