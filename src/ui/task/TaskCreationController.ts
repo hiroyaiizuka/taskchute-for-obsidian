@@ -69,7 +69,7 @@ import {
 import type { RecipeService } from "@/features/recipe/services/RecipeService"
 import { normalizeRecipeReference } from "@/features/recipe/services/RecipeService"
 import { readLinkedGoal } from "@/features/goal/EffectiveGoal"
-import { createLinkRow, type LinkRow } from "./AiTaskLinkRows"
+import { closeOpenLinkPanel, createLinkRow, type LinkRow } from "./AiTaskLinkRows"
 import { goalCandidates, projectCandidates, recipeCandidates, type RecipeCandidate } from "./aiTaskLinkCandidates"
 import { renderTreeView, type TreeViewNode } from "@/ui/components/tree/TreeView"
 
@@ -360,6 +360,11 @@ export default class TaskCreationController {
     })
 
     const { input: nameInput, inputGroup: nameGroup, warning: warningMessage, submitButton: saveButton, form, close, onClose } = modal
+    // Escape (and a click outside) closes an open goal / project / recipe search, not the dialog.
+    modal.addCloseGuard(() => {
+      const links = modal.content.querySelector<HTMLElement>(".ai-task-links")
+      return links ? closeOpenLinkPanel(links) : false
+    })
     const buttonGroup = form.querySelector(".modal-button-container")
     if (editTarget) {
       nameInput.value = editTarget.taskName
@@ -1166,7 +1171,6 @@ export default class TaskCreationController {
       if (goals) {
         goalRow = createLinkRow(links, {
           ...rowText("goal"),
-          app: this.host.app,
           icon: "🎯",
           label: this.host.tv("addTask.links.goal", "Goal"),
           searchPlaceholder: this.host.tv("addTask.links.searchGoal", "Find a goal by name"),
@@ -1179,7 +1183,6 @@ export default class TaskCreationController {
         })
         projectRow = createLinkRow(links, {
           ...rowText("project"),
-          app: this.host.app,
           icon: "📁",
           label: this.host.tv("addTask.links.project", "Project"),
           searchPlaceholder: this.host.tv("addTask.links.searchProject", "Find a project of this goal"),
@@ -1208,7 +1211,6 @@ export default class TaskCreationController {
         }
         const recipeRow = createLinkRow(links, {
           ...rowText("recipe"),
-          app: this.host.app,
           icon: "📋",
           label: this.host.tv("addTask.links.recipe", "Recipe"),
           searchPlaceholder: this.host.tv("addTask.links.searchRecipe", "Find a recipe by name"),

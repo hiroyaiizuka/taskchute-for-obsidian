@@ -22,6 +22,12 @@ export interface NameModalHandle {
   cancelButton: HTMLButtonElement
   close: () => void
   onClose: (handler: () => void) => void
+  /**
+   * Runs before the dialog closes; returning true keeps it open. Obsidian
+   * hands Escape to the dialog before any input hears it, so a panel inside
+   * (the goal / project / recipe search) closes itself this way instead.
+   */
+  addCloseGuard: (guard: () => boolean) => void
 }
 
 /**
@@ -32,12 +38,13 @@ export interface NameModalHandle {
  */
 class NameModal extends Modal {
   readonly closeHandlers: Array<() => void> = []
+  readonly closeGuards: Array<() => boolean> = []
 
   constructor(app: App, private readonly options: NameModalOptions) {
     super(app)
   }
 
-  build(): Omit<NameModalHandle, 'close' | 'onClose'> {
+  build(): Omit<NameModalHandle, 'close' | 'onClose' | 'addCloseGuard'> {
     const { contentEl, options } = this
     this.modalEl.addClass('taskchute-modal', 'taskchute-modal--no-close', 'taskchute-name-modal')
     this.setTitle(options.title)
@@ -57,7 +64,7 @@ class NameModal extends Modal {
     const {
       buttons: [cancelButton, submitButton],
     } = createModalFooter(form, [
-      { text: options.cancelText, role: 'cancel', onClick: () => this.close() },
+      { text: options.cancelText, role: 'cancel', onClick: () => this.forceClose() },
       { text: options.submitText, role: 'primary', type: 'submit' },
     ])
 
@@ -71,6 +78,16 @@ class NameModal extends Modal {
       submitButton,
       cancelButton,
     }
+  }
+
+  close(): void {
+    if (this.closeGuards.some((guard) => guard())) return
+    super.close()
+  }
+
+  /** Closes without asking the guards: saving, or the dialog's own buttons. */
+  forceClose(): void {
+    super.close()
   }
 
   onClose(): void {
@@ -93,9 +110,12 @@ export function createNameModal(options: NameModalOptions): NameModalHandle {
 
   return {
     ...parts,
-    close: () => modal.close(),
+    close: () => modal.forceClose(),
     onClose: (handler: () => void) => {
       modal.closeHandlers.push(handler)
+    },
+    addCloseGuard: (guard: () => boolean) => {
+      modal.closeGuards.push(guard)
     },
   }
 }
