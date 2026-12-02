@@ -780,7 +780,7 @@ describe('AI mode UI', () => {
     // Lined up with the search box: Obsidian's dropdown gets the box's width.
     const dropdown = document.querySelector<HTMLElement>('.suggestion-container')
     expect(dropdown?.classList.contains('ai-task-link-suggest')).toBe(true)
-    expect(dropdown?.style.getPropertyValue('--ai-task-link-suggest-width')).toMatch(/^\d+px$/)
+    expect(dropdown?.style.width).toMatch(/^\d+px$/)
     expect(document.querySelectorAll('.modal')).toHaveLength(1)
 
     // Closing the dialog (Escape, a click outside) closes only the dropdown.
@@ -799,9 +799,8 @@ describe('AI mode UI', () => {
 
     await pickRecipe(modal, recipe.path)
     expect(recipeRowName(modal)).toBe('Publish')
-    // What the picked recipe holds sits in a fold under the row.
-    await tick()
-    expect(modal.querySelector('.ai-task-link-row__details')?.textContent).toContain('A public URL exists')
+    // Only the name: no steps count, no contents fold.
+    expect(modal.querySelector('.ai-task-link--recipe')?.textContent).not.toContain('A public URL exists')
 
     await submit(modal)
 

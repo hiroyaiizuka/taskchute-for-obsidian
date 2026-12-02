@@ -10466,9 +10466,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 /* A row per kind: icon, label, a search box with Obsidian's dropdown, and ×. */
 .ai-task-link.hidden,
-.ai-task-link-row__summary.hidden,
-.ai-task-link-row__clear.hidden,
-.ai-task-link-row__details.hidden {
+.ai-task-link-row__clear.hidden {
   display: none;
 }
 
@@ -10493,14 +10491,9 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   font-size: var(--font-ui-small);
 }
 
-.ai-task-link-row__field {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
 .ai-task-link-row__input[type="text"] {
   width: 100%;
+  min-width: 0;
   padding: 2px 0;
   border: none;
   background: transparent;
@@ -10516,58 +10509,15 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   font-weight: 500;
 }
 
-.ai-task-link-row__summary {
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-}
-
-/* What the picked one holds, folded under its row. */
-.ai-task-link-row__details {
-  margin: 2px 0 0 calc(1.5em + 18px);
-  font-size: var(--font-ui-small);
-}
-
-.ai-task-link-row__details summary {
-  color: var(--text-muted);
-  cursor: pointer;
-}
-
-.ai-task-link-row__details dl {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 4px 12px;
-  margin: 6px 0 4px;
-  padding: 8px 10px;
-  border-radius: var(--radius-m);
-  background: var(--background-secondary);
-}
-
-.ai-task-link-row__details dt {
-  color: var(--text-muted);
-}
-
-.ai-task-link-row__details dd {
-  margin: 0;
-  white-space: pre-line;
-  overflow-wrap: anywhere;
-}
-
-/* Obsidian's dropdown under a row, lined up with the row's box. Obsidian
-   places it with inline styles, so these win with !important. */
+/* Obsidian's dropdown under a row; its place and width are set from the
+   row's box when it opens (AiTaskLinkRows). */
 .suggestion-container.ai-task-link-suggest {
-  left: var(--ai-task-link-suggest-left) !important;
-  width: var(--ai-task-link-suggest-width) !important;
   min-width: 0;
   max-width: none;
 }
 
-.suggestion-container.ai-task-link-suggest.is-below {
-  top: var(--ai-task-link-suggest-top) !important;
-}
-
 /* The dropdown's candidates: parents, name, one-line summary. */
-.ai-task-link-suggest__context,
-.ai-task-link-suggest__summary {
+.ai-task-link-suggest__context {
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
 }
@@ -10583,8 +10533,4 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .is-phone .ai-task-link-row__label {
   display: none;
-}
-
-.is-phone .ai-task-link-row__details {
-  margin-left: 0;
 }
