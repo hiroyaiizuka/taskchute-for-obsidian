@@ -24,6 +24,7 @@ export class PathService {
   static SUBDIR = {
     recipe: 'Recipes',
     aiLogs: 'AI/Logs',
+    aiProjects: 'AI/Projects',
   } as const;
 
   private resolveBase(): string {
@@ -149,6 +150,11 @@ export class PathService {
   getRecipeFolderPath(): string {
     const base = this.resolveBase();
     return this.join(base, PathService.GROUP, PathService.SUBDIR.recipe);
+  }
+
+  /** Each project's AI room: <base>/TaskChute/AI/Projects/<name>/ (AGENTS.md, CLAUDE.md, sources/). */
+  getAiProjectsPath(): string {
+    return this.join(this.resolveBase(), PathService.GROUP, PathService.SUBDIR.aiProjects);
   }
 
   // AI run log notes live under <base>/TaskChute/AI/Logs/YYYY-MM.
