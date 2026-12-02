@@ -214,3 +214,7 @@ Element.prototype.removeClass = function removeClass(...classes: string[]): Elem
   this.classList.remove(...classes)
   return this
 }
+
+HTMLElement.prototype.setCssProps = function setCssProps(props: Record<string, string>): void {
+  for (const [name, value] of Object.entries(props)) this.style.setProperty(name, value)
+}
