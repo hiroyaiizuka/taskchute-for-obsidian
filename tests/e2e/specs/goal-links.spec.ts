@@ -184,30 +184,91 @@ test("a task's goal can be picked in the phone layout", async ({ obsidian }) => 
   await expect.poll(async () => (await frontmatterOf(page, ALONE))?.["goal"]).toBe("[[Get students]]")
 })
 
-test("a new AI task takes a goal from the add-task dialog, above the recipe", async ({ obsidian }, testInfo) => {
+test("a new AI task picks its goal, then one of that goal's projects, from rows (plan C)", async ({ obsidian }, testInfo) => {
   const { page } = obsidian
   await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
-  await setUp(page)
+  await setUp(page, {
+    [`${PROJECTS}/Ad campaign.md`]: ["---", "status: todo", 'goal: "[[Get students]]"', "---", ""],
+  })
   await page.locator(".taskchute-view-root .add-task-button").click()
-  const modal = page.locator(".modal-container")
+  const modal = page.locator(".modal-container").filter({ has: page.locator("form") })
   await modal.locator("input").first().fill("Draft the sign-up mail")
   await modal.locator('.task-type-option[data-task-type="ai"]').click()
 
-  const goalField = modal.locator(".ai-task-goal-field")
-  await expect(goalField.locator(".form-label")).toHaveText("Goal (optional)")
-  await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText("No goal")
-  await goalField.locator(".goal-tree-picker__search").fill("students")
-  await goalField.locator(".goal-tree-picker__option", { hasText: "Get students" }).click()
-  await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText("Launch the course › Get students")
+  // A row per kind; the project row waits for a goal.
+  const goalRow = modal.locator(".ai-task-link-row--goal")
+  const projectRow = modal.locator(".ai-task-link-row--project")
+  await expect(goalRow).toContainText("Goal")
+  await expect(goalRow.locator(".ai-task-link-row__name")).toHaveText("Not set")
+  await expect(projectRow).toBeHidden()
+
+  // The row opens a search window; hovering a candidate shows what it holds.
+  await goalRow.click()
+  const search = page.locator(".ai-task-link-search")
+  await expect(search).toBeVisible()
+  await search.locator(".ai-task-link-search__input").fill("students")
+  const candidate = search.locator(".ai-task-link-search__item", { hasText: "Get students" })
+  await expect(candidate.locator(".ai-task-link-search__context")).toHaveText("Launch the course ›")
+  await candidate.hover()
+  await expect(search.locator(".ai-task-link-search__preview")).toContainText("Status")
+  await expect(search.locator(".ai-task-link-search__preview")).toContainText("Launch the course › Get students")
+  await candidate.click()
+  await expect(search).toHaveCount(0)
+  await expect(goalRow.locator(".ai-task-link-row__name")).toHaveText("Get students")
+
+  // Only this goal's projects are offered.
+  await expect(projectRow).toBeVisible()
+  await projectRow.click()
+  await expect(search.locator(".ai-task-link-search__item")).toHaveText(["📁 Ad campaign"])
+  await search.locator(".ai-task-link-search__item", { hasText: "Ad campaign" }).hover()
+  await expect(search.locator(".ai-task-link-search__preview")).toContainText("AI instructions")
+  await search.locator(".ai-task-link-search__item", { hasText: "Ad campaign" }).click()
+  await expect(projectRow.locator(".ai-task-link-row__name")).toHaveText("Ad campaign")
+
   await modal.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit())
   await expect(modal).toHaveCount(0)
 
+  // The project carries the goal, so the task inherits it rather than holding its own.
   const created = `${TASK_FOLDER}/Draft the sign-up mail.md`
-  await expect.poll(async () => (await frontmatterOf(page, created))?.["goal"]).toBe("[[Get students]]")
-  await expect(badge(page, created)).toHaveAttribute("title", "Goal: Get students")
+  await expect.poll(async () => (await frontmatterOf(page, created))?.["project"]).toBe("[[Ad campaign]]")
+  expect((await frontmatterOf(page, created))?.["goal"]).toBeUndefined()
+  await expect(badge(page, created)).toHaveAttribute("title", 'Goal: Get students (from the project "Ad campaign")')
 })
 
-test("the add-task dialog has no goal field while goals are off", async ({ obsidian }, testInfo) => {
+test("a goal alone is written to the task, and changing the goal clears the project", async ({ obsidian }, testInfo) => {
+  const { page } = obsidian
+  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
+  await setUp(page, {
+    [`${PROJECTS}/Ad campaign.md`]: ["---", "status: todo", 'goal: "[[Get students]]"', "---", ""],
+  })
+  await page.locator(".taskchute-view-root .add-task-button").click()
+  const modal = page.locator(".modal-container").filter({ has: page.locator("form") })
+  await modal.locator("input").first().fill("Plan the course")
+  await modal.locator('.task-type-option[data-task-type="ai"]').click()
+  const search = page.locator(".ai-task-link-search")
+  const pick = async (row: string, name: string) => {
+    await modal.locator(`.ai-task-link-row--${row}`).click()
+    // By the name itself: a child's context also holds its parent's name.
+    await search
+      .locator(".ai-task-link-search__item")
+      .filter({ has: page.locator(".ai-task-link-search__name", { hasText: new RegExp(`^\\S+ ${name}$`) }) })
+      .click()
+    await expect(search).toHaveCount(0)
+  }
+  await pick("goal", "Get students")
+  await pick("project", "Ad campaign")
+  // A goal higher up: its projects include those under it, and the project picked before is cleared.
+  await pick("goal", "Launch the course")
+  await expect(modal.locator(".ai-task-link-row--project .ai-task-link-row__name")).toHaveText("Not set")
+  await modal.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit())
+  await expect(modal).toHaveCount(0)
+
+  const created = `${TASK_FOLDER}/Plan the course.md`
+  await expect.poll(async () => (await frontmatterOf(page, created))?.["goal"]).toBe("[[Launch the course]]")
+  expect((await frontmatterOf(page, created))?.["project"]).toBeUndefined()
+})
+
+test("the add-task dialog has no goal or project row while goals are off", async ({ obsidian }, testInfo) => {
   const { page } = obsidian
   await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
   await setGoals(page, false)
@@ -216,7 +277,24 @@ test("the add-task dialog has no goal field while goals are off", async ({ obsid
   const modal = page.locator(".modal-container")
   await modal.locator('.task-type-option[data-task-type="ai"]').click()
   await expect(modal.locator(".ai-task-prompt-input")).toBeVisible()
-  await expect(modal.locator(".ai-task-goal-field")).toHaveCount(0)
+  await expect(modal.locator(".ai-task-link-row--goal")).toHaveCount(0)
+  await expect(modal.locator(".ai-task-link-row--project")).toHaveCount(0)
+})
+
+test("LEV-396: from the AI list, + opens a new task as an AI task; from the mixed list, as a human task", async ({ obsidian }, testInfo) => {
+  const { page } = obsidian
+  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
+  await openTaskChute(page)
+  const view = page.locator(".taskchute-view-root")
+  const modal = page.locator(".modal-container")
+  for (const [segment, expected] of [["ai", "ai"], ["mixed", "human"], ["human", "human"]] as const) {
+    await view.locator(`.ai-board-view-switch__segment[data-view="${segment}"]`).click()
+    await view.locator(".add-task-button").click()
+    await expect(modal.locator(`.task-type-option[data-task-type="${expected}"]`)).toHaveClass(/is-selected/)
+    await expect(modal.locator(".ai-task-prompt-input")).toBeVisible({ visible: expected === "ai" })
+    await page.keyboard.press("Escape")
+    await expect(modal).toHaveCount(0)
+  }
 })
 
 test("the goal picker creates a goal from the typed name and links it, even with no goals yet", async ({ obsidian }) => {

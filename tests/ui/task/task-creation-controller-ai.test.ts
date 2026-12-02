@@ -220,6 +220,27 @@ function makeRecipe(path = 'TaskChute/Recipes/Publish.md'): Recipe {
   }
 }
 
+async function tick(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await Promise.resolve()
+}
+
+function recipeRowName(modal: HTMLElement): string | null {
+  return modal.querySelector('.ai-task-link-row--recipe .ai-task-link-row__name')?.textContent ?? null
+}
+
+/** Plan C: press the recipe row, then pick from the search window that opens. */
+async function pickRecipe(modal: HTMLElement, path: string): Promise<void> {
+  const row = modal.querySelector<HTMLElement>('.ai-task-link-row--recipe')
+  if (!row) throw new Error('recipe row missing')
+  row.click()
+  await tick()
+  await tick()
+  const item = document.querySelector<HTMLElement>(`.ai-task-link-search__item[data-id="${path}"]`)
+  if (!item) throw new Error('recipe candidate missing')
+  item.click()
+}
+
 function openModal(host: TaskCreationControllerHost): HTMLElement {
   const controller = new TaskCreationController(host)
   controller.showAddTaskModal()
@@ -375,10 +396,8 @@ describe('AI task edit modal', () => {
     })
 
     const modal = await openEditModal(host, inst)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(
-      modal.querySelector<HTMLSelectElement>('.ai-task-recipe-select')?.value,
-    ).toBe(recipe.path)
+    await tick()
+    expect(recipeRowName(modal)).toBe('Publish')
 
     await submit(modal)
 
@@ -398,10 +417,8 @@ describe('AI task edit modal', () => {
     aiTaskEditService.load.mockResolvedValue(existingCodexEditValue(file))
 
     const modal = await openEditModal(host, inst)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(
-      modal.querySelector<HTMLSelectElement>('.ai-task-recipe-select')?.value,
-    ).toBe('')
+    await tick()
+    expect(recipeRowName(modal)).toBe('Not set')
 
     await submit(modal)
 
@@ -425,14 +442,10 @@ describe('AI task edit modal', () => {
     })
 
     const modal = await openEditModal(host, inst)
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    const select = modal.querySelector<HTMLSelectElement>(
-      '.ai-task-recipe-select',
-    )
-    expect(select?.value).toBe(recipe.path)
-    if (!select) throw new Error('recipe select missing')
-    select.value = ''
-    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await tick()
+    expect(recipeRowName(modal)).toBe('Publish')
+    modal.querySelector<HTMLElement>('.ai-task-link-row--recipe .ai-task-link-row__clear')?.click()
+    expect(recipeRowName(modal)).toBe('Not set')
 
     await submit(modal)
 
@@ -740,7 +753,7 @@ describe('task-type selector gating', () => {
 })
 
 describe('AI mode UI', () => {
-  test('shows recipe disclosure and submits the selected Recipe v2 link', async () => {
+  test('picks a recipe from the recipe row and submits the Recipe v2 link', async () => {
     const recipe = makeRecipe()
     const { host, taskCreationService } = createHost(
       { recipeFeatureEnabled: true },
@@ -752,18 +765,20 @@ describe('AI mode UI', () => {
     typeButton(modal, 'ai').click()
     await new Promise((resolve) => setTimeout(resolve, 0))
 
-    const select = modal.querySelector<HTMLSelectElement>(
-      '.ai-task-recipe-select',
-    )
-    expect(select).not.toBeNull()
-    expect(select?.options[1]?.textContent).toContain('Publish')
-    expect(modal.textContent).toContain("don't include secrets")
-    if (!select) throw new Error('recipe select missing')
-    select.value = recipe.path
-    select.dispatchEvent(new Event('change', { bubbles: true }))
-    expect(modal.querySelector('.ai-task-recipe-preview')?.textContent).toContain(
-      'A public URL exists',
-    )
+    // No dropdown, no "review recipe" fold and no notice under it any more (plan C).
+    expect(modal.querySelector('select.ai-task-recipe-select')).toBeNull()
+    expect(modal.textContent).not.toContain("don't include secrets")
+    expect(recipeRowName(modal)).toBe('Not set')
+
+    // Hovering a candidate shows what the recipe holds.
+    modal.querySelector<HTMLElement>('.ai-task-link-row--recipe')?.click()
+    await tick()
+    await tick()
+    expect(document.querySelector('.ai-task-link-search__preview')?.textContent).toContain('A public URL exists')
+    document.querySelector<HTMLElement>('.ai-task-link-search .modal-close-button')?.click()
+
+    await pickRecipe(modal, recipe.path)
+    expect(recipeRowName(modal)).toBe('Publish')
 
     await submit(modal)
 
@@ -775,6 +790,19 @@ describe('AI mode UI', () => {
         aiTask: expect.objectContaining({ recipePath: recipe.path }),
       }),
     )
+  })
+
+  test.each([
+    ['ai', 'ai'],
+    ['human', 'human'],
+    ['mixed', 'human'],
+  ] as const)('LEV-396: from the %s list, a new task starts as a %s task', (view, expected) => {
+    const { host } = createHost()
+    host.getAiTaskBoardView = () => view
+    const modal = openModal(host)
+    expect(typeButton(modal, expected).classList.contains('is-selected')).toBe(true)
+    const section = modal.querySelector('.ai-task-section') as HTMLElement
+    expect(section.classList.contains('hidden')).toBe(expected !== 'ai')
   })
 
   test('switching to AI mode reveals the section; back to human hides it', () => {
