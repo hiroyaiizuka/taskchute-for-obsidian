@@ -56,11 +56,42 @@ describe('PathService: where TaskChute keeps its folders', () => {
     expect(pm.getLogDataPath()).toBe('02_Config/TaskChute/Logs')
   })
 
-  test('the spelling found in the vault is remembered in the settings', () => {
-    const { pm, settings, saveSettings } = makePathService({}, { 'TaskChute/Task': 1 })
-    pm.getTaskFolderPath()
-    expect(settings.folderNames).toEqual({ task: 'Task' })
-    expect(saveSettings).toHaveBeenCalledTimes(1)
+  describe('saving the remembered spelling', () => {
+    beforeEach(() => jest.useFakeTimers())
+    afterEach(() => jest.useRealTimers())
+
+    test('is kept in the settings at once and saved a moment later, once for several names', async () => {
+      const { pm, settings, saveSettings } = makePathService({}, { 'TaskChute/Task': 1, 'TaskChute/Log': 1 })
+      pm.getTaskFolderPath()
+      pm.getLogDataPath()
+      expect(settings.folderNames).toEqual({ task: 'Task', log: 'Log' })
+      expect(saveSettings).not.toHaveBeenCalled()
+      await jest.advanceTimersByTimeAsync(1000)
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+      // Nothing new, nothing saved.
+      await pm.flushRememberedFolderNames()
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+    })
+
+    test('waits while the window is about to reload, and goes out with the next flush', async () => {
+      const { pm, saveSettings } = makePathService({}, { 'TaskChute/Task': 1 })
+      let reloading = true
+      pm.canSaveSettingsNow = () => !reloading
+      pm.getTaskFolderPath()
+      await jest.advanceTimersByTimeAsync(1000)
+      expect(saveSettings).not.toHaveBeenCalled()
+      reloading = false
+      await pm.flushRememberedFolderNames()
+      expect(saveSettings).toHaveBeenCalledTimes(1)
+    })
+
+    test('a pending save is dropped on dispose', async () => {
+      const { pm, saveSettings } = makePathService({}, { 'TaskChute/Task': 1 })
+      pm.getTaskFolderPath()
+      pm.dispose()
+      await jest.advanceTimersByTimeAsync(1000)
+      expect(saveSettings).not.toHaveBeenCalled()
+    })
   })
 
   test('a spelling not yet made in the vault is not remembered', () => {
