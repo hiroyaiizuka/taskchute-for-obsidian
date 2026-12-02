@@ -91,11 +91,12 @@ scheduled_time: "09:00"
 
 `vaultRoot` モードでは、TaskChute 管理フォルダは次になります。
 
-- `TaskChute/Task`
-- `TaskChute/Log`
-- `TaskChute/Review`
+- `TaskChute/Tasks`
+- `TaskChute/Logs`
+- `TaskChute/Reviews`
+- `TaskChute/Projects` — プロジェクトのフォルダ。別のフォルダを選んでいない（`projectsFolder` が未設定の）ときに使います。最初のプロジェクトを作ったときにできます。
 
-`projectsFolder` はデフォルトで未設定です（必要時に個別指定）。
+以前の版で使い始めたボールトは、単数形のフォルダ（`Task`・`Log`・`Review`・`Project`）をそのまま使います。ボールトにある方を使い、ファイルを動かすことはありません。
 
 ## AIタスク（Pro・デスクトップ専用）
 
