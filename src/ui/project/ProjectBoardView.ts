@@ -11,7 +11,7 @@ import { ProjectBoardService } from '@/services/projects'
 import { t, type TranslationKey, type Variables } from '@/i18n'
 import { ProjectEditModal } from '@/features/project/instructions/ui/ProjectEditModal'
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
-import { ProjectInstructionsStore } from '@/features/project/instructions/ProjectInstructionsStore'
+import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { projectGoalFieldOptions, saveProjectGoal } from '@/features/project/instructions/projectGoalField'
 import { goalFolderForUi } from '@/features/goal/GoalLinks'
 
@@ -88,7 +88,7 @@ export class ProjectBoardView extends ItemView {
     super(leaf)
     this.plugin = plugin
     this.boardService = options.boardService ?? new ProjectBoardService(plugin)
-    this.instructionsStore = new ProjectInstructionsStore(plugin.app)
+    this.instructionsStore = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
   }
 
   getViewType(): string {

@@ -61,3 +61,24 @@ export function stripFrontmatter(content: string): string {
   const match = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(content)
   return match ? content.slice(match[0].length) : content
 }
+
+/** The first free `<root>/<name>`, then `<name> 2`, `<name> 3`, …. */
+export function pickFreeFolderPath(
+  root: string,
+  name: string,
+  isTaken: (path: string) => boolean,
+): string {
+  const prefix = root ? `${root}/` : ''
+  let candidate = `${prefix}${name}`
+  for (let n = 2; isTaken(candidate); n += 1) {
+    candidate = `${prefix}${name} ${n}`
+  }
+  return candidate
+}
+
+/** The frontmatter's inner lines ('' when none) and the body after it. */
+export function splitFrontmatter(content: string): { frontmatter: string; body: string } {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(content)
+  if (!match) return { frontmatter: '', body: content }
+  return { frontmatter: match[1], body: content.slice(match[0].length) }
+}

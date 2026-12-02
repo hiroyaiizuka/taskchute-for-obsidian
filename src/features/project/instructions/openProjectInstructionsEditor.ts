@@ -2,7 +2,8 @@ import { Notice, TFile, normalizePath, type App } from 'obsidian'
 import { t } from '@/i18n'
 import type { TaskChutePluginLike } from '@/types'
 import { resolveTaskProjectFile } from './ProjectInstructionsProvider'
-import { ProjectInstructionsStore } from './ProjectInstructionsStore'
+import { ProjectInstructionsStore, aiRoomsRoot } from './ProjectInstructionsStore'
+import { listFilesInFolder } from '@/utils/vaultFiles'
 import { ProjectEditModal } from './ui/ProjectEditModal'
 import { projectGoalFieldOptions, saveProjectGoal } from './projectGoalField'
 import { ProjectRenameError, planProjectRename, renameProject } from './renameProject'
@@ -22,8 +23,16 @@ export function resolveProjectForInstructions(
   const folder = plugin.pathManager.getProjectFolderPath()?.trim()
   if (!folder) return null
   const root = normalizePath(folder)
+  const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
+  if (store.isRoomNote(file)) {
+    // A room's AGENTS.md: edit the project whose link points at it.
+    return (
+      listFilesInFolder(plugin.app, root, { markdownOnly: true }).find(
+        (project) => store.findNote(project)?.path === file.path,
+      ) ?? null
+    )
+  }
   if (!file.path.startsWith(`${root}/`)) return null
-  const store = new ProjectInstructionsStore(plugin.app)
   if (!store.isInstructionsNote(file)) return file
   // An instructions note: edit the project it was written for.
   const frontmatter = plugin.app.metadataCache.getFileCache(file)?.frontmatter
@@ -51,7 +60,7 @@ export async function openProjectInstructionsEditor(
   options: { projectName?: string; onSaved?: () => void } = {},
 ): Promise<void> {
   const app: App = plugin.app
-  const store = new ProjectInstructionsStore(app)
+  const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
   let instructions = ''
   try {
     instructions = await store.read(projectFile)
