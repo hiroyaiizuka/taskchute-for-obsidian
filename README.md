@@ -93,11 +93,12 @@ Current default values in code:
 
 With default `vaultRoot` mode, TaskChute-managed folders are:
 
-- `TaskChute/Task`
-- `TaskChute/Log`
-- `TaskChute/Review`
+- `TaskChute/Tasks`
+- `TaskChute/Logs`
+- `TaskChute/Reviews`
+- `TaskChute/Projects` — the project folder, unless you choose another one (`projectsFolder`). It is created when you make your first project.
 
-`projectsFolder` is intentionally unset by default and can be configured separately.
+A vault an earlier version set up keeps its singular folders (`Task`, `Log`, `Review`, `Project`): TaskChute uses whichever spelling the vault already has and never moves your files.
 
 ## AI tasks (Pro, desktop only)
 
