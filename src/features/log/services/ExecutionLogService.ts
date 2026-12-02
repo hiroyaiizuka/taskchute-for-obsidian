@@ -18,6 +18,7 @@ import {
 import { RecordsRebuilder, type RecordsRebuildStats } from './RecordsRebuilder';
 import { LogReconciler } from './LogReconciler';
 import { LOG_INBOX_FOLDER, LOG_INBOX_LEGACY_FOLDER } from '../constants';
+import { isMissingPathError } from '@/utils/missingPath';
 
 /**
  * The daily total each plugin last wrote, kept per plugin rather than per
@@ -374,7 +375,10 @@ export class ExecutionLogService {
             }
           }
         } catch (error) {
-          console.warn('[ExecutionLogService] Failed to list delta inbox', inboxPath, error);
+          // No inbox yet means no deltas, not a failure.
+          if (!isMissingPathError(error)) {
+            console.warn('[ExecutionLogService] Failed to list delta inbox', inboxPath, error);
+          }
         }
       }
     }
