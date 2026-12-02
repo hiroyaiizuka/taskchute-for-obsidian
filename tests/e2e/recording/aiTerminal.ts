@@ -98,7 +98,7 @@ export async function waitForClaude(page: Page, runId: string, onTrust?: () => P
   const ready = /trustthisfolder|ClaudeCodev\d/
   const deadline = Date.now() + 60_000
   while (!ready.test(await printed(page, runId))) {
-    if (Date.now() > deadline) throw new Error("Claude Code's screen never appeared.")
+    if (Date.now() > deadline) throw new Error(`Claude Code's screen never appeared. Printed: ${(await printed(page, runId)).slice(-600)}`)
     await new Promise((resolve) => setTimeout(resolve, 300))
   }
   if ((await printed(page, runId)).includes("trustthisfolder")) {

@@ -12,6 +12,7 @@ type TreeEntry =
   | { kind: 'project'; project: GoalTreeNode['projects'][number] }
   | { kind: 'task'; task: GoalTreeNode['tasks'][number] }
 import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
+import { brainstormUnavailableReason } from '../goalBrainstorm'
 import { goalStatusLabel } from './GoalFormModal'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
@@ -147,13 +148,36 @@ export class GoalTreeView extends ItemView {
     const header = root.createDiv({ cls: 'goal-tree-view__header' })
     header.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Goals') })
     if (!canCreate) return
+    // "Create goal ▾": by yourself, or by brainstorming with AI (LEV-433).
     const button = header.createEl('button', {
       cls: 'mod-cta goal-tree-view__create',
-      text: t('goals.tree.create', 'Create goal'),
-      attr: { type: 'button' },
+      attr: { type: 'button', 'aria-haspopup': 'menu' },
     })
-    button.addEventListener('click', () => {
-      openCreateGoal(this.plugin, () => this.scheduleRefresh())
+    button.createSpan({ text: t('goals.tree.create', 'Create goal') })
+    setIcon(button.createSpan({ cls: 'goal-tree-view__create-caret' }), 'chevron-down')
+    button.addEventListener('click', (event) => {
+      const menu = new Menu()
+      menu.addItem((item) =>
+        item
+          .setTitle(t('goals.tree.createSelf', 'Create it yourself'))
+          .setIcon('pencil')
+          .onClick(() => openCreateGoal(this.plugin, () => this.scheduleRefresh())),
+      )
+      const reason = brainstormUnavailableReason(this.plugin)
+      menu.addItem((item) => {
+        item
+          .setTitle(
+            reason
+              ? `${t('goals.tree.createWithAi', 'Brainstorm it with AI')} — ${reason}`
+              : t('goals.tree.createWithAi', 'Brainstorm it with AI'),
+          )
+          .setIcon('bot')
+          .setDisabled(reason !== null)
+          .onClick(() => openCreateGoal(this.plugin, () => this.scheduleRefresh(), { withAi: true }))
+      })
+      const rect = button.getBoundingClientRect()
+      menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 }, button.doc)
+      event.preventDefault()
     })
   }
 

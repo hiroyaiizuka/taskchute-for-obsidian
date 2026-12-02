@@ -113,6 +113,8 @@ test("goal-tree", async ({ obsidian, recorder }) => {
     workspace.setActiveLeaf(leaf, { focus: true })
   })
   await recorder.click(page.locator(".goal-tree-view__create"))
+  // "Create goal ▾" (LEV-433): by yourself.
+  await recorder.click(page.locator(".menu .menu-item", { hasText: "自分で作る" }))
   const modal = page.locator(".modal.goal-form-modal")
   await expect(modal).toBeVisible()
   await modal.locator(".goal-form-name").pressSequentially("告知を出す", { delay: 60 })

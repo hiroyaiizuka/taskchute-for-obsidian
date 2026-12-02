@@ -201,6 +201,7 @@ export const en = {
   commands: {
     openGoalTree: "Open goals",
     createGoal: "Create goal",
+    createGoalWithAi: "Create goal by brainstorming with AI",
     changeGoalParent: "Change parent goal",
     openView: "Open TaskChute",
     openSettings: "TaskChute settings",
@@ -1168,12 +1169,35 @@ export const en = {
   },
   // LEV-420: one note per goal, nested by parent_goal.
   goals: {
+    // LEV-433: "Create goal ▾ → Brainstorm it with AI".
+    brainstorm: {
+      desktopOnly: "AI runs only in the desktop app",
+      aiOff: "Turn on AI tasks in the settings first",
+      proMessage: "Brainstorming a goal with AI needs TaskChute Plus Pro.",
+      taskName: "Refine goal - {name}",
+      failed: "Could not start brainstorming with AI.",
+      startFailed: 'Made the task "{name}". Start it from the task list.',
+      prompt: {
+        intro: 'Refine the goal "{name}" together with me, by talking it through.',
+        note: "Goal note: {path}",
+        stepsTitle: "How to proceed:",
+        step1: "1. First ask me about the purpose, the success line and the due date, one question at a time, in plain text rather than a multiple-choice menu (I want to answer freely).",
+        step2: '2. From my answers, propose a short "{purpose}" and "{successLine}".',
+        step3: '3. Once I say OK, write them under the "## {purpose}" and "## {successLine}" headings of the goal note. When a due date is decided, write it to the frontmatter key `{due}` as YYYY-MM-DD.',
+        step4: "4. Finally, list what you wrote to the note.",
+        rulesTitle: "Rules:",
+        rule1: "- The only file you may write is the goal note above. Do not create, change or delete any other file (reading is fine).",
+        rule2: "- In the goal note, change no frontmatter other than `{due}`, and do not delete the text of other sections.",
+      },
+    },
     tree: {
       title: "Goals",
       disabled: "Turn on the goal feature in the settings to see your goals.",
       empty: "No goals yet.",
       emptyHint: "Create a goal with the button above. Give it a parent goal to nest it, and link projects and tasks to it from their menus.",
       create: "Create goal",
+      createSelf: "Create it yourself",
+      createWithAi: "Brainstorm it with AI",
       addChild: 'Create a goal under "{name}"',
       dragHandle: "Drag to reorder, or onto a goal to move under it",
       moveFailed: "Could not move the goal.",
