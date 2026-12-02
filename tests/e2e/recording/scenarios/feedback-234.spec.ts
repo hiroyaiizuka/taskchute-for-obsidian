@@ -7,7 +7,7 @@ import { createNotes } from "../helpers"
 //
 //   settings-folder(-before)  ② – turn goals on and type in the goal folder.
 //       Before: no folder is filled in, and every keystroke adds a notice.
-//       After: TaskChute/Goal is filled in; a half-typed folder is an error
+//       After: TaskChute/Goals is filled in; a half-typed folder is an error
 //       under the row, and no notice appears.
 //   row-badges(-before)       ③④ – press the ⚡, then pick a goal by a new name.
 //       Before: the ⚡ does nothing, and the picker cannot make a goal.
@@ -99,14 +99,14 @@ test("settings-folder", async ({ obsidian, recorder }) => {
   await openTaskChute(page)
   await recorder.start(`直した後：${SETTINGS_OPENING.title}`, { sub: SETTINGS_OPENING.sub })
   await recorder.chapter("① 設定を開き、ゴール機能をオンにしてフォルダを打つ", {
-    sub: "オンにすると TaskChute/Goal が入る。ないフォルダは欄の下のエラーで、通知は出ず、保存もされない",
+    sub: "オンにすると TaskChute/Goals が入る。ないフォルダは欄の下のエラーで、通知は出ず、保存もされない",
   })
   const settings = await openSettings(page, recorder)
   await typeGoalFolder(page, settings, recorder)
   const folderRow = settings.locator(".setting-item", { hasText: "ゴールのフォルダ" })
   await expect(folderRow).toContainText("フォルダが見つかりません: Goals/講座")
   expect(await noticeCount(page, settings)).toBe(0)
-  expect(await goalFolderSetting(page)).toBe("TaskChute/Goal")
+  expect(await goalFolderSetting(page)).toBe("TaskChute/Goals")
   await recorder.pause(3000)
   await recorder.follow(page)
   await settings.close()

@@ -72,12 +72,10 @@ export const goalSection: SectionModule = {
 
 /**
  * Turning goals on with no folder chosen fills one in (beta.5 feedback ②):
- * "Goal" beside the task folder, i.e. TaskChute/Goal, made if it is not there.
+ * TaskChute/Goals (Goal where a beta already made it), made if it is not there.
  */
 async function useDefaultGoalFolder(ctx: SectionContext): Promise<void> {
-  const taskFolder = ctx.plugin.pathManager.getTaskFolderPath()
-  const slash = taskFolder.lastIndexOf("/")
-  const folder = slash >= 0 ? `${taskFolder.slice(0, slash)}/Goal` : "Goal"
+  const folder = ctx.plugin.pathManager.getGroupFolderPath?.("goal") ?? "TaskChute/Goals"
   try {
     await ctx.plugin.pathManager.ensureFolderExists(folder)
   } catch (error) {

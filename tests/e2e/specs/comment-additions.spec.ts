@@ -19,7 +19,7 @@ interface StoredComment {
 }
 
 function readComments(vaultDir: string, dateKey: string): StoredComment[] {
-  const file = path.join(vaultDir, "TaskChute", "Log", `${dateKey.slice(0, 7)}-state.json`)
+  const file = path.join(vaultDir, "TaskChute", "Logs", `${dateKey.slice(0, 7)}-state.json`)
   if (!fs.existsSync(file)) return []
   const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { days?: Record<string, { comments?: StoredComment[] }> }
   return (parsed.days?.[dateKey]?.comments ?? []).filter((c) => c.deletedAt === undefined)
