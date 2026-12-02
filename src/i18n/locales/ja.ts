@@ -653,6 +653,7 @@ export const ja = {
         noMatch: "その名前のものはありません",
         searchGoal: "ゴールを名前で探す",
         searchProject: "このゴールのプロジェクトを探す",
+        details: "中身を見る",
         searchRecipe: "レシピを名前で探す",
         noGoals: "まだゴールがありません",
         noProjects: "このゴールにつながるプロジェクトはありません",
