@@ -363,6 +363,7 @@ export type PathManagerLike = Pick<
   // implements both and createAiTaskManager checks for them at runtime.
   getAiLogsPath?: () => string
   getAiLogsMonthPath?: (yearMonth: string) => string
+  getAiProjectsPath?: () => string
 }
 
 export interface DayStateServiceAPI {

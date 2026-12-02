@@ -18,7 +18,10 @@ import {
 
 const PROJECTS = "Projects"
 const PROJECT_PATH = `${PROJECTS}/Site.md`
-const NOTE_PATH = `${PROJECTS}/Site AI instructions.md`
+// Saved in the project's AI room (2026-12-02), not beside the project.
+const ROOM = "TaskChute/AI/Projects/Site"
+const NOTE_PATH = `${ROOM}/AGENTS.md`
+const LINK = `ai_instructions: "[[${ROOM}/AGENTS]]"`
 const TASK_PATH = `${TASK_FOLDER}/Write the page.md`
 const INSTRUCTIONS = "Write in plain words. Never delete files."
 
@@ -104,12 +107,12 @@ test("instructions written for a project open the first prompt of its AI tasks",
   await modal.getByRole("button", { name: "Save" }).click()
   await expect(modal).toHaveCount(0)
 
-  // Saved in the instructions note beside the project, which is not a card.
+  // Saved in the project's AI room: AGENTS.md, a CLAUDE.md that points at it, and sources/.
   await expect.poll(() => fs.existsSync(path.join(vaultDir, NOTE_PATH))).toBe(true)
-  const note = fs.readFileSync(path.join(vaultDir, NOTE_PATH), "utf8")
-  expect(note).toContain("taskchute_kind: project-instructions")
-  expect(note).toContain(INSTRUCTIONS)
-  expect(fs.readFileSync(path.join(vaultDir, PROJECT_PATH), "utf8")).toContain("ai_instructions: \"[[Site AI instructions]]\"")
+  expect(fs.readFileSync(path.join(vaultDir, NOTE_PATH), "utf8")).toBe(`${INSTRUCTIONS}\n`)
+  expect(fs.readFileSync(path.join(vaultDir, ROOM, "CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n")
+  expect(fs.statSync(path.join(vaultDir, ROOM, "sources")).isDirectory()).toBe(true)
+  await expect.poll(() => fs.readFileSync(path.join(vaultDir, PROJECT_PATH), "utf8")).toContain(LINK)
   await expect(page.locator(".project-board-card")).toHaveCount(1)
   await expect(card.locator(".project-board-card__instructions.has-instructions")).toBeVisible()
 
@@ -192,7 +195,7 @@ test("a project note's command and menu open its instructions, whatever the boar
   expect(fs.readFileSync(path.join(vaultDir, NOTE_PATH), "utf8")).toContain(INSTRUCTIONS)
   await expect
     .poll(() => fs.readFileSync(path.join(vaultDir, PROJECT_PATH), "utf8"))
-    .toContain('ai_instructions: "[[Site AI instructions]]"')
+    .toContain(LINK)
 
   // The note's "…" menu has the same item.
   await page.locator(".workspace-leaf.mod-active .view-action[aria-label='More options']").click()
@@ -200,11 +203,7 @@ test("a project note's command and menu open its instructions, whatever the boar
   await expect(modal.locator(".project-instructions-input")).toHaveValue(INSTRUCTIONS)
   await modal.getByRole("button", { name: "Cancel" }).click()
 
-  // From the instructions note itself, it edits the project it belongs to.
-  await page.waitForFunction((p) => {
-    const app = window.app as unknown as { metadataCache: { getCache(path: string): { frontmatter?: Record<string, unknown> } | null } }
-    return app.metadataCache.getCache(p)?.frontmatter?.taskchute_kind === "project-instructions"
-  }, NOTE_PATH)
+  // From the room's AGENTS.md, it edits the project whose instructions it holds.
   expect(await offered(NOTE_PATH)).toBe(true)
   await page.evaluate((id) => window.app.commands.executeCommandById(id), commandId)
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Site"')
@@ -212,8 +211,52 @@ test("a project note's command and menu open its instructions, whatever the boar
   await modal.getByRole("button", { name: "Cancel" }).click()
 })
 
+// Instructions written before the AI rooms ("<name> の指示" beside the
+// project) move into the room the next time the plugin loads.
+test("an old instructions note moves into the project's AI room", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await page.evaluate(
+    async ([id, folder]) => {
+      const plugin = window.app.plugins.plugins[id] as {
+        settings: Record<string, unknown>
+        saveSettings(): Promise<void>
+      }
+      plugin.settings.projectsFolder = folder
+      await plugin.saveSettings()
+    },
+    [PLUGIN_ID, PROJECTS] as const,
+  )
+  const OLD = `${PROJECTS}/Site AI instructions.md`
+  await createNote(page, PROJECT_PATH, ["---", "status: todo", 'ai_instructions: "[[Site AI instructions]]"', "---", ""])
+  await createNote(page, OLD, [
+    "---",
+    "taskchute_kind: project-instructions",
+    'project: "[[Site]]"',
+    "---",
+    "",
+    INSTRUCTIONS,
+    "",
+  ])
+
+  await page.evaluate(async (id) => {
+    const plugins = window.app.plugins as unknown as {
+      disablePlugin(id: string): Promise<void>
+      enablePlugin(id: string): Promise<void>
+    }
+    await plugins.disablePlugin(id)
+    await plugins.enablePlugin(id)
+  }, PLUGIN_ID)
+
+  await expect.poll(() => fs.existsSync(path.join(vaultDir, NOTE_PATH)), { timeout: 15_000 }).toBe(true)
+  expect(fs.readFileSync(path.join(vaultDir, NOTE_PATH), "utf8")).toBe(`${INSTRUCTIONS}\n`)
+  expect(fs.readFileSync(path.join(vaultDir, ROOM, "CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n")
+  await expect.poll(() => fs.readFileSync(path.join(vaultDir, PROJECT_PATH), "utf8")).toContain(LINK)
+  await expect.poll(() => fs.existsSync(path.join(vaultDir, OLD))).toBe(false)
+  await expect(page.locator(".notice", { hasText: "Moved the AI instructions of 1 project(s)" })).toBeVisible()
+})
+
 // 2026-12-03: the edit dialog changes the project's name as well as its AI
-// instructions. Links from tasks and the instructions note follow the new name.
+// instructions. Links from tasks and the AI room follow the new name.
 test("the edit dialog renames the project along with its instructions", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   await page.evaluate(
@@ -256,9 +299,9 @@ test("the edit dialog renames the project along with its instructions", async ({
   await expect.poll(() => fs.existsSync(path.join(vaultDir, renamed))).toBe(true)
   expect(fs.existsSync(path.join(vaultDir, PROJECT_PATH))).toBe(false)
   await expect.poll(() => fs.readFileSync(path.join(vaultDir, TASK_PATH), "utf8")).toContain('project: "[[Landing page]]"')
-  const note = `${PROJECTS}/Landing page AI instructions.md`
-  await expect.poll(() => fs.existsSync(path.join(vaultDir, note))).toBe(true)
-  expect(fs.readFileSync(path.join(vaultDir, note), "utf8")).toContain(INSTRUCTIONS)
+  const room = "TaskChute/AI/Projects/Landing page"
+  await expect.poll(() => fs.existsSync(path.join(vaultDir, room, "AGENTS.md"))).toBe(true)
+  expect(fs.readFileSync(path.join(vaultDir, room, "AGENTS.md"), "utf8")).toBe(`${INSTRUCTIONS}\n`)
   await expect(page.locator(".project-board-card", { hasText: "Landing page" })).toBeVisible()
 
   // Reopened, the dialog shows the new name and the instructions.

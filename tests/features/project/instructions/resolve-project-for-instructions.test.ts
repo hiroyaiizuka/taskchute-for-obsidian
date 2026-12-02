@@ -46,6 +46,26 @@ describe('resolveProjectForInstructions', () => {
     expect(resolveProjectForInstructions(plugin, note)).toBe(project)
   })
 
+  it('returns the project whose link points at an AI room’s AGENTS.md', () => {
+    const project = makeFile('Projects/Site.md')
+    const agents = makeFile('TaskChute/AI/Projects/Site/AGENTS.md')
+    const folder = { path: 'Projects', children: [project] }
+    const plugin = {
+      app: {
+        vault: { getAbstractFileByPath: (path: string) => (path === 'Projects' ? folder : null) },
+        metadataCache: {
+          getFileCache: (file: TFile) =>
+            file === project ? { frontmatter: { ai_instructions: '[[TaskChute/AI/Projects/Site/AGENTS]]' } } : {},
+          getFirstLinkpathDest: (linkpath: string) =>
+            linkpath === 'TaskChute/AI/Projects/Site/AGENTS' ? agents : null,
+        },
+      },
+      pathManager: { getProjectFolderPath: () => 'Projects', getAiProjectsPath: () => 'TaskChute/AI/Projects' },
+    } as unknown as Parameters<typeof resolveProjectForInstructions>[0]
+    expect(resolveProjectForInstructions(plugin, agents)).toBe(project)
+    expect(resolveProjectForInstructions(plugin, makeFile('TaskChute/AI/Projects/Other/AGENTS.md'))).toBeNull()
+  })
+
   it('returns null for an instructions note whose project is gone', () => {
     const { plugin, orphan } = setup('Projects')
     expect(resolveProjectForInstructions(plugin, orphan)).toBeNull()

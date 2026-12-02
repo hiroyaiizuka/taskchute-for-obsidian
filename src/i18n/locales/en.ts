@@ -1250,7 +1250,7 @@ export const en = {
   projectInstructions: {
     noteSuffix: " AI instructions",
     heading: "AI instructions",
-    description: "Handed to this project's AI at the start of every run. Saved in the instructions note, which you can also edit directly.",
+    description: "Handed to this project's AI at the start of every run. Saved in the project's AI room (TaskChute/AI/Projects/<name>/AGENTS.md), which you can also edit directly.",
     placeholder: "Example: reply in plain words and ask before deleting files.",
     editTitle: 'Edit "{name}"',
     save: "Save",
@@ -1262,6 +1262,8 @@ export const en = {
     editMenuWithGoal: "Edit goal and AI instructions",
     editMenu: "Edit AI instructions",
     editCommand: "Edit project AI instructions",
+    migrated: "Moved the AI instructions of {count} project(s) into their AI rooms (AGENTS.md).",
+    migrateFailed: "Could not move the AI instructions of {names} into an AI room. The old instructions notes still work; saving the instructions from the project's edit dialog moves them.",
     cardHas: "AI instructions set. Click to edit",
     cardNone: "Add AI instructions",
   },
