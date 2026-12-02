@@ -10534,3 +10534,19 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 .is-phone .ai-task-link-row__label {
   display: none;
 }
+
+/* LEV-433: "Create goal ▾" opens a menu (by yourself / with AI). */
+.goal-tree-view__create {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
+.goal-tree-view__create-caret {
+  display: inline-flex;
+}
+
+.goal-tree-view__create-caret svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}

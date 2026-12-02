@@ -199,6 +199,7 @@ export const ja = {
   commands: {
     openGoalTree: "ゴールを開く",
     createGoal: "ゴールを作る",
+    createGoalWithAi: "AI と壁打ちしてゴールを作る",
     changeGoalParent: "親ゴールを変える",
     openView: "TaskChuteを開く",
     openSettings: "TaskChute設定",
@@ -1164,12 +1165,35 @@ export const ja = {
   },
   // LEV-420: 1 ゴール 1 ノート。parent_goal で親子になる。
   goals: {
+    // LEV-433: "Create goal ▾ → Brainstorm it with AI".
+    brainstorm: {
+      desktopOnly: "AI はデスクトップ版でだけ動きます",
+      aiOff: "設定で AI タスクをオンにしてください",
+      proMessage: "AI と壁打ちしてゴールを作るには、TaskChute Plus Pro が必要です。",
+      taskName: "ゴールを練る：{name}",
+      failed: "AI との壁打ちを始められませんでした。",
+      startFailed: "タスク「{name}」を作りました。タスク一覧から開始してください。",
+      prompt: {
+        intro: "ゴール「{name}」を、わたしと話しながら練ってください。",
+        note: "ゴールのノート: {path}",
+        stepsTitle: "進め方:",
+        step1: "1. まず、目的・達成ライン・期限について、1 つずつ質問する。選択肢の画面は使わず、ふつうの文章で聞く（答えは自由に書きたい）。",
+        step2: "2. 答えをもとに、「{purpose}」と「{successLine}」の案を短く出す。",
+        step3: "3. わたしが OK を出したら、ゴールのノートの「## {purpose}」「## {successLine}」の節に書く。期限が決まったら、frontmatter の `{due}` に YYYY-MM-DD で書く。",
+        step4: "4. 最後に、ノートに書いたことを一覧で伝える。",
+        rulesTitle: "守ること:",
+        rule1: "- 書いてよいファイルは、上のゴールのノートだけ。ほかのファイルは作らない・直さない・消さない（読むのはよい）。",
+        rule2: "- ゴールのノートの frontmatter は `{due}` 以外を変えない。ほかの節の本文は消さない。",
+      },
+    },
     tree: {
       title: "ゴール",
       disabled: "ゴールを見るには、設定でゴール機能をオンにしてください。",
       empty: "ゴールはまだありません。",
       emptyHint: "上のボタンでゴールを作れます。親ゴールを選ぶと入れ子になり、プロジェクトとタスクはそれぞれのメニューからゴールにつなげます。",
       create: "ゴールを作る",
+      createSelf: "自分で作る",
+      createWithAi: "AI と壁打ちして作る",
       addChild: "「{name}」の下にゴールを作る",
       dragHandle: "ドラッグで並べかえ。ゴールの上に落とすと、その下に入る",
       moveFailed: "ゴールを動かせませんでした。",

@@ -17,6 +17,7 @@ const COMMAND_IDS = [
   "edit-project-ai-instructions",
   // LEV-420: registered always, offered only while goals are turned on.
   "create-goal",
+  "create-goal-with-ai",
   "change-goal-parent",
   // LEV-426
   "open-goal-tree",
