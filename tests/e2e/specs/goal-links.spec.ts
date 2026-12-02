@@ -225,13 +225,15 @@ test("a new AI task picks its goal, then one of that goal's projects, from rows 
   const candidate = dropdown.locator(".ai-task-link-suggest__item", { hasText: "Get students" })
   await expect(dropdown.locator(".ai-task-link-suggest__item")).toHaveCount(1)
   await expect(candidate.locator(".ai-task-link-suggest__context")).toHaveText("Launch the course ›")
+  // Still lined up with the row after the list changed.
+  const narrowed = await dropdown.boundingBox()
+  expect(Math.abs((narrowed?.width ?? 0) - (box?.width ?? -99))).toBeLessThanOrEqual(2)
+  expect(Math.abs((narrowed?.x ?? 0) - (box?.x ?? -99))).toBeLessThanOrEqual(2)
   await candidate.click()
   await expect(dropdown).toHaveCount(0)
   await expect(goalInput).toHaveValue("Get students")
-  // What it holds is folded under the row.
-  const details = modal.locator(".ai-task-link--goal .ai-task-link-row__details")
-  await details.locator("summary").click()
-  await expect(details).toContainText("Launch the course › Get students")
+  // Only what picking needs: no status, due date or contents next to it.
+  await expect(modal.locator(".ai-task-link-row__details")).toHaveCount(0)
 
   // × empties the box; leaving it empty unpicks the goal.
   await goalRow.locator(".ai-task-link-row__clear").click()

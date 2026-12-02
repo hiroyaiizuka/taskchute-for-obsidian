@@ -9,10 +9,8 @@ import { createNotes, writeSwitchableFakeClaude } from "../helpers"
 //   plan-c-links-before – the build before: + opens a human task, the goal is
 //     a tree with a "selected" line, the recipe a dropdown with a notice.
 //   plan-c-links        – a row each, a search box with Obsidian's own dropdown
-//     (no second modal): type to narrow or pick from the list, × empties it,
-//     and what the picked one holds is folded under the row. Before: a row
-//     opened a search window that showed
-//     what the hovered candidate holds; the project row follows the goal.
+//     (no second modal): type to narrow or pick from the list, × empties it.
+//     Only names (and a goal's parents) are shown; no status or contents.
 //
 // The AI CLI is the recording's fake; nothing runs on camera.
 
@@ -170,16 +168,17 @@ test("plan-c-links", async ({ obsidian, recorder }, testInfo) => {
   await recorder.hover(goalRow)
   await recorder.pause(1500)
 
-  await recorder.chapter("② 「🎯 ゴール」の欄を押すと、ゴールが下にずらっと並ぶ", {
-    sub: "Obsidian の標準のドロップダウン。モーダルは重ならない。候補には上のゴールと、状態・期限が出る",
+  await recorder.chapter("② 「🎯 ゴール」の欄を押すと、ゴールが下に並ぶ", {
+    sub: "Obsidian 標準のドロップダウン。モーダルは重ならない。出るのは名前と、上のゴールだけ",
   })
   const goalInput = goalRow.locator(".ai-task-link-row__input")
   await recorder.click(goalInput)
   const dropdown = page.locator(".suggestion-container")
   await expect(dropdown.locator(".ai-task-link-suggest__item")).toHaveCount(4)
+  await expect(dropdown).not.toContainText("進行中")
   await recorder.pause(2500)
 
-  await recorder.chapter("③ 入力すると絞り込まれる。選ぶと、中身は下の「中身を見る」に入る", {
+  await recorder.chapter("③ 入力すると絞り込まれる。選ぶと欄に入る", {
     sub: "「LP公開」のように、とびとびに打っても見つかる",
   })
   await goalInput.pressSequentially("LP公開", { delay: 150 })
@@ -188,10 +187,7 @@ test("plan-c-links", async ({ obsidian, recorder }, testInfo) => {
   await recorder.pause(1500)
   await recorder.click(lp)
   await expect(goalInput).toHaveValue(LP)
-  const goalDetails = modal.locator(".ai-task-link--goal .ai-task-link-row__details")
-  await recorder.click(goalDetails.locator("summary"))
-  await expect(goalDetails).toContainText("LP を公開し、申し込みボタンが動く")
-  await recorder.pause(2500)
+  await recorder.pause(1500)
 
   await recorder.chapter("④ 「×」で空にして、選び直せる", { sub: "空にすると、ゴールは外れる。プロジェクトの行も消える" })
   await recorder.click(goalRow.locator(".ai-task-link-row__clear"))
@@ -212,15 +208,13 @@ test("plan-c-links", async ({ obsidian, recorder }, testInfo) => {
   await recorder.pause(1500)
   await recorder.click(dropdown.locator(".ai-task-link-suggest__item").first())
 
-  await recorder.chapter("⑥ 「📋 レシピ」も同じ選び方", { sub: "中身を見ると、完了基準・手順・品質基準が出る" })
+  await recorder.chapter("⑥ 「📋 レシピ」も同じ選び方", { sub: "名前だけが並ぶ" })
   const recipeInput = modal.locator(".ai-task-link-row--recipe .ai-task-link-row__input")
   await recorder.click(recipeInput)
-  await recorder.pause(1000)
+  await recorder.pause(1500)
   await recorder.click(dropdown.locator(".ai-task-link-suggest__item", { hasText: "LP の文章を書く" }))
-  const recipeDetails = modal.locator(".ai-task-link--recipe .ai-task-link-row__details")
-  await recorder.click(recipeDetails.locator("summary"))
-  await expect(recipeDetails).toContainText("見出し・本文・申し込みボタンの文言がそろっている")
-  await recorder.pause(2500)
+  await expect(recipeInput).toHaveValue("LP の文章を書く")
+  await recorder.pause(1500)
 
   await recorder.chapter("⑦ 保存する", { sub: "タスクはプロジェクト「LP 制作」に入り、ゴールはそこから受け継ぐ（🎯）" })
   await recorder.click(modal.getByRole("button", { name: "保存" }))
