@@ -1,6 +1,7 @@
 import type { Command, Plugin } from "obsidian"
 import { TFile } from "obsidian"
 import type { PathService } from "../services/PathService"
+import type { FolderNameChoices } from "../services/folderNames"
 import type { AiTaskManager } from "../features/ai-task/services/AiTaskManager"
 import type { LicenseManager } from "../features/license/services/LicenseManager"
 
@@ -28,6 +29,8 @@ export interface TaskChuteSettings {
   goalFeatureEnabled?: boolean
   /** Folder holding the goal notes; can be unset. */
   goalsFolder?: string | null
+  /** LEV-458: which spelling (Task / Tasks, …) this vault uses, once decided. */
+  folderNames?: FolderNameChoices
 
   // Legacy (kept for migration/compat; UI should not expose)
   taskFolderPath?: string
@@ -355,6 +358,7 @@ export type PathManagerLike = Pick<
   | "validatePath"
 > & {
   getRecipeFolderPath?: () => string
+  getGroupFolderPath?: PathService["getGroupFolderPath"]
   // Optional so lightweight test stubs keep compiling; the real PathService
   // implements both and createAiTaskManager checks for them at runtime.
   getAiLogsPath?: () => string

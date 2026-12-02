@@ -28,6 +28,11 @@ export interface LaunchOptions {
    * which a terminal-started test run would otherwise never see.
    */
   processPath?: string
+  /**
+   * Files put into the vault before Obsidian opens it, e.g. an older vault's
+   * folders: vault-relative path → content, or null for an empty folder.
+   */
+  seedVault?: Record<string, string | null>
 }
 
 export interface ObsidianSession {
@@ -59,6 +64,18 @@ function freePort(): Promise<number> {
       server.close(() => resolve(port))
     })
   })
+}
+
+function seedVaultFiles(vaultDir: string, files: Record<string, string | null>): void {
+  for (const [relative, content] of Object.entries(files)) {
+    const target = path.join(vaultDir, relative)
+    if (content === null) {
+      fs.mkdirSync(target, { recursive: true })
+      continue
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, content)
+  }
 }
 
 function prepareDirectories(workDir: string, appAsar: string): { configDir: string; vaultDir: string } {
@@ -218,6 +235,7 @@ function windowWasClosed(error: unknown): boolean {
 
 async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
   const { configDir, vaultDir } = prepareDirectories(options.workDir, options.appAsar)
+  seedVaultFiles(vaultDir, options.seedVault ?? {})
   if (options.home) linkUserFonts(options.home)
   const port = await freePort()
 

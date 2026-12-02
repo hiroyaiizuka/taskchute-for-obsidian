@@ -33,12 +33,14 @@ export const projectCandidateSection: SectionModule = {
           ),
           desc: t(
             "settings.projectCandidates.folderDesc",
-            "Folder where project notes will be saved.",
+            "Folder where project notes will be saved. Left empty, they go to a projects folder inside TaskChute.",
           ),
           control: {
             type: "folder",
             key: "projectsFolder",
             defaultValue: "",
+            // Left empty, projects go to TaskChute/Projects (LEV-458).
+            placeholder: ctx.plugin.pathManager?.getProjectFolderPath?.() ?? undefined,
             validate: (value) => validateExistingVaultPath(ctx, value, "folder"),
           },
         },

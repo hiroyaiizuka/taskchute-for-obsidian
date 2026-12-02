@@ -65,10 +65,10 @@ test("turning goals on fills in a folder, and a half-typed folder is an error un
 
   await expect.poll(() => onRow<boolean>(page, "Enable goal feature", { kind: "exists" })).toBe(true)
   await onRow(page, "Enable goal feature", { kind: "toggle" })
-  await expect.poll(() => settings(page)).toEqual({ enabled: true, folder: "TaskChute/Goal" })
-  expect(fs.statSync(path.join(vaultDir, "TaskChute", "Goal")).isDirectory()).toBe(true)
+  await expect.poll(() => settings(page)).toEqual({ enabled: true, folder: "TaskChute/Goals" })
+  expect(fs.statSync(path.join(vaultDir, "TaskChute", "Goals")).isDirectory()).toBe(true)
   await expect.poll(() => onRow<string>(page, "Goal files location", { kind: "value" })).toBe(
-    "TaskChute/Goal",
+    "TaskChute/Goals",
   )
 
   // Typing a folder that is not there, one character at a time.
@@ -79,10 +79,10 @@ test("turning goals on fills in a folder, and a half-typed folder is an error un
     "Folder was not found: TaskChute/Go",
   )
   await expect(notices(page)).toHaveCount(0)
-  expect((await settings(page)).folder).toBe("TaskChute/Goal")
+  expect((await settings(page)).folder).toBe("TaskChute/Goals")
 
   // A folder that is there is saved.
-  await onRow(page, "Goal files location", { kind: "type", value: "TaskChute/Task" })
-  await expect.poll(async () => (await settings(page)).folder).toBe("TaskChute/Task")
+  await onRow(page, "Goal files location", { kind: "type", value: "TaskChute/Tasks" })
+  await expect.poll(async () => (await settings(page)).folder).toBe("TaskChute/Tasks")
   await expect(notices(page)).toHaveCount(0)
 })

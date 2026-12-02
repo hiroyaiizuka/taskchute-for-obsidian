@@ -13,7 +13,7 @@ import { TASK_FOLDER, openTaskChute, todayKey } from "../helpers/aiTask"
 // it. The day state and the execution log share that interval, so later
 // writes of either within it make no new set.
 
-const logDir = (vaultDir: string) => path.join(vaultDir, "TaskChute", "Log")
+const logDir = (vaultDir: string) => path.join(vaultDir, "TaskChute", "Logs")
 
 function backupFiles(vaultDir: string, monthKey: string): string[] {
   const dir = path.join(logDir(vaultDir), "backups", monthKey)

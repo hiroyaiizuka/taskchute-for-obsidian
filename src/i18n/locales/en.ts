@@ -170,7 +170,7 @@ export const en = {
       titlePrefixName: "File name prefix",
       titlePrefixDesc: "Applied to project titles when creating new notes.",
       folderName: "Project files location",
-      folderDesc: "Folder where project notes will be saved.",
+      folderDesc: "Folder where project notes will be saved. Left empty, they go to a projects folder inside TaskChute.",
       templateName: "Template file",
       templateDesc: "Optional Markdown template applied when creating new projects.",
       viewName: "Project view",
