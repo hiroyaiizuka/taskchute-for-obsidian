@@ -491,6 +491,7 @@ export class TaskChuteView
         }),
       ),
       recipeService: this.recipeService,
+      getAiTaskBoardView: () => this.getAiTaskBoardView(),
       taskReuseService: this.taskReuseService,
       hasInstanceForPathToday: (path) => this.hasInstanceForPathToday(path),
       duplicateInstanceForPath: (path, options) =>
