@@ -1250,7 +1250,7 @@ export const en = {
   projectInstructions: {
     noteSuffix: " AI instructions",
     heading: "AI instructions",
-    description: "Handed to this project's AI at the start of every run. Saved in the project's AI room (TaskChute/AI/Projects/<name>/AGENTS.md), which you can also edit directly.",
+    description: "Handed to this project's AI at the start of every run.",
     placeholder: "Example: reply in plain words and ask before deleting files.",
     editTitle: 'Edit "{name}"',
     save: "Save",
