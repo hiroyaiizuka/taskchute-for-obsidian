@@ -659,6 +659,7 @@ export const en = {
         noMatch: "Nothing by that name",
         searchGoal: "Find a goal by name",
         searchProject: "Find a project of this goal",
+        details: "Details",
         searchRecipe: "Find a recipe by name",
         noGoals: "No goals yet",
         noProjects: "No project is linked to this goal",

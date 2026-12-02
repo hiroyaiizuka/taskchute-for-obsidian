@@ -1147,6 +1147,8 @@ export default class TaskCreationController {
         unsetText: this.host.tv("addTask.links.unset", "Not set"),
         clearLabel: this.host.tv("addTask.links.clear", "Remove"),
         noMatchText: this.host.tv("addTask.links.noMatch", "Nothing by that name"),
+        detailsLabel: this.host.tv("addTask.links.details", "Details"),
+        app: this.host.app,
         kind,
       })
       if (goals) {

@@ -199,39 +199,47 @@ test("a new AI task picks its goal, then one of that goal's projects, from rows 
   const goalRow = modal.locator(".ai-task-link-row--goal")
   const projectRow = modal.locator(".ai-task-link-row--project")
   await expect(goalRow).toContainText("Goal")
-  await expect(goalRow.locator(".ai-task-link-row__name")).toHaveText("Not set")
+  const goalInput = goalRow.locator(".ai-task-link-row__input")
+  await expect(goalInput).toHaveValue("")
   await expect(projectRow).toBeHidden()
 
-  // The row opens a search right under it, inside this dialog — no second modal.
-  await goalRow.click()
-  const search = modal.locator(".ai-task-link-search")
-  await expect(search).toBeVisible()
+  // Focusing the box lists every goal in Obsidian's dropdown — no second modal.
+  await goalInput.click()
+  const dropdown = page.locator(".suggestion-container")
+  await expect(dropdown).toBeVisible()
+  await expect(dropdown.locator(".ai-task-link-suggest__item")).toHaveCount(2)
   await expect(page.locator(".modal")).toHaveCount(1)
-  // Escape closes only the search; pressing the row again opens it again.
+  // Escape closes only the dropdown.
   await page.keyboard.press("Escape")
-  await expect(search).toHaveCount(0)
+  await expect(dropdown).toHaveCount(0)
   await expect(modal).toBeVisible()
-  await goalRow.click()
-  await expect(search).toBeVisible()
-  // Hovering a candidate shows what it holds.
-  await search.locator(".ai-task-link-search__input").fill("students")
-  const candidate = search.locator(".ai-task-link-search__item", { hasText: "Get students" })
-  await expect(candidate.locator(".ai-task-link-search__context")).toHaveText("Launch the course ›")
-  await candidate.hover()
-  await expect(search.locator(".ai-task-link-search__preview")).toContainText("Status")
-  await expect(search.locator(".ai-task-link-search__preview")).toContainText("Launch the course › Get students")
+
+  // Typing narrows; a candidate shows its parents and its state.
+  await goalInput.fill("students")
+  const candidate = dropdown.locator(".ai-task-link-suggest__item", { hasText: "Get students" })
+  await expect(dropdown.locator(".ai-task-link-suggest__item")).toHaveCount(1)
+  await expect(candidate.locator(".ai-task-link-suggest__context")).toHaveText("Launch the course ›")
   await candidate.click()
-  await expect(search).toHaveCount(0)
-  await expect(goalRow.locator(".ai-task-link-row__name")).toHaveText("Get students")
+  await expect(dropdown).toHaveCount(0)
+  await expect(goalInput).toHaveValue("Get students")
+  // What it holds is folded under the row.
+  const details = modal.locator(".ai-task-link--goal .ai-task-link-row__details")
+  await details.locator("summary").click()
+  await expect(details).toContainText("Launch the course › Get students")
+
+  // × empties the box; leaving it empty unpicks the goal.
+  await goalRow.locator(".ai-task-link-row__clear").click()
+  await expect(goalInput).toHaveValue("")
+  await expect(projectRow).toBeHidden()
+  await goalInput.fill("students")
+  await dropdown.locator(".ai-task-link-suggest__item", { hasText: "Get students" }).click()
 
   // Only this goal's projects are offered.
   await expect(projectRow).toBeVisible()
-  await projectRow.click()
-  await expect(search.locator(".ai-task-link-search__item")).toHaveText(["📁 Ad campaign"])
-  await search.locator(".ai-task-link-search__item", { hasText: "Ad campaign" }).hover()
-  await expect(search.locator(".ai-task-link-search__preview")).toContainText("AI instructions")
-  await search.locator(".ai-task-link-search__item", { hasText: "Ad campaign" }).click()
-  await expect(projectRow.locator(".ai-task-link-row__name")).toHaveText("Ad campaign")
+  await projectRow.locator(".ai-task-link-row__input").click()
+  await expect(dropdown.locator(".ai-task-link-suggest__name")).toHaveText(["📁 Ad campaign"])
+  await dropdown.locator(".ai-task-link-suggest__item", { hasText: "Ad campaign" }).click()
+  await expect(projectRow.locator(".ai-task-link-row__input")).toHaveValue("Ad campaign")
 
   await modal.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit())
   await expect(modal).toHaveCount(0)
@@ -253,21 +261,23 @@ test("a goal alone is written to the task, and changing the goal clears the proj
   const modal = page.locator(".modal-container").filter({ has: page.locator("form") })
   await modal.locator("input").first().fill("Plan the course")
   await modal.locator('.task-type-option[data-task-type="ai"]').click()
-  const search = page.locator(".ai-task-link-search")
+  const dropdown = page.locator(".suggestion-container")
   const pick = async (row: string, name: string) => {
-    await modal.locator(`.ai-task-link-row--${row}`).click()
+    const input = modal.locator(`.ai-task-link-row--${row} .ai-task-link-row__input`)
+    await input.click()
+    await input.fill("")
     // By the name itself: a child's context also holds its parent's name.
-    await search
-      .locator(".ai-task-link-search__item")
-      .filter({ has: page.locator(".ai-task-link-search__name", { hasText: new RegExp(`^\\S+ ${name}$`) }) })
+    await dropdown
+      .locator(".ai-task-link-suggest__item")
+      .filter({ has: page.locator(".ai-task-link-suggest__name", { hasText: new RegExp(`^\\S+ ${name}$`) }) })
       .click()
-    await expect(search).toHaveCount(0)
+    await expect(dropdown).toHaveCount(0)
   }
   await pick("goal", "Get students")
   await pick("project", "Ad campaign")
   // A goal higher up: its projects include those under it, and the project picked before is cleared.
   await pick("goal", "Launch the course")
-  await expect(modal.locator(".ai-task-link-row--project .ai-task-link-row__name")).toHaveText("Not set")
+  await expect(modal.locator(".ai-task-link-row--project .ai-task-link-row__input")).toHaveValue("")
   await modal.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit())
   await expect(modal).toHaveCount(0)
 

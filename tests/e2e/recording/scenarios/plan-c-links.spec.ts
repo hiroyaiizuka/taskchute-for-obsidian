@@ -8,8 +8,10 @@ import { createNotes, writeSwitchableFakeClaude } from "../helpers"
 //
 //   plan-c-links-before – the build before: + opens a human task, the goal is
 //     a tree with a "selected" line, the recipe a dropdown with a notice.
-//   plan-c-links        – a row each; a row opens a search right under it (in
-//     the same dialog, no second modal) that shows
+//   plan-c-links        – a row each, a search box with Obsidian's own dropdown
+//     (no second modal): type to narrow or pick from the list, × empties it,
+//     and what the picked one holds is folded under the row. Before: a row
+//     opened a search window that showed
 //     what the hovered candidate holds; the project row follows the goal.
 //
 // The AI CLI is the recording's fake; nothing runs on camera.
@@ -168,42 +170,59 @@ test("plan-c-links", async ({ obsidian, recorder }, testInfo) => {
   await recorder.hover(goalRow)
   await recorder.pause(1500)
 
-  await recorder.chapter("② 「🎯 ゴール」を押し、名前で探して選ぶ", {
-    sub: "候補にマウスを載せると、右に達成ライン・期限・状態・道筋が出る",
+  await recorder.chapter("② 「🎯 ゴール」の欄を押すと、ゴールが下にずらっと並ぶ", {
+    sub: "Obsidian の標準のドロップダウン。モーダルは重ならない。候補には上のゴールと、状態・期限が出る",
   })
-  await recorder.click(goalRow)
-  const search = page.locator(".ai-task-link-search")
-  await expect(search).toBeVisible()
-  await search.locator(".ai-task-link-search__input").pressSequentially("LP", { delay: 120 })
-  const lp = search.locator(".ai-task-link-search__item", { hasText: LP })
-  await recorder.hover(lp)
-  await expect(search.locator(".ai-task-link-search__preview")).toContainText("LP を公開し、申し込みボタンが動く")
+  const goalInput = goalRow.locator(".ai-task-link-row__input")
+  await recorder.click(goalInput)
+  const dropdown = page.locator(".suggestion-container")
+  await expect(dropdown.locator(".ai-task-link-suggest__item")).toHaveCount(4)
   await recorder.pause(2500)
-  await recorder.click(lp)
-  await expect(goalRow.locator(".ai-task-link-row__name")).toHaveText(LP)
 
-  await recorder.chapter("③ 「📁 プロジェクト」が出る。押すと、このゴールのプロジェクトだけが並ぶ", {
+  await recorder.chapter("③ 入力すると絞り込まれる。選ぶと、中身は下の「中身を見る」に入る", {
+    sub: "「LP公開」のように、とびとびに打っても見つかる",
+  })
+  await goalInput.pressSequentially("LP公開", { delay: 150 })
+  const lp = dropdown.locator(".ai-task-link-suggest__item", { hasText: LP })
+  await expect(dropdown.locator(".ai-task-link-suggest__item")).toHaveCount(1)
+  await recorder.pause(1500)
+  await recorder.click(lp)
+  await expect(goalInput).toHaveValue(LP)
+  const goalDetails = modal.locator(".ai-task-link--goal .ai-task-link-row__details")
+  await recorder.click(goalDetails.locator("summary"))
+  await expect(goalDetails).toContainText("LP を公開し、申し込みボタンが動く")
+  await recorder.pause(2500)
+
+  await recorder.chapter("④ 「×」で空にして、選び直せる", { sub: "空にすると、ゴールは外れる。プロジェクトの行も消える" })
+  await recorder.click(goalRow.locator(".ai-task-link-row__clear"))
+  await expect(goalInput).toHaveValue("")
+  await expect(modal.locator(".ai-task-link-row--project")).toBeHidden()
+  await recorder.pause(1500)
+  await goalInput.pressSequentially("LP", { delay: 150 })
+  await recorder.click(dropdown.locator(".ai-task-link-suggest__item", { hasText: LP }))
+  await expect(goalInput).toHaveValue(LP)
+
+  await recorder.chapter("⑤ 「📁 プロジェクト」が出る。このゴールのプロジェクトだけが並ぶ", {
     sub: "選ばなくてもよい。選ぶと、ゴールはプロジェクトから受け継ぐ",
   })
-  const projectRow = modal.locator(".ai-task-link-row--project")
-  await expect(projectRow).toBeVisible()
-  await recorder.click(projectRow)
-  await expect(search.locator(".ai-task-link-search__item")).toHaveText(["📁 LP 制作"])
-  await recorder.hover(search.locator(".ai-task-link-search__item").first())
-  await recorder.pause(2000)
-  await recorder.click(search.locator(".ai-task-link-search__item").first())
-
-  await recorder.chapter("④ 「📋 レシピ」も同じ選び方", { sub: "右に完了基準・手順・品質基準が出る。注意書きと「内容を確認」はなくした" })
-  const recipeRow = modal.locator(".ai-task-link-row--recipe")
-  await recorder.click(recipeRow)
-  const recipeItem = search.locator(".ai-task-link-search__item", { hasText: "LP の文章を書く" })
-  await recorder.hover(recipeItem)
-  await expect(search.locator(".ai-task-link-search__preview")).toContainText("見出し・本文・申し込みボタンの文言がそろっている")
-  await recorder.pause(2500)
-  await recorder.click(recipeItem)
+  const projectInput = modal.locator(".ai-task-link-row--project .ai-task-link-row__input")
+  await expect(projectInput).toBeVisible()
+  await recorder.click(projectInput)
+  await expect(dropdown.locator(".ai-task-link-suggest__name")).toHaveText(["📁 LP 制作"])
   await recorder.pause(1500)
+  await recorder.click(dropdown.locator(".ai-task-link-suggest__item").first())
 
-  await recorder.chapter("⑤ 保存する", { sub: "タスクはプロジェクト「LP 制作」に入り、ゴールはそこから受け継ぐ（🎯）" })
+  await recorder.chapter("⑥ 「📋 レシピ」も同じ選び方", { sub: "中身を見ると、完了基準・手順・品質基準が出る" })
+  const recipeInput = modal.locator(".ai-task-link-row--recipe .ai-task-link-row__input")
+  await recorder.click(recipeInput)
+  await recorder.pause(1000)
+  await recorder.click(dropdown.locator(".ai-task-link-suggest__item", { hasText: "LP の文章を書く" }))
+  const recipeDetails = modal.locator(".ai-task-link--recipe .ai-task-link-row__details")
+  await recorder.click(recipeDetails.locator("summary"))
+  await expect(recipeDetails).toContainText("見出し・本文・申し込みボタンの文言がそろっている")
+  await recorder.pause(2500)
+
+  await recorder.chapter("⑦ 保存する", { sub: "タスクはプロジェクト「LP 制作」に入り、ゴールはそこから受け継ぐ（🎯）" })
   await recorder.click(modal.getByRole("button", { name: "保存" }))
   await expect(modal).toHaveCount(0)
   const row = taskRow(page, `${TASK_FOLDER}/${TASK}.md`)

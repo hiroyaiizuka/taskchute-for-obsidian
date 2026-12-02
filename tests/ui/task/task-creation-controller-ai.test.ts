@@ -225,18 +225,19 @@ async function tick(): Promise<void> {
   await Promise.resolve()
 }
 
+/** The recipe row's search box; empty while no recipe is picked. */
 function recipeRowName(modal: HTMLElement): string | null {
-  return modal.querySelector('.ai-task-link-row--recipe .ai-task-link-row__name')?.textContent ?? null
+  return modal.querySelector<HTMLInputElement>('.ai-task-link-row--recipe .ai-task-link-row__input')?.value ?? null
 }
 
 /** Plan C: press the recipe row, then pick from the search window that opens. */
 async function pickRecipe(modal: HTMLElement, path: string): Promise<void> {
-  const row = modal.querySelector<HTMLElement>('.ai-task-link-row--recipe')
-  if (!row) throw new Error('recipe row missing')
-  row.click()
+  const input = modal.querySelector<HTMLInputElement>('.ai-task-link-row--recipe .ai-task-link-row__input')
+  if (!input) throw new Error('recipe row missing')
+  input.focus()
   await tick()
   await tick()
-  const item = document.querySelector<HTMLElement>(`.ai-task-link-search__item[data-id="${path}"]`)
+  const item = document.querySelector<HTMLElement>(`.suggestion-item[data-id="${path}"]`)
   if (!item) throw new Error('recipe candidate missing')
   item.click()
 }
@@ -418,7 +419,7 @@ describe('AI task edit modal', () => {
 
     const modal = await openEditModal(host, inst)
     await tick()
-    expect(recipeRowName(modal)).toBe('Not set')
+    expect(recipeRowName(modal)).toBe('')
 
     await submit(modal)
 
@@ -445,7 +446,7 @@ describe('AI task edit modal', () => {
     await tick()
     expect(recipeRowName(modal)).toBe('Publish')
     modal.querySelector<HTMLElement>('.ai-task-link-row--recipe .ai-task-link-row__clear')?.click()
-    expect(recipeRowName(modal)).toBe('Not set')
+    expect(recipeRowName(modal)).toBe('')
 
     await submit(modal)
 
@@ -748,23 +749,35 @@ describe('AI mode UI', () => {
     // No dropdown, no "review recipe" fold and no notice under it any more (plan C).
     expect(modal.querySelector('select.ai-task-recipe-select')).toBeNull()
     expect(modal.textContent).not.toContain("don't include secrets")
-    expect(recipeRowName(modal)).toBe('Not set')
+    expect(recipeRowName(modal)).toBe('')
 
-    // Hovering a candidate shows what the recipe holds.
-    modal.querySelector<HTMLElement>('.ai-task-link-row--recipe')?.click()
+    // Focusing the box lists every recipe in Obsidian's dropdown, not a second modal.
+    const input = modal.querySelector<HTMLInputElement>('.ai-task-link-row--recipe .ai-task-link-row__input')!
+    input.focus()
     await tick()
     await tick()
-    expect(modal.querySelector('.ai-task-link-search__preview')?.textContent).toContain('A public URL exists')
-    // The search opens inside this dialog, not as a second modal on top.
+    expect(document.querySelector('.suggestion-item[data-id]')?.textContent).toContain('Publish')
     expect(document.querySelectorAll('.modal')).toHaveLength(1)
 
-    // Closing the dialog (Escape, a click outside) closes only the search.
+    // Closing the dialog (Escape, a click outside) closes only the dropdown.
     document.querySelector<HTMLElement>('.modal-bg')?.click()
-    expect(modal.querySelector('.ai-task-link-search')).toBeNull()
+    expect(document.querySelector('.suggestion-container')).toBeNull()
     expect(modal.isConnected).toBe(true)
+
+    // Typed text that matches nothing says so; × empties the box.
+    input.value = 'zzz'
+    input.dispatchEvent(new Event('input'))
+    await tick()
+    await tick()
+    expect(document.querySelector('.suggestion-item')?.textContent).toBe('Nothing by that name')
+    modal.querySelector<HTMLElement>('.ai-task-link-row--recipe .ai-task-link-row__clear')?.click()
+    expect(input.value).toBe('')
 
     await pickRecipe(modal, recipe.path)
     expect(recipeRowName(modal)).toBe('Publish')
+    // What the picked recipe holds sits in a fold under the row.
+    await tick()
+    expect(modal.querySelector('.ai-task-link-row__details')?.textContent).toContain('A public URL exists')
 
     await submit(modal)
 
