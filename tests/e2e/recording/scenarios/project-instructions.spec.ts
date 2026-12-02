@@ -5,7 +5,7 @@ import { createNotes, waitForTerminalOutput, writeSwitchableFakeClaude } from ".
 
 // LEV-419: write a project's AI instructions in the project board, and every
 // AI task of that project gets them first. Follows the issue's acceptance
-// list: the field, the AGENTS.md in the project's AI room, the AI task settings, the prompt.
+// list: the field, the card's mark, the AI task settings, the prompt.
 
 const PROJECTS = "Projects"
 const PROJECT = "講座サイト"
@@ -86,29 +86,17 @@ test("project-instructions", async ({ obsidian, recorder }, testInfo) => {
   const input = modal.locator(".project-instructions-input")
   await expect(input).toBeFocused()
 
-  await recorder.chapter("② 毎回守ってほしいルールを書く", { sub: "書いたものは、プロジェクトの AI の部屋の AGENTS.md に保存される" })
+  await recorder.chapter("② 毎回守ってほしいルールを書く", { sub: "AI タスクを始めるたびに、AI に渡したいこと" })
   await input.pressSequentially(INSTRUCTIONS, { delay: 40 })
   await expect(input).toHaveValue(INSTRUCTIONS)
 
-  await recorder.chapter("③ 保存する", { sub: "カードの印が変わり、AI の部屋に AGENTS.md ができる" })
+  await recorder.chapter("③ 保存する", { sub: "カードの印が変わる。プロジェクトの一覧には何も増えない" })
   await recorder.click(modal.getByRole("button", { name: "保存" }))
   await expect(modal).toHaveCount(0)
   await expect(card.locator(".project-board-card__instructions.has-instructions")).toBeVisible()
   await expect(page.locator(".project-board-card")).toHaveCount(1)
   await expect.poll(async () => (await frontmatterOf(page, projectPath))?.["ai_instructions"]).toBe(`[[${notePath.replace(/\.md$/, "")}]]`)
   await recorder.hover(card.locator(".project-board-card__instructions"))
-  await recorder.pause(800)
-  await recorder.caption("③ 保存する", {
-    sub: "TaskChute/AI/Projects/講座サイト/AGENTS.md を開くと、書いた中身が入っている",
-    say: "AI の部屋の AGENTS.md を開くと、書いた中身が入っています。",
-  })
-  await page.evaluate(async (p) => {
-    const workspace = window.app.workspace as unknown as {
-      openLinkText(link: string, source: string, newLeaf: string): Promise<void>
-    }
-    await workspace.openLinkText(p, "", "split")
-  }, notePath)
-  await expect(page.locator(".workspace-leaf.mod-active .view-header-title")).toContainText("AGENTS")
   await recorder.pause(2500)
 
   await recorder.chapter("④ 同じ鉛筆で、名前も変えられる", {

@@ -120,11 +120,18 @@ test("ai-room", async ({ obsidian, recorder }) => {
   expect(fs.readFileSync(path.join(vaultDir, ROOM, "CLAUDE.md"), "utf8")).toBe("@AGENTS.md\n")
   await recorder.pause(1500)
 
-  await recorder.chapter("⑤ プロジェクトの編集で指示を書き足す", {
+  await recorder.chapter("⑤ プロジェクトのノートを右クリックし、「AI への指示を編集」で書き足す", {
     sub: "前と同じ画面。保存すると AGENTS.md に書かれる",
   })
-  await openFile(page, projectPath)
-  await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:edit-project-ai-instructions`)
+  await reveal(page, projectPath)
+  const projectItem = explorer.locator(`.nav-file-title[data-path='${projectPath}']`)
+  await expect(projectItem).toBeVisible()
+  await recorder.hover(projectItem)
+  await projectItem.click({ button: "right" })
+  const editItem = page.locator(".menu .menu-item", { hasText: "プロジェクトの AI への指示を編集" })
+  await expect(editItem).toBeVisible()
+  await recorder.pause(800)
+  await recorder.click(editItem)
   const modal = page.locator(".modal.project-edit-modal")
   const input = modal.locator(".project-instructions-input")
   await expect(input).toHaveValue(INSTRUCTIONS)
@@ -135,7 +142,8 @@ test("ai-room", async ({ obsidian, recorder }) => {
   await expect
     .poll(() => fs.readFileSync(path.join(vaultDir, ROOM, "AGENTS.md"), "utf8"))
     .toBe(`${INSTRUCTIONS}${ADDED}\n`)
-  await openFile(page, `${ROOM}/AGENTS.md`)
+  await recorder.click(explorer.locator(`.nav-file-title[data-path='${ROOM}/AGENTS.md']`))
   await expect(page.locator(".workspace-leaf.mod-active .view-header-title")).toContainText("AGENTS")
+  await expect(page.locator(".workspace-leaf.mod-active .markdown-source-view, .workspace-leaf.mod-active .markdown-reading-view").first()).toContainText(ADDED)
   await recorder.pause(2500)
 })
