@@ -168,7 +168,7 @@ export const ja = {
       titlePrefixName: "ファイル名の接頭辞",
       titlePrefixDesc: "新規プロジェクト作成時にタイトルの先頭へ付与されます。",
       folderName: "プロジェクトファイルの場所",
-      folderDesc: "プロジェクトノートを保存するフォルダです。",
+      folderDesc: "プロジェクトノートを保存するフォルダです。空欄なら TaskChute/Projects に置きます。",
       templateName: "テンプレートファイルの場所",
       templateDesc: "プロジェクト作成時に適用する任意のMarkdownテンプレートです。",
       viewName: "プロジェクトの表示",

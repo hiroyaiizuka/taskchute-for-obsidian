@@ -147,7 +147,11 @@ export async function bootstrapPlugin(
   const { pathManager, dayStateService, routineAliasService } =
     await initializeServices(plugin)
 
-  await ensureRequiredFolders(pathManager)
+  // Not during load: Obsidian lists the vault's folders only later, and
+  // deciding Task or Tasks before that would make an empty Tasks (LEV-458).
+  plugin.app.workspace.onLayoutReady(() => {
+    void ensureRequiredFolders(pathManager)
+  })
 
   try {
     const taskIdManager = new TaskIdManager(plugin)
