@@ -76,21 +76,22 @@ test("add-task-goal", async ({ obsidian, recorder }, testInfo) => {
   await recorder.start(`直した後：${OPENING.title}`, { sub: OPENING.sub })
 
   await recorder.chapter("① 「＋」から AI タスクを作り始める", {
-    sub: "レシピの上に「ゴール（任意）」がある。最初は「ゴールなし」",
+    sub: "「🎯 ゴール」の行がある。最初は「未設定」",
   })
   const modal = await openAiTaskDialog(page, recorder)
-  const goalField = modal.locator(".ai-task-goal-field")
-  await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText("ゴールなし")
+  const goalField = modal.locator(".ai-task-link-row--goal")
+  await expect(goalField.locator(".ai-task-link-row__name")).toHaveText("未設定")
   await goalField.scrollIntoViewIfNeeded()
   await recorder.pause(2000)
 
   await recorder.chapter("② 「申し込み」で探して、ゴールを選んで保存する", {
     sub: "いまあるゴールから選ぶ。この画面ではゴールを作らない",
   })
-  await recorder.click(goalField.locator(".goal-tree-picker__search"))
-  await goalField.locator(".goal-tree-picker__search").pressSequentially("申し込み", { delay: 80 })
-  await recorder.click(goalField.locator(".goal-tree-picker__option", { hasText: CHILD }))
-  await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText(`${TOP} › ${CHILD}`)
+  await recorder.click(goalField)
+  const search = page.locator(".ai-task-link-search")
+  await search.locator(".ai-task-link-search__input").pressSequentially("申し込み", { delay: 80 })
+  await recorder.click(search.locator(".ai-task-link-search__item", { hasText: CHILD }))
+  await expect(goalField.locator(".ai-task-link-row__name")).toHaveText(CHILD)
   await recorder.pause(1500)
   await recorder.click(modal.getByRole("button", { name: "保存" }))
   await expect(modal).toHaveCount(0)

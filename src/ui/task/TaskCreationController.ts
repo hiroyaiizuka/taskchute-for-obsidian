@@ -66,10 +66,11 @@ import {
   isFolderApprovedOnThisDevice,
   resolveTaskFolder,
 } from "@/features/ai-task/services/AiFolderConsent"
-import type { Recipe, RecipeService } from "@/features/recipe/services/RecipeService"
+import type { RecipeService } from "@/features/recipe/services/RecipeService"
 import { normalizeRecipeReference } from "@/features/recipe/services/RecipeService"
-import { listGoalPickerItems } from "@/features/goal/goalPickerItems"
-import { GoalTreePicker } from "@/features/goal/ui/GoalTreePicker"
+import { readLinkedGoal } from "@/features/goal/EffectiveGoal"
+import { createLinkRow, type LinkRow } from "./AiTaskLinkRows"
+import { goalCandidates, projectCandidates, recipeCandidates, type RecipeCandidate } from "./aiTaskLinkCandidates"
 import { renderTreeView, type TreeViewNode } from "@/ui/components/tree/TreeView"
 
 export interface DeletedTaskRestoreCandidate {
@@ -118,6 +119,8 @@ export interface TaskCreationControllerHost {
   getAiTaskDefaultWorkingDirectory?: () => string
   getAiTaskWorkingDirectoryCandidates?: () => string[]
   selectAiTaskDirectory?: (defaultPath?: string) => Promise<string | null>
+  /** The task list's human / AI / mixed filter (LEV-396). */
+  getAiTaskBoardView?: () => "human" | "ai" | "mixed"
   recipeService?: RecipeService
 }
 
@@ -150,6 +153,8 @@ interface AiTaskControls {
   getAiTaskOptions(): CreateTaskFileAiTaskOptions
   /** The goal chosen for a new AI task (LEV-421), or null for none. */
   getGoalPath(): string | null
+  /** The project chosen for a new AI task (plan C), or null for none. */
+  getProjectPath(): string | null
   commit(): void
   destroy(): void
 }
@@ -447,6 +452,9 @@ export default class TaskCreationController {
           goalPath: this.describeGoalPath(editTarget.file),
         }
         : undefined,
+      // LEV-396: a new task from the "AI" list starts as an AI task; "human"
+      // and "mixed" keep starting as a human task.
+      editTarget ? undefined : this.host.getAiTaskBoardView?.() === "ai" ? "ai" : "human",
     )
     if (aiControls) {
       form.insertBefore(aiControls.typeGroup, nameGroup.nextSibling)
@@ -687,7 +695,9 @@ export default class TaskCreationController {
             30,
             advancedOptions,
             aiMode ? aiControls?.getAiTaskOptions() : undefined,
-            aiMode ? aiControls?.getGoalPath() ?? null : null,
+            aiMode
+              ? { goalPath: aiControls?.getGoalPath() ?? null, projectPath: aiControls?.getProjectPath() ?? null }
+              : undefined,
           )
         }
         if (created) {
@@ -897,10 +907,11 @@ export default class TaskCreationController {
     doc: Document,
     onTaskTypeChange: () => void,
     initialValue?: AiTaskControlsInitialValue,
+    newTaskType: TaskType = "human",
   ): AiTaskControls | null {
     if (!isAiTaskFeatureAvailable(this.host.plugin)) return null
 
-    let taskType: TaskType = initialValue?.initialType ?? (initialValue ? "ai" : "human")
+    let taskType: TaskType = initialValue?.initialType ?? (initialValue ? "ai" : newTaskType)
     let selectedHost: AiTaskHost = initialValue?.host ?? "claude"
     let reuseActive = false
     const storageApp = this.host.plugin.app as unknown as {
@@ -1075,20 +1086,6 @@ export default class TaskCreationController {
       instructionsField.appendChild(status)
     }
 
-    // LEV-421 feedback ⑦: a new AI task can take a goal right here, above
-    // the recipe. Only existing goals; a goal is made from the goal tree.
-    let goalPicker: GoalTreePicker | null = null
-    const goalItems = initialValue ? null : listGoalPickerItems(this.host.app, this.host.plugin.settings)
-    if (goalItems) {
-      const goalField = buildField(this.host.tv("addTask.aiGoalLabel", "Goal (optional)"))
-      goalField.classList.add("ai-task-goal-field")
-      goalPicker = new GoalTreePicker(goalField, {
-        goals: goalItems,
-        value: null,
-        noneLabel: t("goals.noGoal", "No goal"),
-      })
-    }
-
     if (initialValue?.goalPath !== undefined) {
       // LEV-425: the goals whose purpose and success line open every run.
       // Folded: the summary names the task's own goal (or none).
@@ -1124,114 +1121,102 @@ export default class TaskCreationController {
       goalField.appendChild(status)
     }
 
-    let recipeSelect: HTMLSelectElement | null = null
-    let recipeDetails: HTMLDetailsElement | null = null
+    // Plan C (Hiroya, 2026-12-02): the goal, its project and the recipe are
+    // picked the same way — a row each; pressing one opens a search window
+    // that shows what a candidate holds. The project row appears once a goal
+    // is picked and offers that goal's projects. Goal and project exist only
+    // for a new task (an existing one changes them from its row's 🎯 and ⚙).
     let recipeLoadDisposed = false
     const initialRecipePath = normalizeRecipeReference(initialValue?.recipePath)
-    const recipesByPath = new Map<string, Recipe>()
-    if (
-      this.host.plugin.settings.recipeFeatureEnabled === true &&
-      this.host.recipeService
-    ) {
-      const recipeField = buildField(
-        this.host.tv("addTask.aiRecipeLabel", "Recipe (optional)"),
-      )
-      recipeSelect = doc.win.createEl("select")
-      recipeSelect.className = "form-input ai-task-recipe-select"
-      const noneOption = doc.win.createEl("option")
-      noneOption.value = ""
-      noneOption.textContent = this.host.tv(
-        "addTask.aiRecipeNone",
-        "No recipe",
-      )
-      recipeSelect.appendChild(noneOption)
-      let pendingInitialOption: HTMLOptionElement | null = null
-      if (initialRecipePath) {
-        pendingInitialOption = doc.win.createEl("option")
-        pendingInitialOption.value = initialRecipePath
-        pendingInitialOption.textContent = initialRecipePath
-        recipeSelect.appendChild(pendingInitialOption)
-        recipeSelect.value = initialRecipePath
-      }
-      recipeField.appendChild(recipeSelect)
-
-      const disclosure = doc.win.createDiv()
-      disclosure.className = "ai-task-field-description"
-      disclosure.textContent = this.host.tv(
-        "addTask.aiRecipeDisclosure",
-        "The selected recipe's definition of done, steps, quality checks, and constraints are sent to the selected CLI at run time; don't include secrets.",
-      )
-      recipeField.appendChild(disclosure)
-
-      recipeDetails = doc.win.createEl("details")
-      recipeDetails.className = "ai-task-recipe-preview"
-      const detailsSummary = doc.win.createEl("summary")
-      detailsSummary.textContent = this.host.tv(
-        "addTask.aiRecipePreview",
-        "Review recipe content",
-      )
-      recipeDetails.appendChild(detailsSummary)
-      const detailsBody = doc.win.createEl("pre")
-      recipeDetails.appendChild(detailsBody)
-      recipeDetails.classList.add("hidden")
-      recipeField.appendChild(recipeDetails)
-
-      const updateRecipePreview = () => {
-        if (!recipeSelect || !recipeDetails) return
-        const recipe = recipesByPath.get(recipeSelect.value)
-        recipeDetails.classList.toggle("hidden", !recipe)
-        detailsBody.textContent = recipe
-          ? [
-              recipe.goal
-                ? `${t("recipes.manager.goalLabel", "Definition of done")}\n${recipe.goal}`
-                : "",
-              recipe.steps.length > 0
-                ? `${t("recipes.manager.stepsLabel", "Steps")}\n${recipe.steps.map((item) => `- ${item.text}`).join("\n")}`
-                : "",
-              recipe.qualityChecks.length > 0
-                ? `${t("recipes.manager.qualityChecksLabel", "Quality checks")}\n${recipe.qualityChecks.map((item) => `- ${item.text}`).join("\n")}`
-                : "",
-              recipe.constraints.length > 0
-                ? `${t("recipes.manager.constraintsLabel", "Constraints and rules")}\n${recipe.constraints.map((item) => `- ${item.text}`).join("\n")}`
-                : "",
-            ].filter(Boolean).join("\n\n")
-          : ""
-      }
-      recipeSelect.addEventListener("change", updateRecipePreview)
-
-      void this.host.recipeService.loadRecipes().then((recipes) => {
-        if (recipeLoadDisposed || !recipeSelect) return
-        pendingInitialOption?.remove()
-        pendingInitialOption = null
-        for (const recipe of recipes) {
-          recipesByPath.set(recipe.path, recipe)
-          const option = doc.win.createEl("option")
-          option.value = recipe.path
-          const summaryParts = [
-            recipe.goal.trim().length > 0
-              ? this.host.tv("addTask.aiRecipeHasGoal", "Has definition of done")
-              : null,
-            `${t("recipes.manager.stepsLabel", "Steps")} ${recipe.steps.length}`,
-            `${t("recipes.manager.qualityChecksLabel", "Quality checks")} ${recipe.qualityChecks.length}`,
-            `${t("recipes.manager.constraintsLabel", "Constraints and rules")} ${recipe.constraints.length}`,
-          ].filter((value): value is string => value !== null)
-          option.textContent = `${recipe.title} — ${summaryParts.join(" / ")}`
-          recipeSelect.appendChild(option)
-        }
-        if (
-          initialRecipePath &&
-          !recipesByPath.has(initialRecipePath)
-        ) {
-          const broken = doc.win.createEl("option")
-          broken.value = initialRecipePath
-          broken.textContent = `${initialRecipePath} (${this.host.tv("addTask.aiRecipeMissing", "Not found")})`
-          recipeSelect.appendChild(broken)
-        }
-        recipeSelect.value = initialRecipePath ?? ""
-        updateRecipePreview()
-      }).catch((error) => {
-        console.warn("[TaskCreationController] Failed to load recipes", error)
+    let selectedRecipePath: string | null = initialRecipePath ?? null
+    const recipeEnabled =
+      this.host.plugin.settings.recipeFeatureEnabled === true && Boolean(this.host.recipeService)
+    const goals = initialValue ? null : goalCandidates(this.host.app, this.host.plugin.settings)
+    let goalRow: LinkRow | null = null
+    let projectRow: LinkRow | null = null
+    if (goals || recipeEnabled) {
+      const links = doc.win.createDiv()
+      links.className = "ai-task-field ai-task-links"
+      section.appendChild(links)
+      const rowText = (kind: string) => ({
+        unsetText: this.host.tv("addTask.links.unset", "Not set"),
+        clearLabel: this.host.tv("addTask.links.clear", "Remove"),
+        noMatchText: this.host.tv("addTask.links.noMatch", "Nothing by that name"),
+        kind,
       })
+      if (goals) {
+        goalRow = createLinkRow(links, {
+          ...rowText("goal"),
+          app: this.host.app,
+          icon: "🎯",
+          label: this.host.tv("addTask.links.goal", "Goal"),
+          searchPlaceholder: this.host.tv("addTask.links.searchGoal", "Find a goal by name"),
+          emptyText: this.host.tv("addTask.links.noGoals", "No goals yet"),
+          candidates: () => goals,
+          onChange: () => {
+            projectRow?.set(null)
+            projectRow?.setVisible(goalRow?.value !== null)
+          },
+        })
+        projectRow = createLinkRow(links, {
+          ...rowText("project"),
+          app: this.host.app,
+          icon: "📁",
+          label: this.host.tv("addTask.links.project", "Project"),
+          searchPlaceholder: this.host.tv("addTask.links.searchProject", "Find a project of this goal"),
+          emptyText: this.host.tv("addTask.links.noProjects", "No project is linked to this goal"),
+          candidates: () => {
+            const goal = goals.find((candidate) => candidate.id === goalRow?.value?.id)
+            return goal
+              ? projectCandidates(
+                  this.host.app,
+                  this.host.plugin.settings,
+                  this.host.plugin.pathManager.getProjectFolderPath(),
+                  goal.file,
+                )
+              : []
+          },
+          onChange: () => undefined,
+        })
+        projectRow.setVisible(false)
+      }
+      if (recipeEnabled && this.host.recipeService) {
+        const recipeService = this.host.recipeService
+        let recipes: RecipeCandidate[] | null = null
+        const loadRecipes = async (): Promise<RecipeCandidate[]> => {
+          recipes ??= recipeCandidates(await recipeService.loadRecipes())
+          return recipes
+        }
+        const recipeRow = createLinkRow(links, {
+          ...rowText("recipe"),
+          app: this.host.app,
+          icon: "📋",
+          label: this.host.tv("addTask.links.recipe", "Recipe"),
+          searchPlaceholder: this.host.tv("addTask.links.searchRecipe", "Find a recipe by name"),
+          emptyText: this.host.tv("addTask.links.noRecipes", "No recipes yet"),
+          candidates: loadRecipes,
+          onChange: (picked) => {
+            selectedRecipePath = picked?.id ?? null
+          },
+        })
+        if (initialRecipePath) {
+          // Shown by its path until the recipes are read, then by its title.
+          recipeRow.set({ id: initialRecipePath, name: initialRecipePath, preview: () => [] })
+          void loadRecipes().then((all) => {
+            if (recipeLoadDisposed || selectedRecipePath !== initialRecipePath) return
+            const found = all.find((candidate) => candidate.id === initialRecipePath)
+            recipeRow.set(
+              found ?? {
+                id: initialRecipePath,
+                name: `${initialRecipePath} (${this.host.tv("addTask.aiRecipeMissing", "Not found")})`,
+                preview: () => [],
+              },
+            )
+          }).catch((error) => {
+            console.warn("[TaskCreationController] Failed to load recipes", error)
+          })
+        }
+      }
     }
 
     // Start time (visible in AI mode regardless of the advanced flag).
@@ -1660,7 +1645,7 @@ export default class TaskCreationController {
       refreshPreview()
     })
 
-    selectTaskType(initialValue?.initialType ?? (initialValue ? "ai" : "human"))
+    selectTaskType(initialValue?.initialType ?? (initialValue ? "ai" : newTaskType))
     selectHost(initialValue?.host ?? "claude")
     if (decodedInitialArgs) {
       execModeSelect.value = decodedInitialArgs.execModeId
@@ -1688,14 +1673,13 @@ export default class TaskCreationController {
       getScheduledTime: () => normalizeReminderTime(scheduledInput.value) ?? undefined,
       getAiTaskOptions: () => {
         const prompt = promptInput.value
-        const selectedRecipePath = recipeSelect?.value ?? ""
-        const recipePath = !recipeSelect
+        const recipePath = !recipeEnabled
           ? undefined
           : !initialValue
-            ? selectedRecipePath || undefined
-            : selectedRecipePath === (initialRecipePath ?? "")
+            ? selectedRecipePath ?? undefined
+            : (selectedRecipePath ?? "") === (initialRecipePath ?? "")
               ? undefined
-              : selectedRecipePath || null
+              : selectedRecipePath
         return {
           host: selectedHost,
           args: buildArgs(),
@@ -1704,7 +1688,8 @@ export default class TaskCreationController {
           ...(recipePath !== undefined ? { recipePath } : {}),
         }
       },
-      getGoalPath: () => goalPicker?.getValue() ?? null,
+      getGoalPath: () => goalRow?.value?.id ?? null,
+      getProjectPath: () => projectRow?.value?.id ?? null,
       commit: () => {
         // LEV-390: what the user chose here, on this device, needs no further
         // approval: a folder they changed to, and trust they turned on. What
@@ -1811,15 +1796,38 @@ export default class TaskCreationController {
     return addMinutesToTime(scheduledTime, -minutesBefore)
   }
 
-  /** Writes the chosen goal into the new task; a failure keeps the task and says so. */
-  private async linkGoal(file: TFile, goalPath: string | null): Promise<void> {
-    if (!goalPath) return
-    const goal = this.host.app.vault.getAbstractFileByPath(goalPath)
-    if (!(goal instanceof TFile)) return
+  /**
+   * Writes the chosen goal and project into the new task; a failure keeps the
+   * task and says so. A project whose goal is the chosen one carries it, so
+   * then only the project is written and the task inherits the goal — the
+   * two can't drift apart later.
+   */
+  private async linkGoalAndProject(
+    file: TFile,
+    links: { goalPath: string | null; projectPath: string | null } | undefined,
+  ): Promise<void> {
+    if (!links?.goalPath && !links?.projectPath) return
+    const app = this.host.app
+    const goal = links.goalPath ? app.vault.getAbstractFileByPath(links.goalPath) : null
+    const project = links.projectPath ? app.vault.getAbstractFileByPath(links.projectPath) : null
     try {
-      await setNoteGoal(this.host.app, file, goal)
+      let goalCarriedByProject = false
+      if (project instanceof TFile) {
+        const folder = goalFolderForUi(this.host.plugin.settings)
+        const projectGoal = folder
+          ? readLinkedGoal(app, project.path, app.metadataCache.getFileCache(project)?.frontmatter, folder)
+          : null
+        goalCarriedByProject = goal instanceof TFile && projectGoal?.path === goal.path
+        await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+          frontmatter.project = `[[${project.basename}]]`
+          delete frontmatter.project_path
+        })
+      }
+      if (goal instanceof TFile && !goalCarriedByProject) {
+        await setNoteGoal(app, file, goal)
+      }
     } catch (error) {
-      console.error("[TaskCreationController] Failed to link the goal", error)
+      console.error("[TaskCreationController] Failed to link the goal or project", error)
       new Notice(t("goals.notices.linkFailed", "Could not change the goal."))
     }
   }
@@ -1829,7 +1837,7 @@ export default class TaskCreationController {
     estimatedMinutes: number,
     options?: TaskCreationAdvancedOptions,
     aiTask?: CreateTaskFileAiTaskOptions,
-    goalPath: string | null = null,
+    links?: { goalPath: string | null; projectPath: string | null },
   ): Promise<boolean> {
     try {
       const dateStr = this.host.getCurrentDateString()
@@ -1848,7 +1856,7 @@ export default class TaskCreationController {
           },
         )
         : await this.host.taskCreationService.createTaskFile(taskName, dateStr)
-      await this.linkGoal(file, goalPath)
+      await this.linkGoalAndProject(file, links)
       await this.waitForFrontmatter(file)
       await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
       if (options?.openCalendarAfterCreate && file.path) {

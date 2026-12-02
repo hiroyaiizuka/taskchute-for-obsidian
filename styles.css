@@ -795,34 +795,6 @@ body.is-phone {
   line-height: 1.4;
 }
 
-.ai-task-recipe-select {
-  width: 100%;
-}
-
-.ai-task-recipe-preview {
-  padding: 8px 10px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--tc-radius-md);
-  background: var(--background-secondary);
-}
-
-.ai-task-recipe-preview > summary {
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.ai-task-recipe-preview > pre {
-  max-height: 180px;
-  margin: 8px 0 0;
-  overflow: auto;
-  color: var(--text-normal);
-  font-family: var(--font-monospace);
-  font-size: var(--font-ui-smaller);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .ai-working-directory-select {
   position: relative;
   display: flex;
@@ -10483,4 +10455,153 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   background: var(--interactive-accent);
   color: var(--text-on-accent);
   font-size: var(--font-ui-smaller);
+}
+
+/* Plan C (2026-12-02): the goal, project and recipe of a new AI task, one row each. */
+.ai-task-links {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ai-task-link-row {
+  display: grid;
+  grid-template-columns: 1.5em 7em minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  cursor: pointer;
+}
+
+.ai-task-link-row:hover {
+  border-color: var(--interactive-accent);
+}
+
+.ai-task-link-row:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: 1px;
+}
+
+.ai-task-link-row.hidden {
+  display: none;
+}
+
+.ai-task-link-row__label {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.ai-task-link-row__value {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ai-task-link-row__name {
+  overflow: hidden;
+  color: var(--text-faint);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-task-link-row.is-set .ai-task-link-row__name {
+  color: var(--text-normal);
+  font-weight: 500;
+}
+
+.ai-task-link-row__summary {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.ai-task-link-row__summary.hidden,
+.ai-task-link-row__clear.hidden {
+  display: none;
+}
+
+/* The search window a row opens: candidates on the left, what the hovered one holds on the right. */
+.modal.ai-task-link-search {
+  width: min(760px, 92vw);
+}
+
+.ai-task-link-search__input {
+  width: 100%;
+  margin-bottom: 10px;
+}
+
+.ai-task-link-search__body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  min-height: 240px;
+  max-height: 52vh;
+}
+
+.ai-task-link-search.is-stacked .ai-task-link-search__body,
+.is-phone .ai-task-link-search__body {
+  grid-template-columns: 1fr;
+  max-height: none;
+}
+
+.ai-task-link-search__list {
+  overflow-y: auto;
+}
+
+.ai-task-link-search__item {
+  padding: 6px 10px;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+.ai-task-link-search__item.is-active {
+  background: var(--background-modifier-hover);
+}
+
+.ai-task-link-search__item.is-current .ai-task-link-search__name::after {
+  content: " ✓";
+  color: var(--interactive-accent);
+}
+
+.ai-task-link-search__context {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.ai-task-link-search__empty {
+  padding: 10px;
+  color: var(--text-muted);
+}
+
+.ai-task-link-search__preview {
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.ai-task-link-search__preview-title {
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.ai-task-link-search__preview dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 12px;
+  margin: 0;
+}
+
+.ai-task-link-search__preview dt {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.ai-task-link-search__preview dd {
+  margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
 }
