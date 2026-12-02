@@ -1246,7 +1246,7 @@ export const ja = {
   projectInstructions: {
     noteSuffix: " の指示",
     heading: "AI への指示",
-    description: "このプロジェクトの AI を始めるたびに、最初に渡します。プロジェクトの AI の部屋（TaskChute/AI/Projects/〈名前〉/AGENTS.md）に保存され、ノートとして直接直すこともできます。",
+    description: "このプロジェクトの AI を始めるたびに、最初に渡します。",
     placeholder: "例: 日本語で書く。ファイルを消す前に確認する。",
     editTitle: "「{name}」を編集",
     save: "保存",

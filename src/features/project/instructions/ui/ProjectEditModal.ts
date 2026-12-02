@@ -95,7 +95,7 @@ export class ProjectEditModal extends Modal {
       cls: 'project-instructions-description',
       text: t(
         'projectInstructions.description',
-        "Handed to this project's AI at the start of every run. Saved in the instructions note, which you can also edit directly.",
+        "Handed to this project's AI at the start of every run.",
       ),
     })
     this.instructionsInput = group.createEl('textarea', {
