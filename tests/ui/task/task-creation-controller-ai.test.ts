@@ -757,6 +757,10 @@ describe('AI mode UI', () => {
     await tick()
     await tick()
     expect(document.querySelector('.suggestion-item[data-id]')?.textContent).toContain('Publish')
+    // Lined up with the search box: Obsidian's dropdown gets the box's width.
+    const dropdown = document.querySelector<HTMLElement>('.suggestion-container')
+    expect(dropdown?.classList.contains('ai-task-link-suggest')).toBe(true)
+    expect(dropdown?.style.getPropertyValue('--ai-task-link-suggest-width')).toMatch(/^\d+px$/)
     expect(document.querySelectorAll('.modal')).toHaveLength(1)
 
     // Closing the dialog (Escape, a click outside) closes only the dropdown.
