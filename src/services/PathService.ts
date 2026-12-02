@@ -70,12 +70,56 @@ export class PathService {
     return this.join(group, decision.name);
   }
 
+  /** Names decided but not yet saved; flushRememberedFolderNames writes them. */
+  private unsavedFolderNames = false;
+  private flushTimer: number | null = null;
+
+  /**
+   * Whether a settings write may happen now. Set by the plugin: false while
+   * the window is about to reload, when a write can be cut short and read
+   * half-done ("Unexpected end of JSON input"). The names wait in memory and
+   * are written by the next renderer.
+   */
+  canSaveSettingsNow: () => boolean = () => true;
+
+  /**
+   * Keeps the name in the settings and saves it a moment later, together with
+   * any other name decided meanwhile — not on each decision, which raced
+   * Obsidian reading data.json right after start.
+   */
   private rememberFolderName(kind: FolderKind, name: string): void {
     const settings = this.plugin.settings;
+    if (settings.folderNames?.[kind] === name) return;
     settings.folderNames = { ...settings.folderNames, [kind]: name };
-    void this.plugin.saveSettings?.().catch((error: unknown) => {
-      console.warn('[PathService] Failed to remember the folder name', error);
-    });
+    this.unsavedFolderNames = true;
+    this.scheduleFlush();
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer !== null || typeof window === 'undefined') return;
+    this.flushTimer = window.setTimeout(() => {
+      this.flushTimer = null;
+      void this.flushRememberedFolderNames();
+    }, 1000);
+  }
+
+  /** Stops a pending save (plugin unload). The names stay in the settings object. */
+  dispose(): void {
+    if (this.flushTimer !== null) window.clearTimeout(this.flushTimer);
+    this.flushTimer = null;
+  }
+
+  /** Saves the names decided since the last call, if any and if it is safe to write now. */
+  async flushRememberedFolderNames(): Promise<void> {
+    if (!this.unsavedFolderNames || !this.plugin.saveSettings) return;
+    if (!this.canSaveSettingsNow()) return;
+    this.unsavedFolderNames = false;
+    try {
+      await this.plugin.saveSettings();
+    } catch (error) {
+      this.unsavedFolderNames = true;
+      console.warn('[PathService] Failed to remember the folder names', error);
+    }
   }
 
   getTaskFolderPath(): string {

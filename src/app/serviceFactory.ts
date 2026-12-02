@@ -75,4 +75,6 @@ export async function ensureRequiredFolders(pathManager: PathService): Promise<v
       }
     }
   }
+  // The names decided above (Task or Tasks, …) are saved once, here.
+  await pathManager.flushRememberedFolderNames();
 }

@@ -12,6 +12,7 @@ import type { CommandRegistrar } from "../types/Commands"
 import { RibbonManager } from "./ribbon/RibbonManager"
 import { initializeLocaleManager } from "../i18n"
 import { ensureRequiredFolders, initializeServices } from "./serviceFactory"
+import { isRendererReloadRequested } from "@/features/ai-task/registerProcessCleanup"
 import { DEFAULT_SETTINGS } from "../settings"
 import type { TaskChuteSettings } from "../types"
 import ProjectBoardView from "../ui/project/ProjectBoardView"
@@ -146,6 +147,11 @@ export async function bootstrapPlugin(
 ): Promise<PluginContext> {
   const { pathManager, dayStateService, routineAliasService } =
     await initializeServices(plugin)
+
+  // A window that is about to reload (an update from before LEV-391) gets no
+  // settings writes: one cut short leaves data.json half-written.
+  pathManager.canSaveSettingsNow = () => !isRendererReloadRequested(plugin.app)
+  plugin.register(() => pathManager.dispose())
 
   // Not during load: Obsidian lists the vault's folders only later, and
   // deciding Task or Tasks before that would make an empty Tasks (LEV-458).
