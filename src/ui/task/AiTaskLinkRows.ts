@@ -7,12 +7,9 @@ import { AbstractInputSuggest, type App } from 'obsidian'
  * Each row is a search box with Obsidian's own dropdown (AbstractInputSuggest,
  * as Settings uses for a folder): focus it to see every candidate, type to
  * narrow, click or Enter to pick; × empties it. No second modal on top of the
- * dialog, and the same on phones (2026-12-02). What the picked one holds sits
- * in a fold under the row, since a dropdown has no room for a preview.
+ * dialog, and the same on phones (2026-12-02). Only what picking needs: no
+ * status, due date or contents (2026-12-02).
  */
-
-/** One label/value line of a candidate's details. */
-export type LinkPreviewLine = readonly [label: string, value: string]
 
 export interface LinkCandidate {
   /** Stable key, e.g. the note's path. */
@@ -20,9 +17,6 @@ export interface LinkCandidate {
   name: string
   /** Shown before the name, e.g. the parent goals ("Launch › LP"). */
   context?: string
-  /** One short line shown with the candidate and under the picked one. */
-  summary?: string
-  preview: () => readonly LinkPreviewLine[] | Promise<readonly LinkPreviewLine[]>
 }
 
 export interface LinkRowOptions {
@@ -35,8 +29,6 @@ export interface LinkRowOptions {
   clearLabel: string
   /** The search box's placeholder. */
   searchPlaceholder: string
-  /** The fold's label, e.g. "Details". */
-  detailsLabel: string
   /** Shown when there are no candidates at all. */
   emptyText: string
   /** Shown when the typed text matches nothing. */
@@ -119,8 +111,12 @@ class LinkSuggest extends AbstractInputSuggest<Suggestion> {
 
   protected async getSuggestions(query: string): Promise<Suggestion[]> {
     const all = await Promise.resolve(this.options.candidates())
-    if (all.length === 0) return [{ empty: this.options.emptyText }]
+    if (all.length === 0) {
+      this.alignSoon()
+      return [{ empty: this.options.emptyText }]
+    }
     const shown = filterLinkCandidates(all, query)
+    this.alignSoon()
     return shown.length > 0 ? shown : [{ empty: this.options.noMatchText }]
   }
 
@@ -134,7 +130,6 @@ class LinkSuggest extends AbstractInputSuggest<Suggestion> {
     el.setAttr('data-id', value.id)
     if (value.context) el.createDiv({ cls: 'ai-task-link-suggest__context', text: `${value.context} ›` })
     el.createDiv({ cls: 'ai-task-link-suggest__name', text: `${this.options.icon} ${value.name}` })
-    if (value.summary) el.createDiv({ cls: 'ai-task-link-suggest__summary', text: value.summary })
   }
 
   selectSuggestion(value: Suggestion, _evt: MouseEvent | KeyboardEvent): void {
@@ -146,21 +141,33 @@ class LinkSuggest extends AbstractInputSuggest<Suggestion> {
   open(): void {
     super.open()
     this.isOpen = true
-    // Lined up with the row's box, which reads as the search box: same left
-    // edge and width, just under it. `suggestEl` is the dropdown's own
-    // element; it is not in the typings. Obsidian puts it above the box when
-    // there is no room below; then only the left edge and width change.
+    this.align()
+  }
+
+  /**
+   * Lines the dropdown up with the row's box, which reads as the search box:
+   * same left edge and width, just under it. Obsidian places the dropdown
+   * itself (left edge of the input, its own width), so this runs after it,
+   * on opening and after each new list. `suggestEl` is the dropdown's own
+   * element; it is not in the typings. When Obsidian puts it above the box
+   * for lack of room below, only the left edge and width change.
+   */
+  private align(): void {
     const dropdown = (this as unknown as { suggestEl?: HTMLElement }).suggestEl
-    if (!dropdown) return
+    if (!dropdown || !this.isOpen) return
     const box = this.anchor.getBoundingClientRect()
     const below = dropdown.getBoundingClientRect().top >= box.top
     dropdown.addClass('ai-task-link-suggest')
-    dropdown.classList.toggle('is-below', below)
-    dropdown.setCssProps({
-      '--ai-task-link-suggest-left': `${Math.round(box.left + dropdown.win.scrollX)}px`,
-      '--ai-task-link-suggest-top': `${Math.round(box.bottom + dropdown.win.scrollY + 2)}px`,
-      '--ai-task-link-suggest-width': `${Math.round(box.width)}px`,
+    dropdown.setCssStyles({
+      left: `${Math.round(box.left + dropdown.win.scrollX)}px`,
+      width: `${Math.round(box.width)}px`,
+      ...(below ? { top: `${Math.round(box.bottom + dropdown.win.scrollY + 2)}px` } : {}),
     })
+  }
+
+  /** After Obsidian has drawn and placed a new list. */
+  private alignSoon(): void {
+    this.anchor.win.requestAnimationFrame(() => this.align())
   }
 
   close(): void {
@@ -176,47 +183,22 @@ export function createLinkRow(parent: HTMLElement, options: LinkRowOptions): Lin
   row.createSpan({ cls: 'ai-task-link-row__icon', text: options.icon })
   const inputId = `ai-task-link-${options.kind}-${Math.random().toString(36).slice(2, 8)}`
   row.createEl('label', { cls: 'ai-task-link-row__label', text: options.label, attr: { for: inputId } })
-  const field = row.createDiv({ cls: 'ai-task-link-row__field' })
-  const input = field.createEl('input', {
+  const input = row.createEl('input', {
     cls: 'ai-task-link-row__input',
     type: 'text',
     attr: { id: inputId, placeholder: options.searchPlaceholder, autocomplete: 'off', spellcheck: 'false' },
   })
-  const summary = field.createDiv({ cls: 'ai-task-link-row__summary' })
   const clear = row.createEl('button', {
     cls: 'clickable-icon ai-task-link-row__clear',
     text: '×',
     attr: { type: 'button', 'aria-label': options.clearLabel, title: options.clearLabel },
   })
-  const details = wrap.createEl('details', { cls: 'ai-task-link-row__details' })
-  details.createEl('summary', { text: options.detailsLabel })
-  const detailsBody = details.createEl('dl')
-  let detailsToken = 0
-
-  const renderDetails = async () => {
-    const token = ++detailsToken
-    detailsBody.empty()
-    if (!value) return
-    const lines = await Promise.resolve(value.preview())
-    if (token !== detailsToken) return
-    for (const [label, text] of lines) {
-      detailsBody.createEl('dt', { text: label })
-      detailsBody.createEl('dd', { text: text || '—' })
-    }
-    details.classList.toggle('hidden', lines.length === 0)
-  }
-
   const syncClear = () => clear.classList.toggle('hidden', input.value === '' && value === null)
   const render = () => {
     row.classList.toggle('is-set', value !== null)
     input.value = value?.name ?? ''
-    summary.setText(value?.summary ?? '')
-    summary.classList.toggle('hidden', !value?.summary)
-    details.classList.toggle('hidden', value === null)
-    if (value === null) details.open = false
     input.setAttr('aria-label', `${options.label}: ${value ? value.name : options.unsetText}`)
     syncClear()
-    void renderDetails()
   }
 
   const pick = (picked: LinkCandidate | null) => {

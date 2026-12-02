@@ -1,6 +1,6 @@
 import { filterLinkCandidates, type LinkCandidate } from '@/ui/task/AiTaskLinkRows'
 
-const candidate = (name: string, context?: string): LinkCandidate => ({ id: name, name, context, preview: () => [] })
+const candidate = (name: string, context?: string): LinkCandidate => ({ id: name, name, context })
 
 describe('filterLinkCandidates', () => {
   const all = [

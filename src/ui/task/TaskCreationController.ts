@@ -1166,7 +1166,6 @@ export default class TaskCreationController {
         unsetText: this.host.tv("addTask.links.unset", "Not set"),
         clearLabel: this.host.tv("addTask.links.clear", "Remove"),
         noMatchText: this.host.tv("addTask.links.noMatch", "Nothing by that name"),
-        detailsLabel: this.host.tv("addTask.links.details", "Details"),
         app: this.host.app,
         kind,
       })
@@ -1224,7 +1223,7 @@ export default class TaskCreationController {
         })
         if (initialRecipePath) {
           // Shown by its path until the recipes are read, then by its title.
-          recipeRow.set({ id: initialRecipePath, name: initialRecipePath, preview: () => [] })
+          recipeRow.set({ id: initialRecipePath, name: initialRecipePath })
           void loadRecipes().then((all) => {
             if (recipeLoadDisposed || selectedRecipePath !== initialRecipePath) return
             const found = all.find((candidate) => candidate.id === initialRecipePath)
@@ -1232,7 +1231,6 @@ export default class TaskCreationController {
               found ?? {
                 id: initialRecipePath,
                 name: `${initialRecipePath} (${this.host.tv("addTask.aiRecipeMissing", "Not found")})`,
-                preview: () => [],
               },
             )
           }).catch((error) => {
