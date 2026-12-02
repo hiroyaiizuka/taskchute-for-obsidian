@@ -10523,28 +10523,43 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: none;
 }
 
-/* The search window a row opens: candidates on the left, what the hovered one holds on the right. */
-.modal.ai-task-link-search {
-  width: min(760px, 92vw);
+/* The search a row opens, right under it inside the same dialog (no second
+   modal): candidates on the left, what the hovered one holds on the right. */
+.ai-task-link-row.is-open {
+  border-color: var(--interactive-accent);
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.ai-task-link-search {
+  margin-top: -7px;
+  padding: 10px;
+  border: 1px solid var(--interactive-accent);
+  border-top: none;
+  border-radius: 0 0 var(--radius-m) var(--radius-m);
+  background: var(--background-secondary);
 }
 
 .ai-task-link-search__input {
   width: 100%;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .ai-task-link-search__body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px;
-  min-height: 240px;
-  max-height: 52vh;
+  height: 220px;
 }
 
-.ai-task-link-search.is-stacked .ai-task-link-search__body,
+.ai-task-link-search__body > * {
+  min-height: 0;
+}
+
 .is-phone .ai-task-link-search__body {
   grid-template-columns: 1fr;
-  max-height: none;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  height: 320px;
 }
 
 .ai-task-link-search__list {
@@ -10580,7 +10595,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   overflow-y: auto;
   padding: 10px 12px;
   border-radius: var(--radius-m);
-  background: var(--background-secondary);
+  background: var(--background-primary);
 }
 
 .ai-task-link-search__preview-title {

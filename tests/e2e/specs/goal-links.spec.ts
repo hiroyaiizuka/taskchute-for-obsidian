@@ -202,10 +202,18 @@ test("a new AI task picks its goal, then one of that goal's projects, from rows 
   await expect(goalRow.locator(".ai-task-link-row__name")).toHaveText("Not set")
   await expect(projectRow).toBeHidden()
 
-  // The row opens a search window; hovering a candidate shows what it holds.
+  // The row opens a search right under it, inside this dialog — no second modal.
   await goalRow.click()
-  const search = page.locator(".ai-task-link-search")
+  const search = modal.locator(".ai-task-link-search")
   await expect(search).toBeVisible()
+  await expect(page.locator(".modal")).toHaveCount(1)
+  // Escape closes only the search; pressing the row again opens it again.
+  await page.keyboard.press("Escape")
+  await expect(search).toHaveCount(0)
+  await expect(modal).toBeVisible()
+  await goalRow.click()
+  await expect(search).toBeVisible()
+  // Hovering a candidate shows what it holds.
   await search.locator(".ai-task-link-search__input").fill("students")
   const candidate = search.locator(".ai-task-link-search__item", { hasText: "Get students" })
   await expect(candidate.locator(".ai-task-link-search__context")).toHaveText("Launch the course ›")

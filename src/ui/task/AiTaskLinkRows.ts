@@ -1,10 +1,11 @@
-import { Modal, Platform, type App } from 'obsidian'
-
 /**
- * "🎯 Goal  Not set" style rows of the add-task modal, and the search window
- * each one opens (Hiroya's plan C, 2026-12-02). One row per kind — goal,
- * project, recipe — so the three are picked the same way: press the row, type
- * to narrow, hover a candidate to see what it holds, pick it.
+ * "🎯 Goal  Not set" style rows of the add-task modal (Hiroya's plan C,
+ * 2026-12-02). One row per kind — goal, project, recipe — so the three are
+ * picked the same way: press the row, type to narrow, hover a candidate to
+ * see what it holds, pick it.
+ *
+ * The search opens right under the row, inside the same dialog: no second
+ * modal on top of the first (2026-12-02). One panel is open at a time.
  */
 
 /** One label/value line of a candidate's preview. */
@@ -22,7 +23,6 @@ export interface LinkCandidate {
 }
 
 export interface LinkRowOptions {
-  app: App
   kind: string
   icon: string
   label: string
@@ -45,11 +45,26 @@ export interface LinkRow {
   setVisible(visible: boolean): void
 }
 
+/** The panel open under some row of `container`, and how to close it. */
+const openPanels = new WeakMap<HTMLElement, () => void>()
+
+/**
+ * Closes the search panel open in `container`, if any; true when one was.
+ * The dialog asks this before it closes, so Escape (which Obsidian gives the
+ * dialog first) closes only the panel.
+ */
+export function closeOpenLinkPanel(container: HTMLElement): boolean {
+  const close = openPanels.get(container)
+  if (!close) return false
+  close()
+  return true
+}
+
 export function createLinkRow(parent: HTMLElement, options: LinkRowOptions): LinkRow {
   let value: LinkCandidate | null = null
   const row = parent.createDiv({
     cls: `ai-task-link-row ai-task-link-row--${options.kind}`,
-    attr: { role: 'button', tabindex: '0', 'aria-haspopup': 'dialog' },
+    attr: { role: 'button', tabindex: '0', 'aria-expanded': 'false' },
   })
   row.createSpan({ cls: 'ai-task-link-row__icon', text: options.icon })
   row.createSpan({ cls: 'ai-task-link-row__label', text: options.label })
@@ -77,21 +92,46 @@ export function createLinkRow(parent: HTMLElement, options: LinkRowOptions): Lin
     options.onChange(picked)
   }
 
-  const open = () => {
-    new LinkSearchModal(options.app, options, value?.id ?? null, pick).open()
+  let panel: LinkSearchPanel | null = null
+  const closePanel = () => {
+    if (!panel) return
+    panel.destroy()
+    panel = null
+    row.classList.remove('is-open')
+    row.setAttr('aria-expanded', 'false')
+    if (openPanels.get(parent) === closePanel) openPanels.delete(parent)
   }
-  // The × stops its own click, so a click that reaches the row means "open".
-  row.addEventListener('click', () => open())
+  const togglePanel = () => {
+    if (panel) {
+      closePanel()
+      row.focus()
+      return
+    }
+    // One at a time: opening this one closes another row's.
+    closeOpenLinkPanel(parent)
+    panel = new LinkSearchPanel(row, options, value?.id ?? null, (picked) => {
+      closePanel()
+      pick(picked)
+      row.focus()
+    })
+    row.classList.add('is-open')
+    row.setAttr('aria-expanded', 'true')
+    openPanels.set(parent, closePanel)
+  }
+
+  // The × stops its own click, so a click that reaches the row toggles the panel.
+  row.addEventListener('click', () => togglePanel())
   row.addEventListener('keydown', (event) => {
     if (event.target !== row) return
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault()
-      open()
+      togglePanel()
     }
   })
   clear.addEventListener('click', (event) => {
     event.preventDefault()
     event.stopPropagation()
+    closePanel()
     pick(null)
   })
   render()
@@ -106,42 +146,42 @@ export function createLinkRow(parent: HTMLElement, options: LinkRowOptions): Lin
       render()
     },
     setVisible(visible) {
+      if (!visible) closePanel()
       row.classList.toggle('hidden', !visible)
     },
   }
 }
 
-/** The search window: a search box, the candidates, and what the hovered one holds. */
-class LinkSearchModal extends Modal {
+/** The search under a row: a search box, the candidates, and what the hovered one holds. */
+class LinkSearchPanel {
   private all: readonly LinkCandidate[] = []
   private shown: LinkCandidate[] = []
   private active = 0
   private previewToken = 0
+  private readonly el: HTMLElement
   private readonly input: HTMLInputElement
   private readonly list: HTMLElement
   private readonly preview: HTMLElement
 
   constructor(
-    app: App,
+    row: HTMLElement,
     private readonly options: LinkRowOptions,
     private readonly currentId: string | null,
     private readonly onPick: (picked: LinkCandidate) => void,
   ) {
-    super(app)
-    this.modalEl.addClass('ai-task-link-search', `ai-task-link-search--${options.kind}`)
-    if (Platform.isMobile) this.modalEl.addClass('is-stacked')
-    this.titleEl.setText(`${options.icon} ${options.label}`)
-    this.input = this.contentEl.createEl('input', {
+    this.el = row.ownerDocument.win.createDiv({
+      cls: `ai-task-link-search ai-task-link-search--${options.kind}`,
+    })
+    row.insertAdjacentElement('afterend', this.el)
+    this.input = this.el.createEl('input', {
       cls: 'ai-task-link-search__input',
       type: 'search',
       attr: { placeholder: options.searchPlaceholder, 'aria-label': options.searchPlaceholder },
     })
-    const body = this.contentEl.createDiv({ cls: 'ai-task-link-search__body' })
+    const body = this.el.createDiv({ cls: 'ai-task-link-search__body' })
     this.list = body.createDiv({ cls: 'ai-task-link-search__list', attr: { role: 'listbox' } })
     this.preview = body.createDiv({ cls: 'ai-task-link-search__preview', attr: { 'aria-live': 'polite' } })
-  }
 
-  onOpen(): void {
     this.input.addEventListener('input', () => this.filter())
     this.input.addEventListener('keydown', (event) => {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -150,22 +190,27 @@ class LinkSearchModal extends Modal {
         const step = event.key === 'ArrowDown' ? 1 : -1
         this.setActive((this.active + step + this.shown.length) % this.shown.length)
       } else if (event.key === 'Enter') {
+        // Picks here; the dialog's form must not submit.
         event.preventDefault()
+        event.stopPropagation()
         const candidate = this.shown[this.active]
-        if (candidate) this.choose(candidate)
+        if (candidate) this.onPick(candidate)
       }
     })
-    void Promise.resolve(this.options.candidates()).then((all) => {
+    void Promise.resolve(options.candidates()).then((all) => {
       this.all = all
       this.filter()
       const current = this.shown.findIndex((candidate) => candidate.id === this.currentId)
       if (current >= 0) this.setActive(current)
     })
-    this.input.focus()
+    this.input.focus({ preventScroll: true })
+    // The rows sit low in the dialog: bring the whole panel, preview included, into view.
+    this.el.scrollIntoView?.({ block: 'nearest' })
   }
 
-  onClose(): void {
-    this.contentEl.empty()
+  destroy(): void {
+    this.previewToken++
+    this.el.remove()
   }
 
   private filter(): void {
@@ -194,7 +239,9 @@ class LinkSearchModal extends Modal {
       if (candidate.context) item.createDiv({ cls: 'ai-task-link-search__context', text: `${candidate.context} ›` })
       item.createDiv({ cls: 'ai-task-link-search__name', text: `${this.options.icon} ${candidate.name}` })
       item.addEventListener('mouseenter', () => this.setActive(index))
-      item.addEventListener('click', () => this.choose(candidate))
+      // Keep the focus in the search box while clicking a candidate.
+      item.addEventListener('mousedown', (event) => event.preventDefault())
+      item.addEventListener('click', () => this.onPick(candidate))
     })
     this.setActive(0)
   }
@@ -225,10 +272,5 @@ class LinkSearchModal extends Modal {
       dl.createEl('dt', { text: label })
       dl.createEl('dd', { text: text || '—' })
     }
-  }
-
-  private choose(candidate: LinkCandidate): void {
-    this.onPick(candidate)
-    this.close()
   }
 }

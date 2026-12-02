@@ -774,8 +774,14 @@ describe('AI mode UI', () => {
     modal.querySelector<HTMLElement>('.ai-task-link-row--recipe')?.click()
     await tick()
     await tick()
-    expect(document.querySelector('.ai-task-link-search__preview')?.textContent).toContain('A public URL exists')
-    document.querySelector<HTMLElement>('.ai-task-link-search .modal-close-button')?.click()
+    expect(modal.querySelector('.ai-task-link-search__preview')?.textContent).toContain('A public URL exists')
+    // The search opens inside this dialog, not as a second modal on top.
+    expect(document.querySelectorAll('.modal')).toHaveLength(1)
+
+    // Closing the dialog (Escape, a click outside) closes only the search.
+    document.querySelector<HTMLElement>('.modal-bg')?.click()
+    expect(modal.querySelector('.ai-task-link-search')).toBeNull()
+    expect(modal.isConnected).toBe(true)
 
     await pickRecipe(modal, recipe.path)
     expect(recipeRowName(modal)).toBe('Publish')

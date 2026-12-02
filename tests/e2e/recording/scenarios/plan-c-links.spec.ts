@@ -8,7 +8,8 @@ import { createNotes, writeSwitchableFakeClaude } from "../helpers"
 //
 //   plan-c-links-before – the build before: + opens a human task, the goal is
 //     a tree with a "selected" line, the recipe a dropdown with a notice.
-//   plan-c-links        – a row each; a row opens a search window that shows
+//   plan-c-links        – a row each; a row opens a search right under it (in
+//     the same dialog, no second modal) that shows
 //     what the hovered candidate holds; the project row follows the goal.
 //
 // The AI CLI is the recording's fake; nothing runs on camera.
