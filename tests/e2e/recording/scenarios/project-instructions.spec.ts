@@ -40,6 +40,9 @@ test("project-instructions", async ({ obsidian, recorder }, testInfo) => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
       plugin.settings.projectsFolder = folder
       plugin.settings.projectBoardView = "board"
+      // Goals on, as most people who write AI instructions have them: the dialog shows its goal row too.
+      plugin.settings.goalFeatureEnabled = true
+      plugin.settings.goalsFolder = "TaskChute/Goals"
       // Links follow a rename without Obsidian's "Update links?" question.
       ;(window.app.vault as unknown as { setConfig(key: string, value: unknown): void }).setConfig("alwaysUpdateLinks", true)
     },

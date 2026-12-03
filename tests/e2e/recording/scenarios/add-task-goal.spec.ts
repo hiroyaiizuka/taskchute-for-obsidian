@@ -13,7 +13,7 @@ import { createNotes, writeSwitchableFakeClaude } from "../helpers"
 //
 // The AI CLI is the recording's fake; nothing is run on camera.
 
-const GOALS = "Goals"
+const GOALS = "TaskChute/Goals"
 const TOP = "講座をローンチする"
 const CHILD = "申し込みを 100 件にする"
 const TASK = "申込お礼メールの下書き"
