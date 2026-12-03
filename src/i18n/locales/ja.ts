@@ -1168,6 +1168,7 @@ export const ja = {
     brainstorm: {
       desktopOnly: "AI はデスクトップ版でだけ動きます",
       aiOff: "設定で AI タスクをオンにしてください",
+      reloadNeeded: "TaskChute を Obsidian を開いたまま更新したため、AI の準備が古いままです。Obsidian を再読み込み（または再起動）すると AI とゴールを練れます。",
       proMessage: "AI とゴールを練るには、TaskChute Plus Pro が必要です。",
       refine: "AI とゴールを練る",
       sessionName: "ゴールを練る：{name}",

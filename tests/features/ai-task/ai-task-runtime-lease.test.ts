@@ -14,6 +14,7 @@ import {
   scheduleAiTaskManagerHotReloadHandoff,
   type AiTaskRuntimeWindow,
 } from '@/features/ai-task/services/AiTaskRuntimeLease'
+import { AI_TASK_MANAGER_API_VERSION } from '@/features/ai-task/services/AiTaskManagerApi'
 
 type FakeManager = Pick<
   AiTaskManager,
@@ -23,6 +24,7 @@ type FakeManager = Pick<
   | 'prepareForRendererReload'
 > & {
   terminalBrokerProtocol?: number
+  runtimeApiVersion?: number
   rebindRuntimeDependencies: jest.Mock<void, [AiTaskManagerDeps]>
   cancelTerminalShutdownAfterGrace?: jest.Mock
   scheduleTerminalShutdownAfterGrace?: jest.Mock
@@ -33,6 +35,7 @@ type FakeManager = Pick<
 function makeManager(): FakeManager {
   return {
     terminalBrokerProtocol: 2,
+    runtimeApiVersion: AI_TASK_MANAGER_API_VERSION,
     dispose: jest.fn(),
     isDisposed: jest.fn(() => false),
     persistSessionStateForRendererReload: jest.fn(),
@@ -787,6 +790,51 @@ describe('AiTaskRuntimeLease', () => {
     expect(retireLegacyRetainedAiTaskManager(app, runtimeWindow(win), undefined)).toBe(false)
     expect(current.prepareForRendererReload).not.toHaveBeenCalled()
     expect(acquireRetainedAiTaskManager(app, deps(), runtimeWindow(win), undefined)).toBe(current)
+  })
+
+  // A manager is adopted across a plugin update as the same object, so it keeps
+  // the methods of the bundle that built it. One from before startAgentSession
+  // (3.0.9-beta.8 and older) made "Brainstorm it with AI" say AI tasks were off.
+  test('a manager from a bundle with an older runtime API is not adopted, so this bundle never calls methods it lacks', () => {
+    const win = new FakeRuntimeWindow()
+    const app = {}
+    const old = makeManager()
+    delete old.runtimeApiVersion
+
+    retainAiTaskManager(app, manager(old), runtimeWindow(win))
+    scheduleAiTaskManagerHotReloadHandoff(manager(old), runtimeWindow(win), 50)
+    const retired = jest.fn()
+    const adopted = acquireRetainedAiTaskManager(
+      app,
+      deps(),
+      runtimeWindow(win),
+      undefined,
+      undefined,
+      retired,
+    )
+    win.runTimers()
+
+    expect(adopted).toBeUndefined()
+    // Its terminals are saved and its client closed; the window reloads once
+    // and this bundle's own manager restores them.
+    expect(retired).toHaveBeenCalledTimes(1)
+    expect(old.prepareForRendererReload).toHaveBeenCalledTimes(1)
+    expect(old.rebindRuntimeDependencies).not.toHaveBeenCalled()
+    expect(old.dispose).not.toHaveBeenCalled()
+    expect(acquireRetainedAiTaskManager(app, deps(), runtimeWindow(win))).toBeUndefined()
+  })
+
+  test('at plugin start, a retained runtime with an older runtime API is let go', () => {
+    const win = new FakeRuntimeWindow()
+    const app = {}
+    const old = makeManager()
+    old.runtimeApiVersion = AI_TASK_MANAGER_API_VERSION - 1
+
+    retainAiTaskManager(app, manager(old), runtimeWindow(win))
+
+    expect(retireLegacyRetainedAiTaskManager(app, runtimeWindow(win), undefined)).toBe(true)
+    expect(old.prepareForRendererReload).toHaveBeenCalledTimes(1)
+    expect(acquireRetainedAiTaskManager(app, deps(), runtimeWindow(win), undefined)).toBeUndefined()
   })
 
   test('explicit feature disable forgets the lease before tracked disposal', () => {

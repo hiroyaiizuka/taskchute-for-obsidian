@@ -39,6 +39,7 @@ import { extractPromptSection, type PromptHeadingInfo } from './PromptExtractor'
 import { stripAnsiSequences } from './streams/AnsiStripper'
 import { capEventText } from './streams/StreamJsonParser'
 import { BROKER_PROTOCOL_VERSION } from './BrokerProof'
+import { AI_TASK_MANAGER_API_VERSION } from './AiTaskManagerApi'
 import type {
   AiDispatcher,
   AiGraceTimer,
@@ -695,6 +696,8 @@ export class AiTaskManager {
    * bundle that does not speak this protocol is not adopted (LEV-391).
    */
   readonly terminalBrokerProtocol = BROKER_PROTOCOL_VERSION
+  /** See AiTaskManagerApi: an older one is not adopted across an update. */
+  readonly runtimeApiVersion = AI_TASK_MANAGER_API_VERSION
   private readonly runs = new Map<string, InternalRun>()
   private readonly pendingStarts = new Set<string>()
   private readonly preparedStartReservations =

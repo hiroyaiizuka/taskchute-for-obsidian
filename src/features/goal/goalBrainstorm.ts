@@ -167,9 +167,21 @@ export async function startGoalBrainstorm(
 ): Promise<string | null> {
   if (offerProForBrainstorm(plugin)) return null
   const reason = brainstormUnavailableReason(plugin)
+  if (reason) {
+    new Notice(reason)
+    return null
+  }
+  // AI tasks are on, so a manager is there. One without startAgentSession was
+  // built by the release before an in-place update (it is adopted as is); a
+  // reload replaces it. Saying "turn AI tasks on" here would be wrong.
   const manager = sessionStarter(plugin.aiTaskManager)
-  if (reason || !manager) {
-    new Notice(reason ?? t('goals.brainstorm.aiOff', 'Turn on AI tasks in the settings first.'))
+  if (!manager) {
+    new Notice(
+      t(
+        'goals.brainstorm.reloadNeeded',
+        'TaskChute was updated while Obsidian was open. Reload Obsidian (or restart it) to refine goals with AI.',
+      ),
+    )
     return null
   }
   const app = plugin.app
