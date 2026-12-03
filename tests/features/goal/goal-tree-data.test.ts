@@ -15,4 +15,11 @@ describe('isScheduledFor (the goal tree "Today" badge)', () => {
     expect(isScheduledFor(undefined, key, today.getTime())).toBe(true)
     expect(isScheduledFor({ tags: ['task'] }, key, undefined)).toBe(false)
   })
+
+  test('a routine turned off and moved to a day is on that day, as in the task list', () => {
+    const off = { isRoutine: true, routine_enabled: false, routine_type: 'daily', routine_interval: 1 }
+    expect(isScheduledFor({ ...off, target_date: key }, key)).toBe(true)
+    expect(isScheduledFor({ ...off, target_date: '2026-12-04' }, key)).toBe(false)
+    expect(isScheduledFor({ ...off, routine_disabled_without_target_date: true }, key)).toBe(false)
+  })
 })

@@ -83,6 +83,9 @@ export function isScheduledFor(
   const createdOn = () =>
     typeof createdMillis === 'number' && Number.isFinite(createdMillis) && dateKey(new Date(createdMillis)) === key
   if (!frontmatter) return createdOn()
+  if (frontmatter['isRoutine'] === true && frontmatter['routine_enabled'] === false) {
+    return isDisabledRoutineShownOn(frontmatter, key)
+  }
   if (frontmatter['isRoutine'] === true) {
     try {
       const targetDate =
@@ -97,6 +100,27 @@ export function isScheduledFor(
   const targetDate = frontmatter['target_date']
   if (typeof targetDate === 'string' && targetDate) return targetDate === key
   return createdOn()
+}
+
+/**
+ * A routine that is turned off stays on the list for its `target_date`, and
+ * old notes without one on the days the rule would be due, as in the task
+ * list (TaskLoaderService.shouldShowDisabledRoutineTask).
+ */
+function isDisabledRoutineShownOn(frontmatter: Record<string, unknown>, key: string): boolean {
+  const targetDate = frontmatter['target_date']
+  if (typeof targetDate === 'string' && targetDate) return targetDate === key
+  if (frontmatter['routine_disabled_without_target_date'] === true) return false
+  const end = frontmatter['routine_end']
+  if (typeof end === 'string' && end && end < key) return false
+  const start = frontmatter['routine_start']
+  if (typeof start === 'string' && start && start > key) return false
+  try {
+    const rule = RoutineService.parseFrontmatter({ ...frontmatter, isRoutine: true, routine_enabled: true })
+    return rule ? RoutineService.isDue(key, rule) : false
+  } catch {
+    return false
+  }
 }
 
 function dateKey(date: Date): string {
