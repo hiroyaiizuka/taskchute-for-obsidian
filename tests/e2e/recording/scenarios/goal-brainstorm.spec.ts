@@ -5,15 +5,17 @@ import { printed, realClaudePath, tabOf, terminalOf } from "../aiTerminal"
 import { expect, test } from "../fixtures"
 import { createNotes } from "../helpers"
 
-// LEV-433: every goal has "AI とゴールを練る" (🤖 on its row). A Claude Code
-// session about that goal opens in a terminal under the goal tree — no task,
-// the screen stays on the goals. It reads the goal's context, asks one thing
-// at a time, proposes child goals and makes them after an OK. Real Claude
-// Code. The row's ＋ menu is in goal-edit, the Pro dialog in pro-upgrade.
+// LEV-433: a goal row's ＋ →「AI と壁打ちして作る」opens the create dialog
+// with that goal as the parent; once made, a Claude Code session about the new
+// goal opens in a terminal under the goal tree — no task, the screen stays on
+// the goals. It reads the goal's context, asks one thing at a time, proposes
+// child goals and makes them after an OK. Real Claude Code. "自分で作る" is
+// in goal-edit, the Pro dialog in pro-upgrade.
 
-const GOALS = "Goals"
-const GOAL = "講座をローンチする"
+const GOALS = "TaskChute/Goals"
+const TOP = "講座をローンチする"
 const CHILD = "教材を作る"
+const GOAL = "集客する"
 const GOAL_PATH = `${GOALS}/${GOAL}.md`
 const SESSION = `ゴールを練る：${GOAL}`
 const NEW_CHILDREN = ["集客ページを作る", "告知を出す"]
@@ -43,8 +45,8 @@ test("goal-brainstorm", async ({ obsidian, recorder }) => {
     [PLUGIN_ID, GOALS] as const,
   )
   await createNotes(page, {
-    [GOAL_PATH]: ["---", "status: in-progress", "---", "", "## 目的", "", "冬の講座を出す", "", "## 達成ライン", "", ""].join("\n"),
-    [`${GOALS}/${CHILD}.md`]: ["---", `parent_goal: "[[${GOAL}]]"`, "status: in-progress", "---", ""].join("\n"),
+    [`${GOALS}/${TOP}.md`]: ["---", "status: in-progress", "---", "", "## 目的", "", "冬の講座を出す", "", "## 達成ライン", "", ""].join("\n"),
+    [`${GOALS}/${CHILD}.md`]: ["---", `parent_goal: "[[${TOP}]]"`, "status: in-progress", "---", ""].join("\n"),
   })
   await page.evaluate(() => {
     const workspace = window.app.workspace as unknown as { leftSplit?: { collapse?: () => void } }
@@ -65,17 +67,29 @@ test("goal-brainstorm", async ({ obsidian, recorder }) => {
     say: "ゴールごとに、AI と壁打ちして練ります。AI は本物の Claude Code です。",
   })
 
-  await recorder.chapter("① 「講座をローンチする」の行の 🤖 を押す", {
+  await recorder.chapter("① 「講座をローンチする」の行の ＋ →「AI と壁打ちして作る」", {
+    sub: "親が「講座をローンチする」に決まった状態で、ゴールを作る画面が開く",
+  })
+  await recorder.hover(row(TOP))
+  await recorder.click(row(TOP).locator(".goal-tree__add-child"))
+  await recorder.click(page.locator(".menu .menu-item").filter({ hasText: "AI と壁打ちして作る" }))
+  const form = page.locator(".modal.goal-form-modal")
+  await expect(form.locator(".goal-form-parent")).toHaveValue(`${GOALS}/${TOP}.md`)
+  await form.locator(".goal-form-name").pressSequentially(GOAL, { delay: 60 })
+  await recorder.hover(form.locator(".goal-form-parent"))
+  await recorder.pause(1000)
+
+  await recorder.chapter("② 「集客する」と入れて作ると、AI と話す画面が開く", {
     sub: "ゴールの画面のまま、下にターミナルが開く。タスクは作られない",
   })
-  await recorder.hover(row(GOAL))
-  await recorder.click(row(GOAL).locator(".goal-tree__refine"))
+  await recorder.click(form.getByRole("button", { name: "作る" }))
+  await expect(form).toHaveCount(0)
   await expect.poll(() => sessionId(page), { timeout: 30_000 }).not.toBeNull()
   const runId = (await sessionId(page))!
   await expect(goalView.locator(".ai-run-pane:not(.is-hidden)")).toBeVisible()
   await expect(page.locator(".workspace-leaf.mod-active .goal-tree-view")).toBeVisible()
 
-  await recorder.chapter("② AI がゴールを読み、今との差を示して、1 つずつ質問する", {
+  await recorder.chapter("③ AI がゴールを読み、今との差を示して、1 つずつ質問する", {
     sub: "親・子ゴール・つながったプロジェクトとタスクを読んでから聞く",
   })
   const questionDeadline = Date.now() + 240_000
@@ -88,7 +102,8 @@ test("goal-brainstorm", async ({ obsidian, recorder }) => {
       await terminalOf(page, runId).click()
       await page.keyboard.press("Enter")
     }
-    if (text.includes("？")) break
+    // A question ends with "？" or, as often, "ですか。" / "ますか。".
+    if (/[？?]|[でま]すか。/.test(text)) break
     // Reading the context should not ask, but if a read does, it is safe to allow.
     if (/Doyouwanttoproceed/.test(text.slice(-500))) {
       await terminalOf(page, runId).click()
@@ -104,7 +119,7 @@ test("goal-brainstorm", async ({ obsidian, recorder }) => {
   }
   await recorder.pause(4000)
 
-  await recorder.chapter("③ 答えて、子ゴールの案に OK を出す", {
+  await recorder.chapter("④ 答えて、子ゴールの案に OK を出す", {
     sub: "達成ラインと、足りない子ゴールを伝える",
   })
   const terminal = goalView.locator(".ai-run-pane:not(.is-hidden) .xterm").last()
@@ -115,7 +130,7 @@ test("goal-brainstorm", async ({ obsidian, recorder }) => {
   )
   await page.keyboard.press("Enter")
 
-  await recorder.chapter("④ 書く前に確認が出る。ゴールのノートなので OK する", {
+  await recorder.chapter("⑤ 書く前に確認が出る。ゴールのノートなので OK する", {
     sub: "子ゴールのノートと、このゴールのノートにだけ書く",
   })
   const done = () =>
@@ -141,7 +156,10 @@ test("goal-brainstorm", async ({ obsidian, recorder }) => {
     expect(fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")).toContain(`parent_goal: "[[${GOAL}]]"`)
   }
 
-  await recorder.chapter("⑤ 木に子ゴールが加わる", { sub: "「講座をローンチする」の下に 2 つ増えた" })
+  await recorder.chapter("⑥ 木に子ゴールが加わる", { sub: "「集客する」の下に 2 つ増えた" })
+  const toggle = row(GOAL).locator(".goal-tree__toggle")
+  await expect(toggle).toBeVisible({ timeout: 20_000 })
+  if ((await toggle.getAttribute("aria-expanded")) === "false") await recorder.click(toggle)
   for (const name of NEW_CHILDREN) await expect(row(name)).toBeVisible({ timeout: 20_000 })
   await recorder.hover(row(NEW_CHILDREN[0]).locator(".goal-tree__name"))
   await recorder.pause(3000)

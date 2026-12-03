@@ -21,10 +21,10 @@ test("pro-upgrade", async ({ obsidian, recorder }) => {
   await page.evaluate((id) => {
     const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
     plugin.settings.goalFeatureEnabled = true
-    plugin.settings.goalsFolder = "Goals"
+    plugin.settings.goalsFolder = "TaskChute/Goals"
   }, PLUGIN_ID)
   await createNotes(page, {
-    "Goals/講座をローンチする.md": ["---", "status: in-progress", "---", ""].join("\n"),
+    "TaskChute/Goals/講座をローンチする.md": ["---", "status: in-progress", "---", ""].join("\n"),
     [TASK]: ["---", "tags:", "  - task", `target_date: "${localDateKey()}"`, "---", ""].join("\n"),
   })
   await page.evaluate(() => {
@@ -58,7 +58,7 @@ test("pro-upgrade", async ({ obsidian, recorder }) => {
   await page.keyboard.press("Escape")
   await expect(prompt).toHaveCount(0)
 
-  await recorder.chapter("② ⚙ の「タスクの種類を変更（Pro）」を押す", {
+  await recorder.chapter("② ⚙ の「タスクの種類を変更」を押す", {
     sub: "同じ案内が開く。「ライセンスコードを入力」で設定へ進める",
   })
   await recorder.click(row.locator(".settings-task-button"))
@@ -103,16 +103,17 @@ test("pro-upgrade", async ({ obsidian, recorder }) => {
 
   await recorder.click(actions.getByRole("button", { name: "キャンセル" }))
 
-  await recorder.chapter("④ ゴールの行の 🤖（AI とゴールを練る）を押す", {
+  await recorder.chapter("④ ゴールの行の ＋ →「AI と壁打ちして作る」を押す", {
     sub: "同じ案内が開く。「ライセンスコードを入力」で、設定のライセンスの欄へ進む",
   })
   const view = page.locator(".taskchute-view-root")
   await recorder.click(view.locator(".drawer-toggle"))
   await recorder.click(view.locator('.navigation-nav-item[data-section="goals"]'))
-  const goal = page.locator('.goal-tree__item[data-goal-path="Goals/講座をローンチする.md"] > .goal-tree__row')
+  const goal = page.locator('.goal-tree__item[data-goal-path="TaskChute/Goals/講座をローンチする.md"] > .goal-tree__row')
   await expect(goal).toBeVisible()
   await recorder.hover(goal)
-  await recorder.click(goal.locator(".goal-tree__refine"))
+  await recorder.click(goal.locator(".goal-tree__add-child"))
+  await recorder.click(page.locator(".menu .menu-item").filter({ hasText: "AI と壁打ちして作る" }))
   const goalDialog = page.locator(".modal.taskchute-pro-upgrade-modal")
   await expect(goalDialog).toContainText("AI とゴールを練るには、TaskChute Plus Pro が必要です。")
   await recorder.pause(2000)

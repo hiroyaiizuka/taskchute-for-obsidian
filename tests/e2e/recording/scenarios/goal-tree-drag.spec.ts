@@ -9,7 +9,7 @@ import { createNotes } from "../helpers"
 // under that goal. This is the screen's way to change a parent goal; the
 // command "親ゴールを変える" is shown in goal-notes (LEV-420).
 
-const GOALS = "Goals"
+const GOALS = "TaskChute/Goals"
 const TOP = "講座をローンチする"
 const CHILD = "教材を作る"
 const MOVED = "集客する"

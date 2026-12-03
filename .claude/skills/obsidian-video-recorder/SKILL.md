@@ -67,7 +67,8 @@ other windows; the picture is taken from the window itself, not the screen.
   key. It sends the caption text to Microsoft's Edge read-aloud service, so it
   needs a network connection, and it is not an official public API — fine for
   internal walkthroughs, not something to build a public campaign on. The
-  voice is `ja-JP-NanamiNeural`; `TASKCHUTE_RECORD_VOICE` changes it
+  voice is `ja-JP-NanamiNeural` read at 1.25x; `TASKCHUTE_RECORD_VOICE` changes it,
+  `TASKCHUTE_RECORD_RATE` the speed (`+0%` for normal)
   (`edge-tts --list-voices`). Without edge-tts or a network the run prints one
   warning and records captions only.
 - **Fake AI CLI** (`writeSwitchableFakeClaude`) is a POSIX shell script: macOS,
