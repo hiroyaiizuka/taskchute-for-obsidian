@@ -303,10 +303,18 @@ export class GoalTreeView extends ItemView {
           .setIcon('plus')
           .onClick(() => this.createChildGoal(goal.path)),
       )
+      // Like the + menu: shown but not selectable where AI can't run, with why.
+      // Read now, so a setting changed while the tree is open counts.
+      const refineReason = brainstormUnavailableReason(this.plugin)
       menu.addItem((menuItem) =>
         menuItem
-          .setTitle(t('goals.brainstorm.refine', 'Refine with AI'))
+          .setTitle(
+            refineReason
+              ? `${t('goals.brainstorm.refine', 'Refine with AI')} — ${refineReason}`
+              : t('goals.brainstorm.refine', 'Refine with AI'),
+          )
           .setIcon('bot')
+          .setDisabled(refineReason !== null)
           .onClick(() => this.refineGoal(goal.path)),
       )
       menu.showAtMouseEvent(event)
