@@ -704,6 +704,26 @@ describe('task-type selector gating', () => {
     expect(modal.querySelector('.taskchute-pro-upgrade')).toBeNull()
   })
 
+  test('without a license, "Human task" shows as chosen and the selector hides while reusing a note', () => {
+    const { host } = createHost({ aiTaskEnabled: true }, { licensed: false })
+    const modal = openModal(host)
+    const locked = modal.querySelector<HTMLElement>('.task-type-group--locked')!
+    expect(locked.querySelector('[data-task-type="human"]')!.classList.contains('is-selected')).toBe(true)
+    expect(locked.classList.contains('hidden')).toBe(false)
+
+    const nameInput = modal.querySelector('input.form-input') as HTMLInputElement
+    nameInput.value = 'Existing Task'
+    nameInput.dispatchEvent(
+      new CustomEvent('autocomplete-selected', {
+        detail: {
+          value: 'Existing Task',
+          suggestion: { type: 'task', name: 'Existing Task', path: 'TaskChute/Task/existing.md' },
+        },
+      }),
+    )
+    expect(locked.classList.contains('hidden')).toBe(true)
+  })
+
   test('with a license, the locked selector never shows', () => {
     const { host } = createHost({ aiTaskEnabled: true }, { licensed: true })
     const modal = openModal(host)

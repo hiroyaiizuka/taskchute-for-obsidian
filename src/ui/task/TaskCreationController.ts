@@ -268,7 +268,9 @@ export default class TaskCreationController {
     group.appendChild(options)
     const human = doc.win.createEl("button")
     human.type = "button"
-    human.className = "task-type-option"
+    // Human is the type this dialog makes; it shows as chosen like the
+    // licensed selector's default.
+    human.className = "task-type-option is-selected"
     human.dataset.taskType = "human"
     human.textContent = this.host.tv("addTask.typeHuman", "Human task")
     human.setAttribute("aria-pressed", "true")
@@ -448,14 +450,15 @@ export default class TaskCreationController {
         }
         : undefined,
     )
+    let lockedTypeGroup: HTMLElement | null = null
     if (aiControls) {
       form.insertBefore(aiControls.typeGroup, nameGroup.nextSibling)
       form.insertBefore(aiControls.section, aiControls.typeGroup.nextSibling)
     } else if (!editTarget && shouldOfferProUpgrade(this.host.plugin)) {
       // LEV-432: no license (on desktop). The AI choice is shown; picking it
       // explains Pro instead of switching. Nothing of the AI runtime starts.
-      const locked = this.createLockedTaskTypeSelector(doc)
-      form.insertBefore(locked, nameGroup.nextSibling)
+      lockedTypeGroup = this.createLockedTaskTypeSelector(doc)
+      form.insertBefore(lockedTypeGroup, nameGroup.nextSibling)
     }
 
     let selectedSuggestion: TaskNameSuggestion | null = null
@@ -499,6 +502,19 @@ export default class TaskCreationController {
           "hidden",
           aiControls.isAiMode() && !reuseActive,
         )
+      }
+      reuseOption.radio.addEventListener("change", () =>
+        syncAiRelatedVisibility(),
+      )
+      copyOption.radio.addEventListener("change", () =>
+        syncAiRelatedVisibility(),
+      )
+      syncAiRelatedVisibility()
+    } else if (lockedTypeGroup) {
+      // Reusing an existing note keeps its type, so there is no type to pick.
+      const locked = lockedTypeGroup
+      syncAiRelatedVisibility = () => {
+        locked.classList.toggle("hidden", resolveCreationMode() === "reuse")
       }
       reuseOption.radio.addEventListener("change", () =>
         syncAiRelatedVisibility(),
