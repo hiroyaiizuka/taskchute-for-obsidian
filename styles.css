@@ -10086,97 +10086,12 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .project-edit-form .form-group > .form-input,
-.project-edit-form .form-group > .goal-tree-picker {
+.project-edit-form .form-group > .project-goal-links {
   margin-top: 8px;
 }
 
 .project-edit-modal .modal-button-container {
   margin-top: 32px;
-}
-
-/* LEV-421: the project's goal — a search box over a folding tree that scrolls. */
-.goal-tree-picker {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.goal-tree-picker__search {
-  width: 100%;
-}
-
-.goal-tree-picker__current {
-  display: flex;
-  gap: 6px;
-  font-size: var(--font-ui-small);
-  color: var(--text-muted);
-}
-
-.goal-tree-picker__current-value {
-  color: var(--text-normal);
-  font-weight: var(--font-semibold);
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.goal-tree-picker__list {
-  max-height: 280px;
-  overflow-y: auto;
-  padding: 8px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-s);
-  background: var(--background-primary);
-}
-
-.goal-tree-picker__option {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  width: 100%;
-  min-width: 0;
-  padding: 7px 10px;
-  border-radius: var(--radius-s);
-  color: var(--text-normal);
-  font-size: var(--font-ui-small);
-  cursor: pointer;
-}
-
-.goal-tree-picker__option:hover,
-.goal-tree-picker__option:focus-visible {
-  outline: none;
-  background: var(--background-modifier-hover);
-}
-
-.goal-tree-picker__option.is-selected {
-  background: var(--background-modifier-active-hover);
-  font-weight: var(--font-semibold);
-}
-
-.goal-tree-picker__option.is-none {
-  color: var(--text-muted);
-}
-
-.goal-tree-picker__name {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.goal-tree-picker__path {
-  font-size: var(--font-ui-smaller);
-  color: var(--text-faint);
-  font-weight: var(--font-normal);
-}
-
-.goal-tree-picker__check {
-  margin-left: auto;
-  color: var(--interactive-accent);
-}
-
-.goal-tree-picker__empty {
-  padding: 8px;
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
 }
 
 /* LEV-426: the goal tree. */
@@ -10192,10 +10107,6 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-}
-
-.goal-tree__refine.is-disabled {
-  opacity: 0.4;
 }
 
 .goal-tree-view__header {
@@ -10335,7 +10246,6 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .goal-tree__add-child,
-.goal-tree__refine,
 .goal-tree__edit {
   width: 22px;
   height: 22px;
@@ -10345,8 +10255,6 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .goal-tree__row:hover .goal-tree__add-child,
 .goal-tree__row:hover .goal-tree__edit,
-.goal-tree__row:hover .goal-tree__refine,
-.goal-tree__refine:focus-visible,
 .goal-tree__add-child:focus-visible,
 .goal-tree__edit:focus-visible {
   color: var(--text-muted);

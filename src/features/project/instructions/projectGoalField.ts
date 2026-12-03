@@ -1,8 +1,7 @@
 import { TFile, type App } from 'obsidian'
-import { listGoalPickerItems } from '@/features/goal/goalPickerItems'
+import { listGoalPickerItems, type GoalPickerItem } from '@/features/goal/goalPickerItems'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { goalFolderForUi, setNoteGoal } from '@/features/goal/GoalLinks'
-import type { GoalTreePickerItem } from '@/features/goal/ui/GoalTreePicker'
 
 type GoalSettings = Parameters<typeof goalFolderForUi>[0]
 
@@ -14,7 +13,7 @@ export function projectGoalFieldOptions(
   app: App,
   settings: GoalSettings,
   project: TFile | null,
-): { goals?: GoalTreePickerItem[]; currentGoalPath?: string | null } {
+): { goals?: GoalPickerItem[]; currentGoalPath?: string | null } {
   const folder = goalFolderForUi(settings)
   const goals = listGoalPickerItems(app, settings)
   if (!folder || !goals) return {}
