@@ -57,6 +57,9 @@ const OPENING = {
 }
 
 test("add-task-goal-before", async ({ obsidian, recorder }, testInfo) => {
+  // The build before the change only: run with TASKCHUTE_RECORD_BUILD=before
+  // against that build (see the obsidian-video-recorder skill).
+  test.skip(process.env.TASKCHUTE_RECORD_BUILD !== "before", "records the build before the change")
   const { page } = obsidian
   await setUp(page, writeSwitchableFakeClaude(testInfo.outputPath("bin")).file)
   await recorder.start(`直す前：${OPENING.title}`, { sub: OPENING.sub })
