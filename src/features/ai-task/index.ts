@@ -289,7 +289,10 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
           }),
     },
     workspaceFiles: new WorkspaceFileService(gateway),
-    projectInstructionsProvider: new ProjectInstructionsProvider(plugin.app),
+    projectInstructionsProvider: new ProjectInstructionsProvider(
+      plugin.app,
+      () => plugin.settings.projectTitlePrefix ?? '',
+    ),
     recipeContextProvider: new RecipeContextProvider({
       isFeatureEnabled: () => plugin.settings.recipeFeatureEnabled === true,
       getRecipeFolderPath: () => recipeService.getRecipeFolderPath(),

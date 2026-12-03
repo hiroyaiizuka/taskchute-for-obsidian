@@ -32,8 +32,25 @@ export function resolveTaskProjectFile(
 export class ProjectInstructionsProvider {
   private readonly store: ProjectInstructionsStore
 
-  constructor(private readonly app: ProviderApp) {
+  /**
+   * `titlePrefix` is the "Project - " part of a project's note name. The
+   * rest of the plugin shows projects without it, so the name the AI and
+   * the settings show does too.
+   */
+  constructor(
+    private readonly app: ProviderApp,
+    private readonly titlePrefix: () => string = () => '',
+  ) {
     this.store = new ProjectInstructionsStore(app)
+  }
+
+  private displayName(project: TFile): string {
+    const prefix = this.titlePrefix()
+    if (prefix && project.basename.startsWith(prefix)) {
+      const rest = project.basename.slice(prefix.length).trimStart()
+      if (rest) return rest
+    }
+    return project.basename
   }
 
   async getInstructions(
@@ -46,7 +63,7 @@ export class ProjectInstructionsProvider {
     if (!note) return null
     const text = await this.store.read(project)
     if (!text) return null
-    return { projectName: project.basename, text, notePath: note.path }
+    return { projectName: this.displayName(project), text, notePath: note.path }
   }
 
   /** For the AI task settings: the project whose instructions would be sent. */
@@ -56,6 +73,6 @@ export class ProjectInstructionsProvider {
   ): { projectName: string } | null {
     const project = resolveTaskProjectFile(this.app, taskPath, frontmatter)
     if (!project) return null
-    return this.store.hasInstructions(project) ? { projectName: project.basename } : null
+    return this.store.hasInstructions(project) ? { projectName: this.displayName(project) } : null
   }
 }

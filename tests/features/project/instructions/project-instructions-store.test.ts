@@ -171,6 +171,16 @@ describe('ProjectInstructionsStore', () => {
     expect(store.hasInstructions(project)).toBe(false)
     expect(provider.describe('Tasks/a.md', { project: '[[Site]]' })).toBeNull()
   })
+
+  test('the project is named without the "Project - " part, as everywhere else', async () => {
+    const vault = createVault({ 'Projects/Project - Site.md': '---\nstatus: todo\n---\n' })
+    const project = vault.file('Projects/Project - Site.md')
+    await new ProjectInstructionsStore(vault.app).save(project, 'Rule.')
+    const provider = new ProjectInstructionsProvider(vault.app, () => 'Project - ')
+    const link = { project: '[[Project - Site]]' }
+    expect(provider.describe('Tasks/a.md', link)).toEqual({ projectName: 'Site' })
+    expect((await provider.getInstructions(makeFile('Tasks/a.md'), link))?.projectName).toBe('Site')
+  })
 })
 
 describe('ProjectInstructionsProvider', () => {

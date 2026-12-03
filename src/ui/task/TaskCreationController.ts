@@ -247,7 +247,10 @@ export default class TaskCreationController {
   private describeProjectInstructions(file: TFile): { projectName: string } | null | undefined {
     try {
       const app = this.host.plugin.app
-      return new ProjectInstructionsProvider(app).describe(
+      return new ProjectInstructionsProvider(
+        app,
+        () => this.host.plugin.settings.projectTitlePrefix ?? "",
+      ).describe(
         file.path,
         app.metadataCache.getFileCache(file)?.frontmatter,
       )
