@@ -92,6 +92,14 @@ describe('PathService: where TaskChute keeps its folders', () => {
       await jest.advanceTimersByTimeAsync(1000)
       expect(saveSettings).not.toHaveBeenCalled()
     })
+
+    test('after dispose, a flush called directly (the folder check still running) writes nothing', async () => {
+      const { pm, saveSettings } = makePathService({}, { 'TaskChute/Task': 1 })
+      pm.getTaskFolderPath()
+      pm.dispose()
+      await pm.flushRememberedFolderNames()
+      expect(saveSettings).not.toHaveBeenCalled()
+    })
   })
 
   test('a spelling not yet made in the vault is not remembered', () => {
