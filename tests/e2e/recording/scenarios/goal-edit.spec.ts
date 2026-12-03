@@ -102,11 +102,12 @@ test("goal-edit", async ({ obsidian, recorder }) => {
   await recorder.hover(row("教材を作る").locator(".goal-tree__status"))
   await recorder.pause(1500)
 
-  await recorder.chapter("④ 「集客する」の行の ＋ で、その下にゴールを作る", {
+  await recorder.chapter("④ 「集客する」の行の ＋ →「自分で作る」で、その下にゴールを作る", {
     sub: "親に「集客する」が選ばれた状態で開く。名前を入れて作ると、木の「集客する」の下に加わる",
   })
   await recorder.hover(row("集客する"))
   await recorder.click(row("集客する").locator(".goal-tree__add-child"))
+  await recorder.click(page.locator(".menu .menu-item").filter({ hasText: "自分で作る" }))
   await expect(modal.locator(".modal-title")).toHaveText("ゴールを作る")
   await expect(modal.locator(".goal-form-parent")).toHaveValue("Goals/集客する.md")
   await modal.locator(".goal-form-name").pressSequentially("広告を出す", { delay: 60 })

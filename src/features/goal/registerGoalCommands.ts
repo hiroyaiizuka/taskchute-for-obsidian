@@ -74,7 +74,7 @@ export async function openGoalTree(plugin: Pick<TaskChutePluginLike, 'app'>): Pr
 /**
  * "Create goal". `parentPath` starts the dialog with that parent chosen: the
  * goal tree's "＋" on a row creates a goal right under it. `withAi` then
- * starts brainstorming the new goal with AI (LEV-433) instead of opening it.
+ * starts refining the new goal with AI in the goal tree (LEV-433) instead of opening it.
  */
 export function openCreateGoal(
   plugin: GoalHost,

@@ -12,7 +12,11 @@ type TreeEntry =
   | { kind: 'project'; project: GoalTreeNode['projects'][number] }
   | { kind: 'task'; task: GoalTreeNode['tasks'][number] }
 import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
-import { brainstormUnavailableReason } from '../goalBrainstorm'
+import { brainstormUnavailableReason, offerProForBrainstorm, startGoalBrainstorm } from '../goalBrainstorm'
+import { goalTemplateHeadings } from '../registerGoalCommands'
+import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
+import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
+import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { goalStatusLabel } from './GoalFormModal'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
@@ -29,6 +33,12 @@ export class GoalTreeView extends ItemView {
   private refreshTimer = 0
   /** The tree as last drawn; drops are planned against it. */
   private tree: GoalTreeNode[] = []
+  /** The tree's own area; refresh() redraws only this, never the terminal below. */
+  private treeEl: HTMLElement | null = null
+  /** "Refine goal" sessions open in a terminal under the tree (LEV-433). */
+  private aiPaneEl: HTMLElement | null = null
+  private aiPane: AiRunPaneController | null = null
+  private readonly disposers = new Set<() => void>()
   private readonly drag = new GoalTreePointerDrag({
     canDrop: (source, target) => canDropGoal(this.tree, source, target),
     onDrop: (source, target, position) => {
@@ -57,6 +67,9 @@ export class GoalTreeView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.containerEl.addClass('goal-tree-view')
+    this.contentEl.empty()
+    this.treeEl = this.contentEl.createDiv({ cls: 'goal-tree-view__tree' })
+    this.aiPaneEl = this.contentEl.createDiv({ cls: 'ai-pane-container goal-tree-view__ai-pane' })
     const schedule = () => this.scheduleRefresh()
     this.registerEvent(this.app.metadataCache.on('changed', schedule))
     this.registerEvent(this.app.vault.on('rename', schedule))
@@ -68,6 +81,10 @@ export class GoalTreeView extends ItemView {
   async onClose(): Promise<void> {
     this.drag.cancel()
     window.clearTimeout(this.refreshTimer)
+    this.aiPane?.unmount()
+    this.aiPane = null
+    for (const dispose of [...this.disposers]) dispose()
+    this.disposers.clear()
     this.containerEl.empty()
     await Promise.resolve()
   }
@@ -84,8 +101,78 @@ export class GoalTreeView extends ItemView {
     }, 250)
   }
 
+  /** Shows a session (startGoalBrainstorm) in the terminal under the tree. */
+  showAgentRun(runId: string): void {
+    this.mountAiPane()?.openRun(runId)
+  }
+
+  private mountAiPane(): AiRunPaneController | null {
+    if (this.aiPane) return this.aiPane
+    const manager = this.plugin.aiTaskManager
+    if (!manager || !this.aiPaneEl) return null
+    const app = this.app as unknown as {
+      saveLocalStorage?: (key: string, data: unknown) => void
+      loadLocalStorage?: (key: string) => unknown
+    }
+    this.aiPane = new AiRunPaneController({
+      tv: (key, fallback, vars) => t(`taskChuteView.${key}`, fallback, vars),
+      manager,
+      createTerminalAdapter: () => createTerminalViewAdapter({ windowsPty: manager.getTerminalWindowsPty?.() }),
+      registerManagedDisposer: (cleanup) => {
+        this.disposers.add(cleanup)
+        return () => {
+          this.disposers.delete(cleanup)
+        }
+      },
+      confirm: (options) => showConfirmModal(this.app, options),
+      saveLocalStorage: (key, value) => app.saveLocalStorage?.(key, value),
+      loadLocalStorage: (key) => app.loadLocalStorage?.(key) ?? null,
+    })
+    this.aiPane.mount(this.aiPaneEl)
+    return this.aiPane
+  }
+
+  /** "Refine goal" for one goal: the Pro dialog without a license, else the session. */
+  private refineGoal(path: string): void {
+    if (offerProForBrainstorm(this.plugin)) return
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile)) return
+    void startGoalBrainstorm(this.plugin, file, goalTemplateHeadings())
+  }
+
+  /** "Create goal ▾" and each row's +: by yourself, or by brainstorming with AI. */
+  private showCreateMenu(button: HTMLElement, parentPath?: string): void {
+    // A new child opens its parent, so it is seen right away.
+    const onCreated = () => {
+      if (parentPath) this.expanded.add(parentPath)
+      this.scheduleRefresh()
+    }
+    const menu = new Menu()
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.tree.createSelf', 'Create it yourself'))
+        .setIcon('pencil')
+        .onClick(() => (parentPath ? this.createChildGoal(parentPath) : openCreateGoal(this.plugin, onCreated))),
+    )
+    const reason = brainstormUnavailableReason(this.plugin)
+    menu.addItem((item) => {
+      item
+        .setTitle(
+          reason
+            ? `${t('goals.tree.createWithAi', 'Brainstorm it with AI')} — ${reason}`
+            : t('goals.tree.createWithAi', 'Brainstorm it with AI'),
+        )
+        .setIcon('bot')
+        .setDisabled(reason !== null)
+        .onClick(() => openCreateGoal(this.plugin, onCreated, { parentPath, withAi: true }))
+    })
+    const rect = button.getBoundingClientRect()
+    // Right edges lined up: the buttons sit at the right of their rows.
+    menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, button.doc)
+  }
+
   refresh(): void {
-    const root = this.contentEl
+    const root = this.treeEl ?? this.contentEl
     const settings = this.plugin.settings
     const folder = getGoalFolderPath(settings)
     if (!isGoalFeatureEnabled(settings) || !folder) {
@@ -156,28 +243,8 @@ export class GoalTreeView extends ItemView {
     button.createSpan({ text: t('goals.tree.create', 'Create goal') })
     setIcon(button.createSpan({ cls: 'goal-tree-view__create-caret' }), 'chevron-down')
     button.addEventListener('click', (event) => {
-      const menu = new Menu()
-      menu.addItem((item) =>
-        item
-          .setTitle(t('goals.tree.createSelf', 'Create it yourself'))
-          .setIcon('pencil')
-          .onClick(() => openCreateGoal(this.plugin, () => this.scheduleRefresh())),
-      )
-      const reason = brainstormUnavailableReason(this.plugin)
-      menu.addItem((item) => {
-        item
-          .setTitle(
-            reason
-              ? `${t('goals.tree.createWithAi', 'Brainstorm it with AI')} — ${reason}`
-              : t('goals.tree.createWithAi', 'Brainstorm it with AI'),
-          )
-          .setIcon('bot')
-          .setDisabled(reason !== null)
-          .onClick(() => openCreateGoal(this.plugin, () => this.scheduleRefresh(), { withAi: true }))
-      })
-      const rect = button.getBoundingClientRect()
-      menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 }, button.doc)
       event.preventDefault()
+      this.showCreateMenu(button)
     })
   }
 
@@ -236,6 +303,12 @@ export class GoalTreeView extends ItemView {
           .setIcon('plus')
           .onClick(() => this.createChildGoal(goal.path)),
       )
+      menu.addItem((menuItem) =>
+        menuItem
+          .setTitle(t('goals.brainstorm.refine', 'Refine with AI'))
+          .setIcon('bot')
+          .onClick(() => this.refineGoal(goal.path)),
+      )
       menu.showAtMouseEvent(event)
     })
     const addChild = row.createEl('button', {
@@ -243,12 +316,34 @@ export class GoalTreeView extends ItemView {
       attr: {
         type: 'button',
         'aria-label': t('goals.tree.addChild', 'Create a goal under "{name}"', { name: goal.name }),
+        'aria-haspopup': 'menu',
       },
     })
     setIcon(addChild, 'plus')
     addChild.addEventListener('click', (event) => {
       event.stopPropagation()
-      this.createChildGoal(goal.path)
+      this.showCreateMenu(addChild, goal.path)
+    })
+    // Every goal can be refined with AI; without Pro the button opens the Pro dialog.
+    const refineReason = brainstormUnavailableReason(this.plugin)
+    const refine = row.createEl('button', {
+      cls: 'clickable-icon goal-tree__refine',
+      attr: {
+        type: 'button',
+        'aria-label': refineReason
+          ? `${t('goals.brainstorm.refine', 'Refine with AI')} — ${refineReason}`
+          : t('goals.brainstorm.refine', 'Refine with AI'),
+      },
+    })
+    setIcon(refine, 'bot')
+    if (refineReason) refine.addClass('is-disabled')
+    refine.addEventListener('click', (event) => {
+      event.stopPropagation()
+      if (refineReason) {
+        new Notice(refineReason)
+        return
+      }
+      this.refineGoal(goal.path)
     })
     const edit = row.createEl('button', {
       cls: 'clickable-icon goal-tree__edit',
