@@ -10181,7 +10181,21 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 /* LEV-426: the goal tree. */
 .goal-tree-view .view-content {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   padding: 16px max(16px, env(safe-area-inset-right, 0px)) 24px max(16px, env(safe-area-inset-left, 0px));
+}
+
+/* The tree scrolls on its own; the "Refine goal" terminal sits under it (LEV-433). */
+.goal-tree-view__tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.goal-tree__refine.is-disabled {
+  opacity: 0.4;
 }
 
 .goal-tree-view__header {
@@ -10321,6 +10335,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .goal-tree__add-child,
+.goal-tree__refine,
 .goal-tree__edit {
   width: 22px;
   height: 22px;
@@ -10330,6 +10345,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .goal-tree__row:hover .goal-tree__add-child,
 .goal-tree__row:hover .goal-tree__edit,
+.goal-tree__row:hover .goal-tree__refine,
+.goal-tree__refine:focus-visible,
 .goal-tree__add-child:focus-visible,
 .goal-tree__edit:focus-visible {
   color: var(--text-muted);

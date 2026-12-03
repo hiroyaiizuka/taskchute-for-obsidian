@@ -1,22 +1,37 @@
 import fs from "node:fs"
 import path from "node:path"
 import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
-import { printed, realClaudePath, runIdOf, tabOf, terminalOf } from "../aiTerminal"
+import { printed, realClaudePath, tabOf, terminalOf } from "../aiTerminal"
 import { expect, test } from "../fixtures"
 import { createNotes } from "../helpers"
 
-// LEV-433: "ゴールを作る ▼ → AI と壁打ちして作る". The goal note is made, then
-// the AI task "ゴールを練る：<名前>" starts with its terminal under the task
-// list, and what was agreed is written into the goal note. Real Claude Code.
+// LEV-433: every goal has "AI とゴールを練る" (🤖 on its row). A Claude Code
+// session about that goal opens in a terminal under the goal tree — no task,
+// the screen stays on the goals. It reads the goal's context, asks one thing
+// at a time, proposes child goals and makes them after an OK. Real Claude
+// Code. The row's ＋ menu is in goal-edit, the Pro dialog in pro-upgrade.
 
 const GOALS = "Goals"
-const PARENT = "講座をローンチする"
-const GOAL = "講座を売る"
+const GOAL = "講座をローンチする"
+const CHILD = "教材を作る"
 const GOAL_PATH = `${GOALS}/${GOAL}.md`
-const TASK_PATH = `TaskChute/Tasks/ゴールを練る：${GOAL}.md`
+const SESSION = `ゴールを練る：${GOAL}`
+const NEW_CHILDREN = ["集客ページを作る", "告知を出す"]
+
+async function sessionId(page: import("@playwright/test").Page): Promise<string | null> {
+  return page.evaluate(
+    ([id, wanted]) => {
+      const manager = (window.app.plugins.plugins[id] as {
+        aiTaskManager?: { getRuns(): Array<{ id: string; taskName: string }> }
+      }).aiTaskManager
+      return manager?.getRuns().find((run) => run.taskName === wanted)?.id ?? null
+    },
+    [PLUGIN_ID, SESSION] as const,
+  )
+}
 
 test("goal-brainstorm", async ({ obsidian, recorder }) => {
-  test.setTimeout(600_000)
+  test.setTimeout(900_000)
   const { page, vaultDir } = obsidian
   await enableAiTasks(page, await realClaudePath(), "terminal")
   await page.evaluate(
@@ -28,7 +43,8 @@ test("goal-brainstorm", async ({ obsidian, recorder }) => {
     [PLUGIN_ID, GOALS] as const,
   )
   await createNotes(page, {
-    [`${GOALS}/${PARENT}.md`]: ["---", "status: in-progress", "---", "", "## 目的", "", "冬の講座を出す", ""].join("\n"),
+    [GOAL_PATH]: ["---", "status: in-progress", "---", "", "## 目的", "", "冬の講座を出す", "", "## 達成ライン", "", ""].join("\n"),
+    [`${GOALS}/${CHILD}.md`]: ["---", `parent_goal: "[[${GOAL}]]"`, "status: in-progress", "---", ""].join("\n"),
   })
   await page.evaluate(() => {
     const workspace = window.app.workspace as unknown as { leftSplit?: { collapse?: () => void } }
@@ -38,43 +54,31 @@ test("goal-brainstorm", async ({ obsidian, recorder }) => {
   const view = page.locator(".taskchute-view-root")
   await view.locator(".drawer-toggle").click()
   await view.locator('.navigation-nav-item[data-section="goals"]').click()
-  await expect(page.locator(".goal-tree-view")).toBeVisible()
+  const goalView = page.locator(".goal-tree-view")
+  await expect(goalView).toBeVisible()
+  const row = (name: string) =>
+    page.locator(`.goal-tree__item[data-goal-path="${GOALS}/${name}.md"] > .goal-tree__row`).first()
+  await expect(row(CHILD)).toBeVisible()
 
-  await recorder.start("ゴールを、AI と壁打ちして作る", {
+  await recorder.start("ゴールごとに、AI と壁打ちして練る", {
     sub: "AI は本物の Claude Code。録画した人のアカウントで動いている",
-    say: "ゴールを、AI と壁打ちして作ります。AI は本物の Claude Code です。",
+    say: "ゴールごとに、AI と壁打ちして練ります。AI は本物の Claude Code です。",
   })
 
-  await recorder.chapter("① 「ゴールを作る ▼」を押す", { sub: "「自分で作る」と「AI と壁打ちして作る」を選べる" })
-  await recorder.click(page.locator(".goal-tree-view__create"))
-  const items = page.locator(".menu .menu-item")
-  await expect(items).toHaveText(["自分で作る", "AI と壁打ちして作る"])
-  await recorder.hover(items.nth(1))
-  await recorder.pause(800)
-
-  await recorder.chapter("② 「AI と壁打ちして作る」で、名前と親のゴールを決める", {
-    sub: "ゴールのノートは、自分で作るときと同じ形でできる",
+  await recorder.chapter("① 「講座をローンチする」の行の 🤖 を押す", {
+    sub: "ゴールの画面のまま、下にターミナルが開く。タスクは作られない",
   })
-  await recorder.click(items.nth(1))
-  const modal = page.locator(".modal.goal-form-modal")
-  await expect(modal).toBeVisible()
-  await modal.locator(".goal-form-name").pressSequentially(GOAL, { delay: 60 })
-  await modal.locator(".goal-form-parent").selectOption({ label: PARENT })
-  await recorder.click(modal.getByRole("button", { name: "作る" }))
-  await expect(modal).toHaveCount(0)
-  await expect.poll(() => fs.existsSync(path.join(vaultDir, GOAL_PATH))).toBe(true)
+  await recorder.hover(row(GOAL))
+  await recorder.click(row(GOAL).locator(".goal-tree__refine"))
+  await expect.poll(() => sessionId(page), { timeout: 30_000 }).not.toBeNull()
+  const runId = (await sessionId(page))!
+  await expect(goalView.locator(".ai-run-pane:not(.is-hidden)")).toBeVisible()
+  await expect(page.locator(".workspace-leaf.mod-active .goal-tree-view")).toBeVisible()
 
-  await recorder.chapter("③ タスク「ゴールを練る：講座を売る」が始まり、下にターミナルが開く", {
-    sub: "AI はまず質問する。書いてよいのはこのゴールのノートだけ、と伝えてある",
-    say: "タスク「ゴールを練る、講座を売る」が始まり、下にターミナルが開きます。AI はまず質問します。書いてよいのは、このゴールのノートだけです。",
+  await recorder.chapter("② AI がゴールを読み、今との差を示して、1 つずつ質問する", {
+    sub: "親・子ゴール・つながったプロジェクトとタスクを読んでから聞く",
   })
-  await expect.poll(() => runIdOf(page, TASK_PATH), { timeout: 30_000 }).not.toBeNull()
-  const runId = (await runIdOf(page, TASK_PATH))!
-  await expect(page.locator(".ai-run-pane:not(.is-hidden)")).toBeVisible()
-  // Its first question, in Japanese ("？"; Claude's own footer has only the ASCII "?").
-  // On the way: the fresh vault's "trust this folder", and any notice Claude
-  // Code shows over its screen ("… Esc to close").
-  const questionDeadline = Date.now() + 180_000
+  const questionDeadline = Date.now() + 240_000
   let trusted = false
   for (;;) {
     const text = await printed(page, runId)
@@ -85,60 +89,61 @@ test("goal-brainstorm", async ({ obsidian, recorder }) => {
       await page.keyboard.press("Enter")
     }
     if (text.includes("？")) break
+    // Reading the context should not ask, but if a read does, it is safe to allow.
+    if (/Doyouwanttoproceed/.test(text.slice(-500))) {
+      await terminalOf(page, runId).click()
+      await page.keyboard.press("Enter")
+      await new Promise((resolve) => setTimeout(resolve, 3000))
+    }
     if (Date.now() > questionDeadline) throw new Error(`Claude Code asked nothing. Printed: ${text.slice(-600)}`)
     await new Promise((resolve) => setTimeout(resolve, 1500))
   }
-  const tail = (await printed(page, runId)).slice(-400)
-  if (tail.includes("Esctoclose")) {
+  if ((await printed(page, runId)).slice(-400).includes("Esctoclose")) {
     await terminalOf(page, runId).click()
     await page.keyboard.press("Escape")
   }
-  await recorder.pause(2500)
+  await recorder.pause(4000)
 
-  await recorder.chapter("④ 答えて OK を出す", { sub: "目的・達成ライン・期限を答える" })
-  await page.locator(".ai-run-pane:not(.is-hidden) .xterm").last().click()
+  await recorder.chapter("③ 答えて、子ゴールの案に OK を出す", {
+    sub: "達成ラインと、足りない子ゴールを伝える",
+  })
+  const terminal = goalView.locator(".ai-run-pane:not(.is-hidden) .xterm").last()
+  await terminal.click()
   await page.keyboard.type(
-    "目的は、冬の講座を 30 人に届けること。達成ラインは、有料の申し込み 30 件。期限は 2026-12-23。これで決まりなので、もう質問せずにノートに書いてください。",
+    `達成ラインは、有料の申し込み 30 件。子ゴールは「${NEW_CHILDREN[0]}」と「${NEW_CHILDREN[1]}」の 2 つで OK。これで決まりなので、もう質問せずに子ゴールを作って、決めたことをこのゴールのノートに書いてください。`,
     { delay: 20 },
   )
   await page.keyboard.press("Enter")
 
-  await recorder.chapter("⑤ 書く前に確認が出る。ゴールのノートなので OK する", {
-    sub: "AI はどのファイルを書くかを見せて待つ。ほかのファイルには書かない",
+  await recorder.chapter("④ 書く前に確認が出る。ゴールのノートなので OK する", {
+    sub: "子ゴールのノートと、このゴールのノートにだけ書く",
   })
-  const terminal = page.locator(".ai-run-pane:not(.is-hidden) .xterm").last()
-  const goalFile = `${GOAL}.md`
-  const deadline = Date.now() + 300_000
+  const done = () =>
+    NEW_CHILDREN.every((name) => fs.existsSync(path.join(vaultDir, GOALS, `${name}.md`))) &&
+    /30/.test(fs.readFileSync(path.join(vaultDir, GOAL_PATH), "utf8"))
+  const deadline = Date.now() + 480_000
   let approved = 0
-  while (!/## 達成ライン[\s\S]*30/.test(fs.readFileSync(path.join(vaultDir, GOAL_PATH), "utf8"))) {
-    if (Date.now() > deadline) throw new Error(`The goal note was not written. Printed: ${(await printed(page, runId)).slice(-800)}`)
-    const text = await printed(page, runId)
-    // The replay buffer is capped, so look at its end: an open question sits there.
-    const fresh = text.slice(-700)
+  while (!done()) {
+    if (Date.now() > deadline) throw new Error(`The goals were not written. Printed: ${(await printed(page, runId)).slice(-800)}`)
+    const fresh = (await printed(page, runId)).slice(-700)
     if (/Doyouwantto(make|create|write|overwrite)/.test(fresh)) {
-      expect(fresh).toContain(goalFile)
-      await recorder.pause(2500)
+      expect(fresh).toContain(".md")
+      await recorder.pause(2000)
       await terminal.click()
       await page.keyboard.press("Enter")
       approved += 1
-      // Let the answered question leave the screen before looking again.
       await new Promise((resolve) => setTimeout(resolve, 4000))
     }
     await new Promise((resolve) => setTimeout(resolve, 1500))
   }
   expect(approved).toBeGreaterThan(0)
-  await recorder.pause(4000)
+  for (const name of NEW_CHILDREN) {
+    expect(fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")).toContain(`parent_goal: "[[${GOAL}]]"`)
+  }
 
-  await recorder.chapter("⑥ ゴールのノートを開く", { sub: "話して決めた目的と達成ラインが入っている" })
-  await page.evaluate(async (p) => {
-    const app = window.app as unknown as {
-      vault: { getAbstractFileByPath(path: string): unknown }
-      workspace: { getLeaf(kind: string): { openFile(file: unknown): Promise<void> } }
-    }
-    await app.workspace.getLeaf("split").openFile(app.vault.getAbstractFileByPath(p))
-  }, GOAL_PATH)
-  await expect(page.locator(".workspace-leaf.mod-active .view-header-title")).toContainText(GOAL)
-  const note = fs.readFileSync(path.join(vaultDir, GOAL_PATH), "utf8")
-  expect(note).toMatch(/## 目的[\s\S]*30/)
-  await recorder.pause(3500)
+  await recorder.chapter("⑤ 木に子ゴールが加わる", { sub: "「講座をローンチする」の下に 2 つ増えた" })
+  for (const name of NEW_CHILDREN) await expect(row(name)).toBeVisible({ timeout: 20_000 })
+  await recorder.hover(row(NEW_CHILDREN[0]).locator(".goal-tree__name"))
+  await recorder.pause(3000)
+
 })
