@@ -268,7 +268,7 @@ export class ProjectBoardView extends ItemView {
     const file = item.file ?? this.app.vault.getAbstractFileByPath(item.path)
     let hasInstructions = false
     try {
-      hasInstructions = file instanceof TFile && this.instructionsStore.findNote(file) !== null
+      hasInstructions = file instanceof TFile && this.instructionsStore.hasInstructions(file)
     } catch (error) {
       console.warn('[ProjectBoard] Could not look up the project instructions', error)
     }

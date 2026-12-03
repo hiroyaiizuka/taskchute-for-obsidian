@@ -33,6 +33,21 @@ export class ProjectInstructionsStore {
     return dest instanceof TFile ? dest : null
   }
 
+  /**
+   * Whether the project has instructions that a run would get: a linked note
+   * with something under its frontmatter. An emptied note keeps its link
+   * (see save), so the link alone does not count. Read from the metadata
+   * cache, so it can run while a list is drawn.
+   */
+  hasInstructions(projectFile: TFile): boolean {
+    const note = this.findNote(projectFile)
+    if (!note) return false
+    const sections = this.app.metadataCache.getFileCache(note)?.sections
+    // Not indexed yet: trust the link rather than hide instructions.
+    if (!sections) return true
+    return sections.some((section) => section.type !== 'yaml')
+  }
+
   /** The instructions as written, without the note's frontmatter; '' when none. */
   async read(projectFile: TFile): Promise<string> {
     const note = this.findNote(projectFile)
@@ -96,7 +111,7 @@ export class ProjectInstructionsStore {
     const oldBase = instructionsNoteBaseName(oldBasename, noteSuffix())
     // Only a note still carrying the generated name follows; one the user
     // renamed by hand keeps the name they chose.
-    if (note.basename !== oldBase && !note.basename.startsWith(`${oldBase} `)) return
+    if (!isGeneratedName(note.basename, oldBase)) return
     const folder = note.parent?.path ?? ''
     const path = pickFreeNotePath(
       folder === '/' ? '' : folder,
@@ -140,4 +155,11 @@ function replaceBody(content: string, body: string): string {
   const match = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(content)
   const head = match ? match[0].replace(/\r?\n?$/, '\n') : ''
   return `${head}${head ? '\n' : ''}${body}${body ? '\n' : ''}`
+}
+
+/** The generated name, or it with " 2", " 3", … added when it was taken. */
+function isGeneratedName(basename: string, generated: string): boolean {
+  if (basename === generated) return true
+  if (!basename.startsWith(`${generated} `)) return false
+  return /^[1-9]\d*$/.test(basename.slice(generated.length + 1))
 }

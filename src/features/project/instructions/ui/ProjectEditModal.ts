@@ -62,6 +62,12 @@ export class ProjectEditModal extends Modal {
         attr: { placeholder: t('projectCreate.titlePlaceholder', 'e.g., Launch marketing site') },
       })
       if (mode === 'edit') this.titleInput.value = this.options.projectName ?? ''
+      // Enter in the one-line title saves, as the old name dialog did.
+      this.titleInput.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter' || event.isComposing) return
+        event.preventDefault()
+        void this.submit()
+      })
     }
 
     const group = form.createDiv({ cls: 'form-group project-instructions-field' })

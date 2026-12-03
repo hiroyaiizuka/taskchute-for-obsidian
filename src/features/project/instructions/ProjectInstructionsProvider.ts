@@ -56,6 +56,6 @@ export class ProjectInstructionsProvider {
   ): { projectName: string } | null {
     const project = resolveTaskProjectFile(this.app, taskPath, frontmatter)
     if (!project) return null
-    return this.store.findNote(project) ? { projectName: project.basename } : null
+    return this.store.hasInstructions(project) ? { projectName: project.basename } : null
   }
 }

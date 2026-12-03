@@ -72,6 +72,9 @@ export async function openProjectInstructionsEditor(
       } catch (error) {
         if (error instanceof ProjectRenameError && error.reason === 'taken') {
           new Notice(t('projectInstructions.renameTaken', 'A project named "{name}" already exists.', { name: title }))
+        } else if (error instanceof ProjectRenameError && error.reason === 'empty') {
+          // Only characters a file name cannot carry, such as "///".
+          new Notice(t('projectInstructions.renameEmpty', 'That name cannot be used for a project note.'))
         }
         throw error
       }

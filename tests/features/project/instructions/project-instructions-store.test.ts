@@ -50,7 +50,15 @@ function createVault(initial: Record<string, string>) {
       },
     },
     metadataCache: {
-      getFileCache: (file: TFile) => ({ frontmatter: byFile(file).frontmatter }),
+      getFileCache: (file: TFile) => {
+        const note = byFile(file)
+        const body = note.content.replace(/^---\n[\s\S]*?\n---\n?/, '').trim()
+        const sections = [
+          ...(note.content.startsWith('---\n') ? [{ type: 'yaml' }] : []),
+          ...(body ? [{ type: 'paragraph' }] : []),
+        ]
+        return { frontmatter: note.frontmatter, sections }
+      },
       getFirstLinkpathDest: (linkpath: string) =>
         [...notes.values()].find((note) => note.file.basename === linkpath || note.file.path === `${linkpath}.md`)
           ?.file ?? null,
@@ -125,6 +133,43 @@ describe('ProjectInstructionsStore', () => {
     project.basename = 'New site'
     await store.followProjectRename(project, 'Site')
     expect(vault.notes.has('Projects/New site AI instructions.md')).toBe(true)
+  })
+
+  test('a note renamed by hand keeps its name; one with a number added still follows', async () => {
+    const vault = createVault({
+      'Projects/Site.md': '---\nstatus: todo\n---\n',
+      'Projects/Blog.md': '---\nstatus: todo\n---\n',
+    })
+    const store = new ProjectInstructionsStore(vault.app)
+    const site = vault.file('Projects/Site.md')
+    const siteNote = (await store.save(site, 'Rule.'))!
+    await vault.app.vault.rename(siteNote, 'Projects/Site AI instructions backup.md')
+    site.path = 'Projects/New site.md'
+    site.basename = 'New site'
+    await store.followProjectRename(site, 'Site', siteNote)
+    expect(vault.notes.has('Projects/Site AI instructions backup.md')).toBe(true)
+
+    const blog = vault.file('Projects/Blog.md')
+    const blogNote = (await store.save(blog, 'Rule.'))!
+    await vault.app.vault.rename(blogNote, 'Projects/Blog AI instructions 2.md')
+    blog.path = 'Projects/New blog.md'
+    blog.basename = 'New blog'
+    await store.followProjectRename(blog, 'Blog', blogNote)
+    expect(vault.notes.has('Projects/New blog AI instructions.md')).toBe(true)
+  })
+
+  test('an emptied note does not count as instructions', async () => {
+    const vault = createVault({ 'Projects/Site.md': '---\nstatus: todo\n---\n' })
+    const store = new ProjectInstructionsStore(vault.app)
+    const project = vault.file('Projects/Site.md')
+    await store.save(project, 'Rule.')
+    expect(store.hasInstructions(project)).toBe(true)
+    const provider = new ProjectInstructionsProvider(vault.app)
+    expect(provider.describe('Tasks/a.md', { project: '[[Site]]' })).toEqual({ projectName: 'Site' })
+    await store.save(project, '')
+    expect(store.findNote(project)).not.toBeNull()
+    expect(store.hasInstructions(project)).toBe(false)
+    expect(provider.describe('Tasks/a.md', { project: '[[Site]]' })).toBeNull()
   })
 })
 
