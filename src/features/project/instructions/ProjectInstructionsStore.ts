@@ -108,7 +108,21 @@ export class ProjectInstructionsStore {
     if (!old || !this.isLegacyNote(old)) return old
     const content = await this.app.vault.read(old)
     const agents = await this.createRoom(projectFile, legacyToAgents(content))
-    await this.app.fileManager.trashFile(old)
+    try {
+      await this.app.fileManager.trashFile(old)
+    } catch (error) {
+      // Undo, so the old note stays the instructions and the move is tried
+      // again next time, rather than leaving it behind unlinked.
+      await this.app.fileManager.processFrontMatter(projectFile, (frontmatter: Record<string, unknown>) => {
+        frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${old.path.replace(/\.md$/, '')}]]`
+      })
+      if (agents.parent) {
+        await this.app.fileManager.trashFile(agents.parent).catch((cleanup: unknown) => {
+          console.warn('[ProjectInstructions] Could not remove the unused AI room', cleanup)
+        })
+      }
+      throw error
+    }
     return agents
   }
 
@@ -139,7 +153,9 @@ export class ProjectInstructionsStore {
     })
     if (target === room.path) return
     // The rename event and the edit dialog can both get here for one rename.
-    followingRooms.add(room.path)
+    // Obsidian changes room.path in place on rename; forget the path added.
+    const from = room.path
+    followingRooms.add(from)
     try {
       // Renamed without Obsidian's "Update links?" question (the person has
       // just answered it for the project); the one link is rewritten here.
@@ -148,7 +164,7 @@ export class ProjectInstructionsStore {
         frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${target}/${ROOM_INSTRUCTIONS_FILE.replace(/\.md$/, '')}]]`
       })
     } finally {
-      followingRooms.delete(room.path)
+      followingRooms.delete(from)
     }
   }
 
@@ -235,8 +251,8 @@ export function aiRoomsRoot(pathManager: { getAiProjectsPath?: () => string } | 
 }
 
 /** The generated name, or it with " 2", " 3", … added when it was taken. */
-function isGeneratedName(basename: string, generated: string): boolean {
-  if (basename === generated) return true
-  if (!basename.startsWith(`${generated} `)) return false
-  return /^[1-9]\d*$/.test(basename.slice(generated.length + 1))
+function isGeneratedName(name: string, generated: string): boolean {
+  if (name === generated) return true
+  if (!name.startsWith(`${generated} `)) return false
+  return /^[1-9]\d*$/.test(name.slice(generated.length + 1))
 }

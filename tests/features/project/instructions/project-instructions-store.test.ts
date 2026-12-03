@@ -220,6 +220,39 @@ describe('ProjectInstructionsStore', () => {
     expect(await store.read(project)).toBe('Old rule.')
   })
 
+  test('when the old note cannot go to the trash, it stays the instructions and the move is tried again', async () => {
+    const vault = createVault({
+      'Projects/Site.md': '---\nai_instructions: "[[Site の指示]]"\n---\n',
+      'Projects/Site の指示.md': LEGACY,
+    })
+    const store = new ProjectInstructionsStore(vault.app, ROOT)
+    const project = vault.file('Projects/Site.md')
+    const fileManager = vault.app.fileManager as unknown as { trashFile: (file: TFile) => Promise<void> }
+    const trash = fileManager.trashFile
+    const removed: string[] = []
+    fileManager.trashFile = async (file: TFile) => {
+      if (file.path === 'Projects/Site の指示.md') throw new Error('locked')
+      removed.push(file.path)
+    }
+    await expect(store.migrate(project)).rejects.toThrow('locked')
+    expect(store.findNote(project)?.path).toBe('Projects/Site の指示.md')
+    expect(store.needsMigration(project)).toBe(true)
+    expect(removed).toEqual([`${ROOT}/Site`])
+    fileManager.trashFile = trash
+  })
+
+  test('a room renamed by hand to "<name> backup" stays', async () => {
+    const vault = createVault({ 'Projects/Site.md': '---\nstatus: todo\n---\n' })
+    const store = new ProjectInstructionsStore(vault.app, ROOT)
+    const project = vault.file('Projects/Site.md')
+    const agents = (await store.save(project, 'Rule.'))!
+    await vault.app.vault.rename(agents.parent!, `${ROOT}/Site backup`)
+    project.path = 'Projects/New site.md'
+    project.basename = 'New site'
+    await store.followProjectRename(project, 'Site', agents)
+    expect(vault.notes.has(`${ROOT}/Site backup/AGENTS.md`)).toBe(true)
+  })
+
   test('saving a project that still has an old note moves it first', async () => {
     const vault = createVault({
       'Projects/Site.md': '---\nai_instructions: "[[Site の指示]]"\n---\n',
