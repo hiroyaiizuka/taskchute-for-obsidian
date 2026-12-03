@@ -36,7 +36,7 @@ export function planProjectRename(app: App, prefix: string, file: TFile, name: s
 /**
  * Renames a project note to `target` (from planProjectRename). It goes
  * through the file manager, so links to it (tasks' `project:`) follow, and
- * so does its instructions note. A `title` in the frontmatter is changed with it.
+ * so does its AI room. A `title` in the frontmatter is changed with it.
  */
 export async function renameProject(app: App, file: TFile, target: string): Promise<void> {
   const hasTitle = typeof app.metadataCache.getFileCache(file)?.frontmatter?.title === 'string'

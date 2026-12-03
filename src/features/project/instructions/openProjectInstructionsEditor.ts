@@ -96,7 +96,7 @@ export async function openProjectInstructionsEditor(
         new Notice(t('projectInstructions.saveFailed', 'Could not save the AI instructions.'))
         throw error
       }
-      // Renamed last, then the instructions note is given the new name too.
+      // Renamed last, then the AI room is given the new name too.
       if (target) {
         try {
           const oldBasename = projectFile.basename
