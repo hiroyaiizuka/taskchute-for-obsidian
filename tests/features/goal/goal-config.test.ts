@@ -34,6 +34,13 @@ describe('GoalConfig', () => {
     expect(readGoalFields({ due: new Date('2026-12-23T00:00:00Z') }).due).toBe('2026-12-23')
   })
 
+  test('a day the calendar does not have is no due date', () => {
+    expect(readGoalFields({ due: '2026-02-31' }).due).toBeNull()
+    expect(readGoalFields({ due: '2026-13-01' }).due).toBeNull()
+    expect(readGoalFields({ due: '2027-02-29' }).due).toBeNull()
+    expect(readGoalFields({ due: '2028-02-29' }).due).toBe('2028-02-29')
+  })
+
   test('off unless turned on; the folder can be unset', () => {
     expect(isGoalFeatureEnabled({})).toBe(false)
     expect(isGoalFeatureEnabled({ goalFeatureEnabled: true })).toBe(true)
