@@ -9,7 +9,7 @@ import { sampleGoalNotes } from "../sampleGoals"
 // project picks a goal, its task inherits it (the row mark and the ⚙ menu say
 // so), the task picks its own, and the goal note leads back to both.
 
-const GOALS = "Goals"
+const GOALS = "TaskChute/Goals"
 const PROJECTS = "Projects"
 const taskPath = `${TASK_FOLDER}/申込ページを書く.md`
 
@@ -66,67 +66,35 @@ test("goal-links", async ({ obsidian, recorder }) => {
     say: "プロジェクトとタスクを、ゴールにつなぎます。ゴール「講座をローンチする」と、その子の「集客する」があります。",
   })
 
-  await recorder.chapter("① プロジェクト「講座サイト」のゴールの欄を開く", {
-    sub: "ゴールはツリーで、たたんだ状態。▸ で子と孫のゴールが開く。多いときは欄の中でスクロールする",
+  await recorder.chapter("① プロジェクト「講座サイト」の鉛筆で、「🎯 ゴール」の欄を押す", {
+    sub: "タスクを作る画面と同じ選び方。ゴールが下に並び、上のゴールも横に出る",
   })
   await recorder.click(card.locator(".project-board-card__instructions"))
   const dialog = page.locator(".modal.project-edit-modal")
   await expect(dialog).toBeVisible()
-  const goalField = dialog.locator(".goal-tree-picker")
-  const list = goalField.locator(".goal-tree-picker__list")
-  const option = (name: string) =>
-    goalField.locator(".goal-tree-picker__option").filter({ has: page.locator(".goal-tree-picker__name", { hasText: name }) })
-  await expect(option("集客する")).toHaveCount(0)
-  const toggleOf = (name: string) =>
-    goalField
-      .locator(".taskchute-tree__row")
-      .filter({ has: page.locator(".goal-tree-picker__name", { hasText: name }) })
-      .locator(".taskchute-tree__toggle")
-  await recorder.hover(list)
-  await recorder.pause(800)
-  await recorder.click(goalField.locator(".taskchute-tree__row").filter({ hasText: "講座をローンチする" }).locator(".taskchute-tree__toggle"))
-  await expect(option("集客する")).toBeVisible()
-  await expect(option("教材を作る")).toBeVisible()
-  await recorder.pause(600)
-  // Scroll only the list (not the dialog), so the opened branch sits at its top.
-  const scrollListTo = (name: string) =>
-    toggleOf(name).evaluate((el) => {
-      const box = el.closest(".goal-tree-picker__list") as HTMLElement
-      box.scrollTo({ top: box.scrollTop + el.getBoundingClientRect().top - box.getBoundingClientRect().top - 4, behavior: "smooth" })
-    })
-  await scrollListTo("副業の売上を伸ばす")
-  await recorder.pause(700)
-  await recorder.click(toggleOf("副業の売上を伸ばす"))
-  await recorder.click(toggleOf("単価を上げる"))
-  await expect(option("見積もりのひな形を見直す")).toBeVisible()
-  await scrollListTo("副業の売上を伸ばす")
-  await recorder.pause(1500)
-  expect(await list.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true)
-  await recorder.pause(800)
-  await list.evaluate((el) => el.scrollTo({ top: el.scrollHeight, behavior: "smooth" }))
-  await recorder.pause(1200)
-  await list.evaluate((el) => el.scrollTo({ top: 0, behavior: "smooth" }))
-  await recorder.pause(800)
+  const goalRow = dialog.locator(".ai-task-link-row--goal")
+  const goalInput = goalRow.locator(".ai-task-link-row__input")
+  await expect(goalInput).toHaveValue("")
+  await recorder.click(goalInput)
+  const dropdown = page.locator(".suggestion-container")
+  const items = dropdown.locator(".ai-task-link-suggest__item")
+  await expect.poll(() => items.count()).toBeGreaterThan(3)
+  await recorder.pause(2500)
 
-  await recorder.chapter("② 名前で探して、選んで保存する", {
-    sub: "文字を入れると、名前に含むゴールだけ。上のゴールも横に出る。消すとツリーに戻る",
+  await recorder.chapter("② 名前を打って絞り込み、選んで保存する", {
+    sub: "打った文字を含むゴールだけが残る。選ぶと欄に入る",
   })
-  const search = goalField.locator(".goal-tree-picker__search")
-  await recorder.click(search)
-  await search.pressSequentially("作る", { delay: 150 })
-  await expect.poll(() => goalField.locator(".goal-tree-picker__option").count()).toBeGreaterThanOrEqual(2)
-  await recorder.pause(2000)
-  await search.fill("")
-  await search.pressSequentially("集客", { delay: 150 })
-  await expect(goalField.locator(".goal-tree-picker__option")).toHaveText(["講座をローンチする ›集客する"])
+  await goalInput.pressSequentially("集客", { delay: 150 })
+  await expect(items).toHaveCount(1)
+  await expect(items.first()).toContainText("集客する")
   await recorder.pause(1500)
-  await search.press("Escape")
-  await expect(search).toHaveValue("")
-  await expect(dialog).toBeVisible()
-  await expect(option("本を書く")).toBeVisible()
-  await recorder.pause(600)
-  await recorder.click(option("講座をローンチする"))
-  await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText("講座をローンチする")
+  await goalInput.fill("")
+  await goalInput.pressSequentially("ローンチ", { delay: 150 })
+  const launch = items.filter({ hasText: "講座をローンチする" }).first()
+  await expect(launch).toBeVisible()
+  await recorder.pause(800)
+  await recorder.click(launch)
+  await expect(goalInput).toHaveValue("講座をローンチする")
   await recorder.pause(800)
   await recorder.click(dialog.getByRole("button", { name: "保存" }))
   await expect.poll(async () => (await frontmatterOf(page, `${PROJECTS}/講座サイト.md`))?.["goal"]).toBe(
@@ -134,7 +102,7 @@ test("goal-links", async ({ obsidian, recorder }) => {
   )
 
   await recorder.chapter("③ そのプロジェクトのタスクは、ゴールを受け継ぐ", {
-    sub: "行に 🎯（薄い色）。⚙ メニューに「プロジェクトから」と出る",
+    sub: "行に 🎯（薄い色）。⚙ メニューは「ゴールを変更」",
   })
   await openTaskChute(page)
   const row = taskRow(page, taskPath)
@@ -144,7 +112,7 @@ test("goal-links", async ({ obsidian, recorder }) => {
   await recorder.pause(800)
   await recorder.click(row.locator(".settings-task-button"))
   const item = page.locator(".task-settings-tooltip .task-goal-menu-item")
-  await expect(item).toHaveText("🎯 ゴール: 講座をローンチする（プロジェクトから）")
+  await expect(item).toHaveText("🎯 ゴールを変更")
   await recorder.hover(item)
   await recorder.pause(1500)
 

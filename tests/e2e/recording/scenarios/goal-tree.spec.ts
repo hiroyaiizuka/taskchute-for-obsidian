@@ -8,7 +8,7 @@ import { sampleGoalNotes } from "../sampleGoals"
 // and today's tasks, the counts, a row opening its note, and creating a goal
 // from the tree.
 
-const GOALS = "Goals"
+const GOALS = "TaskChute/Goals"
 const PROJECTS = "Projects"
 
 function localDateKey(): string {
@@ -73,7 +73,7 @@ test("goal-tree", async ({ obsidian, recorder }) => {
     say: "ゴールを押すと、ゴールの木が開きます。行には、名前と状態と期日だけが出ます。",
   })
   await recorder.click(goalsItem)
-  const top = page.locator('.goal-tree__item[data-goal-path="Goals/講座をローンチする.md"]').first()
+  const top = page.locator('.goal-tree__item[data-goal-path="TaskChute/Goals/講座をローンチする.md"]').first()
   const topRow = top.locator(":scope > .goal-tree__row")
   await expect(topRow.locator(".goal-tree__status")).toBeVisible()
   await expect(topRow).not.toContainText("⏱")
@@ -83,7 +83,7 @@ test("goal-tree", async ({ obsidian, recorder }) => {
   await recorder.chapter("③ 子のゴール「集客する」を開く", {
     sub: "つながるプロジェクトが状態つきで並び、今日のタスクが上に出る",
   })
-  const child = top.locator('.goal-tree__item[data-goal-path="Goals/集客する.md"]')
+  const child = top.locator('.goal-tree__item[data-goal-path="TaskChute/Goals/集客する.md"]')
   await recorder.click(child.locator(":scope > .goal-tree__row .goal-tree__toggle"))
   await expect(child.locator(".goal-tree__row--project")).toHaveCount(2)
   await expect(child.locator(".goal-tree__row--task").first()).toContainText("今日")
@@ -124,6 +124,6 @@ test("goal-tree", async ({ obsidian, recorder }) => {
   await recorder.pause(600)
   await recorder.click(modal.getByRole("button", { name: "作る" }))
   await expect(modal).toHaveCount(0)
-  await expect(page.locator('.goal-tree__item[data-goal-path="Goals/告知を出す.md"]')).toBeVisible()
+  await expect(page.locator('.goal-tree__item[data-goal-path="TaskChute/Goals/告知を出す.md"]')).toBeVisible()
   await recorder.pause(2500)
 })

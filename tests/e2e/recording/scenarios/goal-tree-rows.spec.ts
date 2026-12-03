@@ -11,7 +11,7 @@ import { createNotes } from "../helpers"
 //
 // The goals are the ones from the feedback's mock. Nothing is faked.
 
-const GOALS = "Goals"
+const GOALS = "TaskChute/Goals"
 const PROJECTS = "Projects"
 const TOP = "10X行動処理講座を 12 月 23 日に出す"
 
