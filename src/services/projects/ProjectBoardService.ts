@@ -21,7 +21,7 @@ function formatDate(date: Date = new Date()): string {
   return `${year}${DATE_SEP}${month}${DATE_SEP}${day}`
 }
 
-function sanitizeFileTitle(title: string): string {
+export function sanitizeFileTitle(title: string): string {
   return title
     .normalize('NFKC')
     .replace(/\p{C}+/gu, '')

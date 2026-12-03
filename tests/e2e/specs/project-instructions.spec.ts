@@ -211,3 +211,58 @@ test("a project note's command and menu open its instructions, whatever the boar
   await expect(modal.locator(".project-instructions-input")).toHaveValue(INSTRUCTIONS)
   await modal.getByRole("button", { name: "Cancel" }).click()
 })
+
+// 2026-12-03: the edit dialog changes the project's name as well as its AI
+// instructions. Links from tasks and the instructions note follow the new name.
+test("the edit dialog renames the project along with its instructions", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await page.evaluate(
+    ([id, folder]) => {
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+      plugin.settings.projectsFolder = folder
+    },
+    [PLUGIN_ID, PROJECTS] as const,
+  )
+  await createNote(page, PROJECT_PATH, ["---", "status: todo", "---", ""])
+  await createNote(page, `${PROJECTS}/Ads.md`, ["---", "status: todo", "---", ""])
+  await createNote(page, TASK_PATH, ["---", "tags:", "  - task", 'project: "[[Site]]"', "---", ""])
+  await openTaskChute(page)
+  await openProjectBoard(page)
+
+  const card = page.locator(".project-board-card", { hasText: "Site" })
+  await card.locator(".project-board-card__instructions").click()
+  const modal = page.locator(".modal.project-edit-modal")
+  const name = modal.locator(".project-edit-title")
+  await expect(name).toHaveValue("Site")
+  await expect(modal.locator(".project-instructions-input")).toBeFocused()
+
+  // A name another project has: nothing is saved, the dialog stays open.
+  await name.fill("Ads")
+  await modal.locator(".project-instructions-input").fill(INSTRUCTIONS)
+  await modal.getByRole("button", { name: "Save" }).click()
+  await expect(page.locator(".notice", { hasText: 'A project named "Ads" already exists.' })).toBeVisible()
+  await expect(modal).toBeVisible()
+  expect(fs.existsSync(path.join(vaultDir, NOTE_PATH))).toBe(false)
+
+  await name.fill("Landing page")
+  await modal.getByRole("button", { name: "Save" }).click()
+  // Obsidian asks before updating links unless "Automatically update internal links" is on.
+  const ask = page.locator(".modal", { hasText: "Update links" })
+  await expect(ask).toBeVisible()
+  await ask.getByRole("button", { name: "Just once" }).click()
+  await expect(modal).toHaveCount(0)
+
+  const renamed = `${PROJECTS}/Landing page.md`
+  await expect.poll(() => fs.existsSync(path.join(vaultDir, renamed))).toBe(true)
+  expect(fs.existsSync(path.join(vaultDir, PROJECT_PATH))).toBe(false)
+  await expect.poll(() => fs.readFileSync(path.join(vaultDir, TASK_PATH), "utf8")).toContain('project: "[[Landing page]]"')
+  const note = `${PROJECTS}/Landing page AI instructions.md`
+  await expect.poll(() => fs.existsSync(path.join(vaultDir, note))).toBe(true)
+  expect(fs.readFileSync(path.join(vaultDir, note), "utf8")).toContain(INSTRUCTIONS)
+  await expect(page.locator(".project-board-card", { hasText: "Landing page" })).toBeVisible()
+
+  // Reopened, the dialog shows the new name and the instructions.
+  await page.locator(".project-board-card", { hasText: "Landing page" }).locator(".project-board-card__instructions").click()
+  await expect(name).toHaveValue("Landing page")
+  await expect(modal.locator(".project-instructions-input")).toHaveValue(INSTRUCTIONS)
+})

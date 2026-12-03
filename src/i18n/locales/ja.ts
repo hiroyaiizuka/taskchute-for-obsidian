@@ -1137,6 +1137,8 @@ export const ja = {
     save: "保存",
     saved: "AI への指示を保存しました。",
     saveFailed: "AI への指示を保存できませんでした。",
+    renameTaken: "「{name}」というプロジェクトがもうあります。",
+    renameFailed: "プロジェクトの名前を変えられませんでした。",
     editMenu: "AI への指示を編集",
     editCommand: "プロジェクトの AI への指示を編集",
     cardHas: "AI への指示あり。押すと編集できます",

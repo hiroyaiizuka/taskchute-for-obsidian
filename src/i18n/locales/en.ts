@@ -1141,6 +1141,8 @@ export const en = {
     save: "Save",
     saved: "Saved the AI instructions.",
     saveFailed: "Could not save the AI instructions.",
+    renameTaken: 'A project named "{name}" already exists.',
+    renameFailed: "Could not rename the project.",
     editMenu: "Edit AI instructions",
     editCommand: "Edit project AI instructions",
     cardHas: "AI instructions set. Click to edit",
