@@ -1172,6 +1172,7 @@ export const en = {
     brainstorm: {
       desktopOnly: "AI runs only in the desktop app",
       aiOff: "Turn on AI tasks in the settings first",
+      reloadNeeded: "TaskChute was updated while Obsidian was open. Reload Obsidian (or restart it) to refine goals with AI.",
       proMessage: "Refining a goal with AI needs TaskChute Plus Pro.",
       refine: "Refine with AI",
       sessionName: "Refine goal - {name}",
@@ -1187,9 +1188,9 @@ export const en = {
         step4: '4. When I say OK, create those child goal notes in the goals folder (frontmatter `parent_goal: "[[{name}]]"` and `status: todo`; body with "## {purpose}" and "## {successLine}" sections), and write what we talked about and decided into the body of this goal note.',
         step5: "5. Finally, list the notes you created and what you wrote.",
         rulesTitle: "Rules:",
-        rule1: "- You may write only this goal note and new child goal notes in the goals folder. Do not create, change or delete any other file (reading is fine).",
+        rule1: "- you may write only this goal note and new child goal notes in the goals folder. Do not create, change or delete any other file (reading is fine).",
         rule2: "- In this goal note, change no frontmatter other than `{due}`, and do not delete what other sections say.",
-        rule3: "- Read and search notes with your built-in file tools for reading and searching, not with shell commands, so reading never stops to ask me.",
+        rule3: "- read and search notes with your built-in file tools for reading and searching, not with shell commands, so reading never stops to ask me.",
       },
     },
     tree: {
