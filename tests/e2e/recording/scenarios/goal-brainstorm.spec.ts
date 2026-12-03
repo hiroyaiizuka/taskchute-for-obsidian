@@ -17,7 +17,7 @@ const TOP = "講座をローンチする"
 const CHILD = "教材を作る"
 const GOAL = "集客する"
 const GOAL_PATH = `${GOALS}/${GOAL}.md`
-const SESSION = `ゴールを練る：${GOAL}`
+const SESSION = `ゴールを壁打ち：${GOAL}`
 const NEW_CHILDREN = ["集客ページを作る", "告知を出す"]
 
 async function sessionId(page: import("@playwright/test").Page): Promise<string | null> {

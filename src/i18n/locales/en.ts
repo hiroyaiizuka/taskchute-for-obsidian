@@ -1172,10 +1172,10 @@ export const en = {
     brainstorm: {
       desktopOnly: "AI runs only in the desktop app",
       aiOff: "Turn on AI tasks in the settings first",
-      reloadNeeded: "TaskChute was updated while Obsidian was open. Reload Obsidian (or restart it) to refine goals with AI.",
-      proMessage: "Refining a goal with AI needs TaskChute Plus Pro.",
-      refine: "Refine with AI",
-      sessionName: "Refine goal - {name}",
+      reloadNeeded: "TaskChute was updated while Obsidian was open. Reload Obsidian (or restart it) to work on goals with AI.",
+      proMessage: "Advancing or brainstorming a goal with AI needs TaskChute Plus Pro.",
+      menu: "Brainstorm with AI",
+      sessionName: "Brainstorm goal - {name}",
       failed: "Could not start refining the goal with AI.",
       prompt: {
         intro: 'Refine the goal "{name}" together with me, by talking it through.',
@@ -1191,6 +1191,21 @@ export const en = {
         rule1: "- you may write only this goal note and new child goal notes in the goals folder. Do not create, change or delete any other file (reading is fine).",
         rule2: "- In this goal note, change no frontmatter other than `{due}`, and do not delete what other sections say.",
         rule3: "- read and search notes with your built-in file tools for reading and searching, not with shell commands, so reading never stops to ask me.",
+      },
+    },
+    // Move a goal one step forward with AI; the result goes back into the goal note.
+    advance: {
+      menu: "Advance with AI",
+      sessionName: "Advance goal - {name}",
+      logHeading: "Progress with AI",
+      prompt: {
+        intro: 'Move the goal "{name}" one step forward, together with me.',
+        step1: '1. Read the goal\'s context first: this note ("{purpose}", "{successLine}", what was done before and the rest), the goal path below, its child goals (notes in the goals folder whose parent_goal is this goal) and the projects and tasks linked to it. Show me, briefly, where things are against the "{successLine}".',
+        step2: "2. Propose the one next step that moves it forward most and that we can do now, in this session, with what it would produce. Ask in plain text, not with a multiple-choice menu, and start once I say OK.",
+        step3: "3. Do that step with me. When I have to decide or check something, ask me one thing at a time.",
+        step4: '4. Write the result into the body of this goal note: under a "## {log}" section at the end (make it if it is missing), add today\'s date, what we did, what it produced, and the next step. Change the "{successLine}" only when I agree.',
+        step5: "5. Finally, tell me what you wrote and what the next step is.",
+        rule1: "- Write the result into this goal note. Before you create or change any other file, tell me which file and why, and wait for my OK. Delete nothing.",
       },
     },
     tree: {

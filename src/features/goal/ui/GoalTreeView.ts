@@ -12,7 +12,12 @@ type TreeEntry =
   | { kind: 'project'; project: GoalTreeNode['projects'][number] }
   | { kind: 'task'; task: GoalTreeNode['tasks'][number] }
 import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
-import { brainstormUnavailableReason, offerProForBrainstorm, startGoalBrainstorm } from '../goalBrainstorm'
+import {
+  brainstormUnavailableReason,
+  offerProForBrainstorm,
+  startGoalBrainstorm,
+  type GoalSessionMode,
+} from '../goalBrainstorm'
 import { goalTemplateHeadings } from '../registerGoalCommands'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
 import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
@@ -132,12 +137,12 @@ export class GoalTreeView extends ItemView {
     return this.aiPane
   }
 
-  /** "Refine goal" for one goal: the Pro dialog without a license, else the session. */
-  private refineGoal(path: string): void {
+  /** "Advance" or "Brainstorm" one goal: the Pro dialog without a license, else the session. */
+  private startGoalSession(path: string, mode: GoalSessionMode): void {
     if (offerProForBrainstorm(this.plugin)) return
     const file = this.app.vault.getAbstractFileByPath(path)
     if (!(file instanceof TFile)) return
-    void startGoalBrainstorm(this.plugin, file, goalTemplateHeadings())
+    void startGoalBrainstorm(this.plugin, file, goalTemplateHeadings(), mode)
   }
 
   /** "Create goal ▾" and each row's +: by yourself, or by brainstorming with AI. */
@@ -309,18 +314,22 @@ export class GoalTreeView extends ItemView {
       )
       // Like the + menu: shown but not selectable where AI can't run, with why.
       // Read now, so a setting changed while the tree is open counts.
-      const refineReason = brainstormUnavailableReason(this.plugin)
-      menu.addItem((menuItem) =>
-        menuItem
-          .setTitle(
-            refineReason
-              ? `${t('goals.brainstorm.refine', 'Refine with AI')} — ${refineReason}`
-              : t('goals.brainstorm.refine', 'Refine with AI'),
-          )
-          .setIcon('bot')
-          .setDisabled(refineReason !== null)
-          .onClick(() => this.refineGoal(goal.path)),
-      )
+      // Two ways to work on a goal with AI: "advance" above, "brainstorm" below.
+      const aiReason = brainstormUnavailableReason(this.plugin)
+      const aiItems: { mode: GoalSessionMode; label: string; icon: string }[] = [
+        { mode: 'advance', label: t('goals.advance.menu', 'Advance with AI'), icon: 'play' },
+        { mode: 'brainstorm', label: t('goals.brainstorm.menu', 'Brainstorm with AI'), icon: 'messages-square' },
+      ]
+      menu.addSeparator()
+      for (const item of aiItems) {
+        menu.addItem((menuItem) =>
+          menuItem
+            .setTitle(aiReason ? `${item.label} — ${aiReason}` : item.label)
+            .setIcon(item.icon)
+            .setDisabled(aiReason !== null)
+            .onClick(() => this.startGoalSession(goal.path, item.mode)),
+        )
+      }
       menu.showAtMouseEvent(event)
     })
     const addChild = row.createEl('button', {

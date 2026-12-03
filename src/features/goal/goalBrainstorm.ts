@@ -5,13 +5,19 @@ import { isAiTaskFeatureAvailable } from '@/features/ai-task/availability'
 import { ProUpgradeModal, proUpgradeTitle } from '@/features/license/ui/ProUpgradeModal'
 import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
 import { showLeaf } from '@/utils/showLeaf'
+import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 import { GOAL_DUE_KEY, getGoalFolderPath } from './GoalConfig'
+import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS, collectGoalChain, extractSection } from './GoalPath'
+import { GoalRepository } from './GoalRepository'
 
 /**
- * "Refine goal" (LEV-433): a Claude Code session about one goal, opened in
+ * Goal sessions (LEV-433): a Claude Code session about one goal, opened in
  * the terminal under the goal tree. It is not an AI task: no task note, no
- * timer, nothing in the task list. Every goal has it (its row and menu), and
- * "Create goal ▾ → Brainstorm it with AI" makes the goal first, then opens it.
+ * timer, nothing in the task list. Each goal's row menu has two of them:
+ * "Advance with AI" (do the next step together, then write it back into the
+ * goal note) and "Brainstorm with AI" (below). "Create goal ▾ → Brainstorm it
+ * with AI" makes the goal first, then brainstorms it. Both get the goal path
+ * (the top-level goal down to this one), like an AI task does.
  *
  * Like Addness's goal brainstorm, the AI reads the goal's context, shows the
  * gap between its success line and where things are, talks it through, then
@@ -68,6 +74,12 @@ export function offerProForBrainstorm(plugin: BrainstormPlugin): boolean {
 /** Manual mode: every write the AI wants to make waits for the person's OK. */
 export const BRAINSTORM_ARGS: readonly string[] = ['--permission-mode', 'manual']
 
+/**
+ * What a goal session is for: "advance" moves the goal one step forward with
+ * the person, "brainstorm" talks it through and proposes child goals.
+ */
+export type GoalSessionMode = 'advance' | 'brainstorm'
+
 export interface BrainstormPromptInput {
   goalName: string
   /** The goal note as the AI should open it (absolute when known). */
@@ -75,9 +87,79 @@ export interface BrainstormPromptInput {
   /** The goals folder, where child goal notes go (absolute when known). */
   goalsFolderPath: string
   headings: { purpose: string; successLine: string }
+  /** The goal path block (top-level goal down to this one), appended when given. */
+  goalPath?: string | null
 }
 
-/** The first message: what to read, how to proceed, and what it may write. */
+function withGoalPath(lines: string[], goalPath: string | null | undefined): string {
+  return goalPath ? [...lines, '', goalPath].join('\n') : lines.join('\n')
+}
+
+/** "Advance": the first message — read, pick one next step, do it together, write it back. */
+export function advancePrompt(input: BrainstormPromptInput): string {
+  const vars = {
+    name: input.goalName,
+    path: input.goalNotePath,
+    folder: input.goalsFolderPath,
+    purpose: input.headings.purpose,
+    successLine: input.headings.successLine,
+    due: GOAL_DUE_KEY,
+  }
+  return withGoalPath(
+    [
+      t('goals.advance.prompt.intro', 'Move the goal "{name}" one step forward, together with me.', vars),
+      t('goals.brainstorm.prompt.note', 'Goal note: {path}', vars),
+      t(
+        'goals.brainstorm.prompt.folder',
+        'Goals folder: {folder} (one note per goal; a child goal has `parent_goal: "[[parent name]]"` in its frontmatter)',
+        vars,
+      ),
+      '',
+      t('goals.brainstorm.prompt.stepsTitle', 'How to proceed:'),
+      t(
+        'goals.advance.prompt.step1',
+        '1. Read the goal\'s context first: this note ("{purpose}", "{successLine}", what was done before and the rest), the goal path below, its child goals (notes in the goals folder whose parent_goal is this goal) and the projects and tasks linked to it. Show me, briefly, where things are against the "{successLine}".',
+        vars,
+      ),
+      t(
+        'goals.advance.prompt.step2',
+        '2. Propose the one next step that moves it forward most and that we can do now, in this session, with what it would produce. Ask in plain text, not with a multiple-choice menu, and start once I say OK.',
+        vars,
+      ),
+      t(
+        'goals.advance.prompt.step3',
+        '3. Do that step with me. When I have to decide or check something, ask me one thing at a time.',
+        vars,
+      ),
+      t(
+        'goals.advance.prompt.step4',
+        '4. Write the result into the body of this goal note: under a "## {log}" section at the end (make it if it is missing), add today\'s date, what we did, what it produced, and the next step. Change the "{successLine}" only when I agree.',
+        { ...vars, log: t('goals.advance.logHeading', 'Progress with AI') },
+      ),
+      t('goals.advance.prompt.step5', '5. Finally, tell me what you wrote and what the next step is.', vars),
+      '',
+      t('goals.brainstorm.prompt.rulesTitle', 'Rules:'),
+      t(
+        'goals.advance.prompt.rule1',
+        '- Write the result into this goal note. Before you create or change any other file, tell me which file and why, and wait for my OK. Delete nothing.',
+        vars,
+      ),
+      t(
+        'goals.brainstorm.prompt.rule2',
+        '- In this goal note, change no frontmatter other than `{due}`, and do not delete what other sections say.',
+        vars,
+      ),
+      t(
+        'goals.brainstorm.prompt.rule3',
+        '- Read and search notes with your file tools (Read, Glob, Grep), not with shell commands, so reading never stops to ask me.',
+        vars,
+      ),
+    ],
+    input.goalPath,
+  )
+}
+
+/** "Brainstorm": the first message — what to read, how to proceed, and what it may write. */
 export function brainstormPrompt(input: BrainstormPromptInput): string {
   const vars = {
     name: input.goalName,
@@ -87,7 +169,7 @@ export function brainstormPrompt(input: BrainstormPromptInput): string {
     successLine: input.headings.successLine,
     due: GOAL_DUE_KEY,
   }
-  return [
+  const lines = [
     t('goals.brainstorm.prompt.intro', 'Refine the goal "{name}" together with me, by talking it through.', vars),
     t('goals.brainstorm.prompt.note', 'Goal note: {path}', vars),
     t(
@@ -135,7 +217,8 @@ export function brainstormPrompt(input: BrainstormPromptInput): string {
       '- Read and search notes with your file tools (Read, Glob, Grep), not with shell commands, so reading never stops to ask me.',
       vars,
     ),
-  ].join('\n')
+  ]
+  return withGoalPath(lines, input.goalPath)
 }
 
 function vaultBasePath(app: App): string | null {
@@ -156,14 +239,45 @@ interface GoalSessionHost {
 }
 
 /**
- * Starts "Refine goal" for `goal` and shows it in the goal tree's terminal
- * (opening the goal tree when it is not open). Returns the run id, or null
- * when it could not start (the person is told why).
+ * The goal path of a goal itself — the top-level goal down to `goal` — as
+ * the block AI tasks get, with absolute note paths. Null when it can't be read.
+ */
+export async function goalPathBlockFor(
+  app: App,
+  goal: TFile,
+  goalFolder: string | null,
+  base: string | null,
+): Promise<string | null> {
+  try {
+    const repository = new GoalRepository(app, goalFolder ?? goal.parent?.path ?? '')
+    const chain = collectGoalChain(goal, (note) => repository.read(note).parent).reverse()
+    const entries = []
+    for (const note of chain) {
+      const content = await app.vault.cachedRead(note)
+      entries.push({
+        name: note.basename,
+        purpose: extractSection(content, PURPOSE_HEADINGS),
+        successLine: extractSection(content, SUCCESS_LINE_HEADINGS),
+        notePath: absolute(base, note.path),
+      })
+    }
+    return buildGoalPathBlock(entries, { subject: 'goal' })?.text ?? null
+  } catch (error) {
+    console.warn('[Goals] Could not read the goal path', error)
+    return null
+  }
+}
+
+/**
+ * Starts a goal session ("advance" or "brainstorm") for `goal` and shows it
+ * in the goal tree's terminal (opening the goal tree when it is not open).
+ * Returns the run id, or null when it could not start (the person is told why).
  */
 export async function startGoalBrainstorm(
   plugin: BrainstormPlugin,
   goal: TFile,
   headings: { purpose: string; successLine: string },
+  mode: GoalSessionMode = 'brainstorm',
 ): Promise<string | null> {
   if (offerProForBrainstorm(plugin)) return null
   const reason = brainstormUnavailableReason(plugin)
@@ -187,7 +301,17 @@ export async function startGoalBrainstorm(
   const app = plugin.app
   const base = vaultBasePath(app)
   const folder = getGoalFolderPath(plugin.settings) ?? goal.parent?.path ?? ''
-  const name = t('goals.brainstorm.sessionName', 'Refine goal - {name}', { name: goal.basename })
+  const name =
+    mode === 'advance'
+      ? t('goals.advance.sessionName', 'Advance goal - {name}', { name: goal.basename })
+      : t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goal.basename })
+  const promptInput: BrainstormPromptInput = {
+    goalName: goal.basename,
+    goalNotePath: absolute(base, goal.path),
+    goalsFolderPath: absolute(base, folder),
+    headings,
+    goalPath: await goalPathBlockFor(app, goal, getGoalFolderPath(plugin.settings), base),
+  }
 
   // The goal tree first, so the session opens where the person is looking.
   const workspace = app.workspace
@@ -203,12 +327,7 @@ export async function startGoalBrainstorm(
       host: 'claude',
       cwd: base ?? '',
       name,
-      prompt: brainstormPrompt({
-        goalName: goal.basename,
-        goalNotePath: absolute(base, goal.path),
-        goalsFolderPath: absolute(base, folder),
-        headings,
-      }),
+      prompt: mode === 'advance' ? advancePrompt(promptInput) : brainstormPrompt(promptInput),
       extraArgs: BRAINSTORM_ARGS,
     })
     ;(leaf.view as unknown as Partial<GoalSessionHost>).showAgentRun?.(record.id)

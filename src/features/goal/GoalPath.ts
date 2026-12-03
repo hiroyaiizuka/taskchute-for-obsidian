@@ -12,8 +12,8 @@ import { resolveTaskGoal, type EffectiveGoalSource } from './EffectiveGoal'
 export const GOAL_PATH_MAX_DEPTH = 3
 
 /** Heading names of the template's sections, in every language the plugin writes. */
-const PURPOSE_HEADINGS = ['目的', 'purpose']
-const SUCCESS_LINE_HEADINGS = ['達成ライン', 'success line']
+export const PURPOSE_HEADINGS = ['目的', 'purpose']
+export const SUCCESS_LINE_HEADINGS = ['達成ライン', 'success line']
 
 export interface GoalPathEntry {
   name: string

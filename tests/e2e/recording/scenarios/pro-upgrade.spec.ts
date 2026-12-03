@@ -4,7 +4,7 @@ import { createNotes } from "../helpers"
 
 // LEV-432: without a license, AI entry points show "Pro へのアップグレードが
 // 必要です" — the add-task modal, ⚙ "Change task type", and a closable note
-// in the ⚡ Actions editor — and "AI とゴールを練る" on a goal (LEV-433), whose
+// in the ⚡ Actions editor — and "AI と進める" / "AI と壁打ちする" on a goal (LEV-433), whose
 // dialog's "ライセンスコードを入力" opens the license settings. Recorded
 // without a license, on desktop.
 
@@ -115,7 +115,7 @@ test("pro-upgrade", async ({ obsidian, recorder }) => {
   await recorder.click(goal.locator(".goal-tree__add-child"))
   await recorder.click(page.locator(".menu .menu-item").filter({ hasText: "AI と壁打ちして作る" }))
   const goalDialog = page.locator(".modal.taskchute-pro-upgrade-modal")
-  await expect(goalDialog).toContainText("AI とゴールを練るには、TaskChute Plus Pro が必要です。")
+  await expect(goalDialog).toContainText("AI とゴールを進めたり壁打ちしたりするには、TaskChute Plus Pro が必要です。")
   await recorder.pause(2000)
   // Obsidian 1.14 opens Settings in a window of its own; older ones in this window.
   const opened = page.context().waitForEvent("page", { timeout: 5000 }).catch(() => null)

@@ -73,7 +73,7 @@ export interface GoalPathBlock {
  */
 export function buildGoalPathBlock(
   entries: readonly GoalPathEntryForPrompt[],
-  options: { askForProgress?: boolean } = {},
+  options: { askForProgress?: boolean; subject?: 'task' | 'goal' } = {},
 ): GoalPathBlock | null {
   if (entries.length === 0) return null
   const fields = entries.map((entry) => ({
@@ -84,7 +84,9 @@ export function buildGoalPathBlock(
     const lines = [
       '# Goal path',
       '',
-      'This task serves the goals below, from the top-level goal down to the goal this task is for. Keep them in mind while you work, and read a goal note when you need more detail.',
+      options.subject === 'goal'
+        ? 'The goal we work on is the last one below; the goals above it are what it serves, from the top-level goal down. Keep them in mind while you work, and read a goal note when you need more detail.'
+        : 'This task serves the goals below, from the top-level goal down to the goal this task is for. Keep them in mind while you work, and read a goal note when you need more detail.',
     ]
     entries.forEach((entry, index) => {
       lines.push('', `## ${index + 1}. ${entry.name}`)
