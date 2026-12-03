@@ -108,7 +108,7 @@ test("Create goal makes a templated note linked to its parent, and the link surv
   const modal = page.locator(".modal.goal-form-modal")
   await expect(modal).toBeVisible()
   const options = await modal.locator(".goal-form-parent option").allTextContents()
-  expect(options).toEqual(["None (a top-level goal)", "Launch the course"])
+  expect(options).toEqual(["None", "Launch the course"])
   await modal.getByRole("button", { name: "Cancel" }).click()
 
   // Renaming the parent keeps the child's link. A fresh vault would ask

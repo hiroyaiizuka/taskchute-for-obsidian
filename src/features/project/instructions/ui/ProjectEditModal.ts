@@ -1,7 +1,8 @@
 import { Modal, Notice, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
-import { GoalTreePicker, type GoalTreePickerItem } from '@/features/goal/ui/GoalTreePicker'
+import type { GoalPickerItem } from '@/features/goal/goalPickerItems'
+import { closeOpenLinkPanel, createLinkRow, type LinkCandidate, type LinkRow } from '@/ui/task/AiTaskLinkRows'
 
 export interface ProjectEditModalOptions {
   app: App
@@ -14,7 +15,7 @@ export interface ProjectEditModalOptions {
    * LEV-421: the goals the project may link to, shown only while goals are
    * on. Undefined hides the field.
    */
-  goals?: readonly GoalTreePickerItem[]
+  goals?: readonly GoalPickerItem[]
   currentGoalPath?: string | null
   /** Rejects to keep the dialog open (the error is reported by the caller). */
   onSubmit: (value: { title: string; instructions: string; goalPath: string | null }) => Promise<void>
@@ -29,7 +30,8 @@ export interface ProjectEditModalOptions {
 export class ProjectEditModal extends Modal {
   private titleInput: HTMLInputElement | null = null
   private instructionsInput: HTMLTextAreaElement | null = null
-  private goalPicker: GoalTreePicker | null = null
+  private goalRow: LinkRow | null = null
+  private goalLinksEl: HTMLElement | null = null
   private saving = false
 
   constructor(private readonly options: ProjectEditModalOptions) {
@@ -85,11 +87,25 @@ export class ProjectEditModal extends Modal {
         cls: 'project-instructions-description',
         text: t('goals.projectGoalDesc', "The project's tasks take this goal unless they have one of their own."),
       })
-      this.goalPicker = new GoalTreePicker(goalGroup, {
-        goals: this.options.goals,
-        value: this.options.currentGoalPath ?? null,
-        noneLabel: t('goals.noGoal', 'No goal'),
+      // The same row as the add-task dialog's goal (plan C): focus to see every
+      // goal, type to narrow, × to clear (2026-12-03).
+      const candidates = goalLinkCandidates(this.options.goals)
+      this.goalLinksEl = goalGroup.createDiv({ cls: 'ai-task-links project-goal-links' })
+      this.goalRow = createLinkRow(this.goalLinksEl, {
+        app: this.app,
+        kind: 'goal',
+        icon: '🎯',
+        label: t('taskChuteView.addTask.links.goal', 'Goal'),
+        unsetText: t('taskChuteView.addTask.links.unset', 'Not set'),
+        clearLabel: t('taskChuteView.addTask.links.clear', 'Remove'),
+        searchPlaceholder: t('taskChuteView.addTask.links.searchGoal', 'Find a goal by name'),
+        emptyText: t('taskChuteView.addTask.links.noGoals', 'No goals yet'),
+        noMatchText: t('taskChuteView.addTask.links.noMatch', 'Nothing by that name'),
+        candidates: () => candidates,
+        onChange: () => {},
       })
+      const current = candidates.find((goal) => goal.id === this.options.currentGoalPath)
+      if (current) this.goalRow.set(current)
     }
 
     const group = form.createDiv({ cls: 'form-group project-instructions-field' })
@@ -131,19 +147,17 @@ export class ProjectEditModal extends Modal {
     ])
   }
 
-  /**
-   * Escape while searching goals clears the search instead (Obsidian closes
-   * the dialog on Escape before the search box hears it).
-   */
+  /** Escape with the goal dropdown open closes only the dropdown. */
   close(): void {
-    if (this.goalPicker?.clearSearchOnEscape()) return
+    if (this.goalLinksEl && closeOpenLinkPanel(this.goalLinksEl)) return
     super.close()
   }
 
   onClose(): void {
     this.titleInput = null
     this.instructionsInput = null
-    this.goalPicker = null
+    this.goalRow = null
+    this.goalLinksEl = null
     this.contentEl.empty()
   }
 
@@ -160,7 +174,7 @@ export class ProjectEditModal extends Modal {
       await this.options.onSubmit({
         title,
         instructions: this.instructionsInput?.value ?? '',
-        goalPath: this.goalPicker ? this.goalPicker.getValue() : null,
+        goalPath: this.goalRow ? (this.goalRow.value?.id ?? null) : null,
       })
       this.close()
     } catch {
@@ -169,4 +183,20 @@ export class ProjectEditModal extends Modal {
       this.saving = false
     }
   }
+}
+
+/** Every goal as a row candidate, its parents as context ("Launch › Get students"). */
+function goalLinkCandidates(goals: readonly GoalPickerItem[]): LinkCandidate[] {
+  const byPath = new Map(goals.map((goal) => [goal.path, goal]))
+  return goals.map((goal) => {
+    const names: string[] = []
+    const seen = new Set<string>()
+    let parent = goal.parentPath ? byPath.get(goal.parentPath) : undefined
+    while (parent && !seen.has(parent.path)) {
+      seen.add(parent.path)
+      names.unshift(parent.name)
+      parent = parent.parentPath ? byPath.get(parent.parentPath) : undefined
+    }
+    return { id: goal.path, name: goal.name, ...(names.length > 0 ? { context: names.join(' › ') } : {}) }
+  })
 }

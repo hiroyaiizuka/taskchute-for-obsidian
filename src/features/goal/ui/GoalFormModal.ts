@@ -85,7 +85,7 @@ export class GoalFormModal extends Modal {
     this.parentSelect = parentGroup.createEl('select', { cls: 'dropdown goal-form-parent' })
     this.parentSelect.createEl('option', {
       value: '',
-      text: t('goals.noParent', 'None (a top-level goal)'),
+      text: t('goals.noParent', 'None'),
     })
     for (const goal of this.options.parents) {
       this.parentSelect.createEl('option', { value: goal.file.path, text: goal.name })

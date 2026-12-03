@@ -148,7 +148,7 @@ test("a goal row's pencil and menu edit its parent, status and due date", async 
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Write ads"')
   await expect(modal.locator(".goal-form-due")).toHaveValue("2026-12-10")
   // A goal cannot sit under itself.
-  await expect(modal.locator(".goal-form-parent option")).toHaveText(["None (a top-level goal)", "Get students", "Launch the course"])
+  await expect(modal.locator(".goal-form-parent option")).toHaveText(["None", "Get students", "Launch the course"])
   await modal.locator(".goal-form-parent").selectOption({ label: "Get students" })
   await modal.locator(".goal-form-status").selectOption("in-progress")
   await modal.locator(".goal-form-due").fill("2026-12-12")
@@ -168,7 +168,7 @@ test("a goal row's pencil and menu edit its parent, status and due date", async 
   await item("Launch the course").locator(":scope > .goal-tree__row").click({ button: "right" })
   await page.locator(".menu .menu-item", { hasText: "Edit goal" }).click()
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Launch the course"')
-  await expect(modal.locator(".goal-form-parent option")).toHaveText(["None (a top-level goal)"])
+  await expect(modal.locator(".goal-form-parent option")).toHaveText(["None"])
   await modal.locator(".goal-form-status").selectOption("done")
   await modal.getByRole("button", { name: "Save" }).click()
   await expect.poll(() => read("Launch the course")).toContain("status: done")
