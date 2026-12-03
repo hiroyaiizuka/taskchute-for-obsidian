@@ -4,9 +4,9 @@ import { createModalFooter } from '@/ui/components/modalFooter'
 
 export interface ProjectEditModalOptions {
   app: App
-  /** 'create' asks for a name as well; 'edit' changes the instructions only. */
+  /** 'create' makes a project; 'edit' changes its name and instructions. */
   mode: 'create' | 'edit'
-  /** The project's name, shown in the title when editing. */
+  /** The project's name: the title of the dialog, and the name field's value when editing. */
   projectName?: string
   instructions?: string
   /** Rejects to keep the dialog open (the error is reported by the caller). */
@@ -28,10 +28,13 @@ export class ProjectEditModal extends Modal {
     super(options.app)
   }
 
-  /** Opens with the cursor in the first field (Obsidian moves focus during open()). */
+  /**
+   * Opens with the cursor in the name when creating, and in the instructions
+   * when editing (Obsidian moves focus during open()).
+   */
   openWithFocus(): void {
     this.open()
-    ;(this.titleInput ?? this.instructionsInput)?.focus()
+    ;(this.options.mode === 'create' ? this.titleInput : this.instructionsInput)?.focus()
   }
 
   onOpen(): void {
@@ -47,7 +50,7 @@ export class ProjectEditModal extends Modal {
     )
     const form = this.contentEl.createDiv({ cls: 'task-form project-edit-form' })
 
-    if (mode === 'create') {
+    {
       const group = form.createDiv({ cls: 'form-group' })
       group.createEl('label', {
         cls: 'form-label',
@@ -58,6 +61,7 @@ export class ProjectEditModal extends Modal {
         type: 'text',
         attr: { placeholder: t('projectCreate.titlePlaceholder', 'e.g., Launch marketing site') },
       })
+      if (mode === 'edit') this.titleInput.value = this.options.projectName ?? ''
     }
 
     const group = form.createDiv({ cls: 'form-group project-instructions-field' })
@@ -108,7 +112,7 @@ export class ProjectEditModal extends Modal {
   private async submit(): Promise<void> {
     if (this.saving) return
     const title = this.titleInput?.value.trim() ?? this.options.projectName ?? ''
-    if (this.options.mode === 'create' && !title) {
+    if (!title) {
       new Notice(t('projectCreate.validation.title', 'Enter a project title'))
       this.titleInput?.focus()
       return

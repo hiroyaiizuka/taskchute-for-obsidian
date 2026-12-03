@@ -369,7 +369,11 @@ export class ProjectBoardView extends ItemView {
     if (!(file instanceof TFile)) return
     await openProjectInstructionsEditor(this.plugin, file, {
       projectName: item.displayTitle,
-      onSaved: () => this.renderWhenIndexed(file.path),
+      onSaved: () => {
+        // The dialog may have renamed the project: read the notes again.
+        this.reloadItemsPreservingState()
+        this.renderWhenIndexed(file.path)
+      },
     })
   }
 

@@ -13,6 +13,9 @@ import {
 
 type StoreApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
 
+/** Instructions notes being renamed right now, so one rename is not followed twice. */
+const followingNotes = new Set<string>()
+
 /**
  * Reads and writes a project's AI instructions note (LEV-419). The note is
  * created the first time instructions are saved, renamed along with its
@@ -85,9 +88,11 @@ export class ProjectInstructionsStore {
    * matching name (with " 2", … when that name is taken). Obsidian has
    * already updated the links both ways by then.
    */
-  async followProjectRename(projectFile: TFile, oldBasename: string): Promise<void> {
-    const note = this.findNote(projectFile)
-    if (!note) return
+  async followProjectRename(projectFile: TFile, oldBasename: string, knownNote?: TFile | null): Promise<void> {
+    // `knownNote`: the instructions note when the caller has just written it
+    // and the project's link to it may not be indexed yet.
+    const note = knownNote ?? this.findNote(projectFile)
+    if (!note || followingNotes.has(note.path)) return
     const oldBase = instructionsNoteBaseName(oldBasename, noteSuffix())
     // Only a note still carrying the generated name follows; one the user
     // renamed by hand keeps the name they chose.
@@ -101,8 +106,21 @@ export class ProjectInstructionsStore {
         return found !== null && found !== note
       },
     )
-    if (normalizePath(path) === note.path) return
-    await this.app.fileManager.renameFile(note, normalizePath(path))
+    const target = normalizePath(path)
+    if (target === note.path) return
+    // The rename event and the edit dialog can both get here for one rename.
+    const from = note.path
+    followingNotes.add(from)
+    try {
+      // Renamed without Obsidian's "Update links?" question (the person has
+      // just answered it for the project); the one link is rewritten here.
+      await this.app.vault.rename(note, target)
+      await this.app.fileManager.processFrontMatter(projectFile, (frontmatter: Record<string, unknown>) => {
+        frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${note.basename}]]`
+      })
+    } finally {
+      followingNotes.delete(from)
+    }
   }
 
   /** Whether `file` is an instructions note (to leave it out of project lists). */

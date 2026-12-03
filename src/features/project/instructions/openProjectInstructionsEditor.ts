@@ -4,6 +4,7 @@ import type { TaskChutePluginLike } from '@/types'
 import { resolveTaskProjectFile } from './ProjectInstructionsProvider'
 import { ProjectInstructionsStore } from './ProjectInstructionsStore'
 import { ProjectEditModal } from './ui/ProjectEditModal'
+import { ProjectRenameError, planProjectRename, renameProject } from './renameProject'
 
 type EditorPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings'>
 
@@ -38,7 +39,7 @@ export function projectDisplayName(plugin: EditorPlugin, file: TFile): string {
 }
 
 /**
- * Opens the "AI instructions" dialog for a project. The project board's
+ * Opens a project's "Edit" dialog: its name and its AI instructions. The project board's
  * pencil and the "Edit project AI instructions" command both come here, so
  * the dialog is the same wherever it is opened from.
  */
@@ -55,18 +56,44 @@ export async function openProjectInstructionsEditor(
   } catch (error) {
     console.error('[ProjectInstructions] Failed to read project instructions', error)
   }
+  const currentName = options.projectName ?? projectDisplayName(plugin, projectFile)
   new ProjectEditModal({
     app,
     mode: 'edit',
-    projectName: options.projectName ?? projectDisplayName(plugin, projectFile),
+    projectName: currentName,
     instructions,
-    onSubmit: async ({ instructions: next }) => {
+    onSubmit: async ({ title, instructions: next }) => {
+      let target: string | null
       try {
-        await store.save(projectFile, next)
+        target =
+          title.trim() === currentName.trim()
+            ? null
+            : planProjectRename(app, plugin.settings.projectTitlePrefix ?? '', projectFile, title)
+      } catch (error) {
+        if (error instanceof ProjectRenameError && error.reason === 'taken') {
+          new Notice(t('projectInstructions.renameTaken', 'A project named "{name}" already exists.', { name: title }))
+        }
+        throw error
+      }
+      let note: TFile | null
+      try {
+        note = await store.save(projectFile, next)
       } catch (error) {
         console.error('[ProjectInstructions] Failed to save project instructions', error)
         new Notice(t('projectInstructions.saveFailed', 'Could not save the AI instructions.'))
         throw error
+      }
+      // Renamed last, then the instructions note is given the new name too.
+      if (target) {
+        try {
+          const oldBasename = projectFile.basename
+          await renameProject(app, projectFile, target)
+          await store.followProjectRename(projectFile, oldBasename, note)
+        } catch (error) {
+          console.error('[ProjectInstructions] Failed to rename the project', error)
+          new Notice(t('projectInstructions.renameFailed', 'Could not rename the project.'))
+          throw error
+        }
       }
       new Notice(t('projectInstructions.saved', 'Saved the AI instructions.'), 1500)
       options.onSaved?.()

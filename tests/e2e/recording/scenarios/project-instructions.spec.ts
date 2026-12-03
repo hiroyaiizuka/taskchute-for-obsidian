@@ -9,6 +9,7 @@ import { createNotes, waitForTerminalOutput, writeSwitchableFakeClaude } from ".
 
 const PROJECTS = "Projects"
 const PROJECT = "講座サイト"
+const RENAMED = "冬の講座サイト"
 const projectPath = `${PROJECTS}/${PROJECT}.md`
 const notePath = `${PROJECTS}/${PROJECT} の指示.md`
 const taskPath = `${TASK_FOLDER}/申込ページを書く.md`
@@ -38,6 +39,8 @@ test("project-instructions", async ({ obsidian, recorder }, testInfo) => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
       plugin.settings.projectsFolder = folder
       plugin.settings.projectBoardView = "board"
+      // Links follow a rename without Obsidian's "Update links?" question.
+      ;(window.app.vault as unknown as { setConfig(key: string, value: unknown): void }).setConfig("alwaysUpdateLinks", true)
     },
     [PLUGIN_ID, PROJECTS] as const,
   )
@@ -107,7 +110,28 @@ test("project-instructions", async ({ obsidian, recorder }, testInfo) => {
   await expect(page.locator(".workspace-leaf.mod-active .view-header-title")).toContainText(`${PROJECT} の指示`)
   await recorder.pause(2500)
 
-  await recorder.chapter("④ AI タスクの設定を開く", { sub: "「プロジェクトの AI への指示」は折りたたまれている。開くと、渡すことが書いてある" })
+  await recorder.chapter("④ 同じ鉛筆で、名前も変えられる", {
+    sub: "「冬の講座サイト」にすると、カード・タスクのリンク・AI への指示がついてくる",
+  })
+  await recorder.click(card.locator(".project-board-card__instructions"))
+  await expect(modal).toBeVisible()
+  const name = modal.locator(".project-edit-title")
+  await expect(name).toHaveValue(PROJECT)
+  await recorder.click(name)
+  await name.fill("")
+  await name.pressSequentially(RENAMED, { delay: 60 })
+  await recorder.click(modal.getByRole("button", { name: "保存" }))
+  await expect(modal).toHaveCount(0)
+  const renamedCard = page.locator(".project-board-card", { hasText: RENAMED })
+  await expect(renamedCard).toBeVisible()
+  await expect(renamedCard.locator(".project-board-card__instructions.has-instructions")).toBeVisible()
+  await expect
+    .poll(async () => (await frontmatterOf(page, taskPath))?.["project"])
+    .toBe(`[[${RENAMED}]]`)
+  await recorder.hover(renamedCard)
+  await recorder.pause(2500)
+
+  await recorder.chapter("⑤ AI タスクの設定を開く", { sub: "「プロジェクトの AI への指示」は折りたたまれている。開くと、渡すことが書いてある" })
   await page.evaluate(() => {
     const workspace = window.app.workspace as unknown as { activeLeaf?: { detach(): void } }
     workspace.activeLeaf?.detach()
@@ -118,17 +142,17 @@ test("project-instructions", async ({ obsidian, recorder }, testInfo) => {
   await recorder.click(row.locator(".ai-task-edit-button"))
   // Folded at first: the summary names the project; opening it shows the rest.
   const folded = page.locator(".ai-task-project-instructions")
-  await expect(folded.locator(".ai-task-folded__note")).toHaveText(PROJECT)
+  await expect(folded.locator(".ai-task-folded__note")).toHaveText(RENAMED)
   await expect(folded).not.toHaveAttribute("open", "")
   await recorder.click(folded.locator("summary"))
   const status = page.locator(".ai-task-project-instructions-status")
-  await expect(status).toContainText(PROJECT)
+  await expect(status).toContainText(RENAMED)
   await recorder.hover(status)
   await recorder.pause(1500)
   await page.keyboard.press("Escape")
   await expect(status).toHaveCount(0)
 
-  await recorder.chapter("⑤ AI タスクを開始する", {
+  await recorder.chapter("⑥ AI タスクを開始する", {
     sub: "AI が最初に受け取る依頼文の先頭に、プロジェクトの指示が入っている",
     say: "AI タスクを開始します。AI が最初に受け取る依頼文の先頭に、プロジェクトの指示が入っています。",
   })

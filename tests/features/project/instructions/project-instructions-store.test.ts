@@ -68,6 +68,8 @@ function createVault(initial: Record<string, string>) {
       },
     },
   } as unknown as App
+  // Obsidian's vault.rename moves a note without touching links.
+  ;(app.vault as unknown as { rename: unknown }).rename = (app.fileManager as unknown as { renameFile: unknown }).renameFile
   return { app, notes, file: (path: string) => notes.get(path)!.file }
 }
 
