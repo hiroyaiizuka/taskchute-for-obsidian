@@ -157,9 +157,25 @@ export async function bootstrapPlugin(
   // deciding Task or Tasks before that would make an empty Tasks (LEV-458).
   // The task IDs wait too: before then the task folder may resolve to the
   // new plural name while the old tasks are still in the singular one.
+  // Obsidian keeps this callback after the plugin is turned off, so an
+  // instance unloaded before the layout is ready must not touch the vault.
+  let unloaded = false
+  // Its definitions are read once when it is registered, before the folders
+  // are known; the project folder hint is redrawn once they are.
+  let settingTab: TaskChuteSettingTab | null = null
+  plugin.register(() => {
+    unloaded = true
+  })
   plugin.app.workspace.onLayoutReady(() => {
+    if (unloaded) return
     void (async () => {
       await ensureRequiredFolders(pathManager)
+      if (unloaded) return
+      try {
+        settingTab?.update()
+      } catch (error) {
+        plugin._log?.("warn", "Failed to refresh the settings tab", error)
+      }
       try {
         await new TaskIdManager(plugin).ensureAllTaskIds()
       } catch (error) {
@@ -186,7 +202,8 @@ export async function bootstrapPlugin(
   initializeLocaleManager()
 
   try {
-    plugin.addSettingTab(new TaskChuteSettingTab(plugin.app, plugin))
+    settingTab = new TaskChuteSettingTab(plugin.app, plugin)
+    plugin.addSettingTab(settingTab)
   } catch (error) {
     plugin._log?.("warn", "Settings tab not available:", error)
   }
