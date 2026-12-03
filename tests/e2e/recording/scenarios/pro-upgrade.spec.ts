@@ -1,10 +1,12 @@
-import { TASK_FOLDER, openTaskChute, taskRow } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, openTaskChute, taskRow } from "../../helpers/aiTask"
 import { expect, test } from "../fixtures"
 import { createNotes } from "../helpers"
 
 // LEV-432: without a license, AI entry points show "Pro へのアップグレードが
 // 必要です" — the add-task modal, ⚙ "Change task type", and a closable note
-// in the ⚡ Actions editor. Recorded without a license, on desktop.
+// in the ⚡ Actions editor — and "AI とゴールを練る" on a goal (LEV-433), whose
+// dialog's "ライセンスコードを入力" opens the license settings. Recorded
+// without a license, on desktop.
 
 const TASK = `${TASK_FOLDER}/記事を書く.md`
 
@@ -16,7 +18,13 @@ function localDateKey(): string {
 
 test("pro-upgrade", async ({ obsidian, recorder }) => {
   const { page } = obsidian
+  await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+    plugin.settings.goalFeatureEnabled = true
+    plugin.settings.goalsFolder = "Goals"
+  }, PLUGIN_ID)
   await createNotes(page, {
+    "Goals/講座をローンチする.md": ["---", "status: in-progress", "---", ""].join("\n"),
     [TASK]: ["---", "tags:", "  - task", `target_date: "${localDateKey()}"`, "---", ""].join("\n"),
   })
   await page.evaluate(() => {
@@ -92,4 +100,38 @@ test("pro-upgrade", async ({ obsidian, recorder }) => {
   actions = await openActions()
   await expect(actions.locator(".taskchute-pro-upgrade")).toHaveCount(0)
   await recorder.pause(2000)
+
+  await recorder.click(actions.getByRole("button", { name: "キャンセル" }))
+
+  await recorder.chapter("④ ゴールの行の 🤖（AI とゴールを練る）を押す", {
+    sub: "同じ案内が開く。「ライセンスコードを入力」で、設定のライセンスの欄へ進む",
+  })
+  const view = page.locator(".taskchute-view-root")
+  await recorder.click(view.locator(".drawer-toggle"))
+  await recorder.click(view.locator('.navigation-nav-item[data-section="goals"]'))
+  const goal = page.locator('.goal-tree__item[data-goal-path="Goals/講座をローンチする.md"] > .goal-tree__row')
+  await expect(goal).toBeVisible()
+  await recorder.hover(goal)
+  await recorder.click(goal.locator(".goal-tree__refine"))
+  const goalDialog = page.locator(".modal.taskchute-pro-upgrade-modal")
+  await expect(goalDialog).toContainText("AI とゴールを練るには、TaskChute Plus Pro が必要です。")
+  await recorder.pause(2000)
+  // Obsidian 1.14 opens Settings in a window of its own; older ones in this window.
+  const opened = page.context().waitForEvent("page", { timeout: 5000 }).catch(() => null)
+  await recorder.click(goalDialog.getByRole("button", { name: "ライセンスコードを入力" }))
+  const own = await opened
+  const settings = own ?? page
+  if (own) {
+    await own.waitForLoadState()
+    await recorder.follow(own)
+  }
+  const code = settings.locator(".taskchute-license-code-item")
+  await expect(code).toBeVisible()
+  await code.scrollIntoViewIfNeeded()
+  await recorder.hover(code.locator("input"))
+  await recorder.pause(3000)
+  if (own) {
+    await recorder.follow(page)
+    await own.close()
+  }
 })

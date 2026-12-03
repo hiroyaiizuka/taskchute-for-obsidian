@@ -245,8 +245,11 @@ test("a goal row's + and menu create a goal right under it", async ({ obsidian }
   const students = item("Get students")
   const modal = page.locator(".modal.goal-form-modal")
 
-  // "+" on the row: the dialog starts with that goal as the parent.
+  // "+" on the row opens the same menu as "Create goal ▾"; the dialog starts with that goal as the parent.
   await students.locator(":scope > .goal-tree__row .goal-tree__add-child").click()
+  const items = page.locator(".menu .menu-item")
+  await expect(items).toHaveText(["Create it yourself", "Brainstorm it with AI"])
+  await items.filter({ hasText: "Create it yourself" }).click()
   await expect(modal.locator(".modal-title")).toHaveText("Create goal")
   await expect(modal.locator(".goal-form-parent")).toHaveValue("Goals/Get students.md")
   await expect(modal.locator(".goal-form-name")).toBeFocused()
