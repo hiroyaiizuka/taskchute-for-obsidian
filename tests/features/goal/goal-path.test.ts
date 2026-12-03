@@ -156,4 +156,12 @@ describe('the goal path in the prompt', () => {
     expect(block.text).toContain('Purpose: Ship')
     expect(block.text).toContain('Note: /v/Top.md')
   })
+
+  test('the limit counts characters, so emoji under it are kept whole', () => {
+    // 1,300 emoji are 2,600 UTF-16 units each way: over 3,000 units, under 3,000 characters.
+    const emoji = '🎯'.repeat(1300)
+    const block = buildGoalPathBlock([{ name: 'Own', purpose: emoji, successLine: '', notePath: '/v/Own.md' }])!
+    expect(block.truncated).toBe(false)
+    expect(block.text).toContain(emoji)
+  })
 })

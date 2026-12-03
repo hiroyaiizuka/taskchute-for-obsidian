@@ -94,7 +94,7 @@ export function buildGoalPathBlock(entries: readonly GoalPathEntryForPrompt[]): 
   let text = render()
   let truncated = false
   for (const step of ['short', 'none'] as const) {
-    for (let index = 0; index < fields.length && text.length > GOAL_PATH_LIMIT; index += 1) {
+    for (let index = 0; index < fields.length && Array.from(text).length > GOAL_PATH_LIMIT; index += 1) {
       const field = fields[index]
       field.purpose = shorten(field.purpose, step)
       field.successLine = shorten(field.successLine, step)
