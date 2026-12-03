@@ -324,27 +324,6 @@ export class GoalTreeView extends ItemView {
       event.stopPropagation()
       this.showCreateMenu(addChild, goal.path)
     })
-    // Every goal can be refined with AI; without Pro the button opens the Pro dialog.
-    const refineReason = brainstormUnavailableReason(this.plugin)
-    const refine = row.createEl('button', {
-      cls: 'clickable-icon goal-tree__refine',
-      attr: {
-        type: 'button',
-        'aria-label': refineReason
-          ? `${t('goals.brainstorm.refine', 'Refine with AI')} — ${refineReason}`
-          : t('goals.brainstorm.refine', 'Refine with AI'),
-      },
-    })
-    setIcon(refine, 'bot')
-    if (refineReason) refine.addClass('is-disabled')
-    refine.addEventListener('click', (event) => {
-      event.stopPropagation()
-      if (refineReason) {
-        new Notice(refineReason)
-        return
-      }
-      this.refineGoal(goal.path)
-    })
     const edit = row.createEl('button', {
       cls: 'clickable-icon goal-tree__edit',
       attr: {

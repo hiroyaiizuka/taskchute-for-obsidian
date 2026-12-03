@@ -136,7 +136,7 @@ test("brainstorming a new goal starts a session in the goal tree, not a task", a
   expect(prompt).toContain("You may write only this goal note and new child goal notes")
 })
 
-test("every goal has \"Refine with AI\": its button starts the session in the goal tree", async ({ obsidian }, testInfo) => {
+test("every goal has \"Refine with AI\" in its row menu: it starts the session in the goal tree", async ({ obsidian }, testInfo) => {
   const { page, vaultDir } = obsidian
   const { cli } = fakeClaude(testInfo)
   await enableAiTasks(page, cli, "terminal")
@@ -145,25 +145,23 @@ test("every goal has \"Refine with AI\": its button starts the session in the go
   await openGoalTree(page)
   const row = page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
   await expect(row).toBeVisible()
-  await row.hover()
-  await row.locator(".goal-tree__refine").click()
+  // No robot button on the row: + is where a goal starts, the row menu refines one.
+  await expect(row.locator(".goal-tree__refine")).toHaveCount(0)
+  await row.click({ button: "right" })
+  await page.locator(".menu .menu-item").filter({ hasText: "Refine with AI" }).click()
   await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
   await expectSessionInGoalTree(page, vaultDir)
-
-  // The row's menu has it too.
-  await row.click({ button: "right" })
-  await expect(page.locator(".menu .menu-item").filter({ hasText: "Refine with AI" })).toBeVisible()
-  await page.keyboard.press("Escape")
 })
 
-test("without Pro, \"Refine with AI\" opens the Pro dialog", async ({ obsidian }) => {
+test("without Pro, the row's + \"Brainstorm it with AI\" opens the Pro dialog", async ({ obsidian }) => {
   const { page } = obsidian
   await turnGoalsOn(page)
   await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n" })
   await openGoalTree(page)
   const row = page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
   await row.hover()
-  await row.locator(".goal-tree__refine").click()
+  await row.locator(".goal-tree__add-child").click()
+  await page.locator(".menu .menu-item").filter({ hasText: "Brainstorm it with AI" }).click()
   const dialog = page.locator(".modal.taskchute-pro-upgrade-modal")
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText("Refining a goal with AI needs TaskChute Plus Pro.")

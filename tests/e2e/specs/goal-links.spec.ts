@@ -87,18 +87,19 @@ test("a project's goal is inherited by its tasks, and a task can pick its own", 
   const card = page.locator(".project-board-card", { hasText: "Course site" })
   await card.locator(".project-board-card__instructions").click()
   const dialog = page.locator(".modal.project-edit-modal")
-  // The goal field: a search box over a folded tree that scrolls.
-  const goalField = dialog.locator(".goal-tree-picker")
-  await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText("No goal")
-  await expect(goalField.locator(".goal-tree-picker__option", { hasText: "Get students" })).toHaveCount(0)
-  await goalField.locator(".taskchute-tree__toggle").first().click()
-  await expect(goalField.locator(".goal-tree-picker__option", { hasText: "Get students" })).toBeVisible()
-  expect(await goalField.locator(".goal-tree-picker__list").evaluate((el) => getComputedStyle(el).overflowY)).toBe("auto")
-  await goalField.locator(".goal-tree-picker__search").fill("students")
-  await expect(goalField.locator(".goal-tree-picker__option")).toHaveText(["Launch the course ›Get students"])
-  await goalField.locator(".goal-tree-picker__search").fill("")
-  await goalField.locator(".goal-tree-picker__option", { hasText: "Launch the course" }).first().click()
-  await expect(goalField.locator(".goal-tree-picker__current-value")).toHaveText("Launch the course")
+  // The goal field: the same row as the add-task dialog's goal (2026-12-03).
+  const goalInput = dialog.locator(".ai-task-link-row--goal .ai-task-link-row__input")
+  await expect(goalInput).toHaveValue("")
+  await goalInput.click()
+  const items = page.locator(".suggestion-container .ai-task-link-suggest__item")
+  await expect(items.filter({ hasText: "Get students" })).toBeVisible()
+  await goalInput.pressSequentially("students")
+  await expect(items).toHaveCount(1)
+  await expect(items.first()).toContainText("Launch the course")
+  await goalInput.fill("")
+  await goalInput.pressSequentially("Launch")
+  await items.filter({ hasText: "Launch the course" }).first().click()
+  await expect(goalInput).toHaveValue("Launch the course")
   await dialog.getByRole("button", { name: "Save" }).click()
   await expect.poll(async () => (await frontmatterOf(page, `${PROJECTS}/Course site.md`))?.["goal"]).toBe(
     "[[Launch the course]]",
@@ -109,7 +110,7 @@ test("a project's goal is inherited by its tasks, and a task can pick its own", 
   await expect(badge(page, IN_PROJECT)).toHaveAttribute("title", 'Goal: Launch the course (from the project "Course site")')
   await expect(badge(page, ALONE)).toHaveCount(0)
   const item = await openGoalMenu(page, IN_PROJECT)
-  await expect(item).toHaveText("🎯 Goal: Launch the course (from project)")
+  await expect(item).toHaveText("🎯 Change goal")
 
   // Picking a goal of its own overrides the project's.
   await item.click()

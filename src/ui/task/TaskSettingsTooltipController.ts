@@ -170,11 +170,10 @@ export default class TaskSettingsTooltipController {
   private appendGoal(inst: TaskInstance, tooltip: HTMLElement): void {
     if (!this.host.showGoalPicker || this.host.isGoalFeatureAvailable?.() !== true) return
     const goal = this.host.describeTaskGoal?.(inst) ?? null
-    const label = !goal
-      ? this.host.tv('buttons.setGoal', '🎯 Set goal')
-      : goal.inheritedFromProject
-        ? this.host.tv('buttons.goalInherited', '🎯 Goal: {goal} (from project)', { goal: goal.goalName })
-        : this.host.tv('buttons.goalSet', '🎯 Goal: {goal}', { goal: goal.goalName })
+    // Just what the item does; the goal itself shows on the row's 🎯 (2026-12-03).
+    const label = goal
+      ? this.host.tv('buttons.changeGoal', '🎯 Change goal')
+      : this.host.tv('buttons.setGoal', '🎯 Set goal')
     const item = tooltip.createDiv({
       cls: 'tooltip-item task-goal-menu-item',
       text: label,
