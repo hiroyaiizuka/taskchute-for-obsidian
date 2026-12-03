@@ -10472,7 +10472,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .ai-task-link-row {
   display: grid;
-  grid-template-columns: 1.5em 7em minmax(0, 1fr) auto;
+  /* The label takes its own width, so the text starts just after it. */
+  grid-template-columns: 1.5em auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   min-height: 40px;
@@ -10494,7 +10495,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 .ai-task-link-row__input[type="text"] {
   width: 100%;
   min-width: 0;
-  padding: 2px 0;
+  padding: 2px 8px;
   border: none;
   background: transparent;
   box-shadow: none;
