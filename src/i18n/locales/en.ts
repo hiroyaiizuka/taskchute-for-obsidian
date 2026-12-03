@@ -441,8 +441,7 @@ export const en = {
     },
     buttons: {
       setGoal: "🎯 Set goal",
-      goalSet: "🎯 Goal: {goal}",
-      goalInherited: "🎯 Goal: {goal} (from project)",
+      changeGoal: "🎯 Change goal",
       taskActions: "⚡ Actions",
       start: "Start",
       stop: "Stop",
@@ -1239,7 +1238,7 @@ export const en = {
       removeTask: "Remove this task's own goal",
     },
     parentLabel: "Parent goal",
-    noParent: "None (a top-level goal)",
+    noParent: "None",
     create: {
       title: "Create goal",
       nameLabel: "Goal name",

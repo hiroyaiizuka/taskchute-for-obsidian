@@ -435,8 +435,7 @@ export const ja = {
     },
     buttons: {
       setGoal: "🎯 ゴールを設定",
-      goalSet: "🎯 ゴール: {goal}",
-      goalInherited: "🎯 ゴール: {goal}（プロジェクトから）",
+      changeGoal: "🎯 ゴールを変更",
       taskActions: "⚡ アクション",
       start: "スタート",
       stop: "ストップ",
@@ -563,7 +562,7 @@ export const ja = {
       noteNotFound: "プロジェクトノートが見つかりません: {path}",
     },
     changeType: {
-      menuItemPro: "🔁 タスクの種類を変更（Pro）",
+      menuItemPro: "🔁 タスクの種類を変更",
       proTitle: "AI タスクにする",
       proMessage: "タスクを AI タスク（AI エージェントが代わりに実行するタスク）にするには、TaskChute Plus Pro が必要です。",
       menuItem: "🔁 種別を変更",
@@ -1235,7 +1234,7 @@ export const ja = {
       removeTask: "このタスク自身のゴールを外す",
     },
     parentLabel: "親ゴール",
-    noParent: "なし（いちばん上のゴール）",
+    noParent: "なし",
     create: {
       title: "ゴールを作る",
       nameLabel: "ゴールの名前",

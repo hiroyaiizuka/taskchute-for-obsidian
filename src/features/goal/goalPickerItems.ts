@@ -1,7 +1,14 @@
 import type { App } from 'obsidian'
 import { GoalRepository } from './GoalRepository'
 import { goalFolderForUi } from './GoalLinks'
-import type { GoalTreePickerItem } from './ui/GoalTreePicker'
+
+/** A goal a form can offer: its note, name and parent. */
+export interface GoalPickerItem {
+  path: string
+  name: string
+  /** The parent goal's path, or null for a top-level goal. */
+  parentPath: string | null
+}
 
 /**
  * The goals a form can offer (LEV-421), as the goal picker takes them; null
@@ -10,7 +17,7 @@ import type { GoalTreePickerItem } from './ui/GoalTreePicker'
 export function listGoalPickerItems(
   app: App,
   settings: Parameters<typeof goalFolderForUi>[0],
-): GoalTreePickerItem[] | null {
+): GoalPickerItem[] | null {
   const folder = goalFolderForUi(settings)
   if (!folder) return null
   try {
