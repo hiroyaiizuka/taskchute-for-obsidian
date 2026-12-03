@@ -7,7 +7,7 @@ import { createNotes, waitForTerminalOutput, writeSwitchableFakeClaude } from ".
 // AI task settings name the goals, and the first prompt carries them, also
 // when the goal is inherited from the project.
 
-const GOALS = "Goals"
+const GOALS = "TaskChute/Goals"
 const PROJECTS = "Projects"
 const taskPath = `${TASK_FOLDER}/申込ページを書く.md`
 

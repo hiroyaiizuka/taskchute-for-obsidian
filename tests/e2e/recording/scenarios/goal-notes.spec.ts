@@ -4,11 +4,12 @@ import { expect, test } from "../fixtures"
 import type { Recorder } from "../recorder"
 
 // LEV-420: goals are one note per goal, nested by `parent_goal`. Follows the
-// issue's acceptance list: off by default, the setting and its folder, the
-// "Create goal" command, the template, the parent link, and the parent
+// issue's acceptance list: off by default, the setting (its folder is filled
+// in as TaskChute/Goals), making goals on the goal screen first and then with
+// the "Create goal" command, the template, the parent link, and the parent
 // picker that never offers the goal itself or one below it.
 
-const GOALS = "Goals"
+const GOALS = "TaskChute/Goals"
 
 function setting(page: Page, key: string): Promise<unknown> {
   return page.evaluate(
@@ -39,6 +40,7 @@ async function runFromPalette(page: Page, recorder: Recorder, name: string): Pro
 }
 
 async function fillGoal(page: Page, recorder: Recorder, name: string, parent?: string, due?: string): Promise<void> {
+  // `parent`: chosen here; leave it out when the dialog opens with it chosen.
   const modal = page.locator(".modal.goal-form-modal")
   await expect(modal).toBeVisible()
   const nameInput = modal.locator(".goal-form-name")
@@ -62,9 +64,6 @@ async function fillGoal(page: Page, recorder: Recorder, name: string, parent?: s
 
 test("goal-notes", async ({ obsidian, recorder }) => {
   const { page } = obsidian
-  await page.evaluate(async (folder) => {
-    await (window.app.vault as unknown as { createFolder(path: string): Promise<unknown> }).createFolder(folder)
-  }, GOALS)
   await page.evaluate(() => {
     const workspace = window.app.workspace as unknown as { leftSplit?: { collapse?: () => void } }
     workspace.leftSplit?.collapse?.()
@@ -78,54 +77,81 @@ test("goal-notes", async ({ obsidian, recorder }) => {
   })
 
   await recorder.chapter("① 設定で「ゴール機能を有効化」をオンにする", {
-    sub: "「ゴールのフォルダ」の欄が出る。Goals を選ぶ",
+    sub: "ゴールのフォルダは TaskChute/Goals に決まる。変えなくてよい",
   })
   const view = page.locator(".taskchute-view-root:visible")
   const navItem = view.locator('.navigation-nav-item[data-section="settings"]')
   if (!(await navItem.isVisible())) await recorder.click(view.locator(".drawer-toggle"))
-  const opened = page.context().waitForEvent("page")
+  const ownWindow = page.context().waitForEvent("page", { timeout: 5000 }).catch(() => null)
   await recorder.click(navItem)
-  const settings = await opened
+  const settings = (await ownWindow) ?? page
   await settings.waitForLoadState()
-  await recorder.follow(settings)
+  if (settings !== page) await recorder.follow(settings)
   const toggleRow = settings.locator(".setting-item", { hasText: "ゴール機能を有効化" })
   await toggleRow.scrollIntoViewIfNeeded()
   const folderRow = settings.locator(".setting-item", { hasText: "ゴールのフォルダ" })
   await expect(folderRow).toBeHidden()
   await recorder.click(toggleRow.locator(".checkbox-container"))
   await expect.poll(() => setting(page, "goalFeatureEnabled")).toBe(true)
-  await expect(folderRow).toBeVisible()
-  const folderInput = folderRow.locator("input")
-  await recorder.click(folderInput)
-  // Filled in one go: the folder field checks every keystroke and would
-  // pile up "folder not found" notices for G, Go, Goa…
-  await folderInput.fill(GOALS)
-  await folderInput.press("Enter")
-  await folderInput.blur()
   await expect.poll(() => setting(page, "goalsFolder")).toBe(GOALS)
-  await recorder.pause(1200)
-  await recorder.follow(page)
-  await settings.close()
+  await expect(folderRow.locator("input")).toHaveValue(GOALS)
+  await recorder.hover(folderRow.locator("input"))
+  await recorder.pause(2000)
+  if (settings !== page) {
+    await recorder.follow(page)
+    await settings.close()
+  } else {
+    await page.keyboard.press("Escape")
+  }
 
-  await recorder.chapter("② コマンド「ゴールを作る」で、いちばん上のゴールを作る", {
-    sub: "名前と期限を入れる。ひな形つきのノートができる",
+  await recorder.chapter("② ゴールの画面の「ゴールを作る ▼」→「自分で作る」で、いちばん上のゴールを作る", {
+    sub: "名前と期限を入れる。ひな形つきのノートができ、木に加わる",
   })
-  await runFromPalette(page, recorder, "ゴールを作る")
+  const taskView = page.locator(".taskchute-view-root")
+  await page.evaluate(() => {
+    const ws = window.app.workspace as unknown as { getLeavesOfType(t: string): Array<{ view: unknown }>; revealLeaf(l: unknown): Promise<void> }
+    const leaf = ws.getLeavesOfType("taskchute-view")[0]
+    if (leaf) void ws.revealLeaf(leaf)
+  })
+  const goalsNav = taskView.locator('.navigation-nav-item[data-section="goals"]')
+  if (!(await goalsNav.isVisible())) await recorder.click(taskView.locator(".drawer-toggle"))
+  await recorder.click(goalsNav)
+  const goalView = page.locator(".goal-tree-view")
+  await expect(goalView).toBeVisible()
+  const row = (name: string) =>
+    goalView.locator(`.goal-tree__item[data-goal-path="${GOALS}/${name}.md"] > .goal-tree__row`).first()
+  await recorder.click(goalView.locator(".goal-tree-view__create"))
+  await recorder.click(page.locator(".menu .menu-item").filter({ hasText: "自分で作る" }))
   await fillGoal(page, recorder, "講座をローンチする", undefined, "2026-12-23")
   expect(await frontmatterOf(page, `${GOALS}/講座をローンチする.md`)).toMatchObject({ status: "todo", due: "2026-12-23" })
+  await expect(row("講座をローンチする")).toBeVisible()
+  await recorder.hover(row("講座をローンチする").locator(".goal-tree__name"))
+  await recorder.pause(2000)
+
+  await recorder.chapter("③ 行の ＋ →「自分で作る」で、その下に子のゴールを作る", {
+    sub: "親が選ばれた状態で開く。parent_goal に親へのリンクが入り、親子になる",
+  })
+  await recorder.hover(row("講座をローンチする"))
+  await recorder.click(row("講座をローンチする").locator(".goal-tree__add-child"))
+  await recorder.click(page.locator(".menu .menu-item").filter({ hasText: "自分で作る" }))
+  await expect(page.locator(".modal.goal-form-modal .goal-form-parent")).toHaveValue(`${GOALS}/講座をローンチする.md`)
+  await fillGoal(page, recorder, "教材を作る")
+  expect(await frontmatterOf(page, `${GOALS}/教材を作る.md`)).toMatchObject({ parent_goal: "[[講座をローンチする]]" })
+  await expect(row("教材を作る")).toBeVisible()
+  await recorder.hover(row("教材を作る").locator(".goal-tree__name"))
+  await recorder.pause(2000)
+
+  await recorder.chapter("④ コマンド「ゴールを作る」でも作れる", {
+    sub: "どの画面からでも開ける。親ゴールは欄で選ぶ。作ったノートが開く",
+  })
+  await runFromPalette(page, recorder, "ゴールを作る")
+  await fillGoal(page, recorder, "集客する", "講座をローンチする")
+  expect(await frontmatterOf(page, `${GOALS}/集客する.md`)).toMatchObject({ parent_goal: "[[講座をローンチする]]" })
   await expect(page.locator(".workspace-leaf.mod-active .markdown-source-view, .workspace-leaf.mod-active .markdown-reading-view").first()).toContainText("達成ライン")
   await recorder.pause(2500)
 
-  await recorder.chapter("③ 子のゴールを作り、親ゴールを選ぶ", {
-    sub: "parent_goal に親へのリンクが入り、親子になる",
-  })
-  await runFromPalette(page, recorder, "ゴールを作る")
-  await fillGoal(page, recorder, "教材を作る", "講座をローンチする")
-  expect(await frontmatterOf(page, `${GOALS}/教材を作る.md`)).toMatchObject({ parent_goal: "[[講座をローンチする]]" })
-  await recorder.pause(2500)
-
-  await recorder.chapter("④ 親ゴールを変える画面では、自分と子孫は選べない", {
-    sub: "「講座をローンチする」の親の候補に、子の「教材を作る」は出ない",
+  await recorder.chapter("⑤ 親ゴールを変える画面では、自分と子孫は選べない", {
+    sub: "「講座をローンチする」の親の候補に、子の「教材を作る」「集客する」は出ない",
   })
   await page.evaluate(async (p) => {
     const app = window.app as unknown as {
@@ -138,7 +164,7 @@ test("goal-notes", async ({ obsidian, recorder }) => {
   const modal = page.locator(".modal.goal-form-modal")
   await expect(modal).toBeVisible()
   const options = await modal.locator(".goal-form-parent option").allTextContents()
-  expect(options).toEqual(["なし（いちばん上のゴール）"])
+  expect(options).toEqual(["なし"])
   await recorder.hover(modal.locator(".goal-form-parent"))
   await recorder.pause(2500)
   await recorder.click(modal.getByRole("button", { name: "キャンセル" }))

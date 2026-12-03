@@ -7,7 +7,7 @@ import { createNotes, waitForTerminalOutput, writeSwitchableFakeClaude } from ".
 // toward its success line. Follows the issue's list: the recipe editor's
 // wording, then the contract the AI receives.
 
-const GOALS = "Goals"
+const GOALS = "TaskChute/Goals"
 const RECIPE_PATH = "TaskChute/Recipes/申込ページの見出し.md"
 const taskPath = `${TASK_FOLDER}/申込ページの見出し.md`
 

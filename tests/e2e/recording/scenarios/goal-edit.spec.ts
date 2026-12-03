@@ -9,7 +9,7 @@ import { sampleGoalNotes } from "../sampleGoals"
 // from its pencil or right-click, and a goal is created right under another
 // from its "+". "Change parent goal" in the palette stays as a shortcut.
 
-const GOALS = "Goals"
+const GOALS = "TaskChute/Goals"
 
 const goal = (status: string, parent?: string, due?: string) =>
   ["---", ...(parent ? [`parent_goal: "[[${parent}]]"`] : []), `status: ${status}`, ...(due ? [`due: ${due}`] : []), "---", ""].join("\n")
@@ -40,7 +40,7 @@ test("goal-edit", async ({ obsidian, recorder }) => {
   await view.locator(".drawer-toggle").click()
   await view.locator('.navigation-nav-item[data-section="goals"]').click()
   const tree = page.locator(".goal-tree")
-  const item = (name: string) => tree.locator(`.goal-tree__item[data-goal-path="Goals/${name}.md"]`).first()
+  const item = (name: string) => tree.locator(`.goal-tree__item[data-goal-path="TaskChute/Goals/${name}.md"]`).first()
   const row = (name: string) => item(name).locator(":scope > .goal-tree__row")
   await expect(row("告知を出す")).toBeVisible()
   const read = (name: string) => fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")
@@ -78,7 +78,7 @@ test("goal-edit", async ({ obsidian, recorder }) => {
   const students = item("集客する")
   await expect(students.locator(":scope > .goal-tree__row .goal-tree__toggle")).toHaveAttribute("aria-expanded", "false")
   await recorder.click(students.locator(":scope > .goal-tree__row .goal-tree__toggle"))
-  const moved = students.locator('.goal-tree__item[data-goal-path="Goals/告知を出す.md"] > .goal-tree__row')
+  const moved = students.locator('.goal-tree__item[data-goal-path="TaskChute/Goals/告知を出す.md"] > .goal-tree__row')
   await expect(moved).toContainText("進行中")
   await recorder.hover(moved.locator(".goal-tree__name"))
   await recorder.pause(1500)
@@ -109,14 +109,14 @@ test("goal-edit", async ({ obsidian, recorder }) => {
   await recorder.click(row("集客する").locator(".goal-tree__add-child"))
   await recorder.click(page.locator(".menu .menu-item").filter({ hasText: "自分で作る" }))
   await expect(modal.locator(".modal-title")).toHaveText("ゴールを作る")
-  await expect(modal.locator(".goal-form-parent")).toHaveValue("Goals/集客する.md")
+  await expect(modal.locator(".goal-form-parent")).toHaveValue("TaskChute/Goals/集客する.md")
   await modal.locator(".goal-form-name").pressSequentially("広告を出す", { delay: 60 })
   await recorder.hover(modal.locator(".goal-form-parent"))
   await recorder.pause(1000)
   await recorder.click(modal.getByRole("button", { name: "作る" }))
   await expect(modal).toHaveCount(0)
   await expect.poll(() => fs.existsSync(path.join(vaultDir, GOALS, "広告を出す.md")) && read("広告を出す")).toContain('parent_goal: "[[集客する]]"')
-  const added = students.locator('.goal-tree__item[data-goal-path="Goals/広告を出す.md"] > .goal-tree__row')
+  const added = students.locator('.goal-tree__item[data-goal-path="TaskChute/Goals/広告を出す.md"] > .goal-tree__row')
   await expect(added).toBeVisible()
   await recorder.hover(added.locator(".goal-tree__name"))
   await recorder.pause(2000)
@@ -141,13 +141,13 @@ test("goal-edit", async ({ obsidian, recorder }) => {
         .locator(":scope > .taskchute-tree__children > .goal-tree__item")
         .evaluateAll((items) => items.map((item) => item.getAttribute("data-goal-path"))),
     )
-    .toEqual(["Goals/広告を出す.md", "Goals/告知を出す.md"])
+    .toEqual(["TaskChute/Goals/広告を出す.md", "TaskChute/Goals/告知を出す.md"])
   await recorder.pause(1200)
   // 「チームの採用を進める」を「副業の売上を伸ばす」の真ん中へ。
   await drag("チームの採用を進める", "副業の売上を伸ばす", 0.5)
   await expect.poll(() => read("チームの採用を進める")).toContain('parent_goal: "[[副業の売上を伸ばす]]"')
   await expect(
-    item("副業の売上を伸ばす").locator('.goal-tree__item[data-goal-path="Goals/チームの採用を進める.md"]'),
+    item("副業の売上を伸ばす").locator('.goal-tree__item[data-goal-path="TaskChute/Goals/チームの採用を進める.md"]'),
   ).toBeVisible()
   await recorder.pause(2000)
 })
