@@ -10245,6 +10245,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: none;
 }
 
+.goal-tree__ai,
 .goal-tree__add-child,
 .goal-tree__edit {
   width: 22px;
@@ -10253,8 +10254,10 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-faint);
 }
 
+.goal-tree__row:hover .goal-tree__ai,
 .goal-tree__row:hover .goal-tree__add-child,
 .goal-tree__row:hover .goal-tree__edit,
+.goal-tree__ai:focus-visible,
 .goal-tree__add-child:focus-visible,
 .goal-tree__edit:focus-visible {
   color: var(--text-muted);

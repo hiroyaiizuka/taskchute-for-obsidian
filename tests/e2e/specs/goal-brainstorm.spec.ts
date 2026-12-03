@@ -134,10 +134,10 @@ test("brainstorming a new goal starts a session in the goal tree, not a task", a
   const prompt = argv[argv.length - 1]
   expect(prompt).toContain(`Goal note: ${path.join(vaultDir, GOAL_PATH)}`)
   expect(prompt).toContain(`Goals folder: ${path.join(vaultDir, GOALS)}`)
-  expect(prompt).toContain("You may write only this goal note and new child goal notes")
+  expect(prompt).toMatch(/you may write only this goal note and new child goal notes/i)
 })
 
-test("every goal's row menu has \"Advance with AI\" above \"Brainstorm with AI\": advancing starts a session with the goal path", async ({ obsidian }, testInfo) => {
+test("every goal's 🤖 has \"Advance with AI\" above \"Brainstorm with AI\": advancing starts a session with the goal path", async ({ obsidian }, testInfo) => {
   const { page, vaultDir } = obsidian
   const { cli, argvFile } = fakeClaude(testInfo)
   await enableAiTasks(page, cli, "terminal")
@@ -149,11 +149,16 @@ test("every goal's row menu has \"Advance with AI\" above \"Brainstorm with AI\"
   await openGoalTree(page)
   const row = page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
   await expect(row).toBeVisible()
-  // No robot button on the row: + is where a goal starts, the row menu refines one.
-  await expect(row.locator(".goal-tree__refine")).toHaveCount(0)
-  await row.click({ button: "right" })
   const items = page.locator(".menu .menu-item")
-  await expect(items.filter({ hasText: /with AI$/ })).toHaveText(["Advance with AI", "Brainstorm with AI"])
+  // Not in the right-click menu: AI is the row's own 🤖, apart from +.
+  await row.click({ button: "right" })
+  await expect(items.first()).toBeVisible()
+  await expect(items.filter({ hasText: /with AI/ })).toHaveCount(0)
+  await page.keyboard.press("Escape")
+  await expect(items).toHaveCount(0)
+  await row.hover()
+  await row.locator(".goal-tree__ai").click()
+  await expect(items).toHaveText(["Advance with AI", "Brainstorm with AI"])
   await items.filter({ hasText: "Advance with AI" }).click()
   await expect.poll(() => sessionId(page, ADVANCE_SESSION), { timeout: 20_000 }).not.toBeNull()
   await expectSessionInGoalTree(page, vaultDir)

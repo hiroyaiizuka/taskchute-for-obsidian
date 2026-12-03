@@ -1216,6 +1216,7 @@ export const ja = {
       dragHandle: "ドラッグで並べかえ。ゴールの上に落とすと、その下に入る",
       moveFailed: "ゴールを動かせませんでした。",
       addChildMenu: "この下にゴールを作る",
+      aiButton: "「{name}」に AI と取り組む",
       collapse: "たたむ",
       expand: "開く",
       due: "期限 {date}",

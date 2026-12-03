@@ -1220,6 +1220,7 @@ export const en = {
       dragHandle: "Drag to reorder, or onto a goal to move under it",
       moveFailed: "Could not move the goal.",
       addChildMenu: "Create a goal under this one",
+      aiButton: "Work on \"{name}\" with AI",
       collapse: "Collapse",
       expand: "Expand",
       due: "Due {date}",

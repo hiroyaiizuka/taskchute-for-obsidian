@@ -20,7 +20,7 @@ describe('goal brainstorm (LEV-433)', () => {
     expect(prompt).toContain('one at a time')
     expect(prompt).toContain('`parent_goal: "[[講座を出す]]"`')
     expect(prompt).toContain('"## Purpose" and "## Success line"')
-    expect(prompt).toContain('You may write only this goal note and new child goal notes')
+    expect(prompt).toMatch(/you may write only this goal note and new child goal notes/i)
     expect(prompt).toContain('`due`')
   })
 

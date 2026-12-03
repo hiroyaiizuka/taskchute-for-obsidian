@@ -145,6 +145,29 @@ export class GoalTreeView extends ItemView {
     void startGoalBrainstorm(this.plugin, file, goalTemplateHeadings(), mode)
   }
 
+  /** Each row's 🤖: "Advance with AI" above "Brainstorm with AI". */
+  private showAiMenu(button: HTMLElement, path: string): void {
+    // Like the + menu: shown but not selectable where AI can't run, with why.
+    // Read now, so a setting changed while the tree is open counts.
+    const reason = brainstormUnavailableReason(this.plugin)
+    const items: { mode: GoalSessionMode; label: string; icon: string }[] = [
+      { mode: 'advance', label: t('goals.advance.menu', 'Advance with AI'), icon: 'play' },
+      { mode: 'brainstorm', label: t('goals.brainstorm.menu', 'Brainstorm with AI'), icon: 'messages-square' },
+    ]
+    const menu = new Menu()
+    for (const item of items) {
+      menu.addItem((menuItem) =>
+        menuItem
+          .setTitle(reason ? `${item.label} — ${reason}` : item.label)
+          .setIcon(item.icon)
+          .setDisabled(reason !== null)
+          .onClick(() => this.startGoalSession(path, item.mode)),
+      )
+    }
+    const rect = button.getBoundingClientRect()
+    menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, button.doc)
+  }
+
   /** "Create goal ▾" and each row's +: by yourself, or by brainstorming with AI. */
   private showCreateMenu(button: HTMLElement, parentPath?: string): void {
     // A new child opens its parent, so it is seen right away.
@@ -312,25 +335,22 @@ export class GoalTreeView extends ItemView {
           .setIcon('plus')
           .onClick(() => this.createChildGoal(goal.path)),
       )
-      // Like the + menu: shown but not selectable where AI can't run, with why.
-      // Read now, so a setting changed while the tree is open counts.
-      // Two ways to work on a goal with AI: "advance" above, "brainstorm" below.
-      const aiReason = brainstormUnavailableReason(this.plugin)
-      const aiItems: { mode: GoalSessionMode; label: string; icon: string }[] = [
-        { mode: 'advance', label: t('goals.advance.menu', 'Advance with AI'), icon: 'play' },
-        { mode: 'brainstorm', label: t('goals.brainstorm.menu', 'Brainstorm with AI'), icon: 'messages-square' },
-      ]
-      menu.addSeparator()
-      for (const item of aiItems) {
-        menu.addItem((menuItem) =>
-          menuItem
-            .setTitle(aiReason ? `${item.label} — ${aiReason}` : item.label)
-            .setIcon(item.icon)
-            .setDisabled(aiReason !== null)
-            .onClick(() => this.startGoalSession(goal.path, item.mode)),
-        )
-      }
       menu.showAtMouseEvent(event)
+    })
+    // 🤖 on the row, not the right-click menu: working on a goal with AI is
+    // seen, not hidden. It opens "Advance with AI" above "Brainstorm with AI".
+    const ai = row.createEl('button', {
+      cls: 'clickable-icon goal-tree__ai',
+      attr: {
+        type: 'button',
+        'aria-label': t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: goal.name }),
+        'aria-haspopup': 'menu',
+      },
+    })
+    setIcon(ai, 'bot')
+    ai.addEventListener('click', (event) => {
+      event.stopPropagation()
+      this.showAiMenu(ai, goal.path)
     })
     const addChild = row.createEl('button', {
       cls: 'clickable-icon goal-tree__add-child',
