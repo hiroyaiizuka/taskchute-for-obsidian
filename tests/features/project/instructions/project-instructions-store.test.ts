@@ -241,6 +241,36 @@ describe('ProjectInstructionsStore', () => {
     fileManager.trashFile = trash
   })
 
+  test('the startup move and an edit at the same time make one room', async () => {
+    const vault = createVault({
+      'Projects/Site.md': '---\nai_instructions: "[[Site の指示]]"\n---\n',
+      'Projects/Site の指示.md': LEGACY,
+    })
+    const store = new ProjectInstructionsStore(vault.app, ROOT)
+    const project = vault.file('Projects/Site.md')
+    await Promise.all([store.migrate(project), store.save(project, 'New rule.')])
+    expect(store.findNote(project)?.path).toBe(`${ROOT}/Site/AGENTS.md`)
+    expect(vault.notes.get(`${ROOT}/Site/AGENTS.md`)!.content).toBe('New rule.\n')
+    expect(vault.folders.has(`${ROOT}/Site 2`)).toBe(false)
+    expect(vault.trashed).toEqual(['Projects/Site の指示.md'])
+  })
+
+  test('a room that fails half-way is removed, and the project keeps no link to it', async () => {
+    const vault = createVault({ 'Projects/Site.md': '---\nstatus: todo\n---\n' })
+    const store = new ProjectInstructionsStore(vault.app, ROOT)
+    const project = vault.file('Projects/Site.md')
+    const appVault = vault.app.vault as unknown as { create: (path: string, content: string) => Promise<TFile> }
+    const create = appVault.create
+    appVault.create = async (path, content) => {
+      if (path.endsWith('/CLAUDE.md')) throw new Error('disk full')
+      return create(path, content)
+    }
+    await expect(store.save(project, 'Rule.')).rejects.toThrow('disk full')
+    expect(vault.trashed).toEqual([`${ROOT}/Site`])
+    expect(store.findNote(project)).toBeNull()
+    appVault.create = create
+  })
+
   test('a room renamed by hand to "<name> backup" stays', async () => {
     const vault = createVault({ 'Projects/Site.md': '---\nstatus: todo\n---\n' })
     const store = new ProjectInstructionsStore(vault.app, ROOT)

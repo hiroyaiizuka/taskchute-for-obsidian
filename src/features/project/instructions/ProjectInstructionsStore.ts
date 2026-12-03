@@ -37,6 +37,23 @@ export const ROOM_CLAUDE_CONTENT = '@AGENTS.md\n'
  */
 /** Rooms being renamed right now, so one rename is not followed twice. */
 const followingRooms = new Set<string>()
+/**
+ * The save or move running for each project. The startup migration and an
+ * edit can both reach one project's old note; run one after the other, so
+ * the second sees the room the first made instead of making its own.
+ */
+const projectQueues = new Map<string, Promise<unknown>>()
+
+function inProjectQueue<T>(projectPath: string, work: () => Promise<T>): Promise<T> {
+  const previous = projectQueues.get(projectPath) ?? Promise.resolve()
+  const next = previous.catch(() => undefined).then(work)
+  const settled = next.catch(() => undefined)
+  projectQueues.set(projectPath, settled)
+  void settled.then(() => {
+    if (projectQueues.get(projectPath) === settled) projectQueues.delete(projectPath)
+  })
+  return next
+}
 
 export class ProjectInstructionsStore {
   private readonly roomsRoot: string
@@ -85,10 +102,14 @@ export class ProjectInstructionsStore {
    * link stay, so the next save writes to the same place). An old
    * instructions note is moved into a room first.
    */
-  async save(projectFile: TFile, text: string): Promise<TFile | null> {
+  save(projectFile: TFile, text: string): Promise<TFile | null> {
+    return inProjectQueue(projectFile.path, () => this.saveNow(projectFile, text))
+  }
+
+  private async saveNow(projectFile: TFile, text: string): Promise<TFile | null> {
     const body = text.trim()
     let note = this.findNote(projectFile)
-    if (note && this.isLegacyNote(note)) note = await this.migrate(projectFile)
+    if (note && this.isLegacyNote(note)) note = await this.migrateNow(projectFile)
     if (note) {
       await this.app.vault.process(note, (content) => replaceBody(content, body))
       return note
@@ -103,7 +124,11 @@ export class ProjectInstructionsStore {
    * is pointed there, and the old note goes to the trash. Returns the new
    * AGENTS.md, or the note as it is when there is nothing to move.
    */
-  async migrate(projectFile: TFile): Promise<TFile | null> {
+  migrate(projectFile: TFile): Promise<TFile | null> {
+    return inProjectQueue(projectFile.path, () => this.migrateNow(projectFile))
+  }
+
+  private async migrateNow(projectFile: TFile): Promise<TFile | null> {
     const old = this.findNote(projectFile)
     if (!old || !this.isLegacyNote(old)) return old
     const content = await this.app.vault.read(old)
@@ -191,18 +216,30 @@ export class ProjectInstructionsStore {
       (path) => vault.getAbstractFileByPath(path) !== null,
     )
     await this.ensureFolder(folder)
-    const agents = await vault.create(`${folder}/${ROOM_INSTRUCTIONS_FILE}`, agentsContent)
-    if (!vault.getAbstractFileByPath(`${folder}/${ROOM_CLAUDE_FILE}`)) {
-      await vault.create(`${folder}/${ROOM_CLAUDE_FILE}`, ROOM_CLAUDE_CONTENT)
+    try {
+      const agents = await vault.create(`${folder}/${ROOM_INSTRUCTIONS_FILE}`, agentsContent)
+      if (!vault.getAbstractFileByPath(`${folder}/${ROOM_CLAUDE_FILE}`)) {
+        await vault.create(`${folder}/${ROOM_CLAUDE_FILE}`, ROOM_CLAUDE_CONTENT)
+      }
+      await this.ensureFolder(`${folder}/${ROOM_SOURCES_FOLDER}`)
+      await this.app.fileManager.processFrontMatter(
+        projectFile,
+        (frontmatter: Record<string, unknown>) => {
+          frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${agents.path.replace(/\.md$/, '')}]]`
+        },
+      )
+      return agents
+    } catch (error) {
+      // The folder was free a moment ago, so all of it is this attempt's.
+      // Leave nothing half-made behind for the next try to step around.
+      const made = vault.getAbstractFileByPath(folder)
+      if (made) {
+        await this.app.fileManager.trashFile(made).catch((cleanup: unknown) => {
+          console.warn('[ProjectInstructions] Could not remove the half-made AI room', cleanup)
+        })
+      }
+      throw error
     }
-    await this.ensureFolder(`${folder}/${ROOM_SOURCES_FOLDER}`)
-    await this.app.fileManager.processFrontMatter(
-      projectFile,
-      (frontmatter: Record<string, unknown>) => {
-        frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${agents.path.replace(/\.md$/, '')}]]`
-      },
-    )
-    return agents
   }
 
   private async ensureFolder(path: string): Promise<void> {
