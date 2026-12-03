@@ -34,7 +34,39 @@ const DISMISS_PREFIX = 'taskchute-pro-upgrade-dismissed:'
 type LocalStorageApp = App & {
   loadLocalStorage?: (key: string) => unknown
   saveLocalStorage?: (key: string, value: unknown) => void
-  setting?: { open(): void; openTabById(id: string): void }
+  setting?: {
+    open(): void
+    openTabById(id: string): void
+    activeTab?: { containerEl?: HTMLElement } | null
+  }
+}
+
+/**
+ * Opens TaskChute's settings at "Pro settings", where the license code is
+ * entered. Obsidian has no API to open a sub-page, so this presses the page's
+ * entry once the tab has drawn it; if it never appears, the tab stays open at
+ * its top, which is still the right screen.
+ */
+export function openLicenseSettings(app: App, pluginId: string): void {
+  const setting = (app as LocalStorageApp).setting
+  setting?.open()
+  setting?.openTabById(pluginId)
+  const heading = t('settings.pro.heading', 'Pro settings')
+  const deadline = Date.now() + 2000
+  const press = () => {
+    const root = setting?.activeTab?.containerEl
+    const entry = root
+      ? Array.from(root.querySelectorAll<HTMLElement>('.setting-item')).find(
+          (item) => item.querySelector('.setting-item-name')?.textContent?.trim() === heading,
+        )
+      : undefined
+    if (entry) {
+      entry.click()
+      return
+    }
+    if (Date.now() < deadline) window.setTimeout(press, 50)
+  }
+  window.setTimeout(press, 0)
 }
 
 /** Draws the prompt into `parent`; null when it was dismissed before. */
@@ -77,8 +109,7 @@ export function renderProUpgradePrompt(
   enter.addEventListener('click', (event) => {
     event.preventDefault()
     try {
-      app.setting?.open()
-      app.setting?.openTabById(options.pluginId)
+      openLicenseSettings(app, options.pluginId)
     } catch (error) {
       console.warn('[ProUpgradePrompt] Could not open the settings', error)
     }

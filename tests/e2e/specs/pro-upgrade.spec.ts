@@ -76,8 +76,11 @@ test("without a license, the AI entry points offer Pro instead", async ({ obsidi
   await page.locator(".task-settings-tooltip .task-change-type-pro").click()
   const dialog = page.locator(".modal.taskchute-pro-upgrade-modal")
   await expect(dialog.locator(".taskchute-pro-upgrade")).toBeVisible()
-  // "Enter a license code" opens TaskChute's settings tab.
+  // "Enter a license code" opens TaskChute's settings at "Pro settings", where the code goes.
+  const ownWindow = page.context().waitForEvent("page", { timeout: 5000 }).catch(() => null)
   await dialog.getByRole("button", { name: "Enter a license code" }).click()
+  const settingsPage = (await ownWindow) ?? page
+  await expect(settingsPage.locator(".taskchute-license-code-item input")).toBeVisible()
   await expect
     .poll(() =>
       page.evaluate(
