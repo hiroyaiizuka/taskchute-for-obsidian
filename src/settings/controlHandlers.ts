@@ -103,6 +103,7 @@ export function vaultPath<E extends null | undefined | "">(options: {
   write: (settings: TaskChuteSettings, value: string | E) => void
   empty: E
   kind: "file" | "folder"
+  after?: (value: string | E, ctx: SectionContext) => void | Promise<void>
 }): ControlHandler<string> {
   return {
     read: (ctx) => options.read(ctx.plugin.settings) ?? "",
@@ -111,10 +112,12 @@ export function vaultPath<E extends null | undefined | "">(options: {
       if (trimmed.length === 0) {
         options.write(ctx.plugin.settings, options.empty)
         await ctx.plugin.saveSettings()
+        await options.after?.(options.empty, ctx)
         return
       }
       options.write(ctx.plugin.settings, trimmed)
       await ctx.plugin.saveSettings()
+      await options.after?.(trimmed, ctx)
     },
   }
 }
