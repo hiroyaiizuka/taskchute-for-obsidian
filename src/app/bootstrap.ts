@@ -155,16 +155,18 @@ export async function bootstrapPlugin(
 
   // Not during load: Obsidian lists the vault's folders only later, and
   // deciding Task or Tasks before that would make an empty Tasks (LEV-458).
+  // The task IDs wait too: before then the task folder may resolve to the
+  // new plural name while the old tasks are still in the singular one.
   plugin.app.workspace.onLayoutReady(() => {
-    void ensureRequiredFolders(pathManager)
+    void (async () => {
+      await ensureRequiredFolders(pathManager)
+      try {
+        await new TaskIdManager(plugin).ensureAllTaskIds()
+      } catch (error) {
+        plugin._log?.("warn", "Failed to assign task IDs", error)
+      }
+    })()
   })
-
-  try {
-    const taskIdManager = new TaskIdManager(plugin)
-    await taskIdManager.ensureAllTaskIds()
-  } catch (error) {
-    plugin._log?.("warn", "Failed to assign task IDs", error)
-  }
 
   // Before the settings tab: registering a tab makes Obsidian read its
   // definitions right away to build the search index, and the pro page decides

@@ -96,22 +96,30 @@ export class PathService {
   }
 
   private scheduleFlush(): void {
-    if (this.flushTimer !== null || typeof window === 'undefined') return;
+    if (this.disposed || this.flushTimer !== null || typeof window === 'undefined') return;
     this.flushTimer = window.setTimeout(() => {
       this.flushTimer = null;
       void this.flushRememberedFolderNames();
     }, 1000);
   }
 
-  /** Stops a pending save (plugin unload). The names stay in the settings object. */
+  private disposed = false;
+
+  /**
+   * Stops a pending save (plugin unload). The names stay in the settings
+   * object. A flush that comes later — the layout-ready folder check still
+   * running — writes nothing: the plugin is gone, and its write could cut
+   * across the next instance's.
+   */
   dispose(): void {
+    this.disposed = true;
     if (this.flushTimer !== null) window.clearTimeout(this.flushTimer);
     this.flushTimer = null;
   }
 
   /** Saves the names decided since the last call, if any and if it is safe to write now. */
   async flushRememberedFolderNames(): Promise<void> {
-    if (!this.unsavedFolderNames || !this.plugin.saveSettings) return;
+    if (this.disposed || !this.unsavedFolderNames || !this.plugin.saveSettings) return;
     if (!this.canSaveSettingsNow()) return;
     this.unsavedFolderNames = false;
     try {
