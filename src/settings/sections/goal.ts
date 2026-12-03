@@ -64,6 +64,8 @@ export const goalSection: SectionModule = {
       },
       empty: null,
       kind: "folder",
+      // The goal tree and the task lists read the folder; redraw them.
+      after: (_value, ctx) => notifyGoalFeatureSettingsChanged(ctx.app),
     }),
   },
 }

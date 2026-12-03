@@ -63,16 +63,26 @@ export function readGoalTreeInputs(
       name: typeof frontmatter?.['title'] === 'string' && frontmatter['title'].trim() ? frontmatter['title'].trim() : file.basename,
       goalPath: resolved.goal.path,
       goalSource: resolved.source,
-      isToday: isScheduledFor(frontmatter, todayKey),
+      isToday: isScheduledFor(frontmatter, todayKey, file.stat?.ctime ?? file.stat?.mtime),
     })
   }
 
   return { goals, projects, tasks }
 }
 
-/** Whether the task is on the list for `key`: its date, or a routine due that day. */
-function isScheduledFor(frontmatter: Record<string, unknown> | undefined, key: string): boolean {
-  if (!frontmatter) return false
+/**
+ * Whether the task is on the list for `key`: its date, or a routine due that
+ * day. A one-off task without a date is on the day its note was made, as in
+ * the task list (TaskLoaderService).
+ */
+export function isScheduledFor(
+  frontmatter: Record<string, unknown> | undefined,
+  key: string,
+  createdMillis?: number,
+): boolean {
+  const createdOn = () =>
+    typeof createdMillis === 'number' && Number.isFinite(createdMillis) && dateKey(new Date(createdMillis)) === key
+  if (!frontmatter) return createdOn()
   if (frontmatter['isRoutine'] === true) {
     try {
       const targetDate =
@@ -84,7 +94,9 @@ function isScheduledFor(frontmatter: Record<string, unknown> | undefined, key: s
       return false
     }
   }
-  return frontmatter['target_date'] === key
+  const targetDate = frontmatter['target_date']
+  if (typeof targetDate === 'string' && targetDate) return targetDate === key
+  return createdOn()
 }
 
 function dateKey(date: Date): string {
