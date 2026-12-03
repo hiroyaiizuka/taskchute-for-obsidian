@@ -479,6 +479,25 @@ export interface AiSessionResumeOptions {
   parentRunId?: string
 }
 
+/**
+ * A new agent session that belongs to no task (see startAgentSession): the
+ * CLI starts in a terminal with a first prompt, like a task run, but with no
+ * task note, log or timer. "Refine a goal" (LEV-433) is one.
+ */
+export interface AiAgentSessionOptions {
+  host: AiTaskHost
+  /** The folder the agent runs in. */
+  cwd: string
+  /** The tab's name. */
+  name: string
+  /** The first message; empty opens the CLI's prompt. */
+  prompt: string
+  /** Arguments before the prompt, e.g. ['--permission-mode', 'manual']. */
+  extraArgs?: readonly string[]
+  cols?: number
+  rows?: number
+}
+
 export interface AiShellSessionOptions {
   /** PTY size derived from the pane panel; defaults apply when omitted */
   cols?: number
@@ -1537,10 +1556,36 @@ export class AiTaskManager {
     if (!terminal || !this.supportsSessionResume() || !resumeArgs) {
       throw new AiShellUnavailableError()
     }
+    return this.launchAgentSession(options, [...resumeArgs], '')
+  }
+
+  /**
+   * Start a new agent session with a first prompt, in a terminal tab of its
+   * own. Like a resumed session it belongs to no task: no log note, no task
+   * state, no timer.
+   */
+  async startAgentSession(options: AiAgentSessionOptions): Promise<AiRunRecord> {
+    this.throwIfDisposed()
+    await this.ensureTerminalSupportSettled('terminal')
+    if (!this.deps.terminal || !this.supportsSessionResume()) {
+      throw new AiShellUnavailableError()
+    }
+    return this.launchAgentSession(options, [...(options.extraArgs ?? [])], options.prompt)
+  }
+
+  /** Starts the agent CLI for a session tied to no task (resumed or new). */
+  private async launchAgentSession(
+    options: { host: AiTaskHost; cwd: string; name: string; cols?: number; rows?: number; parentRunId?: string },
+    extraArgs: string[],
+    prompt: string,
+  ): Promise<AiRunRecord> {
+    const terminal = this.deps.terminal
+    if (!terminal) throw new AiShellUnavailableError()
     const resolution = await this.deps.binaryLocator.resolve(options.host)
     const { binaryPath, binaryArgsPrefix, binaryEnvPatch, terminalCommand } =
       normalizeBinaryResolution(resolution)
     this.throwIfDisposed()
+    assertAiRunLaunchSize({ binaryPath, binaryArgsPrefix, extraArgs, prompt })
 
     // The run to join may have closed while the binary was resolved; a
     // session that joined it would sit in a tab set nobody can show.
@@ -1574,7 +1619,7 @@ export class AiTaskManager {
       terminalData: { chunks: [], totalLength: 0 },
       terminalListeners: new Set(),
       cwd: record.cwd,
-      extraArgs: [...resumeArgs],
+      extraArgs: [...extraArgs],
       continuation: null,
       persistQueue: Promise.resolve(),
       consumedTranscriptPaths: new Set(),
@@ -1598,9 +1643,9 @@ export class AiTaskManager {
           ...(binaryEnvPatch === undefined ? {} : { envPatch: binaryEnvPatch }),
           ...(terminalCommand === options.host ? { terminalCommand: command } : {}),
           terminalFallbackCommand: command,
-          prompt: '',
+          prompt,
           cwd: options.cwd,
-          extraArgs: [...resumeArgs],
+          extraArgs: [...extraArgs],
           launchInShell: true,
           rows: record.rows,
           cols: record.cols,
