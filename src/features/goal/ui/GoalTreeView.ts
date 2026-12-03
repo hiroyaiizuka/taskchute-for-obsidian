@@ -176,6 +176,10 @@ export class GoalTreeView extends ItemView {
     const settings = this.plugin.settings
     const folder = getGoalFolderPath(settings)
     if (!isGoalFeatureEnabled(settings) || !folder) {
+      // No terminal under a message that says there are no goals here; the
+      // session itself keeps running and stays in the AI list.
+      this.aiPane?.unmount()
+      this.aiPane = null
       root.empty()
       this.renderHeader(root, false)
       root.createDiv({

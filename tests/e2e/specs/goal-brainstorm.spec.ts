@@ -151,6 +151,18 @@ test("every goal has \"Refine with AI\" in its row menu: it starts the session i
   await page.locator(".menu .menu-item").filter({ hasText: "Refine with AI" }).click()
   await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
   await expectSessionInGoalTree(page, vaultDir)
+
+  // Turning the goal feature off leaves the message, not a terminal under it.
+  await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+    plugin.settings.goalFeatureEnabled = false
+    for (const leaf of window.app.workspace.getLeavesOfType("taskchute-goal-tree")) {
+      ;(leaf as { view: { refresh(): void } }).view.refresh()
+    }
+  }, PLUGIN_ID)
+  const view = page.locator(".goal-tree-view")
+  await expect(view.locator(".goal-tree-view__message")).toBeVisible()
+  await expect(view.locator(".ai-run-pane")).toHaveCount(0)
 })
 
 test("without Pro, the row's + \"Brainstorm it with AI\" opens the Pro dialog", async ({ obsidian }) => {
