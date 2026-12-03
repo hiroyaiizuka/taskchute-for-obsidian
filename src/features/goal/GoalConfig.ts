@@ -62,7 +62,15 @@ function readDue(value: unknown): string | null {
   }
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
-  return /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : null
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed)
+  if (!match) return null
+  // A day the calendar does not have (2026-02-31) is malformed, like any
+  // other hand-written mistake.
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])]
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+    ? trimmed
+    : null
 }
 
 /** The body a new goal note starts with. */
