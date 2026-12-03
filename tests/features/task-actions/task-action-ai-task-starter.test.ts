@@ -39,6 +39,7 @@ function createHost(
     getVisibleInstances: () => visible,
     getCandidateInstances: () => candidates,
     findTaskFileByTaskId: jest.fn(() => null),
+    isAiRunActive: jest.fn(() => false),
     loadCandidate: jest.fn(async () => null),
     hasExecutionHistory: jest.fn(async () => false),
     moveCandidateToDay: jest.fn(async () => undefined),
@@ -53,6 +54,24 @@ describe('TaskActionAiTaskStarter', () => {
   test('does nothing while the AI task is already running', async () => {
     const running = aiInstance('running')
     const host = createHost([aiInstance('done'), running])
+    await new TaskActionAiTaskStarter(host).start(TASK_ID)
+    expect(host.startAiTask).not.toHaveBeenCalled()
+  })
+
+  test('does nothing while another TaskChute view runs the same AI task', async () => {
+    const candidate = aiInstance('idle')
+    const host = createHost([], [], {
+      findTaskFileByTaskId: jest.fn(() => candidate.task.file as TFile),
+      loadCandidate: jest.fn(async () => candidate),
+      isAiRunActive: jest.fn(() => true),
+    })
+    await new TaskActionAiTaskStarter(host).start(TASK_ID)
+    expect(host.loadCandidate).not.toHaveBeenCalled()
+    expect(host.startAiTask).not.toHaveBeenCalled()
+  })
+
+  test('does nothing when a row of this view is idle but its AI already runs elsewhere', async () => {
+    const host = createHost([aiInstance('idle')], [], { isAiRunActive: jest.fn(() => true) })
     await new TaskActionAiTaskStarter(host).start(TASK_ID)
     expect(host.startAiTask).not.toHaveBeenCalled()
   })

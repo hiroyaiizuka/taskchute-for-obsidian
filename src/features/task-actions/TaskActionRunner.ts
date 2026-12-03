@@ -20,21 +20,26 @@ export interface TaskActionRunnerHost {
 
 /**
  * Runs a started task's actions top to bottom (LEV-338). Each action is
- * independent: one failing is reported and the next still runs, and none of
+ * independent and none waits for the one before it: one failing is reported and the next still runs, and none of
  * them can undo the start that triggered them.
  */
 export class TaskActionRunner {
   constructor(private readonly host: TaskActionRunnerHost) {}
 
   async run(actions: readonly TaskAction[]): Promise<void> {
-    for (const action of actions) {
-      try {
-        await this.runOne(action)
-      } catch (error) {
-        console.error('[TaskActionRunner] action failed', action.type, error)
-        this.host.notifyFailure(action, error)
-      }
-    }
+    // Dispatched in order but not one after another: starting an AI task
+    // awaits its preflight, and a slow one must not hold back the links
+    // after it.
+    await Promise.all(
+      actions.map(async (action) => {
+        try {
+          await this.runOne(action)
+        } catch (error) {
+          console.error('[TaskActionRunner] action failed', action.type, error)
+          this.host.notifyFailure(action, error)
+        }
+      }),
+    )
   }
 
   private async runOne(action: TaskAction): Promise<void> {

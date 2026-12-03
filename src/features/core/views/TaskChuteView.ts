@@ -669,6 +669,8 @@ export class TaskChuteView
         this.isAiTaskFeatureEnabled() && this.plugin.aiTaskManager !== undefined,
       getVisibleInstances: () => this.taskInstances,
       getCandidateInstances: () => this.linkedAiTaskCandidates,
+      isAiRunActive: (taskPath) =>
+        this.plugin.aiTaskManager?.hasTaskRunLifecycle(taskPath) ?? false,
       loadCandidate: (file) =>
         loadTaskCandidateForDate(this, file, this.getCurrentDateString()),
       hasExecutionHistory: (taskPath) => this.hasExecutionHistory(taskPath),

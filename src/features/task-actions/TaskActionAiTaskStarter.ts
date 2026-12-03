@@ -9,6 +9,11 @@ export interface TaskActionAiTaskStarterHost {
   /** Instances loaded for the day but kept off the list (not due today). */
   getCandidateInstances: () => readonly TaskInstance[]
   findTaskFileByTaskId: (taskId: string) => TFile | null
+  /**
+   * Whether the AI already runs this note, from any TaskChute view: the AI
+   * manager is the plugin's, while the instances above are this view's.
+   */
+  isAiRunActive: (taskPath: string) => boolean
   /** Loads the note as a hidden candidate for the day on screen. */
   loadCandidate: (file: TFile) => Promise<TaskInstance | null>
   hasExecutionHistory: (taskPath: string) => Promise<boolean>
@@ -37,7 +42,8 @@ export class TaskActionTargetNotFoundError extends Error {
  * running.
  *
  * - Already running (for instance because an `obsidian_sync` link on the
- *   same AI task started it a moment ago): nothing happens.
+ *   same AI task started it a moment ago, or another TaskChute view did):
+ *   nothing happens.
  * - Not started today: started; a non-routine task from another day is
  *   moved to today first.
  * - Already done: a duplicate is started today.
@@ -52,6 +58,7 @@ export class TaskActionAiTaskStarter {
       isAiTaskWithId(inst, taskId),
     )
     if (known.some((inst) => inst.state === 'running')) return
+    if (known.some((inst) => this.host.isAiRunActive(inst.task.path))) return
 
     const onList = known.filter((inst) => visible.includes(inst))
     const loaded =
@@ -65,6 +72,7 @@ export class TaskActionAiTaskStarter {
 
     const file = this.host.findTaskFileByTaskId(taskId)
     if (!file) throw new TaskActionTargetNotFoundError(taskId)
+    if (this.host.isAiRunActive(file.path)) return
     const candidate = await this.host.loadCandidate(file)
     if (!candidate) throw new TaskActionTargetNotFoundError(taskId)
     try {

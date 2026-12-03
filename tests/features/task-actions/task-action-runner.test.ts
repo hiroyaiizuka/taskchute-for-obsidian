@@ -71,4 +71,24 @@ describe('TaskActionRunner', () => {
     expect(host.openUrl).toHaveBeenNthCalledWith(1, 'https://zoom.us/j/1', 'browser')
     expect(host.openUrl).toHaveBeenNthCalledWith(2, 'https://a.example', 'obsidian')
   })
+
+  test('a slow AI start does not hold back the links after it', async () => {
+    let finish: () => void = () => undefined
+    const { host, calls } = createHost({
+      startAiTask: jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve
+          }),
+      ),
+    })
+    const done = new TaskActionRunner(host).run([
+      { type: 'run_ai_task', taskId: 'tc-1' },
+      { type: 'open_url', url: 'https://a.example', openIn: 'obsidian' },
+    ])
+    await Promise.resolve()
+    expect(calls).toEqual(['open https://a.example'])
+    finish()
+    await done
+  })
 })
