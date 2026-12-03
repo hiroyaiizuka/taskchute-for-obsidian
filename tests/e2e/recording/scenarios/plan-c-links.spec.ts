@@ -132,6 +132,7 @@ const OPENING = {
 }
 
 test("plan-c-links-before", async ({ obsidian, recorder }, testInfo) => {
+  test.skip(process.env.TASKCHUTE_RECORD_BUILD !== "before", "records the build before the change")
   const { page } = obsidian
   await setUp(page, writeSwitchableFakeClaude(testInfo.outputPath("bin")).file)
   await recorder.start(`直す前：${OPENING.title}`, { sub: OPENING.sub })
