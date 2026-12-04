@@ -58,13 +58,23 @@ function goalPane(page: Page): Locator {
 /**
  * Waits until Claude Code has asked its first question, accepting the
  * fresh vault's "trust this folder" prompt on the way. Its own footer
- * ("? for shortcuts") is not a question.
+ * ("? for shortcuts") is not a question. A question written as a list of
+ * choices may end without "?": then Claude Code waiting at its input
+ * (the footer or a list to pick from, and nothing printed for a while)
+ * counts as asked.
  */
 async function waitForFirstQuestion(page: Page, runId: string): Promise<void> {
   const deadline = Date.now() + 180_000
   let trusted = false
+  let last = ""
+  let quietSince = Date.now()
   for (;;) {
     const text = await printed(page, runId)
+    const tail = text.slice(-300)
+    if (tail !== last) {
+      last = tail
+      quietSince = Date.now()
+    }
     if (!trusted && text.includes("trustthisfolder")) {
       trusted = true
       const pane = goalPane(page)
@@ -78,6 +88,8 @@ async function waitForFirstQuestion(page: Page, runId: string): Promise<void> {
       await page.keyboard.press("Enter")
     }
     if (text.replace(/\?forshortcuts/g, "").split(GOAL.replace(/\s+/g, "")).slice(-1)[0].includes("?")) return
+    const waiting = tail.includes("?forshortcuts") || tail.includes("Entertoselect")
+    if (waiting && Date.now() - quietSince > 8_000) return
     if (Date.now() > deadline) throw new Error(`Claude Code asked nothing. Printed: ${text.slice(-600)}`)
     await new Promise((resolve) => setTimeout(resolve, 1000))
   }
