@@ -32,9 +32,9 @@ export interface AiProposalApplyResult {
   updated: number
 }
 
-/** Section text cannot end its section: a line that would read as a heading is escaped. */
+/** Section text cannot end its section: a line that would read as a heading (ATX or setext) is escaped. */
 function sectionText(value: string): string {
-  return value.replace(/^( {0,3})#/gm, '$1\\#')
+  return value.replace(/^( {0,3})#/gm, '$1\\#').replace(/^( {0,3})(=+|-+)[ \t]*$/gm, '$1\\$2')
 }
 
 /** Puts `value` under the `## heading` line of a note made from goalNoteTemplate. */
@@ -59,7 +59,18 @@ export function replaceSection(content: string, names: readonly string[], fallba
   const lines = content.split('\n')
   let start = -1
   let level = 0
+  let fence: string | null = null
   for (const [i, line] of lines.entries()) {
+    // A heading inside a fenced code block is code, not a section.
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null
+      continue
+    }
+    if (marker) {
+      fence = marker
+      continue
+    }
     const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line)
     if (!heading) continue
     if (start < 0) {

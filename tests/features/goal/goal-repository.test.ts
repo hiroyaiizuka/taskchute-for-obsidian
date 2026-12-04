@@ -133,6 +133,24 @@ describe('GoalRepository', () => {
     expect(note.frontmatter).toEqual({ parent_goal: '[[集客する]]', status: 'todo', due: '2026-12-16' })
   })
 
+  test('a template\'s own parent and due give way to no parent and no due', async () => {
+    const vault = createVault(TREE)
+    const create = vault.app.vault.create.bind(vault.app.vault)
+    ;(vault.app.vault as unknown as { create: typeof create }).create = async (path, content) => {
+      const file = await create(path, content)
+      Object.assign(vault.notes.get(path)!.frontmatter, { parent_goal: '[[ブログ]]', due: '2027-01-01', tags: ['goal'] })
+      return file
+    }
+    const file = await new GoalRepository(vault.app, 'Goals').create({
+      name: '型から',
+      parent: null,
+      due: null,
+      body: '---\nparent_goal: "[[ブログ]]"\ndue: 2027-01-01\ntags: [goal]\n---\n',
+      headings: { purpose: 'P', successLine: 'S', notes: 'N' },
+    })
+    expect(vault.notes.get(file.path)!.frontmatter).toEqual({ status: 'todo', tags: ['goal'] })
+  })
+
   test('a taken name gets " 2"', async () => {
     const vault = createVault(TREE)
     const file = await new GoalRepository(vault.app, 'Goals').create({

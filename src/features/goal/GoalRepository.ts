@@ -105,11 +105,12 @@ export class GoalRepository {
     }
     const file = await this.app.vault.create(path, input.body ?? goalNoteTemplate(input.headings))
     await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-      if (input.parent) {
-        frontmatter[GOAL_PARENT_KEY] = this.linkTo(input.parent, file)
-      }
+      // A template's own parent or due must not stand in for the person's choice.
+      if (input.parent) frontmatter[GOAL_PARENT_KEY] = this.linkTo(input.parent, file)
+      else delete frontmatter[GOAL_PARENT_KEY]
       frontmatter[GOAL_STATUS_KEY] = 'todo'
       if (input.due) frontmatter[GOAL_DUE_KEY] = input.due
+      else delete frontmatter[GOAL_DUE_KEY]
     })
     return file
   }
