@@ -56,14 +56,14 @@ describe('composeAiTaskInitialPromptWithContext with brainstorm', () => {
 })
 
 describe('AiTaskManager.requestBrainstormStart', () => {
-  function createManager() {
+  function createManager(body = '# Write\n\n## Prompt\n\nWrite the page.\n') {
     const dispatcher: AiDispatcher = {
       start: () => ({ pid: 1, stop: jest.fn(), forceKill: jest.fn() }),
     }
     const deps: AiTaskManagerDeps = {
       app: {
         vault: {
-          cachedRead: async () => '# Write\n\n## Prompt\n\nWrite the page.\n',
+          cachedRead: async () => body,
           adapter: { getBasePath: () => '/vault' },
         },
         metadataCache: {
@@ -107,5 +107,30 @@ describe('AiTaskManager.requestBrainstormStart', () => {
     end()
     const later = await manager.prepareRun(taskFile(), { mode: 'headless' })
     expect(later.prompt).toBe('Write the page.')
+  })
+
+  test('the flag stays until every overlapping request has ended, and ending twice counts once', async () => {
+    const manager = createManager()
+    const first = manager.requestBrainstormStart('TaskChute/Task/Write.md')
+    const second = manager.requestBrainstormStart('TaskChute/Task/Write.md')
+
+    first()
+    first()
+    const during = await manager.prepareRun(taskFile(), { mode: 'headless' })
+    expect(during.prompt).toBe(`${buildBrainstormBlock()}\n\n---\n\nWrite the page.`)
+
+    second()
+    const after = await manager.prepareRun(taskFile(), { mode: 'headless' })
+    expect(after.prompt).toBe('Write the page.')
+  })
+
+  test('a headless brainstorm starts without a Prompt section; an ordinary start still needs one', async () => {
+    const manager = createManager('# Write\n')
+    await expect(manager.prepareRun(taskFile(), { mode: 'headless' })).rejects.toThrow()
+
+    const end = manager.requestBrainstormStart('TaskChute/Task/Write.md')
+    const run = await manager.prepareRun(taskFile(), { mode: 'headless' })
+    expect(run.prompt).toBe(buildBrainstormBlock())
+    end()
   })
 })
