@@ -24,10 +24,13 @@ export async function saveTreeArrangement(
     if (!file) continue
     const order = index + 1
     const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
+    // Unlinking clears a link that no longer resolves too, or restoring its note would nest the task again.
     const parentChanges =
       path === move.movedPath &&
       move.parentTaskPath !== undefined &&
-      readParentTaskPath(app, path, frontmatter) !== move.parentTaskPath
+      (move.parentTaskPath === null
+        ? frontmatter?.[PARENT_TASK_KEY] !== undefined
+        : readParentTaskPath(app, path, frontmatter) !== move.parentTaskPath)
     if (readOrder(frontmatter?.[GOAL_TREE_ORDER_KEY]) === order && !parentChanges) continue
     await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
       if (parentChanges) {
