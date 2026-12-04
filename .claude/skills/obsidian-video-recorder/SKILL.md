@@ -34,7 +34,7 @@ most of what follows.
 ## Run
 
 ```bash
-npm run record:video -- -g "ai-link-sync"             # one scenario, by its title
+npm run record:video -- -g "my-feature"               # one scenario, by its title
 npm run record:video                                  # every scenario
 TASKCHUTE_E2E_SKIP_BUILD=1 npm run record:video -- -g "…"   # reuse the current main.js
 TASKCHUTE_RECORD_TTS=off npm run record:video -- -g "…"     # captions only
@@ -76,8 +76,7 @@ other windows; the picture is taken from the window itself, not the screen.
 - **Real Claude Code**: `tests/e2e/recording/aiTerminal.ts` finds it on PATH
   (`realClaudePath`), waits for its screen and accepts the trust prompt of
   the fresh vault (`waitForClaude`), and reads what a terminal printed
-  (`printed`) — Windows has no transcript file. `windows-ai-pane.spec.ts` is
-  the example. The recorder's account and folder paths are in the video;
+  (`printed`) — Windows has no transcript file. The recorder's account and folder paths are in the video;
   say so on the page.
 - Native Windows works (2026-10-28, Windows 11, Obsidian 1.14.5). Run it
   from cmd in the Windows clone, with ffmpeg from winget.
@@ -85,7 +84,9 @@ other windows; the picture is taken from the window itself, not the screen.
 ## Writing a scenario
 
 A scenario is a Playwright test in `tests/e2e/recording/scenarios/*.spec.ts`. Its
-title is the output name. `ai-link-sync.spec.ts` is the worked example.
+title is the output name. Scenarios are written for one video and **not
+committed**: git ignores `*.spec.ts` in that folder. Keep the recorder (the
+files one level up) and the e2e helpers it uses; a fix there is worth a commit.
 
 ```ts
 import { expect, test } from "../fixtures"
@@ -109,14 +110,12 @@ test("my-feature", async ({ obsidian, recorder }) => {
   then start with `size: { width: 430, height: 880 }`. Obsidian switches to
   its phone UI (`is-mobile`, `is-phone`, `Platform.isMobile`). There is no
   on-screen keyboard and no IME in the emulation; say so on the page.
-  `project-picker-mobile.spec.ts` is the example.
 - `recorder.follow(page)` – records another window from here on, caption
   included. Obsidian 1.14 opens Settings in a window of its own: wait for it
   with `page.context().waitForEvent("page")`, `follow` it, and `follow` the
-  main page again before closing it. `project-bases-kanban.spec.ts` does this.
+  main page again before closing it.
 - `recorder.reattach()` – after the recorded window reloads (`app:reload`),
   which drops the caption bar, draw it again and record on.
-  `windows-terminal-reload.spec.ts` does this.
 - `recorder.chapter(title, { sub, say })` – new scene and chapter-list entry.
   `recorder.caption(...)` changes the caption inside a scene.
 - `recorder.click(locator)` / `recorder.hover(locator)` – move the mouse there

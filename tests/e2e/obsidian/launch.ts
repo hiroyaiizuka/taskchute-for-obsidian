@@ -98,6 +98,16 @@ function prepareDirectories(workDir: string, appAsar: string): { configDir: stri
     path.join(vaultDir, ".obsidian", "community-plugins.json"),
     JSON.stringify([PLUGIN_ID]),
   )
+  // Menus drawn in the page, so tests can see and click them. On macOS
+  // Obsidian 1.14 defaults to the system's native menus, which are not in
+  // the DOM: every menu (".menu") would be missing there.
+  const appJson = path.join(vaultDir, ".obsidian", "app.json")
+  const appConfig: Record<string, unknown> = fs.existsSync(appJson)
+    ? (JSON.parse(fs.readFileSync(appJson, "utf8")) as Record<string, unknown>)
+    : {}
+  if (!("nativeMenus" in appConfig)) {
+    fs.writeFileSync(appJson, JSON.stringify({ ...appConfig, nativeMenus: false }))
+  }
 
   // Opening a registered vault with open: true skips the vault picker, and
   // updateDisabled keeps Obsidian from swapping in a newer app.asar mid-run.
