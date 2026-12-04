@@ -19,6 +19,35 @@ describe('TaskLoaderService', () => {
     expect(context.renderTaskList).toHaveBeenCalled();
   });
 
+  test('reads the note itself while the metadata cache has no frontmatter for it yet', async () => {
+    // Right after the note is rewritten (task IDs written at startup), Obsidian
+    // re-reads it and getFileCache() briefly has no frontmatter.
+    const { context } = createNonRoutineLoadContext();
+    context.app.metadataCache.getFileCache = jest.fn(() => null) as never;
+    context.app.vault.read = jest.fn(async () =>
+      ['---', 'tags:', '  - task', 'target_date: 2025-09-24', 'taskId: tc-task-non-routine', '---', ''].join('\n'),
+    ) as never;
+    const loader = new TaskLoaderService();
+
+    await loader.load(context as unknown as TaskChuteView);
+
+    expect(context.taskInstances).toHaveLength(1);
+    expect(context.taskInstances[0]?.task.path).toBe('TASKS/non-routine.md');
+  });
+
+  test('leaves out a note whose frontmatter is for another day while the cache is empty', async () => {
+    const { context } = createNonRoutineLoadContext();
+    context.app.metadataCache.getFileCache = jest.fn(() => null) as never;
+    context.app.vault.read = jest.fn(async () =>
+      ['---', 'tags:', '  - task', 'target_date: 2025-09-25', '---', ''].join('\n'),
+    ) as never;
+    const loader = new TaskLoaderService();
+
+    await loader.load(context as unknown as TaskChuteView);
+
+    expect(context.taskInstances).toHaveLength(0);
+  });
+
   test('normalizes the canonical frontmatter title used for runtime matching', async () => {
     const { context } = createNonRoutineLoadContext({
       metadataOverrides: {
