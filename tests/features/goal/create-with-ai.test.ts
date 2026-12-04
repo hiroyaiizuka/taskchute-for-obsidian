@@ -66,6 +66,18 @@ describe('replaceSection', () => {
       '# メモ\n\n## Purpose\n\n\\# 見出しに見える行\n',
     )
   })
+
+  test('escapes setext underlines too', () => {
+    expect(replaceSection('## 目的\n\n古い\n', ['目的'], '目的', '対象\n===\n詳細\n---')).toBe(
+      '## 目的\n\n対象\n\\===\n詳細\n\\---\n',
+    )
+  })
+
+  test('a heading inside a fenced code block does not end the section', () => {
+    const note = '## 目的\n\n```md\n## Notes\n```\n\n## 達成ライン\n\n残す\n'
+    expect(replaceSection(note, ['目的'], '目的', '新しい')).toBe('## 目的\n\n新しい\n\n## 達成ライン\n\n残す\n')
+    expect(replaceSection('```\n## 目的\n```\n', ['目的'], '目的', '新しい')).toBe('```\n## 目的\n```\n\n## 目的\n\n新しい\n')
+  })
 })
 
 describe('applyAiProposal: update', () => {
