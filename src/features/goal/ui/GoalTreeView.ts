@@ -675,8 +675,10 @@ export class GoalTreeView extends ItemView {
   }
 
   private renderTaskRow(row: HTMLElement, task: TreeTaskInput): void {
-    this.renderLink(row, `📝 ${task.name}`, task.path, 'goal-tree__name')
-    if (task.isToday) row.createSpan({ cls: 'goal-tree__today', text: t('goals.tree.todayMark', '☀ Today') })
+    // "☀ Today" sits right after the name (Iizuka's plan 2), not out by the buttons.
+    const title = row.createSpan({ cls: 'goal-tree__title' })
+    this.renderLink(title, `📝 ${task.name}`, task.path, 'goal-tree__name')
+    if (task.isToday) title.createSpan({ cls: 'goal-tree__today', text: t('goals.tree.todayMark', '☀ Today') })
     if (task.goalSource === 'project' && !task.projectPath) {
       row.createSpan({
         cls: 'goal-tree__inherited',

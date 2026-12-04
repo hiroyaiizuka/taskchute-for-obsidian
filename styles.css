@@ -10353,6 +10353,20 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   overflow-wrap: anywhere;
 }
 
+/* A task's name with its "☀ Today" mark right after it. */
+.goal-tree__title {
+  display: flex;
+  flex: 1 1 12em;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.goal-tree__title > .goal-tree__name {
+  flex: 0 1 auto;
+}
+
 .goal-tree__name:hover {
   text-decoration: underline;
 }
