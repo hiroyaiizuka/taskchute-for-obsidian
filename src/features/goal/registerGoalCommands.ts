@@ -140,7 +140,14 @@ export function openEditGoal(plugin: GoalHost, goal: TFile, onSaved?: () => void
           status: value.status,
           due: value.due,
         })
-        if (value.projectPaths) {
+      } catch (error) {
+        console.error('[Goals] Failed to save the goal', error)
+        new Notice(t('goals.notices.editFailed', 'Could not save the goal.'))
+        throw error
+      }
+      if (value.projectPaths) {
+        // The goal itself is saved by now; say so if only the projects failed.
+        try {
           const chosen = new Set(value.projectPaths)
           for (const project of projects) {
             const was = linkedPaths.includes(project.path)
@@ -150,11 +157,14 @@ export function openEditGoal(plugin: GoalHost, goal: TFile, onSaved?: () => void
             // The project keeps one goal: its own `goal`, written from this side.
             if (file instanceof TFile) await setNoteGoal(plugin.app, file, now ? goal : null)
           }
+        } catch (error) {
+          console.error('[Goals] Failed to link the projects', error)
+          new Notice(
+            t('goals.notices.projectsFailed', 'Saved the goal, but could not change all of its projects.'),
+          )
+          onSaved?.()
+          throw error
         }
-      } catch (error) {
-        console.error('[Goals] Failed to save the goal', error)
-        new Notice(t('goals.notices.editFailed', 'Could not save the goal.'))
-        throw error
       }
       new Notice(t('goals.notices.saved', 'Saved.'), 1500)
       onSaved?.()

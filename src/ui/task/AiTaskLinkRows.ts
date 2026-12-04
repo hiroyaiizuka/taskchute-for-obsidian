@@ -1,13 +1,13 @@
 import { AbstractInputSuggest, type App } from 'obsidian'
 
 /**
- * The goal, project and recipe rows of the add-task modal (Hiroya's plan C,
- * 2026-12-02). One row per kind, all picked the same way.
+ * The goal, project and recipe rows of the add-task modal. One row per kind,
+ * all picked the same way.
  *
  * Each row is a search box with Obsidian's own dropdown (AbstractInputSuggest,
  * as Settings uses for a folder): focus it to see every candidate, type to
  * narrow, click or Enter to pick; × empties it. No second modal on top of the
- * dialog, and the same on phones (2026-12-02). Only what picking needs: no
+ * dialog, and the same on phones. Only what picking needs: no
  * status, due date or contents (2026-12-02).
  */
 

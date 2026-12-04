@@ -483,7 +483,7 @@ export interface AiSessionResumeOptions {
 /**
  * A new agent session that belongs to no task (see startAgentSession): the
  * CLI starts in a terminal with a first prompt, like a task run, but with no
- * task note, log or timer. "Refine a goal" (LEV-433) is one.
+ * task note, log or timer. The goal tree's AI sessions are these.
  */
 export interface AiAgentSessionOptions {
   host: AiTaskHost

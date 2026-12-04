@@ -9,10 +9,10 @@ import { listFilesInFolder } from '@/utils/vaultFiles'
 import type { LinkCandidate } from './AiTaskLinkRows'
 
 /**
- * What the add-task modal's goal, project and recipe rows offer (plan C,
- * 2026-12-02). Only what picking needs: the name, and for a goal the goals
+ * What the add-task modal's goal, project and recipe rows offer. Only what
+ * picking needs: the name, and for a goal the goals
  * above it, so two goals of the same name can be told apart. No status, due
- * date or contents (2026-12-02: the rows are for picking, nothing more).
+ * date or contents: the rows are for picking, nothing more.
  */
 
 export interface GoalCandidate extends LinkCandidate {

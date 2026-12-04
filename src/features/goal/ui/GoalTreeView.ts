@@ -60,7 +60,7 @@ export class GoalTreeView extends ItemView {
   private tree: GoalTreeNode[] = []
   /** The tree's own area; refresh() redraws only this, never the terminal below. */
   private treeEl: HTMLElement | null = null
-  /** "Refine goal" sessions open in a terminal under the tree (LEV-433). */
+  /** The goal tree's AI sessions open in a terminal under the tree. */
   private aiPaneEl: HTMLElement | null = null
   private aiPane: AiRunPaneController | null = null
   private readonly disposers = new Set<() => void>()
@@ -102,7 +102,13 @@ export class GoalTreeView extends ItemView {
     // A task's state changes when it is started or stopped, which edits no note:
     // read the states again when an AI run changes or the tree comes back into view.
     const reloadStates = () => void this.loadTaskStates(this.lastTasks)
-    const unsubscribe = this.plugin.aiTaskManager?.onChange(reloadStates)
+    // A run reports many changes (output, saves); only a new status can change a task's state.
+    const runStatuses = new Map<string, string>()
+    const unsubscribe = this.plugin.aiTaskManager?.onChange((record) => {
+      if (runStatuses.get(record.id) === record.status) return
+      runStatuses.set(record.id, record.status)
+      reloadStates()
+    })
     if (unsubscribe) this.disposers.add(unsubscribe)
     this.registerEvent(
       this.app.workspace.on('active-leaf-change', (leaf) => {
@@ -191,10 +197,14 @@ export class GoalTreeView extends ItemView {
    * An "AI ▾" menu. Like the goal's: shown but not selectable where AI can't
    * run, with why; read now, so a setting changed while the tree is open counts.
    */
-  private showAiItems(button: HTMLElement, items: { label: string; icon: string; run: () => void }[]): void {
-    const reason = brainstormUnavailableReason(this.plugin)
+  private showAiItems(
+    button: HTMLElement,
+    items: { label: string; icon: string; run: () => void; unavailableReason?: string | null }[],
+  ): void {
+    const aiReason = brainstormUnavailableReason(this.plugin)
     const menu = new Menu()
     for (const item of items) {
+      const reason = aiReason ?? item.unavailableReason ?? null
       menu.addItem((menuItem) =>
         menuItem
           .setTitle(reason ? `${item.label} — ${reason}` : item.label)
@@ -242,9 +252,16 @@ export class GoalTreeView extends ItemView {
     }
     await showLeaf(workspace, leaf)
     const view = leaf.view as unknown as { startAiTaskById?: (taskId: string) => Promise<void> }
-    if (typeof view.startAiTaskById !== 'function') return
+    if (typeof view.startAiTaskById !== 'function') {
+      new Notice(t('goals.tree.taskStartFailed', 'Could not start the task. Open TaskChute and start it there.'))
+      return
+    }
     await view.startAiTaskById(task.taskId)
-    const project = task.projectPath ? findProject(this.tree, task.projectPath) : null
+    // The start reports its own failures; the project moves on only if the task runs.
+    const started = (this.plugin.aiTaskManager?.getRuns() ?? []).some(
+      (run) => run.taskPath === task.path && (run.status === 'starting' || run.status === 'running'),
+    )
+    const project = started && task.projectPath ? findProject(this.tree, task.projectPath) : null
     if (project) await this.markInProgress(project.path, project.status)
   }
 
@@ -360,7 +377,6 @@ export class GoalTreeView extends ItemView {
     const header = root.createDiv({ cls: 'goal-tree-view__header' })
     header.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Goals') })
     if (!canCreate) return
-    // Plan C: one plain "Create goal" (people make goals; AI helps them grow).
     const button = header.createEl('button', {
       cls: 'mod-cta goal-tree-view__create',
       attr: { type: 'button' },
@@ -402,14 +418,14 @@ export class GoalTreeView extends ItemView {
     }
     this.drag.attach(row, goal.path, grip)
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
-    // Always there, empty without a date, so the states line up down the tree.
+    // Always there, empty without a date, so the buttons line up down the tree.
     const due = row.createSpan({ cls: 'goal-tree__due' })
     if (goal.due) {
       due.setText(t('goals.tree.due', 'Due {date}', { date: formatDue(goal.due, new Date()) }))
       due.setAttr('title', goal.due)
     }
-    // Plan C: "AI ▾", "+" and "⋯", one job each, shown on the row under the
-    // mouse. Right-click gives the same as ⋯; the name opens the note.
+    // "AI ▾", "+" and "⋯", one job each. Right-click gives the same as ⋯; the
+    // name opens the note.
     row.addEventListener('contextmenu', (event) => {
       event.preventDefault()
       this.goalMenu(goal.path).showAtMouseEvent(event)
@@ -468,8 +484,8 @@ export class GoalTreeView extends ItemView {
   }
 
   /**
-   * Deletes a goal after asking, with what it touches counted in the dialog
-   * (plan C): its child goals move up to its parent, the projects and tasks
+   * Deletes a goal after asking, with what it touches counted in the dialog:
+   * its child goals move up to its parent, the projects and tasks
    * linked to it stay but lose the link, and its note goes to the trash (the
    * vault's own trash setting, which may delete it for good).
    */
@@ -700,7 +716,6 @@ export class GoalTreeView extends ItemView {
   }
 
   private renderTaskRow(row: HTMLElement, task: TreeTaskInput): void {
-    // "☀ Today" sits right after the name (Iizuka's plan 2), not out by the buttons.
     const title = row.createSpan({ cls: 'goal-tree__title' })
     this.renderLink(title, `📝 ${task.name}`, task.path, 'goal-tree__name')
     if (task.isToday) title.createSpan({ cls: 'goal-tree__today', text: t('goals.tree.todayMark', '☀ Today') })
@@ -724,6 +739,10 @@ export class GoalTreeView extends ItemView {
           label: t('goals.tree.taskAdvance', 'Advance with AI'),
           icon: 'play',
           run: () => void this.startTaskSession(task),
+          unavailableReason:
+            task.isAi && task.taskId
+              ? null
+              : t('goals.tree.taskNotAiShort', 'Only AI tasks. Change the task type from its ⚙ menu.'),
         },
       ])
     })

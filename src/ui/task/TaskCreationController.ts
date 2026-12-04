@@ -153,7 +153,7 @@ interface AiTaskControls {
   getAiTaskOptions(): CreateTaskFileAiTaskOptions
   /** The goal chosen for a new AI task (LEV-421), or null for none. */
   getGoalPath(): string | null
-  /** The project chosen for a new AI task (plan C), or null for none. */
+  /** The project chosen for a new AI task, or null for none. */
   getProjectPath(): string | null
   commit(): void
   destroy(): void
@@ -1145,7 +1145,7 @@ export default class TaskCreationController {
       goalField.appendChild(status)
     }
 
-    // Plan C (Hiroya, 2026-12-02): the goal, its project and the recipe are
+    // The goal, its project and the recipe are
     // picked the same way — a row each; pressing one opens a search window
     // that shows what a candidate holds. The project row appears once a goal
     // is picked and offers that goal's projects. Goal and project exist only

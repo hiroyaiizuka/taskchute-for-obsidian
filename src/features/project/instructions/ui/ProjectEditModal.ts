@@ -87,8 +87,8 @@ export class ProjectEditModal extends Modal {
         cls: 'project-instructions-description',
         text: t('goals.projectGoalDesc', "The project's tasks take this goal unless they have one of their own."),
       })
-      // The same row as the add-task dialog's goal (plan C): focus to see every
-      // goal, type to narrow, × to clear (2026-12-03).
+      // The same row as the add-task dialog's goal: focus to see every goal,
+      // type to narrow, × to clear.
       const candidates = goalLinkCandidates(this.options.goals)
       this.goalLinksEl = goalGroup.createDiv({ cls: 'ai-task-links project-goal-links' })
       this.goalRow = createLinkRow(this.goalLinksEl, {
