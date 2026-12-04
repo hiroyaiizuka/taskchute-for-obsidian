@@ -10,8 +10,12 @@ import {
 import { ProjectBoardService } from '@/services/projects'
 import { t, type TranslationKey, type Variables } from '@/i18n'
 import { ProjectEditModal, type ProjectEditValue } from '@/features/project/instructions/ui/ProjectEditModal'
-import { aiTemplateFile, offersCreateWithAi, startCreatedProjectSession } from '@/features/goal/createWithAi'
-import { goalSessionUnavailableReason } from '@/features/goal/goalSession'
+import {
+  aiTemplateFile,
+  offersCreateWithAi,
+  projectSessionUnavailableReason,
+  startCreatedProjectSession,
+} from '@/features/goal/createWithAi'
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { projectGoalFieldOptions, saveProjectGoal } from '@/features/project/instructions/projectGoalField'
@@ -350,7 +354,7 @@ export class ProjectBoardView extends ItemView {
       onSubmitWithAi: offersCreateWithAi(this.plugin)
         ? async (value) => {
             // Said before anything is made, so the dialog stays open.
-            const reason = goalSessionUnavailableReason(this.plugin)
+            const reason = projectSessionUnavailableReason(this.plugin)
             if (reason) {
               new Notice(reason)
               throw new Error(reason)
