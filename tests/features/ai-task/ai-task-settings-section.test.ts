@@ -177,6 +177,25 @@ describe('TaskChute AI task settings section', () => {
     )
   })
 
+  test('offers the default AI a human task runs on, Claude Code unless chosen', async () => {
+    expect(DEFAULT_SETTINGS.aiTaskDefaultHost).toBe('claude')
+    const { tab, plugin } = createTab()
+
+    const row = findByKey(tab.getSettingDefinitions(), 'aiTaskDefaultHost')
+    expect(row?.name).toBe('Default AI')
+    expect(row?.control.type).toBe('dropdown')
+    expect(Object.keys((row?.control as { options: Record<string, string> }).options)).toEqual([
+      'claude',
+      'codex',
+      'cursor',
+    ])
+
+    await tab.setControlValue('aiTaskDefaultHost', 'codex')
+    expect(plugin.settings.aiTaskDefaultHost).toBe('codex')
+    await tab.setControlValue('aiTaskDefaultHost', 'gpt')
+    expect(plugin.settings.aiTaskDefaultHost).toBe('claude')
+  })
+
   // LEV-320: runs use the terminal where it can run and fall back to
   // conversation mode elsewhere, so there is nothing to choose.
   test.each([
