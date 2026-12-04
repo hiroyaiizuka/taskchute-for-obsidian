@@ -10114,7 +10114,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 8px;
+  /* Room between "Create goal" and the first goal row. */
+  margin-bottom: 16px;
 }
 
 .goal-tree-view__title {
@@ -10246,17 +10247,11 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 /* Plan C: "AI ▾", "+" (or "☀" on a task) and "⋯" at the right of every row,
-   in the same columns down the tree. */
+   always shown, in the same columns down the tree. */
 .goal-tree__actions {
   display: flex;
   align-items: center;
   gap: var(--size-4-1);
-}
-
-/* Only on the row under the mouse (or with focus), so the tree stays quiet.
-   A touch screen has no hover: they stay there. */
-body:not(.is-mobile) .goal-tree__row:not(:hover):not(:focus-within) > .goal-tree__actions {
-  visibility: hidden;
 }
 
 .goal-tree__slot {

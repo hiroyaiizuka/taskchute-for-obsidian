@@ -126,11 +126,9 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   await expect(sun).toHaveAttribute("title", "Take off today (it is on today's list)")
 
   // The project's and the task's "AI ▾": Advance.
-  await projectRow.hover()
   await projectRow.locator(".goal-tree__ai").click()
   await expect(page.locator(".menu .menu-item")).toHaveText([/Advance with AI/])
   await closeMenu(page)
-  await task.hover()
   await task.locator(".goal-tree__ai").click()
   await expect(page.locator(".menu .menu-item")).toHaveText([/Advance with AI/])
   await closeMenu(page)
@@ -139,14 +137,12 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   const lesson = tree.locator(".goal-tree__row--task", { hasText: "Write lesson 1" })
   const lessonSun = lesson.locator(".goal-tree__today-button")
   await expect(lessonSun).toHaveAttribute("title", "Put on today")
-  await lesson.hover()
   await lessonSun.click()
   await expect
     .poll(() => fs.readFileSync(path.join(obsidian.vaultDir, TASK_FOLDER, "Write lesson 1.md"), "utf8"))
     .toMatch(new RegExp(`target_date: "?${today}"?`))
   // Pressed again, it comes off today's list.
   await expect(lessonSun).toHaveAttribute("aria-pressed", "true")
-  await lesson.hover()
   await lessonSun.click()
   await expect(lessonSun).toHaveAttribute("aria-pressed", "false")
   expect(fs.readFileSync(path.join(obsidian.vaultDir, TASK_FOLDER, "Write lesson 1.md"), "utf8")).not.toContain(today)
@@ -180,7 +176,6 @@ test("a goal row's ⋯ and right-click edit its parent, status and due date", as
 
   // Plan C: "⋯ ▾" holds See details, Edit and Delete; Edit is parent, status and due date in one dialog.
   const adsRow = item("Write ads").locator(":scope > .goal-tree__row")
-  await adsRow.hover()
   await adsRow.locator(".goal-tree__more").click()
   await expect(page.locator(".menu .menu-item")).toHaveText(["See details", "Edit", "Delete"])
   await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
@@ -312,7 +307,7 @@ test("a goal row's + creates a goal right under it, at once", async ({ obsidian 
   await page.keyboard.press("Escape")
 })
 
-test("a goal row's buttons show on the row under the mouse only", async ({ obsidian }) => {
+test("a goal row's buttons are always there, not only under the mouse", async ({ obsidian }) => {
   const { page } = obsidian
   await setGoals(page, true)
   await createNotes(page, {
@@ -326,7 +321,7 @@ test("a goal row's buttons show on the row under the mouse only", async ({ obsid
   await row("Alpha").hover()
   for (const button of [".goal-tree__ai", ".goal-tree__add-child", ".goal-tree__more"]) {
     await expect(row("Alpha").locator(button)).toBeVisible()
-    await expect(row("Bravo").locator(button)).toBeHidden()
+    await expect(row("Bravo").locator(button)).toBeVisible()
   }
   // AI ▾, +, ⋯ ▾ in that order; no pencil.
   await expect(row("Alpha").locator(".goal-tree__actions > button")).toHaveCount(3)

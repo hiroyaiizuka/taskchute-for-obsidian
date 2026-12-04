@@ -196,6 +196,8 @@ export class GoalTreeView extends ItemView {
     void startProjectAdvance(this.plugin, file, {
       goal: goal instanceof TFile ? goal : null,
       existingTasks: project.tasks.map((task) => task.name),
+    }).then((runId) => {
+      if (runId) void this.markInProgress(project.path, project.status)
     })
   }
 
@@ -221,6 +223,23 @@ export class GoalTreeView extends ItemView {
     const view = leaf.view as unknown as { startAiTaskById?: (taskId: string) => Promise<void> }
     if (typeof view.startAiTaskById !== 'function') return
     await view.startAiTaskById(task.taskId)
+    const project = task.projectPath ? findProject(this.tree, task.projectPath) : null
+    if (project) await this.markInProgress(project.path, project.status)
+  }
+
+  /** A project that was not started becomes "in progress" once AI works on it. */
+  private async markInProgress(path: string, status: string): Promise<void> {
+    const normalized = status.trim().toLowerCase()
+    if (normalized && normalized !== 'todo' && normalized !== 'to-do' && normalized !== 'not started') return
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile)) return
+    try {
+      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        frontmatter['status'] = 'in-progress'
+      })
+    } catch (error) {
+      console.warn('[GoalTree] Could not mark the project in progress', error)
+    }
   }
 
   /** "☀": puts the task on today's list (its date becomes today), or takes it off again. */
@@ -646,6 +665,14 @@ export class GoalTreeView extends ItemView {
 
 function taskNode(task: TreeTaskInput): TreeViewNode<TreeEntry> {
   return { id: `task:${task.path}`, data: { kind: 'task', task }, children: [] }
+}
+
+function findProject(nodes: readonly GoalTreeNode[], path: string): TreeProjectNode | null {
+  for (const node of nodes) {
+    const found = node.projects.find((project) => project.path === path) ?? findProject(node.children, path)
+    if (found) return found
+  }
+  return null
 }
 
 function localDateKey(date: Date): string {
