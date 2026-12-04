@@ -132,7 +132,7 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
   expect(prompt).toContain(`Note: ${path.join(vaultDir, GOAL_PATH)}`)
   expect(prompt).toContain(`one note in ${path.join(vaultDir, GOALS)}`)
   expect(prompt).toContain("the one thing to do first today")
-  expect(prompt).toContain("do not rewrite the notes of other goals. Do not delete notes or files.")
+  expect(prompt).toContain("Do not rewrite the notes of other goals. Do not delete notes or files.")
 })
 
 test("every goal's AI ▾ has \"Advance with AI\" above \"Brainstorm with AI\", not right-click: advancing starts a session with the goal path", async ({ obsidian }, testInfo) => {

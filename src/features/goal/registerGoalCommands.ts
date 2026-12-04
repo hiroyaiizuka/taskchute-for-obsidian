@@ -1,14 +1,12 @@
 import { Notice, TFile, type Plugin } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
-import { showLeaf } from '@/utils/showLeaf'
+import { revealView } from '@/utils/showLeaf'
 import { getGoalFolderPath, isGoalFeatureEnabled } from './GoalConfig'
 import { GoalRepository } from './GoalRepository'
 import { GoalFormModal, type GoalFormProject } from './ui/GoalFormModal'
 import { setNoteGoal } from './GoalLinks'
-import { readLinkedGoal } from './EffectiveGoal'
-import { listFilesInFolder } from '@/utils/vaultFiles'
-import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
+import { listProjectNotes } from './GoalTreeData'
 
 type GoalHost = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
   licenseManager?: { isActive: () => boolean }
@@ -58,11 +56,7 @@ export function registerGoalCommands(plugin: GoalPlugin): void {
 
 /** Opens (or brings forward) the goal tree (LEV-426). */
 export async function openGoalTree(plugin: Pick<TaskChutePluginLike, 'app'>): Promise<void> {
-  const workspace = plugin.app.workspace
-  const existing = workspace.getLeavesOfType(VIEW_TYPE_GOAL_TREE)[0]
-  const leaf = existing ?? workspace.getLeaf('tab')
-  if (!existing) await leaf.setViewState({ type: VIEW_TYPE_GOAL_TREE, active: true })
-  await showLeaf(workspace, leaf)
+  await revealView(plugin.app.workspace, VIEW_TYPE_GOAL_TREE)
 }
 
 /**
@@ -178,16 +172,10 @@ function readGoalProjects(
   goal: TFile,
   goalFolder: string,
 ): { projects: GoalFormProject[]; linkedPaths: string[] } {
-  const app = plugin.app
-  const projectFolder = plugin.pathManager.getProjectFolderPath()
   const projects: GoalFormProject[] = []
   const linkedPaths: string[] = []
-  if (!projectFolder) return { projects, linkedPaths }
-  for (const file of listFilesInFolder(app, projectFolder, { markdownOnly: true })) {
-    const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
-    if (isProjectInstructionsFrontmatter(frontmatter)) continue
-    const linked = readLinkedGoal(app, file.path, frontmatter, goalFolder)
-    if (linked === goal || linked?.path === goal.path) linkedPaths.push(file.path)
+  for (const { file, goal: linked } of listProjectNotes(plugin.app, plugin.pathManager, goalFolder)) {
+    if (linked?.path === goal.path) linkedPaths.push(file.path)
     projects.push({
       path: file.path,
       name: file.basename,

@@ -1,7 +1,8 @@
 import { ItemView, Menu, Notice, Platform, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
-import { showLeaf } from '@/utils/showLeaf'
+import { revealView } from '@/utils/showLeaf'
+import { formatDate } from '@/utils/date'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
@@ -21,12 +22,12 @@ type TreeEntry =
   | { kind: 'task'; task: TreeTaskInput }
 import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
 import {
-  brainstormUnavailableReason,
-  offerProForBrainstorm,
-  startGoalBrainstorm,
+  goalSessionUnavailableReason,
+  offerProForGoalSession,
+  startGoalSession,
   startProjectAdvance,
   type GoalSessionMode,
-} from '../goalBrainstorm'
+} from '../goalSession'
 import { goalTemplateHeadings } from '../registerGoalCommands'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
 import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
@@ -38,6 +39,7 @@ import { ExecutionLogService } from '@/features/log/services/ExecutionLogService
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { goalStatusLabel } from './GoalFormModal'
 import { trashEffectText } from './trashWording'
+import { applyProjectLink } from '@/features/project/projectLink'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
 
@@ -142,7 +144,7 @@ export class GoalTreeView extends ItemView {
     }, 250)
   }
 
-  /** Shows a session (startGoalBrainstorm) in the terminal under the tree. */
+  /** Shows a session (startGoalSession) in the terminal under the tree. */
   showAgentRun(runId: string): void {
     this.mountAiPane()?.openRun(runId)
   }
@@ -173,22 +175,21 @@ export class GoalTreeView extends ItemView {
     return this.aiPane
   }
 
-  /** "Advance" or "Brainstorm" one goal: the Pro dialog without a license, else the session. */
-  private startGoalSession(path: string, mode: GoalSessionMode): void {
-    if (offerProForBrainstorm(this.plugin)) return
+  /** "Advance" or "Brainstorm" one goal (startGoalSession checks Pro and AI). */
+  private runGoalSession(path: string, mode: GoalSessionMode): void {
     const file = this.app.vault.getAbstractFileByPath(path)
     if (!(file instanceof TFile)) return
-    void startGoalBrainstorm(this.plugin, file, goalTemplateHeadings(), mode)
+    void startGoalSession(this.plugin, file, goalTemplateHeadings(), mode)
   }
 
   /** A goal row's "AI ▾": "Advance with AI" above "Brainstorm with AI". */
   private showAiMenu(button: HTMLElement, path: string): void {
     this.showAiItems(button, [
-      { label: t('goals.advance.menu', 'Advance with AI'), icon: 'play', run: () => this.startGoalSession(path, 'advance') },
+      { label: t('goals.advance.menu', 'Advance with AI'), icon: 'play', run: () => this.runGoalSession(path, 'advance') },
       {
         label: t('goals.brainstorm.menu', 'Brainstorm with AI'),
         icon: 'messages-square',
-        run: () => this.startGoalSession(path, 'brainstorm'),
+        run: () => this.runGoalSession(path, 'brainstorm'),
       },
     ])
   }
@@ -201,7 +202,7 @@ export class GoalTreeView extends ItemView {
     button: HTMLElement,
     items: { label: string; icon: string; run: () => void; unavailableReason?: string | null }[],
   ): void {
-    const aiReason = brainstormUnavailableReason(this.plugin)
+    const aiReason = goalSessionUnavailableReason(this.plugin)
     const menu = new Menu()
     for (const item of items) {
       const reason = aiReason ?? item.unavailableReason ?? null
@@ -219,7 +220,6 @@ export class GoalTreeView extends ItemView {
 
   /** "Advance" on a project: the AI splits it into tasks, which show up under it. */
   private startProjectSession(project: TreeProjectNode, goalPath: string): void {
-    if (offerProForBrainstorm(this.plugin)) return
     const file = this.app.vault.getAbstractFileByPath(project.path)
     if (!(file instanceof TFile)) return
     const goal = this.app.vault.getAbstractFileByPath(goalPath)
@@ -234,7 +234,7 @@ export class GoalTreeView extends ItemView {
 
   /** "Advance" on a task: starts it as an AI task today, in the TaskChute view. */
   private async startTaskSession(task: TreeTaskInput): Promise<void> {
-    if (offerProForBrainstorm(this.plugin)) return
+    if (offerProForGoalSession(this.plugin)) return
     if (!task.isAi || !task.taskId) {
       new Notice(
         t(
@@ -244,13 +244,7 @@ export class GoalTreeView extends ItemView {
       )
       return
     }
-    const workspace = this.app.workspace
-    let leaf = workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE)[0]
-    if (!leaf) {
-      leaf = workspace.getLeaf('tab')
-      await leaf.setViewState({ type: VIEW_TYPE_TASKCHUTE, active: true })
-    }
-    await showLeaf(workspace, leaf)
+    const leaf = await revealView(this.app.workspace, VIEW_TYPE_TASKCHUTE)
     const view = leaf.view as unknown as { startAiTaskById?: (taskId: string) => Promise<void> }
     if (typeof view.startAiTaskById !== 'function') {
       new Notice(t('goals.tree.taskStartFailed', 'Could not start the task. Open TaskChute and start it there.'))
@@ -284,7 +278,7 @@ export class GoalTreeView extends ItemView {
   private async toggleToday(task: TreeTaskInput): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(task.path)
     if (!(file instanceof TFile)) return
-    const today = localDateKey(new Date())
+    const today = formatDate(new Date())
     try {
       await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
         if (!task.isToday) {
@@ -294,10 +288,10 @@ export class GoalTreeView extends ItemView {
         // A task without a day shows on the day it was made: one made today
         // goes to tomorrow, or it would stay on today's list.
         delete frontmatter['target_date']
-        if (localDateKey(new Date(file.stat.ctime)) === today) {
+        if (formatDate(new Date(file.stat.ctime)) === today) {
           const tomorrow = new Date()
           tomorrow.setDate(tomorrow.getDate() + 1)
-          frontmatter['target_date'] = localDateKey(tomorrow)
+          frontmatter['target_date'] = formatDate(tomorrow)
         }
       })
     } catch (error) {
@@ -426,41 +420,17 @@ export class GoalTreeView extends ItemView {
     }
     // "AI ▾", "+" and "⋯", one job each. Right-click gives the same as ⋯; the
     // name opens the note.
-    row.addEventListener('contextmenu', (event) => {
-      event.preventDefault()
-      this.goalMenu(goal.path).showAtMouseEvent(event)
-    })
-    const actions = row.createDiv({ cls: 'goal-tree__actions' })
-    const ai = this.renderAiButton(actions, t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: goal.name }))
-    ai.addEventListener('click', (event) => {
-      event.stopPropagation()
-      this.showAiMenu(ai, goal.path)
-    })
-    const addChild = actions.createEl('button', {
-      cls: 'clickable-icon goal-tree__add-child',
-      attr: {
-        type: 'button',
-        'aria-label': t('goals.tree.addChild', 'Create a goal under "{name}"', { name: goal.name }),
-      },
-    })
-    setIcon(addChild, 'plus')
-    addChild.addEventListener('click', (event) => {
-      event.stopPropagation()
-      this.createChildGoal(goal.path)
-    })
-    const more = actions.createEl('button', {
-      cls: 'clickable-icon goal-tree__more',
-      attr: {
-        type: 'button',
-        'aria-label': t('goals.tree.moreButton', 'More for "{name}"', { name: goal.name }),
-        'aria-haspopup': 'menu',
-      },
-    })
-    setIcon(more, 'more-horizontal')
-    more.addEventListener('click', (event) => {
-      event.stopPropagation()
-      const rect = more.getBoundingClientRect()
-      this.goalMenu(goal.path).showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, more.doc)
+    this.renderRowActions(row, {
+      name: goal.name,
+      onAi: (button) => this.showAiMenu(button, goal.path),
+      middle: (actions) =>
+        this.renderIconButton(actions, {
+          cls: 'goal-tree__add-child',
+          icon: 'plus',
+          label: t('goals.tree.addChild', 'Create a goal under "{name}"', { name: goal.name }),
+          onClick: () => this.createChildGoal(goal.path),
+        }),
+      menu: () => this.goalMenu(goal.path),
     })
   }
 
@@ -500,9 +470,7 @@ export class GoalTreeView extends ItemView {
     const tasks = [...(node?.tasks ?? []), ...projects.flatMap((project) => project.tasks)].filter(
       (task) => task.goalSource !== 'project',
     )
-    const effects = [
-      trashEffectText(this.app, t('goals.delete.trash', 'The goal note goes to the trash (you can restore it from there).')),
-    ]
+    const effects: string[] = []
     if (children.length > 0) {
       effects.push(
         t('goals.delete.children', 'Child goals move up one level: {count}', { count: String(children.length) }),
@@ -516,36 +484,30 @@ export class GoalTreeView extends ItemView {
         }),
       )
     }
-    const confirmed = await showConfirmModal(this.app, {
-      title: t('goals.delete.title', 'Delete "{name}"?', { name: file.basename }),
-      message: effects.join('\n'),
-      confirmText: t('goals.delete.confirm', 'Delete'),
-      cancelText: t('common.cancel', 'Cancel'),
-      destructive: true,
-    })
-    if (!confirmed) return
     const repository = new GoalRepository(this.app, folder)
     const fileAt = (notePath: string) => {
       const note = this.app.vault.getAbstractFileByPath(notePath)
       return note instanceof TFile ? note : null
     }
-    try {
-      const parent = repository.read(file).parent
-      for (const child of children) {
-        const childFile = fileAt(child.goal.path)
-        if (childFile) await repository.setParent(childFile, parent)
-      }
-      for (const linked of [...projects, ...tasks]) {
-        const linkedFile = fileAt(linked.path)
-        if (linkedFile) await setNoteGoal(this.app, linkedFile, null)
-      }
-      await this.app.fileManager.trashFile(file)
-      new Notice(t('goals.delete.done', 'Deleted the goal "{name}".', { name: file.basename }), 2000)
-    } catch (error) {
-      console.error('[GoalTree] Could not delete the goal', error)
-      new Notice(t('goals.delete.failed', 'Could not delete the goal.'))
-    }
-    this.scheduleRefresh()
+    await this.confirmAndTrash({
+      file,
+      name: file.basename,
+      trashText: t('goals.delete.trash', 'The goal note goes to the trash (you can restore it from there).'),
+      effects,
+      before: async () => {
+        const parent = repository.read(file).parent
+        for (const child of children) {
+          const childFile = fileAt(child.goal.path)
+          if (childFile) await repository.setParent(childFile, parent)
+        }
+        for (const linked of [...projects, ...tasks]) {
+          const linkedFile = fileAt(linked.path)
+          if (linkedFile) await setNoteGoal(this.app, linkedFile, null)
+        }
+      },
+      done: t('goals.delete.done', 'Deleted the goal "{name}".', { name: file.basename }),
+      failed: t('goals.delete.failed', 'Could not delete the goal.'),
+    })
   }
 
   private renderProjectRow(row: HTMLElement, project: TreeProjectNode, goalPath: string): void {
@@ -561,47 +523,24 @@ export class GoalTreeView extends ItemView {
       cls: `goal-tree__status is-${projectStatusKey(project.status)}`,
       text: goalStatusLabel(projectStatusKey(project.status)),
     })
-    const actions = row.createDiv({ cls: 'goal-tree__actions' })
-    const ai = this.renderAiButton(actions, t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: project.name }))
-    ai.addEventListener('click', (event) => {
-      event.stopPropagation()
-      this.showAiItems(ai, [
-        {
-          label: t('goals.projectAdvance.menu', 'Advance with AI'),
-          icon: 'play',
-          run: () => this.startProjectSession(project, goalPath),
-        },
-      ])
-    })
-    const addTask = actions.createEl('button', {
-      cls: 'clickable-icon goal-tree__add-task',
-      attr: {
-        type: 'button',
-        'aria-label': t('goals.tree.addTask', 'Add a task to "{name}"', { name: project.name }),
-      },
-    })
-    setIcon(addTask, 'plus')
-    addTask.addEventListener('click', (event) => {
-      event.stopPropagation()
-      this.addProjectTask(project)
-    })
-    const more = actions.createEl('button', {
-      cls: 'clickable-icon goal-tree__more',
-      attr: {
-        type: 'button',
-        'aria-label': t('goals.tree.moreButton', 'More for "{name}"', { name: project.name }),
-        'aria-haspopup': 'menu',
-      },
-    })
-    setIcon(more, 'more-horizontal')
-    more.addEventListener('click', (event) => {
-      event.stopPropagation()
-      const rect = more.getBoundingClientRect()
-      this.projectMenu(project).showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, more.doc)
-    })
-    row.addEventListener('contextmenu', (event) => {
-      event.preventDefault()
-      this.projectMenu(project).showAtMouseEvent(event)
+    this.renderRowActions(row, {
+      name: project.name,
+      onAi: (button) =>
+        this.showAiItems(button, [
+          {
+            label: t('goals.projectAdvance.menu', 'Advance with AI'),
+            icon: 'play',
+            run: () => this.startProjectSession(project, goalPath),
+          },
+        ]),
+      middle: (actions) =>
+        this.renderIconButton(actions, {
+          cls: 'goal-tree__add-task',
+          icon: 'plus',
+          label: t('goals.tree.addTask', 'Add a task to "{name}"', { name: project.name }),
+          onClick: () => this.addProjectTask(project),
+        }),
+      menu: () => this.projectMenu(project),
     })
   }
 
@@ -656,11 +595,10 @@ export class GoalTreeView extends ItemView {
     const projectFile = this.app.vault.getAbstractFileByPath(project.path)
     if (!(projectFile instanceof TFile)) return
     try {
-      const file = await new TaskCreationService(this.plugin).createTaskFile(name, localDateKey(new Date()))
-      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-        frontmatter['project'] = `[[${projectFile.basename}]]`
-        delete frontmatter['project_path']
-      })
+      const file = await new TaskCreationService(this.plugin).createTaskFile(name, formatDate(new Date()))
+      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
+        applyProjectLink(frontmatter, projectFile.basename),
+      )
       this.expanded.add(`project:${project.path}`)
     } catch (error) {
       console.error('[GoalTree] Could not add the task', error)
@@ -678,41 +616,28 @@ export class GoalTreeView extends ItemView {
     if (!(file instanceof TFile)) return
     // Every linked task, not only the ones the tree lists under this project.
     const tasks = listProjectTaskFiles(this.app, this.plugin.pathManager, project.path)
-    const effects = [
-      trashEffectText(
-        this.app,
-        t('goals.deleteProject.trash', 'The project note goes to the trash (you can restore it from there).'),
-      ),
-    ]
-    if (tasks.length > 0) {
-      effects.push(
-        t('goals.deleteProject.tasks', 'Its tasks stay, only the link is removed: {count}', {
-          count: String(tasks.length),
-        }),
-      )
-    }
-    const confirmed = await showConfirmModal(this.app, {
-      title: t('goals.deleteProject.title', 'Delete "{name}"?', { name: project.name }),
-      message: effects.join('\n'),
-      confirmText: t('goals.delete.confirm', 'Delete'),
-      cancelText: t('common.cancel', 'Cancel'),
-      destructive: true,
+    await this.confirmAndTrash({
+      file,
+      name: project.name,
+      trashText: t('goals.deleteProject.trash', 'The project note goes to the trash (you can restore it from there).'),
+      effects:
+        tasks.length > 0
+          ? [
+              t('goals.deleteProject.tasks', 'Its tasks stay, only the link is removed: {count}', {
+                count: String(tasks.length),
+              }),
+            ]
+          : [],
+      before: async () => {
+        for (const taskFile of tasks) {
+          await this.app.fileManager.processFrontMatter(taskFile, (frontmatter: Record<string, unknown>) =>
+            applyProjectLink(frontmatter, null),
+          )
+        }
+      },
+      done: t('goals.deleteProject.done', 'Deleted the project "{name}".', { name: project.name }),
+      failed: t('goals.deleteProject.failed', 'Could not delete the project.'),
     })
-    if (!confirmed) return
-    try {
-      for (const taskFile of tasks) {
-        await this.app.fileManager.processFrontMatter(taskFile, (frontmatter: Record<string, unknown>) => {
-          delete frontmatter['project']
-          delete frontmatter['project_path']
-        })
-      }
-      await this.app.fileManager.trashFile(file)
-      new Notice(t('goals.deleteProject.done', 'Deleted the project "{name}".', { name: project.name }), 2000)
-    } catch (error) {
-      console.error('[GoalTree] Could not delete the project', error)
-      new Notice(t('goals.deleteProject.failed', 'Could not delete the project.'))
-    }
-    this.scheduleRefresh()
   }
 
   private renderTaskRow(row: HTMLElement, task: TreeTaskInput): void {
@@ -730,57 +655,39 @@ export class GoalTreeView extends ItemView {
     if (state) {
       row.createSpan({ cls: `goal-tree__status is-${state}`, text: goalStatusLabel(state) })
     }
-    const actions = row.createDiv({ cls: 'goal-tree__actions' })
-    const ai = this.renderAiButton(actions, t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: task.name }))
-    ai.addEventListener('click', (event) => {
-      event.stopPropagation()
-      this.showAiItems(ai, [
-        {
-          label: t('goals.tree.taskAdvance', 'Advance with AI'),
-          icon: 'play',
-          run: () => void this.startTaskSession(task),
-          unavailableReason:
-            task.isAi && task.taskId
-              ? null
-              : t('goals.tree.taskNotAiShort', 'Only AI tasks. Change the task type from its ⚙ menu.'),
-        },
-      ])
-    })
-    // "☀" where goals and projects have "+": one press puts the task on today's list.
-    if (task.isRoutine) {
-      this.renderSpacer(actions)
-    } else {
-      const label = task.isToday
-        ? t('goals.tree.todayRemove', 'Take off today')
-        : t('goals.tree.todayAdd', 'Put on today')
-      const sun = actions.createEl('button', {
-        cls: `clickable-icon goal-tree__today-button${task.isToday ? ' is-today' : ''}`,
-        attr: { type: 'button', 'aria-label': label, 'aria-pressed': String(task.isToday) },
-      })
-      sun.setAttr('title', label)
-      setIcon(sun, 'sun')
-      sun.addEventListener('click', (event) => {
-        event.stopPropagation()
-        void this.toggleToday(task)
-      })
-    }
-    const more = actions.createEl('button', {
-      cls: 'clickable-icon goal-tree__more',
-      attr: {
-        type: 'button',
-        'aria-label': t('goals.tree.moreButton', 'More for "{name}"', { name: task.name }),
-        'aria-haspopup': 'menu',
+    this.renderRowActions(row, {
+      name: task.name,
+      onAi: (button) =>
+        this.showAiItems(button, [
+          {
+            label: t('goals.tree.taskAdvance', 'Advance with AI'),
+            icon: 'play',
+            run: () => void this.startTaskSession(task),
+            unavailableReason:
+              task.isAi && task.taskId
+                ? null
+                : t('goals.tree.taskNotAiShort', 'Only AI tasks. Change the task type from its ⚙ menu.'),
+          },
+        ]),
+      // "☀" where goals and projects have "+": one press puts the task on today's list.
+      middle: (actions) => {
+        if (task.isRoutine) {
+          actions.createSpan({ cls: 'goal-tree__slot', attr: { 'aria-hidden': 'true' } })
+          return
+        }
+        const label = task.isToday
+          ? t('goals.tree.todayRemove', 'Take off today')
+          : t('goals.tree.todayAdd', 'Put on today')
+        const sun = this.renderIconButton(actions, {
+          cls: `goal-tree__today-button${task.isToday ? ' is-today' : ''}`,
+          icon: 'sun',
+          label,
+          onClick: () => void this.toggleToday(task),
+        })
+        sun.setAttr('aria-pressed', String(task.isToday))
+        sun.setAttr('title', label)
       },
-    })
-    setIcon(more, 'more-horizontal')
-    more.addEventListener('click', (event) => {
-      event.stopPropagation()
-      const rect = more.getBoundingClientRect()
-      this.taskMenu(task).showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, more.doc)
-    })
-    row.addEventListener('contextmenu', (event) => {
-      event.preventDefault()
-      this.taskMenu(task).showAtMouseEvent(event)
+      menu: () => this.taskMenu(task),
     })
   }
 
@@ -826,35 +733,24 @@ export class GoalTreeView extends ItemView {
       new Notice(t('goals.deleteTask.running', 'This task is running. Stop it in TaskChute before deleting it.'))
       return
     }
-    const effects = [
-      trashEffectText(this.app, t('goals.deleteTask.trash', 'The task note goes to the trash (you can restore it from there).')),
-    ]
-    if (this.taskStates?.get(task.path) === 'done') {
-      effects.push(t('goals.deleteTask.history', 'Its past execution records stay.'))
-    }
-    const confirmed = await showConfirmModal(this.app, {
-      title: t('goals.deleteTask.title', 'Delete "{name}"?', { name: task.name }),
-      message: effects.join('\n'),
-      confirmText: t('goals.delete.confirm', 'Delete'),
-      cancelText: t('common.cancel', 'Cancel'),
-      destructive: true,
+    await this.confirmAndTrash({
+      file,
+      name: task.name,
+      trashText: t('goals.deleteTask.trash', 'The task note goes to the trash (you can restore it from there).'),
+      effects:
+        this.taskStates?.get(task.path) === 'done'
+          ? [t('goals.deleteTask.history', 'Its past execution records stay.')]
+          : [],
+      done: t('goals.deleteTask.done', 'Deleted the task "{name}".', { name: task.name }),
+      failed: t('goals.deleteTask.failed', 'Could not delete the task.'),
     })
-    if (!confirmed) return
-    try {
-      await this.app.fileManager.trashFile(file)
-      new Notice(t('goals.deleteTask.done', 'Deleted the task "{name}".', { name: task.name }), 2000)
-    } catch (error) {
-      console.error('[GoalTree] Could not delete the task', error)
-      new Notice(t('goals.deleteTask.failed', 'Could not delete the task.'))
-    }
-    this.scheduleRefresh()
   }
 
   /** Tasks running now: in TaskChute today, or as an AI run. */
   private async runningTaskPaths(): Promise<Set<string>> {
     const paths = new Set<string>()
     try {
-      for (const record of await new RunningTasksService(this.plugin).loadForDate(localDateKey(new Date()))) {
+      for (const record of await new RunningTasksService(this.plugin).loadForDate(formatDate(new Date()))) {
         if (record.taskPath) paths.add(record.taskPath)
       }
     } catch (error) {
@@ -894,20 +790,97 @@ export class GoalTreeView extends ItemView {
     this.refresh()
   }
 
-  /** The "AI ▾" pill every row has. */
-  private renderAiButton(actions: HTMLElement, label: string): HTMLButtonElement {
+  /**
+   * A row's buttons: "AI ▾", one button of the row's own ("+" or "☀"), and
+   * "⋯". Right-click opens the same menu as "⋯".
+   */
+  private renderRowActions(
+    row: HTMLElement,
+    options: {
+      name: string
+      onAi: (button: HTMLElement) => void
+      middle: (actions: HTMLElement) => void
+      menu: () => Menu
+    },
+  ): void {
+    const actions = row.createDiv({ cls: 'goal-tree__actions' })
     const ai = actions.createEl('button', {
       cls: 'goal-tree__ai',
-      attr: { type: 'button', 'aria-label': label, 'aria-haspopup': 'menu' },
+      attr: {
+        type: 'button',
+        'aria-label': t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: options.name }),
+        'aria-haspopup': 'menu',
+      },
     })
     ai.createSpan({ text: t('goals.tree.aiShort', 'AI') })
     setIcon(ai.createSpan({ cls: 'goal-tree__caret' }), 'chevron-down')
-    return ai
+    ai.addEventListener('click', (event) => {
+      event.stopPropagation()
+      options.onAi(ai)
+    })
+    options.middle(actions)
+    const more = this.renderIconButton(actions, {
+      cls: 'goal-tree__more',
+      icon: 'more-horizontal',
+      label: t('goals.tree.moreButton', 'More for "{name}"', { name: options.name }),
+      onClick: () => {
+        const rect = more.getBoundingClientRect()
+        options.menu().showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, more.doc)
+      },
+    })
+    more.setAttr('aria-haspopup', 'menu')
+    row.addEventListener('contextmenu', (event) => {
+      event.preventDefault()
+      options.menu().showAtMouseEvent(event)
+    })
   }
 
-  /** An empty slot the size of an icon button, so the buttons line up down the tree. */
-  private renderSpacer(actions: HTMLElement): void {
-    actions.createSpan({ cls: 'goal-tree__slot', attr: { 'aria-hidden': 'true' } })
+  private renderIconButton(
+    parent: HTMLElement,
+    options: { cls: string; icon: string; label: string; onClick: () => void },
+  ): HTMLButtonElement {
+    const button = parent.createEl('button', {
+      cls: `clickable-icon ${options.cls}`,
+      attr: { type: 'button', 'aria-label': options.label },
+    })
+    setIcon(button, options.icon)
+    button.addEventListener('click', (event) => {
+      event.stopPropagation()
+      options.onClick()
+    })
+    return button
+  }
+
+  /**
+   * Asks, then runs `before` (unlinking what pointed at the note) and moves
+   * the note to the trash. The dialog's first line says where the note goes.
+   */
+  private async confirmAndTrash(options: {
+    file: TFile
+    name: string
+    trashText: string
+    effects: string[]
+    before?: () => Promise<void>
+    done: string
+    failed: string
+  }): Promise<void> {
+    const confirmed = await showConfirmModal(this.app, {
+      title: t('goals.delete.title', 'Delete "{name}"?', { name: options.name }),
+      message: [trashEffectText(this.app, options.trashText), ...options.effects].join('\n'),
+      confirmText: t('goals.delete.confirm', 'Delete'),
+      cancelText: t('common.cancel', 'Cancel'),
+      destructive: true,
+    })
+    if (!confirmed) return
+    try {
+      await options.before?.()
+      await this.app.fileManager.trashFile(options.file)
+      new Notice(options.done, 2000)
+    } catch (error) {
+      console.error('[GoalTree] Could not delete', options.file.path, error)
+      new Notice(options.failed)
+    }
+    this.scheduleRefresh()
   }
 
   /** Saves a drop: the goal's new parent and its place among its new siblings. */
@@ -972,11 +945,6 @@ function findProject(nodes: readonly GoalTreeNode[], path: string): TreeProjectN
     if (found) return found
   }
   return null
-}
-
-function localDateKey(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
 function findGoalNode(nodes: readonly GoalTreeNode[], path: string): GoalTreeNode | null {

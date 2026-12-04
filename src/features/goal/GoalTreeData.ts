@@ -1,6 +1,7 @@
 import type { App, TFile } from 'obsidian'
 import type { PathManagerLike } from '@/types'
 import { listFilesInFolder } from '@/utils/vaultFiles'
+import { formatDate } from '@/utils/date'
 import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
 import { resolveTaskProjectFile } from '@/features/project/instructions/ProjectInstructionsProvider'
 import { RoutineService } from '@/features/routine/services/RoutineService'
@@ -38,24 +39,18 @@ export function readGoalTreeInputs(
     order: goal.order,
   }))
 
-  const projectFolder = pathManager.getProjectFolderPath()
   const projects: TreeProjectInput[] = []
-  if (projectFolder) {
-    for (const file of listFilesInFolder(app, projectFolder, { markdownOnly: true })) {
-      const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
-      if (isProjectInstructionsFrontmatter(frontmatter)) continue
-      const goal = readLinkedGoal(app, file.path, frontmatter, goalFolder)
-      if (!goal) continue
-      projects.push({
-        path: file.path,
-        name: file.basename,
-        status: typeof frontmatter?.['status'] === 'string' ? frontmatter['status'] : 'todo',
-        goalPath: goal.path,
-      })
-    }
+  for (const { file, frontmatter, goal } of listProjectNotes(app, pathManager, goalFolder)) {
+    if (!goal) continue
+    projects.push({
+      path: file.path,
+      name: file.basename,
+      status: typeof frontmatter?.['status'] === 'string' ? frontmatter['status'] : 'todo',
+      goalPath: goal.path,
+    })
   }
 
-  const todayKey = dateKey(today)
+  const todayKey = formatDate(today)
   const tasks: TreeTaskInput[] = []
   for (const file of listFilesInFolder(app, pathManager.getTaskFolderPath(), { markdownOnly: true })) {
     const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
@@ -77,6 +72,23 @@ export function readGoalTreeInputs(
   return { goals, projects, tasks }
 }
 
+/** Every project note (not its AI instructions note), with the goal it links to. */
+export function listProjectNotes(
+  app: Pick<App, 'vault' | 'metadataCache'>,
+  pathManager: Pick<PathManagerLike, 'getProjectFolderPath'>,
+  goalFolder: string,
+): { file: TFile; frontmatter: Record<string, unknown> | undefined; goal: TFile | null }[] {
+  const projectFolder = pathManager.getProjectFolderPath()
+  if (!projectFolder) return []
+  const notes = []
+  for (const file of listFilesInFolder(app, projectFolder, { markdownOnly: true })) {
+    const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
+    if (isProjectInstructionsFrontmatter(frontmatter)) continue
+    notes.push({ file, frontmatter, goal: readLinkedGoal(app, file.path, frontmatter, goalFolder) })
+  }
+  return notes
+}
+
 /**
  * Whether the task is on the list for `key`: its date, or a routine due that
  * day. A one-off task without a date is on the day its note was made, as in
@@ -88,7 +100,7 @@ export function isScheduledFor(
   createdMillis?: number,
 ): boolean {
   const createdOn = () =>
-    typeof createdMillis === 'number' && Number.isFinite(createdMillis) && dateKey(new Date(createdMillis)) === key
+    typeof createdMillis === 'number' && Number.isFinite(createdMillis) && formatDate(new Date(createdMillis)) === key
   if (!frontmatter) return createdOn()
   if (frontmatter['isRoutine'] === true && frontmatter['routine_enabled'] === false) {
     return isDisabledRoutineShownOn(frontmatter, key)
@@ -128,11 +140,6 @@ function isDisabledRoutineShownOn(frontmatter: Record<string, unknown>, key: str
   } catch {
     return false
   }
-}
-
-function dateKey(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
 /**

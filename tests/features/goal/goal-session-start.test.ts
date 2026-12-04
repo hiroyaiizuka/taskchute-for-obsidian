@@ -1,5 +1,5 @@
 import { Notice, TFile } from 'obsidian'
-import { startGoalBrainstorm } from '@/features/goal/goalBrainstorm'
+import { startGoalSession } from '@/features/goal/goalSession'
 
 /**
  * Iizuka's report on 3.0.9-beta.9 (Mac, AI tasks on): "Create goal ▾ → Brainstorm
@@ -8,7 +8,7 @@ import { startGoalBrainstorm } from '@/features/goal/goalBrainstorm'
  * using the AI runtime the previous release built, which has no
  * startAgentSession. AI tasks were on; the runtime was just older.
  */
-describe('startGoalBrainstorm', () => {
+describe('startGoalSession', () => {
   const NoticeMock = Notice as unknown as jest.Mock
 
   function plugin(aiTaskManager: unknown) {
@@ -19,7 +19,7 @@ describe('startGoalBrainstorm', () => {
       pathManager: { getAiLogsPath: () => 'AI/Logs', getAiLogsMonthPath: () => 'AI/Logs/2026-12' },
       licenseManager: { isActive: () => true },
       aiTaskManager,
-    } as unknown as Parameters<typeof startGoalBrainstorm>[0]
+    } as unknown as Parameters<typeof startGoalSession>[0]
   }
 
   const goal = Object.assign(new TFile(), { path: 'Goals/講座を出す.md', basename: '講座を出す' })
@@ -30,7 +30,7 @@ describe('startGoalBrainstorm', () => {
   test('with AI tasks on but a runtime from before the update, it says to reload, not to turn AI tasks on', async () => {
     const olderRuntime = { isDisposed: () => false } // no startAgentSession
 
-    await expect(startGoalBrainstorm(plugin(olderRuntime), goal, headings)).resolves.toBeNull()
+    await expect(startGoalSession(plugin(olderRuntime), goal, headings)).resolves.toBeNull()
 
     expect(NoticeMock).toHaveBeenCalledTimes(1)
     const message = String(NoticeMock.mock.calls[0][0])
@@ -42,7 +42,7 @@ describe('startGoalBrainstorm', () => {
     const off = plugin({ startAgentSession: jest.fn() })
     off.settings.aiTaskEnabled = false
 
-    await expect(startGoalBrainstorm(off, goal, headings)).resolves.toBeNull()
+    await expect(startGoalSession(off, goal, headings)).resolves.toBeNull()
 
     expect(String(NoticeMock.mock.calls[0][0])).toMatch(/Turn on AI tasks/)
   })
