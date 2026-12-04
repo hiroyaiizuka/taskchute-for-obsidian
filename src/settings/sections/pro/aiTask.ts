@@ -7,8 +7,9 @@ import {
   isSkipPermissionsAllowedOnThisDevice,
   setSkipPermissionsAllowedOnThisDevice,
 } from "@/features/ai-task/services/AiSkipPermissionsConsent"
+import { normalizeAiTaskHost } from "@/features/ai-task/services/AiTaskFrontmatterReader"
 import { DEFAULT_SETTINGS } from "@/settings/defaults"
-import { clampedNumber } from "@/settings/controlHandlers"
+import { choice, clampedNumber } from "@/settings/controlHandlers"
 import {
   AiTaskToggleGuard,
   handleAiTaskEnabledToggle,
@@ -161,6 +162,21 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
               defaultValue: false,
             },
           },
+          {
+            name: t("settings.aiTask.defaultHostName", "Default AI"),
+            desc: t(
+              "settings.aiTask.defaultHostDesc",
+              "The AI a human task runs on when you start it with AI from the goal tree.",
+            ),
+            control: {
+              type: "dropdown",
+              key: "aiTaskDefaultHost",
+              defaultValue: "claude",
+              options: Object.fromEntries(
+                listAiAgents().map((agent) => [agent.id, t(`taskChuteView.${agent.label.key}`, agent.label.fallback)]),
+              ),
+            },
+          },
           ...paths.map((path) => cliPathRow(ctx, path)),
           {
             name: t("settings.aiTask.retentionName", "Run log retention (days)"),
@@ -211,6 +227,13 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
         write: (value, ctx) =>
           setSkipPermissionsAllowedOnThisDevice(ctx.app, Boolean(value)),
       },
+      aiTaskDefaultHost: choice({
+        read: (settings) => settings.aiTaskDefaultHost,
+        write: (settings, value) => {
+          settings.aiTaskDefaultHost = value
+        },
+        normalize: normalizeAiTaskHost,
+      }),
       aiTaskLogRetentionDays: clampedNumber({
         read: (settings) => settings.aiTaskLogRetentionDays,
         write: (settings, value) => {

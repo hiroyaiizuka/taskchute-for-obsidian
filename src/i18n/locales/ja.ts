@@ -105,6 +105,8 @@ export const ja = {
       pathBrowse: "参照",
       pathShimUnsupported:
         "Windowsの.cmd/.bat/.ps1 shimは手動CLIパスに使用できません。空欄で自動検出するか、実体の実行ファイル／パッケージentrypointを指定してください。",
+      defaultHostName: "既定の AI",
+      defaultHostDesc: "ゴールの画面で人のタスクを AI で始めたときに、そのタスクを動かす AI です。",
       retentionName: "実行ログの保持期間（日）",
       retentionDesc: "この日数より古い実行ログノートは自動的に削除されます。",
       skipPermissionsName: "このパソコンで権限スキップを使う",
@@ -1188,6 +1190,11 @@ export const ja = {
       note: "ノート：{value}",
       progress: "終わったら、最後の報告の終わりに、この作業で「{name}」の達成ラインにどこまで近づいたかを書いてください。",
     },
+    // ゴールの木のタスクの「AI ▾ → 壁打ちする」で、AI への依頼文の頭に付けるもの。
+    taskBrainstorm: {
+      heading: "進め方",
+      instruction: "すぐに作業を始めないでください。まず、このタスクの目的と進め方を相手と相談し、両方に合意してから作業に入ってください。",
+    },
     // ゴールの木のプロジェクトの「AI ▾ → 進める」（AI がタスクに分ける）。
     projectAdvance: {
       menu: "AI と進める",
@@ -1219,9 +1226,6 @@ export const ja = {
       todayAdd: "今日に入れる",
       todayRemove: "今日から外す",
       todayFailed: "タスクの日付を変えられませんでした。",
-      taskAdvance: "AI で進める",
-      taskNotAi: "AI で進められるのは AI タスクだけです。先にタスクの ⚙ メニューから AI タスクに変えてください。",
-      taskNotAiShort: "AI タスクだけです。⚙ メニューから種類を変えてください",
       taskStartFailed: "タスクを始められませんでした。TaskChute を開いて始めてください。",
       title: "ゴール",
       disabled: "ゴールを見るには、設定でゴール機能をオンにしてください。",

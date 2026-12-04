@@ -709,6 +709,8 @@ export class AiTaskManager {
    * spawns, so the stop is never silently lost.
    */
   private readonly stopRequestedDuringStart = new Set<string>()
+  /** Task paths whose next start talks the task through first (requestBrainstormStart). */
+  private readonly brainstormStarts = new Set<string>()
   /** Cross-view lock for orphaned TaskChute timer repair. */
   private readonly orphanedTaskStateReconciliationClaims = new Set<string>()
   /** Prevent a fresh process start from racing an orphan repair write. */
@@ -850,6 +852,18 @@ export class AiTaskManager {
       options?.mode,
       options?.allowSkipPermissions === true,
     )
+  }
+
+  /**
+   * Runs of this task prepared until the returned function is called open
+   * with the brainstorm request (buildBrainstormBlock). The caller calls it
+   * once its start has settled, whether or not the task started.
+   */
+  requestBrainstormStart(taskPath: string): () => void {
+    this.brainstormStarts.add(taskPath)
+    return () => {
+      this.brainstormStarts.delete(taskPath)
+    }
   }
 
   /**
@@ -1006,6 +1020,7 @@ export class AiTaskManager {
             }
           : null,
       ),
+      brainstorm: this.brainstormStarts.has(taskPath),
     })
     const promptContext =
       context.chars > 0
