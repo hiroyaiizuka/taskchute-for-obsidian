@@ -175,6 +175,40 @@ describe('task changes', () => {
   })
 })
 
+describe('task changes: edge cases', () => {
+  test('two tasks renamed to the same new name are refused before anything is saved', () => {
+    const v = vault({ 'Tasks/台本.md': {}, 'Tasks/告知.md': {} })
+    expect(() =>
+      planTaskRenames(v.app, [
+        { path: 'Tasks/台本.md', name: '同じ名前' },
+        { path: 'Tasks/告知.md', name: '同じ名前' },
+      ]),
+    ).toThrow()
+    expect(v.app.fileManager.renameFile).not.toHaveBeenCalled()
+  })
+
+  test('a name equal to the note name still changes a different title', async () => {
+    const v = vault({ 'Tasks/Script.md': { title: 'Draft script' } })
+    const plans = planTaskRenames(v.app, [{ path: 'Tasks/Script.md', name: 'Script' }])
+    expect(plans.map((plan) => plan.target)).toEqual([null])
+    await saveTaskChanges(v.app, plans, [])
+    expect(v.app.fileManager.renameFile).not.toHaveBeenCalled()
+    expect(v.fm('Tasks/Script.md')).toEqual({ title: 'Script' })
+  })
+
+  test('a removed subtask leaves a parent that stays, and keeps one removed with it', async () => {
+    const v = vault({
+      'Tasks/親.md': { project: '[[講座]]' },
+      'Tasks/子.md': { project: '[[講座]]', parent_task: '[[親]]' },
+      'Tasks/孫.md': { project: '[[講座]]', parent_task: '[[子]]' },
+    })
+    await saveTaskChanges(v.app, [], ['Tasks/子.md', 'Tasks/孫.md'])
+    expect(v.fm('Tasks/子.md')).toEqual({})
+    expect(v.fm('Tasks/孫.md')).toEqual({ parent_task: '[[子]]' })
+    expect(v.fm('Tasks/親.md')).toEqual({ project: '[[講座]]' })
+  })
+})
+
 describe('openProjectInstructionsEditor', () => {
   afterEach(() => {
     document.body.innerHTML = ''

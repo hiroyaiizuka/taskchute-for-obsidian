@@ -9,7 +9,8 @@ import { projectGoalFieldOptions, saveProjectGoal } from './projectGoalField'
 import { ProjectRenameError, planProjectRename, renameProject } from './renameProject'
 import { applyProjectLink } from '../projectLink'
 import { isAiTaskLicensed } from '@/features/ai-task/availability'
-import { readProjectTasks } from '@/features/goal/GoalTreeData'
+import { readParentTaskPath, readProjectTasks } from '@/features/goal/GoalTreeData'
+import { PARENT_TASK_KEY } from '@/features/goal/GoalConfig'
 
 type EditorPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings'> & {
   licenseManager?: { isActive: () => boolean }
@@ -111,13 +112,13 @@ export async function openProjectInstructionsEditor(
         new Notice(t('projectInstructions.saveFailed', 'Could not save the AI instructions.'))
         throw error
       }
+      // A failure here still closes the dialog: its rows would name paths a rename already moved.
+      let tasksFailed = false
       try {
         await saveTaskChanges(app, taskRenames, removedTaskPaths)
       } catch (error) {
         console.error('[ProjectInstructions] Failed to change the tasks', error)
-        new Notice(t('projectInstructions.tasksFailed', 'Saved the project, but could not change all of its tasks.'))
-        options.onSaved?.()
-        throw error
+        tasksFailed = true
       }
       // Renamed last, then the AI room is given the new name too.
       if (target) {
@@ -131,26 +132,45 @@ export async function openProjectInstructionsEditor(
           throw error
         }
       }
-      new Notice(t('projectInstructions.saved', 'Saved.'), 1500)
+      if (tasksFailed) {
+        new Notice(t('projectInstructions.tasksFailed', 'Saved the project, but could not change all of its tasks.'))
+      } else {
+        new Notice(t('projectInstructions.saved', 'Saved.'), 1500)
+      }
       options.onSaved?.()
     },
   }).openWithFocus()
+}
+
+/** A task's rename: a new note path, or null when only its `title` changes. */
+export interface TaskRenamePlan {
+  file: TFile
+  target: string | null
 }
 
 /**
  * Where each renamed task's note goes. A task is renamed like a project
  * note (no prefix): the note itself, and its `title` when it has one, so
  * TaskChute follows it as it does any rename. Throws, after saying which,
- * when a name is empty or taken, before anything is saved.
+ * when a name is empty or taken (by a note, or by another rename here),
+ * before anything is saved.
  */
-export function planTaskRenames(app: App, renamed: readonly { path: string; name: string }[]): { file: TFile; target: string }[] {
-  const plans: { file: TFile; target: string }[] = []
+export function planTaskRenames(app: App, renamed: readonly { path: string; name: string }[]): TaskRenamePlan[] {
+  const plans: TaskRenamePlan[] = []
+  const targets = new Set<string>()
   for (const { path, name } of renamed) {
     const file = app.vault.getAbstractFileByPath(path)
     if (!(file instanceof TFile)) continue
     try {
       const target = planProjectRename(app, '', file, name)
-      if (target) plans.push({ file, target })
+      if (target) {
+        if (targets.has(target.toLowerCase())) throw new ProjectRenameError('taken')
+        targets.add(target.toLowerCase())
+        plans.push({ file, target })
+      } else if (typeof app.metadataCache.getFileCache(file)?.frontmatter?.title === 'string') {
+        // The note keeps its name; the title shown in place of it follows.
+        plans.push({ file, target: null })
+      }
     } catch (error) {
       if (error instanceof ProjectRenameError) {
         new Notice(
@@ -165,18 +185,35 @@ export function planTaskRenames(app: App, renamed: readonly { path: string; name
   return plans
 }
 
-/** Takes tasks out of the project (their notes stay), then renames the others. */
+/**
+ * Takes tasks out of the project (their notes stay), then renames the others.
+ * A removed task whose parent task stays loses that parent too, or the tree
+ * would still show it under a task of the project.
+ */
 export async function saveTaskChanges(
   app: App,
-  renames: readonly { file: TFile; target: string }[],
+  renames: readonly TaskRenamePlan[],
   removedPaths: readonly string[],
 ): Promise<void> {
+  const removed = new Set(removedPaths)
   for (const path of removedPaths) {
     const file = app.vault.getAbstractFileByPath(path)
     if (!(file instanceof TFile)) continue
-    await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
-      applyProjectLink(frontmatter, null),
-    )
+    const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
+    const parent = readParentTaskPath(app, path, frontmatter)
+    const keepsParent = parent !== null && removed.has(parent)
+    await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+      applyProjectLink(fm, null)
+      if (!keepsParent) delete fm[PARENT_TASK_KEY]
+    })
   }
-  for (const { file, target } of renames) await renameProject(app, file, target)
+  for (const { file, target } of renames) {
+    if (target) {
+      await renameProject(app, file, target)
+    } else {
+      await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+        fm.title = file.basename
+      })
+    }
+  }
 }
