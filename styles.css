@@ -10265,6 +10265,13 @@ body:not(.is-mobile) .goal-tree__row:not(:hover):not(:focus-within) > .goal-tree
   height: 22px;
 }
 
+.goal-tree__count {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
 .goal-tree__add-child {
   width: 22px;
   height: 22px;

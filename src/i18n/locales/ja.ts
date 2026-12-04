@@ -1224,6 +1224,7 @@ export const ja = {
       },
     },
     tree: {
+      taskCount: "タスク {count}",
       title: "ゴール",
       disabled: "ゴールを見るには、設定でゴール機能をオンにしてください。",
       empty: "ゴールはまだありません。",

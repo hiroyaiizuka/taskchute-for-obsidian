@@ -6,11 +6,17 @@ import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
 import { readGoalTreeInputs } from '../GoalTreeData'
 import { canDropGoal, planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
-import { buildGoalTree, formatDue, type GoalTreeNode, type TreeProjectInput, type TreeTaskInput } from '../GoalTreeModel'
+import {
+  buildGoalTree,
+  formatDue,
+  type GoalTreeNode,
+  type TreeProjectNode,
+  type TreeTaskInput,
+} from '../GoalTreeModel'
 
 type TreeEntry =
   | { kind: 'goal'; node: GoalTreeNode }
-  | { kind: 'project'; project: TreeProjectInput; goalPath: string }
+  | { kind: 'project'; project: TreeProjectNode; goalPath: string }
   | { kind: 'task'; task: TreeTaskInput }
 import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
 import {
@@ -180,16 +186,15 @@ export class GoalTreeView extends ItemView {
   }
 
   /** "Advance" on a project: the AI splits it into tasks, which show up under it. */
-  private startProjectSession(project: TreeProjectInput, goalPath: string): void {
+  private startProjectSession(project: TreeProjectNode, goalPath: string): void {
     if (offerProForBrainstorm(this.plugin)) return
     const file = this.app.vault.getAbstractFileByPath(project.path)
     if (!(file instanceof TFile)) return
     const goal = this.app.vault.getAbstractFileByPath(goalPath)
+    this.expanded.add(`project:${project.path}`)
     void startProjectAdvance(this.plugin, file, {
       goal: goal instanceof TFile ? goal : null,
-      existingTasks: (findGoalNode(this.tree, goalPath)?.tasks ?? [])
-        .filter((task) => task.projectPath === project.path)
-        .map((task) => task.name),
+      existingTasks: project.tasks.map((task) => task.name),
     })
   }
 
@@ -283,9 +288,9 @@ export class GoalTreeView extends ItemView {
         ...node.projects.map((project) => ({
           id: `project:${project.path}`,
           data: { kind: 'project' as const, project, goalPath: node.goal.path },
-          children: [],
+          children: project.tasks.map((task) => taskNode(task)),
         })),
-        ...node.tasks.map((task) => ({ id: `task:${task.path}`, data: { kind: 'task' as const, task }, children: [] })),
+        ...node.tasks.map((task) => taskNode(task)),
       ],
     }
   }
@@ -397,7 +402,9 @@ export class GoalTreeView extends ItemView {
     const children = node?.children ?? []
     const projects = node?.projects ?? []
     // Tasks that get the goal from their project lose it with the project's link.
-    const tasks = (node?.tasks ?? []).filter((task) => task.goalSource !== 'project')
+    const tasks = [...(node?.tasks ?? []), ...projects.flatMap((project) => project.tasks)].filter(
+      (task) => task.goalSource !== 'project',
+    )
     const effects = [
       t('goals.delete.trash', 'The goal note goes to the trash (you can restore it from there).'),
     ]
@@ -446,9 +453,19 @@ export class GoalTreeView extends ItemView {
     this.scheduleRefresh()
   }
 
-  private renderProjectRow(row: HTMLElement, project: TreeProjectInput, goalPath: string): void {
+  private renderProjectRow(row: HTMLElement, project: TreeProjectNode, goalPath: string): void {
     this.renderLink(row, `📁 ${project.name}`, project.path, 'goal-tree__name')
-    row.createSpan({ cls: 'goal-tree__status', text: projectStatusLabel(project.status) })
+    // Closed, a project shows how many tasks it has; opened, it lists them.
+    if (project.tasks.length > 0 && !this.expanded.has(`project:${project.path}`)) {
+      row.createSpan({
+        cls: 'goal-tree__count',
+        text: t('goals.tree.taskCount', 'Tasks {count}', { count: String(project.tasks.length) }),
+      })
+    }
+    row.createSpan({
+      cls: `goal-tree__status is-${projectStatusKey(project.status)}`,
+      text: goalStatusLabel(projectStatusKey(project.status)),
+    })
     const actions = row.createDiv({ cls: 'goal-tree__actions' })
     const ai = this.renderAiButton(actions, t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: project.name }))
     ai.addEventListener('click', (event) => {
@@ -468,7 +485,7 @@ export class GoalTreeView extends ItemView {
   private renderTaskRow(row: HTMLElement, task: TreeTaskInput): void {
     this.renderLink(row, `📝 ${task.name}`, task.path, 'goal-tree__name')
     if (task.isToday) row.createSpan({ cls: 'goal-tree__today', text: t('goals.tree.today', 'Today') })
-    if (task.goalSource === 'project') {
+    if (task.goalSource === 'project' && !task.projectPath) {
       row.createSpan({
         cls: 'goal-tree__inherited',
         text: t('goals.tree.viaProject', 'Via project'),
@@ -544,6 +561,10 @@ export class GoalTreeView extends ItemView {
   }
 }
 
+function taskNode(task: TreeTaskInput): TreeViewNode<TreeEntry> {
+  return { id: `task:${task.path}`, data: { kind: 'task', task }, children: [] }
+}
+
 function findGoalNode(nodes: readonly GoalTreeNode[], path: string): GoalTreeNode | null {
   for (const node of nodes) {
     if (node.goal.path === path) return node
@@ -553,9 +574,9 @@ function findGoalNode(nodes: readonly GoalTreeNode[], path: string): GoalTreeNod
   return null
 }
 
-function projectStatusLabel(status: string): string {
+function projectStatusKey(status: string): 'todo' | 'in-progress' | 'done' {
   const normalized = status.trim().toLowerCase().replace(/[\s_]+/g, '-')
-  if (normalized === 'done' || normalized === 'completed') return goalStatusLabel('done')
-  if (normalized === 'in-progress') return goalStatusLabel('in-progress')
-  return goalStatusLabel('todo')
+  if (normalized === 'done' || normalized === 'completed') return 'done'
+  if (normalized === 'in-progress') return 'in-progress'
+  return 'todo'
 }

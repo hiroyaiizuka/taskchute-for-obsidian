@@ -112,10 +112,14 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   const projectRow = students.locator(".goal-tree__row--project")
   await expect(projectRow).toContainText("Course site")
   await expect(projectRow).toContainText("In progress")
+  // A project is closed at first, with how many tasks it has; opened, it lists them.
+  await expect(projectRow.locator(".goal-tree__count")).toHaveText("Tasks 1")
+  await expect(students.locator(".goal-tree__row--task")).toHaveCount(0)
+  await projectRow.locator(".goal-tree__toggle").click()
+  await expect(projectRow.locator(".goal-tree__count")).toHaveCount(0)
   const task = students.locator(".goal-tree__row--task")
   await expect(task).toContainText("Sign-up form")
   await expect(task).toContainText("Today")
-  await expect(task).toContainText("Via project")
 
   // The project's "AI ▾": Advance.
   await projectRow.hover()

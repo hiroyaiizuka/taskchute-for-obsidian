@@ -36,10 +36,16 @@ export interface TreeTaskInput {
   projectPath?: string | null
 }
 
+/** A project under its goal, with the tasks linked to it (shown when it is opened). */
+export interface TreeProjectNode extends TreeProjectInput {
+  tasks: TreeTaskInput[]
+}
+
 export interface GoalTreeNode {
   goal: TreeGoalInput
   children: GoalTreeNode[]
-  projects: TreeProjectInput[]
+  projects: TreeProjectNode[]
+  /** Tasks on the goal itself: linked to it directly, and not to one of its projects. */
   tasks: TreeTaskInput[]
 }
 
@@ -53,10 +59,16 @@ export function buildGoalTree(input: {
     nodes.set(goal.path, { goal, children: [], projects: [], tasks: [] })
   }
   for (const project of input.projects) {
-    if (project.goalPath) nodes.get(project.goalPath)?.projects.push(project)
+    if (project.goalPath) nodes.get(project.goalPath)?.projects.push({ ...project, tasks: [] })
   }
   for (const task of input.tasks) {
-    if (task.goalPath) nodes.get(task.goalPath)?.tasks.push(task)
+    if (!task.goalPath) continue
+    const node = nodes.get(task.goalPath)
+    if (!node) continue
+    // Under its project when that project sits under the same goal.
+    const project = task.projectPath ? node.projects.find((p) => p.path === task.projectPath) : undefined
+    if (project) project.tasks.push(task)
+    else node.tasks.push(task)
   }
 
   // A parent that is missing, or that would close a loop, makes a goal a root.
@@ -72,10 +84,13 @@ export function buildGoalTree(input: {
 
   const byOrder = (a: GoalTreeNode, b: GoalTreeNode) =>
     compareGoals({ name: a.goal.name, order: a.goal.order ?? null }, { name: b.goal.name, order: b.goal.order ?? null })
+  const byTask = (a: TreeTaskInput, b: TreeTaskInput) =>
+    Number(b.isToday) - Number(a.isToday) || a.name.localeCompare(b.name, 'ja')
   const sort = (node: GoalTreeNode): void => {
     node.children.sort(byOrder)
     node.projects.sort((a, b) => a.name.localeCompare(b.name, 'ja'))
-    node.tasks.sort((a, b) => Number(b.isToday) - Number(a.isToday) || a.name.localeCompare(b.name, 'ja'))
+    node.projects.forEach((project) => project.tasks.sort(byTask))
+    node.tasks.sort(byTask)
     node.children.forEach(sort)
   }
   roots.sort(byOrder)

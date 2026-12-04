@@ -36,6 +36,24 @@ describe('buildGoalTree', () => {
     expect(students.children[0].tasks.map((task) => task.name)).toEqual(['Ad'])
   })
 
+  test("a task with its project under the same goal sits under that project, today's first", () => {
+    const tree = buildGoalTree({
+      goals: [goal('Goals/G.md'), goal('Goals/H.md')],
+      projects: [{ path: 'P/Site.md', name: 'Site', status: 'todo', goalPath: 'Goals/G.md' }],
+      tasks: [
+        { path: 'a', name: 'A', goalPath: 'Goals/G.md', goalSource: 'project', isToday: false, projectPath: 'P/Site.md' },
+        { path: 'b', name: 'B', goalPath: 'Goals/G.md', goalSource: 'task', isToday: true, projectPath: 'P/Site.md' },
+        { path: 'c', name: 'C', goalPath: 'Goals/G.md', goalSource: 'task', isToday: false },
+        // Its own goal is another one: it stays there, not under the project.
+        { path: 'd', name: 'D', goalPath: 'Goals/H.md', goalSource: 'task', isToday: false, projectPath: 'P/Site.md' },
+      ],
+    })
+    const [g, h] = tree
+    expect(g.projects[0].tasks.map((task) => task.name)).toEqual(['B', 'A'])
+    expect(g.tasks.map((task) => task.name)).toEqual(['C'])
+    expect(h.tasks.map((task) => task.name)).toEqual(['D'])
+  })
+
   test("today's tasks come first under a goal", () => {
     const tree = buildGoalTree({
       goals: [goal('Goals/G.md')],

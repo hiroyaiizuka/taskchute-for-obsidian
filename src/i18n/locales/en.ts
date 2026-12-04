@@ -1228,6 +1228,7 @@ export const en = {
       },
     },
     tree: {
+      taskCount: "Tasks {count}",
       title: "Goals",
       disabled: "Turn on the goal feature in the settings to see your goals.",
       empty: "No goals yet.",
