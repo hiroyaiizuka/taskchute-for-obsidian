@@ -2,6 +2,7 @@ import { ItemView, Menu, Notice, Platform, TFile, setIcon, type WorkspaceLeaf } 
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
+import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
 import { readGoalTreeInputs } from '../GoalTreeData'
 import { canDropGoal, planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
@@ -168,37 +169,6 @@ export class GoalTreeView extends ItemView {
     menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, button.doc)
   }
 
-  /** "Create goal ▾" and each row's +: by yourself, or by brainstorming with AI. */
-  private showCreateMenu(button: HTMLElement, parentPath?: string): void {
-    // A new child opens its parent, so it is seen right away.
-    const onCreated = () => {
-      if (parentPath) this.expanded.add(parentPath)
-      this.scheduleRefresh()
-    }
-    const menu = new Menu()
-    menu.addItem((item) =>
-      item
-        .setTitle(t('goals.tree.createSelf', 'Create it yourself'))
-        .setIcon('pencil')
-        .onClick(() => (parentPath ? this.createChildGoal(parentPath) : openCreateGoal(this.plugin, onCreated))),
-    )
-    const reason = brainstormUnavailableReason(this.plugin)
-    menu.addItem((item) => {
-      item
-        .setTitle(
-          reason
-            ? `${t('goals.tree.createWithAi', 'Brainstorm it with AI')} — ${reason}`
-            : t('goals.tree.createWithAi', 'Brainstorm it with AI'),
-        )
-        .setIcon('bot')
-        .setDisabled(reason !== null)
-        .onClick(() => openCreateGoal(this.plugin, onCreated, { parentPath, withAi: true }))
-    })
-    const rect = button.getBoundingClientRect()
-    // Right edges lined up: the buttons sit at the right of their rows.
-    menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, button.doc)
-  }
-
   refresh(): void {
     const root = this.treeEl ?? this.contentEl
     const settings = this.plugin.settings
@@ -267,16 +237,15 @@ export class GoalTreeView extends ItemView {
     const header = root.createDiv({ cls: 'goal-tree-view__header' })
     header.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Goals') })
     if (!canCreate) return
-    // "Create goal ▾": by yourself, or by brainstorming with AI (LEV-433).
+    // Plan C: one plain "Create goal" (people make goals; AI helps them grow).
     const button = header.createEl('button', {
       cls: 'mod-cta goal-tree-view__create',
-      attr: { type: 'button', 'aria-haspopup': 'menu' },
+      attr: { type: 'button' },
+      text: t('goals.tree.create', 'Create goal'),
     })
-    button.createSpan({ text: t('goals.tree.create', 'Create goal') })
-    setIcon(button.createSpan({ cls: 'goal-tree-view__create-caret' }), 'chevron-down')
     button.addEventListener('click', (event) => {
       event.preventDefault()
-      this.showCreateMenu(button)
+      openCreateGoal(this.plugin, () => this.scheduleRefresh())
     })
   }
 
@@ -320,64 +289,147 @@ export class GoalTreeView extends ItemView {
       due.setText(t('goals.tree.due', 'Due {date}', { date: formatDue(goal.due, new Date()) }))
       due.setAttr('title', goal.due)
     }
+    // Plan C: "AI ▾", "+" and "⋯ ▾", one job each, shown on the row under the
+    // mouse. Right-click gives the same as ⋯; the name opens the note.
     row.addEventListener('contextmenu', (event) => {
       event.preventDefault()
-      const menu = new Menu()
-      menu.addItem((menuItem) =>
-        menuItem
-          .setTitle(t('goals.edit.menu', 'Edit goal'))
-          .setIcon('pencil')
-          .onClick(() => this.editGoal(goal.path)),
-      )
-      menu.addItem((menuItem) =>
-        menuItem
-          .setTitle(t('goals.tree.addChildMenu', 'Create a goal under this one'))
-          .setIcon('plus')
-          .onClick(() => this.createChildGoal(goal.path)),
-      )
-      menu.showAtMouseEvent(event)
+      this.goalMenu(goal.path).showAtMouseEvent(event)
     })
-    // 🤖 on the row, not the right-click menu: working on a goal with AI is
-    // seen, not hidden. It opens "Advance with AI" above "Brainstorm with AI".
-    const ai = row.createEl('button', {
-      cls: 'clickable-icon goal-tree__ai',
+    const actions = row.createDiv({ cls: 'goal-tree__actions' })
+    const ai = actions.createEl('button', {
+      cls: 'goal-tree__ai',
       attr: {
         type: 'button',
         'aria-label': t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: goal.name }),
         'aria-haspopup': 'menu',
       },
     })
-    setIcon(ai, 'bot')
+    ai.createSpan({ text: t('goals.tree.aiShort', 'AI') })
+    setIcon(ai.createSpan({ cls: 'goal-tree__caret' }), 'chevron-down')
     ai.addEventListener('click', (event) => {
       event.stopPropagation()
       this.showAiMenu(ai, goal.path)
     })
-    const addChild = row.createEl('button', {
+    const addChild = actions.createEl('button', {
       cls: 'clickable-icon goal-tree__add-child',
       attr: {
         type: 'button',
         'aria-label': t('goals.tree.addChild', 'Create a goal under "{name}"', { name: goal.name }),
-        'aria-haspopup': 'menu',
       },
     })
     setIcon(addChild, 'plus')
     addChild.addEventListener('click', (event) => {
       event.stopPropagation()
-      this.showCreateMenu(addChild, goal.path)
+      this.createChildGoal(goal.path)
     })
-    const edit = row.createEl('button', {
-      cls: 'clickable-icon goal-tree__edit',
+    const more = actions.createEl('button', {
+      cls: 'clickable-icon goal-tree__more',
       attr: {
         type: 'button',
-        'aria-label': t('goals.edit.button', 'Edit parent, status and due date'),
+        'aria-label': t('goals.tree.moreButton', 'More for "{name}"', { name: goal.name }),
+        'aria-haspopup': 'menu',
       },
     })
-    setIcon(edit, 'pencil')
-    edit.addEventListener('click', (event) => {
+    setIcon(more.createSpan(), 'more-horizontal')
+    setIcon(more.createSpan({ cls: 'goal-tree__caret' }), 'chevron-down')
+    more.addEventListener('click', (event) => {
       event.stopPropagation()
-      this.editGoal(goal.path)
+      const rect = more.getBoundingClientRect()
+      this.goalMenu(goal.path).showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, more.doc)
     })
+  }
 
+  /** ⋯ and right-click: see the details, edit, delete. */
+  private goalMenu(path: string): Menu {
+    const menu = new Menu()
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.tree.details', 'See details'))
+        .setIcon('file-text')
+        .onClick(() => this.openNote(path)),
+    )
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.tree.edit', 'Edit'))
+        .setIcon('pencil')
+        .onClick(() => this.editGoal(path)),
+    )
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.tree.delete', 'Delete'))
+        .setIcon('trash-2')
+        .setWarning(true)
+        .onClick(() => void this.deleteGoal(path)),
+    )
+    return menu
+  }
+
+  private openNote(path: string): void {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (file instanceof TFile) void this.app.workspace.getLeaf('tab').openFile(file)
+  }
+
+  /**
+   * Deletes a goal after asking, with what it touches counted in the dialog
+   * (plan C): its child goals move up to its parent, the projects and tasks
+   * linked to it stay but lose the link, and its note goes to the trash (the
+   * vault's own trash setting), so it can be brought back.
+   */
+  private async deleteGoal(path: string): Promise<void> {
+    const folder = getGoalFolderPath(this.plugin.settings)
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (!folder || !(file instanceof TFile)) return
+    const node = findGoalNode(this.tree, path)
+    const children = node?.children ?? []
+    const projects = node?.projects ?? []
+    // Tasks that get the goal from their project lose it with the project's link.
+    const tasks = (node?.tasks ?? []).filter((task) => task.goalSource !== 'project')
+    const effects = [
+      t('goals.delete.trash', 'The goal note goes to the trash (you can restore it from there).'),
+    ]
+    if (children.length > 0) {
+      effects.push(
+        t('goals.delete.children', 'Child goals move up one level: {count}', { count: String(children.length) }),
+      )
+    }
+    if (projects.length + tasks.length > 0) {
+      effects.push(
+        t('goals.delete.links', 'Linked projects and tasks stay, only the link is removed: {projects} projects, {tasks} tasks', {
+          projects: String(projects.length),
+          tasks: String(tasks.length),
+        }),
+      )
+    }
+    const confirmed = await showConfirmModal(this.app, {
+      title: t('goals.delete.title', 'Delete "{name}"?', { name: file.basename }),
+      message: effects.join('\n'),
+      confirmText: t('goals.delete.confirm', 'Delete'),
+      cancelText: t('common.cancel', 'Cancel'),
+      destructive: true,
+    })
+    if (!confirmed) return
+    const repository = new GoalRepository(this.app, folder)
+    const fileAt = (notePath: string) => {
+      const note = this.app.vault.getAbstractFileByPath(notePath)
+      return note instanceof TFile ? note : null
+    }
+    try {
+      const parent = repository.read(file).parent
+      for (const child of children) {
+        const childFile = fileAt(child.goal.path)
+        if (childFile) await repository.setParent(childFile, parent)
+      }
+      for (const linked of [...projects, ...tasks]) {
+        const linkedFile = fileAt(linked.path)
+        if (linkedFile) await setNoteGoal(this.app, linkedFile, null)
+      }
+      await this.app.fileManager.trashFile(file)
+      new Notice(t('goals.delete.done', 'Deleted the goal "{name}".', { name: file.basename }), 2000)
+    } catch (error) {
+      console.error('[GoalTree] Could not delete the goal', error)
+      new Notice(t('goals.delete.failed', 'Could not delete the goal.'))
+    }
+    this.scheduleRefresh()
   }
 
   private renderProjectRow(row: HTMLElement, project: GoalTreeNode['projects'][number]): void {
@@ -446,6 +498,15 @@ export class GoalTreeView extends ItemView {
       if (file instanceof TFile) void this.app.workspace.getLeaf('tab').openFile(file)
     })
   }
+}
+
+function findGoalNode(nodes: readonly GoalTreeNode[], path: string): GoalTreeNode | null {
+  for (const node of nodes) {
+    if (node.goal.path === path) return node
+    const found = findGoalNode(node.children, path)
+    if (found) return found
+  }
+  return null
 }
 
 function projectStatusLabel(status: string): string {

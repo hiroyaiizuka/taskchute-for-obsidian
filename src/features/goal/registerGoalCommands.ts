@@ -5,7 +5,6 @@ import { showLeaf } from '@/utils/showLeaf'
 import { getGoalFolderPath, isGoalFeatureEnabled } from './GoalConfig'
 import { GoalRepository } from './GoalRepository'
 import { GoalFormModal } from './ui/GoalFormModal'
-import { brainstormUnavailableReason, offerProForBrainstorm, startGoalBrainstorm } from './goalBrainstorm'
 
 type GoalHost = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
   licenseManager?: { isActive: () => boolean }
@@ -25,15 +24,6 @@ export function registerGoalCommands(plugin: GoalPlugin): void {
     checkCallback: (checking) => {
       if (!isGoalFeatureEnabled(plugin.settings)) return false
       if (!checking) openCreateGoal(plugin)
-      return true
-    },
-  })
-  plugin.addCommand({
-    id: 'create-goal-with-ai',
-    name: t('commands.createGoalWithAi', 'Create goal by brainstorming with AI'),
-    checkCallback: (checking) => {
-      if (!isGoalFeatureEnabled(plugin.settings)) return false
-      if (!checking) openCreateGoal(plugin, undefined, { withAi: true })
       return true
     },
   })
@@ -73,22 +63,13 @@ export async function openGoalTree(plugin: Pick<TaskChutePluginLike, 'app'>): Pr
 
 /**
  * "Create goal". `parentPath` starts the dialog with that parent chosen: the
- * goal tree's "＋" on a row creates a goal right under it. `withAi` then
- * starts refining the new goal with AI in the goal tree (LEV-433) instead of opening it.
+ * goal tree's "＋" on a row creates a goal right under it.
  */
 export function openCreateGoal(
   plugin: GoalHost,
   onCreated?: (file: TFile) => void,
-  options: { parentPath?: string; withAi?: boolean } = {},
+  options: { parentPath?: string } = {},
 ): void {
-  if (options.withAi) {
-    if (offerProForBrainstorm(plugin)) return
-    const reason = brainstormUnavailableReason(plugin)
-    if (reason) {
-      new Notice(reason)
-      return
-    }
-  }
   const folder = getGoalFolderPath(plugin.settings)
   if (!folder) {
     new Notice(
@@ -113,10 +94,7 @@ export function openCreateGoal(
           headings: goalTemplateHeadings(),
         })
         new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: file.basename }), 2000)
-        if (options.withAi) {
-          onCreated?.(file)
-          void startGoalBrainstorm(plugin, file, goalTemplateHeadings())
-        } else if (onCreated) {
+        if (onCreated) {
           onCreated(file)
         } else {
           await plugin.app.workspace.getLeaf(false).openFile(file)

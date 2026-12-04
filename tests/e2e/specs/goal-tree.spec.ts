@@ -128,7 +128,7 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
 })
 
 // Basic operations are on screen; the palette's "Change parent goal" is a shortcut.
-test("a goal row's pencil and menu edit its parent, status and due date", async ({ obsidian }) => {
+test("a goal row's ⋯ and right-click edit its parent, status and due date", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   await setGoals(page, true)
   await createNotes(page, {
@@ -142,8 +142,12 @@ test("a goal row's pencil and menu edit its parent, status and due date", async 
   const item = (name: string) => tree.locator(`.goal-tree__item[data-goal-path="Goals/${name}.md"]`).first()
   const read = (name: string) => fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")
 
-  // The pencil: parent, status and due date in one dialog.
-  await item("Write ads").locator(":scope > .goal-tree__row .goal-tree__edit").click()
+  // Plan C: "⋯ ▾" holds See details, Edit and Delete; Edit is parent, status and due date in one dialog.
+  const adsRow = item("Write ads").locator(":scope > .goal-tree__row")
+  await adsRow.hover()
+  await adsRow.locator(".goal-tree__more").click()
+  await expect(page.locator(".menu .menu-item")).toHaveText(["See details", "Edit", "Delete"])
+  await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   const modal = page.locator(".modal.goal-form-modal")
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Write ads"')
   await expect(modal.locator(".goal-form-due")).toHaveValue("2026-12-10")
@@ -164,9 +168,10 @@ test("a goal row's pencil and menu edit its parent, status and due date", async 
   const moved = students.locator('.goal-tree__item[data-goal-path="Goals/Write ads.md"]')
   await expect(moved.locator(":scope > .goal-tree__row")).toContainText("In progress")
 
-  // Right-click offers the same dialog; it cannot pick a goal below itself.
+  // Right-click offers the same menu; it cannot pick a goal below itself.
   await item("Launch the course").locator(":scope > .goal-tree__row").click({ button: "right" })
-  await page.locator(".menu .menu-item", { hasText: "Edit goal" }).click()
+  await expect(page.locator(".menu .menu-item")).toHaveText(["See details", "Edit", "Delete"])
+  await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Launch the course"')
   await expect(modal.locator(".goal-form-parent option")).toHaveText(["None"])
   await modal.locator(".goal-form-status").selectOption("done")
@@ -231,7 +236,7 @@ test("dragging a goal's row reorders it, or moves it under another goal", async 
   await expect.poll(openNotes).toBe(1)
 })
 
-test("a goal row's + and menu create a goal right under it", async ({ obsidian }) => {
+test("a goal row's + creates a goal right under it, at once", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   await setGoals(page, true)
   await createNotes(page, {
@@ -245,11 +250,11 @@ test("a goal row's + and menu create a goal right under it", async ({ obsidian }
   const students = item("Get students")
   const modal = page.locator(".modal.goal-form-modal")
 
-  // "+" on the row opens the same menu as "Create goal ▾"; the dialog starts with that goal as the parent.
-  await students.locator(":scope > .goal-tree__row .goal-tree__add-child").click()
-  const items = page.locator(".menu .menu-item")
-  await expect(items).toHaveText(["Create it yourself", "Brainstorm it with AI"])
-  await items.filter({ hasText: "Create it yourself" }).click()
+  // Plan C: "+" opens the dialog straight away, with that goal as the parent; no menu.
+  const studentsRow = students.locator(":scope > .goal-tree__row")
+  await studentsRow.hover()
+  await studentsRow.locator(".goal-tree__add-child").click()
+  await expect(page.locator(".menu")).toHaveCount(0)
   await expect(modal.locator(".modal-title")).toHaveText("Create goal")
   await expect(modal.locator(".goal-form-parent")).toHaveValue("Goals/Get students.md")
   await expect(modal.locator(".goal-form-name")).toBeFocused()
@@ -263,11 +268,71 @@ test("a goal row's + and menu create a goal right under it", async ({ obsidian }
   await expect(students.locator('.goal-tree__item[data-goal-path="Goals/Write ads.md"]')).toBeVisible()
   await expect(page.locator(".goal-tree-view")).toBeVisible()
 
-  // Right-click offers the same.
-  await item("Launch the course").locator(":scope > .goal-tree__row").click({ button: "right" })
-  await page.locator(".menu .menu-item", { hasText: "Create a goal under this one" }).click()
-  await expect(modal.locator(".goal-form-parent")).toHaveValue("Goals/Launch the course.md")
+  // The header's "Create goal" is one plain button too: no "with AI".
+  await page.locator(".goal-tree-view__create").click()
+  await expect(page.locator(".menu")).toHaveCount(0)
+  await expect(modal.locator(".modal-title")).toHaveText("Create goal")
+  await expect(modal.locator(".goal-form-parent")).toHaveValue("")
   await page.keyboard.press("Escape")
+})
+
+test("a goal row's buttons show on the row under the mouse only", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page, true)
+  await createNotes(page, {
+    [`${GOALS}/Alpha.md`]: ["---", "status: todo", "---", ""],
+    [`${GOALS}/Bravo.md`]: ["---", "status: todo", "---", ""],
+  })
+  await openTaskChute(page)
+  await openGoalsFromMenu(page)
+  const row = (name: string) =>
+    page.locator(`.goal-tree__item[data-goal-path="Goals/${name}.md"]`).first().locator(":scope > .goal-tree__row")
+  await row("Alpha").hover()
+  for (const button of [".goal-tree__ai", ".goal-tree__add-child", ".goal-tree__more"]) {
+    await expect(row("Alpha").locator(button)).toBeVisible()
+    await expect(row("Bravo").locator(button)).toBeHidden()
+  }
+  // AI ▾, +, ⋯ ▾ in that order; no pencil.
+  await expect(row("Alpha").locator(".goal-tree__actions > button")).toHaveCount(3)
+  await expect(row("Alpha").locator(".goal-tree__edit")).toHaveCount(0)
+  await expect(row("Alpha").locator(".goal-tree__ai")).toContainText("AI")
+})
+
+test("deleting a goal asks with what it touches, moves its children up, unlinks, and trashes the note", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await setGoals(page, true)
+  await createNotes(page, {
+    [`${GOALS}/Launch the course.md`]: ["---", "status: in-progress", "---", ""],
+    [`${GOALS}/Get students.md`]: ["---", 'parent_goal: "[[Launch the course]]"', "status: todo", "---", ""],
+    [`${GOALS}/Write ads.md`]: ["---", 'parent_goal: "[[Get students]]"', "status: todo", "---", ""],
+    [`${PROJECTS}/Course site.md`]: ["---", "status: in-progress", 'goal: "[[Get students]]"', "---", ""],
+    [`${TASK_FOLDER}/Call a friend.md`]: ["---", "tags:", "  - task", 'goal: "[[Get students]]"', "---", ""],
+  })
+  await openTaskChute(page)
+  await openGoalsFromMenu(page)
+  const tree = page.locator(".goal-tree")
+  const students = tree.locator('.goal-tree__item[data-goal-path="Goals/Get students.md"]').first()
+  const read = (rel: string) => fs.readFileSync(path.join(vaultDir, rel), "utf8")
+
+  await students.locator(":scope > .goal-tree__row").click({ button: "right" })
+  await page.locator(".menu .menu-item", { hasText: "Delete" }).click()
+  const dialog = page.locator(".modal.taskchute-confirm-modal")
+  await expect(dialog).toContainText('Delete "Get students"?')
+  await expect(dialog).toContainText("Child goals move up one level: 1")
+  await expect(dialog).toContainText("1 projects, 1 tasks")
+  // Cancel changes nothing.
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  expect(fs.existsSync(path.join(vaultDir, GOALS, "Get students.md"))).toBe(true)
+
+  await students.locator(":scope > .goal-tree__row").click({ button: "right" })
+  await page.locator(".menu .menu-item", { hasText: "Delete" }).click()
+  await dialog.getByRole("button", { name: "Delete" }).click()
+  await expect.poll(() => fs.existsSync(path.join(vaultDir, GOALS, "Get students.md"))).toBe(false)
+  // Its child moves up to its parent; the project and the task stay, without the link.
+  expect(read(`${GOALS}/Write ads.md`)).toContain('parent_goal: "[[Launch the course]]"')
+  expect(read(`${PROJECTS}/Course site.md`)).not.toContain("goal:")
+  expect(read(`${TASK_FOLDER}/Call a friend.md`)).not.toContain("goal:")
+  await expect(tree.locator('.goal-tree__item[data-goal-path="Goals/Get students.md"]')).toHaveCount(0)
 })
 
 test("with no goals, the tree explains how to make one", async ({ obsidian }) => {

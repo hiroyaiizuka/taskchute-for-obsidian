@@ -6,26 +6,23 @@ import { ProUpgradeModal, proUpgradeTitle } from '@/features/license/ui/ProUpgra
 import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
 import { showLeaf } from '@/utils/showLeaf'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
-import { GOAL_DUE_KEY, getGoalFolderPath } from './GoalConfig'
+import { GOAL_DUE_KEY, GOAL_PARENT_KEY, GOAL_STATUS_KEY, getGoalFolderPath } from './GoalConfig'
+import { GOAL_LINK_KEY } from './EffectiveGoal'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS, collectGoalChain, extractSection } from './GoalPath'
 import { GoalRepository } from './GoalRepository'
 
 /**
- * Goal sessions (LEV-433): a Claude Code session about one goal, opened in
- * the terminal under the goal tree. It is not an AI task: no task note, no
- * timer, nothing in the task list. Each goal's row menu has two of them:
- * "Advance with AI" (do the next step together, then write it back into the
- * goal note) and "Brainstorm with AI" (below). "Create goal ▾ → Brainstorm it
- * with AI" makes the goal first, then brainstorms it. Both get the goal path
- * (the top-level goal down to this one), like an AI task does.
+ * Goal sessions (LEV-433, plan C): a Claude Code session about one goal,
+ * opened in the terminal under the goal tree. It is not an AI task: no task
+ * note, no timer, nothing in the task list. Each goal row's "AI ▾" has two:
+ * "Advance" (move it forward: split it, put down tasks, write what was found
+ * out into the note) and "Brainstorm" (talk it through, propose child goals,
+ * then one thing to do first today). Both get the goal path first, like an
+ * AI task does.
  *
- * Like Addness's goal brainstorm, the AI reads the goal's context, shows the
- * gap between its success line and where things are, talks it through, then
- * proposes child goals and makes them once the person says OK.
- *
- * The AI may write only the goal note and new child goal notes. The prompt
- * says so, and the session runs in manual mode, so every write is shown in
- * the terminal and waits for the person's OK.
+ * The session runs in manual mode, so every write is shown in the terminal
+ * and waits for the person's OK; the prompt also says not to rewrite other
+ * goals' notes and never to delete.
  */
 
 type BrainstormPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
@@ -48,7 +45,7 @@ function sessionStarter(manager: unknown): SessionStarter | null {
   return typeof candidate?.startAgentSession === 'function' ? (candidate as SessionStarter) : null
 }
 
-/** Why "Refine goal" can't be used here, or null when it can (or the Pro dialog explains it). */
+/** Why a goal session can't be used here, or null when it can (or the Pro dialog explains it). */
 export function brainstormUnavailableReason(plugin: BrainstormPlugin): string | null {
   if (!Platform.isDesktop) {
     return t('goals.brainstorm.desktopOnly', 'AI runs only in the desktop app.')
@@ -66,7 +63,7 @@ export function offerProForBrainstorm(plugin: BrainstormPlugin): boolean {
   new ProUpgradeModal(plugin.app, {
     pluginId: plugin.manifest.id,
     title: proUpgradeTitle(),
-    message: t('goals.brainstorm.proMessage', 'Refining a goal with AI needs TaskChute Plus Pro.'),
+    message: t('goals.brainstorm.proMessage', 'Advancing or brainstorming a goal with AI needs TaskChute Plus Pro.'),
   }).open()
   return true
 }
@@ -86,139 +83,144 @@ export interface BrainstormPromptInput {
   goalNotePath: string
   /** The goals folder, where child goal notes go (absolute when known). */
   goalsFolderPath: string
+  /** The task folder, where new TaskChute tasks go (absolute when known). */
+  taskFolderPath: string
   headings: { purpose: string; successLine: string }
-  /** The goal path block (top-level goal down to this one), appended when given. */
+  /** The goal path block (top-level goal down to this one), put first when given. */
   goalPath?: string | null
 }
 
-function withGoalPath(lines: string[], goalPath: string | null | undefined): string {
-  return goalPath ? [...lines, '', goalPath].join('\n') : lines.join('\n')
-}
-
-/** "Advance": the first message — read, pick one next step, do it together, write it back. */
-export function advancePrompt(input: BrainstormPromptInput): string {
-  const vars = {
+function vars(input: BrainstormPromptInput): Record<string, string> {
+  return {
     name: input.goalName,
     path: input.goalNotePath,
     folder: input.goalsFolderPath,
+    taskFolder: input.taskFolderPath,
     purpose: input.headings.purpose,
     successLine: input.headings.successLine,
+    parentKey: GOAL_PARENT_KEY,
+    statusKey: GOAL_STATUS_KEY,
     due: GOAL_DUE_KEY,
+    goalKey: GOAL_LINK_KEY,
   }
-  return withGoalPath(
-    [
-      t('goals.advance.prompt.intro', 'Move the goal "{name}" one step forward, together with me.', vars),
-      t('goals.brainstorm.prompt.note', 'Goal note: {path}', vars),
-      t(
-        'goals.brainstorm.prompt.folder',
-        'Goals folder: {folder} (one note per goal; a child goal has `parent_goal: "[[parent name]]"` in its frontmatter)',
-        vars,
-      ),
-      '',
-      t('goals.brainstorm.prompt.stepsTitle', 'How to proceed:'),
-      t(
-        'goals.advance.prompt.step1',
-        '1. Read the goal\'s context first: this note ("{purpose}", "{successLine}", what was done before and the rest), the goal path below, its child goals (notes in the goals folder whose parent_goal is this goal) and the projects and tasks linked to it. Show me, briefly, where things are against the "{successLine}".',
-        vars,
-      ),
-      t(
-        'goals.advance.prompt.step2',
-        '2. Propose the one next step that moves it forward most and that we can do now, in this session, with what it would produce. Ask in plain text, not with a multiple-choice menu, and start once I say OK.',
-        vars,
-      ),
-      t(
-        'goals.advance.prompt.step3',
-        '3. Do that step with me. When I have to decide or check something, ask me one thing at a time.',
-        vars,
-      ),
-      t(
-        'goals.advance.prompt.step4',
-        '4. Write the result into the body of this goal note: under a "## {log}" section at the end (make it if it is missing), add today\'s date, what we did, what it produced, and the next step. Change the "{successLine}" only when I agree.',
-        { ...vars, log: t('goals.advance.logHeading', 'Progress with AI') },
-      ),
-      t('goals.advance.prompt.step5', '5. Finally, tell me what you wrote and what the next step is.', vars),
-      '',
-      t('goals.brainstorm.prompt.rulesTitle', 'Rules:'),
-      t(
-        'goals.advance.prompt.rule1',
-        '- Write the result into this goal note. Before you create or change any other file, tell me which file and why, and wait for my OK. Delete nothing.',
-        vars,
-      ),
-      t(
-        'goals.brainstorm.prompt.rule2',
-        '- In this goal note, change no frontmatter other than `{due}`, and do not delete what other sections say.',
-        vars,
-      ),
-      t(
-        'goals.brainstorm.prompt.rule3',
-        '- Read and search notes with your file tools (Read, Glob, Grep), not with shell commands, so reading never stops to ask me.',
-        vars,
-      ),
-    ],
-    input.goalPath,
-  )
 }
 
-/** "Brainstorm": the first message — what to read, how to proceed, and what it may write. */
-export function brainstormPrompt(input: BrainstormPromptInput): string {
-  const vars = {
-    name: input.goalName,
-    path: input.goalNotePath,
-    folder: input.goalsFolderPath,
-    purpose: input.headings.purpose,
-    successLine: input.headings.successLine,
-    due: GOAL_DUE_KEY,
-  }
-  const lines = [
-    t('goals.brainstorm.prompt.intro', 'Refine the goal "{name}" together with me, by talking it through.', vars),
-    t('goals.brainstorm.prompt.note', 'Goal note: {path}', vars),
+/**
+ * How TaskChute's notes are written, so the AI can make a child goal or a
+ * task the way the plugin does. The rules above say when it may.
+ */
+function formatLines(v: Record<string, string>): string[] {
+  return [
+    t('goals.session.prompt.formatTitle', 'How TaskChute notes are written:'),
     t(
-      'goals.brainstorm.prompt.folder',
-      'Goals folder: {folder} (one note per goal; a child goal has `parent_goal: "[[parent name]]"` in its frontmatter)',
-      vars,
-    ),
-    '',
-    t('goals.brainstorm.prompt.stepsTitle', 'How to proceed:'),
-    t(
-      'goals.brainstorm.prompt.step1',
-      '1. Read the goal\'s context first: this note ("{purpose}", "{successLine}" and the rest), its parent goal, its child goals (notes in the goals folder whose parent_goal is this goal) and the projects and tasks linked to it. Show me, briefly, the gap between the "{successLine}" and where things are now. If the "{successLine}" is vague, agree on it with me first.',
-      vars,
+      'goals.session.prompt.formatGoal',
+      '- A child goal: one note in {folder}, named after the goal. Frontmatter `{parentKey}: "[[{name}]]"`, `{statusKey}: todo` and `{due}: YYYY-MM-DD` when it has a due date; body with "## {purpose}" and "## {successLine}" sections.',
+      v,
     ),
     t(
-      'goals.brainstorm.prompt.step2',
-      '2. Put the open questions and options to me one at a time, and sort things out from my answers. Ask in plain text, not with a multiple-choice menu.',
-      vars,
-    ),
-    t(
-      'goals.brainstorm.prompt.step3',
-      '3. Once it is sorted out, show me a list of child goals, each small enough to finish on its own and each with its own "{successLine}". Do not repeat the child goals that already exist; add only what is missing.',
-      vars,
-    ),
-    t(
-      'goals.brainstorm.prompt.step4',
-      '4. When I say OK, create those child goal notes in the goals folder (frontmatter `parent_goal: "[[{name}]]"` and `status: todo`; body with "## {purpose}" and "## {successLine}" sections), and write what we talked about and decided into the body of this goal note.',
-      vars,
-    ),
-    t('goals.brainstorm.prompt.step5', '5. Finally, list the notes you created and what you wrote.', vars),
-    '',
-    t('goals.brainstorm.prompt.rulesTitle', 'Rules:'),
-    t(
-      'goals.brainstorm.prompt.rule1',
-      '- You may write only this goal note and new child goal notes in the goals folder. Do not create, change or delete any other file (reading is fine).',
-      vars,
-    ),
-    t(
-      'goals.brainstorm.prompt.rule2',
-      '- In this goal note, change no frontmatter other than `{due}`, and do not delete what other sections say.',
-      vars,
-    ),
-    t(
-      'goals.brainstorm.prompt.rule3',
-      '- Read and search notes with your file tools (Read, Glob, Grep), not with shell commands, so reading never stops to ask me.',
-      vars,
+      'goals.session.prompt.formatTask',
+      '- A TaskChute task: one note in {taskFolder}, named after the task. Frontmatter `target_date: "YYYY-MM-DD"` (the day to do it), `taskId: "tc-task-<a new random UUID>"`, `tags: [task]` and `{goalKey}: "[[{name}]]"`; body with "# <task name>".',
+      v,
     ),
   ]
-  return withGoalPath(lines, input.goalPath)
+}
+
+function compose(goalPath: string | null | undefined, lines: string[]): string {
+  return goalPath ? [goalPath, '', '---', '', ...lines].join('\n') : lines.join('\n')
+}
+
+/** "Advance": the first message (the wording of plan C). */
+export function advancePrompt(input: BrainstormPromptInput): string {
+  const v = vars(input)
+  return compose(input.goalPath, [
+    t('goals.advance.prompt.intro', 'Move the TaskChute goal "{name}" forward.', v),
+    t('goals.advance.prompt.note', 'Note: {path}', v),
+    '',
+    t(
+      'goals.advance.prompt.read',
+      '- Read the goal note (success line, due date, status, body), the path from its parents, its child goals and the projects and tasks linked to it, and decide what to do next from the gap between the success line and where things are now. If the success line is vague, agree on it with me first.',
+      v,
+    ),
+    t(
+      'goals.advance.prompt.split',
+      '- If it is big, split it into child goals and move those forward. Make each child goal in the form of a TaskChute goal note (parent, success line, due date).',
+      v,
+    ),
+    t(
+      'goals.advance.prompt.tasks',
+      '- What I have to do with my own hands, put down as TaskChute tasks linked to this goal. Ask me when to do them.',
+      v,
+    ),
+    t(
+      'goals.advance.prompt.log',
+      '- Each time you find something out or we decide something, write it into the body of the goal note with the date.',
+      v,
+    ),
+    t(
+      'goals.advance.prompt.done',
+      '- When you think the success line is reached, ask me whether to mark the goal done.',
+      v,
+    ),
+    t(
+      'goals.session.prompt.keep',
+      '- Do not rewrite the notes of other goals. Do not delete notes or files.',
+      v,
+    ),
+    t(
+      'goals.session.prompt.ask',
+      '- Ask me questions, checks and anything you are unsure about here in this terminal.',
+      v,
+    ),
+    '',
+    ...formatLines(v),
+  ])
+}
+
+/** "Brainstorm": the first message (the wording of plan C). */
+export function brainstormPrompt(input: BrainstormPromptInput): string {
+  const v = vars(input)
+  return compose(input.goalPath, [
+    t('goals.brainstorm.prompt.intro', 'Brainstorm the TaskChute goal "{name}" with me.', v),
+    t('goals.brainstorm.prompt.note', 'Note: {path}', v),
+    '',
+    t(
+      'goals.brainstorm.prompt.read',
+      '- Read the goal note (success line, due date, status, body), the path from its parents, its child goals and the projects and tasks linked to it, and show the gap between the success line and where things are now. If the success line is vague, agree on it with me first.',
+      v,
+    ),
+    t(
+      'goals.brainstorm.prompt.questions',
+      '- Put the open questions and options to me one at a time, and sort things out while drawing out what I think.',
+      v,
+    ),
+    t(
+      'goals.brainstorm.prompt.children',
+      '- Once it is sorted out, show me a list of child goals, each small enough to finish one at a time and each with a success line and a due date. Do not repeat the child goals that already exist; add only what is missing.',
+      v,
+    ),
+    t(
+      'goals.brainstorm.prompt.write',
+      '- When I say OK, create the child goals, and write what we talked about and decided into the body of the goal note with the date.',
+      v,
+    ),
+    t(
+      'goals.brainstorm.prompt.today',
+      '- Finally, name the one thing to do first today, and ask me whether to put it down as a TaskChute task.',
+      v,
+    ),
+    t(
+      'goals.session.prompt.keep',
+      '- Do not rewrite the notes of other goals. Do not delete notes or files.',
+      v,
+    ),
+    t(
+      'goals.session.prompt.ask',
+      '- Ask me questions, checks and anything you are unsure about here in this terminal.',
+      v,
+    ),
+    '',
+    ...formatLines(v),
+  ])
 }
 
 function vaultBasePath(app: App): string | null {
@@ -293,7 +295,7 @@ export async function startGoalBrainstorm(
     new Notice(
       t(
         'goals.brainstorm.reloadNeeded',
-        'TaskChute was updated while Obsidian was open. Reload Obsidian (or restart it) to refine goals with AI.',
+        'TaskChute was updated while Obsidian was open. Reload Obsidian (or restart it) to work on goals with AI.',
       ),
     )
     return null
@@ -309,6 +311,7 @@ export async function startGoalBrainstorm(
     goalName: goal.basename,
     goalNotePath: absolute(base, goal.path),
     goalsFolderPath: absolute(base, folder),
+    taskFolderPath: absolute(base, plugin.pathManager.getTaskFolderPath()),
     headings,
     goalPath: await goalPathBlockFor(app, goal, getGoalFolderPath(plugin.settings), base),
   }
@@ -333,8 +336,8 @@ export async function startGoalBrainstorm(
     ;(leaf.view as unknown as Partial<GoalSessionHost>).showAgentRun?.(record.id)
     return record.id
   } catch (error) {
-    console.error('[Goals] Could not start refining the goal', error)
-    new Notice(t('goals.brainstorm.failed', 'Could not start refining the goal with AI.'))
+    console.error('[Goals] Could not start the goal session', error)
+    new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
     return null
   }
 }

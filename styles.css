@@ -10245,22 +10245,60 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: none;
 }
 
-.goal-tree__ai,
-.goal-tree__add-child,
-.goal-tree__edit {
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  color: var(--text-faint);
+/* Plan C: "AI ▾", "+" and "⋯ ▾" at the right of a goal's row. */
+.goal-tree__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
 }
 
-.goal-tree__row:hover .goal-tree__ai,
-.goal-tree__row:hover .goal-tree__add-child,
-.goal-tree__row:hover .goal-tree__edit,
-.goal-tree__ai:focus-visible,
-.goal-tree__add-child:focus-visible,
-.goal-tree__edit:focus-visible {
+/* Only on the row under the mouse (or with focus), so the tree stays quiet.
+   A touch screen has no hover: they stay there. */
+body:not(.is-mobile) .goal-tree__row:not(:hover):not(:focus-within) > .goal-tree__actions {
+  visibility: hidden;
+}
+
+.goal-tree__add-child {
+  width: 22px;
+  height: 22px;
+  padding: 0 2px;
   color: var(--text-muted);
+}
+
+.goal-tree__ai {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 var(--size-4-1) 0 var(--size-4-2);
+  border: 1px solid var(--interactive-accent);
+  border-radius: var(--radius-s);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-accent);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+}
+
+.goal-tree__ai:hover {
+  background: var(--background-modifier-hover);
+}
+
+.goal-tree__more {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 2px;
+  color: var(--text-muted);
+}
+
+.goal-tree__caret {
+  display: inline-flex;
+}
+
+.goal-tree__caret svg {
+  width: 12px;
+  height: 12px;
 }
 
 .goal-tree__name {
@@ -10464,18 +10502,3 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: none;
 }
 
-/* LEV-433: "Create goal ▾" opens a menu (by yourself / with AI). */
-.goal-tree-view__create {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--size-4-1);
-}
-
-.goal-tree-view__create-caret {
-  display: inline-flex;
-}
-
-.goal-tree-view__create-caret svg {
-  width: var(--icon-xs);
-  height: var(--icon-xs);
-}

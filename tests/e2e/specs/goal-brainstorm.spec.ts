@@ -7,10 +7,10 @@ import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, writeNodeCli } fr
 import { printed, tabOf, terminalOf } from "../recording/aiTerminal"
 import { createNotes } from "../recording/helpers"
 
-// LEV-433: "Advance with AI" and "Brainstorm with AI" in a goal's row menu
-// start a Claude Code session about it, in a terminal under the goal tree. No task is made; the screen stays on the
-// goals. "Create goal ▾ → Brainstorm it with AI" makes the goal, then starts
-// it. Without Pro, the button opens the Pro dialog.
+// LEV-433, plan C: "AI ▾ → Advance with AI / Brainstorm with AI" on a goal's
+// row starts a Claude Code session about it, in a terminal under the goal
+// tree. No task is made; the screen stays on the goals. Without Pro, the
+// items open the Pro dialog.
 
 const GOALS = "Goals"
 const GOAL = "Launch the course"
@@ -89,16 +89,14 @@ async function openGoalTree(page: Page): Promise<void> {
   await expect(page.locator(".goal-tree-view")).toBeVisible()
 }
 
-/** "Create goal ▾" → "Brainstorm it with AI" → the goal's name → Create. */
-async function brainstormNewGoal(page: Page): Promise<void> {
-  await page.locator(".goal-tree-view__create").click()
+/** The goal's row "AI ▾" → `label`. */
+async function pickFromAi(page: Page, label: string): Promise<void> {
+  const row = page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
+  await row.hover()
+  await row.locator(".goal-tree__ai").click()
   const items = page.locator(".menu .menu-item")
-  await expect(items).toHaveText(["Create it yourself", "Brainstorm it with AI"])
-  await items.filter({ hasText: "Brainstorm it with AI" }).click()
-  const modal = page.locator(".modal.goal-form-modal")
-  await modal.locator(".goal-form-name").fill(GOAL)
-  await modal.getByRole("button", { name: "Create" }).click()
-  await expect(modal).toHaveCount(0)
+  await expect(items).toHaveText(["Advance with AI", "Brainstorm with AI"])
+  await items.filter({ hasText: label }).click()
 }
 
 /** No task note, and the goal tree stays the active view with the terminal under it. */
@@ -112,32 +110,31 @@ async function expectSessionInGoalTree(page: Page, vaultDir: string): Promise<vo
   expect(fs.existsSync(tasks) ? fs.readdirSync(tasks).filter((name) => name.includes(GOAL)) : []).toEqual([])
 }
 
-test("brainstorming a new goal starts a session in the goal tree, not a task", async ({ obsidian }, testInfo) => {
+test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", async ({ obsidian }, testInfo) => {
   const { page, vaultDir } = obsidian
   const { cli, argvFile } = fakeClaude(testInfo)
   await enableAiTasks(page, cli, "terminal")
   await turnGoalsOn(page)
+  await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n\n## Success line\n\n30 sign-ups\n" })
   await openGoalTree(page)
-  await brainstormNewGoal(page)
-
-  // The goal note, as "Create it yourself" makes it.
-  await expect.poll(() => fs.existsSync(path.join(vaultDir, GOAL_PATH))).toBe(true)
-  expect(fs.readFileSync(path.join(vaultDir, GOAL_PATH), "utf8")).toContain("## Success line")
+  await pickFromAi(page, "Brainstorm with AI")
 
   await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
   await expectSessionInGoalTree(page, vaultDir)
 
-  // Manual mode (every write asks); the prompt reads the context and limits what it writes.
+  // Manual mode (every write asks); the prompt is plan C's, with how to write goals and tasks.
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
   const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
   expect(argv.slice(0, 2)).toEqual(["--permission-mode", "manual"])
   const prompt = argv[argv.length - 1]
-  expect(prompt).toContain(`Goal note: ${path.join(vaultDir, GOAL_PATH)}`)
-  expect(prompt).toContain(`Goals folder: ${path.join(vaultDir, GOALS)}`)
-  expect(prompt).toMatch(/you may write only this goal note and new child goal notes/i)
+  expect(prompt).toContain(`Brainstorm the TaskChute goal "${GOAL}" with me.`)
+  expect(prompt).toContain(`Note: ${path.join(vaultDir, GOAL_PATH)}`)
+  expect(prompt).toContain(`one note in ${path.join(vaultDir, GOALS)}`)
+  expect(prompt).toContain("the one thing to do first today")
+  expect(prompt).toContain("Do not rewrite the notes of other goals. Do not delete notes or files.")
 })
 
-test("every goal's 🤖 has \"Advance with AI\" above \"Brainstorm with AI\": advancing starts a session with the goal path", async ({ obsidian }, testInfo) => {
+test("every goal's AI ▾ has \"Advance with AI\" above \"Brainstorm with AI\", not right-click: advancing starts a session with the goal path", async ({ obsidian }, testInfo) => {
   const { page, vaultDir } = obsidian
   const { cli, argvFile } = fakeClaude(testInfo)
   await enableAiTasks(page, cli, "terminal")
@@ -150,16 +147,13 @@ test("every goal's 🤖 has \"Advance with AI\" above \"Brainstorm with AI\": ad
   const row = page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
   await expect(row).toBeVisible()
   const items = page.locator(".menu .menu-item")
-  // Not in the right-click menu: AI is the row's own 🤖, apart from +.
+  // Not in the right-click menu: AI is the row's own "AI ▾", apart from +.
   await row.click({ button: "right" })
   await expect(items.first()).toBeVisible()
   await expect(items.filter({ hasText: /with AI/ })).toHaveCount(0)
   await page.keyboard.press("Escape")
   await expect(items).toHaveCount(0)
-  await row.hover()
-  await row.locator(".goal-tree__ai").click()
-  await expect(items).toHaveText(["Advance with AI", "Brainstorm with AI"])
-  await items.filter({ hasText: "Advance with AI" }).click()
+  await pickFromAi(page, "Advance with AI")
   await expect.poll(() => sessionId(page, ADVANCE_SESSION), { timeout: 20_000 }).not.toBeNull()
   await expectSessionInGoalTree(page, vaultDir)
 
@@ -168,10 +162,12 @@ test("every goal's 🤖 has \"Advance with AI\" above \"Brainstorm with AI\": ad
   const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
   expect(argv.slice(0, 2)).toEqual(["--permission-mode", "manual"])
   const prompt = argv[argv.length - 1]
-  expect(prompt).toContain(`Move the goal "${GOAL}" one step forward`)
-  expect(prompt).toContain(`Goal note: ${path.join(vaultDir, GOAL_PATH)}`)
-  expect(prompt).toMatch(/# Goal path[\s\S]*## 1\. Grow the business[\s\S]*10 sales a month[\s\S]*## 2\. Launch the course[\s\S]*30 sign-ups/)
-  expect(prompt).toContain('"## Progress with AI"')
+  // The goal path first, then plan C's request.
+  expect(prompt).toMatch(/^# Goal path[\s\S]*## 1\. Grow the business[\s\S]*10 sales a month[\s\S]*## 2\. Launch the course[\s\S]*30 sign-ups/)
+  expect(prompt).toContain(`Move the TaskChute goal "${GOAL}" forward.`)
+  expect(prompt).toContain(`Note: ${path.join(vaultDir, GOAL_PATH)}`)
+  expect(prompt).toContain("TaskChute tasks linked to this goal")
+  expect(prompt).toContain(`one note in ${path.join(vaultDir, TASK_FOLDER)}`)
 
   // Turning the goal feature off leaves the message, not a terminal under it.
   await page.evaluate((id) => {
@@ -186,15 +182,12 @@ test("every goal's 🤖 has \"Advance with AI\" above \"Brainstorm with AI\": ad
   await expect(view.locator(".ai-run-pane")).toHaveCount(0)
 })
 
-test("without Pro, the row's + \"Brainstorm it with AI\" opens the Pro dialog", async ({ obsidian }) => {
+test("without Pro, AI ▾ is still there and its items open the Pro dialog", async ({ obsidian }) => {
   const { page } = obsidian
   await turnGoalsOn(page)
   await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n" })
   await openGoalTree(page)
-  const row = page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
-  await row.hover()
-  await row.locator(".goal-tree__add-child").click()
-  await page.locator(".menu .menu-item").filter({ hasText: "Brainstorm it with AI" }).click()
+  await pickFromAi(page, "Brainstorm with AI")
   const dialog = page.locator(".modal.taskchute-pro-upgrade-modal")
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText("Advancing or brainstorming a goal with AI needs TaskChute Plus Pro.")
@@ -217,8 +210,9 @@ test("with the real Claude Code, the agreed decisions land in the goal note", as
   const { page, vaultDir } = obsidian
   await enableAiTasks(page, claude, "terminal")
   await turnGoalsOn(page)
+  await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n\n## Purpose\n\n## Success line\n" })
   await openGoalTree(page)
-  await brainstormNewGoal(page)
+  await pickFromAi(page, "Brainstorm with AI")
 
   await expect.poll(() => sessionId(page, SESSION), { timeout: 30_000 }).not.toBeNull()
   const runId = (await sessionId(page, SESSION))!
