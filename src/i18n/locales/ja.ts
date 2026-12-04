@@ -1239,6 +1239,8 @@ export const ja = {
       addTaskFailed: "タスクを追加できませんでした。",
       taskCount: "タスク {count}",
       todayMark: "☀ 今日",
+      todayMenuAdd: "☀ 今日へ回す",
+      todayMenuRemove: "今日から外す",
       todayAdd: "今日に入れる",
       todayRemove: "今日から外す（今日に入っています）",
       todayFailed: "タスクの日付を変えられませんでした。",
@@ -1301,6 +1303,15 @@ export const ja = {
       dueLabel: "期限（任意）",
       submit: "作る",
       nameRequired: "ゴールの名前を入力してください。",
+    },
+    // タスクの ⋯ と右クリックの「削除」。
+    deleteTask: {
+      title: "「{name}」を削除しますか？",
+      trash: "タスクのノートはごみ箱へ移ります（そこから戻せます）。",
+      history: "これまでの実行の記録は残ります。",
+      running: "実行中のタスクは、TaskChute で止めてから削除してください。",
+      done: "タスク「{name}」を削除しました。",
+      failed: "タスクを削除できませんでした。",
     },
     // 案C の ⋯ と右クリックの「削除」。
     deleteProject: {

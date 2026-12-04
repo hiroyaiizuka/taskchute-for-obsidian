@@ -33,6 +33,8 @@ import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAda
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { createNameModal } from '@/ui/components/NameModal'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import { RunningTasksService } from '@/features/core/services/RunningTasksService'
+import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { goalStatusLabel } from './GoalFormModal'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
@@ -48,6 +50,10 @@ export class GoalTreeView extends ItemView {
   private readonly expanded = new Set<string>()
   private initialized = false
   private refreshTimer = 0
+  /** Each task's state, read from the logs after the tree is drawn (null until then). */
+  private taskStates: Map<string, TaskState> | null = null
+  private taskStatesLoad = 0
+  private logService: ExecutionLogService | null = null
   /** The tree as last drawn; drops are planned against it. */
   private tree: GoalTreeNode[] = []
   /** The tree's own area; refresh() redraws only this, never the terminal below. */
@@ -292,6 +298,7 @@ export class GoalTreeView extends ItemView {
       return
     }
     const inputs = readGoalTreeInputs(this.app, this.plugin.pathManager, folder, new Date())
+    void this.loadTaskStates(inputs.tasks)
     const tree = buildGoalTree(inputs)
     this.drag.cancel()
     this.tree = tree
@@ -685,6 +692,11 @@ export class GoalTreeView extends ItemView {
         text: t('goals.tree.viaProject', 'Via project'),
       })
     }
+    // Like a project: not started, in progress (running now), done (it has run).
+    const state = task.isRoutine ? null : this.taskStates?.get(task.path)
+    if (state) {
+      row.createSpan({ cls: `goal-tree__status is-${state}`, text: goalStatusLabel(state) })
+    }
     const actions = row.createDiv({ cls: 'goal-tree__actions' })
     const ai = this.renderAiButton(actions, t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: task.name }))
     ai.addEventListener('click', (event) => {
@@ -715,7 +727,132 @@ export class GoalTreeView extends ItemView {
         void this.toggleToday(task)
       })
     }
-    this.renderSpacer(actions)
+    const more = actions.createEl('button', {
+      cls: 'clickable-icon goal-tree__more',
+      attr: {
+        type: 'button',
+        'aria-label': t('goals.tree.moreButton', 'More for "{name}"', { name: task.name }),
+        'aria-haspopup': 'menu',
+      },
+    })
+    setIcon(more, 'more-horizontal')
+    more.addEventListener('click', (event) => {
+      event.stopPropagation()
+      const rect = more.getBoundingClientRect()
+      this.taskMenu(task).showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, more.doc)
+    })
+    row.addEventListener('contextmenu', (event) => {
+      event.preventDefault()
+      this.taskMenu(task).showAtMouseEvent(event)
+    })
+  }
+
+  /** A task's "⋯" and right-click: today, edit (its note), delete. */
+  private taskMenu(task: TreeTaskInput): Menu {
+    const menu = new Menu()
+    if (!task.isRoutine) {
+      menu.addItem((item) =>
+        item
+          .setTitle(
+            task.isToday
+              ? t('goals.tree.todayMenuRemove', 'Take off today')
+              : t('goals.tree.todayMenuAdd', '☀ Put on today'),
+          )
+          .setIcon('sun')
+          .onClick(() => void this.toggleToday(task)),
+      )
+    }
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.tree.edit', 'Edit'))
+        .setIcon('pencil')
+        .onClick(() => {
+          const file = this.app.vault.getAbstractFileByPath(task.path)
+          if (file instanceof TFile) void this.app.workspace.getLeaf('tab').openFile(file)
+        }),
+    )
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.tree.delete', 'Delete'))
+        .setIcon('trash-2')
+        .setWarning(true)
+        .onClick(() => void this.deleteTask(task)),
+    )
+    return menu
+  }
+
+  /** Deletes a task after asking: its note goes to the trash; its records stay. */
+  private async deleteTask(task: TreeTaskInput): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(task.path)
+    if (!(file instanceof TFile)) return
+    if ((await this.runningTaskPaths()).has(task.path)) {
+      new Notice(t('goals.deleteTask.running', 'This task is running. Stop it in TaskChute before deleting it.'))
+      return
+    }
+    const effects = [t('goals.deleteTask.trash', 'The task note goes to the trash (you can restore it from there).')]
+    if (this.taskStates?.get(task.path) === 'done') {
+      effects.push(t('goals.deleteTask.history', 'Its past execution records stay.'))
+    }
+    const confirmed = await showConfirmModal(this.app, {
+      title: t('goals.deleteTask.title', 'Delete "{name}"?', { name: task.name }),
+      message: effects.join('\n'),
+      confirmText: t('goals.delete.confirm', 'Delete'),
+      cancelText: t('common.cancel', 'Cancel'),
+      destructive: true,
+    })
+    if (!confirmed) return
+    try {
+      await this.app.fileManager.trashFile(file)
+      new Notice(t('goals.deleteTask.done', 'Deleted the task "{name}".', { name: task.name }), 2000)
+    } catch (error) {
+      console.error('[GoalTree] Could not delete the task', error)
+      new Notice(t('goals.deleteTask.failed', 'Could not delete the task.'))
+    }
+    this.scheduleRefresh()
+  }
+
+  /** Tasks running now: in TaskChute today, or as an AI run. */
+  private async runningTaskPaths(): Promise<Set<string>> {
+    const paths = new Set<string>()
+    try {
+      for (const record of await new RunningTasksService(this.plugin).loadForDate(localDateKey(new Date()))) {
+        if (record.taskPath) paths.add(record.taskPath)
+      }
+    } catch (error) {
+      console.warn('[GoalTree] Could not read the running tasks', error)
+    }
+    for (const run of this.plugin.aiTaskManager?.getRuns() ?? []) {
+      if (run.status === 'running' && run.taskPath) paths.add(run.taskPath)
+    }
+    return paths
+  }
+
+  /** Reads each task's state, and draws the tree again when it changed. */
+  private async loadTaskStates(tasks: readonly TreeTaskInput[]): Promise<void> {
+    const load = ++this.taskStatesLoad
+    if (tasks.length === 0) return
+    this.logService ??= new ExecutionLogService(this.plugin)
+    let executed: Set<string>
+    try {
+      executed = await this.logService.executedTaskPaths()
+    } catch (error) {
+      console.warn('[GoalTree] Could not read the task logs', error)
+      return
+    }
+    const running = await this.runningTaskPaths()
+    if (load !== this.taskStatesLoad) return
+    const states = new Map<string, TaskState>()
+    for (const task of tasks) {
+      states.set(task.path, running.has(task.path) ? 'in-progress' : executed.has(task.path) ? 'done' : 'todo')
+    }
+    const previous = this.taskStates
+    const same =
+      previous !== null &&
+      previous.size === states.size &&
+      [...states].every(([path, state]) => previous.get(path) === state)
+    if (same) return
+    this.taskStates = states
+    this.refresh()
   }
 
   /** The "AI ▾" pill every row has. */
@@ -811,6 +948,8 @@ function findGoalNode(nodes: readonly GoalTreeNode[], path: string): GoalTreeNod
   }
   return null
 }
+
+type TaskState = 'todo' | 'in-progress' | 'done'
 
 function projectStatusKey(status: string): 'todo' | 'in-progress' | 'done' {
   const normalized = status.trim().toLowerCase().replace(/[\s_]+/g, '-')

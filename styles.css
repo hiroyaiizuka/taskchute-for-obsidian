@@ -10268,7 +10268,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .goal-tree__today-button.is-today {
-  color: var(--color-orange);
+  background: var(--color-pink);
+  color: var(--text-on-accent);
 }
 
 .goal-tree__count {
@@ -10382,12 +10383,22 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   white-space: nowrap;
 }
 
-.goal-tree__status.is-in-progress,
-.goal-tree__today {
+.goal-tree__status.is-in-progress {
   padding: 1px 8px;
   border-radius: 999px;
   background: var(--interactive-accent);
   color: var(--text-on-accent);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+/* "☀ Today" beside a task's name: an outline, so the filled ☀ button stays the one to press (plan 2). */
+.goal-tree__today {
+  padding: 0 8px;
+  border: 1px solid var(--color-pink);
+  border-radius: 999px;
+  color: var(--color-pink);
   font-size: var(--font-ui-smaller);
   font-weight: 400;
   white-space: nowrap;

@@ -47,6 +47,8 @@ export class ExecutionLogService {
   private reconcilePromise: Promise<void> | null = null;
   private reconcilePending = false;
 
+  private executedCache: { signature: string; paths: Set<string> } | null = null;
+
   constructor(private plugin: TaskChutePluginLike) {
     this.deviceIdentity = new DeviceIdentityService(plugin);
     this.deltaWriter = new ExecutionLogDeltaWriter(plugin, this.deviceIdentity);
@@ -274,6 +276,38 @@ export class ExecutionLogService {
       }
     }
     return false;
+  }
+
+  /**
+   * Every task path with at least one execution, read in one pass over the
+   * logs. Reuses the last answer while no log file has changed.
+   */
+  async executedTaskPaths(): Promise<Set<string>> {
+    const files = this.collectLogFiles();
+    const signature = files.map((file) => `${file.path}:${file.stat?.mtime ?? 0}`).join('|');
+    if (this.executedCache && this.executedCache.signature === signature) {
+      return new Set(this.executedCache.paths);
+    }
+    const paths = new Set<string>();
+    for (const file of files) {
+      try {
+        const raw = await this.plugin.app.vault.read(file);
+        if (!raw) continue;
+        const snapshot = parseTaskLogSnapshot(raw);
+        for (const entries of Object.values(snapshot.taskExecutions)) {
+          if (!Array.isArray(entries)) continue;
+          for (const entry of entries) {
+            if (entry && typeof entry === 'object' && typeof entry.taskPath === 'string' && entry.taskPath) {
+              paths.add(entry.taskPath);
+            }
+          }
+        }
+      } catch (error) {
+        console.warn('[ExecutionLogService] Failed to inspect log file', file.path, error);
+      }
+    }
+    this.executedCache = { signature, paths };
+    return new Set(paths);
   }
 
   async updateDailySummaryTotals(dateKey: string, totalTasks: number): Promise<void> {

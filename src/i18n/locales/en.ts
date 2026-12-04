@@ -1243,6 +1243,8 @@ export const en = {
       addTaskFailed: "Could not add the task.",
       taskCount: "Tasks {count}",
       todayMark: "☀ Today",
+      todayMenuAdd: "☀ Put on today",
+      todayMenuRemove: "Take off today",
       todayAdd: "Put on today",
       todayRemove: "Take off today (it is on today's list)",
       todayFailed: "Could not change the task's day.",
@@ -1305,6 +1307,15 @@ export const en = {
       dueLabel: "Due date (optional)",
       submit: "Create",
       nameRequired: "Enter a goal name.",
+    },
+    // A task's ⋯ and right-click "Delete".
+    deleteTask: {
+      title: 'Delete "{name}"?',
+      trash: "The task note goes to the trash (you can restore it from there).",
+      history: "Its past execution records stay.",
+      running: "This task is running. Stop it in TaskChute before deleting it.",
+      done: 'Deleted the task "{name}".',
+      failed: "Could not delete the task.",
     },
     // Plan C: "Delete" in the ⋯ and right-click menus.
     deleteProject: {
