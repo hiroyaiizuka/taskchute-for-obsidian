@@ -19,6 +19,17 @@ export const GOAL_STATUS_KEY = 'status'
 export const GOAL_DUE_KEY = 'due'
 export const GOAL_ORDER_KEY = 'order'
 
+/**
+ * Keys on project and task notes that only the goal tree reads: the place
+ * among their siblings there (apart from the task list's own order), and a
+ * task's parent task (a subtask).
+ *
+ *   goal_order: 2
+ *   parent_task: "[[Parent task]]"
+ */
+export const GOAL_TREE_ORDER_KEY = 'goal_order'
+export const PARENT_TASK_KEY = 'parent_task'
+
 export const GOAL_STATUSES = ['todo', 'in-progress', 'done'] as const
 export type GoalStatus = (typeof GOAL_STATUSES)[number]
 
@@ -60,9 +71,18 @@ function readGoalStatus(value: unknown): GoalStatus {
   return 'todo'
 }
 
-function readOrder(value: unknown): number | null {
+/** A saved place among siblings (a number, or a numeric string), or null. */
+export function readOrder(value: unknown): number | null {
   const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
   return typeof number === 'number' && Number.isFinite(number) ? number : null
+}
+
+/** Saved places first, in order; 0 when neither, or both the same, decide. */
+export function compareOrder(left: number | null, right: number | null): number {
+  if (left !== null && right !== null) return left - right
+  if (left !== null) return -1
+  if (right !== null) return 1
+  return 0
 }
 
 /**
@@ -73,10 +93,7 @@ export function compareGoals(
   left: { name: string; order: number | null },
   right: { name: string; order: number | null },
 ): number {
-  if (left.order !== null && right.order !== null && left.order !== right.order) return left.order - right.order
-  if (left.order !== null && right.order === null) return -1
-  if (left.order === null && right.order !== null) return 1
-  return left.name.localeCompare(right.name, 'ja')
+  return compareOrder(left.order, right.order) || left.name.localeCompare(right.name, 'ja')
 }
 
 function readDue(value: unknown): string | null {

@@ -10190,14 +10190,19 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   user-select: none;
 }
 
+.goal-tree__row--project,
+.goal-tree__row--task {
+  user-select: none;
+}
+
 /* The toggle sits right after the line; the name follows the toggle closely. */
 .goal-tree__row > .taskchute-tree__toggle,
 .goal-tree__row > .taskchute-tree__spacer {
   margin-right: -4px;
 }
 
-/* Drag and drop (LEV-426): a desktop drags the goal's row; a touch screen gets a
-   grip, so a swipe on the row still scrolls the list. Where the goal will land. */
+/* Drag and drop (LEV-426): a desktop drags the row; a touch screen gets a grip,
+   so a swipe on the row still scrolls the list. Where the row will land. */
 .goal-tree__grip {
   --taskchute-icon-size: 14px;
   display: inline-flex;
@@ -10213,19 +10218,19 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   height: 14px;
 }
 
-.goal-tree__row--goal.is-dragging {
+.goal-tree__row.is-dragging {
   opacity: 0.4;
 }
 
-.goal-tree__row--goal.is-drop-before {
+.goal-tree__row.is-drop-before {
   box-shadow: inset 0 2px 0 var(--interactive-accent);
 }
 
-.goal-tree__row--goal.is-drop-after {
+.goal-tree__row.is-drop-after {
   box-shadow: inset 0 -2px 0 var(--interactive-accent);
 }
 
-.goal-tree__row--goal.is-drop-inside {
+.goal-tree__row.is-drop-inside {
   background: var(--background-modifier-hover);
   box-shadow: inset 0 0 0 2px var(--interactive-accent);
 }

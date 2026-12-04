@@ -1,12 +1,20 @@
 /**
- * Where a goal lands when it is dropped on another one in the goal tree
- * (LEV-426). Pure: it reads the tree as drawn and says which parent the goal
- * gets and the order of that parent's children afterwards.
+ * Where a row lands when it is dropped on another one in the goal tree
+ * (LEV-426). Pure: it reads the tree as drawn and says what the drop changes.
  *
  *   before / after — beside the target, under the target's parent
  *   inside         — the target's last child
+ *
+ * Rows are addressed by their tree ids: a goal by its path, a project by
+ * `project:<path>`, a task by `task:<path>`.
+ *
+ * - A goal goes beside or under another goal.
+ * - A project moves among the projects of its goal.
+ * - A task moves among its siblings; dropped inside another task it becomes
+ *   that task's subtask; a subtask dropped inside the goal or project it
+ *   belongs to, or beside a task there, is a subtask no longer.
  */
-import type { GoalTreeNode } from './GoalTreeModel'
+import type { GoalTreeNode, TreeProjectNode, TreeTaskNode } from './GoalTreeModel'
 
 export type GoalDropPosition = 'before' | 'after' | 'inside'
 
@@ -16,6 +24,17 @@ export interface GoalMovePlan {
   /** The new parent's children in their new order, the moved goal included. */
   siblingPaths: string[]
 }
+
+export type TreeMovePlan =
+  | ({ kind: 'goal' } & GoalMovePlan)
+  | { kind: 'project'; siblingPaths: string[] }
+  | {
+      kind: 'task'
+      /** The parent task's path, or null for none. */
+      parentTaskPath: string | null
+      /** The task's new siblings in their new order, the moved task included. */
+      siblingPaths: string[]
+    }
 
 export function planGoalMove(
   roots: readonly GoalTreeNode[],
@@ -31,12 +50,8 @@ export function planGoalMove(
     const children = target.node.children.map((child) => child.goal.path).filter((path) => path !== sourcePath)
     return { parentPath: targetPath, siblingPaths: [...children, sourcePath] }
   }
-  const siblings = (target.parent ? target.parent.children : roots)
-    .map((node) => node.goal.path)
-    .filter((path) => path !== sourcePath)
-  const at = siblings.indexOf(targetPath) + (position === 'after' ? 1 : 0)
-  siblings.splice(at, 0, sourcePath)
-  return { parentPath: target.parent?.goal.path ?? null, siblingPaths: siblings }
+  const siblings = (target.parent ? target.parent.children : roots).map((node) => node.goal.path)
+  return { parentPath: target.parent?.goal.path ?? null, siblingPaths: placeBeside(siblings, sourcePath, targetPath, position) }
 }
 
 /** A goal cannot be dropped on itself or on a goal below it. */
@@ -45,6 +60,142 @@ export function canDropGoal(roots: readonly GoalTreeNode[], sourcePath: string, 
   const source = findNode(roots, sourcePath)
   if (!source) return false
   return !findNode(source.node.children, targetPath)
+}
+
+export const projectTreeId = (path: string): string => `project:${path}`
+export const taskTreeId = (path: string): string => `task:${path}`
+
+/** What dropping `sourceId` at `position` on `targetId` does, or null where it may not land. */
+export function planTreeMove(
+  roots: readonly GoalTreeNode[],
+  sourceId: string,
+  targetId: string,
+  position: GoalDropPosition,
+): TreeMovePlan | null {
+  if (sourceId === targetId) return null
+  const index = indexTree(roots)
+  const source = index.get(sourceId)
+  const target = index.get(targetId)
+  if (!source || !target) return null
+
+  if (source.kind === 'goal') {
+    if (target.kind !== 'goal') return null
+    const plan = planGoalMove(roots, source.path, target.path, position)
+    return plan ? { kind: 'goal', ...plan } : null
+  }
+
+  if (source.kind === 'project') {
+    if (target.kind !== 'project' || position === 'inside' || target.container !== source.container) return null
+    return { kind: 'project', siblingPaths: placeBeside(target.siblings, source.path, target.path, position) }
+  }
+
+  if (target.kind === 'task') {
+    if (isBelow(source.task, target.path)) return null
+    if (position === 'inside') {
+      const subtasks = target.task.subtasks.map((task) => task.path).filter((path) => path !== source.path)
+      return { kind: 'task', parentTaskPath: target.path, siblingPaths: [...subtasks, source.path] }
+    }
+    // Beside its siblings, or beside the tasks where it belongs without a parent.
+    if (target.container !== source.container && target.container !== source.home) return null
+    return {
+      kind: 'task',
+      parentTaskPath: target.parentTaskPath,
+      siblingPaths: placeBeside(target.siblings, source.path, target.path, position),
+    }
+  }
+
+  // Inside the goal or project it belongs to: last there, and no longer a subtask.
+  if (position !== 'inside' || targetId !== source.home) return null
+  const home = target.kind === 'goal' ? target.node.tasks : target.project.tasks
+  return {
+    kind: 'task',
+    parentTaskPath: null,
+    siblingPaths: [...home.map((task) => task.path).filter((path) => path !== source.path), source.path],
+  }
+}
+
+type IndexEntry =
+  | { kind: 'goal'; path: string; node: GoalTreeNode }
+  | {
+      kind: 'project'
+      path: string
+      project: TreeProjectNode
+      /** The tree id of the goal it sits under. */
+      container: string
+      siblings: string[]
+    }
+  | {
+      kind: 'task'
+      path: string
+      task: TreeTaskNode
+      /** The tree id of the row it sits under (goal, project or parent task). */
+      container: string
+      /** The tree id of the goal or project it sits under without a parent task. */
+      home: string
+      parentTaskPath: string | null
+      siblings: string[]
+    }
+
+const indexes = new WeakMap<readonly GoalTreeNode[], Map<string, IndexEntry>>()
+
+/** Every row by its tree id, read once per drawn tree (a drag asks on every move). */
+function indexTree(roots: readonly GoalTreeNode[]): Map<string, IndexEntry> {
+  const cached = indexes.get(roots)
+  if (cached) return cached
+  const index = new Map<string, IndexEntry>()
+  const addTasks = (tasks: readonly TreeTaskNode[], container: string, parentTaskPath: string | null): void => {
+    const siblings = tasks.map((task) => task.path)
+    for (const task of tasks) {
+      index.set(taskTreeId(task.path), {
+        kind: 'task',
+        path: task.path,
+        task,
+        container,
+        home: container,
+        parentTaskPath,
+        siblings,
+      })
+      addTasks(task.subtasks, taskTreeId(task.path), task.path)
+    }
+  }
+  const visit = (node: GoalTreeNode): void => {
+    index.set(node.goal.path, { kind: 'goal', path: node.goal.path, node })
+    const projects = node.projects.map((project) => project.path)
+    for (const project of node.projects) {
+      index.set(projectTreeId(project.path), {
+        kind: 'project',
+        path: project.path,
+        project,
+        container: node.goal.path,
+        siblings: projects,
+      })
+      addTasks(project.tasks, projectTreeId(project.path), null)
+    }
+    addTasks(node.tasks, node.goal.path, null)
+    node.children.forEach(visit)
+  }
+  roots.forEach(visit)
+  // A subtask's home is where buildGoalTree would put it without a parent:
+  // its project when that sits under its goal, or else its goal.
+  for (const entry of index.values()) {
+    if (entry.kind !== 'task' || entry.parentTaskPath === null) continue
+    const goal = entry.task.goalPath ?? ''
+    const project = entry.task.projectPath ? index.get(projectTreeId(entry.task.projectPath)) : undefined
+    entry.home = project?.kind === 'project' && project.container === goal ? projectTreeId(project.path) : goal
+  }
+  indexes.set(roots, index)
+  return index
+}
+
+function placeBeside(siblings: readonly string[], sourcePath: string, targetPath: string, position: GoalDropPosition): string[] {
+  const rest = siblings.filter((path) => path !== sourcePath)
+  rest.splice(rest.indexOf(targetPath) + (position === 'after' ? 1 : 0), 0, sourcePath)
+  return rest
+}
+
+/** Whether `path` is one of `task`'s subtasks, at any depth. */
+function isBelow(task: TreeTaskNode, path: string): boolean {
+  return task.subtasks.some((subtask) => subtask.path === path || isBelow(subtask, path))
 }
 
 function findNode(
