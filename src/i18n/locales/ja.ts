@@ -1300,6 +1300,9 @@ export const ja = {
       failed: "ゴールを削除できませんでした。",
     },
     edit: {
+      projectsLabel: "プロジェクト",
+      noProjects: "プロジェクトはまだありません。",
+      projectMoves: "今は「{goal}」の下。チェックするとこのゴールへ移ります",
       title: "「{name}」を編集",
       statusLabel: "状態",
       menu: "ゴールを編集",

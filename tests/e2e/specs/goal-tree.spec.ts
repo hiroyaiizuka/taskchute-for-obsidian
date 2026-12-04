@@ -160,13 +160,15 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
 })
 
 // Basic operations are on screen; the palette's "Change parent goal" is a shortcut.
-test("a goal row's ⋯ and right-click edit its parent and due date", async ({ obsidian }) => {
+test("a goal row's ⋯ and right-click edit its parent, due date and projects", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   await setGoals(page, true)
   await createNotes(page, {
     [`${GOALS}/Launch the course.md`]: ["---", "status: in-progress", "---", ""],
     [`${GOALS}/Get students.md`]: ["---", 'parent_goal: "[[Launch the course]]"', "status: todo", "---", ""],
     [`${GOALS}/Write ads.md`]: ["---", "status: todo", "due: 2026-12-10", "---", ""],
+    [`${PROJECTS}/Course site.md`]: ["---", "status: todo", "---", ""],
+    [`${PROJECTS}/Old site.md`]: ["---", "status: todo", 'goal: "[[Get students]]"', "---", ""],
   })
   await openTaskChute(page)
   await openGoalsFromMenu(page)
@@ -174,7 +176,7 @@ test("a goal row's ⋯ and right-click edit its parent and due date", async ({ o
   const item = (name: string) => tree.locator(`.goal-tree__item[data-goal-path="Goals/${name}.md"]`).first()
   const read = (name: string) => fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")
 
-  // Plan C: "⋯" holds Edit and Delete (the name opens the note); Edit is parent and due date.
+  // Plan C: "⋯" holds Edit and Delete (the name opens the note); Edit is parent, due date and projects.
   const adsRow = item("Write ads").locator(":scope > .goal-tree__row")
   await adsRow.locator(".goal-tree__more").click()
   await expect(page.locator(".menu .menu-item")).toHaveText(["Edit", "Delete"])
@@ -206,11 +208,17 @@ test("a goal row's ⋯ and right-click edit its parent and due date", async ({ o
   await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Launch the course"')
   await expect(modal.locator(".goal-form-parent option")).toHaveText(["None"])
-  await modal.locator(".goal-form-due").fill("2026-12-31")
+  // Projects: ticking one links it to this goal (it says where it sits now).
+  const projects = modal.locator(".goal-form-projects__item")
+  await expect(projects).toHaveText(["Course site", /^Old site.*now under "Get students"/])
+  await projects.filter({ hasText: "Course site" }).locator("input").check()
   await modal.getByRole("button", { name: "Save" }).click()
-  await expect.poll(() => read("Launch the course")).toContain("due: 2026-12-31")
-  // The state it had stays as it was.
+  await expect
+    .poll(() => fs.readFileSync(path.join(vaultDir, PROJECTS, "Course site.md"), "utf8"))
+    .toContain('goal: "[[Launch the course]]"')
   expect(read("Launch the course")).toContain("status: in-progress")
+  // It shows up under the goal.
+  await expect(item("Launch the course").locator(".goal-tree__row--project", { hasText: "Course site" })).toBeVisible()
 })
 
 test("dragging a goal's row reorders it, or moves it under another goal", async ({ obsidian }) => {

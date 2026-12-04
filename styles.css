@@ -10278,6 +10278,28 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   white-space: nowrap;
 }
 
+/* The goal's "Edit" dialog: the projects that sit under it. */
+.goal-form-projects__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 12em;
+  overflow: auto;
+}
+
+.goal-form-projects__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.goal-form-projects__other,
+.goal-form-projects__empty {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
 .goal-tree__add-child {
   width: 22px;
   height: 22px;

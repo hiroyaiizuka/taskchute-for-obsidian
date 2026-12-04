@@ -4,7 +4,11 @@ import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
 import { showLeaf } from '@/utils/showLeaf'
 import { getGoalFolderPath, isGoalFeatureEnabled } from './GoalConfig'
 import { GoalRepository } from './GoalRepository'
-import { GoalFormModal } from './ui/GoalFormModal'
+import { GoalFormModal, type GoalFormProject } from './ui/GoalFormModal'
+import { setNoteGoal } from './GoalLinks'
+import { readLinkedGoal } from './EffectiveGoal'
+import { listFilesInFolder } from '@/utils/vaultFiles'
+import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
 
 type GoalHost = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
   licenseManager?: { isActive: () => boolean }
@@ -118,6 +122,7 @@ export function openEditGoal(plugin: GoalHost, goal: TFile, onSaved?: () => void
   const repository = new GoalRepository(plugin.app, folder)
   const goals = repository.list()
   const current = goals.find((note) => note.file === goal) ?? repository.read(goal)
+  const { projects, linkedPaths } = readGoalProjects(plugin, goal, folder)
   new GoalFormModal({
     app: plugin.app,
     mode: 'edit',
@@ -126,6 +131,8 @@ export function openEditGoal(plugin: GoalHost, goal: TFile, onSaved?: () => void
     initialParentPath: current.parent?.path ?? '',
     initialStatus: current.status,
     initialDue: current.due,
+    projects,
+    initialProjectPaths: linkedPaths,
     onSubmit: async (value) => {
       try {
         await repository.update(goal, {
@@ -133,6 +140,17 @@ export function openEditGoal(plugin: GoalHost, goal: TFile, onSaved?: () => void
           status: value.status,
           due: value.due,
         })
+        if (value.projectPaths) {
+          const chosen = new Set(value.projectPaths)
+          for (const project of projects) {
+            const was = linkedPaths.includes(project.path)
+            const now = chosen.has(project.path)
+            if (was === now) continue
+            const file = plugin.app.vault.getAbstractFileByPath(project.path)
+            // The project keeps one goal: its own `goal`, written from this side.
+            if (file instanceof TFile) await setNoteGoal(plugin.app, file, now ? goal : null)
+          }
+        }
       } catch (error) {
         console.error('[Goals] Failed to save the goal', error)
         new Notice(t('goals.notices.editFailed', 'Could not save the goal.'))
@@ -142,6 +160,32 @@ export function openEditGoal(plugin: GoalHost, goal: TFile, onSaved?: () => void
       onSaved?.()
     },
   }).openWithFocus()
+}
+
+/** Every project note, with the ones linked to `goal` now and the other goal of the rest. */
+function readGoalProjects(
+  plugin: GoalHost,
+  goal: TFile,
+  goalFolder: string,
+): { projects: GoalFormProject[]; linkedPaths: string[] } {
+  const app = plugin.app
+  const projectFolder = plugin.pathManager.getProjectFolderPath()
+  const projects: GoalFormProject[] = []
+  const linkedPaths: string[] = []
+  if (!projectFolder) return { projects, linkedPaths }
+  for (const file of listFilesInFolder(app, projectFolder, { markdownOnly: true })) {
+    const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
+    if (isProjectInstructionsFrontmatter(frontmatter)) continue
+    const linked = readLinkedGoal(app, file.path, frontmatter, goalFolder)
+    if (linked === goal || linked?.path === goal.path) linkedPaths.push(file.path)
+    projects.push({
+      path: file.path,
+      name: file.basename,
+      otherGoalName: linked && linked.path !== goal.path ? linked.basename : null,
+    })
+  }
+  projects.sort((a, b) => a.name.localeCompare(b.name, 'ja'))
+  return { projects, linkedPaths }
 }
 
 function openChangeParent(plugin: GoalHost, repository: GoalRepository, goal: TFile): void {

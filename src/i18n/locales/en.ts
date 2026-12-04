@@ -1304,6 +1304,9 @@ export const en = {
       failed: "Could not delete the goal.",
     },
     edit: {
+      projectsLabel: "Projects",
+      noProjects: "No projects yet.",
+      projectMoves: 'now under "{goal}"; ticking moves it here',
       title: 'Edit "{name}"',
       statusLabel: "Status",
       menu: "Edit goal",

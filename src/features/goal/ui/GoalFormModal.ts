@@ -11,6 +11,16 @@ export interface GoalFormValue {
   due: string | null
   /** The status to keep ('edit' mode keeps what the goal had); 'todo' otherwise. */
   status: GoalStatus
+  /** 'edit' mode: the projects ticked to sit under this goal. */
+  projectPaths?: string[]
+}
+
+/** A project the "Edit" dialog can link to the goal. */
+export interface GoalFormProject {
+  path: string
+  name: string
+  /** The goal it is linked to now, when it is another one. */
+  otherGoalName: string | null
 }
 
 export interface GoalFormModalOptions {
@@ -25,6 +35,9 @@ export interface GoalFormModalOptions {
   goalName?: string
   /** 'edit' mode: what the goal has now. */
   initialStatus?: GoalStatus
+  /** 'edit' mode: every project, and which are linked to this goal now. */
+  projects?: readonly GoalFormProject[]
+  initialProjectPaths?: readonly string[]
   initialDue?: string | null
   /** Only the goals this one may sit under: never itself or one below it. */
   parents: readonly GoalNote[]
@@ -38,6 +51,7 @@ export class GoalFormModal extends Modal {
   private nameInput: HTMLInputElement | null = null
   private parentSelect: HTMLSelectElement | null = null
   private dueInput: HTMLInputElement | null = null
+  private readonly projectChecks = new Map<string, HTMLInputElement>()
   private saving = false
 
   constructor(private readonly options: GoalFormModalOptions) {
@@ -99,6 +113,8 @@ export class GoalFormModal extends Modal {
       this.dueInput.value = this.options.initialDue ?? ''
     }
 
+    if (mode === 'edit' && this.options.projects) this.renderProjects(form, this.options.projects)
+
     createModalFooter(this.contentEl, [
       { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
       {
@@ -115,7 +131,36 @@ export class GoalFormModal extends Modal {
     this.nameInput = null
     this.parentSelect = null
     this.dueInput = null
+    this.projectChecks.clear()
     this.contentEl.empty()
+  }
+
+  /**
+   * "Projects": tick the ones that sit under this goal. A project has one
+   * goal, so ticking one linked to another goal moves it here (said beside it).
+   */
+  private renderProjects(form: HTMLElement, projects: readonly GoalFormProject[]): void {
+    const group = form.createDiv({ cls: 'form-group goal-form-projects' })
+    group.createEl('label', { cls: 'form-label', text: t('goals.edit.projectsLabel', 'Projects') })
+    if (projects.length === 0) {
+      group.createDiv({ cls: 'goal-form-projects__empty', text: t('goals.edit.noProjects', 'No projects yet.') })
+      return
+    }
+    const list = group.createDiv({ cls: 'goal-form-projects__list' })
+    const linked = new Set(this.options.initialProjectPaths ?? [])
+    for (const project of projects) {
+      const row = list.createEl('label', { cls: 'goal-form-projects__item' })
+      const check = row.createEl('input', { type: 'checkbox' })
+      check.checked = linked.has(project.path)
+      row.createSpan({ text: project.name })
+      if (project.otherGoalName) {
+        row.createSpan({
+          cls: 'goal-form-projects__other',
+          text: t('goals.edit.projectMoves', 'now under "{goal}"; ticking moves it here', { goal: project.otherGoalName }),
+        })
+      }
+      this.projectChecks.set(project.path, check)
+    }
   }
 
   private async submit(): Promise<void> {
@@ -134,6 +179,9 @@ export class GoalFormModal extends Modal {
         parentPath: this.parentSelect?.value ?? '',
         due: /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : null,
         status: this.options.initialStatus ?? 'todo',
+        projectPaths: this.options.projects
+          ? [...this.projectChecks].filter(([, check]) => check.checked).map(([path]) => path)
+          : undefined,
       })
       this.close()
     } catch {
