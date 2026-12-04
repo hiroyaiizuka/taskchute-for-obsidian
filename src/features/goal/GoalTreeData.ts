@@ -11,7 +11,7 @@ import { readWikilinkPath } from '@/utils/wikilink'
 import { GOAL_TREE_ORDER_KEY, PARENT_TASK_KEY, readOrder } from './GoalConfig'
 import { GoalRepository } from './GoalRepository'
 import { readLinkedGoal, resolveTaskGoal } from './EffectiveGoal'
-import type { TreeGoalInput, TreeProjectInput, TreeTaskInput } from './GoalTreeModel'
+import { nestTasks, type TreeGoalInput, type TreeProjectInput, type TreeTaskInput, type TreeTaskNode } from './GoalTreeModel'
 
 type DataApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
 
@@ -58,23 +58,47 @@ export function readGoalTreeInputs(
   for (const file of listFilesInFolder(app, pathManager.getTaskFolderPath(), { markdownOnly: true })) {
     const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
     const resolved = resolveTaskGoal(app, file.path, frontmatter, goalFolder)
-    if (!resolved) continue
-    tasks.push({
-      path: file.path,
-      name: typeof frontmatter?.['title'] === 'string' && frontmatter['title'].trim() ? frontmatter['title'].trim() : file.basename,
-      goalPath: resolved.goal.path,
-      goalSource: resolved.source,
-      projectPath: resolved.project?.path ?? null,
-      taskId: frontmatter ? extractTaskIdFromFrontmatter(frontmatter) ?? null : null,
-      isAi: frontmatter ? readAiTaskConfig(frontmatter) !== null : false,
-      isRoutine: frontmatter?.['isRoutine'] === true,
-      isToday: isScheduledFor(frontmatter, todayKey, file.stat?.ctime ?? file.stat?.mtime),
-      order: readOrder(frontmatter?.[GOAL_TREE_ORDER_KEY]),
-      parentTaskPath: readParentTaskPath(app, file.path, frontmatter),
-    })
+    if (resolved) tasks.push(readTreeTask(app, file, todayKey, resolved))
   }
 
   return { goals, projects, tasks }
+}
+
+/** One task as the goal tree reads it; `resolved` is its effective goal, when it has one. */
+function readTreeTask(
+  app: Pick<App, 'metadataCache'>,
+  file: TFile,
+  todayKey: string,
+  resolved: ReturnType<typeof resolveTaskGoal>,
+): TreeTaskInput {
+  const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
+  return {
+    path: file.path,
+    name: typeof frontmatter?.['title'] === 'string' && frontmatter['title'].trim() ? frontmatter['title'].trim() : file.basename,
+    goalPath: resolved?.goal.path ?? null,
+    goalSource: resolved?.source ?? null,
+    projectPath: resolved?.project?.path ?? null,
+    taskId: frontmatter ? extractTaskIdFromFrontmatter(frontmatter) ?? null : null,
+    isAi: frontmatter ? readAiTaskConfig(frontmatter) !== null : false,
+    isRoutine: frontmatter?.['isRoutine'] === true,
+    isToday: isScheduledFor(frontmatter, todayKey, file.stat?.ctime ?? file.stat?.mtime),
+    order: readOrder(frontmatter?.[GOAL_TREE_ORDER_KEY]),
+    parentTaskPath: readParentTaskPath(app, file.path, frontmatter),
+  }
+}
+
+/**
+ * A project's tasks with their subtasks, in the goal tree's order, whatever
+ * goal each has (the project's "Edit" dialog lists them).
+ */
+export function readProjectTasks(
+  app: Pick<App, 'vault' | 'metadataCache'>,
+  pathManager: Pick<PathManagerLike, 'getTaskFolderPath'>,
+  projectPath: string,
+  today: Date,
+): TreeTaskNode[] {
+  const todayKey = formatDate(today)
+  return nestTasks(listProjectTaskFiles(app, pathManager, projectPath).map((file) => readTreeTask(app, file, todayKey, null)))
 }
 
 /** The note a task's `parent_task` links to, or null. */

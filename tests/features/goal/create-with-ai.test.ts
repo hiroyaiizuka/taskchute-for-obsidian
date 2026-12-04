@@ -249,10 +249,17 @@ describe('the "Create" dialogs', () => {
     document.querySelector<HTMLInputElement>('.project-edit-title')!.value = '講座の準備'
     document.querySelector<HTMLButtonElement>('.project-edit-create-ai')!.click()
     await flush()
-    expect(onSubmitWithAi).toHaveBeenCalledWith({ title: '講座の準備', instructions: '', goalPath: undefined })
+    expect(onSubmitWithAi).toHaveBeenCalledWith(expect.objectContaining({ title: '講座の準備', instructions: null, goalPath: undefined }))
 
     document.body.innerHTML = ''
-    new ProjectEditModal({ app: {} as App, mode: 'edit', projectName: '講座の準備', onSubmit: jest.fn(), onSubmitWithAi }).open()
+    new ProjectEditModal({
+      app: {} as App,
+      mode: 'edit',
+      projectName: '講座の準備',
+      instructions: '',
+      onSubmit: jest.fn(),
+      onSubmitWithAi,
+    }).open()
     expect(document.querySelector('.project-instructions-input')).not.toBeNull()
     expect(buttons()).toEqual(['Cancel', 'Save'])
   })
