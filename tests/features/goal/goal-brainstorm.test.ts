@@ -38,7 +38,7 @@ describe('goal sessions (LEV-433, plan C)', () => {
   test('both keep other goals and files safe, ask in the terminal, and say how to write goals and tasks', () => {
     for (const build of [advancePrompt, brainstormPrompt]) {
       const prompt = build(input)
-      expect(prompt).toContain('Do not rewrite the notes of other goals. Do not delete notes or files.')
+      expect(prompt).toContain('do not rewrite the notes of other goals. Do not delete notes or files.')
       expect(prompt).toContain('here in this terminal')
       expect(prompt).toContain('one note in /v/Goals')
       expect(prompt).toContain('`parent_goal: "[[講座を出す]]"`')
@@ -87,7 +87,7 @@ describe('project advance', () => {
     expect(prompt).toContain('Project note: /v/Projects/告知と集客.md')
     expect(prompt).toContain('AI instructions for this project: /v/AI/Projects/告知と集客/AGENTS.md')
     expect(prompt).toContain('show me the list first')
-    expect(prompt).toContain('When I say OK')
+    expect(prompt).toContain('after my go-ahead')
     expect(prompt).toContain('  - LP の見出しを決める')
     expect(prompt).toContain('one note in /v/TaskChute/Tasks')
     expect(prompt).toContain('`project: "[[告知と集客]]"`')
