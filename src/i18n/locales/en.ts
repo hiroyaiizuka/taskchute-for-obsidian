@@ -107,6 +107,8 @@ export const en = {
       pathBrowse: "Browse",
       pathShimUnsupported:
         "Windows .cmd/.bat/.ps1 shims cannot be used as manual CLI paths. Leave this empty for auto-detection or select the actual executable/package entrypoint.",
+      defaultHostName: "Default AI",
+      defaultHostDesc: "The AI a human task runs on when you start it with AI from the goal tree.",
       retentionName: "Run log retention (days)",
       retentionDesc: "Run log notes older than this many days are deleted automatically.",
       skipPermissionsName: "Allow skip permissions on this device",
@@ -1192,6 +1194,11 @@ export const en = {
       note: "Note: {value}",
       progress: 'When you finish, end your final report with how far this work moved toward the success line of "{name}".',
     },
+    // Put ahead of the AI's request by a task's "AI ▾ → Brainstorm" in the goal tree.
+    taskBrainstorm: {
+      heading: "How to start",
+      instruction: "Do not start the work yet. First talk with the person about this task's purpose and how to go about it, and agree on both. Start the work only once you have agreed.",
+    },
     // The goal tree's project "AI ▾ → Advance" (the AI splits it into tasks).
     projectAdvance: {
       menu: "Advance with AI",
@@ -1223,9 +1230,6 @@ export const en = {
       todayAdd: "Put on today",
       todayRemove: "Take off today",
       todayFailed: "Could not change the task's day.",
-      taskAdvance: "Advance with AI",
-      taskNotAi: "Only AI tasks can be advanced with AI. Change the task type to AI from its ⚙ menu first.",
-      taskNotAiShort: "Only AI tasks. Change the task type from its ⚙ menu.",
       taskStartFailed: "Could not start the task. Open TaskChute and start it there.",
       title: "Goals",
       disabled: "Turn on the goal feature in the settings to see your goals.",

@@ -8,7 +8,8 @@
 
 import { AI_TASK_HOSTS, type AiTaskConfig, type AiTaskHost } from '../types'
 
-function normalizeHost(value: unknown): AiTaskHost {
+/** One of AI_TASK_HOSTS, or 'claude' for anything else. */
+export function normalizeAiTaskHost(value: unknown): AiTaskHost {
   if (typeof value === 'string') {
     const normalized = value.trim().toLowerCase()
     const match = AI_TASK_HOSTS.find((host) => host === normalized)
@@ -95,7 +96,7 @@ export function readAiTaskConfig(
   if (frontmatter['ai_task'] !== true) return null
 
   return {
-    host: normalizeHost(frontmatter['ai_task_host']),
+    host: normalizeAiTaskHost(frontmatter['ai_task_host']),
     args: normalizeArgs(frontmatter['ai_task_args']),
     cwd: normalizeCwd(frontmatter['ai_task_cwd']),
   }

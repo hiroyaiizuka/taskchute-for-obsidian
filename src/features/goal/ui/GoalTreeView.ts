@@ -29,6 +29,7 @@ import {
   type GoalSessionMode,
 } from '../goalSession'
 import { goalTemplateHeadings } from '../registerGoalCommands'
+import { prepareTaskForAiStart, type TaskAiStartTarget } from '../taskAiStart'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
 import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -182,14 +183,14 @@ export class GoalTreeView extends ItemView {
     void startGoalSession(this.plugin, file, goalTemplateHeadings(), mode)
   }
 
-  /** A goal row's "AI ▾": "Advance with AI" above "Brainstorm with AI". */
-  private showAiMenu(button: HTMLElement, path: string): void {
+  /** A goal's or a task's "AI ▾": "Advance with AI" above "Brainstorm with AI". */
+  private showAiMenu(button: HTMLElement, run: (mode: GoalSessionMode) => void): void {
     this.showAiItems(button, [
-      { label: t('goals.advance.menu', 'Advance with AI'), icon: 'play', run: () => this.runGoalSession(path, 'advance') },
+      { label: t('goals.advance.menu', 'Advance with AI'), icon: 'play', run: () => run('advance') },
       {
         label: t('goals.brainstorm.menu', 'Brainstorm with AI'),
         icon: 'messages-square',
-        run: () => this.runGoalSession(path, 'brainstorm'),
+        run: () => run('brainstorm'),
       },
     ])
   }
@@ -200,12 +201,11 @@ export class GoalTreeView extends ItemView {
    */
   private showAiItems(
     button: HTMLElement,
-    items: { label: string; icon: string; run: () => void; unavailableReason?: string | null }[],
+    items: { label: string; icon: string; run: () => void }[],
   ): void {
-    const aiReason = goalSessionUnavailableReason(this.plugin)
+    const reason = goalSessionUnavailableReason(this.plugin)
     const menu = new Menu()
     for (const item of items) {
-      const reason = aiReason ?? item.unavailableReason ?? null
       menu.addItem((menuItem) =>
         menuItem
           .setTitle(reason ? `${item.label} — ${reason}` : item.label)
@@ -233,25 +233,50 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  /** "Advance" on a task: starts it as an AI task today, in the TaskChute view. */
-  private async startTaskSession(task: TreeTaskInput): Promise<void> {
+  /**
+   * "Advance" or "Brainstorm" on a task: starts it as an AI task today, in
+   * the TaskChute view. A human task becomes an AI task first, without asking.
+   */
+  private async startTaskSession(task: TreeTaskInput, mode: GoalSessionMode): Promise<void> {
     if (offerProForGoalSession(this.plugin)) return
-    if (!task.isAi || !task.taskId) {
-      new Notice(
-        t(
-          'goals.tree.taskNotAi',
-          'Only AI tasks can be advanced with AI. Change the task type to AI from its ⚙ menu first.',
-        ),
-      )
+    const file = this.app.vault.getAbstractFileByPath(task.path)
+    if (!(file instanceof TFile)) return
+    if (!task.isAi && (await this.runningTaskPaths()).has(task.path)) {
+      new Notice(t('taskChuteView.changeType.runningNotice', 'Stop the task before changing its type.'))
+      return
+    }
+    const failed = () =>
+      new Notice(t('goals.tree.taskStartFailed', 'Could not start the task. Open TaskChute and start it there.'))
+    let target: TaskAiStartTarget | null
+    try {
+      target = await prepareTaskForAiStart(this.plugin, file, task.name)
+    } catch (error) {
+      console.error('[GoalTree] Could not make the task an AI task', error)
+      failed()
+      return
+    }
+    if (!target) {
+      failed()
       return
     }
     const leaf = await revealView(this.app.workspace, VIEW_TYPE_TASKCHUTE)
-    const view = leaf.view as unknown as { startAiTaskById?: (taskId: string) => Promise<void> }
+    const view = leaf.view as unknown as {
+      startAiTaskById?: (taskId: string) => Promise<void>
+      reloadTasksAndRestore?: (options?: { runBoundaryCheck?: boolean }) => Promise<void>
+    }
     if (typeof view.startAiTaskById !== 'function') {
-      new Notice(t('goals.tree.taskStartFailed', 'Could not start the task. Open TaskChute and start it there.'))
+      failed()
       return
     }
-    await view.startAiTaskById(task.taskId)
+    // The list still holds the note as it was; a stale row would be started as a second copy.
+    if (target.changed) await view.reloadTasksAndRestore?.({ runBoundaryCheck: true })
+    const endBrainstorm =
+      mode === 'brainstorm' ? this.plugin.aiTaskManager?.requestBrainstormStart(task.path) : undefined
+    try {
+      await view.startAiTaskById(target.taskId)
+    } finally {
+      endBrainstorm?.()
+    }
     // The start reports its own failures; the project moves on only if the task runs.
     const started = (this.plugin.aiTaskManager?.getRuns() ?? []).some(
       (run) => run.taskPath === task.path && (run.status === 'starting' || run.status === 'running'),
@@ -423,7 +448,7 @@ export class GoalTreeView extends ItemView {
     // name opens the note.
     this.renderRowActions(row, {
       name: goal.name,
-      onAi: (button) => this.showAiMenu(button, goal.path),
+      onAi: (button) => this.showAiMenu(button, (mode) => this.runGoalSession(goal.path, mode)),
       middle: (actions) =>
         this.renderIconButton(actions, {
           cls: 'goal-tree__add-child',
@@ -658,18 +683,7 @@ export class GoalTreeView extends ItemView {
     }
     this.renderRowActions(row, {
       name: task.name,
-      onAi: (button) =>
-        this.showAiItems(button, [
-          {
-            label: t('goals.tree.taskAdvance', 'Advance with AI'),
-            icon: 'play',
-            run: () => void this.startTaskSession(task),
-            unavailableReason:
-              task.isAi && task.taskId
-                ? null
-                : t('goals.tree.taskNotAiShort', 'Only AI tasks. Change the task type from its ⚙ menu.'),
-          },
-        ]),
+      onAi: (button) => this.showAiMenu(button, (mode) => void this.startTaskSession(task, mode)),
       // "☀" where goals and projects have "+": one press puts the task on today's list.
       middle: (actions) => {
         if (task.isRoutine) {

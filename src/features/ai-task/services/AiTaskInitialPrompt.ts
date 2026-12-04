@@ -142,16 +142,35 @@ function shorten(value: string, step: 'short' | 'none'): string {
 }
 
 /**
- * `taskPrompt` is the task request with the execution contract already
- * appended (buildRecipeDelegationPrompt).
+ * Put ahead of the task's request when the person chose "Brainstorm": the AI
+ * talks the task through before it does anything.
  */
-export function composeAiTaskInitialPrompt(input: {
+export function buildBrainstormBlock(): string {
+  return [
+    `# ${t('goals.taskBrainstorm.heading', 'How to start')}`,
+    '',
+    t(
+      'goals.taskBrainstorm.instruction',
+      "Do not start the work yet. First talk with the person about this task's purpose and how to go about it, and agree on both. Start the work only once you have agreed.",
+    ),
+  ].join('\n')
+}
+
+interface InitialPromptInput {
   goalPath?: readonly GoalPathEntryForPrompt[] | null
   /** Ask for a progress report in the goal path (when no contract asks). */
   askForProgress?: boolean
   projectInstructions: ProjectInstructionsForPrompt | null
   taskPrompt: string
-}): string {
+  /** Talk the task through with the person before working (buildBrainstormBlock). */
+  brainstorm?: boolean
+}
+
+/**
+ * `taskPrompt` is the task request with the execution contract already
+ * appended (buildRecipeDelegationPrompt).
+ */
+export function composeAiTaskInitialPrompt(input: InitialPromptInput): string {
   return composeAiTaskInitialPromptWithContext(input).prompt
 }
 
@@ -163,12 +182,13 @@ export interface InitialPromptContext {
 }
 
 /** The prompt, and what was put in front of the task's own request. */
-export function composeAiTaskInitialPromptWithContext(input: {
-  goalPath?: readonly GoalPathEntryForPrompt[] | null
-  askForProgress?: boolean
-  projectInstructions: ProjectInstructionsForPrompt | null
-  taskPrompt: string
-}): { prompt: string; context: InitialPromptContext } {
+export function composeAiTaskInitialPromptWithContext(
+  input: InitialPromptInput,
+): { prompt: string; context: InitialPromptContext } {
+  // Part of the task's own request, so it is not counted as context.
+  const taskPrompt = input.brainstorm
+    ? [buildBrainstormBlock(), input.taskPrompt].filter((part) => part.length > 0).join('\n\n---\n\n')
+    : input.taskPrompt
   const goalBlock = input.goalPath
     ? buildGoalPathBlock(input.goalPath, { askForProgress: input.askForProgress })
     : null
@@ -179,17 +199,17 @@ export function composeAiTaskInitialPromptWithContext(input: {
     (block): block is string => block !== null,
   )
   if (blocks.length === 0) {
-    return { prompt: input.taskPrompt, context: { chars: 0, truncated: false } }
+    return { prompt: taskPrompt, context: { chars: 0, truncated: false } }
   }
   const context = blocks.join('\n\n---\n\n')
-  const prompt = input.taskPrompt.length > 0 ? `${context}\n\n---\n\n${input.taskPrompt}` : context
+  const prompt = taskPrompt.length > 0 ? `${context}\n\n---\n\n${taskPrompt}` : context
   const instructionsCut =
     input.projectInstructions !== null &&
     Array.from(input.projectInstructions.text.trim()).length > PROJECT_INSTRUCTIONS_LIMIT
   return {
     prompt,
     context: {
-      chars: Array.from(prompt).length - Array.from(input.taskPrompt).length,
+      chars: Array.from(prompt).length - Array.from(taskPrompt).length,
       truncated: (goalBlock?.truncated ?? false) || instructionsCut,
     },
   }
