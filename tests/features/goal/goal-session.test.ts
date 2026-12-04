@@ -76,12 +76,12 @@ describe('project advance', () => {
     projectNotePath: '/v/Projects/告知と集客.md',
     instructionsPath: '/v/AI/Projects/告知と集客/AGENTS.md',
     goalName: '申込を30人集める',
-    taskFolderPath: '/v/TaskChute/Tasks',
     existingTasks: ['LP の見出しを決める'],
+    proposalPath: '/v/.taskchute/inbox/proposal-1.json',
     goalPath: '# Goal path\n\n## 1. 申込を30人集める',
   }
 
-  test('reads the project, its instructions and goal, proposes tasks first, and writes them linked to the project', () => {
+  test('reads the project, its instructions and goal, proposes tasks first, and hands them back as a proposal file', () => {
     const prompt = projectAdvancePrompt(input)
     expect(prompt.startsWith('# Goal path')).toBe(true)
     expect(prompt).toContain('Move the TaskChute project "告知と集客" forward.')
@@ -90,9 +90,17 @@ describe('project advance', () => {
     expect(prompt).toContain('show me the list first')
     expect(prompt).toContain('When I say OK')
     expect(prompt).toContain('  - LP の見出しを決める')
-    expect(prompt).toContain('one note in /v/TaskChute/Tasks')
-    expect(prompt).toContain('`project: "[[告知と集客]]"`')
-    expect(prompt).toContain('Do not delete notes or files.')
+    expect(prompt).toContain('write the list to /v/.taskchute/inbox/proposal-1.json as JSON')
+    expect(prompt).toContain('The proposal file is the only file you write.')
+    // The AI no longer writes task notes, so it is not told their format.
+    expect(prompt).not.toContain('tc-task-')
+    expect(prompt).not.toContain('target_date')
+  })
+
+  test('shows the proposal shape with the project as its target', () => {
+    const prompt = projectAdvancePrompt(input)
+    const json = prompt.slice(prompt.indexOf('```json') + 7, prompt.lastIndexOf('```'))
+    expect(JSON.parse(json)).toMatchObject({ version: 1, target: { kind: 'project', name: '告知と集客' } })
   })
 
   test('leaves out the instructions, goal and task list when there are none', () => {

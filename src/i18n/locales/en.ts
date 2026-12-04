@@ -1197,6 +1197,21 @@ export const en = {
       menu: "Advance with AI",
       sessionName: "Advance project - {name}",
     },
+    // The screen that checks the AI's proposal (the tasks to make) and makes the notes.
+    proposal: {
+      title: "AI proposal - {name}",
+      intro: "Choose what to make. You can change the dates.",
+      tasks: "Tasks",
+      goals: "Child goals",
+      log: "Log for the goal note",
+      create: "Create",
+      cancel: "Cancel",
+      noDate: "Today",
+      done: "Created {count}.",
+      partly: "Created {count}. Could not create: {names}",
+      invalid: "The AI's proposal was not in the right shape, so nothing was made: {errors}",
+      targetMismatch: "The AI's proposal was for something else ({name}), so nothing was made.",
+    },
     tree: {
       addTask: "Add a task to \"{name}\"",
       addTaskTitle: 'Add a task to "{name}"',

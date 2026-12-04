@@ -227,6 +227,7 @@ export class GoalTreeView extends ItemView {
     void startProjectAdvance(this.plugin, file, {
       goal: goal instanceof TFile ? goal : null,
       existingTasks: project.tasks.map((task) => task.name),
+      createTask: (name, date) => new TaskCreationService(this.plugin).createTaskFile(name, date),
     }).then((runId) => {
       if (runId) void this.markInProgress(project.path, project.status)
     })

@@ -1193,6 +1193,21 @@ export const ja = {
       menu: "AI と進める",
       sessionName: "プロジェクトを進める：{name}",
     },
+    // AI が出した案（作るタスクの一覧）を確かめて、ノートにする画面。
+    proposal: {
+      title: "AI の案：{name}",
+      intro: "作るものを選んでください。日付は直せます。",
+      tasks: "タスク",
+      goals: "子ゴール",
+      log: "ゴールのノートに書く記録",
+      create: "作る",
+      cancel: "やめる",
+      noDate: "今日",
+      done: "{count} 件作りました。",
+      partly: "{count} 件作りました。作れなかったもの：{names}",
+      invalid: "AI の案の形が正しくないので作りませんでした：{errors}",
+      targetMismatch: "AI の案が別のもの（{name}）宛てなので作りませんでした。",
+    },
     tree: {
       addTask: "「{name}」にタスクを追加",
       addTaskTitle: "「{name}」にタスクを追加",

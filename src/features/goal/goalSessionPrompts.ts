@@ -48,10 +48,12 @@ const EN = {
     read: "- Read the project note, its AI instructions, the goal path and the tasks the project already has, and decide what to do next to get closer to the goal's success line.",
     split:
       '- Split what to do next into TaskChute tasks, each small enough to finish in one sitting, and show me the list first. Do not repeat the tasks that already exist.',
-    write: '- When I say OK, make each task as a task note linked to this project. Ask me which day to do each one.',
-    keep: '- Do not rewrite the project note or other notes. Do not delete notes or files.',
+    dates: '- Ask me which day to do each one. Leave `date` null when I have not decided.',
+    proposal:
+      '- When I say OK, write the list to {proposalPath} as JSON in the form below. TaskChute then shows it to me and makes the task notes linked to this project. If I want changes, write the file again.',
+    keep: '- Do not make, rewrite or delete notes or other files yourself. The proposal file is the only file you write.',
+    proposalTitle: 'The form of the proposal (JSON):',
     existing: 'Tasks the project already has:',
-    inheritsGoal: "- The task gets the project's goal, so it needs no `goal` of its own.",
   },
 }
 
@@ -96,10 +98,12 @@ const JA: GoalSessionPrompts = {
     goal: 'ゴール：{goal}（道筋は上にあります）',
     read: '- プロジェクトのノート、AI への指示、ゴールの道筋、このプロジェクトにある今のタスクを読み、ゴールの達成ラインに近づくために次にやることを決める',
     split: '- 次にやることを、1 回で終えられる大きさの TaskChute のタスクに分け、まず一覧にして私に見せる。今あるタスクと重ねない',
-    write: '- 私が OK したら、タスクを 1 つずつタスクのノートにして、このプロジェクトにつなぐ。それぞれいつやるかは私に聞く',
-    keep: '- プロジェクトのノートやほかのノートは書き換えない。ノートやファイルは消さない',
+    dates: '- それぞれいつやるかは私に聞く。決まっていないものは `date` を null にする',
+    proposal:
+      '- 私が OK したら、一覧を下の形の JSON にして {proposalPath} に書く。TaskChute がそれを私に見せて、このプロジェクトにつないだタスクのノートを作る。直したいと言われたら、同じファイルに書き直す',
+    keep: '- ノートやほかのファイルは自分で作らない・書き換えない・消さない。書いてよいのは案のファイルだけ',
+    proposalTitle: '案の形（JSON）：',
     existing: 'このプロジェクトにある今のタスク：',
-    inheritsGoal: '- タスクのゴールはプロジェクトから受け継ぐので、`goal` は書かない',
   },
 }
 
