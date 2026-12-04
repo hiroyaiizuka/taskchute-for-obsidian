@@ -289,7 +289,7 @@ export class GoalTreeView extends ItemView {
       due.setText(t('goals.tree.due', 'Due {date}', { date: formatDue(goal.due, new Date()) }))
       due.setAttr('title', goal.due)
     }
-    // Plan C: "AI ▾", "+" and "⋯ ▾", one job each, shown on the row under the
+    // Plan C: "AI ▾", "+" and "⋯", one job each, shown on the row under the
     // mouse. Right-click gives the same as ⋯; the name opens the note.
     row.addEventListener('contextmenu', (event) => {
       event.preventDefault()
@@ -330,8 +330,7 @@ export class GoalTreeView extends ItemView {
         'aria-haspopup': 'menu',
       },
     })
-    setIcon(more.createSpan(), 'more-horizontal')
-    setIcon(more.createSpan({ cls: 'goal-tree__caret' }), 'chevron-down')
+    setIcon(more, 'more-horizontal')
     more.addEventListener('click', (event) => {
       event.stopPropagation()
       const rect = more.getBoundingClientRect()
@@ -339,7 +338,7 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  /** ⋯ and right-click: see the details, edit, delete. */
+  /** "⋯" and right-click: see the details, edit, delete. */
   private goalMenu(path: string): Menu {
     const menu = new Menu()
     menu.addItem((item) =>
