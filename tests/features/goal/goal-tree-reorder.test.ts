@@ -173,6 +173,20 @@ describe('planTreeMove', () => {
     expect(plan(taskTreeId(tp('s2')), 'Goals/H.md', 'inside')).toBeNull()
   })
 
+  test('not inside a task whose saved parent chain reaches it, though the drawn tree drops that loop', () => {
+    // a → b → a is a loop the tree leaves out; c → a.
+    const looped = buildGoalTree({
+      goals: [goal('G')],
+      projects: [],
+      tasks: [
+        task('a', 'G', { parentTaskPath: tp('b') }),
+        task('b', 'G', { parentTaskPath: tp('a') }),
+        task('c', 'G', { parentTaskPath: tp('a') }),
+      ],
+    })
+    expect(planTreeMove(looped, taskTreeId(tp('b')), taskTreeId(tp('c')), 'inside')).toBeNull()
+  })
+
   test('goals still move only among goals', () => {
     expect(plan('Goals/H.md', 'Goals/G.md', 'inside')).toEqual({
       kind: 'goal',
@@ -242,6 +256,16 @@ describe('saveTreeArrangement', () => {
     })
     expect(h.fm(tp('child'))).toEqual({ goal_order: 2 })
     expect(h.fm(tp('parent'))).toEqual({ goal_order: 1 })
+  })
+
+  test('unlinking also clears a parent link that no longer resolves', async () => {
+    const h = harness({ [tp('child')]: { goal_order: 1, parent_task: '[[gone]]' } })
+    await saveTreeArrangement(h.app as never, {
+      movedPath: tp('child'),
+      siblingPaths: [tp('child')],
+      parentTaskPath: null,
+    })
+    expect(h.fm(tp('child'))).toEqual({ goal_order: 1 })
   })
 
   test('refuses a parent task that is gone', async () => {

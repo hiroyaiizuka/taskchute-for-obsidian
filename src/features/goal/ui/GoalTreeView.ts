@@ -69,8 +69,10 @@ export class GoalTreeView extends ItemView {
   private aiPaneEl: HTMLElement | null = null
   private aiPane: AiRunPaneController | null = null
   private readonly disposers = new Set<() => void>()
+  /** A drop is being saved; the next one waits for the tree drawn from it, or it would plan against the old one. */
+  private arranging = false
   private readonly drag = new GoalTreePointerDrag({
-    canDrop: (source, target, position) => planTreeMove(this.tree, source, target, position) !== null,
+    canDrop: (source, target, position) => !this.arranging && planTreeMove(this.tree, source, target, position) !== null,
     onDrop: (source, target, position) => {
       void this.moveTreeItem(source, target, position)
     },
@@ -228,7 +230,8 @@ export class GoalTreeView extends ItemView {
     this.expanded.add(projectTreeId(project.path))
     void startProjectAdvance(this.plugin, file, {
       goal: goal instanceof TFile ? goal : null,
-      existingTasks: project.tasks.map((task) => task.name),
+      // Every task of the project, subtasks shown under another task included.
+      existingTasks: this.lastTasks.filter((task) => task.projectPath === project.path).map((task) => task.name),
       createTask: (name, date) => new TaskCreationService(this.plugin).createTaskFile(name, date),
     }).then((runId) => {
       if (runId) void this.markInProgress(project.path, project.status)
@@ -354,6 +357,7 @@ export class GoalTreeView extends ItemView {
     const tree = buildGoalTree(inputs)
     this.drag.cancel()
     this.tree = tree
+    this.arranging = false
     if (!this.initialized) {
       // First look: the top-level goals are open.
       tree.forEach((node) => this.expanded.add(node.goal.path))
@@ -907,8 +911,10 @@ export class GoalTreeView extends ItemView {
 
   /** Saves a drop (planTreeMove): a goal's parent and place, or a project's or task's place. */
   private async moveTreeItem(sourceId: string, targetId: string, position: GoalDropPosition): Promise<void> {
+    if (this.arranging) return
     const plan = planTreeMove(this.tree, sourceId, targetId, position)
     if (!plan) return
+    this.arranging = true
     if (plan.kind === 'goal') {
       await this.moveGoal(sourceId, plan)
       return

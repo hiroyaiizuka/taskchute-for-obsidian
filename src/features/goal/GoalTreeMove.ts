@@ -92,6 +92,8 @@ export function planTreeMove(
   if (target.kind === 'task') {
     if (isBelow(source.task, target.path)) return null
     if (position === 'inside') {
+      // The saved chain too: the drawn tree leaves out a parent link that would make a loop.
+      if (savedAncestors(index, target.path).has(source.path)) return null
       const subtasks = target.task.subtasks.map((task) => task.path).filter((path) => path !== source.path)
       return { kind: 'task', parentTaskPath: target.path, siblingPaths: [...subtasks, source.path] }
     }
@@ -191,6 +193,17 @@ function placeBeside(siblings: readonly string[], sourcePath: string, targetPath
   const rest = siblings.filter((path) => path !== sourcePath)
   rest.splice(rest.indexOf(targetPath) + (position === 'after' ? 1 : 0), 0, sourcePath)
   return rest
+}
+
+/** The tasks above `path` by their saved `parent_task`, however the tree drew them. */
+function savedAncestors(index: ReadonlyMap<string, IndexEntry>, path: string): Set<string> {
+  const seen = new Set<string>()
+  let entry = index.get(taskTreeId(path))
+  while (entry?.kind === 'task' && entry.task.parentTaskPath && !seen.has(entry.task.parentTaskPath)) {
+    seen.add(entry.task.parentTaskPath)
+    entry = index.get(taskTreeId(entry.task.parentTaskPath))
+  }
+  return seen
 }
 
 /** Whether `path` is one of `task`'s subtasks, at any depth. */
