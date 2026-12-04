@@ -11,6 +11,8 @@
  * instructions gets exactly the prompt it got before.
  */
 
+import { t } from '@/i18n'
+
 /** Longest instructions text passed inline; the rest is left in the note. */
 export const PROJECT_INSTRUCTIONS_LIMIT = 4000
 
@@ -81,25 +83,40 @@ export function buildGoalPathBlock(
     successLine: entry.successLine.trim(),
   }))
   const render = () => {
+    // In the user's language, like the rest of what TaskChute writes for the AI.
     const lines = [
-      '# Goal path',
+      `# ${t('goals.pathPrompt.heading', 'Goal path')}`,
       '',
       options.subject === 'goal'
-        ? 'The goal we work on is the last one below; the goals above it are what it serves, from the top-level goal down. Keep them in mind while you work, and read a goal note when you need more detail.'
-        : 'This task serves the goals below, from the top-level goal down to the goal this task is for. Keep them in mind while you work, and read a goal note when you need more detail.',
+        ? t(
+            'goals.pathPrompt.introGoal',
+            'The goal we work on is the last one below; the goals above it are what it serves, from the top-level goal down. Keep them in mind while you work, and read a goal note when you need more detail.',
+          )
+        : t(
+            'goals.pathPrompt.introTask',
+            'This task serves the goals below, from the top-level goal down to the goal this task is for. Keep them in mind while you work, and read a goal note when you need more detail.',
+          ),
     ]
     entries.forEach((entry, index) => {
       lines.push('', `## ${index + 1}. ${entry.name}`)
-      if (fields[index].purpose) lines.push('', `Purpose: ${fields[index].purpose}`)
-      if (fields[index].successLine) lines.push('', `Success line: ${fields[index].successLine}`)
-      if (entry.notePath) lines.push('', `Note: ${entry.notePath}`)
+      if (fields[index].purpose) {
+        lines.push('', t('goals.pathPrompt.purpose', 'Purpose: {value}', { value: fields[index].purpose }))
+      }
+      if (fields[index].successLine) {
+        lines.push('', t('goals.pathPrompt.successLine', 'Success line: {value}', { value: fields[index].successLine }))
+      }
+      if (entry.notePath) lines.push('', t('goals.pathPrompt.note', 'Note: {value}', { value: entry.notePath }))
     })
     if (options.askForProgress) {
       // LEV-430: a task without a recipe contract reports progress here.
       const own = entries[entries.length - 1]
       lines.push(
         '',
-        `When you finish, end your final report with how far this work moved toward the success line of "${own.name}".`,
+        t(
+          'goals.pathPrompt.progress',
+          'When you finish, end your final report with how far this work moved toward the success line of "{name}".',
+          { name: own.name },
+        ),
       )
     }
     return lines.join('\n')

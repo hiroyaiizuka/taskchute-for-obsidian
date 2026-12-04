@@ -1211,6 +1211,16 @@ export const en = {
       },
     },
     // The goal tree's project "AI ▾ → Advance" (the AI splits it into tasks).
+    // The goal path at the head of an AI prompt, in the user's language.
+    pathPrompt: {
+      heading: "Goal path",
+      introTask: "This task serves the goals below, from the top-level goal down to the goal this task is for. Keep them in mind while you work, and read a goal note when you need more detail.",
+      introGoal: "The goal we work on is the last one below; the goals above it are what it serves, from the top-level goal down. Keep them in mind while you work, and read a goal note when you need more detail.",
+      purpose: "Purpose: {value}",
+      successLine: "Success line: {value}",
+      note: "Note: {value}",
+      progress: 'When you finish, end your final report with how far this work moved toward the success line of "{name}".',
+    },
     projectAdvance: {
       menu: "Advance with AI",
       sessionName: "Advance project - {name}",
