@@ -1242,7 +1242,7 @@ export const ja = {
       todayMenuAdd: "☀ 今日へ回す",
       todayMenuRemove: "今日から外す",
       todayAdd: "今日に入れる",
-      todayRemove: "今日から外す（今日に入っています）",
+      todayRemove: "今日から外す",
       todayFailed: "タスクの日付を変えられませんでした。",
       taskAdvance: "AI で進める",
       taskNotAi: "AI で進められるのは AI タスクだけです。先にタスクの ⚙ メニューから AI タスクに変えてください。",

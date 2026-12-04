@@ -123,7 +123,7 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   // "☀" says whether it is on today's list.
   const sun = task.locator(".goal-tree__today-button")
   await expect(sun).toHaveAttribute("aria-pressed", "true")
-  await expect(sun).toHaveAttribute("title", "Take off today (it is on today's list)")
+  await expect(sun).toHaveAttribute("title", "Take off today")
 
   // The project's and the task's "AI ▾": Advance.
   await projectRow.locator(".goal-tree__ai").click()

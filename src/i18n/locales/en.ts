@@ -1246,7 +1246,7 @@ export const en = {
       todayMenuAdd: "☀ Put on today",
       todayMenuRemove: "Take off today",
       todayAdd: "Put on today",
-      todayRemove: "Take off today (it is on today's list)",
+      todayRemove: "Take off today",
       todayFailed: "Could not change the task's day.",
       taskAdvance: "Advance with AI",
       taskNotAi: "Only AI tasks can be advanced with AI. Change the task type to AI from its ⚙ menu first.",

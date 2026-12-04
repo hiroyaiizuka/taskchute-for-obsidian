@@ -726,7 +726,7 @@ export class GoalTreeView extends ItemView {
       this.renderSpacer(actions)
     } else {
       const label = task.isToday
-        ? t('goals.tree.todayRemove', 'Take off today (it is on today\'s list)')
+        ? t('goals.tree.todayRemove', 'Take off today')
         : t('goals.tree.todayAdd', 'Put on today')
       const sun = actions.createEl('button', {
         cls: `clickable-icon goal-tree__today-button${task.isToday ? ' is-today' : ''}`,
