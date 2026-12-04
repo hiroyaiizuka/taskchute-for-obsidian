@@ -2,11 +2,25 @@ import { Modal, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createElCompat } from '@/ui/components/domCompat'
 import { createModalFooter } from '@/ui/components/modalFooter'
-import type { AiProposal } from './AiProposal'
+import { AI_PROPOSAL_UPDATE_KEYS, type AiProposal, type AiProposalUpdate, type AiProposalUpdateKey } from './AiProposal'
+
+function updateLabel(key: AiProposalUpdateKey): string {
+  switch (key) {
+    case 'content':
+      return t('goals.proposal.fields.content', 'Note body')
+    case 'instructions':
+      return t('goals.proposal.fields.instructions', 'AI instructions')
+    case 'purpose':
+      return t('goals.proposal.fields.purpose', 'Purpose')
+    case 'successLine':
+      return t('goals.proposal.fields.successLine', 'Success line')
+  }
+}
 
 /**
  * The person's check of an AI proposal before any note is made: every item
- * with a checkbox (all on), and a date field for tasks and child goals.
+ * with a checkbox (all on), and a date field for tasks and child goals. What
+ * would be written into the target note is shown in full.
  * Resolves with what was kept, or null when cancelled.
  */
 class AiProposalModal extends Modal {
@@ -21,6 +35,7 @@ class AiProposalModal extends Modal {
     super(app)
     this.kept = {
       ...proposal,
+      ...(proposal.update ? { update: { ...proposal.update } } : {}),
       tasks: proposal.tasks.map((task) => ({ ...task })),
       goals: proposal.goals.map((goal) => ({ ...goal })),
       log: proposal.log.map((entry) => ({ ...entry })),
@@ -35,7 +50,8 @@ class AiProposalModal extends Modal {
     createElCompat(header, 'h3', { text: t('goals.proposal.title', 'AI proposal - {name}', { name: this.proposal.target.name }) })
     createElCompat(contentEl, 'p', { cls: 'modal-message', text: t('goals.proposal.intro', 'Choose what to make. You can change the dates.') })
 
-    const off = { tasks: new Set<number>(), goals: new Set<number>(), log: new Set<number>() }
+    const off = { tasks: new Set<number>(), goals: new Set<number>(), log: new Set<number>(), update: new Set<number>() }
+    const updateKeys = AI_PROPOSAL_UPDATE_KEYS[this.proposal.target.kind].filter((key) => this.kept.update?.[key])
 
     const section = (title: string) => {
       createElCompat(contentEl, 'h4', { text: title })
@@ -66,6 +82,13 @@ class AiProposalModal extends Modal {
       else set.add(index)
     }
 
+    if (updateKeys.length > 0) {
+      const list = section(t('goals.proposal.update', 'Write into the note'))
+      updateKeys.forEach((key, i) => {
+        row(list, updateLabel(key), flip(off.update, i))
+        createElCompat(list, 'div', { cls: 'taskchute-ai-proposal__text', text: this.kept.update?.[key] ?? '' })
+      })
+    }
     if (this.kept.tasks.length > 0) {
       const list = section(t('goals.proposal.tasks', 'Tasks'))
       this.kept.tasks.forEach((task, i) =>
@@ -88,13 +111,21 @@ class AiProposalModal extends Modal {
       {
         text: t('goals.proposal.create', 'Create'),
         role: 'primary',
-        onClick: () =>
-          this.finish({
+        onClick: () => {
+          const kept: AiProposal = {
             ...this.kept,
             tasks: this.kept.tasks.filter((_, i) => !off.tasks.has(i)),
             goals: this.kept.goals.filter((_, i) => !off.goals.has(i)),
             log: this.kept.log.filter((_, i) => !off.log.has(i)),
-          }),
+          }
+          delete kept.update
+          const update: AiProposalUpdate = {}
+          updateKeys.forEach((key, i) => {
+            if (!off.update.has(i)) update[key] = this.kept.update?.[key]
+          })
+          if (Object.keys(update).length > 0) kept.update = update
+          this.finish(kept)
+        },
       },
     ])
   }

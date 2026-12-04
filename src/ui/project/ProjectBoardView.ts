@@ -9,7 +9,9 @@ import {
 } from '@/types'
 import { ProjectBoardService } from '@/services/projects'
 import { t, type TranslationKey, type Variables } from '@/i18n'
-import { ProjectEditModal } from '@/features/project/instructions/ui/ProjectEditModal'
+import { ProjectEditModal, type ProjectEditValue } from '@/features/project/instructions/ui/ProjectEditModal'
+import { aiTemplateFile, offersCreateWithAi, startCreatedProjectSession } from '@/features/goal/createWithAi'
+import { goalSessionUnavailableReason } from '@/features/goal/goalSession'
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { projectGoalFieldOptions, saveProjectGoal } from '@/features/project/instructions/projectGoalField'
@@ -322,29 +324,46 @@ export class ProjectBoardView extends ItemView {
   }
 
   private handleCreateProject(status: ProjectBoardStatus): void {
+    const create = async ({ title, goalPath }: ProjectEditValue, template: TFile | null = null) => {
+      let createdItem: ProjectBoardItem
+      try {
+        createdItem = await this.boardService.createProject({ title, status, ...(template ? { templatePath: template.path } : {}) })
+        if (goalPath) await saveProjectGoal(this.app, this.plugin.settings, createdItem.file, goalPath)
+      } catch (error) {
+        console.error('[ProjectBoard] Failed to create project', error)
+        new Notice(this.translate('projectCreate.error', 'Failed to create project'))
+        throw error
+      }
+      const filtered = this.items.filter((item) => item.path !== createdItem.path)
+      this.items = [createdItem, ...filtered]
+      this.render()
+      this.scheduleMetadataRefresh(createdItem.path, createdItem.status)
+      return createdItem
+    }
     new ProjectEditModal({
       app: this.app,
       mode: 'create',
       ...projectGoalFieldOptions(this.app, this.plugin.settings, null),
-      onSubmit: async ({ title, instructions, goalPath }) => {
-        let createdItem: ProjectBoardItem
-        try {
-          createdItem = await this.boardService.createProject({ title, status })
-          if (instructions.trim()) {
-            await this.instructionsStore.save(createdItem.file, instructions)
-            this.renderWhenIndexed(createdItem.path)
-          }
-          if (goalPath) await saveProjectGoal(this.app, this.plugin.settings, createdItem.file, goalPath)
-        } catch (error) {
-          console.error('[ProjectBoard] Failed to create project', error)
-          new Notice(this.translate('projectCreate.error', 'Failed to create project'))
-          throw error
-        }
-        const filtered = this.items.filter((item) => item.path !== createdItem.path)
-        this.items = [createdItem, ...filtered]
-        this.render()
-        this.scheduleMetadataRefresh(createdItem.path, createdItem.status)
+      onSubmit: async (value) => {
+        await create(value)
       },
+      onSubmitWithAi: offersCreateWithAi(this.plugin)
+        ? async (value) => {
+            // Said before anything is made, so the dialog stays open.
+            const reason = goalSessionUnavailableReason(this.plugin)
+            if (reason) {
+              new Notice(reason)
+              throw new Error(reason)
+            }
+            const template = aiTemplateFile(this.app, this.plugin.settings.aiProjectTemplatePath)
+            const item = await create(value, template)
+            const goal = value.goalPath ? this.app.vault.getAbstractFileByPath(value.goalPath) : null
+            void startCreatedProjectSession(this.plugin, item.file, {
+              goal: goal instanceof TFile ? goal : null,
+              template,
+            }).then(() => this.renderWhenIndexed(item.path))
+          }
+        : undefined,
     }).openWithFocus()
   }
 

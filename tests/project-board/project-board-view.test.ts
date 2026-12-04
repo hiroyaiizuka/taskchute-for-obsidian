@@ -273,11 +273,11 @@ describe('ProjectBoardView', () => {
     expect(addButton).not.toBeNull()
     addButton.click()
 
-    // The create dialog asks for the name and, optionally, AI instructions (LEV-419).
+    // The create dialog asks for the name only; AI instructions are for the edit dialog.
     const overlay = document.querySelector('.modal-container') as HTMLElement
     const input = overlay.querySelector('.project-edit-title') as HTMLInputElement
     input.value = 'New project'
-    expect(overlay.querySelector('.project-instructions-input')).not.toBeNull()
+    expect(overlay.querySelector('.project-instructions-input')).toBeNull()
 
     ;(overlay.querySelector('.modal-button-container .create') as HTMLButtonElement).click()
 

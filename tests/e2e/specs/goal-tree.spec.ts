@@ -125,9 +125,9 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   await expect(sun).toHaveAttribute("aria-pressed", "true")
   await expect(sun).toHaveAttribute("title", "Take off today")
 
-  // The project's "AI ▾": Advance. The task's, like a goal's: Advance and Brainstorm.
+  // The project's "AI ▾" and the task's, like a goal's: Advance and Brainstorm.
   await projectRow.locator(".goal-tree__ai").click()
-  await expect(page.locator(".menu .menu-item")).toHaveText([/Advance with AI/])
+  await expect(page.locator(".menu .menu-item")).toHaveText([/Advance with AI/, /Brainstorm with AI/])
   await closeMenu(page)
   await task.locator(".goal-tree__ai").click()
   await expect(page.locator(".menu .menu-item")).toHaveText([/Advance with AI/, /Brainstorm with AI/])

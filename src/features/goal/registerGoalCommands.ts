@@ -4,7 +4,9 @@ import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
 import { getGoalFolderPath, isGoalFeatureEnabled } from './GoalConfig'
 import { GoalRepository } from './GoalRepository'
-import { GoalFormModal, type GoalFormProject } from './ui/GoalFormModal'
+import { GoalFormModal, type GoalFormProject, type GoalFormValue } from './ui/GoalFormModal'
+import { aiTemplateFile, offersCreateWithAi, readAiTemplate } from './createWithAi'
+import { goalSessionUnavailableReason, startGoalCreateSession } from './goalSession'
 import { setNoteGoal } from './GoalLinks'
 import { listProjectNotes } from './GoalTreeData'
 
@@ -61,7 +63,9 @@ export async function openGoalTree(plugin: Pick<TaskChutePluginLike, 'app'>): Pr
 
 /**
  * "Create goal". `parentPath` starts the dialog with that parent chosen: the
- * goal tree's "＋" on a row creates a goal right under it.
+ * goal tree's "＋" on a row creates a goal right under it. For Pro, "Create
+ * with AI" makes the note (from the AI goal template when one is set) and
+ * starts a brainstorm that hands back its purpose and success line.
  */
 export function openCreateGoal(
   plugin: GoalHost,
@@ -77,32 +81,51 @@ export function openCreateGoal(
     return
   }
   const repository = new GoalRepository(plugin.app, folder)
+  const create = async (value: GoalFormValue, body?: string): Promise<TFile> => {
+    try {
+      const file = await repository.create({
+        name: value.name,
+        parent: resolveGoal(plugin, value.parentPath),
+        due: value.due,
+        headings: goalTemplateHeadings(),
+        body,
+      })
+      new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: file.basename }), 2000)
+      return file
+    } catch (error) {
+      console.error('[Goals] Failed to create a goal', error)
+      new Notice(t('goals.notices.createFailed', 'Could not create the goal.'))
+      throw error
+    }
+  }
   new GoalFormModal({
     app: plugin.app,
     mode: 'create',
     parents: repository.list(),
     initialParentPath: options.parentPath ?? '',
     onSubmit: async (value) => {
-      try {
-        const parent = resolveGoal(plugin, value.parentPath)
-        const file = await repository.create({
-          name: value.name,
-          parent,
-          due: value.due,
-          headings: goalTemplateHeadings(),
-        })
-        new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: file.basename }), 2000)
-        if (onCreated) {
-          onCreated(file)
-        } else {
-          await plugin.app.workspace.getLeaf(false).openFile(file)
-        }
-      } catch (error) {
-        console.error('[Goals] Failed to create a goal', error)
-        new Notice(t('goals.notices.createFailed', 'Could not create the goal.'))
-        throw error
+      const file = await create(value)
+      if (onCreated) {
+        onCreated(file)
+      } else {
+        await plugin.app.workspace.getLeaf(false).openFile(file)
       }
     },
+    onSubmitWithAi: offersCreateWithAi(plugin)
+      ? async (value) => {
+          // Said before anything is made, so the dialog stays open.
+          const reason = goalSessionUnavailableReason(plugin)
+          if (reason) {
+            new Notice(reason)
+            throw new Error(reason)
+          }
+          const template = aiTemplateFile(plugin.app, plugin.settings.aiGoalTemplatePath)
+          const file = await create(value, (await readAiTemplate(plugin.app, template)) ?? undefined)
+          onCreated?.(file)
+          // The session opens the goal tree, where the new goal is.
+          void startGoalCreateSession(plugin, file, { templatePath: template?.path ?? null })
+        }
+      : undefined,
   }).openWithFocus()
 }
 
