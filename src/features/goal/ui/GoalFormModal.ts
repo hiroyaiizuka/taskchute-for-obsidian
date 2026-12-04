@@ -2,14 +2,14 @@ import { Modal, Notice, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
 import type { GoalNote } from '../GoalRepository'
-import { GOAL_STATUSES, type GoalStatus } from '../GoalConfig'
+import type { GoalStatus } from '../GoalConfig'
 
 export interface GoalFormValue {
   name: string
   /** Path of the chosen parent goal, or '' for a top-level goal. */
   parentPath: string
   due: string | null
-  /** The chosen status ('edit' mode); 'todo' otherwise. */
+  /** The status to keep ('edit' mode keeps what the goal had); 'todo' otherwise. */
   status: GoalStatus
 }
 
@@ -38,7 +38,6 @@ export class GoalFormModal extends Modal {
   private nameInput: HTMLInputElement | null = null
   private parentSelect: HTMLSelectElement | null = null
   private dueInput: HTMLInputElement | null = null
-  private statusSelect: HTMLSelectElement | null = null
   private saving = false
 
   constructor(private readonly options: GoalFormModalOptions) {
@@ -92,16 +91,7 @@ export class GoalFormModal extends Modal {
     }
     this.parentSelect.value = this.options.initialParentPath ?? ''
 
-    if (mode === 'edit') {
-      const statusGroup = form.createDiv({ cls: 'form-group' })
-      statusGroup.createEl('label', { cls: 'form-label', text: t('goals.edit.statusLabel', 'Status') })
-      this.statusSelect = statusGroup.createEl('select', { cls: 'dropdown goal-form-status' })
-      for (const status of GOAL_STATUSES) {
-        this.statusSelect.createEl('option', { value: status, text: goalStatusLabel(status) })
-      }
-      this.statusSelect.value = this.options.initialStatus ?? 'todo'
-    }
-
+    // A goal carries no state of its own: progress is read from its projects and tasks.
     if (mode === 'create' || mode === 'edit') {
       const dueGroup = form.createDiv({ cls: 'form-group' })
       dueGroup.createEl('label', { cls: 'form-label', text: t('goals.create.dueLabel', 'Due date (optional)') })
@@ -125,7 +115,6 @@ export class GoalFormModal extends Modal {
     this.nameInput = null
     this.parentSelect = null
     this.dueInput = null
-    this.statusSelect = null
     this.contentEl.empty()
   }
 
@@ -144,7 +133,7 @@ export class GoalFormModal extends Modal {
         name,
         parentPath: this.parentSelect?.value ?? '',
         due: /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : null,
-        status: (this.statusSelect?.value as GoalStatus | undefined) ?? 'todo',
+        status: this.options.initialStatus ?? 'todo',
       })
       this.close()
     } catch {

@@ -379,10 +379,6 @@ export class GoalTreeView extends ItemView {
     }
     this.drag.attach(row, goal.path, grip)
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
-    row.createSpan({
-      cls: `goal-tree__status is-${goal.status}`,
-      text: goalStatusLabel(goal.status),
-    })
     // Always there, empty without a date, so the states line up down the tree.
     const due = row.createSpan({ cls: 'goal-tree__due' })
     if (goal.due) {
@@ -429,15 +425,9 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  /** "⋯" and right-click: see the details, edit, delete. */
+  /** "⋯" and right-click: edit, delete (the name opens the note). */
   private goalMenu(path: string): Menu {
     const menu = new Menu()
-    menu.addItem((item) =>
-      item
-        .setTitle(t('goals.tree.details', 'See details'))
-        .setIcon('file-text')
-        .onClick(() => this.openNote(path)),
-    )
     menu.addItem((item) =>
       item
         .setTitle(t('goals.tree.edit', 'Edit'))
@@ -452,11 +442,6 @@ export class GoalTreeView extends ItemView {
         .onClick(() => void this.deleteGoal(path)),
     )
     return menu
-  }
-
-  private openNote(path: string): void {
-    const file = this.app.vault.getAbstractFileByPath(path)
-    if (file instanceof TFile) void this.app.workspace.getLeaf('tab').openFile(file)
   }
 
   /**
