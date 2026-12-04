@@ -1,7 +1,7 @@
 import { BRAINSTORM_ARGS, advancePrompt, brainstormPrompt } from '@/features/goal/goalBrainstorm'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 
-// LEV-433, plan C (prompts shaped like Addness's): the goal row's "AI ▾ → Advance / Brainstorm".
+// LEV-433, plan C: the goal row's "AI ▾ → Advance / Brainstorm".
 describe('goal sessions (LEV-433, plan C)', () => {
   const input = {
     goalName: '講座を出す',
@@ -15,33 +15,30 @@ describe('goal sessions (LEV-433, plan C)', () => {
     expect(BRAINSTORM_ARGS).toEqual(['--permission-mode', 'manual'])
   })
 
-  test('"advance" decides the next step from the gap, splits it, writes as it goes, marks done and puts down tasks', () => {
+  test('"advance" decides the next step, splits it, puts down tasks, logs with the date and asks before done', () => {
     const prompt = advancePrompt(input)
     expect(prompt).toContain('Move the TaskChute goal "講座を出す" forward.')
     expect(prompt).toContain('Note: /v/Goals/講座を出す.md')
-    expect(prompt).toContain('decide what to do next from the gap between the success line')
-    expect(prompt).toContain('If the success line is vague, agree on it with me.')
-    expect(prompt).toContain('split it into child goals and move those forward')
-    expect(prompt).toContain('write it into the body of the goal note')
-    expect(prompt).toContain('mark the goal done (`status: done`)')
+    expect(prompt).toContain('decide what to do next')
+    expect(prompt).toContain('split it into child goals')
     expect(prompt).toContain('TaskChute tasks linked to this goal. Ask me when to do them.')
+    expect(prompt).toContain('with the date')
+    expect(prompt).toContain('ask me whether to mark the goal done')
   })
 
-  test('"brainstorm" shows the gap, draws me out, lists missing child goals and writes them on my OK', () => {
+  test('"brainstorm" asks one at a time, proposes child goals, then one thing to do first today', () => {
     const prompt = brainstormPrompt(input)
     expect(prompt).toContain('Brainstorm the TaskChute goal "講座を出す" with me.')
-    expect(prompt).toContain('show the gap between the success line and where things are now')
-    expect(prompt).toContain('Put the open questions and options to me')
-    expect(prompt).toContain('small enough to finish one at a time and each with a success line')
+    expect(prompt).toContain('one at a time')
+    expect(prompt).toContain('with a success line and a due date')
     expect(prompt).toContain('add only what is missing')
-    expect(prompt).toContain('When I say OK, create the child goals')
-    expect(prompt).not.toContain('first today')
+    expect(prompt).toContain('the one thing to do first today')
   })
 
-  test('both keep files safe, ask in the terminal, and say how to write goals and tasks', () => {
+  test('both keep other goals and files safe, ask in the terminal, and say how to write goals and tasks', () => {
     for (const build of [advancePrompt, brainstormPrompt]) {
       const prompt = build(input)
-      expect(prompt).toContain('Do not delete notes or files.')
+      expect(prompt).toContain('Do not rewrite the notes of other goals. Do not delete notes or files.')
       expect(prompt).toContain('here in this terminal')
       expect(prompt).toContain('one note in /v/Goals')
       expect(prompt).toContain('`parent_goal: "[[講座を出す]]"`')

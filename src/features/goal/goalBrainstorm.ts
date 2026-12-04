@@ -129,10 +129,7 @@ function compose(goalPath: string | null | undefined, lines: string[]): string {
   return goalPath ? [goalPath, '', '---', '', ...lines].join('\n') : lines.join('\n')
 }
 
-/**
- * "Advance": the first message. Shaped like Addness's "move this goal
- * forward" request, with TaskChute's notes in place of Addness's MCP.
- */
+/** "Advance": the first message (the wording of plan C). */
 export function advancePrompt(input: BrainstormPromptInput): string {
   const v = vars(input)
   return compose(input.goalPath, [
@@ -141,12 +138,12 @@ export function advancePrompt(input: BrainstormPromptInput): string {
     '',
     t(
       'goals.advance.prompt.read',
-      '- Read the goal\'s context (the note\'s success line, due date, status and body, the path from its parents, its child goals and the projects and tasks linked to it), and decide what to do next from the gap between the success line and where things are now. If the success line is vague, agree on it with me.',
+      '- Read the goal note (success line, due date, status, body), the path from its parents, its child goals and the projects and tasks linked to it, and decide what to do next from the gap between the success line and where things are now. If the success line is vague, agree on it with me first.',
       v,
     ),
     t(
       'goals.advance.prompt.split',
-      '- If it is big, split it into child goals and move those forward, and each time you find something out or we decide something, write it into the body of the goal note. When the success line is reached, mark the goal done (`{statusKey}: done`).',
+      '- If it is big, split it into child goals and move those forward. Make each child goal in the form of a TaskChute goal note (parent, success line, due date).',
       v,
     ),
     t(
@@ -154,17 +151,32 @@ export function advancePrompt(input: BrainstormPromptInput): string {
       '- What I have to do with my own hands, put down as TaskChute tasks linked to this goal. Ask me when to do them.',
       v,
     ),
-    t('goals.session.prompt.ask', '- Ask me questions, checks and anything you are unsure about here in this terminal.', v),
-    t('goals.session.prompt.keep', '- Do not delete notes or files.', v),
+    t(
+      'goals.advance.prompt.log',
+      '- Each time you find something out or we decide something, write it into the body of the goal note with the date.',
+      v,
+    ),
+    t(
+      'goals.advance.prompt.done',
+      '- When you think the success line is reached, ask me whether to mark the goal done.',
+      v,
+    ),
+    t(
+      'goals.session.prompt.keep',
+      '- Do not rewrite the notes of other goals. Do not delete notes or files.',
+      v,
+    ),
+    t(
+      'goals.session.prompt.ask',
+      '- Ask me questions, checks and anything you are unsure about here in this terminal.',
+      v,
+    ),
     '',
     ...formatLines(v),
   ])
 }
 
-/**
- * "Brainstorm": the first message. Shaped like Addness's goal brainstorm
- * request, with TaskChute's notes in place of Addness's MCP.
- */
+/** "Brainstorm": the first message (the wording of plan C). */
 export function brainstormPrompt(input: BrainstormPromptInput): string {
   const v = vars(input)
   return compose(input.goalPath, [
@@ -173,26 +185,39 @@ export function brainstormPrompt(input: BrainstormPromptInput): string {
     '',
     t(
       'goals.brainstorm.prompt.read',
-      '- Read the goal\'s context (the note\'s success line, due date, status and body, the path from its parents, its child goals and the projects and tasks linked to it), and show the gap between the success line and where things are now. If the success line is vague, agree on it with me.',
+      '- Read the goal note (success line, due date, status, body), the path from its parents, its child goals and the projects and tasks linked to it, and show the gap between the success line and where things are now. If the success line is vague, agree on it with me first.',
       v,
     ),
     t(
       'goals.brainstorm.prompt.questions',
-      '- Put the open questions and options to me, and sort things out while drawing out what I think.',
+      '- Put the open questions and options to me one at a time, and sort things out while drawing out what I think.',
       v,
     ),
     t(
       'goals.brainstorm.prompt.children',
-      '- Once it is sorted out, show me what is needed as a list of child goals, each small enough to finish one at a time and each with a success line. Do not repeat the child goals that already exist; add only what is missing.',
+      '- Once it is sorted out, show me a list of child goals, each small enough to finish one at a time and each with a success line and a due date. Do not repeat the child goals that already exist; add only what is missing.',
       v,
     ),
     t(
       'goals.brainstorm.prompt.write',
-      '- When I say OK, create the child goals, and write what we talked about and decided into the body of the goal note.',
+      '- When I say OK, create the child goals, and write what we talked about and decided into the body of the goal note with the date.',
       v,
     ),
-    t('goals.session.prompt.ask', '- Ask me questions, checks and anything you are unsure about here in this terminal.', v),
-    t('goals.session.prompt.keep', '- Do not delete notes or files.', v),
+    t(
+      'goals.brainstorm.prompt.today',
+      '- Finally, name the one thing to do first today, and ask me whether to put it down as a TaskChute task.',
+      v,
+    ),
+    t(
+      'goals.session.prompt.keep',
+      '- Do not rewrite the notes of other goals. Do not delete notes or files.',
+      v,
+    ),
+    t(
+      'goals.session.prompt.ask',
+      '- Ask me questions, checks and anything you are unsure about here in this terminal.',
+      v,
+    ),
     '',
     ...formatLines(v),
   ])

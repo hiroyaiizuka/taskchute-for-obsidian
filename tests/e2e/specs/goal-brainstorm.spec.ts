@@ -122,7 +122,7 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
   await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
   await expectSessionInGoalTree(page, vaultDir)
 
-  // Manual mode (every write asks); the prompt follows Addness's brainstorm, with how to write goals and tasks.
+  // Manual mode (every write asks); the prompt is plan C's, with how to write goals and tasks.
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
   const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
   expect(argv.slice(0, 2)).toEqual(["--permission-mode", "manual"])
@@ -130,8 +130,8 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
   expect(prompt).toContain(`Brainstorm the TaskChute goal "${GOAL}" with me.`)
   expect(prompt).toContain(`Note: ${path.join(vaultDir, GOAL_PATH)}`)
   expect(prompt).toContain(`one note in ${path.join(vaultDir, GOALS)}`)
-  expect(prompt).toContain("Put the open questions and options to me")
-  expect(prompt).toContain("Do not delete notes or files.")
+  expect(prompt).toContain("the one thing to do first today")
+  expect(prompt).toContain("Do not rewrite the notes of other goals. Do not delete notes or files.")
 })
 
 test("every goal's AI ▾ has \"Advance with AI\" above \"Brainstorm with AI\", not right-click: advancing starts a session with the goal path", async ({ obsidian }, testInfo) => {
