@@ -7,19 +7,21 @@ import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
 import { listProjectTaskFiles, readGoalTreeInputs } from '../GoalTreeData'
-import { canDropGoal, planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
+import { planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition } from '../GoalTreeMove'
+import { saveTreeArrangement } from '../GoalTreeArrange'
 import {
   buildGoalTree,
   formatDue,
   type GoalTreeNode,
   type TreeProjectNode,
   type TreeTaskInput,
+  type TreeTaskNode,
 } from '../GoalTreeModel'
 
 type TreeEntry =
   | { kind: 'goal'; node: GoalTreeNode }
   | { kind: 'project'; project: TreeProjectNode; goalPath: string }
-  | { kind: 'task'; task: TreeTaskInput }
+  | { kind: 'task'; task: TreeTaskNode }
 import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
 import {
   goalSessionUnavailableReason,
@@ -68,9 +70,9 @@ export class GoalTreeView extends ItemView {
   private aiPane: AiRunPaneController | null = null
   private readonly disposers = new Set<() => void>()
   private readonly drag = new GoalTreePointerDrag({
-    canDrop: (source, target) => canDropGoal(this.tree, source, target),
+    canDrop: (source, target, position) => planTreeMove(this.tree, source, target, position) !== null,
     onDrop: (source, target, position) => {
-      void this.moveGoal(source, target, position)
+      void this.moveTreeItem(source, target, position)
     },
   })
 
@@ -223,7 +225,7 @@ export class GoalTreeView extends ItemView {
     const file = this.app.vault.getAbstractFileByPath(project.path)
     if (!(file instanceof TFile)) return
     const goal = this.app.vault.getAbstractFileByPath(goalPath)
-    this.expanded.add(`project:${project.path}`)
+    this.expanded.add(projectTreeId(project.path))
     void startProjectAdvance(this.plugin, file, {
       goal: goal instanceof TFile ? goal : null,
       existingTasks: project.tasks.map((task) => task.name),
@@ -416,7 +418,7 @@ export class GoalTreeView extends ItemView {
       children: [
         ...node.children.map((child) => this.toTreeNode(child)),
         ...node.projects.map((project) => ({
-          id: `project:${project.path}`,
+          id: projectTreeId(project.path),
           data: { kind: 'project' as const, project, goalPath: node.goal.path },
           children: project.tasks.map((task) => taskNode(task)),
         })),
@@ -425,18 +427,19 @@ export class GoalTreeView extends ItemView {
     }
   }
 
-  private renderGoalRow(row: HTMLElement, node: GoalTreeNode): void {
-    const { goal } = node
-    // Desktop drags the row itself; a touch screen needs a grip, or the drag would take the scroll.
+  /** Desktop drags the row itself; a touch screen needs a grip, or the drag would take the scroll. */
+  private attachDrag(row: HTMLElement, id: string, label: string): void {
     let grip: HTMLElement | undefined
     if (Platform.isMobile) {
-      grip = row.createSpan({
-        cls: 'goal-tree__grip',
-        attr: { 'aria-label': t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it') },
-      })
+      grip = row.createSpan({ cls: 'goal-tree__grip', attr: { 'aria-label': label } })
       setIcon(grip, 'grip-vertical')
     }
-    this.drag.attach(row, goal.path, grip)
+    this.drag.attach(row, id, grip)
+  }
+
+  private renderGoalRow(row: HTMLElement, node: GoalTreeNode): void {
+    const { goal } = node
+    this.attachDrag(row, goal.path, t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it'))
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
     // Always there, empty without a date, so the buttons line up down the tree.
     const due = row.createSpan({ cls: 'goal-tree__due' })
@@ -493,9 +496,7 @@ export class GoalTreeView extends ItemView {
     const children = node?.children ?? []
     const projects = node?.projects ?? []
     // Tasks that get the goal from their project lose it with the project's link.
-    const tasks = [...(node?.tasks ?? []), ...projects.flatMap((project) => project.tasks)].filter(
-      (task) => task.goalSource !== 'project',
-    )
+    const tasks = allTasks(this.tree).filter((task) => task.goalPath === path && task.goalSource !== 'project')
     const effects: string[] = []
     if (children.length > 0) {
       effects.push(
@@ -537,9 +538,10 @@ export class GoalTreeView extends ItemView {
   }
 
   private renderProjectRow(row: HTMLElement, project: TreeProjectNode, goalPath: string): void {
+    this.attachDrag(row, projectTreeId(project.path), t('goals.tree.dragProject', 'Drag to reorder'))
     this.renderLink(row, `📁 ${project.name}`, project.path, 'goal-tree__name')
     // Closed, a project shows how many tasks it has; opened, it lists them.
-    if (project.tasks.length > 0 && !this.expanded.has(`project:${project.path}`)) {
+    if (project.tasks.length > 0 && !this.expanded.has(projectTreeId(project.path))) {
       row.createSpan({
         cls: 'goal-tree__count',
         text: t('goals.tree.taskCount', 'Tasks {count}', { count: String(project.tasks.length) }),
@@ -625,7 +627,7 @@ export class GoalTreeView extends ItemView {
       await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
         applyProjectLink(frontmatter, projectFile.basename),
       )
-      this.expanded.add(`project:${project.path}`)
+      this.expanded.add(projectTreeId(project.path))
     } catch (error) {
       console.error('[GoalTree] Could not add the task', error)
       new Notice(t('goals.tree.addTaskFailed', 'Could not add the task.'))
@@ -667,6 +669,11 @@ export class GoalTreeView extends ItemView {
   }
 
   private renderTaskRow(row: HTMLElement, task: TreeTaskInput): void {
+    this.attachDrag(
+      row,
+      taskTreeId(task.path),
+      t('goals.tree.dragTask', 'Drag to reorder, or onto a task to make it a subtask'),
+    )
     const title = row.createSpan({ cls: 'goal-tree__title' })
     this.renderLink(title, `📝 ${task.name}`, task.path, 'goal-tree__name')
     if (task.isToday) title.createSpan({ cls: 'goal-tree__today', text: t('goals.tree.todayMark', '☀ Today') })
@@ -898,11 +905,32 @@ export class GoalTreeView extends ItemView {
     this.scheduleRefresh()
   }
 
-  /** Saves a drop: the goal's new parent and its place among its new siblings. */
-  private async moveGoal(sourcePath: string, targetPath: string, position: GoalDropPosition): Promise<void> {
+  /** Saves a drop (planTreeMove): a goal's parent and place, or a project's or task's place. */
+  private async moveTreeItem(sourceId: string, targetId: string, position: GoalDropPosition): Promise<void> {
+    const plan = planTreeMove(this.tree, sourceId, targetId, position)
+    if (!plan) return
+    if (plan.kind === 'goal') {
+      await this.moveGoal(sourceId, plan)
+      return
+    }
+    try {
+      const movedPath = sourceId.slice(sourceId.indexOf(':') + 1)
+      if (plan.kind === 'project') {
+        await saveTreeArrangement(this.app, { movedPath, siblingPaths: plan.siblingPaths })
+      } else {
+        await saveTreeArrangement(this.app, { movedPath, ...plan })
+        if (plan.parentTaskPath) this.expanded.add(taskTreeId(plan.parentTaskPath))
+      }
+    } catch (error) {
+      console.warn('[GoalTree] Could not move the row', error)
+      new Notice(t('goals.tree.reorderFailed', 'Could not move it.'))
+    }
+    this.scheduleRefresh()
+  }
+
+  private async moveGoal(sourcePath: string, plan: { parentPath: string | null; siblingPaths: string[] }): Promise<void> {
     const folder = getGoalFolderPath(this.plugin.settings)
-    const plan = planGoalMove(this.tree, sourcePath, targetPath, position)
-    if (!folder || !plan) return
+    if (!folder) return
     const fileAt = (path: string) => {
       const file = this.app.vault.getAbstractFileByPath(path)
       return file instanceof TFile ? file : null
@@ -950,8 +978,19 @@ export class GoalTreeView extends ItemView {
   }
 }
 
-function taskNode(task: TreeTaskInput): TreeViewNode<TreeEntry> {
-  return { id: `task:${task.path}`, data: { kind: 'task', task }, children: [] }
+function taskNode(task: TreeTaskNode): TreeViewNode<TreeEntry> {
+  return { id: taskTreeId(task.path), data: { kind: 'task', task }, children: task.subtasks.map(taskNode) }
+}
+
+/** Every task in the tree, subtasks included. */
+function allTasks(nodes: readonly GoalTreeNode[]): TreeTaskNode[] {
+  const withSubtasks = (tasks: readonly TreeTaskNode[]): TreeTaskNode[] =>
+    tasks.flatMap((task) => [task, ...withSubtasks(task.subtasks)])
+  return nodes.flatMap((node) => [
+    ...withSubtasks(node.tasks),
+    ...node.projects.flatMap((project) => withSubtasks(project.tasks)),
+    ...allTasks(node.children),
+  ])
 }
 
 function findProject(nodes: readonly GoalTreeNode[], path: string): TreeProjectNode | null {

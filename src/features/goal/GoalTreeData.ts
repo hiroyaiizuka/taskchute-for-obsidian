@@ -7,6 +7,8 @@ import { resolveTaskProjectFile } from '@/features/project/instructions/ProjectI
 import { RoutineService } from '@/features/routine/services/RoutineService'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { readWikilinkPath } from '@/utils/wikilink'
+import { GOAL_TREE_ORDER_KEY, PARENT_TASK_KEY, readOrder } from './GoalConfig'
 import { GoalRepository } from './GoalRepository'
 import { readLinkedGoal, resolveTaskGoal } from './EffectiveGoal'
 import type { TreeGoalInput, TreeProjectInput, TreeTaskInput } from './GoalTreeModel'
@@ -47,6 +49,7 @@ export function readGoalTreeInputs(
       name: file.basename,
       status: typeof frontmatter?.['status'] === 'string' ? frontmatter['status'] : 'todo',
       goalPath: goal.path,
+      order: readOrder(frontmatter?.[GOAL_TREE_ORDER_KEY]),
     })
   }
 
@@ -66,10 +69,24 @@ export function readGoalTreeInputs(
       isAi: frontmatter ? readAiTaskConfig(frontmatter) !== null : false,
       isRoutine: frontmatter?.['isRoutine'] === true,
       isToday: isScheduledFor(frontmatter, todayKey, file.stat?.ctime ?? file.stat?.mtime),
+      order: readOrder(frontmatter?.[GOAL_TREE_ORDER_KEY]),
+      parentTaskPath: readParentTaskPath(app, file.path, frontmatter),
     })
   }
 
   return { goals, projects, tasks }
+}
+
+/** The note a task's `parent_task` links to, or null. */
+export function readParentTaskPath(
+  app: Pick<App, 'metadataCache'>,
+  sourcePath: string,
+  frontmatter: Record<string, unknown> | null | undefined,
+): string | null {
+  const linkpath = readWikilinkPath(frontmatter?.[PARENT_TASK_KEY])
+  if (!linkpath) return null
+  const dest = app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)
+  return dest && dest.path !== sourcePath ? dest.path : null
 }
 
 /** Every project note (not its AI instructions note), with the goal it links to. */

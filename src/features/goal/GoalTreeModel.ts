@@ -6,7 +6,7 @@
  * Tasks sit under their effective goal (LEV-421): their own goal, or else
  * their project's.
  */
-import { compareGoals, type GoalStatus } from './GoalConfig'
+import { compareGoals, compareOrder, type GoalStatus } from './GoalConfig'
 import type { EffectiveGoalSource } from './EffectiveGoal'
 
 export interface TreeGoalInput {
@@ -24,6 +24,8 @@ export interface TreeProjectInput {
   name: string
   status: string
   goalPath: string | null
+  /** Place among its goal's projects (`goal_order`), or null. */
+  order?: number | null
 }
 
 export interface TreeTaskInput {
@@ -40,11 +42,20 @@ export interface TreeTaskInput {
   isAi?: boolean
   /** Whether the note is a routine (its day comes from the rule, so "Today" does not apply). */
   isRoutine?: boolean
+  /** Place among its siblings in the goal tree (`goal_order`), or null. */
+  order?: number | null
+  /** The parent task's note (`parent_task`), or null. */
+  parentTaskPath?: string | null
+}
+
+/** A task in the tree, with its subtasks. */
+export interface TreeTaskNode extends TreeTaskInput {
+  subtasks: TreeTaskNode[]
 }
 
 /** A project under its goal, with the tasks linked to it (shown when it is opened). */
 export interface TreeProjectNode extends TreeProjectInput {
-  tasks: TreeTaskInput[]
+  tasks: TreeTaskNode[]
 }
 
 export interface GoalTreeNode {
@@ -52,7 +63,7 @@ export interface GoalTreeNode {
   children: GoalTreeNode[]
   projects: TreeProjectNode[]
   /** Tasks on the goal itself: linked to it directly, and not to one of its projects. */
-  tasks: TreeTaskInput[]
+  tasks: TreeTaskNode[]
 }
 
 export function buildGoalTree(input: {
@@ -67,9 +78,18 @@ export function buildGoalTree(input: {
   for (const project of input.projects) {
     if (project.goalPath) nodes.get(project.goalPath)?.projects.push({ ...project, tasks: [] })
   }
+  const taskNodes = new Map<string, TreeTaskNode>()
   for (const task of input.tasks) {
-    if (!task.goalPath) continue
-    const node = nodes.get(task.goalPath)
+    if (task.goalPath && nodes.has(task.goalPath)) taskNodes.set(task.path, { ...task, subtasks: [] })
+  }
+  for (const task of taskNodes.values()) {
+    // Under its parent task when that is in the tree and no loop comes of it.
+    const parent = task.parentTaskPath ? taskNodes.get(task.parentTaskPath) : undefined
+    if (parent && !isTaskAncestor(task, parent, taskNodes)) {
+      parent.subtasks.push(task)
+      continue
+    }
+    const node = nodes.get(task.goalPath ?? '')
     if (!node) continue
     // Under its project when that project sits under the same goal.
     const project = task.projectPath ? node.projects.find((p) => p.path === task.projectPath) : undefined
@@ -91,12 +111,20 @@ export function buildGoalTree(input: {
   const byOrder = (a: GoalTreeNode, b: GoalTreeNode) =>
     compareGoals({ name: a.goal.name, order: a.goal.order ?? null }, { name: b.goal.name, order: b.goal.order ?? null })
   const byTask = (a: TreeTaskInput, b: TreeTaskInput) =>
-    Number(b.isToday) - Number(a.isToday) || a.name.localeCompare(b.name, 'ja')
+    compareOrder(a.order ?? null, b.order ?? null) ||
+    Number(b.isToday) - Number(a.isToday) ||
+    a.name.localeCompare(b.name, 'ja')
+  const sortTasks = (tasks: TreeTaskNode[]): void => {
+    tasks.sort(byTask)
+    tasks.forEach((task) => sortTasks(task.subtasks))
+  }
   const sort = (node: GoalTreeNode): void => {
     node.children.sort(byOrder)
-    node.projects.sort((a, b) => a.name.localeCompare(b.name, 'ja'))
-    node.projects.forEach((project) => project.tasks.sort(byTask))
-    node.tasks.sort(byTask)
+    node.projects.sort(
+      (a, b) => compareOrder(a.order ?? null, b.order ?? null) || a.name.localeCompare(b.name, 'ja'),
+    )
+    node.projects.forEach((project) => sortTasks(project.tasks))
+    sortTasks(node.tasks)
     node.children.forEach(sort)
   }
   roots.sort(byOrder)
@@ -116,6 +144,22 @@ function isAncestor(
     if (current === node) return true
     seen.add(current.goal.path)
     current = current.goal.parentPath ? nodes.get(current.goal.parentPath) : undefined
+  }
+  return false
+}
+
+/** Whether `task` is `candidate` or one of its parent tasks (following parent paths). */
+function isTaskAncestor(
+  task: TreeTaskNode,
+  candidate: TreeTaskNode,
+  tasks: ReadonlyMap<string, TreeTaskNode>,
+): boolean {
+  const seen = new Set<string>()
+  let current: TreeTaskNode | undefined = candidate
+  while (current && !seen.has(current.path)) {
+    if (current === task) return true
+    seen.add(current.path)
+    current = current.parentTaskPath ? tasks.get(current.parentTaskPath) : undefined
   }
   return false
 }
