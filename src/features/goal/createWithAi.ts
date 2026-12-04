@@ -2,7 +2,9 @@ import { Platform, TFile, normalizePath, type App } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { isAiTaskLicensed } from '@/features/ai-task/availability'
 import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
-import { startProjectSession } from './goalSession'
+import { t } from '@/i18n'
+import { goalSessionUnavailableReason, startProjectSession } from './goalSession'
+import { getGoalFolderPath, isGoalFeatureEnabled } from './GoalConfig'
 
 type CreateWithAiPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
   licenseManager?: { isActive: () => boolean }
@@ -15,6 +17,22 @@ export function offersCreateWithAi(plugin: CreateWithAiPlugin): boolean {
 }
 
 /** The template a note made with AI starts from: the note's vault path, when it exists. */
+/**
+ * Why a project can't be made with AI here, or null. Its session opens in the
+ * goal tree, which shows no terminal while goals are off or have no folder.
+ */
+export function projectSessionUnavailableReason(plugin: CreateWithAiPlugin): string | null {
+  const reason = goalSessionUnavailableReason(plugin)
+  if (reason) return reason
+  if (!isGoalFeatureEnabled(plugin.settings)) {
+    return t('goals.tree.disabled', 'Turn on the goal feature in the settings to see your goals.')
+  }
+  if (!getGoalFolderPath(plugin.settings)) {
+    return t('goals.notices.folderUnset', 'Choose a folder for goal notes in the settings first.')
+  }
+  return null
+}
+
 export function aiTemplateFile(app: Pick<App, 'vault'>, path: string | null | undefined): TFile | null {
   const trimmed = path?.trim()
   if (!trimmed) return null
