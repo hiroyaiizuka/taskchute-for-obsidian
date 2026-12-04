@@ -1,6 +1,7 @@
 import { Modal, Notice, TFile, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
+import { processFrontMatterAndWaitForCache } from '@/utils/metadataSync'
 import type { AiTaskAvailability } from '@/features/ai-task/availability'
 import { applyTaskActionsToFrontmatter } from '../TaskActionsConfig'
 import {
@@ -87,11 +88,11 @@ export class TaskActionsModal extends Modal {
     }
     const actions = fields.getValue()
     try {
-      await this.options.app.fileManager.processFrontMatter(
+      // onSaved reloads the list: let Obsidian read the note again first.
+      await processFrontMatterAndWaitForCache(
+        this.options.app,
         this.options.file,
-        (frontmatter: Record<string, unknown>) => {
-          applyTaskActionsToFrontmatter(frontmatter, actions)
-        },
+        (frontmatter) => applyTaskActionsToFrontmatter(frontmatter, actions),
       )
     } catch (saveError) {
       console.error('[TaskActionsModal] save failed', saveError)

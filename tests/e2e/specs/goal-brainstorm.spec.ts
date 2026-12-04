@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import type { Page } from "@playwright/test"
+import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, writeNodeCli } from "../helpers/aiTask"
 import { closeMenu } from "../helpers/menu"
-import { printed, tabOf, terminalOf } from "../recording/aiTerminal"
+import { printed } from "../recording/aiTerminal"
 import { createNotes } from "../recording/helpers"
 
 // LEV-433, plan C: "AI ▾ → Advance with AI / Brainstorm with AI" on a goal's
@@ -47,6 +47,15 @@ function fakeClaude(testInfo: { outputPath(name: string): string }): { cli: stri
 }
 
 /**
+ * The session's pane under the goal tree. A TaskChute view left open in
+ * another tab has its own AI pane that lists the same run, hidden; a bare
+ * `[data-run-id]` locator finds both.
+ */
+function goalPane(page: Page): Locator {
+  return page.locator(".goal-tree-view .goal-tree-view__ai-pane")
+}
+
+/**
  * Waits until Claude Code has asked its first question, accepting the
  * fresh vault's "trust this folder" prompt on the way. Its own footer
  * ("? for shortcuts") is not a question.
@@ -58,8 +67,9 @@ async function waitForFirstQuestion(page: Page, runId: string): Promise<void> {
     const text = await printed(page, runId)
     if (!trusted && text.includes("trustthisfolder")) {
       trusted = true
-      await tabOf(page, runId).click()
-      await terminalOf(page, runId).click()
+      const pane = goalPane(page)
+      await pane.locator(`.ai-run-pane__tab[data-run-id="${runId}"]`).click()
+      await pane.locator(`.ai-run-pane__body[data-run-id="${runId}"] .xterm`).click()
       await page.keyboard.press("Enter")
     }
     if (text.replace(/\?forshortcuts/g, "").split(GOAL.replace(/\s+/g, "")).slice(-1)[0].includes("?")) return
@@ -218,7 +228,7 @@ test("with the real Claude Code, the agreed decisions land in the goal note", as
   const runId = (await sessionId(page, SESSION))!
   await waitForFirstQuestion(page, runId)
   // Claude asks first; answer everything at once and say OK.
-  const terminal = page.locator(".ai-run-pane:not(.is-hidden) .xterm").last()
+  const terminal = goalPane(page).locator(`.ai-run-pane__body[data-run-id="${runId}"] .xterm`)
   await terminal.click()
   await page.keyboard.type(
     "Purpose: sell the course to 30 people. Success line: 30 paid sign-ups. Due: 2026-12-23. " +
