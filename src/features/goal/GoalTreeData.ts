@@ -1,7 +1,8 @@
-import type { App } from 'obsidian'
+import type { App, TFile } from 'obsidian'
 import type { PathManagerLike } from '@/types'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
+import { resolveTaskProjectFile } from '@/features/project/instructions/ProjectInstructionsProvider'
 import { RoutineService } from '@/features/routine/services/RoutineService'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
@@ -132,4 +133,22 @@ function isDisabledRoutineShownOn(frontmatter: Record<string, unknown>, key: str
 function dateKey(date: Date): string {
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+/**
+ * Every task note linked to `projectPath` (`project` / `project_path`),
+ * whatever goal it has. The goal tree lists a project's tasks under that
+ * project only when they share its goal, so deleting a project reads them here.
+ */
+export function listProjectTaskFiles(
+  app: Pick<App, 'vault' | 'metadataCache'>,
+  pathManager: Pick<PathManagerLike, 'getTaskFolderPath'>,
+  projectPath: string,
+): TFile[] {
+  const files: TFile[] = []
+  for (const file of listFilesInFolder(app, pathManager.getTaskFolderPath(), { markdownOnly: true })) {
+    const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
+    if (resolveTaskProjectFile(app, file.path, frontmatter)?.path === projectPath) files.push(file)
+  }
+  return files
 }

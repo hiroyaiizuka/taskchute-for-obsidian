@@ -5,7 +5,7 @@ import { showLeaf } from '@/utils/showLeaf'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
-import { readGoalTreeInputs } from '../GoalTreeData'
+import { listProjectTaskFiles, readGoalTreeInputs } from '../GoalTreeData'
 import { canDropGoal, planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
 import {
   buildGoalTree,
@@ -37,6 +37,7 @@ import { RunningTasksService } from '@/features/core/services/RunningTasksServic
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { goalStatusLabel } from './GoalFormModal'
+import { trashEffectText } from './trashWording'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
 
@@ -470,7 +471,7 @@ export class GoalTreeView extends ItemView {
    * Deletes a goal after asking, with what it touches counted in the dialog
    * (plan C): its child goals move up to its parent, the projects and tasks
    * linked to it stay but lose the link, and its note goes to the trash (the
-   * vault's own trash setting), so it can be brought back.
+   * vault's own trash setting, which may delete it for good).
    */
   private async deleteGoal(path: string): Promise<void> {
     const folder = getGoalFolderPath(this.plugin.settings)
@@ -484,7 +485,7 @@ export class GoalTreeView extends ItemView {
       (task) => task.goalSource !== 'project',
     )
     const effects = [
-      t('goals.delete.trash', 'The goal note goes to the trash (you can restore it from there).'),
+      trashEffectText(this.app, t('goals.delete.trash', 'The goal note goes to the trash (you can restore it from there).')),
     ]
     if (children.length > 0) {
       effects.push(
@@ -653,17 +654,24 @@ export class GoalTreeView extends ItemView {
   }
 
   /**
-   * Deletes a project after asking: its note goes to the trash (so it can be
-   * brought back), and its tasks stay but lose the link to it.
+   * Deletes a project after asking: its note goes to the trash, and its
+   * tasks stay but lose the link to it.
    */
   private async deleteProject(project: TreeProjectNode): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(project.path)
     if (!(file instanceof TFile)) return
-    const effects = [t('goals.deleteProject.trash', 'The project note goes to the trash (you can restore it from there).')]
-    if (project.tasks.length > 0) {
+    // Every linked task, not only the ones the tree lists under this project.
+    const tasks = listProjectTaskFiles(this.app, this.plugin.pathManager, project.path)
+    const effects = [
+      trashEffectText(
+        this.app,
+        t('goals.deleteProject.trash', 'The project note goes to the trash (you can restore it from there).'),
+      ),
+    ]
+    if (tasks.length > 0) {
       effects.push(
         t('goals.deleteProject.tasks', 'Its tasks stay, only the link is removed: {count}', {
-          count: String(project.tasks.length),
+          count: String(tasks.length),
         }),
       )
     }
@@ -676,9 +684,7 @@ export class GoalTreeView extends ItemView {
     })
     if (!confirmed) return
     try {
-      for (const task of project.tasks) {
-        const taskFile = this.app.vault.getAbstractFileByPath(task.path)
-        if (!(taskFile instanceof TFile)) continue
+      for (const taskFile of tasks) {
         await this.app.fileManager.processFrontMatter(taskFile, (frontmatter: Record<string, unknown>) => {
           delete frontmatter['project']
           delete frontmatter['project_path']
@@ -801,7 +807,9 @@ export class GoalTreeView extends ItemView {
       new Notice(t('goals.deleteTask.running', 'This task is running. Stop it in TaskChute before deleting it.'))
       return
     }
-    const effects = [t('goals.deleteTask.trash', 'The task note goes to the trash (you can restore it from there).')]
+    const effects = [
+      trashEffectText(this.app, t('goals.deleteTask.trash', 'The task note goes to the trash (you can restore it from there).')),
+    ]
     if (this.taskStates?.get(task.path) === 'done') {
       effects.push(t('goals.deleteTask.history', 'Its past execution records stay.'))
     }

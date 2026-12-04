@@ -1304,6 +1304,7 @@ export const ja = {
       submit: "作る",
       nameRequired: "ゴールの名前を入力してください。",
     },
+    trashPermanent: "ノートは完全に削除され、元に戻せません（Obsidian の「ファイルとリンク」の設定）。",
     // タスクの ⋯ と右クリックの「削除」。
     deleteTask: {
       title: "「{name}」を削除しますか？",

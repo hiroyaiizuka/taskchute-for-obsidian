@@ -1308,6 +1308,7 @@ export const en = {
       submit: "Create",
       nameRequired: "Enter a goal name.",
     },
+    trashPermanent: "The note is deleted permanently and cannot be restored, as set in Obsidian's files and links settings.",
     // A task's ⋯ and right-click "Delete".
     deleteTask: {
       title: 'Delete "{name}"?',
