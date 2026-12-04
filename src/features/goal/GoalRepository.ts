@@ -28,6 +28,8 @@ export interface CreateGoalInput {
   parent: TFile | null
   due: string | null
   headings: { purpose: string; successLine: string; notes: string }
+  /** The note's text to start from (a template); the usual sections when left out. */
+  body?: string
 }
 
 /** The goal notes in the goal folder, and the links between them (LEV-420). */
@@ -101,7 +103,7 @@ export class GoalRepository {
     if (!this.app.vault.getAbstractFileByPath(normalizePath(this.folder))) {
       await this.app.vault.createFolder(normalizePath(this.folder))
     }
-    const file = await this.app.vault.create(path, goalNoteTemplate(input.headings))
+    const file = await this.app.vault.create(path, input.body ?? goalNoteTemplate(input.headings))
     await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
       if (input.parent) {
         frontmatter[GOAL_PARENT_KEY] = this.linkTo(input.parent, file)

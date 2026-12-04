@@ -9,6 +9,7 @@ export interface ReceiveProposalDeps {
   createTask: AiProposalApplierDeps['createTask']
   goalFolder: string
   headings: AiProposalApplierDeps['headings']
+  saveInstructions?: AiProposalApplierDeps['saveInstructions']
   /** Shows the proposal to the person; resolves with what they kept, or null. */
   confirm: (proposal: AiProposal) => Promise<AiProposal | null>
   notify?: (message: string) => void
@@ -45,7 +46,8 @@ export async function receiveProposal(
     return null
   }
   const kept = await deps.confirm(proposal)
-  if (!kept || kept.tasks.length + kept.goals.length + kept.log.length === 0) return null
+  const updates = Object.keys(kept?.update ?? {}).length
+  if (!kept || kept.tasks.length + kept.goals.length + kept.log.length + updates === 0) return null
 
   const result = await applyAiProposal(
     {
@@ -54,11 +56,12 @@ export async function receiveProposal(
       goalFolder: deps.goalFolder,
       headings: deps.headings,
       today: () => formatDate(new Date()),
+      saveInstructions: deps.saveInstructions,
     },
     kept,
     target,
   )
-  const count = String(result.created.length + result.logged)
+  const count = String(result.created.length + result.logged + result.updated)
   notify(
     result.failed.length === 0
       ? t('goals.proposal.done', 'Created {count}.', { count })

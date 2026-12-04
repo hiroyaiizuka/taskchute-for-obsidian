@@ -1,0 +1,62 @@
+import { Platform, TFile, normalizePath, type App } from 'obsidian'
+import type { TaskChutePluginLike } from '@/types'
+import { isAiTaskLicensed } from '@/features/ai-task/availability'
+import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
+import { startProjectSession } from './goalSession'
+
+type CreateWithAiPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
+  licenseManager?: { isActive: () => boolean }
+  aiTaskManager?: unknown
+}
+
+/** Whether the "Create" dialogs offer "Create with AI": Pro, on the desktop. */
+export function offersCreateWithAi(plugin: CreateWithAiPlugin): boolean {
+  return Platform.isDesktop && isAiTaskLicensed(plugin)
+}
+
+/** The template a note made with AI starts from: the note's vault path, when it exists. */
+export function aiTemplateFile(app: Pick<App, 'vault'>, path: string | null | undefined): TFile | null {
+  const trimmed = path?.trim()
+  if (!trimmed) return null
+  const file = app.vault.getAbstractFileByPath(normalizePath(trimmed))
+  return file instanceof TFile ? file : null
+}
+
+/** The template's text, or null when there is none or it cannot be read (the default shape is used then). */
+export async function readAiTemplate(app: Pick<App, 'vault'>, template: TFile | null): Promise<string | null> {
+  if (!template) return null
+  try {
+    return await app.vault.cachedRead(template)
+  } catch (error) {
+    console.warn('[Goals] Could not read the template', error)
+    return null
+  }
+}
+
+/**
+ * After a project is made with AI: gives it an AI room with a minimal
+ * AGENTS.md (the existing store makes it), then starts the brainstorm that
+ * fills the note and the instructions in.
+ */
+export async function startCreatedProjectSession(
+  plugin: CreateWithAiPlugin,
+  project: TFile,
+  options: { goal: TFile | null; template: TFile | null },
+): Promise<string | null> {
+  const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
+  let instructionsNote: TFile | null = null
+  try {
+    instructionsNote = store.findNote(project) ?? (await store.save(project, `# ${project.basename}`))
+  } catch (error) {
+    // The session can still write the instructions through its proposal.
+    console.warn('[Goals] Could not make the AI room', error)
+  }
+  return startProjectSession(plugin, project, {
+    mode: 'brainstorm',
+    goal: options.goal,
+    existingTasks: [],
+    creating: true,
+    templatePath: options.template?.path ?? null,
+    instructionsNote,
+  })
+}
