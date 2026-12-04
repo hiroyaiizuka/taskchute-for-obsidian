@@ -232,31 +232,55 @@ test("with the real Claude Code, the agreed decisions land in the goal note", as
   await expect.poll(() => sessionId(page, SESSION), { timeout: 30_000 }).not.toBeNull()
   const runId = (await sessionId(page, SESSION))!
   await waitForFirstQuestion(page, runId)
-  // Claude asks first; answer everything at once and say OK.
+  // Claude asks first; answer everything at once and say OK. It may ask more,
+  // in plain text or as a list to pick from: give the same answer, and when
+  // it waits without asking, tell it again to write.
   const terminal = goalPane(page).locator(`.ai-run-pane__body[data-run-id="${runId}"] .xterm`)
-  await terminal.click()
-  await page.keyboard.type(
+  const reply = async (fresh: string, message: string) => {
+    await terminal.click()
+    // A list to pick from: its last choice before "Chat about this" is "Type something".
+    const typeSomething = /(\d+)\.Typesomething/.exec(fresh)
+    if (typeSomething) {
+      const first = Number([...fresh.matchAll(/>(\d+)\./g)].pop()?.[1] ?? "1")
+      for (let i = first; i < Number(typeSomething[1]); i += 1) await page.keyboard.press("ArrowDown")
+    }
+    await page.keyboard.type(message)
+    await page.keyboard.press("Enter")
+    // Let the answered question leave the screen before looking again.
+    await new Promise((resolve) => setTimeout(resolve, 4000))
+  }
+  await reply(
+    (await printed(page, runId)).slice(-700),
     "Purpose: sell the course to 30 people. Success line: 30 paid sign-ups. Due: 2026-12-23. " +
       "That is all decided, no child goals needed. OK - write it to the goal note now without asking more.",
   )
-  await page.keyboard.press("Enter")
 
   // Each write asks first (manual mode): approve the ones for the goal note, and nothing else.
   const goalFile = `${GOAL}.md`.replace(/\s+/g, "")
   const deadline = Date.now() + 240_000
   let approved = 0
+  let last = ""
+  let quietSince = Date.now()
   while (!/## Success line[\s\S]*30/.test(fs.readFileSync(path.join(vaultDir, GOAL_PATH), "utf8"))) {
     if (Date.now() > deadline) throw new Error(`The goal note was not written. Printed: ${(await printed(page, runId)).slice(-800)}`)
     const text = await printed(page, runId)
     // The replay buffer is capped, so look at its end: an open question sits there.
     const fresh = text.slice(-700)
+    if (fresh !== last) {
+      last = fresh
+      quietSince = Date.now()
+    }
     if (/Doyouwantto(make|create|write|overwrite)/.test(fresh)) {
       expect(fresh).toContain(goalFile)
       await terminal.click()
       await page.keyboard.press("Enter")
       approved += 1
-      // Let the answered question leave the screen before looking again.
       await new Promise((resolve) => setTimeout(resolve, 4000))
+    } else if (fresh.includes("Entertoselect")) {
+      await reply(fresh, "Purpose: sell the course to 30 people. Success line: 30 paid sign-ups. Due: 2026-12-23.")
+    } else if (Date.now() - quietSince > 15_000) {
+      await reply(fresh, "OK - write it to the goal note now without asking more.")
+      quietSince = Date.now()
     }
     await new Promise((resolve) => setTimeout(resolve, 1500))
   }
