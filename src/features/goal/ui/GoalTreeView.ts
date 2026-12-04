@@ -761,11 +761,11 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  /** Tasks running now: in TaskChute today, or as an AI run. */
+  /** Tasks running now: a TaskChute timer of any day (one can run past midnight), or an AI run. */
   private async runningTaskPaths(): Promise<Set<string>> {
     const paths = new Set<string>()
     try {
-      for (const record of await new RunningTasksService(this.plugin).loadForDate(formatDate(new Date()))) {
+      for (const record of await new RunningTasksService(this.plugin).loadAll()) {
         if (record.taskPath) paths.add(record.taskPath)
       }
     } catch (error) {

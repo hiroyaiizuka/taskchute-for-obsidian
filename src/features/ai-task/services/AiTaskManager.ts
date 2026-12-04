@@ -709,8 +709,8 @@ export class AiTaskManager {
    * spawns, so the stop is never silently lost.
    */
   private readonly stopRequestedDuringStart = new Set<string>()
-  /** Task paths whose next start talks the task through first (requestBrainstormStart). */
-  private readonly brainstormStarts = new Set<string>()
+  /** Task paths whose next start talks the task through first, with how many requests hold each (requestBrainstormStart). */
+  private readonly brainstormStarts = new Map<string, number>()
   /** Cross-view lock for orphaned TaskChute timer repair. */
   private readonly orphanedTaskStateReconciliationClaims = new Set<string>()
   /** Prevent a fresh process start from racing an orphan repair write. */
@@ -860,9 +860,14 @@ export class AiTaskManager {
    * once its start has settled, whether or not the task started.
    */
   requestBrainstormStart(taskPath: string): () => void {
-    this.brainstormStarts.add(taskPath)
+    this.brainstormStarts.set(taskPath, (this.brainstormStarts.get(taskPath) ?? 0) + 1)
+    let ended = false
     return () => {
-      this.brainstormStarts.delete(taskPath)
+      if (ended) return
+      ended = true
+      const left = (this.brainstormStarts.get(taskPath) ?? 1) - 1
+      if (left > 0) this.brainstormStarts.set(taskPath, left)
+      else this.brainstormStarts.delete(taskPath)
     }
   }
 
@@ -980,7 +985,9 @@ export class AiTaskManager {
       ? await this.deps.recipeContextProvider.getSnapshot(cache?.frontmatter)
       : null
     this.throwIfDisposed()
-    if (extractedPrompt === null && mode !== 'terminal' && recipeSnapshot === null) {
+    const brainstorm = this.brainstormStarts.has(taskPath)
+    // A brainstorm has a request of its own, so it needs no Prompt section.
+    if (extractedPrompt === null && mode !== 'terminal' && recipeSnapshot === null && !brainstorm) {
       throw new AiPromptNotFoundError(taskPath)
     }
     const projectInstructions = this.deps.projectInstructionsProvider
@@ -1020,7 +1027,7 @@ export class AiTaskManager {
             }
           : null,
       ),
-      brainstorm: this.brainstormStarts.has(taskPath),
+      brainstorm,
     })
     const promptContext =
       context.chars > 0
