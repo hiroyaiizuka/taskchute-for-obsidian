@@ -53,6 +53,7 @@ export class GoalTreeView extends ItemView {
   /** Each task's state, read from the logs after the tree is drawn (null until then). */
   private taskStates: Map<string, TaskState> | null = null
   private taskStatesLoad = 0
+  private lastTasks: readonly TreeTaskInput[] = []
   private logService: ExecutionLogService | null = null
   /** The tree as last drawn; drops are planned against it. */
   private tree: GoalTreeNode[] = []
@@ -97,6 +98,16 @@ export class GoalTreeView extends ItemView {
     this.registerEvent(this.app.metadataCache.on('changed', schedule))
     this.registerEvent(this.app.vault.on('rename', schedule))
     this.registerEvent(this.app.vault.on('delete', schedule))
+    // A task's state changes when it is started or stopped, which edits no note:
+    // read the states again when an AI run changes or the tree comes back into view.
+    const reloadStates = () => void this.loadTaskStates(this.lastTasks)
+    const unsubscribe = this.plugin.aiTaskManager?.onChange(reloadStates)
+    if (unsubscribe) this.disposers.add(unsubscribe)
+    this.registerEvent(
+      this.app.workspace.on('active-leaf-change', (leaf) => {
+        if (leaf === this.leaf) reloadStates()
+      }),
+    )
     this.refresh()
     await Promise.resolve()
   }
@@ -298,6 +309,7 @@ export class GoalTreeView extends ItemView {
       return
     }
     const inputs = readGoalTreeInputs(this.app, this.plugin.pathManager, folder, new Date())
+    this.lastTasks = inputs.tasks
     void this.loadTaskStates(inputs.tasks)
     const tree = buildGoalTree(inputs)
     this.drag.cancel()
