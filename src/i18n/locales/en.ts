@@ -1179,17 +1179,16 @@ export const en = {
       prompt: {
         intro: 'Brainstorm the TaskChute goal "{name}" with me.',
         note: "Note: {path}",
-        read: "- Read the goal note (success line, due date, status, body), the path from its parents, its child goals and the projects and tasks linked to it, and show the gap between the success line and where things are now. If the success line is vague, agree on it with me first.",
-        questions: "- Put the open questions and options to me one at a time, and sort things out while drawing out what I think.",
-        children: "- Once it is sorted out, show me a list of child goals, each small enough to finish one at a time and each with a success line and a due date. Do not repeat the child goals that already exist; add only what is missing.",
-        write: "- When I say OK, create the child goals, and write what we talked about and decided into the body of the goal note with the date.",
-        today: "- Finally, name the one thing to do first today, and ask me whether to put it down as a TaskChute task.",
+        read: "- Read the goal's context (the note's success line, due date, status and body, the path from its parents, its child goals and the projects and tasks linked to it), and show the gap between the success line and where things are now. If the success line is vague, agree on it with me.",
+        questions: "- Put the open questions and options to me, and sort things out while drawing out what I think.",
+        children: "- Once it is sorted out, show me what is needed as a list of child goals, each small enough to finish one at a time and each with a success line. Do not repeat the child goals that already exist; add only what is missing.",
+        write: "- When I say OK, create the child goals, and write what we talked about and decided into the body of the goal note.",
       },
     },
     // Lines both goal session prompts share (plan C).
     session: {
       prompt: {
-        keep: "- Do not rewrite the notes of other goals. Do not delete notes or files.",
+        keep: "- Do not delete notes or files.",
         ask: "- Ask me questions, checks and anything you are unsure about here in this terminal.",
         formatTitle: "How TaskChute notes are written:",
         formatGoal: '- A child goal: one note in {folder}, named after the goal. Frontmatter `{parentKey}: "[[{name}]]"`, `{statusKey}: todo` and `{due}: YYYY-MM-DD` when it has a due date; body with "## {purpose}" and "## {successLine}" sections.',
@@ -1203,11 +1202,9 @@ export const en = {
       prompt: {
         intro: 'Move the TaskChute goal "{name}" forward.',
         note: "Note: {path}",
-        read: "- Read the goal note (success line, due date, status, body), the path from its parents, its child goals and the projects and tasks linked to it, and decide what to do next from the gap between the success line and where things are now. If the success line is vague, agree on it with me first.",
-        split: "- If it is big, split it into child goals and move those forward. Make each child goal in the form of a TaskChute goal note (parent, success line, due date).",
+        read: "- Read the goal's context (the note's success line, due date, status and body, the path from its parents, its child goals and the projects and tasks linked to it), and decide what to do next from the gap between the success line and where things are now. If the success line is vague, agree on it with me.",
+        split: "- If it is big, split it into child goals and move those forward, and each time you find something out or we decide something, write it into the body of the goal note. When the success line is reached, mark the goal done (`{statusKey}: done`).",
         tasks: "- What I have to do with my own hands, put down as TaskChute tasks linked to this goal. Ask me when to do them.",
-        log: "- Each time you find something out or we decide something, write it into the body of the goal note with the date.",
-        done: "- When you think the success line is reached, ask me whether to mark the goal done.",
       },
     },
     tree: {
