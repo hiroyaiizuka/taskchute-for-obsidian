@@ -1,4 +1,4 @@
-import { Notice, TFile, TAbstractFile } from 'obsidian'
+import { Notice, TFile, TAbstractFile, getFrontMatterInfo, parseYaml } from 'obsidian'
 import type { App, CachedMetadata } from 'obsidian'
 import RoutineService from '@/features/routine/services/RoutineService'
 import { getScheduledTime } from '@/utils/fieldMigration'
@@ -282,8 +282,8 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
     for (const file of taskFiles) {
       if (processedPaths.has(file.path)) continue
 
-      const frontmatter = getFrontmatter(context, file)
       const content = await context.app.vault.read(file)
+      const frontmatter = getFrontmatter(context, file) ?? parseFrontmatterFromContent(content)
       if (!isTaskFile(content, frontmatter)) continue
 
       const isActiveRoutine = frontmatter?.isRoutine === true &&
@@ -1362,6 +1362,25 @@ function extractProjectTitle(projectField: unknown): string | undefined {
 function getFrontmatter(context: TaskLoaderHost, file: TFile): TaskFrontmatterWithLegacy | undefined {
   const cache = context.app.metadataCache.getFileCache(file)
   return cache?.frontmatter as TaskFrontmatterWithLegacy | undefined
+}
+
+/**
+ * The note's own frontmatter, for when the metadata cache has none. Right
+ * after a note is rewritten (the task IDs written at startup, an edit from
+ * another device) Obsidian re-reads it, and meanwhile getFileCache() has no
+ * frontmatter: a list loaded then would see no `tags: task` and leave the
+ * task out until the next reload.
+ */
+function parseFrontmatterFromContent(content: string): TaskFrontmatterWithLegacy | undefined {
+  const info = getFrontMatterInfo(content)
+  if (!info.exists) return undefined
+  try {
+    const parsed: unknown = parseYaml(info.frontmatter)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+    return parsed as TaskFrontmatterWithLegacy
+  } catch {
+    return undefined
+  }
 }
 
 export function isTaskFile(
