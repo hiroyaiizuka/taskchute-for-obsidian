@@ -10090,6 +10090,36 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   margin-top: 8px;
 }
 
+/* The project's tasks in its "Edit" dialog, subtasks indented under theirs. */
+.project-edit-tasks__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  max-height: 16em;
+  overflow-y: auto;
+}
+
+.project-edit-tasks__item {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding-inline-start: calc(var(--project-edit-task-depth, 0) * var(--size-4-5));
+}
+
+.project-edit-tasks__name {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-edit-tasks__item.is-removed .project-edit-tasks__name {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.project-edit-tasks__empty {
+  color: var(--text-muted);
+}
+
 .project-edit-modal .modal-button-container {
   margin-top: 32px;
 }

@@ -10,7 +10,10 @@ export interface ProjectEditModalOptions {
   mode: 'create' | 'edit'
   /** The project's name: the title of the dialog, and the name field's value when editing. */
   projectName?: string
+  /** 'edit' mode: its AGENTS.md as written. Left out, there is no instructions field (not Pro). */
   instructions?: string
+  /** 'edit' mode: the project's tasks with their subtasks, each renamable and removable. */
+  tasks?: readonly ProjectEditTask[]
   /**
    * LEV-421: the goals the project may link to, shown only while goals are
    * on. Undefined hides the field.
@@ -26,11 +29,21 @@ export interface ProjectEditModalOptions {
   onSubmitWithAi?: (value: ProjectEditValue) => Promise<void>
 }
 
+export interface ProjectEditTask {
+  path: string
+  name: string
+  subtasks: readonly ProjectEditTask[]
+}
+
 export interface ProjectEditValue {
   title: string
-  /** '' when creating: the create dialog has no instructions field. */
-  instructions: string
+  /** Null where the dialog has no instructions field: leave them as they are. */
+  instructions: string | null
   goalPath: string | null
+  /** Tasks given a new name (not removed ones). */
+  renamedTasks: { path: string; name: string }[]
+  /** Tasks to take out of the project: a removed task takes its subtasks with it. */
+  removedTaskPaths: string[]
 }
 
 /**
@@ -43,6 +56,13 @@ export interface ProjectEditValue {
 export class ProjectEditModal extends Modal {
   private titleInput: HTMLInputElement | null = null
   private instructionsInput: HTMLTextAreaElement | null = null
+  /** Each task's row, its name as it was, and the tasks above it. */
+  private readonly taskRows = new Map<
+    string,
+    { row: HTMLElement; input: HTMLInputElement; button: HTMLButtonElement; name: string; ancestors: string[] }
+  >()
+  /** The tasks whose own "Remove" is on. */
+  private readonly removedTasks = new Set<string>()
   private goalRow: LinkRow | null = null
   private goalLinksEl: HTMLElement | null = null
   private saving = false
@@ -53,11 +73,11 @@ export class ProjectEditModal extends Modal {
 
   /**
    * Opens with the cursor in the name when creating, and in the instructions
-   * when editing (Obsidian moves focus during open()).
+   * (or the name, without them) when editing (Obsidian moves focus during open()).
    */
   openWithFocus(): void {
     this.open()
-    ;(this.options.mode === 'create' ? this.titleInput : this.instructionsInput)?.focus()
+    ;(this.options.mode === 'create' ? this.titleInput : (this.instructionsInput ?? this.titleInput))?.focus()
   }
 
   onOpen(): void {
@@ -121,7 +141,8 @@ export class ProjectEditModal extends Modal {
       if (current) this.goalRow.set(current)
     }
 
-    if (mode === 'edit') this.renderInstructions(form)
+    if (mode === 'edit' && this.options.instructions !== undefined) this.renderInstructions(form)
+    if (mode === 'edit' && this.options.tasks) this.renderTasks(form, this.options.tasks)
 
     const withAi = mode === 'create' ? this.options.onSubmitWithAi : undefined
     createModalFooter(this.contentEl, [
@@ -150,6 +171,61 @@ export class ProjectEditModal extends Modal {
           ]
         : []),
     ])
+  }
+
+  /**
+   * The project's tasks, subtasks indented under theirs: each name can be
+   * changed, and "Remove" takes the task (with its subtasks) out of the
+   * project on save. Its note stays.
+   */
+  private renderTasks(form: HTMLElement, tasks: readonly ProjectEditTask[]): void {
+    const group = form.createDiv({ cls: 'form-group project-edit-tasks' })
+    group.createEl('label', { cls: 'form-label', text: t('projectInstructions.tasksLabel', 'Tasks') })
+    if (tasks.length === 0) {
+      group.createDiv({ cls: 'project-edit-tasks__empty', text: t('projectInstructions.noTasks', 'No tasks yet.') })
+      return
+    }
+    const list = group.createDiv({ cls: 'project-edit-tasks__list' })
+    const draw = (task: ProjectEditTask, depth: number, ancestors: string[]) => {
+      const row = list.createDiv({ cls: 'project-edit-tasks__item' })
+      row.style.setProperty('--project-edit-task-depth', String(depth))
+      const input = row.createEl('input', {
+        cls: 'form-input project-edit-tasks__name',
+        type: 'text',
+        attr: { 'aria-label': t('projectInstructions.taskNameLabel', 'Name of "{name}"', { name: task.name }) },
+      })
+      input.value = task.name
+      const button = row.createEl('button', {
+        cls: 'project-edit-tasks__remove',
+        attr: { type: 'button' },
+        text: t('projectInstructions.taskRemove', 'Remove'),
+      })
+      button.addEventListener('click', (event) => {
+        event.preventDefault()
+        if (this.removedTasks.has(task.path)) this.removedTasks.delete(task.path)
+        else this.removedTasks.add(task.path)
+        refresh()
+      })
+      this.taskRows.set(task.path, { row, input, button, name: task.name, ancestors })
+      for (const subtask of task.subtasks) draw(subtask, depth + 1, [...ancestors, task.path])
+    }
+    // A task removed with its parent follows the parent, so its own button waits.
+    const refresh = () => {
+      for (const [path, { row, input, button }] of this.taskRows) {
+        const withParent = this.removedWithParent(path)
+        row.classList.toggle('is-removed', withParent || this.removedTasks.has(path))
+        input.disabled = withParent || this.removedTasks.has(path)
+        button.disabled = withParent
+        button.setText(
+          this.removedTasks.has(path) ? t('projectInstructions.taskKeep', 'Keep') : t('projectInstructions.taskRemove', 'Remove'),
+        )
+      }
+    }
+    for (const task of tasks) draw(task, 0, [])
+  }
+
+  private removedWithParent(path: string): boolean {
+    return (this.taskRows.get(path)?.ancestors ?? []).some((ancestor) => this.removedTasks.has(ancestor))
   }
 
   private renderInstructions(form: HTMLElement): void {
@@ -187,6 +263,8 @@ export class ProjectEditModal extends Modal {
   onClose(): void {
     this.titleInput = null
     this.instructionsInput = null
+    this.taskRows.clear()
+    this.removedTasks.clear()
     this.goalRow = null
     this.goalLinksEl = null
     this.contentEl.empty()
@@ -202,10 +280,20 @@ export class ProjectEditModal extends Modal {
     }
     this.saving = true
     try {
+      const removed = [...this.taskRows.keys()].filter(
+        (path) => this.removedTasks.has(path) || this.removedWithParent(path),
+      )
+      const renamedTasks: ProjectEditValue['renamedTasks'] = []
+      for (const [path, { input, name }] of this.taskRows) {
+        const next = input.value.trim()
+        if (next !== name && !removed.includes(path)) renamedTasks.push({ path, name: next })
+      }
       await handler({
         title,
-        instructions: this.instructionsInput?.value ?? '',
+        instructions: this.instructionsInput ? this.instructionsInput.value : null,
         goalPath: this.goalRow ? (this.goalRow.value?.id ?? null) : null,
+        renamedTasks,
+        removedTaskPaths: removed,
       })
       this.close()
     } catch {
