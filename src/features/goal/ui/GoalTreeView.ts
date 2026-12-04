@@ -27,7 +27,7 @@ import {
   goalSessionUnavailableReason,
   offerProForGoalSession,
   startGoalSession,
-  startProjectAdvance,
+  startProjectSession,
   type GoalSessionMode,
 } from '../goalSession'
 import { goalTemplateHeadings } from '../registerGoalCommands'
@@ -187,7 +187,7 @@ export class GoalTreeView extends ItemView {
     void startGoalSession(this.plugin, file, goalTemplateHeadings(), mode)
   }
 
-  /** A goal's or a task's "AI ▾": "Advance with AI" above "Brainstorm with AI". */
+  /** A goal's, a project's or a task's "AI ▾": "Advance with AI" above "Brainstorm with AI". */
   private showAiMenu(button: HTMLElement, run: (mode: GoalSessionMode) => void): void {
     this.showAiItems(button, [
       { label: t('goals.advance.menu', 'Advance with AI'), icon: 'play', run: () => run('advance') },
@@ -222,17 +222,17 @@ export class GoalTreeView extends ItemView {
     menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, button.doc)
   }
 
-  /** "Advance" on a project: the AI splits it into tasks, which show up under it. */
-  private startProjectSession(project: TreeProjectNode, goalPath: string): void {
+  /** "Advance" or "Brainstorm" on a project: what the AI proposes shows up under it once kept. */
+  private runProjectSession(project: TreeProjectNode, goalPath: string, mode: GoalSessionMode): void {
     const file = this.app.vault.getAbstractFileByPath(project.path)
     if (!(file instanceof TFile)) return
     const goal = this.app.vault.getAbstractFileByPath(goalPath)
     this.expanded.add(projectTreeId(project.path))
-    void startProjectAdvance(this.plugin, file, {
+    void startProjectSession(this.plugin, file, {
+      mode,
       goal: goal instanceof TFile ? goal : null,
       // Every task of the project, subtasks shown under another task included.
       existingTasks: this.lastTasks.filter((task) => task.projectPath === project.path).map((task) => task.name),
-      createTask: (name, date) => new TaskCreationService(this.plugin).createTaskFile(name, date),
     }).then((runId) => {
       if (runId) void this.markInProgress(project.path, project.status)
     })
@@ -557,14 +557,7 @@ export class GoalTreeView extends ItemView {
     })
     this.renderRowActions(row, {
       name: project.name,
-      onAi: (button) =>
-        this.showAiItems(button, [
-          {
-            label: t('goals.projectAdvance.menu', 'Advance with AI'),
-            icon: 'play',
-            run: () => this.startProjectSession(project, goalPath),
-          },
-        ]),
+      onAi: (button) => this.showAiMenu(button, (mode) => this.runProjectSession(project, goalPath, mode)),
       middle: (actions) =>
         this.renderIconButton(actions, {
           cls: 'goal-tree__add-task',

@@ -107,6 +107,10 @@ export const ja = {
         "Windowsの.cmd/.bat/.ps1 shimは手動CLIパスに使用できません。空欄で自動検出するか、実体の実行ファイル／パッケージentrypointを指定してください。",
       defaultHostName: "既定の AI",
       defaultHostDesc: "ゴールの画面で人のタスクを AI で始めたときに、そのタスクを動かす AI です。",
+      projectTemplateName: "AI で作るプロジェクトのテンプレート",
+      projectTemplateDesc: "「AI で作る」で作るプロジェクトのノートの元になるノートです。AI はこの見出しに沿って中身を案にします。空のときは、いつものプロジェクトのテンプレートを使います。",
+      goalTemplateName: "AI で作るゴールのテンプレート",
+      goalTemplateDesc: "「AI で作る」で作るゴールのノートの元になるノートです。AI はこの節に沿って中身を案にします。空のときは、いつもの目的・達成ラインの節で作ります。",
       retentionName: "実行ログの保持期間（日）",
       retentionDesc: "この日数より古い実行ログノートは自動的に削除されます。",
       skipPermissionsName: "このパソコンで権限スキップを使う",
@@ -866,6 +870,8 @@ export const ja = {
     titleLabel: "プロジェクト名",
     titlePlaceholder: "例: マーケティングサイト公開",
     create: "作成",
+    createPlain: "そのまま作る",
+    createWithAi: "AI で作る",
     validation: {
       title: "プロジェクト名を入力してください",
     },
@@ -1197,8 +1203,10 @@ export const ja = {
     },
     // ゴールの木のプロジェクトの「AI ▾ → 進める」（AI がタスクに分ける）。
     projectAdvance: {
-      menu: "AI と進める",
       sessionName: "プロジェクトを進める：{name}",
+    },
+    projectBrainstorm: {
+      sessionName: "プロジェクトの壁打ち：{name}",
     },
     // AI が出した案（作るタスクの一覧）を確かめて、ノートにする画面。
     proposal: {
@@ -1207,11 +1215,18 @@ export const ja = {
       tasks: "タスク",
       goals: "子ゴール",
       log: "ゴールのノートに書く記録",
+      update: "ノートに書くこと",
+      fields: {
+        content: "ノートの本文",
+        instructions: "AI への指示",
+        purpose: "目的",
+        successLine: "達成ライン",
+      },
       create: "作る",
       cancel: "やめる",
       noDate: "今日",
-      done: "{count} 件作りました。",
-      partly: "{count} 件作りました。作れなかったもの：{names}",
+      done: "{count} 件を反映しました。",
+      partly: "{count} 件を反映しました。反映できなかったもの：{names}",
       invalid: "AI の案の形が正しくないので作りませんでした：{errors}",
       targetMismatch: "AI の案が別のもの（{name}）宛てなので作りませんでした。",
     },
@@ -1286,6 +1301,8 @@ export const ja = {
       namePlaceholder: "例: 講座をローンチする",
       dueLabel: "期限（任意）",
       submit: "作る",
+      submitPlain: "そのまま作る",
+      submitWithAi: "AI で作る",
       nameRequired: "ゴールの名前を入力してください。",
     },
     trashPermanent: "ノートは完全に削除され、元に戻せません（Obsidian の「ファイルとリンク」の設定）。",

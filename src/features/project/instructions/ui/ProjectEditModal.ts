@@ -18,14 +18,27 @@ export interface ProjectEditModalOptions {
   goals?: readonly GoalPickerItem[]
   currentGoalPath?: string | null
   /** Rejects to keep the dialog open (the error is reported by the caller). */
-  onSubmit: (value: { title: string; instructions: string; goalPath: string | null }) => Promise<void>
+  onSubmit: (value: ProjectEditValue) => Promise<void>
+  /**
+   * 'create' mode, for Pro: makes the button row "Just create" and "Create
+   * with AI", the latter calling this instead of onSubmit.
+   */
+  onSubmitWithAi?: (value: ProjectEditValue) => Promise<void>
+}
+
+export interface ProjectEditValue {
+  title: string
+  /** '' when creating: the create dialog has no instructions field. */
+  instructions: string
+  goalPath: string | null
 }
 
 /**
  * Creates a project, or edits one's AI instructions (LEV-419). The
- * instructions field works like Copilot for Obsidian's "Project
- * instructions": what is written here is saved to the project's
- * instructions note and handed to its AI tasks at the start of every run.
+ * instructions field, shown only when editing, works like Copilot for
+ * Obsidian's "Project instructions": what is written here is saved to the
+ * project's instructions note and handed to its AI tasks at the start of
+ * every run.
  */
 export class ProjectEditModal extends Modal {
   private titleInput: HTMLInputElement | null = null
@@ -108,6 +121,38 @@ export class ProjectEditModal extends Modal {
       if (current) this.goalRow.set(current)
     }
 
+    if (mode === 'edit') this.renderInstructions(form)
+
+    const withAi = mode === 'create' ? this.options.onSubmitWithAi : undefined
+    createModalFooter(this.contentEl, [
+      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
+      {
+        text: withAi
+          ? t('projectCreate.createPlain', 'Just create')
+          : mode === 'create'
+            ? t('projectCreate.create', 'Create')
+            : t('projectInstructions.save', 'Save'),
+        role: 'primary',
+        onClick: () => {
+          void this.submit()
+        },
+      },
+      ...(withAi
+        ? [
+            {
+              text: t('projectCreate.createWithAi', 'Create with AI'),
+              role: 'primary' as const,
+              cls: ['mod-cta', 'project-edit-create-ai'],
+              onClick: () => {
+                void this.submit(withAi)
+              },
+            },
+          ]
+        : []),
+    ])
+  }
+
+  private renderInstructions(form: HTMLElement): void {
     const group = form.createDiv({ cls: 'form-group project-instructions-field' })
     group.createEl('label', {
       cls: 'form-label',
@@ -131,20 +176,6 @@ export class ProjectEditModal extends Modal {
       },
     })
     this.instructionsInput.value = this.options.instructions ?? ''
-
-    createModalFooter(this.contentEl, [
-      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
-      {
-        text:
-          mode === 'create'
-            ? t('projectCreate.create', 'Create')
-            : t('projectInstructions.save', 'Save'),
-        role: 'primary',
-        onClick: () => {
-          void this.submit()
-        },
-      },
-    ])
   }
 
   /** Escape with the goal dropdown open closes only the dropdown. */
@@ -161,7 +192,7 @@ export class ProjectEditModal extends Modal {
     this.contentEl.empty()
   }
 
-  private async submit(): Promise<void> {
+  private async submit(handler: (value: ProjectEditValue) => Promise<void> = this.options.onSubmit): Promise<void> {
     if (this.saving) return
     const title = this.titleInput?.value.trim() ?? this.options.projectName ?? ''
     if (!title) {
@@ -171,7 +202,7 @@ export class ProjectEditModal extends Modal {
     }
     this.saving = true
     try {
-      await this.options.onSubmit({
+      await handler({
         title,
         instructions: this.instructionsInput?.value ?? '',
         goalPath: this.goalRow ? (this.goalRow.value?.id ?? null) : null,

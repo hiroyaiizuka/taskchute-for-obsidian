@@ -2,7 +2,8 @@ import { getCurrentLocale } from '@/i18n'
 
 /**
  * The words of the goal tree's AI sessions (goal "Advance" / "Brainstorm",
- * project "Advance"), in the user's language.
+ * project "Advance" / "Brainstorm", and a goal made with AI), in the user's
+ * language.
  *
  * They are messages to the AI, not UI text, so they live here rather than in
  * the locale files, whose lint holds UI text to Obsidian's sentence case.
@@ -21,6 +22,10 @@ const EN = {
       '- A child goal: one note in {folder}, named after the goal. Frontmatter `{parentKey}: "[[{name}]]"`, `{statusKey}: todo` and `{due}: YYYY-MM-DD` when it has a due date; body with "## {purpose}" and "## {successLine}" sections.',
     formatTask:
       '- A TaskChute task: one note in {taskFolder}, named after the task. Frontmatter `target_date: "YYYY-MM-DD"` (the day to do it), `taskId: "tc-task-<a new random UUID>"`, `tags: [task]` and `{linkKey}: "[[{name}]]"`; body with "# <task name>".',
+    proposal:
+      '- When I say OK, write it to {proposalPath} as JSON in the form below. TaskChute then shows it to me and writes the notes. If I want changes, write the file again.',
+    keepFiles: '- Do not make, rewrite or delete notes or other files yourself. The proposal file is the only file you write.',
+    proposalTitle: 'The form of the proposal (JSON):',
   },
   advance: {
     intro: 'Move the TaskChute goal "{name}" forward.',
@@ -51,9 +56,29 @@ const EN = {
     dates: '- Ask me which day to do each one. Leave `date` null when I have not decided.',
     proposal:
       '- When I say OK, write the list to {proposalPath} as JSON in the form below. TaskChute then shows it to me and makes the task notes linked to this project. If I want changes, write the file again.',
-    keep: '- Do not make, rewrite or delete notes or other files yourself. The proposal file is the only file you write.',
-    proposalTitle: 'The form of the proposal (JSON):',
     existing: 'Tasks the project already has:',
+  },
+  projectBrainstorm: {
+    intro: 'Brainstorm the TaskChute project "{name}" with me.',
+    created: 'I have just made this project, so its note and AI instructions are still close to empty.',
+    template: 'The project note was made from the template {template}; keep to its headings.',
+    read: '- Read the project note, its AI instructions, the goal path and the tasks the project already has.',
+    questions:
+      '- Put the open questions to me one at a time (what the project is for, what done looks like, what to do first, how its AI should work), and sort things out while drawing out what I think.',
+    content:
+      "- Once we agree, put the project note's body in `update.content` (under the note's own headings, without frontmatter) and the instructions for the project's AI in `update.instructions`. Leave out what we did not change.",
+    tasks:
+      '- Put what to do next in `tasks`, each small enough to finish in one sitting, without repeating the tasks that exist. Ask me which day to do each; leave `date` null when I have not decided.',
+  },
+  goalCreate: {
+    intro: 'Brainstorm the new TaskChute goal "{name}" with me.',
+    created: 'I have just made this goal, so its purpose and success line are still empty.',
+    template: 'The goal note was made from the template {template}; keep to its sections.',
+    read: '- Read the goal note and the path from its parents.',
+    questions:
+      '- Ask me one at a time why I want this and what done looks like, until we agree on a purpose and a success line I can check.',
+    write:
+      '- Once we agree, put them in `update.purpose` and `update.successLine`. If we find child goals or things to do, add them in `goals` (each with a success line) and `tasks`.',
   },
 }
 
@@ -73,6 +98,10 @@ const JA: GoalSessionPrompts = {
       '- 子ゴール：{folder} に、ゴールの名前で 1 ノート。frontmatter は `{parentKey}: "[[{name}]]"`、`{statusKey}: todo`、期限があれば `{due}: YYYY-MM-DD`。本文に「## {purpose}」「## {successLine}」の節',
     formatTask:
       '- TaskChute のタスク：{taskFolder} に、タスクの名前で 1 ノート。frontmatter は `target_date: "YYYY-MM-DD"`（やる日）、`taskId: "tc-task-<新しいランダムな UUID>"`、`tags: [task]`、`{linkKey}: "[[{name}]]"`。本文に「# <タスク名>」',
+    proposal:
+      '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。TaskChute がそれを私に見せてからノートに書く。直したいと言われたら、同じファイルに書き直す',
+    keepFiles: '- ノートやほかのファイルは自分で作らない・書き換えない・消さない。書いてよいのは案のファイルだけ',
+    proposalTitle: '案の形（JSON）：',
   },
   advance: {
     intro: 'TaskChute のゴール「{name}」を進めてください。',
@@ -101,9 +130,28 @@ const JA: GoalSessionPrompts = {
     dates: '- それぞれいつやるかは私に聞く。決まっていないものは `date` を null にする',
     proposal:
       '- 私が OK したら、一覧を下の形の JSON にして {proposalPath} に書く。TaskChute がそれを私に見せて、このプロジェクトにつないだタスクのノートを作る。直したいと言われたら、同じファイルに書き直す',
-    keep: '- ノートやほかのファイルは自分で作らない・書き換えない・消さない。書いてよいのは案のファイルだけ',
-    proposalTitle: '案の形（JSON）：',
     existing: 'このプロジェクトにある今のタスク：',
+  },
+  projectBrainstorm: {
+    intro: 'TaskChute のプロジェクト「{name}」について壁打ちしてください。',
+    created: 'このプロジェクトは今作ったところで、ノートも AI への指示もほぼ空です。',
+    template: 'プロジェクトのノートはテンプレート {template} から作ってあります。その見出しに沿って書く',
+    read: '- プロジェクトのノート、AI への指示、ゴールの道筋、このプロジェクトにある今のタスクを読む',
+    questions:
+      '- 論点（何のためのプロジェクトか、何ができたら終わりか、まず何をするか、AI にどう動いてほしいか）を 1 つずつ投げかけ、私の考えを引き出しながら整理する',
+    content:
+      '- 決まったら、プロジェクトのノートの本文を `update.content` に（ノートの見出しに沿って、frontmatter なしで）、このプロジェクトの AI への指示を `update.instructions` に入れる。変えないものは入れない',
+    tasks:
+      '- 次にやることは、1 回で終えられる大きさにして `tasks` に入れる。今あるタスクと重ねない。それぞれいつやるかは私に聞き、決まっていないものは `date` を null にする',
+  },
+  goalCreate: {
+    intro: 'TaskChute の新しいゴール「{name}」について壁打ちしてください。',
+    created: 'このゴールは今作ったところで、目的も達成ラインもまだ空です。',
+    template: 'ゴールのノートはテンプレート {template} から作ってあります。その節に沿って書く',
+    read: '- ゴールのノートと、親から続く道筋を読む',
+    questions: '- なぜそれをしたいのか、何ができたら達成かを 1 つずつ聞き、確かめられる目的と達成ラインを私とすり合わせる',
+    write:
+      '- 決まったら `update.purpose` と `update.successLine` に入れる。子ゴールややることが出てきたら、`goals`（それぞれ達成ラインつき）と `tasks` に入れる',
   },
 }
 

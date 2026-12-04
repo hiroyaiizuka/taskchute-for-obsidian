@@ -31,6 +31,26 @@ export interface AiProposalLog {
   text: string
 }
 
+/**
+ * What to write into the target note itself. Optional and additive, so a
+ * version 1 proposal without it means what it always did. A project takes
+ * `content` (the note body) and `instructions` (its AGENTS.md); a goal takes
+ * `purpose` and `successLine`.
+ */
+export interface AiProposalUpdate {
+  content?: string
+  instructions?: string
+  purpose?: string
+  successLine?: string
+}
+
+export type AiProposalUpdateKey = keyof AiProposalUpdate
+
+export const AI_PROPOSAL_UPDATE_KEYS: Record<AiProposalTargetKind, readonly AiProposalUpdateKey[]> = {
+  project: ['content', 'instructions'],
+  goal: ['purpose', 'successLine'],
+}
+
 export interface AiProposal {
   version: typeof AI_PROPOSAL_VERSION
   target: { kind: AiProposalTargetKind; name: string }
@@ -39,6 +59,7 @@ export interface AiProposal {
   goals: AiProposalGoal[]
   /** Lines for the target goal's body; only when the target is a goal. */
   log: AiProposalLog[]
+  update?: AiProposalUpdate
 }
 
 export type AiProposalParseResult = { ok: true; proposal: AiProposal } | { ok: false; errors: string[] }
@@ -48,6 +69,8 @@ export const AI_PROPOSAL_LIMITS = {
   items: 30,
   name: 120,
   text: 2000,
+  /** A whole note body or AGENTS.md. */
+  body: 10000,
 } as const
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/
@@ -179,8 +202,49 @@ export function parseAiProposal(input: unknown): AiProposalParseResult {
     seen.add(task.name)
   }
 
+  let update: AiProposalUpdate | undefined
+  if (value.update !== undefined && value.update !== null) {
+    if (!isRecord(value.update)) {
+      errors.push('update must be an object')
+    } else {
+      const raw = value.update
+      const allowed = AI_PROPOSAL_UPDATE_KEYS[kind]
+      const found: AiProposalUpdate = {}
+      for (const key of [...AI_PROPOSAL_UPDATE_KEYS.project, ...AI_PROPOSAL_UPDATE_KEYS.goal]) {
+        const field = raw[key]
+        if (field === undefined || field === null) continue
+        const at = `update.${key}`
+        if (!allowed.includes(key)) {
+          errors.push(`${at} is not for a ${kind} target`)
+          continue
+        }
+        if (typeof field !== 'string') {
+          errors.push(`${at} must be a string`)
+          continue
+        }
+        const trimmed = field.trim()
+        const limit = key === 'content' || key === 'instructions' ? AI_PROPOSAL_LIMITS.body : AI_PROPOSAL_LIMITS.text
+        if (trimmed.length > limit) errors.push(`${at} is longer than ${limit}`)
+        // Written at the top of a note, it would be read as frontmatter.
+        else if (/^---\s*$/.test(trimmed.split('\n', 1)[0])) errors.push(`${at} cannot start with "---"`)
+        else if (trimmed) found[key] = trimmed
+      }
+      if (Object.keys(found).length > 0) update = found
+    }
+  }
+
   if (errors.length > 0) return { ok: false, errors }
-  return { ok: true, proposal: { version: AI_PROPOSAL_VERSION, target: { kind, name: targetName }, tasks, goals, log } }
+  return {
+    ok: true,
+    proposal: {
+      version: AI_PROPOSAL_VERSION,
+      target: { kind, name: targetName },
+      tasks,
+      goals,
+      log,
+      ...(update ? { update } : {}),
+    },
+  }
 }
 
 /**
@@ -237,6 +301,15 @@ export const AI_PROPOSAL_JSON_SCHEMA = {
           date: { type: 'string', pattern: DATE.source },
           text: { type: 'string', maxLength: AI_PROPOSAL_LIMITS.text },
         },
+      },
+    },
+    update: {
+      type: 'object',
+      properties: {
+        content: { type: 'string', maxLength: AI_PROPOSAL_LIMITS.body },
+        instructions: { type: 'string', maxLength: AI_PROPOSAL_LIMITS.body },
+        purpose: { type: 'string', maxLength: AI_PROPOSAL_LIMITS.text },
+        successLine: { type: 'string', maxLength: AI_PROPOSAL_LIMITS.text },
       },
     },
   },

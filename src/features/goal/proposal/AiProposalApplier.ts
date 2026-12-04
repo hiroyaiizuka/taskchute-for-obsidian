@@ -1,7 +1,9 @@
 import type { App, TFile } from 'obsidian'
 import { applyProjectLink } from '@/features/project/projectLink'
+import { replaceBody } from '@/features/project/instructions/ProjectInstructionsStore'
 import { GoalRepository } from '../GoalRepository'
 import { setNoteGoal } from '../GoalLinks'
+import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
 import type { AiProposal } from './AiProposal'
 
 type ApplierApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
@@ -16,6 +18,8 @@ export interface AiProposalApplierDeps {
   headings: { purpose: string; successLine: string; notes: string }
   /** Today as YYYY-MM-DD, for a task the AI gave no date. */
   today: () => string
+  /** Saves a project's AI instructions (ProjectInstructionsStore.save), for `update.instructions`. */
+  saveInstructions?: (project: TFile, text: string) => Promise<unknown>
 }
 
 export interface AiProposalApplyResult {
@@ -24,15 +28,52 @@ export interface AiProposalApplyResult {
   failed: { name: string; reason: string }[]
   /** Log lines written into the target goal's body. */
   logged: number
+  /** Parts of the target written from `update`. */
+  updated: number
+}
+
+/** Section text cannot end its section: a line that would read as a heading is escaped. */
+function sectionText(value: string): string {
+  return value.replace(/^( {0,3})#/gm, '$1\\#')
 }
 
 /** Puts `value` under the `## heading` line of a note made from goalNoteTemplate. */
 export function fillSection(content: string, heading: string, value: string): string {
   if (!value) return content
+  const text = sectionText(value)
   const lines = content.split('\n')
   const at = lines.findIndex((line) => line.trim() === `## ${heading}`)
-  if (at < 0) return `${content.replace(/\n*$/, '\n')}\n## ${heading}\n\n${value}\n`
-  lines.splice(at + 1, 0, '', value)
+  if (at < 0) return `${content.replace(/\n*$/, '\n')}\n## ${heading}\n\n${text}\n`
+  lines.splice(at + 1, 0, '', text)
+  return lines.join('\n')
+}
+
+/**
+ * Replaces the text of the first section headed by one of `names` (any
+ * level, case ignored) with `value`, up to the next heading of the same or a
+ * higher level. Without such a section, a `## fallback` one is added at the end.
+ */
+export function replaceSection(content: string, names: readonly string[], fallback: string, value: string): string {
+  const text = sectionText(value)
+  const wanted = names.map((name) => name.toLowerCase())
+  const lines = content.split('\n')
+  let start = -1
+  let level = 0
+  for (const [i, line] of lines.entries()) {
+    const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line)
+    if (!heading) continue
+    if (start < 0) {
+      if (wanted.includes(heading[2].trim().toLowerCase())) {
+        start = i
+        level = heading[1].length
+      }
+    } else if (heading[1].length <= level) {
+      lines.splice(start + 1, i - start - 1, '', text, '')
+      return lines.join('\n')
+    }
+  }
+  if (start < 0) return `${content.replace(/\n*$/, '\n')}\n## ${fallback}\n\n${text}\n`
+  lines.splice(start + 1, lines.length - start - 1, '', text, '')
   return lines.join('\n')
 }
 
@@ -43,7 +84,9 @@ export function logLines(log: AiProposal['log']): string {
 
 /**
  * Makes the notes a checked proposal asks for, linked to `target` (the goal
- * or project note the session was about). The plugin writes every note, so
+ * or project note the session was about), and writes its `update` into the
+ * target: the body below the frontmatter, the AGENTS.md through the
+ * instructions store, or a goal's sections. The plugin writes every note, so
  * their shape is TaskChute's own, not the AI's copy of it.
  *
  * Pass only what the person kept on the confirm screen. One failed item does
@@ -55,8 +98,39 @@ export async function applyAiProposal(
   target: TFile,
 ): Promise<AiProposalApplyResult> {
   const { app } = deps
-  const result: AiProposalApplyResult = { created: [], failed: [], logged: 0 }
+  const result: AiProposalApplyResult = { created: [], failed: [], logged: 0, updated: 0 }
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
+  const write = async (count: number, work: () => Promise<unknown>) => {
+    try {
+      await work()
+      result.updated += count
+    } catch (error) {
+      result.failed.push({ name: target.basename, reason: reason(error) })
+    }
+  }
+
+  const update = proposal.update ?? {}
+  if (proposal.target.kind === 'project') {
+    const { content, instructions } = update
+    if (content) await write(1, () => app.vault.process(target, (note) => replaceBody(note, content)))
+    if (instructions) {
+      const save = deps.saveInstructions
+      await write(1, async () => {
+        if (!save) throw new Error('No place to save the AI instructions')
+        await save(target, instructions)
+      })
+    }
+  } else if (update.purpose || update.successLine) {
+    const { purpose, successLine } = update
+    await write([purpose, successLine].filter(Boolean).length, () =>
+      app.vault.process(target, (note) => {
+        let next = note
+        if (purpose) next = replaceSection(next, PURPOSE_HEADINGS, deps.headings.purpose, purpose)
+        if (successLine) next = replaceSection(next, SUCCESS_LINE_HEADINGS, deps.headings.successLine, successLine)
+        return next
+      }),
+    )
+  }
 
   for (const task of proposal.tasks) {
     try {

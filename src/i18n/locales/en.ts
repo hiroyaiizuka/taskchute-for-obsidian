@@ -109,6 +109,10 @@ export const en = {
         "Windows .cmd/.bat/.ps1 shims cannot be used as manual CLI paths. Leave this empty for auto-detection or select the actual executable/package entrypoint.",
       defaultHostName: "Default AI",
       defaultHostDesc: "The AI a human task runs on when you start it with AI from the goal tree.",
+      projectTemplateName: "Template for projects made with AI",
+      projectTemplateDesc: "The note a project made with AI starts from; the AI fills it in along its headings. Left empty, the usual project template is used.",
+      goalTemplateName: "Template for goals made with AI",
+      goalTemplateDesc: "The note a goal made with AI starts from; the AI fills it in along its sections. Left empty, a goal gets the usual purpose and success line sections.",
       retentionName: "Run log retention (days)",
       retentionDesc: "Run log notes older than this many days are deleted automatically.",
       skipPermissionsName: "Allow skip permissions on this device",
@@ -870,6 +874,8 @@ export const en = {
     titleLabel: "Project title",
     titlePlaceholder: "E.g., launch marketing site",
     create: "Create",
+    createPlain: "Just create",
+    createWithAi: "Create with AI",
     validation: {
       title: "Enter a project title",
     },
@@ -1201,8 +1207,10 @@ export const en = {
     },
     // The goal tree's project "AI ▾ → Advance" (the AI splits it into tasks).
     projectAdvance: {
-      menu: "Advance with AI",
       sessionName: "Advance project - {name}",
+    },
+    projectBrainstorm: {
+      sessionName: "Brainstorm project - {name}",
     },
     // The screen that checks the AI's proposal (the tasks to make) and makes the notes.
     proposal: {
@@ -1211,11 +1219,18 @@ export const en = {
       tasks: "Tasks",
       goals: "Child goals",
       log: "Log for the goal note",
+      update: "Write into the note",
+      fields: {
+        content: "Note body",
+        instructions: "AI instructions",
+        purpose: "Purpose",
+        successLine: "Success line",
+      },
       create: "Create",
       cancel: "Cancel",
       noDate: "Today",
-      done: "Created {count}.",
-      partly: "Created {count}. Could not create: {names}",
+      done: "Applied {count}.",
+      partly: "Applied {count}. Could not apply: {names}",
       invalid: "The AI's proposal was not in the right shape, so nothing was made: {errors}",
       targetMismatch: "The AI's proposal was for something else ({name}), so nothing was made.",
     },
@@ -1290,6 +1305,8 @@ export const en = {
       namePlaceholder: "Example: launch the course",
       dueLabel: "Due date (optional)",
       submit: "Create",
+      submitPlain: "Just create",
+      submitWithAi: "Create with AI",
       nameRequired: "Enter a goal name.",
     },
     trashPermanent: "The note is deleted permanently and cannot be restored, as set in Obsidian's files and links settings.",
