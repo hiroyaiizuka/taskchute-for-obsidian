@@ -56,6 +56,19 @@ function goalPane(page: Page): Locator {
 }
 
 /**
+ * Manual mode asks before every command, also the ones that only look
+ * around the vault (find, cat, grep). Approves an open one: the first
+ * choice is "Yes". What the AI may write is checked on the vault itself.
+ */
+async function approveCommand(page: Page, runId: string, tail: string): Promise<boolean> {
+  if (!tail.includes("Doyouwanttoproceed?")) return false
+  await goalPane(page).locator(`.ai-run-pane__body[data-run-id="${runId}"] .xterm`).click()
+  await page.keyboard.press("Enter")
+  await new Promise((resolve) => setTimeout(resolve, 3000))
+  return true
+}
+
+/**
  * Waits until Claude Code has asked its first question, accepting the
  * fresh vault's "trust this folder" prompt on the way. Its own footer
  * ("? for shortcuts") is not a question. A question written as a list of
@@ -87,6 +100,7 @@ async function waitForFirstQuestion(page: Page, runId: string): Promise<void> {
       if (no >= 0 && no < yes) await page.keyboard.press("ArrowDown")
       await page.keyboard.press("Enter")
     }
+    if (await approveCommand(page, runId, tail)) continue
     if (text.replace(/\?forshortcuts/g, "").split(GOAL.replace(/\s+/g, "")).slice(-1)[0].includes("?")) return
     const waiting = tail.includes("?forshortcuts") || tail.includes("Entertoselect")
     if (waiting && Date.now() - quietSince > 8_000) return
@@ -288,6 +302,8 @@ test("with the real Claude Code, the agreed decisions land in the goal note", as
       await page.keyboard.press("Enter")
       approved += 1
       await new Promise((resolve) => setTimeout(resolve, 4000))
+    } else if (await approveCommand(page, runId, fresh.slice(-300))) {
+      continue
     } else if (fresh.includes("Entertoselect")) {
       await reply(fresh, "Purpose: sell the course to 30 people. Success line: 30 paid sign-ups. Due: 2026-12-23.")
     } else if (Date.now() - quietSince > 15_000) {
