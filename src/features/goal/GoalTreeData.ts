@@ -3,6 +3,8 @@ import type { PathManagerLike } from '@/types'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
 import { RoutineService } from '@/features/routine/services/RoutineService'
+import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
+import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { GoalRepository } from './GoalRepository'
 import { readLinkedGoal, resolveTaskGoal } from './EffectiveGoal'
 import type { TreeGoalInput, TreeProjectInput, TreeTaskInput } from './GoalTreeModel'
@@ -64,6 +66,9 @@ export function readGoalTreeInputs(
       goalPath: resolved.goal.path,
       goalSource: resolved.source,
       projectPath: resolved.project?.path ?? null,
+      taskId: frontmatter ? extractTaskIdFromFrontmatter(frontmatter) ?? null : null,
+      isAi: frontmatter ? readAiTaskConfig(frontmatter) !== null : false,
+      isRoutine: frontmatter?.['isRoutine'] === true,
       isToday: isScheduledFor(frontmatter, todayKey, file.stat?.ctime ?? file.stat?.mtime),
     })
   }

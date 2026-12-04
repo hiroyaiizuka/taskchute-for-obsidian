@@ -1229,6 +1229,12 @@ export const en = {
     },
     tree: {
       taskCount: "Tasks {count}",
+      todayMark: "☀ Today",
+      todayAdd: "Put on today",
+      todayRemove: "Take off today (it is on today's list)",
+      todayFailed: "Could not change the task's day.",
+      taskAdvance: "Advance with AI",
+      taskNotAi: "Only AI tasks can be advanced with AI. Change the task type to AI from its ⚙ menu first.",
       title: "Goals",
       disabled: "Turn on the goal feature in the settings to see your goals.",
       empty: "No goals yet.",

@@ -88,7 +88,7 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
     [`${GOALS}/Get students.md`]: ["---", 'parent_goal: "[[Launch the course]]"', "status: todo", "---", ""],
     [`${PROJECTS}/Course site.md`]: ["---", "status: in-progress", 'goal: "[[Get students]]"', "---", ""],
     [`${TASK_FOLDER}/Sign-up form.md`]: ["---", "tags:", "  - task", `target_date: "${today}"`, 'project: "[[Course site]]"', "---", ""],
-    [`${TASK_FOLDER}/Write lesson 1.md`]: ["---", "tags:", "  - task", 'goal: "[[Launch the course]]"', "---", ""],
+    [`${TASK_FOLDER}/Write lesson 1.md`]: ["---", "tags:", "  - task", 'target_date: "2020-01-06"', 'goal: "[[Launch the course]]"', "---", ""],
   })
   await openTaskChute(page)
   await openGoalsFromMenu(page)
@@ -119,13 +119,37 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   await expect(projectRow.locator(".goal-tree__count")).toHaveCount(0)
   const task = students.locator(".goal-tree__row--task")
   await expect(task).toContainText("Sign-up form")
-  await expect(task).toContainText("Today")
+  await expect(task).toContainText("☀ Today")
+  // "☀" says whether it is on today's list.
+  const sun = task.locator(".goal-tree__today-button")
+  await expect(sun).toHaveAttribute("aria-pressed", "true")
+  await expect(sun).toHaveAttribute("title", "Take off today (it is on today's list)")
 
-  // The project's "AI ▾": Advance.
+  // The project's and the task's "AI ▾": Advance.
   await projectRow.hover()
   await projectRow.locator(".goal-tree__ai").click()
   await expect(page.locator(".menu .menu-item")).toHaveText([/Advance with AI/])
   await closeMenu(page)
+  await task.hover()
+  await task.locator(".goal-tree__ai").click()
+  await expect(page.locator(".menu .menu-item")).toHaveText([/Advance with AI/])
+  await closeMenu(page)
+
+  // "☀" on a task that is not on today's list puts it there.
+  const lesson = tree.locator(".goal-tree__row--task", { hasText: "Write lesson 1" })
+  const lessonSun = lesson.locator(".goal-tree__today-button")
+  await expect(lessonSun).toHaveAttribute("title", "Put on today")
+  await lesson.hover()
+  await lessonSun.click()
+  await expect
+    .poll(() => fs.readFileSync(path.join(obsidian.vaultDir, TASK_FOLDER, "Write lesson 1.md"), "utf8"))
+    .toMatch(new RegExp(`target_date: "?${today}"?`))
+  // Pressed again, it comes off today's list.
+  await expect(lessonSun).toHaveAttribute("aria-pressed", "true")
+  await lesson.hover()
+  await lessonSun.click()
+  await expect(lessonSun).toHaveAttribute("aria-pressed", "false")
+  expect(fs.readFileSync(path.join(obsidian.vaultDir, TASK_FOLDER, "Write lesson 1.md"), "utf8")).not.toContain(today)
 
   // A row opens its note.
   await task.locator(".goal-tree__name").click()

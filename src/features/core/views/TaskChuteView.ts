@@ -3643,6 +3643,15 @@ export class TaskChuteView
     await this.taskActionRunner.run(actions)
   }
 
+  /**
+   * Starts the AI task with this taskId as today's run, the way a ⚡
+   * `run_ai_task` action does (a task from another day moves to today
+   * first). The goal tree's "AI ▾ → Advance" on a task uses it.
+   */
+  async startAiTaskById(taskId: string): Promise<void> {
+    await this.taskActionRunner.run([{ type: 'run_ai_task', taskId }])
+  }
+
   /** The display title of the task with this taskId (LEV-338 ⚡ tooltip). */
   private resolveTaskTitleById(taskId: string): string | undefined {
     const task = [

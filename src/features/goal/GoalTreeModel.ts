@@ -34,6 +34,12 @@ export interface TreeTaskInput {
   isToday: boolean
   /** The task's own project note (`project` / `project_path`), or null. */
   projectPath?: string | null
+  /** The task's `taskId`, when it has one (an AI task is started by it). */
+  taskId?: string | null
+  /** Whether the note is an AI task. */
+  isAi?: boolean
+  /** Whether the note is a routine (its day comes from the rule, so "Today" does not apply). */
+  isRoutine?: boolean
 }
 
 /** A project under its goal, with the tasks linked to it (shown when it is opened). */

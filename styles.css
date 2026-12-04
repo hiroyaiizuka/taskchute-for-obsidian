@@ -10245,7 +10245,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: none;
 }
 
-/* Plan C: "AI ▾", "+" and "⋯" at the right of every row,
+/* Plan C: "AI ▾", "+" (or "☀" on a task) and "⋯" at the right of every row,
    in the same columns down the tree. */
 .goal-tree__actions {
   display: flex;
@@ -10263,6 +10263,17 @@ body:not(.is-mobile) .goal-tree__row:not(:hover):not(:focus-within) > .goal-tree
   display: inline-block;
   width: 22px;
   height: 22px;
+}
+
+.goal-tree__today-button {
+  width: 22px;
+  height: 22px;
+  padding: 0 2px;
+  color: var(--text-faint);
+}
+
+.goal-tree__today-button.is-today {
+  color: var(--color-orange);
 }
 
 .goal-tree__count {

@@ -1,6 +1,7 @@
 import { ItemView, Menu, Notice, Platform, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
-import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
+import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
+import { showLeaf } from '@/utils/showLeaf'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
@@ -196,6 +197,57 @@ export class GoalTreeView extends ItemView {
       goal: goal instanceof TFile ? goal : null,
       existingTasks: project.tasks.map((task) => task.name),
     })
+  }
+
+  /** "Advance" on a task: starts it as an AI task today, in the TaskChute view. */
+  private async startTaskSession(task: TreeTaskInput): Promise<void> {
+    if (offerProForBrainstorm(this.plugin)) return
+    if (!task.isAi || !task.taskId) {
+      new Notice(
+        t(
+          'goals.tree.taskNotAi',
+          'Only AI tasks can be advanced with AI. Change the task type to AI from its ⚙ menu first.',
+        ),
+      )
+      return
+    }
+    const workspace = this.app.workspace
+    let leaf = workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE)[0]
+    if (!leaf) {
+      leaf = workspace.getLeaf('tab')
+      await leaf.setViewState({ type: VIEW_TYPE_TASKCHUTE, active: true })
+    }
+    await showLeaf(workspace, leaf)
+    const view = leaf.view as unknown as { startAiTaskById?: (taskId: string) => Promise<void> }
+    if (typeof view.startAiTaskById !== 'function') return
+    await view.startAiTaskById(task.taskId)
+  }
+
+  /** "☀": puts the task on today's list (its date becomes today), or takes it off again. */
+  private async toggleToday(task: TreeTaskInput): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(task.path)
+    if (!(file instanceof TFile)) return
+    const today = localDateKey(new Date())
+    try {
+      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        if (!task.isToday) {
+          frontmatter['target_date'] = today
+          return
+        }
+        // A task without a day shows on the day it was made: one made today
+        // goes to tomorrow, or it would stay on today's list.
+        delete frontmatter['target_date']
+        if (localDateKey(new Date(file.stat.ctime)) === today) {
+          const tomorrow = new Date()
+          tomorrow.setDate(tomorrow.getDate() + 1)
+          frontmatter['target_date'] = localDateKey(tomorrow)
+        }
+      })
+    } catch (error) {
+      console.warn('[GoalTree] Could not change the task date', error)
+      new Notice(t('goals.tree.todayFailed', 'Could not change the task\'s day.'))
+    }
+    this.scheduleRefresh()
   }
 
   refresh(): void {
@@ -484,13 +536,44 @@ export class GoalTreeView extends ItemView {
 
   private renderTaskRow(row: HTMLElement, task: TreeTaskInput): void {
     this.renderLink(row, `📝 ${task.name}`, task.path, 'goal-tree__name')
-    if (task.isToday) row.createSpan({ cls: 'goal-tree__today', text: t('goals.tree.today', 'Today') })
+    if (task.isToday) row.createSpan({ cls: 'goal-tree__today', text: t('goals.tree.todayMark', '☀ Today') })
     if (task.goalSource === 'project' && !task.projectPath) {
       row.createSpan({
         cls: 'goal-tree__inherited',
         text: t('goals.tree.viaProject', 'Via project'),
       })
     }
+    const actions = row.createDiv({ cls: 'goal-tree__actions' })
+    const ai = this.renderAiButton(actions, t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: task.name }))
+    ai.addEventListener('click', (event) => {
+      event.stopPropagation()
+      this.showAiItems(ai, [
+        {
+          label: t('goals.tree.taskAdvance', 'Advance with AI'),
+          icon: 'play',
+          run: () => void this.startTaskSession(task),
+        },
+      ])
+    })
+    // "☀" where goals and projects have "+": one press puts the task on today's list.
+    if (task.isRoutine) {
+      this.renderSpacer(actions)
+    } else {
+      const label = task.isToday
+        ? t('goals.tree.todayRemove', 'Take off today (it is on today\'s list)')
+        : t('goals.tree.todayAdd', 'Put on today')
+      const sun = actions.createEl('button', {
+        cls: `clickable-icon goal-tree__today-button${task.isToday ? ' is-today' : ''}`,
+        attr: { type: 'button', 'aria-label': label, 'aria-pressed': String(task.isToday) },
+      })
+      sun.setAttr('title', label)
+      setIcon(sun, 'sun')
+      sun.addEventListener('click', (event) => {
+        event.stopPropagation()
+        void this.toggleToday(task)
+      })
+    }
+    this.renderSpacer(actions)
   }
 
   /** The "AI ▾" pill every row has. */
@@ -563,6 +646,11 @@ export class GoalTreeView extends ItemView {
 
 function taskNode(task: TreeTaskInput): TreeViewNode<TreeEntry> {
   return { id: `task:${task.path}`, data: { kind: 'task', task }, children: [] }
+}
+
+function localDateKey(date: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
 
 function findGoalNode(nodes: readonly GoalTreeNode[], path: string): GoalTreeNode | null {

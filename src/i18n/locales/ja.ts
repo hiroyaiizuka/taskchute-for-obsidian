@@ -1225,6 +1225,12 @@ export const ja = {
     },
     tree: {
       taskCount: "タスク {count}",
+      todayMark: "☀ 今日",
+      todayAdd: "今日に入れる",
+      todayRemove: "今日から外す（今日に入っています）",
+      todayFailed: "タスクの日付を変えられませんでした。",
+      taskAdvance: "AI で進める",
+      taskNotAi: "AI で進められるのは AI タスクだけです。先にタスクの ⚙ メニューから AI タスクに変えてください。",
       title: "ゴール",
       disabled: "ゴールを見るには、設定でゴール機能をオンにしてください。",
       empty: "ゴールはまだありません。",
