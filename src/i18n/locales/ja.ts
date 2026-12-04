@@ -1224,6 +1224,9 @@ export const ja = {
       },
     },
     tree: {
+      addTask: "「{name}」にタスクを追加",
+      addTaskTitle: "「{name}」にタスクを追加",
+      addTaskFailed: "タスクを追加できませんでした。",
       taskCount: "タスク {count}",
       todayMark: "☀ 今日",
       todayAdd: "今日に入れる",
@@ -1290,6 +1293,13 @@ export const ja = {
       nameRequired: "ゴールの名前を入力してください。",
     },
     // 案C の ⋯ と右クリックの「削除」。
+    deleteProject: {
+      title: "「{name}」を削除しますか？",
+      trash: "プロジェクトのノートはごみ箱へ移ります（そこから戻せます）。",
+      tasks: "タスクは残り、つながりだけ外れます：{count} 件",
+      done: "プロジェクト「{name}」を削除しました。",
+      failed: "プロジェクトを削除できませんでした。",
+    },
     delete: {
       title: "「{name}」を削除しますか？",
       trash: "ゴールのノートは Obsidian のごみ箱に移ります（そこから戻せます）。",

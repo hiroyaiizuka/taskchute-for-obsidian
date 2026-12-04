@@ -377,6 +377,57 @@ test("deleting a goal asks with what it touches, moves its children up, unlinks,
   await expect(tree.locator('.goal-tree__item[data-goal-path="Goals/Get students.md"]')).toHaveCount(0)
 })
 
+test("a project row's + adds a task linked to it, and ⋯ edits or deletes the project", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await setGoals(page, true)
+  await createNotes(page, {
+    [`${GOALS}/Get students.md`]: ["---", "status: todo", "---", ""],
+    [`${PROJECTS}/Course site.md`]: ["---", "status: todo", 'goal: "[[Get students]]"', "---", ""],
+    [`${TASK_FOLDER}/Sign-up form.md`]: ["---", "tags:", "  - task", 'project: "[[Course site]]"', "---", ""],
+  })
+  await openTaskChute(page)
+  await openGoalsFromMenu(page)
+  const tree = page.locator(".goal-tree")
+  const projectRow = tree.locator(".goal-tree__row--project", { hasText: "Course site" })
+  const read = (rel: string) => fs.readFileSync(path.join(vaultDir, rel), "utf8")
+
+  // AI ▾, +, ⋯ like a goal's row.
+  await expect(projectRow.locator(".goal-tree__actions > button")).toHaveCount(3)
+
+  // "+": name a task; it is made for today, linked to the project, and shows under it.
+  await projectRow.locator(".goal-tree__add-task").click()
+  const nameModal = page.locator(".modal.taskchute-name-modal")
+  await expect(nameModal.locator(".modal-title")).toHaveText('Add a task to "Course site"')
+  await nameModal.locator("input.form-input").fill("Write the FAQ")
+  await nameModal.getByRole("button", { name: "Save" }).click()
+  await expect(nameModal).toHaveCount(0)
+  await expect
+    .poll(() => fs.existsSync(path.join(vaultDir, TASK_FOLDER, "Write the FAQ.md")) && read(`${TASK_FOLDER}/Write the FAQ.md`))
+    .toContain('project: "[[Course site]]"')
+  await expect(tree.locator(".goal-tree__row--task", { hasText: "Write the FAQ" })).toBeVisible()
+
+  // "⋯" and right-click: Edit and Delete; Edit is the project's own dialog.
+  await projectRow.locator(".goal-tree__more").click()
+  await expect(page.locator(".menu .menu-item")).toHaveText(["Edit", "Delete"])
+  await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
+  const editModal = page.locator(".modal.project-edit-modal")
+  await expect(editModal).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(editModal).toHaveCount(0)
+
+  await projectRow.click({ button: "right" })
+  await page.locator(".menu .menu-item", { hasText: "Delete" }).click()
+  const dialog = page.locator(".modal.taskchute-confirm-modal")
+  await expect(dialog).toContainText('Delete "Course site"?')
+  await expect(dialog).toContainText("only the link is removed: 2")
+  await dialog.getByRole("button", { name: "Delete" }).click()
+  await expect.poll(() => fs.existsSync(path.join(vaultDir, PROJECTS, "Course site.md"))).toBe(false)
+  // Its tasks stay, without the link, and sit on the goal no more.
+  expect(read(`${TASK_FOLDER}/Sign-up form.md`)).not.toContain("project:")
+  expect(read(`${TASK_FOLDER}/Write the FAQ.md`)).not.toContain("project:")
+  await expect(tree.locator(".goal-tree__row--project")).toHaveCount(0)
+})
+
 test("with no goals, the tree explains how to make one", async ({ obsidian }) => {
   const { page } = obsidian
   await setGoals(page, true)

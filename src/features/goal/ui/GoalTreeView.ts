@@ -31,6 +31,9 @@ import { goalTemplateHeadings } from '../registerGoalCommands'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
 import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
+import { createNameModal } from '@/ui/components/NameModal'
+import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { goalStatusLabel } from './GoalFormModal'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
@@ -534,8 +537,141 @@ export class GoalTreeView extends ItemView {
         },
       ])
     })
-    this.renderSpacer(actions)
-    this.renderSpacer(actions)
+    const addTask = actions.createEl('button', {
+      cls: 'clickable-icon goal-tree__add-task',
+      attr: {
+        type: 'button',
+        'aria-label': t('goals.tree.addTask', 'Add a task to "{name}"', { name: project.name }),
+      },
+    })
+    setIcon(addTask, 'plus')
+    addTask.addEventListener('click', (event) => {
+      event.stopPropagation()
+      this.addProjectTask(project)
+    })
+    const more = actions.createEl('button', {
+      cls: 'clickable-icon goal-tree__more',
+      attr: {
+        type: 'button',
+        'aria-label': t('goals.tree.moreButton', 'More for "{name}"', { name: project.name }),
+        'aria-haspopup': 'menu',
+      },
+    })
+    setIcon(more, 'more-horizontal')
+    more.addEventListener('click', (event) => {
+      event.stopPropagation()
+      const rect = more.getBoundingClientRect()
+      this.projectMenu(project).showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, more.doc)
+    })
+    row.addEventListener('contextmenu', (event) => {
+      event.preventDefault()
+      this.projectMenu(project).showAtMouseEvent(event)
+    })
+  }
+
+  /** A project's "⋯" and right-click: edit (name, AI instructions, goal), delete. */
+  private projectMenu(project: TreeProjectNode): Menu {
+    const menu = new Menu()
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.tree.edit', 'Edit'))
+        .setIcon('pencil')
+        .onClick(() => {
+          const file = this.app.vault.getAbstractFileByPath(project.path)
+          if (file instanceof TFile) {
+            void openProjectInstructionsEditor(this.plugin, file, { onSaved: () => this.scheduleRefresh() })
+          }
+        }),
+    )
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.tree.delete', 'Delete'))
+        .setIcon('trash-2')
+        .setWarning(true)
+        .onClick(() => void this.deleteProject(project)),
+    )
+    return menu
+  }
+
+  /** A project's "+": names a new task, made for today and linked to the project. */
+  private addProjectTask(project: TreeProjectNode): void {
+    const modal = createNameModal({
+      app: this.app,
+      title: t('goals.tree.addTaskTitle', 'Add a task to "{name}"', { name: project.name }),
+      label: t('taskChuteView.addTask.nameLabel', 'Task name:'),
+      placeholder: t('taskChuteView.addTask.namePlaceholder', 'Enter task name'),
+      submitText: t('taskChuteView.buttons.save', 'Save'),
+      cancelText: t('common.cancel', 'Cancel'),
+      closeLabel: t('common.close', 'Close'),
+    })
+    modal.form.addEventListener('submit', (event) => {
+      event.preventDefault()
+      const name = modal.input.value.trim()
+      if (!name) {
+        modal.input.focus()
+        return
+      }
+      modal.close()
+      void this.createProjectTask(project, name)
+    })
+  }
+
+  private async createProjectTask(project: TreeProjectNode, name: string): Promise<void> {
+    const projectFile = this.app.vault.getAbstractFileByPath(project.path)
+    if (!(projectFile instanceof TFile)) return
+    try {
+      const file = await new TaskCreationService(this.plugin).createTaskFile(name, localDateKey(new Date()))
+      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        frontmatter['project'] = `[[${projectFile.basename}]]`
+        delete frontmatter['project_path']
+      })
+      this.expanded.add(`project:${project.path}`)
+    } catch (error) {
+      console.error('[GoalTree] Could not add the task', error)
+      new Notice(t('goals.tree.addTaskFailed', 'Could not add the task.'))
+    }
+    this.scheduleRefresh()
+  }
+
+  /**
+   * Deletes a project after asking: its note goes to the trash (so it can be
+   * brought back), and its tasks stay but lose the link to it.
+   */
+  private async deleteProject(project: TreeProjectNode): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(project.path)
+    if (!(file instanceof TFile)) return
+    const effects = [t('goals.deleteProject.trash', 'The project note goes to the trash (you can restore it from there).')]
+    if (project.tasks.length > 0) {
+      effects.push(
+        t('goals.deleteProject.tasks', 'Its tasks stay, only the link is removed: {count}', {
+          count: String(project.tasks.length),
+        }),
+      )
+    }
+    const confirmed = await showConfirmModal(this.app, {
+      title: t('goals.deleteProject.title', 'Delete "{name}"?', { name: project.name }),
+      message: effects.join('\n'),
+      confirmText: t('goals.delete.confirm', 'Delete'),
+      cancelText: t('common.cancel', 'Cancel'),
+      destructive: true,
+    })
+    if (!confirmed) return
+    try {
+      for (const task of project.tasks) {
+        const taskFile = this.app.vault.getAbstractFileByPath(task.path)
+        if (!(taskFile instanceof TFile)) continue
+        await this.app.fileManager.processFrontMatter(taskFile, (frontmatter: Record<string, unknown>) => {
+          delete frontmatter['project']
+          delete frontmatter['project_path']
+        })
+      }
+      await this.app.fileManager.trashFile(file)
+      new Notice(t('goals.deleteProject.done', 'Deleted the project "{name}".', { name: project.name }), 2000)
+    } catch (error) {
+      console.error('[GoalTree] Could not delete the project', error)
+      new Notice(t('goals.deleteProject.failed', 'Could not delete the project.'))
+    }
+    this.scheduleRefresh()
   }
 
   private renderTaskRow(row: HTMLElement, task: TreeTaskInput): void {

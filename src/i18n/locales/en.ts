@@ -1228,6 +1228,9 @@ export const en = {
       },
     },
     tree: {
+      addTask: "Add a task to \"{name}\"",
+      addTaskTitle: 'Add a task to "{name}"',
+      addTaskFailed: "Could not add the task.",
       taskCount: "Tasks {count}",
       todayMark: "☀ Today",
       todayAdd: "Put on today",
@@ -1294,6 +1297,13 @@ export const en = {
       nameRequired: "Enter a goal name.",
     },
     // Plan C: "Delete" in the ⋯ and right-click menus.
+    deleteProject: {
+      title: 'Delete "{name}"?',
+      trash: "The project note goes to the trash (you can restore it from there).",
+      tasks: "Its tasks stay, only the link is removed: {count}",
+      done: 'Deleted the project "{name}".',
+      failed: "Could not delete the project.",
+    },
     delete: {
       title: 'Delete "{name}"?',
       trash: "The goal note goes to the trash (you can restore it from there).",

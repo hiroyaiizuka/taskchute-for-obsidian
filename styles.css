@@ -10300,7 +10300,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   font-size: var(--font-ui-smaller);
 }
 
-.goal-tree__add-child {
+.goal-tree__add-child,
+.goal-tree__add-task {
   width: 22px;
   height: 22px;
   padding: 0 2px;
