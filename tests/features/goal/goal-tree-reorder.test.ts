@@ -1,0 +1,274 @@
+/**
+ * Reordering projects and tasks in the goal tree, and subtasks: the order and
+ * the parent task only the goal tree reads (`goal_order`, `parent_task`).
+ */
+import { TFile } from 'obsidian'
+import {
+  buildGoalTree,
+  type TreeGoalInput,
+  type TreeProjectInput,
+  type TreeTaskInput,
+} from '@/features/goal/GoalTreeModel'
+import { planTreeMove, projectTreeId, taskTreeId } from '@/features/goal/GoalTreeMove'
+import { saveTreeArrangement } from '@/features/goal/GoalTreeArrange'
+import { readParentTaskPath } from '@/features/goal/GoalTreeData'
+
+const goal = (name: string, parent: string | null = null): TreeGoalInput => ({
+  path: `Goals/${name}.md`,
+  name,
+  parentPath: parent ? `Goals/${parent}.md` : null,
+  status: 'todo',
+  due: null,
+})
+const project = (name: string, goalName: string, order: number | null = null): TreeProjectInput => ({
+  path: `Projects/${name}.md`,
+  name,
+  status: 'todo',
+  goalPath: `Goals/${goalName}.md`,
+  order,
+})
+const task = (
+  name: string,
+  goalName: string,
+  extra: Partial<TreeTaskInput> = {},
+): TreeTaskInput => ({
+  path: `Tasks/${name}.md`,
+  name,
+  goalPath: `Goals/${goalName}.md`,
+  goalSource: 'task',
+  isToday: false,
+  ...extra,
+})
+const tp = (name: string) => `Tasks/${name}.md`
+const pp = (name: string) => `Projects/${name}.md`
+
+describe('buildGoalTree: order and subtasks', () => {
+  test('projects and tasks follow goal_order, then today and name as before', () => {
+    const [node] = buildGoalTree({
+      goals: [goal('G')],
+      projects: [project('A', 'G'), project('B', 'G', 2), project('C', 'G', 1)],
+      tasks: [
+        task('x', 'G', { isToday: true }),
+        task('y', 'G', { order: 2 }),
+        task('z', 'G', { order: 1 }),
+        task('w', 'G'),
+      ],
+    })
+    expect(node.projects.map((p) => p.name)).toEqual(['C', 'B', 'A'])
+    expect(node.tasks.map((t) => t.name)).toEqual(['z', 'y', 'x', 'w'])
+  })
+
+  test('a task with a parent task in the tree sits under it, in order', () => {
+    const [node] = buildGoalTree({
+      goals: [goal('G'), goal('H')],
+      projects: [project('P', 'G')],
+      tasks: [
+        task('parent', 'G', { projectPath: pp('P') }),
+        task('b', 'G', { parentTaskPath: tp('parent'), order: 2 }),
+        task('a', 'H', { parentTaskPath: tp('parent'), order: 1 }),
+        task('grandchild', 'G', { parentTaskPath: tp('a') }),
+      ],
+    }).filter((n) => n.goal.name === 'G')
+    const parent = node.projects[0].tasks[0]
+    expect(parent.name).toBe('parent')
+    expect(parent.subtasks.map((t) => t.name)).toEqual(['a', 'b'])
+    expect(parent.subtasks[0].subtasks.map((t) => t.name)).toEqual(['grandchild'])
+    expect(node.tasks).toEqual([])
+  })
+
+  test('a parent that is missing or closes a loop is ignored', () => {
+    const [node] = buildGoalTree({
+      goals: [goal('G')],
+      projects: [],
+      tasks: [
+        task('a', 'G', { parentTaskPath: tp('b') }),
+        task('b', 'G', { parentTaskPath: tp('a') }),
+        task('c', 'G', { parentTaskPath: tp('gone') }),
+      ],
+    })
+    expect(node.tasks.map((t) => t.name)).toEqual(['a', 'b', 'c'])
+    expect(node.tasks.every((t) => t.subtasks.length === 0)).toBe(true)
+  })
+})
+
+describe('planTreeMove', () => {
+  // G ─ P (project) ─ p1, p2
+  //   ├ Q (project)
+  //   ├ t1 ─ s1 ─ s2
+  //   └ t2
+  // H ─ R (project), h1
+  const tree = buildGoalTree({
+    goals: [goal('G'), goal('H')],
+    projects: [project('P', 'G', 1), project('Q', 'G', 2), project('R', 'H')],
+    tasks: [
+      task('p1', 'G', { projectPath: pp('P'), order: 1 }),
+      task('p2', 'G', { projectPath: pp('P'), order: 2 }),
+      task('t1', 'G', { order: 1 }),
+      task('t2', 'G', { order: 2 }),
+      task('s1', 'G', { parentTaskPath: tp('t1') }),
+      task('s2', 'G', { parentTaskPath: tp('s1') }),
+      task('h1', 'H'),
+    ],
+  })
+  const plan = (source: string, target: string, position: 'before' | 'after' | 'inside') =>
+    planTreeMove(tree, source, target, position)
+
+  test('a project moves among the projects of its goal only', () => {
+    expect(plan(projectTreeId(pp('Q')), projectTreeId(pp('P')), 'before')).toEqual({
+      kind: 'project',
+      siblingPaths: [pp('Q'), pp('P')],
+    })
+    expect(plan(projectTreeId(pp('Q')), projectTreeId(pp('P')), 'inside')).toBeNull()
+    expect(plan(projectTreeId(pp('Q')), projectTreeId(pp('R')), 'after')).toBeNull()
+    expect(plan(projectTreeId(pp('Q')), 'Goals/G.md', 'inside')).toBeNull()
+  })
+
+  test('a task moves among its siblings only', () => {
+    expect(plan(taskTreeId(tp('t2')), taskTreeId(tp('t1')), 'before')).toEqual({
+      kind: 'task',
+      parentTaskPath: null,
+      siblingPaths: [tp('t2'), tp('t1')],
+    })
+    expect(plan(taskTreeId(tp('p2')), taskTreeId(tp('p1')), 'before')).toEqual({
+      kind: 'task',
+      parentTaskPath: null,
+      siblingPaths: [tp('p2'), tp('p1')],
+    })
+    // Not beside a task of another project or goal.
+    expect(plan(taskTreeId(tp('t2')), taskTreeId(tp('p1')), 'after')).toBeNull()
+    expect(plan(taskTreeId(tp('h1')), taskTreeId(tp('t1')), 'after')).toBeNull()
+  })
+
+  test('dropped inside a task, a task becomes its last subtask', () => {
+    expect(plan(taskTreeId(tp('t2')), taskTreeId(tp('t1')), 'inside')).toEqual({
+      kind: 'task',
+      parentTaskPath: tp('t1'),
+      siblingPaths: [tp('s1'), tp('t2')],
+    })
+    expect(plan(taskTreeId(tp('h1')), taskTreeId(tp('p1')), 'inside')).toEqual({
+      kind: 'task',
+      parentTaskPath: tp('p1'),
+      siblingPaths: [tp('h1')],
+    })
+  })
+
+  test('never inside itself or one of its subtasks', () => {
+    expect(plan(taskTreeId(tp('t1')), taskTreeId(tp('t1')), 'inside')).toBeNull()
+    expect(plan(taskTreeId(tp('t1')), taskTreeId(tp('s2')), 'inside')).toBeNull()
+    expect(plan(taskTreeId(tp('t1')), taskTreeId(tp('s1')), 'before')).toBeNull()
+  })
+
+  test('a subtask reorders among its siblings and leaves its parent beside the tasks of its goal', () => {
+    expect(plan(taskTreeId(tp('s1')), taskTreeId(tp('t2')), 'after')).toEqual({
+      kind: 'task',
+      parentTaskPath: null,
+      siblingPaths: [tp('t1'), tp('t2'), tp('s1')],
+    })
+    expect(plan(taskTreeId(tp('s2')), 'Goals/G.md', 'inside')).toEqual({
+      kind: 'task',
+      parentTaskPath: null,
+      siblingPaths: [tp('t1'), tp('t2'), tp('s2')],
+    })
+    // Not into another goal.
+    expect(plan(taskTreeId(tp('s2')), 'Goals/H.md', 'inside')).toBeNull()
+  })
+
+  test('goals still move only among goals', () => {
+    expect(plan('Goals/H.md', 'Goals/G.md', 'inside')).toEqual({
+      kind: 'goal',
+      parentPath: 'Goals/G.md',
+      siblingPaths: ['Goals/H.md'],
+    })
+    expect(plan('Goals/H.md', projectTreeId(pp('P')), 'before')).toBeNull()
+    expect(plan(taskTreeId(tp('t1')), 'Goals/H.md', 'before')).toBeNull()
+  })
+})
+
+describe('saveTreeArrangement', () => {
+  function harness(notes: Record<string, Record<string, unknown>>) {
+    const files = new Map<string, TFile>()
+    const frontmatters = new Map<string, Record<string, unknown>>()
+    for (const [path, fm] of Object.entries(notes)) {
+      const file = new TFile()
+      file.path = path
+      file.basename = path.replace(/^.*\//, '').replace(/\.md$/, '')
+      files.set(path, file)
+      frontmatters.set(path, { ...fm })
+    }
+    const app = {
+      vault: { getAbstractFileByPath: (path: string) => files.get(path) ?? null },
+      metadataCache: {
+        getFileCache: (file: TFile) => ({ frontmatter: frontmatters.get(file.path) }),
+        getFirstLinkpathDest: (linkpath: string) => files.get(`Tasks/${linkpath}.md`) ?? null,
+        fileToLinktext: (file: TFile) => file.basename,
+      },
+      fileManager: {
+        processFrontMatter: jest.fn(async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
+          const fm = { ...frontmatters.get(file.path) }
+          edit(fm)
+          frontmatters.set(file.path, fm)
+        }),
+      },
+    }
+    return { app, fm: (path: string) => frontmatters.get(path) }
+  }
+
+  test('writes goal_order only where it changes, and nothing the task list reads', async () => {
+    const h = harness({
+      [tp('a')]: { goal_order: 1, order: 7, target_date: '2026-12-04' },
+      [tp('b')]: { goal_order: 2 },
+      [tp('c')]: {},
+    })
+    await saveTreeArrangement(h.app as never, { movedPath: tp('c'), siblingPaths: [tp('a'), tp('c'), tp('b')] })
+    expect(h.fm(tp('a'))).toEqual({ goal_order: 1, order: 7, target_date: '2026-12-04' })
+    expect(h.fm(tp('c'))).toEqual({ goal_order: 2 })
+    expect(h.fm(tp('b'))).toEqual({ goal_order: 3 })
+    expect(h.app.fileManager.processFrontMatter).toHaveBeenCalledTimes(2)
+  })
+
+  test('links the moved task to its parent, and unlinks it again', async () => {
+    const h = harness({ [tp('parent')]: {}, [tp('child')]: { goal_order: 1 } })
+    await saveTreeArrangement(h.app as never, {
+      movedPath: tp('child'),
+      siblingPaths: [tp('child')],
+      parentTaskPath: tp('parent'),
+    })
+    expect(h.fm(tp('child'))).toEqual({ goal_order: 1, parent_task: '[[parent]]' })
+
+    await saveTreeArrangement(h.app as never, {
+      movedPath: tp('child'),
+      siblingPaths: [tp('parent'), tp('child')],
+      parentTaskPath: null,
+    })
+    expect(h.fm(tp('child'))).toEqual({ goal_order: 2 })
+    expect(h.fm(tp('parent'))).toEqual({ goal_order: 1 })
+  })
+
+  test('refuses a parent task that is gone', async () => {
+    const h = harness({ [tp('child')]: {} })
+    await expect(
+      saveTreeArrangement(h.app as never, {
+        movedPath: tp('child'),
+        siblingPaths: [tp('child')],
+        parentTaskPath: tp('gone'),
+      }),
+    ).rejects.toThrow('Parent task not found')
+    expect(h.app.fileManager.processFrontMatter).not.toHaveBeenCalled()
+  })
+})
+
+describe('readParentTaskPath', () => {
+  const parent = Object.assign(new TFile(), { path: 'Tasks/parent.md' })
+  const app = {
+    metadataCache: {
+      getFirstLinkpathDest: (linkpath: string) => (linkpath === 'parent' ? parent : null),
+    },
+  }
+  test('resolves the link, and ignores what is not a link to another note', () => {
+    expect(readParentTaskPath(app as never, 'Tasks/child.md', { parent_task: '[[parent]]' })).toBe('Tasks/parent.md')
+    expect(readParentTaskPath(app as never, 'Tasks/child.md', { parent_task: '[[gone]]' })).toBeNull()
+    expect(readParentTaskPath(app as never, 'Tasks/parent.md', { parent_task: '[[parent]]' })).toBeNull()
+    expect(readParentTaskPath(app as never, 'Tasks/child.md', { parent_task: 3 })).toBeNull()
+    expect(readParentTaskPath(app as never, 'Tasks/child.md', undefined)).toBeNull()
+  })
+})
