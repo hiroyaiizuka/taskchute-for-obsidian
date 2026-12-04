@@ -60,6 +60,24 @@ export function writeNodeCli(dir: string, name: string, source: string): string 
  * which build the AiTaskManager (syncAiTaskManagerToLicense) and tell open
  * views about it — the same path a real license activation takes.
  */
+/** Turns the stubbed license on, as a Pro user has it (the AI instructions field shows only then). */
+export async function activateProLicense(page: Page): Promise<void> {
+  await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as {
+      licenseManager: {
+        isActive: () => boolean
+        state: unknown
+        listeners: Set<(state: unknown) => void>
+      }
+    }
+    const license = plugin.licenseManager
+    const active = { status: "active" }
+    license.state = active
+    license.isActive = () => true
+    for (const listener of license.listeners) listener(active)
+  }, PLUGIN_ID)
+}
+
 export async function enableAiTasks(
   page: Page,
   claudePath: string,
@@ -67,28 +85,16 @@ export async function enableAiTasks(
 ): Promise<void> {
   await page.evaluate(
     ([id, claude, mode]) => {
-      const plugin = window.app.plugins.plugins[id] as {
-        settings: Record<string, unknown>
-        licenseManager: {
-          isActive: () => boolean
-          state: unknown
-          listeners: Set<(state: unknown) => void>
-        }
-      }
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
       plugin.settings.aiTaskEnabled = true
       // Headless by default: the run is a plain child process, no terminal
       // broker. Recordings ask for the terminal, which is what users see.
       plugin.settings.aiTaskRunMode = mode
       plugin.settings.aiTaskClaudePath = claude
-
-      const license = plugin.licenseManager
-      const active = { status: "active" }
-      license.state = active
-      license.isActive = () => true
-      for (const listener of license.listeners) listener(active)
     },
     [PLUGIN_ID, claudePath, runMode] as const,
   )
+  await activateProLicense(page)
   await page.waitForFunction(
     (id) => !!(window.app.plugins.plugins[id] as { aiTaskManager?: unknown }).aiTaskManager,
     PLUGIN_ID,
