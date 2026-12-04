@@ -63,6 +63,7 @@ export function readGoalTreeInputs(
       name: typeof frontmatter?.['title'] === 'string' && frontmatter['title'].trim() ? frontmatter['title'].trim() : file.basename,
       goalPath: resolved.goal.path,
       goalSource: resolved.source,
+      projectPath: resolved.project?.path ?? null,
       isToday: isScheduledFor(frontmatter, todayKey, file.stat?.ctime ?? file.stat?.mtime),
     })
   }

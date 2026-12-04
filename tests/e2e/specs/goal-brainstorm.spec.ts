@@ -4,6 +4,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, writeNodeCli } from "../helpers/aiTask"
+import { closeMenu } from "../helpers/menu"
 import { printed, tabOf, terminalOf } from "../recording/aiTerminal"
 import { createNotes } from "../recording/helpers"
 
@@ -151,8 +152,7 @@ test("every goal's AI ▾ has \"Advance with AI\" above \"Brainstorm with AI\", 
   await row.click({ button: "right" })
   await expect(items.first()).toBeVisible()
   await expect(items.filter({ hasText: /with AI/ })).toHaveCount(0)
-  await page.keyboard.press("Escape")
-  await expect(items).toHaveCount(0)
+  await closeMenu(page)
   await pickFromAi(page, "Advance with AI")
   await expect.poll(() => sessionId(page, ADVANCE_SESSION), { timeout: 20_000 }).not.toBeNull()
   await expectSessionInGoalTree(page, vaultDir)

@@ -1,4 +1,4 @@
-import { BRAINSTORM_ARGS, advancePrompt, brainstormPrompt } from '@/features/goal/goalBrainstorm'
+import { BRAINSTORM_ARGS, advancePrompt, brainstormPrompt, projectAdvancePrompt } from '@/features/goal/goalBrainstorm'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 
 // LEV-433, plan C: the goal row's "AI ▾ → Advance / Brainstorm".
@@ -65,5 +65,40 @@ describe('goal sessions (LEV-433, plan C)', () => {
       expect(prompt).toContain('Success line: 12 月に公開')
       expect(build(input)).not.toContain('# Goal path')
     }
+  })
+})
+
+// The goal tree's project row: "AI ▾ → Advance" splits the project into tasks.
+describe('project advance', () => {
+  const input = {
+    projectName: '告知と集客',
+    projectNotePath: '/v/Projects/告知と集客.md',
+    instructionsPath: '/v/AI/Projects/告知と集客/AGENTS.md',
+    goalName: '申込を30人集める',
+    taskFolderPath: '/v/TaskChute/Tasks',
+    existingTasks: ['LP の見出しを決める'],
+    goalPath: '# Goal path\n\n## 1. 申込を30人集める',
+  }
+
+  test('reads the project, its instructions and goal, proposes tasks first, and writes them linked to the project', () => {
+    const prompt = projectAdvancePrompt(input)
+    expect(prompt.startsWith('# Goal path')).toBe(true)
+    expect(prompt).toContain('Move the TaskChute project "告知と集客" forward.')
+    expect(prompt).toContain('Project note: /v/Projects/告知と集客.md')
+    expect(prompt).toContain('AI instructions for this project: /v/AI/Projects/告知と集客/AGENTS.md')
+    expect(prompt).toContain('show me the list first')
+    expect(prompt).toContain('When I say OK')
+    expect(prompt).toContain('  - LP の見出しを決める')
+    expect(prompt).toContain('one note in /v/TaskChute/Tasks')
+    expect(prompt).toContain('`project: "[[告知と集客]]"`')
+    expect(prompt).toContain('Do not delete notes or files.')
+  })
+
+  test('leaves out the instructions, goal and task list when there are none', () => {
+    const prompt = projectAdvancePrompt({ ...input, instructionsPath: null, goalName: null, existingTasks: [], goalPath: null })
+    expect(prompt).not.toContain('AI instructions for this project')
+    expect(prompt).not.toContain('Goal:')
+    expect(prompt).not.toContain('already has:')
+    expect(prompt.startsWith('Move the TaskChute project')).toBe(true)
   })
 })

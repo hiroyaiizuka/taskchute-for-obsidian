@@ -10,6 +10,7 @@ import { GOAL_DUE_KEY, GOAL_PARENT_KEY, GOAL_STATUS_KEY, getGoalFolderPath } fro
 import { GOAL_LINK_KEY } from './EffectiveGoal'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS, collectGoalChain, extractSection } from './GoalPath'
 import { GoalRepository } from './GoalRepository'
+import { ProjectInstructionsStore } from '@/features/project/instructions/ProjectInstructionsStore'
 
 /**
  * Goal sessions (LEV-433, plan C): a Claude Code session about one goal,
@@ -281,25 +282,11 @@ export async function startGoalBrainstorm(
   headings: { purpose: string; successLine: string },
   mode: GoalSessionMode = 'brainstorm',
 ): Promise<string | null> {
-  if (offerProForBrainstorm(plugin)) return null
-  const reason = brainstormUnavailableReason(plugin)
-  if (reason) {
-    new Notice(reason)
-    return null
-  }
   // AI tasks are on, so a manager is there. One without startAgentSession was
   // built by the release before an in-place update (it is adopted as is); a
   // reload replaces it. Saying "turn AI tasks on" here would be wrong.
-  const manager = sessionStarter(plugin.aiTaskManager)
-  if (!manager) {
-    new Notice(
-      t(
-        'goals.brainstorm.reloadNeeded',
-        'TaskChute was updated while Obsidian was open. Reload Obsidian (or restart it) to work on goals with AI.',
-      ),
-    )
-    return null
-  }
+  const manager = readySessionStarter(plugin)
+  if (!manager) return null
   const app = plugin.app
   const base = vaultBasePath(app)
   const folder = getGoalFolderPath(plugin.settings) ?? goal.parent?.path ?? ''
@@ -315,7 +302,137 @@ export async function startGoalBrainstorm(
     headings,
     goalPath: await goalPathBlockFor(app, goal, getGoalFolderPath(plugin.settings), base),
   }
+  return runInGoalTree(plugin, manager, name, mode === 'advance' ? advancePrompt(promptInput) : brainstormPrompt(promptInput))
+}
 
+/** Checks Pro and AI, then returns the manager that starts sessions (or null, with the person told why). */
+function readySessionStarter(plugin: BrainstormPlugin): SessionStarter | null {
+  if (offerProForBrainstorm(plugin)) return null
+  const reason = brainstormUnavailableReason(plugin)
+  if (reason) {
+    new Notice(reason)
+    return null
+  }
+  const manager = sessionStarter(plugin.aiTaskManager)
+  if (!manager) {
+    new Notice(
+      t(
+        'goals.brainstorm.reloadNeeded',
+        'TaskChute was updated while Obsidian was open. Reload Obsidian (or restart it) to work on goals with AI.',
+      ),
+    )
+    return null
+  }
+  return manager
+}
+
+export interface ProjectAdvancePromptInput {
+  projectName: string
+  /** The project note as the AI should open it (absolute when known). */
+  projectNotePath: string
+  /** The note with the project's AI instructions, when it has one. */
+  instructionsPath?: string | null
+  /** The goal the project is linked to, when it is. */
+  goalName?: string | null
+  /** The task folder, where new TaskChute tasks go (absolute when known). */
+  taskFolderPath: string
+  /** The project's open tasks as they are now (names), so the AI does not repeat them. */
+  existingTasks: readonly string[]
+  /** The goal path block (top-level goal down to the project's goal), put first when given. */
+  goalPath?: string | null
+}
+
+/**
+ * "Advance" on a project: the AI reads the project, its instructions, the
+ * goal path and the tasks it has, proposes the next tasks, and on the
+ * person's OK writes them as task notes linked to the project, so they show
+ * up under the project in the goal tree.
+ */
+export function projectAdvancePrompt(input: ProjectAdvancePromptInput): string {
+  const v: Record<string, string> = {
+    name: input.projectName,
+    path: input.projectNotePath,
+    instructions: input.instructionsPath ?? '',
+    goal: input.goalName ?? '',
+    taskFolder: input.taskFolderPath,
+  }
+  const tasks = input.existingTasks.length > 0 ? input.existingTasks.map((name) => `  - ${name}`) : null
+  return compose(input.goalPath, [
+    t('goals.projectAdvance.prompt.intro', 'Move the TaskChute project "{name}" forward.', v),
+    t('goals.projectAdvance.prompt.note', 'Project note: {path}', v),
+    ...(input.instructionsPath ? [t('goals.projectAdvance.prompt.instructions', 'AI instructions for this project: {instructions}', v)] : []),
+    ...(input.goalName ? [t('goals.projectAdvance.prompt.goal', 'Goal: {goal} (its path is above)', v)] : []),
+    '',
+    t(
+      'goals.projectAdvance.prompt.read',
+      '- Read the project note, its AI instructions, the goal path and the tasks the project already has, and decide what to do next to get closer to the goal\'s success line.',
+      v,
+    ),
+    t(
+      'goals.projectAdvance.prompt.split',
+      '- Split what to do next into TaskChute tasks, each small enough to finish in one sitting, and show me the list first. Do not repeat the tasks that already exist.',
+      v,
+    ),
+    t(
+      'goals.projectAdvance.prompt.write',
+      '- When I say OK, make each task as a task note linked to this project. Ask me which day to do each one.',
+      v,
+    ),
+    t('goals.projectAdvance.prompt.keep', '- Do not rewrite the project note or other notes. Do not delete notes or files.', v),
+    t('goals.session.prompt.ask', '- Ask me questions, checks and anything you are unsure about here in this terminal.', v),
+    ...(tasks ? ['', t('goals.projectAdvance.prompt.existing', 'Tasks the project already has:', v), ...tasks] : []),
+    '',
+    t('goals.session.prompt.formatTitle', 'How TaskChute notes are written:'),
+    t(
+      'goals.projectAdvance.prompt.formatTask',
+      '- A TaskChute task: one note in {taskFolder}, named after the task. Frontmatter `target_date: "YYYY-MM-DD"` (the day to do it), `taskId: "tc-task-<a new random UUID>"`, `tags: [task]` and `project: "[[{name}]]"`; body with "# <task name>". The task gets the project\'s goal, so it needs no `goal` of its own.',
+      v,
+    ),
+  ])
+}
+
+/**
+ * Starts "Advance" for a project and shows it in the goal tree's terminal.
+ * Returns the run id, or null when it could not start (the person is told why).
+ */
+export async function startProjectAdvance(
+  plugin: BrainstormPlugin,
+  project: TFile,
+  options: { goal: TFile | null; existingTasks: readonly string[] },
+): Promise<string | null> {
+  const manager = readySessionStarter(plugin)
+  if (!manager) return null
+  const app = plugin.app
+  const base = vaultBasePath(app)
+  let instructionsPath: string | null = null
+  try {
+    const note = new ProjectInstructionsStore(app).findNote(project)
+    instructionsPath = note ? absolute(base, note.path) : null
+  } catch {
+    instructionsPath = null
+  }
+  const prompt = projectAdvancePrompt({
+    projectName: project.basename,
+    projectNotePath: absolute(base, project.path),
+    instructionsPath,
+    goalName: options.goal?.basename ?? null,
+    taskFolderPath: absolute(base, plugin.pathManager.getTaskFolderPath()),
+    existingTasks: options.existingTasks,
+    goalPath: options.goal ? await goalPathBlockFor(app, options.goal, getGoalFolderPath(plugin.settings), base) : null,
+  })
+  const name = t('goals.projectAdvance.sessionName', 'Advance project - {name}', { name: project.basename })
+  return runInGoalTree(plugin, manager, name, prompt)
+}
+
+/** Opens (or shows) the goal tree, starts the session there and shows it in its terminal. */
+async function runInGoalTree(
+  plugin: BrainstormPlugin,
+  manager: SessionStarter,
+  name: string,
+  prompt: string,
+): Promise<string | null> {
+  const app = plugin.app
+  const base = vaultBasePath(app)
   // The goal tree first, so the session opens where the person is looking.
   const workspace = app.workspace
   let leaf = workspace.getLeavesOfType(VIEW_TYPE_GOAL_TREE)[0]
@@ -330,7 +447,7 @@ export async function startGoalBrainstorm(
       host: 'claude',
       cwd: base ?? '',
       name,
-      prompt: mode === 'advance' ? advancePrompt(promptInput) : brainstormPrompt(promptInput),
+      prompt,
       extraArgs: BRAINSTORM_ARGS,
     })
     ;(leaf.view as unknown as Partial<GoalSessionHost>).showAgentRun?.(record.id)

@@ -10245,7 +10245,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: none;
 }
 
-/* Plan C: "AI ▾", "+" and "⋯" at the right of a goal's row. */
+/* Plan C: "AI ▾", "+" and "⋯" at the right of every row,
+   in the same columns down the tree. */
 .goal-tree__actions {
   display: flex;
   align-items: center;
@@ -10256,6 +10257,12 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
    A touch screen has no hover: they stay there. */
 body:not(.is-mobile) .goal-tree__row:not(:hover):not(:focus-within) > .goal-tree__actions {
   visibility: hidden;
+}
+
+.goal-tree__slot {
+  display: inline-block;
+  width: 22px;
+  height: 22px;
 }
 
 .goal-tree__add-child {

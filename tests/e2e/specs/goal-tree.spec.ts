@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, todayKey } from "../helpers/aiTask"
+import { closeMenu } from "../helpers/menu"
 
 // LEV-426: the goal tree — from the top-level goals down to today's tasks on
 // one screen, opened from the TaskChute menu (only while goals are on).
@@ -108,12 +109,19 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   const students = launch.locator('.goal-tree__item[data-goal-path="Goals/Get students.md"]')
   await expect(students.locator(".goal-tree__row--project")).toHaveCount(0)
   await students.locator(":scope > .goal-tree__row .goal-tree__toggle").click()
-  await expect(students.locator(".goal-tree__row--project")).toContainText("Course site")
-  await expect(students.locator(".goal-tree__row--project")).toContainText("In progress")
+  const projectRow = students.locator(".goal-tree__row--project")
+  await expect(projectRow).toContainText("Course site")
+  await expect(projectRow).toContainText("In progress")
   const task = students.locator(".goal-tree__row--task")
   await expect(task).toContainText("Sign-up form")
   await expect(task).toContainText("Today")
   await expect(task).toContainText("Via project")
+
+  // The project's "AI ▾": Advance.
+  await projectRow.hover()
+  await projectRow.locator(".goal-tree__ai").click()
+  await expect(page.locator(".menu .menu-item")).toHaveText([/Advance with AI/])
+  await closeMenu(page)
 
   // A row opens its note.
   await task.locator(".goal-tree__name").click()

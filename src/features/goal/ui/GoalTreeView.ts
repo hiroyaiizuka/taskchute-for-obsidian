@@ -6,17 +6,18 @@ import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
 import { readGoalTreeInputs } from '../GoalTreeData'
 import { canDropGoal, planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
-import { buildGoalTree, formatDue, type GoalTreeNode } from '../GoalTreeModel'
+import { buildGoalTree, formatDue, type GoalTreeNode, type TreeProjectInput, type TreeTaskInput } from '../GoalTreeModel'
 
 type TreeEntry =
   | { kind: 'goal'; node: GoalTreeNode }
-  | { kind: 'project'; project: GoalTreeNode['projects'][number] }
-  | { kind: 'task'; task: GoalTreeNode['tasks'][number] }
+  | { kind: 'project'; project: TreeProjectInput; goalPath: string }
+  | { kind: 'task'; task: TreeTaskInput }
 import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
 import {
   brainstormUnavailableReason,
   offerProForBrainstorm,
   startGoalBrainstorm,
+  startProjectAdvance,
   type GoalSessionMode,
 } from '../goalBrainstorm'
 import { goalTemplateHeadings } from '../registerGoalCommands'
@@ -146,15 +147,24 @@ export class GoalTreeView extends ItemView {
     void startGoalBrainstorm(this.plugin, file, goalTemplateHeadings(), mode)
   }
 
-  /** Each row's 🤖: "Advance with AI" above "Brainstorm with AI". */
+  /** A goal row's "AI ▾": "Advance with AI" above "Brainstorm with AI". */
   private showAiMenu(button: HTMLElement, path: string): void {
-    // Like the + menu: shown but not selectable where AI can't run, with why.
-    // Read now, so a setting changed while the tree is open counts.
+    this.showAiItems(button, [
+      { label: t('goals.advance.menu', 'Advance with AI'), icon: 'play', run: () => this.startGoalSession(path, 'advance') },
+      {
+        label: t('goals.brainstorm.menu', 'Brainstorm with AI'),
+        icon: 'messages-square',
+        run: () => this.startGoalSession(path, 'brainstorm'),
+      },
+    ])
+  }
+
+  /**
+   * An "AI ▾" menu. Like the goal's: shown but not selectable where AI can't
+   * run, with why; read now, so a setting changed while the tree is open counts.
+   */
+  private showAiItems(button: HTMLElement, items: { label: string; icon: string; run: () => void }[]): void {
     const reason = brainstormUnavailableReason(this.plugin)
-    const items: { mode: GoalSessionMode; label: string; icon: string }[] = [
-      { mode: 'advance', label: t('goals.advance.menu', 'Advance with AI'), icon: 'play' },
-      { mode: 'brainstorm', label: t('goals.brainstorm.menu', 'Brainstorm with AI'), icon: 'messages-square' },
-    ]
     const menu = new Menu()
     for (const item of items) {
       menu.addItem((menuItem) =>
@@ -162,11 +172,25 @@ export class GoalTreeView extends ItemView {
           .setTitle(reason ? `${item.label} — ${reason}` : item.label)
           .setIcon(item.icon)
           .setDisabled(reason !== null)
-          .onClick(() => this.startGoalSession(path, item.mode)),
+          .onClick(item.run),
       )
     }
     const rect = button.getBoundingClientRect()
     menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, button.doc)
+  }
+
+  /** "Advance" on a project: the AI splits it into tasks, which show up under it. */
+  private startProjectSession(project: TreeProjectInput, goalPath: string): void {
+    if (offerProForBrainstorm(this.plugin)) return
+    const file = this.app.vault.getAbstractFileByPath(project.path)
+    if (!(file instanceof TFile)) return
+    const goal = this.app.vault.getAbstractFileByPath(goalPath)
+    void startProjectAdvance(this.plugin, file, {
+      goal: goal instanceof TFile ? goal : null,
+      existingTasks: (findGoalNode(this.tree, goalPath)?.tasks ?? [])
+        .filter((task) => task.projectPath === project.path)
+        .map((task) => task.name),
+    })
   }
 
   refresh(): void {
@@ -227,7 +251,7 @@ export class GoalTreeView extends ItemView {
       rowClass: (entry) => `goal-tree__row goal-tree__row--${entry.data.kind}`,
       renderRow: (row, entry) => {
         if (entry.data.kind === 'goal') this.renderGoalRow(row, entry.data.node)
-        else if (entry.data.kind === 'project') this.renderProjectRow(row, entry.data.project)
+        else if (entry.data.kind === 'project') this.renderProjectRow(row, entry.data.project, entry.data.goalPath)
         else this.renderTaskRow(row, entry.data.task)
       },
     })
@@ -258,7 +282,7 @@ export class GoalTreeView extends ItemView {
         ...node.children.map((child) => this.toTreeNode(child)),
         ...node.projects.map((project) => ({
           id: `project:${project.path}`,
-          data: { kind: 'project' as const, project },
+          data: { kind: 'project' as const, project, goalPath: node.goal.path },
           children: [],
         })),
         ...node.tasks.map((task) => ({ id: `task:${task.path}`, data: { kind: 'task' as const, task }, children: [] })),
@@ -296,16 +320,7 @@ export class GoalTreeView extends ItemView {
       this.goalMenu(goal.path).showAtMouseEvent(event)
     })
     const actions = row.createDiv({ cls: 'goal-tree__actions' })
-    const ai = actions.createEl('button', {
-      cls: 'goal-tree__ai',
-      attr: {
-        type: 'button',
-        'aria-label': t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: goal.name }),
-        'aria-haspopup': 'menu',
-      },
-    })
-    ai.createSpan({ text: t('goals.tree.aiShort', 'AI') })
-    setIcon(ai.createSpan({ cls: 'goal-tree__caret' }), 'chevron-down')
+    const ai = this.renderAiButton(actions, t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: goal.name }))
     ai.addEventListener('click', (event) => {
       event.stopPropagation()
       this.showAiMenu(ai, goal.path)
@@ -431,12 +446,26 @@ export class GoalTreeView extends ItemView {
     this.scheduleRefresh()
   }
 
-  private renderProjectRow(row: HTMLElement, project: GoalTreeNode['projects'][number]): void {
+  private renderProjectRow(row: HTMLElement, project: TreeProjectInput, goalPath: string): void {
     this.renderLink(row, `📁 ${project.name}`, project.path, 'goal-tree__name')
     row.createSpan({ cls: 'goal-tree__status', text: projectStatusLabel(project.status) })
+    const actions = row.createDiv({ cls: 'goal-tree__actions' })
+    const ai = this.renderAiButton(actions, t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: project.name }))
+    ai.addEventListener('click', (event) => {
+      event.stopPropagation()
+      this.showAiItems(ai, [
+        {
+          label: t('goals.projectAdvance.menu', 'Advance with AI'),
+          icon: 'play',
+          run: () => this.startProjectSession(project, goalPath),
+        },
+      ])
+    })
+    this.renderSpacer(actions)
+    this.renderSpacer(actions)
   }
 
-  private renderTaskRow(row: HTMLElement, task: GoalTreeNode['tasks'][number]): void {
+  private renderTaskRow(row: HTMLElement, task: TreeTaskInput): void {
     this.renderLink(row, `📝 ${task.name}`, task.path, 'goal-tree__name')
     if (task.isToday) row.createSpan({ cls: 'goal-tree__today', text: t('goals.tree.today', 'Today') })
     if (task.goalSource === 'project') {
@@ -445,6 +474,22 @@ export class GoalTreeView extends ItemView {
         text: t('goals.tree.viaProject', 'Via project'),
       })
     }
+  }
+
+  /** The "AI ▾" pill every row has. */
+  private renderAiButton(actions: HTMLElement, label: string): HTMLButtonElement {
+    const ai = actions.createEl('button', {
+      cls: 'goal-tree__ai',
+      attr: { type: 'button', 'aria-label': label, 'aria-haspopup': 'menu' },
+    })
+    ai.createSpan({ text: t('goals.tree.aiShort', 'AI') })
+    setIcon(ai.createSpan({ cls: 'goal-tree__caret' }), 'chevron-down')
+    return ai
+  }
+
+  /** An empty slot the size of an icon button, so the buttons line up down the tree. */
+  private renderSpacer(actions: HTMLElement): void {
+    actions.createSpan({ cls: 'goal-tree__slot', attr: { 'aria-hidden': 'true' } })
   }
 
   /** Saves a drop: the goal's new parent and its place among its new siblings. */

@@ -32,6 +32,8 @@ export interface TreeTaskInput {
   goalPath: string | null
   goalSource: EffectiveGoalSource | null
   isToday: boolean
+  /** The task's own project note (`project` / `project_path`), or null. */
+  projectPath?: string | null
 }
 
 export interface GoalTreeNode {

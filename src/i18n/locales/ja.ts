@@ -1206,6 +1206,23 @@ export const ja = {
         done: "- 達成ラインに届いたと思ったら、完了にしてよいか私に聞く",
       },
     },
+    // ゴールの木のプロジェクトの「AI ▾ → 進める」（AI がタスクに分ける）。
+    projectAdvance: {
+      menu: "AI と進める",
+      sessionName: "プロジェクトを進める：{name}",
+      prompt: {
+        intro: "TaskChute のプロジェクト「{name}」を進めてください。",
+        note: "プロジェクトのノート：{path}",
+        instructions: "このプロジェクトの AI への指示：{instructions}",
+        goal: "ゴール：{goal}（道筋は上にあります）",
+        read: "- プロジェクトのノート、AI への指示、ゴールの道筋、このプロジェクトにある今のタスクを読み、ゴールの達成ラインに近づくために次にやることを決める",
+        split: "- 次にやることを、1 回で終えられる大きさの TaskChute のタスクに分け、まず一覧にして私に見せる。今あるタスクと重ねない",
+        write: "- 私が OK したら、タスクを 1 つずつタスクのノートにして、このプロジェクトにつなぐ。それぞれいつやるかは私に聞く",
+        keep: "- プロジェクトのノートやほかのノートは書き換えない。ノートやファイルは消さない",
+        existing: "このプロジェクトにある今のタスク：",
+        formatTask: "- TaskChute のタスク：{taskFolder} に、タスクの名前で 1 ノート。frontmatter は `target_date: \"YYYY-MM-DD\"`（やる日）、`taskId: \"tc-task-<新しいランダムな UUID>\"`、`tags: [task]`、`project: \"[[{name}]]\"`。本文に「# <タスク名>」。ゴールはプロジェクトから受け継ぐので、`goal` は書かない",
+      },
+    },
     tree: {
       title: "ゴール",
       disabled: "ゴールを見るには、設定でゴール機能をオンにしてください。",

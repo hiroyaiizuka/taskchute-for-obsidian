@@ -1210,6 +1210,23 @@ export const en = {
         done: "- When you think the success line is reached, ask me whether to mark the goal done.",
       },
     },
+    // The goal tree's project "AI ▾ → Advance" (the AI splits it into tasks).
+    projectAdvance: {
+      menu: "Advance with AI",
+      sessionName: "Advance project - {name}",
+      prompt: {
+        intro: 'Move the TaskChute project "{name}" forward.',
+        note: "Project note: {path}",
+        instructions: "AI instructions for this project: {instructions}",
+        goal: "Goal: {goal} (its path is above)",
+        read: "- Read the project note, its AI instructions, the goal path and the tasks the project already has, and decide what to do next to get closer to the goal's success line.",
+        split: "- Split what to do next into TaskChute tasks, each small enough to finish in one sitting, and show me the list first. Do not repeat the tasks that already exist.",
+        write: "- When I say OK, make each task as a task note linked to this project. Ask me which day to do each one.",
+        keep: "- Do not rewrite the project note or other notes. Do not delete notes or files.",
+        existing: "Tasks the project already has:",
+        formatTask: '- A TaskChute task: one note in {taskFolder}, named after the task. Frontmatter `target_date: "YYYY-MM-DD"` (the day to do it), `taskId: "tc-task-<a new random UUID>"`, `tags: [task]` and `project: "[[{name}]]"`; body with "# <task name>". The task gets the project\'s goal, so it needs no `goal` of its own.',
+      },
+    },
     tree: {
       title: "Goals",
       disabled: "Turn on the goal feature in the settings to see your goals.",
