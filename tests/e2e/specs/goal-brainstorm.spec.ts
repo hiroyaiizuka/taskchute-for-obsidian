@@ -70,7 +70,9 @@ async function waitForFirstQuestion(page: Page, runId: string): Promise<void> {
       const pane = goalPane(page)
       await pane.locator(`.ai-run-pane__tab[data-run-id="${runId}"]`).click()
       await pane.locator(`.ai-run-pane__body[data-run-id="${runId}"] .xterm`).click()
-      await page.keyboard.press("Enter")
+      // Pick "Yes" by its number: some versions start on "No, exit", where Enter quits.
+      const yes = [...text.matchAll(/(\d)\.Yes/g)].pop()
+      await page.keyboard.press(yes ? yes[1] : "Enter")
     }
     if (text.replace(/\?forshortcuts/g, "").split(GOAL.replace(/\s+/g, "")).slice(-1)[0].includes("?")) return
     if (Date.now() > deadline) throw new Error(`Claude Code asked nothing. Printed: ${text.slice(-600)}`)
