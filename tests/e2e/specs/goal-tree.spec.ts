@@ -86,8 +86,8 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   await createNotes(page, {
     [`${GOALS}/Launch the course.md`]: ["---", "status: in-progress", "due: 2026-12-23", "---", ""],
     [`${GOALS}/Get students.md`]: ["---", 'parent_goal: "[[Launch the course]]"', "status: todo", "---", ""],
-    [`${PROJECTS}/Course site.md`]: ["---", "status: in-progress", 'goal: "[[Get students]]"', "---", ""],
-    [`${TASK_FOLDER}/Sign-up form.md`]: ["---", "tags:", "  - task", `target_date: "${today}"`, 'project: "[[Course site]]"', "---", ""],
+    [`${PROJECTS}/Project - Course site.md`]: ["---", "status: in-progress", 'goal: "[[Get students]]"', "---", ""],
+    [`${TASK_FOLDER}/Sign-up form.md`]: ["---", "tags:", "  - task", `target_date: "${today}"`, 'project: "[[Project - Course site]]"', "---", ""],
     [`${TASK_FOLDER}/Write lesson 1.md`]: ["---", "tags:", "  - task", 'target_date: "2020-01-06"', 'goal: "[[Launch the course]]"', "---", ""],
   })
   await openTaskChute(page)
@@ -110,7 +110,8 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   await expect(students.locator(".goal-tree__row--project")).toHaveCount(0)
   await students.locator(":scope > .goal-tree__row .goal-tree__toggle").click()
   const projectRow = students.locator(".goal-tree__row--project")
-  await expect(projectRow).toContainText("Course site")
+  // Shown without the project title prefix ("Project - "), as on the project board.
+  await expect(projectRow.locator(".goal-tree__name")).toHaveText("📁 Course site")
   await expect(projectRow).toContainText("In progress")
   // A project is closed at first, with how many tasks it has; opened, it lists them.
   await expect(projectRow.locator(".goal-tree__count")).toHaveText("Tasks 1")
@@ -470,4 +471,33 @@ test("the tree opens in the phone layout too", async ({ obsidian }) => {
   await createNotes(page, { [`${GOALS}/Phone goal.md`]: ["---", "status: todo", "---", ""] })
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-goal-tree`)
   await expect(page.locator(".goal-tree__row--goal", { hasText: "Phone goal" })).toBeVisible()
+})
+
+test("the goal tree's heading has the project board's size and margins", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page, true)
+  await createNotes(page, { [`${GOALS}/Launch.md`]: ["---", "status: todo", "---", ""] })
+  await openTaskChute(page)
+  await openGoalsFromMenu(page)
+  const look = (selector: string) =>
+    page.locator(selector).first().evaluate((el) => {
+      const style = getComputedStyle(el)
+      return { fontSize: style.fontSize, fontWeight: style.fontWeight, paddingLeft: style.paddingLeft, marginBottom: style.marginBottom }
+    })
+  await expect(page.locator(".goal-tree-view__title")).toBeVisible()
+  const goal = {
+    heading: await look(".goal-tree-view__title"),
+    header: await look(".goal-tree-view__header"),
+    page: await look(".goal-tree-view .view-content"),
+  }
+
+  await openTaskChute(page)
+  const view = page.locator(".taskchute-view-root")
+  await view.locator(".drawer-toggle").click()
+  await view.locator('.navigation-nav-item[data-section="projects"]').click()
+  await expect(page.locator(".project-board-view__header h2")).toBeVisible()
+  const board = await look(".project-board-view__header h2")
+  expect([goal.heading.fontSize, goal.heading.fontWeight]).toEqual([board.fontSize, board.fontWeight])
+  expect(goal.header.marginBottom).toBe((await look(".project-board-view__header")).marginBottom)
+  expect(goal.page.paddingLeft).toBe((await look(".project-board-view")).paddingLeft)
 })

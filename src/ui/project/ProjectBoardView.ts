@@ -175,7 +175,7 @@ export class ProjectBoardView extends ItemView {
     }
 
     const header = container.createDiv( { cls: 'project-board-view__header' })
-    header.createEl('h2', { text: this.translate('projectBoard.heading', 'Project list') })
+    header.createEl('h2', { text: this.translate('projectBoard.heading', 'Projects') })
 
     const body = container.createDiv( {
       cls: 'project-board-view__body',

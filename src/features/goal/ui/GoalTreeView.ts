@@ -352,7 +352,7 @@ export class GoalTreeView extends ItemView {
       })
       return
     }
-    const inputs = readGoalTreeInputs(this.app, this.plugin.pathManager, folder, new Date())
+    const inputs = readGoalTreeInputs(this.app, this.plugin.pathManager, folder, new Date(), this.plugin.settings.projectTitlePrefix ?? '')
     this.lastTasks = inputs.tasks
     void this.loadTaskStates(inputs.tasks)
     const tree = buildGoalTree(inputs)

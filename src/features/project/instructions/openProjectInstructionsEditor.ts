@@ -9,6 +9,7 @@ import type { LinkCandidate } from '@/ui/task/AiTaskLinkRows'
 import { projectGoalFieldOptions, saveProjectGoal } from './projectGoalField'
 import { ProjectRenameError, planProjectRename, renameProject } from './renameProject'
 import { applyProjectLink } from '../projectLink'
+import { projectName } from '../projectName'
 import { isAiTaskLicensed } from '@/features/ai-task/availability'
 import { readParentTaskPath, readProjectTasks } from '@/features/goal/GoalTreeData'
 import { PARENT_TASK_KEY } from '@/features/goal/GoalConfig'
@@ -49,10 +50,8 @@ export function resolveProjectForInstructions(
 
 /** The name people see for a project: its title, without the configured prefix. */
 export function projectDisplayName(plugin: EditorPlugin, file: TFile): string {
-  const raw: unknown = plugin.app.metadataCache.getFileCache(file)?.frontmatter?.title
-  const title = typeof raw === 'string' && raw.trim() ? raw.trim() : file.basename
-  const prefix = plugin.settings.projectTitlePrefix ?? ''
-  return prefix && title.startsWith(prefix) ? title.slice(prefix.length).trimStart() : title
+  const frontmatter = plugin.app.metadataCache.getFileCache(file)?.frontmatter
+  return projectName(file.basename, frontmatter, plugin.settings.projectTitlePrefix ?? '')
 }
 
 /**

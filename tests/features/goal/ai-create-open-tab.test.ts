@@ -162,6 +162,18 @@ describe('openWrittenNotes', () => {
     expect(made[0].openFile).toHaveBeenCalledWith(expect.objectContaining({ path: 'AI/講座/AGENTS.md' }), { active: false })
   })
 
+  test("a later session's notes join the split an earlier one opened, as tabs, not a third column", async () => {
+    const first = workspace()
+    const goalTree = leaf()
+    await openWrittenNotes(first.ws as never, [file('AI/講座/AGENTS.md')], goalTree as never)
+    const opened = first.made[0]
+
+    const later = workspace([opened])
+    await openWrittenNotes(later.ws as never, [file('Goals/講座を出す.md')], goalTree as never)
+    expect(later.ws.createLeafBySplit).not.toHaveBeenCalled()
+    expect(later.ws.createLeafInParent).toHaveBeenCalledWith(opened.parent, 1)
+  })
+
   test('a note already open is left where it is (a revised proposal opens nothing new)', async () => {
     const { ws } = workspace([leaf('Goals/講座を出す.md')])
     await openWrittenNotes(ws as never, [file('Goals/講座を出す.md')], null)

@@ -3,6 +3,7 @@ import type { TaskChutePluginLike } from '@/types'
 import { isAiTaskLicensed } from '@/features/ai-task/availability'
 import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { t } from '@/i18n'
+import { projectName } from '@/features/project/projectName'
 import { goalSessionUnavailableReason, startProjectSession } from './goalSession'
 import { getGoalFolderPath, isGoalFeatureEnabled } from './GoalConfig'
 
@@ -64,7 +65,7 @@ export async function startCreatedProjectSession(
   const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
   let instructionsNote: TFile | null = null
   try {
-    instructionsNote = store.findNote(project) ?? (await store.save(project, `# ${project.basename}`))
+    instructionsNote = store.findNote(project) ?? (await store.save(project, `# ${projectName(project.basename, plugin.app.metadataCache.getFileCache(project)?.frontmatter, plugin.settings.projectTitlePrefix ?? '')}`))
   } catch (error) {
     // The session can still write the instructions through its proposal.
     console.warn('[Goals] Could not make the AI room', error)
