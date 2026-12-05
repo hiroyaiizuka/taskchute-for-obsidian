@@ -472,3 +472,32 @@ test("the tree opens in the phone layout too", async ({ obsidian }) => {
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-goal-tree`)
   await expect(page.locator(".goal-tree__row--goal", { hasText: "Phone goal" })).toBeVisible()
 })
+
+test("the goal tree's heading has the project board's size and margins", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page, true)
+  await createNotes(page, { [`${GOALS}/Launch.md`]: ["---", "status: todo", "---", ""] })
+  await openTaskChute(page)
+  await openGoalsFromMenu(page)
+  const look = (selector: string) =>
+    page.locator(selector).first().evaluate((el) => {
+      const style = getComputedStyle(el)
+      return { fontSize: style.fontSize, fontWeight: style.fontWeight, paddingLeft: style.paddingLeft, marginBottom: style.marginBottom }
+    })
+  await expect(page.locator(".goal-tree-view__title")).toBeVisible()
+  const goal = {
+    heading: await look(".goal-tree-view__title"),
+    header: await look(".goal-tree-view__header"),
+    page: await look(".goal-tree-view .view-content"),
+  }
+
+  await openTaskChute(page)
+  const view = page.locator(".taskchute-view-root")
+  await view.locator(".drawer-toggle").click()
+  await view.locator('.navigation-nav-item[data-section="projects"]').click()
+  await expect(page.locator(".project-board-view__header h2")).toBeVisible()
+  const board = await look(".project-board-view__header h2")
+  expect([goal.heading.fontSize, goal.heading.fontWeight]).toEqual([board.fontSize, board.fontWeight])
+  expect(goal.header.marginBottom).toBe((await look(".project-board-view__header")).marginBottom)
+  expect(goal.page.paddingLeft).toBe((await look(".project-board-view")).paddingLeft)
+})
