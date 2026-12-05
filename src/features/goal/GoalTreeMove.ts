@@ -137,7 +137,7 @@ export function planTreeMove(
       // The saved chain too: the drawn tree leaves out a parent link that would make a loop.
       if (savedAncestors(index, target.path).has(source.path)) return null
       const subtasks = target.task.subtasks.map((task) => task.path).filter((path) => path !== source.path)
-      return withRelink(index, source, target.home, {
+      return withRelink(index, source, drawnHome(index, target), {
         kind: 'task',
         parentTaskPath: target.path,
         siblingPaths: [...subtasks, source.path],
@@ -145,7 +145,7 @@ export function planTreeMove(
     }
     const parent = target.parentTaskPath
     if (parent && savedAncestors(index, parent).has(source.path)) return null
-    return withRelink(index, source, target.home, {
+    return withRelink(index, source, drawnHome(index, target), {
       kind: 'task',
       parentTaskPath: parent,
       siblingPaths: placeBeside(target.siblings, source.path, target.path, position),
@@ -165,10 +165,31 @@ export function planTreeMove(
 type TaskEntry = Extract<IndexEntry, { kind: 'task' }>
 type TaskPlan = Extract<TreeMovePlan, { kind: 'task' }>
 
-/** Adds the links to write when `home` (a goal or project tree id) is not where the task belongs now. */
+/**
+ * The goal or project a task is drawn under: its parent tasks' row, which
+ * can differ from where its own links put it (`home`).
+ */
+function drawnHome(index: ReadonlyMap<string, IndexEntry>, entry: TaskEntry): string {
+  let current: IndexEntry | undefined = entry
+  const seen = new Set<string>()
+  while (current?.kind === 'task' && current.parentTaskPath && !seen.has(current.path)) {
+    seen.add(current.path)
+    current = index.get(taskTreeId(current.parentTaskPath))
+  }
+  return current?.kind === 'task' ? current.container : entry.home
+}
+
+/**
+ * Adds the links to write on the moved task and its subtasks whose own links
+ * do not put them under `home` (a goal or project tree id), the row they are
+ * drawn under after the drop. A plain reorder writes none.
+ */
 function withRelink(index: ReadonlyMap<string, IndexEntry>, source: TaskEntry, home: string, plan: TaskPlan): TaskPlan {
-  if (home === source.home) return plan
-  const taskPaths = [source.path, ...subtaskPaths(source.task)]
+  const taskPaths = [source.path, ...subtaskPaths(source.task)].filter((path) => {
+    const entry = index.get(taskTreeId(path))
+    return entry?.kind === 'task' && entry.home !== home
+  })
+  if (taskPaths.length === 0) return plan
   const target = index.get(home)
   if (target?.kind === 'project') return { ...plan, relink: { taskPaths, projectPath: target.path, goalPath: null } }
   return { ...plan, relink: { taskPaths, projectPath: null, goalPath: home } }
