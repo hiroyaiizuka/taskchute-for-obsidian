@@ -7,6 +7,7 @@ import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
 import { revealView } from '@/utils/showLeaf'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 import { getGoalFolderPath } from './GoalConfig'
+import { projectName } from '@/features/project/projectName'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS, collectGoalChain, extractSection } from './GoalPath'
 import { GoalRepository } from './GoalRepository'
 import { fillPrompt, goalSessionPrompts } from './goalSessionPrompts'
@@ -433,6 +434,8 @@ export async function startProjectSession(
   if (!manager) return null
   const app = plugin.app
   const base = vaultBasePath(app)
+  // The session's tab shows the name people see; the prompt keeps the note name, which the proposal's target must match.
+  const shown = projectName(project.basename, app.metadataCache.getFileCache(project)?.frontmatter, plugin.settings.projectTitlePrefix ?? '')
   return startProposalSession(plugin, manager, project, 'project', async (proposalPath) => {
     const note = options.instructionsNote ?? new ProjectInstructionsStore(app).findNote(project)
     const input: ProjectBrainstormPromptInput = {
@@ -448,11 +451,11 @@ export async function startProjectSession(
     }
     return options.mode === 'advance'
       ? {
-          name: t('goals.projectAdvance.sessionName', 'Advance project - {name}', { name: project.basename }),
+          name: t('goals.projectAdvance.sessionName', 'Advance project - {name}', { name: shown }),
           prompt: projectAdvancePrompt(input),
         }
       : {
-          name: t('goals.projectBrainstorm.sessionName', 'Brainstorm project - {name}', { name: project.basename }),
+          name: t('goals.projectBrainstorm.sessionName', 'Brainstorm project - {name}', { name: shown }),
           prompt: projectBrainstormPrompt(input),
         }
   })
