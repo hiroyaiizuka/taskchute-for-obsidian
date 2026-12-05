@@ -1364,7 +1364,7 @@ export const en = {
     taskNameLabel: 'Name of "{name}"',
     taskRemove: "Remove",
     taskKeep: "Keep",
-    addTask: "Add a task",
+    addTask: "Task",
     searchTask: "Find a task by name",
     noOtherTasks: "No other tasks",
     taskUndoAdd: "Undo",

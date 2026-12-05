@@ -187,6 +187,15 @@ describe('ProjectEditModal: adding tasks', () => {
       ],
       onSubmit,
     }).open()
+    // Like the goal field: the resource's emoji and kind, and the same on each candidate.
+    const taskRow = document.querySelector('.ai-task-link-row--project-task')!
+    expect(taskRow.querySelector('.ai-task-link-row__icon')!.textContent).toBe('📝')
+    expect(taskRow.querySelector('.ai-task-link-row__label')!.textContent).toBe('Task')
+    const input = taskRow.querySelector<HTMLInputElement>('.ai-task-link-row__input')!
+    input.focus()
+    input.dispatchEvent(new Event('input'))
+    await tick()
+    expect(document.querySelector('.suggestion-item[data-id="Tasks/請求書.md"] .ai-task-link-suggest__name')!.textContent).toBe('📝 請求書')
     await pick('Tasks/動画.md')
     await pick('Tasks/台本.md')
     expect(document.querySelector('.project-edit-tasks__empty')).toBeNull()

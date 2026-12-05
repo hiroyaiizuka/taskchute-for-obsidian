@@ -233,7 +233,7 @@ export class ProjectEditModal extends Modal {
   }
 
   /**
-   * "Add a task": the same row as the goal field, to find a task outside the
+   * The task row: the same row as the goal field (📝 Task), to find a task outside the
    * project by name. A picked task joins the list (with "Undo") and is
    * linked to the project on save; the row empties for the next one.
    */
@@ -247,8 +247,8 @@ export class ProjectEditModal extends Modal {
     const row = createLinkRow(this.addTaskLinksEl, {
       app: this.app,
       kind: 'project-task',
-      icon: '',
-      label: t('projectInstructions.addTask', 'Add a task'),
+      icon: '📝',
+      label: t('projectInstructions.addTask', 'Task'),
       unsetText: t('taskChuteView.addTask.links.unset', 'Not set'),
       clearLabel: t('taskChuteView.addTask.links.clear', 'Remove'),
       searchPlaceholder: t('projectInstructions.searchTask', 'Find a task by name'),
@@ -276,8 +276,6 @@ export class ProjectEditModal extends Modal {
         this.addedTasks.set(picked.id, item)
       },
     })
-    const icon = row.el.querySelector<HTMLElement>('.ai-task-link-row__icon')
-    if (icon) applyIcon(icon, 'plus')
   }
 
   private removedWithParent(path: string): boolean {
