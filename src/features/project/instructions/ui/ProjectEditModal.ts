@@ -14,6 +14,8 @@ export interface ProjectEditModalOptions {
   instructions?: string
   /** 'edit' mode: the project's tasks with their subtasks, each renamable and removable. */
   tasks?: readonly ProjectEditTask[]
+  /** 'edit' mode: the tasks outside the project, found by name to add to it. */
+  addableTasks?: readonly LinkCandidate[]
   /**
    * LEV-421: the goals the project may link to, shown only while goals are
    * on. Undefined hides the field.
@@ -45,6 +47,8 @@ export interface ProjectEditValue {
   renamedTasks: { path: string; name: string }[]
   /** Tasks to take out of the project: a removed task takes its subtasks with it. */
   removedTaskPaths: string[]
+  /** Tasks from outside to link to the project. */
+  addedTaskPaths: string[]
 }
 
 /**
@@ -64,6 +68,9 @@ export class ProjectEditModal extends Modal {
   >()
   /** The tasks whose own "Remove" is on. */
   private readonly removedTasks = new Set<string>()
+  /** Tasks picked from outside the project, in the order they were added. */
+  private readonly addedTasks = new Map<string, HTMLElement>()
+  private addTaskLinksEl: HTMLElement | null = null
   private goalRow: LinkRow | null = null
   private goalLinksEl: HTMLElement | null = null
   private saving = false
@@ -182,11 +189,12 @@ export class ProjectEditModal extends Modal {
   private renderTasks(form: HTMLElement, tasks: readonly ProjectEditTask[]): void {
     const group = form.createDiv({ cls: 'form-group project-edit-tasks' })
     group.createEl('label', { cls: 'form-label', text: t('projectInstructions.tasksLabel', 'Tasks') })
-    if (tasks.length === 0) {
-      group.createDiv({ cls: 'project-edit-tasks__empty', text: t('projectInstructions.noTasks', 'No tasks yet.') })
-      return
-    }
+    const empty =
+      tasks.length === 0
+        ? group.createDiv({ cls: 'project-edit-tasks__empty', text: t('projectInstructions.noTasks', 'No tasks yet.') })
+        : null
     const list = group.createDiv({ cls: 'project-edit-tasks__list' })
+    if (this.options.addableTasks) this.renderAddTask(group, list, this.options.addableTasks, empty)
     const draw = (task: ProjectEditTask, depth: number, ancestors: string[]) => {
       const row = list.createDiv({ cls: 'project-edit-tasks__item' })
       row.style.setProperty('--project-edit-task-depth', String(depth))
@@ -225,6 +233,52 @@ export class ProjectEditModal extends Modal {
     for (const task of tasks) draw(task, 0, [])
   }
 
+  /**
+   * "Add a task": the same row as the goal field, to find a task outside the
+   * project by name. A picked task joins the list (with "Undo") and is
+   * linked to the project on save; the row empties for the next one.
+   */
+  private renderAddTask(
+    group: HTMLElement,
+    list: HTMLElement,
+    candidates: readonly LinkCandidate[],
+    empty: HTMLElement | null,
+  ): void {
+    this.addTaskLinksEl = group.createDiv({ cls: 'ai-task-links project-edit-tasks__add' })
+    const row = createLinkRow(this.addTaskLinksEl, {
+      app: this.app,
+      kind: 'project-task',
+      icon: '＋',
+      label: t('projectInstructions.addTask', 'Add a task'),
+      unsetText: t('taskChuteView.addTask.links.unset', 'Not set'),
+      clearLabel: t('taskChuteView.addTask.links.clear', 'Remove'),
+      searchPlaceholder: t('projectInstructions.searchTask', 'Find a task by name'),
+      emptyText: t('projectInstructions.noOtherTasks', 'No other tasks'),
+      noMatchText: t('taskChuteView.addTask.links.noMatch', 'Nothing by that name'),
+      candidates: () => candidates.filter((task) => !this.addedTasks.has(task.id)),
+      onChange: (picked) => {
+        if (!picked) return
+        row.set(null)
+        if (this.addedTasks.has(picked.id)) return
+        empty?.remove()
+        const item = list.createDiv({ cls: 'project-edit-tasks__item is-added' })
+        item.createSpan({ cls: 'project-edit-tasks__added-name', text: picked.name })
+        if (picked.context) item.createSpan({ cls: 'project-edit-tasks__added-from', text: picked.context })
+        const undo = item.createEl('button', {
+          cls: 'project-edit-tasks__remove',
+          attr: { type: 'button' },
+          text: t('projectInstructions.taskUndoAdd', 'Undo'),
+        })
+        undo.addEventListener('click', (event) => {
+          event.preventDefault()
+          this.addedTasks.delete(picked.id)
+          item.remove()
+        })
+        this.addedTasks.set(picked.id, item)
+      },
+    })
+  }
+
   private removedWithParent(path: string): boolean {
     return (this.taskRows.get(path)?.ancestors ?? []).some((ancestor) => this.removedTasks.has(ancestor))
   }
@@ -258,6 +312,7 @@ export class ProjectEditModal extends Modal {
   /** Escape with the goal dropdown open closes only the dropdown. */
   close(): void {
     if (this.goalLinksEl && closeOpenLinkPanel(this.goalLinksEl)) return
+    if (this.addTaskLinksEl && closeOpenLinkPanel(this.addTaskLinksEl)) return
     super.close()
   }
 
@@ -266,6 +321,8 @@ export class ProjectEditModal extends Modal {
     this.instructionsInput = null
     this.taskRows.clear()
     this.removedTasks.clear()
+    this.addedTasks.clear()
+    this.addTaskLinksEl = null
     this.goalRow = null
     this.goalLinksEl = null
     this.contentEl.empty()
@@ -295,6 +352,7 @@ export class ProjectEditModal extends Modal {
         goalPath: this.goalRow ? (this.goalRow.value?.id ?? null) : undefined,
         renamedTasks,
         removedTaskPaths: removed,
+        addedTaskPaths: [...this.addedTasks.keys()],
       })
       this.close()
     } catch {

@@ -6,6 +6,7 @@ import { TFile, TFolder, type App } from 'obsidian'
 import { nestTasks, type TreeTaskInput } from '@/features/goal/GoalTreeModel'
 import { ProjectEditModal, type ProjectEditTask } from '@/features/project/instructions/ui/ProjectEditModal'
 import {
+  listAddableTasks,
   openProjectInstructionsEditor,
   planTaskRenames,
   saveTaskChanges,
@@ -134,6 +135,7 @@ describe('ProjectEditModal: tasks', () => {
       goalPath: undefined,
       renamedTasks: [{ path: 'Tasks/告知.md', name: '告知文を書く' }],
       removedTaskPaths: ['Tasks/台本.md', 'Tasks/第1回.md'],
+      addedTaskPaths: [],
     })
   })
 
@@ -151,7 +153,77 @@ describe('ProjectEditModal: tasks', () => {
   })
 })
 
+describe('ProjectEditModal: adding tasks', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+  const tick = async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+  const pick = async (path: string) => {
+    const input = document.querySelector<HTMLInputElement>('.ai-task-link-row--project-task .ai-task-link-row__input')!
+    input.focus()
+    input.dispatchEvent(new Event('input'))
+    await tick()
+    document.querySelector<HTMLElement>(`.suggestion-item[data-id="${path}"]`)!.click()
+    await tick()
+  }
+
+  test('finds tasks by name, lists the picked ones with Undo, and saves them as added', async () => {
+    const onSubmit = jest.fn(async () => undefined)
+    new ProjectEditModal({
+      app: {} as App,
+      mode: 'edit',
+      projectName: '講座',
+      tasks: [],
+      addableTasks: [
+        { id: 'Tasks/請求書.md', name: '請求書' },
+        { id: 'Tasks/動画.md', name: '動画', context: '広告' },
+        { id: 'Tasks/台本.md', name: '台本' },
+      ],
+      onSubmit,
+    }).open()
+    await pick('Tasks/動画.md')
+    await pick('Tasks/台本.md')
+    expect(document.querySelector('.project-edit-tasks__empty')).toBeNull()
+    const added = () => Array.from(document.querySelectorAll<HTMLElement>('.project-edit-tasks__item.is-added'))
+    expect(added().map((row) => row.querySelector('.project-edit-tasks__added-name')!.textContent)).toEqual(['動画', '台本'])
+    expect(added()[0].querySelector('.project-edit-tasks__added-from')!.textContent).toBe('広告')
+    added()[1].querySelector('button')!.click()
+    document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+    await tick()
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ addedTaskPaths: ['Tasks/動画.md'] }))
+  })
+})
+
 describe('task changes', () => {
+  test('an added task is linked to the project, before the renames', async () => {
+    const v = vault({ 'Projects/講座.md': {}, 'Tasks/動画.md': { project: '[[広告]]', project_path: 'Projects/広告.md' } })
+    const project = v.files.get('Projects/講座.md')!
+    await saveTaskChanges(v.app, [], [], { project, addedPaths: ['Tasks/動画.md', 'Tasks/gone.md'] })
+    expect(v.fm('Tasks/動画.md')).toEqual({ project: '[[講座]]' })
+  })
+
+  test('the addable tasks are those not in the project, named by title, with their project as context', () => {
+    const v = vault({
+      'Projects/講座.md': {},
+      'Projects/広告.md': {},
+      'Tasks/台本.md': { project: '[[講座]]' },
+      'Tasks/動画.md': { project: '[[広告]]' },
+      'Tasks/x.md': { title: '請求書' },
+    })
+    const plugin = {
+      app: v.app,
+      settings: {},
+      pathManager: { getTaskFolderPath: () => 'Tasks' },
+    } as unknown as Parameters<typeof listAddableTasks>[0]
+    expect(listAddableTasks(plugin, v.files.get('Projects/講座.md')!)).toEqual([
+      { id: 'Tasks/x.md', name: '請求書' },
+      { id: 'Tasks/動画.md', name: '動画', context: '広告' },
+    ])
+  })
+
   test('a removed task only loses its project link; its note stays', async () => {
     const v = vault({ 'Tasks/台本.md': { project: '[[講座]]', project_path: 'Projects/講座.md', target_date: '2026-12-05' } })
     await saveTaskChanges(v.app, [], ['Tasks/台本.md'])
