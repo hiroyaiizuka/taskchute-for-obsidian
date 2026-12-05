@@ -36,6 +36,9 @@ export const DEFAULT_SETTINGS: TaskChuteSettings = {
   // AI Task defaults
   aiTaskEnabled: false,
   aiTaskLogRetentionDays: 30,
+  aiTaskDefaultHost: 'claude',
+  aiProjectTemplatePath: null,
+  aiGoalTemplatePath: null,
 
   // Google Calendar export (URL scheme push-only)
   googleCalendar: {

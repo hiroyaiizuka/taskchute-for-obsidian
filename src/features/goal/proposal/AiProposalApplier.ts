@@ -1,7 +1,9 @@
 import type { App, TFile } from 'obsidian'
 import { applyProjectLink } from '@/features/project/projectLink'
+import { replaceBody } from '@/features/project/instructions/ProjectInstructionsStore'
 import { GoalRepository } from '../GoalRepository'
 import { setNoteGoal } from '../GoalLinks'
+import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
 import type { AiProposal } from './AiProposal'
 
 type ApplierApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
@@ -16,24 +18,86 @@ export interface AiProposalApplierDeps {
   headings: { purpose: string; successLine: string; notes: string }
   /** Today as YYYY-MM-DD, for a task the AI gave no date. */
   today: () => string
+  /** Saves a project's AI instructions (ProjectInstructionsStore.save), for `update.instructions`. */
+  saveInstructions?: (project: TFile, text: string) => Promise<TFile | null | void>
 }
 
 export interface AiProposalApplyResult {
   created: TFile[]
-  /** What could not be made, by name, with why. The rest is still made. */
-  failed: { name: string; reason: string }[]
+  /** What could not be made, by name and kind (the target note itself for its text), with why. The rest is still made. */
+  failed: { kind: 'target' | 'task' | 'goal'; name: string; reason: string }[]
   /** Log lines written into the target goal's body. */
   logged: number
+  /** Parts of the target written from `update`. */
+  updated: number
+  /** Notes whose text was written (the target, its AGENTS.md), each once: the ones to show in a tab. */
+  written: TFile[]
+}
+
+/** Section text cannot end its section: a line that would read as a heading (ATX or setext) is escaped. */
+function sectionText(value: string): string {
+  return value.replace(/^( {0,3})#/gm, '$1\\#').replace(/^( {0,3})(=+|-+)[ \t]*$/gm, '$1\\$2')
 }
 
 /** Puts `value` under the `## heading` line of a note made from goalNoteTemplate. */
 export function fillSection(content: string, heading: string, value: string): string {
   if (!value) return content
+  const text = sectionText(value)
   const lines = content.split('\n')
   const at = lines.findIndex((line) => line.trim() === `## ${heading}`)
-  if (at < 0) return `${content.replace(/\n*$/, '\n')}\n## ${heading}\n\n${value}\n`
-  lines.splice(at + 1, 0, '', value)
+  if (at < 0) return `${content.replace(/\n*$/, '\n')}\n## ${heading}\n\n${text}\n`
+  lines.splice(at + 1, 0, '', text)
   return lines.join('\n')
+}
+
+/** The ATX headings of a note, by line; a heading inside a fenced code block is code, not a section. */
+function headingLines(lines: readonly string[]): { index: number; level: number; text: string }[] {
+  const found: { index: number; level: number; text: string }[] = []
+  let fence: string | null = null
+  for (const [index, line] of lines.entries()) {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null
+      continue
+    }
+    if (marker) {
+      fence = marker
+      continue
+    }
+    const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line)
+    if (heading) found.push({ index, level: heading[1].length, text: heading[2].trim() })
+  }
+  return found
+}
+
+/**
+ * Replaces the text of the first section headed by one of `names` (any
+ * level, case ignored) with `value`, up to the next heading of the same or a
+ * higher level. Without such a section, a `## fallback` one is added at the end.
+ */
+export function replaceSection(content: string, names: readonly string[], fallback: string, value: string): string {
+  const text = sectionText(value)
+  const wanted = names.map((name) => name.toLowerCase())
+  const lines = content.split('\n')
+  const headings = headingLines(lines)
+  const start = headings.find((heading) => wanted.includes(heading.text.toLowerCase()))
+  if (!start) return `${content.replace(/\n*$/, '\n')}\n## ${fallback}\n\n${text}\n`
+  const end = headings.find((heading) => heading.index > start.index && heading.level <= start.level)
+  lines.splice(start.index + 1, (end?.index ?? lines.length) - start.index - 1, '', text, '')
+  return lines.join('\n')
+}
+
+/**
+ * Adds log lines at the end of a goal note. When the note ends in its purpose
+ * or success line section, they go under a notes heading of their own: in
+ * that section they would read as part of it, and a later rewrite of the
+ * section would delete them.
+ */
+function appendLog(content: string, notesHeading: string, lines: string): string {
+  const last = headingLines(content.split('\n')).pop()?.text.toLowerCase()
+  const sections = [...PURPOSE_HEADINGS, ...SUCCESS_LINE_HEADINGS].map((name) => name.toLowerCase())
+  const heading = last !== undefined && sections.includes(last) ? `\n## ${notesHeading}\n` : ''
+  return `${content.replace(/\n*$/, '\n')}${heading}\n${lines}\n`
 }
 
 /** The log lines as they go at the end of the goal note: one dated bullet each. */
@@ -43,11 +107,12 @@ export function logLines(log: AiProposal['log']): string {
 
 /**
  * Makes the notes a checked proposal asks for, linked to `target` (the goal
- * or project note the session was about). The plugin writes every note, so
+ * or project note the session was about), and writes its `update` into the
+ * target: the body below the frontmatter, the AGENTS.md through the
+ * instructions store, or a goal's sections. The plugin writes every note, so
  * their shape is TaskChute's own, not the AI's copy of it.
  *
- * Pass only what the person kept on the confirm screen. One failed item does
- * not stop the others.
+ * One failed item does not stop the others.
  */
 export async function applyAiProposal(
   deps: AiProposalApplierDeps,
@@ -55,8 +120,48 @@ export async function applyAiProposal(
   target: TFile,
 ): Promise<AiProposalApplyResult> {
   const { app } = deps
-  const result: AiProposalApplyResult = { created: [], failed: [], logged: 0 }
+  const result: AiProposalApplyResult = { created: [], failed: [], logged: 0, updated: 0, written: [] }
+  const wrote = (file: TFile | null | void) => {
+    if (file && !result.written.includes(file)) result.written.push(file)
+  }
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
+  const write = async (count: number, work: () => Promise<TFile | null | void>) => {
+    try {
+      wrote(await work())
+      result.updated += count
+    } catch (error) {
+      result.failed.push({ kind: 'target', name: target.basename, reason: reason(error) })
+    }
+  }
+
+  const update = proposal.update ?? {}
+  if (proposal.target.kind === 'project') {
+    const { content, instructions } = update
+    if (content) {
+      await write(1, async () => {
+        await app.vault.process(target, (note) => replaceBody(note, content))
+        return target
+      })
+    }
+    if (instructions) {
+      const save = deps.saveInstructions
+      await write(1, async () => {
+        if (!save) throw new Error('No place to save the AI instructions')
+        return save(target, instructions)
+      })
+    }
+  } else if (update.purpose || update.successLine) {
+    const { purpose, successLine } = update
+    await write([purpose, successLine].filter(Boolean).length, async () => {
+      await app.vault.process(target, (note) => {
+        let next = note
+        if (purpose) next = replaceSection(next, PURPOSE_HEADINGS, deps.headings.purpose, purpose)
+        if (successLine) next = replaceSection(next, SUCCESS_LINE_HEADINGS, deps.headings.successLine, successLine)
+        return next
+      })
+      return target
+    })
+  }
 
   for (const task of proposal.tasks) {
     try {
@@ -74,7 +179,7 @@ export async function applyAiProposal(
       }
       result.created.push(file)
     } catch (error) {
-      result.failed.push({ name: task.name, reason: reason(error) })
+      result.failed.push({ kind: 'task', name: task.name, reason: reason(error) })
     }
   }
 
@@ -89,17 +194,18 @@ export async function applyAiProposal(
       )
       result.created.push(file)
     } catch (error) {
-      result.failed.push({ name: goal.name, reason: reason(error) })
+      result.failed.push({ kind: 'goal', name: goal.name, reason: reason(error) })
     }
   }
 
   if (proposal.log.length > 0) {
     try {
       const lines = logLines(proposal.log)
-      await app.vault.process(target, (content) => `${content.replace(/\n*$/, '\n')}\n${lines}\n`)
+      await app.vault.process(target, (content) => appendLog(content, deps.headings.notes, lines))
       result.logged = proposal.log.length
+      wrote(target)
     } catch (error) {
-      result.failed.push({ name: target.basename, reason: reason(error) })
+      result.failed.push({ kind: 'target', name: target.basename, reason: reason(error) })
     }
   }
 

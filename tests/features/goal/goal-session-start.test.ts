@@ -23,14 +23,13 @@ describe('startGoalSession', () => {
   }
 
   const goal = Object.assign(new TFile(), { path: 'Goals/講座を出す.md', basename: '講座を出す' })
-  const headings = { purpose: '目的', successLine: '達成ライン' }
 
   beforeEach(() => NoticeMock.mockClear())
 
   test('with AI tasks on but a runtime from before the update, it says to reload, not to turn AI tasks on', async () => {
     const olderRuntime = { isDisposed: () => false } // no startAgentSession
 
-    await expect(startGoalSession(plugin(olderRuntime), goal, headings)).resolves.toBeNull()
+    await expect(startGoalSession(plugin(olderRuntime), goal)).resolves.toBeNull()
 
     expect(NoticeMock).toHaveBeenCalledTimes(1)
     const message = String(NoticeMock.mock.calls[0][0])
@@ -42,7 +41,7 @@ describe('startGoalSession', () => {
     const off = plugin({ startAgentSession: jest.fn() })
     off.settings.aiTaskEnabled = false
 
-    await expect(startGoalSession(off, goal, headings)).resolves.toBeNull()
+    await expect(startGoalSession(off, goal)).resolves.toBeNull()
 
     expect(String(NoticeMock.mock.calls[0][0])).toMatch(/Turn on AI tasks/)
   })

@@ -106,6 +106,8 @@ export class ProjectBoardService {
   async createProject(input: {
     title: string
     status: ProjectBoardStatus
+    /** A template to use instead of the configured one (a project made with AI). */
+    templatePath?: string | null
   }): Promise<ProjectBoardItem> {
     const folder = this.getProjectFolderOrThrow()
     await this.plugin.pathManager.ensureFolderExists(folder)
@@ -133,7 +135,7 @@ export class ProjectBoardService {
     }
 
     const filePath = normalizePath(`${folder}/${fileBase}.md`)
-    const templatePath = this.plugin.settings.projectTemplatePath?.trim()
+    const templatePath = (input.templatePath ?? this.plugin.settings.projectTemplatePath)?.trim()
     const normalizedTemplate = templatePath ? normalizePath(templatePath) : null
     const templateFile = normalizedTemplate
       ? this.plugin.app.vault.getAbstractFileByPath(normalizedTemplate)

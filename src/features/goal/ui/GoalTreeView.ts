@@ -7,28 +7,30 @@ import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
 import { listProjectTaskFiles, readGoalTreeInputs } from '../GoalTreeData'
-import { canDropGoal, planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
+import { planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition, type TreeMovePlan } from '../GoalTreeMove'
+import { saveProjectGoal, saveTaskLinks, saveTreeArrangement } from '../GoalTreeArrange'
 import {
   buildGoalTree,
   formatDue,
   type GoalTreeNode,
   type TreeProjectNode,
   type TreeTaskInput,
+  type TreeTaskNode,
 } from '../GoalTreeModel'
 
 type TreeEntry =
   | { kind: 'goal'; node: GoalTreeNode }
   | { kind: 'project'; project: TreeProjectNode; goalPath: string }
-  | { kind: 'task'; task: TreeTaskInput }
+  | { kind: 'task'; task: TreeTaskNode }
 import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
 import {
   goalSessionUnavailableReason,
   offerProForGoalSession,
   startGoalSession,
-  startProjectAdvance,
+  startProjectSession,
   type GoalSessionMode,
 } from '../goalSession'
-import { goalTemplateHeadings } from '../registerGoalCommands'
+import { prepareTaskForAiStart, type TaskAiStartTarget } from '../taskAiStart'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
 import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -66,10 +68,14 @@ export class GoalTreeView extends ItemView {
   private aiPaneEl: HTMLElement | null = null
   private aiPane: AiRunPaneController | null = null
   private readonly disposers = new Set<() => void>()
+  /** A drop is being saved; the next one waits for the tree drawn from it, or it would plan against the old one. */
+  private arranging = false
+  /** A drop's writes are still running; unlike `arranging`, a redraw part way does not clear it. */
+  private saving = false
   private readonly drag = new GoalTreePointerDrag({
-    canDrop: (source, target) => canDropGoal(this.tree, source, target),
+    canDrop: (source, target, position) => !this.arranging && !this.saving && planTreeMove(this.tree, source, target, position) !== null,
     onDrop: (source, target, position) => {
-      void this.moveGoal(source, target, position)
+      void this.moveTreeItem(source, target, position)
     },
   })
 
@@ -179,17 +185,17 @@ export class GoalTreeView extends ItemView {
   private runGoalSession(path: string, mode: GoalSessionMode): void {
     const file = this.app.vault.getAbstractFileByPath(path)
     if (!(file instanceof TFile)) return
-    void startGoalSession(this.plugin, file, goalTemplateHeadings(), mode)
+    void startGoalSession(this.plugin, file, mode)
   }
 
-  /** A goal row's "AI ▾": "Advance with AI" above "Brainstorm with AI". */
-  private showAiMenu(button: HTMLElement, path: string): void {
+  /** A goal's, a project's or a task's "AI ▾": "Advance with AI" above "Brainstorm with AI". */
+  private showAiMenu(button: HTMLElement, run: (mode: GoalSessionMode) => void): void {
     this.showAiItems(button, [
-      { label: t('goals.advance.menu', 'Advance with AI'), icon: 'play', run: () => this.runGoalSession(path, 'advance') },
+      { label: t('goals.advance.menu', 'Advance with AI'), icon: 'play', run: () => run('advance') },
       {
         label: t('goals.brainstorm.menu', 'Brainstorm with AI'),
         icon: 'messages-square',
-        run: () => this.runGoalSession(path, 'brainstorm'),
+        run: () => run('brainstorm'),
       },
     ])
   }
@@ -200,12 +206,11 @@ export class GoalTreeView extends ItemView {
    */
   private showAiItems(
     button: HTMLElement,
-    items: { label: string; icon: string; run: () => void; unavailableReason?: string | null }[],
+    items: { label: string; icon: string; run: () => void }[],
   ): void {
-    const aiReason = goalSessionUnavailableReason(this.plugin)
+    const reason = goalSessionUnavailableReason(this.plugin)
     const menu = new Menu()
     for (const item of items) {
-      const reason = aiReason ?? item.unavailableReason ?? null
       menu.addItem((menuItem) =>
         menuItem
           .setTitle(reason ? `${item.label} — ${reason}` : item.label)
@@ -218,40 +223,66 @@ export class GoalTreeView extends ItemView {
     menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, button.doc)
   }
 
-  /** "Advance" on a project: the AI splits it into tasks, which show up under it. */
-  private startProjectSession(project: TreeProjectNode, goalPath: string): void {
+  /** "Advance" or "Brainstorm" on a project: what the AI proposes shows up under it once kept. */
+  private runProjectSession(project: TreeProjectNode, goalPath: string, mode: GoalSessionMode): void {
     const file = this.app.vault.getAbstractFileByPath(project.path)
     if (!(file instanceof TFile)) return
     const goal = this.app.vault.getAbstractFileByPath(goalPath)
-    this.expanded.add(`project:${project.path}`)
-    void startProjectAdvance(this.plugin, file, {
+    this.expanded.add(projectTreeId(project.path))
+    void startProjectSession(this.plugin, file, {
+      mode,
       goal: goal instanceof TFile ? goal : null,
-      existingTasks: project.tasks.map((task) => task.name),
-      createTask: (name, date) => new TaskCreationService(this.plugin).createTaskFile(name, date),
+      // Every task of the project, subtasks shown under another task included.
+      existingTasks: this.lastTasks.filter((task) => task.projectPath === project.path).map((task) => task.name),
     }).then((runId) => {
       if (runId) void this.markInProgress(project.path, project.status)
     })
   }
 
-  /** "Advance" on a task: starts it as an AI task today, in the TaskChute view. */
-  private async startTaskSession(task: TreeTaskInput): Promise<void> {
+  /**
+   * "Advance" or "Brainstorm" on a task: starts it as an AI task today, in
+   * the TaskChute view. A human task becomes an AI task first, without asking.
+   */
+  private async startTaskSession(task: TreeTaskInput, mode: GoalSessionMode): Promise<void> {
     if (offerProForGoalSession(this.plugin)) return
-    if (!task.isAi || !task.taskId) {
-      new Notice(
-        t(
-          'goals.tree.taskNotAi',
-          'Only AI tasks can be advanced with AI. Change the task type to AI from its ⚙ menu first.',
-        ),
-      )
+    const file = this.app.vault.getAbstractFileByPath(task.path)
+    if (!(file instanceof TFile)) return
+    if (!task.isAi && (await this.runningTaskPaths()).has(task.path)) {
+      new Notice(t('taskChuteView.changeType.runningNotice', 'Stop the task before changing its type.'))
+      return
+    }
+    const failed = () =>
+      new Notice(t('goals.tree.taskStartFailed', 'Could not start the task. Open TaskChute and start it there.'))
+    let target: TaskAiStartTarget | null
+    try {
+      target = await prepareTaskForAiStart(this.plugin, file, task.name)
+    } catch (error) {
+      console.error('[GoalTree] Could not make the task an AI task', error)
+      failed()
+      return
+    }
+    if (!target) {
+      failed()
       return
     }
     const leaf = await revealView(this.app.workspace, VIEW_TYPE_TASKCHUTE)
-    const view = leaf.view as unknown as { startAiTaskById?: (taskId: string) => Promise<void> }
+    const view = leaf.view as unknown as {
+      startAiTaskById?: (taskId: string) => Promise<void>
+      reloadTasksAndRestore?: (options?: { runBoundaryCheck?: boolean }) => Promise<void>
+    }
     if (typeof view.startAiTaskById !== 'function') {
-      new Notice(t('goals.tree.taskStartFailed', 'Could not start the task. Open TaskChute and start it there.'))
+      failed()
       return
     }
-    await view.startAiTaskById(task.taskId)
+    // The list still holds the note as it was; a stale row would be started as a second copy.
+    if (target.changed) await view.reloadTasksAndRestore?.({ runBoundaryCheck: true })
+    const endBrainstorm =
+      mode === 'brainstorm' ? this.plugin.aiTaskManager?.requestBrainstormStart(task.path) : undefined
+    try {
+      await view.startAiTaskById(target.taskId)
+    } finally {
+      endBrainstorm?.()
+    }
     // The start reports its own failures; the project moves on only if the task runs.
     const started = (this.plugin.aiTaskManager?.getRuns() ?? []).some(
       (run) => run.taskPath === task.path && (run.status === 'starting' || run.status === 'running'),
@@ -321,12 +352,13 @@ export class GoalTreeView extends ItemView {
       })
       return
     }
-    const inputs = readGoalTreeInputs(this.app, this.plugin.pathManager, folder, new Date())
+    const inputs = readGoalTreeInputs(this.app, this.plugin.pathManager, folder, new Date(), this.plugin.settings.projectTitlePrefix ?? '')
     this.lastTasks = inputs.tasks
     void this.loadTaskStates(inputs.tasks)
     const tree = buildGoalTree(inputs)
     this.drag.cancel()
     this.tree = tree
+    this.arranging = false
     if (!this.initialized) {
       // First look: the top-level goals are open.
       tree.forEach((node) => this.expanded.add(node.goal.path))
@@ -391,7 +423,7 @@ export class GoalTreeView extends ItemView {
       children: [
         ...node.children.map((child) => this.toTreeNode(child)),
         ...node.projects.map((project) => ({
-          id: `project:${project.path}`,
+          id: projectTreeId(project.path),
           data: { kind: 'project' as const, project, goalPath: node.goal.path },
           children: project.tasks.map((task) => taskNode(task)),
         })),
@@ -400,18 +432,19 @@ export class GoalTreeView extends ItemView {
     }
   }
 
-  private renderGoalRow(row: HTMLElement, node: GoalTreeNode): void {
-    const { goal } = node
-    // Desktop drags the row itself; a touch screen needs a grip, or the drag would take the scroll.
+  /** Desktop drags the row itself; a touch screen needs a grip, or the drag would take the scroll. */
+  private attachDrag(row: HTMLElement, id: string, label: string): void {
     let grip: HTMLElement | undefined
     if (Platform.isMobile) {
-      grip = row.createSpan({
-        cls: 'goal-tree__grip',
-        attr: { 'aria-label': t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it') },
-      })
+      grip = row.createSpan({ cls: 'goal-tree__grip', attr: { 'aria-label': label } })
       setIcon(grip, 'grip-vertical')
     }
-    this.drag.attach(row, goal.path, grip)
+    this.drag.attach(row, id, grip)
+  }
+
+  private renderGoalRow(row: HTMLElement, node: GoalTreeNode): void {
+    const { goal } = node
+    this.attachDrag(row, goal.path, t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it'))
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
     // Always there, empty without a date, so the buttons line up down the tree.
     const due = row.createSpan({ cls: 'goal-tree__due' })
@@ -423,7 +456,7 @@ export class GoalTreeView extends ItemView {
     // name opens the note.
     this.renderRowActions(row, {
       name: goal.name,
-      onAi: (button) => this.showAiMenu(button, goal.path),
+      onAi: (button) => this.showAiMenu(button, (mode) => this.runGoalSession(goal.path, mode)),
       middle: (actions) =>
         this.renderIconButton(actions, {
           cls: 'goal-tree__add-child',
@@ -468,9 +501,7 @@ export class GoalTreeView extends ItemView {
     const children = node?.children ?? []
     const projects = node?.projects ?? []
     // Tasks that get the goal from their project lose it with the project's link.
-    const tasks = [...(node?.tasks ?? []), ...projects.flatMap((project) => project.tasks)].filter(
-      (task) => task.goalSource !== 'project',
-    )
+    const tasks = allTasks(this.tree).filter((task) => task.goalPath === path && task.goalSource !== 'project')
     const effects: string[] = []
     if (children.length > 0) {
       effects.push(
@@ -512,9 +543,10 @@ export class GoalTreeView extends ItemView {
   }
 
   private renderProjectRow(row: HTMLElement, project: TreeProjectNode, goalPath: string): void {
+    this.attachDrag(row, projectTreeId(project.path), t('goals.tree.dragProject', 'Drag to reorder, or onto a goal to move under it'))
     this.renderLink(row, `📁 ${project.name}`, project.path, 'goal-tree__name')
     // Closed, a project shows how many tasks it has; opened, it lists them.
-    if (project.tasks.length > 0 && !this.expanded.has(`project:${project.path}`)) {
+    if (project.tasks.length > 0 && !this.expanded.has(projectTreeId(project.path))) {
       row.createSpan({
         cls: 'goal-tree__count',
         text: t('goals.tree.taskCount', 'Tasks {count}', { count: String(project.tasks.length) }),
@@ -526,14 +558,7 @@ export class GoalTreeView extends ItemView {
     })
     this.renderRowActions(row, {
       name: project.name,
-      onAi: (button) =>
-        this.showAiItems(button, [
-          {
-            label: t('goals.projectAdvance.menu', 'Advance with AI'),
-            icon: 'play',
-            run: () => this.startProjectSession(project, goalPath),
-          },
-        ]),
+      onAi: (button) => this.showAiMenu(button, (mode) => this.runProjectSession(project, goalPath, mode)),
       middle: (actions) =>
         this.renderIconButton(actions, {
           cls: 'goal-tree__add-task',
@@ -600,7 +625,7 @@ export class GoalTreeView extends ItemView {
       await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
         applyProjectLink(frontmatter, projectFile.basename),
       )
-      this.expanded.add(`project:${project.path}`)
+      this.expanded.add(projectTreeId(project.path))
     } catch (error) {
       console.error('[GoalTree] Could not add the task', error)
       new Notice(t('goals.tree.addTaskFailed', 'Could not add the task.'))
@@ -642,6 +667,11 @@ export class GoalTreeView extends ItemView {
   }
 
   private renderTaskRow(row: HTMLElement, task: TreeTaskInput): void {
+    this.attachDrag(
+      row,
+      taskTreeId(task.path),
+      t('goals.tree.dragTask', 'Drag to reorder, onto a task to make it a subtask, or onto a goal or project to move it there'),
+    )
     const title = row.createSpan({ cls: 'goal-tree__title' })
     this.renderLink(title, `📝 ${task.name}`, task.path, 'goal-tree__name')
     if (task.isToday) title.createSpan({ cls: 'goal-tree__today', text: t('goals.tree.todayMark', '☀ Today') })
@@ -658,18 +688,7 @@ export class GoalTreeView extends ItemView {
     }
     this.renderRowActions(row, {
       name: task.name,
-      onAi: (button) =>
-        this.showAiItems(button, [
-          {
-            label: t('goals.tree.taskAdvance', 'Advance with AI'),
-            icon: 'play',
-            run: () => void this.startTaskSession(task),
-            unavailableReason:
-              task.isAi && task.taskId
-                ? null
-                : t('goals.tree.taskNotAiShort', 'Only AI tasks. Change the task type from its ⚙ menu.'),
-          },
-        ]),
+      onAi: (button) => this.showAiMenu(button, (mode) => void this.startTaskSession(task, mode)),
       // "☀" where goals and projects have "+": one press puts the task on today's list.
       middle: (actions) => {
         if (task.isRoutine) {
@@ -747,11 +766,11 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  /** Tasks running now: in TaskChute today, or as an AI run. */
+  /** Tasks running now: a TaskChute timer of any day (one can run past midnight), or an AI run. */
   private async runningTaskPaths(): Promise<Set<string>> {
     const paths = new Set<string>()
     try {
-      for (const record of await new RunningTasksService(this.plugin).loadForDate(formatDate(new Date()))) {
+      for (const record of await new RunningTasksService(this.plugin).loadAll()) {
         if (record.taskPath) paths.add(record.taskPath)
       }
     } catch (error) {
@@ -884,11 +903,52 @@ export class GoalTreeView extends ItemView {
     this.scheduleRefresh()
   }
 
-  /** Saves a drop: the goal's new parent and its place among its new siblings. */
-  private async moveGoal(sourcePath: string, targetPath: string, position: GoalDropPosition): Promise<void> {
+  /** Saves a drop (planTreeMove): a goal's parent and place, a project's goal and place, or a task's place. */
+  private async moveTreeItem(sourceId: string, targetId: string, position: GoalDropPosition): Promise<void> {
+    if (this.arranging || this.saving) return
+    const plan = planTreeMove(this.tree, sourceId, targetId, position)
+    if (!plan) return
+    this.arranging = true
+    this.saving = true
+    try {
+      await this.saveTreeMove(sourceId, plan)
+    } finally {
+      this.saving = false
+    }
+  }
+
+  private async saveTreeMove(sourceId: string, plan: TreeMovePlan): Promise<void> {
+    if (plan.kind === 'goal') {
+      await this.moveGoal(sourceId, plan)
+      return
+    }
+    try {
+      const movedPath = sourceId.slice(sourceId.indexOf(':') + 1)
+      if (plan.kind === 'project') {
+        if (plan.fromGoalPath) {
+          await saveProjectGoal(this.app, { projectPath: movedPath, goalPath: plan.goalPath, taskPaths: plan.relinkTaskPaths })
+          this.expanded.add(plan.goalPath)
+        }
+        await saveTreeArrangement(this.app, { movedPath, siblingPaths: plan.siblingPaths })
+      } else {
+        const { relink, ...arrangement } = plan
+        if (relink) {
+          await saveTaskLinks(this.app, relink)
+          this.expanded.add(relink.projectPath !== null ? projectTreeId(relink.projectPath) : relink.goalPath)
+        }
+        await saveTreeArrangement(this.app, { movedPath, ...arrangement })
+        if (plan.parentTaskPath) this.expanded.add(taskTreeId(plan.parentTaskPath))
+      }
+    } catch (error) {
+      console.warn('[GoalTree] Could not move the row', error)
+      new Notice(t('goals.tree.reorderFailed', 'Could not move it.'))
+    }
+    this.scheduleRefresh()
+  }
+
+  private async moveGoal(sourcePath: string, plan: { parentPath: string | null; siblingPaths: string[] }): Promise<void> {
     const folder = getGoalFolderPath(this.plugin.settings)
-    const plan = planGoalMove(this.tree, sourcePath, targetPath, position)
-    if (!folder || !plan) return
+    if (!folder) return
     const fileAt = (path: string) => {
       const file = this.app.vault.getAbstractFileByPath(path)
       return file instanceof TFile ? file : null
@@ -936,8 +996,19 @@ export class GoalTreeView extends ItemView {
   }
 }
 
-function taskNode(task: TreeTaskInput): TreeViewNode<TreeEntry> {
-  return { id: `task:${task.path}`, data: { kind: 'task', task }, children: [] }
+function taskNode(task: TreeTaskNode): TreeViewNode<TreeEntry> {
+  return { id: taskTreeId(task.path), data: { kind: 'task', task }, children: task.subtasks.map(taskNode) }
+}
+
+/** Every task in the tree, subtasks included. */
+function allTasks(nodes: readonly GoalTreeNode[]): TreeTaskNode[] {
+  const withSubtasks = (tasks: readonly TreeTaskNode[]): TreeTaskNode[] =>
+    tasks.flatMap((task) => [task, ...withSubtasks(task.subtasks)])
+  return nodes.flatMap((node) => [
+    ...withSubtasks(node.tasks),
+    ...node.projects.flatMap((project) => withSubtasks(project.tasks)),
+    ...allTasks(node.children),
+  ])
 }
 
 function findProject(nodes: readonly GoalTreeNode[], path: string): TreeProjectNode | null {

@@ -6,7 +6,7 @@
  * Tasks sit under their effective goal (LEV-421): their own goal, or else
  * their project's.
  */
-import { compareGoals, type GoalStatus } from './GoalConfig'
+import { compareGoals, compareOrder, type GoalStatus } from './GoalConfig'
 import type { EffectiveGoalSource } from './EffectiveGoal'
 
 export interface TreeGoalInput {
@@ -24,6 +24,8 @@ export interface TreeProjectInput {
   name: string
   status: string
   goalPath: string | null
+  /** Place among its goal's projects (`goal_order`), or null. */
+  order?: number | null
 }
 
 export interface TreeTaskInput {
@@ -40,11 +42,20 @@ export interface TreeTaskInput {
   isAi?: boolean
   /** Whether the note is a routine (its day comes from the rule, so "Today" does not apply). */
   isRoutine?: boolean
+  /** Place among its siblings in the goal tree (`goal_order`), or null. */
+  order?: number | null
+  /** The parent task's note (`parent_task`), or null. */
+  parentTaskPath?: string | null
+}
+
+/** A task in the tree, with its subtasks. */
+export interface TreeTaskNode extends TreeTaskInput {
+  subtasks: TreeTaskNode[]
 }
 
 /** A project under its goal, with the tasks linked to it (shown when it is opened). */
 export interface TreeProjectNode extends TreeProjectInput {
-  tasks: TreeTaskInput[]
+  tasks: TreeTaskNode[]
 }
 
 export interface GoalTreeNode {
@@ -52,7 +63,7 @@ export interface GoalTreeNode {
   children: GoalTreeNode[]
   projects: TreeProjectNode[]
   /** Tasks on the goal itself: linked to it directly, and not to one of its projects. */
-  tasks: TreeTaskInput[]
+  tasks: TreeTaskNode[]
 }
 
 export function buildGoalTree(input: {
@@ -67,9 +78,9 @@ export function buildGoalTree(input: {
   for (const project of input.projects) {
     if (project.goalPath) nodes.get(project.goalPath)?.projects.push({ ...project, tasks: [] })
   }
-  for (const task of input.tasks) {
-    if (!task.goalPath) continue
-    const node = nodes.get(task.goalPath)
+  // In order already, so each goal and project keeps it.
+  for (const task of nestTasks(input.tasks.filter((task) => task.goalPath && nodes.has(task.goalPath)))) {
+    const node = nodes.get(task.goalPath ?? '')
     if (!node) continue
     // Under its project when that project sits under the same goal.
     const project = task.projectPath ? node.projects.find((p) => p.path === task.projectPath) : undefined
@@ -90,17 +101,41 @@ export function buildGoalTree(input: {
 
   const byOrder = (a: GoalTreeNode, b: GoalTreeNode) =>
     compareGoals({ name: a.goal.name, order: a.goal.order ?? null }, { name: b.goal.name, order: b.goal.order ?? null })
-  const byTask = (a: TreeTaskInput, b: TreeTaskInput) =>
-    Number(b.isToday) - Number(a.isToday) || a.name.localeCompare(b.name, 'ja')
   const sort = (node: GoalTreeNode): void => {
     node.children.sort(byOrder)
-    node.projects.sort((a, b) => a.name.localeCompare(b.name, 'ja'))
-    node.projects.forEach((project) => project.tasks.sort(byTask))
-    node.tasks.sort(byTask)
+    node.projects.sort(
+      (a, b) => compareOrder(a.order ?? null, b.order ?? null) || a.name.localeCompare(b.name, 'ja'),
+    )
     node.children.forEach(sort)
   }
   roots.sort(byOrder)
   roots.forEach(sort)
+  return roots
+}
+
+/**
+ * Tasks under their parent task, when it is among them and no loop comes of
+ * it; the rest are the roots. Each level in the goal tree's order: `goal_order`,
+ * then today's first, then by name.
+ */
+export function nestTasks(tasks: readonly TreeTaskInput[]): TreeTaskNode[] {
+  const taskNodes = new Map<string, TreeTaskNode>()
+  for (const task of tasks) taskNodes.set(task.path, { ...task, subtasks: [] })
+  const roots: TreeTaskNode[] = []
+  for (const task of taskNodes.values()) {
+    const parent = task.parentTaskPath ? taskNodes.get(task.parentTaskPath) : undefined
+    if (parent && !isTaskAncestor(task, parent, taskNodes)) parent.subtasks.push(task)
+    else roots.push(task)
+  }
+  const byTask = (a: TreeTaskInput, b: TreeTaskInput) =>
+    compareOrder(a.order ?? null, b.order ?? null) ||
+    Number(b.isToday) - Number(a.isToday) ||
+    a.name.localeCompare(b.name, 'ja')
+  const sortTasks = (list: TreeTaskNode[]): void => {
+    list.sort(byTask)
+    list.forEach((task) => sortTasks(task.subtasks))
+  }
+  sortTasks(roots)
   return roots
 }
 
@@ -116,6 +151,22 @@ function isAncestor(
     if (current === node) return true
     seen.add(current.goal.path)
     current = current.goal.parentPath ? nodes.get(current.goal.parentPath) : undefined
+  }
+  return false
+}
+
+/** Whether `task` is `candidate` or one of its parent tasks (following parent paths). */
+function isTaskAncestor(
+  task: TreeTaskNode,
+  candidate: TreeTaskNode,
+  tasks: ReadonlyMap<string, TreeTaskNode>,
+): boolean {
+  const seen = new Set<string>()
+  let current: TreeTaskNode | undefined = candidate
+  while (current && !seen.has(current.path)) {
+    if (current === task) return true
+    seen.add(current.path)
+    current = current.parentTaskPath ? tasks.get(current.parentTaskPath) : undefined
   }
   return false
 }

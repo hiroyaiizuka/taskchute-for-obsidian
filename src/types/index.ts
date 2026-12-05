@@ -3,6 +3,7 @@ import { TFile } from "obsidian"
 import type { PathService } from "../services/PathService"
 import type { FolderNameChoices } from "../services/folderNames"
 import type { AiTaskManager } from "../features/ai-task/services/AiTaskManager"
+import type { AiTaskHost } from "../features/ai-task/types"
 import type { LicenseManager } from "../features/license/services/LicenseManager"
 
 // Re-export new typed fields
@@ -89,6 +90,9 @@ export interface TaskChuteSettings {
   aiTaskCodexPath?: string // advanced fallback only (empty = cross-platform auto detect)
   aiTaskCursorPath?: string // advanced fallback only (empty = cross-platform auto detect)
   aiTaskLogRetentionDays?: number // default 30; run log notes older than this are pruned
+  aiTaskDefaultHost?: AiTaskHost // default 'claude'; the AI a human task becomes when started with AI
+  aiProjectTemplatePath?: string | null // the note a project made with AI starts from (null: the usual project template)
+  aiGoalTemplatePath?: string | null // the note a goal made with AI starts from (null: the usual goal sections)
 
   // License: only read, from settings an older version saved. The activation
   // code now lives on the device beside the token, and is moved there on load

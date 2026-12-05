@@ -6,6 +6,7 @@ import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
 import type { Recipe } from '@/features/recipe/types'
 import { listFilesInFolder } from '@/utils/vaultFiles'
+import { projectName } from '@/features/project/projectName'
 import type { LinkCandidate } from './AiTaskLinkRows'
 
 /**
@@ -86,7 +87,7 @@ export function projectCandidates(
     if (isProjectInstructionsFrontmatter(frontmatter)) continue
     const linked = readLinkedGoal(app, file.path, frontmatter, folder)
     if (!linked || !isUnder(linked, goal, parentOf)) continue
-    out.push({ id: file.path, file, goal: linked, name: file.basename })
+    out.push({ id: file.path, file, goal: linked, name: projectName(file.basename, frontmatter, settings.projectTitlePrefix ?? '') })
   }
   return out.sort((a, b) => a.name.localeCompare(b.name, 'ja'))
 }

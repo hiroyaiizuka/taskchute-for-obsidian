@@ -8,8 +8,9 @@
  * reloads once so this bundle's own manager restores its sessions.
  *
  * 1: startAgentSession.
+ * 2: requestBrainstormStart.
  */
-export const AI_TASK_MANAGER_API_VERSION = 1
+export const AI_TASK_MANAGER_API_VERSION = 2
 
 /** Whether a manager built by some bundle has every method this bundle calls. */
 export function speaksCurrentManagerApi(manager: object): boolean {

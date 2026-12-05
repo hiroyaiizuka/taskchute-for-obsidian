@@ -276,7 +276,7 @@ export function legacyToAgents(content: string): string {
 }
 
 /** Keeps the note's frontmatter and replaces everything after it. */
-function replaceBody(content: string, body: string): string {
+export function replaceBody(content: string, body: string): string {
   const match = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/.exec(content)
   const head = match ? match[0].replace(/\r?\n?$/, '\n') : ''
   return `${head}${head ? '\n' : ''}${body}${body ? '\n' : ''}`

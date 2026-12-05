@@ -9,11 +9,18 @@ import {
 } from '@/types'
 import { ProjectBoardService } from '@/services/projects'
 import { t, type TranslationKey, type Variables } from '@/i18n'
-import { ProjectEditModal } from '@/features/project/instructions/ui/ProjectEditModal'
+import { ProjectEditModal, type ProjectEditValue } from '@/features/project/instructions/ui/ProjectEditModal'
+import {
+  aiTemplateFile,
+  offersCreateWithAi,
+  projectSessionUnavailableReason,
+  startCreatedProjectSession,
+} from '@/features/goal/createWithAi'
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { projectGoalFieldOptions, saveProjectGoal } from '@/features/project/instructions/projectGoalField'
 import { goalFolderForUi } from '@/features/goal/GoalLinks'
+import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 
 function formatDateStamp(date: Date = new Date()): string {
   const year = date.getFullYear()
@@ -108,6 +115,11 @@ export class ProjectBoardView extends ItemView {
     await Promise.resolve()
   }
 
+  /** Goals turned on or off, or their folder moved: the cards' goal names follow. */
+  onGoalFeatureSettingsChanged(): void {
+    this.render()
+  }
+
   async onClose(): Promise<void> {
     this.containerEl.empty()
     this.containerEl.removeClass('project-board-view')
@@ -163,7 +175,7 @@ export class ProjectBoardView extends ItemView {
     }
 
     const header = container.createDiv( { cls: 'project-board-view__header' })
-    header.createEl('h2', { text: this.translate('projectBoard.heading', 'Project list') })
+    header.createEl('h2', { text: this.translate('projectBoard.heading', 'Projects') })
 
     const body = container.createDiv( {
       cls: 'project-board-view__body',
@@ -224,7 +236,11 @@ export class ProjectBoardView extends ItemView {
           'data-path': item.path,
         },
       })
-      card.createSpan({ cls: 'project-board-card__title', text: item.displayTitle })
+      const goal = this.cardGoalName(item)
+      const text = card.createSpan({ cls: 'project-board-card__text' })
+      // The goal it sits under, small above the name, while goals are on.
+      if (goal) text.createSpan({ cls: 'project-board-card__goal', text: `🎯 ${goal}` })
+      text.createSpan({ cls: 'project-board-card__title', text: item.displayTitle })
       this.renderCardInstructions(card, item)
       card.draggable = true
       card.addEventListener('dragstart', (event) => this.handleDragStart(event, card, item.path))
@@ -270,6 +286,13 @@ export class ProjectBoardView extends ItemView {
    * edit dialog, filled in when the project has instructions. It lives in
    * the card (a button), so it stops the click from opening the note.
    */
+  /** The name of the goal a project links to, or null (none, gone, or goals off). */
+  private cardGoalName(item: ProjectBoardItem): string | null {
+    const folder = goalFolderForUi(this.plugin.settings)
+    if (!folder) return null
+    return readLinkedGoal(this.app, item.path, item.frontmatter, folder)?.basename ?? null
+  }
+
   private renderCardInstructions(card: HTMLElement, item: ProjectBoardItem): void {
     const file = item.file ?? this.app.vault.getAbstractFileByPath(item.path)
     let hasInstructions = false
@@ -322,36 +345,54 @@ export class ProjectBoardView extends ItemView {
   }
 
   private handleCreateProject(status: ProjectBoardStatus): void {
+    const create = async ({ title, goalPath }: ProjectEditValue, template: TFile | null = null) => {
+      let createdItem: ProjectBoardItem
+      try {
+        createdItem = await this.boardService.createProject({ title, status, ...(template ? { templatePath: template.path } : {}) })
+        if (goalPath) await saveProjectGoal(this.app, this.plugin.settings, createdItem.file, goalPath)
+      } catch (error) {
+        console.error('[ProjectBoard] Failed to create project', error)
+        new Notice(this.translate('projectCreate.error', 'Failed to create project'))
+        throw error
+      }
+      const filtered = this.items.filter((item) => item.path !== createdItem.path)
+      this.items = [createdItem, ...filtered]
+      this.render()
+      this.scheduleMetadataRefresh(createdItem.path, createdItem.status)
+      return createdItem
+    }
     new ProjectEditModal({
       app: this.app,
       mode: 'create',
       ...projectGoalFieldOptions(this.app, this.plugin.settings, null),
-      onSubmit: async ({ title, instructions, goalPath }) => {
-        let createdItem: ProjectBoardItem
-        try {
-          createdItem = await this.boardService.createProject({ title, status })
-          if (instructions.trim()) {
-            await this.instructionsStore.save(createdItem.file, instructions)
-            this.renderWhenIndexed(createdItem.path)
-          }
-          if (goalPath) await saveProjectGoal(this.app, this.plugin.settings, createdItem.file, goalPath)
-        } catch (error) {
-          console.error('[ProjectBoard] Failed to create project', error)
-          new Notice(this.translate('projectCreate.error', 'Failed to create project'))
-          throw error
-        }
-        const filtered = this.items.filter((item) => item.path !== createdItem.path)
-        this.items = [createdItem, ...filtered]
-        this.render()
-        this.scheduleMetadataRefresh(createdItem.path, createdItem.status)
+      onSubmit: async (value) => {
+        await create(value)
       },
+      onSubmitWithAi: offersCreateWithAi(this.plugin)
+        ? async (value) => {
+            // Said before anything is made, so the dialog stays open.
+            const reason = projectSessionUnavailableReason(this.plugin)
+            if (reason) {
+              new Notice(reason)
+              throw new Error(reason)
+            }
+            const template = aiTemplateFile(this.app, this.plugin.settings.aiProjectTemplatePath)
+            const item = await create(value, template)
+            const goal = value.goalPath ? this.app.vault.getAbstractFileByPath(value.goalPath) : null
+            void startCreatedProjectSession(this.plugin, item.file, {
+              goal: goal instanceof TFile ? goal : null,
+              template,
+            }).then(() => this.renderWhenIndexed(item.path))
+          }
+        : undefined,
     }).openWithFocus()
   }
 
   /**
-   * Draws the board again once Obsidian has indexed the project note's new
-   * frontmatter: right after a save, the `ai_instructions` link is not in
-   * the metadata cache yet, so the card would miss its instructions mark.
+   * Reads the notes and draws the board again once Obsidian has indexed the
+   * project note's new frontmatter: right after a save, the `ai_instructions`
+   * and `goal` links are not in the metadata cache yet, so the card would
+   * miss its instructions mark or show the goal it had.
    */
   private renderWhenIndexed(path: string): void {
     this.render()
@@ -362,6 +403,7 @@ export class ProjectBoardView extends ItemView {
       done = true
       cache.offref(ref)
       window.clearTimeout(timer)
+      this.reloadItemsPreservingState()
       this.render()
     }
     const ref = cache.on('changed', (changed) => {

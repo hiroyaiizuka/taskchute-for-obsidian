@@ -5,6 +5,7 @@ import { expect, test } from "../fixtures"
 import {
   PLUGIN_ID,
   TASK_FOLDER,
+  activateProLicense,
   enableAiTasks,
   openTaskChute,
   rowState,
@@ -154,6 +155,8 @@ test("instructions written for a project open the first prompt of its AI tasks",
 // are edited from its note: the command, or the note's "…" menu.
 test("a project note's command and menu open its instructions, whatever the board", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
+  // The AI instructions field is Pro only.
+  await activateProLicense(page)
   await page.evaluate(
     ([id, folder]) => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
@@ -259,6 +262,8 @@ test("an old instructions note moves into the project's AI room", async ({ obsid
 // instructions. Links from tasks and the AI room follow the new name.
 test("the edit dialog renames the project along with its instructions", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
+  // The AI instructions field is Pro only.
+  await activateProLicense(page)
   await page.evaluate(
     ([id, folder]) => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }

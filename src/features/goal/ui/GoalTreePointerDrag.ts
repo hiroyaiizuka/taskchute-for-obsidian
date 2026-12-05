@@ -1,20 +1,22 @@
 import type { GoalDropPosition } from '../GoalTreeMove'
 
 /**
- * Dragging a goal in the goal tree (LEV-426). With a mouse or a pen the whole
- * row is what you grab; there is no grip to aim at. A touch would steal the
- * list's scrolling that way, so on a touch screen the row carries a grip and
- * only a press on it drags.
+ * Dragging a goal, project or task row in the goal tree (LEV-426). With a
+ * mouse or a pen the whole row is what you grab; there is no grip to aim at.
+ * A touch would steal the list's scrolling that way, so on a touch screen the
+ * row carries a grip and only a press on it drags.
  *
  * Pointer Events, not the HTML5 drag-and-drop API: iPadOS and iOS never fire
  * `dragstart` for in-page content (see RecipeReorderPointerDrag). The row under
  * the pointer is found with `elementFromPoint`; its top quarter means "before",
- * its bottom quarter "after", and the middle "inside" (a child of it).
+ * its bottom quarter "after", and the middle "inside" (a child of it). Where
+ * the middle may not take the row, its upper half is "before" and its lower
+ * half "after"; where an edge may not, it is "inside".
  */
 export interface GoalTreePointerDragOptions {
-  /** Whether `source` may land on `target` (not itself, not a goal below it). */
-  canDrop: (sourcePath: string, targetPath: string) => boolean
-  onDrop: (sourcePath: string, targetPath: string, position: GoalDropPosition) => void
+  /** Whether the row `sourceId` may land at `position` on the row `targetId`. */
+  canDrop: (sourceId: string, targetId: string, position: GoalDropPosition) => boolean
+  onDrop: (sourceId: string, targetId: string, position: GoalDropPosition) => void
 }
 
 interface Session {
@@ -33,7 +35,7 @@ interface Session {
   stopListening: () => void
 }
 
-const ROW_SELECTOR = '.goal-tree__row--goal'
+const ROW_SELECTOR = '.goal-tree__row--goal, .goal-tree__row--project, .goal-tree__row--task'
 const DROP_CLASSES = { before: 'is-drop-before', after: 'is-drop-after', inside: 'is-drop-inside' } as const
 const DRAG_THRESHOLD_PX = 6
 const EDGE_SCROLL_ZONE_PX = 48
@@ -48,8 +50,8 @@ export class GoalTreePointerDrag {
   constructor(private readonly options: GoalTreePointerDragOptions) {}
 
   /**
-   * A goal row: a drop target, and dragged by itself. `grip`, when given, is
-   * the only place a touch starts a drag.
+   * A row, by its tree id: a drop target, and dragged by itself. `grip`, when
+   * given, is the only place a touch starts a drag.
    */
   attach(row: HTMLElement, path: string, grip?: HTMLElement): void {
     this.paths.set(row, path)
@@ -169,11 +171,14 @@ export class GoalTreePointerDrag {
     const row = element?.closest<HTMLElement>(ROW_SELECTOR)
     if (!row) return null
     const path = this.paths.get(row)
-    if (!path || !this.options.canDrop(session.sourcePath, path)) return null
+    if (!path) return null
     const rect = row.getBoundingClientRect()
     const ratio = rect.height > 0 ? (y - rect.top) / rect.height : 0.5
-    const position: GoalDropPosition = ratio < 0.25 ? 'before' : ratio > 0.75 ? 'after' : 'inside'
-    return { row, path, position }
+    const half: GoalDropPosition = ratio < 0.5 ? 'before' : 'after'
+    const candidates: GoalDropPosition[] =
+      ratio < 0.25 ? ['before', 'inside'] : ratio > 0.75 ? ['after', 'inside'] : ['inside', half]
+    const position = candidates.find((candidate) => this.options.canDrop(session.sourcePath, path, candidate))
+    return position ? { row, path, position } : null
   }
 
   /** The list follows the pointer near the view's top and bottom edges. */

@@ -5203,10 +5203,12 @@ body.is-phone .taskchute-modal .modal-button-container {
 }
 
 .project-board-modal__header h2,
-.project-board-view__header h2 {
+.project-board-view__header h2,
+.goal-tree-view__title {
   margin: 0;
   font-size: 20px;
   font-weight: 600;
+  line-height: 1.2;
 }
 
 .project-board-modal__body,
@@ -5347,6 +5349,15 @@ body.is-phone .taskchute-modal .modal-button-container {
   transition:
     transform 0.12s ease,
     box-shadow 0.12s ease;
+}
+
+/* A <button>: core's `button:not(.clickable-icon)` (and `.is-mobile button…`,
+   (0,2,1)) gives it a fixed height and no wrapping, so a long name ran out of
+   the card. One class deeper, and later, so the card grows with its name. */
+.project-board-column__cards button.project-board-card {
+  height: auto;
+  min-width: 0;
+  white-space: normal;
 }
 
 .project-board-card:hover {
@@ -9848,9 +9859,24 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 /* LEV-419: a project's AI instructions — the card control and the dialog. */
-.project-board-card__title {
+/* The name, with the goal it sits under small above it. */
+.project-board-card__text {
+  display: flex;
   flex: 1 1 auto;
+  flex-direction: column;
   min-width: 0;
+}
+
+.project-board-card__goal {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.project-board-card__title {
+  min-width: 0;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 
@@ -9924,7 +9950,6 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   margin-top: 6px;
 }
 
-.project-instructions-description,
 .ai-task-project-instructions-status,
 .ai-task-goal-path-status {
   color: var(--text-muted);
@@ -10090,6 +10115,52 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   margin-top: 8px;
 }
 
+/* The project's tasks in its "Edit" dialog, subtasks indented under theirs. */
+.project-edit-tasks__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  max-height: 16em;
+  overflow-y: auto;
+}
+
+.project-edit-tasks__item {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding-inline-start: calc(var(--project-edit-task-depth, 0) * var(--size-4-5));
+}
+
+.project-edit-tasks__name {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-edit-tasks__item.is-removed .project-edit-tasks__name {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.project-edit-tasks__empty {
+  color: var(--text-muted);
+}
+
+/* A task picked from outside the project: its name, the project it leaves, and "Undo". */
+.project-edit-tasks__added-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-edit-tasks__added-from {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.project-edit-tasks__add {
+  margin-top: var(--size-4-2);
+}
+
 .project-edit-modal .modal-button-container {
   margin-top: 32px;
 }
@@ -10099,7 +10170,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 16px max(16px, env(safe-area-inset-right, 0px)) 24px max(16px, env(safe-area-inset-left, 0px));
+  /* The same margins as the project board. */
+  padding: 24px max(24px, env(safe-area-inset-right, 0px)) 24px max(24px, env(safe-area-inset-left, 0px));
 }
 
 /* The tree scrolls on its own; the "Refine goal" terminal sits under it (LEV-433). */
@@ -10114,13 +10186,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  /* Room between "Create goal" and the first goal row. */
-  margin-bottom: 16px;
-}
-
-.goal-tree-view__title {
-  margin: 0;
-  font-size: var(--h2-size);
+  /* Room between "Create goal" and the first goal row, as under the project board's heading. */
+  margin-bottom: 20px;
 }
 
 .goal-tree-view__message {
@@ -10190,14 +10257,19 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   user-select: none;
 }
 
+.goal-tree__row--project,
+.goal-tree__row--task {
+  user-select: none;
+}
+
 /* The toggle sits right after the line; the name follows the toggle closely. */
 .goal-tree__row > .taskchute-tree__toggle,
 .goal-tree__row > .taskchute-tree__spacer {
   margin-right: -4px;
 }
 
-/* Drag and drop (LEV-426): a desktop drags the goal's row; a touch screen gets a
-   grip, so a swipe on the row still scrolls the list. Where the goal will land. */
+/* Drag and drop (LEV-426): a desktop drags the row; a touch screen gets a grip,
+   so a swipe on the row still scrolls the list. Where the row will land. */
 .goal-tree__grip {
   --taskchute-icon-size: 14px;
   display: inline-flex;
@@ -10213,19 +10285,19 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   height: 14px;
 }
 
-.goal-tree__row--goal.is-dragging {
+.goal-tree__row.is-dragging {
   opacity: 0.4;
 }
 
-.goal-tree__row--goal.is-drop-before {
+.goal-tree__row.is-drop-before {
   box-shadow: inset 0 2px 0 var(--interactive-accent);
 }
 
-.goal-tree__row--goal.is-drop-after {
+.goal-tree__row.is-drop-after {
   box-shadow: inset 0 -2px 0 var(--interactive-accent);
 }
 
-.goal-tree__row--goal.is-drop-inside {
+.goal-tree__row.is-drop-inside {
   background: var(--background-modifier-hover);
   box-shadow: inset 0 0 0 2px var(--interactive-accent);
 }
@@ -10569,28 +10641,4 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .is-phone .ai-task-link-row__label {
   display: none;
-}
-
-
-/* The AI proposal check (goal tree → project "Advance with AI"). */
-.taskchute-ai-proposal__list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--size-4-2);
-  margin-bottom: var(--size-4-4);
-}
-
-.taskchute-ai-proposal__row {
-  display: flex;
-  align-items: center;
-  gap: var(--size-4-2);
-}
-
-.taskchute-ai-proposal__name {
-  flex: 1;
-  min-width: 0;
-}
-
-.taskchute-ai-proposal__date {
-  flex: none;
 }

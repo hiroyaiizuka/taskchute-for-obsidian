@@ -423,6 +423,16 @@ const mockApp = {
 // The running app's API version; tests set what they need (`mockReturnValue`).
 const requireApiVersion = jest.fn(() => true)
 
+// Same shape as Obsidian's: the YAML between the leading --- lines, if any.
+const getFrontMatterInfo = (content) => {
+  const match = /^---\r?\n([\s\S]*?)\r?\n?---(?:\r?\n|$)/.exec(content)
+  if (!match) return { exists: false, frontmatter: '', from: 0, to: 0, contentStart: 0 }
+  const from = content.indexOf('\n') + 1
+  return { exists: true, frontmatter: match[1], from, to: from + match[1].length, contentStart: match[0].length }
+}
+
+const parseYaml = (text) => require('yaml').parse(text)
+
 const normalizePath = (path) => {
   // Normalize path by removing redundant slashes and dots
   return path.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/\.$/, '')
@@ -506,6 +516,8 @@ module.exports = {
   getLanguage,
   setIcon,
   normalizePath,
+  getFrontMatterInfo,
+  parseYaml,
   requireApiVersion,
   mockApp,
   mockLeaf,

@@ -44,6 +44,11 @@ export interface GoalFormModalOptions {
   initialParentPath?: string
   /** Rejects to keep the dialog open (the caller reports the error). */
   onSubmit: (value: GoalFormValue) => Promise<void>
+  /**
+   * 'create' mode, for Pro: makes the button row "Just create" and "Create
+   * with AI", the latter calling this instead of onSubmit.
+   */
+  onSubmitWithAi?: (value: GoalFormValue) => Promise<void>
 }
 
 /** "Create goal", "Edit goal" and "Change parent goal". Works on mobile: DOM only. */
@@ -115,15 +120,32 @@ export class GoalFormModal extends Modal {
 
     if (mode === 'edit' && this.options.projects) this.renderProjects(form, this.options.projects)
 
+    const withAi = mode === 'create' ? this.options.onSubmitWithAi : undefined
     createModalFooter(this.contentEl, [
       { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
       {
-        text: mode === 'create' ? t('goals.create.submit', 'Create') : t('goals.parent.submit', 'Save'),
+        text: withAi
+          ? t('goals.create.submitPlain', 'Just create')
+          : mode === 'create'
+            ? t('goals.create.submit', 'Create')
+            : t('goals.parent.submit', 'Save'),
         role: 'primary',
         onClick: () => {
           void this.submit()
         },
       },
+      ...(withAi
+        ? [
+            {
+              text: t('goals.create.submitWithAi', 'Create with AI'),
+              role: 'primary' as const,
+              cls: ['mod-cta', 'goal-form-create-ai'],
+              onClick: () => {
+                void this.submit(withAi)
+              },
+            },
+          ]
+        : []),
     ])
   }
 
@@ -163,7 +185,7 @@ export class GoalFormModal extends Modal {
     }
   }
 
-  private async submit(): Promise<void> {
+  private async submit(handler: (value: GoalFormValue) => Promise<void> = this.options.onSubmit): Promise<void> {
     if (this.saving) return
     const name = this.nameInput?.value.trim() ?? this.options.goalName ?? ''
     if (this.options.mode === 'create' && !name) {
@@ -174,7 +196,7 @@ export class GoalFormModal extends Modal {
     const due = this.dueInput?.value.trim() ?? ''
     this.saving = true
     try {
-      await this.options.onSubmit({
+      await handler({
         name,
         parentPath: this.parentSelect?.value ?? '',
         due: /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : null,
