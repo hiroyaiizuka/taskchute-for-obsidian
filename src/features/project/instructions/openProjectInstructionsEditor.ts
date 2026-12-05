@@ -224,8 +224,10 @@ export async function saveTaskChanges(
   for (const path of added?.addedPaths ?? []) {
     const file = app.vault.getAbstractFileByPath(path)
     if (!(file instanceof TFile)) continue
+    // Linked from the task, as Obsidian would: a task named like the project would take a bare name.
+    const link = app.metadataCache.fileToLinktext(added!.project, file.path, true)
     await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
-      applyProjectLink(fm, added!.project.basename)
+      applyProjectLink(fm, link)
     })
   }
   const removed = new Set(removedPaths)
