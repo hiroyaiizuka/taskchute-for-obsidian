@@ -13,11 +13,11 @@ function leafShowing(workspace: OpenNotesWorkspace, file: TFile): WorkspaceLeaf 
 }
 
 /**
- * Opens the notes a "Create with AI" session wrote, in tabs beside the goal
- * tree, so its terminal stays in view. The first goes in a split next to
- * `beside` (the goal tree's leaf, wherever the person is now), the rest as
- * tabs in that split. A note already open is left
- * where it is: it shows what was written by itself. Nothing takes the focus
+ * Opens the notes a session wrote the text of, in tabs beside the goal tree,
+ * so its terminal stays in view. The first goes in a split next to `beside`
+ * (the goal tree's leaf, wherever the person is now), the rest as tabs in
+ * that split. A note already open is left where it is and is not where the
+ * others go: it shows what was written by itself. Nothing takes the focus
  * from the terminal.
  */
 export async function openWrittenNotes(
@@ -27,11 +27,8 @@ export async function openWrittenNotes(
 ): Promise<void> {
   let group: WorkspaceLeaf | null = null
   for (const file of files) {
-    const open = leafShowing(workspace, file)
-    if (open) {
-      group ??= open
-      continue
-    }
+    // Already open (maybe in a pane of its own elsewhere): it shows the new text by itself.
+    if (leafShowing(workspace, file)) continue
     let leaf: WorkspaceLeaf
     const parent = group?.parent
     if (parent && typeof workspace.createLeafInParent === 'function') {

@@ -367,7 +367,7 @@ export function projectBrainstormPrompt(input: ProjectBrainstormPromptInput): st
     b.questions,
     b.content,
     b.tasks,
-    fillPrompt(session.proposal, v),
+    fillPrompt(session.projectProposal, v),
     session.keepFiles,
     session.ask,
     ...existingTaskLines(input.existingTasks),
