@@ -10120,6 +10120,22 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-muted);
 }
 
+/* A task picked from outside the project: its name, the project it leaves, and "Undo". */
+.project-edit-tasks__added-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.project-edit-tasks__added-from {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.project-edit-tasks__add {
+  margin-top: var(--size-4-2);
+}
+
 .project-edit-modal .modal-button-container {
   margin-top: 32px;
 }

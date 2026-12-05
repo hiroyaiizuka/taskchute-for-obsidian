@@ -5,6 +5,7 @@ import { resolveTaskProjectFile } from './ProjectInstructionsProvider'
 import { ProjectInstructionsStore, aiRoomsRoot } from './ProjectInstructionsStore'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { ProjectEditModal } from './ui/ProjectEditModal'
+import type { LinkCandidate } from '@/ui/task/AiTaskLinkRows'
 import { projectGoalFieldOptions, saveProjectGoal } from './projectGoalField'
 import { ProjectRenameError, planProjectRename, renameProject } from './renameProject'
 import { applyProjectLink } from '../projectLink'
@@ -85,8 +86,9 @@ export async function openProjectInstructionsEditor(
     projectName: currentName,
     instructions,
     tasks: readProjectTasks(app, plugin.pathManager, projectFile.path, new Date()),
+    addableTasks: listAddableTasks(plugin, projectFile),
     ...projectGoalFieldOptions(app, plugin.settings, projectFile),
-    onSubmit: async ({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths }) => {
+    onSubmit: async ({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths }) => {
       let target: string | null
       try {
         target =
@@ -115,7 +117,7 @@ export async function openProjectInstructionsEditor(
       // A failure here still closes the dialog: its rows would name paths a rename already moved.
       let tasksFailed = false
       try {
-        await saveTaskChanges(app, taskRenames, removedTaskPaths)
+        await saveTaskChanges(app, taskRenames, removedTaskPaths, { project: projectFile, addedPaths: addedTaskPaths })
       } catch (error) {
         console.error('[ProjectInstructions] Failed to change the tasks', error)
         tasksFailed = true
@@ -140,6 +142,28 @@ export async function openProjectInstructionsEditor(
       options.onSaved?.()
     },
   }).openWithFocus()
+}
+
+/**
+ * The tasks a project's "Edit" dialog can add: every task note not linked to
+ * it yet, by name, with the project it is in now as context (adding moves it,
+ * since a task has one project).
+ */
+export function listAddableTasks(plugin: EditorPlugin, projectFile: TFile): LinkCandidate[] {
+  const { app } = plugin
+  const candidates: LinkCandidate[] = []
+  for (const file of listFilesInFolder(app, plugin.pathManager.getTaskFolderPath(), { markdownOnly: true })) {
+    const frontmatter = app.metadataCache.getFileCache(file)?.frontmatter
+    const current = resolveTaskProjectFile(app, file.path, frontmatter)
+    if (current?.path === projectFile.path) continue
+    const title: unknown = frontmatter?.title
+    candidates.push({
+      id: file.path,
+      name: typeof title === 'string' && title.trim() ? title.trim() : file.basename,
+      ...(current ? { context: projectDisplayName(plugin, current) } : {}),
+    })
+  }
+  return candidates.sort((a, b) => a.name.localeCompare(b.name, 'ja'))
 }
 
 /** A task's rename: a new note path, or null when only its `title` changes. */
@@ -194,7 +218,16 @@ export async function saveTaskChanges(
   app: App,
   renames: readonly TaskRenamePlan[],
   removedPaths: readonly string[],
+  added?: { project: TFile; addedPaths: readonly string[] },
 ): Promise<void> {
+  // Added first, before a rename here moves a note the link is written to.
+  for (const path of added?.addedPaths ?? []) {
+    const file = app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile)) continue
+    await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+      applyProjectLink(fm, added!.project.basename)
+    })
+  }
   const removed = new Set(removedPaths)
   for (const path of removedPaths) {
     const file = app.vault.getAbstractFileByPath(path)
