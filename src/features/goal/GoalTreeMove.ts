@@ -112,7 +112,7 @@ export function planTreeMove(
       kind: 'project',
       goalPath,
       fromGoalPath: moves ? source.container : null,
-      relinkTaskPaths: moves ? ownGoalTasks(source.project, source.container) : [],
+      relinkTaskPaths: moves ? ownGoalTasks(index, source.path, source.container) : [],
       siblingPaths,
     }
   }
@@ -235,19 +235,18 @@ function savedAncestors(index: ReadonlyMap<string, IndexEntry>, path: string): S
 }
 
 /**
- * The project's tasks drawn under it whose own `goal` is the goal it leaves:
- * left alone they would stay there, out of the project. Tasks that get the
- * goal from the project follow it without a write.
+ * The project's tasks whose own `goal` is the goal it leaves: left alone they
+ * would stay there, out of the project. Read from every row, since a task can
+ * be drawn as a subtask under another project's task. Tasks that get the goal
+ * from the project follow it without a write.
  */
-function ownGoalTasks(project: TreeProjectNode, goalPath: string): string[] {
+function ownGoalTasks(index: ReadonlyMap<string, IndexEntry>, projectPath: string, goalPath: string): string[] {
   const paths: string[] = []
-  const visit = (tasks: readonly TreeTaskNode[]): void => {
-    for (const task of tasks) {
-      if (task.projectPath === project.path && task.goalSource === 'task' && task.goalPath === goalPath) paths.push(task.path)
-      visit(task.subtasks)
-    }
+  for (const entry of index.values()) {
+    if (entry.kind !== 'task') continue
+    const { task } = entry
+    if (task.projectPath === projectPath && task.goalSource === 'task' && task.goalPath === goalPath) paths.push(task.path)
   }
-  visit(project.tasks)
   return paths
 }
 
