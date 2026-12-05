@@ -20,6 +20,8 @@ const EN = {
       '- If we change the purpose or the success line, put the new text in `update.purpose` or `update.successLine`. Leave out what we did not change.',
     proposal:
       '- When I say OK, write it to {proposalPath} as JSON in the form below. TaskChute writes it at once: new tasks and child goals appear in the goal tree, and a note whose text it writes opens in a tab. If I want changes, write the file again: the text is written again, and only tasks, child goals and log lines not made yet are added (ones already made stay).',
+    projectProposal:
+      '- When I say OK, write it to {proposalPath} as JSON in the form below. TaskChute writes it at once: new tasks appear in the goal tree, and a note whose text it writes opens in a tab. If I want changes, write the file again: the text is written again, and only tasks not made yet are added (ones already made stay).',
     keepFiles: '- Do not make, rewrite or delete notes or other files yourself. The proposal file is the only file you write.',
     proposalTitle: 'The form of the proposal (JSON):',
   },
@@ -28,7 +30,7 @@ const EN = {
     readThen: 'decide what to do next from the gap between the success line and where things are now',
     split: '- If it is big, split it into child goals and put them in `goals`, each with a success line and a due date.',
     tasks:
-      '- Put what I have to do with my own hands in `tasks`. Ask me which day to do each; leave `date` null when I have not decided.',
+      '- Put what I have to do with my own hands in `tasks`. Ask me which day to do each; leave `date` null when I have not decided (the task then goes on today).',
     log: '- Put what we found out or decided in `log`, with the date.',
     done: '- When you think the success line is reached, tell me, so I can mark the goal done.',
   },
@@ -49,7 +51,7 @@ const EN = {
     read: "- Read the project note, its AI instructions, the goal path and the tasks the project already has, and decide what to do next to get closer to the goal's success line.",
     split:
       '- Split what to do next into TaskChute tasks, each small enough to finish in one sitting, and show me the list first. Do not repeat the tasks that already exist.',
-    dates: '- Ask me which day to do each one. Leave `date` null when I have not decided.',
+    dates: '- Ask me which day to do each one. Leave `date` null when I have not decided (the task then goes on today).',
     proposal:
       '- When I say OK, write the list to {proposalPath} as JSON in the form below. TaskChute makes the task notes linked to this project at once, and they appear in the goal tree. If I want changes, write the file again: only tasks not made yet are added.',
     existing: 'Tasks the project already has:',
@@ -64,7 +66,7 @@ const EN = {
     content:
       "- Once we agree, put the project note's body in `update.content` (under the note's own headings, without frontmatter) and the instructions for the project's AI in `update.instructions`. Leave out what we did not change.",
     tasks:
-      '- Put what to do next in `tasks`, each small enough to finish in one sitting, without repeating the tasks that exist. Ask me which day to do each; leave `date` null when I have not decided.',
+      '- Put what to do next in `tasks`, each small enough to finish in one sitting, without repeating the tasks that exist. Ask me which day to do each; leave `date` null when I have not decided (the task then goes on today).',
   },
   goalCreate: {
     intro: 'Brainstorm the new TaskChute goal "{name}" with me.',
@@ -91,6 +93,8 @@ const JA: GoalSessionPrompts = {
     goalUpdate: '- 目的や達成ラインを変えることになったら、新しい文を `update.purpose` や `update.successLine` に入れる。変えないものは入れない',
     proposal:
       '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。TaskChute がすぐ書く。新しいタスクと子ゴールはゴールの画面の一覧に並び、中身を書いたノートはタブで開く。直したいと言われたら、同じファイルに書き直す。中身は書き直され、タスク・子ゴール・記録はまだ作っていないものだけが足される（作ったものは残る）',
+    projectProposal:
+      '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。TaskChute がすぐ書く。新しいタスクはゴールの画面の一覧に並び、中身を書いたノートはタブで開く。直したいと言われたら、同じファイルに書き直す。中身は書き直され、タスクはまだ作っていないものだけが足される（作ったものは残る）',
     keepFiles: '- ノートやほかのファイルは自分で作らない・書き換えない・消さない。書いてよいのは案のファイルだけ',
     proposalTitle: '案の形（JSON）：',
   },
@@ -98,7 +102,7 @@ const JA: GoalSessionPrompts = {
     intro: 'TaskChute のゴール「{name}」を進めてください。',
     readThen: '達成ラインと今の差から、次にやることを決める',
     split: '- 大きければ子ゴールに分け、それぞれ達成ラインと期限をつけて `goals` に入れる',
-    tasks: '- 私が手を動かすことは `tasks` に入れる。それぞれいつやるかは私に聞き、決まっていないものは `date` を null にする',
+    tasks: '- 私が手を動かすことは `tasks` に入れる。それぞれいつやるかは私に聞き、決まっていないものは `date` を null にする（そのタスクは今日に入る）',
     log: '- わかったこと・決めたことは、日付をつけて `log` に入れる',
     done: '- 達成ラインに届いたと思ったら、私が完了にできるよう伝える',
   },
@@ -118,7 +122,7 @@ const JA: GoalSessionPrompts = {
     goal: 'ゴール：{goal}（道筋は上にあります）',
     read: '- プロジェクトのノート、AI への指示、ゴールの道筋、このプロジェクトにある今のタスクを読み、ゴールの達成ラインに近づくために次にやることを決める',
     split: '- 次にやることを、1 回で終えられる大きさの TaskChute のタスクに分け、まず一覧にして私に見せる。今あるタスクと重ねない',
-    dates: '- それぞれいつやるかは私に聞く。決まっていないものは `date` を null にする',
+    dates: '- それぞれいつやるかは私に聞く。決まっていないものは `date` を null にする（そのタスクは今日に入る）',
     proposal:
       '- 私が OK したら、一覧を下の形の JSON にして {proposalPath} に書く。TaskChute がすぐ、このプロジェクトにつないだタスクのノートを作り、ゴールの画面の一覧に並ぶ。直したいと言われたら、同じファイルに書き直す。まだ作っていないタスクだけが足される',
     existing: 'このプロジェクトにある今のタスク：',
@@ -133,7 +137,7 @@ const JA: GoalSessionPrompts = {
     content:
       '- 決まったら、プロジェクトのノートの本文を `update.content` に（ノートの見出しに沿って、frontmatter なしで）、このプロジェクトの AI への指示を `update.instructions` に入れる。変えないものは入れない',
     tasks:
-      '- 次にやることは、1 回で終えられる大きさにして `tasks` に入れる。今あるタスクと重ねない。それぞれいつやるかは私に聞き、決まっていないものは `date` を null にする',
+      '- 次にやることは、1 回で終えられる大きさにして `tasks` に入れる。今あるタスクと重ねない。それぞれいつやるかは私に聞き、決まっていないものは `date` を null にする（そのタスクは今日に入る）',
   },
   goalCreate: {
     intro: 'TaskChute の新しいゴール「{name}」について壁打ちしてください。',
