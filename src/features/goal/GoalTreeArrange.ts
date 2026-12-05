@@ -1,6 +1,7 @@
 import { TFile, type App } from 'obsidian'
 import { GOAL_TREE_ORDER_KEY, PARENT_TASK_KEY, readOrder } from './GoalConfig'
 import { readParentTaskPath } from './GoalTreeData'
+import { setNoteGoal } from './GoalLinks'
 
 /**
  * Saves a project's or a task's drop in the goal tree: `goal_order` on each
@@ -39,5 +40,26 @@ export async function saveTreeArrangement(
       }
       fm[GOAL_TREE_ORDER_KEY] = order
     })
+  }
+}
+
+/**
+ * Moves a project to another goal from the goal tree: its `goal` link, and
+ * that of the tasks given (those naming the goal it leaves themselves, which
+ * would otherwise stay behind). The project first, so a failure part way
+ * leaves the project where it was dropped.
+ */
+export async function saveProjectGoal(
+  app: Pick<App, 'vault' | 'metadataCache' | 'fileManager'>,
+  move: { projectPath: string; goalPath: string; taskPaths: readonly string[] },
+): Promise<void> {
+  const goal = app.vault.getAbstractFileByPath(move.goalPath)
+  const project = app.vault.getAbstractFileByPath(move.projectPath)
+  if (!(goal instanceof TFile)) throw new Error(`Goal not found: ${move.goalPath}`)
+  if (!(project instanceof TFile)) throw new Error(`Project not found: ${move.projectPath}`)
+  await setNoteGoal(app, project, goal)
+  for (const path of move.taskPaths) {
+    const task = app.vault.getAbstractFileByPath(path)
+    if (task instanceof TFile) await setNoteGoal(app, task, goal)
   }
 }
