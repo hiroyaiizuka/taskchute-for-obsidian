@@ -228,7 +228,7 @@ describe('planTreeMove', () => {
   })
 
   test('only the tasks that name the old goal themselves are relinked', () => {
-    // P under G: own goal G, goal from P, a subtask of another project nested under it.
+    // P under G: own goal G, goal from P, a subtask of another project nested under it, and one of P's under S.
     const mixed = buildGoalTree({
       goals: [goal('G'), goal('H')],
       projects: [project('P', 'G'), project('S', 'G')],
@@ -237,10 +237,17 @@ describe('planTreeMove', () => {
         task('inherited', 'G', { projectPath: pp('P'), goalSource: 'project' }),
         task('ownSub', 'G', { projectPath: pp('P'), parentTaskPath: tp('inherited') }),
         task('elsewhere', 'G', { projectPath: pp('S'), parentTaskPath: tp('own') }),
+        // A task of P drawn under a task of S.
+        task('sTask', 'G', { projectPath: pp('S'), goalSource: 'project' }),
+        task('underS', 'G', { projectPath: pp('P'), parentTaskPath: tp('sTask') }),
       ],
     })
     const moved = planTreeMove(mixed, projectTreeId(pp('P')), 'Goals/H.md', 'inside')
-    expect(moved && moved.kind === 'project' ? [...moved.relinkTaskPaths].sort() : null).toEqual([tp('own'), tp('ownSub')])
+    expect(moved && moved.kind === 'project' ? [...moved.relinkTaskPaths].sort() : null).toEqual([
+      tp('own'),
+      tp('ownSub'),
+      tp('underS'),
+    ])
   })
 })
 
