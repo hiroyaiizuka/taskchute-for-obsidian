@@ -1239,7 +1239,7 @@ export const en = {
       addChild: 'Create a goal under "{name}"',
       dragHandle: "Drag to reorder, or onto a goal to move under it",
       dragProject: "Drag to reorder, or onto a goal to move under it",
-      dragTask: "Drag to reorder, or onto a task to make it a subtask",
+      dragTask: "Drag to reorder, onto a task to make it a subtask, or onto a goal or project to move it there",
       moveFailed: "Could not move the goal.",
       reorderFailed: "Could not move it.",
       addChildMenu: "Create a goal under this one",

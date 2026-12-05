@@ -2,6 +2,9 @@ import { TFile, type App } from 'obsidian'
 import { GOAL_TREE_ORDER_KEY, PARENT_TASK_KEY, readOrder } from './GoalConfig'
 import { readParentTaskPath } from './GoalTreeData'
 import { setNoteGoal } from './GoalLinks'
+import { GOAL_LINK_KEY } from './EffectiveGoal'
+import type { TaskRelink } from './GoalTreeMove'
+import { applyProjectLink } from '@/features/project/projectLink'
 
 /**
  * Saves a project's or a task's drop in the goal tree: `goal_order` on each
@@ -61,5 +64,31 @@ export async function saveProjectGoal(
   for (const path of move.taskPaths) {
     const task = app.vault.getAbstractFileByPath(path)
     if (task instanceof TFile) await setNoteGoal(app, task, goal)
+  }
+}
+
+/**
+ * Moves tasks to another goal or project from the goal tree (TaskRelink):
+ * with a project, `project` set and their own `goal` removed, so they take
+ * the project's; with a goal, `goal` set and `project` removed.
+ */
+export async function saveTaskLinks(
+  app: Pick<App, 'vault' | 'metadataCache' | 'fileManager'>,
+  relink: TaskRelink,
+): Promise<void> {
+  const target = app.vault.getAbstractFileByPath(relink.projectPath ?? relink.goalPath)
+  if (!(target instanceof TFile)) throw new Error(`Not found: ${relink.projectPath ?? relink.goalPath}`)
+  for (const path of relink.taskPaths) {
+    const task = app.vault.getAbstractFileByPath(path)
+    if (!(task instanceof TFile)) continue
+    await app.fileManager.processFrontMatter(task, (fm: Record<string, unknown>) => {
+      if (relink.projectPath) {
+        applyProjectLink(fm, target.basename)
+        delete fm[GOAL_LINK_KEY]
+      } else {
+        fm[GOAL_LINK_KEY] = `[[${app.metadataCache.fileToLinktext(target, task.path, true)}]]`
+        applyProjectLink(fm, null)
+      }
+    })
   }
 }

@@ -10,7 +10,7 @@ import {
   type TreeTaskInput,
 } from '@/features/goal/GoalTreeModel'
 import { planTreeMove, projectTreeId, taskTreeId } from '@/features/goal/GoalTreeMove'
-import { saveProjectGoal, saveTreeArrangement } from '@/features/goal/GoalTreeArrange'
+import { saveProjectGoal, saveTaskLinks, saveTreeArrangement } from '@/features/goal/GoalTreeArrange'
 import { readParentTaskPath } from '@/features/goal/GoalTreeData'
 
 const goal = (name: string, parent: string | null = null): TreeGoalInput => ({
@@ -153,7 +153,7 @@ describe('planTreeMove', () => {
     })
   })
 
-  test('a task moves among its siblings only', () => {
+  test('a task moves among its siblings', () => {
     expect(plan(taskTreeId(tp('t2')), taskTreeId(tp('t1')), 'before')).toEqual({
       kind: 'task',
       parentTaskPath: null,
@@ -164,9 +164,58 @@ describe('planTreeMove', () => {
       parentTaskPath: null,
       siblingPaths: [tp('p2'), tp('p1')],
     })
-    // Not beside a task of another project or goal.
-    expect(plan(taskTreeId(tp('t2')), taskTreeId(tp('p1')), 'after')).toBeNull()
-    expect(plan(taskTreeId(tp('h1')), taskTreeId(tp('t1')), 'after')).toBeNull()
+  })
+
+  test('beside or inside a task of another project or goal, a task moves there with its subtasks', () => {
+    // Into project P: linked to P, and takes P's goal.
+    expect(plan(taskTreeId(tp('t1')), taskTreeId(tp('p1')), 'after')).toEqual({
+      kind: 'task',
+      parentTaskPath: null,
+      siblingPaths: [tp('p1'), tp('t1'), tp('p2')],
+      relink: { taskPaths: [tp('t1'), tp('s1'), tp('s2')], projectPath: pp('P'), goalPath: null },
+    })
+    // Directly under goal G: linked to G, out of its project.
+    expect(plan(taskTreeId(tp('p2')), taskTreeId(tp('t1')), 'before')).toEqual({
+      kind: 'task',
+      parentTaskPath: null,
+      siblingPaths: [tp('p2'), tp('t1'), tp('t2')],
+      relink: { taskPaths: [tp('p2')], projectPath: null, goalPath: 'Goals/G.md' },
+    })
+    expect(plan(taskTreeId(tp('h1')), taskTreeId(tp('t1')), 'after')).toEqual({
+      kind: 'task',
+      parentTaskPath: null,
+      siblingPaths: [tp('t1'), tp('h1'), tp('t2')],
+      relink: { taskPaths: [tp('h1')], projectPath: null, goalPath: 'Goals/G.md' },
+    })
+    // Beside a subtask elsewhere: under the same parent, and where that parent belongs.
+    expect(plan(taskTreeId(tp('h1')), taskTreeId(tp('s1')), 'after')).toEqual({
+      kind: 'task',
+      parentTaskPath: tp('t1'),
+      siblingPaths: [tp('s1'), tp('h1')],
+      relink: { taskPaths: [tp('h1')], projectPath: null, goalPath: 'Goals/G.md' },
+    })
+  })
+
+  test('inside another goal or project, a task moves there, last', () => {
+    expect(plan(taskTreeId(tp('t2')), projectTreeId(pp('Q')), 'inside')).toEqual({
+      kind: 'task',
+      parentTaskPath: null,
+      siblingPaths: [tp('t2')],
+      relink: { taskPaths: [tp('t2')], projectPath: pp('Q'), goalPath: null },
+    })
+    expect(plan(taskTreeId(tp('p1')), 'Goals/H.md', 'inside')).toEqual({
+      kind: 'task',
+      parentTaskPath: null,
+      siblingPaths: [tp('h1'), tp('p1')],
+      relink: { taskPaths: [tp('p1')], projectPath: null, goalPath: 'Goals/H.md' },
+    })
+    // Its own project: last there, no links to write.
+    expect(plan(taskTreeId(tp('p1')), projectTreeId(pp('P')), 'inside')).toEqual({
+      kind: 'task',
+      parentTaskPath: null,
+      siblingPaths: [tp('p2'), tp('p1')],
+    })
+    expect(plan(taskTreeId(tp('t1')), projectTreeId(pp('P')), 'before')).toBeNull()
   })
 
   test('dropped inside a task, a task becomes its last subtask', () => {
@@ -175,10 +224,12 @@ describe('planTreeMove', () => {
       parentTaskPath: tp('t1'),
       siblingPaths: [tp('s1'), tp('t2')],
     })
+    // A task elsewhere also takes the parent's project.
     expect(plan(taskTreeId(tp('h1')), taskTreeId(tp('p1')), 'inside')).toEqual({
       kind: 'task',
       parentTaskPath: tp('p1'),
       siblingPaths: [tp('h1')],
+      relink: { taskPaths: [tp('h1')], projectPath: pp('P'), goalPath: null },
     })
   })
 
@@ -199,8 +250,13 @@ describe('planTreeMove', () => {
       parentTaskPath: null,
       siblingPaths: [tp('t1'), tp('t2'), tp('s2')],
     })
-    // Not into another goal.
-    expect(plan(taskTreeId(tp('s2')), 'Goals/H.md', 'inside')).toBeNull()
+    // Into another goal: moved there too.
+    expect(plan(taskTreeId(tp('s2')), 'Goals/H.md', 'inside')).toEqual({
+      kind: 'task',
+      parentTaskPath: null,
+      siblingPaths: [tp('h1'), tp('s2')],
+      relink: { taskPaths: [tp('s2')], projectPath: null, goalPath: 'Goals/H.md' },
+    })
   })
 
   test('not inside a task whose saved parent chain reaches it, though the drawn tree drops that loop', () => {
@@ -279,6 +335,46 @@ describe('saveProjectGoal', () => {
     await expect(
       saveProjectGoal(app as never, { projectPath: pp('P'), goalPath: 'Goals/gone.md', taskPaths: [] }),
     ).rejects.toThrow('Goal not found')
+  })
+})
+
+describe('saveTaskLinks', () => {
+  function harness() {
+    const files = new Map<string, TFile>()
+    const frontmatters = new Map<string, Record<string, unknown>>()
+    for (const path of ['Goals/H.md', pp('P'), tp('a'), tp('b')]) {
+      const file = Object.assign(new TFile(), { path, basename: path.replace(/^.*\//, '').replace(/\.md$/, '') })
+      files.set(path, file)
+      frontmatters.set(path, { goal: '[[G]]', project: '[[Q]]', project_path: 'Projects/Q.md', goal_order: 3 })
+    }
+    const app = {
+      vault: { getAbstractFileByPath: (path: string) => files.get(path) ?? null },
+      metadataCache: { fileToLinktext: (file: TFile) => file.basename },
+      fileManager: {
+        processFrontMatter: jest.fn(async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
+          const fm = { ...frontmatters.get(file.path) }
+          edit(fm)
+          frontmatters.set(file.path, fm)
+        }),
+      },
+    }
+    return { app, frontmatters }
+  }
+
+  test('into a project: the project set and their own goal removed', async () => {
+    const { app, frontmatters } = harness()
+    await saveTaskLinks(app as never, { taskPaths: [tp('a'), tp('b'), tp('gone')], projectPath: pp('P'), goalPath: null })
+    expect(frontmatters.get(tp('a'))).toEqual({ project: '[[P]]', goal_order: 3 })
+    expect(frontmatters.get(tp('b'))).toEqual({ project: '[[P]]', goal_order: 3 })
+  })
+
+  test('directly under a goal: the goal set and the project removed', async () => {
+    const { app, frontmatters } = harness()
+    await saveTaskLinks(app as never, { taskPaths: [tp('a')], projectPath: null, goalPath: 'Goals/H.md' })
+    expect(frontmatters.get(tp('a'))).toEqual({ goal: '[[H]]', goal_order: 3 })
+    await expect(
+      saveTaskLinks(app as never, { taskPaths: [tp('a')], projectPath: null, goalPath: 'Goals/gone.md' }),
+    ).rejects.toThrow('Not found')
   })
 })
 
