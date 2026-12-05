@@ -8,7 +8,7 @@ import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
 import { listProjectTaskFiles, readGoalTreeInputs } from '../GoalTreeData'
 import { planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition } from '../GoalTreeMove'
-import { saveTreeArrangement } from '../GoalTreeArrange'
+import { saveProjectGoal, saveTreeArrangement } from '../GoalTreeArrange'
 import {
   buildGoalTree,
   formatDue,
@@ -541,7 +541,7 @@ export class GoalTreeView extends ItemView {
   }
 
   private renderProjectRow(row: HTMLElement, project: TreeProjectNode, goalPath: string): void {
-    this.attachDrag(row, projectTreeId(project.path), t('goals.tree.dragProject', 'Drag to reorder'))
+    this.attachDrag(row, projectTreeId(project.path), t('goals.tree.dragProject', 'Drag to reorder, or onto a goal to move under it'))
     this.renderLink(row, `📁 ${project.name}`, project.path, 'goal-tree__name')
     // Closed, a project shows how many tasks it has; opened, it lists them.
     if (project.tasks.length > 0 && !this.expanded.has(projectTreeId(project.path))) {
@@ -901,7 +901,7 @@ export class GoalTreeView extends ItemView {
     this.scheduleRefresh()
   }
 
-  /** Saves a drop (planTreeMove): a goal's parent and place, or a project's or task's place. */
+  /** Saves a drop (planTreeMove): a goal's parent and place, a project's goal and place, or a task's place. */
   private async moveTreeItem(sourceId: string, targetId: string, position: GoalDropPosition): Promise<void> {
     if (this.arranging) return
     const plan = planTreeMove(this.tree, sourceId, targetId, position)
@@ -914,6 +914,10 @@ export class GoalTreeView extends ItemView {
     try {
       const movedPath = sourceId.slice(sourceId.indexOf(':') + 1)
       if (plan.kind === 'project') {
+        if (plan.fromGoalPath) {
+          await saveProjectGoal(this.app, { projectPath: movedPath, goalPath: plan.goalPath, taskPaths: plan.relinkTaskPaths })
+          this.expanded.add(plan.goalPath)
+        }
         await saveTreeArrangement(this.app, { movedPath, siblingPaths: plan.siblingPaths })
       } else {
         await saveTreeArrangement(this.app, { movedPath, ...plan })
