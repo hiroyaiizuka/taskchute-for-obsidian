@@ -197,6 +197,9 @@ describe('prompts for things made with AI', () => {
     expect(prompt).toContain('`update.content`')
     expect(prompt).toContain('write it to /v/.taskchute/inbox/p.json as JSON')
     expect(prompt).toContain('The proposal file is the only file you write.')
+    // No confirm screen for a note made just now: the AI is told it is written at once.
+    expect(prompt).toContain('TaskChute writes it into the notes at once and opens them.')
+    expect(prompt).not.toContain('shows it to me')
     expect(json(prompt)).toMatchObject({ target: { kind: 'project' }, update: { content: '…', instructions: '…' } })
   })
 
@@ -210,12 +213,14 @@ describe('prompts for things made with AI', () => {
     expect(prompt).not.toContain('I have just made')
     expect(prompt).not.toContain('template')
     expect(prompt).toContain('  - 台本を書く')
+    expect(prompt).toContain('TaskChute then shows it to me and writes the notes.')
   })
 
   test('a new goal is brainstormed into its purpose and success line', () => {
     const prompt = goalCreatePrompt({ goalName: '講座を出す', goalNotePath: '/v/Goals/講座を出す.md', proposalPath: '/v/p.json' })
     expect(prompt).toContain('Brainstorm the new TaskChute goal "講座を出す" with me.')
     expect(prompt).toContain('`update.purpose`')
+    expect(prompt).toContain('TaskChute writes it into the notes at once and opens them.')
     expect(json(prompt)).toMatchObject({ target: { kind: 'goal', name: '講座を出す' }, update: { purpose: '…', successLine: '…' } })
   })
 })
