@@ -1360,7 +1360,7 @@ export const ja = {
     taskNameLabel: "「{name}」の名前",
     taskRemove: "外す",
     taskKeep: "戻す",
-    addTask: "タスクを足す",
+    addTask: "タスク",
     searchTask: "タスクを名前で探す",
     noOtherTasks: "ほかのタスクはありません",
     taskUndoAdd: "取り消す",
