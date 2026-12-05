@@ -5336,10 +5336,6 @@ body.is-phone .taskchute-modal .modal-button-container {
   align-items: center;
   gap: 8px;
   width: 100%;
-  /* A <button>: Obsidian gives it a fixed height and no wrapping, so a long name ran out of the card. */
-  height: auto;
-  min-width: 0;
-  white-space: normal;
   text-align: left;
   border: 1px solid var(--background-modifier-border);
   border-radius: 10px;
@@ -5351,6 +5347,15 @@ body.is-phone .taskchute-modal .modal-button-container {
   transition:
     transform 0.12s ease,
     box-shadow 0.12s ease;
+}
+
+/* A <button>: core's `button:not(.clickable-icon)` (and `.is-mobile button…`,
+   (0,2,1)) gives it a fixed height and no wrapping, so a long name ran out of
+   the card. One class deeper, and later, so the card grows with its name. */
+.project-board-column__cards button.project-board-card {
+  height: auto;
+  min-width: 0;
+  white-space: normal;
 }
 
 .project-board-card:hover {
