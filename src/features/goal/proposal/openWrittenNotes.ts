@@ -12,11 +12,15 @@ function leafShowing(workspace: OpenNotesWorkspace, file: TFile): WorkspaceLeaf 
   )
 }
 
+/** Leaves openWrittenNotes made, so a later session's notes join them as tabs instead of a split of their own. */
+const openedHere = new WeakSet<WorkspaceLeaf>()
+
 /**
  * Opens the notes a session wrote the text of, in tabs beside the goal tree,
  * so its terminal stays in view. The first goes in a split next to `beside`
  * (the goal tree's leaf, wherever the person is now), the rest as tabs in
- * that split. A note already open is left where it is and is not where the
+ * that split; while a split made by an earlier call is still open, they all
+ * go there as tabs, so the screen does not gain a column per note. A note already open is left where it is and is not where the
  * others go: it shows what was written by itself. Nothing takes the focus
  * from the terminal.
  */
@@ -25,7 +29,8 @@ export async function openWrittenNotes(
   files: readonly TFile[],
   beside: WorkspaceLeaf | null,
 ): Promise<void> {
-  let group: WorkspaceLeaf | null = null
+  let group: WorkspaceLeaf | null =
+    workspace.getLeavesOfType('markdown').find((leaf) => openedHere.has(leaf)) ?? null
   for (const file of files) {
     // Already open (maybe in a pane of its own elsewhere): it shows the new text by itself.
     if (leafShowing(workspace, file)) continue
@@ -39,6 +44,7 @@ export async function openWrittenNotes(
     } else {
       leaf = workspace.getLeaf('split', 'vertical')
     }
+    openedHere.add(leaf)
     await leaf.openFile(file, { active: false })
     group ??= leaf
   }
