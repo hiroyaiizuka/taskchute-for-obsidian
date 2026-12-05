@@ -14,6 +14,12 @@ const COMMAND_IDS = [
   "delete-selected-task",
   "reset-selected-task",
   "restart-ai-terminals",
+  "edit-project-ai-instructions",
+  // LEV-420: registered always, offered only while goals are turned on.
+  "create-goal",
+  "change-goal-parent",
+  // LEV-426
+  "open-goal-tree",
 ].map((id) => `${PLUGIN_ID}:${id}`)
 
 test("loads the plugin outside restricted mode", async ({ obsidian }) => {

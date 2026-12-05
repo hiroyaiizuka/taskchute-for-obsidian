@@ -64,6 +64,12 @@ test("a + terminal opens and takes input on launchd's minimal PATH, with no AI t
   for (const rc of [".zshrc", ".bashrc", ".bash_profile", ".zprofile"]) {
     fs.writeFileSync(path.join(home!, rc), "PS1='$ '\n")
   }
+  // Node.js where nvm puts it: off the minimal PATH, in the home folder. The
+  // home here is a fresh one, so it gets the Node.js running this test; on a
+  // machine whose only Node.js comes from nvm, nothing else would be found.
+  const nvmBin = path.join(home!, ".nvm", "versions", "node", process.version, "bin")
+  fs.mkdirSync(nvmBin, { recursive: true })
+  fs.symlinkSync(process.execPath, path.join(nvmBin, "node"))
   const vault = await page.evaluate(() => (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath())
   await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"), "terminal")
   await openTaskChute(page)

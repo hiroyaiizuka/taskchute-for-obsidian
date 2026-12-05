@@ -1,4 +1,4 @@
-import { EventRef, ItemView, Notice, TFile, WorkspaceLeaf } from 'obsidian'
+import { EventRef, ItemView, Menu, Notice, TFile, WorkspaceLeaf, setIcon } from 'obsidian'
 
 import type { TaskChutePluginLike } from '@/types'
 import { applyIcon } from '../icons'
@@ -9,7 +9,18 @@ import {
 } from '@/types'
 import { ProjectBoardService } from '@/services/projects'
 import { t, type TranslationKey, type Variables } from '@/i18n'
-import { createNameModal } from '../components/NameModal'
+import { ProjectEditModal, type ProjectEditValue } from '@/features/project/instructions/ui/ProjectEditModal'
+import {
+  aiTemplateFile,
+  offersCreateWithAi,
+  projectSessionUnavailableReason,
+  startCreatedProjectSession,
+} from '@/features/goal/createWithAi'
+import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
+import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
+import { projectGoalFieldOptions, saveProjectGoal } from '@/features/project/instructions/projectGoalField'
+import { goalFolderForUi } from '@/features/goal/GoalLinks'
+import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 
 function formatDateStamp(date: Date = new Date()): string {
   const year = date.getFullYear()
@@ -54,6 +65,7 @@ interface StatusDefinition {
 export class ProjectBoardView extends ItemView {
   private readonly plugin: TaskChutePluginLike
   private readonly boardService: ProjectBoardService
+  private readonly instructionsStore: ProjectInstructionsStore
   private readonly maxCardsPerColumn = 10
 
   private items: ProjectBoardItem[] = []
@@ -83,6 +95,7 @@ export class ProjectBoardView extends ItemView {
     super(leaf)
     this.plugin = plugin
     this.boardService = options.boardService ?? new ProjectBoardService(plugin)
+    this.instructionsStore = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
   }
 
   getViewType(): string {
@@ -100,6 +113,11 @@ export class ProjectBoardView extends ItemView {
     this.loadData()
     this.render()
     await Promise.resolve()
+  }
+
+  /** Goals turned on or off, or their folder moved: the cards' goal names follow. */
+  onGoalFeatureSettingsChanged(): void {
+    this.render()
   }
 
   async onClose(): Promise<void> {
@@ -157,7 +175,7 @@ export class ProjectBoardView extends ItemView {
     }
 
     const header = container.createDiv( { cls: 'project-board-view__header' })
-    header.createEl('h2', { text: this.translate('projectBoard.heading', 'Project list') })
+    header.createEl('h2', { text: this.translate('projectBoard.heading', 'Projects') })
 
     const body = container.createDiv( {
       cls: 'project-board-view__body',
@@ -218,7 +236,12 @@ export class ProjectBoardView extends ItemView {
           'data-path': item.path,
         },
       })
-      card.textContent = item.displayTitle
+      const goal = this.cardGoalName(item)
+      const text = card.createSpan({ cls: 'project-board-card__text' })
+      // The goal it sits under, small above the name, while goals are on.
+      if (goal) text.createSpan({ cls: 'project-board-card__goal', text: `🎯 ${goal}` })
+      text.createSpan({ cls: 'project-board-card__title', text: item.displayTitle })
+      this.renderCardInstructions(card, item)
       card.draggable = true
       card.addEventListener('dragstart', (event) => this.handleDragStart(event, card, item.path))
       card.addEventListener('dragend', (event) => this.handleDragEnd(event))
@@ -228,6 +251,23 @@ export class ProjectBoardView extends ItemView {
       card.addEventListener('click', (event) => {
         event.preventDefault()
         void this.handleOpenProject(item)
+      })
+      card.addEventListener('contextmenu', (event) => {
+        event.preventDefault()
+        const menu = new Menu()
+        menu.addItem((menuItem) =>
+          menuItem
+            .setTitle(
+              goalFolderForUi(this.plugin.settings)
+                ? t('projectInstructions.editMenuWithGoal', 'Edit goal and AI instructions')
+                : t('projectInstructions.editMenu', 'Edit AI instructions'),
+            )
+            .setIcon('pencil')
+            .onClick(() => {
+              void this.handleEditProject(item)
+            }),
+        )
+        menu.showAtMouseEvent(event)
       })
     })
 
@@ -239,6 +279,41 @@ export class ProjectBoardView extends ItemView {
       })
       loadMoreButton.addEventListener('click', () => this.handleLoadMore(status))
     }
+  }
+
+  /**
+   * The card's AI instructions control (LEV-419): a pencil that opens the
+   * edit dialog, filled in when the project has instructions. It lives in
+   * the card (a button), so it stops the click from opening the note.
+   */
+  /** The name of the goal a project links to, or null (none, gone, or goals off). */
+  private cardGoalName(item: ProjectBoardItem): string | null {
+    const folder = goalFolderForUi(this.plugin.settings)
+    if (!folder) return null
+    return readLinkedGoal(this.app, item.path, item.frontmatter, folder)?.basename ?? null
+  }
+
+  private renderCardInstructions(card: HTMLElement, item: ProjectBoardItem): void {
+    const file = item.file ?? this.app.vault.getAbstractFileByPath(item.path)
+    let hasInstructions = false
+    try {
+      hasInstructions = file instanceof TFile && this.instructionsStore.hasInstructions(file)
+    } catch (error) {
+      console.warn('[ProjectBoard] Could not look up the project instructions', error)
+    }
+    const label = hasInstructions
+      ? t('projectInstructions.cardHas', 'AI instructions set. Click to edit')
+      : t('projectInstructions.cardNone', 'Add AI instructions')
+    const control = card.createSpan({
+      cls: `project-board-card__instructions${hasInstructions ? ' has-instructions' : ''}`,
+      attr: { role: 'button', 'aria-label': label, title: label, tabindex: '-1' },
+    })
+    setIcon(control, hasInstructions ? 'scroll-text' : 'pencil')
+    control.addEventListener('click', (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      void this.handleEditProject(item)
+    })
   }
 
   private renderColumnFooter(parent: HTMLElement, status: ProjectBoardStatus): void {
@@ -270,50 +345,87 @@ export class ProjectBoardView extends ItemView {
   }
 
   private handleCreateProject(status: ProjectBoardStatus): void {
-    const submitLabel = this.translate('projectCreate.create', 'Create')
-    const modal = createNameModal({
-      title: this.translate('projectCreate.heading', 'Create project'),
-      label: this.translate('projectCreate.titleLabel', 'Project title'),
-      placeholder: this.translate('projectCreate.titlePlaceholder', 'e.g., Launch marketing site'),
-      submitText: submitLabel,
-      cancelText: t('common.cancel', 'Cancel'),
-      closeLabel: this.translate('common.close', 'Close'),
-      app: this.app,
-    })
-
-    const { form, input, submitButton, close } = modal
-
-    const resetButton = () => {
-      submitButton.disabled = false
-      submitButton.textContent = submitLabel
-    }
-
-    form.addEventListener('submit', (event) => {
-      event.preventDefault()
-      const title = input.value.trim()
-
-      if (!title) {
-        new Notice(this.translate('projectCreate.validation.title', 'Enter a project title'))
-        input.focus()
-        return
-      }
-
-      submitButton.disabled = true
-
-      this.boardService.createProject({
-        title,
-        status,
-      }).then((createdItem) => {
-        const filtered = this.items.filter((item) => item.path !== createdItem.path)
-        this.items = [createdItem, ...filtered]
-        close()
-        this.render()
-        this.scheduleMetadataRefresh(createdItem.path, createdItem.status)
-      }).catch((error: unknown) => {
+    const create = async ({ title, goalPath }: ProjectEditValue, template: TFile | null = null) => {
+      let createdItem: ProjectBoardItem
+      try {
+        createdItem = await this.boardService.createProject({ title, status, ...(template ? { templatePath: template.path } : {}) })
+        if (goalPath) await saveProjectGoal(this.app, this.plugin.settings, createdItem.file, goalPath)
+      } catch (error) {
         console.error('[ProjectBoard] Failed to create project', error)
         new Notice(this.translate('projectCreate.error', 'Failed to create project'))
-        resetButton()
-      })
+        throw error
+      }
+      const filtered = this.items.filter((item) => item.path !== createdItem.path)
+      this.items = [createdItem, ...filtered]
+      this.render()
+      this.scheduleMetadataRefresh(createdItem.path, createdItem.status)
+      return createdItem
+    }
+    new ProjectEditModal({
+      app: this.app,
+      mode: 'create',
+      ...projectGoalFieldOptions(this.app, this.plugin.settings, null),
+      onSubmit: async (value) => {
+        await create(value)
+      },
+      onSubmitWithAi: offersCreateWithAi(this.plugin)
+        ? async (value) => {
+            // Said before anything is made, so the dialog stays open.
+            const reason = projectSessionUnavailableReason(this.plugin)
+            if (reason) {
+              new Notice(reason)
+              throw new Error(reason)
+            }
+            const template = aiTemplateFile(this.app, this.plugin.settings.aiProjectTemplatePath)
+            const item = await create(value, template)
+            const goal = value.goalPath ? this.app.vault.getAbstractFileByPath(value.goalPath) : null
+            void startCreatedProjectSession(this.plugin, item.file, {
+              goal: goal instanceof TFile ? goal : null,
+              template,
+            }).then(() => this.renderWhenIndexed(item.path))
+          }
+        : undefined,
+    }).openWithFocus()
+  }
+
+  /**
+   * Reads the notes and draws the board again once Obsidian has indexed the
+   * project note's new frontmatter: right after a save, the `ai_instructions`
+   * and `goal` links are not in the metadata cache yet, so the card would
+   * miss its instructions mark or show the goal it had.
+   */
+  private renderWhenIndexed(path: string): void {
+    this.render()
+    const cache = this.app.metadataCache
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      cache.offref(ref)
+      window.clearTimeout(timer)
+      this.reloadItemsPreservingState()
+      this.render()
+    }
+    const ref = cache.on('changed', (changed) => {
+      if (changed.path === path) finish()
+    })
+    this.registerEvent(ref)
+    const timer = window.setTimeout(finish, 3000)
+  }
+
+  /** LEV-421: the goal field of the project dialog, while goals are on. */
+  /** Links the project to the goal at `goalPath`; null removes the link. */
+  /** The project's "Edit" dialog: its AI instructions (LEV-419) and goal (LEV-421). */
+  private async handleEditProject(item: ProjectBoardItem): Promise<void> {
+    const file = item.file ?? this.app.vault.getAbstractFileByPath(item.path)
+    if (!(file instanceof TFile)) return
+    await openProjectInstructionsEditor(this.plugin, file, {
+      projectName: item.displayTitle,
+      onSaved: () => {
+        // The dialog may have renamed the project: read the notes again.
+        this.reloadItemsPreservingState()
+        this.renderWhenIndexed(file.path)
+      },
     })
   }
 

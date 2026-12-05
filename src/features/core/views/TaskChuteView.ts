@@ -69,7 +69,7 @@ import { TaskRecipeAssignmentService } from "@/features/recipe/services/TaskReci
 import { RecipeRunPopover } from "@/features/recipe/ui/RecipeRunPopover"
 import { RecipeSelectModal } from "@/features/recipe/modals/RecipeSelectModal"
 import RecipeManagerModal from "@/features/recipe/modals/RecipeManagerModal"
-import { isAiTaskFeatureAvailable } from "@/features/ai-task/availability"
+import { evaluateAiTaskAvailability, isAiTaskFeatureAvailable } from "@/features/ai-task/availability"
 import { AiRunPaneController } from "@/features/ai-task/ui/AiRunPaneController"
 import { createTerminalViewAdapter } from "@/features/ai-task/ui/TerminalViewAdapter"
 import {
@@ -95,6 +95,14 @@ import {
 import { AiTaskEditService } from "@/features/ai-task/services/AiTaskEditService"
 import { AiTaskObsidianLinkCoordinator } from "@/features/ai-task/services/AiTaskObsidianLinkCoordinator"
 import { AiTaskLinkSync } from "@/features/ai-task/services/AiTaskLinkSync"
+import { loadTaskCandidateForDate } from "@/features/core/services/TaskLoaderService"
+import { createTaskActionRunner, findTaskFileByTaskId } from "@/features/task-actions/createTaskActionRunner"
+import type { TaskActionRunner } from "@/features/task-actions/TaskActionRunner"
+import { readTaskActions } from "@/features/task-actions/TaskActionsConfig"
+import { TaskActionsModal } from "@/features/task-actions/ui/TaskActionsModal"
+import { TaskGoalController } from "@/features/goal/ui/TaskGoalController"
+import { shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
+import { ProUpgradeModal } from "@/features/license/ui/ProUpgradeModal"
 import { readObsidianTaskLinkConfig } from "@/features/ai-task/services/ObsidianTaskLinkConfig"
 import { collectAiTaskWorkingDirectoryCandidates } from "@/features/ai-task/services/AiTaskWorkingDirectoryCandidates"
 import { matchesAiTaskBoardView } from "@/features/ai-task/services/BoardViewFilter"
@@ -196,6 +204,8 @@ export class TaskChuteView
   public readonly taskExecutionService: TaskExecutionService
   private readonly aiTaskObsidianLinkCoordinator: AiTaskObsidianLinkCoordinator
   private readonly aiTaskLinkSync: AiTaskLinkSync
+  private readonly taskActionRunner: TaskActionRunner
+  private readonly taskGoalController: TaskGoalController
   public readonly recipeService: RecipeService
   private readonly recipeRunPopover: RecipeRunPopover
   public sectionConfig: SectionConfigService
@@ -481,6 +491,7 @@ export class TaskChuteView
         }),
       ),
       recipeService: this.recipeService,
+      getAiTaskBoardView: () => this.getAiTaskBoardView(),
       taskReuseService: this.taskReuseService,
       hasInstanceForPathToday: (path) => this.hasInstanceForPathToday(path),
       duplicateInstanceForPath: (path, options) =>
@@ -567,6 +578,11 @@ export class TaskChuteView
       updateRunningComment: (_inst, comment, text, redraw) =>
         this.commentsController?.updateRunningComment(comment, text, redraw),
     })
+    this.taskGoalController = new TaskGoalController(
+      this.app,
+      () => this.plugin.settings,
+      () => this.renderTaskList(),
+    )
     this.taskSettingsTooltipController = new TaskSettingsTooltipController({
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       resetTaskToIdle: (inst) => this.resetTaskToIdle(inst),
@@ -592,6 +608,21 @@ export class TaskChuteView
         void this.taskCreationController.showChangeTaskTypeModal(inst)
       },
       isAiTaskFeatureEnabled: () => this.isAiTaskFeatureEnabled(),
+      showTaskActionsModal: (inst) => this.showTaskActionsModal(inst),
+      isGoalFeatureAvailable: () => this.taskGoalController.isAvailable(),
+      describeTaskGoal: (inst) => this.taskGoalController.describe(inst),
+      showGoalPicker: (inst) => this.taskGoalController.showPicker(inst),
+      shouldOfferProUpgrade: () => shouldOfferProUpgrade(this.plugin),
+      showProUpgradeForTaskType: () => {
+        new ProUpgradeModal(this.app, {
+          pluginId: this.plugin.manifest.id,
+          title: this.tv('changeType.proTitle', 'Make it an AI task'),
+          message: this.tv(
+            'changeType.proMessage',
+            'Turning a task into an AI task, which an AI agent runs for you, needs TaskChute Plus Pro.',
+          ),
+        }).open()
+      },
     })
     this.taskHeaderController = new TaskHeaderController({
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
@@ -654,6 +685,26 @@ export class TaskChuteView
       deleteInstance: (inst) => this.deleteTask(inst),
       moveToDate: (inst, dateStr) =>
         this.taskScheduleController.moveTaskToDate(inst, dateStr, { quiet: true }),
+    })
+    this.taskActionRunner = createTaskActionRunner({
+      app: this.app,
+      getTaskFolderPath: () => this.plugin.pathManager.getTaskFolderPath?.(),
+      canRunAiTasks: () =>
+        this.isAiTaskFeatureEnabled() && this.plugin.aiTaskManager !== undefined,
+      getVisibleInstances: () => this.taskInstances,
+      getCandidateInstances: () => this.linkedAiTaskCandidates,
+      isAiRunActive: (taskPath) =>
+        this.plugin.aiTaskManager?.hasTaskRunLifecycle(taskPath) ?? false,
+      loadCandidate: (file) =>
+        loadTaskCandidateForDate(this, file, this.getCurrentDateString()),
+      hasExecutionHistory: (taskPath) => this.hasExecutionHistory(taskPath),
+      moveCandidateToDay: (candidate) => this.moveTaskActionCandidateToDay(candidate),
+      dropCandidate: (candidate) => {
+        this.linkedAiTaskCandidates = this.linkedAiTaskCandidates.filter(
+          (inst) => inst !== candidate,
+        )
+      },
+      startAiTask: (target) => this.startLinkedAiTask(target),
     })
     this.taskViewLayout = new TaskViewLayout({
       renderHeader: (container) => this.taskHeaderController.render(container),
@@ -758,6 +809,10 @@ export class TaskChuteView
       getRunningComments: (inst) => view.commentsController?.commentButton(inst) ?? null,
       toggleRunningComments: (inst) => view.commentsController?.togglePanel(inst),
       renderRowComments: (inst) => view.commentsController?.renderPanel(inst) ?? null,
+      resolveTaskTitleById: (taskId) => view.resolveTaskTitleById(taskId),
+      showTaskActions: (inst) => view.showTaskActionsModal(inst),
+      describeTaskGoal: (inst) => view.taskGoalController.describe(inst),
+      showTaskGoalPicker: (inst) => view.taskGoalController.showPicker(inst),
     }
   }
 
@@ -3568,20 +3623,101 @@ export class TaskChuteView
   // ===========================================
 
   async startInstance(inst: TaskInstance): Promise<void> {
+    // A start mirrored from a linked AI routine (AiTaskLinkSync) is not the
+    // user's own start, so it does not run the task's actions (LEV-338).
+    const isMirroredStart = this.aiTaskLinkSync.isSyncing(inst)
+    const startedInstance = await this.startInstanceCore(inst)
+    if (startedInstance && !isMirroredStart) {
+      await this.runTaskActions(startedInstance)
+    }
+  }
+
+  /**
+   * Runs a user-started task's `task_actions` (LEV-338), after the start and
+   * its `obsidian_sync` link have both happened. Nothing here can undo the
+   * start.
+   */
+  private async runTaskActions(inst: TaskInstance): Promise<void> {
+    const actions = readTaskActions(inst.task.frontmatter)
+    if (actions.length === 0) return
+    await this.taskActionRunner.run(actions)
+  }
+
+  /**
+   * Starts the AI task with this taskId as today's run, the way a ⚡
+   * `run_ai_task` action does (a task from another day moves to today
+   * first). The goal tree's "AI ▾ → Advance" on a task uses it.
+   */
+  async startAiTaskById(taskId: string): Promise<void> {
+    await this.taskActionRunner.run([{ type: 'run_ai_task', taskId }])
+  }
+
+  /** The display title of the task with this taskId (LEV-338 ⚡ tooltip). */
+  private resolveTaskTitleById(taskId: string): string | undefined {
+    const task = [
+      ...this.taskInstances.map((inst) => inst.task),
+      ...this.linkedAiTaskCandidates.map((inst) => inst.task),
+      ...this.tasks,
+    ].find((candidate) => candidate.taskId === taskId)
+    if (task) return task.displayTitle ?? task.name
+    const file = findTaskFileByTaskId(
+      this.app,
+      this.plugin.pathManager.getTaskFolderPath?.(),
+      taskId,
+    )
+    return file?.basename
+  }
+
+  /** The task menu's "⚡ Actions" dialog (LEV-338). */
+  private showTaskActionsModal(inst: TaskInstance): void {
+    const file = inst.task.file ?? this.app.vault.getAbstractFileByPath(inst.task.path)
+    if (!(file instanceof TFile)) return
+    new TaskActionsModal({
+      app: this.app,
+      file,
+      taskTitle: inst.task.displayTitle ?? inst.task.name,
+      aiAvailability: evaluateAiTaskAvailability(this.plugin),
+      taskFolderPath: this.plugin.pathManager.getTaskFolderPath?.(),
+      proUpgrade: shouldOfferProUpgrade(this.plugin)
+        ? { app: this.app, pluginId: this.plugin.manifest.id }
+        : null,
+      onSaved: () => this.reloadTasksAndRestore(),
+    }).openWithFocus()
+  }
+
+  /** Gives a non-routine task from another day today's date (LEV-338). */
+  private async moveTaskActionCandidateToDay(candidate: TaskInstance): Promise<void> {
+    const file = candidate.task.file
+    if (!(file instanceof TFile)) return
+    const dateKey = this.getCurrentDateString()
+    await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      frontmatter.target_date = dateKey
+    })
+    candidate.task.frontmatter = { ...candidate.task.frontmatter, target_date: dateKey }
+    this.linkedAiTaskCandidates = this.linkedAiTaskCandidates.filter(
+      (inst) => inst !== candidate,
+    )
+    if (!this.tasks.includes(candidate.task)) this.tasks.push(candidate.task)
+    this.taskInstances.push(candidate)
+    this.renderTaskList()
+  }
+
+  /** Resolves the running instance the start produced, or null when it did not start. */
+  private async startInstanceCore(inst: TaskInstance): Promise<TaskInstance | null> {
     const startGeneration = this.beginAiStartAttempt(inst)
     const manager = this.plugin.aiTaskManager
     const preflight = manager
       ? await this.prepareAiRunForInstance(inst, manager, 'manual')
       : { kind: 'not-needed' as const }
     // A broken/missing recipe must fail closed before timer persistence.
-    if (preflight.kind === 'failed') return
+    if (preflight.kind === 'failed') return null
     let reservation: AiTaskStartReservation | undefined
     if (preflight.kind === 'ready' && manager) {
       try {
         reservation = this.reservePreparedAiRun(manager, preflight.prepared)
       } catch (error) {
         this.notifyAiRunError(error)
-        return
+        return null
       }
     }
     const originalWasKnownToView =
@@ -3590,7 +3726,7 @@ export class TaskChuteView
 
     try {
       // A stop or a newer play action that happened during preflight wins.
-      if (!this.isCurrentAiStartAttempt(inst, startGeneration)) return
+      if (!this.isCurrentAiStartAttempt(inst, startGeneration)) return null
 
       const snapshot = {
         state: inst.state,
@@ -3603,7 +3739,7 @@ export class TaskChuteView
       const started = await this.taskExecutionService.startInstance(inst)
       // Fire the coupled AI run only when the human start actually happened
       // (the service resolves false on refusals like the future-date guard).
-      if (!started) return
+      if (!started) return null
 
       let startedInstance = this.resolveCurrentAiStartInstance(
         inst,
@@ -3618,13 +3754,13 @@ export class TaskChuteView
         if (rollbackTarget?.state === 'running') {
           await this.rollbackAiTimerStart(rollbackTarget, snapshot)
         }
-        return
+        return null
       }
 
       if (preflight.kind === 'ready' && manager) {
         if (this.plugin.aiTaskManager !== manager) {
           await this.rollbackAiTimerStart(startedInstance, snapshot)
-          return
+          return null
         }
         const record = await this.startAiRunWithManager(
           startedInstance,
@@ -3635,7 +3771,7 @@ export class TaskChuteView
         )
         if (!record) {
           await this.rollbackAiTimerStart(startedInstance, snapshot)
-          return
+          return null
         }
         const startedInstanceWasKnownToView =
           this.taskInstances.includes(startedInstance) ||
@@ -3657,7 +3793,7 @@ export class TaskChuteView
           if (rollbackTarget?.state === 'running') {
             await this.rollbackAiTimerStart(rollbackTarget, snapshot)
           }
-          return
+          return null
         }
       } else {
         this.maybeStartAiRunForInstance(startedInstance)
@@ -3666,6 +3802,7 @@ export class TaskChuteView
         startedInstance,
       )
       await this.aiTaskLinkSync.afterStarted(startedInstance)
+      return startedInstance
     } finally {
       if (manager) {
         this.releasePreparedAiRunReservation(manager, reservation)
@@ -4330,6 +4467,12 @@ export class TaskChuteView
   async onSectionSettingsChanged(): Promise<void> {
     this.sectionConfig.updateBoundaries(this.plugin.settings.customSections)
     await this.reloadTasksAndRestore({ runBoundaryCheck: true })
+  }
+
+  /** LEV-420/421: goal entry points come and go with the setting. */
+  public onGoalFeatureSettingsChanged(): void {
+    this.navigationController.refreshNavigationItems()
+    this.renderTaskList()
   }
 
   public onRecipeFeatureSettingsChanged(): void {

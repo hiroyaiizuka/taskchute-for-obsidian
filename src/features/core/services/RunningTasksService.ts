@@ -312,6 +312,11 @@ export class RunningTasksService {
   }
 
   async loadForDate(dateString: string): Promise<RunningTaskRecord[]> {
+    return (await this.loadAll()).filter((record) => record.date === dateString)
+  }
+
+  /** Every persisted timer, whatever board date it belongs to. */
+  async loadAll(): Promise<RunningTaskRecord[]> {
     try {
       const logDataPath = this.plugin.pathManager.getLogDataPath();
       const dataPath = `${logDataPath}/running-task.json`;
@@ -320,9 +325,7 @@ export class RunningTasksService {
       const raw = await this.plugin.app.vault.read(file);
       const parsed: unknown = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
-      return parsed
-        .filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry))
-        .filter((record) => record.date === dateString);
+      return parsed.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry));
     } catch {
       return [];
     }

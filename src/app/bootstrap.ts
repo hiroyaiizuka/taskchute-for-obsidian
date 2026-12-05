@@ -1,13 +1,19 @@
+import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
+import { registerProjectInstructionsSync } from "@/features/project/instructions/registerProjectInstructionsSync"
+import { registerProjectInstructionsCommand } from "@/features/project/instructions/registerProjectInstructionsCommand"
+import { registerProjectInstructionsMigration } from "@/features/project/instructions/migrateProjectInstructions"
 import 'obsidian'
 import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
-import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, type TaskChutePlugin } from "../types"
+import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, type TaskChutePlugin } from "../types"
+import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
 import { createCommandRegistrar } from "../commands/registerTaskCommands"
 import type { CommandRegistrar } from "../types/Commands"
 import { RibbonManager } from "./ribbon/RibbonManager"
 import { initializeLocaleManager } from "../i18n"
 import { ensureRequiredFolders, initializeServices } from "./serviceFactory"
+import { isRendererReloadRequested } from "@/features/ai-task/registerProcessCleanup"
 import { DEFAULT_SETTINGS } from "../settings"
 import type { TaskChuteSettings } from "../types"
 import ProjectBoardView from "../ui/project/ProjectBoardView"
@@ -143,14 +149,41 @@ export async function bootstrapPlugin(
   const { pathManager, dayStateService, routineAliasService } =
     await initializeServices(plugin)
 
-  await ensureRequiredFolders(pathManager)
+  // A window that is about to reload (an update from before LEV-391) gets no
+  // settings writes: one cut short leaves data.json half-written.
+  pathManager.canSaveSettingsNow = () => !isRendererReloadRequested(plugin.app)
+  plugin.register(() => pathManager.dispose())
 
-  try {
-    const taskIdManager = new TaskIdManager(plugin)
-    await taskIdManager.ensureAllTaskIds()
-  } catch (error) {
-    plugin._log?.("warn", "Failed to assign task IDs", error)
-  }
+  // Not during load: Obsidian lists the vault's folders only later, and
+  // deciding Task or Tasks before that would make an empty Tasks (LEV-458).
+  // The task IDs wait too: before then the task folder may resolve to the
+  // new plural name while the old tasks are still in the singular one.
+  // Obsidian keeps this callback after the plugin is turned off, so an
+  // instance unloaded before the layout is ready must not touch the vault.
+  let unloaded = false
+  // Its definitions are read once when it is registered, before the folders
+  // are known; the project folder hint is redrawn once they are.
+  let settingTab: TaskChuteSettingTab | null = null
+  plugin.register(() => {
+    unloaded = true
+  })
+  plugin.app.workspace.onLayoutReady(() => {
+    if (unloaded) return
+    void (async () => {
+      await ensureRequiredFolders(pathManager)
+      if (unloaded) return
+      try {
+        settingTab?.update()
+      } catch (error) {
+        plugin._log?.("warn", "Failed to refresh the settings tab", error)
+      }
+      try {
+        await new TaskIdManager(plugin).ensureAllTaskIds()
+      } catch (error) {
+        plugin._log?.("warn", "Failed to assign task IDs", error)
+      }
+    })()
+  })
 
   // Before the settings tab: registering a tab makes Obsidian read its
   // definitions right away to build the search index, and the pro page decides
@@ -170,7 +203,8 @@ export async function bootstrapPlugin(
   initializeLocaleManager()
 
   try {
-    plugin.addSettingTab(new TaskChuteSettingTab(plugin.app, plugin))
+    settingTab = new TaskChuteSettingTab(plugin.app, plugin)
+    plugin.addSettingTab(settingTab)
   } catch (error) {
     plugin._log?.("warn", "Settings tab not available:", error)
   }
@@ -185,6 +219,11 @@ export async function bootstrapPlugin(
     (leaf) => new ProjectBoardView(leaf, plugin),
   )
 
+  plugin.registerView(
+    VIEW_TYPE_GOAL_TREE,
+    (leaf) => new GoalTreeView(leaf, plugin),
+  )
+
   const viewController = new TaskChuteViewController(plugin)
   const commandRegistrar: CommandRegistrar = createCommandRegistrar(
     plugin,
@@ -197,6 +236,10 @@ export async function bootstrapPlugin(
   ribbonManager.initialize()
   commandRegistrar.initialize()
   registerAiTaskCommands(plugin)
+  registerProjectInstructionsSync(plugin)
+  registerProjectInstructionsCommand(plugin)
+  registerProjectInstructionsMigration(plugin)
+  registerGoalCommands(plugin)
 
   // Initialize reminder system (always enabled)
   let reminderManager: ReminderSystemManager | undefined

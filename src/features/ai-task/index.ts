@@ -8,6 +8,9 @@
  * completely inert.
  */
 
+import { buildTaskGoalPath } from '@/features/goal/GoalPath'
+import { goalFolderForUi } from '@/features/goal/GoalLinks'
+import { ProjectInstructionsProvider } from '@/features/project/instructions/ProjectInstructionsProvider'
 import type { App } from 'obsidian'
 import type { PathManagerLike, PluginLogFn, TaskChutePluginLike, TaskChuteSettings } from '@/types'
 import { evaluateAiTaskAvailability } from './availability'
@@ -288,6 +291,17 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
           }),
     },
     workspaceFiles: new WorkspaceFileService(gateway),
+    projectInstructionsProvider: new ProjectInstructionsProvider(
+      plugin.app,
+      () => plugin.settings.projectTitlePrefix ?? '',
+    ),
+    // LEV-425: only while goals are on and have a folder, like the goal UI.
+    goalPathProvider: {
+      getGoalPath: async (taskFile, frontmatter) => {
+        const folder = goalFolderForUi(plugin.settings)
+        return folder ? buildTaskGoalPath(plugin.app, taskFile.path, frontmatter, folder) : null
+      },
+    },
     recipeContextProvider: new RecipeContextProvider({
       isFeatureEnabled: () => plugin.settings.recipeFeatureEnabled === true,
       getRecipeFolderPath: () => recipeService.getRecipeFolderPath(),

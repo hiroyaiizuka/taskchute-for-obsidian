@@ -1,3 +1,4 @@
+import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
 import { normalizePath, TFile } from 'obsidian'
 
 import type { TaskChutePluginLike } from '@/types'
@@ -20,7 +21,7 @@ function formatDate(date: Date = new Date()): string {
   return `${year}${DATE_SEP}${month}${DATE_SEP}${day}`
 }
 
-function sanitizeFileTitle(title: string): string {
+export function sanitizeFileTitle(title: string): string {
   return title
     .normalize('NFKC')
     .replace(/\p{C}+/gu, '')
@@ -88,7 +89,13 @@ export class ProjectBoardService {
 
   listProjectFiles(): TFile[] {
     const folder = this.getProjectFolderOrThrow()
-    return listFilesInFolder(this.plugin.app, folder, { markdownOnly: true })
+    // A project's AI instructions note sits beside it but is not a project.
+    return listFilesInFolder(this.plugin.app, folder, { markdownOnly: true }).filter(
+      (file) =>
+        !isProjectInstructionsFrontmatter(
+          this.plugin.app.metadataCache.getFileCache(file)?.frontmatter,
+        ),
+    )
   }
 
   loadProjectItems(): ProjectBoardItem[] {
@@ -99,6 +106,8 @@ export class ProjectBoardService {
   async createProject(input: {
     title: string
     status: ProjectBoardStatus
+    /** A template to use instead of the configured one (a project made with AI). */
+    templatePath?: string | null
   }): Promise<ProjectBoardItem> {
     const folder = this.getProjectFolderOrThrow()
     await this.plugin.pathManager.ensureFolderExists(folder)
@@ -126,7 +135,7 @@ export class ProjectBoardService {
     }
 
     const filePath = normalizePath(`${folder}/${fileBase}.md`)
-    const templatePath = this.plugin.settings.projectTemplatePath?.trim()
+    const templatePath = (input.templatePath ?? this.plugin.settings.projectTemplatePath)?.trim()
     const normalizedTemplate = templatePath ? normalizePath(templatePath) : null
     const templateFile = normalizedTemplate
       ? this.plugin.app.vault.getAbstractFileByPath(normalizedTemplate)

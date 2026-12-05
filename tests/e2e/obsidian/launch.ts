@@ -28,6 +28,11 @@ export interface LaunchOptions {
    * which a terminal-started test run would otherwise never see.
    */
   processPath?: string
+  /**
+   * Files put into the vault before Obsidian opens it, e.g. an older vault's
+   * folders: vault-relative path → content, or null for an empty folder.
+   */
+  seedVault?: Record<string, string | null>
 }
 
 export interface ObsidianSession {
@@ -61,6 +66,18 @@ function freePort(): Promise<number> {
   })
 }
 
+function seedVaultFiles(vaultDir: string, files: Record<string, string | null>): void {
+  for (const [relative, content] of Object.entries(files)) {
+    const target = path.join(vaultDir, relative)
+    if (content === null) {
+      fs.mkdirSync(target, { recursive: true })
+      continue
+    }
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, content)
+  }
+}
+
 function prepareDirectories(workDir: string, appAsar: string): { configDir: string; vaultDir: string } {
   const configDir = path.join(workDir, "config")
   const vaultDir = path.join(workDir, "vault")
@@ -81,6 +98,16 @@ function prepareDirectories(workDir: string, appAsar: string): { configDir: stri
     path.join(vaultDir, ".obsidian", "community-plugins.json"),
     JSON.stringify([PLUGIN_ID]),
   )
+  // Menus drawn in the page, so tests can see and click them. On macOS
+  // Obsidian 1.14 defaults to the system's native menus, which are not in
+  // the DOM: every menu (".menu") would be missing there.
+  const appJson = path.join(vaultDir, ".obsidian", "app.json")
+  const appConfig: Record<string, unknown> = fs.existsSync(appJson)
+    ? (JSON.parse(fs.readFileSync(appJson, "utf8")) as Record<string, unknown>)
+    : {}
+  if (!("nativeMenus" in appConfig)) {
+    fs.writeFileSync(appJson, JSON.stringify({ ...appConfig, nativeMenus: false }))
+  }
 
   // Opening a registered vault with open: true skips the vault picker, and
   // updateDisabled keeps Obsidian from swapping in a newer app.asar mid-run.
@@ -218,6 +245,7 @@ function windowWasClosed(error: unknown): boolean {
 
 async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
   const { configDir, vaultDir } = prepareDirectories(options.workDir, options.appAsar)
+  seedVaultFiles(vaultDir, options.seedVault ?? {})
   if (options.home) linkUserFonts(options.home)
   const port = await freePort()
 

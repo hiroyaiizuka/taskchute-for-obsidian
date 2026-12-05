@@ -1,4 +1,6 @@
+import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
 import { Notice, TFile } from 'obsidian'
+import { applyProjectLink } from '@/features/project/projectLink'
 import { TaskData, TaskInstance, TaskChutePluginLike, ProjectBoardStatus } from '@/types'
 import ProjectPickerModal from '../modals/ProjectPickerModal'
 import { listFilesInFolder } from '@/utils/vaultFiles'
@@ -44,12 +46,7 @@ export default class ProjectController {
       }
 
       await this.host.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-        if (projectName) {
-          frontmatter.project = `[[${projectName}]]`
-        } else {
-          delete frontmatter.project
-          delete frontmatter.project_path
-        }
+        applyProjectLink(frontmatter, projectName || null)
         return frontmatter
       })
 
@@ -139,6 +136,7 @@ export default class ProjectController {
 
     const filtered = inScope.filter((file) => {
       const cache = this.host.app.metadataCache.getFileCache(file)
+      if (isProjectInstructionsFrontmatter(cache?.frontmatter)) return false
       const statusValue = cache?.frontmatter?.status as unknown
       const status = normalizeProjectModalStatus(statusValue)
       return status === 'todo' || status === 'in-progress'
@@ -159,16 +157,12 @@ export default class ProjectController {
       await this.host.app.fileManager.processFrontMatter(task.file, (frontmatter: Record<string, unknown>) => {
         if (projectPath) {
           const projectFile = this.host.app.vault.getAbstractFileByPath(projectPath)
-        if (projectFile instanceof TFile) {
-          frontmatter.project = `[[${projectFile.basename}]]`
-          delete frontmatter.project_path
+          applyProjectLink(
+            frontmatter,
+            projectFile instanceof TFile ? projectFile.basename : (projectPath.split('/').pop() ?? projectPath),
+          )
         } else {
-          frontmatter.project = `[[${projectPath.split('/').pop() ?? projectPath}]]`
-          delete frontmatter.project_path
-        }
-        } else {
-          delete frontmatter.project
-          delete frontmatter.project_path
+          applyProjectLink(frontmatter, null)
         }
         return frontmatter
       })

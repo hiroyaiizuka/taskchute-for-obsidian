@@ -7,8 +7,9 @@ import {
   isSkipPermissionsAllowedOnThisDevice,
   setSkipPermissionsAllowedOnThisDevice,
 } from "@/features/ai-task/services/AiSkipPermissionsConsent"
+import { normalizeAiTaskHost } from "@/features/ai-task/services/AiTaskFrontmatterReader"
 import { DEFAULT_SETTINGS } from "@/settings/defaults"
-import { clampedNumber } from "@/settings/controlHandlers"
+import { choice, clampedNumber, validateExistingVaultPath, vaultPath } from "@/settings/controlHandlers"
 import {
   AiTaskToggleGuard,
   handleAiTaskEnabledToggle,
@@ -161,6 +162,49 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
               defaultValue: false,
             },
           },
+          {
+            name: t("settings.aiTask.defaultHostName", "Default AI"),
+            desc: t(
+              "settings.aiTask.defaultHostDesc",
+              "The AI a human task runs on when you start it with AI from the goal tree.",
+            ),
+            control: {
+              type: "dropdown",
+              key: "aiTaskDefaultHost",
+              defaultValue: "claude",
+              options: Object.fromEntries(
+                listAiAgents().map((agent) => [agent.id, t(`taskChuteView.${agent.label.key}`, agent.label.fallback)]),
+              ),
+            },
+          },
+          {
+            name: t("settings.aiTask.projectTemplateName", "Template for projects made with AI"),
+            desc: t(
+              "settings.aiTask.projectTemplateDesc",
+              "The note a project made with AI starts from; the AI fills it in along its headings. Left empty, the usual project template is used.",
+            ),
+            control: {
+              type: "file",
+              key: "aiProjectTemplatePath",
+              defaultValue: "",
+              filter: (file) => file.extension === "md",
+              validate: (value) => validateExistingVaultPath(ctx, value, "file"),
+            },
+          },
+          {
+            name: t("settings.aiTask.goalTemplateName", "Template for goals made with AI"),
+            desc: t(
+              "settings.aiTask.goalTemplateDesc",
+              "The note a goal made with AI starts from; the AI fills it in along its sections. Left empty, a goal gets the usual purpose and success line sections.",
+            ),
+            control: {
+              type: "file",
+              key: "aiGoalTemplatePath",
+              defaultValue: "",
+              filter: (file) => file.extension === "md",
+              validate: (value) => validateExistingVaultPath(ctx, value, "file"),
+            },
+          },
           ...paths.map((path) => cliPathRow(ctx, path)),
           {
             name: t("settings.aiTask.retentionName", "Run log retention (days)"),
@@ -211,6 +255,29 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
         write: (value, ctx) =>
           setSkipPermissionsAllowedOnThisDevice(ctx.app, Boolean(value)),
       },
+      aiTaskDefaultHost: choice({
+        read: (settings) => settings.aiTaskDefaultHost,
+        write: (settings, value) => {
+          settings.aiTaskDefaultHost = value
+        },
+        normalize: normalizeAiTaskHost,
+      }),
+      aiProjectTemplatePath: vaultPath({
+        read: (settings) => settings.aiProjectTemplatePath,
+        write: (settings, value) => {
+          settings.aiProjectTemplatePath = value
+        },
+        empty: null,
+        kind: "file",
+      }),
+      aiGoalTemplatePath: vaultPath({
+        read: (settings) => settings.aiGoalTemplatePath,
+        write: (settings, value) => {
+          settings.aiGoalTemplatePath = value
+        },
+        empty: null,
+        kind: "file",
+      }),
       aiTaskLogRetentionDays: clampedNumber({
         read: (settings) => settings.aiTaskLogRetentionDays,
         write: (settings, value) => {

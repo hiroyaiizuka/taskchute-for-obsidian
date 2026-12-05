@@ -144,6 +144,15 @@ export interface AiRunRecord {
   recipePath?: string
   recipeVersion?: 1 | 2
   recipeContentHash?: string
+  /**
+   * What the first prompt carried besides the task's own request (LEV-425):
+   * the goal notes of the goal path (top-down), the project instructions
+   * note, how many characters they added, and whether any was cut.
+   */
+  promptGoalNotes?: string[]
+  promptInstructionsNote?: string
+  promptContextChars?: number
+  promptContextTruncated?: boolean
   /** Top-level AI run that owns this panel-local shell session. */
   parentRunId?: string
   /**

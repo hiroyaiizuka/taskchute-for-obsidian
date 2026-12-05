@@ -1,5 +1,5 @@
 import { App } from "obsidian"
-import { VIEW_TYPE_TASKCHUTE } from "@/types"
+import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_TASKCHUTE } from "@/types"
 
 /**
  * The AI variant lives with the feature, because a background license refresh
@@ -33,7 +33,7 @@ function taskChuteLeaves(app: App): LeafLike[] {
 /** Calls `hook` on every open view, or renderTaskList() where it is absent. */
 function notifyOrRerender(
   app: App,
-  hook: "onRecipeFeatureSettingsChanged",
+  hook: "onRecipeFeatureSettingsChanged" | "onGoalFeatureSettingsChanged",
 ): void {
   taskChuteLeaves(app).forEach((leaf) => {
     const view = leaf.view as
@@ -52,6 +52,19 @@ function notifyOrRerender(
 
 export function notifyRecipeFeatureSettingsChanged(app: App): void {
   notifyOrRerender(app, "onRecipeFeatureSettingsChanged")
+}
+
+/** LEV-420: goal entry points appear and disappear with the setting. */
+export function notifyGoalFeatureSettingsChanged(app: App): void {
+  notifyOrRerender(app, "onGoalFeatureSettingsChanged")
+  // The goal tree (LEV-426) explains itself when goals are turned off; the
+  // project board shows or hides the goal above each card.
+  for (const type of [VIEW_TYPE_GOAL_TREE, VIEW_TYPE_PROJECT_BOARD]) {
+    app.workspace.getLeavesOfType(type).forEach((leaf) => {
+      const view = leaf.view as { onGoalFeatureSettingsChanged?: () => void }
+      view.onGoalFeatureSettingsChanged?.()
+    })
+  }
 }
 
 /** Used where the change only affects layout, so a plain re-render suffices. */
