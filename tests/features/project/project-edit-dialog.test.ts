@@ -143,8 +143,11 @@ describe('ProjectEditModal: tasks', () => {
     open(onSubmit, '丁寧に答える')
     expect(document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!.value).toBe('丁寧に答える')
     const button = rows()[2].querySelector('button')!
+    expect(button.getAttribute('aria-label')).toBe('Remove')
+    expect(button.getAttribute('data-icon')).toBe('x')
     button.click()
-    expect(button.textContent).toBe('Keep')
+    expect(button.getAttribute('aria-label')).toBe('Keep')
+    expect(button.getAttribute('data-icon')).toBe('rotate-ccw')
     button.click()
     save()
     await flush()

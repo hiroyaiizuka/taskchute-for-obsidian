@@ -1257,7 +1257,6 @@ export const ja = {
       done: "完了",
     },
     projectGoalLabel: "ゴール",
-    projectGoalDesc: "このプロジェクトのタスクは、自分のゴールがなければ、このゴールを受け継ぎます。",
     noGoal: "ゴールなし",
     treePicker: {
       search: "ゴールを名前で探す",
@@ -1348,7 +1347,6 @@ export const ja = {
   projectInstructions: {
     noteSuffix: " の指示",
     heading: "AI への指示",
-    description: "このプロジェクトの AI を始めるたびに、最初に渡します。",
     placeholder: "例: 日本語で書く。ファイルを消す前に確認する。",
     editTitle: "「{name}」を編集",
     save: "保存",
