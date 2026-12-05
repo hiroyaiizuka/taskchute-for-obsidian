@@ -10,7 +10,7 @@ import {
   type TreeTaskInput,
 } from '@/features/goal/GoalTreeModel'
 import { planTreeMove, projectTreeId, taskTreeId } from '@/features/goal/GoalTreeMove'
-import { saveTreeArrangement } from '@/features/goal/GoalTreeArrange'
+import { saveProjectGoal, saveTreeArrangement } from '@/features/goal/GoalTreeArrange'
 import { readParentTaskPath } from '@/features/goal/GoalTreeData'
 
 const goal = (name: string, parent: string | null = null): TreeGoalInput => ({
@@ -113,14 +113,44 @@ describe('planTreeMove', () => {
   const plan = (source: string, target: string, position: 'before' | 'after' | 'inside') =>
     planTreeMove(tree, source, target, position)
 
-  test('a project moves among the projects of its goal only', () => {
+  test('a project moves among the projects of its goal', () => {
     expect(plan(projectTreeId(pp('Q')), projectTreeId(pp('P')), 'before')).toEqual({
       kind: 'project',
+      goalPath: 'Goals/G.md',
+      fromGoalPath: null,
+      relinkTaskPaths: [],
       siblingPaths: [pp('Q'), pp('P')],
     })
     expect(plan(projectTreeId(pp('Q')), projectTreeId(pp('P')), 'inside')).toBeNull()
-    expect(plan(projectTreeId(pp('Q')), projectTreeId(pp('R')), 'after')).toBeNull()
-    expect(plan(projectTreeId(pp('Q')), 'Goals/G.md', 'inside')).toBeNull()
+    expect(plan(projectTreeId(pp('P')), taskTreeId(tp('t1')), 'before')).toBeNull()
+    expect(plan(projectTreeId(pp('P')), taskTreeId(tp('t1')), 'inside')).toBeNull()
+    expect(plan(projectTreeId(pp('P')), 'Goals/H.md', 'before')).toBeNull()
+  })
+
+  test('a project dropped beside a project of another goal, or inside a goal, moves to that goal', () => {
+    // Its tasks name G themselves, so they go with it.
+    expect(plan(projectTreeId(pp('P')), projectTreeId(pp('R')), 'after')).toEqual({
+      kind: 'project',
+      goalPath: 'Goals/H.md',
+      fromGoalPath: 'Goals/G.md',
+      relinkTaskPaths: [tp('p1'), tp('p2')],
+      siblingPaths: [pp('R'), pp('P')],
+    })
+    expect(plan(projectTreeId(pp('Q')), 'Goals/H.md', 'inside')).toEqual({
+      kind: 'project',
+      goalPath: 'Goals/H.md',
+      fromGoalPath: 'Goals/G.md',
+      relinkTaskPaths: [],
+      siblingPaths: [pp('R'), pp('Q')],
+    })
+    // Inside its own goal: last there, and it stays.
+    expect(plan(projectTreeId(pp('P')), 'Goals/G.md', 'inside')).toEqual({
+      kind: 'project',
+      goalPath: 'Goals/G.md',
+      fromGoalPath: null,
+      relinkTaskPaths: [],
+      siblingPaths: [pp('Q'), pp('P')],
+    })
   })
 
   test('a task moves among its siblings only', () => {
@@ -195,6 +225,53 @@ describe('planTreeMove', () => {
     })
     expect(plan('Goals/H.md', projectTreeId(pp('P')), 'before')).toBeNull()
     expect(plan(taskTreeId(tp('t1')), 'Goals/H.md', 'before')).toBeNull()
+  })
+
+  test('only the tasks that name the old goal themselves are relinked', () => {
+    // P under G: own goal G, goal from P, a subtask of another project nested under it.
+    const mixed = buildGoalTree({
+      goals: [goal('G'), goal('H')],
+      projects: [project('P', 'G'), project('S', 'G')],
+      tasks: [
+        task('own', 'G', { projectPath: pp('P') }),
+        task('inherited', 'G', { projectPath: pp('P'), goalSource: 'project' }),
+        task('ownSub', 'G', { projectPath: pp('P'), parentTaskPath: tp('inherited') }),
+        task('elsewhere', 'G', { projectPath: pp('S'), parentTaskPath: tp('own') }),
+      ],
+    })
+    const moved = planTreeMove(mixed, projectTreeId(pp('P')), 'Goals/H.md', 'inside')
+    expect(moved && moved.kind === 'project' ? [...moved.relinkTaskPaths].sort() : null).toEqual([tp('own'), tp('ownSub')])
+  })
+})
+
+describe('saveProjectGoal', () => {
+  test('links the project and the given tasks to the new goal', async () => {
+    const files = new Map<string, TFile>()
+    const frontmatters = new Map<string, Record<string, unknown>>()
+    for (const path of ['Goals/H.md', pp('P'), tp('own')]) {
+      const file = Object.assign(new TFile(), { path, basename: path.replace(/^.*\//, '').replace(/\.md$/, '') })
+      files.set(path, file)
+      frontmatters.set(path, { goal: '[[G]]' })
+    }
+    const app = {
+      vault: { getAbstractFileByPath: (path: string) => files.get(path) ?? null },
+      metadataCache: { fileToLinktext: (file: TFile) => file.basename },
+      fileManager: {
+        processFrontMatter: jest.fn(async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
+          const fm = { ...frontmatters.get(file.path) }
+          edit(fm)
+          frontmatters.set(file.path, fm)
+        }),
+      },
+    }
+    await saveProjectGoal(app as never, { projectPath: pp('P'), goalPath: 'Goals/H.md', taskPaths: [tp('own'), tp('gone')] })
+    expect(frontmatters.get(pp('P'))).toEqual({ goal: '[[H]]' })
+    expect(frontmatters.get(tp('own'))).toEqual({ goal: '[[H]]' })
+    expect(app.fileManager.processFrontMatter).toHaveBeenCalledTimes(2)
+
+    await expect(
+      saveProjectGoal(app as never, { projectPath: pp('P'), goalPath: 'Goals/gone.md', taskPaths: [] }),
+    ).rejects.toThrow('Goal not found')
   })
 })
 

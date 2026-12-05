@@ -9,7 +9,8 @@
  * `project:<path>`, a task by `task:<path>`.
  *
  * - A goal goes beside or under another goal.
- * - A project moves among the projects of its goal.
+ * - A project goes beside another project, or last inside a goal; landing
+ *   under another goal moves it to that goal.
  * - A task moves among its siblings; dropped inside another task it becomes
  *   that task's subtask; a subtask dropped inside the goal or project it
  *   belongs to, or beside a task there, is a subtask no longer.
@@ -27,7 +28,17 @@ export interface GoalMovePlan {
 
 export type TreeMovePlan =
   | ({ kind: 'goal' } & GoalMovePlan)
-  | { kind: 'project'; siblingPaths: string[] }
+  | {
+      kind: 'project'
+      /** The goal it sits under after the drop. */
+      goalPath: string
+      /** Set when that goal is a new one: the goal it leaves. */
+      fromGoalPath: string | null
+      /** Tasks of the project that name the goal it leaves themselves, so they go with it. */
+      relinkTaskPaths: string[]
+      /** The goal's projects in their new order, the moved project included. */
+      siblingPaths: string[]
+    }
   | {
       kind: 'task'
       /** The parent task's path, or null for none. */
@@ -85,8 +96,25 @@ export function planTreeMove(
   }
 
   if (source.kind === 'project') {
-    if (target.kind !== 'project' || position === 'inside' || target.container !== source.container) return null
-    return { kind: 'project', siblingPaths: placeBeside(target.siblings, source.path, target.path, position) }
+    let goalPath: string
+    let siblingPaths: string[]
+    if (target.kind === 'project' && position !== 'inside') {
+      goalPath = target.container
+      siblingPaths = placeBeside(target.siblings, source.path, target.path, position)
+    } else if (target.kind === 'goal' && position === 'inside') {
+      goalPath = target.path
+      siblingPaths = [...target.node.projects.map((project) => project.path).filter((path) => path !== source.path), source.path]
+    } else {
+      return null
+    }
+    const moves = goalPath !== source.container
+    return {
+      kind: 'project',
+      goalPath,
+      fromGoalPath: moves ? source.container : null,
+      relinkTaskPaths: moves ? ownGoalTasks(source.project, source.container) : [],
+      siblingPaths,
+    }
   }
 
   if (target.kind === 'task') {
@@ -204,6 +232,23 @@ function savedAncestors(index: ReadonlyMap<string, IndexEntry>, path: string): S
     entry = index.get(taskTreeId(entry.task.parentTaskPath))
   }
   return seen
+}
+
+/**
+ * The project's tasks drawn under it whose own `goal` is the goal it leaves:
+ * left alone they would stay there, out of the project. Tasks that get the
+ * goal from the project follow it without a write.
+ */
+function ownGoalTasks(project: TreeProjectNode, goalPath: string): string[] {
+  const paths: string[] = []
+  const visit = (tasks: readonly TreeTaskNode[]): void => {
+    for (const task of tasks) {
+      if (task.projectPath === project.path && task.goalSource === 'task' && task.goalPath === goalPath) paths.push(task.path)
+      visit(task.subtasks)
+    }
+  }
+  visit(project.tasks)
+  return paths
 }
 
 /** Whether `path` is one of `task`'s subtasks, at any depth. */

@@ -1234,7 +1234,7 @@ export const ja = {
       create: "ゴールを作る",
       addChild: "「{name}」の下にゴールを作る",
       dragHandle: "ドラッグで並べかえ。ゴールの上に落とすと、その下に入る",
-      dragProject: "ドラッグで並べかえ",
+      dragProject: "ドラッグで並べかえ。ゴールの上に落とすと、そのゴールへ移る",
       dragTask: "ドラッグで並べかえ。タスクの上に落とすと、そのサブタスクになる",
       moveFailed: "ゴールを動かせませんでした。",
       reorderFailed: "動かせませんでした。",
