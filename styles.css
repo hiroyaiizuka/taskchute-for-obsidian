@@ -9852,8 +9852,22 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 /* LEV-419: a project's AI instructions — the card control and the dialog. */
-.project-board-card__title {
+/* The name, with the goal it sits under small above it. */
+.project-board-card__text {
+  display: flex;
   flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.project-board-card__goal {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.project-board-card__title {
   min-width: 0;
   white-space: normal;
   overflow-wrap: anywhere;
