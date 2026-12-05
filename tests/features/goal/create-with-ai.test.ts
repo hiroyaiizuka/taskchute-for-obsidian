@@ -7,7 +7,6 @@ import { TFile, type App } from 'obsidian'
 import { AI_PROPOSAL_LIMITS, parseAiProposal, type AiProposal } from '@/features/goal/proposal/AiProposal'
 import { applyAiProposal, replaceSection } from '@/features/goal/proposal/AiProposalApplier'
 import { receiveProposal } from '@/features/goal/proposal/receiveProposal'
-import { confirmAiProposal } from '@/features/goal/proposal/AiProposalModal'
 import { goalCreatePrompt, projectBrainstormPrompt } from '@/features/goal/goalSession'
 import { aiTemplateFile } from '@/features/goal/createWithAi'
 import { GoalFormModal } from '@/features/goal/ui/GoalFormModal'
@@ -97,7 +96,7 @@ describe('applyAiProposal: update', () => {
     } as unknown as App
     return { app, target, text: () => notes.get(target) }
   }
-  const deps = (app: App, saveInstructions?: (project: TFile, text: string) => Promise<unknown>) => ({
+  const deps = (app: App, saveInstructions?: (project: TFile, text: string) => Promise<TFile | null | void>) => ({
     app,
     createTask: jest.fn(),
     goalFolder: 'Goals',
@@ -149,39 +148,13 @@ describe('applyAiProposal: update', () => {
     const v = vault('')
     const notify = jest.fn()
     const result = await receiveProposal(
-      { app: v.app, createTask: jest.fn(), goalFolder: 'Goals', headings, confirm: async (p) => p, notify },
+      { app: v.app, createTask: jest.fn(), goalFolder: 'Goals', headings, notify },
       JSON.stringify({ version: 1, target: { kind: 'project', name: '講座の準備' }, tasks: [], update: { content: '本文' } }),
       v.target,
       'project',
     )
     expect(result?.updated).toBe(1)
     expect(notify).toHaveBeenCalledWith(expect.stringMatching(/1/))
-  })
-})
-
-describe('confirmAiProposal: update', () => {
-  afterEach(() => {
-    document.body.innerHTML = ''
-  })
-
-  test('shows what would be written in full, and leaves out what is unticked', async () => {
-    const pending = confirmAiProposal({} as App, {
-      version: 1,
-      target: { kind: 'project', name: '講座の準備' },
-      tasks: [],
-      goals: [],
-      log: [],
-      update: { content: '## 概要\n\n初心者向け', instructions: '丁寧に' },
-    })
-    const root = document.querySelector('.taskchute-ai-proposal-modal') as HTMLElement
-    const texts = Array.from(root.querySelectorAll('.taskchute-ai-proposal__text')).map((el) => el.textContent)
-    expect(texts).toEqual(['## 概要\n\n初心者向け', '丁寧に'])
-    const boxes = root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
-    boxes[1].checked = false
-    boxes[1].dispatchEvent(new Event('change'))
-    root.querySelector<HTMLButtonElement>('button.create')!.click()
-    await expect(pending).resolves.toMatchObject({ update: { content: '## 概要\n\n初心者向け' } })
-    await expect(pending).resolves.not.toHaveProperty('update.instructions')
   })
 })
 
@@ -204,8 +177,8 @@ describe('prompts for things made with AI', () => {
     expect(prompt).toContain('`update.content`')
     expect(prompt).toContain('write it to /v/.taskchute/inbox/p.json as JSON')
     expect(prompt).toContain('The proposal file is the only file you write.')
-    // No confirm screen for a note made just now: the AI is told it is written at once.
-    expect(prompt).toContain('TaskChute writes it into the notes at once and opens them.')
+    // No confirm screen: the AI is told it is written at once.
+    expect(prompt).toContain('TaskChute writes it at once')
     expect(prompt).not.toContain('shows it to me')
     expect(json(prompt)).toMatchObject({ target: { kind: 'project' }, update: { content: '…', instructions: '…' } })
   })
@@ -220,14 +193,14 @@ describe('prompts for things made with AI', () => {
     expect(prompt).not.toContain('I have just made')
     expect(prompt).not.toContain('template')
     expect(prompt).toContain('  - 台本を書く')
-    expect(prompt).toContain('TaskChute then shows it to me and writes the notes.')
+    expect(prompt).toContain('TaskChute writes it at once')
   })
 
   test('a new goal is brainstormed into its purpose and success line', () => {
     const prompt = goalCreatePrompt({ goalName: '講座を出す', goalNotePath: '/v/Goals/講座を出す.md', proposalPath: '/v/p.json' })
     expect(prompt).toContain('Brainstorm the new TaskChute goal "講座を出す" with me.')
     expect(prompt).toContain('`update.purpose`')
-    expect(prompt).toContain('TaskChute writes it into the notes at once and opens them.')
+    expect(prompt).toContain('TaskChute writes it at once')
     expect(json(prompt)).toMatchObject({ target: { kind: 'goal', name: '講座を出す' }, update: { purpose: '…', successLine: '…' } })
   })
 })

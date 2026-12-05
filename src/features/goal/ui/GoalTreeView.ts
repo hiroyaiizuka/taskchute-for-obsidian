@@ -30,7 +30,6 @@ import {
   startProjectSession,
   type GoalSessionMode,
 } from '../goalSession'
-import { goalTemplateHeadings } from '../registerGoalCommands'
 import { prepareTaskForAiStart, type TaskAiStartTarget } from '../taskAiStart'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
 import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
@@ -184,7 +183,7 @@ export class GoalTreeView extends ItemView {
   private runGoalSession(path: string, mode: GoalSessionMode): void {
     const file = this.app.vault.getAbstractFileByPath(path)
     if (!(file instanceof TFile)) return
-    void startGoalSession(this.plugin, file, goalTemplateHeadings(), mode)
+    void startGoalSession(this.plugin, file, mode)
   }
 
   /** A goal's, a project's or a task's "AI ▾": "Advance with AI" above "Brainstorm with AI". */

@@ -1210,21 +1210,6 @@ export const ja = {
     },
     // AI が出した案（作るタスクの一覧）を確かめて、ノートにする画面。
     proposal: {
-      title: "AI の案：{name}",
-      intro: "作るものを選んでください。日付は直せます。",
-      tasks: "タスク",
-      goals: "子ゴール",
-      log: "ゴールのノートに書く記録",
-      update: "ノートに書くこと",
-      fields: {
-        content: "ノートの本文",
-        instructions: "AI への指示",
-        purpose: "目的",
-        successLine: "達成ライン",
-      },
-      create: "作る",
-      cancel: "やめる",
-      noDate: "今日",
       done: "{count} 件を反映しました。",
       partly: "{count} 件を反映しました。反映できなかったもの：{names}",
       invalid: "AI の案の形が正しくないので作りませんでした：{errors}",

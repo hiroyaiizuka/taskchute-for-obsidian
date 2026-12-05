@@ -10,15 +10,16 @@ export interface ReceiveProposalDeps {
   goalFolder: string
   headings: AiProposalApplierDeps['headings']
   saveInstructions?: AiProposalApplierDeps['saveInstructions']
-  /** Shows the proposal to the person; resolves with what they kept, or null. */
-  confirm: (proposal: AiProposal) => Promise<AiProposal | null>
+  /** What of the proposal to write (proposalRevisions().keepNew: what an earlier one did not make). */
+  keep?: (proposal: AiProposal) => AiProposal
   notify?: (message: string) => void
 }
 
 /**
  * What happens when a session's proposal file arrives: check it, check that
- * it is for the note the session was about, let the person choose, then make
- * the notes. Returns what was made, or null when nothing was.
+ * it is for the note the session was about, then make the notes (the person
+ * said OK in the terminal before the AI wrote it). Returns what was made, or
+ * null when nothing was.
  */
 export async function receiveProposal(
   deps: ReceiveProposalDeps,
@@ -45,9 +46,9 @@ export async function receiveProposal(
     )
     return null
   }
-  const kept = await deps.confirm(proposal)
-  const updates = Object.keys(kept?.update ?? {}).length
-  if (!kept || kept.tasks.length + kept.goals.length + kept.log.length + updates === 0) return null
+  const kept = deps.keep ? deps.keep(proposal) : proposal
+  const updates = Object.keys(kept.update ?? {}).length
+  if (kept.tasks.length + kept.goals.length + kept.log.length + updates === 0) return null
 
   const result = await applyAiProposal(
     {

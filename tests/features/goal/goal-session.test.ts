@@ -7,9 +7,7 @@ describe('goal sessions (LEV-433, plan C)', () => {
   const input = {
     goalName: '講座を出す',
     goalNotePath: '/v/Goals/講座を出す.md',
-    goalsFolderPath: '/v/Goals',
-    taskFolderPath: '/v/TaskChute/Tasks',
-    headings: { purpose: 'Purpose', successLine: 'Success line' },
+    proposalPath: '/v/.taskchute/inbox/proposal-1.json',
   }
 
   test('runs in manual mode, so every write waits for an OK', () => {
@@ -21,10 +19,10 @@ describe('goal sessions (LEV-433, plan C)', () => {
     expect(prompt).toContain('Move the TaskChute goal "講座を出す" forward.')
     expect(prompt).toContain('Note: /v/Goals/講座を出す.md')
     expect(prompt).toContain('decide what to do next')
-    expect(prompt).toContain('split it into child goals')
-    expect(prompt).toContain('TaskChute tasks linked to this goal. Ask me when to do them.')
-    expect(prompt).toContain('with the date')
-    expect(prompt).toContain('ask me whether to mark the goal done')
+    expect(prompt).toContain('split it into child goals and put them in `goals`')
+    expect(prompt).toContain('in `tasks`. Ask me which day to do each')
+    expect(prompt).toContain('in `log`, with the date')
+    expect(prompt).toContain('so I can mark the goal done')
   })
 
   test('"brainstorm" asks one at a time, proposes child goals, then one thing to do first today', () => {
@@ -36,17 +34,24 @@ describe('goal sessions (LEV-433, plan C)', () => {
     expect(prompt).toContain('the one thing to do first today')
   })
 
-  test('both keep other goals and files safe, ask in the terminal, and say how to write goals and tasks', () => {
+  // Like every other session (12/5): the AI hands back a proposal and TaskChute writes the notes.
+  test('both hand back a proposal file instead of writing notes, and ask in the terminal', () => {
     for (const build of [advancePrompt, brainstormPrompt]) {
       const prompt = build(input)
-      expect(prompt).toContain('Do not rewrite the notes of other goals. Do not delete notes or files.')
+      expect(prompt).toContain('write it to /v/.taskchute/inbox/proposal-1.json as JSON')
+      expect(prompt).toContain('new tasks and child goals appear in the goal tree, and a note whose text it writes opens in a tab')
+      expect(prompt).toContain('The proposal file is the only file you write.')
+      expect(prompt).toContain('`update.purpose`')
       expect(prompt).toContain('here in this terminal')
-      expect(prompt).toContain('one note in /v/Goals')
-      expect(prompt).toContain('`parent_goal: "[[講座を出す]]"`')
-      expect(prompt).toContain('"## Purpose" and "## Success line"')
-      expect(prompt).toContain('one note in /v/TaskChute/Tasks')
-      expect(prompt).toContain('`goal: "[[講座を出す]]"`')
-      expect(prompt).toContain('target_date')
+      expect(prompt).not.toContain('target_date')
+      expect(prompt).not.toContain('shows it to me')
+      const json = /```json\n([\s\S]*?)\n```/.exec(prompt)?.[1] ?? '{}'
+      expect(JSON.parse(json)).toMatchObject({
+        target: { kind: 'goal', name: '講座を出す' },
+        update: { purpose: '…', successLine: '…' },
+        goals: [{ name: '…' }],
+        log: [{ date: 'YYYY-MM-DD' }],
+      })
     }
   })
 

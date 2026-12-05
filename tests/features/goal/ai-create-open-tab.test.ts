@@ -16,7 +16,7 @@ function proposal(parts: Partial<AiProposal>): AiProposal {
 }
 
 describe('proposalRevisions', () => {
-  const written = { created: [], failed: [], logged: 0, updated: 0 }
+  const written = { created: [], failed: [], logged: 0, updated: 0, written: [] }
 
   test('keeps the first proposal whole', () => {
     const { keepNew } = proposalRevisions()
