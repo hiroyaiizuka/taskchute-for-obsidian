@@ -196,7 +196,7 @@ describe('applyAiProposal', () => {
 
     const result = await applyAiProposal(d, proposal, project)
 
-    expect(result.failed).toEqual([{ name: 'a', reason: 'disk full' }])
+    expect(result.failed).toEqual([{ kind: 'task', name: 'a', reason: 'disk full' }])
     expect(result.created.map((f) => f.basename)).toEqual(['b'])
   })
 })

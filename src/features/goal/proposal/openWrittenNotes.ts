@@ -72,9 +72,12 @@ export function proposalRevisions(): {
       log: proposal.log.filter((line) => !written.has(logKey(line))),
     }),
     remember: (kept, result) => {
-      const failed = new Set(result.failed.map((item) => item.name))
-      for (const task of kept.tasks) if (!failed.has(task.name)) written.add(taskKey(task))
-      for (const goal of kept.goals) if (!failed.has(goal.name)) written.add(goalKey(goal))
+      const failed = (kind: 'task' | 'goal') =>
+        new Set(result.failed.filter((item) => item.kind === kind).map((item) => item.name))
+      const failedTasks = failed('task')
+      const failedGoals = failed('goal')
+      for (const task of kept.tasks) if (!failedTasks.has(task.name)) written.add(taskKey(task))
+      for (const goal of kept.goals) if (!failedGoals.has(goal.name)) written.add(goalKey(goal))
       if (result.logged > 0) for (const line of kept.log) written.add(logKey(line))
     },
   }
