@@ -1214,21 +1214,6 @@ export const en = {
     },
     // The screen that checks the AI's proposal (the tasks to make) and makes the notes.
     proposal: {
-      title: "AI proposal - {name}",
-      intro: "Choose what to make. You can change the dates.",
-      tasks: "Tasks",
-      goals: "Child goals",
-      log: "Log for the goal note",
-      update: "Write into the note",
-      fields: {
-        content: "Note body",
-        instructions: "AI instructions",
-        purpose: "Purpose",
-        successLine: "Success line",
-      },
-      create: "Create",
-      cancel: "Cancel",
-      noDate: "Today",
       done: "Applied {count}.",
       partly: "Applied {count}. Could not apply: {names}",
       invalid: "The AI's proposal was not in the right shape, so nothing was made: {errors}",

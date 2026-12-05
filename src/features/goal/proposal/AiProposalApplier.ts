@@ -19,7 +19,7 @@ export interface AiProposalApplierDeps {
   /** Today as YYYY-MM-DD, for a task the AI gave no date. */
   today: () => string
   /** Saves a project's AI instructions (ProjectInstructionsStore.save), for `update.instructions`. */
-  saveInstructions?: (project: TFile, text: string) => Promise<unknown>
+  saveInstructions?: (project: TFile, text: string) => Promise<TFile | null | void>
 }
 
 export interface AiProposalApplyResult {
@@ -30,6 +30,8 @@ export interface AiProposalApplyResult {
   logged: number
   /** Parts of the target written from `update`. */
   updated: number
+  /** Notes whose text was written (the target, its AGENTS.md), each once: the ones to show in a tab. */
+  written: TFile[]
 }
 
 /** Section text cannot end its section: a line that would read as a heading (ATX or setext) is escaped. */
@@ -100,8 +102,7 @@ export function logLines(log: AiProposal['log']): string {
  * instructions store, or a goal's sections. The plugin writes every note, so
  * their shape is TaskChute's own, not the AI's copy of it.
  *
- * Pass only what the person kept on the confirm screen. One failed item does
- * not stop the others.
+ * One failed item does not stop the others.
  */
 export async function applyAiProposal(
   deps: AiProposalApplierDeps,
@@ -109,11 +110,14 @@ export async function applyAiProposal(
   target: TFile,
 ): Promise<AiProposalApplyResult> {
   const { app } = deps
-  const result: AiProposalApplyResult = { created: [], failed: [], logged: 0, updated: 0 }
+  const result: AiProposalApplyResult = { created: [], failed: [], logged: 0, updated: 0, written: [] }
+  const wrote = (file: TFile | null | void) => {
+    if (file && !result.written.includes(file)) result.written.push(file)
+  }
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
-  const write = async (count: number, work: () => Promise<unknown>) => {
+  const write = async (count: number, work: () => Promise<TFile | null | void>) => {
     try {
-      await work()
+      wrote(await work())
       result.updated += count
     } catch (error) {
       result.failed.push({ name: target.basename, reason: reason(error) })
@@ -123,24 +127,30 @@ export async function applyAiProposal(
   const update = proposal.update ?? {}
   if (proposal.target.kind === 'project') {
     const { content, instructions } = update
-    if (content) await write(1, () => app.vault.process(target, (note) => replaceBody(note, content)))
+    if (content) {
+      await write(1, async () => {
+        await app.vault.process(target, (note) => replaceBody(note, content))
+        return target
+      })
+    }
     if (instructions) {
       const save = deps.saveInstructions
       await write(1, async () => {
         if (!save) throw new Error('No place to save the AI instructions')
-        await save(target, instructions)
+        return save(target, instructions)
       })
     }
   } else if (update.purpose || update.successLine) {
     const { purpose, successLine } = update
-    await write([purpose, successLine].filter(Boolean).length, () =>
-      app.vault.process(target, (note) => {
+    await write([purpose, successLine].filter(Boolean).length, async () => {
+      await app.vault.process(target, (note) => {
         let next = note
         if (purpose) next = replaceSection(next, PURPOSE_HEADINGS, deps.headings.purpose, purpose)
         if (successLine) next = replaceSection(next, SUCCESS_LINE_HEADINGS, deps.headings.successLine, successLine)
         return next
-      }),
-    )
+      })
+      return target
+    })
   }
 
   for (const task of proposal.tasks) {
@@ -183,6 +193,7 @@ export async function applyAiProposal(
       const lines = logLines(proposal.log)
       await app.vault.process(target, (content) => `${content.replace(/\n*$/, '\n')}\n${lines}\n`)
       result.logged = proposal.log.length
+      wrote(target)
     } catch (error) {
       result.failed.push({ name: target.basename, reason: reason(error) })
     }

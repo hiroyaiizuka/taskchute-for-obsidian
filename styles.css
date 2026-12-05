@@ -10605,39 +10605,3 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 .is-phone .ai-task-link-row__label {
   display: none;
 }
-
-
-/* The AI proposal check (goal tree → project "Advance with AI"). */
-.taskchute-ai-proposal__list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--size-4-2);
-  margin-bottom: var(--size-4-4);
-}
-
-.taskchute-ai-proposal__row {
-  display: flex;
-  align-items: center;
-  gap: var(--size-4-2);
-}
-
-.taskchute-ai-proposal__name {
-  flex: 1;
-  min-width: 0;
-}
-
-.taskchute-ai-proposal__date {
-  flex: none;
-}
-
-/* What would be written into the note, in full and as written. */
-.taskchute-ai-proposal__text {
-  max-height: 12em;
-  overflow-y: auto;
-  padding: var(--size-4-2);
-  border-radius: var(--radius-s);
-  background: var(--background-secondary);
-  white-space: pre-wrap;
-  font-size: var(--font-ui-small);
-  user-select: text;
-}

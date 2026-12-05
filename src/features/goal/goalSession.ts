@@ -6,8 +6,7 @@ import { ProUpgradeModal, proUpgradeTitle } from '@/features/license/ui/ProUpgra
 import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
 import { revealView } from '@/utils/showLeaf'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
-import { GOAL_DUE_KEY, GOAL_PARENT_KEY, GOAL_STATUS_KEY, getGoalFolderPath } from './GoalConfig'
-import { GOAL_LINK_KEY } from './EffectiveGoal'
+import { getGoalFolderPath } from './GoalConfig'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS, collectGoalChain, extractSection } from './GoalPath'
 import { GoalRepository } from './GoalRepository'
 import { fillPrompt, goalSessionPrompts } from './goalSessionPrompts'
@@ -15,25 +14,24 @@ import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instru
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { goalTemplateHeadings } from './registerGoalCommands'
 import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type AiProposalUpdate } from './proposal/AiProposal'
-import { confirmAiProposal } from './proposal/AiProposalModal'
 import { openWrittenNotes, proposalRevisions } from './proposal/openWrittenNotes'
 import { ensureProposalInbox, newProposalPath, watchProposal } from './proposal/ProposalInbox'
 import { receiveProposal } from './proposal/receiveProposal'
 
 /**
- * Goal sessions: a Claude Code session about one goal,
- * opened in the terminal under the goal tree. It is not an AI task: no task
- * note, no timer, nothing in the task list. Each goal row's "AI ▾" has two:
- * "Advance" (move it forward: split it, put down tasks, write what was found
- * out into the note) and "Brainstorm" (talk it through, propose child goals,
- * then one thing to do first today). Both get the goal path first, like an
- * AI task does.
+ * Goal sessions: a Claude Code session about one goal or project, opened in
+ * the terminal under the goal tree. It is not an AI task: no task note, no
+ * timer, nothing in the task list. Each goal and project row's "AI ▾" has
+ * two: "Advance" (move it forward) and "Brainstorm" (talk it through); a goal
+ * or project made with AI starts with a brainstorm too. Each gets the goal
+ * path first, like an AI task does.
  *
- * The session runs in manual mode (GOAL_SESSION_ARGS), so every write is shown
- * in the terminal and waits for the person's OK.
- *
- * Project sessions, and the session a goal made with AI starts with, write no
- * note: the AI hands back a proposal file that the plugin shows, then writes.
+ * No session writes a note. The AI hands back a proposal file once the person
+ * says OK in the terminal, and the plugin writes it at once: new tasks and
+ * child goals appear in the goal tree, and a note whose text was written (the
+ * goal or project note, its AGENTS.md) opens in a tab beside it. The session
+ * runs in manual mode (GOAL_SESSION_ARGS), so even the proposal file waits
+ * for the person's OK.
  */
 
 type GoalSessionPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
@@ -98,28 +96,10 @@ export interface GoalPromptInput {
   goalName: string
   /** The goal note as the AI should open it (absolute when known). */
   goalNotePath: string
-  /** The goals folder, where child goal notes go (absolute when known). */
-  goalsFolderPath: string
-  /** The task folder, where new TaskChute tasks go (absolute when known). */
-  taskFolderPath: string
-  headings: { purpose: string; successLine: string }
   /** The goal path block (top-level goal down to this one), put first when given. */
   goalPath?: string | null
-}
-
-function goalVars(input: GoalPromptInput): Record<string, string> {
-  return {
-    name: input.goalName,
-    path: input.goalNotePath,
-    folder: input.goalsFolderPath,
-    taskFolder: input.taskFolderPath,
-    purpose: input.headings.purpose,
-    successLine: input.headings.successLine,
-    parentKey: GOAL_PARENT_KEY,
-    statusKey: GOAL_STATUS_KEY,
-    due: GOAL_DUE_KEY,
-    linkKey: GOAL_LINK_KEY,
-  }
+  /** The file the AI writes its proposal to (absolute when known). */
+  proposalPath: string
 }
 
 /**
@@ -136,7 +116,7 @@ function goalPrompt(input: GoalPromptInput, mode: GoalSessionMode): string {
   const prompts = goalSessionPrompts()
   const { session } = prompts
   const own = prompts[mode]
-  const v = goalVars(input)
+  const v = { name: input.goalName, path: input.goalNotePath, proposalPath: input.proposalPath }
   const steps =
     mode === 'advance'
       ? [prompts.advance.split, prompts.advance.tasks, prompts.advance.log, prompts.advance.done]
@@ -147,16 +127,16 @@ function goalPrompt(input: GoalPromptInput, mode: GoalSessionMode): string {
     '',
     fillPrompt(session.readGoal, { then: own.readThen }),
     ...steps,
-    session.keepGoals,
+    session.goalUpdate,
+    fillPrompt(session.proposal, v),
+    session.keepFiles,
     session.ask,
     '',
-    session.formatTitle,
-    fillPrompt(session.formatGoal, v),
-    fillPrompt(session.formatTask, v),
+    ...proposalForm(proposalExample('goal', input.goalName, { purpose: '…', successLine: '…' })),
   ])
 }
 
-/** "Advance": decide the next step, split it, put down tasks, log with the date. */
+/** "Advance": decide the next step, split it into child goals and tasks, log with the date. */
 export function advancePrompt(input: GoalPromptInput): string {
   return goalPrompt(input, 'advance')
 }
@@ -221,27 +201,29 @@ export async function goalPathBlockFor(
 export async function startGoalSession(
   plugin: GoalSessionPlugin,
   goal: TFile,
-  headings: { purpose: string; successLine: string },
   mode: GoalSessionMode = 'brainstorm',
 ): Promise<string | null> {
   const manager = readySessionStarter(plugin)
   if (!manager) return null
   const app = plugin.app
   const base = vaultBasePath(app)
-  const folder = getGoalFolderPath(plugin.settings) ?? goal.parent?.path ?? ''
-  const name =
-    mode === 'advance'
-      ? t('goals.advance.sessionName', 'Advance goal - {name}', { name: goal.basename })
-      : t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goal.basename })
-  const promptInput: GoalPromptInput = {
-    goalName: goal.basename,
-    goalNotePath: absolute(base, goal.path),
-    goalsFolderPath: absolute(base, folder),
-    taskFolderPath: absolute(base, plugin.pathManager.getTaskFolderPath()),
-    headings,
-    goalPath: await goalPathBlockFor(app, goal, getGoalFolderPath(plugin.settings), base),
-  }
-  return runInGoalTree(plugin, manager, name, mode === 'advance' ? advancePrompt(promptInput) : brainstormPrompt(promptInput))
+  return startProposalSession(plugin, manager, goal, 'goal', async (proposalPath) => {
+    const input: GoalPromptInput = {
+      goalName: goal.basename,
+      goalNotePath: absolute(base, goal.path),
+      goalPath: await goalPathBlockFor(app, goal, getGoalFolderPath(plugin.settings), base),
+      proposalPath: absolute(base, proposalPath),
+    }
+    return mode === 'advance'
+      ? {
+          name: t('goals.advance.sessionName', 'Advance goal - {name}', { name: goal.basename }),
+          prompt: advancePrompt(input),
+        }
+      : {
+          name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goal.basename }),
+          prompt: brainstormPrompt(input),
+        }
+  })
 }
 
 /** Checks Pro and AI, then returns the manager that starts sessions (or null, with the person told why). */
@@ -298,7 +280,12 @@ function proposalExample(kind: AiProposalTargetKind, name: string, update?: AiPr
       target: { kind, name },
       ...(update ? { update } : {}),
       tasks: [{ name: '…', date: 'YYYY-MM-DD', memo: null }],
-      ...(kind === 'goal' ? { goals: [{ name: '…', due: 'YYYY-MM-DD', purpose: '…', successLine: '…' }] } : {}),
+      ...(kind === 'goal'
+        ? {
+            goals: [{ name: '…', due: 'YYYY-MM-DD', purpose: '…', successLine: '…' }],
+            log: [{ date: 'YYYY-MM-DD', text: '…' }],
+          }
+        : {}),
     },
     null,
     2,
@@ -380,7 +367,7 @@ export function projectBrainstormPrompt(input: ProjectBrainstormPromptInput): st
     b.questions,
     b.content,
     b.tasks,
-    fillPrompt(input.creating ? session.proposalCreating : session.proposal, v),
+    fillPrompt(session.proposal, v),
     session.keepFiles,
     session.ask,
     ...existingTaskLines(input.existingTasks),
@@ -415,7 +402,7 @@ export function goalCreatePrompt(input: GoalCreatePromptInput): string {
     c.read,
     c.questions,
     c.write,
-    fillPrompt(session.proposalCreating, v),
+    fillPrompt(session.proposal, v),
     session.keepFiles,
     session.ask,
     '',
@@ -425,8 +412,7 @@ export function goalCreatePrompt(input: GoalCreatePromptInput): string {
 
 /**
  * Starts "Advance" or "Brainstorm" on a project and shows it in the goal
- * tree's terminal; the proposal the AI hands back is shown, then written
- * (for a project made just now, written at once and opened in a tab).
+ * tree's terminal; the proposal the AI hands back is written at once.
  * Returns the run id, or null when it could not start (the person is told why).
  */
 export async function startProjectSession(
@@ -447,11 +433,8 @@ export async function startProjectSession(
   if (!manager) return null
   const app = plugin.app
   const base = vaultBasePath(app)
-  const instructionsNote = (): TFile | null =>
-    options.instructionsNote ?? new ProjectInstructionsStore(app).findNote(project)
-  const creating = options.creating ? { alsoOpen: instructionsNote } : undefined
-  return startProposalSession(plugin, manager, project, 'project', creating, async (proposalPath) => {
-    const note = instructionsNote()
+  return startProposalSession(plugin, manager, project, 'project', async (proposalPath) => {
+    const note = options.instructionsNote ?? new ProjectInstructionsStore(app).findNote(project)
     const input: ProjectBrainstormPromptInput = {
       projectName: project.basename,
       projectNotePath: absolute(base, project.path),
@@ -485,7 +468,7 @@ export async function startGoalCreateSession(
   if (!manager) return null
   const app = plugin.app
   const base = vaultBasePath(app)
-  return startProposalSession(plugin, manager, goal, 'goal', {}, async (proposalPath) => ({
+  return startProposalSession(plugin, manager, goal, 'goal', async (proposalPath) => ({
     name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goal.basename }),
     prompt: goalCreatePrompt({
       goalName: goal.basename,
@@ -498,17 +481,16 @@ export async function startGoalCreateSession(
 }
 
 /**
- * Runs a session that hands back a proposal file for `target`, and shows
- * each proposal it writes to the person before anything is written. For a
- * note made just now (`creating`), there is nothing of theirs to protect:
- * the proposal is written at once and the notes open in tabs instead.
+ * Runs a session that hands back a proposal file for `target`, and writes
+ * each proposal it hands back at once (the person said OK in the terminal):
+ * new tasks and child goals show in the goal tree, and the notes whose text
+ * was written open in tabs beside it.
  */
 async function startProposalSession(
   plugin: GoalSessionPlugin,
   manager: SessionStarter,
   target: TFile,
   kind: AiProposalTargetKind,
-  creating: { alsoOpen?: () => TFile | null } | undefined,
   build: (proposalPath: string) => Promise<{ name: string; prompt: string }>,
 ): Promise<string | null> {
   const app = plugin.app
@@ -525,8 +507,8 @@ async function startProposalSession(
   if (!runId) return null
 
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
-  const revisions = creating ? proposalRevisions() : null
-  // One proposal at a time: a revised one waits until the last one is written (or its screen closes).
+  const revisions = proposalRevisions()
+  // One proposal at a time: a revised one waits until the last one is written.
   let queue: Promise<unknown> = Promise.resolve()
   watchProposal({
     adapter: app.vault.adapter,
@@ -543,20 +525,18 @@ async function startProposalSession(
             goalFolder: getGoalFolderPath(plugin.settings) ?? '',
             headings: goalTemplateHeadings(),
             saveInstructions: (project, instructions) => store.save(project, instructions),
-            confirm: revisions
-              ? (proposal) => Promise.resolve((pending.kept = revisions.keepNew(proposal)))
-              : (proposal) => confirmAiProposal(app, proposal),
+            keep: (proposal) => (pending.kept = revisions.keepNew(proposal)),
           },
           text,
           target,
           kind,
         )
           .then(async (result) => {
-            if (!result || !creating || !revisions || !pending.kept) return
+            if (!result || !pending.kept) return
             revisions.remember(pending.kept, result)
-            const also = creating.alsoOpen?.()
+            if (result.written.length === 0) return
             const goalTree = app.workspace.getLeavesOfType(VIEW_TYPE_GOAL_TREE)[0] ?? null
-            await openWrittenNotes(app.workspace, also ? [target, also] : [target], goalTree)
+            await openWrittenNotes(app.workspace, result.written, goalTree)
           })
           .catch((error) => console.error('[Goals] Could not make the proposed notes', error)),
       )
