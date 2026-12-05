@@ -2,7 +2,6 @@ import { TFile, type App } from 'obsidian'
 import { newProposalPath, watchProposal, PROPOSAL_INBOX_FOLDER } from '@/features/goal/proposal/ProposalInbox'
 import { receiveProposal } from '@/features/goal/proposal/receiveProposal'
 import type { AiProposal } from '@/features/goal/proposal/AiProposal'
-import { confirmAiProposal } from '@/features/goal/proposal/AiProposalModal'
 
 function fakeAdapter() {
   const files = new Map<string, string>()
@@ -68,7 +67,7 @@ describe('receiveProposal', () => {
   const proposal = (overrides: Partial<AiProposal> = {}) =>
     JSON.stringify({ version: 1, target: { kind: 'project', name: '告知と集客' }, tasks: [{ name: 'LP を作る', date: '2026-12-05' }], ...overrides })
 
-  function deps(confirm: (p: AiProposal) => Promise<AiProposal | null>) {
+  function deps(keep: (p: AiProposal) => AiProposal = (p) => p) {
     const created = Object.assign(new TFile(), { path: 'Tasks/LP を作る.md', basename: 'LP を作る' })
     return {
       app: {
@@ -79,74 +78,44 @@ describe('receiveProposal', () => {
       createTask: jest.fn(async () => created),
       goalFolder: 'Goals',
       headings: { purpose: '目的', successLine: '達成ライン', notes: 'メモ' },
-      confirm: jest.fn(confirm),
+      keep: jest.fn(keep),
       notify: jest.fn(),
     }
   }
 
-  test('makes the notes the person kept', async () => {
-    const d = deps(async (p) => p)
+  // No confirm screen (12/5): the person said OK in the terminal before the AI wrote it.
+  test('makes the notes the proposal asks for at once', async () => {
+    const d = deps()
     const result = await receiveProposal(d, proposal(), project, 'project')
     expect(d.createTask).toHaveBeenCalledWith('LP を作る', '2026-12-05')
     expect(result?.created).toHaveLength(1)
     expect(d.notify).toHaveBeenCalledWith(expect.stringMatching(/1/))
   })
 
-  test('makes nothing when the person cancels', async () => {
-    const d = deps(async () => null)
+  test('makes nothing when nothing is left to make (a revision with nothing new)', async () => {
+    const d = deps((p) => ({ ...p, tasks: [] }))
     expect(await receiveProposal(d, proposal(), project, 'project')).toBeNull()
     expect(d.createTask).not.toHaveBeenCalled()
   })
 
+  test('says which notes had their text written, so they open in tabs', async () => {
+    const d = deps()
+    const result = await receiveProposal(d, proposal({ update: { content: '本文' } }), project, 'project')
+    expect(result?.written).toEqual([project])
+    const tasksOnly = await receiveProposal(deps(), proposal(), project, 'project')
+    expect(tasksOnly?.written).toEqual([])
+  })
+
   test('refuses a broken proposal without asking', async () => {
-    const d = deps(async (p) => p)
+    const d = deps()
     expect(await receiveProposal(d, '{"version":1', project, 'project')).toBeNull()
-    expect(d.confirm).not.toHaveBeenCalled()
+    expect(d.keep).not.toHaveBeenCalled()
     expect(d.notify).toHaveBeenCalledTimes(1)
   })
 
   test('refuses a proposal for another project', async () => {
-    const d = deps(async (p) => p)
+    const d = deps()
     expect(await receiveProposal(d, proposal({ target: { kind: 'project', name: '別の案件' } }), project, 'project')).toBeNull()
-    expect(d.confirm).not.toHaveBeenCalled()
-  })
-})
-
-describe('confirmAiProposal', () => {
-  const proposal: AiProposal = {
-    version: 1,
-    target: { kind: 'project', name: '告知と集客' },
-    tasks: [
-      { name: 'LP を作る', date: '2026-12-05', memo: null },
-      { name: '告知文を書く', date: null, memo: null },
-    ],
-    goals: [],
-    log: [],
-  }
-  const modalRoot = () => document.querySelector('.taskchute-ai-proposal-modal') as HTMLElement
-
-  afterEach(() => {
-    document.body.innerHTML = ''
-  })
-
-  test('returns only the items left checked, with the dates as changed', async () => {
-    const pending = confirmAiProposal({} as App, proposal)
-    const root = modalRoot()
-    const boxes = root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
-    const dates = root.querySelectorAll<HTMLInputElement>('input[type="date"]')
-    expect(boxes).toHaveLength(2)
-    boxes[1].checked = false
-    boxes[1].dispatchEvent(new Event('change'))
-    dates[0].value = '2026-12-06'
-    dates[0].dispatchEvent(new Event('change'))
-    root.querySelector<HTMLButtonElement>('button.create')!.click()
-
-    await expect(pending).resolves.toMatchObject({ tasks: [{ name: 'LP を作る', date: '2026-12-06' }] })
-  })
-
-  test('cancel makes nothing', async () => {
-    const pending = confirmAiProposal({} as App, proposal)
-    modalRoot().querySelector<HTMLButtonElement>('button.cancel')!.click()
-    await expect(pending).resolves.toBeNull()
+    expect(d.keep).not.toHaveBeenCalled()
   })
 })

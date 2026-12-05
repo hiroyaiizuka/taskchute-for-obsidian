@@ -164,16 +164,16 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
   await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
   await expectSessionInGoalTree(page, vaultDir)
 
-  // Manual mode (every write asks); the prompt is plan C's, with how to write goals and tasks.
+  // Manual mode (every write asks); the AI hands back a proposal file, like every other session.
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
   const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
   expect(argv.slice(0, 2)).toEqual(["--permission-mode", "manual"])
   const prompt = argv[argv.length - 1]
   expect(prompt).toContain(`Brainstorm the TaskChute goal "${GOAL}" with me.`)
   expect(prompt).toContain(`Note: ${path.join(vaultDir, GOAL_PATH)}`)
-  expect(prompt).toContain(`one note in ${path.join(vaultDir, GOALS)}`)
+  expect(prompt).toContain(`write it to ${path.join(vaultDir, ".taskchute", "inbox")}`)
   expect(prompt).toContain("the one thing to do first today")
-  expect(prompt).toContain("Do not rewrite the notes of other goals. Do not delete notes or files.")
+  expect(prompt).toContain("The proposal file is the only file you write.")
 })
 
 test("every goal's AI ▾ has \"Advance with AI\" above \"Brainstorm with AI\", not right-click: advancing starts a session with the goal path", async ({ obsidian }, testInfo) => {
@@ -207,8 +207,8 @@ test("every goal's AI ▾ has \"Advance with AI\" above \"Brainstorm with AI\", 
   expect(prompt).toMatch(/^# Goal path[\s\S]*## 1\. Grow the business[\s\S]*10 sales a month[\s\S]*## 2\. Launch the course[\s\S]*30 sign-ups/)
   expect(prompt).toContain(`Move the TaskChute goal "${GOAL}" forward.`)
   expect(prompt).toContain(`Note: ${path.join(vaultDir, GOAL_PATH)}`)
-  expect(prompt).toContain("TaskChute tasks linked to this goal")
-  expect(prompt).toContain(`one note in ${path.join(vaultDir, TASK_FOLDER)}`)
+  expect(prompt).toContain("in `tasks`")
+  expect(prompt).not.toContain("target_date")
 
   // Turning the goal feature off leaves the message, not a terminal under it.
   await page.evaluate((id) => {
@@ -235,8 +235,9 @@ test("without Pro, AI ▾ is still there and its items open the Pro dialog", asy
   expect(await sessionId(page, SESSION)).toBeNull()
 })
 
-// With the real Claude Code: talk it through in the terminal, and what was
-// agreed ends up in the goal note. Skipped where `claude` is not installed.
+// With the real Claude Code: talk it through in the terminal, the AI hands
+// back a proposal, and TaskChute writes what was agreed into the goal note
+// and opens it in a tab. Skipped where `claude` is not installed.
 test("with the real Claude Code, the agreed decisions land in the goal note", async ({ obsidian }) => {
   test.setTimeout(300_000)
   let claude = ""
@@ -281,8 +282,7 @@ test("with the real Claude Code, the agreed decisions land in the goal note", as
       "That is all decided, no child goals needed. OK - write it to the goal note now without asking more.",
   )
 
-  // Each write asks first (manual mode): approve the ones for the goal note, and nothing else.
-  const goalFile = `${GOAL}.md`.replace(/\s+/g, "")
+  // Each write asks first (manual mode): approve the proposal file, and nothing else.
   const deadline = Date.now() + 240_000
   let approved = 0
   let last = ""
@@ -297,7 +297,7 @@ test("with the real Claude Code, the agreed decisions land in the goal note", as
       quietSince = Date.now()
     }
     if (/Doyouwantto(make|create|write|overwrite)/.test(fresh)) {
-      expect(fresh).toContain(goalFile)
+      expect(fresh).toMatch(/proposal-[^\s/\\]*\.json/)
       await terminal.click()
       await page.keyboard.press("Enter")
       approved += 1
@@ -316,7 +316,19 @@ test("with the real Claude Code, the agreed decisions land in the goal note", as
   const note = fs.readFileSync(path.join(vaultDir, GOAL_PATH), "utf8")
   expect(note).toMatch(/## Purpose[\s\S]*30/)
   expect(note).toContain("status: todo")
-  // Nothing else in the vault was written by the AI.
+  // Nothing else in the goal folder was written.
   const touched = fs.readdirSync(path.join(vaultDir, GOALS))
   expect(touched).toEqual([`${GOAL}.md`])
+  // Its text was written, so the goal note opens in a tab beside the goal tree.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (file) =>
+          (window.app.workspace.getLeavesOfType("markdown") as { view: { file?: { path: string } | null } }[]).some(
+            (leaf) => leaf.view.file?.path === file,
+          ),
+        GOAL_PATH,
+      ),
+    )
+    .toBe(true)
 })
