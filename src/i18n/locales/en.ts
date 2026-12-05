@@ -1261,7 +1261,6 @@ export const en = {
       done: "Done",
     },
     projectGoalLabel: "Goal",
-    projectGoalDesc: "The project's tasks take this goal unless they have one of their own.",
     noGoal: "No goal",
     treePicker: {
       search: "Search goals by name",
@@ -1352,7 +1351,6 @@ export const en = {
   projectInstructions: {
     noteSuffix: " AI instructions",
     heading: "AI instructions",
-    description: "Handed to this project's AI at the start of every run.",
     placeholder: "Example: reply in plain words and ask before deleting files.",
     editTitle: 'Edit "{name}"',
     save: "Save",

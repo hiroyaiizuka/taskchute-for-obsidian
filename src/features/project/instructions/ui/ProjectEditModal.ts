@@ -1,6 +1,7 @@
 import { Modal, Notice, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
+import { applyIcon } from '@/ui/icons'
 import type { GoalPickerItem } from '@/features/goal/goalPickerItems'
 import { closeOpenLinkPanel, createLinkRow, type LinkCandidate, type LinkRow } from '@/ui/task/AiTaskLinkRows'
 
@@ -124,10 +125,6 @@ export class ProjectEditModal extends Modal {
     if (this.options.goals) {
       const goalGroup = form.createDiv({ cls: 'form-group project-goal-field' })
       goalGroup.createEl('label', { cls: 'form-label', text: t('goals.projectGoalLabel', 'Goal') })
-      goalGroup.createDiv({
-        cls: 'project-instructions-description',
-        text: t('goals.projectGoalDesc', "The project's tasks take this goal unless they have one of their own."),
-      })
       // The same row as the add-task dialog's goal: focus to see every goal,
       // type to narrow, × to clear.
       const candidates = goalLinkCandidates(this.options.goals)
@@ -205,9 +202,8 @@ export class ProjectEditModal extends Modal {
       })
       input.value = task.name
       const button = row.createEl('button', {
-        cls: 'project-edit-tasks__remove',
+        cls: 'clickable-icon project-edit-tasks__remove',
         attr: { type: 'button' },
-        text: t('projectInstructions.taskRemove', 'Remove'),
       })
       button.addEventListener('click', (event) => {
         event.preventDefault()
@@ -225,12 +221,15 @@ export class ProjectEditModal extends Modal {
         row.classList.toggle('is-removed', withParent || this.removedTasks.has(path))
         input.disabled = withParent || this.removedTasks.has(path)
         button.disabled = withParent
-        button.setText(
+        setIconButton(
+          button,
+          this.removedTasks.has(path) ? 'rotate-ccw' : 'x',
           this.removedTasks.has(path) ? t('projectInstructions.taskKeep', 'Keep') : t('projectInstructions.taskRemove', 'Remove'),
         )
       }
     }
     for (const task of tasks) draw(task, 0, [])
+    refresh()
   }
 
   /**
@@ -248,7 +247,7 @@ export class ProjectEditModal extends Modal {
     const row = createLinkRow(this.addTaskLinksEl, {
       app: this.app,
       kind: 'project-task',
-      icon: '＋',
+      icon: '',
       label: t('projectInstructions.addTask', 'Add a task'),
       unsetText: t('taskChuteView.addTask.links.unset', 'Not set'),
       clearLabel: t('taskChuteView.addTask.links.clear', 'Remove'),
@@ -265,10 +264,10 @@ export class ProjectEditModal extends Modal {
         item.createSpan({ cls: 'project-edit-tasks__added-name', text: picked.name })
         if (picked.context) item.createSpan({ cls: 'project-edit-tasks__added-from', text: picked.context })
         const undo = item.createEl('button', {
-          cls: 'project-edit-tasks__remove',
+          cls: 'clickable-icon project-edit-tasks__remove',
           attr: { type: 'button' },
-          text: t('projectInstructions.taskUndoAdd', 'Undo'),
         })
+        setIconButton(undo, 'x', t('projectInstructions.taskUndoAdd', 'Undo'))
         undo.addEventListener('click', (event) => {
           event.preventDefault()
           this.addedTasks.delete(picked.id)
@@ -277,6 +276,8 @@ export class ProjectEditModal extends Modal {
         this.addedTasks.set(picked.id, item)
       },
     })
+    const icon = row.el.querySelector<HTMLElement>('.ai-task-link-row__icon')
+    if (icon) applyIcon(icon, 'plus')
   }
 
   private removedWithParent(path: string): boolean {
@@ -288,13 +289,6 @@ export class ProjectEditModal extends Modal {
     group.createEl('label', {
       cls: 'form-label',
       text: t('projectInstructions.heading', 'AI instructions'),
-    })
-    group.createDiv({
-      cls: 'project-instructions-description',
-      text: t(
-        'projectInstructions.description',
-        "Handed to this project's AI at the start of every run.",
-      ),
     })
     this.instructionsInput = group.createEl('textarea', {
       cls: 'form-input project-instructions-input',
@@ -377,4 +371,11 @@ function goalLinkCandidates(goals: readonly GoalPickerItem[]): LinkCandidate[] {
     }
     return { id: goal.path, name: goal.name, ...(names.length > 0 ? { context: names.join(' › ') } : {}) }
   })
+}
+
+/** An icon-only button: the icon, and its name for screen readers and on hover. */
+function setIconButton(button: HTMLElement, icon: string, label: string): void {
+  applyIcon(button, icon)
+  button.setAttr('aria-label', label)
+  button.setAttr('title', label)
 }
