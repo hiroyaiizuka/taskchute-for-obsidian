@@ -176,6 +176,33 @@ describe('ProjectBoardView', () => {
     expect(view.containerEl.querySelectorAll('.project-board-card').length).toBe(3)
   })
 
+  test('shows the linked goal small above the name while goals are on', () => {
+    const linked = createItem('todo', 'Alpha')
+    linked.frontmatter = { goal: '[[講座を開く]]' }
+    const items = [linked, createItem('todo', 'Beta')]
+    const { view, plugin } = createView({ items })
+    const goal = new TFile()
+    goal.path = 'Goals/講座を開く.md'
+    goal.basename = '講座を開く'
+    Object.assign(plugin.settings, { goalFeatureEnabled: true, goalsFolder: 'Goals' })
+    ;(plugin.app as unknown as { metadataCache: unknown }).metadataCache = {
+      getFirstLinkpathDest: (linkpath: string) => (linkpath === '講座を開く' ? goal : null),
+    }
+    const mutable = view as unknown as MutableView
+    mutable.items = items
+    mutable.statusDefs = [{ id: 'todo', label: 'To Do' }]
+    mutable.render()
+    const cards = Array.from(view.containerEl.querySelectorAll('.project-board-card'))
+    expect(cards.map((card) => card.querySelector('.project-board-card__goal')?.textContent ?? null)).toEqual([
+      '🎯 講座を開く',
+      null,
+    ])
+
+    Object.assign(plugin.settings, { goalFeatureEnabled: false })
+    mutable.render()
+    expect(view.containerEl.querySelector('.project-board-card__goal')).toBeNull()
+  })
+
   test('always shows all status columns without menu button', () => {
     const items = [createItem('todo', 'Alpha'), createItem('in-progress', 'Beta')]
     const { view } = createView({ items })

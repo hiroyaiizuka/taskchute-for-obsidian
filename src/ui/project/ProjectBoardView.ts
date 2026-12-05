@@ -20,6 +20,7 @@ import { openProjectInstructionsEditor } from '@/features/project/instructions/o
 import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { projectGoalFieldOptions, saveProjectGoal } from '@/features/project/instructions/projectGoalField'
 import { goalFolderForUi } from '@/features/goal/GoalLinks'
+import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 
 function formatDateStamp(date: Date = new Date()): string {
   const year = date.getFullYear()
@@ -230,7 +231,11 @@ export class ProjectBoardView extends ItemView {
           'data-path': item.path,
         },
       })
-      card.createSpan({ cls: 'project-board-card__title', text: item.displayTitle })
+      const goal = this.cardGoalName(item)
+      const text = card.createSpan({ cls: 'project-board-card__text' })
+      // The goal it sits under, small above the name, while goals are on.
+      if (goal) text.createSpan({ cls: 'project-board-card__goal', text: `🎯 ${goal}` })
+      text.createSpan({ cls: 'project-board-card__title', text: item.displayTitle })
       this.renderCardInstructions(card, item)
       card.draggable = true
       card.addEventListener('dragstart', (event) => this.handleDragStart(event, card, item.path))
@@ -276,6 +281,13 @@ export class ProjectBoardView extends ItemView {
    * edit dialog, filled in when the project has instructions. It lives in
    * the card (a button), so it stops the click from opening the note.
    */
+  /** The name of the goal a project links to, or null (none, gone, or goals off). */
+  private cardGoalName(item: ProjectBoardItem): string | null {
+    const folder = goalFolderForUi(this.plugin.settings)
+    if (!folder) return null
+    return readLinkedGoal(this.app, item.path, item.frontmatter, folder)?.basename ?? null
+  }
+
   private renderCardInstructions(card: HTMLElement, item: ProjectBoardItem): void {
     const file = item.file ?? this.app.vault.getAbstractFileByPath(item.path)
     let hasInstructions = false
