@@ -1,7 +1,8 @@
 import type { App, TFile, WorkspaceLeaf } from 'obsidian'
-import type { AiProposal } from './AiProposal'
+import type { AiProposal, AiProposalGoal, AiProposalLog, AiProposalTask } from './AiProposal'
+import { logLines, type AiProposalApplyResult } from './AiProposalApplier'
 
-type OpenNotesWorkspace = Pick<App['workspace'], 'getLeaf' | 'getLeavesOfType' | 'createLeafInParent'>
+type OpenNotesWorkspace = Pick<App['workspace'], 'getLeaf' | 'getLeavesOfType' | 'createLeafInParent' | 'createLeafBySplit'>
 
 /** The leaf already showing `file`, if any. */
 function leafShowing(workspace: OpenNotesWorkspace, file: TFile): WorkspaceLeaf | null {
@@ -13,12 +14,17 @@ function leafShowing(workspace: OpenNotesWorkspace, file: TFile): WorkspaceLeaf 
 
 /**
  * Opens the notes a "Create with AI" session wrote, in tabs beside the goal
- * tree, so its terminal stays in view. The first goes in a split next to the
- * current leaf, the rest as tabs in that split. A note already open is left
+ * tree, so its terminal stays in view. The first goes in a split next to
+ * `beside` (the goal tree's leaf, wherever the person is now), the rest as
+ * tabs in that split. A note already open is left
  * where it is: it shows what was written by itself. Nothing takes the focus
  * from the terminal.
  */
-export async function openWrittenNotes(workspace: OpenNotesWorkspace, files: readonly TFile[]): Promise<void> {
+export async function openWrittenNotes(
+  workspace: OpenNotesWorkspace,
+  files: readonly TFile[],
+  beside: WorkspaceLeaf | null,
+): Promise<void> {
   let group: WorkspaceLeaf | null = null
   for (const file of files) {
     const open = leafShowing(workspace, file)
@@ -31,6 +37,8 @@ export async function openWrittenNotes(workspace: OpenNotesWorkspace, files: rea
     if (parent && typeof workspace.createLeafInParent === 'function') {
       const tabs = (parent as { children?: unknown[] }).children?.length ?? 0
       leaf = workspace.createLeafInParent(parent, tabs)
+    } else if (beside) {
+      leaf = workspace.createLeafBySplit(beside, 'vertical')
     } else {
       leaf = workspace.getLeaf('split', 'vertical')
     }
@@ -41,23 +49,33 @@ export async function openWrittenNotes(workspace: OpenNotesWorkspace, files: rea
 
 /**
  * Stands in for the confirm screen while a note made with AI is being
- * filled: keeps everything, except tasks, goals and log lines an earlier
- * proposal of the same session already made, so a revised proposal adds
- * only what is new. Updates to the note are kept: they replace, not add.
+ * filled. `keepNew` keeps everything except tasks, goals and log lines an
+ * earlier proposal of the same session already wrote, so a revised proposal
+ * adds only what is new; `remember` records what was written, after the
+ * write, so what failed is tried again. Updates to the note are always kept:
+ * they replace, not add.
  */
-export function keepNewProposalParts(): (proposal: AiProposal) => AiProposal {
-  const seen = new Set<string>()
-  const fresh = <T>(items: readonly T[], key: (item: T) => string): T[] =>
-    items.filter((item) => {
-      const id = key(item)
-      if (seen.has(id)) return false
-      seen.add(id)
-      return true
-    })
-  return (proposal) => ({
-    ...proposal,
-    tasks: fresh(proposal.tasks, (task) => `task:${task.name.trim().toLowerCase()}`),
-    goals: fresh(proposal.goals, (goal) => `goal:${goal.name.trim().toLowerCase()}`),
-    log: fresh(proposal.log, (line) => `log:${line.date}\n${line.text.trim()}`),
-  })
+export function proposalRevisions(): {
+  keepNew: (proposal: AiProposal) => AiProposal
+  remember: (kept: AiProposal, result: AiProposalApplyResult) => void
+} {
+  const written = new Set<string>()
+  const taskKey = (task: AiProposalTask) => `task:${task.name.trim().toLowerCase()}`
+  const goalKey = (goal: AiProposalGoal) => `goal:${goal.name.trim().toLowerCase()}`
+  // The line as it is written into the note, so a change only in line breaks is the same line.
+  const logKey = (line: AiProposalLog) => `log:${logLines([line])}`
+  return {
+    keepNew: (proposal) => ({
+      ...proposal,
+      tasks: proposal.tasks.filter((task) => !written.has(taskKey(task))),
+      goals: proposal.goals.filter((goal) => !written.has(goalKey(goal))),
+      log: proposal.log.filter((line) => !written.has(logKey(line))),
+    }),
+    remember: (kept, result) => {
+      const failed = new Set(result.failed.map((item) => item.name))
+      for (const task of kept.tasks) if (!failed.has(task.name)) written.add(taskKey(task))
+      for (const goal of kept.goals) if (!failed.has(goal.name)) written.add(goalKey(goal))
+      if (result.logged > 0) for (const line of kept.log) written.add(logKey(line))
+    },
+  }
 }
