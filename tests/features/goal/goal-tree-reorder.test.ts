@@ -196,6 +196,43 @@ describe('planTreeMove', () => {
     })
   })
 
+  test('the links follow the row a task is drawn under, for each task of the moved subtree', () => {
+    // x names H but is drawn under p1 (in P); y names H under t1 (in G), and its subtask z names G.
+    const mixed = buildGoalTree({
+      goals: [goal('G'), goal('H')],
+      projects: [project('P', 'G')],
+      tasks: [
+        task('p1', 'G', { projectPath: pp('P') }),
+        task('x', 'H', { parentTaskPath: tp('p1') }),
+        task('t1', 'G', { order: 1 }),
+        task('t2', 'G', { order: 2 }),
+        task('y', 'H', { parentTaskPath: tp('t1') }),
+        task('z', 'G', { parentTaskPath: tp('y') }),
+      ],
+    })
+    const move = (source: string, target: string, position: 'before' | 'after' | 'inside') => {
+      const planned = planTreeMove(mixed, source, target, position)
+      return planned?.kind === 'task' ? planned : null
+    }
+    // Beside or inside x: under p1, so into P, not H.
+    expect(move(taskTreeId(tp('t2')), taskTreeId(tp('x')), 'after')?.relink).toEqual({
+      taskPaths: [tp('t2')],
+      projectPath: pp('P'),
+      goalPath: null,
+    })
+    expect(move(taskTreeId(tp('t2')), taskTreeId(tp('x')), 'inside')?.relink).toEqual({
+      taskPaths: [tp('t2')],
+      projectPath: pp('P'),
+      goalPath: null,
+    })
+    // y already names H; z, which goes with it, is relinked.
+    expect(move(taskTreeId(tp('y')), 'Goals/H.md', 'inside')?.relink).toEqual({
+      taskPaths: [tp('z')],
+      projectPath: null,
+      goalPath: 'Goals/H.md',
+    })
+  })
+
   test('inside another goal or project, a task moves there, last', () => {
     expect(plan(taskTreeId(tp('t2')), projectTreeId(pp('Q')), 'inside')).toEqual({
       kind: 'task',
@@ -366,6 +403,10 @@ describe('saveTaskLinks', () => {
     await saveTaskLinks(app as never, { taskPaths: [tp('a'), tp('b'), tp('gone')], projectPath: pp('P'), goalPath: null })
     expect(frontmatters.get(tp('a'))).toEqual({ project: '[[P]]', goal_order: 3 })
     expect(frontmatters.get(tp('b'))).toEqual({ project: '[[P]]', goal_order: 3 })
+    // The link comes from fileToLinktext, which spells out a path where a bare name would clash.
+    app.metadataCache.fileToLinktext = (file: TFile) => file.path.replace(/\.md$/, '')
+    await saveTaskLinks(app as never, { taskPaths: [tp('a')], projectPath: pp('P'), goalPath: null })
+    expect(frontmatters.get(tp('a'))).toEqual({ project: '[[Projects/P]]', goal_order: 3 })
   })
 
   test('directly under a goal: the goal set and the project removed', async () => {

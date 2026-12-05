@@ -115,6 +115,11 @@ export class ProjectBoardView extends ItemView {
     await Promise.resolve()
   }
 
+  /** Goals turned on or off, or their folder moved: the cards' goal names follow. */
+  onGoalFeatureSettingsChanged(): void {
+    this.render()
+  }
+
   async onClose(): Promise<void> {
     this.containerEl.empty()
     this.containerEl.removeClass('project-board-view')
@@ -384,9 +389,10 @@ export class ProjectBoardView extends ItemView {
   }
 
   /**
-   * Draws the board again once Obsidian has indexed the project note's new
-   * frontmatter: right after a save, the `ai_instructions` link is not in
-   * the metadata cache yet, so the card would miss its instructions mark.
+   * Reads the notes and draws the board again once Obsidian has indexed the
+   * project note's new frontmatter: right after a save, the `ai_instructions`
+   * and `goal` links are not in the metadata cache yet, so the card would
+   * miss its instructions mark or show the goal it had.
    */
   private renderWhenIndexed(path: string): void {
     this.render()
@@ -397,6 +403,7 @@ export class ProjectBoardView extends ItemView {
       done = true
       cache.offref(ref)
       window.clearTimeout(timer)
+      this.reloadItemsPreservingState()
       this.render()
     }
     const ref = cache.on('changed', (changed) => {
