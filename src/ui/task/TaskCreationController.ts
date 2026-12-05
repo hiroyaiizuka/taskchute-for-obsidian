@@ -1821,13 +1821,14 @@ export default class TaskCreationController {
    * Writes the chosen goal and project into the new task; a failure keeps the
    * task and says so. A project whose goal is the chosen one carries it, so
    * then only the project is written and the task inherits the goal — the
-   * two can't drift apart later.
+   * two can't drift apart later. Returns the frontmatter keys it wrote.
    */
   private async linkGoalAndProject(
     file: TFile,
     links: { goalPath: string | null; projectPath: string | null } | undefined,
-  ): Promise<void> {
-    if (!links?.goalPath && !links?.projectPath) return
+  ): Promise<string[]> {
+    const written: string[] = []
+    if (!links?.goalPath && !links?.projectPath) return written
     const app = this.host.app
     const goal = links.goalPath ? app.vault.getAbstractFileByPath(links.goalPath) : null
     const project = links.projectPath ? app.vault.getAbstractFileByPath(links.projectPath) : null
@@ -1843,14 +1844,17 @@ export default class TaskCreationController {
           frontmatter.project = `[[${project.basename}]]`
           delete frontmatter.project_path
         })
+        written.push("project")
       }
       if (goal instanceof TFile && !goalCarriedByProject) {
         await setNoteGoal(app, file, goal)
+        written.push("goal")
       }
     } catch (error) {
       console.error("[TaskCreationController] Failed to link the goal or project", error)
       new Notice(t("goals.notices.linkFailed", "Could not change the goal."))
     }
+    return written
   }
 
   private async createNewTask(
@@ -1877,8 +1881,8 @@ export default class TaskCreationController {
           },
         )
         : await this.host.taskCreationService.createTaskFile(taskName, dateStr)
-      await this.linkGoalAndProject(file, links)
-      await this.waitForFrontmatter(file)
+      const linkedKeys = await this.linkGoalAndProject(file, links)
+      await this.waitForFrontmatter(file, linkedKeys)
       await this.host.reloadTasksAndRestore({ runBoundaryCheck: true })
       if (options?.openCalendarAfterCreate && file.path) {
         await this.host.openGoogleCalendarExportForCreatedTask?.({ path: file.path })
@@ -2039,14 +2043,20 @@ export default class TaskCreationController {
     return validation.isValid
   }
 
+  /**
+   * Waits until the task's frontmatter is indexed, including the given keys:
+   * the task may already have cached frontmatter from its creation before
+   * the goal or project link written afterwards is indexed.
+   */
   private async waitForFrontmatter(
     file: TFile,
+    keys: readonly string[] = [],
     timeoutMs = 4000,
   ): Promise<void> {
     const start = Date.now()
     const hasFrontmatter = () => {
-      const cache = this.host.app.metadataCache.getFileCache(file)
-      return Boolean(cache?.frontmatter)
+      const frontmatter = this.host.app.metadataCache.getFileCache(file)?.frontmatter
+      return Boolean(frontmatter) && keys.every((key) => frontmatter?.[key] != null)
     }
 
     if (hasFrontmatter()) {

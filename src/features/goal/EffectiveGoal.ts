@@ -41,7 +41,8 @@ export function readLinkedGoal(
   const linkpath = readWikilinkPath(frontmatter?.[GOAL_LINK_KEY])
   if (!linkpath) return null
   const dest = app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath)
-  if (!(dest instanceof TFile)) return null
+  // An attachment such as [[Goals/plan.pdf]] is not a goal note.
+  if (!(dest instanceof TFile) || dest.extension !== 'md') return null
   return dest.path.startsWith(`${goalFolder}/`) ? dest : null
 }
 

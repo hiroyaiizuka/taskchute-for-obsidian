@@ -28,17 +28,28 @@ export function projectGoalFieldOptions(
   }
 }
 
-/** Links the project to the chosen goal (or none); nothing changes when it is the same. */
+/**
+ * Links the project to the chosen goal, or to none when `goalPath` is null.
+ * `undefined` means the dialog had no goal field, so the goal is left alone.
+ * A chosen goal that no longer exists (renamed or deleted while the dialog
+ * was open) also leaves the link alone instead of removing it.
+ */
 export async function saveProjectGoal(
   app: App,
   settings: GoalSettings,
   project: TFile,
-  goalPath: string | null,
+  goalPath: string | null | undefined,
 ): Promise<void> {
+  if (goalPath === undefined) return
   const folder = goalFolderForUi(settings)
   if (!folder) return
   const current = readLinkedGoal(app, project.path, app.metadataCache.getFileCache(project)?.frontmatter, folder)
   if ((current?.path ?? null) === goalPath) return
-  const goal = goalPath ? app.vault.getAbstractFileByPath(goalPath) : null
-  await setNoteGoal(app, project, goal instanceof TFile ? goal : null)
+  if (goalPath === null) {
+    await setNoteGoal(app, project, null)
+    return
+  }
+  const goal = app.vault.getAbstractFileByPath(goalPath)
+  if (!(goal instanceof TFile)) return
+  await setNoteGoal(app, project, goal)
 }

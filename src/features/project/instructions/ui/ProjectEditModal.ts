@@ -18,7 +18,8 @@ export interface ProjectEditModalOptions {
   goals?: readonly GoalPickerItem[]
   currentGoalPath?: string | null
   /** Rejects to keep the dialog open (the error is reported by the caller). */
-  onSubmit: (value: { title: string; instructions: string; goalPath: string | null }) => Promise<void>
+  /** `goalPath` is undefined when the goal field was not shown; null means "No goal". */
+  onSubmit: (value: { title: string; instructions: string; goalPath: string | null | undefined }) => Promise<void>
 }
 
 /**
@@ -174,7 +175,7 @@ export class ProjectEditModal extends Modal {
       await this.options.onSubmit({
         title,
         instructions: this.instructionsInput?.value ?? '',
-        goalPath: this.goalRow ? (this.goalRow.value?.id ?? null) : null,
+        goalPath: this.goalRow ? (this.goalRow.value?.id ?? null) : undefined,
       })
       this.close()
     } catch {

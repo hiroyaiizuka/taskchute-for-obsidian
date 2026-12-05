@@ -4,8 +4,8 @@ import { pickEffectiveGoal, resolveTaskGoal } from '@/features/goal/EffectiveGoa
 function makeFile(path: string): TFile {
   const file = new TFile()
   file.path = path
-  file.basename = path.split('/').pop()!.replace(/\.md$/, '')
-  file.extension = 'md'
+  file.basename = path.split('/').pop()!.replace(/\.[^.]+$/, '')
+  file.extension = path.split('.').pop()!
   return file
 }
 
@@ -17,7 +17,7 @@ function createApp(notes: Record<string, Record<string, unknown>>): App {
     metadataCache: {
       getFileCache: (file: TFile) => ({ frontmatter: notes[file.path] }),
       getFirstLinkpathDest: (linkpath: string) =>
-        [...files.values()].find((file) => file.basename === linkpath || file.path === `${linkpath}.md`) ?? null,
+        [...files.values()].find((file) => file.basename === linkpath || file.path === linkpath || file.path === `${linkpath}.md`) ?? null,
     },
   } as unknown as App
 }
@@ -28,6 +28,7 @@ const NOTES = {
   'Projects/講座サイト.md': { goal: '[[講座ローンチ]]' },
   'Projects/ブログ.md': {},
   'Notes/ただのノート.md': {},
+  'Goals/plan.pdf': {},
 }
 
 describe('pickEffectiveGoal', () => {
@@ -74,6 +75,13 @@ describe('resolveTaskGoal', () => {
       goal: { basename: '講座ローンチ' },
     })
     expect(resolve({ goal: '[[消えたゴール]]' })).toBeNull()
+  })
+
+  test("an attachment in the goal folder is no goal, so the project's goal applies", () => {
+    expect(resolve({ project: '[[講座サイト]]', goal: '[[Goals/plan.pdf]]' })).toMatchObject({
+      source: 'project',
+      goal: { basename: '講座ローンチ' },
+    })
   })
 
   test('a note outside the goal folder is no goal', () => {
