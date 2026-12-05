@@ -5336,6 +5336,10 @@ body.is-phone .taskchute-modal .modal-button-container {
   align-items: center;
   gap: 8px;
   width: 100%;
+  /* A <button>: Obsidian gives it a fixed height and no wrapping, so a long name ran out of the card. */
+  height: auto;
+  min-width: 0;
+  white-space: normal;
   text-align: left;
   border: 1px solid var(--background-modifier-border);
   border-radius: 10px;
@@ -9851,6 +9855,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 .project-board-card__title {
   flex: 1 1 auto;
   min-width: 0;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 
