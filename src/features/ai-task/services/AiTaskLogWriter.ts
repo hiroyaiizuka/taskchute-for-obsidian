@@ -113,6 +113,18 @@ function composeFrontmatter(record: AiRunRecord): string[] {
   if (record.recipeContentHash) {
     lines.push(`recipe_content_hash: ${JSON.stringify(record.recipeContentHash)}`)
   }
+  // LEV-425: what the first prompt carried besides the task request.
+  if (record.promptGoalNotes && record.promptGoalNotes.length > 0) {
+    lines.push('prompt_goal_notes:')
+    for (const note of record.promptGoalNotes) lines.push(`  - ${JSON.stringify(note)}`)
+  }
+  if (record.promptInstructionsNote) {
+    lines.push(`prompt_instructions_note: ${JSON.stringify(record.promptInstructionsNote)}`)
+  }
+  if (typeof record.promptContextChars === 'number') {
+    lines.push(`prompt_context_chars: ${record.promptContextChars}`)
+    lines.push(`prompt_context_truncated: ${record.promptContextTruncated === true}`)
+  }
   lines.push(`started_at: ${JSON.stringify(new Date(record.startedAt).toISOString())}`)
   if (record.endedAt !== undefined) {
     lines.push(`ended_at: ${JSON.stringify(new Date(record.endedAt).toISOString())}`)

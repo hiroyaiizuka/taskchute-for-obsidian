@@ -214,3 +214,7 @@ Element.prototype.removeClass = function removeClass(...classes: string[]): Elem
   this.classList.remove(...classes)
   return this
 }
+
+HTMLElement.prototype.setCssStyles = function setCssStyles(styles: Partial<CSSStyleDeclaration>): void {
+  Object.assign(this.style, styles)
+}

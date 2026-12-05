@@ -1,4 +1,6 @@
 import { Platform } from 'obsidian'
+import { renderTaskActionsBadge } from '@/features/task-actions/ui/TaskActionsBadge'
+import { renderTaskGoalBadge } from '@/features/goal/ui/TaskGoalBadge'
 import { TaskInstance } from '@/types'
 import TaskItemActionController from './TaskItemActionController'
 import TaskRowController from './TaskRowController'
@@ -69,6 +71,14 @@ export type TaskListRendererHost = {
   getRunningComments?: (inst: TaskInstance) => { count: number; open: boolean } | null
   toggleRunningComments?: (inst: TaskInstance) => void
   renderRowComments?: (inst: TaskInstance) => HTMLElement | null
+  /** Names the task with this taskId, for the ⚡ tooltip (LEV-338). */
+  resolveTaskTitleById?: (taskId: string) => string | undefined
+  /** Opens the task's "⚡ Actions" dialog, the same one as the ⚙ menu's. */
+  showTaskActions?: (inst: TaskInstance) => void
+  /** LEV-421: the task's effective goal, or null (also while goals are off). */
+  describeTaskGoal?: (inst: TaskInstance) => { goalName: string; inheritedFromProject: string | null } | null
+  /** Opens the task's goal picker, the same one as the ⚙ menu's. */
+  showTaskGoalPicker?: (inst: TaskInstance) => void
 }
 
 export default class TaskListRenderer {
@@ -327,6 +337,19 @@ export default class TaskListRenderer {
     const main = taskItem.createDiv({ cls: 'task-item__main' })
     const taskNameContainer = this.rowController.renderTaskName(main, inst)
     this.aiTaskRowRenderer?.render(taskNameContainer, inst)
+    const showTaskActions = this.host.showTaskActions
+    renderTaskActionsBadge(
+      taskNameContainer,
+      inst.task.frontmatter,
+      (taskId) => this.host.resolveTaskTitleById?.(taskId),
+      showTaskActions ? () => showTaskActions(inst) : undefined,
+    )
+    const showGoalPicker = this.host.showTaskGoalPicker
+    renderTaskGoalBadge(
+      taskNameContainer,
+      this.host.describeTaskGoal?.(inst) ?? null,
+      showGoalPicker ? () => showGoalPicker(inst) : undefined,
+    )
     this.actions.renderProject(main, inst)
     this.rowController.renderTimeRangeDisplay(main, inst)
     this.rowController.renderDurationDisplay(main, inst)

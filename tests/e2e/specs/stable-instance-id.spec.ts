@@ -71,7 +71,7 @@ async function settingsItem(page: Page, taskPath: string, label: string) {
 }
 
 function readLogEntries(vaultDir: string, dateKey: string, taskPath: string) {
-  const file = path.join(vaultDir, "TaskChute", "Log", `${dateKey.slice(0, 7)}-tasks.json`)
+  const file = path.join(vaultDir, "TaskChute", "Logs", `${dateKey.slice(0, 7)}-tasks.json`)
   if (!fs.existsSync(file)) return []
   const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as {
     taskExecutions?: Record<string, Array<{ taskPath?: string; instanceId?: string; startTime?: string }>>

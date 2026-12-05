@@ -16,6 +16,7 @@ import { LOG_INBOX_FOLDER, LOG_INBOX_LEGACY_FOLDER, LEGACY_REVISION } from '../c
 import { BackupPruner } from './BackupPruner'
 import { MonthSyncCoordinator } from './MonthSyncCoordinator'
 import { sleepWithStableTimer } from '@/utils/stableTimer'
+import { isMissingPathError } from '@/utils/missingPath'
 
 interface DeltaSource {
   deviceId: string
@@ -408,7 +409,8 @@ export class LogReconciler {
       }
       return sources
     } catch (error) {
-      if (error && typeof error === 'object') {
+      // No inbox yet means no deltas, not a failure.
+      if (error && typeof error === 'object' && !isMissingPathError(error)) {
         console.warn('[LogReconciler] Failed to list delta inbox', inboxPath, error)
       }
       return []

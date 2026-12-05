@@ -144,11 +144,36 @@ class SettingGroup {
 }
 
 class AbstractInputSuggest {
+  // Enough of Obsidian's dropdown to drive one: typing (an `input` event)
+  // lists getSuggestions() as `.suggestion-item`s in a `.suggestion-container`
+  // on the body; a click picks through selectSuggestion().
   constructor(app, inputEl) {
     this.app = app
     this.inputEl = inputEl
     this.onSelectCallback = null
     this.limit = 100
+    this.suggestEl = null
+    inputEl.addEventListener?.('input', () => {
+      void this.updateSuggestions()
+    })
+  }
+
+  async updateSuggestions() {
+    if (typeof this.getSuggestions !== 'function' || typeof this.renderSuggestion !== 'function') return
+    const values = (await this.getSuggestions(this.getValue())) ?? []
+    if (values.length === 0) {
+      this.close()
+      return
+    }
+    this.open()
+    this.suggestEl.replaceChildren()
+    values.slice(0, this.limit).forEach((value) => {
+      const item = this.inputEl.ownerDocument.createElement('div')
+      item.className = 'suggestion-item'
+      this.renderSuggestion(value, item)
+      item.addEventListener('click', (event) => this.selectSuggestion(value, event))
+      this.suggestEl.appendChild(item)
+    })
   }
 
   setValue(value) {
@@ -170,13 +195,18 @@ class AbstractInputSuggest {
     return this
   }
 
-  open() {}
+  open() {
+    if (this.suggestEl) return
+    const doc = this.inputEl.ownerDocument
+    this.suggestEl = doc.createElement('div')
+    this.suggestEl.className = 'suggestion-container'
+    doc.body.appendChild(this.suggestEl)
+  }
 
-  close() {}
-
-  setSuggestions() {}
-
-  renderSuggestion() {}
+  close() {
+    this.suggestEl?.remove()
+    this.suggestEl = null
+  }
 }
 
 const momentLib = require('moment')

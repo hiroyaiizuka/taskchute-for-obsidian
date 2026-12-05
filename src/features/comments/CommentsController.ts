@@ -645,8 +645,8 @@ export class CommentsController {
   }
 
   /**
-   * Asks before deleting, showing the comment, and deletes only on yes
-   * (Iizuka's review, 2026-11-17). Resolves to whether it was deleted.
+   * Asks before deleting, showing the comment, and deletes only on yes.
+   * Resolves to whether it was deleted.
    */
   private async confirmDelete(comment: DayComment, redraw?: () => void): Promise<boolean> {
     const dateKey = this.host.getDateKey()

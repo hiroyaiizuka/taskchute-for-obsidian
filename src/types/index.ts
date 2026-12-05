@@ -1,6 +1,7 @@
 import type { Command, Plugin } from "obsidian"
 import { TFile } from "obsidian"
 import type { PathService } from "../services/PathService"
+import type { FolderNameChoices } from "../services/folderNames"
 import type { AiTaskManager } from "../features/ai-task/services/AiTaskManager"
 import type { LicenseManager } from "../features/license/services/LicenseManager"
 
@@ -24,6 +25,12 @@ export interface TaskChuteSettings {
   projectTitlePrefix?: string
   /** How "Projects" opens: TaskChute's own board (default) or a Bases kanban (Obsidian 1.14+). */
   projectBoardView?: 'board' | 'bases'
+  /** LEV-420: goals (one note per goal, nested by `parent_goal`). Off by default. */
+  goalFeatureEnabled?: boolean
+  /** Folder holding the goal notes; can be unset. */
+  goalsFolder?: string | null
+  /** LEV-458: which spelling (Task / Tasks, …) this vault uses, once decided. */
+  folderNames?: FolderNameChoices
 
   // Legacy (kept for migration/compat; UI should not expose)
   taskFolderPath?: string
@@ -97,6 +104,8 @@ export interface GoogleCalendarSettings {
 
 export const VIEW_TYPE_TASKCHUTE = "taskchute-view" as const
 export const VIEW_TYPE_PROJECT_BOARD = "taskchute-project-board" as const
+/** LEV-426: the goal tree. */
+export const VIEW_TYPE_GOAL_TREE = "taskchute-goal-tree" as const
 
 /**
  * Calling convention for `plugin._log?.(...)`.
@@ -349,10 +358,12 @@ export type PathManagerLike = Pick<
   | "validatePath"
 > & {
   getRecipeFolderPath?: () => string
+  getGroupFolderPath?: PathService["getGroupFolderPath"]
   // Optional so lightweight test stubs keep compiling; the real PathService
   // implements both and createAiTaskManager checks for them at runtime.
   getAiLogsPath?: () => string
   getAiLogsMonthPath?: (yearMonth: string) => string
+  getAiProjectsPath?: () => string
 }
 
 export interface DayStateServiceAPI {

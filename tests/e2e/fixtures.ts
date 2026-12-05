@@ -13,6 +13,8 @@ interface Fixtures {
   home: string | undefined
   /** PATH Obsidian starts with; the test runner's when undefined. */
   processPath: string | undefined
+  /** Files to put into the vault before Obsidian opens it (see LaunchOptions.seedVault). */
+  seedVault: Record<string, string | null> | undefined
   /** A fresh Obsidian with the built plugin loaded, closed after the test. */
   obsidian: ObsidianSession
 }
@@ -21,6 +23,7 @@ export const test = base.extend<Fixtures>({
   language: ["en", { option: true }],
   isolatedHome: [false, { option: true }],
   processPath: [undefined, { option: true }],
+  seedVault: [undefined, { option: true }],
   home: async ({ isolatedHome }, use, testInfo) => {
     if (!isolatedHome) {
       await use(undefined)
@@ -32,7 +35,7 @@ export const test = base.extend<Fixtures>({
     await use(dir)
   },
 
-  obsidian: async ({ language, home, processPath }, use, testInfo) => {
+  obsidian: async ({ language, home, processPath, seedVault }, use, testInfo) => {
     const obsidianExecutable = process.env.TASKCHUTE_E2E_OBSIDIAN
     if (!obsidianExecutable) throw new Error("global-setup did not locate Obsidian")
 
@@ -44,6 +47,7 @@ export const test = base.extend<Fixtures>({
       appAsar: process.env.TASKCHUTE_E2E_APP_ASAR ?? "",
       home,
       processPath,
+      seedVault,
     })
     try {
       await use(session)

@@ -14,7 +14,7 @@ const LANGUAGES = [
     addTaskTitle: "Add new task",
     addTaskNameLabel: "Task name:",
     projectsTab: "Projects",
-    projectFolderUnset: "Project folder not configured",
+    projectBoardHeading: "Project list",
   },
   {
     language: "ja",
@@ -24,7 +24,7 @@ const LANGUAGES = [
     addTaskTitle: "新しいタスクを追加",
     addTaskNameLabel: "タスク名:",
     projectsTab: "プロジェクト",
-    projectFolderUnset: "プロジェクトフォルダが設定されていません",
+    projectBoardHeading: "プロジェクト一覧",
   },
 ] as const
 
@@ -76,7 +76,8 @@ for (const expected of LANGUAGES) {
       await view.locator(".drawer-toggle").click()
       await view.locator('.navigation-nav-item[data-section="projects"]').click()
 
-      // The board's tab title and its "no project folder" state (the default).
+      // The board's tab title and heading. The project folder has a default
+      // (TaskChute/Projects, LEV-458), so the board itself opens.
       await expect
         .poll(() =>
           page.evaluate(() => {
@@ -87,7 +88,7 @@ for (const expected of LANGUAGES) {
           }),
         )
         .toBe(expected.projectsTab)
-      await expect(page.getByText(expected.projectFolderUnset, { exact: true })).toBeVisible()
+      await expect(page.locator(".project-board-view__header h2")).toHaveText(expected.projectBoardHeading)
     })
   })
 }

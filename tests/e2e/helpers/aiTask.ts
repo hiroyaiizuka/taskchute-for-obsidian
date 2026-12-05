@@ -7,7 +7,7 @@ import { test, type Locator, type Page } from "@playwright/test"
 // here, locally, instead of in globals.d.ts.
 
 export const PLUGIN_ID = "taskchute-plus"
-export const TASK_FOLDER = "TaskChute/Task"
+export const TASK_FOLDER = "TaskChute/Tasks"
 
 /** How the fake `claude` behaves once spawned. */
 export type FakeClaudeBehaviour =
@@ -209,9 +209,9 @@ export async function aiRuns(page: Page): Promise<RunSummary[]> {
   }, PLUGIN_ID)
 }
 
-/** Task paths in TaskChute/Log/running-task.json (empty when the file is absent). */
+/** Task paths in TaskChute/Logs/running-task.json (empty when the file is absent). */
 export function readRunningTaskPaths(vaultDir: string): string[] {
-  const file = path.join(vaultDir, "TaskChute", "Log", "running-task.json")
+  const file = path.join(vaultDir, "TaskChute", "Logs", "running-task.json")
   if (!fs.existsSync(file)) return []
   const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
   return (Array.isArray(parsed) ? parsed : [])
@@ -219,9 +219,9 @@ export function readRunningTaskPaths(vaultDir: string): string[] {
     .filter((p): p is string => typeof p === "string")
 }
 
-/** Task paths with an entry in any TaskChute/Log/YYYY-MM-tasks.json execution log. */
+/** Task paths with an entry in any TaskChute/Logs/YYYY-MM-tasks.json execution log. */
 export function completedTaskPaths(vaultDir: string): string[] {
-  const dir = path.join(vaultDir, "TaskChute", "Log")
+  const dir = path.join(vaultDir, "TaskChute", "Logs")
   if (!fs.existsSync(dir)) return []
   const paths: string[] = []
   for (const name of fs.readdirSync(dir).filter((n) => /^\d{4}-\d{2}-tasks\.json$/.test(n))) {

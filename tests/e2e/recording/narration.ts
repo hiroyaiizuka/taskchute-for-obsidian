@@ -8,6 +8,9 @@ const run = promisify(execFile)
 /** A calm, newsreader-like Japanese voice; override with TASKCHUTE_RECORD_VOICE. */
 export const DEFAULT_VOICE = "ja-JP-NanamiNeural"
 
+/** Read at 1.25x so a walkthrough does not drag; override with TASKCHUTE_RECORD_RATE (e.g. "+0%"). */
+export const DEFAULT_RATE = "+25%"
+
 export interface NarrationClip {
   file: string
   /** Seconds into the video at which the clip starts. */
@@ -61,6 +64,7 @@ export async function mediaDuration(file: string): Promise<number> {
  */
 export class Narrator {
   readonly voice = process.env.TASKCHUTE_RECORD_VOICE ?? DEFAULT_VOICE
+  readonly rate = process.env.TASKCHUTE_RECORD_RATE ?? DEFAULT_RATE
   private command: Command | null | undefined
   private count = 0
   private warned = false
@@ -88,7 +92,7 @@ export class Narrator {
     try {
       await run(
         executable,
-        [...prefix, "--voice", this.voice, "--text", text, "--write-media", file],
+        [...prefix, "--voice", this.voice, `--rate=${this.rate}`, "--text", text, "--write-media", file],
         { timeout: 60_000 },
       )
       return { file, duration: await mediaDuration(file) }

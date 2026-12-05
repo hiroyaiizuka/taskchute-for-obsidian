@@ -43,7 +43,9 @@ export async function ensureRequiredFolders(pathManager: PathService): Promise<v
     {
       labelKey: "paths.projectFolder",
       fallback: "Project folder",
-      getter: () => pathManager.getProjectFolderPath(),
+      // Not the default: an empty Projects folder would appear in every vault
+      // that never used projects. Creating a project makes it.
+      getter: () => pathManager.getChosenProjectFolderPath(),
     },
     {
       labelKey: "paths.logDataFolder",
@@ -73,4 +75,6 @@ export async function ensureRequiredFolders(pathManager: PathService): Promise<v
       }
     }
   }
+  // The names decided above (Task or Tasks, …) are saved once, here.
+  await pathManager.flushRememberedFolderNames();
 }
