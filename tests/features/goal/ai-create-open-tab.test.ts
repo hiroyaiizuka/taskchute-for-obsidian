@@ -151,6 +151,17 @@ describe('openWrittenNotes', () => {
     expect(ws.getLeaf).toHaveBeenCalledWith('split', 'vertical')
   })
 
+  test('a note already open elsewhere is not where the others go: they open beside the goal tree', async () => {
+    const elsewhere = leaf('Projects/講座.md')
+    const { ws, made } = workspace([elsewhere])
+    const goalTree = leaf()
+    await openWrittenNotes(ws as never, [file('Projects/講座.md'), file('AI/講座/AGENTS.md')], goalTree as never)
+
+    expect(ws.createLeafBySplit).toHaveBeenCalledWith(goalTree, 'vertical')
+    expect(ws.createLeafInParent).not.toHaveBeenCalled()
+    expect(made[0].openFile).toHaveBeenCalledWith(expect.objectContaining({ path: 'AI/講座/AGENTS.md' }), { active: false })
+  })
+
   test('a note already open is left where it is (a revised proposal opens nothing new)', async () => {
     const { ws } = workspace([leaf('Goals/講座を出す.md')])
     await openWrittenNotes(ws as never, [file('Goals/講座を出す.md')], null)
