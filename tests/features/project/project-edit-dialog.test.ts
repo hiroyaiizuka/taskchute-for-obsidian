@@ -50,6 +50,11 @@ function vault(notes: Record<string, Record<string, unknown>>) {
       getFileCache: (file: TFile) => ({ frontmatter: frontmatters.get(file.path) }),
       getFirstLinkpathDest: (linkpath: string) =>
         [...files.values()].find((file) => file.basename === linkpath || file.path === `${linkpath}.md`) ?? null,
+      // Like Obsidian: the bare name, or the path when another note shares it.
+      fileToLinktext: (file: TFile) =>
+        [...files.values()].some((other) => other !== file && other.basename === file.basename)
+          ? file.path.replace(/\.md$/, '')
+          : file.basename,
     },
     fileManager: {
       processFrontMatter: jest.fn(async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
@@ -203,6 +208,12 @@ describe('task changes', () => {
     const project = v.files.get('Projects/講座.md')!
     await saveTaskChanges(v.app, [], [], { project, addedPaths: ['Tasks/動画.md', 'Tasks/gone.md'] })
     expect(v.fm('Tasks/動画.md')).toEqual({ project: '[[講座]]' })
+  })
+
+  test('a task named like the project links to the project by its path', async () => {
+    const v = vault({ 'Projects/講座.md': {}, 'Tasks/講座.md': {} })
+    await saveTaskChanges(v.app, [], [], { project: v.files.get('Projects/講座.md')!, addedPaths: ['Tasks/講座.md'] })
+    expect(v.fm('Tasks/講座.md')).toEqual({ project: '[[Projects/講座]]' })
   })
 
   test('the addable tasks are those not in the project, named by title, with their project as context', () => {
