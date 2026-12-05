@@ -16,6 +16,7 @@ import { TaskCreationService } from '@/features/core/services/TaskCreationServic
 import { goalTemplateHeadings } from './registerGoalCommands'
 import { AI_PROPOSAL_VERSION, type AiProposalTargetKind, type AiProposalUpdate } from './proposal/AiProposal'
 import { confirmAiProposal } from './proposal/AiProposalModal'
+import { keepNewProposalParts, openWrittenNotes } from './proposal/openWrittenNotes'
 import { ensureProposalInbox, newProposalPath, watchProposal } from './proposal/ProposalInbox'
 import { receiveProposal } from './proposal/receiveProposal'
 
@@ -424,7 +425,8 @@ export function goalCreatePrompt(input: GoalCreatePromptInput): string {
 
 /**
  * Starts "Advance" or "Brainstorm" on a project and shows it in the goal
- * tree's terminal; the proposal the AI hands back is shown, then written.
+ * tree's terminal; the proposal the AI hands back is shown, then written
+ * (for a project made just now, written at once and opened in a tab).
  * Returns the run id, or null when it could not start (the person is told why).
  */
 export async function startProjectSession(
@@ -445,8 +447,11 @@ export async function startProjectSession(
   if (!manager) return null
   const app = plugin.app
   const base = vaultBasePath(app)
-  return startProposalSession(plugin, manager, project, 'project', async (proposalPath) => {
-    const note = options.instructionsNote ?? new ProjectInstructionsStore(app).findNote(project)
+  const instructionsNote = (): TFile | null =>
+    options.instructionsNote ?? new ProjectInstructionsStore(app).findNote(project)
+  const creating = options.creating ? { alsoOpen: instructionsNote } : undefined
+  return startProposalSession(plugin, manager, project, 'project', creating, async (proposalPath) => {
+    const note = instructionsNote()
     const input: ProjectBrainstormPromptInput = {
       projectName: project.basename,
       projectNotePath: absolute(base, project.path),
@@ -480,7 +485,7 @@ export async function startGoalCreateSession(
   if (!manager) return null
   const app = plugin.app
   const base = vaultBasePath(app)
-  return startProposalSession(plugin, manager, goal, 'goal', async (proposalPath) => ({
+  return startProposalSession(plugin, manager, goal, 'goal', {}, async (proposalPath) => ({
     name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goal.basename }),
     prompt: goalCreatePrompt({
       goalName: goal.basename,
@@ -494,13 +499,16 @@ export async function startGoalCreateSession(
 
 /**
  * Runs a session that hands back a proposal file for `target`, and shows
- * each proposal it writes to the person before anything is written.
+ * each proposal it writes to the person before anything is written. For a
+ * note made just now (`creating`), there is nothing of theirs to protect:
+ * the proposal is written at once and the notes open in tabs instead.
  */
 async function startProposalSession(
   plugin: GoalSessionPlugin,
   manager: SessionStarter,
   target: TFile,
   kind: AiProposalTargetKind,
+  creating: { alsoOpen?: () => TFile | null } | undefined,
   build: (proposalPath: string) => Promise<{ name: string; prompt: string }>,
 ): Promise<string | null> {
   const app = plugin.app
@@ -517,7 +525,8 @@ async function startProposalSession(
   if (!runId) return null
 
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
-  // One proposal at a time: a revised one waits until the screen for the last one closes.
+  const keepNew = creating ? keepNewProposalParts() : null
+  // One proposal at a time: a revised one waits until the last one is written (or its screen closes).
   let queue: Promise<unknown> = Promise.resolve()
   watchProposal({
     adapter: app.vault.adapter,
@@ -532,12 +541,18 @@ async function startProposalSession(
             goalFolder: getGoalFolderPath(plugin.settings) ?? '',
             headings: goalTemplateHeadings(),
             saveInstructions: (project, instructions) => store.save(project, instructions),
-            confirm: (proposal) => confirmAiProposal(app, proposal),
+            confirm: keepNew ? (proposal) => Promise.resolve(keepNew(proposal)) : (proposal) => confirmAiProposal(app, proposal),
           },
           text,
           target,
           kind,
-        ).catch((error) => console.error('[Goals] Could not make the proposed notes', error)),
+        )
+          .then(async (result) => {
+            if (!result || !creating) return
+            const also = creating.alsoOpen?.()
+            await openWrittenNotes(app.workspace, also ? [target, also] : [target])
+          })
+          .catch((error) => console.error('[Goals] Could not make the proposed notes', error)),
       )
     },
   })
