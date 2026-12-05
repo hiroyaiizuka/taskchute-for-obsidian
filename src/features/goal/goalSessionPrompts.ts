@@ -24,6 +24,8 @@ const EN = {
       '- A TaskChute task: one note in {taskFolder}, named after the task. Frontmatter `target_date: "YYYY-MM-DD"` (the day to do it), `taskId: "tc-task-<a new random UUID>"`, `tags: [task]` and `{linkKey}: "[[{name}]]"`; body with "# <task name>".',
     proposal:
       '- When I say OK, write it to {proposalPath} as JSON in the form below. TaskChute then shows it to me and writes the notes. If I want changes, write the file again.',
+    proposalCreating:
+      '- When I say OK, write it to {proposalPath} as JSON in the form below. TaskChute writes it into the notes at once and opens them. If I want changes, write the file again: the note is rewritten, and only tasks and child goals not made yet are added (ones already made stay).',
     keepFiles: '- Do not make, rewrite or delete notes or other files yourself. The proposal file is the only file you write.',
     proposalTitle: 'The form of the proposal (JSON):',
   },
@@ -100,6 +102,8 @@ const JA: GoalSessionPrompts = {
       '- TaskChute のタスク：{taskFolder} に、タスクの名前で 1 ノート。frontmatter は `target_date: "YYYY-MM-DD"`（やる日）、`taskId: "tc-task-<新しいランダムな UUID>"`、`tags: [task]`、`{linkKey}: "[[{name}]]"`。本文に「# <タスク名>」',
     proposal:
       '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。TaskChute がそれを私に見せてからノートに書く。直したいと言われたら、同じファイルに書き直す',
+    proposalCreating:
+      '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。TaskChute がすぐノートに書いて開く。直したいと言われたら、同じファイルに書き直す。ノートは書き直され、タスクと子ゴールはまだ作っていないものだけが足される（作ったものは残る）',
     keepFiles: '- ノートやほかのファイルは自分で作らない・書き換えない・消さない。書いてよいのは案のファイルだけ',
     proposalTitle: '案の形（JSON）：',
   },
