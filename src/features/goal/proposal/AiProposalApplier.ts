@@ -24,8 +24,8 @@ export interface AiProposalApplierDeps {
 
 export interface AiProposalApplyResult {
   created: TFile[]
-  /** What could not be made, by name, with why. The rest is still made. */
-  failed: { name: string; reason: string }[]
+  /** What could not be made, by name and kind (the target note itself for its text), with why. The rest is still made. */
+  failed: { kind: 'target' | 'task' | 'goal'; name: string; reason: string }[]
   /** Log lines written into the target goal's body. */
   logged: number
   /** Parts of the target written from `update`. */
@@ -50,20 +50,11 @@ export function fillSection(content: string, heading: string, value: string): st
   return lines.join('\n')
 }
 
-/**
- * Replaces the text of the first section headed by one of `names` (any
- * level, case ignored) with `value`, up to the next heading of the same or a
- * higher level. Without such a section, a `## fallback` one is added at the end.
- */
-export function replaceSection(content: string, names: readonly string[], fallback: string, value: string): string {
-  const text = sectionText(value)
-  const wanted = names.map((name) => name.toLowerCase())
-  const lines = content.split('\n')
-  let start = -1
-  let level = 0
+/** The ATX headings of a note, by line; a heading inside a fenced code block is code, not a section. */
+function headingLines(lines: readonly string[]): { index: number; level: number; text: string }[] {
+  const found: { index: number; level: number; text: string }[] = []
   let fence: string | null = null
-  for (const [i, line] of lines.entries()) {
-    // A heading inside a fenced code block is code, not a section.
+  for (const [index, line] of lines.entries()) {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
     if (fence) {
       if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null
@@ -74,20 +65,39 @@ export function replaceSection(content: string, names: readonly string[], fallba
       continue
     }
     const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line)
-    if (!heading) continue
-    if (start < 0) {
-      if (wanted.includes(heading[2].trim().toLowerCase())) {
-        start = i
-        level = heading[1].length
-      }
-    } else if (heading[1].length <= level) {
-      lines.splice(start + 1, i - start - 1, '', text, '')
-      return lines.join('\n')
-    }
+    if (heading) found.push({ index, level: heading[1].length, text: heading[2].trim() })
   }
-  if (start < 0) return `${content.replace(/\n*$/, '\n')}\n## ${fallback}\n\n${text}\n`
-  lines.splice(start + 1, lines.length - start - 1, '', text, '')
+  return found
+}
+
+/**
+ * Replaces the text of the first section headed by one of `names` (any
+ * level, case ignored) with `value`, up to the next heading of the same or a
+ * higher level. Without such a section, a `## fallback` one is added at the end.
+ */
+export function replaceSection(content: string, names: readonly string[], fallback: string, value: string): string {
+  const text = sectionText(value)
+  const wanted = names.map((name) => name.toLowerCase())
+  const lines = content.split('\n')
+  const headings = headingLines(lines)
+  const start = headings.find((heading) => wanted.includes(heading.text.toLowerCase()))
+  if (!start) return `${content.replace(/\n*$/, '\n')}\n## ${fallback}\n\n${text}\n`
+  const end = headings.find((heading) => heading.index > start.index && heading.level <= start.level)
+  lines.splice(start.index + 1, (end?.index ?? lines.length) - start.index - 1, '', text, '')
   return lines.join('\n')
+}
+
+/**
+ * Adds log lines at the end of a goal note. When the note ends in its purpose
+ * or success line section, they go under a notes heading of their own: in
+ * that section they would read as part of it, and a later rewrite of the
+ * section would delete them.
+ */
+function appendLog(content: string, notesHeading: string, lines: string): string {
+  const last = headingLines(content.split('\n')).pop()?.text.toLowerCase()
+  const sections = [...PURPOSE_HEADINGS, ...SUCCESS_LINE_HEADINGS].map((name) => name.toLowerCase())
+  const heading = last !== undefined && sections.includes(last) ? `\n## ${notesHeading}\n` : ''
+  return `${content.replace(/\n*$/, '\n')}${heading}\n${lines}\n`
 }
 
 /** The log lines as they go at the end of the goal note: one dated bullet each. */
@@ -120,7 +130,7 @@ export async function applyAiProposal(
       wrote(await work())
       result.updated += count
     } catch (error) {
-      result.failed.push({ name: target.basename, reason: reason(error) })
+      result.failed.push({ kind: 'target', name: target.basename, reason: reason(error) })
     }
   }
 
@@ -169,7 +179,7 @@ export async function applyAiProposal(
       }
       result.created.push(file)
     } catch (error) {
-      result.failed.push({ name: task.name, reason: reason(error) })
+      result.failed.push({ kind: 'task', name: task.name, reason: reason(error) })
     }
   }
 
@@ -184,18 +194,18 @@ export async function applyAiProposal(
       )
       result.created.push(file)
     } catch (error) {
-      result.failed.push({ name: goal.name, reason: reason(error) })
+      result.failed.push({ kind: 'goal', name: goal.name, reason: reason(error) })
     }
   }
 
   if (proposal.log.length > 0) {
     try {
       const lines = logLines(proposal.log)
-      await app.vault.process(target, (content) => `${content.replace(/\n*$/, '\n')}\n${lines}\n`)
+      await app.vault.process(target, (content) => appendLog(content, deps.headings.notes, lines))
       result.logged = proposal.log.length
       wrote(target)
     } catch (error) {
-      result.failed.push({ name: target.basename, reason: reason(error) })
+      result.failed.push({ kind: 'target', name: target.basename, reason: reason(error) })
     }
   }
 
