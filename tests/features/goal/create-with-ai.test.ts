@@ -179,6 +179,9 @@ describe('prompts for things made with AI', () => {
     expect(prompt).toContain('The proposal file is the only file you write.')
     // No confirm screen: the AI is told it is written at once.
     expect(prompt).toContain('TaskChute writes it at once')
+    // A project proposal has no child goals or log lines, so the AI is not told of them.
+    expect(prompt).toContain('new tasks appear in the goal tree')
+    expect(prompt).not.toContain('child goals')
     expect(prompt).not.toContain('shows it to me')
     expect(json(prompt)).toMatchObject({ target: { kind: 'project' }, update: { content: '…', instructions: '…' } })
   })
