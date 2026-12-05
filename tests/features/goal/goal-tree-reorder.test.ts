@@ -366,6 +366,10 @@ describe('saveTaskLinks', () => {
     await saveTaskLinks(app as never, { taskPaths: [tp('a'), tp('b'), tp('gone')], projectPath: pp('P'), goalPath: null })
     expect(frontmatters.get(tp('a'))).toEqual({ project: '[[P]]', goal_order: 3 })
     expect(frontmatters.get(tp('b'))).toEqual({ project: '[[P]]', goal_order: 3 })
+    // The link comes from fileToLinktext, which spells out a path where a bare name would clash.
+    app.metadataCache.fileToLinktext = (file: TFile) => file.path.replace(/\.md$/, '')
+    await saveTaskLinks(app as never, { taskPaths: [tp('a')], projectPath: pp('P'), goalPath: null })
+    expect(frontmatters.get(tp('a'))).toEqual({ project: '[[Projects/P]]', goal_order: 3 })
   })
 
   test('directly under a goal: the goal set and the project removed', async () => {

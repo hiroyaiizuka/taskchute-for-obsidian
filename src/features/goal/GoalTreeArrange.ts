@@ -81,12 +81,14 @@ export async function saveTaskLinks(
   for (const path of relink.taskPaths) {
     const task = app.vault.getAbstractFileByPath(path)
     if (!(task instanceof TFile)) continue
+    // Linked from the task, as Obsidian would: a task named like its project would take a bare name.
+    const link = app.metadataCache.fileToLinktext(target, task.path, true)
     await app.fileManager.processFrontMatter(task, (fm: Record<string, unknown>) => {
       if (relink.projectPath) {
-        applyProjectLink(fm, target.basename)
+        applyProjectLink(fm, link)
         delete fm[GOAL_LINK_KEY]
       } else {
-        fm[GOAL_LINK_KEY] = `[[${app.metadataCache.fileToLinktext(target, task.path, true)}]]`
+        fm[GOAL_LINK_KEY] = `[[${link}]]`
         applyProjectLink(fm, null)
       }
     })
