@@ -1,6 +1,6 @@
 import { TFile, type WorkspaceLeaf } from 'obsidian'
 import type { AiProposal } from '@/features/goal/proposal/AiProposal'
-import { keepNewProposalParts, openWrittenNotes } from '@/features/goal/proposal/openWrittenNotes'
+import { openWrittenNotes, proposalRevisions } from '@/features/goal/proposal/openWrittenNotes'
 
 /**
  * Yokoyama, 12/5: a goal or project made with AI needs no confirm screen. Its
@@ -15,33 +15,37 @@ function proposal(parts: Partial<AiProposal>): AiProposal {
   return { version: 1, target: { kind: 'project', name: '講座' }, tasks: [], goals: [], log: [], ...parts }
 }
 
-describe('keepNewProposalParts', () => {
+describe('proposalRevisions', () => {
+  const written = { created: [], failed: [], logged: 0, updated: 0 }
+
   test('keeps the first proposal whole', () => {
-    const keep = keepNewProposalParts()
+    const { keepNew } = proposalRevisions()
     const first = proposal({
       tasks: [{ name: '台本を書く', date: null, memo: null }],
       update: { content: '本文', instructions: '指示' },
     })
-    expect(keep(first)).toEqual(first)
+    expect(keepNew(first)).toEqual(first)
   })
 
-  test('a revised proposal adds only tasks, goals and log lines not made yet, and still updates the note', () => {
-    const keep = keepNewProposalParts()
-    keep(
+  test('a revised proposal adds only tasks, goals and log lines not written yet, and still updates the note', () => {
+    const { keepNew, remember } = proposalRevisions()
+    const first = keepNew(
       proposal({
         tasks: [{ name: '台本を書く', date: null, memo: null }],
         goals: [{ name: 'Vault を用意する', due: null, purpose: '', successLine: '' }],
-        log: [{ date: '2026-12-05', text: '始めた' }],
+        log: [{ date: '2026-12-05', text: '対象は初心者に\n絞る' }],
       }),
     )
-    const revised = keep(
+    remember(first, { ...written, logged: 1 })
+    const revised = keepNew(
       proposal({
         tasks: [
           { name: ' 台本を書く ', date: '2026-12-06', memo: null },
           { name: 'リハーサルする', date: null, memo: null },
         ],
         goals: [{ name: 'vault を用意する', due: null, purpose: '', successLine: '' }],
-        log: [{ date: '2026-12-05', text: '始めた' }],
+        // Written as one line, so a change only in the line break is the same line.
+        log: [{ date: '2026-12-05', text: '対象は初心者に 絞る' }],
         update: { content: '直した本文' },
       }),
     )
@@ -49,6 +53,23 @@ describe('keepNewProposalParts', () => {
     expect(revised.goals).toEqual([])
     expect(revised.log).toEqual([])
     expect(revised.update).toEqual({ content: '直した本文' })
+  })
+
+  test('what failed to be written is tried again by the next proposal', () => {
+    const { keepNew, remember } = proposalRevisions()
+    const first = keepNew(
+      proposal({
+        tasks: [
+          { name: '台本を書く', date: null, memo: null },
+          { name: 'リハーサルする', date: null, memo: null },
+        ],
+        log: [{ date: '2026-12-05', text: '始めた' }],
+      }),
+    )
+    remember(first, { ...written, failed: [{ name: 'リハーサルする', reason: 'disk full' }], logged: 0 })
+    const revised = keepNew(first)
+    expect(revised.tasks.map((task) => task.name)).toEqual(['リハーサルする'])
+    expect(revised.log).toHaveLength(1)
   })
 })
 
@@ -75,6 +96,11 @@ describe('openWrittenNotes', () => {
         made.push(created)
         return created as unknown as WorkspaceLeaf
       }),
+      createLeafBySplit: jest.fn(() => {
+        const created = leaf()
+        made.push(created)
+        return created as unknown as WorkspaceLeaf
+      }),
       createLeafInParent: jest.fn((parent: { children: unknown[] }) => {
         const created = leaf()
         created.parent = parent
@@ -88,20 +114,29 @@ describe('openWrittenNotes', () => {
 
   test('the note opens in a split beside the goal tree and AGENTS.md as a tab next to it, without taking the focus', async () => {
     const { ws, made } = workspace()
-    await openWrittenNotes(ws as never, [file('Projects/講座.md'), file('AI/講座/AGENTS.md')])
+    const goalTree = leaf()
+    await openWrittenNotes(ws as never, [file('Projects/講座.md'), file('AI/講座/AGENTS.md')], goalTree as never)
 
-    expect(ws.getLeaf).toHaveBeenCalledWith('split', 'vertical')
-    expect(ws.getLeaf).toHaveBeenCalledTimes(1)
+    // Beside the goal tree even when the person has moved to another pane meanwhile.
+    expect(ws.createLeafBySplit).toHaveBeenCalledWith(goalTree, 'vertical')
+    expect(ws.getLeaf).not.toHaveBeenCalled()
     expect(ws.createLeafInParent).toHaveBeenCalledWith(made[0].parent, 1)
     expect(made[0].openFile).toHaveBeenCalledWith(expect.objectContaining({ path: 'Projects/講座.md' }), { active: false })
     expect(made[1].openFile).toHaveBeenCalledWith(expect.objectContaining({ path: 'AI/講座/AGENTS.md' }), { active: false })
   })
 
+  test('with no goal tree open, it splits the current leaf', async () => {
+    const { ws } = workspace()
+    await openWrittenNotes(ws as never, [file('Goals/講座を出す.md')], null)
+    expect(ws.getLeaf).toHaveBeenCalledWith('split', 'vertical')
+  })
+
   test('a note already open is left where it is (a revised proposal opens nothing new)', async () => {
     const { ws } = workspace([leaf('Goals/講座を出す.md')])
-    await openWrittenNotes(ws as never, [file('Goals/講座を出す.md')])
+    await openWrittenNotes(ws as never, [file('Goals/講座を出す.md')], null)
 
     expect(ws.getLeaf).not.toHaveBeenCalled()
+    expect(ws.createLeafBySplit).not.toHaveBeenCalled()
     expect(ws.createLeafInParent).not.toHaveBeenCalled()
   })
 })

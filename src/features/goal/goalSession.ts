@@ -14,9 +14,9 @@ import { fillPrompt, goalSessionPrompts } from './goalSessionPrompts'
 import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { goalTemplateHeadings } from './registerGoalCommands'
-import { AI_PROPOSAL_VERSION, type AiProposalTargetKind, type AiProposalUpdate } from './proposal/AiProposal'
+import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type AiProposalUpdate } from './proposal/AiProposal'
 import { confirmAiProposal } from './proposal/AiProposalModal'
-import { keepNewProposalParts, openWrittenNotes } from './proposal/openWrittenNotes'
+import { openWrittenNotes, proposalRevisions } from './proposal/openWrittenNotes'
 import { ensureProposalInbox, newProposalPath, watchProposal } from './proposal/ProposalInbox'
 import { receiveProposal } from './proposal/receiveProposal'
 
@@ -525,7 +525,7 @@ async function startProposalSession(
   if (!runId) return null
 
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
-  const keepNew = creating ? keepNewProposalParts() : null
+  const revisions = creating ? proposalRevisions() : null
   // One proposal at a time: a revised one waits until the last one is written (or its screen closes).
   let queue: Promise<unknown> = Promise.resolve()
   watchProposal({
@@ -533,6 +533,8 @@ async function startProposalSession(
     path: proposalPath,
     isAlive: () => isRunAlive(manager, runId),
     onProposal: (text) => {
+      // What this proposal kept, for `remember` once it is written.
+      const pending: { kept: AiProposal | null } = { kept: null }
       queue = queue.then(() =>
         receiveProposal(
           {
@@ -541,16 +543,20 @@ async function startProposalSession(
             goalFolder: getGoalFolderPath(plugin.settings) ?? '',
             headings: goalTemplateHeadings(),
             saveInstructions: (project, instructions) => store.save(project, instructions),
-            confirm: keepNew ? (proposal) => Promise.resolve(keepNew(proposal)) : (proposal) => confirmAiProposal(app, proposal),
+            confirm: revisions
+              ? (proposal) => Promise.resolve((pending.kept = revisions.keepNew(proposal)))
+              : (proposal) => confirmAiProposal(app, proposal),
           },
           text,
           target,
           kind,
         )
           .then(async (result) => {
-            if (!result || !creating) return
+            if (!result || !creating || !revisions || !pending.kept) return
+            revisions.remember(pending.kept, result)
             const also = creating.alsoOpen?.()
-            await openWrittenNotes(app.workspace, also ? [target, also] : [target])
+            const goalTree = app.workspace.getLeavesOfType(VIEW_TYPE_GOAL_TREE)[0] ?? null
+            await openWrittenNotes(app.workspace, also ? [target, also] : [target], goalTree)
           })
           .catch((error) => console.error('[Goals] Could not make the proposed notes', error)),
       )
