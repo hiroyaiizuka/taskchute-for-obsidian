@@ -8,6 +8,7 @@ import { RoutineService } from '@/features/routine/services/RoutineService'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { readWikilinkPath } from '@/utils/wikilink'
+import { projectName } from '@/features/project/projectName'
 import { GOAL_TREE_ORDER_KEY, PARENT_TASK_KEY, readOrder } from './GoalConfig'
 import { GoalRepository } from './GoalRepository'
 import { readLinkedGoal, resolveTaskGoal } from './EffectiveGoal'
@@ -31,6 +32,8 @@ export function readGoalTreeInputs(
   pathManager: Pick<PathManagerLike, 'getTaskFolderPath' | 'getProjectFolderPath'>,
   goalFolder: string,
   today: Date,
+  /** The project title prefix ("Project - "), left off the names shown. */
+  projectTitlePrefix = '',
 ): GoalTreeInputs {
   const goals = new GoalRepository(app, goalFolder).list().map((goal) => ({
     path: goal.file.path,
@@ -46,7 +49,7 @@ export function readGoalTreeInputs(
     if (!goal) continue
     projects.push({
       path: file.path,
-      name: file.basename,
+      name: projectName(file.basename, frontmatter, projectTitlePrefix),
       status: typeof frontmatter?.['status'] === 'string' ? frontmatter['status'] : 'todo',
       goalPath: goal.path,
       order: readOrder(frontmatter?.[GOAL_TREE_ORDER_KEY]),

@@ -86,8 +86,8 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   await createNotes(page, {
     [`${GOALS}/Launch the course.md`]: ["---", "status: in-progress", "due: 2026-12-23", "---", ""],
     [`${GOALS}/Get students.md`]: ["---", 'parent_goal: "[[Launch the course]]"', "status: todo", "---", ""],
-    [`${PROJECTS}/Course site.md`]: ["---", "status: in-progress", 'goal: "[[Get students]]"', "---", ""],
-    [`${TASK_FOLDER}/Sign-up form.md`]: ["---", "tags:", "  - task", `target_date: "${today}"`, 'project: "[[Course site]]"', "---", ""],
+    [`${PROJECTS}/Project - Course site.md`]: ["---", "status: in-progress", 'goal: "[[Get students]]"', "---", ""],
+    [`${TASK_FOLDER}/Sign-up form.md`]: ["---", "tags:", "  - task", `target_date: "${today}"`, 'project: "[[Project - Course site]]"', "---", ""],
     [`${TASK_FOLDER}/Write lesson 1.md`]: ["---", "tags:", "  - task", 'target_date: "2020-01-06"', 'goal: "[[Launch the course]]"', "---", ""],
   })
   await openTaskChute(page)
@@ -110,7 +110,8 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   await expect(students.locator(".goal-tree__row--project")).toHaveCount(0)
   await students.locator(":scope > .goal-tree__row .goal-tree__toggle").click()
   const projectRow = students.locator(".goal-tree__row--project")
-  await expect(projectRow).toContainText("Course site")
+  // Shown without the project title prefix ("Project - "), as on the project board.
+  await expect(projectRow.locator(".goal-tree__name")).toHaveText("📁 Course site")
   await expect(projectRow).toContainText("In progress")
   // A project is closed at first, with how many tasks it has; opened, it lists them.
   await expect(projectRow.locator(".goal-tree__count")).toHaveText("Tasks 1")

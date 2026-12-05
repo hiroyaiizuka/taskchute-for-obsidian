@@ -851,7 +851,7 @@ export const en = {
   },
   projectBoard: {
     basesUnavailable: "Turn on the Bases core plugin to open projects as a kanban. Showing the TaskChute board instead.",
-    heading: "Project list",
+    heading: "Projects",
     actions: {
       addProject: "Add new project",
     },

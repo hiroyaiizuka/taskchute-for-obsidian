@@ -847,7 +847,7 @@ export const ja = {
   },
   projectBoard: {
     basesUnavailable: "Bases コアプラグインを有効にすると、プロジェクトをカンバンで開けます。いまは TaskChute のボードを表示します。",
-    heading: "プロジェクト一覧",
+    heading: "プロジェクト",
     actions: {
       addProject: "新規プロジェクトを追加",
     },

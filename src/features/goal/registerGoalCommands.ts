@@ -9,6 +9,7 @@ import { aiTemplateFile, offersCreateWithAi, readAiTemplate } from './createWith
 import { goalSessionUnavailableReason, startGoalCreateSession } from './goalSession'
 import { setNoteGoal } from './GoalLinks'
 import { listProjectNotes } from './GoalTreeData'
+import { projectName } from '@/features/project/projectName'
 
 type GoalHost = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
   licenseManager?: { isActive: () => boolean }
@@ -197,11 +198,11 @@ function readGoalProjects(
 ): { projects: GoalFormProject[]; linkedPaths: string[] } {
   const projects: GoalFormProject[] = []
   const linkedPaths: string[] = []
-  for (const { file, goal: linked } of listProjectNotes(plugin.app, plugin.pathManager, goalFolder)) {
+  for (const { file, frontmatter, goal: linked } of listProjectNotes(plugin.app, plugin.pathManager, goalFolder)) {
     if (linked?.path === goal.path) linkedPaths.push(file.path)
     projects.push({
       path: file.path,
-      name: file.basename,
+      name: projectName(file.basename, frontmatter, plugin.settings.projectTitlePrefix ?? ''),
       otherGoalName: linked && linked.path !== goal.path ? linked.basename : null,
     })
   }

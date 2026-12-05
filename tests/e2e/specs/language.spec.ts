@@ -14,7 +14,7 @@ const LANGUAGES = [
     addTaskTitle: "Add new task",
     addTaskNameLabel: "Task name:",
     projectsTab: "Projects",
-    projectBoardHeading: "Project list",
+    projectBoardHeading: "Projects",
   },
   {
     language: "ja",
@@ -24,7 +24,7 @@ const LANGUAGES = [
     addTaskTitle: "新しいタスクを追加",
     addTaskNameLabel: "タスク名:",
     projectsTab: "プロジェクト",
-    projectBoardHeading: "プロジェクト一覧",
+    projectBoardHeading: "プロジェクト",
   },
 ] as const
 
