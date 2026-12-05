@@ -7,7 +7,7 @@ import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
 import { listProjectTaskFiles, readGoalTreeInputs } from '../GoalTreeData'
-import { planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition } from '../GoalTreeMove'
+import { planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition, type TreeMovePlan } from '../GoalTreeMove'
 import { saveProjectGoal, saveTreeArrangement } from '../GoalTreeArrange'
 import {
   buildGoalTree,
@@ -70,8 +70,10 @@ export class GoalTreeView extends ItemView {
   private readonly disposers = new Set<() => void>()
   /** A drop is being saved; the next one waits for the tree drawn from it, or it would plan against the old one. */
   private arranging = false
+  /** A drop's writes are still running; unlike `arranging`, a redraw part way does not clear it. */
+  private saving = false
   private readonly drag = new GoalTreePointerDrag({
-    canDrop: (source, target, position) => !this.arranging && planTreeMove(this.tree, source, target, position) !== null,
+    canDrop: (source, target, position) => !this.arranging && !this.saving && planTreeMove(this.tree, source, target, position) !== null,
     onDrop: (source, target, position) => {
       void this.moveTreeItem(source, target, position)
     },
@@ -903,10 +905,19 @@ export class GoalTreeView extends ItemView {
 
   /** Saves a drop (planTreeMove): a goal's parent and place, a project's goal and place, or a task's place. */
   private async moveTreeItem(sourceId: string, targetId: string, position: GoalDropPosition): Promise<void> {
-    if (this.arranging) return
+    if (this.arranging || this.saving) return
     const plan = planTreeMove(this.tree, sourceId, targetId, position)
     if (!plan) return
     this.arranging = true
+    this.saving = true
+    try {
+      await this.saveTreeMove(sourceId, plan)
+    } finally {
+      this.saving = false
+    }
+  }
+
+  private async saveTreeMove(sourceId: string, plan: TreeMovePlan): Promise<void> {
     if (plan.kind === 'goal') {
       await this.moveGoal(sourceId, plan)
       return
