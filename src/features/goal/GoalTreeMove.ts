@@ -11,9 +11,11 @@
  * - A goal goes beside or under another goal.
  * - A project goes beside another project, or last inside a goal; landing
  *   under another goal moves it to that goal.
- * - A task moves among its siblings; dropped inside another task it becomes
- *   that task's subtask; a subtask dropped inside the goal or project it
- *   belongs to, or beside a task there, is a subtask no longer.
+ * - A task goes beside another task, inside another task (its subtask), or
+ *   last inside a goal or project (a subtask no longer). Landing under
+ *   another goal or project moves it there, with its subtasks: inside a
+ *   project it links to the project and takes the project's goal; directly
+ *   under a goal it links to the goal and leaves its project.
  */
 import type { GoalTreeNode, TreeProjectNode, TreeTaskNode } from './GoalTreeModel'
 
@@ -45,7 +47,19 @@ export type TreeMovePlan =
       parentTaskPath: string | null
       /** The task's new siblings in their new order, the moved task included. */
       siblingPaths: string[]
+      /** Set when it lands under another goal or project. */
+      relink?: TaskRelink
     }
+
+/**
+ * The links to write when a task lands under another goal or project, on it
+ * and its subtasks. With a project: `project` set and their own `goal`
+ * removed, so they take the project's. With a goal: `goal` set and
+ * `project` removed.
+ */
+export type TaskRelink =
+  | { taskPaths: string[]; projectPath: string; goalPath: null }
+  | { taskPaths: string[]; projectPath: null; goalPath: string }
 
 export function planGoalMove(
   roots: readonly GoalTreeNode[],
@@ -123,25 +137,45 @@ export function planTreeMove(
       // The saved chain too: the drawn tree leaves out a parent link that would make a loop.
       if (savedAncestors(index, target.path).has(source.path)) return null
       const subtasks = target.task.subtasks.map((task) => task.path).filter((path) => path !== source.path)
-      return { kind: 'task', parentTaskPath: target.path, siblingPaths: [...subtasks, source.path] }
+      return withRelink(index, source, target.home, {
+        kind: 'task',
+        parentTaskPath: target.path,
+        siblingPaths: [...subtasks, source.path],
+      })
     }
-    // Beside its siblings, or beside the tasks where it belongs without a parent.
-    if (target.container !== source.container && target.container !== source.home) return null
-    return {
+    const parent = target.parentTaskPath
+    if (parent && savedAncestors(index, parent).has(source.path)) return null
+    return withRelink(index, source, target.home, {
       kind: 'task',
-      parentTaskPath: target.parentTaskPath,
+      parentTaskPath: parent,
       siblingPaths: placeBeside(target.siblings, source.path, target.path, position),
-    }
+    })
   }
 
-  // Inside the goal or project it belongs to: last there, and no longer a subtask.
-  if (position !== 'inside' || targetId !== source.home) return null
+  // Inside a goal or project: last there, and no longer a subtask.
+  if (position !== 'inside') return null
   const home = target.kind === 'goal' ? target.node.tasks : target.project.tasks
-  return {
+  return withRelink(index, source, targetId, {
     kind: 'task',
     parentTaskPath: null,
     siblingPaths: [...home.map((task) => task.path).filter((path) => path !== source.path), source.path],
-  }
+  })
+}
+
+type TaskEntry = Extract<IndexEntry, { kind: 'task' }>
+type TaskPlan = Extract<TreeMovePlan, { kind: 'task' }>
+
+/** Adds the links to write when `home` (a goal or project tree id) is not where the task belongs now. */
+function withRelink(index: ReadonlyMap<string, IndexEntry>, source: TaskEntry, home: string, plan: TaskPlan): TaskPlan {
+  if (home === source.home) return plan
+  const taskPaths = [source.path, ...subtaskPaths(source.task)]
+  const target = index.get(home)
+  if (target?.kind === 'project') return { ...plan, relink: { taskPaths, projectPath: target.path, goalPath: null } }
+  return { ...plan, relink: { taskPaths, projectPath: null, goalPath: home } }
+}
+
+function subtaskPaths(task: TreeTaskNode): string[] {
+  return task.subtasks.flatMap((subtask) => [subtask.path, ...subtaskPaths(subtask)])
 }
 
 type IndexEntry =

@@ -8,7 +8,7 @@ import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
 import { listProjectTaskFiles, readGoalTreeInputs } from '../GoalTreeData'
 import { planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition, type TreeMovePlan } from '../GoalTreeMove'
-import { saveProjectGoal, saveTreeArrangement } from '../GoalTreeArrange'
+import { saveProjectGoal, saveTaskLinks, saveTreeArrangement } from '../GoalTreeArrange'
 import {
   buildGoalTree,
   formatDue,
@@ -670,7 +670,7 @@ export class GoalTreeView extends ItemView {
     this.attachDrag(
       row,
       taskTreeId(task.path),
-      t('goals.tree.dragTask', 'Drag to reorder, or onto a task to make it a subtask'),
+      t('goals.tree.dragTask', 'Drag to reorder, onto a task to make it a subtask, or onto a goal or project to move it there'),
     )
     const title = row.createSpan({ cls: 'goal-tree__title' })
     this.renderLink(title, `📝 ${task.name}`, task.path, 'goal-tree__name')
@@ -931,7 +931,12 @@ export class GoalTreeView extends ItemView {
         }
         await saveTreeArrangement(this.app, { movedPath, siblingPaths: plan.siblingPaths })
       } else {
-        await saveTreeArrangement(this.app, { movedPath, ...plan })
+        const { relink, ...arrangement } = plan
+        if (relink) {
+          await saveTaskLinks(this.app, relink)
+          this.expanded.add(relink.projectPath !== null ? projectTreeId(relink.projectPath) : relink.goalPath)
+        }
+        await saveTreeArrangement(this.app, { movedPath, ...arrangement })
         if (plan.parentTaskPath) this.expanded.add(taskTreeId(plan.parentTaskPath))
       }
     } catch (error) {
