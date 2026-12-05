@@ -122,6 +122,13 @@ describe('applyAiProposal: update', () => {
     expect(result).toMatchObject({ updated: 2, failed: [] })
   })
 
+  test('a log for a note ending in its success line goes under a notes heading, so rewriting the success line keeps it', async () => {
+    const v = vault('---\nstatus: todo\n---\n## 目的\n\n\n## 達成ライン\n\n')
+    await applyAiProposal(deps(v.app), { ...proposal('goal', { successLine: '10 人' }), log: [{ date: '2026-12-05', text: '始めた' }] }, v.target)
+    await applyAiProposal(deps(v.app), proposal('goal', { successLine: '20 人' }), v.target)
+    expect(v.text()).toMatch(/## 達成ライン\n\n20 人\n\n## メモ\n\n- 2026-12-05 始めた\n$/)
+  })
+
   test('a goal gets its purpose and success line in their sections', async () => {
     const v = vault('---\nstatus: todo\n---\n## 目的\n\n\n## 達成ライン\n\n\n## メモ\n\n')
     const result = await applyAiProposal(deps(v.app), proposal('goal', { purpose: '学び直し', successLine: '10 人' }), v.target)
@@ -134,7 +141,7 @@ describe('applyAiProposal: update', () => {
     const result = await applyAiProposal(deps(v.app), proposal('project', { content: '本文', instructions: '指示' }), v.target)
     expect(v.text()).toBe('本文\n')
     expect(result.updated).toBe(1)
-    expect(result.failed).toEqual([{ name: '講座の準備', reason: expect.any(String) }])
+    expect(result.failed).toEqual([{ kind: 'target', name: '講座の準備', reason: expect.any(String) }])
   })
 
   test('receiveProposal writes a proposal that only updates the note', async () => {

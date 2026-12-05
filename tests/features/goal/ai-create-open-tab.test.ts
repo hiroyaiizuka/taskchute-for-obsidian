@@ -66,10 +66,30 @@ describe('proposalRevisions', () => {
         log: [{ date: '2026-12-05', text: '始めた' }],
       }),
     )
-    remember(first, { ...written, failed: [{ name: 'リハーサルする', reason: 'disk full' }], logged: 0 })
+    remember(first, { ...written, failed: [{ kind: 'task', name: 'リハーサルする', reason: 'disk full' }], logged: 0 })
     const revised = keepNew(first)
     expect(revised.tasks.map((task) => task.name)).toEqual(['リハーサルする'])
     expect(revised.log).toHaveLength(1)
+  })
+
+  test('a failure is matched by kind: a task is remembered when a goal or the note of the same name failed', () => {
+    const { keepNew, remember } = proposalRevisions()
+    const first = keepNew(
+      proposal({
+        tasks: [{ name: '講座', date: null, memo: null }],
+        goals: [{ name: '講座', due: null, purpose: '', successLine: '' }],
+      }),
+    )
+    remember(first, {
+      ...written,
+      failed: [
+        { kind: 'goal', name: '講座', reason: 'disk full' },
+        { kind: 'target', name: '講座', reason: 'disk full' },
+      ],
+    })
+    const revised = keepNew(first)
+    expect(revised.tasks).toEqual([])
+    expect(revised.goals.map((goal) => goal.name)).toEqual(['講座'])
   })
 })
 
