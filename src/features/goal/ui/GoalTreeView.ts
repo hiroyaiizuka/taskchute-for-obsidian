@@ -54,6 +54,10 @@ import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView
  * one screen. Opening a goal lists its child goals, its projects with their
  * status (the "portfolio" view) and its tasks. Every row opens its note.
  */
+/** Device-local list of the sessions shown under the goal tree (oldest first). */
+export const GOAL_TREE_RUNS_STORAGE_KEY = 'taskchute-plus.goal-tree-runs.v1'
+const GOAL_TREE_RUNS_LIMIT = 12
+
 export class GoalTreeView extends ItemView {
   /** Goals opened by the user, kept while the view lives. */
   private readonly expanded = new Set<string>()
@@ -117,6 +121,10 @@ export class GoalTreeView extends ItemView {
     // A run reports many changes (output, saves); only a new status can change a task's state.
     const runStatuses = new Map<string, string>()
     const unsubscribe = this.plugin.aiTaskManager?.onChange((record) => {
+      // A tab's × closes its session for good: forget it.
+      if (record.viewClosed === true && this.rememberedRuns().includes(record.id)) {
+        this.rememberRuns(this.rememberedRuns().filter((id) => id !== record.id))
+      }
       if (runStatuses.get(record.id) === record.status) return
       runStatuses.set(record.id, record.status)
       reloadStates()
@@ -128,6 +136,9 @@ export class GoalTreeView extends ItemView {
       }),
     )
     this.refresh()
+    // After a restart the manager has brought the sessions back, but the pane
+    // under the tree is only made when one is shown: show them again here.
+    this.app.workspace.onLayoutReady(() => this.restoreAiPane())
     await Promise.resolve()
   }
 
@@ -156,7 +167,37 @@ export class GoalTreeView extends ItemView {
 
   /** Shows a session (startGoalSession) in the terminal under the tree. */
   showAgentRun(runId: string): void {
+    this.rememberRuns([...this.rememberedRuns().filter((id) => id !== runId), runId])
     this.mountAiPane()?.openRun(runId)
+  }
+
+  /**
+   * The sessions this tree showed, kept on the device so a restart does not
+   * take them away. One leaves the list only when its tab's × closes it.
+   */
+  private restoreAiPane(): void {
+    const manager = this.plugin.aiTaskManager
+    if (!manager || this.aiPane) return
+    const settings = this.plugin.settings
+    if (!isGoalFeatureEnabled(settings) || !getGoalFolderPath(settings)) return
+    const open = this.rememberedRuns().filter((id) => {
+      const record = manager.getRun(id)
+      return record !== undefined && record.viewClosed !== true
+    })
+    this.rememberRuns(open)
+    const last = open[open.length - 1]
+    if (last) this.mountAiPane()?.openRun(last)
+  }
+
+  private rememberedRuns(): string[] {
+    const app = this.app as unknown as { loadLocalStorage?: (key: string) => unknown }
+    const stored = app.loadLocalStorage?.(GOAL_TREE_RUNS_STORAGE_KEY)
+    return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []
+  }
+
+  private rememberRuns(ids: string[]): void {
+    const app = this.app as unknown as { saveLocalStorage?: (key: string, data: unknown) => void }
+    app.saveLocalStorage?.(GOAL_TREE_RUNS_STORAGE_KEY, ids.slice(-GOAL_TREE_RUNS_LIMIT))
   }
 
   private mountAiPane(): AiRunPaneController | null {
