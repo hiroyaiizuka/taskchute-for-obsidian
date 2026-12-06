@@ -104,20 +104,35 @@ export async function openProjectInstructionsEditor(
       ? {
           withAiUnavailableReason: projectSessionUnavailableReason(plugin),
           onSubmitWithAi: async (value: ProjectEditValue) => {
-            const note = await save(value)
+            const saved = await save(value)
             // What was just saved, not the metadata cache, which may not have caught up yet.
+            // When not every task change went through, the notes say what the project has.
+            const existingTasks = saved.tasksSaved
+              ? savedTaskNames(
+                  tasks,
+                  {
+                    ...value,
+                    renamedTasks: value.renamedTasks.map((task) => ({ path: task.path, name: saved.renamedTo.get(task.path) ?? task.name })),
+                  },
+                  addableTasks,
+                )
+              : taskNamesOf(readProjectTasks(app, plugin.pathManager, projectFile.path, new Date()))
             void startProjectBrainstorm(plugin, projectFile, {
               goal: savedGoal(plugin, projectFile, value.goalPath),
-              existingTasks: savedTaskNames(tasks, value, addableTasks),
-              instructionsNote: note,
+              existingTasks,
+              instructionsNote: saved.note,
             })
           },
         }
       : {}),
   }).openWithFocus()
 
-  /** Saves the dialog; resolves to the project's AGENTS.md, if it has one. */
-  async function save({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths }: ProjectEditValue): Promise<TFile | null> {
+  /**
+   * Saves the dialog. Resolves to the project's AGENTS.md (if it has one),
+   * whether every task change went through, and the names the renamed tasks
+   * were saved under (a name a file cannot carry is cleaned up).
+   */
+  async function save({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths }: ProjectEditValue): Promise<SavedProject> {
     let target: string | null
     try {
       target =
@@ -169,8 +184,26 @@ export async function openProjectInstructionsEditor(
       new Notice(t('projectInstructions.saved', 'Saved.'), 1500)
     }
     options.onSaved?.()
-    return note
+    const renamedTo = new Map<string, string>()
+    for (const plan of taskRenames) {
+      const entered = renamedTasks.find((task) => task.path === plan.file.path)?.name
+      const saved = plan.target ? plan.target.slice(plan.target.lastIndexOf('/') + 1).replace(/\.md$/, '') : entered
+      if (saved) renamedTo.set(plan.file.path, saved)
+    }
+    return { note, tasksSaved: !tasksFailed, renamedTo }
   }
+}
+
+interface SavedProject {
+  note: TFile | null
+  tasksSaved: boolean
+  /** Task path → the name it was saved under. */
+  renamedTo: Map<string, string>
+}
+
+/** Every task's name, subtasks included. */
+function taskNamesOf(tasks: readonly TreeTaskNode[]): string[] {
+  return tasks.flatMap((task) => [task.name, ...taskNamesOf(task.subtasks)])
 }
 
 /**

@@ -17,6 +17,9 @@ export async function markProjectInProgress(app: App, project: TFile | string, s
   if (!NOT_STARTED.has(normalized)) return
   try {
     await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      // The note itself decides: the cache may not have caught up with a "done" written just now.
+      const written: unknown = frontmatter['status']
+      if (!NOT_STARTED.has(typeof written === 'string' ? written.trim().toLowerCase() : '')) return
       frontmatter['status'] = 'in-progress'
     })
   } catch (error) {

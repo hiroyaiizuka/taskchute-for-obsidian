@@ -27,4 +27,14 @@ describe('markProjectInProgress', () => {
     expect(frontmatter.status).toBe('done')
     expect(app.fileManager.processFrontMatter).not.toHaveBeenCalled()
   })
+
+  test('a status written to the note but not yet in the cache is kept', async () => {
+    const { app, file, frontmatter } = setup('todo')
+    app.fileManager.processFrontMatter = jest.fn(async (_file: TFile, fn: (fm: Record<string, unknown>) => void) => {
+      frontmatter.status = 'done'
+      fn(frontmatter)
+    })
+    await markProjectInProgress(app as never, file)
+    expect(frontmatter.status).toBe('done')
+  })
 })
