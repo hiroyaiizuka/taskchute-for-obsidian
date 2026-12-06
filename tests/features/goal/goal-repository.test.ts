@@ -100,6 +100,17 @@ describe('GoalRepository', () => {
     expect(created.path).toBe('Goals/Goal - Launch.md')
   })
 
+  test('a prefix keeps a dot at its end, and a typed name already prefixed is not prefixed again', async () => {
+    setGoalTitlePrefix('Goal.')
+    expect(goalFileName('Launch')).toBe('Goal.Launch')
+    expect(goalName('Goal.Launch')).toBe('Launch')
+    setGoalTitlePrefix('Ｇｏａｌ - ')
+    const vault = createVault({})
+    const headings = { purpose: 'Purpose', successLine: 'Success line', notes: 'Notes' }
+    const created = await new GoalRepository(vault.app, 'Goals').create({ name: 'Ｇｏａｌ - Launch', parent: null, due: null, headings })
+    expect(created.path).toBe('Goals/Goal - Launch.md')
+  })
+
   test('with the prefix left empty, nothing is put in front', async () => {
     setGoalTitlePrefix('')
     const vault = createVault({})

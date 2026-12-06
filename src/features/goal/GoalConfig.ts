@@ -152,12 +152,13 @@ export function sanitizeGoalFileName(name: string): string {
 /**
  * Keeps the prefix as it ends up in a file name (`Ｇｏａｌ - ` becomes
  * `Goal - `), so making, showing and matching a goal all compare against
- * the same text. A trailing space is kept: it separates the prefix from the name.
+ * the same text.
  */
 export function setGoalTitlePrefix(prefix: string | null | undefined): void {
-  const raw = prefix ?? ''
-  const core = sanitizeGoalFileName(raw)
-  goalTitlePrefix = core && /\s$/.test(raw) ? `${core} ` : core
+  // Sanitized with a name after it, as it is when a goal is made: only the
+  // ends of a whole file name lose dots and spaces, so `Goal.` and `Goal - ` keep theirs.
+  const sample = sanitizeGoalFileName(`${prefix ?? ''}x`)
+  goalTitlePrefix = sample.endsWith('x') ? sample.slice(0, -1) : ''
 }
 
 /** The name people see for a goal note: its file name without the prefix. */
@@ -170,6 +171,7 @@ export function goalName(basename: string): string {
 /** The file name for a new goal called `name`: the prefix put in front, once. */
 export function goalFileName(name: string): string {
   const trimmed = name.trim()
-  if (!goalTitlePrefix || trimmed.startsWith(goalTitlePrefix)) return trimmed
+  // Compared as it will be saved: `Ｇｏａｌ - Launch` already has `Goal - `.
+  if (!goalTitlePrefix || sanitizeGoalFileName(trimmed).startsWith(goalTitlePrefix)) return trimmed
   return `${goalTitlePrefix}${trimmed}`
 }
