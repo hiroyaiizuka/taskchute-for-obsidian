@@ -10,11 +10,12 @@ jest.mock('@/features/ai-task/ui/AiRunPaneController', () => ({
 
 type Listener = (record: { id: string; status: string; viewClosed?: boolean }) => void
 
-function setup(stored: unknown, runs: Record<string, { viewClosed?: boolean }>) {
+function setup(stored: unknown, runs: Record<string, { viewClosed?: boolean; parentRunId?: string }>) {
   const storage = new Map<string, unknown>([[GOAL_TREE_RUNS_STORAGE_KEY, stored]])
   const listeners: Listener[] = []
   const manager = {
     getRun: (id: string) => (runs[id] ? { id, status: 'running', ...runs[id] } : undefined),
+    getRuns: () => Object.entries(runs).map(([id, run]) => ({ id, status: 'running', ...run })),
     onChange: (listener: Listener) => {
       listeners.push(listener)
       return () => undefined
@@ -53,8 +54,8 @@ describe('GoalTreeView keeps its AI sessions across a restart', () => {
     mount.mockClear()
   })
 
-  test('shows the sessions it had again when it opens, dropping the ones that are gone', async () => {
-    const { view, storage } = setup(['gone', 'closed', 'a', 'b'], { a: {}, b: {}, closed: { viewClosed: true } })
+  test('shows the sessions it had again when it opens, dropping the ones the manager no longer has', async () => {
+    const { view, storage } = setup(['gone', 'a', 'b'], { a: {}, b: {} })
     await view.onOpen()
     expect(mount).toHaveBeenCalledTimes(1)
     expect(openRun).toHaveBeenCalledWith('b')
@@ -67,13 +68,19 @@ describe('GoalTreeView keeps its AI sessions across a restart', () => {
     expect(mount).not.toHaveBeenCalled()
   })
 
-  test('forgets a session only when its tab is closed', async () => {
-    const { view, storage, listeners } = setup(['a', 'b'], { a: {}, b: {} })
+  test('a session whose own tab was closed brings back the terminals opened beside it', async () => {
+    const { view, storage } = setup(['owner'], { owner: { viewClosed: true }, shell: { parentRunId: 'owner' } })
     await view.onOpen()
-    listeners.forEach((listener) => listener({ id: 'a', status: 'running' }))
-    expect(storage.get(GOAL_TREE_RUNS_STORAGE_KEY)).toEqual(['a', 'b'])
-    listeners.forEach((listener) => listener({ id: 'a', status: 'running', viewClosed: true }))
-    expect(storage.get(GOAL_TREE_RUNS_STORAGE_KEY)).toEqual(['b'])
+    expect(openRun).toHaveBeenCalledWith('shell')
+    expect(storage.get(GOAL_TREE_RUNS_STORAGE_KEY)).toEqual(['owner'])
+  })
+
+  test('no open session is dropped, however many were opened', async () => {
+    const ids = Array.from({ length: 20 }, (_, n) => `r${n}`)
+    const { view, storage } = setup([], Object.fromEntries(ids.map((id) => [id, {}])))
+    await view.onOpen()
+    ids.forEach((id) => view.showAgentRun(id))
+    expect(storage.get(GOAL_TREE_RUNS_STORAGE_KEY)).toEqual(ids)
   })
 
   test('remembers a session it is asked to show', async () => {
