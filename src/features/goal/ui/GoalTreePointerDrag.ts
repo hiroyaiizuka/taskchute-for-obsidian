@@ -41,6 +41,8 @@ interface Session {
 }
 
 const ROW_SELECTOR = '.goal-tree__row--goal, .goal-tree__row--project, .goal-tree__row--task'
+/** A row together with its children, when it is open. */
+const ITEM_SELECTOR = '.taskchute-tree__item'
 const INSIDE_CLASS = 'is-drop-inside'
 const DRAG_THRESHOLD_PX = 6
 const EDGE_SCROLL_ZONE_PX = 48
@@ -176,11 +178,13 @@ export class GoalTreePointerDrag {
     }
     const rect = target.row.getBoundingClientRect()
     const pad = parseFloat(target.row.ownerDocument.defaultView?.getComputedStyle(target.row).paddingLeft ?? '') || 0
+    // "After" lands below the row's whole subtree, so an open row's line goes under its children.
+    const bottom = target.row.closest<HTMLElement>(ITEM_SELECTOR)?.getBoundingClientRect().bottom ?? rect.bottom
     line.hidden = false
     line.setCssStyles({
       left: `${Math.round(rect.left + pad)}px`,
       width: `${Math.max(0, Math.round(rect.width - pad))}px`,
-      top: `${Math.round((target.position === 'before' ? rect.top : rect.bottom) - 1)}px`,
+      top: `${Math.round((target.position === 'before' ? rect.top : bottom) - 1)}px`,
     })
   }
 
