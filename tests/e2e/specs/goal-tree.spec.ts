@@ -266,7 +266,9 @@ test("dragging a goal's row reorders it, or moves it under another goal", async 
   const topLevel = () =>
     tree.locator(":scope > .goal-tree__item").evaluateAll((items) => items.map((item) => item.getAttribute("data-goal-path")))
   const read = (name: string) => fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")
-  const drag = async (name: string, onto: string, at: number) => {
+  const line = page.locator(".goal-tree__drop-line")
+  const framed = page.locator(".goal-tree__row.is-drop-inside")
+  const drag = async (name: string, onto: string, at: number, allowed = true) => {
     // No grip on desktop: the row itself is grabbed, here by its name.
     await expect(row(name).locator(".goal-tree__grip")).toHaveCount(0)
     const from = (await row(name).locator(".goal-tree__name").boundingBox())!
@@ -274,7 +276,18 @@ test("dragging a goal's row reorders it, or moves it under another goal", async 
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
     await page.mouse.down()
     await page.mouse.move(to.x + to.width / 2, to.y + to.height * at, { steps: 12 })
+    // While held: a line where it lands, or a frame around the new parent; never both, and no copy of the row.
+    // A place it cannot go shows neither.
+    const inside = at > 0.25 && at < 0.75
+    await expect(line).toBeVisible({ visible: allowed && !inside })
+    await expect(framed).toHaveCount(allowed && inside ? 1 : 0)
+    await expect(page.locator(".goal-tree__ghost")).toHaveCount(0)
+    if (allowed && !inside) {
+      const box = (await line.boundingBox())!
+      expect(Math.abs(box.y - (at < 0.5 ? to.y : to.y + to.height))).toBeLessThan(4)
+    }
     await page.mouse.up()
+    await expect(line).toHaveCount(0)
   }
   expect(await topLevel()).toEqual(["Goals/Alpha.md", "Goals/Bravo.md", "Goals/Charlie.md"])
 
@@ -298,7 +311,7 @@ test("dragging a goal's row reorders it, or moves it under another goal", async 
   await expect.poll(topLevel).toEqual(["Goals/Bravo.md", "Goals/Alpha.md"])
 
   // A goal cannot go under one below it: nothing changes.
-  await drag("Bravo", "Charlie", 0.5)
+  await drag("Bravo", "Charlie", 0.5, false)
   await page.waitForTimeout(500)
   expect(read("Bravo")).not.toContain("parent_goal")
 
