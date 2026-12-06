@@ -45,8 +45,8 @@ export interface GoalFormModalOptions {
   /** Rejects to keep the dialog open (the caller reports the error). */
   onSubmit: (value: GoalFormValue) => Promise<void>
   /**
-   * 'create' mode, for Pro: makes the button row "Just create" and "Create
-   * with AI", the latter calling this instead of onSubmit.
+   * 'create' mode, for Pro: "Create with AI" on the left of Cancel and
+   * Create, calling this instead of onSubmit.
    */
   onSubmitWithAi?: (value: GoalFormValue) => Promise<void>
 }
@@ -120,32 +120,29 @@ export class GoalFormModal extends Modal {
 
     if (mode === 'edit' && this.options.projects) this.renderProjects(form, this.options.projects)
 
+    // Pro: "Create with AI" on the left, apart from Cancel and Create (the project dialog's shape).
     const withAi = mode === 'create' ? this.options.onSubmitWithAi : undefined
     createModalFooter(this.contentEl, [
-      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
-      {
-        text: withAi
-          ? t('goals.create.submitPlain', 'Just create')
-          : mode === 'create'
-            ? t('goals.create.submit', 'Create')
-            : t('goals.parent.submit', 'Save'),
-        role: 'primary',
-        onClick: () => {
-          void this.submit()
-        },
-      },
       ...(withAi
         ? [
             {
               text: t('goals.create.submitWithAi', 'Create with AI'),
-              role: 'primary' as const,
-              cls: ['mod-cta', 'goal-form-create-ai'],
+              role: 'secondary' as const,
+              cls: ['goal-form-create-ai'],
               onClick: () => {
                 void this.submit(withAi)
               },
             },
           ]
         : []),
+      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
+      {
+        text: mode === 'create' ? t('goals.create.submit', 'Create') : t('goals.parent.submit', 'Save'),
+        role: 'primary',
+        onClick: () => {
+          void this.submit()
+        },
+      },
     ])
   }
 

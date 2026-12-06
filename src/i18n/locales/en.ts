@@ -877,7 +877,6 @@ export const en = {
     titleLabel: "Project title",
     titlePlaceholder: "E.g., launch marketing site",
     create: "Create",
-    createPlain: "Just create",
     createWithAi: "Create with AI",
     validation: {
       title: "Enter a project title",
@@ -1292,7 +1291,6 @@ export const en = {
       namePlaceholder: "Example: launch the course",
       dueLabel: "Due date (optional)",
       submit: "Create",
-      submitPlain: "Just create",
       submitWithAi: "Create with AI",
       nameRequired: "Enter a goal name.",
     },
@@ -1352,6 +1350,7 @@ export const en = {
   },
   // LEV-419: a project's standing instructions for its AI tasks.
   projectInstructions: {
+    brainstorm: "Brainstorm with AI",
     noteSuffix: " AI instructions",
     heading: "AI instructions",
     placeholder: "Example: reply in plain words and ask before deleting files.",

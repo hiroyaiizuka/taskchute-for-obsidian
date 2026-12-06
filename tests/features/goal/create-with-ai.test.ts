@@ -225,11 +225,11 @@ describe('the "Create" dialogs', () => {
   const buttons = () =>
     Array.from(document.querySelectorAll<HTMLButtonElement>('.modal-button-container button')).map((b) => b.textContent)
 
-  test('a goal: "Just create" and "Create with AI" for Pro, one "Create" otherwise', async () => {
+  test('a goal: "Create with AI" on the left for Pro, then Cancel and Create', async () => {
     const onSubmit = jest.fn(async () => undefined)
     const onSubmitWithAi = jest.fn(async () => undefined)
     new GoalFormModal({ app: {} as App, mode: 'create', parents: [], onSubmit, onSubmitWithAi }).open()
-    expect(buttons()).toEqual(['Cancel', 'Just create', 'Create with AI'])
+    expect(buttons()).toEqual(['Create with AI', 'Cancel', 'Create'])
     document.querySelector<HTMLInputElement>('.goal-form-name')!.value = '講座を出す'
     document.querySelector<HTMLButtonElement>('.goal-form-create-ai')!.click()
     await flush()
@@ -241,13 +241,13 @@ describe('the "Create" dialogs', () => {
     expect(buttons()).toEqual(['Cancel', 'Create'])
   })
 
-  test('a project: no AI instructions field when creating, and the same two buttons for Pro', async () => {
+  test('a project: the same shape when creating; editing has "Brainstorm with AI" on the left for Pro', async () => {
     const onSubmitWithAi = jest.fn(async () => undefined)
     new ProjectEditModal({ app: {} as App, mode: 'create', onSubmit: jest.fn(), onSubmitWithAi }).open()
     expect(document.querySelector('.project-instructions-input')).toBeNull()
-    expect(buttons()).toEqual(['Cancel', 'Just create', 'Create with AI'])
+    expect(buttons()).toEqual(['Create with AI', 'Cancel', 'Create'])
     document.querySelector<HTMLInputElement>('.project-edit-title')!.value = '講座の準備'
-    document.querySelector<HTMLButtonElement>('.project-edit-create-ai')!.click()
+    document.querySelector<HTMLButtonElement>('.project-edit-ai')!.click()
     await flush()
     expect(onSubmitWithAi).toHaveBeenCalledWith(expect.objectContaining({ title: '講座の準備', instructions: null, goalPath: undefined }))
 
@@ -261,6 +261,29 @@ describe('the "Create" dialogs', () => {
       onSubmitWithAi,
     }).open()
     expect(document.querySelector('.project-instructions-input')).not.toBeNull()
+    expect(buttons()).toEqual(['Brainstorm with AI', 'Cancel', 'Save'])
+    onSubmitWithAi.mockClear()
+    document.querySelector<HTMLButtonElement>('.project-edit-ai')!.click()
+    await flush()
+    expect(onSubmitWithAi).toHaveBeenCalledWith(expect.objectContaining({ title: '講座の準備', instructions: '' }))
+
+    // Greyed out, with why, where it can't run (goals off, say).
+    document.body.innerHTML = ''
+    new ProjectEditModal({
+      app: {} as App,
+      mode: 'edit',
+      projectName: '講座の準備',
+      instructions: '',
+      onSubmit: jest.fn(),
+      onSubmitWithAi,
+      withAiUnavailableReason: 'Turn on the goal feature',
+    }).open()
+    const ai = document.querySelector<HTMLButtonElement>('.project-edit-ai')!
+    expect(ai.disabled).toBe(true)
+    expect(ai.title).toBe('Turn on the goal feature')
+
+    document.body.innerHTML = ''
+    new ProjectEditModal({ app: {} as App, mode: 'edit', projectName: '講座の準備', instructions: '', onSubmit: jest.fn() }).open()
     expect(buttons()).toEqual(['Cancel', 'Save'])
   })
 })
