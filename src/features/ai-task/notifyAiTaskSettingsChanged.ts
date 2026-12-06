@@ -8,7 +8,7 @@
  * for a feature that could no longer run. Both paths now call this.
  */
 import type { App } from 'obsidian'
-import { VIEW_TYPE_TASKCHUTE } from '@/types'
+import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE } from '@/types'
 
 export function notifyAiTaskSettingsChanged(app: App): void {
   const workspace = app.workspace as {
@@ -27,5 +27,13 @@ export function notifyAiTaskSettingsChanged(app: App): void {
       return
     }
     view?.renderTaskList?.()
+  })
+  // The goal tree brings back the AI sessions it had once the runtime exists.
+  const goalTrees = typeof workspace.getLeavesOfType === 'function'
+    ? workspace.getLeavesOfType(VIEW_TYPE_GOAL_TREE)
+    : []
+  goalTrees.forEach((leaf) => {
+    const view = leaf.view as { onAiTaskSettingsChanged?: () => void } | undefined
+    view?.onAiTaskSettingsChanged?.()
   })
 }

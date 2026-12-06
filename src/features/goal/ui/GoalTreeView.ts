@@ -58,6 +58,8 @@ import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView
 export const GOAL_TREE_RUNS_STORAGE_KEY = 'taskchute-plus.goal-tree-runs.v1'
 
 export class GoalTreeView extends ItemView {
+  /** Set while the view is closed. */
+  private closed = false
   /** Goals opened by the user, kept while the view lives. */
   private readonly expanded = new Set<string>()
   private initialized = false
@@ -106,6 +108,7 @@ export class GoalTreeView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    this.closed = false
     this.containerEl.addClass('goal-tree-view')
     this.contentEl.empty()
     this.treeEl = this.contentEl.createDiv({ cls: 'goal-tree-view__tree' })
@@ -138,6 +141,8 @@ export class GoalTreeView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    // A layout-ready callback still waiting must not mount a pane into a closed view.
+    this.closed = true
     this.drag.cancel()
     window.clearTimeout(this.refreshTimer)
     this.aiPane?.unmount()
@@ -162,8 +167,22 @@ export class GoalTreeView extends ItemView {
 
   /** Shows a session (startGoalSession) in the terminal under the tree. */
   showAgentRun(runId: string): void {
-    this.rememberRuns([...this.liveRememberedRuns().filter((id) => id !== runId), runId])
+    this.rememberRun(runId)
     this.mountAiPane()?.openRun(runId)
+  }
+
+  /**
+   * AI turned on, or Pro confirmed, after the view opened: the sessions it had
+   * come back now (the manager did not exist when it opened).
+   */
+  onAiTaskSettingsChanged(): void {
+    this.restoreAiPane()
+  }
+
+  private rememberRun(runId: string): void {
+    const remembered = this.liveRememberedRuns()
+    if (remembered[remembered.length - 1] === runId) return
+    this.rememberRuns([...remembered.filter((id) => id !== runId), runId])
   }
 
   /**
@@ -174,7 +193,7 @@ export class GoalTreeView extends ItemView {
    */
   private restoreAiPane(): void {
     const manager = this.plugin.aiTaskManager
-    if (!manager || this.aiPane) return
+    if (this.closed || !manager || this.aiPane) return
     const settings = this.plugin.settings
     if (!isGoalFeatureEnabled(settings) || !getGoalFolderPath(settings)) return
     const kept = this.liveRememberedRuns()
@@ -238,6 +257,8 @@ export class GoalTreeView extends ItemView {
       confirm: (options) => showConfirmModal(this.app, options),
       saveLocalStorage: (key, value) => app.saveLocalStorage?.(key, value),
       loadLocalStorage: (key) => app.loadLocalStorage?.(key) ?? null,
+      // Sessions the pane opens itself (history, +, split) come back after a restart too.
+      onRunShown: (runId) => this.rememberRun(runId),
     })
     this.aiPane.mount(this.aiPaneEl)
     return this.aiPane
