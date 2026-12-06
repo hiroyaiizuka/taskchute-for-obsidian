@@ -45,8 +45,9 @@ export class TaskEditModal extends Modal {
     const form = this.contentEl.createDiv({ cls: 'task-form' })
 
     const dateGroup = form.createDiv({ cls: 'form-group task-edit-date' })
-    dateGroup.createEl('label', { cls: 'form-label', text: t('goals.taskEdit.dateLabel', 'Day') })
-    const choices = dateGroup.createDiv({ cls: 'task-edit-date__choices', attr: { role: 'radiogroup' } })
+    const dateLabel = t('goals.taskEdit.dateLabel', 'Day')
+    dateGroup.createEl('label', { cls: 'form-label', text: dateLabel })
+    const choices = dateGroup.createDiv({ cls: 'task-edit-date__choices', attr: { role: 'radiogroup', 'aria-label': dateLabel } })
     const buttons = new Map<TaskDateChoice['kind'], HTMLButtonElement>()
     const sync = () => {
       for (const [kind, button] of buttons) {
@@ -72,14 +73,19 @@ export class TaskEditModal extends Modal {
     choice('today', t('goals.taskEdit.today', '☀ Today'))
     choice('none', t('goals.taskEdit.noDate', 'No date'))
     choice('date', t('goals.taskEdit.pickDate', 'Pick a date'))
-    this.dateInput = dateGroup.createEl('input', { cls: 'form-input task-edit-date__input', type: 'date' })
+    this.dateInput = dateGroup.createEl('input', {
+      cls: 'form-input task-edit-date__input',
+      type: 'date',
+      attr: { 'aria-label': dateLabel },
+    })
     const initial = this.options.initial.date
     if (initial.kind === 'date') this.dateInput.value = initial.date
     sync()
 
     const statusGroup = form.createDiv({ cls: 'form-group' })
-    statusGroup.createEl('label', { cls: 'form-label', text: t('goals.taskEdit.statusLabel', 'State') })
-    this.statusSelect = statusGroup.createEl('select', { cls: 'dropdown task-edit-status' })
+    const statusLabel = t('goals.taskEdit.statusLabel', 'State')
+    statusGroup.createEl('label', { cls: 'form-label', text: statusLabel })
+    this.statusSelect = statusGroup.createEl('select', { cls: 'dropdown task-edit-status', attr: { 'aria-label': statusLabel } })
     for (const status of STATUSES) {
       this.statusSelect.createEl('option', { value: status, text: goalStatusLabel(status) })
     }
