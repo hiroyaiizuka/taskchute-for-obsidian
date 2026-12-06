@@ -52,6 +52,8 @@ export interface ProjectEditValue {
   removedTaskPaths: string[]
   /** Tasks from outside to link to the project. */
   addedTaskPaths: string[]
+  /** New tasks to make and link to the project, by name ("+ Create “…” as a new task"). */
+  newTaskNames: string[]
 }
 
 /**
@@ -73,6 +75,7 @@ export class ProjectEditModal extends Modal {
   private readonly removedTasks = new Set<string>()
   /** Tasks picked from outside the project, in the order they were added. */
   private readonly addedTasks = new Map<string, HTMLElement>()
+  private readonly newTasks = new Map<string, HTMLElement>()
   private addTaskLinksEl: HTMLElement | null = null
   private goalRow: LinkRow | null = null
   private goalLinksEl: HTMLElement | null = null
@@ -267,22 +270,38 @@ export class ProjectEditModal extends Modal {
         row.set(null)
         if (this.addedTasks.has(picked.id)) return
         empty?.remove()
-        const item = list.createDiv({ cls: 'project-edit-tasks__item is-added' })
-        item.createSpan({ cls: 'project-edit-tasks__added-name', text: picked.name })
-        if (picked.context) item.createSpan({ cls: 'project-edit-tasks__added-from', text: picked.context })
-        const undo = item.createEl('button', {
-          cls: 'clickable-icon project-edit-tasks__remove',
-          attr: { type: 'button' },
-        })
-        setIconButton(undo, 'x', t('projectInstructions.taskUndoAdd', 'Undo'))
-        undo.addEventListener('click', (event) => {
-          event.preventDefault()
-          this.addedTasks.delete(picked.id)
-          item.remove()
-        })
+        const item = this.addedItem(list, picked.name, picked.context ?? null, () => this.addedTasks.delete(picked.id))
         this.addedTasks.set(picked.id, item)
       },
+      // Not found: made on save, for today like the goal tree's "+", and linked to the project.
+      create: {
+        text: (typed) => t('projectInstructions.createTask', '+ Create “{name}” as a new task', { name: typed }),
+        onCreate: (name) => {
+          if (this.newTasks.has(name)) return
+          empty?.remove()
+          const item = this.addedItem(list, name, t('projectInstructions.newTask', 'New'), () => this.newTasks.delete(name))
+          this.newTasks.set(name, item)
+        },
+      },
     })
+  }
+
+  /** A row in the list for a task that joins on save, with "Undo". */
+  private addedItem(list: HTMLElement, name: string, note: string | null, onUndo: () => void): HTMLElement {
+    const item = list.createDiv({ cls: 'project-edit-tasks__item is-added' })
+    item.createSpan({ cls: 'project-edit-tasks__added-name', text: name })
+    if (note) item.createSpan({ cls: 'project-edit-tasks__added-from', text: note })
+    const undo = item.createEl('button', {
+      cls: 'clickable-icon project-edit-tasks__remove',
+      attr: { type: 'button' },
+    })
+    setIconButton(undo, 'x', t('projectInstructions.taskUndoAdd', 'Undo'))
+    undo.addEventListener('click', (event) => {
+      event.preventDefault()
+      onUndo()
+      item.remove()
+    })
+    return item
   }
 
   private removedWithParent(path: string): boolean {
@@ -321,6 +340,7 @@ export class ProjectEditModal extends Modal {
     this.taskRows.clear()
     this.removedTasks.clear()
     this.addedTasks.clear()
+    this.newTasks.clear()
     this.addTaskLinksEl = null
     this.goalRow = null
     this.goalLinksEl = null
@@ -352,6 +372,7 @@ export class ProjectEditModal extends Modal {
         renamedTasks,
         removedTaskPaths: removed,
         addedTaskPaths: [...this.addedTasks.keys()],
+        newTaskNames: [...this.newTasks.keys()],
       })
       this.close()
     } catch {

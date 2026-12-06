@@ -143,6 +143,7 @@ describe('ProjectEditModal: tasks', () => {
       renamedTasks: [{ path: 'Tasks/告知.md', name: '告知文を書く' }],
       removedTaskPaths: ['Tasks/台本.md', 'Tasks/第1回.md'],
       addedTaskPaths: [],
+      newTaskNames: [],
     })
   })
 
@@ -213,6 +214,40 @@ describe('ProjectEditModal: adding tasks', () => {
     document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
     await tick()
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ addedTaskPaths: ['Tasks/動画.md'] }))
+  })
+
+  test('a name no task has can be made as a new task: listed as new, saved by name, undone with ×', async () => {
+    const onSubmit = jest.fn(async () => undefined)
+    new ProjectEditModal({
+      app: {} as App,
+      mode: 'edit',
+      projectName: '講座',
+      tasks: [],
+      addableTasks: [{ id: 'Tasks/台本.md', name: '台本' }],
+      onSubmit,
+    }).open()
+    const input = document.querySelector<HTMLInputElement>('.ai-task-link-row--project-task .ai-task-link-row__input')!
+    const offer = async (typed: string) => {
+      input.value = typed
+      input.dispatchEvent(new Event('input'))
+      await tick()
+      return document.querySelector<HTMLElement>('.suggestion-item.is-create')
+    }
+    // A name a task has: no offer to make one.
+    expect(await offer('台本')).toBeNull()
+    const create = await offer('サムネイル')
+    expect(create!.textContent).toBe('+ Create “サムネイル” as a new task')
+    create!.click()
+    await tick()
+    expect(input.value).toBe('')
+    ;(await offer('告知'))!.click()
+    await tick()
+    const added = () => Array.from(document.querySelectorAll<HTMLElement>('.project-edit-tasks__item.is-added'))
+    expect(added().map((row) => row.querySelector('.project-edit-tasks__added-from')!.textContent)).toEqual(['New', 'New'])
+    added()[1].querySelector('button')!.click()
+    document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+    await tick()
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ addedTaskPaths: [], newTaskNames: ['サムネイル'] }))
   })
 })
 

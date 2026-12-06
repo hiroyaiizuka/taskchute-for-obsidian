@@ -18,6 +18,8 @@ import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { offersCreateWithAi, projectSessionUnavailableReason } from '@/features/goal/createWithAi'
 import { startProjectSession } from '@/features/goal/goalSession'
 import { markProjectInProgress } from '../markProjectInProgress'
+import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import { formatDate } from '@/utils/date'
 
 type EditorPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings' | 'manifest'> & {
   licenseManager?: { isActive: () => boolean }
@@ -132,7 +134,7 @@ export async function openProjectInstructionsEditor(
    * whether every task change went through, and the names the renamed tasks
    * were saved under (a name a file cannot carry is cleaned up).
    */
-  async function save({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths }: ProjectEditValue): Promise<SavedProject> {
+  async function save({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths, newTaskNames }: ProjectEditValue): Promise<SavedProject> {
     let target: string | null
     try {
       target =
@@ -161,7 +163,15 @@ export async function openProjectInstructionsEditor(
     // A failure here still closes the dialog: its rows would name paths a rename already moved.
     let tasksFailed = false
     try {
-      await saveTaskChanges(app, taskRenames, removedTaskPaths, { project: projectFile, addedPaths: addedTaskPaths })
+      // New tasks are made for today, like the goal tree's "+", then linked with the rest.
+      const created: string[] = []
+      for (const name of newTaskNames) {
+        created.push((await new TaskCreationService(plugin).createTaskFile(name, formatDate(new Date()))).path)
+      }
+      await saveTaskChanges(app, taskRenames, removedTaskPaths, {
+        project: projectFile,
+        addedPaths: [...addedTaskPaths, ...created],
+      })
     } catch (error) {
       console.error('[ProjectInstructions] Failed to change the tasks', error)
       tasksFailed = true
@@ -234,11 +244,11 @@ function savedGoal(plugin: EditorPlugin, projectFile: TFile, goalPath: string | 
 /**
  * The names of the project's tasks once the dialog is saved: the ones it
  * showed, renamed, without the removed ones (and the subtasks they take
- * with them), with the ones added from outside.
+ * with them), with the ones added from outside or made in the dialog.
  */
 export function savedTaskNames(
   shown: readonly TreeTaskNode[],
-  value: Pick<ProjectEditValue, 'renamedTasks' | 'removedTaskPaths' | 'addedTaskPaths'>,
+  value: Pick<ProjectEditValue, 'renamedTasks' | 'removedTaskPaths' | 'addedTaskPaths'> & { newTaskNames?: string[] },
   addable: readonly LinkCandidate[],
 ): string[] {
   const removed = new Set(value.removedTaskPaths)
@@ -257,6 +267,7 @@ export function savedTaskNames(
     const name = addableNames.get(path)
     if (name) names.push(name)
   }
+  names.push(...(value.newTaskNames ?? []))
   return names
 }
 

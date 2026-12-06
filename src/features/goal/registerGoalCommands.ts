@@ -10,6 +10,7 @@ import { goalSessionUnavailableReason, startGoalCreateSession } from './goalSess
 import { setNoteGoal } from './GoalLinks'
 import { listProjectNotes } from './GoalTreeData'
 import { projectName } from '@/features/project/projectName'
+import { ProjectBoardService } from '@/services/projects'
 
 type GoalHost = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
   licenseManager?: { isActive: () => boolean }
@@ -134,7 +135,7 @@ export function openCreateGoal(
  * The goal tree's pencil (LEV-426): edit a goal's parent, status and due
  * date on screen. "Change parent goal" stays as the palette's shortcut.
  */
-export function openEditGoal(plugin: GoalHost, goal: TFile, onSaved?: () => void): void {
+export function openEditGoal(plugin: TaskChutePluginLike, goal: TFile, onSaved?: () => void): void {
   const folder = getGoalFolderPath(plugin.settings)
   if (!folder) return
   const repository = new GoalRepository(plugin.app, folder)
@@ -166,6 +167,11 @@ export function openEditGoal(plugin: GoalHost, goal: TFile, onSaved?: () => void
       if (value.projectPaths) {
         // The goal itself is saved by now; say so if only the projects failed.
         try {
+          // New projects first ("+ Create … as a new project"), linked to this goal.
+          for (const title of value.newProjectNames ?? []) {
+            const created = await new ProjectBoardService(plugin).createProject({ title, status: 'todo' })
+            await setNoteGoal(plugin.app, created.file, goal)
+          }
           const chosen = new Set(value.projectPaths)
           for (const project of projects) {
             const was = linkedPaths.includes(project.path)
