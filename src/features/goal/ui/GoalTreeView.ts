@@ -720,7 +720,15 @@ export class GoalTreeView extends ItemView {
       item
         .setTitle(t('goals.tree.edit', 'Edit'))
         .setIcon('pencil')
-        .onClick(() => this.editTask(task)),
+        .onClick(() => {
+          // A routine's day and state come from its rule and records, which the dialog cannot show: open its note.
+          if (task.isRoutine) {
+            const file = this.app.vault.getAbstractFileByPath(task.path)
+            if (file instanceof TFile) void this.app.workspace.getLeaf('tab').openFile(file)
+            return
+          }
+          this.editTask(task)
+        }),
     )
     menu.addItem((item) =>
       item

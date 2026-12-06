@@ -66,4 +66,12 @@ describe('TaskEditModal', () => {
     await flush()
     expect(onSubmit).toHaveBeenCalledWith({ date: { kind: 'date', date: '2026-12-20' }, status: 'in-progress' })
   })
+
+  test('the date field and the state have names, and the date field hides unless a day is picked', () => {
+    open({ date: { kind: 'today' }, status: 'todo' })
+    const input = document.querySelector<HTMLInputElement>('.task-edit-date__input')!
+    expect(input.getAttribute('aria-label')).toBeTruthy()
+    expect(document.querySelector('.task-edit-status')!.getAttribute('aria-label')).toBeTruthy()
+    expect(input.classList.contains('hidden')).toBe(true)
+  })
 })
