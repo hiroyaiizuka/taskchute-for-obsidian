@@ -1292,6 +1292,15 @@ export const ja = {
     },
     trashPermanent: "ノートは完全に削除され、元に戻せません（Obsidian の「ファイルとリンク」の設定）。",
     // タスクの ⋯ と右クリックの「削除」。
+    taskEdit: {
+      title: "「{name}」を編集",
+      dateLabel: "予定日",
+      today: "☀ 今日",
+      noDate: "日付なし",
+      pickDate: "日付を選ぶ",
+      statusLabel: "状態",
+      failed: "タスクを保存できませんでした。",
+    },
     deleteTask: {
       trash: "タスクのノートはごみ箱へ移ります（そこから戻せます）。",
       history: "これまでの実行の記録は残ります。",
