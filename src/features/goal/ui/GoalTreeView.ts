@@ -41,6 +41,8 @@ import { ExecutionLogService } from '@/features/log/services/ExecutionLogService
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { goalStatusLabel } from './GoalFormModal'
 import { trashEffectText } from './trashWording'
+import { TaskEditModal } from './TaskEditModal'
+import { TASK_STATUS_KEY, applyTaskDate } from '../taskDate'
 import { applyProjectLink } from '@/features/project/projectLink'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
@@ -307,26 +309,48 @@ export class GoalTreeView extends ItemView {
     }
   }
 
+  /** A task's ⋯ → "Edit": its day and its state. */
+  private editTask(task: TreeTaskInput): void {
+    const file = this.app.vault.getAbstractFileByPath(task.path)
+    if (!(file instanceof TFile)) return
+    const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter
+    const target = typeof frontmatter?.['target_date'] === 'string' ? frontmatter['target_date'] : null
+    const initialStatus = this.taskStates?.get(task.path) ?? 'todo'
+    new TaskEditModal({
+      app: this.app,
+      taskName: task.name,
+      initial: {
+        date: task.isToday ? { kind: 'today' } : target ? { kind: 'date', date: target } : { kind: 'none' },
+        status: initialStatus,
+      },
+      onSubmit: async ({ date, status }) => {
+        const today = formatDate(new Date())
+        try {
+          await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+            applyTaskDate(fm, date, file.stat.ctime, today)
+            // Set by hand: kept on the note, and shown in place of what the records say.
+            if (status !== initialStatus) fm[TASK_STATUS_KEY] = status
+          })
+        } catch (error) {
+          console.error('[GoalTree] Could not save the task', error)
+          new Notice(t('goals.taskEdit.failed', 'Could not save the task.'))
+          throw error
+        }
+        this.scheduleRefresh()
+        void this.loadTaskStates(this.lastTasks)
+      },
+    }).open()
+  }
+
   /** "☀": puts the task on today's list (its date becomes today), or takes it off again. */
   private async toggleToday(task: TreeTaskInput): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(task.path)
     if (!(file instanceof TFile)) return
     const today = formatDate(new Date())
     try {
-      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-        if (!task.isToday) {
-          frontmatter['target_date'] = today
-          return
-        }
-        // A task without a day shows on the day it was made: one made today
-        // goes to tomorrow, or it would stay on today's list.
-        delete frontmatter['target_date']
-        if (formatDate(new Date(file.stat.ctime)) === today) {
-          const tomorrow = new Date()
-          tomorrow.setDate(tomorrow.getDate() + 1)
-          frontmatter['target_date'] = formatDate(tomorrow)
-        }
-      })
+      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
+        applyTaskDate(frontmatter, task.isToday ? { kind: 'none' } : { kind: 'today' }, file.stat.ctime, today),
+      )
     } catch (error) {
       console.warn('[GoalTree] Could not change the task date', error)
       new Notice(t('goals.tree.todayFailed', 'Could not change the task\'s day.'))
@@ -686,7 +710,7 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  /** A task's "⋯" and right-click: today, edit (its note), delete. */
+  /** A task's "⋯" and right-click: today, edit (its day and state), delete. */
   private taskMenu(task: TreeTaskInput): Menu {
     const menu = new Menu()
     if (!task.isRoutine) {
@@ -705,10 +729,7 @@ export class GoalTreeView extends ItemView {
       item
         .setTitle(t('goals.tree.edit', 'Edit'))
         .setIcon('pencil')
-        .onClick(() => {
-          const file = this.app.vault.getAbstractFileByPath(task.path)
-          if (file instanceof TFile) void this.app.workspace.getLeaf('tab').openFile(file)
-        }),
+        .onClick(() => this.editTask(task)),
     )
     menu.addItem((item) =>
       item
@@ -757,6 +778,13 @@ export class GoalTreeView extends ItemView {
     return paths
   }
 
+  /** The state set in the task's "Edit" dialog, when there is one. */
+  private statusSetByHand(path: string): TaskState | null {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    const value: unknown = file instanceof TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter?.[TASK_STATUS_KEY] : null
+    return value === 'todo' || value === 'in-progress' || value === 'done' ? value : null
+  }
+
   /** Reads each task's state, and draws the tree again when it changed. */
   private async loadTaskStates(tasks: readonly TreeTaskInput[]): Promise<void> {
     const load = ++this.taskStatesLoad
@@ -773,7 +801,11 @@ export class GoalTreeView extends ItemView {
     if (load !== this.taskStatesLoad) return
     const states = new Map<string, TaskState>()
     for (const task of tasks) {
-      states.set(task.path, running.has(task.path) ? 'in-progress' : executed.has(task.path) ? 'done' : 'todo')
+      states.set(
+        task.path,
+        this.statusSetByHand(task.path) ??
+          (running.has(task.path) ? 'in-progress' : executed.has(task.path) ? 'done' : 'todo'),
+      )
     }
     const previous = this.taskStates
     const same =

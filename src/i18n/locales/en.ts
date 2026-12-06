@@ -1296,6 +1296,15 @@ export const en = {
     },
     trashPermanent: "The note is deleted permanently and cannot be restored, as set in Obsidian's files and links settings.",
     // A task's ⋯ and right-click "Delete".
+    taskEdit: {
+      title: 'Edit "{name}"',
+      dateLabel: "Day",
+      today: "☀ Today",
+      noDate: "No date",
+      pickDate: "Pick a date",
+      statusLabel: "State",
+      failed: "Could not save the task.",
+    },
     deleteTask: {
       trash: "The task note goes to the trash (you can restore it from there).",
       history: "Its past execution records stay.",

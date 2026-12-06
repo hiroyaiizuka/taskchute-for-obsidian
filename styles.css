@@ -10668,3 +10668,19 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 .is-phone .ai-task-link-row__label {
   display: none;
 }
+
+/* The goal tree's task "Edit": the day as three choices, a date field for the last. */
+.task-edit-date__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.task-edit-date__choice.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.task-edit-date__input {
+  margin-top: 6px;
+}
