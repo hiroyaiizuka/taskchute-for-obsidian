@@ -176,91 +176,25 @@ describe('ProjectBoardView', () => {
     expect(view.containerEl.querySelectorAll('.project-board-card').length).toBe(3)
   })
 
-  test('shows the linked goal small above the name while goals are on', () => {
-    const linked = createItem('todo', 'Alpha')
-    linked.frontmatter = { goal: '[[講座を開く]]' }
-    const items = [linked, createItem('todo', 'Beta')]
-    const { view, plugin } = createView({ items })
-    const goal = new TFile()
-    goal.path = 'Goals/講座を開く.md'
-    goal.basename = '講座を開く'
-    Object.assign(plugin.settings, { goalFeatureEnabled: true, goalsFolder: 'Goals' })
-    ;(plugin.app as unknown as { metadataCache: unknown }).metadataCache = {
-      getFirstLinkpathDest: (linkpath: string) => (linkpath === '講座を開く' ? goal : null),
-    }
-    const mutable = view as unknown as MutableView
-    mutable.items = items
-    mutable.statusDefs = [{ id: 'todo', label: 'To Do' }]
-    mutable.render()
-    const cards = Array.from(view.containerEl.querySelectorAll('.project-board-card'))
-    expect(cards.map((card) => card.querySelector('.project-board-card__goal')?.textContent ?? null)).toEqual([
-      '🎯 講座を開く',
-      null,
-    ])
-
-    Object.assign(plugin.settings, { goalFeatureEnabled: false })
-    mutable.render()
-    expect(view.containerEl.querySelector('.project-board-card__goal')).toBeNull()
-  })
-
-  test('after a save, reads the notes again once indexed, so the goal shown follows', () => {
-    let goalLink = '[[講座を開く]]'
-    const load = () => {
-      const item = createItem('todo', 'Alpha')
-      item.frontmatter = { goal: goalLink }
-      return [item]
-    }
-    const { view, plugin } = createView({ loadProjectItems: load })
-    const goals = new Map(['講座を開く', '広告を回す'].map((name) => {
-      const file = new TFile()
-      file.path = `Goals/${name}.md`
-      file.basename = name
-      return [name, file] as const
-    }))
-    let changed: ((file: TFile) => void) | null = null
-    Object.assign(plugin.settings, { goalFeatureEnabled: true, goalsFolder: 'Goals' })
-    ;(plugin.app as unknown as { metadataCache: unknown }).metadataCache = {
-      getFirstLinkpathDest: (linkpath: string) => goals.get(linkpath) ?? null,
-      on: jest.fn((_name: string, handler: (file: TFile) => void) => {
-        changed = handler
-        return {}
-      }),
-      offref: jest.fn(),
-    }
-    view.app = plugin.app
-    const mutable = view as unknown as MutableView & { renderWhenIndexed: (path: string) => void }
-    mutable.items = load()
-    mutable.statusDefs = [{ id: 'todo', label: 'To Do' }]
-    const goalShown = () => view.containerEl.querySelector('.project-board-card__goal')?.textContent
-
-    // Saved, but not indexed yet: the old goal.
-    goalLink = '[[広告を回す]]'
-    mutable.renderWhenIndexed(mutable.items[0].path)
-    expect(goalShown()).toBe('🎯 講座を開く')
-    const file = new TFile()
-    file.path = mutable.items[0].path
-    ;(changed as ((file: TFile) => void) | null)?.(file)
-    expect(goalShown()).toBe('🎯 広告を回す')
-  })
-
-  test('redraws when the goal settings change', () => {
+  test('a card shows only the name and a ⋯, not the goal it is linked to', () => {
     const linked = createItem('todo', 'Alpha')
     linked.frontmatter = { goal: '[[講座を開く]]' }
     const { view, plugin } = createView({ items: [linked] })
     const goal = new TFile()
     goal.path = 'Goals/講座を開く.md'
     goal.basename = '講座を開く'
+    Object.assign(plugin.settings, { goalFeatureEnabled: true, goalsFolder: 'Goals' })
     ;(plugin.app as unknown as { metadataCache: unknown }).metadataCache = {
       getFirstLinkpathDest: () => goal,
     }
-    const mutable = view as unknown as MutableView & { onGoalFeatureSettingsChanged: () => void }
+    const mutable = view as unknown as MutableView
     mutable.items = [linked]
     mutable.statusDefs = [{ id: 'todo', label: 'To Do' }]
     mutable.render()
-    expect(view.containerEl.querySelector('.project-board-card__goal')).toBeNull()
-    Object.assign(plugin.settings, { goalFeatureEnabled: true, goalsFolder: 'Goals' })
-    mutable.onGoalFeatureSettingsChanged()
-    expect(view.containerEl.querySelector('.project-board-card__goal')?.textContent).toBe('🎯 講座を開く')
+    const card = view.containerEl.querySelector('.project-board-card')
+    expect(card?.textContent).not.toContain('講座を開く')
+    expect(card?.querySelector('.project-board-card__title')?.textContent).toBe('Alpha')
+    expect(card?.querySelector('.project-board-card__menu')).not.toBeNull()
   })
 
   test('always shows all status columns without menu button', () => {

@@ -19,8 +19,7 @@ import {
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { projectGoalFieldOptions, saveProjectGoal } from '@/features/project/instructions/projectGoalField'
-import { goalFolderForUi } from '@/features/goal/GoalLinks'
-import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
+import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 
 function formatDateStamp(date: Date = new Date()): string {
   const year = date.getFullYear()
@@ -115,7 +114,7 @@ export class ProjectBoardView extends ItemView {
     await Promise.resolve()
   }
 
-  /** Goals turned on or off, or their folder moved: the cards' goal names follow. */
+  /** Goals turned on or off, or their folder moved: draw the board again. */
   onGoalFeatureSettingsChanged(): void {
     this.render()
   }
@@ -236,12 +235,11 @@ export class ProjectBoardView extends ItemView {
           'data-path': item.path,
         },
       })
-      const goal = this.cardGoalName(item)
+      // Only the name (LEV-421's goal line was taken off the card: the edit dialog shows it).
       const text = card.createSpan({ cls: 'project-board-card__text' })
-      // The goal it sits under, small above the name, while goals are on.
-      if (goal) text.createSpan({ cls: 'project-board-card__goal', text: `🎯 ${goal}` })
       text.createSpan({ cls: 'project-board-card__title', text: item.displayTitle })
-      this.renderCardInstructions(card, item)
+      this.renderCardInstructionsMark(text, item)
+      this.renderCardMenuButton(card, item)
       card.draggable = true
       card.addEventListener('dragstart', (event) => this.handleDragStart(event, card, item.path))
       card.addEventListener('dragend', (event) => this.handleDragEnd(event))
@@ -254,20 +252,7 @@ export class ProjectBoardView extends ItemView {
       })
       card.addEventListener('contextmenu', (event) => {
         event.preventDefault()
-        const menu = new Menu()
-        menu.addItem((menuItem) =>
-          menuItem
-            .setTitle(
-              goalFolderForUi(this.plugin.settings)
-                ? t('projectInstructions.editMenuWithGoal', 'Edit goal and AI instructions')
-                : t('projectInstructions.editMenu', 'Edit AI instructions'),
-            )
-            .setIcon('pencil')
-            .onClick(() => {
-              void this.handleEditProject(item)
-            }),
-        )
-        menu.showAtMouseEvent(event)
+        this.cardMenu(item).showAtMouseEvent(event)
       })
     })
 
@@ -281,19 +266,8 @@ export class ProjectBoardView extends ItemView {
     }
   }
 
-  /**
-   * The card's AI instructions control (LEV-419): a pencil that opens the
-   * edit dialog, filled in when the project has instructions. It lives in
-   * the card (a button), so it stops the click from opening the note.
-   */
-  /** The name of the goal a project links to, or null (none, gone, or goals off). */
-  private cardGoalName(item: ProjectBoardItem): string | null {
-    const folder = goalFolderForUi(this.plugin.settings)
-    if (!folder) return null
-    return readLinkedGoal(this.app, item.path, item.frontmatter, folder)?.basename ?? null
-  }
-
-  private renderCardInstructions(card: HTMLElement, item: ProjectBoardItem): void {
+  /** The 📜 beside the name when the project has AI instructions (LEV-419). */
+  private renderCardInstructionsMark(parent: HTMLElement, item: ProjectBoardItem): void {
     const file = item.file ?? this.app.vault.getAbstractFileByPath(item.path)
     let hasInstructions = false
     try {
@@ -301,19 +275,60 @@ export class ProjectBoardView extends ItemView {
     } catch (error) {
       console.warn('[ProjectBoard] Could not look up the project instructions', error)
     }
-    const label = hasInstructions
-      ? t('projectInstructions.cardHas', 'AI instructions set. Click to edit')
-      : t('projectInstructions.cardNone', 'Add AI instructions')
-    const control = card.createSpan({
-      cls: `project-board-card__instructions${hasInstructions ? ' has-instructions' : ''}`,
+    if (!hasInstructions) return
+    const label = t('projectInstructions.cardHasMark', 'Has AI instructions')
+    const mark = parent.createSpan({
+      cls: 'project-board-card__instructions-mark',
+      attr: { 'aria-label': label, title: label },
+    })
+    setIcon(mark, 'scroll-text')
+  }
+
+  /** The card's "⋯": the same menu as a right-click (and as the goal tree's ⋯). */
+  private renderCardMenuButton(card: HTMLElement, item: ProjectBoardItem): void {
+    const label = t('projectBoard.cardMenu', 'More')
+    const button = card.createSpan({
+      cls: 'project-board-card__menu',
       attr: { role: 'button', 'aria-label': label, title: label, tabindex: '-1' },
     })
-    setIcon(control, hasInstructions ? 'scroll-text' : 'pencil')
-    control.addEventListener('click', (event) => {
+    setIcon(button, 'more-horizontal')
+    button.addEventListener('click', (event) => {
       event.preventDefault()
       event.stopPropagation()
-      void this.handleEditProject(item)
+      this.cardMenu(item).showAtMouseEvent(event)
     })
+  }
+
+  /** Edit (name, goal, AI instructions) and delete, like the goal tree's project ⋯. */
+  private cardMenu(item: ProjectBoardItem): Menu {
+    const menu = new Menu()
+    menu.addItem((menuItem) =>
+      menuItem
+        .setTitle(t('goals.tree.edit', 'Edit'))
+        .setIcon('pencil')
+        .onClick(() => {
+          void this.handleEditProject(item)
+        }),
+    )
+    menu.addItem((menuItem) =>
+      menuItem
+        .setTitle(t('goals.tree.delete', 'Delete'))
+        .setIcon('trash-2')
+        .setWarning(true)
+        .onClick(() => {
+          void this.handleDeleteProject(item)
+        }),
+    )
+    return menu
+  }
+
+  private async handleDeleteProject(item: ProjectBoardItem): Promise<void> {
+    const file = item.file ?? this.app.vault.getAbstractFileByPath(item.path)
+    if (!(file instanceof TFile)) return
+    if (await confirmAndDeleteProject(this.app, this.plugin.pathManager, file, item.displayTitle)) {
+      this.loadData()
+      this.render()
+    }
   }
 
   private renderColumnFooter(parent: HTMLElement, status: ProjectBoardStatus): void {

@@ -85,7 +85,8 @@ test("a project's goal is inherited by its tasks, and a task can pick its own", 
   await view.locator(".drawer-toggle").click()
   await view.locator('.navigation-nav-item[data-section="projects"]').click()
   const card = page.locator(".project-board-card", { hasText: "Course site" })
-  await card.locator(".project-board-card__instructions").click()
+  await card.locator(".project-board-card__menu").click()
+  await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   const dialog = page.locator(".modal.project-edit-modal")
   // The goal field: the same row as the add-task dialog's goal (2026-12-03).
   const goalInput = dialog.locator(".ai-task-link-row--goal .ai-task-link-row__input")

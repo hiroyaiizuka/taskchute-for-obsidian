@@ -6,7 +6,7 @@ import { formatDate } from '@/utils/date'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
-import { listProjectTaskFiles, readGoalTreeInputs } from '../GoalTreeData'
+import { readGoalTreeInputs } from '../GoalTreeData'
 import { planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition, type TreeMovePlan } from '../GoalTreeMove'
 import { saveProjectGoal, saveTaskLinks, saveTreeArrangement } from '../GoalTreeArrange'
 import {
@@ -42,6 +42,7 @@ import { openProjectInstructionsEditor } from '@/features/project/instructions/o
 import { goalStatusLabel } from './GoalFormModal'
 import { trashEffectText } from './trashWording'
 import { applyProjectLink } from '@/features/project/projectLink'
+import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
 
@@ -633,37 +634,11 @@ export class GoalTreeView extends ItemView {
     this.scheduleRefresh()
   }
 
-  /**
-   * Deletes a project after asking: its note goes to the trash, and its
-   * tasks stay but lose the link to it.
-   */
   private async deleteProject(project: TreeProjectNode): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(project.path)
     if (!(file instanceof TFile)) return
-    // Every linked task, not only the ones the tree lists under this project.
-    const tasks = listProjectTaskFiles(this.app, this.plugin.pathManager, project.path)
-    await this.confirmAndTrash({
-      file,
-      name: project.name,
-      trashText: t('goals.deleteProject.trash', 'The project note goes to the trash (you can restore it from there).'),
-      effects:
-        tasks.length > 0
-          ? [
-              t('goals.deleteProject.tasks', 'Its tasks stay, only the link is removed: {count}', {
-                count: String(tasks.length),
-              }),
-            ]
-          : [],
-      before: async () => {
-        for (const taskFile of tasks) {
-          await this.app.fileManager.processFrontMatter(taskFile, (frontmatter: Record<string, unknown>) =>
-            applyProjectLink(frontmatter, null),
-          )
-        }
-      },
-      done: t('goals.deleteProject.done', 'Deleted the project "{name}".', { name: project.name }),
-      failed: t('goals.deleteProject.failed', 'Could not delete the project.'),
-    })
+    await confirmAndDeleteProject(this.app, this.plugin.pathManager, file, project.name)
+    this.scheduleRefresh()
   }
 
   private renderTaskRow(row: HTMLElement, task: TreeTaskInput): void {

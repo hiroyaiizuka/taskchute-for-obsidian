@@ -853,6 +853,7 @@ export const ja = {
     },
     newProject: "＋ 新規プロジェクト",
     loadMore: "さらに表示",
+    cardMenu: "その他",
     status: {
       todo: "未着手",
       inProgress: "進行中",
@@ -1367,13 +1368,10 @@ export const ja = {
     taskRenameTaken: "「{name}」というノートがもうあります。",
     taskRenameEmpty: "この名前はタスクのノートに使えません。",
     tasksFailed: "プロジェクトは保存しましたが、タスクの変更がすべてはできませんでした。",
-    editMenuWithGoal: "ゴールと AI への指示を編集",
-    editMenu: "AI への指示を編集",
     editCommand: "プロジェクトの AI への指示を編集",
     migrated: "{count} 件のプロジェクトの AI への指示を、AI の部屋（AGENTS.md）に移しました。",
     migrateFailed: "{names} の AI への指示は AI の部屋に移せませんでした。古い指示ノートはそのまま使えます。プロジェクトの編集画面で指示を保存すると、移ります。",
-    cardHas: "AI への指示あり。押すと編集できます",
-    cardNone: "AI への指示を書く",
+    cardHasMark: "AI への指示あり",
   },
   // LEV-432: AI の入口に出す「Pro へのアップグレードが必要です」。
   proUpgrade: {

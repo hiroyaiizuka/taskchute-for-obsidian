@@ -9858,20 +9858,13 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   box-shadow: 0 0 0 1px var(--text-error);
 }
 
-/* LEV-419: a project's AI instructions — the card control and the dialog. */
-/* The name, with the goal it sits under small above it. */
+/* LEV-419: a project card — the name, its 📜 when it has AI instructions, and "⋯". */
 .project-board-card__text {
   display: flex;
   flex: 1 1 auto;
-  flex-direction: column;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
-}
-
-.project-board-card__goal {
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 
 .project-board-card__title {
@@ -9880,7 +9873,18 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   overflow-wrap: anywhere;
 }
 
-.project-board-card__instructions {
+.project-board-card__instructions-mark {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--interactive-accent);
+}
+
+.project-board-card__instructions-mark svg {
+  width: 14px;
+  height: 14px;
+}
+
+.project-board-card__menu {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
@@ -9892,16 +9896,12 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   cursor: pointer;
 }
 
-.project-board-card__instructions:hover {
+.project-board-card__menu:hover {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 
-.project-board-card__instructions.has-instructions {
-  color: var(--interactive-accent);
-}
-
-.project-board-card__instructions svg {
+.project-board-card__menu svg {
   width: 15px;
   height: 15px;
 }
@@ -10165,7 +10165,12 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   margin-top: 32px;
 }
 
-/* LEV-426: the goal tree. */
+/* LEV-426: the goal tree. No "← → Goals ⋯" bar under the tab, like the
+   project board (which draws straight into its container). */
+.goal-tree-view > .view-header {
+  display: none;
+}
+
 .goal-tree-view .view-content {
   display: flex;
   flex-direction: column;

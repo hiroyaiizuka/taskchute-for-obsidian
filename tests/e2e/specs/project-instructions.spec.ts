@@ -98,9 +98,10 @@ test("instructions written for a project open the first prompt of its AI tasks",
   await openTaskChute(page)
   await openProjectBoard(page)
 
-  // The card's pencil opens the edit dialog.
+  // The card's ⋯ → Edit opens the edit dialog.
   const card = page.locator(".project-board-card", { hasText: "Site" })
-  await card.locator(".project-board-card__instructions").click()
+  await card.locator(".project-board-card__menu").click()
+  await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   const modal = page.locator(".modal.project-edit-modal")
   await expect(modal).toBeVisible()
   await expect(modal.locator(".project-instructions-input")).toBeFocused()
@@ -115,7 +116,7 @@ test("instructions written for a project open the first prompt of its AI tasks",
   expect(fs.statSync(path.join(vaultDir, ROOM, "sources")).isDirectory()).toBe(true)
   await expect.poll(() => fs.readFileSync(path.join(vaultDir, PROJECT_PATH), "utf8")).toContain(LINK)
   await expect(page.locator(".project-board-card")).toHaveCount(1)
-  await expect(card.locator(".project-board-card__instructions.has-instructions")).toBeVisible()
+  await expect(card.locator(".project-board-card__instructions-mark")).toBeVisible()
 
   // Edited directly in the note, the dialog shows the new text.
   await page.evaluate(async (p) => {
@@ -125,7 +126,8 @@ test("instructions written for a project open the first prompt of its AI tasks",
     }
     await vault.process(vault.getAbstractFileByPath(p), (data) => data.replace("Never delete files.", "Never delete files. Ask first."))
   }, NOTE_PATH)
-  await card.locator(".project-board-card__instructions").click()
+  await card.locator(".project-board-card__menu").click()
+  await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   await expect(modal.locator(".project-instructions-input")).toHaveValue(`${INSTRUCTIONS} Ask first.`)
   await modal.getByRole("button", { name: "Cancel" }).click()
 
@@ -278,7 +280,8 @@ test("the edit dialog renames the project along with its instructions", async ({
   await openProjectBoard(page)
 
   const card = page.locator(".project-board-card", { hasText: "Site" })
-  await card.locator(".project-board-card__instructions").click()
+  await card.locator(".project-board-card__menu").click()
+  await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   const modal = page.locator(".modal.project-edit-modal")
   const name = modal.locator(".project-edit-title")
   await expect(name).toHaveValue("Site")
@@ -310,7 +313,8 @@ test("the edit dialog renames the project along with its instructions", async ({
   await expect(page.locator(".project-board-card", { hasText: "Landing page" })).toBeVisible()
 
   // Reopened, the dialog shows the new name and the instructions.
-  await page.locator(".project-board-card", { hasText: "Landing page" }).locator(".project-board-card__instructions").click()
+  await page.locator(".project-board-card", { hasText: "Landing page" }).locator(".project-board-card__menu").click()
+  await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   await expect(name).toHaveValue("Landing page")
   await expect(modal.locator(".project-instructions-input")).toHaveValue(INSTRUCTIONS)
 })

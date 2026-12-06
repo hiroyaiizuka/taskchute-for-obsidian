@@ -857,6 +857,7 @@ export const en = {
     },
     newProject: "＋ new project",
     loadMore: "Load more",
+    cardMenu: "More",
     status: {
       todo: "To do",
       inProgress: "In progress",
@@ -1371,13 +1372,10 @@ export const en = {
     taskRenameTaken: 'A note named "{name}" already exists.',
     taskRenameEmpty: "That name cannot be used for a task note.",
     tasksFailed: "Saved the project, but could not change all of its tasks.",
-    editMenuWithGoal: "Edit goal and AI instructions",
-    editMenu: "Edit AI instructions",
     editCommand: "Edit project AI instructions",
     migrated: "Moved the AI instructions of {count} project(s) into their AI rooms (AGENTS.md).",
     migrateFailed: "Could not move the AI instructions of {names} into an AI room. The old instructions notes still work; saving the instructions from the project's edit dialog moves them.",
-    cardHas: "AI instructions set. Click to edit",
-    cardNone: "Add AI instructions",
+    cardHasMark: "Has AI instructions",
   },
   // LEV-432: the "upgrade to Pro" prompt at AI entry points.
   proUpgrade: {
