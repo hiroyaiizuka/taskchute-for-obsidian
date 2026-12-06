@@ -134,8 +134,30 @@ export function goalNoteTemplate(headings: {
  */
 let goalTitlePrefix = ''
 
+/**
+ * A goal note's file name as it can be saved: no characters a file name or a
+ * link cannot hold, single spaces, no dots at either end.
+ */
+export function sanitizeGoalFileName(name: string): string {
+  return name
+    .normalize('NFKC')
+    .replace(/\p{C}+/gu, '')
+    .replace(/[\\/:|<>?*"#^[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^\.+/, '')
+    .replace(/\.+$/, '')
+    .trim()
+}
+
+/**
+ * Keeps the prefix as it ends up in a file name (`Ｇｏａｌ - ` becomes
+ * `Goal - `), so making, showing and matching a goal all compare against
+ * the same text. A trailing space is kept: it separates the prefix from the name.
+ */
 export function setGoalTitlePrefix(prefix: string | null | undefined): void {
-  goalTitlePrefix = prefix ?? ''
+  const raw = prefix ?? ''
+  const core = sanitizeGoalFileName(raw)
+  goalTitlePrefix = core && /\s$/.test(raw) ? `${core} ` : core
 }
 
 /** The name people see for a goal note: its file name without the prefix. */
@@ -148,6 +170,6 @@ export function goalName(basename: string): string {
 /** The file name for a new goal called `name`: the prefix put in front, once. */
 export function goalFileName(name: string): string {
   const trimmed = name.trim()
-  if (!goalTitlePrefix || trimmed.startsWith(goalTitlePrefix.trim())) return trimmed
+  if (!goalTitlePrefix || trimmed.startsWith(goalTitlePrefix)) return trimmed
   return `${goalTitlePrefix}${trimmed}`
 }

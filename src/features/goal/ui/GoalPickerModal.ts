@@ -1,5 +1,6 @@
 import { App, Platform, SuggestModal } from 'obsidian'
 import { t } from '@/i18n'
+import { goalName } from '../GoalConfig'
 import type { GoalNote } from '../GoalRepository'
 
 export type GoalChoice =
@@ -53,7 +54,9 @@ export class GoalPickerModal extends SuggestModal<GoalChoice> {
   }
 
   getSuggestions(query: string): GoalChoice[] {
-    const needle = query.trim().toLowerCase()
+    // A name typed with the file name prefix finds the same goal as one without it.
+    const typed = goalName(query.trim())
+    const needle = typed.toLowerCase()
     const goals: GoalChoice[] = this.options.goals
       .filter((goal) => goal.name.toLowerCase().includes(needle))
       .map((goal) => ({
@@ -61,7 +64,6 @@ export class GoalPickerModal extends SuggestModal<GoalChoice> {
         goal,
         current: goal.file.path === this.options.currentGoalPath,
       }))
-    const typed = query.trim()
     // Typed text that is not already a goal's name can become a new goal.
     const create: GoalChoice[] =
       this.options.onCreate && typed && !this.options.goals.some((goal) => goal.name === typed)

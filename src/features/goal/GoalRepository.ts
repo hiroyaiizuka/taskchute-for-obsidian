@@ -7,6 +7,7 @@ import {
   GOAL_STATUS_KEY,
   compareGoals,
   goalFileName,
+  sanitizeGoalFileName,
   goalName,
   goalNoteTemplate,
   readGoalFields,
@@ -97,7 +98,7 @@ export class GoalRepository {
   }
 
   async create(input: CreateGoalInput): Promise<TFile> {
-    const base = sanitizeFileName(goalFileName(input.name)) || 'Goal'
+    const base = sanitizeGoalFileName(goalFileName(input.name)) || 'Goal'
     let path = normalizePath(`${this.folder}/${base}.md`)
     for (let n = 2; this.app.vault.getAbstractFileByPath(path); n += 1) {
       path = normalizePath(`${this.folder}/${base} ${n}.md`)
@@ -190,15 +191,4 @@ export class GoalRepository {
     const linktext = this.app.metadataCache.fileToLinktext(target, from.path, true)
     return `[[${linktext}]]`
   }
-}
-
-function sanitizeFileName(name: string): string {
-  return name
-    .normalize('NFKC')
-    .replace(/\p{C}+/gu, '')
-    .replace(/[\\/:|<>?*"#^[\]]/g, '')
-    .replace(/\s+/g, ' ')
-    .replace(/^\.+/, '')
-    .replace(/\.+$/, '')
-    .trim()
 }

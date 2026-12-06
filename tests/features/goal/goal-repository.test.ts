@@ -1,6 +1,6 @@
 import { TFile, TFolder, type App } from 'obsidian'
 import { GoalRepository } from '@/features/goal/GoalRepository'
-import { setGoalTitlePrefix } from '@/features/goal/GoalConfig'
+import { goalFileName, goalName, setGoalTitlePrefix } from '@/features/goal/GoalConfig'
 
 interface Note {
   file: TFile
@@ -79,6 +79,25 @@ describe('GoalRepository', () => {
     expect(again.path).toBe('Goals/Goal - 教材.md')
     // Shown without the prefix; a goal made before the prefix keeps its name.
     expect(repository.list().map((goal) => goal.name).sort()).toEqual(['ブログ', '教材', '講座ローンチ', '集客する'].sort())
+  })
+
+  test('a name that only looks like the prefix still gets the prefix', async () => {
+    setGoalTitlePrefix('Goal - ')
+    const vault = createVault({})
+    const headings = { purpose: 'Purpose', successLine: 'Success line', notes: 'Notes' }
+    const created = await new GoalRepository(vault.app, 'Goals').create({ name: 'Goal -Launch', parent: null, due: null, headings })
+    expect(created.path).toBe('Goals/Goal - Goal -Launch.md')
+  })
+
+  test('a prefix the file name would change is matched as it is saved', async () => {
+    setGoalTitlePrefix('Ｇｏａｌ - ')
+    expect(goalName('Goal - Launch')).toBe('Launch')
+    expect(goalFileName('Launch')).toBe('Goal - Launch')
+    expect(goalFileName('Goal - Launch')).toBe('Goal - Launch')
+    const vault = createVault({})
+    const headings = { purpose: 'Purpose', successLine: 'Success line', notes: 'Notes' }
+    const created = await new GoalRepository(vault.app, 'Goals').create({ name: 'Launch', parent: null, due: null, headings })
+    expect(created.path).toBe('Goals/Goal - Launch.md')
   })
 
   test('with the prefix left empty, nothing is put in front', async () => {
