@@ -10284,37 +10284,20 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   height: 14px;
 }
 
-.goal-tree__row.is-dragging {
-  opacity: 0.4;
-}
-
-.goal-tree__row.is-drop-before {
-  box-shadow: inset 0 2px 0 var(--interactive-accent);
-}
-
-.goal-tree__row.is-drop-after {
-  box-shadow: inset 0 -2px 0 var(--interactive-accent);
+/* Where it lands: one line for "before" / "after" (from the depth it will sit
+   at), a frame around the row that becomes the parent for "inside". No copy
+   of the dragged row, and the dragged row stays as it is. */
+.goal-tree__drop-line {
+  position: fixed;
+  z-index: var(--layer-popover);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--interactive-accent);
+  pointer-events: none;
 }
 
 .goal-tree__row.is-drop-inside {
-  background: var(--background-modifier-hover);
   box-shadow: inset 0 0 0 2px var(--interactive-accent);
-}
-
-.goal-tree__ghost {
-  position: fixed;
-  top: 0;
-  left: 0;
-  z-index: var(--layer-popover);
-  pointer-events: none;
-  background: var(--background-primary);
-  border-radius: var(--radius-s);
-  box-shadow: var(--shadow-s);
-  opacity: 0.9;
-}
-
-.goal-tree__ghost::before {
-  display: none;
 }
 
 /* Plan C: "AI ▾", "+" (or "☀" on a task) and "⋯" at the right of every row,

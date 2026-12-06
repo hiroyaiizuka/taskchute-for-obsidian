@@ -12,6 +12,12 @@ import type { GoalDropPosition } from '../GoalTreeMove'
  * its bottom quarter "after", and the middle "inside" (a child of it). Where
  * the middle may not take the row, its upper half is "before" and its lower
  * half "after"; where an edge may not, it is "inside".
+ *
+ * What it shows (beta.21 feedback ②, like Finder and Notion): "before" and
+ * "after" draw one line where the row will land, starting at the depth it
+ * will sit at; "inside" draws a frame around the row that becomes its
+ * parent. Never both, no copy of the dragged row, and nothing where it
+ * cannot land.
  */
 export interface GoalTreePointerDragOptions {
   /** Whether the row `sourceId` may land at `position` on the row `targetId`. */
@@ -25,10 +31,9 @@ interface Session {
   sourcePath: string
   startX: number
   startY: number
-  grabOffsetX: number
-  grabOffsetY: number
   started: boolean
-  ghost: HTMLElement | null
+  /** The line for "before" / "after". */
+  line: HTMLElement | null
   target: { row: HTMLElement; path: string; position: GoalDropPosition } | null
   scroller: HTMLElement | null
   scrollFrame: number | null
@@ -36,7 +41,7 @@ interface Session {
 }
 
 const ROW_SELECTOR = '.goal-tree__row--goal, .goal-tree__row--project, .goal-tree__row--task'
-const DROP_CLASSES = { before: 'is-drop-before', after: 'is-drop-after', inside: 'is-drop-inside' } as const
+const INSIDE_CLASS = 'is-drop-inside'
 const DRAG_THRESHOLD_PX = 6
 const EDGE_SCROLL_ZONE_PX = 48
 const EDGE_SCROLL_STEP_PX = 12
@@ -87,17 +92,14 @@ export class GoalTreePointerDrag {
   }
 
   private begin(event: PointerEvent, row: HTMLElement, path: string): void {
-    const rect = row.getBoundingClientRect()
     this.session = {
       pointerId: event.pointerId,
       row,
       sourcePath: path,
       startX: event.clientX,
       startY: event.clientY,
-      grabOffsetX: event.clientX - rect.left,
-      grabOffsetY: event.clientY - rect.top,
       started: false,
-      ghost: null,
+      line: null,
       target: null,
       scroller: row.closest<HTMLElement>('.view-content'),
       scrollFrame: null,
@@ -129,11 +131,6 @@ export class GoalTreePointerDrag {
       this.start(session)
     }
     event.preventDefault()
-    if (session.ghost) {
-      session.ghost.style.transform = `translate3d(${event.clientX - session.grabOffsetX}px, ${
-        event.clientY - session.grabOffsetY
-      }px, 0)`
-    }
     this.updateTarget(session, event.clientX, event.clientY)
     this.updateEdgeScroll(session, event.clientX, event.clientY)
   }
@@ -147,23 +144,44 @@ export class GoalTreePointerDrag {
       // Synthetic pointers in tests have no capture to take.
     }
     session.row.classList.add('is-dragging')
-    const rect = session.row.getBoundingClientRect()
-    const ghost = session.row.cloneNode(true) as HTMLElement
-    ghost.classList.remove('is-dragging')
-    ghost.classList.add('goal-tree__ghost')
-    ghost.style.width = `${rect.width}px`
     // ownerDocument, not the global one: the view can live in a popped-out window.
-    session.row.ownerDocument.body.appendChild(ghost)
-    session.ghost = ghost
+    const line = session.row.ownerDocument.body.createDiv({ cls: 'goal-tree__drop-line' })
+    line.hidden = true
+    session.line = line
   }
 
   private updateTarget(session: Session, x: number, y: number): void {
     const next = this.resolveTarget(session, x, y)
     const current = session.target
-    if (current && next && current.row === next.row && current.position === next.position) return
-    if (current) current.row.classList.remove(...Object.values(DROP_CLASSES))
+    if (current && (!next || current.row !== next.row || next.position !== 'inside')) {
+      current.row.classList.remove(INSIDE_CLASS)
+    }
     session.target = next
-    if (next) next.row.classList.add(DROP_CLASSES[next.position])
+    if (next?.position === 'inside') next.row.classList.add(INSIDE_CLASS)
+    this.placeLine(session)
+  }
+
+  /**
+   * The line for "before" / "after": at the row's top or bottom edge, from
+   * where its content starts (its depth) to its right edge. Placed again on
+   * every move, as the list may have scrolled under it.
+   */
+  private placeLine(session: Session): void {
+    const line = session.line
+    if (!line) return
+    const target = session.target
+    if (!target || target.position === 'inside') {
+      line.hidden = true
+      return
+    }
+    const rect = target.row.getBoundingClientRect()
+    const pad = parseFloat(target.row.ownerDocument.defaultView?.getComputedStyle(target.row).paddingLeft ?? '') || 0
+    line.hidden = false
+    line.setCssStyles({
+      left: `${Math.round(rect.left + pad)}px`,
+      width: `${Math.max(0, Math.round(rect.width - pad))}px`,
+      top: `${Math.round((target.position === 'before' ? rect.top : rect.bottom) - 1)}px`,
+    })
   }
 
   private resolveTarget(session: Session, x: number, y: number): Session['target'] {
@@ -232,8 +250,8 @@ export class GoalTreePointerDrag {
     session.stopListening()
     this.stopEdgeScroll(session)
     session.row.classList.remove('is-dragging')
-    session.target?.row.classList.remove(...Object.values(DROP_CLASSES))
-    session.ghost?.remove()
+    session.target?.row.classList.remove(INSIDE_CLASS)
+    session.line?.remove()
     try {
       session.row.releasePointerCapture(session.pointerId)
     } catch {
