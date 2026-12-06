@@ -10356,26 +10356,42 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   white-space: nowrap;
 }
 
-/* The goal's "Edit" dialog: the projects that sit under it. */
-.goal-form-projects__list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 12em;
-  overflow: auto;
-}
-
-.goal-form-projects__item {
+/* The goal's "Edit" dialog: the chosen projects above the name search, each with ×. */
+.goal-form-projects__chips {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 4px 8px;
+  gap: 4px 6px;
 }
 
-.goal-form-projects__other,
-.goal-form-projects__empty {
-  color: var(--text-muted);
+.goal-form-projects__chips:not(:empty) {
+  margin-bottom: 6px;
+}
+
+.goal-form-projects__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 1px 2px 1px 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.goal-form-projects__chip-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.goal-form-projects__chip-new {
+  color: var(--text-accent);
   font-size: var(--font-ui-smaller);
+}
+
+.goal-form-projects__chip-remove {
+  width: 20px;
+  height: 20px;
+  padding: 0;
 }
 
 .goal-tree__add-child,
@@ -10638,6 +10654,11 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 .ai-task-link-suggest__item.is-empty {
   color: var(--text-muted);
   cursor: default;
+}
+
+/* "+ Create “…” as a new …" at the end of the list. */
+.ai-task-link-suggest__item.is-create {
+  color: var(--text-accent);
 }
 
 .is-phone .ai-task-link-row {

@@ -209,13 +209,24 @@ test("a goal row's ⋯ and right-click edit its parent, due date and projects", 
   await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Launch the course"')
   await expect(modal.locator(".goal-form-parent option")).toHaveText(["None"])
-  // Projects: ticking one links it to this goal (it says where it sits now).
-  const projects = modal.locator(".goal-form-projects__item")
-  await expect(projects).toHaveText(["Course site", /^Old site.*now under "Get students"/])
-  await projects.filter({ hasText: "Course site" }).locator("input").check()
+  // Projects: found by name (with the goal one sits under now), chosen above the field with ×.
+  const search = modal.locator(".ai-task-link-row--goal-project .ai-task-link-row__input")
+  await search.click()
+  const suggestions = page.locator(".ai-task-link-suggest .suggestion-item")
+  await expect(suggestions).toHaveText([/Course site/, /Get students.*Old site/])
+  await suggestions.filter({ hasText: "Course site" }).click()
+  await expect(modal.locator(".goal-form-projects__chip")).toHaveText([/Course site/])
+  // A name no project has: made as a new project and linked on save.
+  await search.click()
+  await search.fill("Ads")
+  await page.locator(".ai-task-link-suggest .suggestion-item.is-create").click()
+  await expect(modal.locator(".goal-form-projects__chip")).toHaveText([/Course site/, /Ads.*New/])
   await modal.getByRole("button", { name: "Save" }).click()
   await expect
     .poll(() => fs.readFileSync(path.join(vaultDir, PROJECTS, "Course site.md"), "utf8"))
+    .toContain('goal: "[[Launch the course]]"')
+  await expect
+    .poll(() => fs.existsSync(path.join(vaultDir, PROJECTS, "Project - Ads.md")) && fs.readFileSync(path.join(vaultDir, PROJECTS, "Project - Ads.md"), "utf8"))
     .toContain('goal: "[[Launch the course]]"')
   expect(read("Launch the course")).toContain("status: in-progress")
   // It shows up under the goal.

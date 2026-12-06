@@ -17,6 +17,8 @@ import { PARENT_TASK_KEY, getGoalFolderPath } from '@/features/goal/GoalConfig'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { offersCreateWithAi, projectSessionUnavailableReason } from '@/features/goal/createWithAi'
 import { startProjectSession } from '@/features/goal/goalSession'
+import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import { formatDate } from '@/utils/date'
 
 type EditorPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings' | 'manifest'> & {
   licenseManager?: { isActive: () => boolean }
@@ -106,7 +108,7 @@ export async function openProjectInstructionsEditor(
       : {}),
   }).openWithFocus()
 
-  async function save({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths }: ProjectEditValue): Promise<void> {
+  async function save({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths, newTaskNames }: ProjectEditValue): Promise<void> {
     let target: string | null
     try {
       target =
@@ -135,7 +137,15 @@ export async function openProjectInstructionsEditor(
     // A failure here still closes the dialog: its rows would name paths a rename already moved.
     let tasksFailed = false
     try {
-      await saveTaskChanges(app, taskRenames, removedTaskPaths, { project: projectFile, addedPaths: addedTaskPaths })
+      // New tasks are made for today, like the goal tree's "+", then linked with the rest.
+      const created: string[] = []
+      for (const name of newTaskNames) {
+        created.push((await new TaskCreationService(plugin).createTaskFile(name, formatDate(new Date()))).path)
+      }
+      await saveTaskChanges(app, taskRenames, removedTaskPaths, {
+        project: projectFile,
+        addedPaths: [...addedTaskPaths, ...created],
+      })
     } catch (error) {
       console.error('[ProjectInstructions] Failed to change the tasks', error)
       tasksFailed = true
