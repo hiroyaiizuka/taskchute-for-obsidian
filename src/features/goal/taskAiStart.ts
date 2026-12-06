@@ -1,12 +1,10 @@
 import type { TFile } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { AiTaskEditService } from '@/features/ai-task/services/AiTaskEditService'
-import {
-  normalizeAiTaskHost,
-  readAiTaskConfig,
-} from '@/features/ai-task/services/AiTaskFrontmatterReader'
+import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import { TaskIdManager, extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { waitForIndexed } from './GoalLinks'
+import { defaultAiLaunch } from './defaultAiLaunch'
 
 export interface TaskAiStartTarget {
   taskId: string
@@ -17,7 +15,7 @@ export interface TaskAiStartTarget {
 /**
  * Readies a task note for the goal tree's "AI ▾": gives it a taskId when it
  * has none and, when it is a human task, makes it an AI task on the default
- * AI with the Prompt section it already holds (its name when it holds none).
+ * AI, in the default execution mode (defaultAiLaunch), with the Prompt section it already holds (its name when it holds none).
  * Resolves once the metadata cache has the change, so the start that follows
  * reads the note as an AI task.
  */
@@ -46,8 +44,7 @@ export async function prepareTaskForAiStart(
   const target = await editService.loadForTypeChange(file, current, taskName)
   const indexed = waitForIndexed(app, file.path)
   await editService.save(file, target.scheduledTime, {
-    host: normalizeAiTaskHost(plugin.settings.aiTaskDefaultHost),
-    args: [],
+    ...defaultAiLaunch(plugin.settings),
     prompt: target.prompt.trim().length > 0 ? target.prompt : taskName,
     recipePath: undefined,
   })

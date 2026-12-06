@@ -79,7 +79,8 @@ describe('prepareTaskForAiStart', () => {
     expect(h.content()).toContain('ai_task_host: codex')
     expect(h.content()).toContain('scheduled_time: "09:00"')
     expect(h.content()).toContain('taskId: tc-task-1')
-    expect(h.content()).not.toContain('ai_task_args')
+    // The execution mode a new AI task gets (auto), not the CLI's own default.
+    expect(h.content()).toContain('--approve-for-me')
     expect(h.content().split(EXACT_PROMPT_START_MARKER)).toHaveLength(2)
     expect(h.content()).toContain(`${EXACT_PROMPT_START_MARKER}\nBuild the form.\n${EXACT_PROMPT_END_MARKER}`)
     // Resolved only once the cache has the change, so the start reads an AI task.
