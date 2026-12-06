@@ -7,7 +7,7 @@ import { ProUpgradeModal, proUpgradeTitle } from '@/features/license/ui/ProUpgra
 import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
 import { revealView } from '@/utils/showLeaf'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
-import { getGoalFolderPath } from './GoalConfig'
+import { getGoalFolderPath, goalName } from './GoalConfig'
 import { defaultAiLaunch } from './defaultAiLaunch'
 import { projectName } from '@/features/project/projectName'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS, collectGoalChain, extractSection } from './GoalPath'
@@ -175,7 +175,7 @@ export async function goalPathBlockFor(
     for (const note of chain) {
       const content = await app.vault.cachedRead(note)
       entries.push({
-        name: note.basename,
+        name: goalName(note.basename),
         purpose: extractSection(content, PURPOSE_HEADINGS),
         successLine: extractSection(content, SUCCESS_LINE_HEADINGS),
         notePath: absolute(base, note.path),
@@ -211,11 +211,11 @@ export async function startGoalSession(
     }
     return mode === 'advance'
       ? {
-          name: t('goals.advance.sessionName', 'Advance goal - {name}', { name: goal.basename }),
+          name: t('goals.advance.sessionName', 'Advance goal - {name}', { name: goalName(goal.basename) }),
           prompt: advancePrompt(input),
         }
       : {
-          name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goal.basename }),
+          name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goalName(goal.basename) }),
           prompt: brainstormPrompt(input),
         }
   })
@@ -466,7 +466,7 @@ export async function startGoalCreateSession(
   const app = plugin.app
   const base = vaultBasePath(app)
   return startProposalSession(plugin, manager, goal, 'goal', async (proposalPath) => ({
-    name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goal.basename }),
+    name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goalName(goal.basename) }),
     prompt: goalCreatePrompt({
       goalName: goal.basename,
       goalNotePath: absolute(base, goal.path),

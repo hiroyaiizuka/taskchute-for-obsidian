@@ -2,7 +2,7 @@ import { Notice, TFile, type Plugin } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
-import { getGoalFolderPath, isGoalFeatureEnabled } from './GoalConfig'
+import { getGoalFolderPath, goalName, isGoalFeatureEnabled } from './GoalConfig'
 import { GoalRepository } from './GoalRepository'
 import { GoalFormModal, type GoalFormProject, type GoalFormValue } from './ui/GoalFormModal'
 import { aiTemplateFile, offersCreateWithAi, readAiTemplate } from './createWithAi'
@@ -91,7 +91,7 @@ export function openCreateGoal(
         headings: goalTemplateHeadings(),
         body,
       })
-      new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: file.basename }), 2000)
+      new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: goalName(file.basename) }), 2000)
       return file
     } catch (error) {
       console.error('[Goals] Failed to create a goal', error)
@@ -144,7 +144,7 @@ export function openEditGoal(plugin: GoalHost, goal: TFile, onSaved?: () => void
   new GoalFormModal({
     app: plugin.app,
     mode: 'edit',
-    goalName: goal.basename,
+    goalName: goalName(goal.basename),
     parents: repository.selectableParents(goal, goals),
     initialParentPath: current.parent?.path ?? '',
     initialStatus: current.status,
@@ -203,7 +203,7 @@ function readGoalProjects(
     projects.push({
       path: file.path,
       name: projectName(file.basename, frontmatter, plugin.settings.projectTitlePrefix ?? ''),
-      otherGoalName: linked && linked.path !== goal.path ? linked.basename : null,
+      otherGoalName: linked && linked.path !== goal.path ? goalName(linked.basename) : null,
     })
   }
   projects.sort((a, b) => a.name.localeCompare(b.name, 'ja'))
@@ -216,7 +216,7 @@ function openChangeParent(plugin: GoalHost, repository: GoalRepository, goal: TF
   new GoalFormModal({
     app: plugin.app,
     mode: 'parent',
-    goalName: goal.basename,
+    goalName: goalName(goal.basename),
     parents: repository.selectableParents(goal, goals),
     initialParentPath: current?.parent?.path ?? '',
     onSubmit: async (value) => {

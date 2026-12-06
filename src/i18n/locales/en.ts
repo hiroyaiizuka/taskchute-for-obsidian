@@ -168,6 +168,8 @@ export const en = {
       heading: "Goals",
       enable: "Enable goal feature",
       enableDesc: "One note per goal, nested by parent goal. Turning it off hides goals everywhere; the links written in your notes stay.",
+      titlePrefixName: "File name prefix",
+      titlePrefixDesc: "Applied to goal titles when creating new notes.",
       folderName: "Goal files location",
       folderDesc: "Folder where goal notes are saved. Every note in it is a goal.",
     },

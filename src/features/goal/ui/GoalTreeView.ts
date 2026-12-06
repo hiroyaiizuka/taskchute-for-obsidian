@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
 import { formatDate } from '@/utils/date'
-import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
+import { getGoalFolderPath, goalName, isGoalFeatureEnabled } from '../GoalConfig'
 import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
 import { readGoalTreeInputs } from '../GoalTreeData'
@@ -524,7 +524,7 @@ export class GoalTreeView extends ItemView {
     }
     await this.confirmAndTrash({
       file,
-      name: file.basename,
+      name: goalName(file.basename),
       trashText: t('goals.delete.trash', 'The goal note goes to the trash (you can restore it from there).'),
       effects,
       before: async () => {
@@ -538,7 +538,7 @@ export class GoalTreeView extends ItemView {
           if (linkedFile) await setNoteGoal(this.app, linkedFile, null)
         }
       },
-      done: t('goals.delete.done', 'Deleted the goal "{name}".', { name: file.basename }),
+      done: t('goals.delete.done', 'Deleted the goal "{name}".', { name: goalName(file.basename) }),
       failed: t('goals.delete.failed', 'Could not delete the goal.'),
     })
   }

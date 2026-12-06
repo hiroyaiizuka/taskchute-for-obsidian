@@ -6,6 +6,8 @@ import {
   GOAL_PARENT_KEY,
   GOAL_STATUS_KEY,
   compareGoals,
+  goalFileName,
+  goalName,
   goalNoteTemplate,
   readGoalFields,
   type GoalStatus,
@@ -52,7 +54,7 @@ export class GoalRepository {
       : null
     return {
       file,
-      name: file.basename,
+      name: goalName(file.basename),
       // A link to itself or to a note outside the goal folder is no parent.
       parent: parent instanceof TFile && parent !== file && this.isGoal(parent) ? parent : null,
       status: fields.status,
@@ -95,7 +97,7 @@ export class GoalRepository {
   }
 
   async create(input: CreateGoalInput): Promise<TFile> {
-    const base = sanitizeFileName(input.name) || 'Goal'
+    const base = sanitizeFileName(goalFileName(input.name)) || 'Goal'
     let path = normalizePath(`${this.folder}/${base}.md`)
     for (let n = 2; this.app.vault.getAbstractFileByPath(path); n += 1) {
       path = normalizePath(`${this.folder}/${base} ${n}.md`)

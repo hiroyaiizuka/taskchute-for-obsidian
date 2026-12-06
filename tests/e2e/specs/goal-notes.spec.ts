@@ -57,7 +57,8 @@ async function createGoal(page: Page, name: string, parent?: string, due?: strin
   if (due) await modal.locator(".goal-form-due").fill(due)
   await modal.getByRole("button", { name: "Create" }).click()
   await expect(modal).toHaveCount(0)
-  await expect.poll(() => frontmatterOf(page, `${GOALS}/${name}.md`)).toBeTruthy()
+  // The note is named with the goal prefix ("Goal - " by default).
+  await expect.poll(() => frontmatterOf(page, `${GOALS}/Goal - ${name}.md`)).toBeTruthy()
 }
 
 test("goals are off by default, and nothing of them shows", async ({ obsidian }) => {
@@ -86,13 +87,13 @@ test("Create goal makes a templated note linked to its parent, and the link surv
   await createGoal(page, "Write the material", "Launch the course")
   await createGoal(page, "Lesson 1", "Write the material")
 
-  const note = fs.readFileSync(path.join(vaultDir, GOALS, "Write the material.md"), "utf8")
+  const note = fs.readFileSync(path.join(vaultDir, GOALS, "Goal - Write the material.md"), "utf8")
   expect(note).toContain("## Purpose")
   expect(note).toContain("## Success line")
   expect(note).toContain("## Notes")
-  expect(await frontmatterOf(page, `${GOALS}/Launch the course.md`)).toMatchObject({ status: "todo", due: "2026-12-23" })
-  expect(await frontmatterOf(page, `${GOALS}/Write the material.md`)).toMatchObject({
-    parent_goal: "[[Launch the course]]",
+  expect(await frontmatterOf(page, `${GOALS}/Goal - Launch the course.md`)).toMatchObject({ status: "todo", due: "2026-12-23" })
+  expect(await frontmatterOf(page, `${GOALS}/Goal - Write the material.md`)).toMatchObject({
+    parent_goal: "[[Goal - Launch the course]]",
     status: "todo",
   })
 
@@ -103,7 +104,7 @@ test("Create goal makes a templated note linked to its parent, and the link surv
       workspace: { getLeaf(newLeaf: boolean): { openFile(file: unknown): Promise<void> } }
     }
     await app.workspace.getLeaf(false).openFile(app.vault.getAbstractFileByPath(p))
-  }, `${GOALS}/Write the material.md`)
+  }, `${GOALS}/Goal - Write the material.md`)
   expect(await runCommand(page, "change-goal-parent")).toBe(true)
   const modal = page.locator(".modal.goal-form-modal")
   await expect(modal).toBeVisible()
@@ -120,15 +121,15 @@ test("Create goal makes a templated note linked to its parent, and the link surv
     }
     app.vault.setConfig("alwaysUpdateLinks", true)
     await app.fileManager.renameFile(app.vault.getAbstractFileByPath(from), to)
-  }, [`${GOALS}/Launch the course.md`, `${GOALS}/Launch the 12月 course.md`] as const)
+  }, [`${GOALS}/Goal - Launch the course.md`, `${GOALS}/Goal - Launch the 12月 course.md`] as const)
   await expect
-    .poll(async () => (await frontmatterOf(page, `${GOALS}/Write the material.md`))?.["parent_goal"])
-    .toBe("[[Launch the 12月 course]]")
+    .poll(async () => (await frontmatterOf(page, `${GOALS}/Goal - Write the material.md`))?.["parent_goal"])
+    .toBe("[[Goal - Launch the 12月 course]]")
 
   // Turning the feature off hides the commands but leaves the links.
   await setGoalSettings(page, false, GOALS)
   expect(await runCommand(page, "create-goal")).toBe(false)
-  expect(await frontmatterOf(page, `${GOALS}/Lesson 1.md`)).toMatchObject({ parent_goal: "[[Write the material]]" })
+  expect(await frontmatterOf(page, `${GOALS}/Goal - Lesson 1.md`)).toMatchObject({ parent_goal: "[[Goal - Write the material]]" })
 })
 
 test("goals can be created in the phone layout too", async ({ obsidian }) => {
@@ -144,5 +145,5 @@ test("goals can be created in the phone layout too", async ({ obsidian }) => {
   )
   await setGoalSettings(page, true, GOALS)
   await createGoal(page, "Phone goal")
-  expect(await frontmatterOf(page, `${GOALS}/Phone goal.md`)).toMatchObject({ status: "todo" })
+  expect(await frontmatterOf(page, `${GOALS}/Goal - Phone goal.md`)).toMatchObject({ status: "todo" })
 })

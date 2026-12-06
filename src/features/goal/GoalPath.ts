@@ -7,6 +7,7 @@
  */
 import { TFile, type App } from 'obsidian'
 import { GoalRepository } from './GoalRepository'
+import { goalName } from './GoalConfig'
 import { resolveTaskGoal, type EffectiveGoalSource } from './EffectiveGoal'
 
 export const GOAL_PATH_MAX_DEPTH = 3
@@ -85,7 +86,7 @@ export async function buildTaskGoalPath(
   for (const goal of chain.reverse()) {
     const content = await app.vault.cachedRead(goal)
     entries.push({
-      name: goal.basename,
+      name: goalName(goal.basename),
       purpose: extractSection(content, PURPOSE_HEADINGS),
       successLine: extractSection(content, SUCCESS_LINE_HEADINGS),
       notePath: goal.path,
@@ -110,5 +111,5 @@ export function describeTaskGoalPath(
   const repository = new GoalRepository(app, goalFolder)
   return collectGoalChain(resolved.goal, (goal) => repository.read(goal).parent)
     .reverse()
-    .map((goal) => goal.basename)
+    .map((goal) => goalName(goal.basename))
 }

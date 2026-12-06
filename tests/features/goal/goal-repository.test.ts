@@ -1,5 +1,6 @@
 import { TFile, TFolder, type App } from 'obsidian'
 import { GoalRepository } from '@/features/goal/GoalRepository'
+import { setGoalTitlePrefix } from '@/features/goal/GoalConfig'
 
 interface Note {
   file: TFile
@@ -65,6 +66,29 @@ const TREE = {
 }
 
 describe('GoalRepository', () => {
+  afterEach(() => setGoalTitlePrefix(''))
+
+  test('a new goal gets the file name prefix once, and its name is shown without it', async () => {
+    setGoalTitlePrefix('Goal - ')
+    const vault = createVault({ 'Goal - 講座ローンチ': null, ブログ: null })
+    const repository = new GoalRepository(vault.app, 'Goals')
+    const headings = { purpose: 'Purpose', successLine: 'Success line', notes: 'Notes' }
+    const created = await repository.create({ name: '集客する', parent: null, due: null, headings })
+    expect(created.path).toBe('Goals/Goal - 集客する.md')
+    const again = await repository.create({ name: 'Goal - 教材', parent: null, due: null, headings })
+    expect(again.path).toBe('Goals/Goal - 教材.md')
+    // Shown without the prefix; a goal made before the prefix keeps its name.
+    expect(repository.list().map((goal) => goal.name).sort()).toEqual(['ブログ', '教材', '講座ローンチ', '集客する'].sort())
+  })
+
+  test('with the prefix left empty, nothing is put in front', async () => {
+    setGoalTitlePrefix('')
+    const vault = createVault({})
+    const headings = { purpose: 'Purpose', successLine: 'Success line', notes: 'Notes' }
+    const created = await new GoalRepository(vault.app, 'Goals').create({ name: '集客する', parent: null, due: null, headings })
+    expect(created.path).toBe('Goals/集客する.md')
+  })
+
   test('lists the goals with their parents', () => {
     const vault = createVault(TREE)
     const goals = new GoalRepository(vault.app, 'Goals').list()

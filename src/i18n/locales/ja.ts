@@ -166,8 +166,10 @@ export const ja = {
       heading: "ゴール",
       enable: "ゴール機能を有効化",
       enableDesc: "1 ゴール 1 ノートで、親ゴールをたどって木になります。オフにするとゴールはどこにも出ませんが、ノートに書いたつながりは消えません。",
-      folderName: "ゴールのフォルダ",
-      folderDesc: "ゴールのノートを置くフォルダ。この中のノートを、すべてゴールとして扱います。",
+      titlePrefixName: "ファイル名の接頭辞",
+      titlePrefixDesc: "新規ゴール作成時にタイトルの先頭へ付与されます。",
+      folderName: "ゴールファイルの場所",
+      folderDesc: "ゴールノートを保存するフォルダです。この中のノートを、すべてゴールとして扱います。",
     },
     projectCandidates: {
       heading: "プロジェクト",

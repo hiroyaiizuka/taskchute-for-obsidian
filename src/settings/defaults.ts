@@ -10,6 +10,7 @@ export const DEFAULT_SETTINGS: TaskChuteSettings = {
   projectBoardView: 'board',
   goalFeatureEnabled: false,
   goalsFolder: null,
+  goalTitlePrefix: 'Goal - ',
 
   useOrderBasedSort: true,
   slotKeys: {},

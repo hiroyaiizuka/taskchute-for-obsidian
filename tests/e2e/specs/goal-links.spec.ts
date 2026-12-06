@@ -340,8 +340,8 @@ test("the goal picker creates a goal from the typed name and links it, even with
   await expect(create).toHaveText('+ Create the goal "Walk every day" and link it')
   await create.click()
 
-  await expect.poll(async () => (await frontmatterOf(page, ALONE))?.["goal"]).toBe("[[Walk every day]]")
-  await expect.poll(async () => (await frontmatterOf(page, `${GOALS}/Walk every day.md`))?.["status"]).toBe("todo")
+  await expect.poll(async () => (await frontmatterOf(page, ALONE))?.["goal"]).toBe("[[Goal - Walk every day]]")
+  await expect.poll(async () => (await frontmatterOf(page, `${GOALS}/Goal - Walk every day.md`))?.["status"]).toBe("todo")
   await expect(badge(page, ALONE)).toHaveAttribute("title", "Goal: Walk every day")
 
   // A name that is already a goal is chosen, not created again.
