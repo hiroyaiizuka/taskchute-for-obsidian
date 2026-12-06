@@ -124,3 +124,30 @@ export function goalNoteTemplate(headings: {
     '\n',
   )
 }
+
+/**
+ * The file name prefix new goal notes get (settings: "File name prefix",
+ * ` Goal - ` by default), like projects'. Set from the settings when they load
+ * and when the field changes; read where a goal's name is shown or a goal
+ * note is made, so the many places that only hold a goal's file need no
+ * settings of their own.
+ */
+let goalTitlePrefix = ''
+
+export function setGoalTitlePrefix(prefix: string | null | undefined): void {
+  goalTitlePrefix = prefix ?? ''
+}
+
+/** The name people see for a goal note: its file name without the prefix. */
+export function goalName(basename: string): string {
+  return goalTitlePrefix && basename.startsWith(goalTitlePrefix)
+    ? basename.slice(goalTitlePrefix.length).trimStart() || basename
+    : basename
+}
+
+/** The file name for a new goal called `name`: the prefix put in front, once. */
+export function goalFileName(name: string): string {
+  const trimmed = name.trim()
+  if (!goalTitlePrefix || trimmed.startsWith(goalTitlePrefix.trim())) return trimmed
+  return `${goalTitlePrefix}${trimmed}`
+}

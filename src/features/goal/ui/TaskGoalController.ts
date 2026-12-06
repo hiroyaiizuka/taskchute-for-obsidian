@@ -1,6 +1,7 @@
 import { Notice, TFile, type App } from 'obsidian'
 import { t } from '@/i18n'
 import type { TaskChuteSettings, TaskInstance } from '@/types'
+import { goalName } from '../GoalConfig'
 import { GoalRepository } from '../GoalRepository'
 import { readLinkedGoal, resolveTaskGoal } from '../EffectiveGoal'
 import { goalFolderForUi, setNoteGoal, waitForIndexed } from '../GoalLinks'
@@ -32,7 +33,7 @@ export class TaskGoalController {
       const resolved = resolveTaskGoal(this.app, inst.task.path, this.frontmatterOf(inst), folder)
       if (!resolved) return null
       return {
-        goalName: resolved.goal.basename,
+        goalName: goalName(resolved.goal.basename),
         inheritedFromProject: resolved.source === 'project' ? resolved.project?.basename ?? null : null,
       }
     } catch (error) {
@@ -54,7 +55,7 @@ export class TaskGoalController {
       currentGoalPath: own?.path ?? null,
       inheritedFrom:
         resolved?.source === 'project'
-          ? { projectName: resolved.project?.basename ?? '', goalName: resolved.goal.basename }
+          ? { projectName: resolved.project?.basename ?? '', goalName: goalName(resolved.goal.basename) }
           : null,
       onSubmit: async (goalPath) => {
         const goal = goalPath ? this.app.vault.getAbstractFileByPath(goalPath) : null
@@ -74,7 +75,7 @@ export class TaskGoalController {
           new Notice(t('goals.picker.createFailed', 'Could not create the goal.'))
           return
         }
-        new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: goal.basename }), 2000)
+        new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: goalName(goal.basename) }), 2000)
         await this.link(file, goal)
       },
     }).open()

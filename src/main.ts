@@ -27,6 +27,7 @@ import { VIEW_TYPE_TASKCHUTE } from "./types"
 import { openSettingsModal } from "./ui/modals/PathSettingsModal"
 import { bootstrapPlugin, prepareSettings } from "./app/bootstrap"
 import type { PluginContext } from "./app/context/PluginContext"
+import { setGoalTitlePrefix } from '@/features/goal/GoalConfig'
 
 export default class TaskChutePlusPlugin extends Plugin {
   settings!: TaskChuteSettings
@@ -88,6 +89,7 @@ export default class TaskChutePlusPlugin extends Plugin {
     retirePreviousReleaseAiTaskRuntime(this.app)
 
     this.settings = await prepareSettings(this)
+    setGoalTitlePrefix(this.settings.goalTitlePrefix)
 
     const context: PluginContext = await bootstrapPlugin(this)
     this.viewController = context.viewController

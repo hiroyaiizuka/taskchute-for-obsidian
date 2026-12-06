@@ -305,10 +305,10 @@ test("a goal row's + creates a goal right under it, at once", async ({ obsidian 
   await modal.getByRole("button", { name: "Create" }).click()
   await expect(modal).toHaveCount(0)
   await expect
-    .poll(() => fs.existsSync(path.join(vaultDir, GOALS, "Write ads.md")) && fs.readFileSync(path.join(vaultDir, GOALS, "Write ads.md"), "utf8"))
+    .poll(() => fs.existsSync(path.join(vaultDir, GOALS, "Goal - Write ads.md")) && fs.readFileSync(path.join(vaultDir, GOALS, "Goal - Write ads.md"), "utf8"))
     .toContain('parent_goal: "[[Get students]]"')
   // The parent opens to show it; the tree stays on screen.
-  await expect(students.locator('.goal-tree__item[data-goal-path="Goals/Write ads.md"]')).toBeVisible()
+  await expect(students.locator('.goal-tree__item[data-goal-path="Goals/Goal - Write ads.md"]')).toBeVisible()
   await expect(page.locator(".goal-tree-view")).toBeVisible()
 
   // The header's "Create goal" is one plain button too: no "with AI".
