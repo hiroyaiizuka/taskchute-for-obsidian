@@ -17,6 +17,7 @@ import { PARENT_TASK_KEY, getGoalFolderPath } from '@/features/goal/GoalConfig'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { offersCreateWithAi, projectSessionUnavailableReason } from '@/features/goal/createWithAi'
 import { startProjectSession } from '@/features/goal/goalSession'
+import { markProjectInProgress } from '../markProjectInProgress'
 
 type EditorPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings' | 'manifest'> & {
   licenseManager?: { isActive: () => boolean }
@@ -85,28 +86,38 @@ export async function openProjectInstructionsEditor(
     }
   }
   const currentName = options.projectName ?? projectDisplayName(plugin, projectFile)
+  const tasks = readProjectTasks(app, plugin.pathManager, projectFile.path, new Date())
+  const addableTasks = listAddableTasks(plugin, projectFile)
   new ProjectEditModal({
     app,
     mode: 'edit',
     projectName: currentName,
     instructions,
-    tasks: readProjectTasks(app, plugin.pathManager, projectFile.path, new Date()),
-    addableTasks: listAddableTasks(plugin, projectFile),
+    tasks,
+    addableTasks,
     ...projectGoalFieldOptions(app, plugin.settings, projectFile),
-    onSubmit: (value) => save(value),
+    onSubmit: async (value) => {
+      await save(value)
+    },
     // Pro: "Brainstorm with AI" saves, closes, and talks the project through in the goal tree's terminal.
     ...(offersCreateWithAi(plugin)
       ? {
           withAiUnavailableReason: projectSessionUnavailableReason(plugin),
           onSubmitWithAi: async (value: ProjectEditValue) => {
-            await save(value)
-            void startProjectBrainstorm(plugin, projectFile)
+            const note = await save(value)
+            // What was just saved, not the metadata cache, which may not have caught up yet.
+            void startProjectBrainstorm(plugin, projectFile, {
+              goal: savedGoal(plugin, projectFile, value.goalPath),
+              existingTasks: savedTaskNames(tasks, value, addableTasks),
+              instructionsNote: note,
+            })
           },
         }
       : {}),
   }).openWithFocus()
 
-  async function save({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths }: ProjectEditValue): Promise<void> {
+  /** Saves the dialog; resolves to the project's AGENTS.md, if it has one. */
+  async function save({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths }: ProjectEditValue): Promise<TFile | null> {
     let target: string | null
     try {
       target =
@@ -158,23 +169,62 @@ export async function openProjectInstructionsEditor(
       new Notice(t('projectInstructions.saved', 'Saved.'), 1500)
     }
     options.onSaved?.()
+    return note
   }
 }
 
-/** The project's brainstorm, as its row's AI ▾ → "Brainstorm" starts it in the goal tree. */
-async function startProjectBrainstorm(plugin: EditorPlugin, projectFile: TFile): Promise<void> {
+/**
+ * The project's brainstorm, as its row's AI ▾ → "Brainstorm" starts it in the
+ * goal tree: a project not started yet is marked in progress once it begins.
+ */
+async function startProjectBrainstorm(
+  plugin: EditorPlugin,
+  projectFile: TFile,
+  context: { goal: TFile | null; existingTasks: string[]; instructionsNote: TFile | null },
+): Promise<void> {
+  const runId = await startProjectSession(plugin, projectFile, { mode: 'brainstorm', ...context })
+  if (runId) await markProjectInProgress(plugin.app, projectFile)
+}
+
+/** The project's goal after saving: the one chosen in the dialog, or the one it already had. */
+function savedGoal(plugin: EditorPlugin, projectFile: TFile, goalPath: string | null | undefined): TFile | null {
   const { app } = plugin
+  if (goalPath === null) return null
+  if (goalPath !== undefined) {
+    const chosen = app.vault.getAbstractFileByPath(goalPath)
+    return chosen instanceof TFile ? chosen : null
+  }
   const folder = getGoalFolderPath(plugin.settings)
-  const goal = folder ? readLinkedGoal(app, projectFile.path, app.metadataCache.getFileCache(projectFile)?.frontmatter, folder) : null
+  return folder ? readLinkedGoal(app, projectFile.path, app.metadataCache.getFileCache(projectFile)?.frontmatter, folder) : null
+}
+
+/**
+ * The names of the project's tasks once the dialog is saved: the ones it
+ * showed, renamed, without the removed ones (and the subtasks they take
+ * with them), with the ones added from outside.
+ */
+export function savedTaskNames(
+  shown: readonly TreeTaskNode[],
+  value: Pick<ProjectEditValue, 'renamedTasks' | 'removedTaskPaths' | 'addedTaskPaths'>,
+  addable: readonly LinkCandidate[],
+): string[] {
+  const removed = new Set(value.removedTaskPaths)
+  const renamed = new Map(value.renamedTasks.map((task) => [task.path, task.name]))
   const names: string[] = []
   const collect = (tasks: readonly TreeTaskNode[]) => {
     for (const task of tasks) {
-      names.push(task.name)
+      if (removed.has(task.path)) continue
+      names.push(renamed.get(task.path) ?? task.name)
       collect(task.subtasks)
     }
   }
-  collect(readProjectTasks(app, plugin.pathManager, projectFile.path, new Date()))
-  await startProjectSession(plugin, projectFile, { mode: 'brainstorm', goal, existingTasks: names })
+  collect(shown)
+  const addableNames = new Map(addable.map((candidate) => [candidate.id, candidate.name]))
+  for (const path of value.addedTaskPaths) {
+    const name = addableNames.get(path)
+    if (name) names.push(name)
+  }
+  return names
 }
 
 /**

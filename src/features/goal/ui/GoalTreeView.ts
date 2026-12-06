@@ -1,4 +1,5 @@
 import { ItemView, Menu, Notice, Platform, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
+import { markProjectInProgress } from '@/features/project/markProjectInProgress'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
@@ -294,17 +295,7 @@ export class GoalTreeView extends ItemView {
 
   /** A project that was not started becomes "in progress" once AI works on it. */
   private async markInProgress(path: string, status: string): Promise<void> {
-    const normalized = status.trim().toLowerCase()
-    if (normalized && normalized !== 'todo' && normalized !== 'to-do' && normalized !== 'not started') return
-    const file = this.app.vault.getAbstractFileByPath(path)
-    if (!(file instanceof TFile)) return
-    try {
-      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-        frontmatter['status'] = 'in-progress'
-      })
-    } catch (error) {
-      console.warn('[GoalTree] Could not mark the project in progress', error)
-    }
+    await markProjectInProgress(this.app, path, status)
   }
 
   /** "☀": puts the task on today's list (its date becomes today), or takes it off again. */

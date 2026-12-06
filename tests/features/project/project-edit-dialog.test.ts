@@ -1,3 +1,4 @@
+import type { TreeTaskNode } from '@/features/goal/GoalTreeModel'
 /**
  * The project's "Edit" dialog: AI instructions only for Pro, and the
  * project's tasks (with subtasks) to rename or take out of the project.
@@ -8,6 +9,7 @@ import { ProjectEditModal, type ProjectEditTask } from '@/features/project/instr
 import {
   listAddableTasks,
   openProjectInstructionsEditor,
+  savedTaskNames,
   planTaskRenames,
   saveTaskChanges,
 } from '@/features/project/instructions/openProjectInstructionsEditor'
@@ -347,5 +349,20 @@ describe('openProjectInstructionsEditor', () => {
     document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
     await flush()
     expect(save).toHaveBeenCalledWith(v.files.get('Projects/講座.md'), '指示')
+  })
+})
+
+describe('savedTaskNames', () => {
+  const node = (path: string, name: string, subtasks: TreeTaskNode[] = []): TreeTaskNode =>
+    ({ path, name, subtasks }) as unknown as TreeTaskNode
+
+  test('the brainstorm gets the tasks as saved, not as the cache last saw them', () => {
+    const shown = [node('Tasks/台本.md', '台本', [node('Tasks/第1回.md', '第1回')]), node('Tasks/告知.md', '告知', [node('Tasks/X.md', 'X')])]
+    const names = savedTaskNames(
+      shown,
+      { renamedTasks: [{ path: 'Tasks/台本.md', name: '台本を書く' }], removedTaskPaths: ['Tasks/告知.md'], addedTaskPaths: ['Tasks/別件.md'] },
+      [{ id: 'Tasks/別件.md', name: '別件' }],
+    )
+    expect(names).toEqual(['台本を書く', '第1回', '別件'])
   })
 })
