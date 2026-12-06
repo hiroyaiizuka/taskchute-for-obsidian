@@ -22,6 +22,10 @@ jest.mock('obsidian', () => {
   }
 })
 
+jest.mock('@/features/project/deleteProject', () => ({
+  confirmAndDeleteProject: jest.fn(async () => true),
+}))
+
 describe('ProjectBoardView', () => {
   /** Private members of ProjectBoardView driven directly by these tests. */
   type MutableView = {
@@ -508,6 +512,46 @@ describe('ProjectBoardView', () => {
 
       // optimisticItems should be cleared since metadataCache has caught up
       expect(view.optimisticItems.has(itemE.path)).toBe(false)
+    })
+
+    test('deleting a project keeps the pending move of another card', async () => {
+      const itemA = createItemWithOrder('in-progress', 'A', 1000)
+      const itemB = createItemWithOrder('in-progress', 'B', 2000)
+      const itemE = createItemWithOrder('in-progress', 'E', 5000)
+
+      // B is gone; E's metadata still has its old order.
+      const loadProjectItems = jest.fn(() => [
+        createItemWithOrder('in-progress', 'A', 1000),
+        createItemWithOrder('in-progress', 'E', 5000),
+      ])
+      const service = {
+        loadProjectItems,
+        createProject: jest.fn(),
+        updateProjectStatus: jest.fn(),
+      } as unknown as ProjectBoardService
+      const plugin = {
+        app: {
+          vault: { getAbstractFileByPath: jest.fn() },
+          workspace: { splitActiveLeaf: jest.fn(), getLeaf: jest.fn(), setActiveLeaf: jest.fn() },
+          i18n: { translate: jest.fn((key: string) => key) },
+        },
+        settings: { projectsFolder: 'Projects' },
+        pathManager: { getProjectFolderPath: () => 'Projects' },
+      } as unknown as TaskChutePluginLike
+
+      const leaf = { containerEl: document.createElement('div') } as unknown as WorkspaceLeaf
+      const view = new ProjectBoardView(leaf, plugin, { boardService: service }) as unknown as ReloadableView & {
+        render: () => void
+        handleDeleteProject: (item: ProjectBoardItem) => Promise<void>
+      }
+      view.render = jest.fn()
+      view.items = [itemA, itemB, itemE]
+      view.optimisticItems.set(itemE.path, { status: 'in-progress', order: 1500, updated: new Date().toISOString() })
+
+      await view.handleDeleteProject(itemB)
+
+      expect(view.items.map((item) => item.title)).toEqual(['A', 'E'])
+      expect(view.items.find((item) => item.title === 'E')?.order).toBe(1500)
     })
   })
 })

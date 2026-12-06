@@ -326,7 +326,9 @@ export class ProjectBoardView extends ItemView {
     const file = item.file ?? this.app.vault.getAbstractFileByPath(item.path)
     if (!(file instanceof TFile)) return
     if (await confirmAndDeleteProject(this.app, this.plugin.pathManager, file, item.displayTitle)) {
-      this.loadData()
+      // Keep any other card's move that the metadata cache has not caught up with yet.
+      this.optimisticItems.delete(item.path)
+      this.reloadItemsPreservingState()
       this.render()
     }
   }
