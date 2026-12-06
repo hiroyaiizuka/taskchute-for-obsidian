@@ -873,8 +873,7 @@ export const ja = {
     titleLabel: "プロジェクト名",
     titlePlaceholder: "例: マーケティングサイト公開",
     create: "作成",
-    createPlain: "そのまま作る",
-    createWithAi: "AI で作る",
+    createWithAi: "AI と作る",
     validation: {
       title: "プロジェクト名を入力してください",
     },
@@ -1287,9 +1286,8 @@ export const ja = {
       nameLabel: "ゴールの名前",
       namePlaceholder: "例: 講座をローンチする",
       dueLabel: "期限（任意）",
-      submit: "作る",
-      submitPlain: "そのまま作る",
-      submitWithAi: "AI で作る",
+      submit: "作成",
+      submitWithAi: "AI と作る",
       nameRequired: "ゴールの名前を入力してください。",
     },
     trashPermanent: "ノートは完全に削除され、元に戻せません（Obsidian の「ファイルとリンク」の設定）。",
@@ -1348,6 +1346,7 @@ export const ja = {
   },
   // LEV-419: プロジェクトの AI タスクに毎回渡す指示。
   projectInstructions: {
+    brainstorm: "AI と壁打ちする",
     noteSuffix: " の指示",
     heading: "AI への指示",
     placeholder: "例: 日本語で書く。ファイルを消す前に確認する。",

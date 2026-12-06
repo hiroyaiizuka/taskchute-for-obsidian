@@ -4,7 +4,7 @@ import type { TaskChutePluginLike } from '@/types'
 import { resolveTaskProjectFile } from './ProjectInstructionsProvider'
 import { ProjectInstructionsStore, aiRoomsRoot } from './ProjectInstructionsStore'
 import { listFilesInFolder } from '@/utils/vaultFiles'
-import { ProjectEditModal } from './ui/ProjectEditModal'
+import { ProjectEditModal, type ProjectEditValue } from './ui/ProjectEditModal'
 import type { LinkCandidate } from '@/ui/task/AiTaskLinkRows'
 import { projectGoalFieldOptions, saveProjectGoal } from './projectGoalField'
 import { ProjectRenameError, planProjectRename, renameProject } from './renameProject'
@@ -12,10 +12,16 @@ import { applyProjectLink } from '../projectLink'
 import { projectName } from '../projectName'
 import { isAiTaskLicensed } from '@/features/ai-task/availability'
 import { readParentTaskPath, readProjectTasks } from '@/features/goal/GoalTreeData'
-import { PARENT_TASK_KEY } from '@/features/goal/GoalConfig'
+import type { TreeTaskNode } from '@/features/goal/GoalTreeModel'
+import { PARENT_TASK_KEY, getGoalFolderPath } from '@/features/goal/GoalConfig'
+import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
+import { offersCreateWithAi, projectSessionUnavailableReason } from '@/features/goal/createWithAi'
+import { startProjectSession } from '@/features/goal/goalSession'
 
-type EditorPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings'> & {
+type EditorPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings' | 'manifest'> & {
   licenseManager?: { isActive: () => boolean }
+  /** For "Brainstorm with AI" (Pro). */
+  aiTaskManager?: unknown
 }
 
 /**
@@ -87,60 +93,88 @@ export async function openProjectInstructionsEditor(
     tasks: readProjectTasks(app, plugin.pathManager, projectFile.path, new Date()),
     addableTasks: listAddableTasks(plugin, projectFile),
     ...projectGoalFieldOptions(app, plugin.settings, projectFile),
-    onSubmit: async ({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths }) => {
-      let target: string | null
-      try {
-        target =
-          title.trim() === currentName.trim()
-            ? null
-            : planProjectRename(app, plugin.settings.projectTitlePrefix ?? '', projectFile, title)
-      } catch (error) {
-        if (error instanceof ProjectRenameError && error.reason === 'taken') {
-          new Notice(t('projectInstructions.renameTaken', 'A project named "{name}" already exists.', { name: title }))
-        } else if (error instanceof ProjectRenameError && error.reason === 'empty') {
-          // Only characters a file name cannot carry, such as "///".
-          new Notice(t('projectInstructions.renameEmpty', 'That name cannot be used for a project note.'))
+    onSubmit: (value) => save(value),
+    // Pro: "Brainstorm with AI" saves, closes, and talks the project through in the goal tree's terminal.
+    ...(offersCreateWithAi(plugin)
+      ? {
+          withAiUnavailableReason: projectSessionUnavailableReason(plugin),
+          onSubmitWithAi: async (value: ProjectEditValue) => {
+            await save(value)
+            void startProjectBrainstorm(plugin, projectFile)
+          },
         }
-        throw error
-      }
-      const taskRenames = planTaskRenames(app, renamedTasks)
-      let note: TFile | null
-      try {
-        note = next === null ? store.findNote(projectFile) : await store.save(projectFile, next)
-        await saveProjectGoal(app, plugin.settings, projectFile, goalPath)
-      } catch (error) {
-        console.error('[ProjectInstructions] Failed to save project instructions', error)
-        new Notice(t('projectInstructions.saveFailed', 'Could not save the AI instructions.'))
-        throw error
-      }
-      // A failure here still closes the dialog: its rows would name paths a rename already moved.
-      let tasksFailed = false
-      try {
-        await saveTaskChanges(app, taskRenames, removedTaskPaths, { project: projectFile, addedPaths: addedTaskPaths })
-      } catch (error) {
-        console.error('[ProjectInstructions] Failed to change the tasks', error)
-        tasksFailed = true
-      }
-      // Renamed last, then the AI room is given the new name too.
-      if (target) {
-        try {
-          const oldBasename = projectFile.basename
-          await renameProject(app, projectFile, target)
-          await store.followProjectRename(projectFile, oldBasename, note)
-        } catch (error) {
-          console.error('[ProjectInstructions] Failed to rename the project', error)
-          new Notice(t('projectInstructions.renameFailed', 'Could not rename the project.'))
-          throw error
-        }
-      }
-      if (tasksFailed) {
-        new Notice(t('projectInstructions.tasksFailed', 'Saved the project, but could not change all of its tasks.'))
-      } else {
-        new Notice(t('projectInstructions.saved', 'Saved.'), 1500)
-      }
-      options.onSaved?.()
-    },
+      : {}),
   }).openWithFocus()
+
+  async function save({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths }: ProjectEditValue): Promise<void> {
+    let target: string | null
+    try {
+      target =
+        title.trim() === currentName.trim()
+          ? null
+          : planProjectRename(app, plugin.settings.projectTitlePrefix ?? '', projectFile, title)
+    } catch (error) {
+      if (error instanceof ProjectRenameError && error.reason === 'taken') {
+        new Notice(t('projectInstructions.renameTaken', 'A project named "{name}" already exists.', { name: title }))
+      } else if (error instanceof ProjectRenameError && error.reason === 'empty') {
+        // Only characters a file name cannot carry, such as "///".
+        new Notice(t('projectInstructions.renameEmpty', 'That name cannot be used for a project note.'))
+      }
+      throw error
+    }
+    const taskRenames = planTaskRenames(app, renamedTasks)
+    let note: TFile | null
+    try {
+      note = next === null ? store.findNote(projectFile) : await store.save(projectFile, next)
+      await saveProjectGoal(app, plugin.settings, projectFile, goalPath)
+    } catch (error) {
+      console.error('[ProjectInstructions] Failed to save project instructions', error)
+      new Notice(t('projectInstructions.saveFailed', 'Could not save the AI instructions.'))
+      throw error
+    }
+    // A failure here still closes the dialog: its rows would name paths a rename already moved.
+    let tasksFailed = false
+    try {
+      await saveTaskChanges(app, taskRenames, removedTaskPaths, { project: projectFile, addedPaths: addedTaskPaths })
+    } catch (error) {
+      console.error('[ProjectInstructions] Failed to change the tasks', error)
+      tasksFailed = true
+    }
+    // Renamed last, then the AI room is given the new name too.
+    if (target) {
+      try {
+        const oldBasename = projectFile.basename
+        await renameProject(app, projectFile, target)
+        await store.followProjectRename(projectFile, oldBasename, note)
+      } catch (error) {
+        console.error('[ProjectInstructions] Failed to rename the project', error)
+        new Notice(t('projectInstructions.renameFailed', 'Could not rename the project.'))
+        throw error
+      }
+    }
+    if (tasksFailed) {
+      new Notice(t('projectInstructions.tasksFailed', 'Saved the project, but could not change all of its tasks.'))
+    } else {
+      new Notice(t('projectInstructions.saved', 'Saved.'), 1500)
+    }
+    options.onSaved?.()
+  }
+}
+
+/** The project's brainstorm, as its row's AI ▾ → "Brainstorm" starts it in the goal tree. */
+async function startProjectBrainstorm(plugin: EditorPlugin, projectFile: TFile): Promise<void> {
+  const { app } = plugin
+  const folder = getGoalFolderPath(plugin.settings)
+  const goal = folder ? readLinkedGoal(app, projectFile.path, app.metadataCache.getFileCache(projectFile)?.frontmatter, folder) : null
+  const names: string[] = []
+  const collect = (tasks: readonly TreeTaskNode[]) => {
+    for (const task of tasks) {
+      names.push(task.name)
+      collect(task.subtasks)
+    }
+  }
+  collect(readProjectTasks(app, plugin.pathManager, projectFile.path, new Date()))
+  await startProjectSession(plugin, projectFile, { mode: 'brainstorm', goal, existingTasks: names })
 }
 
 /**

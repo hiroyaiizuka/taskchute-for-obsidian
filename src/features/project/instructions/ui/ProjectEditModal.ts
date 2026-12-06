@@ -26,10 +26,12 @@ export interface ProjectEditModalOptions {
   /** Rejects to keep the dialog open (the error is reported by the caller). */
   onSubmit: (value: ProjectEditValue) => Promise<void>
   /**
-   * 'create' mode, for Pro: makes the button row "Just create" and "Create
-   * with AI", the latter calling this instead of onSubmit.
+   * For Pro: the button on the left, "Create with AI" ('create') or
+   * "Brainstorm with AI" ('edit'), calling this instead of onSubmit.
    */
   onSubmitWithAi?: (value: ProjectEditValue) => Promise<void>
+  /** Why that button can't be used here (shown greyed out, with this as its tooltip), or null. */
+  withAiUnavailableReason?: string | null
 }
 
 export interface ProjectEditTask {
@@ -149,32 +151,37 @@ export class ProjectEditModal extends Modal {
     if (mode === 'edit' && this.options.instructions !== undefined) this.renderInstructions(form)
     if (mode === 'edit' && this.options.tasks) this.renderTasks(form, this.options.tasks)
 
-    const withAi = mode === 'create' ? this.options.onSubmitWithAi : undefined
+    // Pro: "Create with AI" / "Brainstorm with AI" on the left, apart from Cancel and Create / Save.
+    const withAi = this.options.onSubmitWithAi
+    const aiUnavailable = this.options.withAiUnavailableReason ?? null
     createModalFooter(this.contentEl, [
-      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
-      {
-        text: withAi
-          ? t('projectCreate.createPlain', 'Just create')
-          : mode === 'create'
-            ? t('projectCreate.create', 'Create')
-            : t('projectInstructions.save', 'Save'),
-        role: 'primary',
-        onClick: () => {
-          void this.submit()
-        },
-      },
       ...(withAi
         ? [
             {
-              text: t('projectCreate.createWithAi', 'Create with AI'),
-              role: 'primary' as const,
-              cls: ['mod-cta', 'project-edit-create-ai'],
+              text:
+                mode === 'create'
+                  ? t('projectCreate.createWithAi', 'Create with AI')
+                  : t('projectInstructions.brainstorm', 'Brainstorm with AI'),
+              role: 'secondary' as const,
+              cls: ['project-edit-ai'],
+              attr: aiUnavailable ? { title: aiUnavailable } : undefined,
+              ref: (button: HTMLButtonElement) => {
+                button.disabled = aiUnavailable !== null
+              },
               onClick: () => {
                 void this.submit(withAi)
               },
             },
           ]
         : []),
+      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
+      {
+        text: mode === 'create' ? t('projectCreate.create', 'Create') : t('projectInstructions.save', 'Save'),
+        role: 'primary',
+        onClick: () => {
+          void this.submit()
+        },
+      },
     ])
   }
 

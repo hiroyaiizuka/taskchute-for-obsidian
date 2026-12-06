@@ -9,7 +9,7 @@ import {
 
 export const EDIT_PROJECT_INSTRUCTIONS_COMMAND_ID = 'edit-project-ai-instructions'
 
-type CommandPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings'> & {
+type CommandPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings' | 'manifest'> & {
   addCommand(command: Command): Command
   registerEvent(ref: EventRef): void
 }
