@@ -236,6 +236,11 @@ export interface AiRunPaneControllerHost {
    */
   onStopAndCloseTaskRun?: (record: AiRunRecord) => void
   /**
+   * A run was shown in the pane, also one it opened itself (history, +,
+   * split). The goal tree keeps these to bring them back after a restart.
+   */
+  onRunShown?: (runId: string) => void
+  /**
    * Stop the timers of the AI tasks running in terminals, as their stop
    * buttons would, before "Restart terminals" ends them (LEV-405).
    */
@@ -2774,6 +2779,7 @@ export class AiRunPaneController {
     const view = this.runViews.get(runId)
     const record = this.host.manager.getRun(runId)
     if (!view || !record) return
+    this.host.onRunShown?.(runId)
 
     // A Vertical Tab switches the complete task-local workspace. Its main
     // body is normalized into the shared primary panel; secondary panels

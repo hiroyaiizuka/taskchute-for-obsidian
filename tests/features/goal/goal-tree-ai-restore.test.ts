@@ -42,10 +42,11 @@ function setup(stored: unknown, runs: Record<string, { viewClosed?: boolean; par
     containerEl: document.createElement('div'),
     contentEl: document.createElement('div'),
     onOpen: GoalTreeView.prototype.onOpen,
+    onClose: GoalTreeView.prototype.onClose,
   })
   jest.spyOn(view, 'refresh').mockImplementation(() => undefined)
   jest.spyOn(view as unknown as { registerEvent: () => void }, 'registerEvent').mockImplementation(() => undefined)
-  return { view, storage, listeners }
+  return { view, storage, listeners, plugin }
 }
 
 describe('GoalTreeView keeps its AI sessions across a restart', () => {
@@ -88,5 +89,28 @@ describe('GoalTreeView keeps its AI sessions across a restart', () => {
     await view.onOpen()
     view.showAgentRun('c')
     expect(storage.get(GOAL_TREE_RUNS_STORAGE_KEY)).toEqual(['a', 'c'])
+  })
+
+  test('a closed view mounts no pane when the layout becomes ready late', async () => {
+    const { view } = setup(['a'], { a: {} })
+    let ready: (() => void) | null = null
+    ;(view as unknown as { app: { workspace: { onLayoutReady: (cb: () => void) => void } } }).app.workspace.onLayoutReady = (cb) => {
+      ready = cb
+    }
+    await view.onOpen()
+    await view.onClose()
+    ready!()
+    expect(mount).not.toHaveBeenCalled()
+  })
+
+  test('the sessions come back once AI is turned on after the view opened', async () => {
+    const { view, plugin } = setup(['a'], { a: {} }) as ReturnType<typeof setup> & { plugin: { aiTaskManager?: unknown } }
+    const manager = plugin.aiTaskManager
+    plugin.aiTaskManager = undefined
+    await view.onOpen()
+    expect(mount).not.toHaveBeenCalled()
+    plugin.aiTaskManager = manager
+    view.onAiTaskSettingsChanged()
+    expect(openRun).toHaveBeenCalledWith('a')
   })
 })
