@@ -264,7 +264,7 @@ export function savedTaskNames(
   collect(shown)
   const addableNames = new Map(addable.map((candidate) => [candidate.id, candidate.name]))
   for (const path of value.addedTaskPaths) {
-    const name = addableNames.get(path)
+    const name = renamed.get(path) ?? addableNames.get(path)
     if (name) names.push(name)
   }
   names.push(...(value.newTaskNames ?? []))

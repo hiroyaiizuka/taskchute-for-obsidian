@@ -208,12 +208,17 @@ describe('ProjectEditModal: adding tasks', () => {
     await pick('Tasks/台本.md')
     expect(document.querySelector('.project-edit-tasks__empty')).toBeNull()
     const added = () => Array.from(document.querySelectorAll<HTMLElement>('.project-edit-tasks__item.is-added'))
-    expect(added().map((row) => row.querySelector('.project-edit-tasks__added-name')!.textContent)).toEqual(['動画', '台本'])
+    // Named in a field like the project's own tasks, so it can be renamed too.
+    const name = (row: HTMLElement) => row.querySelector<HTMLInputElement>('.project-edit-tasks__name')!
+    expect(added().map((row) => name(row).value)).toEqual(['動画', '台本'])
     expect(added()[0].querySelector('.project-edit-tasks__added-from')!.textContent).toBe('広告')
     added()[1].querySelector('button')!.click()
+    name(added()[0]).value = '紹介動画'
     document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
     await tick()
-    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ addedTaskPaths: ['Tasks/動画.md'] }))
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ addedTaskPaths: ['Tasks/動画.md'], renamedTasks: [{ path: 'Tasks/動画.md', name: '紹介動画' }] }),
+    )
   })
 
   test('a name no task has can be made as a new task: listed as new, saved by name, undone with ×', async () => {
@@ -245,9 +250,11 @@ describe('ProjectEditModal: adding tasks', () => {
     const added = () => Array.from(document.querySelectorAll<HTMLElement>('.project-edit-tasks__item.is-added'))
     expect(added().map((row) => row.querySelector('.project-edit-tasks__added-from')!.textContent)).toEqual(['New', 'New'])
     added()[1].querySelector('button')!.click()
+    // The new task is made under the name its field has at save.
+    added()[0].querySelector<HTMLInputElement>('.project-edit-tasks__name')!.value = 'サムネイルを作る'
     document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
     await tick()
-    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ addedTaskPaths: [], newTaskNames: ['サムネイル'] }))
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ addedTaskPaths: [], newTaskNames: ['サムネイルを作る'] }))
   })
 })
 
