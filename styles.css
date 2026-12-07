@@ -10357,41 +10357,38 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 /* The goal's "Edit" dialog: the chosen projects above the name search, each with ×. */
-.goal-form-projects__chips {
+/* The chosen projects, one a line: the same rows as the project dialog's tasks. */
+.goal-form-projects__list {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 6px;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  max-height: 16em;
+  overflow-y: auto;
 }
 
-.goal-form-projects__chips:not(:empty) {
-  margin-bottom: 6px;
-}
-
-.goal-form-projects__chip {
-  display: inline-flex;
+.goal-form-projects__item {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  max-width: 100%;
-  padding: 1px 2px 1px 8px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-m);
-  background: var(--background-secondary);
+  gap: var(--size-4-2);
 }
 
-.goal-form-projects__chip-name {
+.goal-form-projects__name {
+  flex: 1;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.goal-form-projects__chip-new {
-  color: var(--text-accent);
+.goal-form-projects__note {
+  color: var(--text-muted);
   font-size: var(--font-ui-smaller);
 }
 
-.goal-form-projects__chip-remove {
-  width: 20px;
-  height: 20px;
-  padding: 0;
+.goal-form-projects__empty {
+  color: var(--text-muted);
+}
+
+.goal-form-projects__search {
+  margin-top: var(--size-4-2);
 }
 
 .goal-tree__add-child,

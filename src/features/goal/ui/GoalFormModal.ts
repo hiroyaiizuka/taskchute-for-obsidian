@@ -1,6 +1,7 @@
 import { Modal, Notice, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
+import { applyIcon } from '@/ui/icons'
 import { closeOpenLinkPanel, createLinkRow } from '@/ui/task/AiTaskLinkRows'
 import type { GoalNote } from '../GoalRepository'
 import type { GoalStatus } from '../GoalConfig'
@@ -62,6 +63,8 @@ export class GoalFormModal extends Modal {
   /** 'edit' mode: the chosen projects (path → name) and the new ones to make (names). */
   private readonly chosenProjects = new Map<string, string>()
   private readonly newProjects = new Set<string>()
+  /** A chosen project's goal now, when it is another one: it moves here on save. */
+  private readonly projectNotes = new Map<string, string>()
   private projectChipsEl: HTMLElement | null = null
   private projectLinksEl: HTMLElement | null = null
   private saving = false
@@ -165,9 +168,9 @@ export class GoalFormModal extends Modal {
   }
 
   /**
-   * "Projects": the same name search as the add-task dialog's goal and
-   * recipe rows. The chosen ones line up above it, each with ×, as many as
-   * wanted. A project has one goal, so choosing one under another goal moves
+   * "Projects": laid out like the project dialog's tasks. The chosen ones
+   * are a list, one a line, each with ×, and under it the same name search
+   * as the add-task dialog's goal and recipe rows, as many as wanted. A project has one goal, so choosing one under another goal moves
    * it here (its goal shows before its name). A name that matches none can
    * be made as a new project, linked to this goal on save.
    */
@@ -179,7 +182,7 @@ export class GoalFormModal extends Modal {
       const project = byPath.get(path)
       if (project) this.chosenProjects.set(path, project.name)
     }
-    this.projectChipsEl = group.createDiv({ cls: 'goal-form-projects__chips' })
+    this.projectChipsEl = group.createDiv({ cls: 'goal-form-projects__list' })
     this.projectLinksEl = group.createDiv({ cls: 'ai-task-links goal-form-projects__search' })
     const row = createLinkRow(this.projectLinksEl, {
       app: this.app,
@@ -203,6 +206,7 @@ export class GoalFormModal extends Modal {
         if (!picked) return
         row.set(null)
         this.chosenProjects.set(picked.id, picked.name)
+        if (picked.context) this.projectNotes.set(picked.id, picked.context)
         this.renderProjectChips()
       },
       create: {
@@ -216,28 +220,39 @@ export class GoalFormModal extends Modal {
     this.renderProjectChips()
   }
 
+  /** The chosen projects, one a line, as the project dialog lists its tasks. */
   private renderProjectChips(): void {
     const el = this.projectChipsEl
     if (!el) return
     el.empty()
-    const chip = (name: string, isNew: boolean, remove: () => void) => {
-      const item = el.createSpan({ cls: `goal-form-projects__chip${isNew ? ' is-new' : ''}` })
-      item.createSpan({ cls: 'goal-form-projects__chip-name', text: `📁 ${name}` })
-      if (isNew) item.createSpan({ cls: 'goal-form-projects__chip-new', text: t('goals.edit.newProject', 'New') })
-      const label = t('goals.edit.removeProject', 'Remove "{name}"', { name })
-      const button = item.createEl('button', {
-        cls: 'clickable-icon goal-form-projects__chip-remove',
-        text: '×',
-        attr: { type: 'button', 'aria-label': label, title: label },
+    if (this.chosenProjects.size === 0 && this.newProjects.size === 0) {
+      el.createDiv({ cls: 'goal-form-projects__empty', text: t('goals.edit.noProjects', 'No projects yet.') })
+      return
+    }
+    const item = (name: string, note: string | null, remove: () => void) => {
+      const row = el.createDiv({ cls: 'goal-form-projects__item' })
+      row.createSpan({ cls: 'goal-form-projects__name', text: name })
+      if (note) row.createSpan({ cls: 'goal-form-projects__note', text: note })
+      const button = row.createEl('button', {
+        cls: 'clickable-icon goal-form-projects__remove',
+        attr: { type: 'button' },
       })
+      const label = t('goals.edit.removeProject', 'Remove "{name}"', { name })
+      applyIcon(button, 'x')
+      button.setAttr('aria-label', label)
+      button.setAttr('title', label)
       button.addEventListener('click', (event) => {
         event.preventDefault()
         remove()
         this.renderProjectChips()
       })
     }
-    for (const [path, name] of this.chosenProjects) chip(name, false, () => this.chosenProjects.delete(path))
-    for (const name of this.newProjects) chip(name, true, () => this.newProjects.delete(name))
+    for (const [path, name] of this.chosenProjects) {
+      item(name, this.projectNotes.get(path) ?? null, () => this.chosenProjects.delete(path))
+    }
+    for (const name of this.newProjects) {
+      item(name, t('goals.edit.newProject', 'New'), () => this.newProjects.delete(name))
+    }
   }
 
   /** Escape with the project dropdown open closes only the dropdown. */
