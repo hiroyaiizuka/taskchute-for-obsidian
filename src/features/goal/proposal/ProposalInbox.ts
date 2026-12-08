@@ -32,10 +32,21 @@ export interface ProposalWatchOptions {
   intervalMs?: number
 }
 
+/** Whether `text` is complete JSON (a file the AI is still writing is not). */
+function isCompleteJson(text: string): boolean {
+  try {
+    JSON.parse(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * Looks for the session's proposal file while the session runs. Each time it
- * appears it is read, removed and handed over, so a revised proposal is seen
- * too. Returns a function that stops the watch.
+ * appears as complete JSON it is read, removed and handed over, so a revised
+ * proposal is seen too. A half-written file is left for the next look, unless
+ * the session has ended. Returns a function that stops the watch.
  */
 export function watchProposal(options: ProposalWatchOptions): () => void {
   const { adapter, path, isAlive, onProposal } = options
@@ -48,6 +59,7 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
     try {
       if (await adapter.exists(path)) {
         const text = await adapter.read(path)
+        if (alive && !isCompleteJson(text)) return
         await adapter.remove(path)
         if (!stopped) onProposal(text)
       }

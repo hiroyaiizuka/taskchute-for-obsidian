@@ -40,6 +40,8 @@ import { receiveProposal } from './proposal/receiveProposal'
 type GoalSessionPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
   licenseManager?: { isActive: () => boolean }
   aiTaskManager?: unknown
+  /** Plugin.register: runs the callback when the plugin unloads. */
+  register?: (callback: () => void) => void
 }
 
 interface SessionStarter {
@@ -507,7 +509,7 @@ async function startProposalSession(
   const revisions = proposalRevisions()
   // One proposal at a time: a revised one waits until the last one is written.
   let queue: Promise<unknown> = Promise.resolve()
-  watchProposal({
+  const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
     isAlive: () => isRunAlive(manager, runId),
@@ -539,6 +541,8 @@ async function startProposalSession(
       )
     },
   })
+  // An old plugin instance must not keep watching (and writing notes) after unload.
+  plugin.register?.(stopWatch)
   return runId
 }
 
