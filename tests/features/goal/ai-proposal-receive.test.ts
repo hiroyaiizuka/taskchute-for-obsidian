@@ -97,6 +97,26 @@ describe('watchProposal', () => {
     await flush()
     expect(seen).toEqual([])
   })
+
+  test('keeps the file when the watch stops while reading it', async () => {
+    const adapter = fakeAdapter()
+    adapter.files.set('p.json', '{"n":1}')
+    let finishRead: (text: string) => void = () => undefined
+    adapter.read.mockImplementationOnce(() => new Promise<string>((resolve) => (finishRead = resolve)))
+    const seen: string[] = []
+    const stop = watchProposal({ adapter, path: 'p.json', isAlive: () => true, onProposal: (text) => seen.push(text), intervalMs: 100 })
+
+    jest.advanceTimersByTime(100)
+    await flush()
+    expect(adapter.read).toHaveBeenCalledTimes(1)
+    stop()
+    finishRead('{"n":1}')
+    await flush()
+
+    expect(adapter.remove).not.toHaveBeenCalled()
+    expect(adapter.files.has('p.json')).toBe(true)
+    expect(seen).toEqual([])
+  })
 })
 
 describe('receiveProposal', () => {
