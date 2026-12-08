@@ -5,6 +5,8 @@ import { expect, test } from "../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../helpers/aiTask"
 import { createNotes } from "../recording/helpers"
 
+test.use({ isolatedHome: true })
+
 // Comments for reading the day back, for the 10X course (2026-11):
 // - LEV-415: a command that goes straight to a running task's comment.
 // - LEV-413: a comment can be rewritten in place.
