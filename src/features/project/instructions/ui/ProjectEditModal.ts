@@ -290,6 +290,11 @@ export class ProjectEditModal extends Modal {
           const item = this.addedItem(list, name, t('projectInstructions.newTask', 'New'), () => this.newTasks.delete(name))
           this.newTasks.set(name, { ...item, name })
         },
+        // Every task: in the project already, picked to add, or still to pick.
+        exists: (typed) =>
+          this.newTasks.has(typed) ||
+          candidates.some((task) => task.name === typed) ||
+          hasTaskNamed(this.options.tasks ?? [], typed),
       },
     })
   }
@@ -429,4 +434,9 @@ function setIconButton(button: HTMLElement, icon: string, label: string): void {
   applyIcon(button, icon)
   button.setAttr('aria-label', label)
   button.setAttr('title', label)
+}
+
+/** Whether a task in the list, or a subtask under one, has this name. */
+function hasTaskNamed(tasks: readonly ProjectEditTask[], name: string): boolean {
+  return tasks.some((task) => task.name === name || hasTaskNamed(task.subtasks, name))
 }

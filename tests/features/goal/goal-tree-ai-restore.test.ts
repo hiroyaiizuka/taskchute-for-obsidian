@@ -4,8 +4,9 @@ import type { TaskChutePluginLike } from '@/types'
 
 const openRun = jest.fn()
 const mount = jest.fn()
+const unmount = jest.fn()
 jest.mock('@/features/ai-task/ui/AiRunPaneController', () => ({
-  AiRunPaneController: jest.fn().mockImplementation(() => ({ mount, openRun, unmount: jest.fn() })),
+  AiRunPaneController: jest.fn().mockImplementation(() => ({ mount, openRun, unmount })),
 }))
 
 type Listener = (record: { id: string; status: string; viewClosed?: boolean }) => void
@@ -53,6 +54,7 @@ describe('GoalTreeView keeps its AI sessions across a restart', () => {
   beforeEach(() => {
     openRun.mockClear()
     mount.mockClear()
+    unmount.mockClear()
   })
 
   test('shows the sessions it had again when it opens, dropping the ones the manager no longer has', async () => {
@@ -111,6 +113,22 @@ describe('GoalTreeView keeps its AI sessions across a restart', () => {
     expect(mount).not.toHaveBeenCalled()
     plugin.aiTaskManager = manager
     view.onAiTaskSettingsChanged()
+    expect(openRun).toHaveBeenCalledWith('a')
+  })
+
+  test('turning AI off takes the pane away, and turning it on brings the sessions back', async () => {
+    const { view, plugin, storage } = setup(['a'], { a: {} }) as ReturnType<typeof setup> & { plugin: { aiTaskManager?: unknown } }
+    await view.onOpen()
+    expect(mount).toHaveBeenCalledTimes(1)
+    const manager = plugin.aiTaskManager
+    plugin.aiTaskManager = undefined
+    view.onAiTaskSettingsChanged()
+    expect(unmount).toHaveBeenCalledTimes(1)
+    expect(storage.get(GOAL_TREE_RUNS_STORAGE_KEY)).toEqual(['a'])
+    plugin.aiTaskManager = manager
+    openRun.mockClear()
+    view.onAiTaskSettingsChanged()
+    expect(mount).toHaveBeenCalledTimes(2)
     expect(openRun).toHaveBeenCalledWith('a')
   })
 })

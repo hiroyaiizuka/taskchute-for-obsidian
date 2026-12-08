@@ -176,6 +176,12 @@ export class GoalTreeView extends ItemView {
    * come back now (the manager did not exist when it opened).
    */
   onAiTaskSettingsChanged(): void {
+    // AI turned off (or Pro gone): the pane's manager is disposed, so the pane goes
+    // too, and the sessions it showed are kept to come back when AI is on again.
+    if (!this.plugin.aiTaskManager && this.aiPane) {
+      this.aiPane.unmount()
+      this.aiPane = null
+    }
     this.restoreAiPane()
   }
 
@@ -385,7 +391,8 @@ export class GoalTreeView extends ItemView {
     if (!(file instanceof TFile)) return
     const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter
     const target = typeof frontmatter?.['target_date'] === 'string' ? frontmatter['target_date'] : null
-    const initialStatus = this.taskStates?.get(task.path) ?? 'todo'
+    // The state written on the note first: the one read from the records may not have loaded yet.
+    const initialStatus = this.statusSetByHand(task.path) ?? this.taskStates?.get(task.path) ?? 'todo'
     new TaskEditModal({
       app: this.app,
       taskName: task.name,

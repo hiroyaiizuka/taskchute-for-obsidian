@@ -107,18 +107,9 @@ export async function openProjectInstructionsEditor(
           withAiUnavailableReason: projectSessionUnavailableReason(plugin),
           onSubmitWithAi: async (value: ProjectEditValue) => {
             const saved = await save(value)
-            // What was just saved, not the metadata cache, which may not have caught up yet.
-            // When not every task change went through, the notes say what the project has.
-            const existingTasks = saved.tasksSaved
-              ? savedTaskNames(
-                  tasks,
-                  {
-                    ...value,
-                    renamedTasks: value.renamedTasks.map((task) => ({ path: task.path, name: saved.renamedTo.get(task.path) ?? task.name })),
-                  },
-                  addableTasks,
-                )
-              : taskNamesOf(readProjectTasks(app, plugin.pathManager, projectFile.path, new Date()))
+            // What was just saved, not the metadata cache, which may not have caught up
+            // yet: only the task changes that went through, under the names they were saved as.
+            const existingTasks = savedTaskNames(tasks, saved.applied, addableTasks)
             void startProjectBrainstorm(plugin, projectFile, {
               goal: savedGoal(plugin, projectFile, value.goalPath),
               existingTasks,
@@ -160,21 +151,35 @@ export async function openProjectInstructionsEditor(
       new Notice(t('projectInstructions.saveFailed', 'Could not save the AI instructions.'))
       throw error
     }
+    // Keyed by the paths the dialog showed: a rename below moves the files.
+    const savedNames = new Map<string, string>()
+    for (const plan of taskRenames) {
+      const entered = renamedTasks.find((task) => task.path === plan.file.path)?.name
+      const name = plan.target ? plan.target.slice(plan.target.lastIndexOf('/') + 1).replace(/\.md$/, '') : entered
+      if (name) savedNames.set(plan.file.path, name)
+    }
     // A failure here still closes the dialog: its rows would name paths a rename already moved.
     let tasksFailed = false
+    const progress: TaskChangeProgress = { linked: new Set(), removed: new Set(), renamed: new Set() }
     try {
-      // New tasks are made for today, like the goal tree's "+", then linked with the rest.
-      const created: string[] = []
-      for (const name of newTaskNames) {
-        created.push((await new TaskCreationService(plugin).createTaskFile(name, formatDate(new Date()))).path)
-      }
-      await saveTaskChanges(app, taskRenames, removedTaskPaths, {
-        project: projectFile,
-        addedPaths: [...addedTaskPaths, ...created],
-      })
+      await saveTaskChanges(app, taskRenames, removedTaskPaths, { project: projectFile, addedPaths: addedTaskPaths }, progress)
     } catch (error) {
       console.error('[ProjectInstructions] Failed to change the tasks', error)
       tasksFailed = true
+    }
+    // New tasks are made after the planned renames, so none takes a name a rename was
+    // checked against, and each one on its own: one that fails leaves the others linked.
+    // Made for today, like the goal tree's "+".
+    const createdNames: string[] = []
+    for (const name of newTaskNames) {
+      try {
+        const created = await new TaskCreationService(plugin).createTaskFile(name, formatDate(new Date()))
+        await saveTaskChanges(app, [], [], { project: projectFile, addedPaths: [created.path] })
+        createdNames.push(created.basename)
+      } catch (error) {
+        console.error('[ProjectInstructions] Failed to make a task', error)
+        tasksFailed = true
+      }
     }
     // Renamed last, then the AI room is given the new name too.
     if (target) {
@@ -194,26 +199,33 @@ export async function openProjectInstructionsEditor(
       new Notice(t('projectInstructions.saved', 'Saved.'), 1500)
     }
     options.onSaved?.()
-    const renamedTo = new Map<string, string>()
-    for (const plan of taskRenames) {
-      const entered = renamedTasks.find((task) => task.path === plan.file.path)?.name
-      const saved = plan.target ? plan.target.slice(plan.target.lastIndexOf('/') + 1).replace(/\.md$/, '') : entered
-      if (saved) renamedTo.set(plan.file.path, saved)
+    const applied: AppliedTaskChanges = {
+      renamedTasks: renamedTasks
+        .filter((task) => progress.renamed.has(task.path))
+        .map((task) => ({ path: task.path, name: savedNames.get(task.path) ?? task.name })),
+      removedTaskPaths: removedTaskPaths.filter((path) => progress.removed.has(path)),
+      addedTaskPaths: addedTaskPaths.filter((path) => progress.linked.has(path)),
+      newTaskNames: createdNames,
     }
-    return { note, tasksSaved: !tasksFailed, renamedTo }
+    return { note, applied }
   }
 }
 
 interface SavedProject {
   note: TFile | null
-  tasksSaved: boolean
-  /** Task path → the name it was saved under. */
-  renamedTo: Map<string, string>
+  /** The task changes that went through, keyed by the paths the dialog showed. */
+  applied: AppliedTaskChanges
 }
 
-/** Every task's name, subtasks included. */
-function taskNamesOf(tasks: readonly TreeTaskNode[]): string[] {
-  return tasks.flatMap((task) => [task.name, ...taskNamesOf(task.subtasks)])
+type AppliedTaskChanges = Pick<ProjectEditValue, 'renamedTasks' | 'removedTaskPaths' | 'addedTaskPaths'> & {
+  newTaskNames: string[]
+}
+
+/** The paths, as the dialog showed them, whose change {@link saveTaskChanges} has made. */
+export interface TaskChangeProgress {
+  linked: Set<string>
+  removed: Set<string>
+  renamed: Set<string>
 }
 
 /**
@@ -243,8 +255,8 @@ function savedGoal(plugin: EditorPlugin, projectFile: TFile, goalPath: string | 
 
 /**
  * The names of the project's tasks once the dialog is saved: the ones it
- * showed, renamed, without the removed ones (and the subtasks they take
- * with them), with the ones added from outside or made in the dialog.
+ * showed, renamed, without the removed ones, with the ones added from
+ * outside or made in the dialog.
  */
 export function savedTaskNames(
   shown: readonly TreeTaskNode[],
@@ -254,10 +266,11 @@ export function savedTaskNames(
   const removed = new Set(value.removedTaskPaths)
   const renamed = new Map(value.renamedTasks.map((task) => [task.path, task.name]))
   const names: string[] = []
+  // Every task by itself, subtasks too: the dialog lists a removed task's subtasks
+  // as removed, so a subtask whose own removal failed is still the project's.
   const collect = (tasks: readonly TreeTaskNode[]) => {
     for (const task of tasks) {
-      if (removed.has(task.path)) continue
-      names.push(renamed.get(task.path) ?? task.name)
+      if (!removed.has(task.path)) names.push(renamed.get(task.path) ?? task.name)
       collect(task.subtasks)
     }
   }
@@ -346,6 +359,7 @@ export async function saveTaskChanges(
   renames: readonly TaskRenamePlan[],
   removedPaths: readonly string[],
   added?: { project: TFile; addedPaths: readonly string[] },
+  progress?: TaskChangeProgress,
 ): Promise<void> {
   // Added first, before a rename here moves a note the link is written to.
   for (const path of added?.addedPaths ?? []) {
@@ -356,6 +370,7 @@ export async function saveTaskChanges(
     await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
       applyProjectLink(fm, link)
     })
+    progress?.linked.add(path)
   }
   const removed = new Set(removedPaths)
   for (const path of removedPaths) {
@@ -368,8 +383,10 @@ export async function saveTaskChanges(
       applyProjectLink(fm, null)
       if (!keepsParent) delete fm[PARENT_TASK_KEY]
     })
+    progress?.removed.add(path)
   }
   for (const { file, target } of renames) {
+    const shownPath = file.path
     if (target) {
       await renameProject(app, file, target)
     } else {
@@ -377,5 +394,6 @@ export async function saveTaskChanges(
         fm.title = file.basename
       })
     }
+    progress?.renamed.add(shownPath)
   }
 }

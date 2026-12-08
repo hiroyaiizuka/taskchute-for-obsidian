@@ -289,13 +289,27 @@ export class ProjectBoardView extends ItemView {
     const label = t('projectBoard.cardMenu', 'More')
     const button = card.createSpan({
       cls: 'project-board-card__menu',
-      attr: { role: 'button', 'aria-label': label, title: label, tabindex: '-1' },
+      attr: { role: 'button', 'aria-label': label, 'aria-haspopup': 'menu', title: label, tabindex: '0' },
     })
     setIcon(button, 'more-horizontal')
     button.addEventListener('click', (event) => {
       event.preventDefault()
       event.stopPropagation()
       this.cardMenu(item).showAtMouseEvent(event)
+    })
+    // Enter or Space on the ⋯ opens its menu, not the card's note: the card is
+    // the button around it, which would otherwise take both keys as its own click.
+    button.addEventListener('keydown', (event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      event.preventDefault()
+      event.stopPropagation()
+      const rect = button.getBoundingClientRect()
+      this.cardMenu(item).showAtPosition({ x: rect.left, y: rect.bottom })
+    })
+    button.addEventListener('keyup', (event) => {
+      if (event.key !== ' ') return
+      event.preventDefault()
+      event.stopPropagation()
     })
   }
 

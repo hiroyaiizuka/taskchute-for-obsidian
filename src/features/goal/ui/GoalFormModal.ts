@@ -215,6 +215,8 @@ export class GoalFormModal extends Modal {
           this.newProjects.add(name)
           this.renderProjectChips()
         },
+        // Every project, the chosen ones too, and the ones already to be made.
+        exists: (typed) => this.newProjects.has(typed) || projects.some((project) => project.name === typed),
       },
     })
     this.renderProjectChips()

@@ -142,6 +142,9 @@ export function openEditGoal(plugin: TaskChutePluginLike, goal: TFile, onSaved?:
   const goals = repository.list()
   const current = goals.find((note) => note.file === goal) ?? repository.read(goal)
   const { projects, linkedPaths } = readGoalProjects(plugin, goal, folder)
+  // Projects made by an earlier Save that failed later on: the dialog stays
+  // open with the same names, so Save again links these instead of making copies.
+  const madeProjects = new Map<string, TFile>()
   new GoalFormModal({
     app: plugin.app,
     mode: 'edit',
@@ -169,8 +172,13 @@ export function openEditGoal(plugin: TaskChutePluginLike, goal: TFile, onSaved?:
         try {
           // New projects first ("+ Create … as a new project"), linked to this goal.
           for (const title of value.newProjectNames ?? []) {
-            const created = await new ProjectBoardService(plugin).createProject({ title, status: 'todo' })
-            await setNoteGoal(plugin.app, created.file, goal)
+            const made = madeProjects.get(title)
+            const file =
+              made && plugin.app.vault.getAbstractFileByPath(made.path) === made
+                ? made
+                : (await new ProjectBoardService(plugin).createProject({ title, status: 'todo' })).file
+            madeProjects.set(title, file)
+            await setNoteGoal(plugin.app, file, goal)
           }
           const chosen = new Set(value.projectPaths)
           for (const project of projects) {
