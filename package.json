@@ -1,6 +1,6 @@
 {
   "name": "taskchute-plus",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "description": "TaskChute Plus Plugin for Obsidian",
   "main": "main.js",
   "scripts": {
