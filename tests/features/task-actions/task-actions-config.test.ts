@@ -115,6 +115,10 @@ describe('isOpenableTaskActionUrl', () => {
     'shortcuts://run-shortcut?name=Focus',
     'obsidian://open?vault=v&file=a',
     'mailto:me@example.com',
+    'tel:+81312345678',
+    'msteams://teams.microsoft.com/l/meetup-join/x',
+    'HTTPS://example.com',
+    'things:///show?id=today',
   ])('allows %s', (url) => {
     expect(isOpenableTaskActionUrl(url)).toBe(true)
   })
@@ -126,6 +130,13 @@ describe('isOpenableTaskActionUrl', () => {
     'java\nscript:alert(1)',
     'data:text/html,<script>alert(1)</script>',
     'vbscript:msgbox(1)',
+    'file:///Applications/Calculator.app',
+    'FILE:///C:/Windows/System32/calc.exe',
+    ' file:///tmp/run.command',
+    'smb://server/share/run.exe',
+    '\\\\server\\share\\run.exe',
+    'search-ms:query=x&crumb=location:\\\\server\\share',
+    'ms-msdt:/id PCWDiagnostic',
     'zoom.us/j/123',
     '',
   ])('refuses %p', (url) => {

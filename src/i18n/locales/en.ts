@@ -1426,7 +1426,7 @@ export const en = {
     missingAiTask: "Missing AI task",
     remove: "Remove",
     errors: {
-      urlInvalid: "This URL cannot be opened. Include the scheme at the start.",
+      urlInvalid: "This URL cannot be opened. Start it with a scheme, and do not link to a file or a network share.",
       aiTaskRequired: "Choose an AI task.",
     },
     modalTitle: 'Actions for "{name}"',
