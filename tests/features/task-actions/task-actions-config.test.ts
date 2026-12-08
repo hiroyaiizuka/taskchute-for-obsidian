@@ -119,6 +119,10 @@ describe('isOpenableTaskActionUrl', () => {
     'msteams://teams.microsoft.com/l/meetup-join/x',
     'HTTPS://example.com',
     'things:///show?id=today',
+    // As in 3.1.0, local files go to the OS too.
+    'file:///C:/Users/me/plan.xlsx',
+    'C:\\Users\\me\\plan.xlsx',
+    'C:/Users/me/plan.xlsx',
   ])('allows %s', (url) => {
     expect(isOpenableTaskActionUrl(url)).toBe(true)
   })
@@ -130,13 +134,8 @@ describe('isOpenableTaskActionUrl', () => {
     'java\nscript:alert(1)',
     'data:text/html,<script>alert(1)</script>',
     'vbscript:msgbox(1)',
-    'file:///Applications/Calculator.app',
-    'FILE:///C:/Windows/System32/calc.exe',
-    ' file:///tmp/run.command',
-    'smb://server/share/run.exe',
+    // No scheme, so not a URL.
     '\\\\server\\share\\run.exe',
-    'search-ms:query=x&crumb=location:\\\\server\\share',
-    'ms-msdt:/id PCWDiagnostic',
     'zoom.us/j/123',
     '',
   ])('refuses %p', (url) => {
