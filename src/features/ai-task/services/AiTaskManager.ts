@@ -30,6 +30,7 @@
 
 import type { TFile } from 'obsidian'
 import { stableTimeoutSource } from '@/utils/stableTimer'
+import { joinVaultPath } from '@/utils/vaultPath'
 import type { AiRunMode, AiRunRecord, AiStreamEvent, AiTaskHost } from '../types'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import { getAiAgent } from '../agents'
@@ -955,10 +956,7 @@ export class AiTaskManager {
   /** `relative` under the vault folder, in the vault path's own separators. */
   private toAbsoluteVaultPath(relative: string): string | undefined {
     const base = this.getVaultBasePath()
-    if (!base) return undefined
-    const separator = base.includes('\\') && !base.includes('/') ? '\\' : '/'
-    const trimmed = base.replace(/[\\/]+$/, '')
-    return `${trimmed}${separator}${relative.split('/').join(separator)}`
+    return base ? joinVaultPath(base, relative) : undefined
   }
 
   private async prepareRunCore(

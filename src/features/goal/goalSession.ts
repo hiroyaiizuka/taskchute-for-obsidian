@@ -6,12 +6,12 @@ import type { AiTaskHost } from '@/features/ai-task/types'
 import { ProUpgradeModal, proUpgradeTitle } from '@/features/license/ui/ProUpgradeModal'
 import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
 import { revealView } from '@/utils/showLeaf'
+import { joinVaultPath } from '@/utils/vaultPath'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 import { getGoalFolderPath, goalName } from './GoalConfig'
 import { defaultAiLaunch } from './defaultAiLaunch'
 import { projectName } from '@/features/project/projectName'
-import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS, collectGoalChain, extractSection } from './GoalPath'
-import { GoalRepository } from './GoalRepository'
+import { readGoalPathEntries } from './GoalPath'
 import { fillPrompt, goalSessionPrompts } from './goalSessionPrompts'
 import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
@@ -150,9 +150,7 @@ function vaultBasePath(app: App): string | null {
 }
 
 function absolute(base: string | null, relative: string): string {
-  if (base === null) return relative
-  const separator = base.includes('\\') && !base.includes('/') ? '\\' : '/'
-  return `${base}${separator}${relative.split('/').join(separator)}`
+  return base === null ? relative : joinVaultPath(base, relative)
 }
 
 /** The goal tree's way to show a session in its terminal pane. */
@@ -171,18 +169,10 @@ export async function goalPathBlockFor(
   base: string | null,
 ): Promise<string | null> {
   try {
-    const repository = new GoalRepository(app, goalFolder ?? goal.parent?.path ?? '')
-    const chain = collectGoalChain(goal, (note) => repository.read(note).parent).reverse()
-    const entries = []
-    for (const note of chain) {
-      const content = await app.vault.cachedRead(note)
-      entries.push({
-        name: goalName(note.basename),
-        purpose: extractSection(content, PURPOSE_HEADINGS),
-        successLine: extractSection(content, SUCCESS_LINE_HEADINGS),
-        notePath: absolute(base, note.path),
-      })
-    }
+    const entries = (await readGoalPathEntries(app, goal, goalFolder ?? goal.parent?.path ?? '')).map((entry) => ({
+      ...entry,
+      notePath: absolute(base, entry.notePath),
+    }))
     return buildGoalPathBlock(entries, { subject: 'goal' })?.text ?? null
   } catch (error) {
     console.warn('[Goals] Could not read the goal path', error)

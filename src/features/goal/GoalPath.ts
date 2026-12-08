@@ -71,6 +71,30 @@ export function extractSection(content: string, names: readonly string[]): strin
   return body.join('\n').trim()
 }
 
+/**
+ * The goal path of `goal` itself: it and its parents (at most
+ * GOAL_PATH_MAX_DEPTH), top-down, each read from its note.
+ */
+export async function readGoalPathEntries(
+  app: Pick<App, 'vault' | 'metadataCache' | 'fileManager'>,
+  goal: TFile,
+  goalFolder: string,
+): Promise<GoalPathEntry[]> {
+  const repository = new GoalRepository(app, goalFolder)
+  const chain = collectGoalChain(goal, (note) => repository.read(note).parent)
+  const entries: GoalPathEntry[] = []
+  for (const note of chain.reverse()) {
+    const content = await app.vault.cachedRead(note)
+    entries.push({
+      name: goalName(note.basename),
+      purpose: extractSection(content, PURPOSE_HEADINGS),
+      successLine: extractSection(content, SUCCESS_LINE_HEADINGS),
+      notePath: note.path,
+    })
+  }
+  return entries
+}
+
 /** A task's goal path, or null when goals are off or the task has no goal. */
 export async function buildTaskGoalPath(
   app: GoalPathApp,
@@ -80,20 +104,8 @@ export async function buildTaskGoalPath(
 ): Promise<GoalPath | null> {
   const resolved = resolveTaskGoal(app, taskPath, frontmatter, goalFolder)
   if (!resolved) return null
-  const repository = new GoalRepository(app, goalFolder)
-  const chain = collectGoalChain(resolved.goal, (goal) => repository.read(goal).parent)
-  const entries: GoalPathEntry[] = []
-  for (const goal of chain.reverse()) {
-    const content = await app.vault.cachedRead(goal)
-    entries.push({
-      name: goalName(goal.basename),
-      purpose: extractSection(content, PURPOSE_HEADINGS),
-      successLine: extractSection(content, SUCCESS_LINE_HEADINGS),
-      notePath: goal.path,
-    })
-  }
   return {
-    entries,
+    entries: await readGoalPathEntries(app, resolved.goal, goalFolder),
     source: resolved.source,
     projectNotePath: resolved.source === 'project' ? resolved.project?.path ?? null : null,
   }
