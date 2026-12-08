@@ -267,6 +267,21 @@ describe('AiRunPaneController split panels', () => {
     controller = new AiRunPaneController(host)
   })
 
+  describe('the host hears of every session the pane shows', () => {
+    test('a session opened with + or split is reported like one picked in the list', () => {
+      const shown: string[] = []
+      controller = new AiRunPaneController({ ...host, onRunShown: (runId: string) => shown.push(runId) })
+      controller.mount(container)
+      manager.emit(createRun({ id: 'run-a' }))
+      setContainerWidth(RUN_SIDEBAR_WIDTH_PX + SPLIT_MIN_PANEL_WIDTH_PX * 2)
+      container.querySelector<HTMLElement>('.ai-run-pane__add')!.click()
+      splitButton()!.click()
+      const started = manager.startShellSession.mock.results.map((result) => (result.value as { id: string }).id)
+      expect(started).toHaveLength(2)
+      expect(shown).toEqual(expect.arrayContaining(started))
+    })
+  })
+
   describe('split button', () => {
     test('draws neither split nor + where the manager cannot host shell sessions', () => {
       Object.assign(manager, { supportsShellSessions: () => false })

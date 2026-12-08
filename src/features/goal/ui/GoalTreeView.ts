@@ -176,6 +176,12 @@ export class GoalTreeView extends ItemView {
    * come back now (the manager did not exist when it opened).
    */
   onAiTaskSettingsChanged(): void {
+    // AI turned off (or Pro gone): the pane's manager is disposed, so the pane goes
+    // too, and the sessions it showed are kept to come back when AI is on again.
+    if (!this.plugin.aiTaskManager && this.aiPane) {
+      this.aiPane.unmount()
+      this.aiPane = null
+    }
     this.restoreAiPane()
   }
 

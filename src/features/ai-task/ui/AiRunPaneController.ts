@@ -1843,6 +1843,8 @@ export class AiRunPaneController {
       panel.bodiesEl.appendChild(view.body)
     }
     this.selectRunInPanel(panel, runId)
+    // History, +, and split land here, not in showRunInFocusedPanel: the host remembers these too.
+    this.host.onRunShown?.(runId)
   }
 
   private notifyShellError(error: unknown): void {
