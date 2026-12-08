@@ -11,8 +11,22 @@ jest.mock('obsidian', () => {
     constructor(public message: string) {}
   }
 
+  class MockMenu {
+    static shown: Array<{ x: number; y: number }> = []
+    addItem(): this {
+      return this
+    }
+    showAtPosition(position: { x: number; y: number }): void {
+      MockMenu.shown.push(position)
+    }
+    showAtMouseEvent(): void {
+      MockMenu.shown.push({ x: -1, y: -1 })
+    }
+  }
+
   return {
     ...actual,
+    Menu: MockMenu,
     Notice: jest.fn((message: string) => new MockNotice(message)),
     TFile: class MockTFile {
       path = ''
@@ -199,6 +213,30 @@ describe('ProjectBoardView', () => {
     expect(card?.textContent).not.toContain('講座を開く')
     expect(card?.querySelector('.project-board-card__title')?.textContent).toBe('Alpha')
     expect(card?.querySelector('.project-board-card__menu')).not.toBeNull()
+  })
+
+  test('the card ⋯ is reachable by Tab and opens its menu on Enter or Space, not the note', () => {
+    const items = [createItem('todo', 'Alpha')]
+    const { view } = createView({ items })
+    const mutable = view as unknown as MutableView
+    mutable.items = items
+    mutable.statusDefs = [{ id: 'todo', label: 'To Do' }]
+    mutable.render()
+    const open = jest.spyOn(view as unknown as { handleOpenProject: () => Promise<void> }, 'handleOpenProject')
+    const menuButton = view.containerEl.querySelector<HTMLElement>('.project-board-card__menu')!
+    expect(menuButton.getAttribute('tabindex')).toBe('0')
+    const { Menu } = jest.requireMock('obsidian') as { Menu: { shown: unknown[] } }
+    Menu.shown.length = 0
+    for (const key of ['Enter', ' ']) {
+      const down = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      menuButton.dispatchEvent(down)
+      expect(down.defaultPrevented).toBe(true)
+    }
+    const up = new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true })
+    menuButton.dispatchEvent(up)
+    expect(up.defaultPrevented).toBe(true)
+    expect(Menu.shown).toHaveLength(2)
+    expect(open).not.toHaveBeenCalled()
   })
 
   test('always shows all status columns without menu button', () => {
