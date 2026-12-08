@@ -271,6 +271,43 @@ describe('ProjectEditModal: adding tasks', () => {
   })
 })
 
+describe('ProjectEditModal: no second note by a name that is there', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+  const tick = async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+
+  test('a task in the project, one already picked, or one already to be made is not offered as new', async () => {
+    new ProjectEditModal({
+      app: {} as App,
+      mode: 'edit',
+      projectName: '講座',
+      tasks: [{ path: 'Tasks/台本.md', name: '台本', subtasks: [{ path: 'Tasks/第1回.md', name: '第1回', subtasks: [] }] }],
+      addableTasks: [{ id: 'Tasks/告知.md', name: '告知' }],
+      onSubmit: jest.fn(async () => undefined),
+    }).open()
+    const input = document.querySelector<HTMLInputElement>('.ai-task-link-row--project-task .ai-task-link-row__input')!
+    const offer = async (typed: string) => {
+      input.value = typed
+      input.dispatchEvent(new Event('input'))
+      await tick()
+      return document.querySelector<HTMLElement>('.suggestion-item.is-create')
+    }
+    expect(await offer('第1回')).toBeNull()
+    await offer('告知')
+    document.querySelector<HTMLElement>('.suggestion-item[data-id="Tasks/告知.md"]')!.click()
+    await tick()
+    // Picked, so the list no longer has it, but it is still not a new task.
+    expect(await offer('告知')).toBeNull()
+    ;(await offer('サムネイル'))!.click()
+    await tick()
+    expect(await offer('サムネイル')).toBeNull()
+  })
+})
+
 describe('task changes', () => {
   test('an added task is linked to the project, before the renames', async () => {
     const v = vault({ 'Projects/講座.md': {}, 'Tasks/動画.md': { project: '[[広告]]', project_path: 'Projects/広告.md' } })

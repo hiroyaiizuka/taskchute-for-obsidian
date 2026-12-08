@@ -42,6 +42,11 @@ export interface LinkRowOptions {
   create?: {
     text: (typed: string) => string
     onCreate: (name: string) => void
+    /**
+     * Whether a note by that name is there already, picked or not: the list
+     * leaves out the picked ones, so it alone would offer to make them again.
+     */
+    exists?: (typed: string) => boolean
   }
 }
 
@@ -127,7 +132,12 @@ class LinkSuggest extends AbstractInputSuggest<Suggestion> {
     const all = await Promise.resolve(this.options.candidates())
     const typed = query.trim()
     const create: CreateLine[] =
-      this.options.create && typed && !all.some((candidate) => candidate.name === typed) ? [{ create: typed }] : []
+      this.options.create &&
+      typed &&
+      !all.some((candidate) => candidate.name === typed) &&
+      !this.options.create.exists?.(typed)
+        ? [{ create: typed }]
+        : []
     this.alignSoon()
     if (all.length === 0) return create.length > 0 ? create : [{ empty: this.options.emptyText }]
     const shown = filterLinkCandidates(all, query)
