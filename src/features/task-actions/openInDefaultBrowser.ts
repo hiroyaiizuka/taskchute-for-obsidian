@@ -1,11 +1,7 @@
 /**
- * Opens a URL with the OS (LEV-338 feedback ①): the default browser for
- * http(s), the registered app for zoommtg:, msteams:, … — never Obsidian's
- * Web viewer, which takes the links window.open gets while it is on, and
- * so keeps a Zoom link from reaching the Zoom app.
- *
- * Desktop asks Electron's shell. Where there is no Electron (mobile), the
- * plain window.open already goes to the system, so it is the fallback.
+ * Opens a URL with the OS (the default browser, or the app registered for
+ * zoommtg:, msteams:, …), bypassing Obsidian's Web viewer. Falls back to
+ * window.open where there is no Electron (mobile).
  */
 
 // Electron is a runtime external in the Obsidian renderer. The loader is

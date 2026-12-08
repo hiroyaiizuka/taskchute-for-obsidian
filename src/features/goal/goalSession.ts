@@ -6,12 +6,12 @@ import type { AiTaskHost } from '@/features/ai-task/types'
 import { ProUpgradeModal, proUpgradeTitle } from '@/features/license/ui/ProUpgradeModal'
 import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
 import { revealView } from '@/utils/showLeaf'
+import { joinVaultPath } from '@/utils/vaultPath'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 import { getGoalFolderPath, goalName } from './GoalConfig'
 import { defaultAiLaunch } from './defaultAiLaunch'
 import { projectName } from '@/features/project/projectName'
-import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS, collectGoalChain, extractSection } from './GoalPath'
-import { GoalRepository } from './GoalRepository'
+import { readGoalPathEntries } from './GoalPath'
 import { fillPrompt, goalSessionPrompts } from './goalSessionPrompts'
 import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
@@ -22,24 +22,17 @@ import { ensureProposalInbox, newProposalPath, watchProposal } from './proposal/
 import { receiveProposal } from './proposal/receiveProposal'
 
 /**
- * Goal sessions: a Claude Code session about one goal or project, opened in
- * the terminal under the goal tree. It is not an AI task: no task note, no
- * timer, nothing in the task list. Each goal and project row's "AI ▾" has
- * two: "Advance" (move it forward) and "Brainstorm" (talk it through); a goal
- * or project made with AI starts with a brainstorm too. Each gets the goal
- * path first, like an AI task does.
- *
- * No session writes a note. The AI hands back a proposal file once the person
- * says OK in the terminal, and the plugin writes it at once: new tasks and
- * child goals appear in the goal tree, and a note whose text was written (the
- * goal or project note, its AGENTS.md) opens in a tab beside it. The session
- * starts the way a new AI task does (defaultAiLaunch): the default AI from
- * the settings, in the default execution mode.
+ * Goal sessions: an AI session about one goal or project ("Advance" or
+ * "Brainstorm"), in the terminal under the goal tree. Not an AI task: no task
+ * note and no timer. The AI writes no note itself; it hands back a proposal
+ * file, and the plugin writes it.
  */
 
 type GoalSessionPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
   licenseManager?: { isActive: () => boolean }
   aiTaskManager?: unknown
+  /** Plugin.register: runs the callback when the plugin unloads. */
+  register?: (callback: () => void) => void
 }
 
 interface SessionStarter {
@@ -148,9 +141,7 @@ function vaultBasePath(app: App): string | null {
 }
 
 function absolute(base: string | null, relative: string): string {
-  if (base === null) return relative
-  const separator = base.includes('\\') && !base.includes('/') ? '\\' : '/'
-  return `${base}${separator}${relative.split('/').join(separator)}`
+  return base === null ? relative : joinVaultPath(base, relative)
 }
 
 /** The goal tree's way to show a session in its terminal pane. */
@@ -169,18 +160,10 @@ export async function goalPathBlockFor(
   base: string | null,
 ): Promise<string | null> {
   try {
-    const repository = new GoalRepository(app, goalFolder ?? goal.parent?.path ?? '')
-    const chain = collectGoalChain(goal, (note) => repository.read(note).parent).reverse()
-    const entries = []
-    for (const note of chain) {
-      const content = await app.vault.cachedRead(note)
-      entries.push({
-        name: goalName(note.basename),
-        purpose: extractSection(content, PURPOSE_HEADINGS),
-        successLine: extractSection(content, SUCCESS_LINE_HEADINGS),
-        notePath: absolute(base, note.path),
-      })
-    }
+    const entries = (await readGoalPathEntries(app, goal, goalFolder ?? goal.parent?.path ?? '')).map((entry) => ({
+      ...entry,
+      notePath: absolute(base, entry.notePath),
+    }))
     return buildGoalPathBlock(entries, { subject: 'goal' })?.text ?? null
   } catch (error) {
     console.warn('[Goals] Could not read the goal path', error)
@@ -507,7 +490,7 @@ async function startProposalSession(
   const revisions = proposalRevisions()
   // One proposal at a time: a revised one waits until the last one is written.
   let queue: Promise<unknown> = Promise.resolve()
-  watchProposal({
+  const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
     isAlive: () => isRunAlive(manager, runId),
@@ -539,6 +522,8 @@ async function startProposalSession(
       )
     },
   })
+  // An old plugin instance must not keep watching (and writing notes) after unload.
+  plugin.register?.(stopWatch)
   return runId
 }
 

@@ -1,7 +1,7 @@
 import { TFile, type App } from 'obsidian'
 import type { TaskChuteSettings } from '@/types'
 import { getGoalFolderPath, isGoalFeatureEnabled } from './GoalConfig'
-import { GOAL_LINK_KEY } from './EffectiveGoal'
+import { GOAL_LINK_KEY, readLinkedGoal } from './EffectiveGoal'
 
 /**
  * The goal folder when goal UI may show (LEV-421): the feature is on and the
@@ -11,6 +11,40 @@ export function goalFolderForUi(
   settings: Pick<TaskChuteSettings, 'goalFeatureEnabled' | 'goalsFolder'>,
 ): string | null {
   return isGoalFeatureEnabled(settings) ? getGoalFolderPath(settings) : null
+}
+
+/**
+ * Every note whose own `goal` points at `goal`, wherever it is in the vault —
+ * also tasks the goal tree does not show (in another folder, for example).
+ * Read from Obsidian's link index (frontmatter links are in it).
+ */
+export function notesLinkedToGoal(
+  app: Pick<App, 'vault' | 'metadataCache'>,
+  goal: TFile,
+  goalFolder: string,
+): TFile[] {
+  const notes: TFile[] = []
+  for (const [sourcePath, targets] of Object.entries(app.metadataCache.resolvedLinks)) {
+    if (sourcePath === goal.path || !targets[goal.path]) continue
+    const note = app.vault.getAbstractFileByPath(sourcePath)
+    if (!(note instanceof TFile)) continue
+    const frontmatter = app.metadataCache.getFileCache(note)?.frontmatter
+    if (readLinkedGoal(app, note.path, frontmatter, goalFolder)?.path === goal.path) notes.push(note)
+  }
+  return notes
+}
+
+/**
+ * The task notes to unlink when a goal is deleted: those from the link index
+ * and those the tree shows, once each, leaving out the goal's projects.
+ */
+export function goalNotesToUnlink(
+  indexed: readonly TFile[],
+  treeTaskPaths: readonly string[],
+  projectPaths: ReadonlySet<string>,
+): string[] {
+  const paths = new Set([...indexed.map((note) => note.path), ...treeTaskPaths])
+  return [...paths].filter((path) => !projectPaths.has(path))
 }
 
 /** Writes (or, with null, removes) a task's or project's `goal` link. */

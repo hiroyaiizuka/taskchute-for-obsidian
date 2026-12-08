@@ -121,33 +121,33 @@ export function applyTaskActionsToFrontmatter(
   }
 }
 
+/** Schemes that run inside Obsidian's window. Never opened. */
 const BLOCKED_SCHEMES = new Set(['javascript', 'data', 'vbscript'])
 const SCHEME_PATTERN = /^([a-z][a-z0-9+.-]*):/i
 
 /**
- * Whether `url` may be opened. It needs a scheme of its own (https:, zoommtg:,
- * shortcuts:, obsidian:, …); script-carrying schemes are refused. Leading
- * whitespace and control characters are stripped first, since browsers ignore
- * them too and `\tjavascript:` would otherwise slip through.
+ * The scheme of `url`, lower-cased, or null. Whitespace and control characters
+ * are stripped first, as browsers do, so `\tjavascript:` is read as javascript.
  */
-export function isOpenableTaskActionUrl(url: string): boolean {
+function taskActionUrlScheme(url: string): string | null {
   // eslint-disable-next-line no-control-regex -- stripping control characters is the point
-  const normalized = url.replace(/[\u0000- ]+/g, '')
-  const match = SCHEME_PATTERN.exec(normalized)
-  if (!match) return false
-  return !BLOCKED_SCHEMES.has(match[1].toLowerCase())
+  const match = SCHEME_PATTERN.exec(url.replace(/[\u0000- ]+/g, ''))
+  return match ? match[1].toLowerCase() : null
+}
+
+/** Whether `url` may be opened: it has a scheme, and not a blocked one. */
+export function isOpenableTaskActionUrl(url: string): boolean {
+  const scheme = taskActionUrlScheme(url)
+  return scheme !== null && !BLOCKED_SCHEMES.has(scheme)
 }
 
 /**
  * Who opens `url`: Obsidian (window.open) or the OS. "Open in" only decides
- * for web links, the ones Obsidian's Web viewer can show. obsidian:// stays
- * in Obsidian. Every other scheme — zoommtg:, msteams:, shortcuts:, … — is
- * an app's link that only the OS can hand on: with the Web viewer on, giving
- * it to Obsidian launched nothing (checked on Windows with Zoom, 2026-12-02).
+ * for web links. obsidian:// stays in Obsidian. App links (zoommtg:, …) go to
+ * the OS, since Obsidian's Web viewer launches nothing for them.
  */
 export function resolveTaskActionOpener(url: string, openIn: TaskActionOpenIn): "obsidian" | "os" {
-  // eslint-disable-next-line no-control-regex -- the same normalisation as isOpenableTaskActionUrl
-  const scheme = SCHEME_PATTERN.exec(url.replace(/[\u0000- ]+/g, ""))?.[1].toLowerCase()
+  const scheme = taskActionUrlScheme(url)
   if (scheme === "http" || scheme === "https") return openIn === "browser" ? "os" : "obsidian"
   if (scheme === "obsidian") return "obsidian"
   return "os"
