@@ -154,13 +154,15 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   const edit = page.locator(".modal.task-edit-modal")
   await expect(edit.locator(".task-edit-date__choice--today")).toHaveClass(/is-active/)
   await edit.locator(".task-edit-date__choice--date").click()
-  await edit.locator(".task-edit-date__input").fill("2026-12-20")
+  // A day that is never today, so the row loses its "☀ Today" whatever day this runs.
+  const picked = today === "2026-12-20" ? "2026-12-21" : "2026-12-20"
+  await edit.locator(".task-edit-date__input").fill(picked)
   await edit.locator(".task-edit-status").selectOption("done")
   await edit.getByRole("button", { name: "Save" }).click()
   await expect(edit).toHaveCount(0)
   await expect
     .poll(() => fs.readFileSync(path.join(obsidian.vaultDir, TASK_FOLDER, "Sign-up form.md"), "utf8"))
-    .toMatch(/target_date: "?2026-12-20"?/)
+    .toMatch(new RegExp(`target_date: "?${picked}"?`))
   expect(fs.readFileSync(path.join(obsidian.vaultDir, TASK_FOLDER, "Sign-up form.md"), "utf8")).toContain("status: done")
   await expect(task).not.toContainText("☀ Today")
   await expect(task.locator(".goal-tree__status")).toHaveText("Done")
