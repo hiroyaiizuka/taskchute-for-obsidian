@@ -11,8 +11,22 @@ jest.mock('obsidian', () => {
     constructor(public message: string) {}
   }
 
+  class MockMenu {
+    static shown: Array<{ x: number; y: number }> = []
+    addItem(): this {
+      return this
+    }
+    showAtPosition(position: { x: number; y: number }): void {
+      MockMenu.shown.push(position)
+    }
+    showAtMouseEvent(): void {
+      MockMenu.shown.push({ x: -1, y: -1 })
+    }
+  }
+
   return {
     ...actual,
+    Menu: MockMenu,
     Notice: jest.fn((message: string) => new MockNotice(message)),
     TFile: class MockTFile {
       path = ''
@@ -21,6 +35,10 @@ jest.mock('obsidian', () => {
     },
   }
 })
+
+jest.mock('@/features/project/deleteProject', () => ({
+  confirmAndDeleteProject: jest.fn(async () => true),
+}))
 
 describe('ProjectBoardView', () => {
   /** Private members of ProjectBoardView driven directly by these tests. */
@@ -176,91 +194,49 @@ describe('ProjectBoardView', () => {
     expect(view.containerEl.querySelectorAll('.project-board-card').length).toBe(3)
   })
 
-  test('shows the linked goal small above the name while goals are on', () => {
-    const linked = createItem('todo', 'Alpha')
-    linked.frontmatter = { goal: '[[講座を開く]]' }
-    const items = [linked, createItem('todo', 'Beta')]
-    const { view, plugin } = createView({ items })
-    const goal = new TFile()
-    goal.path = 'Goals/講座を開く.md'
-    goal.basename = '講座を開く'
-    Object.assign(plugin.settings, { goalFeatureEnabled: true, goalsFolder: 'Goals' })
-    ;(plugin.app as unknown as { metadataCache: unknown }).metadataCache = {
-      getFirstLinkpathDest: (linkpath: string) => (linkpath === '講座を開く' ? goal : null),
-    }
-    const mutable = view as unknown as MutableView
-    mutable.items = items
-    mutable.statusDefs = [{ id: 'todo', label: 'To Do' }]
-    mutable.render()
-    const cards = Array.from(view.containerEl.querySelectorAll('.project-board-card'))
-    expect(cards.map((card) => card.querySelector('.project-board-card__goal')?.textContent ?? null)).toEqual([
-      '🎯 講座を開く',
-      null,
-    ])
-
-    Object.assign(plugin.settings, { goalFeatureEnabled: false })
-    mutable.render()
-    expect(view.containerEl.querySelector('.project-board-card__goal')).toBeNull()
-  })
-
-  test('after a save, reads the notes again once indexed, so the goal shown follows', () => {
-    let goalLink = '[[講座を開く]]'
-    const load = () => {
-      const item = createItem('todo', 'Alpha')
-      item.frontmatter = { goal: goalLink }
-      return [item]
-    }
-    const { view, plugin } = createView({ loadProjectItems: load })
-    const goals = new Map(['講座を開く', '広告を回す'].map((name) => {
-      const file = new TFile()
-      file.path = `Goals/${name}.md`
-      file.basename = name
-      return [name, file] as const
-    }))
-    let changed: ((file: TFile) => void) | null = null
-    Object.assign(plugin.settings, { goalFeatureEnabled: true, goalsFolder: 'Goals' })
-    ;(plugin.app as unknown as { metadataCache: unknown }).metadataCache = {
-      getFirstLinkpathDest: (linkpath: string) => goals.get(linkpath) ?? null,
-      on: jest.fn((_name: string, handler: (file: TFile) => void) => {
-        changed = handler
-        return {}
-      }),
-      offref: jest.fn(),
-    }
-    view.app = plugin.app
-    const mutable = view as unknown as MutableView & { renderWhenIndexed: (path: string) => void }
-    mutable.items = load()
-    mutable.statusDefs = [{ id: 'todo', label: 'To Do' }]
-    const goalShown = () => view.containerEl.querySelector('.project-board-card__goal')?.textContent
-
-    // Saved, but not indexed yet: the old goal.
-    goalLink = '[[広告を回す]]'
-    mutable.renderWhenIndexed(mutable.items[0].path)
-    expect(goalShown()).toBe('🎯 講座を開く')
-    const file = new TFile()
-    file.path = mutable.items[0].path
-    ;(changed as ((file: TFile) => void) | null)?.(file)
-    expect(goalShown()).toBe('🎯 広告を回す')
-  })
-
-  test('redraws when the goal settings change', () => {
+  test('a card shows only the name and a ⋯, not the goal it is linked to', () => {
     const linked = createItem('todo', 'Alpha')
     linked.frontmatter = { goal: '[[講座を開く]]' }
     const { view, plugin } = createView({ items: [linked] })
     const goal = new TFile()
     goal.path = 'Goals/講座を開く.md'
     goal.basename = '講座を開く'
+    Object.assign(plugin.settings, { goalFeatureEnabled: true, goalsFolder: 'Goals' })
     ;(plugin.app as unknown as { metadataCache: unknown }).metadataCache = {
       getFirstLinkpathDest: () => goal,
     }
-    const mutable = view as unknown as MutableView & { onGoalFeatureSettingsChanged: () => void }
+    const mutable = view as unknown as MutableView
     mutable.items = [linked]
     mutable.statusDefs = [{ id: 'todo', label: 'To Do' }]
     mutable.render()
-    expect(view.containerEl.querySelector('.project-board-card__goal')).toBeNull()
-    Object.assign(plugin.settings, { goalFeatureEnabled: true, goalsFolder: 'Goals' })
-    mutable.onGoalFeatureSettingsChanged()
-    expect(view.containerEl.querySelector('.project-board-card__goal')?.textContent).toBe('🎯 講座を開く')
+    const card = view.containerEl.querySelector('.project-board-card')
+    expect(card?.textContent).not.toContain('講座を開く')
+    expect(card?.querySelector('.project-board-card__title')?.textContent).toBe('Alpha')
+    expect(card?.querySelector('.project-board-card__menu')).not.toBeNull()
+  })
+
+  test('the card ⋯ is reachable by Tab and opens its menu on Enter or Space, not the note', () => {
+    const items = [createItem('todo', 'Alpha')]
+    const { view } = createView({ items })
+    const mutable = view as unknown as MutableView
+    mutable.items = items
+    mutable.statusDefs = [{ id: 'todo', label: 'To Do' }]
+    mutable.render()
+    const open = jest.spyOn(view as unknown as { handleOpenProject: () => Promise<void> }, 'handleOpenProject')
+    const menuButton = view.containerEl.querySelector<HTMLElement>('.project-board-card__menu')!
+    expect(menuButton.getAttribute('tabindex')).toBe('0')
+    const { Menu } = jest.requireMock('obsidian')
+    Menu.shown.length = 0
+    for (const key of ['Enter', ' ']) {
+      const down = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      menuButton.dispatchEvent(down)
+      expect(down.defaultPrevented).toBe(true)
+    }
+    const up = new KeyboardEvent('keyup', { key: ' ', bubbles: true, cancelable: true })
+    menuButton.dispatchEvent(up)
+    expect(up.defaultPrevented).toBe(true)
+    expect(Menu.shown).toHaveLength(2)
+    expect(open).not.toHaveBeenCalled()
   })
 
   test('always shows all status columns without menu button', () => {
@@ -574,6 +550,46 @@ describe('ProjectBoardView', () => {
 
       // optimisticItems should be cleared since metadataCache has caught up
       expect(view.optimisticItems.has(itemE.path)).toBe(false)
+    })
+
+    test('deleting a project keeps the pending move of another card', async () => {
+      const itemA = createItemWithOrder('in-progress', 'A', 1000)
+      const itemB = createItemWithOrder('in-progress', 'B', 2000)
+      const itemE = createItemWithOrder('in-progress', 'E', 5000)
+
+      // B is gone; E's metadata still has its old order.
+      const loadProjectItems = jest.fn(() => [
+        createItemWithOrder('in-progress', 'A', 1000),
+        createItemWithOrder('in-progress', 'E', 5000),
+      ])
+      const service = {
+        loadProjectItems,
+        createProject: jest.fn(),
+        updateProjectStatus: jest.fn(),
+      } as unknown as ProjectBoardService
+      const plugin = {
+        app: {
+          vault: { getAbstractFileByPath: jest.fn() },
+          workspace: { splitActiveLeaf: jest.fn(), getLeaf: jest.fn(), setActiveLeaf: jest.fn() },
+          i18n: { translate: jest.fn((key: string) => key) },
+        },
+        settings: { projectsFolder: 'Projects' },
+        pathManager: { getProjectFolderPath: () => 'Projects' },
+      } as unknown as TaskChutePluginLike
+
+      const leaf = { containerEl: document.createElement('div') } as unknown as WorkspaceLeaf
+      const view = new ProjectBoardView(leaf, plugin, { boardService: service }) as unknown as ReloadableView & {
+        render: () => void
+        handleDeleteProject: (item: ProjectBoardItem) => Promise<void>
+      }
+      view.render = jest.fn()
+      view.items = [itemA, itemB, itemE]
+      view.optimisticItems.set(itemE.path, { status: 'in-progress', order: 1500, updated: new Date().toISOString() })
+
+      await view.handleDeleteProject(itemB)
+
+      expect(view.items.map((item) => item.title)).toEqual(['A', 'E'])
+      expect(view.items.find((item) => item.title === 'E')?.order).toBe(1500)
     })
   })
 })

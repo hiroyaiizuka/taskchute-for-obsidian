@@ -124,3 +124,65 @@ export function goalNoteTemplate(headings: {
     '\n',
   )
 }
+
+/**
+ * The file name prefix new goal notes get (settings: "File name prefix",
+ * ` Goal - ` by default), like projects'. Set from the settings when they load
+ * and when the field changes; read where a goal's name is shown or a goal
+ * note is made, so the many places that only hold a goal's file need no
+ * settings of their own.
+ */
+let goalTitlePrefix = ''
+
+/**
+ * A goal note's file name as it can be saved: no characters a file name or a
+ * link cannot hold, single spaces, no dots at either end.
+ */
+export function sanitizeGoalFileName(name: string): string {
+  return name
+    .normalize('NFKC')
+    .replace(/\p{C}+/gu, '')
+    .replace(/[\\/:|<>?*"#^[\]]/g, '')
+    .replace(/\s+/g, ' ')
+    .replace(/^\.+/, '')
+    .replace(/\.+$/, '')
+    .trim()
+}
+
+/**
+ * Keeps the prefix as it ends up in a file name (`Ｇｏａｌ - ` becomes
+ * `Goal - `), so making, showing and matching a goal all compare against
+ * the same text.
+ */
+export function setGoalTitlePrefix(prefix: string | null | undefined): void {
+  // Sanitized with a name after it, as it is when a goal is made: only the
+  // ends of a whole file name lose dots and spaces, so `Goal.` and `Goal - ` keep theirs.
+  const sample = sanitizeGoalFileName(`${prefix ?? ''}x`)
+  goalTitlePrefix = sample.endsWith('x') ? sample.slice(0, -1) : ''
+}
+
+/** The name people see for a goal note: its file name without the prefix. */
+export function goalName(basename: string): string {
+  return goalTitlePrefix && basename.startsWith(goalTitlePrefix)
+    ? basename.slice(goalTitlePrefix.length).trimStart() || basename
+    : basename
+}
+
+/**
+ * The goal name someone means by what they typed: `Ｇｏａｌ - Launch` is the goal
+ * `Launch`, compared as it would be saved, like {@link goalFileName} does.
+ */
+export function goalNameFromInput(input: string): string {
+  const trimmed = input.trim()
+  const saved = sanitizeGoalFileName(trimmed)
+  if (goalTitlePrefix && saved.startsWith(goalTitlePrefix)) return goalName(saved)
+  return goalName(trimmed)
+}
+
+/** The file name for a new goal called `name`: the prefix put in front, once. */
+export function goalFileName(name: string): string {
+  const trimmed = name.trim()
+  // Compared as it will be saved: `Ｇｏａｌ - Launch` already has `Goal - `.
+  if (!goalTitlePrefix || sanitizeGoalFileName(trimmed).startsWith(goalTitlePrefix)) return trimmed
+  return `${goalTitlePrefix}${trimmed}`
+}

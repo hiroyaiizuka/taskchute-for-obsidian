@@ -148,6 +148,25 @@ test("the tree leads from the top goal to its projects and today's tasks, with c
   await expect(lessonSun).toHaveAttribute("aria-pressed", "false")
   expect(fs.readFileSync(path.join(obsidian.vaultDir, TASK_FOLDER, "Write lesson 1.md"), "utf8")).not.toContain(today)
 
+  // ⋯ → Edit: the day (☀ Today / No date / Pick a date) and the state, set by hand.
+  await task.click({ button: "right" })
+  await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
+  const edit = page.locator(".modal.task-edit-modal")
+  await expect(edit.locator(".task-edit-date__choice--today")).toHaveClass(/is-active/)
+  await edit.locator(".task-edit-date__choice--date").click()
+  // A day that is never today, so the row loses its "☀ Today" whatever day this runs.
+  const picked = today === "2026-12-20" ? "2026-12-21" : "2026-12-20"
+  await edit.locator(".task-edit-date__input").fill(picked)
+  await edit.locator(".task-edit-status").selectOption("done")
+  await edit.getByRole("button", { name: "Save" }).click()
+  await expect(edit).toHaveCount(0)
+  await expect
+    .poll(() => fs.readFileSync(path.join(obsidian.vaultDir, TASK_FOLDER, "Sign-up form.md"), "utf8"))
+    .toMatch(new RegExp(`target_date: "?${picked}"?`))
+  expect(fs.readFileSync(path.join(obsidian.vaultDir, TASK_FOLDER, "Sign-up form.md"), "utf8")).toContain("status: done")
+  await expect(task).not.toContainText("☀ Today")
+  await expect(task.locator(".goal-tree__status")).toHaveText("Done")
+
   // A row opens its note.
   await task.locator(".goal-tree__name").click()
   await expect
@@ -209,13 +228,24 @@ test("a goal row's ⋯ and right-click edit its parent, due date and projects", 
   await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Launch the course"')
   await expect(modal.locator(".goal-form-parent option")).toHaveText(["None"])
-  // Projects: ticking one links it to this goal (it says where it sits now).
-  const projects = modal.locator(".goal-form-projects__item")
-  await expect(projects).toHaveText(["Course site", /^Old site.*now under "Get students"/])
-  await projects.filter({ hasText: "Course site" }).locator("input").check()
+  // Projects: found by name (with the goal one sits under now), chosen above the field with ×.
+  const search = modal.locator(".ai-task-link-row--goal-project .ai-task-link-row__input")
+  await search.click()
+  const suggestions = page.locator(".ai-task-link-suggest .suggestion-item")
+  await expect(suggestions).toHaveText([/Course site/, /Get students.*Old site/])
+  await suggestions.filter({ hasText: "Course site" }).click()
+  await expect(modal.locator(".goal-form-projects__item")).toHaveText([/Course site/])
+  // A name no project has: made as a new project and linked on save.
+  await search.click()
+  await search.fill("Ads")
+  await page.locator(".ai-task-link-suggest .suggestion-item.is-create").click()
+  await expect(modal.locator(".goal-form-projects__item")).toHaveText([/Course site/, /Ads.*New/])
   await modal.getByRole("button", { name: "Save" }).click()
   await expect
     .poll(() => fs.readFileSync(path.join(vaultDir, PROJECTS, "Course site.md"), "utf8"))
+    .toContain('goal: "[[Launch the course]]"')
+  await expect
+    .poll(() => fs.existsSync(path.join(vaultDir, PROJECTS, "Project - Ads.md")) && fs.readFileSync(path.join(vaultDir, PROJECTS, "Project - Ads.md"), "utf8"))
     .toContain('goal: "[[Launch the course]]"')
   expect(read("Launch the course")).toContain("status: in-progress")
   // It shows up under the goal.
@@ -238,7 +268,9 @@ test("dragging a goal's row reorders it, or moves it under another goal", async 
   const topLevel = () =>
     tree.locator(":scope > .goal-tree__item").evaluateAll((items) => items.map((item) => item.getAttribute("data-goal-path")))
   const read = (name: string) => fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")
-  const drag = async (name: string, onto: string, at: number) => {
+  const line = page.locator(".goal-tree__drop-line")
+  const framed = page.locator(".goal-tree__row.is-drop-inside")
+  const drag = async (name: string, onto: string, at: number, allowed = true) => {
     // No grip on desktop: the row itself is grabbed, here by its name.
     await expect(row(name).locator(".goal-tree__grip")).toHaveCount(0)
     const from = (await row(name).locator(".goal-tree__name").boundingBox())!
@@ -246,7 +278,18 @@ test("dragging a goal's row reorders it, or moves it under another goal", async 
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
     await page.mouse.down()
     await page.mouse.move(to.x + to.width / 2, to.y + to.height * at, { steps: 12 })
+    // While held: a line where it lands, or a frame around the new parent; never both, and no copy of the row.
+    // A place it cannot go shows neither.
+    const inside = at > 0.25 && at < 0.75
+    await expect(line).toBeVisible({ visible: allowed && !inside })
+    await expect(framed).toHaveCount(allowed && inside ? 1 : 0)
+    await expect(page.locator(".goal-tree__ghost")).toHaveCount(0)
+    if (allowed && !inside) {
+      const box = (await line.boundingBox())!
+      expect(Math.abs(box.y - (at < 0.5 ? to.y : to.y + to.height))).toBeLessThan(4)
+    }
     await page.mouse.up()
+    await expect(line).toHaveCount(0)
   }
   expect(await topLevel()).toEqual(["Goals/Alpha.md", "Goals/Bravo.md", "Goals/Charlie.md"])
 
@@ -270,7 +313,7 @@ test("dragging a goal's row reorders it, or moves it under another goal", async 
   await expect.poll(topLevel).toEqual(["Goals/Bravo.md", "Goals/Alpha.md"])
 
   // A goal cannot go under one below it: nothing changes.
-  await drag("Bravo", "Charlie", 0.5)
+  await drag("Bravo", "Charlie", 0.5, false)
   await page.waitForTimeout(500)
   expect(read("Bravo")).not.toContain("parent_goal")
 
@@ -305,10 +348,10 @@ test("a goal row's + creates a goal right under it, at once", async ({ obsidian 
   await modal.getByRole("button", { name: "Create" }).click()
   await expect(modal).toHaveCount(0)
   await expect
-    .poll(() => fs.existsSync(path.join(vaultDir, GOALS, "Write ads.md")) && fs.readFileSync(path.join(vaultDir, GOALS, "Write ads.md"), "utf8"))
+    .poll(() => fs.existsSync(path.join(vaultDir, GOALS, "Goal - Write ads.md")) && fs.readFileSync(path.join(vaultDir, GOALS, "Goal - Write ads.md"), "utf8"))
     .toContain('parent_goal: "[[Get students]]"')
   // The parent opens to show it; the tree stays on screen.
-  await expect(students.locator('.goal-tree__item[data-goal-path="Goals/Write ads.md"]')).toBeVisible()
+  await expect(students.locator('.goal-tree__item[data-goal-path="Goals/Goal - Write ads.md"]')).toBeVisible()
   await expect(page.locator(".goal-tree-view")).toBeVisible()
 
   // The header's "Create goal" is one plain button too: no "with AI".

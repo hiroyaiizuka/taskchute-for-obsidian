@@ -2,7 +2,7 @@ import { Notice, TFile, type Plugin } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
-import { getGoalFolderPath, isGoalFeatureEnabled } from './GoalConfig'
+import { getGoalFolderPath, goalName, isGoalFeatureEnabled } from './GoalConfig'
 import { GoalRepository } from './GoalRepository'
 import { GoalFormModal, type GoalFormProject, type GoalFormValue } from './ui/GoalFormModal'
 import { aiTemplateFile, offersCreateWithAi, readAiTemplate } from './createWithAi'
@@ -10,6 +10,7 @@ import { goalSessionUnavailableReason, startGoalCreateSession } from './goalSess
 import { setNoteGoal } from './GoalLinks'
 import { listProjectNotes } from './GoalTreeData'
 import { projectName } from '@/features/project/projectName'
+import { ProjectBoardService } from '@/services/projects'
 
 type GoalHost = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
   licenseManager?: { isActive: () => boolean }
@@ -91,7 +92,7 @@ export function openCreateGoal(
         headings: goalTemplateHeadings(),
         body,
       })
-      new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: file.basename }), 2000)
+      new Notice(t('goals.notices.created', 'Created the goal "{name}".', { name: goalName(file.basename) }), 2000)
       return file
     } catch (error) {
       console.error('[Goals] Failed to create a goal', error)
@@ -134,17 +135,20 @@ export function openCreateGoal(
  * The goal tree's pencil (LEV-426): edit a goal's parent, status and due
  * date on screen. "Change parent goal" stays as the palette's shortcut.
  */
-export function openEditGoal(plugin: GoalHost, goal: TFile, onSaved?: () => void): void {
+export function openEditGoal(plugin: TaskChutePluginLike, goal: TFile, onSaved?: () => void): void {
   const folder = getGoalFolderPath(plugin.settings)
   if (!folder) return
   const repository = new GoalRepository(plugin.app, folder)
   const goals = repository.list()
   const current = goals.find((note) => note.file === goal) ?? repository.read(goal)
   const { projects, linkedPaths } = readGoalProjects(plugin, goal, folder)
+  // Projects made by an earlier Save that failed later on: the dialog stays
+  // open with the same names, so Save again links these instead of making copies.
+  const madeProjects = new Map<string, TFile>()
   new GoalFormModal({
     app: plugin.app,
     mode: 'edit',
-    goalName: goal.basename,
+    goalName: goalName(goal.basename),
     parents: repository.selectableParents(goal, goals),
     initialParentPath: current.parent?.path ?? '',
     initialStatus: current.status,
@@ -166,6 +170,16 @@ export function openEditGoal(plugin: GoalHost, goal: TFile, onSaved?: () => void
       if (value.projectPaths) {
         // The goal itself is saved by now; say so if only the projects failed.
         try {
+          // New projects first ("+ Create … as a new project"), linked to this goal.
+          for (const title of value.newProjectNames ?? []) {
+            const made = madeProjects.get(title)
+            const file =
+              made && plugin.app.vault.getAbstractFileByPath(made.path) === made
+                ? made
+                : (await new ProjectBoardService(plugin).createProject({ title, status: 'todo' })).file
+            madeProjects.set(title, file)
+            await setNoteGoal(plugin.app, file, goal)
+          }
           const chosen = new Set(value.projectPaths)
           for (const project of projects) {
             const was = linkedPaths.includes(project.path)
@@ -203,7 +217,7 @@ function readGoalProjects(
     projects.push({
       path: file.path,
       name: projectName(file.basename, frontmatter, plugin.settings.projectTitlePrefix ?? ''),
-      otherGoalName: linked && linked.path !== goal.path ? linked.basename : null,
+      otherGoalName: linked && linked.path !== goal.path ? goalName(linked.basename) : null,
     })
   }
   projects.sort((a, b) => a.name.localeCompare(b.name, 'ja'))
@@ -216,7 +230,7 @@ function openChangeParent(plugin: GoalHost, repository: GoalRepository, goal: TF
   new GoalFormModal({
     app: plugin.app,
     mode: 'parent',
-    goalName: goal.basename,
+    goalName: goalName(goal.basename),
     parents: repository.selectableParents(goal, goals),
     initialParentPath: current?.parent?.path ?? '',
     onSubmit: async (value) => {

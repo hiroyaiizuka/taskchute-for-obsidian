@@ -167,7 +167,8 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
   // Manual mode (every write asks); the AI hands back a proposal file, like every other session.
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
   const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
-  expect(argv.slice(0, 2)).toEqual(["--permission-mode", "manual"])
+  // The same default mode as a task the AI runs.
+  expect(argv.slice(0, 2)).toEqual(["--permission-mode", "auto"])
   const prompt = argv[argv.length - 1]
   expect(prompt).toContain(`Brainstorm the TaskChute goal "${GOAL}" with me.`)
   expect(prompt).toContain(`Note: ${path.join(vaultDir, GOAL_PATH)}`)
@@ -201,7 +202,8 @@ test("every goal's AI ▾ has \"Advance with AI\" above \"Brainstorm with AI\", 
   // The goal note and its goal path go in; the result goes back into the goal note.
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
   const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
-  expect(argv.slice(0, 2)).toEqual(["--permission-mode", "manual"])
+  // The same default mode as a task the AI runs.
+  expect(argv.slice(0, 2)).toEqual(["--permission-mode", "auto"])
   const prompt = argv[argv.length - 1]
   // The goal path first, then plan C's request.
   expect(prompt).toMatch(/^# Goal path[\s\S]*## 1\. Grow the business[\s\S]*10 sales a month[\s\S]*## 2\. Launch the course[\s\S]*30 sign-ups/)
@@ -282,9 +284,8 @@ test("with the real Claude Code, the agreed decisions land in the goal note", as
       "That is all decided, no child goals needed. OK - write it to the goal note now without asking more.",
   )
 
-  // Each write asks first (manual mode): approve the proposal file, and nothing else.
+  // The default (auto) mode writes without asking; if a write still asks, approve only the proposal file.
   const deadline = Date.now() + 240_000
-  let approved = 0
   let last = ""
   let quietSince = Date.now()
   while (!/## Success line[\s\S]*30/.test(fs.readFileSync(path.join(vaultDir, GOAL_PATH), "utf8"))) {
@@ -300,7 +301,6 @@ test("with the real Claude Code, the agreed decisions land in the goal note", as
       expect(fresh).toMatch(/proposal-[^\s/\\]*\.json/)
       await terminal.click()
       await page.keyboard.press("Enter")
-      approved += 1
       await new Promise((resolve) => setTimeout(resolve, 4000))
     } else if (await approveCommand(page, runId, fresh.slice(-300))) {
       continue
@@ -312,7 +312,6 @@ test("with the real Claude Code, the agreed decisions land in the goal note", as
     }
     await new Promise((resolve) => setTimeout(resolve, 1500))
   }
-  expect(approved).toBeGreaterThan(0)
   const note = fs.readFileSync(path.join(vaultDir, GOAL_PATH), "utf8")
   expect(note).toMatch(/## Purpose[\s\S]*30/)
   expect(note).toContain("status: todo")

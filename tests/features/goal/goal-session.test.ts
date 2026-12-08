@@ -1,5 +1,7 @@
-import { GOAL_SESSION_ARGS, advancePrompt, brainstormPrompt, projectAdvancePrompt } from '@/features/goal/goalSession'
+import { advancePrompt, brainstormPrompt, projectAdvancePrompt } from '@/features/goal/goalSession'
 import { fillPrompt } from '@/features/goal/goalSessionPrompts'
+import { defaultAiLaunch } from '@/features/goal/defaultAiLaunch'
+import { getAiAgent } from '@/features/ai-task/agents'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 
 // LEV-433, plan C: the goal row's "AI ▾ → Advance / Brainstorm".
@@ -10,8 +12,12 @@ describe('goal sessions (LEV-433, plan C)', () => {
     proposalPath: '/v/.taskchute/inbox/proposal-1.json',
   }
 
-  test('runs in manual mode, so every write waits for an OK', () => {
-    expect(GOAL_SESSION_ARGS).toEqual(['--permission-mode', 'manual'])
+  test('starts like a new AI task: the default AI, in auto mode (not manual)', () => {
+    expect(defaultAiLaunch({})).toEqual({ host: 'claude', args: ['--permission-mode', 'auto'] })
+    expect(defaultAiLaunch({ aiTaskDefaultHost: 'codex' })).toEqual({
+      host: 'codex',
+      args: [...getAiAgent('codex').execModes.auto],
+    })
   })
 
   test('"advance" decides the next step, splits it, puts down tasks, logs with the date and asks before done', () => {

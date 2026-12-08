@@ -9858,20 +9858,13 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   box-shadow: 0 0 0 1px var(--text-error);
 }
 
-/* LEV-419: a project's AI instructions — the card control and the dialog. */
-/* The name, with the goal it sits under small above it. */
+/* LEV-419: a project card — the name, its 📜 when it has AI instructions, and "⋯". */
 .project-board-card__text {
   display: flex;
   flex: 1 1 auto;
-  flex-direction: column;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
-}
-
-.project-board-card__goal {
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  white-space: normal;
-  overflow-wrap: anywhere;
 }
 
 .project-board-card__title {
@@ -9880,7 +9873,18 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   overflow-wrap: anywhere;
 }
 
-.project-board-card__instructions {
+.project-board-card__instructions-mark {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--interactive-accent);
+}
+
+.project-board-card__instructions-mark svg {
+  width: 14px;
+  height: 14px;
+}
+
+.project-board-card__menu {
   display: inline-flex;
   flex: 0 0 auto;
   align-items: center;
@@ -9892,16 +9896,12 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   cursor: pointer;
 }
 
-.project-board-card__instructions:hover {
+.project-board-card__menu:hover {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
 }
 
-.project-board-card__instructions.has-instructions {
-  color: var(--interactive-accent);
-}
-
-.project-board-card__instructions svg {
+.project-board-card__menu svg {
   width: 15px;
   height: 15px;
 }
@@ -10145,13 +10145,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-muted);
 }
 
-/* A task picked from outside the project: its name, the project it leaves, and "Undo". */
-.project-edit-tasks__added-name {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
+/* A task added here: its name field, the project it leaves (or "New"), and "Undo". */
 .project-edit-tasks__added-from {
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
@@ -10165,7 +10159,12 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   margin-top: 32px;
 }
 
-/* LEV-426: the goal tree. */
+/* LEV-426: the goal tree. No "← → Goals ⋯" bar under the tab, like the
+   project board (which draws straight into its container). */
+.goal-tree-view > .view-header {
+  display: none;
+}
+
 .goal-tree-view .view-content {
   display: flex;
   flex-direction: column;
@@ -10285,37 +10284,20 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   height: 14px;
 }
 
-.goal-tree__row.is-dragging {
-  opacity: 0.4;
-}
-
-.goal-tree__row.is-drop-before {
-  box-shadow: inset 0 2px 0 var(--interactive-accent);
-}
-
-.goal-tree__row.is-drop-after {
-  box-shadow: inset 0 -2px 0 var(--interactive-accent);
+/* Where it lands: one line for "before" / "after" (from the depth it will sit
+   at), a frame around the row that becomes the parent for "inside". No copy
+   of the dragged row, and the dragged row stays as it is. */
+.goal-tree__drop-line {
+  position: fixed;
+  z-index: var(--layer-popover);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--interactive-accent);
+  pointer-events: none;
 }
 
 .goal-tree__row.is-drop-inside {
-  background: var(--background-modifier-hover);
   box-shadow: inset 0 0 0 2px var(--interactive-accent);
-}
-
-.goal-tree__ghost {
-  position: fixed;
-  top: 0;
-  left: 0;
-  z-index: var(--layer-popover);
-  pointer-events: none;
-  background: var(--background-primary);
-  border-radius: var(--radius-s);
-  box-shadow: var(--shadow-s);
-  opacity: 0.9;
-}
-
-.goal-tree__ghost::before {
-  display: none;
 }
 
 /* Plan C: "AI ▾", "+" (or "☀" on a task) and "⋯" at the right of every row,
@@ -10351,26 +10333,39 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   white-space: nowrap;
 }
 
-/* The goal's "Edit" dialog: the projects that sit under it. */
+/* The goal's "Edit" dialog: the chosen projects above the name search, each with ×. */
+/* The chosen projects, one a line: the same rows as the project dialog's tasks. */
 .goal-form-projects__list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 12em;
-  overflow: auto;
+  gap: var(--size-4-1);
+  max-height: 16em;
+  overflow-y: auto;
 }
 
 .goal-form-projects__item {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
+  gap: var(--size-4-2);
 }
 
-.goal-form-projects__other,
-.goal-form-projects__empty {
+.goal-form-projects__name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.goal-form-projects__note {
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
+}
+
+.goal-form-projects__empty {
+  color: var(--text-muted);
+}
+
+.goal-form-projects__search {
+  margin-top: var(--size-4-2);
 }
 
 .goal-tree__add-child,
@@ -10635,10 +10630,36 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   cursor: default;
 }
 
+/* "+ Create “…” as a new …" at the end of the list. */
+.ai-task-link-suggest__item.is-create {
+  color: var(--text-accent);
+}
+
 .is-phone .ai-task-link-row {
   grid-template-columns: 1.5em minmax(0, 1fr) auto;
 }
 
 .is-phone .ai-task-link-row__label {
+  display: none;
+}
+
+/* The goal tree's task "Edit": the day as three choices, a date field for the last. */
+.task-edit-date__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.task-edit-date__choice.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.task-edit-date__input {
+  margin-top: 6px;
+}
+
+/* Only "Pick a date" uses the field: hidden for "Today" and "No date". */
+.task-edit-date__input.hidden {
   display: none;
 }

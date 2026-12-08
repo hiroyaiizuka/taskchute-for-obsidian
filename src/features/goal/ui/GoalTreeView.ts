@@ -1,12 +1,13 @@
 import { ItemView, Menu, Notice, Platform, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
+import { markProjectInProgress } from '@/features/project/markProjectInProgress'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
 import { formatDate } from '@/utils/date'
-import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
+import { getGoalFolderPath, goalName, isGoalFeatureEnabled } from '../GoalConfig'
 import { setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
-import { listProjectTaskFiles, readGoalTreeInputs } from '../GoalTreeData'
+import { readGoalTreeInputs } from '../GoalTreeData'
 import { planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition, type TreeMovePlan } from '../GoalTreeMove'
 import { saveProjectGoal, saveTaskLinks, saveTreeArrangement } from '../GoalTreeArrange'
 import {
@@ -41,7 +42,10 @@ import { ExecutionLogService } from '@/features/log/services/ExecutionLogService
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { goalStatusLabel } from './GoalFormModal'
 import { trashEffectText } from './trashWording'
+import { TaskEditModal } from './TaskEditModal'
+import { TASK_STATUS_KEY, applyTaskDate } from '../taskDate'
 import { applyProjectLink } from '@/features/project/projectLink'
+import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
 
@@ -50,7 +54,12 @@ import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView
  * one screen. Opening a goal lists its child goals, its projects with their
  * status (the "portfolio" view) and its tasks. Every row opens its note.
  */
+/** Device-local list of the sessions shown under the goal tree (oldest first). */
+export const GOAL_TREE_RUNS_STORAGE_KEY = 'taskchute-plus.goal-tree-runs.v1'
+
 export class GoalTreeView extends ItemView {
+  /** Set while the view is closed. */
+  private closed = false
   /** Goals opened by the user, kept while the view lives. */
   private readonly expanded = new Set<string>()
   private initialized = false
@@ -99,6 +108,7 @@ export class GoalTreeView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    this.closed = false
     this.containerEl.addClass('goal-tree-view')
     this.contentEl.empty()
     this.treeEl = this.contentEl.createDiv({ cls: 'goal-tree-view__tree' })
@@ -124,10 +134,15 @@ export class GoalTreeView extends ItemView {
       }),
     )
     this.refresh()
+    // After a restart the manager has brought the sessions back, but the pane
+    // under the tree is only made when one is shown: show them again here.
+    this.app.workspace.onLayoutReady(() => this.restoreAiPane())
     await Promise.resolve()
   }
 
   async onClose(): Promise<void> {
+    // A layout-ready callback still waiting must not mount a pane into a closed view.
+    this.closed = true
     this.drag.cancel()
     window.clearTimeout(this.refreshTimer)
     this.aiPane?.unmount()
@@ -152,7 +167,79 @@ export class GoalTreeView extends ItemView {
 
   /** Shows a session (startGoalSession) in the terminal under the tree. */
   showAgentRun(runId: string): void {
+    this.rememberRun(runId)
     this.mountAiPane()?.openRun(runId)
+  }
+
+  /**
+   * AI turned on, or Pro confirmed, after the view opened: the sessions it had
+   * come back now (the manager did not exist when it opened).
+   */
+  onAiTaskSettingsChanged(): void {
+    // AI turned off (or Pro gone): the pane's manager is disposed, so the pane goes
+    // too, and the sessions it showed are kept to come back when AI is on again.
+    if (!this.plugin.aiTaskManager && this.aiPane) {
+      this.aiPane.unmount()
+      this.aiPane = null
+    }
+    this.restoreAiPane()
+  }
+
+  private rememberRun(runId: string): void {
+    const remembered = this.liveRememberedRuns()
+    if (remembered[remembered.length - 1] === runId) return
+    this.rememberRuns([...remembered.filter((id) => id !== runId), runId])
+  }
+
+  /**
+   * The sessions this tree showed, kept on the device so a restart does not
+   * take them away. The manager decides which are still there: one leaves
+   * the list once the manager no longer has it (its tab's × closed it and
+   * nothing opened beside it is left), so no open session is ever dropped.
+   */
+  private restoreAiPane(): void {
+    const manager = this.plugin.aiTaskManager
+    if (this.closed || !manager || this.aiPane) return
+    const settings = this.plugin.settings
+    if (!isGoalFeatureEnabled(settings) || !getGoalFolderPath(settings)) return
+    const kept = this.liveRememberedRuns()
+    this.rememberRuns(kept)
+    // The newest one with something to show: the session itself, or, when its
+    // own tab was closed, a terminal opened beside it (+, split, history).
+    for (const id of [...kept].reverse()) {
+      const shown = this.shownRunFor(id)
+      if (shown) {
+        this.mountAiPane()?.openRun(shown)
+        return
+      }
+    }
+  }
+
+  /** The remembered sessions the manager still has. */
+  private liveRememberedRuns(): string[] {
+    const manager = this.plugin.aiTaskManager
+    if (!manager) return this.rememberedRuns()
+    return this.rememberedRuns().filter((id) => manager.getRun(id) !== undefined)
+  }
+
+  private shownRunFor(id: string): string | null {
+    const manager = this.plugin.aiTaskManager
+    const record = manager?.getRun(id)
+    if (!manager || !record) return null
+    if (record.viewClosed !== true) return id
+    const child = manager.getRuns().find((run) => run.parentRunId === id && run.viewClosed !== true)
+    return child?.id ?? null
+  }
+
+  private rememberedRuns(): string[] {
+    const app = this.app as unknown as { loadLocalStorage?: (key: string) => unknown }
+    const stored = app.loadLocalStorage?.(GOAL_TREE_RUNS_STORAGE_KEY)
+    return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []
+  }
+
+  private rememberRuns(ids: string[]): void {
+    const app = this.app as unknown as { saveLocalStorage?: (key: string, data: unknown) => void }
+    app.saveLocalStorage?.(GOAL_TREE_RUNS_STORAGE_KEY, ids)
   }
 
   private mountAiPane(): AiRunPaneController | null {
@@ -176,6 +263,8 @@ export class GoalTreeView extends ItemView {
       confirm: (options) => showConfirmModal(this.app, options),
       saveLocalStorage: (key, value) => app.saveLocalStorage?.(key, value),
       loadLocalStorage: (key) => app.loadLocalStorage?.(key) ?? null,
+      // Sessions the pane opens itself (history, +, split) come back after a restart too.
+      onRunShown: (runId) => this.rememberRun(runId),
     })
     this.aiPane.mount(this.aiPaneEl)
     return this.aiPane
@@ -293,17 +382,41 @@ export class GoalTreeView extends ItemView {
 
   /** A project that was not started becomes "in progress" once AI works on it. */
   private async markInProgress(path: string, status: string): Promise<void> {
-    const normalized = status.trim().toLowerCase()
-    if (normalized && normalized !== 'todo' && normalized !== 'to-do' && normalized !== 'not started') return
-    const file = this.app.vault.getAbstractFileByPath(path)
+    await markProjectInProgress(this.app, path, status)
+  }
+
+  /** A task's ⋯ → "Edit": its day and its state. */
+  private editTask(task: TreeTaskInput): void {
+    const file = this.app.vault.getAbstractFileByPath(task.path)
     if (!(file instanceof TFile)) return
-    try {
-      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-        frontmatter['status'] = 'in-progress'
-      })
-    } catch (error) {
-      console.warn('[GoalTree] Could not mark the project in progress', error)
-    }
+    const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter
+    const target = typeof frontmatter?.['target_date'] === 'string' ? frontmatter['target_date'] : null
+    // The state written on the note first: the one read from the records may not have loaded yet.
+    const initialStatus = this.statusSetByHand(task.path) ?? this.taskStates?.get(task.path) ?? 'todo'
+    new TaskEditModal({
+      app: this.app,
+      taskName: task.name,
+      initial: {
+        date: task.isToday ? { kind: 'today' } : target ? { kind: 'date', date: target } : { kind: 'none' },
+        status: initialStatus,
+      },
+      onSubmit: async ({ date, status }) => {
+        const today = formatDate(new Date())
+        try {
+          await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+            applyTaskDate(fm, date, file.stat.ctime, today)
+            // Set by hand: kept on the note, and shown in place of what the records say.
+            if (status !== initialStatus) fm[TASK_STATUS_KEY] = status
+          })
+        } catch (error) {
+          console.error('[GoalTree] Could not save the task', error)
+          new Notice(t('goals.taskEdit.failed', 'Could not save the task.'))
+          throw error
+        }
+        this.scheduleRefresh()
+        void this.loadTaskStates(this.lastTasks)
+      },
+    }).open()
   }
 
   /** "☀": puts the task on today's list (its date becomes today), or takes it off again. */
@@ -312,20 +425,9 @@ export class GoalTreeView extends ItemView {
     if (!(file instanceof TFile)) return
     const today = formatDate(new Date())
     try {
-      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-        if (!task.isToday) {
-          frontmatter['target_date'] = today
-          return
-        }
-        // A task without a day shows on the day it was made: one made today
-        // goes to tomorrow, or it would stay on today's list.
-        delete frontmatter['target_date']
-        if (formatDate(new Date(file.stat.ctime)) === today) {
-          const tomorrow = new Date()
-          tomorrow.setDate(tomorrow.getDate() + 1)
-          frontmatter['target_date'] = formatDate(tomorrow)
-        }
-      })
+      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
+        applyTaskDate(frontmatter, task.isToday ? { kind: 'none' } : { kind: 'today' }, file.stat.ctime, today),
+      )
     } catch (error) {
       console.warn('[GoalTree] Could not change the task date', error)
       new Notice(t('goals.tree.todayFailed', 'Could not change the task\'s day.'))
@@ -523,7 +625,7 @@ export class GoalTreeView extends ItemView {
     }
     await this.confirmAndTrash({
       file,
-      name: file.basename,
+      name: goalName(file.basename),
       trashText: t('goals.delete.trash', 'The goal note goes to the trash (you can restore it from there).'),
       effects,
       before: async () => {
@@ -537,7 +639,7 @@ export class GoalTreeView extends ItemView {
           if (linkedFile) await setNoteGoal(this.app, linkedFile, null)
         }
       },
-      done: t('goals.delete.done', 'Deleted the goal "{name}".', { name: file.basename }),
+      done: t('goals.delete.done', 'Deleted the goal "{name}".', { name: goalName(file.basename) }),
       failed: t('goals.delete.failed', 'Could not delete the goal.'),
     })
   }
@@ -633,37 +735,11 @@ export class GoalTreeView extends ItemView {
     this.scheduleRefresh()
   }
 
-  /**
-   * Deletes a project after asking: its note goes to the trash, and its
-   * tasks stay but lose the link to it.
-   */
   private async deleteProject(project: TreeProjectNode): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(project.path)
     if (!(file instanceof TFile)) return
-    // Every linked task, not only the ones the tree lists under this project.
-    const tasks = listProjectTaskFiles(this.app, this.plugin.pathManager, project.path)
-    await this.confirmAndTrash({
-      file,
-      name: project.name,
-      trashText: t('goals.deleteProject.trash', 'The project note goes to the trash (you can restore it from there).'),
-      effects:
-        tasks.length > 0
-          ? [
-              t('goals.deleteProject.tasks', 'Its tasks stay, only the link is removed: {count}', {
-                count: String(tasks.length),
-              }),
-            ]
-          : [],
-      before: async () => {
-        for (const taskFile of tasks) {
-          await this.app.fileManager.processFrontMatter(taskFile, (frontmatter: Record<string, unknown>) =>
-            applyProjectLink(frontmatter, null),
-          )
-        }
-      },
-      done: t('goals.deleteProject.done', 'Deleted the project "{name}".', { name: project.name }),
-      failed: t('goals.deleteProject.failed', 'Could not delete the project.'),
-    })
+    await confirmAndDeleteProject(this.app, this.plugin.pathManager, file, project.name)
+    this.scheduleRefresh()
   }
 
   private renderTaskRow(row: HTMLElement, task: TreeTaskInput): void {
@@ -711,7 +787,7 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  /** A task's "⋯" and right-click: today, edit (its note), delete. */
+  /** A task's "⋯" and right-click: today, edit (its day and state), delete. */
   private taskMenu(task: TreeTaskInput): Menu {
     const menu = new Menu()
     if (!task.isRoutine) {
@@ -731,8 +807,13 @@ export class GoalTreeView extends ItemView {
         .setTitle(t('goals.tree.edit', 'Edit'))
         .setIcon('pencil')
         .onClick(() => {
-          const file = this.app.vault.getAbstractFileByPath(task.path)
-          if (file instanceof TFile) void this.app.workspace.getLeaf('tab').openFile(file)
+          // A routine's day and state come from its rule and records, which the dialog cannot show: open its note.
+          if (task.isRoutine) {
+            const file = this.app.vault.getAbstractFileByPath(task.path)
+            if (file instanceof TFile) void this.app.workspace.getLeaf('tab').openFile(file)
+            return
+          }
+          this.editTask(task)
         }),
     )
     menu.addItem((item) =>
@@ -782,6 +863,13 @@ export class GoalTreeView extends ItemView {
     return paths
   }
 
+  /** The state set in the task's "Edit" dialog, when there is one. */
+  private statusSetByHand(path: string): TaskState | null {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    const value: unknown = file instanceof TFile ? this.app.metadataCache.getFileCache(file)?.frontmatter?.[TASK_STATUS_KEY] : null
+    return value === 'todo' || value === 'in-progress' || value === 'done' ? value : null
+  }
+
   /** Reads each task's state, and draws the tree again when it changed. */
   private async loadTaskStates(tasks: readonly TreeTaskInput[]): Promise<void> {
     const load = ++this.taskStatesLoad
@@ -798,7 +886,11 @@ export class GoalTreeView extends ItemView {
     if (load !== this.taskStatesLoad) return
     const states = new Map<string, TaskState>()
     for (const task of tasks) {
-      states.set(task.path, running.has(task.path) ? 'in-progress' : executed.has(task.path) ? 'done' : 'todo')
+      states.set(
+        task.path,
+        this.statusSetByHand(task.path) ??
+          (running.has(task.path) ? 'in-progress' : executed.has(task.path) ? 'done' : 'todo'),
+      )
     }
     const previous = this.taskStates
     const same =

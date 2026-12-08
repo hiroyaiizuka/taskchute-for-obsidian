@@ -1,6 +1,8 @@
 import { Modal, Notice, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
+import { applyIcon } from '@/ui/icons'
+import { closeOpenLinkPanel, createLinkRow } from '@/ui/task/AiTaskLinkRows'
 import type { GoalNote } from '../GoalRepository'
 import type { GoalStatus } from '../GoalConfig'
 
@@ -11,8 +13,10 @@ export interface GoalFormValue {
   due: string | null
   /** The status to keep ('edit' mode keeps what the goal had); 'todo' otherwise. */
   status: GoalStatus
-  /** 'edit' mode: the projects ticked to sit under this goal. */
+  /** 'edit' mode: the projects chosen to sit under this goal. */
   projectPaths?: string[]
+  /** 'edit' mode: new projects to make and link to this goal, by name. */
+  newProjectNames?: string[]
 }
 
 /** A project the "Edit" dialog can link to the goal. */
@@ -45,8 +49,8 @@ export interface GoalFormModalOptions {
   /** Rejects to keep the dialog open (the caller reports the error). */
   onSubmit: (value: GoalFormValue) => Promise<void>
   /**
-   * 'create' mode, for Pro: makes the button row "Just create" and "Create
-   * with AI", the latter calling this instead of onSubmit.
+   * 'create' mode, for Pro: "Create with AI" on the left of Cancel and
+   * Create, calling this instead of onSubmit.
    */
   onSubmitWithAi?: (value: GoalFormValue) => Promise<void>
 }
@@ -56,7 +60,13 @@ export class GoalFormModal extends Modal {
   private nameInput: HTMLInputElement | null = null
   private parentSelect: HTMLSelectElement | null = null
   private dueInput: HTMLInputElement | null = null
-  private readonly projectChecks = new Map<string, HTMLInputElement>()
+  /** 'edit' mode: the chosen projects (path → name) and the new ones to make (names). */
+  private readonly chosenProjects = new Map<string, string>()
+  private readonly newProjects = new Set<string>()
+  /** A chosen project's goal now, when it is another one: it moves here on save. */
+  private readonly projectNotes = new Map<string, string>()
+  private projectChipsEl: HTMLElement | null = null
+  private projectLinksEl: HTMLElement | null = null
   private saving = false
 
   constructor(private readonly options: GoalFormModalOptions) {
@@ -120,32 +130,29 @@ export class GoalFormModal extends Modal {
 
     if (mode === 'edit' && this.options.projects) this.renderProjects(form, this.options.projects)
 
+    // Pro: "Create with AI" on the left, apart from Cancel and Create (the project dialog's shape).
     const withAi = mode === 'create' ? this.options.onSubmitWithAi : undefined
     createModalFooter(this.contentEl, [
-      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
-      {
-        text: withAi
-          ? t('goals.create.submitPlain', 'Just create')
-          : mode === 'create'
-            ? t('goals.create.submit', 'Create')
-            : t('goals.parent.submit', 'Save'),
-        role: 'primary',
-        onClick: () => {
-          void this.submit()
-        },
-      },
       ...(withAi
         ? [
             {
               text: t('goals.create.submitWithAi', 'Create with AI'),
-              role: 'primary' as const,
-              cls: ['mod-cta', 'goal-form-create-ai'],
+              role: 'secondary' as const,
+              cls: ['goal-form-create-ai'],
               onClick: () => {
                 void this.submit(withAi)
               },
             },
           ]
         : []),
+      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
+      {
+        text: mode === 'create' ? t('goals.create.submit', 'Create') : t('goals.parent.submit', 'Save'),
+        role: 'primary',
+        onClick: () => {
+          void this.submit()
+        },
+      },
     ])
   }
 
@@ -153,36 +160,107 @@ export class GoalFormModal extends Modal {
     this.nameInput = null
     this.parentSelect = null
     this.dueInput = null
-    this.projectChecks.clear()
+    this.chosenProjects.clear()
+    this.newProjects.clear()
+    this.projectChipsEl = null
+    this.projectLinksEl = null
     this.contentEl.empty()
   }
 
   /**
-   * "Projects": tick the ones that sit under this goal. A project has one
-   * goal, so ticking one linked to another goal moves it here (said beside it).
+   * "Projects": laid out like the project dialog's tasks. The chosen ones
+   * are a list, one a line, each with ×, and under it the same name search
+   * as the add-task dialog's goal and recipe rows, as many as wanted. A project has one goal, so choosing one under another goal moves
+   * it here (its goal shows before its name). A name that matches none can
+   * be made as a new project, linked to this goal on save.
    */
   private renderProjects(form: HTMLElement, projects: readonly GoalFormProject[]): void {
     const group = form.createDiv({ cls: 'form-group goal-form-projects' })
     group.createEl('label', { cls: 'form-label', text: t('goals.edit.projectsLabel', 'Projects') })
-    if (projects.length === 0) {
-      group.createDiv({ cls: 'goal-form-projects__empty', text: t('goals.edit.noProjects', 'No projects yet.') })
+    const byPath = new Map(projects.map((project) => [project.path, project]))
+    for (const path of this.options.initialProjectPaths ?? []) {
+      const project = byPath.get(path)
+      if (project) this.chosenProjects.set(path, project.name)
+    }
+    this.projectChipsEl = group.createDiv({ cls: 'goal-form-projects__list' })
+    this.projectLinksEl = group.createDiv({ cls: 'ai-task-links goal-form-projects__search' })
+    const row = createLinkRow(this.projectLinksEl, {
+      app: this.app,
+      kind: 'goal-project',
+      icon: '📁',
+      label: t('goals.edit.projectSearchLabel', 'Project'),
+      unsetText: t('taskChuteView.addTask.links.unset', 'Not set'),
+      clearLabel: t('taskChuteView.addTask.links.clear', 'Remove'),
+      searchPlaceholder: t('goals.edit.projectSearch', 'Find a project by name'),
+      emptyText: t('goals.edit.noProjects', 'No projects yet.'),
+      noMatchText: t('taskChuteView.addTask.links.noMatch', 'Nothing by that name'),
+      candidates: () =>
+        projects
+          .filter((project) => !this.chosenProjects.has(project.path))
+          .map((project) => ({
+            id: project.path,
+            name: project.name,
+            ...(project.otherGoalName ? { context: project.otherGoalName } : {}),
+          })),
+      onChange: (picked) => {
+        if (!picked) return
+        row.set(null)
+        this.chosenProjects.set(picked.id, picked.name)
+        if (picked.context) this.projectNotes.set(picked.id, picked.context)
+        this.renderProjectChips()
+      },
+      create: {
+        text: (typed) => t('goals.edit.createProject', '+ Create “{name}” as a new project', { name: typed }),
+        onCreate: (name) => {
+          this.newProjects.add(name)
+          this.renderProjectChips()
+        },
+        // Every project, the chosen ones too, and the ones already to be made.
+        exists: (typed) => this.newProjects.has(typed) || projects.some((project) => project.name === typed),
+      },
+    })
+    this.renderProjectChips()
+  }
+
+  /** The chosen projects, one a line, as the project dialog lists its tasks. */
+  private renderProjectChips(): void {
+    const el = this.projectChipsEl
+    if (!el) return
+    el.empty()
+    if (this.chosenProjects.size === 0 && this.newProjects.size === 0) {
+      el.createDiv({ cls: 'goal-form-projects__empty', text: t('goals.edit.noProjects', 'No projects yet.') })
       return
     }
-    const list = group.createDiv({ cls: 'goal-form-projects__list' })
-    const linked = new Set(this.options.initialProjectPaths ?? [])
-    for (const project of projects) {
-      const row = list.createEl('label', { cls: 'goal-form-projects__item' })
-      const check = row.createEl('input', { type: 'checkbox' })
-      check.checked = linked.has(project.path)
-      row.createSpan({ text: project.name })
-      if (project.otherGoalName) {
-        row.createSpan({
-          cls: 'goal-form-projects__other',
-          text: t('goals.edit.projectMoves', 'now under "{goal}"; ticking moves it here', { goal: project.otherGoalName }),
-        })
-      }
-      this.projectChecks.set(project.path, check)
+    const item = (name: string, note: string | null, remove: () => void) => {
+      const row = el.createDiv({ cls: 'goal-form-projects__item' })
+      row.createSpan({ cls: 'goal-form-projects__name', text: name })
+      if (note) row.createSpan({ cls: 'goal-form-projects__note', text: note })
+      const button = row.createEl('button', {
+        cls: 'clickable-icon goal-form-projects__remove',
+        attr: { type: 'button' },
+      })
+      const label = t('goals.edit.removeProject', 'Remove "{name}"', { name })
+      applyIcon(button, 'x')
+      button.setAttr('aria-label', label)
+      button.setAttr('title', label)
+      button.addEventListener('click', (event) => {
+        event.preventDefault()
+        remove()
+        this.renderProjectChips()
+      })
     }
+    for (const [path, name] of this.chosenProjects) {
+      item(name, this.projectNotes.get(path) ?? null, () => this.chosenProjects.delete(path))
+    }
+    for (const name of this.newProjects) {
+      item(name, t('goals.edit.newProject', 'New'), () => this.newProjects.delete(name))
+    }
+  }
+
+  /** Escape with the project dropdown open closes only the dropdown. */
+  close(): void {
+    if (this.projectLinksEl && closeOpenLinkPanel(this.projectLinksEl)) return
+    super.close()
   }
 
   private async submit(handler: (value: GoalFormValue) => Promise<void> = this.options.onSubmit): Promise<void> {
@@ -201,9 +279,8 @@ export class GoalFormModal extends Modal {
         parentPath: this.parentSelect?.value ?? '',
         due: /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : null,
         status: this.options.initialStatus ?? 'todo',
-        projectPaths: this.options.projects
-          ? [...this.projectChecks].filter(([, check]) => check.checked).map(([path]) => path)
-          : undefined,
+        projectPaths: this.options.projects ? [...this.chosenProjects.keys()] : undefined,
+        newProjectNames: this.options.projects ? [...this.newProjects] : undefined,
       })
       this.close()
     } catch {

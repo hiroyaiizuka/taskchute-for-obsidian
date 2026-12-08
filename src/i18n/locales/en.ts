@@ -168,6 +168,8 @@ export const en = {
       heading: "Goals",
       enable: "Enable goal feature",
       enableDesc: "One note per goal, nested by parent goal. Turning it off hides goals everywhere; the links written in your notes stay.",
+      titlePrefixName: "File name prefix",
+      titlePrefixDesc: "Applied to goal titles when creating new notes.",
       folderName: "Goal files location",
       folderDesc: "Folder where goal notes are saved. Every note in it is a goal.",
     },
@@ -857,6 +859,7 @@ export const en = {
     },
     newProject: "＋ new project",
     loadMore: "Load more",
+    cardMenu: "More",
     status: {
       todo: "To do",
       inProgress: "In progress",
@@ -874,7 +877,6 @@ export const en = {
     titleLabel: "Project title",
     titlePlaceholder: "E.g., launch marketing site",
     create: "Create",
-    createPlain: "Just create",
     createWithAi: "Create with AI",
     validation: {
       title: "Enter a project title",
@@ -1289,12 +1291,20 @@ export const en = {
       namePlaceholder: "Example: launch the course",
       dueLabel: "Due date (optional)",
       submit: "Create",
-      submitPlain: "Just create",
       submitWithAi: "Create with AI",
       nameRequired: "Enter a goal name.",
     },
     trashPermanent: "The note is deleted permanently and cannot be restored, as set in Obsidian's files and links settings.",
     // A task's ⋯ and right-click "Delete".
+    taskEdit: {
+      title: 'Edit "{name}"',
+      dateLabel: "Day",
+      today: "☀ Today",
+      noDate: "No date",
+      pickDate: "Pick a date",
+      statusLabel: "State",
+      failed: "Could not save the task.",
+    },
     deleteTask: {
       trash: "The task note goes to the trash (you can restore it from there).",
       history: "Its past execution records stay.",
@@ -1321,7 +1331,11 @@ export const en = {
     edit: {
       projectsLabel: "Projects",
       noProjects: "No projects yet.",
-      projectMoves: 'now under "{goal}"; ticking moves it here',
+      projectSearchLabel: "Project",
+      projectSearch: "Find a project by name",
+      createProject: "+ Create “{name}” as a new project",
+      newProject: "New",
+      removeProject: "Remove \"{name}\"",
       title: 'Edit "{name}"',
       statusLabel: "Status",
       menu: "Edit goal",
@@ -1349,6 +1363,7 @@ export const en = {
   },
   // LEV-419: a project's standing instructions for its AI tasks.
   projectInstructions: {
+    brainstorm: "Brainstorm with AI",
     noteSuffix: " AI instructions",
     heading: "AI instructions",
     placeholder: "Example: reply in plain words and ask before deleting files.",
@@ -1368,16 +1383,15 @@ export const en = {
     searchTask: "Find a task by name",
     noOtherTasks: "No other tasks",
     taskUndoAdd: "Undo",
+    createTask: "+ Create “{name}” as a new task",
+    newTask: "New",
     taskRenameTaken: 'A note named "{name}" already exists.',
     taskRenameEmpty: "That name cannot be used for a task note.",
     tasksFailed: "Saved the project, but could not change all of its tasks.",
-    editMenuWithGoal: "Edit goal and AI instructions",
-    editMenu: "Edit AI instructions",
     editCommand: "Edit project AI instructions",
     migrated: "Moved the AI instructions of {count} project(s) into their AI rooms (AGENTS.md).",
     migrateFailed: "Could not move the AI instructions of {names} into an AI room. The old instructions notes still work; saving the instructions from the project's edit dialog moves them.",
-    cardHas: "AI instructions set. Click to edit",
-    cardNone: "Add AI instructions",
+    cardHasMark: "Has AI instructions",
   },
   // LEV-432: the "upgrade to Pro" prompt at AI entry points.
   proUpgrade: {

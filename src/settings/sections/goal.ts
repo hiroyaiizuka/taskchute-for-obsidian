@@ -1,11 +1,13 @@
 import { t } from "@/i18n"
-import { toggle, validateExistingVaultPath, vaultPath } from "../controlHandlers"
+import { text, toggle, validateExistingVaultPath, vaultPath } from "../controlHandlers"
+import { DEFAULT_SETTINGS } from "../defaults"
+import { setGoalTitlePrefix } from "@/features/goal/GoalConfig"
 import { notifyGoalFeatureSettingsChanged } from "../services/viewNotifications"
 import type { SectionContext, SectionModule } from "../types"
 
 /**
- * Goals (LEV-420), right below Projects. Off by default; the folder row is
- * shown only while the feature is on. Turning it off hides every goal entry
+ * Goals (LEV-420), right below Projects. Off by default; the prefix and
+ * folder rows are shown only while the feature is on. Turning it off hides every goal entry
  * point but never touches what the notes say.
  */
 export const goalSection: SectionModule = {
@@ -24,6 +26,16 @@ export const goalSection: SectionModule = {
             type: "toggle",
             key: "goalFeatureEnabled",
             defaultValue: false,
+          },
+        },
+        {
+          name: t("settings.goals.titlePrefixName", "File name prefix"),
+          desc: t("settings.goals.titlePrefixDesc", "Applied to goal titles when creating new notes."),
+          visible: () => ctx.plugin.settings.goalFeatureEnabled === true,
+          control: {
+            type: "text",
+            key: "goalTitlePrefix",
+            defaultValue: DEFAULT_SETTINGS.goalTitlePrefix,
           },
         },
         {
@@ -56,6 +68,15 @@ export const goalSection: SectionModule = {
         }
         notifyGoalFeatureSettingsChanged(ctx.app)
       },
+    }),
+    goalTitlePrefix: text({
+      read: (settings) => settings.goalTitlePrefix ?? DEFAULT_SETTINGS.goalTitlePrefix,
+      write: (settings, value) => {
+        settings.goalTitlePrefix = value
+        setGoalTitlePrefix(value)
+      },
+      // Names are shown without the prefix; redraw what shows goals.
+      after: (_value, ctx) => notifyGoalFeatureSettingsChanged(ctx.app),
     }),
     goalsFolder: vaultPath({
       read: (settings) => settings.goalsFolder,

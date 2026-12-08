@@ -35,6 +35,19 @@ export interface LinkRowOptions {
   noMatchText: string
   candidates: () => readonly LinkCandidate[] | Promise<readonly LinkCandidate[]>
   onChange: (picked: LinkCandidate | null) => void
+  /**
+   * Offers "+ Create “typed”" at the end of the list while the typed text is
+   * no candidate's name; picking it calls this and empties the box.
+   */
+  create?: {
+    text: (typed: string) => string
+    onCreate: (name: string) => void
+    /**
+     * Whether a note by that name is there already, picked or not: the list
+     * leaves out the picked ones, so it alone would offer to make them again.
+     */
+    exists?: (typed: string) => boolean
+  }
 }
 
 export interface LinkRow {
@@ -92,8 +105,13 @@ export function filterLinkCandidates(all: readonly LinkCandidate[], query: strin
 interface EmptyLine {
   empty: string
 }
-type Suggestion = LinkCandidate | EmptyLine
+/** The "+ Create “typed”" line. */
+interface CreateLine {
+  create: string
+}
+type Suggestion = LinkCandidate | EmptyLine | CreateLine
 const isEmptyLine = (value: Suggestion): value is EmptyLine => 'empty' in value
+const isCreateLine = (value: Suggestion): value is CreateLine => 'create' in value
 
 class LinkSuggest extends AbstractInputSuggest<Suggestion> {
   isOpen = false
@@ -105,19 +123,26 @@ class LinkSuggest extends AbstractInputSuggest<Suggestion> {
     private readonly anchor: HTMLElement,
     private readonly options: LinkRowOptions,
     private readonly onPick: (picked: LinkCandidate) => void,
+    private readonly onCreate: (name: string) => void,
   ) {
     super(app, input)
   }
 
   protected async getSuggestions(query: string): Promise<Suggestion[]> {
     const all = await Promise.resolve(this.options.candidates())
-    if (all.length === 0) {
-      this.alignSoon()
-      return [{ empty: this.options.emptyText }]
-    }
-    const shown = filterLinkCandidates(all, query)
+    const typed = query.trim()
+    const create: CreateLine[] =
+      this.options.create &&
+      typed &&
+      !all.some((candidate) => candidate.name === typed) &&
+      !this.options.create.exists?.(typed)
+        ? [{ create: typed }]
+        : []
     this.alignSoon()
-    return shown.length > 0 ? shown : [{ empty: this.options.noMatchText }]
+    if (all.length === 0) return create.length > 0 ? create : [{ empty: this.options.emptyText }]
+    const shown = filterLinkCandidates(all, query)
+    if (shown.length === 0 && create.length === 0) return [{ empty: this.options.noMatchText }]
+    return [...shown, ...create]
   }
 
   renderSuggestion(value: Suggestion, el: HTMLElement): void {
@@ -127,6 +152,11 @@ class LinkSuggest extends AbstractInputSuggest<Suggestion> {
       el.setText(value.empty)
       return
     }
+    if (isCreateLine(value)) {
+      el.addClass('is-create')
+      el.setText(this.options.create?.text(value.create) ?? value.create)
+      return
+    }
     el.setAttr('data-id', value.id)
     if (value.context) el.createDiv({ cls: 'ai-task-link-suggest__context', text: `${value.context} ›` })
     el.createDiv({ cls: 'ai-task-link-suggest__name', text: `${this.options.icon} ${value.name}` })
@@ -134,6 +164,11 @@ class LinkSuggest extends AbstractInputSuggest<Suggestion> {
 
   selectSuggestion(value: Suggestion, _evt: MouseEvent | KeyboardEvent): void {
     if (isEmptyLine(value)) return
+    if (isCreateLine(value)) {
+      this.onCreate(value.create)
+      this.close()
+      return
+    }
     this.onPick(value)
     this.close()
   }
@@ -207,7 +242,18 @@ export function createLinkRow(parent: HTMLElement, options: LinkRowOptions): Lin
     options.onChange(picked)
   }
 
-  const suggest = new LinkSuggest(options.app, input, row, options, (picked) => pick(picked))
+  const suggest = new LinkSuggest(
+    options.app,
+    input,
+    row,
+    options,
+    (picked) => pick(picked),
+    (name) => {
+      input.value = ''
+      syncClear()
+      options.create?.onCreate(name)
+    },
+  )
   const closeIfOpen = () => {
     if (!suggest.isOpen) return false
     suggest.close()

@@ -2,11 +2,13 @@ import { FileSystemAdapter, Notice, Platform, type App, type TFile } from 'obsid
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
 import { isAiTaskFeatureAvailable } from '@/features/ai-task/availability'
+import type { AiTaskHost } from '@/features/ai-task/types'
 import { ProUpgradeModal, proUpgradeTitle } from '@/features/license/ui/ProUpgradeModal'
 import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
 import { revealView } from '@/utils/showLeaf'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
-import { getGoalFolderPath } from './GoalConfig'
+import { getGoalFolderPath, goalName } from './GoalConfig'
+import { defaultAiLaunch } from './defaultAiLaunch'
 import { projectName } from '@/features/project/projectName'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS, collectGoalChain, extractSection } from './GoalPath'
 import { GoalRepository } from './GoalRepository'
@@ -31,8 +33,8 @@ import { receiveProposal } from './proposal/receiveProposal'
  * says OK in the terminal, and the plugin writes it at once: new tasks and
  * child goals appear in the goal tree, and a note whose text was written (the
  * goal or project note, its AGENTS.md) opens in a tab beside it. The session
- * runs in manual mode (GOAL_SESSION_ARGS), so even the proposal file waits
- * for the person's OK.
+ * starts the way a new AI task does (defaultAiLaunch): the default AI from
+ * the settings, in the default execution mode.
  */
 
 type GoalSessionPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
@@ -42,7 +44,7 @@ type GoalSessionPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifes
 
 interface SessionStarter {
   startAgentSession(options: {
-    host: 'claude'
+    host: AiTaskHost
     cwd: string
     name: string
     prompt: string
@@ -78,14 +80,6 @@ export function offerProForGoalSession(plugin: GoalSessionPlugin): boolean {
   }).open()
   return true
 }
-
-/**
- * Manual mode: every write the AI wants to make waits for the person's OK.
- * This is what keeps a session from writing or deleting on its own; the
- * prompt's "do not delete" is only a request. Keep it fixed here, apart from
- * the execution mode an AI task is set to.
- */
-export const GOAL_SESSION_ARGS: readonly string[] = ['--permission-mode', 'manual']
 
 /**
  * What a goal session is for: "advance" moves the goal one step forward with
@@ -181,7 +175,7 @@ export async function goalPathBlockFor(
     for (const note of chain) {
       const content = await app.vault.cachedRead(note)
       entries.push({
-        name: note.basename,
+        name: goalName(note.basename),
         purpose: extractSection(content, PURPOSE_HEADINGS),
         successLine: extractSection(content, SUCCESS_LINE_HEADINGS),
         notePath: absolute(base, note.path),
@@ -217,11 +211,11 @@ export async function startGoalSession(
     }
     return mode === 'advance'
       ? {
-          name: t('goals.advance.sessionName', 'Advance goal - {name}', { name: goal.basename }),
+          name: t('goals.advance.sessionName', 'Advance goal - {name}', { name: goalName(goal.basename) }),
           prompt: advancePrompt(input),
         }
       : {
-          name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goal.basename }),
+          name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goalName(goal.basename) }),
           prompt: brainstormPrompt(input),
         }
   })
@@ -472,7 +466,7 @@ export async function startGoalCreateSession(
   const app = plugin.app
   const base = vaultBasePath(app)
   return startProposalSession(plugin, manager, goal, 'goal', async (proposalPath) => ({
-    name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goal.basename }),
+    name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goalName(goal.basename) }),
     prompt: goalCreatePrompt({
       goalName: goal.basename,
       goalNotePath: absolute(base, goal.path),
@@ -567,13 +561,14 @@ async function runInGoalTree(
   // The goal tree first, so the session opens where the person is looking.
   const leaf = await revealView(app.workspace, VIEW_TYPE_GOAL_TREE)
 
+  const launch = defaultAiLaunch(plugin.settings)
   try {
     const record = await manager.startAgentSession({
-      host: 'claude',
+      host: launch.host,
+      extraArgs: launch.args,
       cwd: base ?? '',
       name,
       prompt,
-      extraArgs: GOAL_SESSION_ARGS,
     })
     ;(leaf.view as unknown as Partial<GoalSessionHost>).showAgentRun?.(record.id)
     return record.id

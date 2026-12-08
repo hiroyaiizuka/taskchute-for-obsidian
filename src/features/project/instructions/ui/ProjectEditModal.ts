@@ -26,10 +26,12 @@ export interface ProjectEditModalOptions {
   /** Rejects to keep the dialog open (the error is reported by the caller). */
   onSubmit: (value: ProjectEditValue) => Promise<void>
   /**
-   * 'create' mode, for Pro: makes the button row "Just create" and "Create
-   * with AI", the latter calling this instead of onSubmit.
+   * For Pro: the button on the left, "Create with AI" ('create') or
+   * "Brainstorm with AI" ('edit'), calling this instead of onSubmit.
    */
   onSubmitWithAi?: (value: ProjectEditValue) => Promise<void>
+  /** Why that button can't be used here (shown greyed out, with this as its tooltip), or null. */
+  withAiUnavailableReason?: string | null
 }
 
 export interface ProjectEditTask {
@@ -50,6 +52,8 @@ export interface ProjectEditValue {
   removedTaskPaths: string[]
   /** Tasks from outside to link to the project. */
   addedTaskPaths: string[]
+  /** New tasks to make and link to the project, by name ("+ Create “…” as a new task"). */
+  newTaskNames: string[]
 }
 
 /**
@@ -59,6 +63,13 @@ export interface ProjectEditValue {
  * project's instructions note and handed to its AI tasks at the start of
  * every run.
  */
+/** A task row added in this dialog: its row, its name field, and the name it came with. */
+interface AddedTaskRow {
+  item: HTMLElement
+  input: HTMLInputElement
+  name: string
+}
+
 export class ProjectEditModal extends Modal {
   private titleInput: HTMLInputElement | null = null
   private instructionsInput: HTMLTextAreaElement | null = null
@@ -69,8 +80,10 @@ export class ProjectEditModal extends Modal {
   >()
   /** The tasks whose own "Remove" is on. */
   private readonly removedTasks = new Set<string>()
-  /** Tasks picked from outside the project, in the order they were added. */
-  private readonly addedTasks = new Map<string, HTMLElement>()
+  /** Tasks picked from outside the project, in the order they were added, with their row's name field. */
+  private readonly addedTasks = new Map<string, AddedTaskRow>()
+  /** New tasks, by the name they were made with; the field holds the name they will get. */
+  private readonly newTasks = new Map<string, AddedTaskRow>()
   private addTaskLinksEl: HTMLElement | null = null
   private goalRow: LinkRow | null = null
   private goalLinksEl: HTMLElement | null = null
@@ -149,32 +162,37 @@ export class ProjectEditModal extends Modal {
     if (mode === 'edit' && this.options.instructions !== undefined) this.renderInstructions(form)
     if (mode === 'edit' && this.options.tasks) this.renderTasks(form, this.options.tasks)
 
-    const withAi = mode === 'create' ? this.options.onSubmitWithAi : undefined
+    // Pro: "Create with AI" / "Brainstorm with AI" on the left, apart from Cancel and Create / Save.
+    const withAi = this.options.onSubmitWithAi
+    const aiUnavailable = this.options.withAiUnavailableReason ?? null
     createModalFooter(this.contentEl, [
-      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
-      {
-        text: withAi
-          ? t('projectCreate.createPlain', 'Just create')
-          : mode === 'create'
-            ? t('projectCreate.create', 'Create')
-            : t('projectInstructions.save', 'Save'),
-        role: 'primary',
-        onClick: () => {
-          void this.submit()
-        },
-      },
       ...(withAi
         ? [
             {
-              text: t('projectCreate.createWithAi', 'Create with AI'),
-              role: 'primary' as const,
-              cls: ['mod-cta', 'project-edit-create-ai'],
+              text:
+                mode === 'create'
+                  ? t('projectCreate.createWithAi', 'Create with AI')
+                  : t('projectInstructions.brainstorm', 'Brainstorm with AI'),
+              role: 'secondary' as const,
+              cls: ['project-edit-ai'],
+              attr: aiUnavailable ? { title: aiUnavailable } : undefined,
+              ref: (button: HTMLButtonElement) => {
+                button.disabled = aiUnavailable !== null
+              },
               onClick: () => {
                 void this.submit(withAi)
               },
             },
           ]
         : []),
+      { text: t('common.cancel', 'Cancel'), role: 'cancel', onClick: () => this.close() },
+      {
+        text: mode === 'create' ? t('projectCreate.create', 'Create') : t('projectInstructions.save', 'Save'),
+        role: 'primary',
+        onClick: () => {
+          void this.submit()
+        },
+      },
     ])
   }
 
@@ -260,22 +278,56 @@ export class ProjectEditModal extends Modal {
         row.set(null)
         if (this.addedTasks.has(picked.id)) return
         empty?.remove()
-        const item = list.createDiv({ cls: 'project-edit-tasks__item is-added' })
-        item.createSpan({ cls: 'project-edit-tasks__added-name', text: picked.name })
-        if (picked.context) item.createSpan({ cls: 'project-edit-tasks__added-from', text: picked.context })
-        const undo = item.createEl('button', {
-          cls: 'clickable-icon project-edit-tasks__remove',
-          attr: { type: 'button' },
-        })
-        setIconButton(undo, 'x', t('projectInstructions.taskUndoAdd', 'Undo'))
-        undo.addEventListener('click', (event) => {
-          event.preventDefault()
-          this.addedTasks.delete(picked.id)
-          item.remove()
-        })
-        this.addedTasks.set(picked.id, item)
+        const item = this.addedItem(list, picked.name, picked.context ?? null, () => this.addedTasks.delete(picked.id))
+        this.addedTasks.set(picked.id, { ...item, name: picked.name })
+      },
+      // Not found: made on save, for today like the goal tree's "+", and linked to the project.
+      create: {
+        text: (typed) => t('projectInstructions.createTask', '+ Create “{name}” as a new task', { name: typed }),
+        onCreate: (name) => {
+          if (this.newTasks.has(name)) return
+          empty?.remove()
+          const item = this.addedItem(list, name, t('projectInstructions.newTask', 'New'), () => this.newTasks.delete(name))
+          this.newTasks.set(name, { ...item, name })
+        },
+        // Every task: in the project already, picked to add, or still to pick.
+        exists: (typed) =>
+          this.newTasks.has(typed) ||
+          candidates.some((task) => task.name === typed) ||
+          hasTaskNamed(this.options.tasks ?? [], typed),
       },
     })
+  }
+
+  /**
+   * A row in the list for a task that joins on save, with "Undo": its name
+   * is a field like the project's own tasks, so it can be changed too.
+   */
+  private addedItem(
+    list: HTMLElement,
+    name: string,
+    note: string | null,
+    onUndo: () => void,
+  ): { item: HTMLElement; input: HTMLInputElement } {
+    const item = list.createDiv({ cls: 'project-edit-tasks__item is-added' })
+    const input = item.createEl('input', {
+      cls: 'form-input project-edit-tasks__name',
+      type: 'text',
+      attr: { 'aria-label': t('projectInstructions.taskNameLabel', 'Name of "{name}"', { name }) },
+    })
+    input.value = name
+    if (note) item.createSpan({ cls: 'project-edit-tasks__added-from', text: note })
+    const undo = item.createEl('button', {
+      cls: 'clickable-icon project-edit-tasks__remove',
+      attr: { type: 'button' },
+    })
+    setIconButton(undo, 'x', t('projectInstructions.taskUndoAdd', 'Undo'))
+    undo.addEventListener('click', (event) => {
+      event.preventDefault()
+      onUndo()
+      item.remove()
+    })
+    return { item, input }
   }
 
   private removedWithParent(path: string): boolean {
@@ -314,6 +366,7 @@ export class ProjectEditModal extends Modal {
     this.taskRows.clear()
     this.removedTasks.clear()
     this.addedTasks.clear()
+    this.newTasks.clear()
     this.addTaskLinksEl = null
     this.goalRow = null
     this.goalLinksEl = null
@@ -334,10 +387,14 @@ export class ProjectEditModal extends Modal {
         (path) => this.removedTasks.has(path) || this.removedWithParent(path),
       )
       const renamedTasks: ProjectEditValue['renamedTasks'] = []
-      for (const [path, { input, name }] of this.taskRows) {
+      for (const [path, { input, name }] of [...this.taskRows, ...this.addedTasks]) {
         const next = input.value.trim()
         if (next !== name && !removed.includes(path)) renamedTasks.push({ path, name: next })
       }
+      // A new task is made under the name its field has now (left empty, it is not made).
+      const newTaskNames = [
+        ...new Set([...this.newTasks.values()].map(({ input }) => input.value.trim()).filter(Boolean)),
+      ]
       await handler({
         title,
         instructions: this.instructionsInput ? this.instructionsInput.value : null,
@@ -345,6 +402,7 @@ export class ProjectEditModal extends Modal {
         renamedTasks,
         removedTaskPaths: removed,
         addedTaskPaths: [...this.addedTasks.keys()],
+        newTaskNames,
       })
       this.close()
     } catch {
@@ -376,4 +434,9 @@ function setIconButton(button: HTMLElement, icon: string, label: string): void {
   applyIcon(button, icon)
   button.setAttr('aria-label', label)
   button.setAttr('title', label)
+}
+
+/** Whether a task in the list, or a subtask under one, has this name. */
+function hasTaskNamed(tasks: readonly ProjectEditTask[], name: string): boolean {
+  return tasks.some((task) => task.name === name || hasTaskNamed(task.subtasks, name))
 }

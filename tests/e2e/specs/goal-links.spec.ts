@@ -85,7 +85,8 @@ test("a project's goal is inherited by its tasks, and a task can pick its own", 
   await view.locator(".drawer-toggle").click()
   await view.locator('.navigation-nav-item[data-section="projects"]').click()
   const card = page.locator(".project-board-card", { hasText: "Course site" })
-  await card.locator(".project-board-card__instructions").click()
+  await card.locator(".project-board-card__menu").click()
+  await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   const dialog = page.locator(".modal.project-edit-modal")
   // The goal field: the same row as the add-task dialog's goal (2026-12-03).
   const goalInput = dialog.locator(".ai-task-link-row--goal .ai-task-link-row__input")
@@ -339,8 +340,8 @@ test("the goal picker creates a goal from the typed name and links it, even with
   await expect(create).toHaveText('+ Create the goal "Walk every day" and link it')
   await create.click()
 
-  await expect.poll(async () => (await frontmatterOf(page, ALONE))?.["goal"]).toBe("[[Walk every day]]")
-  await expect.poll(async () => (await frontmatterOf(page, `${GOALS}/Walk every day.md`))?.["status"]).toBe("todo")
+  await expect.poll(async () => (await frontmatterOf(page, ALONE))?.["goal"]).toBe("[[Goal - Walk every day]]")
+  await expect.poll(async () => (await frontmatterOf(page, `${GOALS}/Goal - Walk every day.md`))?.["status"]).toBe("todo")
   await expect(badge(page, ALONE)).toHaveAttribute("title", "Goal: Walk every day")
 
   // A name that is already a goal is chosen, not created again.

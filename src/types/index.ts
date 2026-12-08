@@ -30,6 +30,8 @@ export interface TaskChuteSettings {
   goalFeatureEnabled?: boolean
   /** Folder holding the goal notes; can be unset. */
   goalsFolder?: string | null
+  /** Put in front of a new goal note's name (" Goal - " by default); shown without it. */
+  goalTitlePrefix?: string
   /** LEV-458: which spelling (Task / Tasks, …) this vault uses, once decided. */
   folderNames?: FolderNameChoices
 

@@ -8,6 +8,7 @@
 import type { SettingDefinitionItem, SettingDefinitionRender } from 'obsidian'
 import { Notice, Platform, Setting, mockApp } from 'obsidian'
 import { DEFAULT_SETTINGS } from '@/settings'
+import { VIEW_TYPE_TASKCHUTE } from '@/types'
 import { TaskChuteSettingTab } from '@/settings/SettingsTab'
 import { createAiTaskManager } from '@/features/ai-task'
 import { createFakeLicenseManager } from '../license/fakeLicenseManager'
@@ -243,7 +244,7 @@ describe('TaskChute AI task settings section', () => {
       createAiTaskManagerMock.mockReturnValue(manager)
       const { tab, plugin } = createTab()
       const view = { onAiTaskSettingsChanged: jest.fn() }
-      mockApp.workspace.getLeavesOfType.mockReturnValue([{ view }])
+      mockApp.workspace.getLeavesOfType.mockImplementation((type: string) => (type === VIEW_TYPE_TASKCHUTE ? [{ view }] : []))
 
       await tab.setControlValue('aiTaskEnabled', true)
 
@@ -260,7 +261,7 @@ describe('TaskChute AI task settings section', () => {
       plugin.settings.aiTaskEnabled = true
       plugin.aiTaskManager = manager
       const view = { onAiTaskSettingsChanged: jest.fn() }
-      mockApp.workspace.getLeavesOfType.mockReturnValue([{ view }])
+      mockApp.workspace.getLeavesOfType.mockImplementation((type: string) => (type === VIEW_TYPE_TASKCHUTE ? [{ view }] : []))
 
       await tab.setControlValue('aiTaskEnabled', false)
 
