@@ -14,6 +14,19 @@ import {
   saveTaskChanges,
 } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { ProjectInstructionsStore } from '@/features/project/instructions/ProjectInstructionsStore'
+import type { ProjectEditValue } from '@/features/project/instructions/ui/ProjectEditModal'
+import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import { startProjectSession } from '@/features/goal/goalSession'
+
+jest.mock('@/features/goal/goalSession', () => ({
+  ...jest.requireActual('@/features/goal/goalSession'),
+  startProjectSession: jest.fn(async () => null),
+}))
+jest.mock('@/features/goal/createWithAi', () => ({
+  ...jest.requireActual('@/features/goal/createWithAi'),
+  offersCreateWithAi: jest.fn(() => true),
+  projectSessionUnavailableReason: jest.fn(() => null),
+}))
 
 const flush = async () => {
   for (let i = 0; i < 10; i += 1) await Promise.resolve()
@@ -391,6 +404,111 @@ describe('openProjectInstructionsEditor', () => {
     document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
     await flush()
     expect(save).toHaveBeenCalledWith(v.files.get('Projects/講座.md'), '指示')
+  })
+})
+
+describe('openProjectInstructionsEditor: saving the tasks', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+    jest.restoreAllMocks()
+    ;(startProjectSession as jest.Mock).mockClear()
+  })
+
+  /** Opens the dialog without drawing it, and hands back what it would call. */
+  async function open(notes: Record<string, Record<string, unknown>>) {
+    const v = vault(notes)
+    jest.spyOn(ProjectInstructionsStore.prototype, 'read').mockResolvedValue('')
+    jest.spyOn(ProjectInstructionsStore.prototype, 'save').mockResolvedValue(null)
+    jest.spyOn(ProjectInstructionsStore.prototype, 'findNote').mockReturnValue(null)
+    let options: { onSubmit: (value: ProjectEditValue) => Promise<void>; onSubmitWithAi?: (value: ProjectEditValue) => Promise<void> } | null = null
+    jest.spyOn(ProjectEditModal.prototype, 'openWithFocus').mockImplementation(function (this: unknown) {
+      options = (this as { options: NonNullable<typeof options> }).options
+    })
+    const plugin = {
+      app: v.app,
+      settings: {},
+      pathManager: { getTaskFolderPath: () => 'Tasks', getProjectFolderPath: () => 'Projects' },
+      licenseManager: { isActive: () => true },
+    }
+    await openProjectInstructionsEditor(plugin as never, v.files.get('Projects/講座.md')!, { projectName: '講座' })
+    return { v, options: options! }
+  }
+
+  const value = (changes: Partial<ProjectEditValue>): ProjectEditValue =>
+    ({
+      title: '講座',
+      instructions: null,
+      goalPath: undefined,
+      renamedTasks: [],
+      removedTaskPaths: [],
+      addedTaskPaths: [],
+      newTaskNames: [],
+      ...changes,
+    }) as ProjectEditValue
+
+  test('the brainstorm gets a renamed task under the name it was saved as', async () => {
+    const { options } = await open({ 'Projects/講座.md': {}, 'Tasks/Draft.md': { project: '[[講座]]' } })
+    await options.onSubmitWithAi!(value({ renamedTasks: [{ path: 'Tasks/Draft.md', name: 'Plan: phase 1' }] }))
+    await flush()
+    expect(startProjectSession).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ existingTasks: ['Plan phase 1'] }),
+    )
+  })
+
+  test('when one change fails, the brainstorm gets only the changes that went through', async () => {
+    const { v, options } = await open({
+      'Projects/講座.md': {},
+      'Tasks/台本.md': { project: '[[講座]]' },
+      'Tasks/告知.md': { project: '[[講座]]' },
+    })
+    const real = v.app.fileManager.processFrontMatter.getMockImplementation()!
+    v.app.fileManager.processFrontMatter.mockImplementation(async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
+      if (file.path === 'Tasks/告知.md') throw new Error('locked')
+      return real(file, edit)
+    })
+    await options.onSubmitWithAi!(value({ removedTaskPaths: ['Tasks/台本.md', 'Tasks/告知.md'] }))
+    await flush()
+    // 台本 left the project even though the cache may still list it; 告知 could not.
+    expect(startProjectSession).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ existingTasks: ['告知'] }),
+    )
+  })
+
+  test('new tasks are made after the renames, each linked on its own even when another fails', async () => {
+    const { v, options } = await open({ 'Projects/講座.md': {}, 'Tasks/Draft.md': { project: '[[講座]]' } })
+    const order: string[] = []
+    v.app.fileManager.renameFile.mockImplementation(async (file: TFile, target: string) => {
+      order.push(`rename ${target}`)
+      v.files.delete(file.path)
+      file.path = target
+      file.basename = target.split('/').pop()!.replace(/\.md$/, '')
+      v.files.set(target, file)
+    })
+    jest.spyOn(TaskCreationService.prototype, 'createTaskFile').mockImplementation(async (name: string) => {
+      order.push(`create ${name}`)
+      if (name === '壊れる') throw new Error('disk full')
+      const file = makeFile(`Tasks/${name}.md`)
+      v.files.set(file.path, file)
+      return file
+    })
+    await options.onSubmit(value({ renamedTasks: [{ path: 'Tasks/Draft.md', name: 'Plan' }], newTaskNames: ['壊れる', 'サムネイル'] }))
+    expect(order).toEqual(['rename Tasks/Plan.md', 'create 壊れる', 'create サムネイル'])
+    expect(v.fm('Tasks/サムネイル.md')).toEqual(expect.objectContaining({ project: '[[講座]]' }))
+  })
+})
+
+describe('saveTaskChanges: progress', () => {
+  test('records each change as it goes through, by the path the dialog showed', async () => {
+    const v = vault({ 'Projects/講座.md': {}, 'Tasks/台本.md': { project: '[[講座]]' }, 'Tasks/告知.md': {} })
+    const progress = { linked: new Set<string>(), removed: new Set<string>(), renamed: new Set<string>() }
+    const plans = planTaskRenames(v.app, [{ path: 'Tasks/台本.md', name: '台本を書く' }])
+    await saveTaskChanges(v.app, plans, [], { project: v.files.get('Projects/講座.md')!, addedPaths: ['Tasks/告知.md'] }, progress)
+    expect([...progress.linked]).toEqual(['Tasks/告知.md'])
+    expect([...progress.renamed]).toEqual(['Tasks/台本.md'])
   })
 })
 
