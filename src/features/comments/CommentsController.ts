@@ -13,6 +13,11 @@ const DAY = 'day'
 /** A task's panel on a narrow view shows this many, then a button for the rest. */
 const TASK_PREVIEW = 3
 
+export type RunningCommentChange =
+  | { type: 'add'; dateKey: string; comment: DayComment }
+  | { type: 'update'; dateKey: string; previous: DayComment; comment: DayComment }
+  | { type: 'delete'; dateKey: string; comment: DayComment }
+
 export interface CommentStore {
   getComments(options: { instanceId?: string; dateKey?: string }): DayComment[]
   addCommentTo(dateKey: string, input: { text: string; instanceId?: string }): Promise<DayComment | null>
@@ -51,6 +56,8 @@ export interface CommentsControllerHost {
   isDayCommentsEnabled: () => boolean
   /** The setting that lists a task's comments from while it ran under its row (LEV-412); off by default. */
   isRowCommentsEnabled: () => boolean
+  /** Notifies when a running task's comment is added, edited, or deleted (LEV-462). */
+  onRunningCommentChanged?: (change: RunningCommentChange) => Promise<void> | void
   registerCleanup: (cleanup: () => void) => void
 }
 
@@ -478,13 +485,14 @@ export class CommentsController {
 
   private async submit(key: string, text: string): Promise<void> {
     if (!text.trim() || this.sending.has(key)) return
+    const dateKey = this.host.getDateKey()
     // Clear the draft first: adding re-renders.
     const previous = this.drafts.get(key)
     this.drafts.delete(key)
     this.sending.add(key)
     let added: DayComment | null
     try {
-      added = await this.host.store.addCommentTo(this.host.getDateKey(), { text, instanceId: key })
+      added = await this.host.store.addCommentTo(dateKey, { text, instanceId: key })
     } finally {
       this.sending.delete(key)
     }
@@ -494,6 +502,7 @@ export class CommentsController {
     }
     this.panelToEnd = true
     this.focusAfterRender(this.composeKey(key))
+    this.notifyRunningCommentChanged({ type: 'add', dateKey, comment: added })
   }
 
   // --- phones: a tap target and a modal ----------------------------------------
@@ -611,8 +620,12 @@ export class CommentsController {
       void this.confirmDelete(comment)
       return
     }
-    this.host.store.updateComment(comment.id, text, this.host.getDateKey())
+    const dateKey = this.host.getDateKey()
+    const updated = this.host.store.updateComment(comment.id, text, dateKey)
     this.host.rerender()
+    if (updated && comment.instanceId) {
+      this.notifyRunningCommentChanged({ type: 'update', dateKey, previous: comment, comment: updated })
+    }
   }
 
   private cancelEdit(): void {
@@ -639,9 +652,13 @@ export class CommentsController {
       void this.confirmDelete(comment, redraw)
       return
     }
-    this.host.store.updateComment(comment.id, text, this.host.getDateKey())
+    const dateKey = this.host.getDateKey()
+    const updated = this.host.store.updateComment(comment.id, text, dateKey)
     this.host.rerender()
     redraw()
+    if (updated && comment.instanceId) {
+      this.notifyRunningCommentChanged({ type: 'update', dateKey, previous: comment, comment: updated })
+    }
   }
 
   /**
@@ -661,7 +678,25 @@ export class CommentsController {
     const removed = this.host.store.deleteComment(comment.id, dateKey)
     this.host.rerender()
     redraw?.()
+    if (removed && comment.instanceId) {
+      this.notifyRunningCommentChanged({ type: 'delete', dateKey, comment })
+    }
     return removed !== null
+  }
+
+  private notifyRunningCommentChanged(change: RunningCommentChange): void {
+    const handler = this.host.onRunningCommentChanged
+    if (!handler) return
+    try {
+      const result = handler(change)
+      if (result && typeof result.catch === 'function') {
+        void result.catch((error) => {
+          console.warn('[CommentsController] Failed to sync running comment', error)
+        })
+      }
+    } catch (error) {
+      console.warn('[CommentsController] Failed to sync running comment', error)
+    }
   }
 
   // --- focus ---------------------------------------------------------------------

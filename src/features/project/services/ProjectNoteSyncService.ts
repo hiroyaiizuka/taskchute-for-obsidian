@@ -1,12 +1,34 @@
 import { App, TFile } from 'obsidian'
-import type { TaskInstance, PathManagerLike } from '@/types'
+import type { DayComment, PathManagerLike, TaskInstance } from '@/types'
 import { t } from '@/i18n'
+import {
+  addRunningLogEntry,
+  ensureLogSection as ensureLogSectionInMarkdown,
+  findLogSection,
+  formatExecutionCommentLines,
+  formatRunningCommentLines,
+  removeRunningLogEntry,
+  splitLogSection,
+  updateRunningLogEntry,
+  upsertLogEntry as upsertLogEntryInMarkdown,
+} from './projectNoteLogMarkdown'
+
+export type RunningCommentSyncChange =
+  | { type: 'add'; dateKey?: string; comment: Pick<DayComment, 'at' | 'text'> }
+  | {
+      type: 'update'
+      dateKey?: string
+      previous: Pick<DayComment, 'at' | 'text'>
+      comment: Pick<DayComment, 'at' | 'text'>
+    }
+  | { type: 'delete'; dateKey?: string; comment: Pick<DayComment, 'at' | 'text'> }
 
 /**
- * Syncs task comments to related project notes' log section.
- * Behavior mirrors the runtime logic in compiled main.js.
+ * Syncs task comments (both running and post-execution) to related project notes' log section.
  */
 export class ProjectNoteSyncService {
+  private static readonly writeQueues = new Map<string, Promise<unknown>>()
+
   private app: App
   private pathManager: PathManagerLike
 
@@ -32,32 +54,28 @@ export class ProjectNoteSyncService {
 
   // ログセクションを検出または作成
   ensureLogSection(content: string): { exists: boolean; position: number; content: string } {
-    // #ログ、##ログ、# Log、## Log などのバリエーションに対応
-    const logSectionRegex = /^#{1,2}\s+(ログ|log|Log|LOG)\s*$/im
-    const match = content.match(logSectionRegex)
-
-    if (match && typeof match.index === 'number') {
-      return {
-        exists: true,
-        position: match.index + match[0].length,
-        content,
-      }
-    }
-
     const logHeading = t('taskChuteView.project.logHeading', '## Log')
-    const newContent = `${content.trimEnd()}\n\n${logHeading}\n`
-    return {
-      exists: false,
-      position: newContent.length,
-      content: newContent,
-    }
+    return ensureLogSectionInMarkdown(content, logHeading)
   }
 
-  formatDateString(date: Date) {
+  formatDateString(date: Date): string {
     const y = date.getFullYear()
     const m = (date.getMonth() + 1).toString().padStart(2, '0')
     const d = date.getDate().toString().padStart(2, '0')
     return `${y}-${m}-${d}`
+  }
+
+  private resolveDateString(inst: TaskInstance, fallbackDateKey?: string): string {
+    if (inst.startTime) {
+      const parsed = new Date(inst.startTime)
+      if (!Number.isNaN(parsed.getTime())) {
+        return this.formatDateString(parsed)
+      }
+    }
+    if (fallbackDateKey && /^\d{4}-\d{2}-\d{2}$/.test(fallbackDateKey)) {
+      return fallbackDateKey
+    }
+    return this.formatDateString(new Date())
   }
 
   private resolveTaskDisplayTitle(inst: TaskInstance): string {
@@ -73,154 +91,29 @@ export class ProjectNoteSyncService {
     return 'Untitled task'
   }
 
-  private splitLogSection(content: string, sectionPos: number) {
-    const before = content.substring(0, sectionPos)
-    const rest = content.substring(sectionPos)
-    const nextHeadingMatch = rest.match(/^#{1,6}\s+/m)
-
-    if (!nextHeadingMatch || typeof nextHeadingMatch.index !== 'number') {
-      return { before, body: rest, after: '' }
-    }
-
-    const body = rest.substring(0, nextHeadingMatch.index)
-    const after = rest.substring(nextHeadingMatch.index)
-    return { before, body, after }
+  private joinLogSection(before: string, body: string, after: string): string {
+    const needsNewline = body.length > 0 && !before.endsWith('\n') && !body.startsWith('\n')
+    return `${before}${needsNewline ? '\n' : ''}${body}${after}`
   }
 
-  private buildTaskLine(taskTitle: string) {
-    return `    - ${taskTitle}`
-  }
-
-  private formatCommentLines(raw: string) {
-    const source = typeof raw === 'string' ? raw : ''
-    const lines = source.split('\n')
-    if (lines.length === 0) {
-      return ['        - ']
-    }
-    return lines.map((line) => `        - ${line}`)
-  }
-
-  private isTaskLine(line: string) {
-    return /^(?:\t| {4})-\s+/.test(line)
-  }
-
-  private isCommentLine(line: string) {
-    return /^(?:\t{2}| {8})-\s+/.test(line)
-  }
-
-  private extractTaskTitle(line: string) {
-    const match = line.match(/^(?:\t| {4})-\s+(.*)$/)
-    return match ? match[1] : line.trim()
-  }
-
-  private normalizeTaskTitle(title: string) {
-    return title.replace(/\s+/g, ' ').trim()
-  }
-
-  private updateDateBlock(original: string, taskTitle: string, commentLines: string[]) {
-    const lines = original.split('\n')
-    const normalizedTarget = this.normalizeTaskTitle(taskTitle)
-    const updatedLines: string[] = []
-    let index = 0
-    let replaced = false
-
-    while (index < lines.length) {
-      const line = lines[index]
-
-      if (this.isTaskLine(line)) {
-        const currentTitle = this.normalizeTaskTitle(this.extractTaskTitle(line))
-        if (!replaced && currentTitle === normalizedTarget) {
-          const existingComments: string[] = []
-          index += 1
-          while (index < lines.length && this.isCommentLine(lines[index])) {
-            existingComments.push(lines[index])
-            index += 1
-          }
-          updatedLines.push(this.buildTaskLine(taskTitle))
-          updatedLines.push(...existingComments, ...commentLines)
-          replaced = true
-          continue
+  private runSerialized<T>(projectPath: string, task: () => Promise<T>): Promise<T> {
+    const previous = ProjectNoteSyncService.writeQueues.get(projectPath) ?? Promise.resolve()
+    const next = previous.then(task)
+    const cleanup = next
+      .then(
+        () => undefined,
+        () => undefined,
+      )
+      .finally(() => {
+        if (ProjectNoteSyncService.writeQueues.get(projectPath) === cleanup) {
+          ProjectNoteSyncService.writeQueues.delete(projectPath)
         }
-      }
-
-      updatedLines.push(line)
-      index += 1
-    }
-
-    if (!replaced) {
-      let trailingBlankCount = 0
-      for (let i = updatedLines.length - 1; i >= 0; i--) {
-        if (updatedLines[i].trim().length === 0) {
-          trailingBlankCount += 1
-        } else {
-          break
-        }
-      }
-
-      const trailingBlanks = trailingBlankCount > 0
-        ? updatedLines.splice(updatedLines.length - trailingBlankCount, trailingBlankCount)
-        : []
-
-      updatedLines.push(this.buildTaskLine(taskTitle))
-      updatedLines.push(...commentLines)
-      updatedLines.push(...trailingBlanks)
-    }
-
-    return updatedLines.join('\n').trimEnd()
-  }
-
-  private buildDateBlock(dateString: string, taskTitle: string, commentLines: string[]) {
-    const lines = [`- [[${dateString}]]`, this.buildTaskLine(taskTitle), ...commentLines]
-    return lines.join('\n')
-  }
-
-  private upsertLogEntry(logBody: string, dateString: string, taskTitle: string, commentLines: string[]) {
-    const leadingWhitespaceMatch = logBody.match(/^\s*/)
-    const leadingWhitespace = leadingWhitespaceMatch ? leadingWhitespaceMatch[0] : ''
-    const core = logBody.slice(leadingWhitespace.length).trim()
-
-    const blocks: Array<{ date: string; text: string }> = []
-    if (core.length > 0) {
-      const blockRegex = /- \[\[(\d{4}-\d{2}-\d{2})\]\][\s\S]*?(?=- \[\[\d{4}-\d{2}-\d{2}\]\]|$)/g
-      let match: RegExpExecArray | null
-      while ((match = blockRegex.exec(core)) !== null) {
-        const [text, date] = match
-        blocks.push({ date, text: text.trimEnd() })
-      }
-    }
-
-    if (blocks.length === 0) {
-      const newBlock = this.buildDateBlock(dateString, taskTitle, commentLines)
-      return `${leadingWhitespace}${newBlock}\n`
-    }
-
-    const existingIndex = blocks.findIndex((block) => block.date === dateString)
-
-    if (existingIndex >= 0) {
-      const updatedBlock = this.updateDateBlock(blocks[existingIndex].text, taskTitle, commentLines)
-      blocks[existingIndex].text = updatedBlock.trimEnd()
-    } else {
-      const newBlock = this.buildDateBlock(dateString, taskTitle, commentLines)
-      let insertIndex = blocks.findIndex((block) => dateString > block.date)
-      if (insertIndex < 0) {
-        insertIndex = blocks.length
-      }
-      blocks.splice(insertIndex, 0, { date: dateString, text: newBlock })
-    }
-
-    const normalizedBlocks = blocks.map((block) => block.text.trimEnd())
-    const joined = normalizedBlocks
-      .map((block, index) => {
-        const separator = index < normalizedBlocks.length - 1 ? '\n\n' : '\n'
-        return `${block}${separator}`
       })
-      .join('')
-
-    return `${leadingWhitespace}${joined}`
+    ProjectNoteSyncService.writeQueues.set(projectPath, cleanup)
+    return next
   }
 
-  // プロジェクトノートを更新
-  async updateProjectNote(projectPath: string, inst: TaskInstance, completionData: { executionComment: string }) {
+  private getProjectFileOrThrow(projectPath: string): TFile {
     const file = this.app.vault.getAbstractFileByPath(projectPath)
     if (!file || !(file instanceof TFile)) {
       throw new Error(
@@ -231,20 +124,131 @@ export class ProjectNoteSyncService {
         ),
       )
     }
+    return file
+  }
 
-    let content = await this.app.vault.read(file)
-    const sectionResult = this.ensureLogSection(content)
-    content = sectionResult.content
+  private upsertLogEntry(
+    logBody: string,
+    dateString: string,
+    taskTitle: string,
+    commentLines: string[],
+  ): string {
+    return upsertLogEntryInMarkdown(logBody, dateString, taskTitle, commentLines)
+  }
 
-    const taskDate = inst.startTime ? new Date(inst.startTime) : new Date()
-    const dateString = this.formatDateString(taskDate)
-    const taskTitle = this.resolveTaskDisplayTitle(inst)
-    const commentLines = this.formatCommentLines(completionData.executionComment)
+  // プロジェクトノートを更新（実行後コメント）
+  async updateProjectNote(
+    projectPath: string,
+    inst: TaskInstance,
+    completionData: { executionComment: string; dateKey?: string },
+  ): Promise<boolean> {
+    return this.runSerialized(projectPath, async () => {
+      const commentLines = formatExecutionCommentLines(completionData.executionComment)
+      if (commentLines.length === 0) return false
 
-    const { before, body, after } = this.splitLogSection(content, sectionResult.position)
-    const updatedBody = this.upsertLogEntry(body, dateString, taskTitle, commentLines)
-    const updatedContent = `${before}${updatedBody}${after}`
+      const file = this.getProjectFileOrThrow(projectPath)
 
+      let content = await this.app.vault.read(file)
+      const sectionResult = this.ensureLogSection(content)
+      content = sectionResult.content
+
+      const dateString = this.resolveDateString(inst, completionData.dateKey)
+      const taskTitle = this.resolveTaskDisplayTitle(inst)
+
+      const { before, body, after } = splitLogSection(content, sectionResult.position)
+      const updatedBody = upsertLogEntryInMarkdown(body, dateString, taskTitle, commentLines, {
+        hasAfter: after.length > 0,
+      })
+      const updatedContent = this.joinLogSection(before, updatedBody, after)
+
+      await this.app.vault.modify(file, updatedContent)
+      return true
+    })
+  }
+
+  // 実行中コメントをプロジェクトノートのログへ同期（追加・編集・削除）
+  async syncRunningComment(
+    projectPath: string,
+    inst: TaskInstance,
+    change: RunningCommentSyncChange,
+  ): Promise<boolean> {
+    return this.runSerialized(projectPath, async () => {
+      const dateString = this.resolveDateString(inst, change.dateKey)
+      const taskTitle = this.resolveTaskDisplayTitle(inst)
+
+      if (change.type === 'delete') {
+        return this.applyRunningCommentDelete(
+          projectPath,
+          dateString,
+          taskTitle,
+          formatRunningCommentLines(change.comment.at, change.comment.text),
+        )
+      }
+
+      if (change.type === 'add') {
+        const commentLines = formatRunningCommentLines(change.comment.at, change.comment.text)
+        if (commentLines.length === 0) return false
+
+        const file = this.getProjectFileOrThrow(projectPath)
+        const raw = await this.app.vault.read(file)
+        const sectionResult = this.ensureLogSection(raw)
+        const { before, body, after } = splitLogSection(sectionResult.content, sectionResult.position)
+        const result = addRunningLogEntry(body, dateString, taskTitle, commentLines, {
+          hasAfter: after.length > 0,
+        })
+        if (!result.changed) return false
+
+        const updatedContent = this.joinLogSection(before, result.body, after)
+        await this.app.vault.modify(file, updatedContent)
+        return true
+      }
+
+      const previousLines = formatRunningCommentLines(change.previous.at, change.previous.text)
+      const nextLines = formatRunningCommentLines(change.comment.at, change.comment.text)
+      if (nextLines.length === 0) {
+        return this.applyRunningCommentDelete(projectPath, dateString, taskTitle, previousLines)
+      }
+
+      const file = this.getProjectFileOrThrow(projectPath)
+      const raw = await this.app.vault.read(file)
+      const sectionResult = this.ensureLogSection(raw)
+      const { before, body, after } = splitLogSection(sectionResult.content, sectionResult.position)
+      const result = updateRunningLogEntry(body, dateString, taskTitle, previousLines, nextLines, {
+        hasAfter: after.length > 0,
+      })
+      if (!result.changed) return false
+
+      const updatedContent = this.joinLogSection(before, result.body, after)
+      await this.app.vault.modify(file, updatedContent)
+      return true
+    })
+  }
+
+  private async applyRunningCommentDelete(
+    projectPath: string,
+    dateString: string,
+    taskTitle: string,
+    targetLines: string[],
+  ): Promise<boolean> {
+    if (targetLines.length === 0) return false
+    const file = this.app.vault.getAbstractFileByPath(projectPath)
+    if (!file || !(file instanceof TFile)) {
+      return false
+    }
+
+    const raw = await this.app.vault.read(file)
+    const section = findLogSection(raw)
+    if (!section.exists) {
+      return false
+    }
+
+    const { before, body, after } = splitLogSection(raw, section.position)
+    const result = removeRunningLogEntry(body, dateString, taskTitle, targetLines, {
+      hasAfter: after.length > 0,
+    })
+    if (!result.changed) return false
+
+    const updatedContent = this.joinLogSection(before, result.body, after)
     await this.app.vault.modify(file, updatedContent)
     return true
   }
