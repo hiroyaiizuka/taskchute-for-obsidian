@@ -121,24 +121,8 @@ export function applyTaskActionsToFrontmatter(
   }
 }
 
-/**
- * Schemes an action never opens: ones that run script, and ones that make the
- * OS open a local or network file (a note synced in could point one at an
- * executable). A path with no scheme, such as \\server\share, is refused too.
- */
-const BLOCKED_SCHEMES = new Set([
-  'javascript',
-  'data',
-  'vbscript',
-  'file',
-  'smb',
-  'afp',
-  'nfs',
-  'ftp',
-  'sftp',
-  'search-ms',
-  'ms-msdt',
-])
+/** Schemes that run inside Obsidian's window. Never opened. */
+const BLOCKED_SCHEMES = new Set(['javascript', 'data', 'vbscript'])
 const SCHEME_PATTERN = /^([a-z][a-z0-9+.-]*):/i
 
 /**
