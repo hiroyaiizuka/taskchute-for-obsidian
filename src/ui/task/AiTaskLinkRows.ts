@@ -8,7 +8,7 @@ import { AbstractInputSuggest, type App } from 'obsidian'
  * as Settings uses for a folder): focus it to see every candidate, type to
  * narrow, click or Enter to pick; × empties it. No second modal on top of the
  * dialog, and the same on phones. Only what picking needs: no
- * status, due date or contents (2026-12-02).
+ * status, due date or contents.
  */
 
 export interface LinkCandidate {

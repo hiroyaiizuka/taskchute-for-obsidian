@@ -19,7 +19,7 @@ export const ROOM_SOURCES_FOLDER = 'sources'
 export const ROOM_CLAUDE_CONTENT = '@AGENTS.md\n'
 
 /**
- * A project's "AI room" (2026-12-02, the follow-up to LEV-419):
+ * A project's "AI room":
  * `<rooms root>/<project name>/` with
  *
  * - `AGENTS.md` – the instructions a person writes for the project's AI;

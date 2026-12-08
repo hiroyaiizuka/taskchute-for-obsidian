@@ -147,8 +147,7 @@ export function validateVaultPath(
 /**
  * Like validateVaultPath, and the path must also be there. The controls call
  * this on every keystroke, so a half-typed path is shown as an error below
- * the row and never saved — instead of a notice per keystroke (beta.5
- * feedback ②). Pick the folder or file from the control's suggestions.
+ * the row and never saved, not as a notice per keystroke.
  */
 export function validateExistingVaultPath(
   ctx: SectionContext,

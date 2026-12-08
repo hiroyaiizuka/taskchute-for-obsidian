@@ -22,19 +22,10 @@ import { ensureProposalInbox, newProposalPath, watchProposal } from './proposal/
 import { receiveProposal } from './proposal/receiveProposal'
 
 /**
- * Goal sessions: a Claude Code session about one goal or project, opened in
- * the terminal under the goal tree. It is not an AI task: no task note, no
- * timer, nothing in the task list. Each goal and project row's "AI ▾" has
- * two: "Advance" (move it forward) and "Brainstorm" (talk it through); a goal
- * or project made with AI starts with a brainstorm too. Each gets the goal
- * path first, like an AI task does.
- *
- * No session writes a note. The AI hands back a proposal file once the person
- * says OK in the terminal, and the plugin writes it at once: new tasks and
- * child goals appear in the goal tree, and a note whose text was written (the
- * goal or project note, its AGENTS.md) opens in a tab beside it. The session
- * starts the way a new AI task does (defaultAiLaunch): the default AI from
- * the settings, in the default execution mode.
+ * Goal sessions: an AI session about one goal or project ("Advance" or
+ * "Brainstorm"), in the terminal under the goal tree. Not an AI task: no task
+ * note and no timer. The AI writes no note itself; it hands back a proposal
+ * file, and the plugin writes it.
  */
 
 type GoalSessionPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {

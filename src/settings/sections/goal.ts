@@ -92,7 +92,7 @@ export const goalSection: SectionModule = {
 }
 
 /**
- * Turning goals on with no folder chosen fills one in (beta.5 feedback ②):
+ * Turning goals on with no folder chosen fills one in:
  * TaskChute/Goals (Goal where a beta already made it), made if it is not there.
  */
 async function useDefaultGoalFolder(ctx: SectionContext): Promise<void> {

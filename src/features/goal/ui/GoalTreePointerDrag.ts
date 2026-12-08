@@ -13,7 +13,7 @@ import type { GoalDropPosition } from '../GoalTreeMove'
  * the middle may not take the row, its upper half is "before" and its lower
  * half "after"; where an edge may not, it is "inside".
  *
- * What it shows (beta.21 feedback ②, like Finder and Notion): "before" and
+ * What it shows: "before" and
  * "after" draw one line where the row will land, starting at the depth it
  * will sit at; "inside" draws a frame around the row that becomes its
  * parent. Never both, no copy of the dragged row, and nothing where it

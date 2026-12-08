@@ -19,8 +19,8 @@ export interface GoalPickerModalOptions {
   /** An empty path removes the note's own goal link. */
   onSubmit: (goalPath: string) => Promise<void>
   /**
-   * Creates a top-level goal with the typed name and links it (beta.5
-   * feedback ③). Without it, the picker offers existing goals only.
+   * Creates a top-level goal with the typed name and links it. Without it,
+   * the picker offers existing goals only.
    */
   onCreate?: (name: string) => Promise<void>
 }

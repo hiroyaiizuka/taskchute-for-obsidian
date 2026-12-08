@@ -1,9 +1,8 @@
 import { t } from '@/i18n'
 
 /**
- * The 🎯 on a task row with a goal (LEV-421); the tooltip names it. With
- * `onClick` it opens the same goal picker as the ⚙ menu (beta.5 feedback ④),
- * like the 🔔 opens the reminder settings.
+ * The 🎯 on a task row with a goal; the tooltip names it. With `onClick` it
+ * opens the same goal picker as the ⚙ menu.
  */
 export function renderTaskGoalBadge(
   container: HTMLElement,

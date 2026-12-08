@@ -2,10 +2,9 @@ import { t } from '@/i18n'
 import { readTaskActions, type TaskAction } from '../TaskActionsConfig'
 
 /**
- * The ⚡ on a task row that has start actions (LEV-338). Its tooltip lists
+ * The ⚡ on a task row that has start actions. Its tooltip lists
  * them in run order. `resolveAiTaskTitle` names a `run_ai_task` target.
- * With `onClick` it opens the same "⚡ Actions" dialog as the ⚙ menu
- * (beta.5 feedback ④), like the 🔔 opens the reminder settings.
+ * With `onClick` it opens the same "⚡ Actions" dialog as the ⚙ menu.
  */
 export function renderTaskActionsBadge(
   container: HTMLElement,
