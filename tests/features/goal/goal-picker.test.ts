@@ -34,6 +34,7 @@ describe('GoalPickerModal', () => {
       goals: [old, legacy],
       currentGoalPath: null,
       onSubmit: jest.fn(),
+      onCreate: jest.fn(),
     })
     const choices = picker.getSuggestions('Ｇｏａｌ - Legacy')
     expect(choices).toEqual([{ kind: 'goal', goal: legacy, current: false }])

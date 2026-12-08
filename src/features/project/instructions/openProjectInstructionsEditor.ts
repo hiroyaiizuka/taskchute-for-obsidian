@@ -255,8 +255,8 @@ function savedGoal(plugin: EditorPlugin, projectFile: TFile, goalPath: string | 
 
 /**
  * The names of the project's tasks once the dialog is saved: the ones it
- * showed, renamed, without the removed ones (and the subtasks they take
- * with them), with the ones added from outside or made in the dialog.
+ * showed, renamed, without the removed ones, with the ones added from
+ * outside or made in the dialog.
  */
 export function savedTaskNames(
   shown: readonly TreeTaskNode[],
@@ -266,10 +266,11 @@ export function savedTaskNames(
   const removed = new Set(value.removedTaskPaths)
   const renamed = new Map(value.renamedTasks.map((task) => [task.path, task.name]))
   const names: string[] = []
+  // Every task by itself, subtasks too: the dialog lists a removed task's subtasks
+  // as removed, so a subtask whose own removal failed is still the project's.
   const collect = (tasks: readonly TreeTaskNode[]) => {
     for (const task of tasks) {
-      if (removed.has(task.path)) continue
-      names.push(renamed.get(task.path) ?? task.name)
+      if (!removed.has(task.path)) names.push(renamed.get(task.path) ?? task.name)
       collect(task.subtasks)
     }
   }

@@ -538,6 +538,16 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
   })
 })
 
+describe('savedTaskNames: a subtask whose removal failed', () => {
+  test('stays the project\'s when its parent was removed', () => {
+    const node = (path: string, name: string, subtasks: TreeTaskNode[] = []): TreeTaskNode =>
+      ({ path, name, subtasks }) as unknown as TreeTaskNode
+    const shown = [node('Tasks/台本.md', '台本', [node('Tasks/第1回.md', '第1回')])]
+    // The dialog asked for both; only the parent's removal went through.
+    expect(savedTaskNames(shown, { renamedTasks: [], removedTaskPaths: ['Tasks/台本.md'], addedTaskPaths: [] }, [])).toEqual(['第1回'])
+  })
+})
+
 describe('saveTaskChanges: progress', () => {
   test('records each change as it goes through, by the path the dialog showed', async () => {
     const v = vault({ 'Projects/講座.md': {}, 'Tasks/台本.md': { project: '[[講座]]' }, 'Tasks/告知.md': {} })
@@ -557,7 +567,7 @@ describe('savedTaskNames', () => {
     const shown = [node('Tasks/台本.md', '台本', [node('Tasks/第1回.md', '第1回')]), node('Tasks/告知.md', '告知', [node('Tasks/X.md', 'X')])]
     const names = savedTaskNames(
       shown,
-      { renamedTasks: [{ path: 'Tasks/台本.md', name: '台本を書く' }], removedTaskPaths: ['Tasks/告知.md'], addedTaskPaths: ['Tasks/別件.md'] },
+      { renamedTasks: [{ path: 'Tasks/台本.md', name: '台本を書く' }], removedTaskPaths: ['Tasks/告知.md', 'Tasks/X.md'], addedTaskPaths: ['Tasks/別件.md'] },
       [{ id: 'Tasks/別件.md', name: '別件' }],
     )
     expect(names).toEqual(['台本を書く', '第1回', '別件'])

@@ -72,7 +72,8 @@ export class GoalPickerModal extends SuggestModal<GoalChoice> {
       }))
     // Typed text that is not already a goal's name can become a new goal.
     const create: GoalChoice[] =
-      this.options.onCreate && typed && !this.options.goals.some((goal) => goal.name === typed)
+      // Not when either form is a goal's name: `Ｇｏａｌ - Legacy` may be an old goal's whole name.
+      this.options.onCreate && typed && !this.options.goals.some((goal) => goal.name === typed || goal.name === query.trim())
         ? [{ kind: 'create', name: typed }]
         : []
     return this.options.currentGoalPath && !needle ? [{ kind: 'remove' }, ...goals] : [...goals, ...create]
