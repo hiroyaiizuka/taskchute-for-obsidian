@@ -481,7 +481,7 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
       addedTaskPaths: [],
       newTaskNames: [],
       ...changes,
-    }) as ProjectEditValue
+    })
 
   test('the brainstorm gets a renamed task under the name it was saved as', async () => {
     const { options } = await open({ 'Projects/講座.md': {}, 'Tasks/Draft.md': { project: '[[講座]]' } })

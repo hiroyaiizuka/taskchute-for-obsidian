@@ -1,7 +1,7 @@
 import { GoalTreePointerDrag } from '@/features/goal/ui/GoalTreePointerDrag'
 
 function rect(top: number, bottom: number): DOMRect {
-  return { top, bottom, left: 0, right: 200, width: 200, height: bottom - top, x: 0, y: top, toJSON: () => ({}) } as DOMRect
+  return { top, bottom, left: 0, right: 200, width: 200, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }
 }
 
 describe('GoalTreePointerDrag: the drop line', () => {

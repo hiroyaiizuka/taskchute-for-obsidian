@@ -225,7 +225,7 @@ describe('ProjectBoardView', () => {
     const open = jest.spyOn(view as unknown as { handleOpenProject: () => Promise<void> }, 'handleOpenProject')
     const menuButton = view.containerEl.querySelector<HTMLElement>('.project-board-card__menu')!
     expect(menuButton.getAttribute('tabindex')).toBe('0')
-    const { Menu } = jest.requireMock('obsidian') as { Menu: { shown: unknown[] } }
+    const { Menu } = jest.requireMock('obsidian')
     Menu.shown.length = 0
     for (const key of ['Enter', ' ']) {
       const down = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
