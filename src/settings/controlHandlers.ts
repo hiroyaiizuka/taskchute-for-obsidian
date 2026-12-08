@@ -1,4 +1,5 @@
-import { Notice, TFile, TFolder } from "obsidian"
+import { TFile, TFolder } from "obsidian"
+import { t } from "@/i18n"
 import type { TaskChuteSettings } from "../types"
 import type { ControlHandler, SectionContext } from "./types"
 
@@ -102,7 +103,7 @@ export function vaultPath<E extends null | undefined | "">(options: {
   write: (settings: TaskChuteSettings, value: string | E) => void
   empty: E
   kind: "file" | "folder"
-  missingNotice: (path: string) => string
+  after?: (value: string | E, ctx: SectionContext) => void | Promise<void>
 }): ControlHandler<string> {
   return {
     read: (ctx) => options.read(ctx.plugin.settings) ?? "",
@@ -111,13 +112,12 @@ export function vaultPath<E extends null | undefined | "">(options: {
       if (trimmed.length === 0) {
         options.write(ctx.plugin.settings, options.empty)
         await ctx.plugin.saveSettings()
+        await options.after?.(options.empty, ctx)
         return
       }
       options.write(ctx.plugin.settings, trimmed)
       await ctx.plugin.saveSettings()
-      if (!vaultPathExists(ctx, trimmed, options.kind)) {
-        new Notice(options.missingNotice(trimmed))
-      }
+      await options.after?.(trimmed, ctx)
     },
   }
 }
@@ -142,4 +142,23 @@ export function validateVaultPath(
   if (value.trim().length === 0) return undefined
   const result = ctx.plugin.pathManager.validatePath(value.trim())
   return result.valid ? undefined : result.error
+}
+
+/**
+ * Like validateVaultPath, and the path must also be there. The controls call
+ * this on every keystroke, so a half-typed path is shown as an error below
+ * the row and never saved — instead of a notice per keystroke (beta.5
+ * feedback ②). Pick the folder or file from the control's suggestions.
+ */
+export function validateExistingVaultPath(
+  ctx: SectionContext,
+  value: string,
+  kind: "file" | "folder",
+): string | undefined {
+  const invalid = validateVaultPath(ctx, value)
+  if (invalid || value.trim().length === 0) return invalid
+  if (vaultPathExists(ctx, value.trim(), kind)) return undefined
+  return kind === "folder"
+    ? t("settings.validation.missingFolder", "Folder was not found: {path}", { path: value.trim() })
+    : t("settings.validation.missingFile", "File was not found: {path}", { path: value.trim() })
 }

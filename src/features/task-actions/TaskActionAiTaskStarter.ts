@@ -1,0 +1,98 @@
+import type { TFile } from 'obsidian'
+import type { TaskInstance } from '@/types'
+import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
+import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+
+export interface TaskActionAiTaskStarterHost {
+  /** The rows of the day on screen. */
+  getVisibleInstances: () => readonly TaskInstance[]
+  /** Instances loaded for the day but kept off the list (not due today). */
+  getCandidateInstances: () => readonly TaskInstance[]
+  findTaskFileByTaskId: (taskId: string) => TFile | null
+  /**
+   * Whether the AI already runs this note, from any TaskChute view: the AI
+   * manager is the plugin's, while the instances above are this view's.
+   */
+  isAiRunActive: (taskPath: string) => boolean
+  /** Loads the note as a hidden candidate for the day on screen. */
+  loadCandidate: (file: TFile) => Promise<TaskInstance | null>
+  hasExecutionHistory: (taskPath: string) => Promise<boolean>
+  /** Gives a not-started, non-routine candidate this day as its date. */
+  moveCandidateToDay: (candidate: TaskInstance) => Promise<void>
+  /** Forgets a candidate this class loaded, once it has been used. */
+  dropCandidate: (candidate: TaskInstance) => void
+  /**
+   * Starts the AI task the way an `obsidian_sync` link does: in place when it
+   * is a visible, not-started row, otherwise as a duplicate on the day.
+   */
+  startAiTask: (target: TaskInstance) => Promise<unknown>
+}
+
+export class TaskActionTargetNotFoundError extends Error {
+  constructor(readonly taskId: string) {
+    super(`AI task not found: ${taskId}`)
+    this.name = 'TaskActionTargetNotFoundError'
+  }
+}
+
+/**
+ * Starts the AI task a `run_ai_task` action points at, as today's run
+ * (LEV-338). Only starts it: nothing here couples the AI task to the human
+ * task that triggered it, so stopping or finishing that task leaves the AI
+ * running.
+ *
+ * - Already running (for instance because an `obsidian_sync` link on the
+ *   same AI task started it a moment ago, or another TaskChute view did):
+ *   nothing happens.
+ * - Not started today: started; a non-routine task from another day is
+ *   moved to today first.
+ * - Already done: a duplicate is started today.
+ */
+export class TaskActionAiTaskStarter {
+  constructor(private readonly host: TaskActionAiTaskStarterHost) {}
+
+  async start(taskId: string): Promise<void> {
+    const visible = this.host.getVisibleInstances()
+    const candidates = this.host.getCandidateInstances()
+    const known = [...visible, ...candidates].filter((inst) =>
+      isAiTaskWithId(inst, taskId),
+    )
+    if (known.some((inst) => inst.state === 'running')) return
+    if (known.some((inst) => this.host.isAiRunActive(inst.task.path))) return
+
+    const onList = known.filter((inst) => visible.includes(inst))
+    const loaded =
+      onList.find((inst) => inst.state === 'idle') ??
+      onList.find((inst) => inst.state === 'done') ??
+      known.find((inst) => candidates.includes(inst))
+    if (loaded) {
+      await this.host.startAiTask(loaded)
+      return
+    }
+
+    const file = this.host.findTaskFileByTaskId(taskId)
+    if (!file) throw new TaskActionTargetNotFoundError(taskId)
+    if (this.host.isAiRunActive(file.path)) return
+    const candidate = await this.host.loadCandidate(file)
+    if (!candidate) throw new TaskActionTargetNotFoundError(taskId)
+    try {
+      if (!readAiTaskConfig(candidate.task.frontmatter)) {
+        throw new TaskActionTargetNotFoundError(taskId)
+      }
+      const isRoutine =
+        candidate.task.isRoutine === true ||
+        candidate.task.frontmatter['isRoutine'] === true
+      if (!isRoutine && !(await this.host.hasExecutionHistory(candidate.task.path))) {
+        await this.host.moveCandidateToDay(candidate)
+      }
+      await this.host.startAiTask(candidate)
+    } finally {
+      this.host.dropCandidate(candidate)
+    }
+  }
+}
+
+function isAiTaskWithId(inst: TaskInstance, taskId: string): boolean {
+  const id = inst.task.taskId ?? extractTaskIdFromFrontmatter(inst.task.frontmatter)
+  return id === taskId && readAiTaskConfig(inst.task.frontmatter) !== null
+}

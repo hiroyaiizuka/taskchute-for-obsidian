@@ -17,6 +17,8 @@ interface Fixtures {
   isolatedHome: boolean
   /** That home folder, when isolatedHome is on. */
   home: string | undefined
+  /** Files to put into the vault before Obsidian opens it (see LaunchOptions.seedVault). */
+  seedVault: Record<string, string | null> | undefined
   /** A fresh Obsidian with the built plugin loaded. */
   obsidian: ObsidianSession
   /** Captions, narration, pointing and clicking; see Recorder. */
@@ -32,6 +34,8 @@ export const test = base.extend<Fixtures>({
 
   isolatedHome: [false, { option: true }],
 
+  seedVault: [undefined, { option: true }],
+
   // For scenarios that read the user's own files (the agent CLIs' session
   // folders): the recording shows prepared ones, never the recorder's.
   home: async ({ isolatedHome }, use, testInfo) => {
@@ -45,7 +49,7 @@ export const test = base.extend<Fixtures>({
     await use(dir)
   },
 
-  obsidian: async ({ language, home }, use, testInfo) => {
+  obsidian: async ({ language, home, seedVault }, use, testInfo) => {
     const obsidianExecutable = process.env.TASKCHUTE_E2E_OBSIDIAN
     if (!obsidianExecutable) throw new Error("global-setup did not locate Obsidian")
     const session = await launchObsidian({
@@ -55,6 +59,7 @@ export const test = base.extend<Fixtures>({
       obsidianExecutable,
       ldLibraryPath: process.env.TASKCHUTE_E2E_LD_LIBRARY_PATH ?? "",
       appAsar: process.env.TASKCHUTE_E2E_APP_ASAR ?? "",
+      seedVault,
     })
     try {
       await use(session)

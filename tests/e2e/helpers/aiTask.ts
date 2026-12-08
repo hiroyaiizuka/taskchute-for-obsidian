@@ -7,7 +7,7 @@ import { test, type Locator, type Page } from "@playwright/test"
 // here, locally, instead of in globals.d.ts.
 
 export const PLUGIN_ID = "taskchute-plus"
-export const TASK_FOLDER = "TaskChute/Task"
+export const TASK_FOLDER = "TaskChute/Tasks"
 
 /** How the fake `claude` behaves once spawned. */
 export type FakeClaudeBehaviour =
@@ -60,6 +60,24 @@ export function writeNodeCli(dir: string, name: string, source: string): string 
  * which build the AiTaskManager (syncAiTaskManagerToLicense) and tell open
  * views about it — the same path a real license activation takes.
  */
+/** Turns the stubbed license on, as a Pro user has it (the AI instructions field shows only then). */
+export async function activateProLicense(page: Page): Promise<void> {
+  await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as {
+      licenseManager: {
+        isActive: () => boolean
+        state: unknown
+        listeners: Set<(state: unknown) => void>
+      }
+    }
+    const license = plugin.licenseManager
+    const active = { status: "active" }
+    license.state = active
+    license.isActive = () => true
+    for (const listener of license.listeners) listener(active)
+  }, PLUGIN_ID)
+}
+
 export async function enableAiTasks(
   page: Page,
   claudePath: string,
@@ -67,28 +85,16 @@ export async function enableAiTasks(
 ): Promise<void> {
   await page.evaluate(
     ([id, claude, mode]) => {
-      const plugin = window.app.plugins.plugins[id] as {
-        settings: Record<string, unknown>
-        licenseManager: {
-          isActive: () => boolean
-          state: unknown
-          listeners: Set<(state: unknown) => void>
-        }
-      }
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
       plugin.settings.aiTaskEnabled = true
       // Headless by default: the run is a plain child process, no terminal
       // broker. Recordings ask for the terminal, which is what users see.
       plugin.settings.aiTaskRunMode = mode
       plugin.settings.aiTaskClaudePath = claude
-
-      const license = plugin.licenseManager
-      const active = { status: "active" }
-      license.state = active
-      license.isActive = () => true
-      for (const listener of license.listeners) listener(active)
     },
     [PLUGIN_ID, claudePath, runMode] as const,
   )
+  await activateProLicense(page)
   await page.waitForFunction(
     (id) => !!(window.app.plugins.plugins[id] as { aiTaskManager?: unknown }).aiTaskManager,
     PLUGIN_ID,
@@ -209,9 +215,9 @@ export async function aiRuns(page: Page): Promise<RunSummary[]> {
   }, PLUGIN_ID)
 }
 
-/** Task paths in TaskChute/Log/running-task.json (empty when the file is absent). */
+/** Task paths in TaskChute/Logs/running-task.json (empty when the file is absent). */
 export function readRunningTaskPaths(vaultDir: string): string[] {
-  const file = path.join(vaultDir, "TaskChute", "Log", "running-task.json")
+  const file = path.join(vaultDir, "TaskChute", "Logs", "running-task.json")
   if (!fs.existsSync(file)) return []
   const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
   return (Array.isArray(parsed) ? parsed : [])
@@ -219,9 +225,9 @@ export function readRunningTaskPaths(vaultDir: string): string[] {
     .filter((p): p is string => typeof p === "string")
 }
 
-/** Task paths with an entry in any TaskChute/Log/YYYY-MM-tasks.json execution log. */
+/** Task paths with an entry in any TaskChute/Logs/YYYY-MM-tasks.json execution log. */
 export function completedTaskPaths(vaultDir: string): string[] {
-  const dir = path.join(vaultDir, "TaskChute", "Log")
+  const dir = path.join(vaultDir, "TaskChute", "Logs")
   if (!fs.existsSync(dir)) return []
   const paths: string[] = []
   for (const name of fs.readdirSync(dir).filter((n) => /^\d{4}-\d{2}-tasks\.json$/.test(n))) {

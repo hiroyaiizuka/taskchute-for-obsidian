@@ -188,7 +188,7 @@ for (const lang of ["ja", "en"] as const) {
             createFolder(path: string): Promise<unknown>
             create(path: string, data: string): Promise<unknown>
           }
-          for (const folder of ["TaskChute", "TaskChute/Task", "TaskChute/Recipes"]) {
+          for (const folder of ["TaskChute", "TaskChute/Tasks", "TaskChute/Recipes"]) {
             if (!v.getAbstractFileByPath(folder)) await v.createFolder(folder).catch(() => undefined)
           }
           for (const [file, content] of files) await v.create(file, content)

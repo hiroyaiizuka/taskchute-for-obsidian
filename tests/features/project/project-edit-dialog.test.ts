@@ -1,0 +1,575 @@
+import type { TreeTaskNode } from '@/features/goal/GoalTreeModel'
+/**
+ * The project's "Edit" dialog: AI instructions only for Pro, and the
+ * project's tasks (with subtasks) to rename or take out of the project.
+ */
+import { TFile, TFolder, type App } from 'obsidian'
+import { nestTasks, type TreeTaskInput } from '@/features/goal/GoalTreeModel'
+import { ProjectEditModal, type ProjectEditTask } from '@/features/project/instructions/ui/ProjectEditModal'
+import {
+  listAddableTasks,
+  openProjectInstructionsEditor,
+  savedTaskNames,
+  planTaskRenames,
+  saveTaskChanges,
+} from '@/features/project/instructions/openProjectInstructionsEditor'
+import { ProjectInstructionsStore } from '@/features/project/instructions/ProjectInstructionsStore'
+import type { ProjectEditValue } from '@/features/project/instructions/ui/ProjectEditModal'
+import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import { startProjectSession } from '@/features/goal/goalSession'
+
+jest.mock('@/features/goal/goalSession', () => ({
+  ...jest.requireActual('@/features/goal/goalSession'),
+  startProjectSession: jest.fn(async () => null),
+}))
+jest.mock('@/features/goal/createWithAi', () => ({
+  ...jest.requireActual('@/features/goal/createWithAi'),
+  offersCreateWithAi: jest.fn(() => true),
+  projectSessionUnavailableReason: jest.fn(() => null),
+}))
+
+const flush = async () => {
+  for (let i = 0; i < 10; i += 1) await Promise.resolve()
+}
+
+function makeFile(path: string): TFile {
+  const file = new TFile()
+  file.path = path
+  file.basename = path.split('/').pop()!.replace(/\.md$/, '')
+  file.extension = 'md'
+  const parent = new TFolder()
+  parent.path = path.slice(0, path.lastIndexOf('/'))
+  file.parent = parent
+  return file
+}
+
+/** Notes with frontmatter, and a Tasks folder that lists them. */
+function vault(notes: Record<string, Record<string, unknown>>) {
+  const files = new Map<string, TFile>()
+  const frontmatters = new Map<string, Record<string, unknown>>()
+  const tasks = new TFolder()
+  tasks.path = 'Tasks'
+  ;(tasks as unknown as { children: TFile[] }).children = []
+  for (const [path, fm] of Object.entries(notes)) {
+    const file = makeFile(path)
+    files.set(path, file)
+    frontmatters.set(path, { ...fm })
+    if (path.startsWith('Tasks/')) (tasks as unknown as { children: TFile[] }).children.push(file)
+  }
+  const app = {
+    vault: {
+      getAbstractFileByPath: (path: string) => (path === 'Tasks' ? tasks : files.get(path) ?? null),
+      cachedRead: jest.fn(async () => ''),
+    },
+    metadataCache: {
+      getFileCache: (file: TFile) => ({ frontmatter: frontmatters.get(file.path) }),
+      getFirstLinkpathDest: (linkpath: string) =>
+        [...files.values()].find((file) => file.basename === linkpath || file.path === `${linkpath}.md`) ?? null,
+      // Like Obsidian: the bare name, or the path when another note shares it.
+      fileToLinktext: (file: TFile) =>
+        [...files.values()].some((other) => other !== file && other.basename === file.basename)
+          ? file.path.replace(/\.md$/, '')
+          : file.basename,
+    },
+    fileManager: {
+      processFrontMatter: jest.fn(async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
+        const fm = { ...frontmatters.get(file.path) }
+        edit(fm)
+        frontmatters.set(file.path, fm)
+      }),
+      renameFile: jest.fn(async (file: TFile, target: string) => {
+        files.delete(file.path)
+        file.path = target
+        file.basename = target.split('/').pop()!.replace(/\.md$/, '')
+        files.set(target, file)
+      }),
+    },
+  }
+  return { app: app as unknown as App & typeof app, files, fm: (path: string) => frontmatters.get(path) }
+}
+
+describe('nestTasks', () => {
+  const task = (name: string, extra: Partial<TreeTaskInput> = {}): TreeTaskInput => ({
+    path: `Tasks/${name}.md`,
+    name,
+    goalPath: null,
+    goalSource: null,
+    isToday: false,
+    ...extra,
+  })
+
+  test('nests subtasks under theirs, in goal_order, and lets a loop or a missing parent be a root', () => {
+    const roots = nestTasks([
+      task('b', { order: 2 }),
+      task('a', { order: 1 }),
+      task('a2', { parentTaskPath: 'Tasks/a.md', order: 2 }),
+      task('a1', { parentTaskPath: 'Tasks/a.md', order: 1 }),
+      task('x', { parentTaskPath: 'Tasks/y.md' }),
+      task('y', { parentTaskPath: 'Tasks/x.md' }),
+      task('lost', { parentTaskPath: 'Tasks/gone.md' }),
+    ])
+    expect(roots.map((t) => t.name)).toEqual(['a', 'b', 'lost', 'x', 'y'])
+    expect(roots[0].subtasks.map((t) => t.name)).toEqual(['a1', 'a2'])
+  })
+})
+
+describe('ProjectEditModal: tasks', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+  const tasks: ProjectEditTask[] = [
+    {
+      path: 'Tasks/台本.md',
+      name: '台本',
+      subtasks: [{ path: 'Tasks/第1回.md', name: '第1回', subtasks: [] }],
+    },
+    { path: 'Tasks/告知.md', name: '告知', subtasks: [] },
+  ]
+  const open = (onSubmit: jest.Mock, instructions?: string) =>
+    new ProjectEditModal({ app: {} as App, mode: 'edit', projectName: '講座', instructions, tasks, onSubmit }).open()
+  const rows = () => Array.from(document.querySelectorAll<HTMLElement>('.project-edit-tasks__item'))
+  const save = () => document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+
+  test('lists the tasks with subtasks under theirs, and has no instructions field without them', () => {
+    open(jest.fn())
+    expect(document.querySelector('.project-instructions-input')).toBeNull()
+    expect(rows().map((row) => row.querySelector('input')!.value)).toEqual(['台本', '第1回', '告知'])
+    expect(rows().map((row) => row.style.getPropertyValue('--project-edit-task-depth'))).toEqual(['0', '1', '0'])
+  })
+
+  test('saves new names, and removes a task with its subtasks; instructions stay null without the field', async () => {
+    const onSubmit = jest.fn(async () => undefined)
+    open(onSubmit)
+    const [parent, child, other] = rows()
+    other.querySelector('input')!.value = ' 告知文を書く '
+    child.querySelector('input')!.value = '第1回の台本'
+    parent.querySelector('button')!.click()
+    expect(child.classList.contains('is-removed')).toBe(true)
+    expect(child.querySelector('button')!.disabled).toBe(true)
+    save()
+    await flush()
+    expect(onSubmit).toHaveBeenCalledWith({
+      title: '講座',
+      instructions: null,
+      // No goal field in this dialog, so the goal is left as it is.
+      goalPath: undefined,
+      renamedTasks: [{ path: 'Tasks/告知.md', name: '告知文を書く' }],
+      removedTaskPaths: ['Tasks/台本.md', 'Tasks/第1回.md'],
+      addedTaskPaths: [],
+      newTaskNames: [],
+    })
+  })
+
+  test('"Keep" puts a removed task back, and the instructions field is there for Pro', async () => {
+    const onSubmit = jest.fn(async () => undefined)
+    open(onSubmit, '丁寧に答える')
+    expect(document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!.value).toBe('丁寧に答える')
+    const button = rows()[2].querySelector('button')!
+    expect(button.getAttribute('aria-label')).toBe('Remove')
+    expect(button.getAttribute('data-icon')).toBe('x')
+    button.click()
+    expect(button.getAttribute('aria-label')).toBe('Keep')
+    expect(button.getAttribute('data-icon')).toBe('rotate-ccw')
+    button.click()
+    save()
+    await flush()
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ instructions: '丁寧に答える', removedTaskPaths: [] }))
+  })
+})
+
+describe('ProjectEditModal: adding tasks', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+  const tick = async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+  const pick = async (path: string) => {
+    const input = document.querySelector<HTMLInputElement>('.ai-task-link-row--project-task .ai-task-link-row__input')!
+    input.focus()
+    input.dispatchEvent(new Event('input'))
+    await tick()
+    document.querySelector<HTMLElement>(`.suggestion-item[data-id="${path}"]`)!.click()
+    await tick()
+  }
+
+  test('finds tasks by name, lists the picked ones with Undo, and saves them as added', async () => {
+    const onSubmit = jest.fn(async () => undefined)
+    new ProjectEditModal({
+      app: {} as App,
+      mode: 'edit',
+      projectName: '講座',
+      tasks: [],
+      addableTasks: [
+        { id: 'Tasks/請求書.md', name: '請求書' },
+        { id: 'Tasks/動画.md', name: '動画', context: '広告' },
+        { id: 'Tasks/台本.md', name: '台本' },
+      ],
+      onSubmit,
+    }).open()
+    // Like the goal field: the resource's emoji and kind, and the same on each candidate.
+    const taskRow = document.querySelector('.ai-task-link-row--project-task')!
+    expect(taskRow.querySelector('.ai-task-link-row__icon')!.textContent).toBe('📝')
+    expect(taskRow.querySelector('.ai-task-link-row__label')!.textContent).toBe('Task')
+    const input = taskRow.querySelector<HTMLInputElement>('.ai-task-link-row__input')!
+    input.focus()
+    input.dispatchEvent(new Event('input'))
+    await tick()
+    expect(document.querySelector('.suggestion-item[data-id="Tasks/請求書.md"] .ai-task-link-suggest__name')!.textContent).toBe('📝 請求書')
+    await pick('Tasks/動画.md')
+    await pick('Tasks/台本.md')
+    expect(document.querySelector('.project-edit-tasks__empty')).toBeNull()
+    const added = () => Array.from(document.querySelectorAll<HTMLElement>('.project-edit-tasks__item.is-added'))
+    // Named in a field like the project's own tasks, so it can be renamed too.
+    const name = (row: HTMLElement) => row.querySelector<HTMLInputElement>('.project-edit-tasks__name')!
+    expect(added().map((row) => name(row).value)).toEqual(['動画', '台本'])
+    expect(added()[0].querySelector('.project-edit-tasks__added-from')!.textContent).toBe('広告')
+    added()[1].querySelector('button')!.click()
+    name(added()[0]).value = '紹介動画'
+    document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+    await tick()
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({ addedTaskPaths: ['Tasks/動画.md'], renamedTasks: [{ path: 'Tasks/動画.md', name: '紹介動画' }] }),
+    )
+  })
+
+  test('a name no task has can be made as a new task: listed as new, saved by name, undone with ×', async () => {
+    const onSubmit = jest.fn(async () => undefined)
+    new ProjectEditModal({
+      app: {} as App,
+      mode: 'edit',
+      projectName: '講座',
+      tasks: [],
+      addableTasks: [{ id: 'Tasks/台本.md', name: '台本' }],
+      onSubmit,
+    }).open()
+    const input = document.querySelector<HTMLInputElement>('.ai-task-link-row--project-task .ai-task-link-row__input')!
+    const offer = async (typed: string) => {
+      input.value = typed
+      input.dispatchEvent(new Event('input'))
+      await tick()
+      return document.querySelector<HTMLElement>('.suggestion-item.is-create')
+    }
+    // A name a task has: no offer to make one.
+    expect(await offer('台本')).toBeNull()
+    const create = await offer('サムネイル')
+    expect(create!.textContent).toBe('+ Create “サムネイル” as a new task')
+    create!.click()
+    await tick()
+    expect(input.value).toBe('')
+    ;(await offer('告知'))!.click()
+    await tick()
+    const added = () => Array.from(document.querySelectorAll<HTMLElement>('.project-edit-tasks__item.is-added'))
+    expect(added().map((row) => row.querySelector('.project-edit-tasks__added-from')!.textContent)).toEqual(['New', 'New'])
+    added()[1].querySelector('button')!.click()
+    // The new task is made under the name its field has at save.
+    added()[0].querySelector<HTMLInputElement>('.project-edit-tasks__name')!.value = 'サムネイルを作る'
+    document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+    await tick()
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ addedTaskPaths: [], newTaskNames: ['サムネイルを作る'] }))
+  })
+})
+
+describe('ProjectEditModal: no second note by a name that is there', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+  const tick = async () => {
+    await Promise.resolve()
+    await Promise.resolve()
+  }
+
+  test('a task in the project, one already picked, or one already to be made is not offered as new', async () => {
+    new ProjectEditModal({
+      app: {} as App,
+      mode: 'edit',
+      projectName: '講座',
+      tasks: [{ path: 'Tasks/台本.md', name: '台本', subtasks: [{ path: 'Tasks/第1回.md', name: '第1回', subtasks: [] }] }],
+      addableTasks: [{ id: 'Tasks/告知.md', name: '告知' }],
+      onSubmit: jest.fn(async () => undefined),
+    }).open()
+    const input = document.querySelector<HTMLInputElement>('.ai-task-link-row--project-task .ai-task-link-row__input')!
+    const offer = async (typed: string) => {
+      input.value = typed
+      input.dispatchEvent(new Event('input'))
+      await tick()
+      return document.querySelector<HTMLElement>('.suggestion-item.is-create')
+    }
+    expect(await offer('第1回')).toBeNull()
+    await offer('告知')
+    document.querySelector<HTMLElement>('.suggestion-item[data-id="Tasks/告知.md"]')!.click()
+    await tick()
+    // Picked, so the list no longer has it, but it is still not a new task.
+    expect(await offer('告知')).toBeNull()
+    ;(await offer('サムネイル'))!.click()
+    await tick()
+    expect(await offer('サムネイル')).toBeNull()
+  })
+})
+
+describe('task changes', () => {
+  test('an added task is linked to the project, before the renames', async () => {
+    const v = vault({ 'Projects/講座.md': {}, 'Tasks/動画.md': { project: '[[広告]]', project_path: 'Projects/広告.md' } })
+    const project = v.files.get('Projects/講座.md')!
+    await saveTaskChanges(v.app, [], [], { project, addedPaths: ['Tasks/動画.md', 'Tasks/gone.md'] })
+    expect(v.fm('Tasks/動画.md')).toEqual({ project: '[[講座]]' })
+  })
+
+  test('a task named like the project links to the project by its path', async () => {
+    const v = vault({ 'Projects/講座.md': {}, 'Tasks/講座.md': {} })
+    await saveTaskChanges(v.app, [], [], { project: v.files.get('Projects/講座.md')!, addedPaths: ['Tasks/講座.md'] })
+    expect(v.fm('Tasks/講座.md')).toEqual({ project: '[[Projects/講座]]' })
+  })
+
+  test('the addable tasks are those not in the project, named by title, with their project as context', () => {
+    const v = vault({
+      'Projects/講座.md': {},
+      'Projects/広告.md': {},
+      'Tasks/台本.md': { project: '[[講座]]' },
+      'Tasks/動画.md': { project: '[[広告]]' },
+      'Tasks/x.md': { title: '請求書' },
+    })
+    const plugin = {
+      app: v.app,
+      settings: {},
+      pathManager: { getTaskFolderPath: () => 'Tasks' },
+    } as unknown as Parameters<typeof listAddableTasks>[0]
+    expect(listAddableTasks(plugin, v.files.get('Projects/講座.md')!)).toEqual([
+      { id: 'Tasks/x.md', name: '請求書' },
+      { id: 'Tasks/動画.md', name: '動画', context: '広告' },
+    ])
+  })
+
+  test('a removed task only loses its project link; its note stays', async () => {
+    const v = vault({ 'Tasks/台本.md': { project: '[[講座]]', project_path: 'Projects/講座.md', target_date: '2026-12-05' } })
+    await saveTaskChanges(v.app, [], ['Tasks/台本.md'])
+    expect(v.fm('Tasks/台本.md')).toEqual({ target_date: '2026-12-05' })
+    expect(v.files.has('Tasks/台本.md')).toBe(true)
+  })
+
+  test('a renamed task is renamed like a project note, its title with it', async () => {
+    const v = vault({ 'Tasks/台本.md': { title: '台本' }, 'Tasks/告知.md': {} })
+    const plans = planTaskRenames(v.app, [{ path: 'Tasks/台本.md', name: '台本を書く' }])
+    expect(plans.map((plan) => plan.target)).toEqual(['Tasks/台本を書く.md'])
+    await saveTaskChanges(v.app, plans, [])
+    expect(v.app.fileManager.renameFile).toHaveBeenCalledTimes(1)
+    expect(v.fm('Tasks/台本を書く.md')).toEqual({ title: '台本を書く' })
+  })
+
+  test('a name already taken is refused before anything is saved', () => {
+    const v = vault({ 'Tasks/台本.md': {}, 'Tasks/告知.md': {} })
+    expect(() => planTaskRenames(v.app, [{ path: 'Tasks/台本.md', name: '告知' }])).toThrow()
+    expect(v.app.fileManager.renameFile).not.toHaveBeenCalled()
+  })
+})
+
+describe('task changes: edge cases', () => {
+  test('two tasks renamed to the same new name are refused before anything is saved', () => {
+    const v = vault({ 'Tasks/台本.md': {}, 'Tasks/告知.md': {} })
+    expect(() =>
+      planTaskRenames(v.app, [
+        { path: 'Tasks/台本.md', name: '同じ名前' },
+        { path: 'Tasks/告知.md', name: '同じ名前' },
+      ]),
+    ).toThrow()
+    expect(v.app.fileManager.renameFile).not.toHaveBeenCalled()
+  })
+
+  test('a name equal to the note name still changes a different title', async () => {
+    const v = vault({ 'Tasks/Script.md': { title: 'Draft script' } })
+    const plans = planTaskRenames(v.app, [{ path: 'Tasks/Script.md', name: 'Script' }])
+    expect(plans.map((plan) => plan.target)).toEqual([null])
+    await saveTaskChanges(v.app, plans, [])
+    expect(v.app.fileManager.renameFile).not.toHaveBeenCalled()
+    expect(v.fm('Tasks/Script.md')).toEqual({ title: 'Script' })
+  })
+
+  test('a removed subtask leaves a parent that stays, and keeps one removed with it', async () => {
+    const v = vault({
+      'Tasks/親.md': { project: '[[講座]]' },
+      'Tasks/子.md': { project: '[[講座]]', parent_task: '[[親]]' },
+      'Tasks/孫.md': { project: '[[講座]]', parent_task: '[[子]]' },
+    })
+    await saveTaskChanges(v.app, [], ['Tasks/子.md', 'Tasks/孫.md'])
+    expect(v.fm('Tasks/子.md')).toEqual({})
+    expect(v.fm('Tasks/孫.md')).toEqual({ parent_task: '[[子]]' })
+    expect(v.fm('Tasks/親.md')).toEqual({ project: '[[講座]]' })
+  })
+})
+
+describe('openProjectInstructionsEditor', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+    jest.restoreAllMocks()
+  })
+
+  function setup(licensed: boolean) {
+    const v = vault({
+      'Projects/講座.md': {},
+      'Tasks/台本.md': { project: '[[講座]]' },
+      'Tasks/第1回.md': { project: '[[講座]]', parent_task: '[[台本]]' },
+      'Tasks/別件.md': {},
+    })
+    const read = jest.spyOn(ProjectInstructionsStore.prototype, 'read').mockResolvedValue('指示')
+    const save = jest.spyOn(ProjectInstructionsStore.prototype, 'save').mockResolvedValue(null)
+    const plugin = {
+      app: v.app,
+      settings: {},
+      pathManager: { getTaskFolderPath: () => 'Tasks', getProjectFolderPath: () => 'Projects' },
+      licenseManager: { isActive: () => licensed },
+    }
+    return { v, read, save, plugin }
+  }
+
+  test('without Pro, AGENTS.md is neither read nor written, and the tasks are listed', async () => {
+    const { v, read, save, plugin } = setup(false)
+    await openProjectInstructionsEditor(plugin as never, v.files.get('Projects/講座.md')!)
+    expect(document.querySelector('.project-instructions-input')).toBeNull()
+    const names = Array.from(document.querySelectorAll<HTMLInputElement>('.project-edit-tasks__name')).map((input) => input.value)
+    expect(names).toEqual(['台本', '第1回'])
+    document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+    await flush()
+    expect(read).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  test('with Pro, the field shows AGENTS.md and saves it', async () => {
+    const { v, save, plugin } = setup(true)
+    await openProjectInstructionsEditor(plugin as never, v.files.get('Projects/講座.md')!)
+    expect(document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!.value).toBe('指示')
+    document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+    await flush()
+    expect(save).toHaveBeenCalledWith(v.files.get('Projects/講座.md'), '指示')
+  })
+})
+
+describe('openProjectInstructionsEditor: saving the tasks', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+    jest.restoreAllMocks()
+    ;(startProjectSession as jest.Mock).mockClear()
+  })
+
+  /** Opens the dialog without drawing it, and hands back what it would call. */
+  async function open(notes: Record<string, Record<string, unknown>>) {
+    const v = vault(notes)
+    jest.spyOn(ProjectInstructionsStore.prototype, 'read').mockResolvedValue('')
+    jest.spyOn(ProjectInstructionsStore.prototype, 'save').mockResolvedValue(null)
+    jest.spyOn(ProjectInstructionsStore.prototype, 'findNote').mockReturnValue(null)
+    let options: { onSubmit: (value: ProjectEditValue) => Promise<void>; onSubmitWithAi?: (value: ProjectEditValue) => Promise<void> } | null = null
+    jest.spyOn(ProjectEditModal.prototype, 'openWithFocus').mockImplementation(function (this: unknown) {
+      options = (this as { options: NonNullable<typeof options> }).options
+    })
+    const plugin = {
+      app: v.app,
+      settings: {},
+      pathManager: { getTaskFolderPath: () => 'Tasks', getProjectFolderPath: () => 'Projects' },
+      licenseManager: { isActive: () => true },
+    }
+    await openProjectInstructionsEditor(plugin as never, v.files.get('Projects/講座.md')!, { projectName: '講座' })
+    return { v, options: options! }
+  }
+
+  const value = (changes: Partial<ProjectEditValue>): ProjectEditValue =>
+    ({
+      title: '講座',
+      instructions: null,
+      goalPath: undefined,
+      renamedTasks: [],
+      removedTaskPaths: [],
+      addedTaskPaths: [],
+      newTaskNames: [],
+      ...changes,
+    })
+
+  test('the brainstorm gets a renamed task under the name it was saved as', async () => {
+    const { options } = await open({ 'Projects/講座.md': {}, 'Tasks/Draft.md': { project: '[[講座]]' } })
+    await options.onSubmitWithAi!(value({ renamedTasks: [{ path: 'Tasks/Draft.md', name: 'Plan: phase 1' }] }))
+    await flush()
+    expect(startProjectSession).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ existingTasks: ['Plan phase 1'] }),
+    )
+  })
+
+  test('when one change fails, the brainstorm gets only the changes that went through', async () => {
+    const { v, options } = await open({
+      'Projects/講座.md': {},
+      'Tasks/台本.md': { project: '[[講座]]' },
+      'Tasks/告知.md': { project: '[[講座]]' },
+    })
+    const real = v.app.fileManager.processFrontMatter.getMockImplementation()!
+    v.app.fileManager.processFrontMatter.mockImplementation(async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
+      if (file.path === 'Tasks/告知.md') throw new Error('locked')
+      return real(file, edit)
+    })
+    await options.onSubmitWithAi!(value({ removedTaskPaths: ['Tasks/台本.md', 'Tasks/告知.md'] }))
+    await flush()
+    // 台本 left the project even though the cache may still list it; 告知 could not.
+    expect(startProjectSession).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ existingTasks: ['告知'] }),
+    )
+  })
+
+  test('new tasks are made after the renames, each linked on its own even when another fails', async () => {
+    const { v, options } = await open({ 'Projects/講座.md': {}, 'Tasks/Draft.md': { project: '[[講座]]' } })
+    const order: string[] = []
+    v.app.fileManager.renameFile.mockImplementation(async (file: TFile, target: string) => {
+      order.push(`rename ${target}`)
+      v.files.delete(file.path)
+      file.path = target
+      file.basename = target.split('/').pop()!.replace(/\.md$/, '')
+      v.files.set(target, file)
+    })
+    jest.spyOn(TaskCreationService.prototype, 'createTaskFile').mockImplementation(async (name: string) => {
+      order.push(`create ${name}`)
+      if (name === '壊れる') throw new Error('disk full')
+      const file = makeFile(`Tasks/${name}.md`)
+      v.files.set(file.path, file)
+      return file
+    })
+    await options.onSubmit(value({ renamedTasks: [{ path: 'Tasks/Draft.md', name: 'Plan' }], newTaskNames: ['壊れる', 'サムネイル'] }))
+    expect(order).toEqual(['rename Tasks/Plan.md', 'create 壊れる', 'create サムネイル'])
+    expect(v.fm('Tasks/サムネイル.md')).toEqual(expect.objectContaining({ project: '[[講座]]' }))
+  })
+})
+
+describe('savedTaskNames: a subtask whose removal failed', () => {
+  test('stays the project\'s when its parent was removed', () => {
+    const node = (path: string, name: string, subtasks: TreeTaskNode[] = []): TreeTaskNode =>
+      ({ path, name, subtasks }) as unknown as TreeTaskNode
+    const shown = [node('Tasks/台本.md', '台本', [node('Tasks/第1回.md', '第1回')])]
+    // The dialog asked for both; only the parent's removal went through.
+    expect(savedTaskNames(shown, { renamedTasks: [], removedTaskPaths: ['Tasks/台本.md'], addedTaskPaths: [] }, [])).toEqual(['第1回'])
+  })
+})
+
+describe('saveTaskChanges: progress', () => {
+  test('records each change as it goes through, by the path the dialog showed', async () => {
+    const v = vault({ 'Projects/講座.md': {}, 'Tasks/台本.md': { project: '[[講座]]' }, 'Tasks/告知.md': {} })
+    const progress = { linked: new Set<string>(), removed: new Set<string>(), renamed: new Set<string>() }
+    const plans = planTaskRenames(v.app, [{ path: 'Tasks/台本.md', name: '台本を書く' }])
+    await saveTaskChanges(v.app, plans, [], { project: v.files.get('Projects/講座.md')!, addedPaths: ['Tasks/告知.md'] }, progress)
+    expect([...progress.linked]).toEqual(['Tasks/告知.md'])
+    expect([...progress.renamed]).toEqual(['Tasks/台本.md'])
+  })
+})
+
+describe('savedTaskNames', () => {
+  const node = (path: string, name: string, subtasks: TreeTaskNode[] = []): TreeTaskNode =>
+    ({ path, name, subtasks }) as unknown as TreeTaskNode
+
+  test('the brainstorm gets the tasks as saved, not as the cache last saw them', () => {
+    const shown = [node('Tasks/台本.md', '台本', [node('Tasks/第1回.md', '第1回')]), node('Tasks/告知.md', '告知', [node('Tasks/X.md', 'X')])]
+    const names = savedTaskNames(
+      shown,
+      { renamedTasks: [{ path: 'Tasks/台本.md', name: '台本を書く' }], removedTaskPaths: ['Tasks/告知.md', 'Tasks/X.md'], addedTaskPaths: ['Tasks/別件.md'] },
+      [{ id: 'Tasks/別件.md', name: '別件' }],
+    )
+    expect(names).toEqual(['台本を書く', '第1回', '別件'])
+  })
+})

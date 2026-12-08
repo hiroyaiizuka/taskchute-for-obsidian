@@ -39,6 +39,7 @@ import { extractPromptSection, type PromptHeadingInfo } from './PromptExtractor'
 import { stripAnsiSequences } from './streams/AnsiStripper'
 import { capEventText } from './streams/StreamJsonParser'
 import { BROKER_PROTOCOL_VERSION } from './BrokerProof'
+import { AI_TASK_MANAGER_API_VERSION } from './AiTaskManagerApi'
 import type {
   AiDispatcher,
   AiGraceTimer,
@@ -55,6 +56,7 @@ import type {
 import type { AiBinaryResolution } from './BinaryLocator'
 import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
+import { composeAiTaskInitialPromptWithContext } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
 import { resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
 import { folderKey, resolveTaskFolder, type RunFolder } from './AiFolderConsent'
@@ -329,6 +331,29 @@ export interface AiTaskManagerDeps {
     AiRunSessionStateStore,
     'load' | 'scheduleSave' | 'saveNow' | 'flush'
   >
+  /**
+   * The AI instructions of the task's project (LEV-419), or null when the
+   * task has no project or the project has none. `notePath` is vault-relative.
+   */
+  projectInstructionsProvider?: {
+    getInstructions(
+      taskFile: TFile,
+      frontmatter: Record<string, unknown> | undefined,
+    ): Promise<{ projectName: string; text: string; notePath: string } | null>
+  }
+  /**
+   * The goal path of the task (LEV-425): its effective goal and the goals
+   * above it, top-down. Null when goals are off or the task has no goal.
+   * Note paths are vault-relative.
+   */
+  goalPathProvider?: {
+    getGoalPath(
+      taskFile: TFile,
+      frontmatter: Record<string, unknown> | undefined,
+    ): Promise<{
+      entries: Array<{ name: string; purpose: string; successLine: string; notePath: string }>
+    } | null>
+  }
   /** Optional Recipe v2 preflight. Disabled/missing recipes return null. */
   recipeContextProvider?: {
     getSnapshot(
@@ -414,6 +439,13 @@ export interface PreparedAiRun {
   readonly binaryEnvPatch?: Readonly<Record<string, string | undefined>>
   readonly terminalCommand?: AiTaskHost
   readonly recipeSnapshot: RecipeContextSnapshot | null
+  /** What the first prompt carried besides the task request (LEV-425). */
+  readonly promptContext?: {
+    readonly goalNotes: readonly string[]
+    readonly instructionsNote?: string
+    readonly chars: number
+    readonly truncated: boolean
+  }
 }
 
 /**
@@ -446,6 +478,25 @@ export interface AiSessionResumeOptions {
    * the time the session starts.
    */
   parentRunId?: string
+}
+
+/**
+ * A new agent session that belongs to no task (see startAgentSession): the
+ * CLI starts in a terminal with a first prompt, like a task run, but with no
+ * task note, log or timer. The goal tree's AI sessions are these.
+ */
+export interface AiAgentSessionOptions {
+  host: AiTaskHost
+  /** The folder the agent runs in. */
+  cwd: string
+  /** The tab's name. */
+  name: string
+  /** The first message; empty opens the CLI's prompt. */
+  prompt: string
+  /** Arguments before the prompt, e.g. ['--permission-mode', 'manual']. */
+  extraArgs?: readonly string[]
+  cols?: number
+  rows?: number
 }
 
 export interface AiShellSessionOptions {
@@ -645,6 +696,8 @@ export class AiTaskManager {
    * bundle that does not speak this protocol is not adopted (LEV-391).
    */
   readonly terminalBrokerProtocol = BROKER_PROTOCOL_VERSION
+  /** See AiTaskManagerApi: an older one is not adopted across an update. */
+  readonly runtimeApiVersion = AI_TASK_MANAGER_API_VERSION
   private readonly runs = new Map<string, InternalRun>()
   private readonly pendingStarts = new Set<string>()
   private readonly preparedStartReservations =
@@ -656,6 +709,8 @@ export class AiTaskManager {
    * spawns, so the stop is never silently lost.
    */
   private readonly stopRequestedDuringStart = new Set<string>()
+  /** Task paths whose next start talks the task through first, with how many requests hold each (requestBrainstormStart). */
+  private readonly brainstormStarts = new Map<string, number>()
   /** Cross-view lock for orphaned TaskChute timer repair. */
   private readonly orphanedTaskStateReconciliationClaims = new Set<string>()
   /** Prevent a fresh process start from racing an orphan repair write. */
@@ -800,6 +855,23 @@ export class AiTaskManager {
   }
 
   /**
+   * Runs of this task prepared until the returned function is called open
+   * with the brainstorm request (buildBrainstormBlock). The caller calls it
+   * once its start has settled, whether or not the task started.
+   */
+  requestBrainstormStart(taskPath: string): () => void {
+    this.brainstormStarts.set(taskPath, (this.brainstormStarts.get(taskPath) ?? 0) + 1)
+    let ended = false
+    return () => {
+      if (ended) return
+      ended = true
+      const left = (this.brainstormStarts.get(taskPath) ?? 1) - 1
+      if (left > 0) this.brainstormStarts.set(taskPath, left)
+      else this.brainstormStarts.delete(taskPath)
+    }
+  }
+
+  /**
    * Reserve ownership of a TaskChute timer before the caller mutates and
    * persists it. The returned object is an identity token: only that exact
    * token can consume or release the reservation.
@@ -880,6 +952,15 @@ export class AiTaskManager {
     }
   }
 
+  /** `relative` under the vault folder, in the vault path's own separators. */
+  private toAbsoluteVaultPath(relative: string): string | undefined {
+    const base = this.getVaultBasePath()
+    if (!base) return undefined
+    const separator = base.includes('\\') && !base.includes('/') ? '\\' : '/'
+    const trimmed = base.replace(/[\\/]+$/, '')
+    return `${trimmed}${separator}${relative.split('/').join(separator)}`
+  }
+
   private async prepareRunCore(
     file: TFile,
     requestedMode?: AiRunMode,
@@ -904,13 +985,59 @@ export class AiTaskManager {
       ? await this.deps.recipeContextProvider.getSnapshot(cache?.frontmatter)
       : null
     this.throwIfDisposed()
-    if (extractedPrompt === null && mode !== 'terminal' && recipeSnapshot === null) {
+    const brainstorm = this.brainstormStarts.has(taskPath)
+    // A brainstorm has a request of its own, so it needs no Prompt section.
+    if (extractedPrompt === null && mode !== 'terminal' && recipeSnapshot === null && !brainstorm) {
       throw new AiPromptNotFoundError(taskPath)
     }
-    const prompt = buildRecipeDelegationPrompt(
-      extractedPrompt ?? '',
-      recipeSnapshot,
-    )
+    const projectInstructions = this.deps.projectInstructionsProvider
+      ? await this.deps.projectInstructionsProvider.getInstructions(
+          file,
+          cache?.frontmatter,
+        )
+      : null
+    this.throwIfDisposed()
+    const goalPath = this.deps.goalPathProvider
+      ? await this.deps.goalPathProvider.getGoalPath(file, cache?.frontmatter)
+      : null
+    this.throwIfDisposed()
+    const ownGoal = goalPath?.entries[goalPath.entries.length - 1] ?? null
+    const { prompt, context } = composeAiTaskInitialPromptWithContext({
+      goalPath: goalPath?.entries.map((entry) => ({
+        ...entry,
+        notePath: this.toAbsoluteVaultPath(entry.notePath),
+      })) ?? null,
+      // With a recipe, the contract's objective asks for the report (LEV-430).
+      askForProgress: recipeSnapshot === null,
+      projectInstructions: projectInstructions
+        ? {
+            ...projectInstructions,
+            notePath: this.toAbsoluteVaultPath(projectInstructions.notePath),
+          }
+        : null,
+      taskPrompt: buildRecipeDelegationPrompt(
+        extractedPrompt ?? '',
+        recipeSnapshot,
+        ownGoal
+          ? {
+              name: ownGoal.name,
+              purpose: ownGoal.purpose,
+              successLine: ownGoal.successLine,
+              note: this.toAbsoluteVaultPath(ownGoal.notePath),
+            }
+          : null,
+      ),
+      brainstorm,
+    })
+    const promptContext =
+      context.chars > 0
+        ? Object.freeze({
+            goalNotes: Object.freeze(goalPath?.entries.map((entry) => entry.notePath) ?? []),
+            ...(projectInstructions ? { instructionsNote: projectInstructions.notePath } : {}),
+            chars: context.chars,
+            truncated: context.truncated,
+          })
+        : undefined
 
     const cwd = this.resolveCwd(config.cwd)
     const vaultPath = this.getVaultBasePath()
@@ -954,6 +1081,7 @@ export class AiTaskManager {
           : Object.freeze({ ...binaryEnvPatch }),
       terminalCommand,
       recipeSnapshot,
+      ...(promptContext ? { promptContext } : {}),
     })
   }
 
@@ -995,6 +1123,16 @@ export class AiTaskManager {
             recipePath: recipeSnapshot.recipePath,
             recipeVersion: recipeSnapshot.recipeVersion,
             recipeContentHash: recipeSnapshot.recipeContentHash,
+          }
+        : {}),
+      ...(prepared.promptContext
+        ? {
+            promptGoalNotes: [...prepared.promptContext.goalNotes],
+            ...(prepared.promptContext.instructionsNote
+              ? { promptInstructionsNote: prepared.promptContext.instructionsNote }
+              : {}),
+            promptContextChars: prepared.promptContext.chars,
+            promptContextTruncated: prepared.promptContext.truncated,
           }
         : {}),
     }
@@ -1443,10 +1581,36 @@ export class AiTaskManager {
     if (!terminal || !this.supportsSessionResume() || !resumeArgs) {
       throw new AiShellUnavailableError()
     }
+    return this.launchAgentSession(options, [...resumeArgs], '')
+  }
+
+  /**
+   * Start a new agent session with a first prompt, in a terminal tab of its
+   * own. Like a resumed session it belongs to no task: no log note, no task
+   * state, no timer.
+   */
+  async startAgentSession(options: AiAgentSessionOptions): Promise<AiRunRecord> {
+    this.throwIfDisposed()
+    await this.ensureTerminalSupportSettled('terminal')
+    if (!this.deps.terminal || !this.supportsSessionResume()) {
+      throw new AiShellUnavailableError()
+    }
+    return this.launchAgentSession(options, [...(options.extraArgs ?? [])], options.prompt)
+  }
+
+  /** Starts the agent CLI for a session tied to no task (resumed or new). */
+  private async launchAgentSession(
+    options: { host: AiTaskHost; cwd: string; name: string; cols?: number; rows?: number; parentRunId?: string },
+    extraArgs: string[],
+    prompt: string,
+  ): Promise<AiRunRecord> {
+    const terminal = this.deps.terminal
+    if (!terminal) throw new AiShellUnavailableError()
     const resolution = await this.deps.binaryLocator.resolve(options.host)
     const { binaryPath, binaryArgsPrefix, binaryEnvPatch, terminalCommand } =
       normalizeBinaryResolution(resolution)
     this.throwIfDisposed()
+    assertAiRunLaunchSize({ binaryPath, binaryArgsPrefix, extraArgs, prompt })
 
     // The run to join may have closed while the binary was resolved; a
     // session that joined it would sit in a tab set nobody can show.
@@ -1480,7 +1644,7 @@ export class AiTaskManager {
       terminalData: { chunks: [], totalLength: 0 },
       terminalListeners: new Set(),
       cwd: record.cwd,
-      extraArgs: [...resumeArgs],
+      extraArgs: [...extraArgs],
       continuation: null,
       persistQueue: Promise.resolve(),
       consumedTranscriptPaths: new Set(),
@@ -1504,9 +1668,9 @@ export class AiTaskManager {
           ...(binaryEnvPatch === undefined ? {} : { envPatch: binaryEnvPatch }),
           ...(terminalCommand === options.host ? { terminalCommand: command } : {}),
           terminalFallbackCommand: command,
-          prompt: '',
+          prompt,
           cwd: options.cwd,
-          extraArgs: [...resumeArgs],
+          extraArgs: [...extraArgs],
           launchInShell: true,
           rows: record.rows,
           cols: record.cols,

@@ -1,0 +1,86 @@
+import type { App } from 'obsidian'
+import { createTaskActionsFields } from '@/features/task-actions/ui/TaskActionsFields'
+
+function createApp(): App {
+  return {
+    vault: { getAbstractFileByPath: () => null },
+    metadataCache: { getFileCache: () => null },
+  } as unknown as App
+}
+
+function mount(frontmatter?: Record<string, unknown>) {
+  const parent = document.createElement('div')
+  document.body.appendChild(parent)
+  const fields = createTaskActionsFields({
+    parent,
+    app: createApp(),
+    frontmatter,
+    aiAvailability: { available: false, reason: 'unlicensed' },
+    startWithEmptyRow: true,
+  })
+  return { parent, fields }
+}
+
+describe('TaskActionsFields', () => {
+  afterEach(() => {
+    document.body.replaceChildren()
+  })
+
+  test('opens on one empty URL row and focuses it', () => {
+    const { parent, fields } = mount()
+    expect(parent.querySelectorAll('.task-actions-row')).toHaveLength(1)
+    fields.focus()
+    expect(document.activeElement).toBe(parent.querySelector('.task-actions-url'))
+  })
+
+  test('starts from the saved actions instead of an empty row', () => {
+    const { parent } = mount({ task_actions: [{ type: 'open_url', url: 'https://a.example' }] })
+    const inputs = parent.querySelectorAll<HTMLInputElement>('.task-actions-url')
+    expect(inputs).toHaveLength(1)
+    expect(inputs[0].value).toBe('https://a.example')
+  })
+
+  test('ignores empty rows when saving', () => {
+    const { fields } = mount()
+    expect(fields.validate()).toBeNull()
+    expect(fields.getValue()).toEqual([])
+  })
+
+  test('marks a URL that cannot be opened red, and clears it once edited', () => {
+    const { parent, fields } = mount()
+    const input = parent.querySelector<HTMLInputElement>('.task-actions-url')!
+    input.value = 'zoom.us/j/1'
+    input.dispatchEvent(new Event('input'))
+    expect(fields.validate()).not.toBeNull()
+    const marked = parent.querySelector<HTMLInputElement>('.task-actions-url')!
+    expect(marked.classList.contains('is-invalid')).toBe(true)
+    marked.value = 'https://zoom.us/j/1'
+    marked.dispatchEvent(new Event('input'))
+    expect(marked.classList.contains('is-invalid')).toBe(false)
+    expect(fields.validate()).toBeNull()
+    expect(fields.getValue()).toEqual([
+      { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'obsidian' },
+    ])
+  })
+
+  test('keeps where a URL opens, and lets it be changed', () => {
+    const { parent, fields } = mount({
+      task_actions: [{ type: 'open_url', url: 'https://zoom.us/j/1', open_in: 'browser' }],
+    })
+    const select = parent.querySelector<HTMLSelectElement>('.task-actions-open-in')!
+    expect(select.value).toBe('browser')
+    expect(fields.getValue()).toEqual([
+      { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'browser' },
+    ])
+    select.value = 'obsidian'
+    select.dispatchEvent(new Event('change'))
+    expect(fields.getValue()).toEqual([
+      { type: 'open_url', url: 'https://zoom.us/j/1', openIn: 'obsidian' },
+    ])
+  })
+
+  test('shows no upgrade notice when AI tasks are unavailable', () => {
+    const { parent } = mount()
+    expect(parent.textContent).not.toContain('Pro')
+  })
+})

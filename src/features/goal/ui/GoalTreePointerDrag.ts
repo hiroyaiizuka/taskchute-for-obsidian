@@ -1,0 +1,273 @@
+import type { GoalDropPosition } from '../GoalTreeMove'
+
+/**
+ * Dragging a goal, project or task row in the goal tree (LEV-426). With a
+ * mouse or a pen the whole row is what you grab; there is no grip to aim at.
+ * A touch would steal the list's scrolling that way, so on a touch screen the
+ * row carries a grip and only a press on it drags.
+ *
+ * Pointer Events, not the HTML5 drag-and-drop API: iPadOS and iOS never fire
+ * `dragstart` for in-page content (see RecipeReorderPointerDrag). The row under
+ * the pointer is found with `elementFromPoint`; its top quarter means "before",
+ * its bottom quarter "after", and the middle "inside" (a child of it). Where
+ * the middle may not take the row, its upper half is "before" and its lower
+ * half "after"; where an edge may not, it is "inside".
+ *
+ * What it shows (beta.21 feedback ②, like Finder and Notion): "before" and
+ * "after" draw one line where the row will land, starting at the depth it
+ * will sit at; "inside" draws a frame around the row that becomes its
+ * parent. Never both, no copy of the dragged row, and nothing where it
+ * cannot land.
+ */
+export interface GoalTreePointerDragOptions {
+  /** Whether the row `sourceId` may land at `position` on the row `targetId`. */
+  canDrop: (sourceId: string, targetId: string, position: GoalDropPosition) => boolean
+  onDrop: (sourceId: string, targetId: string, position: GoalDropPosition) => void
+}
+
+interface Session {
+  pointerId: number
+  row: HTMLElement
+  sourcePath: string
+  startX: number
+  startY: number
+  started: boolean
+  /** The line for "before" / "after". */
+  line: HTMLElement | null
+  target: { row: HTMLElement; path: string; position: GoalDropPosition } | null
+  scroller: HTMLElement | null
+  scrollFrame: number | null
+  stopListening: () => void
+}
+
+const ROW_SELECTOR = '.goal-tree__row--goal, .goal-tree__row--project, .goal-tree__row--task'
+/** A row together with its children, when it is open. */
+const ITEM_SELECTOR = '.taskchute-tree__item'
+const INSIDE_CLASS = 'is-drop-inside'
+const DRAG_THRESHOLD_PX = 6
+const EDGE_SCROLL_ZONE_PX = 48
+const EDGE_SCROLL_STEP_PX = 12
+
+export class GoalTreePointerDrag {
+  private readonly paths = new WeakMap<HTMLElement, string>()
+  private session: Session | null = null
+  /** The row whose drag just ended: the click that follows must not open its note. */
+  private swallowClickOn: HTMLElement | null = null
+
+  constructor(private readonly options: GoalTreePointerDragOptions) {}
+
+  /**
+   * A row, by its tree id: a drop target, and dragged by itself. `grip`, when
+   * given, is the only place a touch starts a drag.
+   */
+  attach(row: HTMLElement, path: string, grip?: HTMLElement): void {
+    this.paths.set(row, path)
+    row.addEventListener('pointerdown', (event) => {
+      if (!event.isPrimary || event.button !== 0 || this.session) return
+      const node = event.target as Node | null
+      const target = node?.instanceOf(Element) ? node : null
+      if (event.pointerType === 'touch') {
+        if (!grip || !target || !grip.contains(target)) return
+      } else if (target?.closest('button, input, select, textarea')) {
+        // The row's own buttons (open, +, edit) keep their click.
+        return
+      }
+      this.begin(event, row, path)
+    })
+    // The name is a link; the browser's own link drag would take the gesture.
+    row.addEventListener('dragstart', (event) => event.preventDefault())
+    row.addEventListener(
+      'click',
+      (event) => {
+        if (this.swallowClickOn !== row) return
+        this.swallowClickOn = null
+        event.preventDefault()
+        event.stopPropagation()
+      },
+      true,
+    )
+  }
+
+  /** Drops a drag in flight (the view redraws or closes under it). */
+  cancel(): void {
+    this.teardown()
+  }
+
+  private begin(event: PointerEvent, row: HTMLElement, path: string): void {
+    this.session = {
+      pointerId: event.pointerId,
+      row,
+      sourcePath: path,
+      startX: event.clientX,
+      startY: event.clientY,
+      started: false,
+      line: null,
+      target: null,
+      scroller: row.closest<HTMLElement>('.view-content'),
+      scrollFrame: null,
+      stopListening: () => {},
+    }
+    // On the document, not the row: before the drag starts nothing is captured,
+    // and a quick move can leave the row before it crosses the threshold.
+    const doc = row.ownerDocument
+    const onMove = (e: PointerEvent): void => this.move(e)
+    const onUp = (e: PointerEvent): void => this.finish(e)
+    const onCancel = (e: PointerEvent): void => {
+      if (this.session?.pointerId === e.pointerId) this.teardown()
+    }
+    doc.addEventListener('pointermove', onMove)
+    doc.addEventListener('pointerup', onUp)
+    doc.addEventListener('pointercancel', onCancel)
+    this.session.stopListening = () => {
+      doc.removeEventListener('pointermove', onMove)
+      doc.removeEventListener('pointerup', onUp)
+      doc.removeEventListener('pointercancel', onCancel)
+    }
+  }
+
+  private move(event: PointerEvent): void {
+    const session = this.session
+    if (!session || session.pointerId !== event.pointerId) return
+    if (!session.started) {
+      if (Math.hypot(event.clientX - session.startX, event.clientY - session.startY) < DRAG_THRESHOLD_PX) return
+      this.start(session)
+    }
+    event.preventDefault()
+    this.updateTarget(session, event.clientX, event.clientY)
+    this.updateEdgeScroll(session, event.clientX, event.clientY)
+  }
+
+  private start(session: Session): void {
+    session.started = true
+    // Taken only once the press is a drag, so a plain click still lands on the link or button under it.
+    try {
+      session.row.setPointerCapture(session.pointerId)
+    } catch {
+      // Synthetic pointers in tests have no capture to take.
+    }
+    session.row.classList.add('is-dragging')
+    // ownerDocument, not the global one: the view can live in a popped-out window.
+    const line = session.row.ownerDocument.body.createDiv({ cls: 'goal-tree__drop-line' })
+    line.hidden = true
+    session.line = line
+  }
+
+  private updateTarget(session: Session, x: number, y: number): void {
+    const next = this.resolveTarget(session, x, y)
+    const current = session.target
+    if (current && (!next || current.row !== next.row || next.position !== 'inside')) {
+      current.row.classList.remove(INSIDE_CLASS)
+    }
+    session.target = next
+    if (next?.position === 'inside') next.row.classList.add(INSIDE_CLASS)
+    this.placeLine(session)
+  }
+
+  /**
+   * The line for "before" / "after": at the row's top or bottom edge, from
+   * where its content starts (its depth) to its right edge. Placed again on
+   * every move, as the list may have scrolled under it.
+   */
+  private placeLine(session: Session): void {
+    const line = session.line
+    if (!line) return
+    const target = session.target
+    if (!target || target.position === 'inside') {
+      line.hidden = true
+      return
+    }
+    const rect = target.row.getBoundingClientRect()
+    const pad = parseFloat(target.row.ownerDocument.defaultView?.getComputedStyle(target.row).paddingLeft ?? '') || 0
+    // "After" lands below the row's whole subtree, so an open row's line goes under its children.
+    const bottom = target.row.closest<HTMLElement>(ITEM_SELECTOR)?.getBoundingClientRect().bottom ?? rect.bottom
+    const edge = target.position === 'before' ? rect.top : bottom
+    // The line sits on the page, not in the list, so the list's scrolling does not
+    // clip it: an edge scrolled out of the list (over the terminal below) shows none.
+    const visible = (target.row.closest<HTMLElement>('.goal-tree-view__tree') ?? session.scroller)?.getBoundingClientRect()
+    if (visible && (edge < visible.top || edge > visible.bottom)) {
+      line.hidden = true
+      return
+    }
+    line.hidden = false
+    line.setCssStyles({
+      left: `${Math.round(rect.left + pad)}px`,
+      width: `${Math.max(0, Math.round(rect.width - pad))}px`,
+      top: `${Math.round(edge - 1)}px`,
+    })
+  }
+
+  private resolveTarget(session: Session, x: number, y: number): Session['target'] {
+    const element = session.row.ownerDocument.elementFromPoint(x, y)
+    const row = element?.closest<HTMLElement>(ROW_SELECTOR)
+    if (!row) return null
+    const path = this.paths.get(row)
+    if (!path) return null
+    const rect = row.getBoundingClientRect()
+    const ratio = rect.height > 0 ? (y - rect.top) / rect.height : 0.5
+    const half: GoalDropPosition = ratio < 0.5 ? 'before' : 'after'
+    const candidates: GoalDropPosition[] =
+      ratio < 0.25 ? ['before', 'inside'] : ratio > 0.75 ? ['after', 'inside'] : ['inside', half]
+    const position = candidates.find((candidate) => this.options.canDrop(session.sourcePath, path, candidate))
+    return position ? { row, path, position } : null
+  }
+
+  /** The list follows the pointer near the view's top and bottom edges. */
+  private updateEdgeScroll(session: Session, x: number, y: number): void {
+    const scroller = session.scroller
+    if (!scroller) return
+    const rect = scroller.getBoundingClientRect()
+    const delta =
+      y - rect.top < EDGE_SCROLL_ZONE_PX ? -EDGE_SCROLL_STEP_PX : rect.bottom - y < EDGE_SCROLL_ZONE_PX ? EDGE_SCROLL_STEP_PX : 0
+    if (delta === 0) {
+      this.stopEdgeScroll(session)
+      return
+    }
+    if (session.scrollFrame !== null) return
+    const win = scroller.ownerDocument.defaultView ?? window
+    const step = (): void => {
+      if (this.session !== session) return
+      scroller.scrollTop += delta
+      this.updateTarget(session, x, y)
+      session.scrollFrame = win.requestAnimationFrame(step)
+    }
+    session.scrollFrame = win.requestAnimationFrame(step)
+  }
+
+  private stopEdgeScroll(session: Session): void {
+    if (session.scrollFrame === null) return
+    ;(session.row.ownerDocument.defaultView ?? window).cancelAnimationFrame(session.scrollFrame)
+    session.scrollFrame = null
+  }
+
+  private finish(event: PointerEvent): void {
+    const session = this.session
+    if (!session || session.pointerId !== event.pointerId) return
+    const target = session.started ? session.target : null
+    if (session.started) {
+      // A drag is not a click: the row's link must not open on release.
+      this.swallowClickOn = session.row
+      const win = session.row.ownerDocument.defaultView ?? window
+      win.setTimeout(() => {
+        if (this.swallowClickOn === session.row) this.swallowClickOn = null
+      }, 0)
+    }
+    this.teardown()
+    if (target) this.options.onDrop(session.sourcePath, target.path, target.position)
+  }
+
+  private teardown(): void {
+    const session = this.session
+    if (!session) return
+    this.session = null
+    session.stopListening()
+    this.stopEdgeScroll(session)
+    session.row.classList.remove('is-dragging')
+    session.target?.row.classList.remove(INSIDE_CLASS)
+    session.line?.remove()
+    try {
+      session.row.releasePointerCapture(session.pointerId)
+    } catch {
+      // Already released.
+    }
+  }
+}

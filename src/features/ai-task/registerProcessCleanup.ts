@@ -160,6 +160,15 @@ export function retirePreviousReleaseAiTaskRuntime(
 const reloadRequested = new WeakSet<object>()
 
 /**
+ * Whether this window is about to reload (reloadRendererOnce asked for it).
+ * A settings write then can be cut short and read half-done by the next
+ * renderer, so writes that can wait should.
+ */
+export function isRendererReloadRequested(app: object): boolean {
+  return reloadRequested.has(app)
+}
+
+/**
  * Reload the window to end a release before LEV-391 for good. Terminal
  * handles from an earlier hot reload keep broker clients that cannot be
  * reached and fenced from here; a reload ends them all, and broker sessions

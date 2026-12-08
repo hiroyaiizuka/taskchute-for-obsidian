@@ -14,6 +14,7 @@
 
 import type { AiTaskManager, AiTaskManagerDeps } from './AiTaskManager'
 import { BROKER_PROTOCOL_VERSION } from './BrokerProof'
+import { speaksCurrentManagerApi } from './AiTaskManagerApi'
 
 export const AI_TASK_RUNTIME_HANDOFF_GRACE_MS = 10_000
 export const AI_TASK_TERMINAL_SHUTDOWN_GRACE_MS = 60_000
@@ -270,6 +271,15 @@ export function speaksCurrentBrokerProtocol(manager: object): boolean {
   const version = (manager as { terminalBrokerProtocol?: unknown })
     .terminalBrokerProtocol
   return typeof version === 'number' && version >= BROKER_PROTOCOL_VERSION
+}
+
+/**
+ * Whether this bundle may adopt a retained manager: it speaks the current
+ * broker protocol and has every method this bundle calls (AiTaskManagerApi).
+ * Otherwise it is let go the same way, and the window reloads once.
+ */
+function isAdoptable(manager: object): boolean {
+  return speaksCurrentBrokerProtocol(manager) && speaksCurrentManagerApi(manager)
 }
 
 /**
@@ -616,8 +626,9 @@ function retireLegacySlot(
 /**
  * Run on every plugin start, before and regardless of whether AI tasks can
  * start (an unlicensed vault never reaches acquireRetainedAiTaskManager).
- * Returns true when a retained runtime from a release before LEV-391 was let
- * go; the caller then reloads the window (see reloadRendererOnce).
+ * Returns true when a retained runtime this bundle cannot adopt (a release
+ * before LEV-391, or an older AiTaskManagerApi) was let go; the caller then
+ * reloads the window (see reloadRendererOnce).
  */
 export function retireLegacyRetainedAiTaskManager(
   app: object,
@@ -632,7 +643,7 @@ export function retireLegacyRetainedAiTaskManager(
       !slot ||
       slot.app !== app ||
       slot.manager.isDisposed() ||
-      speaksCurrentBrokerProtocol(slot.manager)
+      isAdoptable(slot.manager)
     ) {
       continue
     }
@@ -679,7 +690,7 @@ export function acquireRetainedAiTaskManager(
     if (!slot.manager.isDisposed()) slot.manager.dispose()
     return undefined
   }
-  if (!speaksCurrentBrokerProtocol(slot.manager)) {
+  if (!isAdoptable(slot.manager)) {
     retireLegacySlot(sourceWindow, slot)
     onLegacyRuntimeRetired?.()
     return undefined

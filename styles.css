@@ -795,34 +795,6 @@ body.is-phone {
   line-height: 1.4;
 }
 
-.ai-task-recipe-select {
-  width: 100%;
-}
-
-.ai-task-recipe-preview {
-  padding: 8px 10px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--tc-radius-md);
-  background: var(--background-secondary);
-}
-
-.ai-task-recipe-preview > summary {
-  color: var(--text-muted);
-  cursor: pointer;
-  font-size: 12px;
-}
-
-.ai-task-recipe-preview > pre {
-  max-height: 180px;
-  margin: 8px 0 0;
-  overflow: auto;
-  color: var(--text-normal);
-  font-family: var(--font-monospace);
-  font-size: var(--font-ui-smaller);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 .ai-working-directory-select {
   position: relative;
   display: flex;
@@ -5231,10 +5203,12 @@ body.is-phone .taskchute-modal .modal-button-container {
 }
 
 .project-board-modal__header h2,
-.project-board-view__header h2 {
+.project-board-view__header h2,
+.goal-tree-view__title {
   margin: 0;
   font-size: 20px;
   font-weight: 600;
+  line-height: 1.2;
 }
 
 .project-board-modal__body,
@@ -5360,6 +5334,9 @@ body.is-phone .taskchute-modal .modal-button-container {
 }
 
 .project-board-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   width: 100%;
   text-align: left;
   border: 1px solid var(--background-modifier-border);
@@ -5372,6 +5349,15 @@ body.is-phone .taskchute-modal .modal-button-container {
   transition:
     transform 0.12s ease,
     box-shadow 0.12s ease;
+}
+
+/* A <button>: core's `button:not(.clickable-icon)` (and `.is-mobile button…`,
+   (0,2,1)) gives it a fixed height and no wrapping, so a long name ran out of
+   the card. One class deeper, and later, so the card grows with its name. */
+.project-board-column__cards button.project-board-card {
+  height: auto;
+  min-width: 0;
+  white-space: normal;
 }
 
 .project-board-card:hover {
@@ -9775,3 +9761,905 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   resize: vertical;
 }
 
+
+/* LEV-338: task actions (⚡) — the editor shared by the task menu and the
+   routine settings, and the row badge. */
+.task-actions-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.routine-form .task-actions-fields {
+  margin-top: 8px;
+  padding-top: 18px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.task-actions-heading {
+  color: var(--text-normal);
+  font-size: 1.05em;
+  font-weight: 600;
+}
+
+.task-actions-empty {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.task-actions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.task-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.task-actions-type {
+  flex: 0 0 auto;
+}
+
+.task-actions-url,
+.task-actions-ai-task {
+  flex: 1 1 12em;
+  min-width: 0;
+}
+
+.task-actions-open-in {
+  flex: 0 0 auto;
+}
+
+.task-actions-row-controls {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.task-actions-add {
+  align-self: flex-start;
+}
+
+.task-actions-badge,
+.task-goal-badge {
+  display: inline-flex;
+  align-items: center;
+  padding-left: 5px;
+  font-size: 13px;
+  line-height: 1;
+  cursor: help;
+}
+
+/* beta.5 feedback ④: a ⚡ or 🎯 that opens its dialog, like the 🔔. */
+.task-actions-badge.is-clickable,
+.task-goal-badge.is-clickable {
+  cursor: pointer;
+  transition: transform 0.1s ease;
+}
+
+.task-actions-badge.is-clickable:hover,
+.task-goal-badge.is-clickable:hover {
+  transform: scale(1.15);
+}
+
+.task-actions-badge.is-clickable:focus-visible,
+.task-goal-badge.is-clickable:focus-visible {
+  border-radius: 3px;
+  outline: 2px solid var(--interactive-accent);
+}
+
+.task-actions-fields input.is-invalid {
+  border-color: var(--text-error);
+  box-shadow: 0 0 0 1px var(--text-error);
+}
+
+/* LEV-419: a project card — the name, its 📜 when it has AI instructions, and "⋯". */
+.project-board-card__text {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.project-board-card__title {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.project-board-card__instructions-mark {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--interactive-accent);
+}
+
+.project-board-card__instructions-mark svg {
+  width: 14px;
+  height: 14px;
+}
+
+.project-board-card__menu {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-s);
+  color: var(--text-faint);
+  cursor: pointer;
+}
+
+.project-board-card__menu:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.project-board-card__menu svg {
+  width: 15px;
+  height: 15px;
+}
+
+.ai-task-folded__summary {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  cursor: pointer;
+}
+
+/* The summary is a flex row, which drops the browser's marker: draw one
+   like the "Advanced settings" disclosure. */
+.ai-task-folded__summary::before {
+  content: "▶";
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: 0.7em;
+}
+
+.ai-task-folded[open] > .ai-task-folded__summary::before {
+  content: "▼";
+}
+
+.ai-task-folded__summary .ai-task-folded__label {
+  margin-bottom: 0;
+}
+
+.ai-task-folded__note {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-task-folded[open] .ai-task-folded__note {
+  display: none;
+}
+
+.ai-task-folded__body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.ai-task-project-instructions-status,
+.ai-task-goal-path-status {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+/* LEV-425: the goal path, as a tree from the top goal down to the task's own. */
+.ai-task-goal-path-tree .taskchute-tree__row {
+  min-height: 26px;
+}
+
+.ai-task-goal-path-tree .is-own-goal > .taskchute-tree__row {
+  font-weight: var(--font-semibold);
+}
+
+.project-instructions-input {
+  width: 100%;
+  min-height: 9em;
+  resize: vertical;
+  font-family: var(--font-text);
+  line-height: 1.5;
+}
+
+/* LEV-421: an inherited goal is shown fainter than a task's own. */
+.task-goal-badge.is-inherited {
+  opacity: 0.55;
+}
+
+/*
+ * LEV-421: the shared tree (src/ui/components/tree/TreeView.ts), used by the
+ * goal field, the goal path and the goal tree screen. Each level sits in its
+ * parent's children box, indented to the parent's toggle; a vertical line
+ * runs down the box and every child gets an elbow ("├" / "└") into its row.
+ * The line stops at the last child. Callers tune it with the variables.
+ */
+.taskchute-tree {
+  --taskchute-tree-line: var(--background-modifier-border-hover);
+  --taskchute-tree-line-width: 2px;
+  /* The row's left padding, the toggle's size, and the gap after the line. */
+  --taskchute-tree-pad: 0px;
+  --taskchute-tree-toggle: 22px;
+  --taskchute-tree-gap: 12px;
+  /* Space left between an elbow's end and what it points at, so a line never runs into a fill. */
+  --taskchute-tree-clearance: 4px;
+  /* How far into a row an elbow may run. A tree whose whole row takes a fill
+     on hover sets 0px, so the line stops before the row. */
+  --taskchute-tree-reach: 999px;
+  --taskchute-tree-indent: calc(var(--taskchute-tree-pad) + var(--taskchute-tree-toggle) / 2);
+  /* Where a row's content starts, measured from the row's left edge. */
+  --taskchute-tree-content: calc(var(--taskchute-tree-pad) + var(--taskchute-tree-toggle) + 2px);
+  display: flex;
+  flex-direction: column;
+}
+
+/* A tree without folding (a goal path): no toggles, so a smaller indent. */
+.taskchute-tree.is-fixed {
+  --taskchute-tree-indent: calc(var(--taskchute-tree-pad) + 8px);
+  --taskchute-tree-content: calc(var(--taskchute-tree-pad) + 2px);
+}
+
+.taskchute-tree.is-fixed .taskchute-tree__row {
+  padding-left: calc(var(--taskchute-tree-pad) + 2px);
+}
+
+.taskchute-tree__row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 2px;
+  padding-left: var(--taskchute-tree-pad);
+}
+
+.taskchute-tree__toggle,
+.taskchute-tree__spacer {
+  --taskchute-icon-size: 16px;
+  display: inline-flex;
+  flex: 0 0 var(--taskchute-tree-toggle);
+  align-items: center;
+  justify-content: center;
+  width: var(--taskchute-tree-toggle);
+  height: var(--taskchute-tree-toggle);
+  padding: 0;
+  color: var(--text-muted);
+}
+
+.taskchute-tree__children {
+  position: relative;
+  margin-left: var(--taskchute-tree-indent);
+  padding-left: var(--taskchute-tree-gap);
+}
+
+.taskchute-tree__children > .taskchute-tree__item {
+  position: relative;
+}
+
+/* The elbow hangs off the row, so it always meets the row's vertical middle
+   whatever the row's height. The line is centred on the parent's toggle. */
+.taskchute-tree__children > .taskchute-tree__item > .taskchute-tree__row {
+  position: relative;
+}
+
+.taskchute-tree__children > .taskchute-tree__item > .taskchute-tree__row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: calc(-1 * var(--taskchute-tree-gap) - var(--taskchute-tree-line-width) / 2);
+  /* Stops short of the toggle, whose hover fill starts at the row's padding. */
+  width: calc(
+    var(--taskchute-tree-gap) + min(var(--taskchute-tree-pad), var(--taskchute-tree-reach)) - var(--taskchute-tree-clearance)
+  );
+  height: calc(50% + var(--taskchute-tree-line-width) / 2);
+  border-left: var(--taskchute-tree-line-width) solid var(--taskchute-tree-line);
+  border-bottom: var(--taskchute-tree-line-width) solid var(--taskchute-tree-line);
+  border-bottom-left-radius: 6px;
+  pointer-events: none;
+}
+
+/* With nothing to open (or no toggles at all), the elbow runs on toward the content. */
+.taskchute-tree__children > .taskchute-tree__item.is-leaf > .taskchute-tree__row::before,
+.taskchute-tree.is-fixed .taskchute-tree__children > .taskchute-tree__item > .taskchute-tree__row::before {
+  width: calc(
+    var(--taskchute-tree-gap) + min(var(--taskchute-tree-content), var(--taskchute-tree-reach)) -
+      var(--taskchute-tree-clearance)
+  );
+}
+
+.taskchute-tree__children > .taskchute-tree__item:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--taskchute-tree-gap) - var(--taskchute-tree-line-width) / 2);
+  border-left: var(--taskchute-tree-line-width) solid var(--taskchute-tree-line);
+  pointer-events: none;
+}
+
+/* The project dialog's spacing, on one scale (4 / 8 / 12 / 24 / 32):
+   24px between fields, 4px from a label to its help, 12px from the help to
+   the control, 32px before the buttons. */
+.project-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  padding-top: 8px;
+}
+
+.project-edit-form .form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+}
+
+/* `> label`, not `.form-label`: the routine dialog's hidden heading must stay
+   the last word over every form-label rule (style-regressions). */
+.project-edit-form .form-group > label {
+  margin: 0;
+  font-weight: var(--font-semibold);
+}
+
+.project-edit-form .form-group > .form-input,
+.project-edit-form .form-group > .project-goal-links {
+  margin-top: 8px;
+}
+
+/* The project's tasks in its "Edit" dialog, subtasks indented under theirs. */
+.project-edit-tasks__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  max-height: 16em;
+  overflow-y: auto;
+}
+
+.project-edit-tasks__item {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  padding-inline-start: calc(var(--project-edit-task-depth, 0) * var(--size-4-5));
+}
+
+.project-edit-tasks__name {
+  flex: 1;
+  min-width: 0;
+}
+
+.project-edit-tasks__item.is-removed .project-edit-tasks__name {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.project-edit-tasks__empty {
+  color: var(--text-muted);
+}
+
+/* A task added here: its name field, the project it leaves (or "New"), and "Undo". */
+.project-edit-tasks__added-from {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.project-edit-tasks__add {
+  margin-top: var(--size-4-2);
+}
+
+.project-edit-modal .modal-button-container {
+  margin-top: 32px;
+}
+
+/* LEV-426: the goal tree. No "← → Goals ⋯" bar under the tab, like the
+   project board (which draws straight into its container). */
+.goal-tree-view > .view-header {
+  display: none;
+}
+
+.goal-tree-view .view-content {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  /* The same margins as the project board. */
+  padding: 24px max(24px, env(safe-area-inset-right, 0px)) 24px max(24px, env(safe-area-inset-left, 0px));
+}
+
+/* The tree scrolls on its own; the "Refine goal" terminal sits under it (LEV-433). */
+.goal-tree-view__tree {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.goal-tree-view__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  /* Room between "Create goal" and the first goal row, as under the project board's heading. */
+  margin-bottom: 20px;
+}
+
+.goal-tree-view__message {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 24px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.goal-tree-view__hint {
+  max-width: 40em;
+}
+
+/* The lines and folding come from the shared tree (.taskchute-tree). */
+.goal-tree {
+  /* Kept small: the line stops before the row, so every pixel here sits between the line and the name. */
+  --taskchute-tree-pad: 4px;
+  --taskchute-tree-gap: 20px;
+  /* A row with a toggle takes its fill from the row's edge, so its line stops before the row. */
+  --taskchute-tree-reach: 0px;
+  margin-top: 8px;
+}
+
+.goal-tree__row {
+  /* Where the hover fill starts, from the row's left edge. */
+  --goal-tree-fill-start: 0px;
+  position: relative;
+  /* The fill below is drawn under the row's content, not under the view. */
+  isolation: isolate;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 32px;
+  padding: 4px 8px 4px var(--taskchute-tree-pad);
+  border-radius: var(--radius-s);
+}
+
+/* The hover fill is a layer of its own, so a row with nothing to open can
+   start it at the name and let the line run up to the name. */
+.goal-tree__row::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 0 var(--goal-tree-fill-start);
+  z-index: -1;
+  border-radius: var(--radius-s);
+  pointer-events: none;
+}
+
+.goal-tree__row:hover::after {
+  background: var(--background-modifier-hover);
+}
+
+/* A row with nothing to open has only an empty space where the toggle would be:
+   the line runs across it to the name, and the fill starts there. */
+.goal-tree .taskchute-tree__item.is-leaf > .goal-tree__row {
+  --taskchute-tree-reach: 999px;
+  --taskchute-tree-content: calc(var(--taskchute-tree-pad) + var(--taskchute-tree-toggle));
+  --goal-tree-fill-start: var(--taskchute-tree-content);
+}
+
+.goal-tree__row--goal {
+  font-weight: 600;
+  /* The row itself is dragged with a mouse; a press-and-move must not select its text. */
+  user-select: none;
+}
+
+.goal-tree__row--project,
+.goal-tree__row--task {
+  user-select: none;
+}
+
+/* The toggle sits right after the line; the name follows the toggle closely. */
+.goal-tree__row > .taskchute-tree__toggle,
+.goal-tree__row > .taskchute-tree__spacer {
+  margin-right: -4px;
+}
+
+/* Drag and drop (LEV-426): a desktop drags the row; a touch screen gets a grip,
+   so a swipe on the row still scrolls the list. Where the row will land. */
+.goal-tree__grip {
+  --taskchute-icon-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  margin-left: -4px;
+  color: var(--text-faint);
+  cursor: grab;
+  touch-action: none;
+}
+
+.goal-tree__grip svg {
+  width: 14px;
+  height: 14px;
+}
+
+/* Where it lands: one line for "before" / "after" (from the depth it will sit
+   at), a frame around the row that becomes the parent for "inside". No copy
+   of the dragged row, and the dragged row stays as it is. */
+.goal-tree__drop-line {
+  position: fixed;
+  z-index: var(--layer-popover);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--interactive-accent);
+  pointer-events: none;
+}
+
+.goal-tree__row.is-drop-inside {
+  box-shadow: inset 0 0 0 2px var(--interactive-accent);
+}
+
+/* Plan C: "AI ▾", "+" (or "☀" on a task) and "⋯" at the right of every row,
+   always shown, in the same columns down the tree. */
+.goal-tree__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
+.goal-tree__slot {
+  display: inline-block;
+  width: 22px;
+  height: 22px;
+}
+
+.goal-tree__today-button {
+  width: 22px;
+  height: 22px;
+  padding: 0 2px;
+  color: var(--text-faint);
+}
+
+.goal-tree__today-button.is-today {
+  background: var(--color-pink);
+  color: var(--text-on-accent);
+}
+
+.goal-tree__count {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+/* The goal's "Edit" dialog: the chosen projects above the name search, each with ×. */
+/* The chosen projects, one a line: the same rows as the project dialog's tasks. */
+.goal-form-projects__list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-1);
+  max-height: 16em;
+  overflow-y: auto;
+}
+
+.goal-form-projects__item {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.goal-form-projects__name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.goal-form-projects__note {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.goal-form-projects__empty {
+  color: var(--text-muted);
+}
+
+.goal-form-projects__search {
+  margin-top: var(--size-4-2);
+}
+
+.goal-tree__add-child,
+.goal-tree__add-task {
+  width: 22px;
+  height: 22px;
+  padding: 0 2px;
+  color: var(--text-muted);
+}
+
+.goal-tree__ai {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 22px;
+  padding: 0 var(--size-4-1) 0 var(--size-4-2);
+  border: 1px solid var(--interactive-accent);
+  border-radius: var(--radius-s);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-accent);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+}
+
+.goal-tree__ai:hover {
+  background: var(--background-modifier-hover);
+}
+
+.goal-tree__more {
+  display: inline-flex;
+  align-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0 2px;
+  color: var(--text-muted);
+}
+
+.goal-tree__caret {
+  display: inline-flex;
+}
+
+.goal-tree__caret svg {
+  width: 12px;
+  height: 12px;
+}
+
+.goal-tree__name {
+  flex: 1 1 12em;
+  min-width: 0;
+  color: var(--text-normal);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+/* A task's name with its "☀ Today" mark right after it. */
+.goal-tree__title {
+  display: flex;
+  flex: 1 1 12em;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.goal-tree__title > .goal-tree__name {
+  flex: 0 1 auto;
+}
+
+.goal-tree__name:hover {
+  text-decoration: underline;
+}
+
+.goal-tree__status,
+.goal-tree__inherited {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.goal-tree__status.is-in-progress {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+/* "☀ Today" beside a task's name: an outline, so the filled ☀ button stays the one to press (plan 2). */
+.goal-tree__today {
+  padding: 0 8px;
+  border: 1px solid var(--color-pink);
+  border-radius: 999px;
+  color: var(--color-pink);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
+.goal-tree__status.is-done {
+  text-decoration: line-through;
+}
+
+/* A goal's state is the row's one coloured mark: outlined, so it reads at a glance without competing with the name. */
+.goal-tree__row--goal .goal-tree__status {
+  border: 1px solid var(--background-modifier-border);
+  background: transparent;
+  text-decoration: none;
+}
+
+.goal-tree__row--goal .goal-tree__status.is-in-progress {
+  border-color: var(--color-blue);
+  background: rgba(var(--color-blue-rgb), 0.12);
+  color: var(--color-blue);
+}
+
+.goal-tree__row--goal .goal-tree__status.is-done {
+  border-color: var(--color-green);
+  background: rgba(var(--color-green-rgb), 0.12);
+  color: var(--color-green);
+}
+
+.goal-tree__due {
+  min-width: 8em;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* LEV-432: "Upgrade to Pro" at AI entry points. */
+.taskchute-pro-upgrade {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  margin: 8px 0;
+  padding: 12px 14px;
+  border: 1px solid var(--interactive-accent);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+
+.taskchute-pro-upgrade.is-dismissible {
+  padding-right: 40px;
+}
+
+.taskchute-pro-upgrade__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.taskchute-pro-upgrade__title {
+  font-weight: 600;
+}
+
+.taskchute-pro-upgrade__message {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.taskchute-pro-upgrade__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.taskchute-pro-upgrade__dismiss {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
+.task-type-option--pro::after {
+  content: "Pro";
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: var(--font-ui-smaller);
+}
+
+/* Plan C (2026-12-02): the goal, project and recipe of a new AI task, one row each. */
+.ai-task-links {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* A row per kind: icon, label, a search box with Obsidian's dropdown, and ×. */
+.ai-task-link.hidden,
+.ai-task-link-row__clear.hidden {
+  display: none;
+}
+
+.ai-task-link-row {
+  display: grid;
+  /* The label takes its own width, so the text starts just after it. */
+  grid-template-columns: 1.5em auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+}
+
+.ai-task-link-row:focus-within {
+  border-color: var(--interactive-accent);
+}
+
+.ai-task-link-row__label {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.ai-task-link-row__input[type="text"] {
+  width: 100%;
+  min-width: 0;
+  padding: 2px 8px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.ai-task-link-row__input[type="text"]:focus,
+.ai-task-link-row__input[type="text"]:focus-visible {
+  box-shadow: none;
+}
+
+.ai-task-link-row.is-set .ai-task-link-row__input {
+  font-weight: 500;
+}
+
+/* Obsidian's dropdown under a row; its place and width are set from the
+   row's box when it opens (AiTaskLinkRows). */
+.suggestion-container.ai-task-link-suggest {
+  min-width: 0;
+  max-width: none;
+}
+
+/* The dropdown's candidates: parents, name, one-line summary. */
+.ai-task-link-suggest__context {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.ai-task-link-suggest__item.is-empty {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+/* "+ Create “…” as a new …" at the end of the list. */
+.ai-task-link-suggest__item.is-create {
+  color: var(--text-accent);
+}
+
+.is-phone .ai-task-link-row {
+  grid-template-columns: 1.5em minmax(0, 1fr) auto;
+}
+
+.is-phone .ai-task-link-row__label {
+  display: none;
+}
+
+/* The goal tree's task "Edit": the day as three choices, a date field for the last. */
+.task-edit-date__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.task-edit-date__choice.is-active {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+
+.task-edit-date__input {
+  margin-top: 6px;
+}
+
+/* Only "Pick a date" uses the field: hidden for "Today" and "No date". */
+.task-edit-date__input.hidden {
+  display: none;
+}

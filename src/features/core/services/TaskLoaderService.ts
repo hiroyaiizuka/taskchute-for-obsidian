@@ -1,4 +1,4 @@
-import { Notice, TFile, TAbstractFile } from 'obsidian'
+import { Notice, TFile, TAbstractFile, getFrontMatterInfo, parseYaml } from 'obsidian'
 import type { App, CachedMetadata } from 'obsidian'
 import RoutineService from '@/features/routine/services/RoutineService'
 import { getScheduledTime } from '@/utils/fieldMigration'
@@ -282,8 +282,8 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
     for (const file of taskFiles) {
       if (processedPaths.has(file.path)) continue
 
-      const frontmatter = getFrontmatter(context, file)
       const content = await context.app.vault.read(file)
+      const frontmatter = getFrontmatter(context, file) ?? parseFrontmatterFromContent(content)
       if (!isTaskFile(content, frontmatter)) continue
 
       const isActiveRoutine = frontmatter?.isRoutine === true &&
@@ -440,6 +440,7 @@ async function createNonRoutineTask(
   file: TFile,
   metadata: TaskFrontmatterWithLegacy | undefined,
   dateKey: string,
+  options: { candidateOnly?: boolean } = {},
 ): Promise<void> {
   const isRoutineTask = metadata?.isRoutine === true
   const projectInfo = resolveProjectInfo(context, metadata)
@@ -467,7 +468,7 @@ async function createNonRoutineTask(
     taskId,
   }
 
-  context.tasks.push(taskData)
+  if (!options.candidateOnly) context.tasks.push(taskData)
 
   let rawStoredSlot: string | undefined
   if (isRoutineTask) {
@@ -536,8 +537,36 @@ async function createNonRoutineTask(
   }
 
   if (isVisibleInstance(context, instance.instanceId, file.path, dateKey, taskData.taskId)) {
-    context.taskInstances.push(instance)
+    if (options.candidateOnly) {
+      context.linkedAiTaskCandidates?.push(instance)
+    } else {
+      context.taskInstances.push(instance)
+    }
   }
+}
+
+/**
+ * Loads one task note as a hidden candidate for `dateKey` (LEV-338): the
+ * instance it would have on that date, kept in `linkedAiTaskCandidates`
+ * instead of the visible list. Resolves null when the note is not a task, is
+ * a disabled routine, or is deleted/hidden on that date.
+ */
+export async function loadTaskCandidateForDate(
+  context: TaskLoaderHost,
+  file: TFile,
+  dateKey: string,
+): Promise<TaskInstance | null> {
+  const frontmatter = getFrontmatter(context, file)
+  if (!frontmatter) return null
+  context.linkedAiTaskCandidates ??= []
+  const candidates = context.linkedAiTaskCandidates
+  const before = candidates.length
+  if (frontmatter.isRoutine === true) {
+    await createRoutineTask(context, file, frontmatter, dateKey, { candidateOnly: true })
+  } else {
+    await createNonRoutineTask(context, file, frontmatter, dateKey, { candidateOnly: true })
+  }
+  return candidates.length > before ? candidates[candidates.length - 1] : null
 }
 
 function normalizeRoutineWeeks(metadata: TaskFrontmatterWithLegacy): RoutineWeek[] | undefined {
@@ -1333,6 +1362,25 @@ function extractProjectTitle(projectField: unknown): string | undefined {
 function getFrontmatter(context: TaskLoaderHost, file: TFile): TaskFrontmatterWithLegacy | undefined {
   const cache = context.app.metadataCache.getFileCache(file)
   return cache?.frontmatter as TaskFrontmatterWithLegacy | undefined
+}
+
+/**
+ * The note's own frontmatter, for when the metadata cache has none. Right
+ * after a note is rewritten (the task IDs written at startup, an edit from
+ * another device) Obsidian re-reads it, and meanwhile getFileCache() has no
+ * frontmatter: a list loaded then would see no `tags: task` and leave the
+ * task out until the next reload.
+ */
+function parseFrontmatterFromContent(content: string): TaskFrontmatterWithLegacy | undefined {
+  const info = getFrontMatterInfo(content)
+  if (!info.exists) return undefined
+  try {
+    const parsed: unknown = parseYaml(info.frontmatter)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+    return parsed as TaskFrontmatterWithLegacy
+  } catch {
+    return undefined
+  }
 }
 
 export function isTaskFile(

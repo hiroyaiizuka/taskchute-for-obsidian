@@ -48,7 +48,13 @@ export async function createNotes(page: Page, notes: Record<string, string>): Pr
     }
     for (const [file, content] of entries) {
       const folder = file.slice(0, file.lastIndexOf("/"))
-      if (folder && !vault.getAbstractFileByPath(folder)) await vault.createFolder(folder)
+      // The plugin may make the same folder (its projects or goals folder) at
+      // this very moment; one that already exists is fine.
+      if (folder && !vault.getAbstractFileByPath(folder)) {
+        await vault.createFolder(folder).catch((error: unknown) => {
+          if (!/already exists/i.test(String(error))) throw error
+        })
+      }
       await vault.create(file, content)
     }
   }, Object.entries(notes))

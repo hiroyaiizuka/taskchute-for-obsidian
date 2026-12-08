@@ -61,7 +61,7 @@ test("a task made with Cursor in the add-task modal runs the Cursor CLI", async 
   await modal.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit())
   await expect(modal).toHaveCount(0)
 
-  const taskPath = "TaskChute/Task/Review with Cursor.md"
+  const taskPath = "TaskChute/Tasks/Review with Cursor.md"
   const note = () => fs.readFileSync(path.join(vaultDir, taskPath), "utf8")
   await expect.poll(note).toContain("ai_task_host: cursor")
   expect(note()).toMatch(/- "?--sandbox"?\n\s*- "?disabled"?/)

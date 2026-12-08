@@ -28,3 +28,20 @@ export async function showLeaf(
     workspace.setActiveLeaf(leaf, { focus: options.focus ?? true })
   }
 }
+
+/** The workspace calls revealView needs. */
+export interface RevealViewWorkspace extends ShowLeafWorkspace {
+  getLeavesOfType: (viewType: string) => WorkspaceLeaf[]
+  getLeaf: (newLeaf: 'tab') => WorkspaceLeaf
+}
+
+/** Shows the first leaf of `viewType`, opening one in a new tab when there is none. */
+export async function revealView(workspace: RevealViewWorkspace, viewType: string): Promise<WorkspaceLeaf> {
+  let leaf = workspace.getLeavesOfType(viewType)[0]
+  if (!leaf) {
+    leaf = workspace.getLeaf('tab')
+    await leaf.setViewState({ type: viewType, active: true })
+  }
+  await showLeaf(workspace, leaf)
+  return leaf
+}

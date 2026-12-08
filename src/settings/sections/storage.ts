@@ -1,6 +1,6 @@
 import { t } from "@/i18n"
 import type { LocationMode } from "@/types"
-import { choice, validateVaultPath, vaultPath } from "../controlHandlers"
+import { choice, validateExistingVaultPath, vaultPath } from "../controlHandlers"
 import type { SectionContext, SectionModule } from "../types"
 
 function currentMode(ctx: SectionContext): LocationMode {
@@ -52,7 +52,7 @@ export const storageSection: SectionModule = {
             type: "folder",
             key: "specifiedFolder",
             defaultValue: "",
-            validate: (value) => validateVaultPath(ctx, value),
+            validate: (value) => validateExistingVaultPath(ctx, value, "folder"),
           },
         },
       ],
@@ -78,10 +78,6 @@ export const storageSection: SectionModule = {
       },
       empty: undefined,
       kind: "folder",
-      missingNotice: (path) =>
-        t("settings.validation.missingFolder", "Folder was not found: {path}", {
-          path,
-        }),
     }),
   },
 }
