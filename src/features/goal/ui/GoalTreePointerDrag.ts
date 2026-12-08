@@ -180,11 +180,19 @@ export class GoalTreePointerDrag {
     const pad = parseFloat(target.row.ownerDocument.defaultView?.getComputedStyle(target.row).paddingLeft ?? '') || 0
     // "After" lands below the row's whole subtree, so an open row's line goes under its children.
     const bottom = target.row.closest<HTMLElement>(ITEM_SELECTOR)?.getBoundingClientRect().bottom ?? rect.bottom
+    const edge = target.position === 'before' ? rect.top : bottom
+    // The line sits on the page, not in the list, so the list's scrolling does not
+    // clip it: an edge scrolled out of the list (over the terminal below) shows none.
+    const visible = (target.row.closest<HTMLElement>('.goal-tree-view__tree') ?? session.scroller)?.getBoundingClientRect()
+    if (visible && (edge < visible.top || edge > visible.bottom)) {
+      line.hidden = true
+      return
+    }
     line.hidden = false
     line.setCssStyles({
       left: `${Math.round(rect.left + pad)}px`,
       width: `${Math.max(0, Math.round(rect.width - pad))}px`,
-      top: `${Math.round((target.position === 'before' ? rect.top : bottom) - 1)}px`,
+      top: `${Math.round(edge - 1)}px`,
     })
   }
 
