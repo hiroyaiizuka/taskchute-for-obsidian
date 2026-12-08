@@ -168,6 +168,17 @@ export function goalName(basename: string): string {
     : basename
 }
 
+/**
+ * The goal name someone means by what they typed: `Ｇｏａｌ - Launch` is the goal
+ * `Launch`, compared as it would be saved, like {@link goalFileName} does.
+ */
+export function goalNameFromInput(input: string): string {
+  const trimmed = input.trim()
+  const saved = sanitizeGoalFileName(trimmed)
+  if (goalTitlePrefix && saved.startsWith(goalTitlePrefix)) return goalName(saved)
+  return goalName(trimmed)
+}
+
 /** The file name for a new goal called `name`: the prefix put in front, once. */
 export function goalFileName(name: string): string {
   const trimmed = name.trim()
