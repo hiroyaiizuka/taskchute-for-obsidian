@@ -267,7 +267,7 @@ export function createTaskActionsFields(
       invalid.focus()
       return t(
         'taskActions.errors.urlInvalid',
-        'This URL cannot be opened. Start it with a scheme, and do not link to a file or a network share.',
+        'This URL cannot be opened. Include the scheme at the start.',
       )
     },
     focus: () => {

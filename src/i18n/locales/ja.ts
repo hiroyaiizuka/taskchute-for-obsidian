@@ -1422,7 +1422,7 @@ export const ja = {
     missingAiTask: "見つからない AI タスク",
     remove: "削除",
     errors: {
-      urlInvalid: "この URL は開けません。https:// のように、先頭にスキームを書いてください。ファイル（file: や共有フォルダ）は開けません。",
+      urlInvalid: "この URL は開けません。https:// のように、先頭にスキームを書いてください。",
       aiTaskRequired: "AI タスクを選んでください。",
     },
     modalTitle: "「{name}」のアクション",
