@@ -112,13 +112,23 @@ test("on Windows, 'Open in default browser' reaches the real browser while the W
   }
 })
 
-/** Window titles of every running program with a window: whichever browser is the default. */
-function windowTitles(): string[] {
-  const out = execFileSync(
-    "powershell.exe",
-    ["-NoProfile", "-Command", "Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.MainWindowTitle }"],
-    { encoding: "utf8" },
-  )
+/**
+ * Window titles of the default browser's process, found from the https
+ * handler in the registry (Edge, Chrome, Firefox, …). Empty when it is not running.
+ */
+const DEFAULT_BROWSER_TITLES_SCRIPT = [
+  "$progId = (Get-ItemProperty 'HKCU:\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice' -ErrorAction SilentlyContinue).ProgId",
+  "if ($progId) {",
+  "  $command = (Get-ItemProperty \"Registry::HKEY_CLASSES_ROOT\\$progId\\shell\\open\\command\" -ErrorAction SilentlyContinue).'(default)'",
+  "  $exe = if ($command -match '^\\s*\"([^\"]+)\"') { $Matches[1] } else { ($command -split '\\s+')[0] }",
+  "  $name = [System.IO.Path]::GetFileNameWithoutExtension($exe)",
+  "  if ($name) { Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.MainWindowTitle } }",
+  "}",
+  "exit 0",
+].join("\n")
+
+function defaultBrowserWindowTitles(): string[] {
+  const out = execFileSync("powershell.exe", ["-NoProfile", "-Command", DEFAULT_BROWSER_TITLES_SCRIPT], { encoding: "utf8" })
   return out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
 }
 
@@ -127,6 +137,7 @@ function zoomInstalled(): boolean {
   const candidates = [
     path.join(process.env.APPDATA ?? "", "Zoom", "bin", "Zoom.exe"),
     path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Zoom", "bin", "Zoom.exe"),
+    path.join(process.env["ProgramFiles(x86)"] ?? "C:\\Program Files (x86)", "Zoom", "bin", "Zoom.exe"),
   ]
   return candidates.some((file) => fs.existsSync(file))
 }
@@ -150,11 +161,12 @@ test("on Windows, a Zoom web link set to the default browser opens Zoom's page i
   const task = `${TASK_FOLDER}/Zoom web link.md`
   await createTask(page, task, "https://zoom.us/j/123456789", "browser")
   await openTaskChute(page)
-  const before = windowTitles().filter((title) => /zoom/i.test(title)).length
+  const zoomTitles = () => defaultBrowserWindowTitles().filter((title) => /zoom/i.test(title))
+  const before = zoomTitles().length
   await taskRow(page, task).locator(".play-stop-button").click()
-  await expect.poll(() => windowTitles().filter((title) => /zoom/i.test(title)).length, { timeout: 30_000 }).toBeGreaterThan(before)
+  await expect.poll(() => zoomTitles().length, { timeout: 30_000 }).toBeGreaterThan(before)
   // Only the Zoom windows: the rest are whatever else the person has open.
-  console.log(`[open-in] Zoom windows: ${windowTitles().filter((title) => /zoom/i.test(title)).join(" | ")}`)
+  console.log(`[open-in] Zoom windows in the default browser: ${zoomTitles().join(" | ")}`)
   expect(await webViewerTabs(page)).toBe(0)
 })
 
