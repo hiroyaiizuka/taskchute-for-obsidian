@@ -112,14 +112,23 @@ test("on Windows, 'Open in default browser' reaches the real browser while the W
   }
 })
 
-/** Window titles of the running browsers (Chrome and Edge). */
-function browserWindowTitles(): string[] {
+/** Window titles of every running program with a window: whichever browser is the default. */
+function windowTitles(): string[] {
   const out = execFileSync(
     "powershell.exe",
-    ["-NoProfile", "-Command", "Get-Process chrome,msedge -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.MainWindowTitle }"],
+    ["-NoProfile", "-Command", "Get-Process | Where-Object { $_.MainWindowTitle } | ForEach-Object { $_.MainWindowTitle }"],
     { encoding: "utf8" },
   )
   return out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+}
+
+/** Whether the Zoom desktop app is installed (per user, or for all users). */
+function zoomInstalled(): boolean {
+  const candidates = [
+    path.join(process.env.APPDATA ?? "", "Zoom", "bin", "Zoom.exe"),
+    path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Zoom", "bin", "Zoom.exe"),
+  ]
+  return candidates.some((file) => fs.existsSync(file))
 }
 
 /**
@@ -141,16 +150,18 @@ test("on Windows, a Zoom web link set to the default browser opens Zoom's page i
   const task = `${TASK_FOLDER}/Zoom web link.md`
   await createTask(page, task, "https://zoom.us/j/123456789", "browser")
   await openTaskChute(page)
-  const before = browserWindowTitles().filter((title) => /zoom/i.test(title)).length
+  const before = windowTitles().filter((title) => /zoom/i.test(title)).length
   await taskRow(page, task).locator(".play-stop-button").click()
-  await expect.poll(() => browserWindowTitles().filter((title) => /zoom/i.test(title)).length, { timeout: 30_000 }).toBeGreaterThan(before)
-  console.log(`[open-in] browser windows: ${browserWindowTitles().join(" | ")}`)
+  await expect.poll(() => windowTitles().filter((title) => /zoom/i.test(title)).length, { timeout: 30_000 }).toBeGreaterThan(before)
+  // Only the Zoom windows: the rest are whatever else the person has open.
+  console.log(`[open-in] Zoom windows: ${windowTitles().filter((title) => /zoom/i.test(title)).join(" | ")}`)
   expect(await webViewerTabs(page)).toBe(0)
 })
 
 for (const openIn of ["browser", "obsidian"] as const) {
   test(`on Windows, a zoommtg: link set to ${openIn === "browser" ? "the default browser" : "Obsidian"} reaches the Zoom app`, async ({ obsidian }) => {
     test.skip(process.platform !== "win32", "launches the real Zoom app (Windows)")
+    test.skip(!zoomInstalled(), "needs the Zoom app")
     const { page } = obsidian
     await page.evaluate(async () => {
       const app = window.app as unknown as {
