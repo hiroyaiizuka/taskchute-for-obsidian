@@ -5,7 +5,7 @@ import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } fr
 import { revealView } from '@/utils/showLeaf'
 import { formatDate } from '@/utils/date'
 import { getGoalFolderPath, goalName, isGoalFeatureEnabled } from '../GoalConfig'
-import { notesLinkedToGoal, setNoteGoal } from '../GoalLinks'
+import { goalNotesToUnlink, notesLinkedToGoal, setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
 import { readGoalTreeInputs } from '../GoalTreeData'
 import { planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition, type TreeMovePlan } from '../GoalTreeMove'
@@ -601,12 +601,15 @@ export class GoalTreeView extends ItemView {
     if (!folder || !(file instanceof TFile)) return
     const node = findGoalNode(this.tree, path)
     const children = node?.children ?? []
-    // Every note linked to the goal, not only the ones the tree shows. Tasks
+    // Every note linked to the goal: the ones the link index finds, and the
+    // tasks the tree shows (a bare `goal: Goals/…` is not in the index). Tasks
     // that get the goal from their project lose it with the project's link.
-    const linked = notesLinkedToGoal(this.app, file, folder)
     const projectPaths = new Set((node?.projects ?? []).map((project) => project.path))
     const projects = [...projectPaths]
-    const tasks = linked.filter((note) => !projectPaths.has(note.path))
+    const treeTaskPaths = allTasks(this.tree)
+      .filter((task) => task.goalPath === path && task.goalSource !== 'project')
+      .map((task) => task.path)
+    const tasks = goalNotesToUnlink(notesLinkedToGoal(this.app, file, folder), treeTaskPaths, projectPaths)
     const effects: string[] = []
     if (children.length > 0) {
       effects.push(
@@ -637,7 +640,7 @@ export class GoalTreeView extends ItemView {
           const childFile = fileAt(child.goal.path)
           if (childFile) await repository.setParent(childFile, parent)
         }
-        for (const notePath of [...projects, ...tasks.map((task) => task.path)]) {
+        for (const notePath of [...projects, ...tasks]) {
           const linkedFile = fileAt(notePath)
           if (linkedFile) await setNoteGoal(this.app, linkedFile, null)
         }
@@ -1093,6 +1096,17 @@ export class GoalTreeView extends ItemView {
 
 function taskNode(task: TreeTaskNode): TreeViewNode<TreeEntry> {
   return { id: taskTreeId(task.path), data: { kind: 'task', task }, children: task.subtasks.map(taskNode) }
+}
+
+/** Every task in the tree, subtasks included. */
+function allTasks(nodes: readonly GoalTreeNode[]): TreeTaskNode[] {
+  const withSubtasks = (tasks: readonly TreeTaskNode[]): TreeTaskNode[] =>
+    tasks.flatMap((task) => [task, ...withSubtasks(task.subtasks)])
+  return nodes.flatMap((node) => [
+    ...withSubtasks(node.tasks),
+    ...node.projects.flatMap((project) => withSubtasks(project.tasks)),
+    ...allTasks(node.children),
+  ])
 }
 
 function findProject(nodes: readonly GoalTreeNode[], path: string): TreeProjectNode | null {

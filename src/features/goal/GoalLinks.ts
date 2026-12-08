@@ -34,6 +34,19 @@ export function notesLinkedToGoal(
   return notes
 }
 
+/**
+ * The task notes to unlink when a goal is deleted: those from the link index
+ * and those the tree shows, once each, leaving out the goal's projects.
+ */
+export function goalNotesToUnlink(
+  indexed: readonly TFile[],
+  treeTaskPaths: readonly string[],
+  projectPaths: ReadonlySet<string>,
+): string[] {
+  const paths = new Set([...indexed.map((note) => note.path), ...treeTaskPaths])
+  return [...paths].filter((path) => !projectPaths.has(path))
+}
+
 /** Writes (or, with null, removes) a task's or project's `goal` link. */
 export async function setNoteGoal(
   app: Pick<App, 'fileManager' | 'metadataCache'>,
