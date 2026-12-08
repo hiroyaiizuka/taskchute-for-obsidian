@@ -1,5 +1,5 @@
 import { TFile, type App } from 'obsidian'
-import { notesLinkedToGoal } from '@/features/goal/GoalLinks'
+import { goalNotesToUnlink, notesLinkedToGoal } from '@/features/goal/GoalLinks'
 
 function note(path: string): TFile {
   const basename = path.split('/').pop()!.replace(/\.md$/, '')
@@ -47,6 +47,20 @@ describe('notesLinkedToGoal', () => {
       'Tasks/LP を作る.md',
       'Archive/古いタスク.md',
       'Projects/告知.md',
+    ])
+  })
+
+  test('also unlinks a task whose goal is a bare path, which the index misses', () => {
+    // `goal: Goals/講座を出す` (no [[ ]]) is read by the tree but not in resolvedLinks.
+    const bare = 'Tasks/素のパス.md'
+    const indexed = notesLinkedToGoal(app, goal, 'Goals')
+    expect(indexed.map((file) => file.path)).not.toContain(bare)
+
+    const treeTaskPaths = [bare, 'Tasks/LP を作る.md']
+    expect(goalNotesToUnlink(indexed, treeTaskPaths, new Set(['Projects/告知.md']))).toEqual([
+      'Tasks/LP を作る.md',
+      'Archive/古いタスク.md',
+      bare,
     ])
   })
 })

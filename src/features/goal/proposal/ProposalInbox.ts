@@ -60,6 +60,8 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
       if (await adapter.exists(path)) {
         const text = await adapter.read(path)
         if (alive && !isCompleteJson(text)) return
+        // Stopped while reading: keep the file, since nobody will get it now.
+        if (stopped) return
         await adapter.remove(path)
         if (!stopped) onProposal(text)
       }
