@@ -157,8 +157,8 @@ export const en = {
       collapsibleTimeSlotsDesc: "Click time slot headers to collapse/expand sections",
       dayComments: "Comments for the day",
       dayCommentsDesc: "Show a button at the bottom right of the task list that opens the comments for the day. Comments on a running task (💬 on its row) work either way.",
-      rowComments: "Show comments from while running in the task list",
-      rowCommentsDesc: "List the comments left on a task while it ran under its name, with their times.",
+      rowComments: "Show comments in the task list",
+      rowCommentsDesc: "Show comments left on a task while running and after completion under its name.",
     },
     reminder: {
       defaultMinutesName: "Default reminder time (minutes)",
@@ -614,6 +614,7 @@ export const en = {
       pickRunningTask: "Which running task is this comment for?",
       onlyToday: "Comments can be added only for today.",
       savedOnNewDay: "The date has changed, so the comment was saved for {date}.",
+      afterCompletion: "After completion",
     },
     comment: {
       editTitle: 'Edit comment for "{title}"',

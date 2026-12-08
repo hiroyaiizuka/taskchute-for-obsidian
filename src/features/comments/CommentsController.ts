@@ -6,7 +6,7 @@ import { formatDate } from '@/utils/date'
 import { CommentModal } from './ui/CommentModal'
 import { DayCommentsButton, createCommentsWindow, pointAtCommentButton } from './ui/DayCommentsWindow'
 import { RunningTaskSuggestModal } from './ui/RunningTaskSuggestModal'
-import { createCommentEditor, createCommentItem, createCommentTextarea, findFocusTarget } from './ui/commentDom'
+import { createCommentEditor, createCommentItem, createCommentTextarea, createExecutionCommentItem, findFocusTarget } from './ui/commentDom'
 
 /** The day's input (its drafts are kept per date); any other key is an instance id. */
 const DAY = 'day'
@@ -49,8 +49,10 @@ export interface CommentsControllerHost {
   isPhone: () => boolean
   /** The setting for the day's button; off by default. Running tasks take comments either way. */
   isDayCommentsEnabled: () => boolean
-  /** The setting that lists a task's comments from while it ran under its row (LEV-412); off by default. */
+  /** The setting that lists a task's comments (while running and after completion) under its row (LEV-412, LEV-463); off by default. */
   isRowCommentsEnabled: () => boolean
+  /** Opens the completion comment modal for a finished task (LEV-463). */
+  editCompletionComment?: (inst: TaskInstance) => void
   registerCleanup: (cleanup: () => void) => void
 }
 
@@ -344,18 +346,30 @@ export class CommentsController {
   }
 
   /**
-   * A task's comments from while it ran, under its name, oldest first with
-   * their times, for reading the day back (LEV-412). Only with the setting
-   * on, and only for a task that has some. Like every other list of them,
-   * each is rewritten or deleted from the buttons that show on hover.
+   * A task's comments under its row, for reading the day back (LEV-412, LEV-463):
+   * comments from while it ran oldest first with their times, followed by its
+   * post-execution comment with a ✓ marker. Only with the setting on, and only
+   * when there is at least one comment to show.
    */
   private rowComments(inst: TaskInstance): HTMLElement | null {
     if (!this.host.isRowCommentsEnabled() || !inst.instanceId) return null
-    const comments = this.host.store.getComments({ instanceId: inst.instanceId, dateKey: this.host.getDateKey() })
-    if (comments.length === 0) return null
+    const running = this.host.store.getComments({ instanceId: inst.instanceId, dateKey: this.host.getDateKey() })
+    const executionComment = inst.state === 'done' ? (inst.comment ?? '').trim() : ''
+    if (running.length === 0 && !executionComment) return null
     const box = createDiv({ cls: 'taskchute-row-comments' })
     box.setAttribute('data-instance-id', inst.instanceId)
-    box.appendChild(this.list([...comments].reverse(), { cls: 'taskchute-row-comments__list' }))
+    const wrapper = this.list([...running].reverse(), { cls: 'taskchute-row-comments__list' })
+    if (executionComment) {
+      const ul = wrapper.querySelector<HTMLUListElement>('ul.taskchute-comment-list')
+      if (ul) {
+        createExecutionCommentItem(ul, executionComment, {
+          markerLabel: this.host.tv('comments.afterCompletion', 'After completion'),
+          editLabel: this.host.tv('comments.editLabel', 'Edit this comment'),
+          onEdit: this.host.editCompletionComment ? () => this.host.editCompletionComment?.(inst) : undefined,
+        })
+      }
+    }
+    box.appendChild(wrapper)
     return box
   }
 

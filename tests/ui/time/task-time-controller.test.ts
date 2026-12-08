@@ -112,6 +112,9 @@ describe('TaskTimeController', () => {
       slotKey: '8:00-12:00',
       startTime: new Date('2025-10-09T02:00:00Z'),
       stopTime: new Date('2025-10-09T03:30:00Z'),
+      comment: 'Completed note',
+      focusLevel: 4,
+      energyLevel: 5,
     } as TaskInstance
 
     await controller.resetTaskToIdle(instance)
@@ -119,6 +122,9 @@ describe('TaskTimeController', () => {
     expect(instance.state).toBe('idle')
     expect(instance.startTime).toBeUndefined()
     expect(instance.stopTime).toBeUndefined()
+    expect(instance.comment).toBeUndefined()
+    expect(instance.focusLevel).toBeUndefined()
+    expect(instance.energyLevel).toBeUndefined()
     expect(host.removeTaskLogForInstanceOnCurrentDate).toHaveBeenCalledWith('inst-1', 'tc-task-sample')
     expect(host.saveRunningTasksState).toHaveBeenCalled()
     expect(host.renderTaskList).toHaveBeenCalled()

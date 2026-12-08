@@ -155,8 +155,8 @@ export const ja = {
       collapsibleTimeSlotsDesc: "セクションヘッダーをクリックして折りたためるようにします",
       dayComments: "今日のコメント",
       dayCommentsDesc: "タスク一覧の右下に、その日のコメントを開くボタンを出します。実行中のタスクへのコメント（行の 💬）は、この設定に関係なく使えます。",
-      rowComments: "タスク一覧に実行中コメントを表示する",
-      rowCommentsDesc: "実行中に残したコメントを、タスク名の下に時刻つきで並べます。",
+      rowComments: "タスク一覧にコメントを表示する",
+      rowCommentsDesc: "実行中や実行後に残したコメントを、タスク名の下に表示します。",
     },
     reminder: {
       defaultMinutesName: "デフォルトのリマインダー時間（分）",
@@ -608,6 +608,7 @@ export const ja = {
       pickRunningTask: "どの実行中のタスクにコメントしますか？",
       onlyToday: "コメントを追加できるのは今日だけです",
       savedOnNewDay: "日付が変わったので、{date} のコメントとして保存しました",
+      afterCompletion: "振り返り",
     },
     comment: {
       editTitle: "✏️ 「{title}」のコメントを編集",

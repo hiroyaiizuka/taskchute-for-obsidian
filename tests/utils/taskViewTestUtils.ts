@@ -500,6 +500,10 @@ export interface ExecutionLogContextOptions {
     instanceId?: string;
     startTime?: string;
     stopTime?: string;
+    executionComment?: string;
+    comment?: string;
+    focusLevel?: number;
+    energyLevel?: number;
   }>;
   hiddenRoutines?: HiddenRoutine[];
   deletedInstances?: DeletedInstance[];

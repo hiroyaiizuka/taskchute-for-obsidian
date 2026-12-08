@@ -41,6 +41,10 @@ interface TaskExecutionEntry {
   slotKey?: string
   startTime?: string
   stopTime?: string
+  executionComment?: string
+  comment?: string
+  focusLevel?: number
+  energyLevel?: number
   [key: string]: unknown
 }
 
@@ -51,6 +55,9 @@ interface NormalizedExecution {
   startTime?: string
   stopTime?: string
   instanceId?: string
+  executionComment?: string
+  focusLevel?: number
+  energyLevel?: number
 }
 
 interface DuplicatedRecord extends DuplicatedInstance {
@@ -353,6 +360,15 @@ async function loadTodayExecutions(context: TaskLoaderHost, dateKey: string): Pr
       const slotKey = (rawSlotKey && sectionConfig.isValidSlotKey(rawSlotKey))
         ? rawSlotKey
         : sectionConfig.calculateSlotKeyFromTime(toStringField(entry.startTime)) ?? DEFAULT_SLOT_KEY
+      const executionComment = entry.executionComment !== undefined
+        ? toStringField(entry.executionComment)
+        : toStringField(entry.comment)
+      const focusLevel = typeof entry.focusLevel === 'number' && Number.isFinite(entry.focusLevel)
+        ? entry.focusLevel
+        : undefined
+      const energyLevel = typeof entry.energyLevel === 'number' && Number.isFinite(entry.energyLevel)
+        ? entry.energyLevel
+        : undefined
       return {
         taskTitle,
         taskPath: taskPath ?? '',
@@ -360,6 +376,9 @@ async function loadTodayExecutions(context: TaskLoaderHost, dateKey: string): Pr
         startTime: toStringField(entry.startTime),
         stopTime: toStringField(entry.stopTime),
         instanceId,
+        executionComment,
+        focusLevel,
+        energyLevel,
       }
     })
   } catch (error) {
@@ -420,6 +439,9 @@ function createTaskFromExecutions(
       stopTime: parseDateTime(execution.stopTime, dateKey),
       executedTitle: execution.taskTitle,
       createdMillis,
+      ...(execution.executionComment !== undefined ? { comment: execution.executionComment } : {}),
+      ...(execution.focusLevel !== undefined ? { focusLevel: execution.focusLevel } : {}),
+      ...(execution.energyLevel !== undefined ? { energyLevel: execution.energyLevel } : {}),
     }
 
     if (isVisibleInstance(context, instance.instanceId, taskData.path, dateKey, taskData.taskId)) {
@@ -1095,6 +1117,9 @@ async function addDuplicatedInstances(
           startTime: parseDateTime(matchedExecution.startTime, dateKey),
           stopTime: parseDateTime(matchedExecution.stopTime, dateKey),
           executedTitle: matchedExecution.taskTitle,
+          ...(matchedExecution.executionComment !== undefined ? { comment: matchedExecution.executionComment } : {}),
+          ...(matchedExecution.focusLevel !== undefined ? { focusLevel: matchedExecution.focusLevel } : {}),
+          ...(matchedExecution.energyLevel !== undefined ? { energyLevel: matchedExecution.energyLevel } : {}),
         } : {}),
       }
 
