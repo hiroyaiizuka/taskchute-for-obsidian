@@ -385,7 +385,8 @@ export class GoalTreeView extends ItemView {
     if (!(file instanceof TFile)) return
     const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter
     const target = typeof frontmatter?.['target_date'] === 'string' ? frontmatter['target_date'] : null
-    const initialStatus = this.taskStates?.get(task.path) ?? 'todo'
+    // The state written on the note first: the one read from the records may not have loaded yet.
+    const initialStatus = this.statusSetByHand(task.path) ?? this.taskStates?.get(task.path) ?? 'todo'
     new TaskEditModal({
       app: this.app,
       taskName: task.name,
