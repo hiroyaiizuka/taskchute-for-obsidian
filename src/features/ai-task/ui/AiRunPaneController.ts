@@ -1960,6 +1960,19 @@ export class AiRunPaneController {
   }
 
   /**
+   * The × of a finished run's tab, asked from outside the pane (the
+   * obsidian://taskchute entry, LEV-459). An active run is left alone: this
+   * closes, it never stops. False when the pane does not show the run.
+   */
+  closeFinishedRun(runId: string): boolean {
+    const view = this.runViews.get(runId)
+    if (!view) return false
+    const status = this.host.manager.getRun(runId)?.status ?? view.lastStatus
+    if (!ACTIVE_STATUSES.has(status)) this.requestCloseRun(runId)
+    return true
+  }
+
+  /**
    * × entry point of a content tab, and of each tab the row's × closes
    * (requestCloseRow): an ACTIVE run is stopped first and its view closes
    * when 'persisted' arrives (the exit-time snapshot must be read from a

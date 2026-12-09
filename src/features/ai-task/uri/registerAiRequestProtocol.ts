@@ -1,0 +1,46 @@
+import type { TaskChutePlugin } from '@/types'
+import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
+import { AI_REQUEST_PROTOCOL_ACTION, type AiRequestParams } from './aiRequestProtocol'
+import { AiRequestHandler } from './AiRequestHandler'
+import { AiRequestResponseWriter } from './AiRequestResponseWriter'
+import { createAiRequestHost } from './aiRequestHost'
+
+/**
+ * Registers obsidian://taskchute (LEV-459). Requests are carried out one at a
+ * time, in the order they arrive, once the workspace has been restored: two
+ * of them must not drive the same view at once.
+ */
+export function registerAiRequestProtocol(
+  plugin: TaskChutePlugin,
+  viewController: TaskChuteViewController,
+): void {
+  const handler = new AiRequestHandler(createAiRequestHost(plugin, viewController))
+  const writer = new AiRequestResponseWriter(plugin)
+  const layoutReady = new Promise<void>((resolve) => {
+    plugin.app.workspace.onLayoutReady(resolve)
+  })
+  let unloaded = false
+  plugin.register(() => {
+    unloaded = true
+  })
+
+  const answer = async (params: AiRequestParams): Promise<void> => {
+    await layoutReady
+    if (unloaded) return
+    const response = await handler.handle(params)
+    if (!response) {
+      console.warn('[AiRequest] Ignored a request without a valid requestId', params['op'])
+      return
+    }
+    await writer.write(response)
+  }
+
+  let queue: Promise<void> = Promise.resolve()
+  plugin.registerObsidianProtocolHandler(AI_REQUEST_PROTOCOL_ACTION, (params) => {
+    queue = queue
+      .then(() => answer(params))
+      .catch((error: unknown) => {
+        console.error('[AiRequest] Could not answer a request', error)
+      })
+  })
+}

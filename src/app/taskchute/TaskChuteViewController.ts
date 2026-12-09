@@ -42,6 +42,17 @@ export class TaskChuteViewController {
     return null
   }
 
+  /** Every open TaskChute view, in leaf order. */
+  getViews(): TaskChuteView[] {
+    return this.plugin.app.workspace
+      .getLeavesOfType(VIEW_TYPE_TASKCHUTE)
+      .map((leaf) => leaf.view as TaskChuteView | undefined)
+      .filter(
+        (view): view is TaskChuteView =>
+          view?.getViewType?.() === VIEW_TYPE_TASKCHUTE,
+      )
+  }
+
   async activateView(options: { reveal?: boolean } = {}): Promise<void> {
     const reveal = options.reveal !== false
     const { workspace } = this.plugin.app;

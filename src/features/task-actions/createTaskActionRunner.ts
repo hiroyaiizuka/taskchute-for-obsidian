@@ -4,27 +4,22 @@ import { listFilesInFolder } from '@/utils/vaultFiles'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { TaskActionRunner } from './TaskActionRunner'
 import {
-  TaskActionAiTaskStarter,
   TaskActionTargetNotFoundError,
-  type TaskActionAiTaskStarterHost,
+  type TaskActionAiTaskStarter,
 } from './TaskActionAiTaskStarter'
 import { resolveTaskActionOpener, type TaskAction } from './TaskActionsConfig'
 import { openInDefaultBrowser } from './openInDefaultBrowser'
 
-export interface TaskActionRunnerDeps
-  extends Omit<TaskActionAiTaskStarterHost, 'findTaskFileByTaskId'> {
+export interface TaskActionRunnerDeps {
   app: App
-  getTaskFolderPath: () => string | undefined
   canRunAiTasks: () => boolean
+  /** Shared with the obsidian://taskchute entry, which starts AI tasks too (LEV-459). */
+  starter: TaskActionAiTaskStarter
 }
 
-/** Wires the runner to Obsidian: window.open, Notices, the task folder. */
+/** Wires the runner to Obsidian: window.open, Notices. */
 export function createTaskActionRunner(deps: TaskActionRunnerDeps): TaskActionRunner {
-  const starter = new TaskActionAiTaskStarter({
-    ...deps,
-    findTaskFileByTaskId: (taskId) =>
-      findTaskFileByTaskId(deps.app, deps.getTaskFolderPath(), taskId),
-  })
+  const { starter } = deps
   return new TaskActionRunner({
     openUrl: async (url, openIn) => {
       // With the Web viewer on, Obsidian keeps what window.open gets for
@@ -39,7 +34,9 @@ export function createTaskActionRunner(deps: TaskActionRunnerDeps): TaskActionRu
       openWithObsidian(url)
     },
     canRunAiTasks: deps.canRunAiTasks,
-    startAiTask: (taskId) => starter.start(taskId),
+    startAiTask: async (taskId) => {
+      await starter.start(taskId)
+    },
     notifyFailure: (action, error) => new Notice(failureMessage(action, error)),
   })
 }

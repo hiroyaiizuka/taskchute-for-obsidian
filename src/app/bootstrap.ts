@@ -26,6 +26,7 @@ import { TaskIdManager } from "../services/TaskIdManager"
 import { ReminderSystemManager } from "../features/reminder/services/ReminderSystemManager"
 import { createAiTaskManager } from "../features/ai-task"
 import { registerAiTaskCommands } from "../features/ai-task/registerAiTaskCommands"
+import { registerAiRequestProtocol } from "../features/ai-task/uri/registerAiRequestProtocol"
 import type { AiTaskManager } from "../features/ai-task/services/AiTaskManager"
 import { createLicenseManager } from "../features/license"
 
@@ -236,6 +237,7 @@ export async function bootstrapPlugin(
   ribbonManager.initialize()
   commandRegistrar.initialize()
   registerAiTaskCommands(plugin)
+  registerAiRequestProtocol(plugin, viewController)
   registerProjectInstructionsSync(plugin)
   registerProjectInstructionsCommand(plugin)
   registerProjectInstructionsMigration(plugin)
