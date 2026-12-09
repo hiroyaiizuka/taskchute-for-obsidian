@@ -329,7 +329,7 @@ export class CommentsController {
   /**
    * What goes right after a row: while a running task's comments are open,
    * the popover or a narrow view's panel; otherwise, with the setting on, the
-   * task's comments from while it ran (LEV-412).
+   * task's comments under its row (LEV-412, LEV-463).
    */
   renderPanel(inst: TaskInstance): HTMLElement | null {
     if (this.openInstanceId !== null && this.openInstanceId === inst.instanceId) {
