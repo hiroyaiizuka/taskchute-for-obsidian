@@ -61,6 +61,8 @@ function timer(task: AiRequestTaskNote, instanceId: string): AiRequestRunningTim
 class FakeManager implements AiRequestManager {
   runs: AiRunRecord[] = []
   pendingStarts = new Set<string>()
+  /** Interrupted by a restart and not yet settled by a TaskChute view. */
+  unreconciled = new Set<string>()
   stopRun = jest.fn((runId: string) => {
     const record = this.getRun(runId)
     if (record) record.status = 'stopping'
@@ -85,7 +87,11 @@ class FakeManager implements AiRequestManager {
   }
 
   hasTaskRunLifecycle(taskPath: string): boolean {
-    return this.pendingStarts.has(taskPath) || this.getActiveRunForTask(taskPath) !== undefined
+    return (
+      this.pendingStarts.has(taskPath) ||
+      this.unreconciled.has(taskPath) ||
+      this.getActiveRunForTask(taskPath) !== undefined
+    )
   }
 }
 
@@ -94,6 +100,7 @@ interface Fixture {
   timers: AiRequestRunningTimer[]
   host: AiRequestHost & {
     startAiTask: jest.Mock<Promise<AiRequestStartOutcome>, [string]>
+    reconcileInterruptedRuns: jest.Mock<Promise<void>, []>
     stopTaskTimers: jest.Mock<Promise<'done' | 'no-view'>, [string]>
     closeRunTabs: jest.Mock<void, [readonly string[]]>
   }
@@ -111,6 +118,14 @@ function setUp(
     findTask: (taskId: string) => TASKS.find((task) => task.taskId === taskId) ?? null,
     taskAtPath: (path: string) => TASKS.find((task) => task.path === path) ?? null,
     loadRunningTimers: async () => [...timers],
+    reconcileInterruptedRuns: jest.fn<Promise<void>, []>(async () => {
+      for (const path of manager.unreconciled) {
+        for (let i = timers.length - 1; i >= 0; i--) {
+          if (timers[i].taskPath === path) timers.splice(i, 1)
+        }
+      }
+      manager.unreconciled.clear()
+    }),
     startAiTask: jest.fn<Promise<AiRequestStartOutcome>, [string]>(async () => {
       manager.runs.push(run({ id: 'run-started' }))
       timers.push(timer(AI_TASK, 'inst-started'))
@@ -260,6 +275,42 @@ describe('AiRequestHandler: start-ai', () => {
     const response = await fixture.handle({ op: 'start-ai', taskId: 'tc-task-ai' })
     expect(fixture.host.startAiTask).not.toHaveBeenCalled()
     expect(response).toMatchObject({ ok: true, reason: 'already_running' })
+  })
+
+  test('a run interrupted by a restart is settled first, so the task starts again', async () => {
+    const { manager, timers, host, handle } = setUp()
+    manager.runs.push(run({ id: 'run-interrupted', status: 'interrupted' }))
+    manager.unreconciled.add(AI_TASK.path)
+    timers.push(timer(AI_TASK, 'inst-interrupted'))
+
+    const response = await handle({ op: 'start-ai', taskId: AI_TASK.taskId ?? '' })
+
+    expect(host.reconcileInterruptedRuns).toHaveBeenCalledTimes(1)
+    expect(host.startAiTask).toHaveBeenCalledWith(AI_TASK.taskId)
+    expect(response).toMatchObject({ ok: true, runs: [{ runId: 'run-started' }] })
+  })
+
+  test('a start still on its way is answered as already running', async () => {
+    const { manager, host, handle } = setUp()
+    manager.pendingStarts.add(AI_TASK.path)
+
+    const response = await handle({ op: 'start-ai', taskId: AI_TASK.taskId ?? '' })
+
+    expect(response).toMatchObject({ ok: true, reason: 'already_running' })
+    expect(host.startAiTask).not.toHaveBeenCalled()
+  })
+
+  test('a run that is over before the start returns is still named', async () => {
+    const { manager, host, handle } = setUp()
+    manager.runs.push(run({ id: 'run-old', status: 'succeeded', endedAt: ENDED_AT }))
+    host.startAiTask.mockImplementationOnce(async () => {
+      manager.runs.push(run({ id: 'run-quick', status: 'succeeded', startedAt: STARTED_AT + 1, endedAt: ENDED_AT }))
+      return 'started'
+    })
+
+    const response = await handle({ op: 'start-ai', taskId: AI_TASK.taskId ?? '' })
+
+    expect(response).toMatchObject({ ok: true, runs: [{ runId: 'run-quick', status: 'succeeded' }] })
   })
 
   test('a human task is not started', async () => {

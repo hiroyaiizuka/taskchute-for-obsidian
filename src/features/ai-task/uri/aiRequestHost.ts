@@ -6,7 +6,6 @@ import { RunningTasksService } from '@/features/core/services/RunningTasksServic
 import { findTaskFileByTaskId } from '@/features/task-actions/createTaskActionRunner'
 import { TaskActionTargetNotFoundError } from '@/features/task-actions/TaskActionAiTaskStarter'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
-import { getToday } from '@/utils/date'
 import {
   evaluateAiTaskAvailability,
   isAiTaskFeatureAvailable,
@@ -19,8 +18,17 @@ import type { AiRequestReason } from './aiRequestProtocol'
 
 type RequestView = Pick<
   TaskChuteView,
-  'getCurrentDateString' | 'reloadTasksAndRestore' | 'startAiTaskForRequest' | 'stopTaskTimersForRequest'
+  | 'reloadTasksAndRestore'
+  | 'startAiTaskForRequest'
+  | 'stopTaskTimersForRequest'
+  | 'hasRunningTimerOnScreen'
 >
+
+const BACKGROUND_VIEW_METHODS: Array<keyof TaskChuteView> = [
+  'startAiTaskForRequest',
+  'stopTaskTimersForRequest',
+  'hasRunningTimerOnScreen',
+]
 
 /** What a view in the workspace offers for `close-ai-tabs`: the TaskChute view and the goal tree. */
 interface FinishedRunTabCloser {
@@ -46,22 +54,35 @@ export function createAiRequestHost(
     },
     loadRunningTimers: () => runningTasks.loadAll(),
     startAiTask: async (taskId) => {
-      // ▶ starts on the day a view shows; only a view on today will do.
-      const today = getToday()
-      const view = viewController.getViews().find((v) => v.getCurrentDateString() === today)
+      // Always in a view of its own, as Ambient starts are: a start waits on
+      // I/O, and a borrowed view could be moved to another date meanwhile.
       try {
-        return await inView(view, viewController, (v) => v.startAiTaskForRequest(taskId))
+        return await inView(undefined, viewController, (v) => v.startAiTaskForRequest(taskId))
       } catch (error) {
         if (error instanceof TaskActionTargetNotFoundError) return 'not-found'
         throw error
       }
     },
+    reconcileInterruptedRuns: async () => {
+      // Loading a view settles interrupted runs (reloadTasksAndRestore).
+      await inView(undefined, viewController, async () => {})
+    },
     stopTaskTimers: async (taskPath) => {
-      // Any open view: it stops the timers of another day as well.
-      const result = await inView(viewController.getViews()[0], viewController, (v) =>
-        v.stopTaskTimersForRequest(taskPath),
-      )
-      return result === 'no-view' ? 'no-view' : 'done'
+      // ■ in the view whose row is running, so its own copy stops and is
+      // saved as stopped; with none on screen, in a view of its own, which
+      // also stops the timers of another day.
+      const views = viewController.getViews()
+      const owner = views.find((v) => v.hasRunningTimerOnScreen(taskPath))
+      const result = await inView(owner, viewController, (v) => v.stopTaskTimersForRequest(taskPath))
+      if (result === 'no-view') return 'no-view'
+      // Any other view still showing the row running reads the stop back in,
+      // without logging the completion a second time.
+      for (const view of views) {
+        if (view !== owner && view.hasRunningTimerOnScreen(taskPath)) {
+          await view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+        }
+      }
+      return 'done'
     },
     closeRunTabs: (runIds) => {
       const closers = [VIEW_TYPE_TASKCHUTE, VIEW_TYPE_GOAL_TREE]
@@ -109,10 +130,7 @@ async function inView<T>(
   work: (view: RequestView) => Promise<T>,
 ): Promise<T | 'no-view'> {
   if (view) return work(view)
-  const session = await viewController.createBackgroundView([
-    'startAiTaskForRequest',
-    'stopTaskTimersForRequest',
-  ])
+  const session = await viewController.createBackgroundView(BACKGROUND_VIEW_METHODS)
   if (!session) return 'no-view'
   try {
     // Its first load may still be on its way; acting before it lands would

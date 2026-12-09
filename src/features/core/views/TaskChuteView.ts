@@ -3698,6 +3698,13 @@ export class TaskChuteView
     for (const record of offScreen) await stop(this.createRunningInstanceFromRecord(record))
   }
 
+  /** Whether a row of this note runs on screen here (LEV-459 `stop-timer` stops it in this view). */
+  hasRunningTimerOnScreen(taskPath: string): boolean {
+    return this.taskInstances.some(
+      (inst) => inst.state === 'running' && inst.task?.path === taskPath,
+    )
+  }
+
   /** × on a finished AI run's tab without a dialog (LEV-459); false when this view does not show it. */
   closeFinishedAiRunTab(runId: string): boolean {
     return this.aiRunPaneController?.closeFinishedRun(runId) ?? false

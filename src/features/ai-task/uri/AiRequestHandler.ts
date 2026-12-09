@@ -53,6 +53,11 @@ export interface AiRequestHost {
   loadRunningTimers(): Promise<AiRequestRunningTimer[]>
   /** ▶ on the AI task, as today's run. */
   startAiTask(taskId: string): Promise<AiRequestStartOutcome>
+  /**
+   * Settles runs left interrupted by a restart, as opening TaskChute does:
+   * until then they still hold the task as if it ran.
+   */
+  reconcileInterruptedRuns(): Promise<void>
   /** ■ on every running timer of the note. */
   stopTaskTimers(taskPath: string): Promise<'done' | 'no-view'>
   /** × on these finished runs' tabs, wherever they are shown. */
@@ -137,6 +142,11 @@ export class AiRequestHandler {
       task: taskInfo(task),
       runs: this.activeRunsOf(task.path, manager).map((run) => this.runInfo(run)),
     })
+    // A run interrupted by a restart holds the task until TaskChute settles
+    // it, which no view may have done yet.
+    if (manager.hasTaskRunLifecycle(task.path) && !manager.getActiveRunForTask(task.path)) {
+      await this.host.reconcileInterruptedRuns()
+    }
     if (
       manager.hasTaskRunLifecycle(task.path) ||
       (await this.timersOf(task.path)).length > 0
@@ -144,12 +154,13 @@ export class AiRequestHandler {
       return alreadyRunning()
     }
 
+    const runIdsBefore = new Set(manager.getRuns().map((run) => run.id))
     switch (await this.host.startAiTask(taskId)) {
       case 'started':
         return {
           ok: true,
           task: taskInfo(task),
-          runs: this.activeRunsOf(task.path, manager).map((run) => this.runInfo(run)),
+          runs: this.startedRunsOf(task.path, runIdsBefore, manager).map((run) => this.runInfo(run)),
         }
       case 'already-running':
         return alreadyRunning()
@@ -294,6 +305,21 @@ export class AiRequestHandler {
   private activeRunsOf(taskPath: string, manager: AiRequestManager): AiRunRecord[] {
     const active = manager.getActiveRunForTask(taskPath)
     return active ? [active] : []
+  }
+
+  /** The run this start made, still going or (a quick one) already over. */
+  private startedRunsOf(
+    taskPath: string,
+    runIdsBefore: ReadonlySet<string>,
+    manager: AiRequestManager,
+  ): AiRunRecord[] {
+    const active = this.activeRunsOf(taskPath, manager)
+    if (active.length > 0) return active
+    const started = manager
+      .getRuns()
+      .filter((run) => isTaskRun(run) && run.taskPath === taskPath && !runIdsBefore.has(run.id))
+      .sort((a, b) => b.startedAt - a.startedAt)
+    return started.slice(0, 1)
   }
 
   private async timersOf(taskPath: string): Promise<AiRequestRunningTimer[]> {
