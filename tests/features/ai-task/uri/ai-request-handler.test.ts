@@ -123,7 +123,9 @@ function setUp(
       manager.requestStopForTask(taskPath)
       return 'done'
     }),
-    closeRunTabs: jest.fn<void, [readonly string[]]>(),
+    closeRunTabs: jest.fn<void, [readonly string[]]>((runIds) => {
+      manager.runs = manager.runs.filter((record) => !runIds.includes(record.id))
+    }),
   }
   const handler = new AiRequestHandler(host, () => new Date(HANDLED_AT))
   return {
@@ -465,10 +467,18 @@ describe('AiRequestHandler: close-ai-tabs', () => {
     const response = await fixture.handle({ op: 'close-ai-tabs' })
     expect(fixture.host.closeRunTabs).toHaveBeenCalledWith(['task-done', 'task-terminal'])
     expect(response).toMatchObject({ ok: true })
-    expect(response?.runs.map((r) => [r.runId, r.kind])).toEqual([
-      ['task-done', 'task'],
-      ['task-terminal', 'session'],
+    expect(response?.runs.map((r) => [r.runId, r.kind, r.status, r.tabOpen])).toEqual([
+      ['task-done', 'task', 'succeeded', false],
+      ['task-terminal', 'session', 'failed', false],
     ])
+  })
+
+  test('a tab still waiting for its log to be written is answered as open', async () => {
+    const fixture = setUp()
+    seedTabs(fixture.manager)
+    fixture.host.closeRunTabs.mockImplementation(() => undefined)
+    const response = await fixture.handle({ op: 'close-ai-tabs', runId: 'task-done' })
+    expect(response?.runs.map((r) => [r.runId, r.tabOpen])).toEqual([['task-done', true]])
   })
 
   test('scope=all closes every finished tab, the goal sessions too', async () => {

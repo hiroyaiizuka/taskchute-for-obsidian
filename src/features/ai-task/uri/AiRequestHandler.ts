@@ -250,8 +250,13 @@ export class AiRequestHandler {
       targets = (scope === 'all' ? runs : tabsOf(runs, isTaskRun)).filter(isClosable)
     }
 
-    const closed = targets.map((run) => this.runInfo(run))
     this.host.closeRunTabs(targets.map((run) => run.id))
+    // A closed tab's run is released from the manager; one still writing its
+    // log closes once that is done, and says tabOpen until then.
+    const closed = targets.map((run) => {
+      const left = manager.getRun(run.id)
+      return { ...this.runInfo(left ?? run), tabOpen: left !== undefined && left.viewClosed !== true }
+    })
     return { ok: true, ...(task ? { task: taskInfo(task) } : {}), runs: closed }
   }
 

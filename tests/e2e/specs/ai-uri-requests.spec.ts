@@ -245,12 +245,12 @@ test("close-ai-tabs closes finished task tabs, and a goal session's tab only wit
 
   const byDefault = await request(page, vaultDir, { op: "close-ai-tabs" })
   expect(byDefault).toMatchObject({ ok: true })
-  expect(byDefault.runs.map((run) => [run.runId, run.kind])).toEqual([[taskRunId, "task"]])
+  expect(byDefault.runs.map((run) => [run.runId, run.kind, run.status, run.tabOpen])).toEqual([[taskRunId, "task", "succeeded", false]])
   await expect(page.locator(`[data-run-id="${taskRunId}"]`)).toHaveCount(0)
   await expect(page.locator(`.ai-run-pane__run[data-run-id="${sessionRunId}"]`)).toBeVisible()
 
   const all = await request(page, vaultDir, { op: "close-ai-tabs", scope: "all" })
-  expect(all.runs.map((run) => [run.runId, run.kind])).toEqual([[sessionRunId, "session"]])
+  expect(all.runs.map((run) => [run.runId, run.kind, run.tabOpen])).toEqual([[sessionRunId, "session", false]])
   await expect(page.locator(`[data-run-id="${sessionRunId}"]`)).toHaveCount(0)
   expect(await request(page, vaultDir, { op: "close-ai-tabs", scope: "all" })).toMatchObject({ ok: true, runs: [] })
 })
