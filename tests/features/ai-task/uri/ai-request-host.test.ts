@@ -1,12 +1,14 @@
 import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
+import { getToday } from '@/utils/date'
 import type { TaskChutePluginLike } from '@/types'
 import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 
 const TASK_PATH = 'TaskChute/Tasks/AI review.md'
 
-function fakeView(runningPaths: string[] = []) {
+function fakeView(runningPaths: string[] = [], date = getToday()) {
   return {
+    getCurrentDateString: jest.fn(() => date),
     hasRunningTimerOnScreen: jest.fn((path: string) => runningPaths.includes(path)),
     startAiTaskForRequest: jest.fn(async () => 'started' as const),
     stopTaskTimersForRequest: jest.fn(async () => undefined),
@@ -38,6 +40,17 @@ describe('createAiRequestHost (LEV-459)', () => {
     expect(open.startAiTaskForRequest).not.toHaveBeenCalled()
     expect(background.startAiTaskForRequest).toHaveBeenCalledWith('tc-task-ai')
     expect(close).toHaveBeenCalled()
+  })
+
+  test('after start-ai, the views on today read the new timer back in and the others are left alone', async () => {
+    const today = fakeView()
+    const yesterday = fakeView([], '2000-01-01')
+    const { host } = setUp([today, yesterday])
+
+    await host.startAiTask('tc-task-ai')
+
+    expect(today.reloadTasksAndRestore).toHaveBeenCalledWith({ runBoundaryCheck: false, queueIfInProgress: true })
+    expect(yesterday.reloadTasksAndRestore).not.toHaveBeenCalled()
   })
 
   test('stop-timer stops in the view whose row is running and has the others read it back', async () => {

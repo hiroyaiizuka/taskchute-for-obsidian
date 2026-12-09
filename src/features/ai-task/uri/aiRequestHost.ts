@@ -6,6 +6,7 @@ import { RunningTasksService } from '@/features/core/services/RunningTasksServic
 import { findTaskFileByTaskId } from '@/features/task-actions/createTaskActionRunner'
 import { TaskActionTargetNotFoundError } from '@/features/task-actions/TaskActionAiTaskStarter'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { getToday } from '@/utils/date'
 import {
   evaluateAiTaskAvailability,
   isAiTaskFeatureAvailable,
@@ -18,6 +19,7 @@ import type { AiRequestReason } from './aiRequestProtocol'
 
 type RequestView = Pick<
   TaskChuteView,
+  | 'getCurrentDateString'
   | 'reloadTasksAndRestore'
   | 'startAiTaskForRequest'
   | 'stopTaskTimersForRequest'
@@ -56,12 +58,22 @@ export function createAiRequestHost(
     startAiTask: async (taskId) => {
       // Always in a view of its own, as Ambient starts are: a start waits on
       // I/O, and a borrowed view could be moved to another date meanwhile.
+      let outcome: Awaited<ReturnType<RequestView['startAiTaskForRequest']>> | 'no-view'
       try {
-        return await inView(undefined, viewController, (v) => v.startAiTaskForRequest(taskId))
+        outcome = await inView(undefined, viewController, (v) => v.startAiTaskForRequest(taskId))
       } catch (error) {
         if (error instanceof TaskActionTargetNotFoundError) return 'not-found'
         throw error
       }
+      if (outcome === 'started') {
+        // The views on today read the new timer back in; their date stays.
+        const today = getToday()
+        for (const view of viewController.getViews()) {
+          if (view.getCurrentDateString() !== today) continue
+          await view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+        }
+      }
+      return outcome
     },
     reconcileInterruptedRuns: async () => {
       // Loading a view settles interrupted runs (reloadTasksAndRestore).
