@@ -24,9 +24,13 @@ export interface TaskActionAiTaskStarterHost {
   /**
    * Starts the AI task the way an `obsidian_sync` link does: in place when it
    * is a visible, not-started row, otherwise as a duplicate on the day.
+   * Resolves with the row that runs, or null when it did not start.
    */
-  startAiTask: (target: TaskInstance) => Promise<unknown>
+  startAiTask: (target: TaskInstance) => Promise<TaskInstance | null>
 }
+
+/** What start() did. 'not-started': refused or failed, and the start said why. */
+export type AiTaskStartOutcome = 'started' | 'already-running' | 'not-started'
 
 export class TaskActionTargetNotFoundError extends Error {
   constructor(readonly taskId: string) {
@@ -51,28 +55,27 @@ export class TaskActionTargetNotFoundError extends Error {
 export class TaskActionAiTaskStarter {
   constructor(private readonly host: TaskActionAiTaskStarterHost) {}
 
-  async start(taskId: string): Promise<void> {
+  async start(taskId: string): Promise<AiTaskStartOutcome> {
     const visible = this.host.getVisibleInstances()
     const candidates = this.host.getCandidateInstances()
     const known = [...visible, ...candidates].filter((inst) =>
       isAiTaskWithId(inst, taskId),
     )
-    if (known.some((inst) => inst.state === 'running')) return
-    if (known.some((inst) => this.host.isAiRunActive(inst.task.path))) return
+    if (known.some((inst) => inst.state === 'running')) return 'already-running'
+    if (known.some((inst) => this.host.isAiRunActive(inst.task.path))) {
+      return 'already-running'
+    }
 
     const onList = known.filter((inst) => visible.includes(inst))
     const loaded =
       onList.find((inst) => inst.state === 'idle') ??
       onList.find((inst) => inst.state === 'done') ??
       known.find((inst) => candidates.includes(inst))
-    if (loaded) {
-      await this.host.startAiTask(loaded)
-      return
-    }
+    if (loaded) return outcomeOf(await this.host.startAiTask(loaded))
 
     const file = this.host.findTaskFileByTaskId(taskId)
     if (!file) throw new TaskActionTargetNotFoundError(taskId)
-    if (this.host.isAiRunActive(file.path)) return
+    if (this.host.isAiRunActive(file.path)) return 'already-running'
     const candidate = await this.host.loadCandidate(file)
     if (!candidate) throw new TaskActionTargetNotFoundError(taskId)
     try {
@@ -85,11 +88,15 @@ export class TaskActionAiTaskStarter {
       if (!isRoutine && !(await this.host.hasExecutionHistory(candidate.task.path))) {
         await this.host.moveCandidateToDay(candidate)
       }
-      await this.host.startAiTask(candidate)
+      return outcomeOf(await this.host.startAiTask(candidate))
     } finally {
       this.host.dropCandidate(candidate)
     }
   }
+}
+
+function outcomeOf(started: TaskInstance | null): AiTaskStartOutcome {
+  return started ? 'started' : 'not-started'
 }
 
 function isAiTaskWithId(inst: TaskInstance, taskId: string): boolean {

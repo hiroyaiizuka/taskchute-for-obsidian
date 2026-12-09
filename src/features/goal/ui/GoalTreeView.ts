@@ -171,6 +171,11 @@ export class GoalTreeView extends ItemView {
     this.mountAiPane()?.openRun(runId)
   }
 
+  /** × on a finished session's tab without a dialog (LEV-459); false when this view does not show it. */
+  closeFinishedAiRunTab(runId: string): boolean {
+    return this.aiPane?.closeFinishedRun(runId) ?? false
+  }
+
   /**
    * AI turned on, or Pro confirmed, after the view opened: the sessions it had
    * come back now (the manager did not exist when it opened).

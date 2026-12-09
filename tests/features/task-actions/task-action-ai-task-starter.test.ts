@@ -44,7 +44,7 @@ function createHost(
     hasExecutionHistory: jest.fn(async () => false),
     moveCandidateToDay: jest.fn(async () => undefined),
     dropCandidate: jest.fn(),
-    startAiTask: jest.fn(async () => undefined),
+    startAiTask: jest.fn(async (target: TaskInstance) => target),
     ...overrides,
   }
   return host
@@ -54,7 +54,7 @@ describe('TaskActionAiTaskStarter', () => {
   test('does nothing while the AI task is already running', async () => {
     const running = aiInstance('running')
     const host = createHost([aiInstance('done'), running])
-    await new TaskActionAiTaskStarter(host).start(TASK_ID)
+    await expect(new TaskActionAiTaskStarter(host).start(TASK_ID)).resolves.toBe('already-running')
     expect(host.startAiTask).not.toHaveBeenCalled()
   })
 
@@ -65,22 +65,27 @@ describe('TaskActionAiTaskStarter', () => {
       loadCandidate: jest.fn(async () => candidate),
       isAiRunActive: jest.fn(() => true),
     })
-    await new TaskActionAiTaskStarter(host).start(TASK_ID)
+    await expect(new TaskActionAiTaskStarter(host).start(TASK_ID)).resolves.toBe('already-running')
     expect(host.loadCandidate).not.toHaveBeenCalled()
     expect(host.startAiTask).not.toHaveBeenCalled()
   })
 
   test('does nothing when a row of this view is idle but its AI already runs elsewhere', async () => {
     const host = createHost([aiInstance('idle')], [], { isAiRunActive: jest.fn(() => true) })
-    await new TaskActionAiTaskStarter(host).start(TASK_ID)
+    await expect(new TaskActionAiTaskStarter(host).start(TASK_ID)).resolves.toBe('already-running')
     expect(host.startAiTask).not.toHaveBeenCalled()
   })
 
   test("starts today's not-started row in place", async () => {
     const idle = aiInstance('idle')
     const host = createHost([aiInstance('done'), idle])
-    await new TaskActionAiTaskStarter(host).start(TASK_ID)
+    await expect(new TaskActionAiTaskStarter(host).start(TASK_ID)).resolves.toBe('started')
     expect(host.startAiTask).toHaveBeenCalledWith(idle)
+  })
+
+  test('says so when the start was refused', async () => {
+    const host = createHost([aiInstance('idle')], [], { startAiTask: jest.fn(async () => null) })
+    await expect(new TaskActionAiTaskStarter(host).start(TASK_ID)).resolves.toBe('not-started')
   })
 
   test('hands a done row over, which starts as a duplicate today', async () => {
@@ -111,8 +116,9 @@ describe('TaskActionAiTaskStarter', () => {
       moveCandidateToDay: jest.fn(async () => {
         order.push('move')
       }),
-      startAiTask: jest.fn(async () => {
+      startAiTask: jest.fn(async (target: TaskInstance) => {
         order.push('start')
+        return target
       }),
     })
     await new TaskActionAiTaskStarter(host).start(TASK_ID)
@@ -127,7 +133,7 @@ describe('TaskActionAiTaskStarter', () => {
       loadCandidate: jest.fn(async () => candidate),
       hasExecutionHistory: jest.fn(async () => true),
     })
-    await new TaskActionAiTaskStarter(host).start(TASK_ID)
+    await expect(new TaskActionAiTaskStarter(host).start(TASK_ID)).resolves.toBe('started')
     expect(host.moveCandidateToDay).not.toHaveBeenCalled()
     expect(host.startAiTask).toHaveBeenCalledWith(candidate)
   })

@@ -1,0 +1,373 @@
+import type { AiRunRecord } from '../types'
+import {
+  AI_REQUEST_SCHEMA_VERSION,
+  type AiRequest,
+  type AiRequestParams,
+  type AiRequestReason,
+  type AiRequestResponse,
+  type AiRequestRunInfo,
+  type AiRequestScope,
+  type AiRequestTarget,
+  type AiRequestTaskInfo,
+  type AiRequestTimerInfo,
+} from './aiRequestProtocol'
+import { parseAiRequest, readRequestId } from './parseAiRequest'
+
+/** The part of AiTaskManager a request reads and drives. */
+export interface AiRequestManager {
+  getRuns(): AiRunRecord[]
+  getRun(runId: string): AiRunRecord | undefined
+  getActiveRunForTask(taskPath: string): AiRunRecord | undefined
+  /** Also true while a start is still on its way (no run record yet). */
+  hasTaskRunLifecycle(taskPath: string): boolean
+  stopRun(runId: string): void
+  requestStopForTask(taskPath: string): void
+}
+
+export interface AiRequestTaskNote extends AiRequestTaskInfo {
+  isAiTask: boolean
+}
+
+/** A persisted TaskChute timer (running-task.json). */
+export interface AiRequestRunningTimer {
+  taskPath: string
+  taskTitle: string
+  taskId?: string
+  instanceId?: string
+  startTime: string
+}
+
+export type AiRequestStartOutcome =
+  | 'started'
+  | 'already-running'
+  | 'not-started'
+  | 'not-found'
+  | 'no-view'
+
+export interface AiRequestHost {
+  /** Null when AI tasks can run here, decided as the UI decides it. */
+  unavailableReason(): AiRequestReason | null
+  getManager(): AiRequestManager | undefined
+  findTask(taskId: string): AiRequestTaskNote | null
+  taskAtPath(path: string): AiRequestTaskNote | null
+  loadRunningTimers(): Promise<AiRequestRunningTimer[]>
+  /** ▶ on the AI task, as today's run. */
+  startAiTask(taskId: string): Promise<AiRequestStartOutcome>
+  /** ■ on every running timer of the note. */
+  stopTaskTimers(taskPath: string): Promise<'done' | 'no-view'>
+  /** × on these finished runs' tabs, wherever they are shown. */
+  closeRunTabs(runIds: readonly string[]): void
+}
+
+type Outcome = Omit<AiRequestResponse, 'schemaVersion' | 'requestId' | 'op' | 'handledAt'>
+
+type Resolved = { task: AiRequestTaskNote } | { failure: Outcome }
+
+const ACTIVE_STATUSES: ReadonlySet<AiRunRecord['status']> = new Set([
+  'starting',
+  'running',
+  'stopping',
+])
+
+/**
+ * Carries out one obsidian://taskchute request (LEV-459) through the same
+ * paths as ▶, ■ and ×, and says what happened. Holds no state of its own:
+ * every answer is read from the AI manager and the running timers.
+ */
+export class AiRequestHandler {
+  constructor(
+    private readonly host: AiRequestHost,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  /** Null, and nothing done, when the request has no usable requestId to answer to. */
+  async handle(params: AiRequestParams): Promise<AiRequestResponse | null> {
+    const requestId = readRequestId(params)
+    if (!requestId) return null
+    let outcome: Outcome
+    try {
+      outcome = await this.run(params)
+    } catch (error) {
+      console.error('[AiRequest] Request failed', error)
+      outcome = failure('internal_error', error instanceof Error ? error.message : String(error))
+    }
+    return {
+      schemaVersion: AI_REQUEST_SCHEMA_VERSION,
+      requestId,
+      op: params['op'] ?? null,
+      ...outcome,
+      handledAt: this.now().toISOString(),
+    }
+  }
+
+  private async run(params: AiRequestParams): Promise<Outcome> {
+    // The paid line: nothing below runs without the license the UI asks for.
+    const unavailable = this.host.unavailableReason()
+    if (unavailable) return failure(unavailable, 'AI tasks are not available here.')
+    const manager = this.host.getManager()
+    if (!manager) return failure('ai_unavailable', 'AI tasks are not ready yet.')
+
+    const parsed = parseAiRequest(params)
+    if (!parsed.ok) return failure(parsed.reason, parsed.message)
+    return this.dispatch(parsed.request, manager)
+  }
+
+  private dispatch(request: AiRequest, manager: AiRequestManager): Promise<Outcome> | Outcome {
+    switch (request.op) {
+      case 'start-ai':
+        return this.startAi(request.taskId, manager)
+      case 'stop-timer':
+        return this.stopTimer(request.taskId, manager)
+      case 'stop-ai':
+        return this.stopAi(request.target, manager)
+      case 'close-ai-tabs':
+        return this.closeTabs(request.target, request.scope, manager)
+      case 'ai-status':
+        return this.status(request.taskId, manager)
+    }
+  }
+
+  private async startAi(taskId: string, manager: AiRequestManager): Promise<Outcome> {
+    const resolved = this.resolveAiTask(taskId)
+    if ('failure' in resolved) return resolved.failure
+    const { task } = resolved
+    const alreadyRunning = (): Outcome => ({
+      ok: true,
+      reason: 'already_running',
+      task: taskInfo(task),
+      runs: this.activeRunsOf(task.path, manager).map((run) => this.runInfo(run)),
+    })
+    if (
+      manager.hasTaskRunLifecycle(task.path) ||
+      (await this.timersOf(task.path)).length > 0
+    ) {
+      return alreadyRunning()
+    }
+
+    switch (await this.host.startAiTask(taskId)) {
+      case 'started':
+        return {
+          ok: true,
+          task: taskInfo(task),
+          runs: this.activeRunsOf(task.path, manager).map((run) => this.runInfo(run)),
+        }
+      case 'already-running':
+        return alreadyRunning()
+      case 'not-started':
+        return failure('start_failed', 'The AI task did not start; Obsidian shows why.', task)
+      case 'not-found':
+        return failure('task_not_found', `No task has taskId ${taskId}.`)
+      case 'no-view':
+        return failure('view_unavailable', 'Could not open a TaskChute view.', task)
+    }
+  }
+
+  private async stopTimer(taskId: string | undefined, manager: AiRequestManager): Promise<Outcome> {
+    let task: AiRequestTaskNote
+    if (taskId) {
+      const resolved = this.resolveAiTask(taskId)
+      if ('failure' in resolved) return resolved.failure
+      task = resolved.task
+    } else {
+      const running = await this.runningAiTasks()
+      if (running.length === 0) {
+        return { ok: true, reason: 'not_running', runs: [], timers: [] }
+      }
+      if (running.length > 1) {
+        return {
+          ...failure('ambiguous', 'More than one AI task is running; name one with taskId.'),
+          candidates: running.map(taskInfo),
+        }
+      }
+      task = running[0]
+    }
+
+    const before = await this.timersOf(task.path)
+    if (before.length === 0) {
+      return { ok: true, reason: 'not_running', task: taskInfo(task), runs: [], timers: [] }
+    }
+    const runsBefore = this.activeRunsOf(task.path, manager)
+    if ((await this.host.stopTaskTimers(task.path)) === 'no-view') {
+      return failure('view_unavailable', 'Could not open a TaskChute view.', task)
+    }
+    const after = await this.timersOf(task.path)
+    const stopped = before.filter((timer) => !after.some((left) => sameTimer(left, timer)))
+    const runs = runsBefore.map((run) => manager.getRun(run.id) ?? run).map((run) => this.runInfo(run))
+    const timers = stopped.map((timer) => this.timerInfo(timer))
+    if (after.length > 0) {
+      return { ...failure('stop_failed', 'The timer is still running.', task), runs, timers }
+    }
+    return { ok: true, task: taskInfo(task), runs, timers }
+  }
+
+  private stopAi(target: AiRequestTarget, manager: AiRequestManager): Outcome {
+    if ('runId' in target) {
+      const run = manager.getRun(target.runId)
+      if (!run) return failure('run_not_found', `No run has runId ${target.runId}.`)
+      if (!ACTIVE_STATUSES.has(run.status)) {
+        return { ok: true, reason: 'not_running', runs: [this.runInfo(run)] }
+      }
+      manager.stopRun(run.id)
+      return { ok: true, runs: [this.runInfo(manager.getRun(run.id) ?? run)] }
+    }
+
+    const resolved = this.resolveAiTask(target.taskId)
+    if ('failure' in resolved) return resolved.failure
+    const { task } = resolved
+    const active = manager.getActiveRunForTask(task.path)
+    if (!active && !manager.hasTaskRunLifecycle(task.path)) {
+      return { ok: true, reason: 'not_running', task: taskInfo(task), runs: [] }
+    }
+    // Also stops a start still on its way, as soon as it lands.
+    manager.requestStopForTask(task.path)
+    const runs = active ? [this.runInfo(manager.getRun(active.id) ?? active)] : []
+    return { ok: true, task: taskInfo(task), runs }
+  }
+
+  private closeTabs(
+    target: AiRequestTarget | undefined,
+    scope: AiRequestScope,
+    manager: AiRequestManager,
+  ): Outcome {
+    const runs = manager.getRuns()
+    let targets: AiRunRecord[]
+    let task: AiRequestTaskNote | undefined
+    if (target && 'runId' in target) {
+      const run = manager.getRun(target.runId)
+      if (!run) return failure('run_not_found', `No run has runId ${target.runId}.`)
+      if (ACTIVE_STATUSES.has(run.status)) {
+        return { ...failure('run_active', 'The run has not finished.'), runs: [this.runInfo(run)] }
+      }
+      targets = [run]
+    } else if (target) {
+      const resolved = this.resolveAiTask(target.taskId)
+      if ('failure' in resolved) return resolved.failure
+      task = resolved.task
+      const path = task.path
+      targets = tabsOf(runs, (run) => isTaskRun(run) && run.taskPath === path).filter(isClosable)
+    } else {
+      // Goal and project sessions are not AI tasks: only 'all' takes them.
+      targets = (scope === 'all' ? runs : tabsOf(runs, isTaskRun)).filter(isClosable)
+    }
+
+    const closed = targets.map((run) => this.runInfo(run))
+    this.host.closeRunTabs(targets.map((run) => run.id))
+    return { ok: true, ...(task ? { task: taskInfo(task) } : {}), runs: closed }
+  }
+
+  private async status(taskId: string | undefined, manager: AiRequestManager): Promise<Outcome> {
+    if (!taskId) {
+      const timers = await this.loadAiTimers()
+      return {
+        ok: true,
+        runs: manager.getRuns().map((run) => this.runInfo(run)),
+        timers: timers.map((timer) => this.timerInfo(timer)),
+      }
+    }
+    const resolved = this.resolveAiTask(taskId)
+    if ('failure' in resolved) return resolved.failure
+    const { task } = resolved
+    const runs = tabsOf(manager.getRuns(), (run) => isTaskRun(run) && run.taskPath === task.path)
+    const timers = await this.timersOf(task.path)
+    return {
+      ok: true,
+      task: taskInfo(task),
+      runs: runs.map((run) => this.runInfo(run)),
+      timers: timers.map((timer) => this.timerInfo(timer)),
+    }
+  }
+
+  private resolveAiTask(taskId: string): Resolved {
+    const task = this.host.findTask(taskId)
+    if (!task) return { failure: failure('task_not_found', `No task has taskId ${taskId}.`) }
+    if (!task.isAiTask) {
+      return { failure: failure('not_ai_task', 'The task is not an AI task.', task) }
+    }
+    return { task }
+  }
+
+  private activeRunsOf(taskPath: string, manager: AiRequestManager): AiRunRecord[] {
+    const active = manager.getActiveRunForTask(taskPath)
+    return active ? [active] : []
+  }
+
+  private async timersOf(taskPath: string): Promise<AiRequestRunningTimer[]> {
+    return (await this.host.loadRunningTimers()).filter((timer) => timer.taskPath === taskPath)
+  }
+
+  private async loadAiTimers(): Promise<AiRequestRunningTimer[]> {
+    return (await this.host.loadRunningTimers()).filter(
+      (timer) => this.host.taskAtPath(timer.taskPath)?.isAiTask === true,
+    )
+  }
+
+  /** The AI tasks with a running timer, one entry per note. */
+  private async runningAiTasks(): Promise<AiRequestTaskNote[]> {
+    const byPath = new Map<string, AiRequestTaskNote>()
+    for (const timer of await this.loadAiTimers()) {
+      const task = this.host.taskAtPath(timer.taskPath)
+      if (task) byPath.set(task.path, task)
+    }
+    return [...byPath.values()]
+  }
+
+  private runInfo(run: AiRunRecord): AiRequestRunInfo {
+    const taskRun = isTaskRun(run)
+    return {
+      runId: run.id,
+      kind: taskRun ? 'task' : 'session',
+      status: run.status,
+      taskId: taskRun ? (this.host.taskAtPath(run.taskPath)?.taskId ?? null) : null,
+      taskPath: taskRun ? run.taskPath : null,
+      name: run.taskName,
+      host: run.host,
+      mode: run.mode,
+      startedAt: new Date(run.startedAt).toISOString(),
+      endedAt: run.endedAt === undefined ? null : new Date(run.endedAt).toISOString(),
+      parentRunId: run.parentRunId ?? null,
+      tabOpen: run.viewClosed !== true,
+    }
+  }
+
+  private timerInfo(timer: AiRequestRunningTimer): AiRequestTimerInfo {
+    return {
+      taskId: timer.taskId ?? this.host.taskAtPath(timer.taskPath)?.taskId ?? null,
+      path: timer.taskPath,
+      name: timer.taskTitle,
+      instanceId: timer.instanceId ?? null,
+      startedAt: timer.startTime || null,
+    }
+  }
+}
+
+function failure(reason: AiRequestReason, message: string, task?: AiRequestTaskNote): Outcome {
+  return { ok: false, reason, message, ...(task ? { task: taskInfo(task) } : {}), runs: [] }
+}
+
+function taskInfo(task: AiRequestTaskNote): AiRequestTaskInfo {
+  return { taskId: task.taskId, path: task.path, name: task.name }
+}
+
+/** An AI task's own run; goal and project sessions and terminals are not. */
+function isTaskRun(run: AiRunRecord): boolean {
+  return run.host !== 'shell' && run.taskPath.length > 0
+}
+
+/** Finished, with its tab still open. */
+function isClosable(run: AiRunRecord): boolean {
+  return !ACTIVE_STATUSES.has(run.status) && run.viewClosed !== true
+}
+
+/** The runs `isOwner` picks and the terminals opened beside them (their tabs share a row). */
+function tabsOf(runs: readonly AiRunRecord[], isOwner: (run: AiRunRecord) => boolean): AiRunRecord[] {
+  const ownerIds = new Set(runs.filter(isOwner).map((run) => run.id))
+  return runs.filter(
+    (run) => ownerIds.has(run.id) || (run.parentRunId !== undefined && ownerIds.has(run.parentRunId)),
+  )
+}
+
+function sameTimer(a: AiRequestRunningTimer, b: AiRequestRunningTimer): boolean {
+  return a.instanceId !== undefined
+    ? a.instanceId === b.instanceId
+    : a.taskPath === b.taskPath && a.startTime === b.startTime
+}

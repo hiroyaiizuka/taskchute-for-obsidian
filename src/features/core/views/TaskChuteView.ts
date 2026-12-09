@@ -98,6 +98,10 @@ import { AiTaskLinkSync } from "@/features/ai-task/services/AiTaskLinkSync"
 import { loadTaskCandidateForDate } from "@/features/core/services/TaskLoaderService"
 import { createTaskActionRunner, findTaskFileByTaskId } from "@/features/task-actions/createTaskActionRunner"
 import type { TaskActionRunner } from "@/features/task-actions/TaskActionRunner"
+import {
+  TaskActionAiTaskStarter,
+  type AiTaskStartOutcome,
+} from "@/features/task-actions/TaskActionAiTaskStarter"
 import { readTaskActions } from "@/features/task-actions/TaskActionsConfig"
 import { TaskActionsModal } from "@/features/task-actions/ui/TaskActionsModal"
 import { TaskGoalController } from "@/features/goal/ui/TaskGoalController"
@@ -205,6 +209,7 @@ export class TaskChuteView
   private readonly aiTaskObsidianLinkCoordinator: AiTaskObsidianLinkCoordinator
   private readonly aiTaskLinkSync: AiTaskLinkSync
   private readonly taskActionRunner: TaskActionRunner
+  private readonly aiTaskStarter: TaskActionAiTaskStarter
   private readonly taskGoalController: TaskGoalController
   public readonly recipeService: RecipeService
   private readonly recipeRunPopover: RecipeRunPopover
@@ -686,11 +691,13 @@ export class TaskChuteView
       moveToDate: (inst, dateStr) =>
         this.taskScheduleController.moveTaskToDate(inst, dateStr, { quiet: true }),
     })
-    this.taskActionRunner = createTaskActionRunner({
-      app: this.app,
-      getTaskFolderPath: () => this.plugin.pathManager.getTaskFolderPath?.(),
-      canRunAiTasks: () =>
-        this.isAiTaskFeatureEnabled() && this.plugin.aiTaskManager !== undefined,
+    this.aiTaskStarter = new TaskActionAiTaskStarter({
+      findTaskFileByTaskId: (taskId) =>
+        findTaskFileByTaskId(
+          this.app,
+          this.plugin.pathManager.getTaskFolderPath?.(),
+          taskId,
+        ),
       getVisibleInstances: () => this.taskInstances,
       getCandidateInstances: () => this.linkedAiTaskCandidates,
       isAiRunActive: (taskPath) =>
@@ -705,6 +712,12 @@ export class TaskChuteView
         )
       },
       startAiTask: (target) => this.startLinkedAiTask(target),
+    })
+    this.taskActionRunner = createTaskActionRunner({
+      app: this.app,
+      canRunAiTasks: () =>
+        this.isAiTaskFeatureEnabled() && this.plugin.aiTaskManager !== undefined,
+      starter: this.aiTaskStarter,
     })
     this.taskViewLayout = new TaskViewLayout({
       renderHeader: (container) => this.taskHeaderController.render(container),
@@ -3650,6 +3663,44 @@ export class TaskChuteView
    */
   async startAiTaskById(taskId: string): Promise<void> {
     await this.taskActionRunner.run([{ type: 'run_ai_task', taskId }])
+  }
+
+  /**
+   * `start-ai` of obsidian://taskchute (LEV-459): startAiTaskById, telling
+   * the caller what happened. A taskId no AI task has throws
+   * TaskActionTargetNotFoundError.
+   */
+  async startAiTaskForRequest(taskId: string): Promise<AiTaskStartOutcome> {
+    return this.aiTaskStarter.start(taskId)
+  }
+
+  /**
+   * `stop-timer` of obsidian://taskchute (LEV-459): ■ on every running timer
+   * of the note, the rows this view shows and the timers of another day.
+   */
+  async stopTaskTimersForRequest(taskPath: string): Promise<void> {
+    const onScreen = this.taskInstances.filter(
+      (inst) => inst.state === 'running' && inst.task?.path === taskPath,
+    )
+    const stop = async (inst: TaskInstance): Promise<void> => {
+      // One failing must not leave the note's other timers running.
+      await this.stopInstance(inst).catch((error: unknown) => {
+        console.error('[TaskChuteView] Failed to stop a timer for an outside request', error)
+      })
+    }
+    for (const inst of onScreen) await stop(inst)
+    const stoppedIds = new Set(onScreen.map((inst) => inst.instanceId))
+    const offScreen = (await this.runningTasksService.loadAll()).filter(
+      (record) =>
+        record.taskPath === taskPath &&
+        !(record.instanceId !== undefined && stoppedIds.has(record.instanceId)),
+    )
+    for (const record of offScreen) await stop(this.createRunningInstanceFromRecord(record))
+  }
+
+  /** × on a finished AI run's tab without a dialog (LEV-459); false when this view does not show it. */
+  closeFinishedAiRunTab(runId: string): boolean {
+    return this.aiRunPaneController?.closeFinishedRun(runId) ?? false
   }
 
   /** The display title of the task with this taskId (LEV-338 ⚡ tooltip). */
