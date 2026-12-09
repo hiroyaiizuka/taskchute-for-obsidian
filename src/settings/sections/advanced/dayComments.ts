@@ -23,10 +23,10 @@ export const dayCommentsSection: SectionModule = {
       },
     },
     {
-      name: t("settings.advanced.rowComments", "Show comments from while running in the task list"),
+      name: t("settings.advanced.rowComments", "Show comments in the task list"),
       desc: t(
         "settings.advanced.rowCommentsDesc",
-        "List the comments left on a task while it ran under its name, with their times.",
+        "Show comments left on a task while running and after completion under its name.",
       ),
       control: {
         type: "toggle",

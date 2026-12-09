@@ -139,6 +139,69 @@ describe('TaskCompletionController', () => {
     )
   })
 
+  test('a comment loaded with the list is read again from the log before editing (LEV-463)', async () => {
+    const { host, storage } = createHost()
+    const controller = new TaskCompletionController(host)
+    // What this pane loaded; another pane has rewritten it since.
+    const inst = {
+      instanceId: 'inst-loaded',
+      state: 'done',
+      comment: 'old text',
+      focusLevel: 2,
+      energyLevel: 2,
+      task: { path: 'TASKS/sample.md', name: 'sample' },
+      startTime: new Date('2025-10-09T08:00:00Z'),
+      stopTime: new Date('2025-10-09T09:00:00Z'),
+    } as unknown as TaskInstance
+    storage.set('LOGS/2025-10-tasks.json', JSON.stringify({
+      taskExecutions: {
+        '2025-10-09': [
+          { instanceId: 'inst-loaded', executionComment: 'newer text', focusLevel: 5, energyLevel: 4 },
+        ],
+      },
+    }))
+
+    const read = controller as unknown as {
+      getExistingTaskComment: (instance: TaskInstance) => Promise<{ executionComment?: string; focusLevel?: number } | null>
+    }
+    expect(await read.getExistingTaskComment(inst)).toEqual(
+      expect.objectContaining({ executionComment: 'newer text', focusLevel: 5 }),
+    )
+
+    // Not in the log at all: what was loaded still counts.
+    storage.set('LOGS/2025-10-tasks.json', JSON.stringify({ taskExecutions: {} }))
+    expect(await read.getExistingTaskComment(inst)).toEqual(
+      expect.objectContaining({ executionComment: 'old text', focusLevel: 2 }),
+    )
+  })
+
+  test('a comment saved in this window wins over a log that has not caught up (LEV-463)', async () => {
+    const { host, storage } = createHost()
+    const controller = new TaskCompletionController(host)
+    const inst = {
+      instanceId: 'inst-saved',
+      state: 'done',
+      task: { path: 'TASKS/sample.md', name: 'sample' },
+      startTime: new Date('2025-10-09T08:00:00Z'),
+      stopTime: new Date('2025-10-09T09:00:00Z'),
+    } as unknown as TaskInstance
+    storage.set('LOGS/2025-10-tasks.json', JSON.stringify({
+      taskExecutions: {
+        '2025-10-09': [{ instanceId: 'inst-saved', executionComment: 'before', focusLevel: 1, energyLevel: 1 }],
+      },
+    }))
+
+    const actions = controller as unknown as {
+      saveTaskComment: (instance: TaskInstance, payload: { comment: string; energy: number; focus: number }) => Promise<void>
+      getExistingTaskComment: (instance: TaskInstance) => Promise<{ executionComment?: string } | null>
+    }
+    await actions.saveTaskComment(inst, { comment: 'after', energy: 3, focus: 3 })
+
+    expect(await actions.getExistingTaskComment(inst)).toEqual(
+      expect.objectContaining({ executionComment: 'after' }),
+    )
+  })
+
   test('showTaskCompletionModal wires save handler and emits notice', async () => {
     const { host } = createHost()
     const controller = new TaskCompletionController(host)

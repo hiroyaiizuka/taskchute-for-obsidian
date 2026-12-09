@@ -41,6 +41,13 @@ class TaskCompletionModal extends Modal {
   }
 }
 
+/**
+ * Instances whose comment this window saved: their fields are newer than the
+ * log, whose deltas are folded in later. Any other instance holds what was
+ * read at load, which another pane or device may have changed since.
+ */
+const savedHere = new WeakSet<TaskInstance>()
+
 export default class TaskCompletionController {
   constructor(private readonly host: TaskCompletionControllerHost) {}
 
@@ -212,21 +219,21 @@ export default class TaskCompletionController {
       return null
     }
     const fromInstance = this.getCommentFromInstance(inst)
-    if (fromInstance) {
+    if (fromInstance && savedHere.has(inst)) {
       return fromInstance
     }
     try {
       const { logFilePath, dateKey } = this.getLogPaths()
       const file = this.host.app.vault.getAbstractFileByPath(logFilePath)
       if (!file || !(file instanceof TFile)) {
-        return null
+        return fromInstance
       }
       const raw = await this.host.app.vault.read(file)
       const snapshot = parseTaskLogSnapshot(raw)
       const entries = snapshot.taskExecutions[dateKey] ?? []
-      return entries.find((entry) => entry.instanceId === inst.instanceId) ?? null
+      return entries.find((entry) => entry.instanceId === inst.instanceId) ?? fromInstance
     } catch {
-      return null
+      return fromInstance
     }
   }
 
@@ -288,6 +295,7 @@ export default class TaskCompletionController {
     inst.comment = payload.executionComment ?? ''
     inst.focusLevel = payload.focusLevel
     inst.energyLevel = payload.energyLevel
+    savedHere.add(inst)
 
     new Notice(this.host.tv('comment.saved', 'Comment saved'))
   }

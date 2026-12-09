@@ -77,7 +77,7 @@ export interface TaskChuteSettings {
   // The box of the day's comments above the task list (#181); default false
   dayCommentsEnabled?: boolean
 
-  // A task's comments from while it ran, listed under its row (LEV-412); default false
+  // A task's comments (while running and after completion), listed under its row (LEV-412, LEV-463); default false
   rowCommentsEnabled?: boolean
 
   // AI Task (manual CLI runs; desktop only)

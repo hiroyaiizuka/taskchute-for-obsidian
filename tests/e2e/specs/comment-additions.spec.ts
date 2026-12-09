@@ -5,6 +5,8 @@ import { expect, test } from "../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../helpers/aiTask"
 import { createNotes } from "../recording/helpers"
 
+test.use({ isolatedHome: true })
+
 // Comments for reading the day back, for the 10X course (2026-11):
 // - LEV-415: a command that goes straight to a running task's comment.
 // - LEV-413: a comment can be rewritten in place.
@@ -424,5 +426,74 @@ test.describe("Review 2026-11-17: editing a running task's comments, and asking 
     await confirmDialog(page).locator(".mod-warning").click()
     await expect(recap.locator(".taskchute-comment-text")).toHaveText(["Outline done"])
     await expect.poll(() => readComments(vaultDir, today).map((c) => c.text)).toEqual(["Outline done"])
+  })
+})
+
+test.describe("LEV-463: post-execution comments under a row", () => {
+  test("shows post-execution comments after running comments with a ✓ marker, persists on reload, and edits via modal", async ({ obsidian }) => {
+    const { page } = obsidian
+    await setSetting(page, "rowCommentsEnabled", true)
+    const [bothPath, onlyAfterPath] = await createTasks(page, ["Both comments", "Only reflection"])
+    await openTaskChute(page)
+
+    await start(page, bothPath)
+    await runCommand(page, "leave-running-comment")
+    await entryModal(page).locator("textarea").fill("Still nervous on stage")
+    await entryModal(page).locator("textarea").press("Enter")
+    await expect(entryModal(page)).toHaveCount(0)
+    await stop(page, bothPath)
+
+    const bothId = (await taskRow(page, bothPath).getAttribute("data-instance-id")) ?? ""
+    await taskRow(page, bothPath).locator(".comment-button").click()
+    const modal = page.locator(".taskchute-comment-modal")
+    await modal.locator(".taskchute-comment-setting textarea").fill("Talk went well\nQ&A was lively")
+    await modal.locator(".modal-button-container button.create").click()
+    await expect(modal).toHaveCount(0)
+
+    await start(page, onlyAfterPath)
+    await stop(page, onlyAfterPath)
+    const onlyAfterId = (await taskRow(page, onlyAfterPath).getAttribute("data-instance-id")) ?? ""
+    await taskRow(page, onlyAfterPath).locator(".comment-button").click()
+    await modal.locator(".taskchute-comment-setting textarea").fill("Finished ahead of schedule")
+    await modal.locator(".modal-button-container button.create").click()
+    await expect(modal).toHaveCount(0)
+
+    const bothUnder = page.locator(`.taskchute-row-comments[data-instance-id="${bothId}"]`)
+    await expect(bothUnder.locator(".taskchute-comment-text")).toHaveText([
+      "Still nervous on stage",
+      "Talk went well\nQ&A was lively",
+    ])
+    const marker = bothUnder.locator("li.taskchute-execution-comment .taskchute-comment-marker")
+    await expect(marker).toHaveText("✓")
+    await expect(marker).toHaveAttribute("aria-label", "After completion")
+
+    const onlyAfterUnder = page.locator(`.taskchute-row-comments[data-instance-id="${onlyAfterId}"]`)
+    await expect(onlyAfterUnder.locator(".taskchute-comment-text")).toHaveText(["Finished ahead of schedule"])
+
+    // Reopening the view reloads the post-execution comments from the monthly execution log.
+    await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
+    await openTaskChute(page)
+    await expect(bothUnder.locator(".taskchute-comment-text")).toHaveText([
+      "Still nervous on stage",
+      "Talk went well\nQ&A was lively",
+    ])
+    await expect(onlyAfterUnder.locator(".taskchute-comment-text")).toHaveText(["Finished ahead of schedule"])
+
+    // Clicking the edit pencil on the post-execution comment opens the completion modal.
+    const execItem = onlyAfterUnder.locator("li.taskchute-execution-comment")
+    await execItem.hover()
+    await execItem.locator(".taskchute-comment-edit").click()
+    await expect(modal).toBeVisible()
+    await expect(modal.locator(".taskchute-comment-setting textarea")).toHaveValue("Finished ahead of schedule")
+    await modal.locator(".taskchute-comment-setting textarea").fill("Updated reflection")
+    await modal.locator(".modal-button-container button.create").click()
+    await expect(onlyAfterUnder.locator(".taskchute-comment-text")).toHaveText(["Updated reflection"])
+
+    // Turning off the setting hides both running and post-execution comments.
+    await setSetting(page, "rowCommentsEnabled", false)
+    await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
+    await openTaskChute(page)
+    await expect(bothUnder).toHaveCount(0)
+    await expect(onlyAfterUnder).toHaveCount(0)
   })
 })

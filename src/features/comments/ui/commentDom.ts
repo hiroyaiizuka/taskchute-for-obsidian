@@ -50,6 +50,33 @@ export function createCommentItem(list: HTMLElement, comment: DayComment, option
   return item
 }
 
+export interface ExecutionCommentItemOptions {
+  /** Tooltip / aria-label for the check marker (e.g. "After completion" / "振り返り"). */
+  markerLabel: string
+  editLabel?: string
+  /** Opens the completion comment modal; without it there is no edit button. */
+  onEdit?: () => void
+}
+
+/** A task's post-execution comment under its row (LEV-463): ✓ marker, text, and an optional edit button. */
+export function createExecutionCommentItem(
+  list: HTMLElement,
+  text: string,
+  options: ExecutionCommentItemOptions,
+): HTMLLIElement {
+  const item = list.createEl('li', { cls: 'taskchute-execution-comment' })
+  item.createSpan({
+    cls: 'taskchute-comment-marker',
+    text: '✓',
+    attr: { role: 'img', 'aria-label': options.markerLabel, title: options.markerLabel },
+  })
+  item.createSpan({ cls: 'taskchute-comment-text', text })
+  if (!options.onEdit) return item
+  const actions = item.createDiv({ cls: 'taskchute-comment-actions' })
+  iconButton(actions, 'taskchute-comment-edit', 'pencil', options.editLabel ?? '', options.onEdit)
+  return item
+}
+
 export interface CommentEditorOptions {
   focusKey: string
   value: string

@@ -9573,6 +9573,15 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   font-variant-numeric: tabular-nums;
 }
 
+.taskchute-comment-marker {
+  flex: none;
+  width: 36px;
+  padding-top: 1px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  text-align: center;
+}
+
 .taskchute-comment-text {
   flex: 1;
   min-width: 0;

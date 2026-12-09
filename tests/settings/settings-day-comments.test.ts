@@ -46,3 +46,36 @@ describe("the setting for the day's comments box", () => {
     expect(view.renderTaskList).toHaveBeenCalled()
   })
 })
+
+describe('the setting for showing comments in the task list (LEV-412, LEV-463)', () => {
+  afterEach(() => {
+    jest.clearAllMocks()
+    mockApp.workspace.getLeavesOfType.mockReturnValue([])
+  })
+
+  test('is off by default, including for settings saved before it existed', () => {
+    expect(DEFAULT_SETTINGS.rowCommentsEnabled).toBe(false)
+    const { tab } = createTab()
+    expect(tab.getControlValue('rowCommentsEnabled')).toBe(false)
+  })
+
+  test('is a single toggle covering both running and post-execution comments', () => {
+    const { tab } = createTab()
+    const control = findByKey(tab.getSettingDefinitions(), 'rowCommentsEnabled')
+    expect(control?.control.type).toBe('toggle')
+    expect(control?.name).toBe('Show comments in the task list')
+    expect(control?.desc).toBe('Show comments left on a task while running and after completion under its name.')
+  })
+
+  test('persists and redraws open task lists when toggled', async () => {
+    const { tab, plugin } = createTab()
+    const view = { renderTaskList: jest.fn() }
+    mockApp.workspace.getLeavesOfType.mockReturnValue([{ view }])
+
+    await tab.setControlValue('rowCommentsEnabled', true)
+
+    expect(plugin.settings.rowCommentsEnabled).toBe(true)
+    expect(plugin.saveSettings).toHaveBeenCalledTimes(1)
+    expect(view.renderTaskList).toHaveBeenCalled()
+  })
+})

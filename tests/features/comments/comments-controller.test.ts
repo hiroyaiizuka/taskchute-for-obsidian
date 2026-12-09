@@ -64,6 +64,7 @@ async function setup(initial: DayState = emptyDay()) {
     }
     controller.renderDay()
   })
+  const editCompletionComment = jest.fn()
   const host: CommentsControllerHost = {
     app: {} as CommentsControllerHost['app'],
     tv: (_key, fallback, vars) =>
@@ -82,6 +83,7 @@ async function setup(initial: DayState = emptyDay()) {
     isDayCommentsEnabled: () => dayEnabled.value,
     isRowCommentsEnabled: () => rowEnabled.value,
     onRunningCommentChanged,
+    editCompletionComment,
     registerCleanup: () => undefined,
   }
   controller = new CommentsController(host)
@@ -96,7 +98,7 @@ async function setup(initial: DayState = emptyDay()) {
     button().click()
     rerender()
   }
-  return { controller, store, root, area, list, instances, rerender, narrow, phone, dayEnabled, rowEnabled, day, button, win, dayInput, dayCount, dayTexts, open, onRunningCommentChanged }
+  return { controller, store, root, area, list, instances, rerender, narrow, phone, dayEnabled, rowEnabled, day, button, win, dayInput, dayCount, dayTexts, open, onRunningCommentChanged, editCompletionComment }
 }
 
 const flush = async () => {
@@ -946,6 +948,107 @@ describe('CommentsController', () => {
       await flush()
 
       expect(onRunningCommentChanged).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("a task's post-execution comment under its row (LEV-463)", () => {
+    const rowBox = (list: HTMLElement, id: string) =>
+      list.querySelector<HTMLElement>(`.taskchute-row-comments[data-instance-id="${id}"]`)
+
+    it('shows the post-execution comment with a ✓ marker even without running comments, only when enabled', async () => {
+      const { instances, list, rowEnabled, rerender } = await setup()
+      instances.push(instance({ instanceId: 'i-1', state: 'done', comment: 'Felt good, keep the same pace' }))
+      rerender()
+      expect(rowBox(list, 'i-1')).toBeNull()
+
+      rowEnabled.value = true
+      rerender()
+      const box = rowBox(list, 'i-1')!
+      expect(box).not.toBeNull()
+      const item = box.querySelector('li.taskchute-execution-comment')!
+      expect(item).not.toBeNull()
+      const marker = item.querySelector('.taskchute-comment-marker')!
+      expect(marker.textContent).toBe('✓')
+      expect(marker.getAttribute('aria-label')).toBe('After completion')
+      expect(marker.getAttribute('title')).toBe('After completion')
+      expect(item.querySelector('time')).toBeNull()
+      expect(item.querySelector('.taskchute-comment-text')?.textContent).toBe('Felt good, keep the same pace')
+    })
+
+    it('lists running comments oldest first with times, followed by the post-execution comment last', async () => {
+      const { store, instances, list, rowEnabled, rerender } = await setup()
+      rowEnabled.value = true
+      instances.push(instance({ instanceId: 'i-1', state: 'done', comment: 'Wrapped up cleanly' }))
+      await store.addCommentTo(DATE, { text: 'first running', instanceId: 'i-1' })
+      jest.advanceTimersByTime(60_000)
+      await store.addCommentTo(DATE, { text: 'second running', instanceId: 'i-1' })
+      rerender()
+
+      const items = Array.from(rowBox(list, 'i-1')!.querySelectorAll<HTMLLIElement>('.taskchute-comment-list > li'))
+      expect(items).toHaveLength(3)
+      expect(items.map((li) => li.querySelector('.taskchute-comment-text')?.textContent)).toEqual([
+        'first running',
+        'second running',
+        'Wrapped up cleanly',
+      ])
+      expect(items[0].querySelector('time')).not.toBeNull()
+      expect(items[1].querySelector('time')).not.toBeNull()
+      expect(items[2].classList.contains('taskchute-execution-comment')).toBe(true)
+      expect(items[2].querySelector('.taskchute-comment-marker')?.textContent).toBe('✓')
+    })
+
+    it('keeps multiline post-execution comments intact in full', async () => {
+      const { instances, list, rowEnabled, rerender } = await setup()
+      rowEnabled.value = true
+      const multiline = 'First line\nSecond line\nThird line'
+      instances.push(instance({ instanceId: 'i-1', state: 'done', comment: multiline }))
+      rerender()
+
+      expect(rowBox(list, 'i-1')!.querySelector('.taskchute-comment-text')?.textContent).toBe(multiline)
+    })
+
+    it('opens the completion modal from the edit button on hover, with no delete button', async () => {
+      const { instances, list, rowEnabled, rerender, editCompletionComment } = await setup()
+      rowEnabled.value = true
+      const done = instance({ instanceId: 'i-1', state: 'done', comment: 'Initial note' })
+      instances.push(done)
+      rerender()
+
+      const item = rowBox(list, 'i-1')!.querySelector('li.taskchute-execution-comment')!
+      expect(item.querySelector('.taskchute-comment-delete')).toBeNull()
+      const editBtn = item.querySelector<HTMLButtonElement>('.taskchute-comment-edit')!
+      expect(editBtn).not.toBeNull()
+      editBtn.click()
+      expect(editCompletionComment).toHaveBeenCalledTimes(1)
+      expect(editCompletionComment).toHaveBeenCalledWith(done)
+    })
+
+    it('renders nothing when a completed task has only ratings or whitespace comment, or is not done', async () => {
+      const { instances, list, rowEnabled, rerender } = await setup()
+      rowEnabled.value = true
+      instances.push(
+        instance({ instanceId: 'i-ratings', state: 'done', focusLevel: 5, energyLevel: 4, comment: '   ' }),
+        instance({ instanceId: 'i-idle', state: 'idle', comment: 'stale comment' }),
+        instance({ instanceId: 'i-running', state: 'running', comment: 'stale comment' }),
+      )
+      rerender()
+
+      expect(rowBox(list, 'i-ratings')).toBeNull()
+      expect(rowBox(list, 'i-idle')).toBeNull()
+      expect(rowBox(list, 'i-running')).toBeNull()
+    })
+
+    it('hides both running and post-execution comments when the setting is turned off', async () => {
+      const { store, instances, list, rowEnabled, rerender } = await setup()
+      rowEnabled.value = true
+      instances.push(instance({ instanceId: 'i-1', state: 'done', comment: 'Done note' }))
+      await store.addCommentTo(DATE, { text: 'Running note', instanceId: 'i-1' })
+      rerender()
+      expect(rowBox(list, 'i-1')).not.toBeNull()
+
+      rowEnabled.value = false
+      rerender()
+      expect(rowBox(list, 'i-1')).toBeNull()
     })
   })
 })
