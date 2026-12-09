@@ -1,5 +1,5 @@
 import { Notice } from 'obsidian'
-import { CommentsController, canCommentWhileRunning, type CommentsControllerHost } from '@/features/comments/CommentsController'
+import { CommentsController, canCommentWhileRunning, type CommentsControllerHost, type RunningCommentChange } from '@/features/comments/CommentsController'
 import DayStateStoreService from '@/services/DayStateStoreService'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import type { DayState, TaskInstance } from '@/types'
@@ -52,6 +52,7 @@ async function setup(initial: DayState = emptyDay()) {
   const dayEnabled = { value: true }
   const rowEnabled = { value: false }
   const day = { key: DATE, today: true, label: '10/7 Wed' }
+  const onRunningCommentChanged = jest.fn<void, [RunningCommentChange]>()
 
   // eslint-disable-next-line prefer-const -- assigned after the host that refers to it
   let controller: CommentsController
@@ -81,6 +82,7 @@ async function setup(initial: DayState = emptyDay()) {
     isPhone: () => phone.value,
     isDayCommentsEnabled: () => dayEnabled.value,
     isRowCommentsEnabled: () => rowEnabled.value,
+    onRunningCommentChanged,
     editCompletionComment,
     registerCleanup: () => undefined,
   }
@@ -96,7 +98,7 @@ async function setup(initial: DayState = emptyDay()) {
     button().click()
     rerender()
   }
-  return { controller, store, root, area, list, instances, rerender, narrow, phone, dayEnabled, rowEnabled, day, button, win, dayInput, dayCount, dayTexts, open, editCompletionComment }
+  return { controller, store, root, area, list, instances, rerender, narrow, phone, dayEnabled, rowEnabled, day, button, win, dayInput, dayCount, dayTexts, open, onRunningCommentChanged, editCompletionComment }
 }
 
 const flush = async () => {
@@ -842,6 +844,110 @@ describe('CommentsController', () => {
       expect(list.querySelector('.taskchute-row-comments')).toBeNull()
       controller.togglePanel(running)
       expect(rowTexts(list, 'i-1')).toEqual(['working'])
+    })
+  })
+
+  describe('running comment change notifications (LEV-462)', () => {
+    it('notifies on add, edit, and delete of a running task comment', async () => {
+      const { controller, instances, list, onRunningCommentChanged } = await setup()
+      const running = instance({ instanceId: 'i-1' })
+      instances.push(running)
+
+      controller.togglePanel(running)
+      const composer = list.querySelector<HTMLTextAreaElement>('.taskchute-day-comments-window__input textarea')!
+      type(composer, 'initial note')
+      composer.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+      await flush()
+
+      expect(onRunningCommentChanged).toHaveBeenCalledTimes(1)
+      expect(onRunningCommentChanged).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: 'add',
+          dateKey: DATE,
+          comment: expect.objectContaining({ instanceId: 'i-1', text: 'initial note' }),
+        }),
+      )
+
+      // Edit in place: unchanged text does not emit
+      list.querySelector<HTMLButtonElement>('.taskchute-comment-edit')!.click()
+      let editInput = list.querySelector<HTMLTextAreaElement>('li.is-editing textarea')!
+      editInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+      expect(onRunningCommentChanged).toHaveBeenCalledTimes(1)
+
+      // Edit in place: changed text emits update with previous + updated comments
+      list.querySelector<HTMLButtonElement>('.taskchute-comment-edit')!.click()
+      editInput = list.querySelector<HTMLTextAreaElement>('li.is-editing textarea')!
+      type(editInput, 'updated note')
+      editInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+      expect(onRunningCommentChanged).toHaveBeenCalledTimes(2)
+      expect(onRunningCommentChanged).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: 'update',
+          dateKey: DATE,
+          previous: expect.objectContaining({ instanceId: 'i-1', text: 'initial note' }),
+          comment: expect.objectContaining({ instanceId: 'i-1', text: 'updated note' }),
+        }),
+      )
+
+      // Delete emits delete
+      ;(showConfirmModal as jest.Mock).mockResolvedValueOnce(true)
+      list.querySelector<HTMLButtonElement>('.taskchute-comment-delete')!.click()
+      await flush()
+      expect(onRunningCommentChanged).toHaveBeenCalledTimes(3)
+      expect(onRunningCommentChanged).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: 'delete',
+          dateKey: DATE,
+          comment: expect.objectContaining({ instanceId: 'i-1', text: 'updated note' }),
+        }),
+      )
+    })
+
+    it('notifies when editing or deleting from the completion modal helpers', async () => {
+      const { controller, store, onRunningCommentChanged } = await setup()
+      const added = (await store.addCommentTo(DATE, { text: 'from run', instanceId: 'i-1' }))!
+      const redraw = jest.fn()
+
+      controller.updateRunningComment(added, 'edited in modal', redraw)
+      expect(redraw).toHaveBeenCalledTimes(1)
+      expect(onRunningCommentChanged).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: 'update',
+          dateKey: DATE,
+          previous: expect.objectContaining({ text: 'from run' }),
+          comment: expect.objectContaining({ text: 'edited in modal' }),
+        }),
+      )
+
+      const updated = store.getComments({ instanceId: 'i-1', dateKey: DATE })[0]
+      ;(showConfirmModal as jest.Mock).mockResolvedValueOnce(true)
+      await controller.deleteRunningComment(updated, redraw)
+      expect(onRunningCommentChanged).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: 'delete',
+          dateKey: DATE,
+          comment: expect.objectContaining({ text: 'edited in modal' }),
+        }),
+      )
+    })
+
+    it('does not notify for day comments (no instanceId)', async () => {
+      const { open, dayInput, win, onRunningCommentChanged } = await setup()
+      open()
+      type(dayInput(), 'day memo')
+      dayInput().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+      await flush()
+
+      win()!.querySelector<HTMLButtonElement>('.taskchute-comment-edit')!.click()
+      const editInput = win()!.querySelector<HTMLTextAreaElement>('li.is-editing textarea')!
+      type(editInput, 'day memo edited')
+      editInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+
+      ;(showConfirmModal as jest.Mock).mockResolvedValueOnce(true)
+      win()!.querySelector<HTMLButtonElement>('.taskchute-comment-delete')!.click()
+      await flush()
+
+      expect(onRunningCommentChanged).not.toHaveBeenCalled()
     })
   })
 

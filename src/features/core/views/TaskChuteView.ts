@@ -114,7 +114,8 @@ import type {
 import RoutineService from "@/features/routine/services/RoutineService"
 import { getScheduledTime } from "@/utils/fieldMigration"
 import { extractTaskIdFromFrontmatter } from "@/services/TaskIdManager"
-import { CommentsController, canCommentWhileRunning } from "@/features/comments/CommentsController"
+import { CommentsController, canCommentWhileRunning, type RunningCommentChange } from "@/features/comments/CommentsController"
+import { ProjectNoteSyncService } from "@/features/project/services/ProjectNoteSyncService"
 import { preserveCommentFocus } from "@/features/comments/ui/commentDom"
 
 /** At or below this view width, comments are added and rewritten in a modal. */
@@ -3013,9 +3014,32 @@ export class TaskChuteView
       // The same width the prototype switched at: a phone, or a pane that narrow.
       isNarrow: () => root.getBoundingClientRect().width <= COMMENTS_NARROW_WIDTH_PX,
       isPhone: () => Platform.isPhone,
+      onRunningCommentChanged: (change) => this.syncRunningCommentToProject(change),
       registerCleanup: (cleanup) => this.registerManagedDisposer(cleanup),
     })
     this.commentsController.mountDay(taskListArea)
+  }
+
+  private async syncRunningCommentToProject(change: RunningCommentChange): Promise<void> {
+    const instanceId = change.comment.instanceId
+    if (!instanceId) return
+    const inst = this.taskInstances.find((candidate) => candidate.instanceId === instanceId)
+    if (!inst) return
+    if (!inst.task?.projectPath && !inst.task?.projectTitle) return
+
+    try {
+      const syncService = new ProjectNoteSyncService(this.app, this.plugin.pathManager)
+      const projectPath = syncService.getProjectNotePath(inst)
+      if (!projectPath) return
+      await syncService.syncRunningComment(projectPath, inst, change)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      new Notice(
+        this.tv("project.noteSyncFailed", "Failed to update project note: {message}", {
+          message,
+        }),
+      )
+    }
   }
 
   /** For "leave a comment": the selected running task, else the one started last. */

@@ -273,11 +273,15 @@ export default class TaskCompletionController {
     }
 
     if (
-      payload.executionComment &&
       (inst.task?.projectPath || inst.task?.projectTitle) &&
       this.hasCommentChanged(previousEntry, payload)
     ) {
-      await this.syncCommentToProject(inst, payload.executionComment)
+      await this.syncCommentToProject(
+        inst,
+        payload.executionComment ?? '',
+        previousEntry?.executionComment,
+        dateKey,
+      )
     }
 
     if (this.host.appendCommentDelta) {
@@ -305,7 +309,12 @@ export default class TaskCompletionController {
     return oldComment !== newComment
   }
 
-  private async syncCommentToProject(inst: TaskInstance, executionComment: string): Promise<void> {
+  private async syncCommentToProject(
+    inst: TaskInstance,
+    executionComment: string,
+    previousExecutionComment: string | undefined,
+    dateKey?: string,
+  ): Promise<void> {
     try {
       const syncManager = new ProjectNoteSyncService(
         this.host.app as unknown as App,
@@ -315,7 +324,11 @@ export default class TaskCompletionController {
       if (!projectPath) {
         return
       }
-      await syncManager.updateProjectNote(projectPath, inst, { executionComment })
+      await syncManager.updateProjectNote(projectPath, inst, {
+        executionComment,
+        previousExecutionComment,
+        dateKey,
+      })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       new Notice(
