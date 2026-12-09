@@ -8,9 +8,10 @@ import {
   formatExecutionCommentLines,
   formatRunningCommentLines,
   removeRunningLogEntry,
+  setExecutionCommentEntry,
   splitLogSection,
   updateRunningLogEntry,
-  upsertLogEntry as upsertLogEntryInMarkdown,
+  type LogMutationResult,
 } from './projectNoteLogMarkdown'
 
 export type RunningCommentSyncChange =
@@ -114,8 +115,8 @@ export class ProjectNoteSyncService {
   }
 
   private getProjectFileOrThrow(projectPath: string): TFile {
-    const file = this.app.vault.getAbstractFileByPath(projectPath)
-    if (!file || !(file instanceof TFile)) {
+    const file = this.getProjectFile(projectPath)
+    if (!file) {
       throw new Error(
         t(
           'taskChuteView.project.noteNotFound',
@@ -127,42 +128,70 @@ export class ProjectNoteSyncService {
     return file
   }
 
-  private upsertLogEntry(
-    logBody: string,
-    dateString: string,
-    taskTitle: string,
-    commentLines: string[],
-  ): string {
-    return upsertLogEntryInMarkdown(logBody, dateString, taskTitle, commentLines)
+  /**
+   * Rewrites the note's log body with `mutate` (null: nothing to change).
+   * The write goes through vault.process, so typing in the open note between
+   * the read and the write is not overwritten. A missing log section is
+   * created only when `createSection` is set.
+   */
+  private async mutateLog(
+    file: TFile,
+    createSection: boolean,
+    mutate: (body: string, options: { hasAfter: boolean }) => LogMutationResult,
+  ): Promise<boolean> {
+    const apply = (content: string): string | null => {
+      let source = content
+      let position: number
+      if (createSection) {
+        const ensured = this.ensureLogSection(content)
+        source = ensured.content
+        position = ensured.position
+      } else {
+        const found = findLogSection(content)
+        if (!found.exists) return null
+        position = found.position
+      }
+      const { before, body, after } = splitLogSection(source, position)
+      const result = mutate(body, { hasAfter: after.length > 0 })
+      return result.changed ? this.joinLogSection(before, result.body, after) : null
+    }
+
+    // Nothing to change: leave the file alone, its time included.
+    if (apply(await this.app.vault.read(file)) === null) return false
+    let changed = false
+    await this.app.vault.process(file, (content) => {
+      const next = apply(content)
+      if (next === null) return content
+      changed = true
+      return next
+    })
+    return changed
   }
 
-  // プロジェクトノートを更新（実行後コメント）
+  // プロジェクトノートを更新（実行後コメント。前のコメントがあればその場で置き換える）
   async updateProjectNote(
     projectPath: string,
     inst: TaskInstance,
-    completionData: { executionComment: string; dateKey?: string },
+    completionData: { executionComment: string; previousExecutionComment?: string; dateKey?: string },
   ): Promise<boolean> {
     return this.runSerialized(projectPath, async () => {
-      const commentLines = formatExecutionCommentLines(completionData.executionComment)
-      if (commentLines.length === 0) return false
-
-      const file = this.getProjectFileOrThrow(projectPath)
-
-      let content = await this.app.vault.read(file)
-      const sectionResult = this.ensureLogSection(content)
-      content = sectionResult.content
+      const removing = formatExecutionCommentLines(completionData.executionComment).length === 0
+      if (removing && !completionData.previousExecutionComment?.trim()) return false
+      const file = removing ? this.getProjectFile(projectPath) : this.getProjectFileOrThrow(projectPath)
+      if (!file) return false
 
       const dateString = this.resolveDateString(inst, completionData.dateKey)
       const taskTitle = this.resolveTaskDisplayTitle(inst)
-
-      const { before, body, after } = splitLogSection(content, sectionResult.position)
-      const updatedBody = upsertLogEntryInMarkdown(body, dateString, taskTitle, commentLines, {
-        hasAfter: after.length > 0,
-      })
-      const updatedContent = this.joinLogSection(before, updatedBody, after)
-
-      await this.app.vault.modify(file, updatedContent)
-      return true
+      return this.mutateLog(file, !removing, (body, options) =>
+        setExecutionCommentEntry(
+          body,
+          dateString,
+          taskTitle,
+          completionData.previousExecutionComment,
+          completionData.executionComment,
+          options,
+        ),
+      )
     })
   }
 
@@ -175,81 +204,34 @@ export class ProjectNoteSyncService {
     return this.runSerialized(projectPath, async () => {
       const dateString = this.resolveDateString(inst, change.dateKey)
       const taskTitle = this.resolveTaskDisplayTitle(inst)
+      const lines = formatRunningCommentLines(change.comment.at, change.comment.text)
+      const previousLines = change.type === 'update'
+        ? formatRunningCommentLines(change.previous.at, change.previous.text)
+        : []
+      const deleting = change.type === 'delete' || (change.type === 'update' && lines.length === 0)
+      const target = change.type === 'delete' ? lines : previousLines
 
-      if (change.type === 'delete') {
-        return this.applyRunningCommentDelete(
-          projectPath,
-          dateString,
-          taskTitle,
-          formatRunningCommentLines(change.comment.at, change.comment.text),
+      if (deleting) {
+        if (target.length === 0) return false
+        const file = this.getProjectFile(projectPath)
+        if (!file) return false
+        return this.mutateLog(file, false, (body, options) =>
+          removeRunningLogEntry(body, dateString, taskTitle, target, options),
         )
       }
 
-      if (change.type === 'add') {
-        const commentLines = formatRunningCommentLines(change.comment.at, change.comment.text)
-        if (commentLines.length === 0) return false
-
-        const file = this.getProjectFileOrThrow(projectPath)
-        const raw = await this.app.vault.read(file)
-        const sectionResult = this.ensureLogSection(raw)
-        const { before, body, after } = splitLogSection(sectionResult.content, sectionResult.position)
-        const result = addRunningLogEntry(body, dateString, taskTitle, commentLines, {
-          hasAfter: after.length > 0,
-        })
-        if (!result.changed) return false
-
-        const updatedContent = this.joinLogSection(before, result.body, after)
-        await this.app.vault.modify(file, updatedContent)
-        return true
-      }
-
-      const previousLines = formatRunningCommentLines(change.previous.at, change.previous.text)
-      const nextLines = formatRunningCommentLines(change.comment.at, change.comment.text)
-      if (nextLines.length === 0) {
-        return this.applyRunningCommentDelete(projectPath, dateString, taskTitle, previousLines)
-      }
-
+      if (lines.length === 0) return false
       const file = this.getProjectFileOrThrow(projectPath)
-      const raw = await this.app.vault.read(file)
-      const sectionResult = this.ensureLogSection(raw)
-      const { before, body, after } = splitLogSection(sectionResult.content, sectionResult.position)
-      const result = updateRunningLogEntry(body, dateString, taskTitle, previousLines, nextLines, {
-        hasAfter: after.length > 0,
-      })
-      if (!result.changed) return false
-
-      const updatedContent = this.joinLogSection(before, result.body, after)
-      await this.app.vault.modify(file, updatedContent)
-      return true
+      return this.mutateLog(file, true, (body, options) =>
+        change.type === 'add'
+          ? addRunningLogEntry(body, dateString, taskTitle, lines, options)
+          : updateRunningLogEntry(body, dateString, taskTitle, previousLines, lines, options),
+      )
     })
   }
 
-  private async applyRunningCommentDelete(
-    projectPath: string,
-    dateString: string,
-    taskTitle: string,
-    targetLines: string[],
-  ): Promise<boolean> {
-    if (targetLines.length === 0) return false
+  private getProjectFile(projectPath: string): TFile | null {
     const file = this.app.vault.getAbstractFileByPath(projectPath)
-    if (!file || !(file instanceof TFile)) {
-      return false
-    }
-
-    const raw = await this.app.vault.read(file)
-    const section = findLogSection(raw)
-    if (!section.exists) {
-      return false
-    }
-
-    const { before, body, after } = splitLogSection(raw, section.position)
-    const result = removeRunningLogEntry(body, dateString, taskTitle, targetLines, {
-      hasAfter: after.length > 0,
-    })
-    if (!result.changed) return false
-
-    const updatedContent = this.joinLogSection(before, result.body, after)
-    await this.app.vault.modify(file, updatedContent)
-    return true
+    return file instanceof TFile ? file : null
   }
 }

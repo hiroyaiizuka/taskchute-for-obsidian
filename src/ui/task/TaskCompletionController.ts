@@ -266,11 +266,15 @@ export default class TaskCompletionController {
     }
 
     if (
-      payload.executionComment &&
       (inst.task?.projectPath || inst.task?.projectTitle) &&
       this.hasCommentChanged(previousEntry, payload)
     ) {
-      await this.syncCommentToProject(inst, payload.executionComment, dateKey)
+      await this.syncCommentToProject(
+        inst,
+        payload.executionComment ?? '',
+        previousEntry?.executionComment,
+        dateKey,
+      )
     }
 
     if (this.host.appendCommentDelta) {
@@ -300,6 +304,7 @@ export default class TaskCompletionController {
   private async syncCommentToProject(
     inst: TaskInstance,
     executionComment: string,
+    previousExecutionComment: string | undefined,
     dateKey?: string,
   ): Promise<void> {
     try {
@@ -311,7 +316,11 @@ export default class TaskCompletionController {
       if (!projectPath) {
         return
       }
-      await syncManager.updateProjectNote(projectPath, inst, { executionComment, dateKey })
+      await syncManager.updateProjectNote(projectPath, inst, {
+        executionComment,
+        previousExecutionComment,
+        dateKey,
+      })
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       new Notice(

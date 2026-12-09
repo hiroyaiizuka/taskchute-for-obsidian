@@ -74,18 +74,25 @@ export function splitLogSection(content: string, sectionPos: number): SplitLogSe
   return { before, body, after }
 }
 
-export function formatExecutionCommentLines(raw: string): string[] {
-  const source = typeof raw === 'string' ? raw : ''
-  const lines = source
+/** A comment's non-blank lines, the first as an entry and the rest as its children. */
+function formatCommentEntry(raw: string, prefix: string): string[] {
+  const lines = (typeof raw === 'string' ? raw : '')
     .split(/\r?\n/)
     .map((line) => line.trimEnd())
     .filter((line) => line.trim().length > 0)
-  if (lines.length === 0) {
-    return []
-  }
   return lines.map((line, index) =>
-    index === 0 ? `        - ✓ ${line}` : `            - ${line}`,
+    index === 0 ? `        - ${prefix}${line}` : `            - ${line}`,
   )
+}
+
+export function formatExecutionCommentLines(raw: string): string[] {
+  return formatCommentEntry(raw, '✓ ')
+}
+
+/** How a one-line post-execution comment was written before the ✓ mark. */
+function formatLegacyExecutionCommentLines(raw: string): string[] {
+  const lines = formatCommentEntry(raw, '')
+  return lines.length === 1 ? lines : []
 }
 
 export function formatTimeHHMM(at: number): string {
@@ -96,18 +103,7 @@ export function formatTimeHHMM(at: number): string {
 }
 
 export function formatRunningCommentLines(at: number, raw: string): string[] {
-  const source = typeof raw === 'string' ? raw : ''
-  const lines = source
-    .split(/\r?\n/)
-    .map((line) => line.trimEnd())
-    .filter((line) => line.trim().length > 0)
-  if (lines.length === 0) {
-    return []
-  }
-  const time = formatTimeHHMM(at)
-  return lines.map((line, index) =>
-    index === 0 ? `        - ${time} ${line}` : `            - ${line}`,
-  )
+  return formatCommentEntry(raw, `${formatTimeHHMM(at)} `)
 }
 
 function buildTaskLine(taskTitle: string): string {
@@ -124,6 +120,22 @@ function isCommentLine(line: string): boolean {
 
 function isTaskSubLine(line: string): boolean {
   return /^(?:\t{2,}| {8,})\S/.test(line)
+}
+
+/**
+ * Where a task's lines end, from the line after the task: blank lines in
+ * between still belong to it when more of its lines follow them.
+ */
+function endOfTaskSubLines(lines: string[], start: number): number {
+  let end = start
+  for (let index = start; index < lines.length; index += 1) {
+    if (isTaskSubLine(lines[index])) {
+      end = index + 1
+    } else if (lines[index].trim().length > 0) {
+      break
+    }
+  }
+  return end
 }
 
 function extractTaskTitle(line: string): string {
@@ -156,8 +168,10 @@ function parseCommentEntries(subLines: string[]): string[][] {
 }
 
 function entriesMatch(a: string[], b: string[]): boolean {
-  if (a.length !== b.length) return false
-  return a.every((line, index) => normalizeSubLine(line) === normalizeSubLine(b[index]))
+  const left = a.filter((line) => line.trim().length > 0)
+  const right = b.filter((line) => line.trim().length > 0)
+  if (left.length !== right.length) return false
+  return left.every((line, index) => normalizeSubLine(line) === normalizeSubLine(right[index]))
 }
 
 function flattenEntries(entries: string[][]): string[] {
@@ -265,12 +279,9 @@ function updateDateBlockAppend(original: string, taskTitle: string, commentLines
     if (isTaskLine(line)) {
       const currentTitle = normalizeTaskTitle(extractTaskTitle(line))
       if (!replaced && currentTitle === normalizedTarget) {
-        const existingComments: string[] = []
-        index += 1
-        while (index < lines.length && isTaskSubLine(lines[index])) {
-          existingComments.push(lines[index])
-          index += 1
-        }
+        const end = endOfTaskSubLines(lines, index + 1)
+        const existingComments = lines.slice(index + 1, end)
+        index = end
         updatedLines.push(buildTaskLine(taskTitle))
         updatedLines.push(...existingComments, ...commentLines)
         replaced = true
@@ -304,12 +315,9 @@ function updateDateBlockAddRunning(
     if (isTaskLine(line)) {
       const currentTitle = normalizeTaskTitle(extractTaskTitle(line))
       if (!handled && currentTitle === normalizedTarget) {
-        const subLines: string[] = []
-        index += 1
-        while (index < lines.length && isTaskSubLine(lines[index])) {
-          subLines.push(lines[index])
-          index += 1
-        }
+        const end = endOfTaskSubLines(lines, index + 1)
+        const subLines = lines.slice(index + 1, end)
+        index = end
         const entries = parseCommentEntries(subLines)
         const alreadyExists = entries.some((entry) => entriesMatch(entry, commentLines))
         updatedLines.push(buildTaskLine(taskTitle))
@@ -339,6 +347,48 @@ function updateDateBlockAddRunning(
   }
 }
 
+/** Replaces the entry `previousLines` under the task; unchanged when it is not there. */
+function replaceInDateBlock(
+  original: string,
+  taskTitle: string,
+  previousLines: string[],
+  nextLines: string[],
+): { text: string; changed: boolean } {
+  const lines = original.split('\n')
+  const normalizedTarget = normalizeTaskTitle(taskTitle)
+  const updatedLines: string[] = []
+  let index = 0
+  let replaced = false
+
+  while (index < lines.length) {
+    const line = lines[index]
+
+    if (!replaced && isTaskLine(line) && normalizeTaskTitle(extractTaskTitle(line)) === normalizedTarget) {
+      const end = endOfTaskSubLines(lines, index + 1)
+      const subLines = lines.slice(index + 1, end)
+      index = end
+      const entries = parseCommentEntries(subLines)
+      const matchIdx = entries.findIndex((entry) => entriesMatch(entry, previousLines))
+      if (matchIdx >= 0) {
+        const trailingBlanks = entries[matchIdx].filter((entryLine) => entryLine.trim().length === 0)
+        entries[matchIdx] = [...nextLines, ...trailingBlanks]
+        updatedLines.push(buildTaskLine(taskTitle), ...flattenEntries(entries))
+        replaced = true
+      } else {
+        updatedLines.push(line, ...subLines)
+      }
+      continue
+    }
+
+    updatedLines.push(line)
+    index += 1
+  }
+
+  return replaced
+    ? { text: updatedLines.join('\n').trimEnd(), changed: true }
+    : { text: original.trimEnd(), changed: false }
+}
+
 function updateDateBlockReplaceRunning(
   original: string,
   taskTitle: string,
@@ -348,50 +398,9 @@ function updateDateBlockReplaceRunning(
   if (entriesMatch(previousLines, nextLines)) {
     return { text: original.trimEnd(), changed: false }
   }
-
-  const lines = original.split('\n')
-  const normalizedTarget = normalizeTaskTitle(taskTitle)
-  const updatedLines: string[] = []
-  let index = 0
-  let replaced = false
-
-  // First pass: look for a matching task block that already contains `previousLines`.
-  while (index < lines.length) {
-    const line = lines[index]
-
-    if (isTaskLine(line)) {
-      const currentTitle = normalizeTaskTitle(extractTaskTitle(line))
-      if (currentTitle === normalizedTarget) {
-        const subLines: string[] = []
-        index += 1
-        while (index < lines.length && isTaskSubLine(lines[index])) {
-          subLines.push(lines[index])
-          index += 1
-        }
-        const entries = parseCommentEntries(subLines)
-        const matchIdx = !replaced ? entries.findIndex((entry) => entriesMatch(entry, previousLines)) : -1
-        if (matchIdx >= 0) {
-          entries[matchIdx] = nextLines
-          updatedLines.push(buildTaskLine(taskTitle))
-          updatedLines.push(...flattenEntries(entries))
-          replaced = true
-        } else {
-          updatedLines.push(line)
-          updatedLines.push(...subLines)
-        }
-        continue
-      }
-    }
-
-    updatedLines.push(line)
-    index += 1
-  }
-
-  if (replaced) {
-    return { text: updatedLines.join('\n').trimEnd(), changed: true }
-  }
-
-  // Fallback: previous text was not in the note; add `nextLines` without duplicating.
+  const replaced = replaceInDateBlock(original, taskTitle, previousLines, nextLines)
+  if (replaced.changed) return replaced
+  // The previous text was not in the note: add `nextLines` without duplicating.
   return updateDateBlockAddRunning(original, taskTitle, nextLines)
 }
 
@@ -412,17 +421,14 @@ function updateDateBlockRemoveRunning(
     if (isTaskLine(line)) {
       const currentTitle = normalizeTaskTitle(extractTaskTitle(line))
       if (!removed && currentTitle === normalizedTarget) {
-        const subLines: string[] = []
-        index += 1
-        while (index < lines.length && isTaskSubLine(lines[index])) {
-          subLines.push(lines[index])
-          index += 1
-        }
+        const end = endOfTaskSubLines(lines, index + 1)
+        const subLines = lines.slice(index + 1, end)
+        index = end
         const entries = parseCommentEntries(subLines)
         const matchIdx = entries.findIndex((entry) => entriesMatch(entry, targetLines))
         if (matchIdx >= 0) {
           entries.splice(matchIdx, 1)
-          if (entries.length > 0) {
+          if (entries.some((entry) => entry.some((entryLine) => entryLine.trim().length > 0))) {
             updatedLines.push(line)
             updatedLines.push(...flattenEntries(entries))
           }
@@ -587,6 +593,55 @@ export function removeRunningLogEntry(
 
   return {
     body: serializeLogBody(parsed, Boolean(options.hasAfter)),
+    changed: true,
+  }
+}
+
+/**
+ * A post-execution comment written or rewritten (LEV-462): the earlier one,
+ * with or without the ✓ it got later, is replaced in place; with none to
+ * replace the new one is added; an emptied one is removed.
+ */
+export function setExecutionCommentEntry(
+  logBody: string,
+  dateString: string,
+  taskTitle: string,
+  previousText: string | undefined,
+  nextText: string,
+  options: LogBodyOptions = {},
+): LogMutationResult {
+  const nextLines = formatExecutionCommentLines(nextText)
+  const previousCandidates = previousText
+    ? [formatExecutionCommentLines(previousText), formatLegacyExecutionCommentLines(previousText)]
+        .filter((lines) => lines.length > 0)
+    : []
+
+  if (nextLines.length === 0) {
+    for (const previousLines of previousCandidates) {
+      const removed = removeRunningLogEntry(logBody, dateString, taskTitle, previousLines, options)
+      if (removed.changed) return removed
+    }
+    return { body: logBody, changed: false }
+  }
+
+  if (previousCandidates.some((previousLines) => entriesMatch(previousLines, nextLines))) {
+    return { body: logBody, changed: false }
+  }
+
+  const parsed = parseLogBody(logBody)
+  const block = parsed.blocks.find((candidate) => candidate.date === dateString)
+  if (block) {
+    for (const previousLines of previousCandidates) {
+      const replaced = replaceInDateBlock(block.text, taskTitle, previousLines, nextLines)
+      if (replaced.changed) {
+        block.text = replaced.text
+        return { body: serializeLogBody(parsed, Boolean(options.hasAfter)), changed: true }
+      }
+    }
+  }
+
+  return {
+    body: upsertLogEntry(logBody, dateString, taskTitle, nextLines, options),
     changed: true,
   }
 }

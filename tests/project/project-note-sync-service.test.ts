@@ -1,6 +1,7 @@
 import { TFile, type App } from 'obsidian'
 import type { DayState, PathManagerLike, TaskInstance } from '@/types'
 import { ProjectNoteSyncService } from '@/features/project/services/ProjectNoteSyncService'
+import { upsertLogEntry } from '@/features/project/services/projectNoteLogMarkdown'
 import { CommentsController } from '@/features/comments/CommentsController'
 import DayStateStoreService from '@/services/DayStateStoreService'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -33,6 +34,12 @@ function createMockVault(initialFiles: Record<string, string>) {
     read: jest.fn(async (file: TFile) => storage.get(file.path) ?? ''),
     modify: jest.fn(async (file: TFile, data: string) => {
       storage.set(file.path, data)
+    }),
+    // Reads through vault.read, so a test that slows reads slows this too.
+    process: jest.fn(async (file: TFile, fn: (data: string) => string) => {
+      const next = fn(await vault.read(file))
+      storage.set(file.path, next)
+      return next
     }),
   }
 
@@ -76,15 +83,6 @@ describe('ProjectNoteSyncService', () => {
   }
 
   it('appends new comment lines for the same task on the same date', () => {
-    const { service } = createService()
-    const internal = service as unknown as {
-      upsertLogEntry: (
-        logBody: string,
-        dateString: string,
-        taskTitle: string,
-        commentLines: string[],
-      ) => string
-    }
 
     const initialLogBody = [
       '- [[2025-05-02]]',
@@ -94,7 +92,7 @@ describe('ProjectNoteSyncService', () => {
 
     const nextCommentLines = ['        - Second comment']
 
-    const updated = internal.upsertLogEntry(
+    const updated = upsertLogEntry(
       initialLogBody,
       '2025-05-02',
       'Project Task',
@@ -161,7 +159,7 @@ describe('ProjectNoteSyncService', () => {
       expect(await service.syncRunningComment(projectPath, inst, { type: 'add', comment })).toBe(true)
       expect(await service.syncRunningComment(projectPath, inst, { type: 'add', comment })).toBe(false)
 
-      expect(vault.modify).toHaveBeenCalledTimes(1)
+      expect(vault.process).toHaveBeenCalledTimes(1)
       expect(storage.get(projectPath)).toBe(
         [
           '# Launch',
@@ -434,7 +432,7 @@ describe('ProjectNoteSyncService', () => {
       })
 
       expect(changed).toBe(false)
-      expect(vault.modify).not.toHaveBeenCalled()
+      expect(vault.process).not.toHaveBeenCalled()
       expect(storage.get(projectPath)).toBe(initial)
     })
 
@@ -673,14 +671,14 @@ describe('ProjectNoteSyncService', () => {
         await Promise.resolve()
 
         await Promise.all(pendingSyncs)
-        const modifiesBeforeCompletion = vault.modify.mock.calls.length
+        const modifiesBeforeCompletion = vault.process.mock.calls.length
 
         // 5. Save post-execution comment on linked task
         await service.updateProjectNote(projectPath, linkedInst, {
           executionComment: '最後までやり切った',
         })
 
-        expect(vault.modify.mock.calls.length).toBe(modifiesBeforeCompletion + 1)
+        expect(vault.process.mock.calls.length).toBe(modifiesBeforeCompletion + 1)
         expect(storage.get(projectPath)).toBe(
           [
             '# Launch',
@@ -740,6 +738,97 @@ describe('ProjectNoteSyncService', () => {
           '',
         ].join('\n'),
       )
+    })
+
+    it('replaces the post-execution comment in place when it is edited, and removes it when emptied', async () => {
+      const projectPath = 'PROJECTS/Launch.md'
+      const { service, storage } = createService({ [projectPath]: '## ログ\n' })
+      const inst = makeInstance({ state: 'done' })
+
+      await service.syncRunningComment(projectPath, inst, {
+        type: 'add',
+        comment: { at: at(2026, 12, 6, 15, 34), text: '途中メモ' },
+      })
+      await service.updateProjectNote(projectPath, inst, { executionComment: '最初の振り返り' })
+      await service.updateProjectNote(projectPath, inst, {
+        executionComment: '直した振り返り\n2行目',
+        previousExecutionComment: '最初の振り返り',
+      })
+
+      expect(storage.get(projectPath)).toBe(
+        [
+          '## ログ',
+          '- [[2026-12-06]]',
+          '    - 登壇',
+          '        - 15:34 途中メモ',
+          '        - ✓ 直した振り返り',
+          '            - 2行目',
+          '',
+        ].join('\n'),
+      )
+
+      await service.updateProjectNote(projectPath, inst, {
+        executionComment: '',
+        previousExecutionComment: '直した振り返り\n2行目',
+      })
+      expect(storage.get(projectPath)).toBe(
+        ['## ログ', '- [[2026-12-06]]', '    - 登壇', '        - 15:34 途中メモ', ''].join('\n'),
+      )
+    })
+
+    it('replaces a one-line post-execution comment written before the ✓ mark', async () => {
+      const projectPath = 'PROJECTS/Launch.md'
+      const { service, storage } = createService({
+        [projectPath]: ['## ログ', '- [[2026-12-06]]', '    - 登壇', '        - 印なしの振り返り', ''].join('\n'),
+      })
+      const inst = makeInstance({ state: 'done' })
+
+      await service.updateProjectNote(projectPath, inst, {
+        executionComment: '直した',
+        previousExecutionComment: '印なしの振り返り',
+      })
+
+      expect(storage.get(projectPath)).toBe(
+        ['## ログ', '- [[2026-12-06]]', '    - 登壇', '        - ✓ 直した', ''].join('\n'),
+      )
+    })
+
+    it('keeps the task line when a handwritten note follows the deleted comment after a blank line', async () => {
+      const projectPath = 'PROJECTS/Launch.md'
+      const { service, storage } = createService({
+        [projectPath]: [
+          '## ログ',
+          '- [[2026-12-06]]',
+          '    - 登壇',
+          '        - 15:34 消すコメント',
+          '',
+          '        - 手書きのメモ',
+          '',
+        ].join('\n'),
+      })
+
+      await service.syncRunningComment(projectPath, makeInstance(), {
+        type: 'delete',
+        comment: { at: at(2026, 12, 6, 15, 34), text: '消すコメント' },
+      })
+
+      expect(storage.get(projectPath)).toBe(
+        ['## ログ', '- [[2026-12-06]]', '    - 登壇', '        - 手書きのメモ', ''].join('\n'),
+      )
+    })
+
+    it('writes through vault.process, never a read and a separate modify', async () => {
+      const projectPath = 'PROJECTS/Launch.md'
+      const { service, vault } = createService({ [projectPath]: '## ログ\n' })
+
+      await service.syncRunningComment(projectPath, makeInstance(), {
+        type: 'add',
+        comment: { at: at(2026, 12, 6, 15, 34), text: 'メモ' },
+      })
+      await service.updateProjectNote(projectPath, makeInstance({ state: 'done' }), { executionComment: '完了' })
+
+      expect(vault.process).toHaveBeenCalledTimes(2)
+      expect(vault.modify).not.toHaveBeenCalled()
     })
   })
 })
