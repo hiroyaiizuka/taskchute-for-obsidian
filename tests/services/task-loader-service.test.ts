@@ -837,6 +837,66 @@ describe('TaskLoaderService', () => {
       reminder_time: '08:55',
     });
   });
+
+  test('hydrates executionComment, focusLevel, and energyLevel onto loaded done instances (LEV-463)', async () => {
+    const date = '2025-09-24';
+    const { context } = createExecutionLogContext({
+      date,
+      executions: [
+        {
+          taskTitle: 'Reflection Task',
+          taskPath: 'TASKS/reflection.md',
+          slotKey: '8:00-12:00',
+          instanceId: 'inst-reflection',
+          startTime: '09:00:00',
+          stopTime: '09:30:00',
+          executionComment: 'First line\nSecond line',
+          focusLevel: 5,
+          energyLevel: 4,
+        },
+        {
+          taskTitle: 'Legacy Comment Task',
+          taskPath: 'TASKS/legacy.md',
+          slotKey: '8:00-12:00',
+          instanceId: 'inst-legacy',
+          startTime: '10:00:00',
+          stopTime: '10:15:00',
+          comment: 'Legacy reflection',
+        },
+        {
+          taskTitle: 'Cleared Comment Task',
+          taskPath: 'TASKS/cleared.md',
+          slotKey: '8:00-12:00',
+          instanceId: 'inst-cleared',
+          startTime: '11:00:00',
+          stopTime: '11:15:00',
+          executionComment: '',
+          comment: 'Stale legacy comment',
+          focusLevel: 3,
+        },
+      ],
+      taskFiles: [
+        { path: 'TASKS/reflection.md', content: '#task' },
+        { path: 'TASKS/legacy.md', content: '#task' },
+        { path: 'TASKS/cleared.md', content: '#task' },
+      ],
+    });
+    const loader = new TaskLoaderService();
+
+    await loader.load(context as unknown as TaskChuteView);
+
+    const reflection = context.taskInstances.find((inst) => inst.instanceId === 'inst-reflection');
+    expect(reflection?.comment).toBe('First line\nSecond line');
+    expect(reflection?.focusLevel).toBe(5);
+    expect(reflection?.energyLevel).toBe(4);
+
+    const legacy = context.taskInstances.find((inst) => inst.instanceId === 'inst-legacy');
+    expect(legacy?.comment).toBe('Legacy reflection');
+
+    const cleared = context.taskInstances.find((inst) => inst.instanceId === 'inst-cleared');
+    expect(cleared?.comment).toBeUndefined();
+    expect(cleared?.focusLevel).toBe(3);
+  });
 });
 
 describe('isTaskFile', () => {

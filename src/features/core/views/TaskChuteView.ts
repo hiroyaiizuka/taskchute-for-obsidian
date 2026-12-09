@@ -3007,6 +3007,9 @@ export class TaskChuteView
       getRunningInstanceIds: () => this.getRunningCommentInstanceIds(),
       isDayCommentsEnabled: () => this.plugin.settings.dayCommentsEnabled === true,
       isRowCommentsEnabled: () => this.plugin.settings.rowCommentsEnabled === true,
+      editCompletionComment: (inst) => {
+        void this.taskCompletionController.showTaskCompletionModal(inst)
+      },
       // The same width the prototype switched at: a phone, or a pane that narrow.
       isNarrow: () => root.getBoundingClientRect().width <= COMMENTS_NARROW_WIDTH_PX,
       isPhone: () => Platform.isPhone,
