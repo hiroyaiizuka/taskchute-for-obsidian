@@ -6,7 +6,7 @@ import { PLUGIN_ID, TASK_FOLDER, openTaskChute, todayKey } from "../helpers/aiTa
 
 // LEV-495: the goal tree's filter. Its row shows the conditions as tags
 // (State, Due, Kind); a tag's menu changes its part and its × takes it off.
-// "Filter" opens a panel with the presets and the three parts, applied with
+// "Filter" opens a panel with the three parts as chips, applied with
 // "Apply". It opens on "Current" (what is not done), "Candidates for today"
 // lists what can still go on today with ☀, and the filter is kept in the
 // plugin's settings (the same on every device).
@@ -97,16 +97,16 @@ test("opens on Current, puts candidates on today with ☀, and keeps the filter 
   // First look: "Current" — the project and the task that are done are hidden.
   await expect(tags(page)).toHaveText(["State: To do・In progress", "Due: All", "Kind: All"])
   await expect(rowNames(page)).toHaveText(["📁 Site", "📝 Call the venue", "📝 Ask AI for copy", "📝 Draft outline"])
-  // The goal stays, with what it hides; so does the line with "Show all".
-  await expect(goalRow.locator(".goal-tree__hidden")).toHaveText("2 hidden")
-  await expect(view.locator(".goal-tree-filter__hidden")).toContainText("2 hidden")
+  // The goal stays, with how many of its own show out of all; so does the line with "Show all".
+  await expect(goalRow.locator(".goal-tree__hidden")).toHaveText("4/6")
+  await expect(view.locator(".goal-tree-filter__hidden")).toContainText("4/6")
 
-  // "Filter" → "Candidates for today": nothing changes until "Apply".
+  // "Filter" → Due "Not today": nothing changes until "Apply".
   await openPanel(page)
-  await expect(panel(page).locator('[data-preset="current"]')).toHaveAttribute("aria-pressed", "true")
-  await panel(page).locator('[data-preset="today-candidates"]').click()
-  await expect(panel(page).locator('[data-preset="today-candidates"]')).toHaveAttribute("aria-pressed", "true")
-  await expect(panel(page).locator('[data-part="due"] input[data-value="not-today"]')).toBeChecked()
+  await expect(panel(page).locator('[data-part="due"] [data-value="all"]')).toHaveAttribute("aria-pressed", "true")
+  await panel(page).locator('[data-part="due"] [data-value="not-today"]').click()
+  await expect(panel(page).locator('[data-part="due"] [data-value="not-today"]')).toHaveAttribute("aria-pressed", "true")
+  await expect(panel(page).locator('[data-part="due"] [data-value="all"]')).toHaveAttribute("aria-pressed", "false")
   await expect(rowNames(page)).toHaveCount(4)
   await panel(page).locator(".goal-tree-filter__apply").click()
   await expect(panel(page)).toHaveCount(0)
@@ -114,7 +114,7 @@ test("opens on Current, puts candidates on today with ☀, and keeps the filter 
   await expect(tags(page)).toHaveText(["State: To do・In progress", "Due: Not today", "Kind: All"])
   await expect(tag(page, "due")).toHaveClass(/is-active/)
   await expect(rowNames(page)).toHaveText(["📝 Ask AI for copy", "📝 Draft outline"])
-  await expect(goalRow.locator(".goal-tree__hidden")).toHaveText("4 hidden")
+  await expect(goalRow.locator(".goal-tree__hidden")).toHaveText("2/6")
 
   // ☀ puts a task on today: it leaves the tree, and the notice says where it went.
   const today = await todayKey(page)
@@ -129,8 +129,8 @@ test("opens on Current, puts candidates on today with ☀, and keeps the filter 
   await ai.locator(".goal-tree__today-button").click()
   await expect(page.locator(".notice", { hasText: 'Put "Ask AI for copy" on today as an AI task.' })).toBeVisible()
   await expect(rowNames(page)).toHaveCount(0)
-  // Nothing left to show: the line says how many are hidden, with "Show all".
-  await expect(view.locator(".goal-tree-filter__hidden")).toContainText("6 hidden")
+  // Nothing left to show: the line says none of six shows, with "Show all".
+  await expect(view.locator(".goal-tree-filter__hidden")).toContainText("0/6")
 
   // Kept in the plugin's settings (data.json), so it opens the same after a reload.
   await expect
@@ -184,8 +184,8 @@ test("a tag's menu changes its part, × takes it off, and the panel applies only
   await pick(page, "states", "Done")
   await expect(tags(page)).toHaveText(["State: All", "Due: All", "Kind: All"])
   await expect(rowNames(page)).toHaveCount(6)
-  // Kind: AI tasks only; × takes it off again.
-  await pick(page, "kind", "AI tasks")
+  // Kind: AI only; × takes it off again.
+  await pick(page, "kind", "AI")
   await expect(rowNames(page)).toHaveText(["📝 Ask AI for copy"])
   await expect(tag(page, "kind")).toHaveClass(/is-active/)
   await tag(page, "kind").locator(".goal-tree-filter__tag-remove").click()
@@ -206,12 +206,12 @@ test("a tag's menu changes its part, × takes it off, and the panel applies only
 
   // The panel: Escape and a click elsewhere close it, applying nothing.
   await openPanel(page)
-  await panel(page).locator('[data-part="kind"] input[data-value="ai"]').check()
+  await panel(page).locator('[data-part="kind"] [data-value="ai"]').click()
   await page.keyboard.press("Escape")
   await expect(panel(page)).toHaveCount(0)
   await openPanel(page)
-  await expect(panel(page).locator('[data-part="kind"] input[data-value="all"]')).toBeChecked()
-  await panel(page).locator('[data-part="kind"] input[data-value="ai"]').check()
+  await expect(panel(page).locator('[data-part="kind"] [data-value="all"]')).toHaveAttribute("aria-pressed", "true")
+  await panel(page).locator('[data-part="kind"] [data-value="ai"]').click()
   await view.locator(".goal-tree-view__title").click()
   await expect(panel(page)).toHaveCount(0)
   await expect(tags(page)).toHaveText(["State: All", "Due: All", "Kind: All"])
@@ -219,20 +219,20 @@ test("a tag's menu changes its part, × takes it off, and the panel applies only
   // "All" unticks every state when all are ticked, and ticks them all again.
   await openPanel(page)
   const states = panel(page).locator('[data-part="states"]')
-  await expect(states.locator("input:checked")).toHaveCount(4)
-  await states.locator('input[data-value="all"]').uncheck()
-  await expect(states.locator("input:checked")).toHaveCount(0)
-  await states.locator('input[data-value="in-progress"]').check()
-  await panel(page).locator('[data-part="due"] input[data-value="today"]').check()
+  await expect(states.locator('[aria-pressed="true"]')).toHaveCount(4)
+  await states.locator('[data-value="all"]').click()
+  await expect(states.locator('[aria-pressed="true"]')).toHaveCount(0)
+  await states.locator('[data-value="in-progress"]').click()
+  await panel(page).locator('[data-part="due"] [data-value="today"]').click()
   await panel(page).locator(".goal-tree-filter__apply").click()
   await expect(tags(page)).toHaveText(["State: In progress", "Due: Today", "Kind: All"])
   await expect(rowNames(page)).toHaveCount(0)
   await expect(view.locator(".goal-tree-filter__show-all")).toBeVisible()
 
-  // "Back to the usual" in the panel, then Apply: "Current".
+  // "Reset" in the panel, then Apply: "Current".
   await openPanel(page)
   await panel(page).locator(".goal-tree-filter__reset").click()
-  await expect(panel(page).locator('[data-preset="current"]')).toHaveAttribute("aria-pressed", "true")
+  await expect(states.locator('[aria-pressed="true"]')).toHaveCount(2)
   await expect(panel(page).locator(".goal-tree-filter__reset")).toBeDisabled()
   await panel(page).locator(".goal-tree-filter__apply").click()
   await expect(tags(page)).toHaveText(["State: To do・In progress", "Due: All", "Kind: All"])
@@ -259,7 +259,7 @@ test("on a phone the filter row and its panel stay on the screen", async ({ obsi
     expect(box.left).toBeGreaterThanOrEqual(0)
     expect(box.right).toBeLessThanOrEqual(width)
   }
-  await panel(page).locator('[data-preset="today-candidates"]').click()
+  await panel(page).locator('[data-part="due"] [data-value="not-today"]').click()
   await panel(page).locator(".goal-tree-filter__apply").click()
   await expect(tags(page)).toHaveText(["State: To do・In progress", "Due: Not today", "Kind: All"])
 })
