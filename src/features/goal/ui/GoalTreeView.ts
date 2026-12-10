@@ -83,6 +83,8 @@ export class GoalTreeView extends ItemView {
   private arranging = false
   /** A drop's writes are still running; unlike `arranging`, a redraw part way does not clear it. */
   private saving = false
+  /** The "Filter" panel's choices not yet applied; null while it is closed (LEV-495). */
+  private filterDraft: GoalTreeFilter | null = null
   private readonly drag = new GoalTreePointerDrag({
     canDrop: (source, target, position) => !this.arranging && !this.saving && planTreeMove(this.tree, source, target, position) !== null,
     onDrop: (source, target, position) => {
@@ -135,6 +137,11 @@ export class GoalTreeView extends ItemView {
         if (leaf === this.leaf) reloadStates()
       }),
     )
+    // The filter panel closes on a click elsewhere, or Escape, applying nothing.
+    this.registerDomEvent(this.containerEl.doc, 'click', () => this.closeFilterPanel())
+    this.registerDomEvent(this.containerEl.doc, 'keydown', (event) => {
+      if (event.key === 'Escape') this.closeFilterPanel()
+    })
     this.refresh()
     // After a restart the manager has brought the sessions back, but the pane
     // under the tree is only made when one is shown: show them again here.
@@ -502,7 +509,12 @@ export class GoalTreeView extends ItemView {
     renderFilterBar(root, {
       filter,
       hiddenCount: filtered.hiddenCount,
+      draft: this.filterDraft,
       onChange: (next) => this.setFilter(next),
+      onDraft: (draft) => {
+        this.filterDraft = draft
+        this.refresh()
+      },
     })
     renderTreeView<TreeEntry>(root, {
       nodes: filtered.nodes.map((node) => this.toTreeNode(node)),
@@ -553,6 +565,12 @@ export class GoalTreeView extends ItemView {
     this.plugin.saveSettings().catch((error) => {
       console.warn('[GoalTree] Could not save the filter', error)
     })
+  }
+
+  private closeFilterPanel(): void {
+    if (!this.filterDraft) return
+    this.filterDraft = null
+    this.refresh()
   }
 
   /** A task's state for the filter: read from the records, or the one set by hand until they load. */

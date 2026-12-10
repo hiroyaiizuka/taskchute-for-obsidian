@@ -1226,6 +1226,11 @@ export const en = {
       statesLabel: "State",
       dueLabel: "Due",
       kindLabel: "Kind",
+      button: "Filter",
+      apply: "Apply",
+      presetsHeading: "Presets",
+      tag: "{label}: {value}",
+      remove: "Remove {condition}",
       noState: "None",
       presets: {
         current: "Current",

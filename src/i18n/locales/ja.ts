@@ -1222,6 +1222,11 @@ export const ja = {
       statesLabel: "状態",
       dueLabel: "期限",
       kindLabel: "種別",
+      button: "絞り込み",
+      apply: "反映",
+      presetsHeading: "よく使う形",
+      tag: "{label}：{value}",
+      remove: "{condition} を外す",
       noState: "なし",
       presets: {
         current: "いまの分",
