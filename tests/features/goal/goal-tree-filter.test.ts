@@ -99,37 +99,37 @@ describe('filterGoalTree', () => {
   })
 
   test('a task that does not match stays when one of its subtasks does', () => {
-    const result = run({ states: ['todo', 'in-progress', 'done'], today: 'today', who: 'all' })
+    const result = run({ states: ['todo', 'in-progress', 'done'], due: 'today', kind: 'all' })
     expect(rows(result.nodes)).toEqual(['G/Launch(2)', 'G/Students(4)', 'Site', 'T/form', 'T/routine', 'T/plan', 'T/plan-sub-done'])
   })
 
-  test('"who" picks human or AI tasks', () => {
-    expect(rows(run({ ...GOAL_TREE_FILTER_PRESETS.current, who: 'ai' }).nodes)).toEqual([
+  test('"kind" picks human or AI tasks', () => {
+    expect(rows(run({ ...GOAL_TREE_FILTER_PRESETS.current, kind: 'ai' }).nodes)).toEqual([
       'G/Launch(5)',
       'G/Students(4)',
       'Site',
       'T/copy',
     ])
-    expect(rows(run({ ...GOAL_TREE_FILTER_PRESETS.current, who: 'human' }).nodes)).toContain('T/form')
+    expect(rows(run({ ...GOAL_TREE_FILTER_PRESETS.current, kind: 'human' }).nodes)).toContain('T/form')
   })
 })
 
 describe('the filter itself', () => {
   test('anything unknown in the settings falls back to "Current"', () => {
     expect(normalizeGoalTreeFilter(undefined)).toEqual(GOAL_TREE_FILTER_PRESETS.current)
-    expect(normalizeGoalTreeFilter({ states: ['done', 'x'], today: 'later', who: 'ai' })).toEqual({
+    expect(normalizeGoalTreeFilter({ states: ['done', 'x'], due: 'later', kind: 'ai' })).toEqual({
       states: ['done'],
-      today: 'all',
-      who: 'ai',
+      due: 'all',
+      kind: 'ai',
     })
     // Nothing known in the list falls back too; an empty list is kept as chosen.
-    expect(normalizeGoalTreeFilter({ states: ['x'], today: 'all', who: 'all' }).states).toEqual(['todo', 'in-progress'])
-    expect(normalizeGoalTreeFilter({ states: [], today: 'all', who: 'all' }).states).toEqual([])
+    expect(normalizeGoalTreeFilter({ states: ['x'], due: 'all', kind: 'all' }).states).toEqual(['todo', 'in-progress'])
+    expect(normalizeGoalTreeFilter({ states: [], due: 'all', kind: 'all' }).states).toEqual([])
   })
 
   test('names its preset, and counts the parts that narrow', () => {
-    expect(matchingPreset({ states: ['in-progress', 'todo'], today: 'not-today', who: 'all' })).toBe('today-candidates')
-    expect(matchingPreset({ states: ['todo'], today: 'all', who: 'all' })).toBeNull()
+    expect(matchingPreset({ states: ['in-progress', 'todo'], due: 'not-today', kind: 'all' })).toBe('today-candidates')
+    expect(matchingPreset({ states: ['todo'], due: 'all', kind: 'all' })).toBeNull()
     expect(activeFilterCount(GOAL_TREE_FILTER_PRESETS.all)).toBe(0)
     expect(activeFilterCount(GOAL_TREE_FILTER_PRESETS.current)).toBe(1)
     expect(activeFilterCount(GOAL_TREE_FILTER_PRESETS['today-candidates'])).toBe(2)
