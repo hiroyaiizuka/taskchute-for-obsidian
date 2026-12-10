@@ -34,9 +34,10 @@ export const DEFAULT_GOAL_TREE_FILTER: GoalTreeFilter = GOAL_TREE_FILTER_PRESETS
 /** A filter read from the settings; anything unknown falls back to the default's value. */
 export function normalizeGoalTreeFilter(value: unknown): GoalTreeFilter {
   const raw = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
-  const states = Array.isArray(raw['states'])
-    ? TREE_ITEM_STATES.filter((state) => (raw['states'] as unknown[]).includes(state))
-    : [...DEFAULT_GOAL_TREE_FILTER.states]
+  // An empty list is a choice (only routines show); a list of nothing known is not, and falls back.
+  const saved = Array.isArray(raw['states']) ? (raw['states'] as unknown[]) : null
+  const known = saved ? TREE_ITEM_STATES.filter((state) => saved.includes(state)) : []
+  const states = saved && (saved.length === 0 || known.length > 0) ? known : [...DEFAULT_GOAL_TREE_FILTER.states]
   const today =
     raw['today'] === 'all' || raw['today'] === 'not-today' || raw['today'] === 'today'
       ? raw['today']

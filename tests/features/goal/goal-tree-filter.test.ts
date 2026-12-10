@@ -122,6 +122,9 @@ describe('the filter itself', () => {
       today: 'all',
       who: 'ai',
     })
+    // Nothing known in the list falls back too; an empty list is kept as chosen.
+    expect(normalizeGoalTreeFilter({ states: ['x'], today: 'all', who: 'all' }).states).toEqual(['todo', 'in-progress'])
+    expect(normalizeGoalTreeFilter({ states: [], today: 'all', who: 'all' }).states).toEqual([])
   })
 
   test('names its preset, and counts the parts that narrow', () => {
