@@ -149,9 +149,14 @@ export function renderFilterPanel(
   return panel
 }
 
+let sectionIds = 0
+
 function section(panel: HTMLElement, heading: string): HTMLElement {
-  const group = panel.createDiv({ cls: 'goal-tree-filter__section', attr: { role: 'group', 'aria-label': heading } })
-  group.createDiv({ cls: 'goal-tree-filter__heading', text: heading })
+  // Named by its heading, not aria-label: Obsidian shows an aria-label as a tooltip over the whole group.
+  const group = panel.createDiv({ cls: 'goal-tree-filter__section', attr: { role: 'group' } })
+  const title = group.createDiv({ cls: 'goal-tree-filter__heading', text: heading })
+  title.id = `goal-tree-filter-${++sectionIds}`
+  group.setAttr('aria-labelledby', title.id)
   return group.createDiv({ cls: 'goal-tree-filter__options' })
 }
 
