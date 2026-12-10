@@ -68,9 +68,8 @@ function tags(page: Page) {
   return page.locator(".goal-tree-view .goal-tree-filter__tag-open")
 }
 
-function tag(page: Page, part: string, value?: string) {
-  const selector = value ? `[data-part="${part}"][data-value="${value}"]` : `[data-part="${part}"]`
-  return page.locator(`.goal-tree-view .goal-tree-filter__tag${selector}`)
+function tag(page: Page, part: string) {
+  return page.locator(`.goal-tree-view .goal-tree-filter__tag[data-part="${part}"]`)
 }
 
 const panel = (page: Page) => page.locator(".goal-tree-view .goal-tree-filter__panel")
@@ -82,7 +81,7 @@ async function openPanel(page: Page): Promise<void> {
 
 /** A part's choice in a tag's menu: applied at once. */
 async function pick(page: Page, part: string, item: string): Promise<void> {
-  await tag(page, part).first().locator(".goal-tree-filter__tag-open").click()
+  await tag(page, part).locator(".goal-tree-filter__tag-open").click()
   await page.locator(".menu .menu-item", { has: page.locator(".menu-item-title", { hasText: new RegExp(`^${item}$`) }) }).click()
   await expect(page.locator(".menu")).toHaveCount(0)
 }
@@ -96,7 +95,7 @@ test("opens on Current, puts candidates on today with ☀, and keeps the filter 
   const goalRow = view.locator(`.goal-tree__item[data-goal-path="${GOAL}"] > .goal-tree__row`)
 
   // First look: "Current" — the project and the task that are done are hidden.
-  await expect(tags(page)).toHaveText(["State: To do", "State: In progress", "Due: All", "Kind: All"])
+  await expect(tags(page)).toHaveText(["State: To do・In progress", "Due: All", "Kind: All"])
   await expect(rowNames(page)).toHaveText(["📁 Site", "📝 Call the venue", "📝 Ask AI for copy", "📝 Draft outline"])
   // The goal stays, with what it hides; so does the line with "Show all".
   await expect(goalRow.locator(".goal-tree__hidden")).toHaveText("2 hidden")
@@ -112,7 +111,7 @@ test("opens on Current, puts candidates on today with ☀, and keeps the filter 
   await panel(page).locator(".goal-tree-filter__apply").click()
   await expect(panel(page)).toHaveCount(0)
   // What is not on today yet, and no project left without a task.
-  await expect(tags(page)).toHaveText(["State: To do", "State: In progress", "Due: Not today", "Kind: All"])
+  await expect(tags(page)).toHaveText(["State: To do・In progress", "Due: Not today", "Kind: All"])
   await expect(tag(page, "due")).toHaveClass(/is-active/)
   await expect(rowNames(page)).toHaveText(["📝 Ask AI for copy", "📝 Draft outline"])
   await expect(goalRow.locator(".goal-tree__hidden")).toHaveText("4 hidden")
@@ -150,7 +149,7 @@ test("opens on Current, puts candidates on today with ☀, and keeps the filter 
     await plugins.enablePlugin(id)
   }, PLUGIN_ID)
   await openGoalTree(page)
-  await expect(tags(page)).toHaveText(["State: To do", "State: In progress", "Due: Not today", "Kind: All"])
+  await expect(tags(page)).toHaveText(["State: To do・In progress", "Due: Not today", "Kind: All"])
 
   // "Show all" brings back the tree as it was, with nothing hidden.
   await view.locator(".goal-tree-filter__show-all").click()
@@ -179,7 +178,7 @@ test("a tag's menu changes its part, × takes it off, and the panel applies only
   await expect(page.locator(".menu")).toBeVisible()
   await view.locator(".goal-tree-view__title").click()
   await expect(page.locator(".menu")).toHaveCount(0)
-  await expect(tags(page)).toHaveText(["State: To do", "State: In progress", "Due: All", "Kind: All"])
+  await expect(tags(page)).toHaveText(["State: To do・In progress", "Due: All", "Kind: All"])
 
   // State: "Done" ticked too is "All".
   await pick(page, "states", "Done")
@@ -192,17 +191,18 @@ test("a tag's menu changes its part, × takes it off, and the panel applies only
   await tag(page, "kind").locator(".goal-tree-filter__tag-remove").click()
   await expect(tags(page)).toHaveText(["State: All", "Due: All", "Kind: All"])
   await expect(rowNames(page)).toHaveCount(6)
-  // State: × on one state takes only that one off.
+  // State: one tag names every state chosen in its menu; × sets it back to All.
   await pick(page, "states", "All")
+  await expect(tags(page)).toHaveText(["State: None", "Due: All", "Kind: All"])
   await pick(page, "states", "In progress")
   await expect(tags(page)).toHaveText(["State: In progress", "Due: All", "Kind: All"])
   await expect(rowNames(page)).toHaveText(["📁 Site"])
   await pick(page, "states", "To do")
-  await tag(page, "states", "in-progress").locator(".goal-tree-filter__tag-remove").click()
-  await expect(tags(page)).toHaveText(["State: To do", "Due: All", "Kind: All"])
-  // Taking off the last state shows them all.
-  await tag(page, "states", "todo").locator(".goal-tree-filter__tag-remove").click()
+  await expect(tags(page)).toHaveText(["State: To do・In progress", "Due: All", "Kind: All"])
+  await expect(tag(page, "states")).toHaveClass(/is-active/)
+  await tag(page, "states").locator(".goal-tree-filter__tag-remove").click()
   await expect(tags(page)).toHaveText(["State: All", "Due: All", "Kind: All"])
+  await expect(view.locator(".goal-tree-filter__tag-remove")).toHaveCount(0)
 
   // The panel: Escape and a click elsewhere close it, applying nothing.
   await openPanel(page)
@@ -235,7 +235,7 @@ test("a tag's menu changes its part, × takes it off, and the panel applies only
   await expect(panel(page).locator('[data-preset="current"]')).toHaveAttribute("aria-pressed", "true")
   await expect(panel(page).locator(".goal-tree-filter__reset")).toBeDisabled()
   await panel(page).locator(".goal-tree-filter__apply").click()
-  await expect(tags(page)).toHaveText(["State: To do", "State: In progress", "Due: All", "Kind: All"])
+  await expect(tags(page)).toHaveText(["State: To do・In progress", "Due: All", "Kind: All"])
 })
 
 test("on a phone the filter row and its panel stay on the screen", async ({ obsidian }) => {
@@ -261,5 +261,5 @@ test("on a phone the filter row and its panel stay on the screen", async ({ obsi
   }
   await panel(page).locator('[data-preset="today-candidates"]').click()
   await panel(page).locator(".goal-tree-filter__apply").click()
-  await expect(tags(page)).toHaveText(["State: To do", "State: In progress", "Due: Not today", "Kind: All"])
+  await expect(tags(page)).toHaveText(["State: To do・In progress", "Due: Not today", "Kind: All"])
 })
