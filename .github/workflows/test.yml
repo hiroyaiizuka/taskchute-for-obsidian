@@ -1,12 +1,12 @@
 name: Test
 
-# The merge gate. Runs on PRs targeting main, plus on main itself so a merge
-# that lands without a green PR still gets checked.
+# The merge gate. Runs on every PR, stacked ones included (their base is the PR
+# below, not main), plus on main and the release branches so a merge that lands
+# without a green PR still gets checked.
 on:
   pull_request:
-    branches: [main]
   push:
-    branches: [main]
+    branches: [main, 'release/**']
 
 permissions:
   contents: read
