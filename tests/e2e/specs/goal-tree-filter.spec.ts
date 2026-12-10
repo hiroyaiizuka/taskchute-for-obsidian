@@ -169,3 +169,25 @@ test("the Filter panel narrows by state, today's list and whose task, and goes b
   await view.locator(".goal-tree-view__title").click()
   await expect(panel).toHaveCount(0)
 })
+
+test("on a phone the Filter panel stays on the screen", async ({ obsidian }) => {
+  const { page } = obsidian
+  await page.evaluate(() => {
+    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
+  })
+  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  await page.waitForFunction(
+    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    PLUGIN_ID,
+  )
+  await page.setViewportSize({ width: 430, height: 880 })
+  await setUp(page)
+  await openGoalTree(page)
+  const view = page.locator(".goal-tree-view")
+  await view.locator(".goal-tree-filter__button").click()
+  const box = await view.locator(".goal-tree-filter__panel").boundingBox()
+  const width = await page.evaluate(() => window.innerWidth)
+  expect(box).not.toBeNull()
+  expect(box!.x).toBeGreaterThanOrEqual(0)
+  expect(box!.x + box!.width).toBeLessThanOrEqual(width)
+})
