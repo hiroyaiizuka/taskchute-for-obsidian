@@ -35,6 +35,7 @@ const ItemView = function () {
   this.onOpen = jest.fn()
   this.onClose = jest.fn()
   this.registerEvent = jest.fn()
+  this.registerDomEvent = jest.fn()
 }
 
 const WorkspaceLeaf = jest.fn().mockImplementation(() => ({

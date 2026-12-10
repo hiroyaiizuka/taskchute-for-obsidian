@@ -20,7 +20,7 @@ import {
 } from '../GoalTreeModel'
 
 type TreeEntry =
-  | { kind: 'goal'; node: GoalTreeNode }
+  | { kind: 'goal'; node: GoalTreeNode & { hiddenCount?: number } }
   | { kind: 'project'; project: TreeProjectNode; goalPath: string }
   | { kind: 'task'; task: TreeTaskNode }
 import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
@@ -47,6 +47,8 @@ import { TASK_STATUS_KEY, applyTaskDate } from '../taskDate'
 import { applyProjectLink } from '@/features/project/projectLink'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
+import { filterGoalTree, normalizeGoalTreeFilter, projectStateKey, type GoalTreeFilter, type TreeItemState } from '../GoalTreeFilter'
+import { renderFilterButton, renderFilterPanel, renderFilterPresets } from './GoalTreeFilterBar'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
 
 /**
@@ -81,6 +83,8 @@ export class GoalTreeView extends ItemView {
   private arranging = false
   /** A drop's writes are still running; unlike `arranging`, a redraw part way does not clear it. */
   private saving = false
+  /** The "Filter" panel is open (LEV-495). */
+  private filterOpen = false
   private readonly drag = new GoalTreePointerDrag({
     canDrop: (source, target, position) => !this.arranging && !this.saving && planTreeMove(this.tree, source, target, position) !== null,
     onDrop: (source, target, position) => {
@@ -133,6 +137,11 @@ export class GoalTreeView extends ItemView {
         if (leaf === this.leaf) reloadStates()
       }),
     )
+    // The filter panel closes on a click elsewhere, or Escape.
+    this.registerDomEvent(this.containerEl.doc, 'click', () => this.closeFilterPanel())
+    this.registerDomEvent(this.containerEl.doc, 'keydown', (event) => {
+      if (event.key === 'Escape') this.closeFilterPanel()
+    })
     this.refresh()
     // After a restart the manager has brought the sessions back, but the pane
     // under the tree is only made when one is shown: show them again here.
@@ -433,6 +442,15 @@ export class GoalTreeView extends ItemView {
       await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
         applyTaskDate(frontmatter, task.isToday ? { kind: 'none' } : { kind: 'today' }, file.stat.ctime, today),
       )
+      // "Candidates for today" hides the row it went to today's list from: say where it went.
+      if (!task.isToday && this.filter().today === 'not-today') {
+        new Notice(
+          task.isAi
+            ? t('goals.filter.movedToTodayAi', 'Put "{name}" on today as an AI task.', { name: task.name })
+            : t('goals.filter.movedToToday', 'Put "{name}" on today.', { name: task.name }),
+          2500,
+        )
+      }
     } catch (error) {
       console.warn('[GoalTree] Could not change the task date', error)
       new Notice(t('goals.tree.todayFailed', 'Could not change the task\'s day.'))
@@ -472,7 +490,8 @@ export class GoalTreeView extends ItemView {
       this.initialized = true
     }
     root.empty()
-    this.renderHeader(root, true)
+    const filter = this.filter()
+    this.renderHeader(root, true, filter)
     if (tree.length === 0) {
       const empty = root.createDiv({ cls: 'goal-tree-view__message' })
       empty.createDiv({ text: t('goals.tree.empty', 'No goals yet.') })
@@ -485,8 +504,15 @@ export class GoalTreeView extends ItemView {
       })
       return
     }
+    // Drops are still planned against the whole tree (this.tree): a hidden row keeps its place.
+    const filtered = filterGoalTree(tree, filter, (path) => this.taskStateFor(path))
+    renderFilterPresets(root, {
+      filter,
+      hiddenCount: filtered.hiddenCount,
+      onChange: (next) => this.setFilter(next),
+    })
     renderTreeView<TreeEntry>(root, {
-      nodes: tree.map((node) => this.toTreeNode(node)),
+      nodes: filtered.nodes.map((node) => this.toTreeNode(node)),
       className: 'goal-tree',
       isExpanded: (id) => this.expanded.has(id),
       onToggle: (id) => {
@@ -507,11 +533,28 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  private renderHeader(root: HTMLElement, canCreate: boolean): void {
+  private renderHeader(root: HTMLElement, canCreate: boolean, filter?: GoalTreeFilter): void {
     const header = root.createDiv({ cls: 'goal-tree-view__header' })
     header.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Goals') })
     if (!canCreate) return
-    const button = header.createEl('button', {
+    const actions = header.createDiv({ cls: 'goal-tree-view__header-actions' })
+    if (filter) {
+      const anchor = actions.createDiv({ cls: 'goal-tree-filter' })
+      renderFilterButton(anchor, {
+        filter,
+        open: this.filterOpen,
+        onToggle: () => {
+          this.filterOpen = !this.filterOpen
+          this.refresh()
+        },
+      })
+      if (this.filterOpen) {
+        const panel = renderFilterPanel(anchor, { filter, onChange: (next) => this.setFilter(next) })
+        // A click inside redraws the panel; it must not reach the document and close it.
+        panel.addEventListener('click', (event) => event.stopPropagation())
+      }
+    }
+    const button = actions.createEl('button', {
       cls: 'mod-cta goal-tree-view__create',
       attr: { type: 'button' },
       text: t('goals.tree.create', 'Create goal'),
@@ -522,8 +565,33 @@ export class GoalTreeView extends ItemView {
     })
   }
 
+  /** The filter in the settings (LEV-495), "Current" until one is chosen. */
+  private filter(): GoalTreeFilter {
+    return normalizeGoalTreeFilter(this.plugin.settings.goalTreeFilter)
+  }
+
+  /** Saves the filter in the settings (every device opens with it) and draws the tree with it. */
+  private setFilter(filter: GoalTreeFilter): void {
+    this.plugin.settings.goalTreeFilter = filter
+    this.refresh()
+    this.plugin.saveSettings().catch((error) => {
+      console.warn('[GoalTree] Could not save the filter', error)
+    })
+  }
+
+  private closeFilterPanel(): void {
+    if (!this.filterOpen) return
+    this.filterOpen = false
+    this.refresh()
+  }
+
+  /** A task's state for the filter: read from the records, or the one set by hand until they load. */
+  private taskStateFor(path: string): TreeItemState {
+    return this.taskStates?.get(path) ?? this.statusSetByHand(path) ?? 'todo'
+  }
+
   /** A goal opens to its child goals, then its projects, then its tasks. */
-  private toTreeNode(node: GoalTreeNode): TreeViewNode<TreeEntry> {
+  private toTreeNode(node: GoalTreeNode & { hiddenCount?: number }): TreeViewNode<TreeEntry> {
     return {
       id: node.goal.path,
       data: { kind: 'goal', node },
@@ -549,10 +617,17 @@ export class GoalTreeView extends ItemView {
     this.drag.attach(row, id, grip)
   }
 
-  private renderGoalRow(row: HTMLElement, node: GoalTreeNode): void {
+  private renderGoalRow(row: HTMLElement, node: GoalTreeNode & { hiddenCount?: number }): void {
     const { goal } = node
     this.attachDrag(row, goal.path, t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it'))
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
+    // What the filter hides of this goal's own projects and tasks (LEV-495).
+    if (node.hiddenCount) {
+      row.createSpan({
+        cls: 'goal-tree__hidden',
+        text: t('goals.filter.hidden', '{count} hidden', { count: node.hiddenCount }),
+      })
+    }
     // Always there, empty without a date, so the buttons line up down the tree.
     const due = row.createSpan({ cls: 'goal-tree__due' })
     if (goal.due) {
@@ -666,8 +741,8 @@ export class GoalTreeView extends ItemView {
       })
     }
     row.createSpan({
-      cls: `goal-tree__status is-${projectStatusKey(project.status)}`,
-      text: goalStatusLabel(projectStatusKey(project.status)),
+      cls: `goal-tree__status is-${projectStateKey(project.status)}`,
+      text: goalStatusLabel(projectStateKey(project.status)),
     })
     this.renderRowActions(row, {
       name: project.name,
@@ -1132,10 +1207,3 @@ function findGoalNode(nodes: readonly GoalTreeNode[], path: string): GoalTreeNod
 }
 
 type TaskState = 'todo' | 'in-progress' | 'done'
-
-function projectStatusKey(status: string): 'todo' | 'in-progress' | 'done' {
-  const normalized = status.trim().toLowerCase().replace(/[\s_]+/g, '-')
-  if (normalized === 'done' || normalized === 'completed') return 'done'
-  if (normalized === 'in-progress') return 'in-progress'
-  return 'todo'
-}

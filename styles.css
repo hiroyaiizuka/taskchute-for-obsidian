@@ -10198,6 +10198,137 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   margin-bottom: 20px;
 }
 
+/* "Filter" and "Create goal" side by side, at the right of the heading (LEV-495). */
+.goal-tree-view__header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* The panel opens under "Filter", over the tree. */
+.goal-tree-filter {
+  position: relative;
+}
+
+.goal-tree-filter__button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.goal-tree-filter__icon {
+  display: inline-flex;
+}
+
+.goal-tree-filter__icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.goal-tree-filter__count {
+  min-width: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-size: var(--font-ui-smaller);
+  line-height: 18px;
+  text-align: center;
+}
+
+.goal-tree-filter__panel {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: var(--layer-popover);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 32px));
+  padding: 14px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+}
+
+.goal-tree-filter__heading {
+  margin-bottom: 6px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.goal-tree-filter__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.goal-tree-filter__option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-ui-small);
+}
+
+label.goal-tree-filter__check {
+  padding: 4px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+
+label.goal-tree-filter__check input {
+  margin: 0;
+}
+
+.goal-tree-filter__option.is-selected,
+.goal-tree-filter__chip.is-selected {
+  box-shadow: inset 0 0 0 1px var(--interactive-accent);
+  color: var(--text-accent);
+}
+
+.goal-tree-filter__reset {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+}
+
+/* The presets under the heading: one press each. */
+.goal-tree-filter__presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.goal-tree-filter__chip {
+  border-radius: 999px;
+  font-size: var(--font-ui-small);
+}
+
+.goal-tree-filter__hidden {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-bottom: 4px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+/* A goal row: how many of its own projects and tasks the filter hides. */
+.goal-tree__hidden {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: 400;
+  white-space: nowrap;
+}
+
 .goal-tree-view__message {
   display: flex;
   flex-direction: column;
