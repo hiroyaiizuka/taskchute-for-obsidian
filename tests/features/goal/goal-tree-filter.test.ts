@@ -85,12 +85,16 @@ describe('filterGoalTree', () => {
       'T/plan-sub',
     ])
     expect(result.hiddenCount).toBe(4)
+    // Shown or not, every project and task counts: "{shown}/{all}".
+    expect(result.itemCount).toBe(run(GOAL_TREE_FILTER_PRESETS.all).itemCount)
   })
 
   test('"All" shows the tree as it was', () => {
     const result = run(GOAL_TREE_FILTER_PRESETS.all)
     expect(result.hiddenCount).toBe(0)
     expect(rows(result.nodes)).toHaveLength(13)
+    // The rows less the goals.
+    expect(result.itemCount).toBe(rows(result.nodes).filter((row) => !row.includes('(')).length)
   })
 
   test('"Today candidates" leaves out today\'s tasks, routines, and projects with nothing left', () => {

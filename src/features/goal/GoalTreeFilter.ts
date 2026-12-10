@@ -72,12 +72,16 @@ export interface FilteredGoalNode extends GoalTreeNode {
   children: FilteredGoalNode[]
   /** Projects and tasks of this goal itself (not of its child goals) left out. */
   hiddenCount: number
+  /** Projects and tasks of this goal itself, shown or not. */
+  itemCount: number
 }
 
 export interface FilteredGoalTree {
   nodes: FilteredGoalNode[]
   /** Every project and task left out, in the whole tree. */
   hiddenCount: number
+  /** Every project and task in the whole tree, shown or not. */
+  itemCount: number
 }
 
 /**
@@ -93,7 +97,8 @@ export function filterGoalTree(
   stateOf: (path: string) => TreeItemState,
 ): FilteredGoalTree {
   const narrowsTasks = filter.due !== 'all' || filter.kind !== 'all'
-  let total = 0
+  let totalHidden = 0
+  let totalItems = 0
 
   const taskMatches = (task: TreeTaskNode): boolean => {
     if (filter.kind === 'human' && task.isAi) return false
@@ -144,18 +149,21 @@ export function filterGoalTree(
     }
     const tasks = filterTasks(node.tasks)
     hidden += tasks.hidden
-    total += hidden
+    const items = node.projects.reduce((sum, project) => sum + 1 + countTasks(project.tasks), 0) + countTasks(node.tasks)
+    totalHidden += hidden
+    totalItems += items
     return {
       ...node,
       children: node.children.map(filterNode),
       projects,
       tasks: tasks.kept,
       hiddenCount: hidden,
+      itemCount: items,
     }
   }
 
   const nodes = tree.map(filterNode)
-  return { nodes, hiddenCount: total }
+  return { nodes, hiddenCount: totalHidden, itemCount: totalItems }
 }
 
 /** A project's `status` as one of the three states ("completed" is done, anything unknown not started). */
