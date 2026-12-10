@@ -10205,10 +10205,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-}
-
-/* The panel opens under "Filter", over the tree. */
-.goal-tree-filter {
+  /* The panel is placed against the buttons' right edge (the view's), so it stays on a phone's screen. */
   position: relative;
 }
 
