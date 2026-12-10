@@ -10224,7 +10224,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-accent);
 }
 
-.goal-tree-filter__tag-open {
+/* Above Obsidian's own button look (its shadow drew a line beside the ×). */
+.goal-tree-filter__tag > .goal-tree-filter__tag-open {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -10244,6 +10245,9 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   height: auto;
   margin-right: 4px;
   padding: 2px;
+  border: none;
+  background: transparent;
+  box-shadow: none;
   color: var(--text-muted);
 }
 
