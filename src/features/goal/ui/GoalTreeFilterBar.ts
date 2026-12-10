@@ -16,9 +16,9 @@ import { goalStatusLabel } from './GoalFormModal'
 
 /**
  * LEV-495: the goal tree's filter, one row under the heading. It narrows by
- * three parts, state, due and kind. The row shows the conditions as tags
- * ("State: To do", "State: In progress", "Due: All", "Kind: All"); a tag
- * opens a menu to change its part at once, and its × takes it off. "Filter" opens a panel with the
+ * three parts, state, due and kind. The row shows one tag per part ("State:
+ * To do・In progress", "Due: All", "Kind: All"); a tag opens a menu with its
+ * part's choices, applied at once, and its × sets the part back to "All". "Filter" opens a panel with the
  * presets and all three parts, applied with "Apply". Then how many rows are
  * hidden, with "Show all".
  */
@@ -58,6 +58,13 @@ const duePart = (): string => t('goals.filter.dueLabel', 'Due')
 const kindPart = (): string => t('goals.filter.kindLabel', 'Kind')
 const tagText = (label: string, value: string): string => t('goals.filter.tag', '{label}: {value}', { label, value })
 
+/** "To do・In progress", "All" or "None". */
+function statesLabel(filter: GoalTreeFilter): string {
+  if (allStates(filter)) return allLabel()
+  if (filter.states.length === 0) return t('goals.filter.noState', 'None')
+  return filter.states.map((state) => goalStatusLabel(state)).join('・')
+}
+
 const allStates = (filter: GoalTreeFilter): boolean => TREE_ITEM_STATES.every((state) => filter.states.includes(state))
 
 /** The states with one ticked or unticked; "All" ticks every one, or none when all were ticked. */
@@ -84,39 +91,23 @@ export function renderFilterBar(root: HTMLElement, options: FilterBarOptions): v
   const { filter, onChange } = options
   const bar = root.createDiv({ cls: 'goal-tree-filter' })
 
-  // State: one tag per state shown, or one "All" / "None".
-  const stateValues = allStates(filter)
-    ? [{ state: 'all' as const, text: allLabel() }]
-    : filter.states.length === 0
-      ? [{ state: 'none' as const, text: t('goals.filter.noState', 'None') }]
-      : filter.states.map((state) => ({ state, text: goalStatusLabel(state) }))
-  for (const { state, text } of stateValues) {
-    renderTag(bar, {
-      part: 'states',
-      value: state,
-      text: tagText(statesPart(), text),
-      active: state !== 'all',
-      // Taking off the last state shows them all again, as "State: All".
-      remove:
-        state === 'all'
-          ? undefined
-          : () => {
-              const rest = state === 'none' ? [] : filter.states.filter((s) => s !== state)
-              onChange({ ...filter, states: rest.length > 0 ? rest : [...TREE_ITEM_STATES] })
-            },
-      items: [
-        { title: allLabel(), checked: allStates(filter), pick: () => onChange(toggleState(filter, 'all')) },
-        ...TREE_ITEM_STATES.map((s) => ({
-          title: goalStatusLabel(s),
-          checked: filter.states.includes(s),
-          pick: () => onChange(toggleState(filter, s)),
-        })),
-      ],
-    })
-  }
+  // One tag per part: its menu holds every choice of the part, so the tag says them all.
+  renderTag(bar, {
+    part: 'states',
+    text: tagText(statesPart(), statesLabel(filter)),
+    active: !allStates(filter),
+    remove: allStates(filter) ? undefined : () => onChange({ ...filter, states: [...TREE_ITEM_STATES] }),
+    items: [
+      { title: allLabel(), checked: allStates(filter), pick: () => onChange(toggleState(filter, 'all')) },
+      ...TREE_ITEM_STATES.map((s) => ({
+        title: goalStatusLabel(s),
+        checked: filter.states.includes(s),
+        pick: () => onChange(toggleState(filter, s)),
+      })),
+    ],
+  })
   renderTag(bar, {
     part: 'due',
-    value: filter.due,
     text: tagText(duePart(), dueLabel(filter.due)),
     active: filter.due !== 'all',
     remove: filter.due === 'all' ? undefined : () => onChange({ ...filter, due: 'all' }),
@@ -128,7 +119,6 @@ export function renderFilterBar(root: HTMLElement, options: FilterBarOptions): v
   })
   renderTag(bar, {
     part: 'kind',
-    value: filter.kind,
     text: tagText(kindPart(), kindLabel(filter.kind)),
     active: filter.kind !== 'all',
     remove: filter.kind === 'all' ? undefined : () => onChange({ ...filter, kind: 'all' }),
@@ -178,7 +168,6 @@ function renderTag(
   bar: HTMLElement,
   options: {
     part: string
-    value: string
     text: string
     active: boolean
     remove?: () => void
@@ -187,7 +176,7 @@ function renderTag(
 ): void {
   const tag = bar.createDiv({
     cls: `goal-tree-filter__tag${options.active ? ' is-active' : ''}`,
-    attr: { 'data-part': options.part, 'data-value': options.value },
+    attr: { 'data-part': options.part },
   })
   const open = tag.createEl('button', {
     cls: 'goal-tree-filter__tag-open',
