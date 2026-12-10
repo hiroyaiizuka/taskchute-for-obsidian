@@ -1220,8 +1220,8 @@ export const ja = {
     },
     filter: {
       statesLabel: "状態",
-      todayLabel: "今日",
-      whoLabel: "だれ",
+      dueLabel: "期限",
+      kindLabel: "種別",
       noState: "なし",
       presets: {
         current: "いまの分",
@@ -1229,15 +1229,15 @@ export const ja = {
         todayCandidates: "今日やる候補",
         all: "すべて",
       },
-      today: {
+      due: {
         all: "すべて",
-        notToday: "今日に乗っていないもの",
-        today: "今日のものだけ",
+        today: "今日",
+        notToday: "今日以外",
       },
-      who: {
+      kind: {
         all: "すべて",
-        human: "人",
-        ai: "AI",
+        human: "人間のタスク",
+        ai: "AI のタスク",
       },
       reset: "いつもの形に戻す",
       hidden: "{count}件を隠しています",

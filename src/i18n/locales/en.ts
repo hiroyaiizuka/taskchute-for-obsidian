@@ -1224,8 +1224,8 @@ export const en = {
     },
     filter: {
       statesLabel: "State",
-      todayLabel: "Today",
-      whoLabel: "Who",
+      dueLabel: "Due",
+      kindLabel: "Kind",
       noState: "None",
       presets: {
         current: "Current",
@@ -1233,15 +1233,15 @@ export const en = {
         todayCandidates: "Candidates for today",
         all: "All",
       },
-      today: {
+      due: {
         all: "All",
-        notToday: "Not on today",
-        today: "Today's only",
+        today: "Today",
+        notToday: "Not today",
       },
-      who: {
+      kind: {
         all: "All",
-        human: "Human",
-        ai: "AI",
+        human: "Human tasks",
+        ai: "AI tasks",
       },
       reset: "Back to the usual",
       hidden: "{count} hidden",

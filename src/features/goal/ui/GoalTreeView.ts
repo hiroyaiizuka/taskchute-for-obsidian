@@ -436,7 +436,7 @@ export class GoalTreeView extends ItemView {
         applyTaskDate(frontmatter, task.isToday ? { kind: 'none' } : { kind: 'today' }, file.stat.ctime, today),
       )
       // "Candidates for today" hides the row it went to today's list from: say where it went.
-      if (!task.isToday && this.filter().today === 'not-today') {
+      if (!task.isToday && this.filter().due === 'not-today') {
         new Notice(
           task.isAi
             ? t('goals.filter.movedToTodayAi', 'Put "{name}" on today as an AI task.', { name: task.name })

@@ -8,14 +8,16 @@ import {
   sameFilter,
   type GoalTreeFilter,
   type GoalTreeFilterPreset,
-  type GoalTreeTodayFilter,
-  type GoalTreeWhoFilter,
+  type GoalTreeDueFilter,
+  type GoalTreeKindFilter,
 } from '../GoalTreeFilter'
 import { goalStatusLabel } from './GoalFormModal'
 
 /**
- * LEV-495: the goal tree's filter, one row under the heading: the presets,
- * then "State", "Today" and "Who" (each opens a menu to choose from), "Back
+ * LEV-495: the goal tree's filter, one row under the heading. It narrows by
+ * three parts, state, due and kind; a preset is a named set of the three
+ * (picking one sets them, and its title lists them). Then the three parts
+ * "State", "Due" and "Kind" (each opens a menu to choose from), "Back
  * to the usual", and how many rows are hidden with "Show all".
  */
 
@@ -34,22 +36,31 @@ export function presetLabel(preset: GoalTreeFilterPreset): string {
 
 const PRESET_ORDER: readonly GoalTreeFilterPreset[] = ['current', 'in-progress', 'today-candidates', 'all']
 
-function todayLabel(value: GoalTreeTodayFilter): string {
-  if (value === 'not-today') return t('goals.filter.today.notToday', 'Not on today')
-  if (value === 'today') return t('goals.filter.today.today', "Today's only")
-  return t('goals.filter.today.all', 'All')
+function dueLabel(value: GoalTreeDueFilter): string {
+  if (value === 'not-today') return t('goals.filter.due.notToday', 'Not today')
+  if (value === 'today') return t('goals.filter.due.today', 'Today')
+  return t('goals.filter.due.all', 'All')
 }
 
-function whoLabel(value: GoalTreeWhoFilter): string {
-  if (value === 'human') return t('goals.filter.who.human', 'Human')
-  if (value === 'ai') return t('goals.filter.who.ai', 'AI')
-  return t('goals.filter.who.all', 'All')
+function kindLabel(value: GoalTreeKindFilter): string {
+  if (value === 'human') return t('goals.filter.kind.human', 'Human tasks')
+  if (value === 'ai') return t('goals.filter.kind.ai', 'AI tasks')
+  return t('goals.filter.kind.all', 'All')
 }
 
 function statesLabel(filter: GoalTreeFilter): string {
-  if (TREE_ITEM_STATES.every((state) => filter.states.includes(state))) return t('goals.filter.today.all', 'All')
+  if (TREE_ITEM_STATES.every((state) => filter.states.includes(state))) return t('goals.filter.due.all', 'All')
   if (filter.states.length === 0) return t('goals.filter.noState', 'None')
   return filter.states.map((state) => goalStatusLabel(state)).join('・')
+}
+
+/** A preset's conditions on the three parts: "State: To do・In progress / Due: All / Kind: All". */
+export function describeFilter(filter: GoalTreeFilter): string {
+  return [
+    `${t('goals.filter.statesLabel', 'State')}: ${statesLabel(filter)}`,
+    `${t('goals.filter.dueLabel', 'Due')}: ${dueLabel(filter.due)}`,
+    `${t('goals.filter.kindLabel', 'Kind')}: ${kindLabel(filter.kind)}`,
+  ].join(' / ')
 }
 
 export function renderFilterBar(
@@ -64,7 +75,12 @@ export function renderFilterBar(
     const selected = preset === current
     const chip = bar.createEl('button', {
       cls: `goal-tree-filter__chip${selected ? ' is-selected' : ''}`,
-      attr: { type: 'button', 'aria-pressed': String(selected), 'data-preset': preset },
+      attr: {
+        type: 'button',
+        'aria-pressed': String(selected),
+        'data-preset': preset,
+        title: describeFilter(GOAL_TREE_FILTER_PRESETS[preset]),
+      },
       text: presetLabel(preset),
     })
     chip.addEventListener('click', (event) => {
@@ -91,25 +107,25 @@ export function renderFilterBar(
     })),
   })
   renderPill(bar, {
-    part: 'today',
-    label: t('goals.filter.todayLabel', 'Today'),
-    value: todayLabel(filter.today),
-    active: filter.today !== 'all',
-    items: (['all', 'not-today', 'today'] as const).map((value) => ({
-      title: todayLabel(value),
-      checked: filter.today === value,
-      pick: () => onChange({ ...filter, today: value }),
+    part: 'due',
+    label: t('goals.filter.dueLabel', 'Due'),
+    value: dueLabel(filter.due),
+    active: filter.due !== 'all',
+    items: (['all', 'today', 'not-today'] as const).map((value) => ({
+      title: dueLabel(value),
+      checked: filter.due === value,
+      pick: () => onChange({ ...filter, due: value }),
     })),
   })
   renderPill(bar, {
-    part: 'who',
-    label: t('goals.filter.whoLabel', 'Who'),
-    value: whoLabel(filter.who),
-    active: filter.who !== 'all',
+    part: 'kind',
+    label: t('goals.filter.kindLabel', 'Kind'),
+    value: kindLabel(filter.kind),
+    active: filter.kind !== 'all',
     items: (['all', 'human', 'ai'] as const).map((value) => ({
-      title: whoLabel(value),
-      checked: filter.who === value,
-      pick: () => onChange({ ...filter, who: value }),
+      title: kindLabel(value),
+      checked: filter.kind === value,
+      pick: () => onChange({ ...filter, kind: value }),
     })),
   })
 
