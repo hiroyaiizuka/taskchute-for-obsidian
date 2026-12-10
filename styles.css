@@ -10208,8 +10208,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   margin-bottom: 8px;
 }
 
-.goal-tree-filter__chip,
-.goal-tree-filter__pill {
+.goal-tree-filter__chip {
   border-radius: 999px;
   font-size: var(--font-ui-small);
 }
@@ -10231,6 +10230,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  border-radius: 999px;
+  font-size: var(--font-ui-small);
 }
 
 .goal-tree-filter__pill-label {
