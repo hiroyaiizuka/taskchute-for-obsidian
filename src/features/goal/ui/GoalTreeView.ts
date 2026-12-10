@@ -20,7 +20,7 @@ import {
 } from '../GoalTreeModel'
 
 type TreeEntry =
-  | { kind: 'goal'; node: GoalTreeNode & { hiddenCount?: number } }
+  | { kind: 'goal'; node: GoalTreeNode & { hiddenCount?: number; itemCount?: number } }
   | { kind: 'project'; project: TreeProjectNode; goalPath: string }
   | { kind: 'task'; task: TreeTaskNode }
 import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
@@ -509,6 +509,7 @@ export class GoalTreeView extends ItemView {
     renderFilterBar(root, {
       filter,
       hiddenCount: filtered.hiddenCount,
+      itemCount: filtered.itemCount,
       draft: this.filterDraft,
       onChange: (next) => this.setFilter(next),
       onDraft: (draft) => {
@@ -579,7 +580,7 @@ export class GoalTreeView extends ItemView {
   }
 
   /** A goal opens to its child goals, then its projects, then its tasks. */
-  private toTreeNode(node: GoalTreeNode & { hiddenCount?: number }): TreeViewNode<TreeEntry> {
+  private toTreeNode(node: GoalTreeNode & { hiddenCount?: number; itemCount?: number }): TreeViewNode<TreeEntry> {
     return {
       id: node.goal.path,
       data: { kind: 'goal', node },
@@ -605,15 +606,15 @@ export class GoalTreeView extends ItemView {
     this.drag.attach(row, id, grip)
   }
 
-  private renderGoalRow(row: HTMLElement, node: GoalTreeNode & { hiddenCount?: number }): void {
+  private renderGoalRow(row: HTMLElement, node: GoalTreeNode & { hiddenCount?: number; itemCount?: number }): void {
     const { goal } = node
     this.attachDrag(row, goal.path, t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it'))
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
-    // What the filter hides of this goal's own projects and tasks (LEV-495).
-    if (node.hiddenCount) {
+    // How many of this goal's own projects and tasks the filter shows, out of all (LEV-495).
+    if (node.hiddenCount && node.itemCount) {
       row.createSpan({
         cls: 'goal-tree__hidden',
-        text: t('goals.filter.hidden', '{count} hidden', { count: node.hiddenCount }),
+        text: t('goals.filter.shown', '{shown}/{all}', { shown: node.itemCount - node.hiddenCount, all: node.itemCount }),
       })
     }
     // Always there, empty without a date, so the buttons line up down the tree.

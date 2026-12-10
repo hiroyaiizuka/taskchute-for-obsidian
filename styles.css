@@ -10199,7 +10199,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 /* LEV-495: the filter, one wrapping row under the heading: the conditions as
-   tags ("State: To do ▾ | ×"), "Filter" (opens the panel), and what is hidden. */
+   tags ("State: To do ▾ ×"), "Filter" (opens the panel), and how many show ("4/6"). */
 .goal-tree-filter {
   /* The panel is placed against the row's left edge, so it stays on a phone's screen. */
   position: relative;
@@ -10239,15 +10239,11 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .goal-tree-filter__tag-remove {
-  display: inline-flex;
-  align-items: center;
+  /* A bare × (clickable-icon) inside the tag: no box of its own. */
+  width: auto;
   height: auto;
-  padding: 3px 8px 3px 6px;
-  border: none;
-  border-left: 1px solid var(--background-modifier-border);
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+  margin-right: 4px;
+  padding: 2px;
   color: var(--text-muted);
 }
 
@@ -10300,27 +10296,17 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 .goal-tree-filter__options {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 14px;
-}
-
-.goal-tree-filter__option {
-  display: inline-flex;
-  align-items: center;
   gap: 6px;
-  font-size: var(--font-ui-small);
-  cursor: pointer;
 }
 
-.goal-tree-filter__option input {
-  margin: 0;
-}
-
-.goal-tree-filter__preset {
+.goal-tree-filter__choice {
+  height: auto;
+  padding: 3px 12px;
   border-radius: 999px;
   font-size: var(--font-ui-small);
 }
 
-.goal-tree-filter__preset.is-selected {
+.goal-tree-filter__choice.is-selected {
   box-shadow: inset 0 0 0 1px var(--interactive-accent);
   color: var(--text-accent);
 }
@@ -10351,7 +10337,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   font-size: var(--font-ui-small);
 }
 
-/* A goal row: how many of its own projects and tasks the filter hides. */
+/* A goal row: how many of its own projects and tasks the filter shows, out of all. */
 .goal-tree__hidden {
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
