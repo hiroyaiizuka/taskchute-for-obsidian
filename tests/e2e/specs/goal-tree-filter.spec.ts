@@ -75,16 +75,16 @@ test("opens on Current, puts candidates on today with ☀, and keeps the filter 
 
   // First look: "Current" — the project and the task that are done are hidden.
   await expect(chip(page, "current")).toHaveAttribute("aria-pressed", "true")
-  await expect(view.locator(".goal-tree-filter__count")).toHaveText("1")
+  await expect(view.locator('.goal-tree-filter__pill[data-part="states"]')).toHaveText(/State.*To do・In progress/)
   await expect(rowNames(page)).toHaveText(["📁 Site", "📝 Call the venue", "📝 Ask AI for copy", "📝 Draft outline"])
   // The goal stays, with what it hides; so does the line with "Show all".
   await expect(goalRow.locator(".goal-tree__hidden")).toHaveText("2 hidden")
-  await expect(view.locator(".goal-tree-filter__hidden")).toContainText("2 hidden (Current)")
+  await expect(view.locator(".goal-tree-filter__hidden")).toContainText("2 hidden")
 
   // "Candidates for today": what is not on today yet, and no project left without a task.
   await chip(page, "today-candidates").click()
   await expect(chip(page, "today-candidates")).toHaveAttribute("aria-pressed", "true")
-  await expect(view.locator(".goal-tree-filter__count")).toHaveText("2")
+  await expect(view.locator('.goal-tree-filter__pill[data-part="today"]')).toHaveClass(/is-active/)
   await expect(rowNames(page)).toHaveText(["📝 Ask AI for copy", "📝 Draft outline"])
   await expect(goalRow.locator(".goal-tree__hidden")).toHaveText("4 hidden")
 
@@ -102,7 +102,7 @@ test("opens on Current, puts candidates on today with ☀, and keeps the filter 
   await expect(page.locator(".notice", { hasText: 'Put "Ask AI for copy" on today as an AI task.' })).toBeVisible()
   await expect(rowNames(page)).toHaveCount(0)
   // Nothing left to show: the line says how many are hidden, with "Show all".
-  await expect(view.locator(".goal-tree-filter__hidden")).toContainText("6 hidden (Candidates for today)")
+  await expect(view.locator(".goal-tree-filter__hidden")).toContainText("6 hidden")
 
   // Kept in the plugin's settings (data.json), so it opens the same after a reload.
   await expect
@@ -126,51 +126,47 @@ test("opens on Current, puts candidates on today with ☀, and keeps the filter 
   // "Show all" brings back the tree as it was, with nothing hidden.
   await view.locator(".goal-tree-filter__show-all").click()
   await expect(chip(page, "all")).toHaveAttribute("aria-pressed", "true")
-  await expect(view.locator(".goal-tree-filter__count")).toHaveCount(0)
+  await expect(view.locator(".goal-tree-filter__pill.is-active")).toHaveCount(0)
   await expect(view.locator(".goal-tree-filter__hidden")).toHaveCount(0)
   await expect(goalRow.locator(".goal-tree__hidden")).toHaveCount(0)
   await expect(rowNames(page)).toHaveCount(6)
 })
 
-test("the Filter panel narrows by state, today's list and whose task, and goes back to the usual", async ({ obsidian }) => {
+async function pick(page: Page, part: string, item: string): Promise<void> {
+  await page.locator(`.goal-tree-view .goal-tree-filter__pill[data-part="${part}"]`).click()
+  await page.locator(".menu .menu-item", { hasText: item }).click()
+  await expect(page.locator(".menu")).toHaveCount(0)
+}
+
+test("State, Today and Who sit beside the presets, and reset goes back to the usual", async ({ obsidian }) => {
   const { page } = obsidian
   await setUp(page)
   await openTaskChute(page)
   await openGoalTree(page)
   const view = page.locator(".goal-tree-view")
-  const button = view.locator(".goal-tree-filter__button")
-  const panel = view.locator(".goal-tree-filter__panel")
+  // One row: presets, then the three pills; no reset while on the usual.
+  await expect(view.locator(".goal-tree-filter > .goal-tree-filter__pill")).toHaveCount(3)
+  await expect(view.locator(".goal-tree-filter__reset")).toHaveCount(0)
 
-  await button.click()
-  await expect(panel).toBeVisible()
-  await expect(button).toHaveAttribute("aria-expanded", "true")
   // State: "Done" ticked too is the same as "All".
-  await panel.locator('input[data-state="done"]').check()
+  await pick(page, "states", "Done")
   await expect(chip(page, "all")).toHaveAttribute("aria-pressed", "true")
   await expect(rowNames(page)).toHaveCount(6)
-  // Whose tasks: AI only. The panel stays open while it is used.
-  await panel.locator('button[data-who="ai"]').click()
-  await expect(panel).toBeVisible()
+  // Who: AI only.
+  await pick(page, "who", "AI")
   await expect(rowNames(page)).toHaveText(["📝 Ask AI for copy"])
-  await expect(view.locator(".goal-tree-filter__count")).toHaveText("1")
-  // Today's list: today's only, on top of AI only, leaves nothing.
-  await panel.locator('button[data-today="today"]').click()
+  await expect(view.locator('.goal-tree-filter__pill[data-part="who"]')).toHaveText(/Who.*AI/)
+  // Today: today's only, on top of AI only, leaves nothing.
+  await pick(page, "today", "Today's only")
   await expect(rowNames(page)).toHaveCount(0)
   await expect(view.locator(".goal-tree-filter__show-all")).toBeVisible()
-  // "Back to the usual" is "Current".
-  await panel.locator(".goal-tree-filter__reset").click()
+  // Reset is "Current".
+  await view.locator(".goal-tree-filter__reset").click()
   await expect(chip(page, "current")).toHaveAttribute("aria-pressed", "true")
-  await expect(panel.locator(".goal-tree-filter__reset")).toBeDisabled()
-  // Escape closes the panel; so does a click elsewhere.
-  await page.keyboard.press("Escape")
-  await expect(panel).toHaveCount(0)
-  await button.click()
-  await expect(panel).toBeVisible()
-  await view.locator(".goal-tree-view__title").click()
-  await expect(panel).toHaveCount(0)
+  await expect(view.locator(".goal-tree-filter__reset")).toHaveCount(0)
 })
 
-test("on a phone the Filter panel stays on the screen", async ({ obsidian }) => {
+test("on a phone the filter row stays on the screen", async ({ obsidian }) => {
   const { page } = obsidian
   await page.evaluate(() => {
     ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
@@ -183,11 +179,13 @@ test("on a phone the Filter panel stays on the screen", async ({ obsidian }) => 
   await page.setViewportSize({ width: 430, height: 880 })
   await setUp(page)
   await openGoalTree(page)
-  const view = page.locator(".goal-tree-view")
-  await view.locator(".goal-tree-filter__button").click()
-  const box = await view.locator(".goal-tree-filter__panel").boundingBox()
   const width = await page.evaluate(() => window.innerWidth)
-  expect(box).not.toBeNull()
-  expect(box!.x).toBeGreaterThanOrEqual(0)
-  expect(box!.x + box!.width).toBeLessThanOrEqual(width)
+  for (const box of await page.locator(".goal-tree-view .goal-tree-filter > *").evaluateAll((els) =>
+    els.map((el) => el.getBoundingClientRect()).map((r) => ({ left: r.left, right: r.right })),
+  )) {
+    expect(box.left).toBeGreaterThanOrEqual(0)
+    expect(box.right).toBeLessThanOrEqual(width)
+  }
+  await pick(page, "today", "Not on today")
+  await expect(chip(page, "today-candidates")).toHaveAttribute("aria-pressed", "true")
 })
