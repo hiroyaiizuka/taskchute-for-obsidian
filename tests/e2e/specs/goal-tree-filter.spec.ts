@@ -84,7 +84,7 @@ test("opens on Current, puts candidates on today with ☀, and keeps the filter 
   // "Candidates for today": what is not on today yet, and no project left without a task.
   await chip(page, "today-candidates").click()
   await expect(chip(page, "today-candidates")).toHaveAttribute("aria-pressed", "true")
-  await expect(view.locator('.goal-tree-filter__pill[data-part="today"]')).toHaveClass(/is-active/)
+  await expect(view.locator('.goal-tree-filter__pill[data-part="due"]')).toHaveClass(/is-active/)
   await expect(rowNames(page)).toHaveText(["📝 Ask AI for copy", "📝 Draft outline"])
   await expect(goalRow.locator(".goal-tree__hidden")).toHaveText("4 hidden")
 
@@ -110,7 +110,7 @@ test("opens on Current, puts candidates on today with ☀, and keeps the filter 
       const file = path.join(obsidian.vaultDir, ".obsidian", "plugins", PLUGIN_ID, "data.json")
       return (JSON.parse(fs.readFileSync(file, "utf8")) as { goalTreeFilter?: unknown }).goalTreeFilter
     })
-    .toEqual({ states: ["todo", "in-progress"], today: "not-today", who: "all" })
+    .toEqual({ states: ["todo", "in-progress"], due: "not-today", kind: "all" })
   await page.evaluate(async (id) => {
     window.app.workspace.detachLeavesOfType("taskchute-goal-tree")
     const plugins = window.app.plugins as unknown as {
@@ -134,11 +134,11 @@ test("opens on Current, puts candidates on today with ☀, and keeps the filter 
 
 async function pick(page: Page, part: string, item: string): Promise<void> {
   await page.locator(`.goal-tree-view .goal-tree-filter__pill[data-part="${part}"]`).click()
-  await page.locator(".menu .menu-item", { hasText: item }).click()
+  await page.locator(".menu .menu-item", { has: page.locator(".menu-item-title", { hasText: new RegExp(`^${item}$`) }) }).click()
   await expect(page.locator(".menu")).toHaveCount(0)
 }
 
-test("State, Today and Who sit beside the presets, and reset goes back to the usual", async ({ obsidian }) => {
+test("State, Due and Kind sit beside the presets, and reset goes back to the usual", async ({ obsidian }) => {
   const { page } = obsidian
   await setUp(page)
   await openTaskChute(page)
@@ -147,14 +147,16 @@ test("State, Today and Who sit beside the presets, and reset goes back to the us
   // One row: presets, then the three pills; no reset while on the usual.
   await expect(view.locator(".goal-tree-filter > .goal-tree-filter__pill")).toHaveCount(3)
   await expect(view.locator(".goal-tree-filter__reset")).toHaveCount(0)
+  // A preset's title lists what it sets on the three parts.
+  await expect(chip(page, "today-candidates")).toHaveAttribute("title", /State: .+ \/ Due: Not today \/ Kind: All/)
 
   // A pill's menu closes with Escape, and with a click elsewhere, choosing nothing.
-  const today = view.locator('.goal-tree-filter__pill[data-part="today"]')
-  await today.click()
+  const due = view.locator('.goal-tree-filter__pill[data-part="due"]')
+  await due.click()
   await expect(page.locator(".menu")).toBeVisible()
   await page.keyboard.press("Escape")
   await expect(page.locator(".menu")).toHaveCount(0)
-  await today.click()
+  await due.click()
   await expect(page.locator(".menu")).toBeVisible()
   await view.locator(".goal-tree-view__title").click()
   await expect(page.locator(".menu")).toHaveCount(0)
@@ -164,12 +166,12 @@ test("State, Today and Who sit beside the presets, and reset goes back to the us
   await pick(page, "states", "Done")
   await expect(chip(page, "all")).toHaveAttribute("aria-pressed", "true")
   await expect(rowNames(page)).toHaveCount(6)
-  // Who: AI only.
-  await pick(page, "who", "AI")
+  // Kind: AI tasks only.
+  await pick(page, "kind", "AI tasks")
   await expect(rowNames(page)).toHaveText(["📝 Ask AI for copy"])
-  await expect(view.locator('.goal-tree-filter__pill[data-part="who"]')).toHaveText(/Who.*AI/)
-  // Today: today's only, on top of AI only, leaves nothing.
-  await pick(page, "today", "Today's only")
+  await expect(view.locator('.goal-tree-filter__pill[data-part="kind"]')).toHaveText(/Kind.*AI tasks/)
+  // Due: today, on top of AI tasks only, leaves nothing.
+  await pick(page, "due", "Today")
   await expect(rowNames(page)).toHaveCount(0)
   await expect(view.locator(".goal-tree-filter__show-all")).toBeVisible()
   // Reset is "Current".
@@ -198,6 +200,6 @@ test("on a phone the filter row stays on the screen", async ({ obsidian }) => {
     expect(box.left).toBeGreaterThanOrEqual(0)
     expect(box.right).toBeLessThanOrEqual(width)
   }
-  await pick(page, "today", "Not on today")
+  await pick(page, "due", "Not today")
   await expect(chip(page, "today-candidates")).toHaveAttribute("aria-pressed", "true")
 })
