@@ -148,6 +148,18 @@ test("State, Today and Who sit beside the presets, and reset goes back to the us
   await expect(view.locator(".goal-tree-filter > .goal-tree-filter__pill")).toHaveCount(3)
   await expect(view.locator(".goal-tree-filter__reset")).toHaveCount(0)
 
+  // A pill's menu closes with Escape, and with a click elsewhere, choosing nothing.
+  const today = view.locator('.goal-tree-filter__pill[data-part="today"]')
+  await today.click()
+  await expect(page.locator(".menu")).toBeVisible()
+  await page.keyboard.press("Escape")
+  await expect(page.locator(".menu")).toHaveCount(0)
+  await today.click()
+  await expect(page.locator(".menu")).toBeVisible()
+  await view.locator(".goal-tree-view__title").click()
+  await expect(page.locator(".menu")).toHaveCount(0)
+  await expect(chip(page, "current")).toHaveAttribute("aria-pressed", "true")
+
   // State: "Done" ticked too is the same as "All".
   await pick(page, "states", "Done")
   await expect(chip(page, "all")).toHaveAttribute("aria-pressed", "true")
