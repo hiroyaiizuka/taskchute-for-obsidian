@@ -48,7 +48,7 @@ import { applyProjectLink } from '@/features/project/projectLink'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { filterGoalTree, normalizeGoalTreeFilter, projectStateKey, type GoalTreeFilter, type TreeItemState } from '../GoalTreeFilter'
-import { renderFilterButton, renderFilterPanel, renderFilterPresets } from './GoalTreeFilterBar'
+import { renderFilterBar } from './GoalTreeFilterBar'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
 
 /**
@@ -83,8 +83,6 @@ export class GoalTreeView extends ItemView {
   private arranging = false
   /** A drop's writes are still running; unlike `arranging`, a redraw part way does not clear it. */
   private saving = false
-  /** The "Filter" panel is open (LEV-495). */
-  private filterOpen = false
   private readonly drag = new GoalTreePointerDrag({
     canDrop: (source, target, position) => !this.arranging && !this.saving && planTreeMove(this.tree, source, target, position) !== null,
     onDrop: (source, target, position) => {
@@ -137,11 +135,6 @@ export class GoalTreeView extends ItemView {
         if (leaf === this.leaf) reloadStates()
       }),
     )
-    // The filter panel closes on a click elsewhere, or Escape.
-    this.registerDomEvent(this.containerEl.doc, 'click', () => this.closeFilterPanel())
-    this.registerDomEvent(this.containerEl.doc, 'keydown', (event) => {
-      if (event.key === 'Escape') this.closeFilterPanel()
-    })
     this.refresh()
     // After a restart the manager has brought the sessions back, but the pane
     // under the tree is only made when one is shown: show them again here.
@@ -491,7 +484,7 @@ export class GoalTreeView extends ItemView {
     }
     root.empty()
     const filter = this.filter()
-    this.renderHeader(root, true, filter)
+    this.renderHeader(root, true)
     if (tree.length === 0) {
       const empty = root.createDiv({ cls: 'goal-tree-view__message' })
       empty.createDiv({ text: t('goals.tree.empty', 'No goals yet.') })
@@ -506,7 +499,7 @@ export class GoalTreeView extends ItemView {
     }
     // Drops are still planned against the whole tree (this.tree): a hidden row keeps its place.
     const filtered = filterGoalTree(tree, filter, (path) => this.taskStateFor(path))
-    renderFilterPresets(root, {
+    renderFilterBar(root, {
       filter,
       hiddenCount: filtered.hiddenCount,
       onChange: (next) => this.setFilter(next),
@@ -533,28 +526,11 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  private renderHeader(root: HTMLElement, canCreate: boolean, filter?: GoalTreeFilter): void {
+  private renderHeader(root: HTMLElement, canCreate: boolean): void {
     const header = root.createDiv({ cls: 'goal-tree-view__header' })
     header.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Goals') })
     if (!canCreate) return
-    const actions = header.createDiv({ cls: 'goal-tree-view__header-actions' })
-    if (filter) {
-      const anchor = actions.createDiv({ cls: 'goal-tree-filter' })
-      renderFilterButton(anchor, {
-        filter,
-        open: this.filterOpen,
-        onToggle: () => {
-          this.filterOpen = !this.filterOpen
-          this.refresh()
-        },
-      })
-      if (this.filterOpen) {
-        const panel = renderFilterPanel(anchor, { filter, onChange: (next) => this.setFilter(next) })
-        // A click inside redraws the panel; it must not reach the document and close it.
-        panel.addEventListener('click', (event) => event.stopPropagation())
-      }
-    }
-    const button = actions.createEl('button', {
+    const button = header.createEl('button', {
       cls: 'mod-cta goal-tree-view__create',
       attr: { type: 'button' },
       text: t('goals.tree.create', 'Create goal'),
@@ -577,12 +553,6 @@ export class GoalTreeView extends ItemView {
     this.plugin.saveSettings().catch((error) => {
       console.warn('[GoalTree] Could not save the filter', error)
     })
-  }
-
-  private closeFilterPanel(): void {
-    if (!this.filterOpen) return
-    this.filterOpen = false
-    this.refresh()
   }
 
   /** A task's state for the filter: read from the records, or the one set by hand until they load. */
