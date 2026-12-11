@@ -14,6 +14,10 @@ import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerG
 import { startGoalSession } from '../goalSession'
 import { renderGoalDetail, type GoalBelow } from './GoalDetailPanel'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
+import { RememberedAiRuns } from './RememberedAiRuns'
+
+/** The sessions the goal screen showed, kept on the device (RememberedAiRuns). */
+export const GOALS_RUNS_STORAGE_KEY = 'taskchute-plus.goals-runs.v1'
 
 interface GoalsViewState {
   goal?: string
@@ -40,6 +44,8 @@ export class GoalsView extends ItemView {
   private aiPaneEl: HTMLElement | null = null
   private aiPane: AiRunPaneController | null = null
   private readonly disposers = new Set<() => void>()
+  private closed = false
+  private readonly rememberedRuns = new RememberedAiRuns(() => this.app, GOALS_RUNS_STORAGE_KEY, () => this.plugin.aiTaskManager)
   /** Goals closed in the list; every goal starts open. */
   private readonly collapsed = new Set<string>()
   /** On a narrow screen: the chosen goal instead of the list. */
@@ -110,6 +116,7 @@ export class GoalsView extends ItemView {
   }
 
   async onOpen(): Promise<void> {
+    this.closed = false
     this.containerEl.addClass('goals-view')
     this.contentEl.empty()
     this.bodyEl = this.contentEl.createDiv({ cls: 'goals-view__main' })
@@ -124,14 +131,33 @@ export class GoalsView extends ItemView {
     )
     this.registerEvent(this.app.vault.on('delete', schedule))
     this.registerDomEvent(this.contentEl, 'focusout', (event) => {
-      const next = event.relatedTarget
-      if (this.refreshPending && !(next !== null && this.detailEl?.contains(next as Node))) this.refresh()
+      const next = event.relatedTarget as Node | null
+      if (!this.refreshPending || (next !== null && this.detailEl?.contains(next))) return
+      if (next === null || !this.contentEl.contains(next)) {
+        this.refresh()
+        return
+      }
+      // Focus went to a goal or a button on the screen: redraw after its click
+      // lands, or the row or button would be gone before it is clicked.
+      const doc = this.contentEl.doc
+      const later = () => {
+        doc.removeEventListener('pointerup', later)
+        doc.removeEventListener('keyup', later)
+        window.setTimeout(() => {
+          if (this.refreshPending && !this.closed) this.refresh()
+        }, 0)
+      }
+      doc.addEventListener('pointerup', later)
+      doc.addEventListener('keyup', later)
     })
     this.refresh()
+    // A session it showed that is still running comes back under it.
+    this.app.workspace.onLayoutReady(() => this.restoreAiPane())
     await Promise.resolve()
   }
 
   async onClose(): Promise<void> {
+    this.closed = true
     window.clearTimeout(this.refreshTimer)
     this.drag.cancel()
     this.aiPane?.unmount()
@@ -149,6 +175,7 @@ export class GoalsView extends ItemView {
 
   /** Shows a session (startGoalSession) in the terminal under the screen. */
   showAgentRun(runId: string): void {
+    this.rememberedRuns.remember(runId)
     this.mountAiPane()?.openRun(runId)
   }
 
@@ -163,6 +190,13 @@ export class GoalsView extends ItemView {
       this.aiPane.unmount()
       this.aiPane = null
     }
+    this.restoreAiPane()
+  }
+
+  private restoreAiPane(): void {
+    if (this.closed || !this.plugin.aiTaskManager || this.aiPane) return
+    const shown = this.rememberedRuns.toShow()
+    if (shown) this.mountAiPane()?.openRun(shown)
   }
 
   private scheduleRefresh(): void {
@@ -431,6 +465,8 @@ export class GoalsView extends ItemView {
       confirm: (options) => showConfirmModal(this.app, options),
       saveLocalStorage: (key, value) => app.saveLocalStorage?.(key, value),
       loadLocalStorage: (key) => app.loadLocalStorage?.(key) ?? null,
+      // Sessions the pane opens itself (history, +, split) come back too.
+      onRunShown: (runId) => this.rememberedRuns.remember(runId),
     })
     this.aiPane.mount(this.aiPaneEl)
     return this.aiPane

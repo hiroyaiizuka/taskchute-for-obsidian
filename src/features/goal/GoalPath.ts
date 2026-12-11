@@ -9,6 +9,7 @@ import { TFile, type App } from 'obsidian'
 import { GoalRepository } from './GoalRepository'
 import { goalName } from './GoalConfig'
 import { resolveTaskGoal, type EffectiveGoalSource } from './EffectiveGoal'
+import { headingLines } from './MarkdownHeadings'
 
 export const GOAL_PATH_MAX_DEPTH = 3
 
@@ -51,24 +52,17 @@ export function collectGoalChain(
 
 /**
  * The text under the first heading named one of `names` (any level, case
- * ignored), up to the next heading of the same or a higher level. '' when
- * there is no such section.
+ * ignored), up to the next heading of the same or a higher level; a heading
+ * inside fenced code is part of the text. '' when there is no such section.
  */
 export function extractSection(content: string, names: readonly string[]): string {
   const lines = content.split(/\r?\n/)
   const wanted = names.map((name) => name.toLowerCase())
-  let level = 0
-  const body: string[] = []
-  for (const line of lines) {
-    const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line)
-    if (level === 0) {
-      if (heading && wanted.includes(heading[2].trim().toLowerCase())) level = heading[1].length
-      continue
-    }
-    if (heading && heading[1].length <= level) break
-    body.push(line)
-  }
-  return body.join('\n').trim()
+  const headings = headingLines(lines)
+  const start = headings.find((heading) => wanted.includes(heading.text.toLowerCase()))
+  if (!start) return ''
+  const end = headings.find((heading) => heading.index > start.index && heading.level <= start.level)
+  return lines.slice(start.index + 1, end?.index ?? lines.length).join('\n').trim()
 }
 
 /**

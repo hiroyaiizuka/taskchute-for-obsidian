@@ -145,8 +145,10 @@ function textField(
 
 /**
  * Saves `el`'s value when it changes: on leaving the field ('blur'), or at
- * once ('change', for lists and dates). A failed save puts back the last value
- * the note had, so the field never shows what was not written.
+ * once ('change', for lists and dates). Saves run one after another, each for
+ * the value asked last, so going back to the first value while a save is on
+ * its way is saved too. A failed save puts back the last value the note had,
+ * so the field never shows what was not written.
  */
 function commitOnChange(
   el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
@@ -154,21 +156,31 @@ function commitOnChange(
   save: (value: string) => Promise<void>,
   options: { event?: 'blur' | 'change'; required?: boolean } = {},
 ): void {
+  /** What the note has. */
   let saved = initial
+  /** What the field last asked for. */
+  let requested = initial
+  let queue = Promise.resolve()
   el.addEventListener(options.event ?? 'blur', () => {
     const value = el.value
-    if (value === saved) return
+    if (value === requested) return
     if (options.required && value.trim() === '') {
-      el.value = saved
+      el.value = requested
       return
     }
-    save(value).then(
-      () => {
+    requested = value
+    queue = queue.then(async () => {
+      // A later change asked for another value: its own turn saves that.
+      if (requested !== value || value === saved) return
+      try {
+        await save(value)
         saved = value
-      },
-      () => {
-        el.value = saved
-      },
-    )
+      } catch {
+        if (requested === value) {
+          requested = saved
+          el.value = saved
+        }
+      }
+    })
   })
 }
