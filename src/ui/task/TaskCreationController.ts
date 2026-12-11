@@ -24,7 +24,11 @@ import {
 } from "@/features/ai-task/services/AiTaskAmbientScheduleStateStore"
 import { extractTaskIdFromFrontmatter } from "@/services/TaskIdManager"
 import type { AiTaskHost } from "@/features/ai-task/types"
-import { getAiAgent, listAiAgents } from "@/features/ai-task/agents"
+import { getAiAgent } from "@/features/ai-task/agents"
+import {
+  listModalAiAgents,
+  resolveDefaultAiHost,
+} from "@/features/ai-task/config/enabledAgents"
 import { buildTerminalArgs } from "@/features/ai-task/services/TerminalArguments"
 import type {
   AiTaskEditService,
@@ -935,8 +939,17 @@ export default class TaskCreationController {
   ): AiTaskControls | null {
     if (!isAiTaskFeatureAvailable(this.host.plugin)) return null
 
+    const isExistingAiTask = Boolean(initialValue && initialValue.initialType !== "human")
+    const initialHost: AiTaskHost =
+      isExistingAiTask && initialValue
+        ? initialValue.host
+        : resolveDefaultAiHost(this.host.plugin.settings)
+    const visibleAgents = listModalAiAgents(
+      this.host.plugin.settings,
+      isExistingAiTask ? initialValue?.host : undefined,
+    )
     let taskType: TaskType = initialValue?.initialType ?? (initialValue ? "ai" : newTaskType)
-    let selectedHost: AiTaskHost = initialValue?.host ?? "claude"
+    let selectedHost: AiTaskHost = initialHost
     let reuseActive = false
     const storageApp = this.host.plugin.app as unknown as {
       loadLocalStorage?: (key: string) => unknown
@@ -1042,7 +1055,7 @@ export default class TaskCreationController {
     agentGrid.className = "ai-task-agent-grid"
     agentField.appendChild(agentGrid)
     const agentCards = new Map<AiTaskHost, HTMLButtonElement>()
-    for (const agent of listAiAgents()) {
+    for (const agent of visibleAgents) {
       const card = doc.win.createEl("button")
       card.type = "button"
       card.className = "ai-task-agent-card"
@@ -1309,12 +1322,12 @@ export default class TaskCreationController {
           "addTask.aiModelPlaceholder",
           "Default model",
         ),
-        defaultDecidedBy: (host) =>
-          host === "claude"
-            ? this.host.tv("addTask.aiModelDefaultByClaude", "Claude Code picks one for your plan")
-            : host === "codex"
-              ? this.host.tv("addTask.aiModelDefaultByCodex", "Codex decides")
-              : this.host.tv("addTask.aiModelDefaultByCursor", "Cursor decides"),
+        defaultDecidedBy: (host) => {
+          const decidedBy = getAiAgent(host).defaultModelDecidedBy
+          return decidedBy
+            ? this.host.tv(decidedBy.key, decidedBy.fallback)
+            : this.host.tv("addTask.aiModelDefaultByCli", "The CLI decides")
+        },
         refresh: this.host.tv("addTask.aiModelRefresh", "Get the latest models"),
         refreshing: this.host.tv("addTask.aiModelRefreshing", "Getting…"),
         fetchedAt: (time) =>
@@ -1492,7 +1505,7 @@ export default class TaskCreationController {
           sanitizedPrompt.length > AI_PREVIEW_PROMPT_HEAD_LIMIT
             ? `${sanitizedPrompt.slice(0, AI_PREVIEW_PROMPT_HEAD_LIMIT)}…`
             : sanitizedPrompt
-        const previewArgs = buildTerminalArgs(baseArgs, head)
+        const previewArgs = buildTerminalArgs(baseArgs, head, selectedHost)
         text = [
           command,
           ...previewArgs.slice(0, -1),
@@ -1667,7 +1680,7 @@ export default class TaskCreationController {
     })
 
     selectTaskType(initialValue?.initialType ?? (initialValue ? "ai" : newTaskType))
-    selectHost(initialValue?.host ?? "claude")
+    selectHost(initialHost)
     if (decodedInitialArgs) {
       execModeSelect.value = decodedInitialArgs.execModeId
       trustControl.setChecked(decodedInitialArgs.trustFolder)

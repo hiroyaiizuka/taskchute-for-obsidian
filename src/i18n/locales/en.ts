@@ -93,7 +93,18 @@ export const en = {
       heading: "AI task",
       enable: "Enable AI tasks",
       enableDesc:
-        "Run tasks with the Claude, Codex, or Cursor CLI inside the AI run pane (desktop only).",
+        "Run tasks with the Claude Code, Codex, Cursor, or Antigravity CLI inside the AI run pane (desktop only).",
+      enabledAgentsName: "Enabled AI agents",
+      enabledAgentsDesc:
+        "Only enabled agents appear in the task modal, goal menus, and default AI choices. Set a CLI path only when auto-detection fails.",
+      detected: "Detected",
+      notDetected: "Not detected",
+      detecting: "Checking…",
+      pathSettings: "Path settings",
+      pathInputLabel: "{agent} CLI path",
+      useAgentAria: "Use {agent}",
+      minOneAgentWarning: "Keep at least one AI agent enabled.",
+      antigravityNote: "Use Gemini and other models",
       claudePathName: "Claude CLI path (advanced fallback)",
       claudePathDesc:
         "Normally leave this empty: macOS, Linux, and Windows are auto-detected. Set a custom path only when detection fails. On Windows, do not select a command shim.",
@@ -103,12 +114,16 @@ export const en = {
       cursorPathName: "Cursor CLI path (advanced fallback)",
       cursorPathDesc:
         "Normally leave this empty: macOS, Linux, and Windows are auto-detected. Set a custom path only when detection fails. On Windows, do not select a command shim.",
+      antigravityPathName: "Antigravity CLI path (advanced fallback)",
+      antigravityPathDesc:
+        "Normally leave this empty: macOS, Linux, and Windows are auto-detected. Set a custom path only when detection fails. On Windows, do not select a command shim.",
       pathPlaceholder: "Auto-detect (recommended)",
       pathBrowse: "Browse",
       pathShimUnsupported:
         "Windows .cmd/.bat/.ps1 shims cannot be used as manual CLI paths. Leave this empty for auto-detection or select the actual executable/package entrypoint.",
       defaultHostName: "Default AI",
-      defaultHostDesc: "The AI a human task runs on when you start it with AI from the goal tree.",
+      defaultHostDesc:
+        "The AI chosen first when creating a new AI task or starting a human task with AI from the goal tree. Choose from enabled agents.",
       projectTemplateName: "Template for projects made with AI",
       projectTemplateDesc: "The note a project made with AI starts from; the AI fills it in along its headings. Left empty, the usual project template is used.",
       goalTemplateName: "Template for goals made with AI",
@@ -655,6 +670,7 @@ export const en = {
       aiAgentClaude: CLAUDE_CODE_NAME,
       aiAgentCodex: 'Codex',
       aiAgentCursor: 'Cursor',
+      aiAgentAntigravity: 'Antigravity',
       aiPromptLabel: 'Prompt (optional)',
       aiPromptPlaceholder: 'Review this pull request and point out improvements',
       aiCommandPreviewLabel: 'Command:',
@@ -688,6 +704,8 @@ export const en = {
       aiModelDefaultByClaude: 'Claude Code picks one for your plan',
       aiModelDefaultByCodex: 'Codex decides',
       aiModelDefaultByCursor: 'Cursor decides',
+      aiModelDefaultByAntigravity: 'Antigravity decides',
+      aiModelDefaultByCli: 'The CLI decides',
       aiModelRefresh: 'Get the latest models',
       aiModelRefreshing: 'Getting…',
       aiModelFetchedAt: 'Got at {time}',

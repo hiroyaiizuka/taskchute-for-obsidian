@@ -20,7 +20,11 @@ import type { ProcessGateway } from '../services/NodeProcessGateway'
 import type { AgentSessionSource } from '../sessions/AgentSessionTypes'
 
 /** Settings that hold a manually chosen CLI path, one per agent. */
-export type AiCliPathSettingKey = 'aiTaskClaudePath' | 'aiTaskCodexPath' | 'aiTaskCursorPath'
+export type AiCliPathSettingKey =
+  | 'aiTaskClaudePath'
+  | 'aiTaskCodexPath'
+  | 'aiTaskCursorPath'
+  | 'aiTaskAntigravityPath'
 
 export interface AiAgentLabel<K extends string> {
   key: K
@@ -68,9 +72,9 @@ export interface AiAgentWindowsInstall {
 /** How an agent's CLI takes a reasoning effort, when it has one. */
 export interface AiAgentReasoning {
   budgets: readonly AiReasoningBudget[]
-  /** The effort value that means the agent's ultra mode (e.g. `ultracode`). */
-  ultraValue: string
-  ultraLabel: AiAgentLabel<ScopedKey<'taskChuteView'>>
+  /** The effort value that means the agent's ultra mode (e.g. `ultracode`), when the agent has one. */
+  ultraValue?: string
+  ultraLabel?: AiAgentLabel<ScopedKey<'taskChuteView'>>
   /**
    * Modes offered for a concrete model; the CLI's default model only gets
    * "automatic". `isUnlisted` is a model the list does not know (an older
@@ -125,6 +129,20 @@ export interface AiAgentDefinition {
    * run by name in the terminal. A fixed value, never taken from a task.
    */
   command: string
+  /**
+   * Extra POSIX directories (in addition to `~/.local/bin` and standard system
+   * bin directories) where this CLI may live.
+   */
+  posixCandidateDirs?: (home: string) => string[]
+  /**
+   * How an initial prompt is passed to an interactive terminal session.
+   * Defaults to `['--', prompt]` when omitted.
+   */
+  interactivePromptArgs?: (prompt: string) => string[]
+  /** Short note shown after the CLI command in Pro settings (optional). */
+  settingsNote?: AiAgentLabel<TranslationKey>
+  /** Shown under "Default model" when the CLI settings name no model. */
+  defaultModelDecidedBy?: AiAgentLabel<ScopedKey<'taskChuteView'>>
   pathSetting: {
     key: AiCliPathSettingKey
     name: AiAgentLabel<TranslationKey>

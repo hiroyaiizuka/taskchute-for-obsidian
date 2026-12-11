@@ -506,3 +506,115 @@ export function parseCursorLine(line: string): AiStreamEvent[] {
   }
   return unhandledEvent(payload)
 }
+
+// ---------------------------------------------------------------------------
+// Antigravity: `agy -p PROMPT --output-format stream-json`
+// ---------------------------------------------------------------------------
+
+function parseAntigravityStepUpdate(
+  payload: UnknownRecord,
+  line: string,
+): AiStreamEvent[] {
+  const step = payload['step_update']
+  if (!isRecord(step)) return rawEvent(line)
+
+  const stepType = asString(step['step_type'])
+  if (stepType === 'user_input' || stepType === 'thinking') {
+    return []
+  }
+  if (stepType === 'agent_response') {
+    const delta = asString(step['text_delta'])
+    // Real agy streams a trailing DONE step carrying only "\n"; skipping
+    // whitespace-only deltas keeps the run pane and log note clean.
+    if (delta === undefined || delta.trim().length === 0) return []
+    return [{ kind: 'assistant-text', text: capTextTail(delta) }]
+  }
+  if (stepType === 'tool') {
+    const state = asString(step['state'])
+    const toolInfo = isRecord(step['tool_info']) ? step['tool_info'] : undefined
+    const toolName = asString(step['tool_name']) ?? asString(toolInfo?.['name'])
+    if (state === 'ACTIVE') {
+      return [
+        {
+          kind: 'tool-use',
+          toolName: capField(toolName) ?? 'unknown',
+          input: capToolUseInput(toolInfo?.['parameters']),
+        },
+      ]
+    }
+    if (
+      state === 'DONE' ||
+      state === 'ERROR' ||
+      state === 'FAILED' ||
+      state === 'CANCELED' ||
+      state === 'CANCELLED'
+    ) {
+      const errorText = asString(toolInfo?.['error'])
+      const outputText = asString(toolInfo?.['output'])
+      const isError = state !== 'DONE' || (errorText !== undefined && errorText.length > 0)
+      const text = isError
+        ? (errorText !== undefined && errorText.length > 0 ? errorText : outputText)
+        : outputText
+      return [
+        {
+          kind: 'tool-result',
+          text: capOptionalTextTail(text),
+          isError,
+        },
+      ]
+    }
+    return unhandledLabel(`step_update/tool/${capField(state) ?? 'unknown'}`)
+  }
+  return unhandledLabel(`step_update/${capField(stepType) ?? 'unknown'}`)
+}
+
+/**
+ * Parse one line of Antigravity (`agy -p PROMPT --output-format stream-json`)
+ * output. Verified on agy v1.5.28: envelopes carry a top-level `event` field
+ * (`init`, `step_update`, `result`) instead of `type`.
+ */
+export function parseAntigravityLine(line: string): AiStreamEvent[] {
+  if (line.trim().length === 0) return []
+  const payload = tryParseRecord(line)
+  if (!payload) return rawEvent(line)
+
+  const event = asString(payload['event'])
+  if (event === 'init') {
+    const init = isRecord(payload['init']) ? payload['init'] : undefined
+    return [
+      {
+        kind: 'init',
+        sessionId: capField(
+          asString(payload['conversation_id']) ?? asString(init?.['conversation_id']),
+        ),
+        model: capField(asString(init?.['model']) ?? asString(payload['model'])),
+      },
+    ]
+  }
+  if (event === 'step_update') {
+    return parseAntigravityStepUpdate(payload, line)
+  }
+  if (event === 'result') {
+    const result = payload['result']
+    if (!isRecord(result)) return rawEvent(line)
+    const status = asString(result['status'])
+    const errorText = asString(result['error'])
+    const response = asString(result['response'])
+    const isError =
+      status !== 'SUCCESS' || (errorText !== undefined && errorText.length > 0)
+    const text = isError
+      ? (errorText !== undefined && errorText.length > 0 ? errorText : response)
+      : response
+    return [
+      {
+        kind: 'result',
+        subtype: capField(status?.toLowerCase()),
+        isError,
+        numTurns: asFiniteNumber(result['num_turns']),
+        text: capOptionalTextTail(text),
+      },
+    ]
+  }
+  const label = capField(event) ?? capField(asString(payload['type'])) ?? 'unknown'
+  return unhandledLabel(label)
+}

@@ -77,6 +77,7 @@ const AGENT_NAMES: Readonly<Record<string, string>> = {
   'claude-code': 'Claude Code',
   codex: 'Codex',
   'cursor-agent': 'Cursor',
+  agy: 'Antigravity',
   gemini: 'Gemini',
   opencode: 'OpenCode',
 }

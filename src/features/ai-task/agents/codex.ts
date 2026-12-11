@@ -85,6 +85,10 @@ export const codexAgent: AiAgentDefinition = {
   label: { key: 'addTask.aiAgentCodex', fallback: 'Codex' },
   icon: '📜',
   command: 'codex',
+  defaultModelDecidedBy: {
+    key: 'addTask.aiModelDefaultByCodex',
+    fallback: 'Codex decides',
+  },
   pathSetting: {
     key: 'aiTaskCodexPath',
     name: { key: 'settings.aiTask.codexPathName', fallback: 'Codex CLI path (advanced fallback)' },

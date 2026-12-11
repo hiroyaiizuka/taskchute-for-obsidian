@@ -1165,6 +1165,7 @@ export class AiTaskManager {
       if (terminal) {
         const terminalHandle = terminal.dispatcher.start(
           {
+            host,
             sessionId: record.id,
             mayReplaceBroker: () => this.isOnlyLiveTerminal(internal),
             binaryPath,
@@ -1659,6 +1660,7 @@ export class AiTaskManager {
       const command = getAiAgent(options.host).command
       const terminalHandle = terminal.dispatcher.start(
         {
+          host: options.host,
           sessionId: record.id,
           mayReplaceBroker: () => this.isOnlyLiveTerminal(internal),
           binaryPath,

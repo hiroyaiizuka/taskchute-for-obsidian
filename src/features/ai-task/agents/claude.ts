@@ -18,6 +18,10 @@ export const claudeAgent: AiAgentDefinition = {
   label: { key: 'addTask.aiAgentClaude', fallback: 'Claude Code' },
   icon: '👑',
   command: 'claude',
+  defaultModelDecidedBy: {
+    key: 'addTask.aiModelDefaultByClaude',
+    fallback: 'Claude Code picks one for your plan',
+  },
   pathSetting: {
     key: 'aiTaskClaudePath',
     name: { key: 'settings.aiTask.claudePathName', fallback: 'Claude CLI path (advanced fallback)' },

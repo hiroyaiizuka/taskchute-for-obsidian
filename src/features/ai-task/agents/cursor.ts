@@ -60,6 +60,10 @@ export const cursorAgent: AiAgentDefinition = {
   label: { key: 'addTask.aiAgentCursor', fallback: 'Cursor' },
   icon: '🖱️',
   command: 'cursor-agent',
+  defaultModelDecidedBy: {
+    key: 'addTask.aiModelDefaultByCursor',
+    fallback: 'Cursor decides',
+  },
   pathSetting: {
     key: 'aiTaskCursorPath',
     name: { key: 'settings.aiTask.cursorPathName', fallback: 'Cursor CLI path (advanced fallback)' },
