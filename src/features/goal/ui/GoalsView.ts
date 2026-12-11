@@ -8,7 +8,7 @@ import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { GoalNameTakenError, GoalRepository, type GoalNote } from '../GoalRepository'
 import { buildGoalOutline } from '../GoalOutline'
 import { readGoalSections, writeGoalSection, type GoalSectionKey } from '../GoalNoteSections'
-import { goalTemplateHeadings, openCreateGoal } from '../registerGoalCommands'
+import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerGoalCommands'
 import { startGoalSession } from '../goalSession'
 import { renderGoalDetail } from './GoalDetailPanel'
 
@@ -248,6 +248,7 @@ export class GoalsView extends ItemView {
         setSection: (key, value) => this.save(() => this.writeSection(file, key, value)),
         brainstorm: () => void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS }),
         openNote: () => void this.app.workspace.getLeaf('tab').openFile(file),
+        openInTree: () => void openGoalTree(this.plugin, file.path),
       },
     )
   }

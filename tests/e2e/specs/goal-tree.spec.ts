@@ -201,10 +201,10 @@ test("a goal row's ⋯ and right-click edit its parent, due date and projects", 
   const item = (name: string) => tree.locator(`.goal-tree__item[data-goal-path="Goals/${name}.md"]`).first()
   const read = (name: string) => fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")
 
-  // Plan C: "⋯" holds Edit and Delete (the name opens the note); Edit is parent, due date and projects.
+  // Plan C: "⋯" holds the goal screen (LEV-507), Edit and Delete (the name opens the note); Edit is parent, due date and projects.
   const adsRow = item("Write ads").locator(":scope > .goal-tree__row")
   await adsRow.locator(".goal-tree__more").click()
-  await expect(page.locator(".menu .menu-item")).toHaveText(["Edit", "Delete"])
+  await expect(page.locator(".menu .menu-item")).toHaveText(["Goal details", "Edit", "Delete"])
   await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   const modal = page.locator(".modal.goal-form-modal")
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Write ads"')
@@ -229,7 +229,7 @@ test("a goal row's ⋯ and right-click edit its parent, due date and projects", 
 
   // Right-click offers the same menu; it cannot pick a goal below itself.
   await item("Launch the course").locator(":scope > .goal-tree__row").click({ button: "right" })
-  await expect(page.locator(".menu .menu-item")).toHaveText(["Edit", "Delete"])
+  await expect(page.locator(".menu .menu-item")).toHaveText(["Goal details", "Edit", "Delete"])
   await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Launch the course"')
   await expect(modal.locator(".goal-form-parent option")).toHaveText(["None"])

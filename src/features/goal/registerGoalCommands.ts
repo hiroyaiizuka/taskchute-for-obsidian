@@ -67,9 +67,10 @@ export function registerGoalCommands(plugin: GoalPlugin): void {
   })
 }
 
-/** Opens (or brings forward) the goal tree (LEV-426). */
-export async function openGoalTree(plugin: Pick<TaskChutePluginLike, 'app'>): Promise<void> {
-  await revealView(plugin.app.workspace, VIEW_TYPE_GOAL_TREE)
+/** Opens (or brings forward) the goal tree (LEV-426), opened down to `goalPath` when given. */
+export async function openGoalTree(plugin: Pick<TaskChutePluginLike, 'app'>, goalPath?: string): Promise<void> {
+  const leaf = await revealView(plugin.app.workspace, VIEW_TYPE_GOAL_TREE)
+  if (goalPath) (leaf.view as { revealGoal?: (path: string) => void }).revealGoal?.(goalPath)
 }
 
 /** Opens (or brings forward) the goal screen (LEV-504), showing `goalPath` when given. */

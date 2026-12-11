@@ -10340,6 +10340,14 @@ textarea.goals-view__text {
   resize: vertical;
 }
 
+/* LEV-507: "Break it down in the tree", the way from a goal to its tree. */
+.goals-view__to-tree {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 6px;
+}
+
 /* LEV-495: the filter, one icon at the top right. It lights while the tree
    is narrowed; its panel holds the conditions as chips, applied at once. */
 .goal-tree-filter {
@@ -10506,6 +10514,12 @@ textarea.goals-view__text {
   font-weight: 600;
   /* The row itself is dragged with a mouse; a press-and-move must not select its text. */
   user-select: none;
+}
+
+/* LEV-507: the row the goal screen's "Break it down in the tree" came to, marked for a moment. */
+.goal-tree__row.is-revealed {
+  background: var(--background-modifier-active-hover);
+  transition: background 0.6s ease-out;
 }
 
 .goal-tree__row--project,
