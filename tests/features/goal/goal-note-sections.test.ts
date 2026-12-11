@@ -27,4 +27,14 @@ describe('goal note sections (LEV-504)', () => {
     const next = writeGoalSection(NOTE, 'purpose', '# not a heading', '目的')
     expect(readGoalSections(next).successLine).toBe('30人')
   })
+
+  test('fenced code in a section is read whole and written back as it was', () => {
+    const notes = 'before\n```sh\n#!/bin/sh\n## example\n```\nafter'
+    const note = `## 目的\n\n受講生を増やす\n\n## メモ\n\n${notes}\n`
+    expect(readGoalSections(note).notes).toBe(notes)
+    const next = writeGoalSection(note, 'notes', `${notes}\n- added`, 'メモ')
+    expect(next).toContain('#!/bin/sh\n## example')
+    expect(readGoalSections(next).notes).toBe(`${notes}\n- added`)
+    expect(readGoalSections(next).purpose).toBe('受講生を増やす')
+  })
 })

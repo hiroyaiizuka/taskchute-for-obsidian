@@ -23,6 +23,12 @@ export interface GoalTreePointerDragOptions {
   /** Whether the row `sourceId` may land at `position` on the row `targetId`. */
   canDrop: (sourceId: string, targetId: string, position: GoalDropPosition) => boolean
   onDrop: (sourceId: string, targetId: string, position: GoalDropPosition) => void
+  /**
+   * Where the rows are, for a list other than the goal tree (the goal
+   * screen's, LEV-504): `row` the rows, `item` a row with its children,
+   * `scroller` what scrolls under the pointer, `clip` what a line may show in.
+   */
+  selectors?: Partial<Record<'row' | 'item' | 'scroller' | 'clip', string>>
 }
 
 interface Session {
@@ -37,6 +43,9 @@ interface Session {
   target: { row: HTMLElement; path: string; position: GoalDropPosition } | null
   scroller: HTMLElement | null
   scrollFrame: number | null
+  /** Where the pointer last was: the edge scroll re-aims there as the list moves. */
+  lastX: number
+  lastY: number
   stopListening: () => void
 }
 
@@ -48,13 +57,18 @@ const DRAG_THRESHOLD_PX = 6
 const EDGE_SCROLL_ZONE_PX = 48
 const EDGE_SCROLL_STEP_PX = 12
 
+const DEFAULT_SELECTORS = { row: ROW_SELECTOR, item: ITEM_SELECTOR, scroller: '.view-content', clip: '.goal-tree-view__tree' }
+
 export class GoalTreePointerDrag {
+  private readonly selectors: typeof DEFAULT_SELECTORS
   private readonly paths = new WeakMap<HTMLElement, string>()
   private session: Session | null = null
   /** The row whose drag just ended: the click that follows must not open its note. */
   private swallowClickOn: HTMLElement | null = null
 
-  constructor(private readonly options: GoalTreePointerDragOptions) {}
+  constructor(private readonly options: GoalTreePointerDragOptions) {
+    this.selectors = { ...DEFAULT_SELECTORS, ...options.selectors }
+  }
 
   /**
    * A row, by its tree id: a drop target, and dragged by itself. `grip`, when
@@ -103,8 +117,10 @@ export class GoalTreePointerDrag {
       started: false,
       line: null,
       target: null,
-      scroller: row.closest<HTMLElement>('.view-content'),
+      scroller: row.closest<HTMLElement>(this.selectors.scroller),
       scrollFrame: null,
+      lastX: event.clientX,
+      lastY: event.clientY,
       stopListening: () => {},
     }
     // On the document, not the row: before the drag starts nothing is captured,
@@ -133,8 +149,10 @@ export class GoalTreePointerDrag {
       this.start(session)
     }
     event.preventDefault()
+    session.lastX = event.clientX
+    session.lastY = event.clientY
     this.updateTarget(session, event.clientX, event.clientY)
-    this.updateEdgeScroll(session, event.clientX, event.clientY)
+    this.updateEdgeScroll(session, event.clientY)
   }
 
   private start(session: Session): void {
@@ -179,11 +197,11 @@ export class GoalTreePointerDrag {
     const rect = target.row.getBoundingClientRect()
     const pad = parseFloat(target.row.ownerDocument.defaultView?.getComputedStyle(target.row).paddingLeft ?? '') || 0
     // "After" lands below the row's whole subtree, so an open row's line goes under its children.
-    const bottom = target.row.closest<HTMLElement>(ITEM_SELECTOR)?.getBoundingClientRect().bottom ?? rect.bottom
+    const bottom = target.row.closest<HTMLElement>(this.selectors.item)?.getBoundingClientRect().bottom ?? rect.bottom
     const edge = target.position === 'before' ? rect.top : bottom
     // The line sits on the page, not in the list, so the list's scrolling does not
     // clip it: an edge scrolled out of the list (over the terminal below) shows none.
-    const visible = (target.row.closest<HTMLElement>('.goal-tree-view__tree') ?? session.scroller)?.getBoundingClientRect()
+    const visible = (target.row.closest<HTMLElement>(this.selectors.clip) ?? session.scroller)?.getBoundingClientRect()
     if (visible && (edge < visible.top || edge > visible.bottom)) {
       line.hidden = true
       return
@@ -198,7 +216,7 @@ export class GoalTreePointerDrag {
 
   private resolveTarget(session: Session, x: number, y: number): Session['target'] {
     const element = session.row.ownerDocument.elementFromPoint(x, y)
-    const row = element?.closest<HTMLElement>(ROW_SELECTOR)
+    const row = element?.closest<HTMLElement>(this.selectors.row)
     if (!row) return null
     const path = this.paths.get(row)
     if (!path) return null
@@ -212,7 +230,7 @@ export class GoalTreePointerDrag {
   }
 
   /** The list follows the pointer near the view's top and bottom edges. */
-  private updateEdgeScroll(session: Session, x: number, y: number): void {
+  private updateEdgeScroll(session: Session, y: number): void {
     const scroller = session.scroller
     if (!scroller) return
     const rect = scroller.getBoundingClientRect()
@@ -227,7 +245,8 @@ export class GoalTreePointerDrag {
     const step = (): void => {
       if (this.session !== session) return
       scroller.scrollTop += delta
-      this.updateTarget(session, x, y)
+      // Where the pointer is now, not where the scroll began: it may have moved on within the zone.
+      this.updateTarget(session, session.lastX, session.lastY)
       session.scrollFrame = win.requestAnimationFrame(step)
     }
     session.scrollFrame = win.requestAnimationFrame(step)

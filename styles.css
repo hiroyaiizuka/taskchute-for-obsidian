@@ -10223,6 +10223,8 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
+  /* The body stacks its two panes once the screen is narrow (below). */
+  container-type: inline-size;
 }
 
 .goals-view__header {
@@ -10244,33 +10246,55 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-muted);
 }
 
-/* The list on the left, the chosen goal on the right; one above the other
-   when the pane is too narrow for both (a phone). */
+/* After 飯塚さん's prototype: the list on the left, the chosen goal on the
+   right, each a pane that scrolls on its own. On a narrow screen (a phone)
+   one shows at a time, and "‹ List" goes back. */
 .goals-view__body {
   display: flex;
   flex: 1 1 auto;
-  flex-wrap: wrap;
-  gap: 24px;
+  gap: 16px;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .goals-view__list {
-  flex: 0 1 260px;
-  min-width: 200px;
+  flex: 0 0 clamp(220px, 30%, 290px);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 6px;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 8px;
 }
 
+.goals-view__list-head {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  padding: 0 2px 2px;
+}
+
+.goals-view__tree,
+.goals-view__children {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.goals-view__node > .goals-view__children {
+  margin-top: 4px;
+}
+
+/* A goal is a card; the chosen one has the accent's frame. */
 .goals-view__item {
-  padding: 6px 8px;
-  padding-left: calc(8px + var(--goals-view-depth, 0) * 18px);
-  border-radius: var(--radius-s);
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  margin-left: calc(var(--goals-view-depth, 0) * 16px);
+  padding: 8px 10px 8px 4px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   cursor: pointer;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  user-select: none;
 }
 
 .goals-view__item:hover {
@@ -10278,55 +10302,135 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .goals-view__item.is-selected {
-  background: var(--background-modifier-active-hover);
-  font-weight: 600;
+  background: var(--background-primary-alt);
+  border-color: var(--interactive-accent);
+}
+
+.goals-view__item.is-dragging {
+  opacity: 0.5;
+}
+
+.goals-view__item.is-drop-inside {
+  border-color: var(--interactive-accent);
+  border-style: dashed;
+}
+
+.goals-view__toggle.clickable-icon {
+  flex: 0 0 auto;
+  padding: 2px;
+  color: var(--text-faint);
+}
+
+.goals-view__toggle-space {
+  flex: 0 0 auto;
+  width: 20px;
+}
+
+.goals-view__item-main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.goals-view__item-name {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.goals-view__item-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.goals-view__chip {
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--background-modifier-hover);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.6;
 }
 
 .goals-view__detail {
-  flex: 1 1 360px;
+  flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding-left: 16px;
+  border-left: 1px solid var(--background-modifier-border);
 }
 
 .goals-view__detail-body {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   max-width: 720px;
 }
 
 .goals-view__detail-top {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
 }
 
-input.goals-view__name {
+.goals-view__path {
   flex: 1 1 auto;
   min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goals-view__back {
+  display: none;
+}
+
+/* The name is the heading: large, with no frame until it is edited. */
+input.goals-view__name {
+  width: 100%;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border: 1px solid transparent;
+  background: transparent;
+  box-shadow: none;
   font-size: 18px;
   font-weight: 600;
 }
 
-.goals-view__brainstorm {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+input.goals-view__name:hover {
+  border-color: var(--background-modifier-border);
 }
 
-.goals-view__button-icon {
-  display: inline-flex;
+input.goals-view__name:focus {
+  border-color: var(--interactive-accent);
+  background: var(--background-primary);
 }
 
 .goals-view__field {
   display: flex;
+  flex: 0 0 auto;
   flex-direction: column;
   gap: 4px;
-  flex: 1 1 200px;
+}
+
+/* Parent goal and due date side by side. */
+.goals-view__field-row > .goals-view__field {
+  flex: 1 1 160px;
 }
 
 .goals-view__label {
   color: var(--text-muted);
   font-size: var(--font-ui-small);
+  font-weight: 600;
 }
 
 .goals-view__field-row {
@@ -10340,12 +10444,63 @@ textarea.goals-view__text {
   resize: vertical;
 }
 
-/* LEV-507: "Break it down in the tree", the way from a goal to its tree. */
-.goals-view__to-tree {
+.goals-view__brainstorm {
   display: inline-flex;
   align-items: center;
-  align-self: flex-start;
   gap: 6px;
+}
+
+/* "Brainstorm with AI" is the accent's outline; the way to the tree a link. */
+button.goals-view__brainstorm {
+  border: 1px solid var(--interactive-accent);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-accent);
+}
+
+button.goals-view__brainstorm:hover {
+  background: var(--background-modifier-hover);
+}
+
+.goals-view__button-icon {
+  display: inline-flex;
+}
+
+.goals-view__to-tree {
+  color: var(--text-accent);
+  text-decoration: none;
+}
+
+.goals-view__to-tree:hover {
+  text-decoration: underline;
+}
+
+.goals-view__below {
+  color: var(--text-faint);
+  font-size: var(--font-ui-small);
+}
+
+@container (max-width: 560px) {
+  .goals-view__body > .goals-view__list {
+    flex: 1 1 auto;
+    padding-right: 0;
+  }
+
+  .goals-view__body > .goals-view__detail {
+    padding-left: 0;
+    border-left: none;
+  }
+
+  .goals-view__body.is-showing-detail > .goals-view__list,
+  .goals-view__body:not(.is-showing-detail) > .goals-view__detail {
+    display: none;
+  }
+
+  .goals-view__back {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
 }
 
 /* LEV-495: the filter, one icon at the top right. It lights while the tree

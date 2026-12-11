@@ -47,6 +47,7 @@ import { TASK_STATUS_KEY, applyTaskDate } from '../taskDate'
 import { applyProjectLink } from '@/features/project/projectLink'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
+import { RememberedAiRuns } from './RememberedAiRuns'
 import { filterGoalTree, normalizeGoalTreeFilter, projectStateKey, type GoalTreeFilter, type TreeItemState } from '../GoalTreeFilter'
 import { renderFilterControl } from './GoalTreeFilterBar'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
@@ -62,10 +63,13 @@ export const GOAL_TREE_RUNS_STORAGE_KEY = 'taskchute-plus.goal-tree-runs.v1'
 export class GoalTreeView extends ItemView {
   /** Set while the view is closed. */
   private closed = false
+  private readonly rememberedRuns = new RememberedAiRuns(() => this.app, GOAL_TREE_RUNS_STORAGE_KEY, () => this.plugin.aiTaskManager)
   /** Goals opened by the user, kept while the view lives. */
   private readonly expanded = new Set<string>()
   private initialized = false
   private refreshTimer = 0
+  /** The goal revealGoal marked, until when: a redraw in that time marks it again. */
+  private revealed: { path: string; until: number } | null = null
   /** Each task's state, read from the logs after the tree is drawn (null until then). */
   private taskStates: Map<string, TaskState> | null = null
   private taskStatesLoad = 0
@@ -180,17 +184,23 @@ export class GoalTreeView extends ItemView {
    * goal itself are opened, and the row is scrolled into view and marked.
    */
   revealGoal(path: string): void {
+    // A change may still be waiting out its debounce: read the tree as it is now.
+    window.clearTimeout(this.refreshTimer)
+    this.refresh()
     const chain = goalChain(this.tree, path)
     if (chain.length === 0) return
     for (const node of chain) this.expanded.add(node.goal.path)
+    this.revealed = { path, until: Date.now() + REVEAL_MS }
     this.refresh()
     const row = this.contentEl.querySelector<HTMLElement>(
       `.goal-tree__item[data-goal-path="${CSS.escape(path)}"] > .goal-tree__row`,
     )
     if (!row) return
     row.scrollIntoView({ block: 'center' })
-    row.addClass('is-revealed')
-    window.setTimeout(() => row.removeClass('is-revealed'), 1600)
+    window.setTimeout(() => {
+      this.revealed = null
+      this.contentEl.querySelectorAll('.goal-tree__row.is-revealed').forEach((el) => el.removeClass('is-revealed'))
+    }, REVEAL_MS)
   }
 
   /** Shows a session (startGoalSession) in the terminal under the tree. */
@@ -219,60 +229,17 @@ export class GoalTreeView extends ItemView {
   }
 
   private rememberRun(runId: string): void {
-    const remembered = this.liveRememberedRuns()
-    if (remembered[remembered.length - 1] === runId) return
-    this.rememberRuns([...remembered.filter((id) => id !== runId), runId])
+    this.rememberedRuns.remember(runId)
   }
 
-  /**
-   * The sessions this tree showed, kept on the device so a restart does not
-   * take them away. The manager decides which are still there: one leaves
-   * the list once the manager no longer has it (its tab's × closed it and
-   * nothing opened beside it is left), so no open session is ever dropped.
-   */
+  /** The sessions this tree showed come back under it (RememberedAiRuns). */
   private restoreAiPane(): void {
     const manager = this.plugin.aiTaskManager
     if (this.closed || !manager || this.aiPane) return
     const settings = this.plugin.settings
     if (!isGoalFeatureEnabled(settings) || !getGoalFolderPath(settings)) return
-    const kept = this.liveRememberedRuns()
-    this.rememberRuns(kept)
-    // The newest one with something to show: the session itself, or, when its
-    // own tab was closed, a terminal opened beside it (+, split, history).
-    for (const id of [...kept].reverse()) {
-      const shown = this.shownRunFor(id)
-      if (shown) {
-        this.mountAiPane()?.openRun(shown)
-        return
-      }
-    }
-  }
-
-  /** The remembered sessions the manager still has. */
-  private liveRememberedRuns(): string[] {
-    const manager = this.plugin.aiTaskManager
-    if (!manager) return this.rememberedRuns()
-    return this.rememberedRuns().filter((id) => manager.getRun(id) !== undefined)
-  }
-
-  private shownRunFor(id: string): string | null {
-    const manager = this.plugin.aiTaskManager
-    const record = manager?.getRun(id)
-    if (!manager || !record) return null
-    if (record.viewClosed !== true) return id
-    const child = manager.getRuns().find((run) => run.parentRunId === id && run.viewClosed !== true)
-    return child?.id ?? null
-  }
-
-  private rememberedRuns(): string[] {
-    const app = this.app as unknown as { loadLocalStorage?: (key: string) => unknown }
-    const stored = app.loadLocalStorage?.(GOAL_TREE_RUNS_STORAGE_KEY)
-    return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : []
-  }
-
-  private rememberRuns(ids: string[]): void {
-    const app = this.app as unknown as { saveLocalStorage?: (key: string, data: unknown) => void }
-    app.saveLocalStorage?.(GOAL_TREE_RUNS_STORAGE_KEY, ids)
+    const shown = this.rememberedRuns.toShow()
+    if (shown) this.mountAiPane()?.openRun(shown)
   }
 
   private mountAiPane(): AiRunPaneController | null {
@@ -630,6 +597,7 @@ export class GoalTreeView extends ItemView {
 
   private renderGoalRow(row: HTMLElement, node: GoalTreeNode & { hiddenCount?: number; itemCount?: number }): void {
     const { goal } = node
+    if (this.revealed?.path === goal.path && Date.now() < this.revealed.until) row.addClass('is-revealed')
     this.attachDrag(row, goal.path, t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it'))
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
     // Always there, empty without a date, so the buttons line up down the tree.
@@ -659,7 +627,7 @@ export class GoalTreeView extends ItemView {
     const menu = new Menu()
     menu.addItem((item) =>
       item
-        .setTitle(t('goals.tree.openGoalScreen', 'Goal details'))
+        .setTitle(t('goals.tree.openGoalScreen', 'Goal details & settings'))
         .setIcon('target')
         .onClick(() => void openGoalScreen(this.plugin, path)),
     )
@@ -1206,6 +1174,9 @@ function findProject(nodes: readonly GoalTreeNode[], path: string): TreeProjectN
   }
   return null
 }
+
+/** How long revealGoal marks the goal's row. */
+const REVEAL_MS = 1600
 
 /** The goals from the top down to the one at `path` (itself last), or [] when it is not in the tree. */
 function goalChain(nodes: readonly GoalTreeNode[], path: string): GoalTreeNode[] {
