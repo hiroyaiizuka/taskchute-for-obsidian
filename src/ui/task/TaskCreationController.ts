@@ -64,6 +64,7 @@ import { WorkingDirectorySelectController } from "@/features/ai-task/ui/WorkingD
 import { AiModelCatalog } from "@/features/ai-task/models/AiModelCatalog"
 import { AiModelSelectController } from "@/features/ai-task/ui/AiModelSelectController"
 import { AiTrustFolderControl } from "@/features/ai-task/ui/AiTrustFolderControl"
+import { renderAiAgentIcon } from "@/features/ai-task/ui/agentIcons"
 import {
   approveFolderOnThisDevice,
   folderKey,
@@ -140,6 +141,22 @@ const AI_PREVIEW_PROMPT_HEAD_LIMIT = 40
 function quotePreviewPrompt(value: string): string {
   const escaped = value.replace(/[\\"$`]/g, '\\$&')
   return `"${escaped}"`
+}
+
+/**
+ * Format the final prompt token for a POSIX shell command preview.
+ * When the agent attaches the prompt to a flag (`-i=<value>`), keep the flag
+ * prefix unquoted and quote only the value (`-i="..."`); otherwise quote the
+ * entire bare prompt token.
+ */
+function formatPreviewPromptToken(token: string, rawPrompt: string): string {
+  if (token !== rawPrompt) {
+    const flagMatch = /^(-[A-Za-z0-9-]+=)([\s\S]*)$/u.exec(token)
+    if (flagMatch) {
+      return `${flagMatch[1]}${quotePreviewPrompt(flagMatch[2])}`
+    }
+  }
+  return quotePreviewPrompt(token)
 }
 
 /** Live view of the AI-mode controls; null when the feature is unavailable */
@@ -1045,11 +1062,9 @@ export default class TaskCreationController {
       return body
     }
 
-    // Main-agent card grid (Claude Code / Codex). The label leads with the
-    // reference's 👑 emoji; the text after an emoji stays lowercase per the
-    // obsidianmd sentence-case rule (the emoji counts as the sentence start).
+    // Main-agent card grid with official brand SVG logos.
     const agentField = buildField(
-      this.host.tv("addTask.aiAgentLabel", "👑 main agent"),
+      this.host.tv("addTask.aiAgentLabel", "Main agent"),
     )
     const agentGrid = doc.win.createDiv()
     agentGrid.className = "ai-task-agent-grid"
@@ -1062,7 +1077,8 @@ export default class TaskCreationController {
       card.dataset.aiHost = agent.id
       const icon = doc.win.createSpan()
       icon.className = "ai-task-agent-icon"
-      icon.textContent = agent.icon
+      icon.setAttribute("aria-hidden", "true")
+      renderAiAgentIcon(icon, agent.id, 20)
       const name = doc.win.createSpan()
       name.className = "ai-task-agent-name"
       name.textContent = this.host.tv(agent.label.key, agent.label.fallback)
@@ -1509,7 +1525,7 @@ export default class TaskCreationController {
         text = [
           command,
           ...previewArgs.slice(0, -1),
-          quotePreviewPrompt(previewArgs[previewArgs.length - 1]),
+          formatPreviewPromptToken(previewArgs[previewArgs.length - 1], head),
         ].join(" ")
       }
       previewCode.textContent = text

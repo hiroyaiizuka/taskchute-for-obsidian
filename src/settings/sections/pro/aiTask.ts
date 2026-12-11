@@ -17,6 +17,7 @@ import {
   createAgentCliDetector,
   type AgentCliDetector,
 } from "@/features/ai-task/services/detectAgentCli"
+import { renderAiAgentIcon } from "@/features/ai-task/ui/agentIcons"
 import {
   isSkipPermissionsAllowedOnThisDevice,
   setSkipPermissionsAllowedOnThisDevice,
@@ -94,6 +95,9 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
   const drawerOverrides = new Map<AiTaskHost, boolean>()
   const detectionState = new Map<AiTaskHost, DetectionState>()
   const detectionInFlight = new Map<AiTaskHost, number>()
+  let activeBadgeElements: Map<AiTaskHost, HTMLElement> | null = null
+  let activeRenderId = 0
+  let suppressQuietRefresh = false
   let detectionGeneration = 0
   let detector: AgentCliDetector | null = null
 
@@ -134,7 +138,9 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
       "Only enabled agents appear in the task modal, goal menus, and AI choices. Set a CLI path only when auto-detection fails.",
     ),
     render: (setting: Setting) => {
-      let disposed = false
+      const renderId = (activeRenderId += 1)
+      const shouldQuietRefresh = !suppressQuietRefresh
+      suppressQuietRefresh = false
       // Mount inside setting.controlEl (never directly onto SettingGroup),
       // turning the setting row into a full-width vertical block.
       setting.settingEl.addClass("taskchute-ai-agents-setting")
@@ -148,28 +154,45 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
       })
 
       const badgeElements = new Map<AiTaskHost, HTMLElement>()
+      activeBadgeElements = badgeElements
       const enabledHosts = getEnabledAiHosts(ctx.plugin.settings)
       const enabledSet = new Set<AiTaskHost>(enabledHosts)
       const activeDetector = getDetector(ctx)
 
       const runDetection = (
         host: AiTaskHost,
-        forceRefresh = false,
+        options: { forceRefresh?: boolean; showChecking?: boolean } = {},
       ): void => {
+        const forceRefresh = options.forceRefresh ?? false
+        const showChecking = options.showChecking ?? true
         const token = (detectionGeneration += 1)
         detectionInFlight.set(host, token)
-        detectionState.set(host, "checking")
-        const currentBadge = badgeElements.get(host)
-        if (currentBadge) applyBadgeState(currentBadge, "checking")
+        if (showChecking) {
+          detectionState.set(host, "checking")
+          const currentBadge = activeBadgeElements?.get(host)
+          if (currentBadge) applyBadgeState(currentBadge, "checking")
+        }
 
-        void activeDetector.detect(host, { forceRefresh }).then((found) => {
-          if (detectionInFlight.get(host) !== token) return
-          const nextState: DetectionState = found ? "detected" : "missing"
-          detectionState.set(host, nextState)
-          if (disposed) return
-          const badge = badgeElements.get(host)
-          if (badge) applyBadgeState(badge, nextState)
-        })
+        void activeDetector
+          .detect(host, { forceRefresh })
+          .then((found) => {
+            if (detectionInFlight.get(host) !== token) return
+            detectionInFlight.delete(host)
+            const nextState: DetectionState = found ? "detected" : "missing"
+            detectionState.set(host, nextState)
+            const badge = activeBadgeElements?.get(host)
+            if (badge) applyBadgeState(badge, nextState)
+          })
+          .catch(() => {
+            if (detectionInFlight.get(host) !== token) return
+            detectionInFlight.delete(host)
+            const current = detectionState.get(host)
+            if (current === undefined || current === "checking") {
+              detectionState.set(host, "missing")
+              const badge = activeBadgeElements?.get(host)
+              if (badge) applyBadgeState(badge, "missing")
+            }
+          })
       }
 
       for (const agent of listAiAgents()) {
@@ -179,16 +202,21 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
         const name = agentDisplayName(agent)
 
         const rowEl = listEl.createDiv({
-          cls: "taskchute-ai-agent-row",
-          attr: { "data-ai-host": agent.id },
+          cls: isEnabled
+            ? "taskchute-ai-agent-row"
+            : "taskchute-ai-agent-row is-disabled",
+          attr: {
+            "data-ai-host": agent.id,
+            "data-ai-enabled": isEnabled ? "true" : "false",
+          },
         })
         const mainEl = rowEl.createDiv({ cls: "taskchute-ai-agent-row__main" })
 
-        mainEl.createSpan({
+        const iconEl = mainEl.createSpan({
           cls: "taskchute-ai-agent-row__icon",
-          text: agent.icon,
           attr: { "aria-hidden": "true" },
         })
+        renderAiAgentIcon(iconEl, agent.id, 22)
 
         const textEl = mainEl.createDiv({ cls: "taskchute-ai-agent-row__text" })
         const titleEl = textEl.createDiv({ cls: "taskchute-ai-agent-row__title" })
@@ -276,8 +304,11 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
           if (pathInput.value !== committed) {
             pathInput.value = committed
           }
-          runDetection(agent.id, true)
-          if (rejected) ctx.update()
+          runDetection(agent.id, { forceRefresh: true, showChecking: true })
+          if (rejected) {
+            suppressQuietRefresh = true
+            ctx.update()
+          }
         }
 
         pathInput.addEventListener("blur", () => {
@@ -314,7 +345,8 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
             )
             committed = saved
             pathInput.value = committed
-            runDetection(agent.id, true)
+            runDetection(agent.id, { forceRefresh: true, showChecking: true })
+            suppressQuietRefresh = true
             ctx.update()
           })()
         })
@@ -344,21 +376,26 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
             }
             warningEl.textContent = ""
             ctx.plugin.settings.aiTaskEnabledHosts = result.enabledHosts
-            if (result.defaultChanged) {
-              ctx.plugin.settings.aiTaskDefaultHost = result.defaultHost
-            }
+            ctx.plugin.settings.aiTaskDefaultHost = result.defaultHost
             await ctx.plugin.saveSettings()
+            suppressQuietRefresh = true
             ctx.update()
           })()
         })
 
-        if (cachedDetection === undefined) {
-          runDetection(agent.id, false)
+        if (cachedDetection === undefined || cachedDetection === "checking") {
+          if (!detectionInFlight.has(agent.id)) {
+            runDetection(agent.id, { forceRefresh: false, showChecking: true })
+          }
+        } else if (shouldQuietRefresh && !detectionInFlight.has(agent.id)) {
+          runDetection(agent.id, { forceRefresh: true, showChecking: false })
         }
       }
 
       return () => {
-        disposed = true
+        if (activeRenderId === renderId) {
+          activeBadgeElements = null
+        }
       }
     },
   })

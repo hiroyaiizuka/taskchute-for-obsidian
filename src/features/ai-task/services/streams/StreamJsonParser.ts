@@ -679,13 +679,22 @@ export function createAntigravityStreamParser(): AiStreamLineParser {
         if (isRecord(step) && asString(step['step_type']) === 'agent_response') {
           const stepIndex = asFiniteNumber(step['step_index']) ?? -1
           const state = asString(step['state'])
-          const delta = asString(step['text_delta']) ?? ''
+          const rawDelta = asString(step['text_delta'])
           const events: AiStreamEvent[] = []
           if (activeStepIndex !== null && activeStepIndex !== stepIndex) {
             events.push(...flushBuffered())
           }
           activeStepIndex = stepIndex
-          appendDelta(delta)
+          if (rawDelta !== undefined) {
+            appendDelta(rawDelta)
+          } else if (
+            buffer.length === 0 &&
+            truncatedChars === 0 &&
+            state !== 'ACTIVE'
+          ) {
+            const fallback = asString(step['content']) ?? asString(step['text'])
+            if (fallback !== undefined) appendDelta(fallback)
+          }
           if (state !== undefined && state !== 'ACTIVE') {
             events.push(...flushBuffered())
           }
@@ -715,9 +724,14 @@ export function parseAntigravityLine(line: string): AiStreamEvent[] {
   if (payload['event'] === 'step_update') {
     const step = payload['step_update']
     if (isRecord(step) && asString(step['step_type']) === 'agent_response') {
-      const delta = asString(step['text_delta'])
-      if (delta === undefined) return []
-      const stripped = stripSingleTrailingNewline(delta)
+      const state = asString(step['state'])
+      const text =
+        asString(step['text_delta']) ??
+        (state !== 'ACTIVE'
+          ? (asString(step['content']) ?? asString(step['text']))
+          : undefined)
+      if (text === undefined) return []
+      const stripped = stripSingleTrailingNewline(text)
       if (stripped.trim().length === 0) return []
       return [{ kind: 'assistant-text', text: capTextTail(stripped) }]
     }

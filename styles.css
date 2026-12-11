@@ -1293,9 +1293,19 @@ body.is-phone {
   color: var(--text-normal);
 }
 
+.taskchute-ai-agent-svg {
+  display: block;
+  flex: none;
+}
+
 .ai-task-agent-icon {
-  font-size: 18px;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  color: var(--text-normal);
 }
 
 .ai-task-agent-name {
@@ -7731,8 +7741,16 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .ai-session-history__meta {
   display: flex;
+  align-items: center;
   gap: 8px;
   color: var(--text-faint);
+}
+
+.ai-session-history__agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
 }
 
 .ai-session-history__message {
@@ -7760,6 +7778,16 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
   border-left-color: var(--interactive-accent);
+}
+
+.ai-run-pane__run-agent-icon,
+.ai-run-pane__tab-agent-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
 }
 
 .ai-run-pane__run-name {
@@ -8848,10 +8876,21 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .taskchute-ai-agent-row__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 24px;
-  text-align: center;
-  font-size: 18px;
+  height: 24px;
   flex: none;
+  color: var(--text-normal);
+}
+
+.taskchute-ai-agent-row.is-disabled .taskchute-ai-agent-row__icon {
+  opacity: 0.45;
+}
+
+.taskchute-ai-agent-row.is-disabled .taskchute-ai-agent-row__name {
+  color: var(--text-muted);
 }
 
 .taskchute-ai-agent-row__text {

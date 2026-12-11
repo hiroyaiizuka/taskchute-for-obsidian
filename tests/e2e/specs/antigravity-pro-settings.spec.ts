@@ -161,11 +161,11 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   const agentsList = settingsPage.locator(".taskchute-ai-agents")
   await expect(agentsList).toBeVisible()
 
-  // All 4 agents are listed with expected auto-detection badges.
+  // All 4 agents are listed with official SVG brand logos and expected auto-detection badges.
   for (const host of ["claude", "codex", "cursor", "antigravity"]) {
-    await expect(
-      agentsList.locator(`.taskchute-ai-agent-row[data-ai-host="${host}"]`),
-    ).toBeVisible()
+    const row = agentsList.locator(`.taskchute-ai-agent-row[data-ai-host="${host}"]`)
+    await expect(row).toBeVisible()
+    await expect(row.locator(`.taskchute-ai-agent-row__icon svg[data-ai-icon="${host}"]`)).toBeVisible()
   }
   await expect(
     agentsList.locator('.taskchute-ai-agent-row[data-ai-host="claude"] .taskchute-ai-agent-row__badge'),
@@ -265,10 +265,15 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   await modal.locator("input").first().fill("Gemini 競合リサーチ")
   await modal.locator('.task-type-option[data-task-type="ai"]').click()
 
-  // Only enabled agents (claude, codex, antigravity) are listed; disabled cursor is hidden.
+  // Only enabled agents (claude, codex, antigravity) are listed with official SVG logos; disabled cursor is hidden.
   const cards = modal.locator(".ai-task-agent-card")
   await expect(cards).toHaveCount(3)
   await expect(modal.locator('.ai-task-agent-card[data-ai-host="cursor"]')).toHaveCount(0)
+  for (const host of ["claude", "codex", "antigravity"]) {
+    await expect(
+      modal.locator(`.ai-task-agent-card[data-ai-host="${host}"] .ai-task-agent-icon svg[data-ai-icon="${host}"]`),
+    ).toBeVisible()
+  }
   // Default AI (antigravity) is selected automatically.
   await expect(modal.locator('.ai-task-agent-card[data-ai-host="antigravity"]')).toHaveClass(
     /is-selected/,
@@ -276,7 +281,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
 
   await modal.locator(".ai-task-prompt-input").fill("競合リサーチを要約して")
   await expect(modal.locator(".ai-task-command-preview code")).toHaveText(
-    'agy --mode auto -i "競合リサーチを要約して"',
+    'agy --mode auto -i="競合リサーチを要約して"',
   )
 
   if (screenshotDir) {
@@ -302,7 +307,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   expect(await aiRuns(page)).toEqual([expect.objectContaining({ taskPath })])
 
   const argv = fs.readFileSync(argvFile, "utf8").trimEnd().split("\n")
-  expect(argv[0]).toBe("-p")
-  expect(argv[1]).toContain("競合リサーチを要約して")
-  expect(argv.slice(2, 6)).toEqual(["--output-format", "stream-json", "--mode", "auto"])
+  expect(argv[0].startsWith("-p=")).toBe(true)
+  expect(argv[0]).toContain("競合リサーチを要約して")
+  expect(argv.slice(1, 5)).toEqual(["--output-format", "stream-json", "--mode", "auto"])
 })

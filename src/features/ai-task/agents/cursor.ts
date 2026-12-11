@@ -58,7 +58,6 @@ export function newestCursorVersionsFirst(names: readonly string[]): string[] {
 export const cursorAgent: AiAgentDefinition = {
   id: 'cursor',
   label: { key: 'addTask.aiAgentCursor', fallback: 'Cursor' },
-  icon: '🖱️',
   command: 'cursor-agent',
   defaultModelDecidedBy: {
     key: 'addTask.aiModelDefaultByCursor',

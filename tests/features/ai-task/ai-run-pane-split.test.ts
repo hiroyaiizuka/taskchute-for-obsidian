@@ -1940,7 +1940,7 @@ describe('AiRunPaneController split panels', () => {
         expect(options.message.split('\n')).toEqual([
           "This closes all 3 of this row's tabs.",
           '• AI Weekly Journal (running)',
-          '• 👑 weekly-journal (running)',
+          '• weekly-journal (running)',
           '• Terminal (running)',
         ])
         expect(options.description).toBe(
@@ -2181,7 +2181,7 @@ describe('AiRunPaneController split panels', () => {
           message: string
           description?: string
         }
-        expect(options.title).toBe('Close "👑 weekly-journal"?')
+        expect(options.title).toBe('Close "weekly-journal"?')
         expect(options.message.split('\n')[0]).toBe("This closes all 2 of this row's tabs.")
         expect(options.description).toBe('Anything running is stopped.')
         expect(manager.stopRun.mock.calls.map(([runId]) => runId as string).sort()).toEqual([

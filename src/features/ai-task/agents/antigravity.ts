@@ -1,10 +1,10 @@
 /**
  * AI Task - Antigravity CLI (`agy`)
  *
- * Verified on agy v1.5.28:
- * - Interactive launch with initial prompt: `agy [...extraArgs] -i PROMPT`
+ * Verified on agy v1.5.29:
+ * - Interactive launch with initial prompt: `agy [...extraArgs] -i=PROMPT`
  *   (empty prompt: plain `agy [...extraArgs]`).
- * - Headless stream execution: `agy -p PROMPT --output-format stream-json`
+ * - Headless stream execution: `agy -p=PROMPT --output-format stream-json`
  *   (see AntigravityDispatcher).
  * - Execution modes: manual = `[]`, auto (default) = `['--mode', 'auto']`,
  *   skip-permissions = `['--dangerously-skip-permissions']`.
@@ -113,10 +113,9 @@ export function parseAntigravityModels(output: string): AiListedModel[] {
 export const antigravityAgent: AiAgentDefinition = {
   id: 'antigravity',
   label: { key: 'addTask.aiAgentAntigravity', fallback: 'Antigravity' },
-  icon: '🪐',
   command: 'agy',
   posixCandidateDirs: (home) => [`${home}/.gemini/bin`],
-  interactivePromptArgs: (prompt) => ['-i', prompt],
+  interactivePromptArgs: (prompt) => [`-i=${prompt}`],
   settingsNote: {
     key: 'settings.aiTask.antigravityNote',
     fallback: 'use multiple models',

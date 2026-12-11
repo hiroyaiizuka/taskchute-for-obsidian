@@ -666,7 +666,7 @@ export const en = {
       typeLabel: 'Task type',
       typeHuman: 'Human task',
       typeAi: 'AI task',
-      aiAgentLabel: '👑 Main agent',
+      aiAgentLabel: 'Main agent',
       aiAgentClaude: CLAUDE_CODE_NAME,
       aiAgentCodex: 'Codex',
       aiAgentCursor: 'Cursor',

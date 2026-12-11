@@ -22,6 +22,23 @@ import { forEachJsonLine, joinMessages } from './sessionText'
 
 const SUMMARY_TABLE = 'conversation_summaries'
 const SUMMARY_KEY = 'conversation_id'
+const USER_REQUEST_PATTERN = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/gu
+
+interface SummaryTables {
+  workspaces: Map<string, string>
+  titles: Map<string, string>
+  previews: Map<string, string>
+  modifiedTimes: Map<string, string>
+}
+
+interface SummaryTableCacheEntry {
+  dbPath: string
+  size: number
+  mtimeMs: number
+  promise: Promise<SummaryTables>
+}
+
+const summaryTableCache = new WeakMap<SessionFileSystem, SummaryTableCacheEntry>()
 
 function folderName(cwd: string): string {
   return cwd.replace(/[\\/]+$/u, '').split(/[\\/]/u).pop() || cwd
@@ -78,10 +95,21 @@ function userText(line: JsonRecord): string | undefined {
   if (typeof source === 'string' && source.startsWith('SYSTEM')) return undefined
   const raw = line['content']
   if (typeof raw !== 'string') return undefined
-  const requestMatch = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/u.exec(raw)
-  const extracted = (requestMatch ? requestMatch[1] : raw).trim()
-  if (extracted.length === 0 || extracted.startsWith('<')) return undefined
-  return extracted
+
+  let sawTag = false
+  for (const match of raw.matchAll(USER_REQUEST_PATTERN)) {
+    sawTag = true
+    const candidate = match[1].trim()
+    if (candidate.length === 0 || candidate.startsWith('Reason Network:')) continue
+    return candidate
+  }
+  if (sawTag) return undefined
+
+  const trimmed = raw.trim()
+  if (trimmed.length === 0 || trimmed.startsWith('<') || trimmed.startsWith('Reason Network:')) {
+    return undefined
+  }
+  return trimmed
 }
 
 /** Extract assistant reply text from a transcript line. */
@@ -100,26 +128,81 @@ function assistantText(line: JsonRecord): string | undefined {
   return trimmed.length > 0 ? trimmed : undefined
 }
 
-async function readSummaryColumn(
+function decodeSqliteValue(value: string | Uint8Array): string {
+  return typeof value === 'string' ? value : new TextDecoder('utf-8').decode(value)
+}
+
+async function readSummaryTableColumn(
   fs: SessionFileSystem,
   dbPath: string,
   column: string,
-  id: string,
-): Promise<string | undefined> {
-  if (!fs.readSqliteTable) return undefined
+): Promise<Map<string, string>> {
+  const result = new Map<string, string>()
+  if (!fs.readSqliteTable) return result
   try {
-    const rows = await fs.readSqliteTable(
-      dbPath,
-      { name: SUMMARY_TABLE, key: SUMMARY_KEY, value: column },
-      [id],
-    )
-    const value = rows?.get(id)
-    if (typeof value === 'string') return value
-    if (value instanceof Uint8Array) return new TextDecoder('utf-8').decode(value)
-    return undefined
+    const rows = await fs.readSqliteTable(dbPath, {
+      name: SUMMARY_TABLE,
+      key: SUMMARY_KEY,
+      value: column,
+    })
+    if (!rows) return result
+    for (const [key, value] of rows.entries()) {
+      result.set(key, decodeSqliteValue(value))
+    }
+    return result
   } catch {
-    return undefined
+    return result
   }
+}
+
+async function loadAllSummaryTables(
+  fs: SessionFileSystem,
+  dbPath: string,
+): Promise<SummaryTables> {
+  const [workspaces, titles, previews, modifiedTimes] = await Promise.all([
+    readSummaryTableColumn(fs, dbPath, 'workspace_uris'),
+    readSummaryTableColumn(fs, dbPath, 'title'),
+    readSummaryTableColumn(fs, dbPath, 'preview'),
+    readSummaryTableColumn(fs, dbPath, 'last_modified_time'),
+  ])
+  return { workspaces, titles, previews, modifiedTimes }
+}
+
+async function getSummaryTables(
+  fs: SessionFileSystem,
+  dbPath: string,
+): Promise<SummaryTables> {
+  if (!fs.readSqliteTable) {
+    return {
+      workspaces: new Map(),
+      titles: new Map(),
+      previews: new Map(),
+      modifiedTimes: new Map(),
+    }
+  }
+  const stat = await fs.stat(dbPath).catch(() => null)
+  if (stat && !stat.isDirectory) {
+    const cached = summaryTableCache.get(fs)
+    if (
+      cached &&
+      cached.dbPath === dbPath &&
+      cached.size === stat.size &&
+      cached.mtimeMs === stat.mtimeMs
+    ) {
+      return cached.promise
+    }
+    const promise = loadAllSummaryTables(fs, dbPath)
+    summaryTableCache.set(fs, {
+      dbPath,
+      size: stat.size,
+      mtimeMs: stat.mtimeMs,
+      promise,
+    })
+    return promise
+  }
+  // When stat(dbPath) returns null (e.g. test mocks that only stub
+  // readSqliteTable), still read the DB without skipping.
+  return loadAllSummaryTables(fs, dbPath)
 }
 
 function parseModifiedTime(raw: string | undefined, fallbackMs: number): number {
@@ -136,21 +219,26 @@ export const antigravitySessions: AgentSessionSource = {
     const files: AgentSessionFile[] = []
     for (const entry of await fs.listEntries(brainRoot)) {
       if (!entry.isDirectory || !isAgentSessionId(entry.name)) continue
-      const path = joinSessionPath(
-        brainRoot,
-        entry.name,
-        '.system_generated',
-        'logs',
-        'transcript.jsonl',
-      )
-      const stat = await fs.stat(path)
-      if (!stat || stat.isDirectory) continue
+      const logsDir = joinSessionPath(brainRoot, entry.name, '.system_generated', 'logs')
+      const compactPath = joinSessionPath(logsDir, 'transcript.jsonl')
+      const compactStat = await fs.stat(compactPath)
+      let chosenPath = compactPath
+      let chosenStat = compactStat && !compactStat.isDirectory ? compactStat : null
+      if (!chosenStat) {
+        const fullPath = joinSessionPath(logsDir, 'transcript_full.jsonl')
+        const fullStat = await fs.stat(fullPath)
+        if (fullStat && !fullStat.isDirectory) {
+          chosenPath = fullPath
+          chosenStat = fullStat
+        }
+      }
+      if (!chosenStat) continue
       files.push({
         host: 'antigravity',
         id: entry.name,
-        path,
-        size: stat.size,
-        mtimeMs: stat.mtimeMs,
+        path: chosenPath,
+        size: chosenStat.size,
+        mtimeMs: chosenStat.mtimeMs,
       })
     }
     return files
@@ -165,15 +253,14 @@ export const antigravitySessions: AgentSessionSource = {
       'antigravity-cli',
       'conversation_summaries.db',
     )
-    const rawWorkspaces = await readSummaryColumn(fs, dbPath, 'workspace_uris', file.id)
+    const tables = await getSummaryTables(fs, dbPath)
+    const rawWorkspaces = tables.workspaces.get(file.id)
     const cwd = parseAntigravityWorkspaceUri(rawWorkspaces)
     if (!cwd) return null
 
-    const [dbTitle, dbPreview, dbModified] = await Promise.all([
-      readSummaryColumn(fs, dbPath, 'title', file.id),
-      readSummaryColumn(fs, dbPath, 'preview', file.id),
-      readSummaryColumn(fs, dbPath, 'last_modified_time', file.id),
-    ])
+    const dbTitle = tables.titles.get(file.id)
+    const dbPreview = tables.previews.get(file.id)
+    const dbModified = tables.modifiedTimes.get(file.id)
 
     let firstText: string | undefined
     let lastText: string | undefined
@@ -207,12 +294,23 @@ export const antigravitySessions: AgentSessionSource = {
   },
 
   async conversationText(fs, file): Promise<string | null> {
+    let targetPath = file.path
+    let targetSize = file.size
+    if (/[\\/]transcript\.jsonl$/u.test(file.path)) {
+      const fullPath = file.path.replace(/transcript\.jsonl$/u, 'transcript_full.jsonl')
+      const fullStat = await fs.stat(fullPath).catch(() => null)
+      if (fullStat && !fullStat.isDirectory) {
+        targetPath = fullPath
+        targetSize = fullStat.size
+      }
+    }
+
     const messages: string[] = []
     try {
       await forEachJsonLine(
         fs,
-        file.path,
-        file.size,
+        targetPath,
+        targetSize,
         (raw) =>
           raw.includes('"USER_INPUT"') ||
           raw.includes('"PLANNER_RESPONSE"') ||
@@ -230,5 +328,5 @@ export const antigravitySessions: AgentSessionSource = {
     return joinMessages(messages)
   },
 
-  resumeArgs: (id) => ['--resume', checkedSessionId(id)],
+  resumeArgs: (id) => [`--resume=${checkedSessionId(id)}`],
 }

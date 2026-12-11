@@ -659,7 +659,7 @@ export const ja = {
       typeLabel: "タスク種別",
       typeHuman: "人間タスク",
       typeAi: "AIタスク",
-      aiAgentLabel: "👑 メインエージェント",
+      aiAgentLabel: "メインエージェント",
       aiAgentClaude: CLAUDE_CODE_NAME,
       aiAgentCodex: "Codex",
       aiAgentCursor: "Cursor",

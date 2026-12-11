@@ -23,7 +23,7 @@ describe('AntigravityDispatcher', () => {
   })
 
   describe('argv construction (spawn spy)', () => {
-    test('passes prompt directly as the value of -p before --output-format stream-json', () => {
+    test('attaches prompt via -p= before --output-format stream-json so flag-like prompts cannot be misinterpreted', () => {
       const gateway = createSpyGateway()
       const dispatcher = new AntigravityDispatcher(gateway, createRecordingGraceTimer())
 
@@ -40,8 +40,7 @@ describe('AntigravityDispatcher', () => {
       const request = gateway.spawnMock.mock.calls[0][0]
       expect(request.command).toBe('/fake/bin/agy')
       expect(request.args).toEqual([
-        '-p',
-        '- bullet prompt starting with dash',
+        '-p=- bullet prompt starting with dash',
         '--output-format',
         'stream-json',
         '--mode',
@@ -53,7 +52,29 @@ describe('AntigravityDispatcher', () => {
       expect(request.cwd).toBe('/some/project')
     })
 
-    test('includes --resume for follow-ups and ignores empty resumeSessionId', () => {
+    test.each([
+      '-h',
+      '--help',
+      '--dangerously-skip-permissions',
+      '- bullet',
+      'a=b',
+    ])('safely binds prompt %j with -p=<prompt>', (prompt) => {
+      const gateway = createSpyGateway()
+      const dispatcher = new AntigravityDispatcher(gateway, createRecordingGraceTimer())
+
+      dispatcher.start(
+        { binaryPath: 'agy', prompt },
+        { onEvent: () => undefined, onExit: () => undefined },
+      )
+
+      expect(gateway.spawnMock.mock.calls[0][0].args).toEqual([
+        `-p=${prompt}`,
+        '--output-format',
+        'stream-json',
+      ])
+    })
+
+    test('includes --resume=<id> for follow-ups and ignores empty resumeSessionId', () => {
       const gateway = createSpyGateway()
       const dispatcher = new AntigravityDispatcher(gateway, createRecordingGraceTimer())
       const callbacks = { onEvent: () => undefined, onExit: () => undefined }
@@ -68,16 +89,13 @@ describe('AntigravityDispatcher', () => {
       )
 
       expect(gateway.spawnMock.mock.calls[0][0].args).toEqual([
-        '-p',
-        'follow up',
+        '-p=follow up',
         '--output-format',
         'stream-json',
-        '--resume',
-        'conv-123',
+        '--resume=conv-123',
       ])
       expect(gateway.spawnMock.mock.calls[1][0].args).toEqual([
-        '-p',
-        'fresh',
+        '-p=fresh',
         '--output-format',
         'stream-json',
       ])

@@ -123,7 +123,6 @@ export interface AiAgentDefinition {
   /** The `ai_task_host` value in task notes. Never change it once released. */
   id: AiTaskHost
   label: AiAgentLabel<ScopedKey<'taskChuteView'>>
-  icon: string
   /**
    * The CLI's command name: looked up on PATH (`command -v`, `where.exe`) and
    * run by name in the terminal. A fixed value, never taken from a task.

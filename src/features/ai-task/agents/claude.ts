@@ -14,9 +14,7 @@ const EFFORT_PREFIX = '--effort='
 
 export const claudeAgent: AiAgentDefinition = {
   id: 'claude',
-  // Reference parity: main-agents.ts gives Claude Code the 👑 icon.
   label: { key: 'addTask.aiAgentClaude', fallback: 'Claude Code' },
-  icon: '👑',
   command: 'claude',
   defaultModelDecidedBy: {
     key: 'addTask.aiModelDefaultByClaude',

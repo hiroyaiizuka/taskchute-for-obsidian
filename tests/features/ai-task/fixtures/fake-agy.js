@@ -1,11 +1,31 @@
 #!/usr/bin/env node
 'use strict'
 
-// Minimal stand-in for `agy -p PROMPT --output-format stream-json`.
-// Emits v1.5.28-shaped NDJSON envelopes (`event`: init / step_update / result),
+// Minimal stand-in for `agy -p=PROMPT --output-format stream-json`.
+// Emits v1.5.29-shaped NDJSON envelopes (`event`: init / step_update / result),
 // including multi-chunk token deltas within one `agent_response` step.
 
 const argv = process.argv.slice(2)
+
+function readFlagValue(args, flagName) {
+  const prefix = `${flagName}=`
+  for (let i = 0; i < args.length; i += 1) {
+    const token = args[i]
+    if (token.startsWith(prefix)) {
+      return token.slice(prefix.length)
+    }
+    if (token === flagName && i + 1 < args.length) {
+      return args[i + 1]
+    }
+  }
+  return undefined
+}
+
+const promptValue = readFlagValue(argv, '-p')
+if (promptValue === undefined) {
+  console.error('Error: missing -p prompt')
+  process.exit(2)
+}
 
 if (argv.includes('--fail-run')) {
   console.log(
@@ -55,11 +75,7 @@ if (argv.includes('--partial-exit')) {
   process.exit(0)
 }
 
-const resumeIndex = argv.indexOf('--resume')
-const resumeId =
-  resumeIndex >= 0 && resumeIndex + 1 < argv.length
-    ? argv[resumeIndex + 1]
-    : undefined
+const resumeId = readFlagValue(argv, '--resume')
 const sessionId = resumeId ?? 'fake-agy-session'
 
 const responseChunks = resumeId

@@ -451,6 +451,14 @@ describe('TaskChute AI task settings section', () => {
         'cursor',
         'antigravity',
       ])
+      // Each row renders its official brand SVG logo (no emoji text).
+      for (const host of ['claude', 'codex', 'cursor', 'antigravity']) {
+        const iconContainer = root.querySelector(
+          `.taskchute-ai-agent-row[data-ai-host="${host}"] .taskchute-ai-agent-row__icon`,
+        )
+        expect(iconContainer?.textContent).toBe('')
+        expect(iconContainer?.querySelector(`svg[data-ai-icon="${host}"]`)).not.toBeNull()
+      }
       expect(
         root.querySelector('.taskchute-ai-agent-row[data-ai-host="claude"] .taskchute-ai-agent-row__badge')
           ?.textContent,
@@ -528,6 +536,104 @@ describe('TaskChute AI task settings section', () => {
       // A subsequent re-render clears the warning instead of carrying it across updates.
       const rerendered = renderAgentsRow(tab)
       expect(rerendered.querySelector('.taskchute-ai-agents__warning')?.textContent).toBe('')
+      // Disabled rows carry .is-disabled and data-ai-enabled="false".
+      const claudeRow = rerendered.querySelector<HTMLElement>(
+        '.taskchute-ai-agent-row[data-ai-host="claude"]',
+      )
+      const agyRow = rerendered.querySelector<HTMLElement>(
+        '.taskchute-ai-agent-row[data-ai-host="antigravity"]',
+      )
+      expect(claudeRow?.classList.contains('is-disabled')).toBe(true)
+      expect(claudeRow?.dataset.aiEnabled).toBe('false')
+      expect(agyRow?.classList.contains('is-disabled')).toBe(false)
+      expect(agyRow?.dataset.aiEnabled).toBe('true')
+    })
+
+    test('updates the latest rendered badges when a re-render occurs while CLI detection is in flight', async () => {
+      const resolvers = new Map<string, (found: boolean) => void>()
+      detectCliMock.mockImplementation(
+        (host) =>
+          new Promise<boolean>((resolve) => {
+            resolvers.set(host, resolve)
+          }),
+      )
+      const { tab } = createTab()
+
+      // First render kicks off async detection; second render replaces the DOM
+      // while detection promises are still unresolved.
+      renderAgentsRow(tab)
+      const secondRoot = renderAgentsRow(tab)
+
+      expect(
+        secondRoot.querySelector(
+          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
+        )?.textContent,
+      ).toContain('Checking')
+
+      resolvers.get('claude')?.(true)
+      resolvers.get('codex')?.(true)
+      resolvers.get('cursor')?.(false)
+      resolvers.get('antigravity')?.(true)
+      await flushMicrotasks()
+
+      expect(
+        secondRoot.querySelector(
+          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
+        )?.textContent,
+      ).toContain('Detected')
+      expect(
+        secondRoot.querySelector(
+          '.taskchute-ai-agent-row[data-ai-host="cursor"] .taskchute-ai-agent-row__badge',
+        )?.textContent,
+      ).toContain('Not detected')
+    })
+
+    test('quietly refreshes detection on settings revisit without flickering back to Checking', async () => {
+      let agyInstalled = false
+      detectCliMock.mockImplementation(async (host) =>
+        host === 'antigravity' ? agyInstalled : true,
+      )
+      const { tab } = createTab()
+
+      const firstRoot = renderAgentsRow(tab)
+      await flushMicrotasks()
+      expect(
+        firstRoot.querySelector(
+          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
+        )?.textContent,
+      ).toContain('Not detected')
+
+      // User installs agy and re-opens the settings tab.
+      agyInstalled = true
+      const revisitRoot = renderAgentsRow(tab)
+      // Immediately keeps cached badge (no flicker to "Checking…").
+      expect(
+        revisitRoot.querySelector(
+          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
+        )?.textContent,
+      ).toContain('Not detected')
+
+      await flushMicrotasks()
+      expect(
+        revisitRoot.querySelector(
+          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
+        )?.textContent,
+      ).toContain('Detected')
+    })
+
+    test('always persists normalized aiTaskDefaultHost when toggling an enabled agent', async () => {
+      const { tab, plugin } = createTab()
+      plugin.settings.aiTaskEnabledHosts = ['claude', 'codex', 'antigravity']
+      // Simulate a stale/unnormalized default value in data.json.
+      plugin.settings.aiTaskDefaultHost = 'cursor'
+
+      const root = renderAgentsRow(tab)
+      root.querySelector<HTMLButtonElement>('button[data-ai-host-toggle="codex"]')?.click()
+      await flushMicrotasks()
+
+      expect(plugin.settings.aiTaskEnabledHosts).toEqual(['claude', 'antigravity'])
+      expect(plugin.settings.aiTaskDefaultHost).toBe('claude')
+      expect(plugin.saveSettings).toHaveBeenCalledTimes(1)
     })
 
     test('trims paths on blur, invalidates locator cache, and triggers re-detection', async () => {

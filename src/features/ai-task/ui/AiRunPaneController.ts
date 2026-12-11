@@ -121,7 +121,7 @@ import type {
   WorkspaceFileDocument,
   WorkspaceFileVersion,
 } from '../services/WorkspaceFileService'
-import type { AiRunRecord, AiRunStatus, AiStreamEvent } from '../types'
+import type { AiRunRecord, AiRunStatus, AiStreamEvent, AiTaskHost } from '../types'
 import type {
   TerminalViewAdapterFactory,
   TerminalViewAdapterLike,
@@ -138,7 +138,7 @@ import {
 import { WorkspaceFileEditorController } from './WorkspaceFileEditorController'
 import { WorkspaceFileTreeController } from './WorkspaceFileTreeController'
 import { AgentSessionHistoryView } from './AgentSessionHistoryView'
-import { getAiAgent } from '../agents'
+import { renderAiAgentIcon } from './agentIcons'
 import type { AgentSessionHistory, AgentSessionListItem } from '../sessions/AgentSessionHistory'
 import type { ScopedTranslator } from '@/i18n'
 import type { ConfirmModalOptions } from '@/ui/modals/ConfirmModal'
@@ -494,6 +494,8 @@ function clamp(value: number, min: number, max: number): number {
 
 export class AiRunPaneController {
   private readonly runViews = new Map<string, RunView>()
+  /** Agent host for resumed history sessions (their record.host is `'shell'`). */
+  private readonly resumedAgentHosts = new Map<string, AiTaskHost>()
   /**
    * Runs whose × was clicked while they were still active (or mid-persist):
    * their view closes on the manager's 'persisted' notification no matter
@@ -1025,7 +1027,6 @@ export class AiRunPaneController {
     const panel = this.getFocusedPanel()
     if (!panel) return
     this.focusPanel(panel)
-    const agent = getAiAgent(item.host)
     const size = this.computeTerminalSize()
     const parentRunId = this.shellParentRunId(panel)
     const preexistingRunIds = new Set(this.runViews.keys())
@@ -1034,12 +1035,18 @@ export class AiRunPaneController {
         host: item.host,
         sessionId: item.id,
         cwd: item.cwd,
-        name: `${agent.icon} ${item.title}`,
+        name: item.title,
         cols: size.cols,
         rows: size.rows,
         ...(parentRunId ? { parentRunId } : {}),
       })
-      if (this.panels.includes(panel)) this.adoptRunIntoPanel(panel, record.id)
+      this.resumedAgentHosts.set(record.id, item.host)
+      const existingView = this.runViews.get(record.id)
+      if (existingView) this.refreshRunRow(existingView, record)
+      if (this.panels.includes(panel)) {
+        this.adoptRunIntoPanel(panel, record.id)
+        this.refreshContentTab(panel)
+      }
     } catch (error) {
       this.closeRunViewsCreatedSince(preexistingRunIds)
       const message = error instanceof Error ? error.message : String(error)
@@ -2099,6 +2106,7 @@ export class AiRunPaneController {
       view.row?.remove()
       view.body.remove()
       this.runViews.delete(runId)
+      this.resumedAgentHosts.delete(runId)
       if (panel?.taskRunId === runId) {
         panel.taskRunId = null
         this.ensurePanelTaskSlot(panel)
@@ -2451,7 +2459,13 @@ export class AiRunPaneController {
     })
   }
 
-  /** Rebuild one sidebar row (status dot, truncated name, × control) */
+  /** Resolve the official brand icon host for a run (or null for plain shells). */
+  private resolveRunIconHost(record: AiRunRecord): AiTaskHost | null {
+    if (record.host !== 'shell') return record.host
+    return this.resumedAgentHosts.get(record.id) ?? null
+  }
+
+  /** Rebuild one sidebar row (status dot, optional agent logo, truncated name, × control) */
   private refreshRunRow(view: RunView, record: AiRunRecord): void {
     const row = view.row
     if (!row) return
@@ -2465,6 +2479,14 @@ export class AiRunPaneController {
       cls: `ai-run-pane__run-dot ai-run-pane__run-dot--${record.status}`,
       attr: { title: statusLabel },
     })
+    const iconHost = this.resolveRunIconHost(record)
+    if (iconHost) {
+      const iconEl = row.createSpan({
+        cls: 'ai-run-pane__run-agent-icon',
+        attr: { 'aria-hidden': 'true' },
+      })
+      renderAiAgentIcon(iconEl, iconHost, 14)
+    }
     const name = runTabLabel(record, this.runTabFallbackLabels())
     row.createSpan({
       cls: 'ai-run-pane__run-name',
@@ -2632,6 +2654,14 @@ export class AiRunPaneController {
         cls: `ai-run-pane__tab-dot ai-run-pane__tab-dot--${record.status}`,
         attr: { title: statusLabel },
       })
+      const iconHost = this.resolveRunIconHost(record)
+      if (iconHost) {
+        const iconEl = tab.createSpan({
+          cls: 'ai-run-pane__tab-agent-icon',
+          attr: { 'aria-hidden': 'true' },
+        })
+        renderAiAgentIcon(iconEl, iconHost, 14)
+      }
       const label = runTabLabel(record, this.runTabFallbackLabels())
       tab.createSpan({
         cls: 'ai-run-pane__tab-label',

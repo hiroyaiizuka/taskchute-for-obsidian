@@ -7,7 +7,7 @@ import type { AiTaskHost } from '../types'
  *
  * Most hosts take `['--', prompt]` so a dash-leading prompt can never be
  * interpreted as a CLI flag. Hosts whose CLI uses a flag for interactive
- * initial prompts (e.g. Antigravity's `-i <prompt>`) declare
+ * initial prompts (e.g. Antigravity's `-i=<prompt>`) declare
  * `interactivePromptArgs` on their definition. Empty prompts intentionally
  * open the host's plain REPL without adding any prompt flag or separator.
  */
