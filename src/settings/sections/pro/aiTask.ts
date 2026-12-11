@@ -95,7 +95,6 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
   const detectionState = new Map<AiTaskHost, DetectionState>()
   const detectionInFlight = new Map<AiTaskHost, number>()
   let detectionGeneration = 0
-  let lastEnabledWarning = ""
   let detector: AgentCliDetector | null = null
 
   const getDetector = (ctx: SectionContext): AgentCliDetector => {
@@ -144,7 +143,7 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
       const listEl = wrapper.createDiv({ cls: "taskchute-ai-agents__list" })
       const warningEl = wrapper.createEl("p", {
         cls: "taskchute-ai-agents__warning",
-        text: lastEnabledWarning,
+        text: "",
         attr: { "aria-live": "polite" },
       })
 
@@ -337,14 +336,13 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
           void (async () => {
             const result = toggleEnabledAiHost(ctx.plugin.settings, agent.id)
             if (!result.ok) {
-              lastEnabledWarning = t(
+              warningEl.textContent = t(
                 "settings.aiTask.minOneAgentWarning",
                 "Keep at least one AI agent enabled.",
               )
-              warningEl.textContent = lastEnabledWarning
               return
             }
-            lastEnabledWarning = ""
+            warningEl.textContent = ""
             ctx.plugin.settings.aiTaskEnabledHosts = result.enabledHosts
             if (result.defaultChanged) {
               ctx.plugin.settings.aiTaskDefaultHost = result.defaultHost

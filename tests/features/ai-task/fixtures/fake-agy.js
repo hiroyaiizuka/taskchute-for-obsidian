@@ -2,7 +2,8 @@
 'use strict'
 
 // Minimal stand-in for `agy -p PROMPT --output-format stream-json`.
-// Emits v1.5.28-shaped NDJSON envelopes (`event`: init / step_update / result).
+// Emits v1.5.28-shaped NDJSON envelopes (`event`: init / step_update / result),
+// including multi-chunk token deltas within one `agent_response` step.
 
 const argv = process.argv.slice(2)
 
@@ -29,12 +30,41 @@ if (argv.includes('--fail-run')) {
   process.exit(1)
 }
 
+if (argv.includes('--partial-exit')) {
+  console.log(
+    JSON.stringify({
+      event: 'init',
+      conversation_id: 'agy-partial-session',
+      init: { model: 'gemini-4-neon', cwd: process.cwd() },
+    }),
+  )
+  for (const delta of ['Partial', ' ', 'sunli', 'ght.']) {
+    console.log(
+      JSON.stringify({
+        event: 'step_update',
+        step_update: {
+          conversation_id: 'agy-partial-session',
+          step_index: 1,
+          state: 'ACTIVE',
+          step_type: 'agent_response',
+          text_delta: delta,
+        },
+      }),
+    )
+  }
+  process.exit(0)
+}
+
 const resumeIndex = argv.indexOf('--resume')
 const resumeId =
   resumeIndex >= 0 && resumeIndex + 1 < argv.length
     ? argv[resumeIndex + 1]
     : undefined
 const sessionId = resumeId ?? 'fake-agy-session'
+
+const responseChunks = resumeId
+  ? ['Follow-up', ' ', 'from fake ', 'agy']
+  : ['Hello', ' ', 'from fake ', 'a', 'gy']
 
 const lines = [
   {
@@ -51,16 +81,16 @@ const lines = [
       step_type: 'user_input',
     },
   },
-  {
+  ...responseChunks.map((delta) => ({
     event: 'step_update',
     step_update: {
       conversation_id: sessionId,
       step_index: 1,
       state: 'ACTIVE',
       step_type: 'agent_response',
-      text_delta: resumeId ? 'Follow-up from fake agy' : 'Hello from fake agy',
+      text_delta: delta,
     },
-  },
+  })),
   {
     event: 'step_update',
     step_update: {

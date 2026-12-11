@@ -524,6 +524,10 @@ describe('TaskChute AI task settings section', () => {
         'at least one',
       )
       expect(plugin.saveSettings).toHaveBeenCalledTimes(1)
+
+      // A subsequent re-render clears the warning instead of carrying it across updates.
+      const rerendered = renderAgentsRow(tab)
+      expect(rerendered.querySelector('.taskchute-ai-agents__warning')?.textContent).toBe('')
     })
 
     test('trims paths on blur, invalidates locator cache, and triggers re-detection', async () => {

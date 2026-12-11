@@ -8,22 +8,21 @@ import {
   enableAiTasks,
   openTaskChute,
   taskRow,
-  writeFakeClaude,
   writeNodeCli,
 } from "../helpers/aiTask"
 
 // LEV-509: Antigravity CLI (agy) as the 4th agent + Pro settings "使う AI"
 // toggles, collapsible path settings, default AI unification, and filtering.
-// Always uses an isolated home directory so the real user HOME / vault are never touched.
-test.use({ isolatedHome: true, language: "ja" })
+// Always uses an isolated home directory and minimal PATH so the real user
+// HOME / vault are never touched and CLI auto-detection is deterministic.
+test.use({ isolatedHome: true, language: "ja", processPath: "/usr/bin:/bin" })
 
 /**
  * Stand-in for `agy`: records argv one per line, emits v1.5.28-shaped
- * stream-json events (`event`: init / step_update / result), and exits 0.
+ * stream-json events with chunked `text_delta` fragments, and exits 0.
  */
-function writeFakeAgy(dir: string): { bin: string; argvFile: string } {
+function writeFakeAgy(dir: string, argvFile: string): string {
   fs.mkdirSync(dir, { recursive: true })
-  const argvFile = path.join(dir, "agy-argv.txt")
   const lines = [
     JSON.stringify({
       event: "init",
@@ -39,16 +38,18 @@ function writeFakeAgy(dir: string): { bin: string; argvFile: string } {
         step_type: "user_input",
       },
     }),
-    JSON.stringify({
-      event: "step_update",
-      step_update: {
-        conversation_id: "e2e-agy-conv",
-        step_index: 1,
-        state: "ACTIVE",
-        step_type: "agent_response",
-        text_delta: "Antigravity summary ready",
-      },
-    }),
+    ...["Antigravity", " ", "summary ", "ready"].map((delta) =>
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          conversation_id: "e2e-agy-conv",
+          step_index: 1,
+          state: "ACTIVE",
+          step_type: "agent_response",
+          text_delta: delta,
+        },
+      }),
+    ),
     JSON.stringify({
       event: "step_update",
       step_update: {
@@ -69,7 +70,7 @@ function writeFakeAgy(dir: string): { bin: string; argvFile: string } {
       },
     }),
   ]
-  const bin = writeNodeCli(
+  return writeNodeCli(
     dir,
     "agy",
     [
@@ -78,48 +79,69 @@ function writeFakeAgy(dir: string): { bin: string; argvFile: string } {
       "setTimeout(() => process.exit(0), 1_000)",
     ].join("\n"),
   )
-  return { bin, argvFile }
 }
 
-test("Pro settings manages enabled AI agents and creates/runs an Antigravity task", async ({ obsidian }, testInfo) => {
+/** Writes a minimal fake CLI executable named `name` into `dir`. */
+function writeFakeSimpleCli(dir: string, name: string): string {
+  const init = `{"type":"system","subtype":"init","session_id":"e2e-${name}","model":"fake"}`
+  const result = `{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"e2e-${name}"}`
+  return writeNodeCli(
+    dir,
+    name,
+    `console.log(${JSON.stringify(init)})\nsetTimeout(() => { console.log(${JSON.stringify(result)}); process.exit(0) }, 1_000)`,
+  )
+}
+
+test("Pro settings manages enabled AI agents and creates/runs an Antigravity task", async ({ obsidian, home }, testInfo) => {
   const { page, vaultDir } = obsidian
-  const fakeClaude = writeFakeClaude(testInfo.outputPath("claude-bin"), "finishes-on-its-own")
-  const fakeCodex = writeFakeClaude(testInfo.outputPath("codex-bin"), "finishes-on-its-own")
-  const agy = writeFakeAgy(testInfo.outputPath("agy-bin"))
+  expect(home).toBeTruthy()
+  const isolatedLocalBin = path.join(home as string, ".local", "bin")
+  const argvFile = testInfo.outputPath("agy-argv.txt")
+
+  // Place claude, codex, and agy under <isolatedHome>/.local/bin so auto-detection
+  // finds them cleanly; leave cursor-agent absent so Cursor reports "未検出".
+  writeFakeSimpleCli(isolatedLocalBin, "claude")
+  writeFakeSimpleCli(isolatedLocalBin, "codex")
+  writeFakeAgy(isolatedLocalBin, argvFile)
+  const manualAgyPath = writeFakeAgy(
+    testInfo.outputPath("manual-agy-bin"),
+    testInfo.outputPath("manual-agy-argv.txt"),
+  )
   const screenshotDir = process.env.LEV509_SCREENSHOT_DIR?.trim() || ""
 
-  await enableAiTasks(page, fakeClaude)
-  await page.evaluate(
-    ([id, codexPath]) => {
-      const plugin = window.app.plugins.plugins[id] as {
-        settings: Record<string, unknown>
-        licenseManager?: {
-          getState: () => unknown
-          isActive: () => boolean
-          syncFromServer: () => Promise<unknown>
-          getStoredCode: () => string | undefined
-          listDevices: () => Promise<unknown>
-          refreshIfNeeded: () => Promise<unknown>
-        }
+  await enableAiTasks(page, "")
+  await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as {
+      settings: Record<string, unknown>
+      licenseManager?: {
+        getState: () => unknown
+        isActive: () => boolean
+        syncFromServer: () => Promise<unknown>
+        getStoredCode: () => string | undefined
+        listDevices: () => Promise<unknown>
+        refreshIfNeeded: () => Promise<unknown>
       }
-      plugin.settings.aiTaskCodexPath = codexPath
-      if (plugin.licenseManager) {
-        const active = { status: "active" }
-        plugin.licenseManager.getState = () => active
-        plugin.licenseManager.isActive = () => true
-        plugin.licenseManager.syncFromServer = () => Promise.resolve(active)
-        plugin.licenseManager.refreshIfNeeded = () => Promise.resolve(active)
-        plugin.licenseManager.getStoredCode = () => "TCP-E2E0-TEST-0000-0000"
-        plugin.licenseManager.listDevices = () =>
-          Promise.resolve({
-            ok: true,
-            devices: [{ id: "dev-1", label: "macOS (E2E)", current: true, lastSeenAt: new Date().toISOString() }],
-            maxDevices: 3,
-          })
-      }
-    },
-    [PLUGIN_ID, fakeCodex] as const,
-  )
+    }
+    // Keep all CLI paths empty so auto-detection drives the status badges.
+    plugin.settings.aiTaskClaudePath = ""
+    plugin.settings.aiTaskCodexPath = ""
+    plugin.settings.aiTaskCursorPath = ""
+    plugin.settings.aiTaskAntigravityPath = ""
+    if (plugin.licenseManager) {
+      const active = { status: "active" }
+      plugin.licenseManager.getState = () => active
+      plugin.licenseManager.isActive = () => true
+      plugin.licenseManager.syncFromServer = () => Promise.resolve(active)
+      plugin.licenseManager.refreshIfNeeded = () => Promise.resolve(active)
+      plugin.licenseManager.getStoredCode = () => "TCP-E2E0-TEST-0000-0000"
+      plugin.licenseManager.listDevices = () =>
+        Promise.resolve({
+          ok: true,
+          devices: [{ id: "dev-1", label: "macOS (E2E)", current: true, lastSeenAt: new Date().toISOString() }],
+          maxDevices: 3,
+        })
+    }
+  }, PLUGIN_ID)
 
   // 1. Open Settings -> TaskChute Plus -> Pro 設定
   const popout = page.context().waitForEvent("page", { timeout: 5_000 }).catch(() => null)
@@ -132,7 +154,6 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   const settingsPage = (await popout) ?? page
   await settingsPage.waitForLoadState()
 
-  // Navigate into the "Pro 設定" sub-page.
   const proRow = settingsPage.locator(".setting-item", { hasText: "Pro 設定" }).first()
   await expect(proRow).toBeVisible()
   await proRow.click()
@@ -140,14 +161,27 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   const agentsList = settingsPage.locator(".taskchute-ai-agents")
   await expect(agentsList).toBeVisible()
 
-  // All 4 agents are listed.
+  // All 4 agents are listed with expected auto-detection badges.
   for (const host of ["claude", "codex", "cursor", "antigravity"]) {
     await expect(
       agentsList.locator(`.taskchute-ai-agent-row[data-ai-host="${host}"]`),
     ).toBeVisible()
   }
+  await expect(
+    agentsList.locator('.taskchute-ai-agent-row[data-ai-host="claude"] .taskchute-ai-agent-row__badge'),
+  ).toContainText("検出済み", { timeout: 10_000 })
+  await expect(
+    agentsList.locator('.taskchute-ai-agent-row[data-ai-host="codex"] .taskchute-ai-agent-row__badge'),
+  ).toContainText("検出済み", { timeout: 10_000 })
+  await expect(
+    agentsList.locator('.taskchute-ai-agent-row[data-ai-host="cursor"] .taskchute-ai-agent-row__badge'),
+  ).toContainText("未検出", { timeout: 10_000 })
+  await expect(
+    agentsList.locator('.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge'),
+  ).toContainText("検出済み", { timeout: 10_000 })
 
-  // 2. Open Antigravity's collapsible "パス設定", set the fake agy CLI path, and verify detection.
+  // 2. Open Antigravity's collapsible "パス設定", verify manual path input + detection,
+  // then clear back to auto-detect (keeping drawer open with clean placeholder).
   const agyPathToggle = agentsList.locator('button[data-ai-path-toggle="antigravity"]')
   const agyDrawer = agentsList.locator('div[data-ai-path-drawer="antigravity"]')
   await expect(agyDrawer).toBeHidden()
@@ -155,8 +189,16 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   await expect(agyDrawer).toBeVisible()
 
   const agyPathInput = agentsList.locator('input[data-ai-path-input="antigravity"]')
-  await agyPathInput.fill(agy.bin)
+  await agyPathInput.fill(manualAgyPath)
   await agyPathInput.blur()
+  await expect(
+    agentsList.locator('.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge'),
+  ).toContainText("検出済み", { timeout: 10_000 })
+
+  // Clear manual path so auto-detection (<home>/.local/bin/agy) takes over cleanly.
+  await agyPathInput.fill("")
+  await agyPathInput.blur()
+  await expect(agyPathInput).toHaveValue("")
   await expect(
     agentsList.locator('.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge'),
   ).toContainText("検出済み", { timeout: 10_000 })
@@ -197,17 +239,11 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   await expect(codexSwitch).toHaveAttribute("aria-checked", "true")
   await expect(defaultSelect).toHaveValue("antigravity")
 
-  // Close Claude/Codex path drawers (they auto-expanded because we set fake paths) so
-  // only Antigravity's path drawer is expanded cleanly for screenshot #1.
-  for (const host of ["claude", "codex"]) {
-    const drawer = agentsList.locator(`div[data-ai-path-drawer="${host}"]`)
-    if (await drawer.isVisible()) {
-      await agentsList.locator(`button[data-ai-path-toggle="${host}"]`).click()
-      await expect(drawer).toBeHidden()
-    }
-  }
+  // Ensure Antigravity's drawer is open with clean empty input (auto-detect placeholder)
+  // and no stale warning before capturing screenshot #1.
   await expect(agyDrawer).toBeVisible()
-  await agentsList.scrollIntoViewIfNeeded()
+  await expect(agyPathInput).toHaveValue("")
+  await expect(agentsList.locator(".taskchute-ai-agents__warning")).toHaveText("")
 
   if (screenshotDir) {
     fs.mkdirSync(screenshotDir, { recursive: true })
@@ -250,7 +286,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
     })
   }
 
-  // 4. Submit task, verify frontmatter, and run fake agy CLI to succeeded.
+  // 4. Submit task, verify frontmatter, and run auto-detected fake agy CLI to succeeded.
   await modal.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit())
   await expect(modal).toHaveCount(0)
 
@@ -265,7 +301,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
     .toEqual({ [taskPath]: "succeeded" })
   expect(await aiRuns(page)).toEqual([expect.objectContaining({ taskPath })])
 
-  const argv = fs.readFileSync(agy.argvFile, "utf8").trimEnd().split("\n")
+  const argv = fs.readFileSync(argvFile, "utf8").trimEnd().split("\n")
   expect(argv[0]).toBe("-p")
   expect(argv[1]).toContain("競合リサーチを要約して")
   expect(argv.slice(2, 6)).toEqual(["--output-format", "stream-json", "--mode", "auto"])

@@ -141,5 +141,18 @@ describe('AntigravityDispatcher', () => {
         text: 'Authentication required',
       })
     })
+
+    test('flushes partial ACTIVE agent_response text when process exits before DONE', async () => {
+      const { events, outcome } = await runDispatcherToCompletion(
+        new AntigravityDispatcher(new NodeProcessGateway()),
+        { binaryPath: FIXTURE, prompt: 'p', extraArgs: ['--partial-exit'] },
+      )
+
+      expect(outcome.status).toBe('succeeded')
+      expect(events).toEqual([
+        { kind: 'init', sessionId: 'agy-partial-session', model: 'gemini-4-neon' },
+        { kind: 'assistant-text', text: 'Partial sunlight.' },
+      ])
+    })
   })
 })

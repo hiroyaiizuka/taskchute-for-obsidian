@@ -20,7 +20,11 @@ import {
   type BinaryLocatorGateway,
 } from '@/features/ai-task/services/BinaryLocator'
 import type { ExecCaptureResult } from '@/features/ai-task/services/NodeProcessGateway'
-import { parseAntigravityLine } from '@/features/ai-task/services/streams/StreamJsonParser'
+import {
+  EVENT_TEXT_LIMIT,
+  createAntigravityStreamParser,
+  parseAntigravityLine,
+} from '@/features/ai-task/services/streams/StreamJsonParser'
 import { buildTerminalArgs } from '@/features/ai-task/services/TerminalArguments'
 import { programNameFromArgs } from '@/features/ai-task/services/terminal-title/foregroundSnapshot'
 import {
@@ -429,6 +433,102 @@ describe('Antigravity CLI (agy) agent', () => {
       expect(parseAntigravityLine('plain stderr text')).toEqual([
         { kind: 'raw', text: 'plain stderr text' },
       ])
+    })
+
+    test('createAntigravityStreamParser coalesces chunked text_delta fragments including spaces and paragraph breaks', () => {
+      const parser = createAntigravityStreamParser()
+      const deltaLine = (stepIndex: number, state: string, textDelta: string) =>
+        JSON.stringify({
+          event: 'step_update',
+          step_update: {
+            step_index: stepIndex,
+            state,
+            step_type: 'agent_response',
+            text_delta: textDelta,
+          },
+        })
+
+      // Mid-word split, standalone space, and paragraph break all coalesce into one event.
+      expect(parser.parseLine(deltaLine(3, 'ACTIVE', 'Curious cats'))).toEqual([])
+      expect(parser.parseLine(deltaLine(3, 'ACTIVE', ' '))).toEqual([])
+      expect(parser.parseLine(deltaLine(3, 'ACTIVE', 'quietly nap in warm sunli'))).toEqual([])
+      expect(parser.parseLine(deltaLine(3, 'ACTIVE', 'ght.'))).toEqual([])
+      expect(parser.parseLine(deltaLine(3, 'ACTIVE', '\n\n'))).toEqual([])
+      expect(parser.parseLine(deltaLine(3, 'ACTIVE', 'Second paragraph.'))).toEqual([])
+      expect(parser.parseLine(deltaLine(3, 'DONE', '\n'))).toEqual([
+        {
+          kind: 'assistant-text',
+          text: 'Curious cats quietly nap in warm sunlight.\n\nSecond paragraph.',
+        },
+      ])
+
+      // Whitespace-only step emits nothing.
+      expect(parser.parseLine(deltaLine(4, 'ACTIVE', '   '))).toEqual([])
+      expect(parser.parseLine(deltaLine(4, 'DONE', '\n'))).toEqual([])
+
+      // Step change or another event flushes an in-progress ACTIVE step in order.
+      expect(parser.parseLine(deltaLine(5, 'ACTIVE', 'Before tool'))).toEqual([])
+      expect(
+        parser.parseLine(
+          JSON.stringify({
+            event: 'step_update',
+            step_update: {
+              step_index: 6,
+              state: 'ACTIVE',
+              step_type: 'tool',
+              tool_name: 'read_file',
+              tool_info: { name: 'read_file', parameters: { path: 'a.md' } },
+            },
+          }),
+        ),
+      ).toEqual([
+        { kind: 'assistant-text', text: 'Before tool' },
+        { kind: 'tool-use', toolName: 'read_file', input: { path: 'a.md' } },
+      ])
+
+      // Partial ACTIVE step at EOF is preserved via flush().
+      expect(parser.parseLine(deltaLine(7, 'ACTIVE', 'Unfinished '))).toEqual([])
+      expect(parser.parseLine(deltaLine(7, 'ACTIVE', 'reply'))).toEqual([])
+      expect(parser.flush?.()).toEqual([{ kind: 'assistant-text', text: 'Unfinished reply' }])
+      expect(parser.flush?.()).toEqual([])
+    })
+
+    test('createAntigravityStreamParser bounds buffered text_delta memory to EVENT_TEXT_LIMIT', () => {
+      const parser = createAntigravityStreamParser()
+      const chunk = 'a'.repeat(EVENT_TEXT_LIMIT / 2)
+      for (let i = 0; i < 4; i += 1) {
+        expect(
+          parser.parseLine(
+            JSON.stringify({
+              event: 'step_update',
+              step_update: {
+                step_index: 1,
+                state: 'ACTIVE',
+                step_type: 'agent_response',
+                text_delta: i === 3 ? `${chunk}TAIL` : chunk,
+              },
+            }),
+          ),
+        ).toEqual([])
+      }
+      const events = parser.parseLine(
+        JSON.stringify({
+          event: 'step_update',
+          step_update: {
+            step_index: 1,
+            state: 'DONE',
+            step_type: 'agent_response',
+            text_delta: '\n',
+          },
+        }),
+      )
+      expect(events).toHaveLength(1)
+      expect(events[0].kind).toBe('assistant-text')
+      if (events[0].kind === 'assistant-text') {
+        expect(events[0].text).toContain('chars truncated]')
+        expect(events[0].text.endsWith('TAIL')).toBe(true)
+        expect(events[0].text.length).toBeLessThan(EVENT_TEXT_LIMIT + 100)
+      }
     })
   })
 

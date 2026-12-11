@@ -9,7 +9,11 @@
  */
 
 import type { AiStreamEvent } from '@/features/ai-task/types'
-import { parseAntigravityLine } from '../streams/StreamJsonParser'
+import {
+  createAntigravityStreamParser,
+  parseAntigravityLine,
+  type AiStreamLineParser,
+} from '../streams/StreamJsonParser'
 import { HeadlessCliDispatcher } from './Dispatcher'
 import type { AiRunRequest } from './Dispatcher'
 
@@ -21,6 +25,10 @@ export class AntigravityDispatcher extends HeadlessCliDispatcher {
     }
     args.push(...(request.extraArgs ?? []))
     return args
+  }
+
+  protected createLineParser(): AiStreamLineParser {
+    return createAntigravityStreamParser()
   }
 
   protected parseLine(line: string): AiStreamEvent[] {

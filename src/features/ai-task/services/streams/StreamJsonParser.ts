@@ -511,73 +511,57 @@ export function parseCursorLine(line: string): AiStreamEvent[] {
 // Antigravity: `agy -p PROMPT --output-format stream-json`
 // ---------------------------------------------------------------------------
 
-function parseAntigravityStepUpdate(
+/** Run-scoped stateful stream-json line parser (optional flush on EOF). */
+export interface AiStreamLineParser {
+  parseLine(line: string): AiStreamEvent[]
+  flush?(): AiStreamEvent[]
+}
+
+function stripSingleTrailingNewline(text: string): string {
+  return text.replace(/\r?\n$/u, '')
+}
+
+function parseAntigravityToolStep(step: UnknownRecord): AiStreamEvent[] {
+  const state = asString(step['state'])
+  const toolInfo = isRecord(step['tool_info']) ? step['tool_info'] : undefined
+  const toolName = asString(step['tool_name']) ?? asString(toolInfo?.['name'])
+  if (state === 'ACTIVE') {
+    return [
+      {
+        kind: 'tool-use',
+        toolName: capField(toolName) ?? 'unknown',
+        input: capToolUseInput(toolInfo?.['parameters']),
+      },
+    ]
+  }
+  if (
+    state === 'DONE' ||
+    state === 'ERROR' ||
+    state === 'FAILED' ||
+    state === 'CANCELED' ||
+    state === 'CANCELLED'
+  ) {
+    const errorText = asString(toolInfo?.['error'])
+    const outputText = asString(toolInfo?.['output'])
+    const isError = state !== 'DONE' || (errorText !== undefined && errorText.length > 0)
+    const text = isError
+      ? (errorText !== undefined && errorText.length > 0 ? errorText : outputText)
+      : outputText
+    return [
+      {
+        kind: 'tool-result',
+        text: capOptionalTextTail(text),
+        isError,
+      },
+    ]
+  }
+  return unhandledLabel(`step_update/tool/${capField(state) ?? 'unknown'}`)
+}
+
+function parseAntigravityNonAgentPayload(
   payload: UnknownRecord,
   line: string,
 ): AiStreamEvent[] {
-  const step = payload['step_update']
-  if (!isRecord(step)) return rawEvent(line)
-
-  const stepType = asString(step['step_type'])
-  if (stepType === 'user_input' || stepType === 'thinking') {
-    return []
-  }
-  if (stepType === 'agent_response') {
-    const delta = asString(step['text_delta'])
-    // Real agy streams a trailing DONE step carrying only "\n"; skipping
-    // whitespace-only deltas keeps the run pane and log note clean.
-    if (delta === undefined || delta.trim().length === 0) return []
-    return [{ kind: 'assistant-text', text: capTextTail(delta) }]
-  }
-  if (stepType === 'tool') {
-    const state = asString(step['state'])
-    const toolInfo = isRecord(step['tool_info']) ? step['tool_info'] : undefined
-    const toolName = asString(step['tool_name']) ?? asString(toolInfo?.['name'])
-    if (state === 'ACTIVE') {
-      return [
-        {
-          kind: 'tool-use',
-          toolName: capField(toolName) ?? 'unknown',
-          input: capToolUseInput(toolInfo?.['parameters']),
-        },
-      ]
-    }
-    if (
-      state === 'DONE' ||
-      state === 'ERROR' ||
-      state === 'FAILED' ||
-      state === 'CANCELED' ||
-      state === 'CANCELLED'
-    ) {
-      const errorText = asString(toolInfo?.['error'])
-      const outputText = asString(toolInfo?.['output'])
-      const isError = state !== 'DONE' || (errorText !== undefined && errorText.length > 0)
-      const text = isError
-        ? (errorText !== undefined && errorText.length > 0 ? errorText : outputText)
-        : outputText
-      return [
-        {
-          kind: 'tool-result',
-          text: capOptionalTextTail(text),
-          isError,
-        },
-      ]
-    }
-    return unhandledLabel(`step_update/tool/${capField(state) ?? 'unknown'}`)
-  }
-  return unhandledLabel(`step_update/${capField(stepType) ?? 'unknown'}`)
-}
-
-/**
- * Parse one line of Antigravity (`agy -p PROMPT --output-format stream-json`)
- * output. Verified on agy v1.5.28: envelopes carry a top-level `event` field
- * (`init`, `step_update`, `result`) instead of `type`.
- */
-export function parseAntigravityLine(line: string): AiStreamEvent[] {
-  if (line.trim().length === 0) return []
-  const payload = tryParseRecord(line)
-  if (!payload) return rawEvent(line)
-
   const event = asString(payload['event'])
   if (event === 'init') {
     const init = isRecord(payload['init']) ? payload['init'] : undefined
@@ -592,7 +576,16 @@ export function parseAntigravityLine(line: string): AiStreamEvent[] {
     ]
   }
   if (event === 'step_update') {
-    return parseAntigravityStepUpdate(payload, line)
+    const step = payload['step_update']
+    if (!isRecord(step)) return rawEvent(line)
+    const stepType = asString(step['step_type'])
+    if (stepType === 'user_input' || stepType === 'thinking') {
+      return []
+    }
+    if (stepType === 'tool') {
+      return parseAntigravityToolStep(step)
+    }
+    return unhandledLabel(`step_update/${capField(stepType) ?? 'unknown'}`)
   }
   if (event === 'result') {
     const result = payload['result']
@@ -617,4 +610,118 @@ export function parseAntigravityLine(line: string): AiStreamEvent[] {
   }
   const label = capField(event) ?? capField(asString(payload['type'])) ?? 'unknown'
   return unhandledLabel(label)
+}
+
+/**
+ * Create a run-scoped parser for Antigravity (`agy -p PROMPT --output-format
+ * stream-json`). Verified on agy v1.5.28: one `agent_response` step emits
+ * multiple `ACTIVE` `step_update` lines carrying token-level `text_delta`
+ * chunks (including standalone spaces or newlines), followed by a `DONE` line.
+ * This parser coalesces deltas within the same `agent_response` step into a
+ * single bounded `assistant-text` event and flushes on step completion, step
+ * change, any other event, or process exit (`flush()`).
+ */
+export function createAntigravityStreamParser(): AiStreamLineParser {
+  let activeStepIndex: number | null = null
+  let buffer = ''
+  let truncatedChars = 0
+
+  const appendDelta = (delta: string): void => {
+    if (delta.length === 0) return
+    if (delta.length > EVENT_TEXT_LIMIT) {
+      let start = delta.length - EVENT_TEXT_LIMIT
+      if (isLowSurrogate(delta.charCodeAt(start))) start += 1
+      truncatedChars += buffer.length + start
+      buffer = flattenSlice(delta.slice(start))
+      return
+    }
+    const combined = buffer + delta
+    if (combined.length <= EVENT_TEXT_LIMIT) {
+      buffer = flattenSlice(combined)
+      return
+    }
+    let cut = combined.length - EVENT_TEXT_LIMIT
+    if (isLowSurrogate(combined.charCodeAt(cut))) cut += 1
+    truncatedChars += cut
+    buffer = flattenSlice(combined.slice(cut))
+  }
+
+  const flushBuffered = (): AiStreamEvent[] => {
+    if (activeStepIndex === null && buffer.length === 0 && truncatedChars === 0) {
+      return []
+    }
+    const raw = buffer
+    const dropped = truncatedChars
+    activeStepIndex = null
+    buffer = ''
+    truncatedChars = 0
+
+    const stripped = stripSingleTrailingNewline(raw)
+    if (dropped === 0 && stripped.trim().length === 0) {
+      return []
+    }
+    const flat = flattenSlice(stripped)
+    const text =
+      dropped > 0
+        ? `…[+${dropped} chars truncated]\n${flat}`
+        : flat
+    return [{ kind: 'assistant-text', text }]
+  }
+
+  return {
+    parseLine(line: string): AiStreamEvent[] {
+      if (line.trim().length === 0) return []
+      const payload = tryParseRecord(line)
+      if (!payload) return [...flushBuffered(), ...rawEvent(line)]
+
+      if (payload['event'] === 'step_update') {
+        const step = payload['step_update']
+        if (isRecord(step) && asString(step['step_type']) === 'agent_response') {
+          const stepIndex = asFiniteNumber(step['step_index']) ?? -1
+          const state = asString(step['state'])
+          const delta = asString(step['text_delta']) ?? ''
+          const events: AiStreamEvent[] = []
+          if (activeStepIndex !== null && activeStepIndex !== stepIndex) {
+            events.push(...flushBuffered())
+          }
+          activeStepIndex = stepIndex
+          appendDelta(delta)
+          if (state !== undefined && state !== 'ACTIVE') {
+            events.push(...flushBuffered())
+          }
+          return events
+        }
+      }
+
+      return [...flushBuffered(), ...parseAntigravityNonAgentPayload(payload, line)]
+    },
+
+    flush(): AiStreamEvent[] {
+      return flushBuffered()
+    },
+  }
+}
+
+/**
+ * Parse one standalone line of Antigravity (`agy -p PROMPT --output-format
+ * stream-json`) output. For multi-chunk streaming runs, prefer
+ * `createAntigravityStreamParser()`.
+ */
+export function parseAntigravityLine(line: string): AiStreamEvent[] {
+  if (line.trim().length === 0) return []
+  const payload = tryParseRecord(line)
+  if (!payload) return rawEvent(line)
+
+  if (payload['event'] === 'step_update') {
+    const step = payload['step_update']
+    if (isRecord(step) && asString(step['step_type']) === 'agent_response') {
+      const delta = asString(step['text_delta'])
+      if (delta === undefined) return []
+      const stripped = stripSingleTrailingNewline(delta)
+      if (stripped.trim().length === 0) return []
+      return [{ kind: 'assistant-text', text: capTextTail(stripped) }]
+    }
+  }
+
+  return parseAntigravityNonAgentPayload(payload, line)
 }
