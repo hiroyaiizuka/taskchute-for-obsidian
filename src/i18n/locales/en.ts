@@ -208,6 +208,7 @@ export const en = {
   },
   commands: {
     openGoalTree: "Open tree",
+    openGoals: "Open goals",
     createGoal: "Create goal",
     changeGoalParent: "Change parent goal",
     openView: "Open TaskChute",
@@ -1179,6 +1180,15 @@ export const en = {
   },
   // LEV-420: one note per goal, nested by parent_goal.
   goals: {
+    // LEV-504: ☰ → 🎯 Goals, the goals themselves.
+    screen: {
+      title: "Goals",
+      name: "Name",
+      due: "Due date",
+      brainstorm: "Brainstorm with AI",
+      openNote: "Open the note",
+      nameTaken: "A note named \"{name}\" already exists.",
+    },
     // A goal's "AI ▾ → Brainstorm", and what every goal tree AI session shares.
     brainstorm: {
       desktopOnly: "AI runs only in the desktop app",

@@ -177,6 +177,31 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
   expect(prompt).toContain("The proposal file is the only file you write.")
 })
 
+test("the goal screen's Brainstorm with AI opens the session in a terminal under the goal screen", async ({ obsidian }, testInfo) => {
+  const { page, vaultDir } = obsidian
+  const { cli, argvFile } = fakeClaude(testInfo)
+  await enableAiTasks(page, cli, "terminal")
+  await turnGoalsOn(page)
+  await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n\n## Success line\n\n30 sign-ups\n" })
+  await openTaskChute(page)
+  const taskChute = page.locator(".taskchute-view-root")
+  await taskChute.locator(".drawer-toggle").click()
+  await taskChute.locator('.navigation-nav-item[data-section="goals"]').click()
+  const screen = page.locator(".workspace-leaf.mod-active .goals-view")
+  await expect(screen.locator(".goals-view__name")).toHaveValue(GOAL)
+  await screen.locator(".goals-view__brainstorm").click()
+
+  await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
+  // The goal screen stays in front, with the terminal under it; the tree is not opened for it.
+  await expect(screen.locator(".goals-view__ai-pane.ai-pane-container--visible")).toBeVisible()
+  await expect(screen.locator(".ai-run-pane:not(.is-hidden)")).toBeVisible()
+  await expect(page.locator(".goal-tree-view")).toHaveCount(0)
+  await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
+  const prompt = (JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]).slice(-1)[0]
+  expect(prompt).toContain(`Brainstorm the TaskChute goal "${GOAL}" with me.`)
+  expect(prompt).toContain(`Note: ${path.join(vaultDir, GOAL_PATH)}`)
+})
+
 test("every goal's AI ▾ has \"Advance with AI\" above \"Brainstorm with AI\", not right-click: advancing starts a session with the goal path", async ({ obsidian }, testInfo) => {
   const { page, vaultDir } = obsidian
   const { cli, argvFile } = fakeClaude(testInfo)

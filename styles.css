@@ -5204,7 +5204,8 @@ body.is-phone .taskchute-modal .modal-button-container {
 
 .project-board-modal__header h2,
 .project-board-view__header h2,
-.goal-tree-view__title {
+.goal-tree-view__title,
+.goals-view__title {
   margin: 0;
   font-size: 20px;
   font-weight: 600;
@@ -10202,6 +10203,141 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+/* LEV-504: the goal screen (☰ → 🎯 Goals). The same shell as the tree:
+   no bar under the tab, the board's margins, the terminal at the bottom. */
+.goals-view > .view-header {
+  display: none;
+}
+
+.goals-view .view-content {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 24px max(24px, env(safe-area-inset-right, 0px)) 24px max(24px, env(safe-area-inset-left, 0px));
+}
+
+.goals-view__main {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.goals-view__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.goals-view__actions,
+.goals-view__detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.goals-view__message {
+  color: var(--text-muted);
+}
+
+/* The list on the left, the chosen goal on the right; one above the other
+   when the pane is too narrow for both (a phone). */
+.goals-view__body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 24px;
+  min-height: 0;
+  overflow: auto;
+}
+
+.goals-view__list {
+  flex: 0 1 260px;
+  min-width: 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.goals-view__item {
+  padding: 6px 8px;
+  padding-left: calc(8px + var(--goals-view-depth, 0) * 18px);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.goals-view__item:hover {
+  background: var(--background-modifier-hover);
+}
+
+.goals-view__item.is-selected {
+  background: var(--background-modifier-active-hover);
+  font-weight: 600;
+}
+
+.goals-view__detail {
+  flex: 1 1 360px;
+  min-width: 0;
+}
+
+.goals-view__detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 720px;
+}
+
+.goals-view__detail-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+input.goals-view__name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.goals-view__brainstorm {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.goals-view__button-icon {
+  display: inline-flex;
+}
+
+.goals-view__field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 200px;
+}
+
+.goals-view__label {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.goals-view__field-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+textarea.goals-view__text {
+  width: 100%;
+  resize: vertical;
 }
 
 /* LEV-495: the filter, one icon at the top right. It lights while the tree

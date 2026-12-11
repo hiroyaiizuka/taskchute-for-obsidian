@@ -206,6 +206,7 @@ export const ja = {
   },
   commands: {
     openGoalTree: "ツリーを開く",
+    openGoals: "ゴールを開く",
     createGoal: "ゴールを作る",
     changeGoalParent: "親ゴールを変える",
     openView: "TaskChuteを開く",
@@ -1175,6 +1176,15 @@ export const ja = {
   },
   // LEV-420: 1 ゴール 1 ノート。parent_goal で親子になる。
   goals: {
+    // LEV-504: ☰ → 🎯 ゴールの画面。ゴールそのものを見て直す。
+    screen: {
+      title: "ゴール",
+      name: "名前",
+      due: "期限",
+      brainstorm: "AI と壁打ち",
+      openNote: "ノートを開く",
+      nameTaken: "「{name}」という名前のノートがもうあります。",
+    },
     // ゴールの「AI ▾ → 壁打ちする」と、ゴールの木の AI で共通のもの。
     brainstorm: {
       desktopOnly: "AI はデスクトップ版でだけ動きます",
