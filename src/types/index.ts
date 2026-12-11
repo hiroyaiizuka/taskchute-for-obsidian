@@ -5,6 +5,7 @@ import type { FolderNameChoices } from "../services/folderNames"
 import type { AiTaskManager } from "../features/ai-task/services/AiTaskManager"
 import type { AiTaskHost } from "../features/ai-task/types"
 import type { LicenseManager } from "../features/license/services/LicenseManager"
+import type { GoalTreeFilter } from "../features/goal/GoalTreeFilter"
 
 // Re-export new typed fields
 export * from "./TaskFields"
@@ -32,6 +33,8 @@ export interface TaskChuteSettings {
   goalsFolder?: string | null
   /** Put in front of a new goal note's name (" Goal - " by default); shown without it. */
   goalTitlePrefix?: string
+  /** LEV-495: the goal tree's filter, kept in the settings so every device opens with it. */
+  goalTreeFilter?: GoalTreeFilter
   /** LEV-458: which spelling (Task / Tasks, …) this vault uses, once decided. */
   folderNames?: FolderNameChoices
 
