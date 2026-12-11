@@ -32,6 +32,7 @@
  * as frames on the control pipe.
  */
 
+import type { AiTaskHost } from '@/features/ai-task/types'
 import { TERMINAL_EXIT_SENTINEL } from '../NodeProcessGateway'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import type { ProcessGateway } from '../NodeProcessGateway'
@@ -46,6 +47,8 @@ import type { AiGraceTimer, AiRunExitOutcome } from './Dispatcher'
 import { buildTerminalShellLaunch } from './TerminalShellBootstrap'
 
 export interface TerminalRunRequest {
+  /** Agent host when launching an AI CLI (omitted for plain shell sessions). */
+  host?: AiTaskHost
   /** Stable broker identity; omitted by direct/non-persistent dispatchers. */
   sessionId?: string
   /** Absolute path to the CLI binary */
@@ -208,7 +211,7 @@ export class TerminalDispatcher implements AiTerminalDispatcher {
 
   start(request: TerminalRunRequest, callbacks: TerminalRunCallbacks): TerminalRunHandle {
     const conpty = this.gateway.getPtyTransport?.() === 'conpty'
-    const args = buildTerminalArgs(request.extraArgs, request.prompt)
+    const args = buildTerminalArgs(request.extraArgs, request.prompt, request.host)
     const binaryArgsPrefix = request.binaryArgsPrefix ?? []
     const executableArgs = [...binaryArgsPrefix, ...args]
     const shellLaunch = request.launchInShell && !conpty

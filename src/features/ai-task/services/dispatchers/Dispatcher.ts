@@ -13,7 +13,7 @@ import { stableTimeoutSource } from '@/utils/stableTimer'
 import type { ProcessGateway } from '../NodeProcessGateway'
 import type { ProcessLaunchError } from '../NodeProcessGateway'
 import { LineSplitter } from '../streams/LineSplitter'
-import { capEventText } from '../streams/StreamJsonParser'
+import { capEventText, type AiStreamLineParser } from '../streams/StreamJsonParser'
 
 export interface AiRunRequest {
   /** Absolute path to the CLI binary */
@@ -107,6 +107,15 @@ export abstract class HeadlessCliDispatcher implements AiDispatcher {
   protected abstract parseLine(line: string): AiStreamEvent[]
 
   /**
+   * Create a per-run stdout line parser. Subclasses whose CLI streams
+   * token-level deltas across multiple lines override this to maintain
+   * per-run buffering and flush pending events on EOF.
+   */
+  protected createLineParser(): AiStreamLineParser {
+    return { parseLine: (line) => this.parseLine(line) }
+  }
+
+  /**
    * Host-specific stderr noise filter. Lines reported as noise are dropped
    * instead of becoming stderr events (e.g. codex's stdin notice, printed
    * for any non-tty stdin including the /dev/null the gateway provides).
@@ -132,6 +141,7 @@ export abstract class HeadlessCliDispatcher implements AiDispatcher {
 
     const stdoutSplitter = new LineSplitter()
     const stderrSplitter = new LineSplitter()
+    const lineParser = this.createLineParser()
     let sawErrorResult = false
     let lastErrorResultText: string | undefined
     let stopRequested = false
@@ -139,14 +149,18 @@ export abstract class HeadlessCliDispatcher implements AiDispatcher {
     let launchError: ProcessLaunchError | undefined
     let killTimerHandle: number | null = null
 
-    const emitStdoutLine = (line: string): void => {
-      for (const event of this.parseLine(line)) {
+    const emitParsedEvents = (events: readonly AiStreamEvent[]): void => {
+      for (const event of events) {
         if (event.kind === 'result' && event.isError) {
           sawErrorResult = true
           lastErrorResultText = event.text
         }
         callbacks.onEvent(event)
       }
+    }
+
+    const emitStdoutLine = (line: string): void => {
+      emitParsedEvents(lineParser.parseLine(line))
     }
 
     const emitStderrLine = (line: string): void => {
@@ -177,6 +191,7 @@ export abstract class HeadlessCliDispatcher implements AiDispatcher {
         handle.kill('SIGKILL')
       }
       for (const line of stdoutSplitter.flush()) emitStdoutLine(line)
+      emitParsedEvents(lineParser.flush?.() ?? [])
       for (const line of stderrSplitter.flush()) emitStderrLine(line)
       callbacks.onExit(
         resolveExitOutcome({

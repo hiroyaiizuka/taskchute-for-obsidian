@@ -317,11 +317,13 @@ export default [
         {
           enforceCamelCaseLower: false,
           brands: [
+            "Antigravity",
             "Bases",
             "Claude",
             "Claude Code",
             "Codex",
             "Cursor",
+            "Gemini",
             "Google Calendar",
             "Linux",
             "Markdown",

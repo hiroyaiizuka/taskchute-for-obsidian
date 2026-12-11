@@ -1265,8 +1265,8 @@ body.is-phone {
 
 .ai-task-agent-grid {
   display: grid;
-  /* One column per agent: Claude Code, Codex, Cursor. */
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* Adapt smoothly across 1..4 enabled agents without cramping. */
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
   gap: 8px;
 }
 
@@ -1293,9 +1293,19 @@ body.is-phone {
   color: var(--text-normal);
 }
 
+.taskchute-ai-agent-svg {
+  display: block;
+  flex: none;
+}
+
 .ai-task-agent-icon {
-  font-size: 18px;
-  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  flex: none;
+  color: var(--text-normal);
 }
 
 .ai-task-agent-name {
@@ -7731,8 +7741,16 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .ai-session-history__meta {
   display: flex;
+  align-items: center;
   gap: 8px;
   color: var(--text-faint);
+}
+
+.ai-session-history__agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
 }
 
 .ai-session-history__message {
@@ -7760,6 +7778,16 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   background: var(--background-modifier-hover);
   color: var(--text-normal);
   border-left-color: var(--interactive-accent);
+}
+
+.ai-run-pane__run-agent-icon,
+.ai-run-pane__tab-agent-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
 }
 
 .ai-run-pane__run-name {
@@ -8801,6 +8829,227 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   /* A control area is right-aligned by default, which is wrong for a block of
      prose sitting where the row's own description would be. */
   text-align: left;
+}
+
+/* ── Enabled AI agents list (Pro settings) ──────────────────────────────── */
+
+.setting-item.taskchute-ai-agents-setting {
+  display: block;
+}
+
+.setting-item.taskchute-ai-agents-setting .setting-item-info {
+  margin-right: 0;
+  margin-bottom: var(--size-4-2);
+}
+
+.setting-item.taskchute-ai-agents-setting .setting-item-control {
+  width: 100%;
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.taskchute-ai-agents {
+  width: 100%;
+}
+
+.taskchute-ai-agents__list {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background-color: var(--background-secondary);
+  overflow: hidden;
+}
+
+.taskchute-ai-agent-row {
+  border-bottom: 1px solid var(--background-modifier-border);
+  padding: 10px 14px;
+}
+
+.taskchute-ai-agent-row:last-child {
+  border-bottom: 0;
+}
+
+.taskchute-ai-agent-row__main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.taskchute-ai-agent-row__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  color: var(--text-normal);
+}
+
+.taskchute-ai-agent-row.is-disabled .taskchute-ai-agent-row__icon {
+  opacity: 0.45;
+}
+
+.taskchute-ai-agent-row.is-disabled .taskchute-ai-agent-row__name {
+  color: var(--text-muted);
+}
+
+.taskchute-ai-agent-row__text {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.taskchute-ai-agent-row__title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-weight: var(--font-semibold);
+  color: var(--text-normal);
+}
+
+.taskchute-ai-agent-row__sub {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.taskchute-ai-agent-row__sub code {
+  font-family: var(--font-monospace);
+  font-size: 0.92em;
+  color: var(--text-normal);
+}
+
+.taskchute-ai-agent-row__badge {
+  font-size: 11.5px;
+  font-weight: var(--font-semibold);
+  border-radius: 999px;
+  padding: 1px 8px;
+  line-height: 1.5;
+}
+
+.taskchute-ai-agent-row__badge.is-detected {
+  color: var(--color-green);
+  background-color: color-mix(in srgb, var(--color-green) 14%, transparent);
+}
+
+.taskchute-ai-agent-row__badge.is-missing,
+.taskchute-ai-agent-row__badge.is-checking {
+  color: var(--text-muted);
+  background-color: var(--background-modifier-hover);
+}
+
+.taskchute-ai-agents button.taskchute-ai-agent-row__path-toggle {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  padding: 4px 8px;
+  min-height: 30px;
+  height: auto;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.taskchute-ai-agents button.taskchute-ai-agent-row__path-toggle:hover {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.taskchute-ai-agents button.taskchute-ai-agent-row__switch {
+  position: relative;
+  width: 42px;
+  height: 24px;
+  min-height: 24px;
+  border-radius: 999px;
+  background-color: var(--background-modifier-border-hover);
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 150ms ease;
+}
+
+.taskchute-ai-agents button.taskchute-ai-agent-row__switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background-color: var(--text-on-accent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 150ms ease;
+}
+
+.taskchute-ai-agents button.taskchute-ai-agent-row__switch[aria-checked="true"] {
+  background-color: var(--interactive-accent);
+}
+
+.taskchute-ai-agents button.taskchute-ai-agent-row__switch[aria-checked="true"]::after {
+  transform: translateX(18px);
+}
+
+.taskchute-ai-agents button.taskchute-ai-agent-row__switch[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.taskchute-ai-agent-row__drawer {
+  margin: 10px 0 2px 36px;
+  padding: 10px 12px;
+  background-color: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+}
+
+.taskchute-ai-agent-row__drawer[hidden] {
+  display: none;
+}
+
+.taskchute-ai-agent-row__drawer-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.taskchute-ai-agent-row__drawer-label {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.taskchute-ai-agent-row__drawer-input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.taskchute-ai-agent-row__drawer-desc {
+  margin: 8px 0 0;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-faint);
+  line-height: 1.5;
+}
+
+.taskchute-ai-agents__warning {
+  margin: 6px 0 0;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-error);
+}
+
+.taskchute-ai-agents__warning:empty {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .taskchute-ai-agents button.taskchute-ai-agent-row__switch,
+  .taskchute-ai-agents button.taskchute-ai-agent-row__switch::after {
+    transition: none;
+  }
 }
 
 .taskchute-license-devices {

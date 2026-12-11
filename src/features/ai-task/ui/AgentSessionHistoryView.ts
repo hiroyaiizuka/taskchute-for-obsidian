@@ -12,6 +12,7 @@ import { setIcon } from 'obsidian'
 import { getCurrentLocale, type ScopedTranslator } from '@/i18n'
 import { getAiAgent } from '../agents'
 import type { AgentSessionListItem, AgentSessionPage, AgentSessionPageRequest } from '../sessions/AgentSessionHistory'
+import { renderAiAgentIcon } from './agentIcons'
 
 export interface AgentSessionHistoryViewDeps {
   tv: ScopedTranslator<'taskChuteView'>
@@ -184,7 +185,9 @@ export class AgentSessionHistoryView {
     const snippet = item.matchText ?? item.lastText ?? item.firstText
     if (snippet) row.createDiv({ cls: 'ai-session-history__snippet', text: snippet })
     const meta = row.createDiv({ cls: 'ai-session-history__meta' })
-    meta.createSpan({ cls: 'ai-session-history__agent', text: `${agent.icon} ${tv(agent.label.key, agent.label.fallback)}` })
+    const agentEl = meta.createSpan({ cls: 'ai-session-history__agent' })
+    renderAiAgentIcon(agentEl, item.host, 14)
+    agentEl.createSpan({ text: tv(agent.label.key, agent.label.fallback) })
     meta.createSpan({ cls: 'ai-session-history__time', text: relativeTime(item.updatedAt) })
   }
 }

@@ -431,7 +431,12 @@ export class BinaryLocator {
     if (joined.includes('/pnpm/') || joined.includes('\\pnpm\\')) return 'pnpm'
     if (joined.includes('node_modules') || /[\\/]npm[\\/]/u.test(joined)) return 'npm'
     if (/^\/(?:usr|opt)\/bin\//u.test(executable)) return 'native'
-    if (executable.includes('/.local/bin/') || executable.includes('\\.local\\bin\\')) {
+    if (
+      executable.includes('/.local/bin/') ||
+      executable.includes('\\.local\\bin\\') ||
+      executable.includes('/.gemini/bin/') ||
+      executable.includes('\\.gemini\\bin\\')
+    ) {
       return 'native'
     }
     return 'unknown'
@@ -496,13 +501,26 @@ export class BinaryLocator {
   }
 
   private candidatePaths(host: AiTaskHost): string[] {
-    const command = getAiAgent(host).command
+    const agent = getAiAgent(host)
+    const command = agent.command
     const home = this.gateway.getBaseEnv()['HOME']?.trim()
+    const extraDirs =
+      home !== undefined && home.length > 0
+        ? agent.posixCandidateDirs?.(home) ?? []
+        : []
     const dirs =
       home !== undefined && home.length > 0
-        ? [`${home}/.local/bin`, ...KNOWN_BIN_DIRS]
+        ? [`${home}/.local/bin`, ...extraDirs, ...KNOWN_BIN_DIRS]
         : [...KNOWN_BIN_DIRS]
-    return dirs.map((dir) => `${dir}/${command}`)
+    const seen = new Set<string>()
+    const paths: string[] = []
+    for (const dir of dirs) {
+      const normalized = dir.replace(/\/+$/u, '')
+      if (normalized.length === 0 || seen.has(normalized)) continue
+      seen.add(normalized)
+      paths.push(`${normalized}/${command}`)
+    }
+    return paths
   }
 
   private async probeKnownPaths(host: AiTaskHost): Promise<string | undefined> {
