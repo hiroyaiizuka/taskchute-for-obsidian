@@ -148,3 +148,31 @@ test("changing a field writes the goal note; renaming goes through Obsidian's re
   await expect.poll(async () => (await frontmatter(page, "Projects/Course site.md")).goal).toBe("[[Launch the course]]")
   await expect(detail().locator(".goals-view__text--purpose")).toHaveValue("Teach goal setting")
 })
+
+test("the goal screen and the tree lead to each other in one click, at the same goal", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  await createNotes(page, {
+    [`${GOALS}/Launch.md`]: ["---", "status: todo", "---", ""],
+    [`${GOALS}/Get students.md`]: ["---", 'parent_goal: "[[Launch]]"', "---", ""],
+    [`${GOALS}/Write ads.md`]: ["---", 'parent_goal: "[[Get students]]"', "---", ""],
+  })
+  await openGoalScreen(page)
+  await page.locator(".goals-view__item", { hasText: "Write ads" }).click()
+  await page.locator(".goals-view__to-tree").click()
+
+  // The tree opens down to the goal, its row in view.
+  const tree = page.locator(".workspace-leaf.mod-active .goal-tree-view")
+  const row = tree.locator('.goal-tree__item[data-goal-path="Goals/Write ads.md"] > .goal-tree__row')
+  await expect(row).toBeVisible()
+  await expect(row).toBeInViewport()
+
+  // The row's ⋯ → "Goal details" comes back to the goal screen, at that goal.
+  const other = tree.locator('.goal-tree__item[data-goal-path="Goals/Get students.md"] > .goal-tree__row')
+  await other.hover()
+  await other.locator(".goal-tree__more").click()
+  await page.locator(".menu .menu-item", { hasText: "Goal details" }).click()
+  const screen = page.locator(".workspace-leaf.mod-active .goals-view")
+  await expect(screen.locator(".goals-view__name")).toHaveValue("Get students")
+  await expect(screen.locator(".goals-view__item.is-selected")).toHaveText("🎯 Get students")
+})

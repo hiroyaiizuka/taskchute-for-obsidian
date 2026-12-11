@@ -1187,6 +1187,7 @@ export const en = {
       due: "Due date",
       brainstorm: "Brainstorm with AI",
       openNote: "Open the note",
+      toTree: "Break it down into projects and tasks in the tree",
       nameTaken: "A note named \"{name}\" already exists.",
     },
     // A goal's "AI ▾ → Brainstorm", and what every goal tree AI session shares.
@@ -1252,6 +1253,7 @@ export const en = {
       movedToTodayAi: "Put \"{name}\" on today as an AI task.",
     },
     tree: {
+      openGoalScreen: "Goal details",
       addTask: "Add a task to \"{name}\"",
       addTaskTitle: 'Add a task to "{name}"',
       addTaskFailed: "Could not add the task.",

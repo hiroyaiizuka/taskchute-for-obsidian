@@ -10,6 +10,8 @@ export interface GoalDetailHandlers {
   setSection: (key: GoalSectionKey, value: string) => Promise<void>
   brainstorm: () => void
   openNote: () => void
+  /** The tree, opened down to this goal (LEV-507). */
+  openInTree: () => void
 }
 
 export interface GoalDetailInput {
@@ -76,6 +78,11 @@ export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, ha
   commitOnChange(select, goal.parent?.path ?? '', (value) => handlers.setParent(value), { event: 'change' })
 
   textField(root, 'notes', t('goals.template.notes', 'Notes'), sections.notes, handlers)
+
+  const toTree = root.createEl('button', { cls: 'goals-view__to-tree', attr: { type: 'button' } })
+  toTree.createSpan({ text: t('goals.screen.toTree', 'Break it down into projects and tasks in the tree') })
+  setIcon(toTree.createSpan({ cls: 'goals-view__button-icon' }), 'arrow-right')
+  toTree.addEventListener('click', () => handlers.openInTree())
 }
 
 function field(parent: HTMLElement, label: string): HTMLElement {

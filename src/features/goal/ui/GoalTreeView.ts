@@ -23,7 +23,7 @@ type TreeEntry =
   | { kind: 'goal'; node: GoalTreeNode & { hiddenCount?: number; itemCount?: number } }
   | { kind: 'project'; project: TreeProjectNode; goalPath: string }
   | { kind: 'task'; task: TreeTaskNode }
-import { openCreateGoal, openEditGoal } from '../registerGoalCommands'
+import { openCreateGoal, openEditGoal, openGoalScreen } from '../registerGoalCommands'
 import {
   goalSessionUnavailableReason,
   offerProForGoalSession,
@@ -172,6 +172,25 @@ export class GoalTreeView extends ItemView {
     this.refreshTimer = window.setTimeout(() => {
       this.refresh()
     }, 250)
+  }
+
+  /**
+   * Opens the tree down to the goal at `path` and shows its row (the goal
+   * screen's "Break it down in the tree", LEV-507): the goals above it and the
+   * goal itself are opened, and the row is scrolled into view and marked.
+   */
+  revealGoal(path: string): void {
+    const chain = goalChain(this.tree, path)
+    if (chain.length === 0) return
+    for (const node of chain) this.expanded.add(node.goal.path)
+    this.refresh()
+    const row = this.contentEl.querySelector<HTMLElement>(
+      `.goal-tree__item[data-goal-path="${CSS.escape(path)}"] > .goal-tree__row`,
+    )
+    if (!row) return
+    row.scrollIntoView({ block: 'center' })
+    row.addClass('is-revealed')
+    window.setTimeout(() => row.removeClass('is-revealed'), 1600)
   }
 
   /** Shows a session (startGoalSession) in the terminal under the tree. */
@@ -635,9 +654,15 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  /** "⋯" and right-click: edit, delete (the name opens the note). */
+  /** "⋯" and right-click: the goal screen, edit, delete (the name opens the note). */
   private goalMenu(path: string): Menu {
     const menu = new Menu()
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.tree.openGoalScreen', 'Goal details'))
+        .setIcon('target')
+        .onClick(() => void openGoalScreen(this.plugin, path)),
+    )
     menu.addItem((item) =>
       item
         .setTitle(t('goals.tree.edit', 'Edit'))
@@ -1180,6 +1205,16 @@ function findProject(nodes: readonly GoalTreeNode[], path: string): TreeProjectN
     if (found) return found
   }
   return null
+}
+
+/** The goals from the top down to the one at `path` (itself last), or [] when it is not in the tree. */
+function goalChain(nodes: readonly GoalTreeNode[], path: string): GoalTreeNode[] {
+  for (const node of nodes) {
+    if (node.goal.path === path) return [node]
+    const below = goalChain(node.children, path)
+    if (below.length > 0) return [node, ...below]
+  }
+  return []
 }
 
 function findGoalNode(nodes: readonly GoalTreeNode[], path: string): GoalTreeNode | null {
