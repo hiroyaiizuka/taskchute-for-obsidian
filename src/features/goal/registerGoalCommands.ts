@@ -35,7 +35,7 @@ export function registerGoalCommands(plugin: GoalPlugin): void {
   })
   plugin.addCommand({
     id: 'open-goal-tree',
-    name: t('commands.openGoalTree', 'Open goals'),
+    name: t('commands.openGoalTree', 'Open tree'),
     checkCallback: (checking) => {
       if (!isGoalFeatureEnabled(plugin.settings)) return false
       if (!checking) void openGoalTree(plugin)

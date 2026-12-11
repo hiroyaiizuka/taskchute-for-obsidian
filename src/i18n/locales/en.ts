@@ -108,7 +108,7 @@ export const en = {
       pathShimUnsupported:
         "Windows .cmd/.bat/.ps1 shims cannot be used as manual CLI paths. Leave this empty for auto-detection or select the actual executable/package entrypoint.",
       defaultHostName: "Default AI",
-      defaultHostDesc: "The AI a human task runs on when you start it with AI from the goal tree.",
+      defaultHostDesc: "The AI a human task runs on when you start it with AI from the tree.",
       projectTemplateName: "Template for projects made with AI",
       projectTemplateDesc: "The note a project made with AI starts from; the AI fills it in along its headings. Left empty, the usual project template is used.",
       goalTemplateName: "Template for goals made with AI",
@@ -207,7 +207,7 @@ export const en = {
     },
   },
   commands: {
-    openGoalTree: "Open goals",
+    openGoalTree: "Open tree",
     createGoal: "Create goal",
     changeGoalParent: "Change parent goal",
     openView: "Open TaskChute",
@@ -250,6 +250,7 @@ export const en = {
     },
     navigation: {
       goals: "Goals",
+      tree: "Tree",
       routine: "Routine",
       projects: "Projects",
       recipes: "Recipes",
@@ -1252,7 +1253,7 @@ export const en = {
       todayRemove: "Take off today",
       todayFailed: "Could not change the task's day.",
       taskStartFailed: "Could not start the task. Open TaskChute and start it there.",
-      title: "Goals",
+      title: "Tree",
       disabled: "Turn on the goal feature in the settings to see your goals.",
       empty: "No goals yet.",
       emptyHint: "Create a goal with the button above. Give it a parent goal to nest it, and link projects and tasks to it from their menus.",
