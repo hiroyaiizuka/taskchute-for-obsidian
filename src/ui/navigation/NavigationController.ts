@@ -92,9 +92,12 @@ export default class NavigationController {
       { key: 'routine', label: this.view.tv('navigation.routine', 'Routine'), icon: '🔄' },
       { key: 'review', label: this.view.tv('navigation.review', 'Review'), icon: '📋' },
       { key: 'log', label: this.view.tv('navigation.log', 'Log'), icon: '📊' },
-      // LEV-426: Goals, then Projects, then Recipes.
+      // LEV-426: Goals, then Projects, then Recipes. LEV-507: the tree sits right under Goals.
       ...(isGoalFeatureEnabled(this.view.plugin.settings)
-        ? [{ key: 'goals' as const, label: this.view.tv('navigation.goals', 'Goals'), icon: '🎯' }]
+        ? [
+            { key: 'goals' as const, label: this.view.tv('navigation.goals', 'Goals'), icon: '🎯' },
+            { key: 'tree' as const, label: this.view.tv('navigation.tree', 'Tree'), icon: '🌳' },
+          ]
         : []),
       { key: 'projects', label: this.view.tv('navigation.projects', 'Projects'), icon: '📁' },
       ...(this.isRecipeFeatureEnabled()

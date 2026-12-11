@@ -50,14 +50,16 @@ async function navSections(page: Page): Promise<string[]> {
     .evaluateAll((items) => items.map((item) => item.getAttribute("data-section") ?? ""))
 }
 
+/** ☰ → 🌳 Tree (LEV-507): the tree, under the name "Tree". */
 async function openGoalsFromMenu(page: Page): Promise<void> {
   const view = page.locator(".taskchute-view-root")
   await view.locator(".drawer-toggle").click()
-  await view.locator('.navigation-nav-item[data-section="goals"]').click()
+  await view.locator('.navigation-nav-item[data-section="tree"]').click()
   await expect(page.locator(".goal-tree-view")).toBeVisible()
+  await expect(page.locator(".goal-tree-view__title")).toHaveText("Tree")
 }
 
-test("the menu reads Routine, Review, Log, Goals, Projects, Recipes, Settings, and follows the setting at once", async ({ obsidian }) => {
+test("the menu reads Routine, Review, Log, Goals, Tree, Projects, Recipes, Settings, and follows the setting at once", async ({ obsidian }) => {
   const { page } = obsidian
   await page.evaluate((id) => {
     ;(window.app.plugins.plugins[id] as { settings: Record<string, unknown> }).settings.recipeFeatureEnabled = true
@@ -75,9 +77,10 @@ test("the menu reads Routine, Review, Log, Goals, Projects, Recipes, Settings, a
   const toggle = settings.locator(".setting-item", { hasText: "Enable goal feature" }).locator(".checkbox-container")
   await toggle.scrollIntoViewIfNeeded()
   await toggle.click()
-  await expect.poll(() => navSections(page)).toEqual(["routine", "review", "log", "goals", "projects", "recipes", "settings"])
+  await expect.poll(() => navSections(page)).toEqual(["routine", "review", "log", "goals", "tree", "projects", "recipes", "settings"])
   await toggle.click()
   await expect.poll(() => navSections(page)).not.toContain("goals")
+  await expect.poll(() => navSections(page)).not.toContain("tree")
   await settings.close()
 })
 

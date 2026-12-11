@@ -30,7 +30,7 @@ export interface NavigationSectionHost {
   leaf: WorkspaceLeaf
 }
 
-export type NavigationSection = 'routine' | 'goals' | 'recipes' | 'projects' | 'review' | 'log' | 'settings'
+export type NavigationSection = 'routine' | 'goals' | 'tree' | 'recipes' | 'projects' | 'review' | 'log' | 'settings'
 
 interface NavigationCallbacks {
   closeNavigation: () => void
@@ -94,7 +94,7 @@ export default class NavigationSectionController {
   }
 
   async handleNavigationItemClick(section: NavigationSection): Promise<void> {
-    if (section === 'goals') {
+    if (section === 'goals' || section === 'tree') {
       // LEV-426: only offered while goals are on.
       if (isGoalFeatureEnabled(this.host.plugin.settings)) {
         await openGoalTree(this.host.plugin).catch((error: unknown) => {

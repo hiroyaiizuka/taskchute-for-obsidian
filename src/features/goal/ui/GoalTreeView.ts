@@ -104,11 +104,11 @@ export class GoalTreeView extends ItemView {
   }
 
   getDisplayText(): string {
-    return t('goals.tree.title', 'Goals')
+    return t('goals.tree.title', 'Tree')
   }
 
   getIcon(): string {
-    return 'target'
+    return 'list-tree'
   }
 
   async onOpen(): Promise<void> {
@@ -531,7 +531,7 @@ export class GoalTreeView extends ItemView {
   /** The heading, then at the top right the filter (when there is a tree; `hiddenCount` is what it hides) and "Create goal". */
   private renderHeader(root: HTMLElement, canCreate: boolean, hiddenCount?: number): void {
     const header = root.createDiv({ cls: 'goal-tree-view__header' })
-    header.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Goals') })
+    header.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Tree') })
     if (!canCreate) return
     const actions = header.createDiv({ cls: 'goal-tree-view__actions' })
     if (hiddenCount !== undefined) {

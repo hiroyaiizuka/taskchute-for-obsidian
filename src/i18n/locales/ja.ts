@@ -106,7 +106,7 @@ export const ja = {
       pathShimUnsupported:
         "Windowsの.cmd/.bat/.ps1 shimは手動CLIパスに使用できません。空欄で自動検出するか、実体の実行ファイル／パッケージentrypointを指定してください。",
       defaultHostName: "既定の AI",
-      defaultHostDesc: "ゴールの画面で人のタスクを AI で始めたときに、そのタスクを動かす AI です。",
+      defaultHostDesc: "ツリーで人のタスクを AI で始めたときに、そのタスクを動かす AI です。",
       projectTemplateName: "AI で作るプロジェクトのテンプレート",
       projectTemplateDesc: "「AI で作る」で作るプロジェクトのノートの元になるノートです。AI はこの見出しに沿って中身を案にします。空のときは、いつものプロジェクトのテンプレートを使います。",
       goalTemplateName: "AI で作るゴールのテンプレート",
@@ -205,7 +205,7 @@ export const ja = {
     },
   },
   commands: {
-    openGoalTree: "ゴールを開く",
+    openGoalTree: "ツリーを開く",
     createGoal: "ゴールを作る",
     changeGoalParent: "親ゴールを変える",
     openView: "TaskChuteを開く",
@@ -248,6 +248,7 @@ export const ja = {
     },
     navigation: {
       goals: "ゴール",
+      tree: "ツリー",
       routine: "ルーチン",
       projects: "プロジェクト",
       recipes: "レシピ",
@@ -1248,7 +1249,7 @@ export const ja = {
       todayRemove: "今日から外す",
       todayFailed: "タスクの日付を変えられませんでした。",
       taskStartFailed: "タスクを始められませんでした。TaskChute を開いて始めてください。",
-      title: "ゴール",
+      title: "ツリー",
       disabled: "ゴールを見るには、設定でゴール機能をオンにしてください。",
       empty: "ゴールはまだありません。",
       emptyHint: "上のボタンでゴールを作れます。親ゴールを選ぶと入れ子になり、プロジェクトとタスクはそれぞれのメニューからゴールにつなげます。",
