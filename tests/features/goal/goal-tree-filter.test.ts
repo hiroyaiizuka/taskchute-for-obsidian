@@ -97,6 +97,12 @@ describe('filterGoalTree', () => {
     expect(result.itemCount).toBe(rows(result.nodes).filter((row) => !row.includes('(')).length)
   })
 
+  test('no state chosen ("Clear all") filters no state', () => {
+    const cleared = { states: [], due: 'all', kind: 'all' } as const
+    expect(run({ ...cleared, states: [] }).hiddenCount).toBe(0)
+    expect(activeFilterCount({ ...cleared, states: [] })).toBe(0)
+  })
+
   test('"Today candidates" leaves out today\'s tasks, routines, and projects with nothing left', () => {
     const result = run(GOAL_TREE_FILTER_PRESETS['today-candidates'])
     expect(rows(result.nodes)).toEqual(['G/Launch(3)', 'G/Students(4)', 'Site', 'T/copy', 'T/plan', 'T/plan-sub'])

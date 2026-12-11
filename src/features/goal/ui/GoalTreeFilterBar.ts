@@ -1,10 +1,8 @@
-import { Menu, setIcon } from 'obsidian'
+import { setIcon } from 'obsidian'
 import { t } from '@/i18n'
 import {
-  DEFAULT_GOAL_TREE_FILTER,
-  GOAL_TREE_FILTER_PRESETS,
   TREE_ITEM_STATES,
-  sameFilter,
+  activeFilterCount,
   type GoalTreeDueFilter,
   type GoalTreeFilter,
   type GoalTreeKindFilter,
@@ -13,238 +11,107 @@ import {
 import { goalStatusLabel } from './GoalFormModal'
 
 /**
- * LEV-495: the goal tree's filter, one row under the heading. It narrows by
- * three parts, state, due and kind. The row shows one tag per part ("State:
- * To do・In progress", "Due: All", "Kind: All"); a tag opens a menu with its
- * part's choices, applied at once, and its × sets the part back to "All". "Filter" opens a panel with the
- * three parts as chips, applied with "Apply". Then how many projects and
- * tasks show out of all ("4/6"), with "Show all".
+ * LEV-495: the goal tree's filter, one icon at the top right. It lights
+ * while the tree is narrowed, and opens a panel with the three parts as
+ * chips: state (several), today's list and whose task (one each, a second
+ * press takes it off). A chip applies at once. The panel ends with how many
+ * projects and tasks are hidden and "Clear all".
  */
 
-const DUE_ORDER: readonly GoalTreeDueFilter[] = ['all', 'today', 'not-today']
-const KIND_ORDER: readonly GoalTreeKindFilter[] = ['all', 'human', 'ai']
+const DUE_CHOICES: readonly { value: Exclude<GoalTreeDueFilter, 'all'>; label: () => string }[] = [
+  { value: 'today', label: () => t('goals.filter.due.today', 'On today') },
+  { value: 'not-today', label: () => t('goals.filter.due.notToday', 'Not on today') },
+]
 
-function dueLabel(value: GoalTreeDueFilter): string {
-  if (value === 'not-today') return t('goals.filter.due.notToday', 'Not today')
-  if (value === 'today') return t('goals.filter.due.today', 'Today')
-  return t('goals.filter.due.all', 'All')
-}
+const KIND_CHOICES: readonly { value: Exclude<GoalTreeKindFilter, 'all'>; label: () => string; icon: string }[] = [
+  { value: 'human', label: () => t('goals.filter.kind.human', 'Human'), icon: 'user' },
+  { value: 'ai', label: () => t('goals.filter.kind.ai', 'AI'), icon: 'bot' },
+]
 
-function kindLabel(value: GoalTreeKindFilter): string {
-  if (value === 'human') return t('goals.filter.kind.human', 'Human')
-  if (value === 'ai') return t('goals.filter.kind.ai', 'AI')
-  return t('goals.filter.kind.all', 'All')
-}
+/** No condition: every state, on today or not, anyone's task. */
+const CLEARED: GoalTreeFilter = { states: [], due: 'all', kind: 'all' }
 
-const allLabel = (): string => t('goals.filter.due.all', 'All')
-const statesPart = (): string => t('goals.filter.statesLabel', 'State')
-const duePart = (): string => t('goals.filter.dueLabel', 'Due')
-const kindPart = (): string => t('goals.filter.kindLabel', 'Kind')
-const tagText = (label: string, value: string): string => t('goals.filter.tag', '{label}: {value}', { label, value })
-
-/** "To do・In progress", "All" or "None". */
-function statesLabel(filter: GoalTreeFilter): string {
-  if (allStates(filter)) return allLabel()
-  if (filter.states.length === 0) return t('goals.filter.noState', 'None')
-  return filter.states.map((state) => goalStatusLabel(state)).join('・')
-}
-
-const allStates = (filter: GoalTreeFilter): boolean => TREE_ITEM_STATES.every((state) => filter.states.includes(state))
-
-/** The states with one ticked or unticked; "All" ticks every one, or none when all were ticked. */
-function toggleState(filter: GoalTreeFilter, state: TreeItemState | 'all'): GoalTreeFilter {
-  if (state === 'all') return { ...filter, states: allStates(filter) ? [] : [...TREE_ITEM_STATES] }
-  return {
-    ...filter,
-    states: TREE_ITEM_STATES.filter((s) => (s === state ? !filter.states.includes(s) : filter.states.includes(s))),
-  }
-}
-
-export interface FilterBarOptions {
+export interface FilterControlOptions {
   filter: GoalTreeFilter
+  /** Projects and tasks the filter leaves out. */
   hiddenCount: number
-  /** Every project and task, shown or not. */
-  itemCount: number
-  /** The panel's choices not yet applied, or null when the panel is closed. */
-  draft: GoalTreeFilter | null
-  /** Saves a filter (a tag's menu, "Apply", "Show all"). */
+  /** Whether the panel is open. */
+  open: boolean
+  /** Saves a filter (every chip, "Clear all"). */
   onChange: (filter: GoalTreeFilter) => void
-  /** Opens the panel with this draft, changes the draft, or closes it (null). */
-  onDraft: (draft: GoalTreeFilter | null) => void
+  /** Opens or closes the panel. */
+  onOpen: (open: boolean) => void
 }
 
-export function renderFilterBar(root: HTMLElement, options: FilterBarOptions): void {
-  const { filter, onChange } = options
-  const bar = root.createDiv({ cls: 'goal-tree-filter' })
-
-  // One tag per part: its menu holds every choice of the part, so the tag says them all.
-  renderTag(bar, {
-    part: 'states',
-    text: tagText(statesPart(), statesLabel(filter)),
-    active: !allStates(filter),
-    remove: allStates(filter) ? undefined : () => onChange({ ...filter, states: [...TREE_ITEM_STATES] }),
-    items: [
-      { title: allLabel(), checked: allStates(filter), pick: () => onChange(toggleState(filter, 'all')) },
-      ...TREE_ITEM_STATES.map((s) => ({
-        title: goalStatusLabel(s),
-        checked: filter.states.includes(s),
-        pick: () => onChange(toggleState(filter, s)),
-      })),
-    ],
+export function renderFilterControl(parent: HTMLElement, options: FilterControlOptions): void {
+  const { filter, open } = options
+  const active = activeFilterCount(filter) > 0
+  const wrap = parent.createDiv({ cls: 'goal-tree-filter' })
+  const label = t('goals.filter.button', 'Filter')
+  const button = wrap.createEl('button', {
+    cls: `clickable-icon goal-tree-filter__button${active ? ' is-active' : ''}${open ? ' is-open' : ''}`,
+    attr: { type: 'button', 'aria-label': label, 'aria-haspopup': 'dialog', 'aria-expanded': String(open) },
   })
-  renderTag(bar, {
-    part: 'due',
-    text: tagText(duePart(), dueLabel(filter.due)),
-    active: filter.due !== 'all',
-    remove: filter.due === 'all' ? undefined : () => onChange({ ...filter, due: 'all' }),
-    items: DUE_ORDER.map((value) => ({
-      title: dueLabel(value),
-      checked: filter.due === value,
-      pick: () => onChange({ ...filter, due: value }),
-    })),
-  })
-  renderTag(bar, {
-    part: 'kind',
-    text: tagText(kindPart(), kindLabel(filter.kind)),
-    active: filter.kind !== 'all',
-    remove: filter.kind === 'all' ? undefined : () => onChange({ ...filter, kind: 'all' }),
-    items: KIND_ORDER.map((value) => ({
-      title: kindLabel(value),
-      checked: filter.kind === value,
-      pick: () => onChange({ ...filter, kind: value }),
-    })),
-  })
-
-  const open = options.draft !== null
-  const button = bar.createEl('button', {
-    cls: `goal-tree-filter__button${open ? ' is-open' : ''}`,
-    attr: { type: 'button', 'aria-haspopup': 'dialog', 'aria-expanded': String(open) },
-  })
-  setIcon(button.createSpan({ cls: 'goal-tree-filter__icon' }), 'filter')
-  button.createSpan({ text: t('goals.filter.button', 'Filter') })
+  setIcon(button, 'list-filter')
+  if (active) button.createSpan({ cls: 'goal-tree-filter__dot', attr: { 'aria-hidden': 'true' } })
   button.addEventListener('click', (event) => {
     event.preventDefault()
     // Kept from the document, which closes the panel on a click elsewhere.
     event.stopPropagation()
-    options.onDraft(open ? null : clone(filter))
+    options.onOpen(!open)
   })
-
-  if (options.hiddenCount > 0) {
-    const hidden = bar.createDiv({ cls: 'goal-tree-filter__hidden' })
-    hidden.createSpan({
-      text: t('goals.filter.shown', '{shown}/{all}', {
-        shown: options.itemCount - options.hiddenCount,
-        all: options.itemCount,
-      }),
-    })
-    const showAll = hidden.createEl('a', {
-      cls: 'goal-tree-filter__show-all',
-      href: '#',
-      text: t('goals.filter.showAll', 'Show all'),
-    })
-    showAll.addEventListener('click', (event) => {
-      event.preventDefault()
-      onChange(clone(GOAL_TREE_FILTER_PRESETS.all))
-    })
-  }
-
-  if (options.draft) renderPanel(bar, options.draft, options)
+  if (open) renderPanel(wrap, options)
 }
 
-/**
- * "State: To do ▾ | ×": the tag opens a menu of its part's choices, the
- * chosen ones ticked, and a pick applies at once; × takes the condition off.
- */
-function renderTag(
-  bar: HTMLElement,
-  options: {
-    part: string
-    text: string
-    active: boolean
-    remove?: () => void
-    items: { title: string; checked: boolean; pick: () => void }[]
-  },
-): void {
-  const tag = bar.createDiv({
-    cls: `goal-tree-filter__tag${options.active ? ' is-active' : ''}`,
-    attr: { 'data-part': options.part },
-  })
-  const open = tag.createEl('button', {
-    cls: 'goal-tree-filter__tag-open',
-    attr: { type: 'button', 'aria-haspopup': 'menu' },
-  })
-  open.createSpan({ text: options.text })
-  setIcon(open.createSpan({ cls: 'goal-tree-filter__caret' }), 'chevron-down')
-  open.addEventListener('click', (event) => {
-    event.preventDefault()
-    event.stopPropagation()
-    const menu = new Menu()
-    for (const item of options.items) {
-      menu.addItem((menuItem) => menuItem.setTitle(item.title).setChecked(item.checked).onClick(item.pick))
-    }
-    const rect = tag.getBoundingClientRect()
-    menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 }, tag.doc)
-  })
-  const remove = options.remove
-  if (!remove) return
-  const label = t('goals.filter.remove', 'Remove {condition}', { condition: options.text })
-  const close = tag.createEl('button', {
-    cls: 'clickable-icon goal-tree-filter__tag-remove',
-    attr: { type: 'button', 'aria-label': label },
-  })
-  setIcon(close, 'x')
-  close.addEventListener('click', (event) => {
-    event.preventDefault()
-    event.stopPropagation()
-    remove()
-  })
-}
-
-/** The "Filter" panel: the three parts as chips; nothing changes until "Apply". */
-function renderPanel(bar: HTMLElement, draft: GoalTreeFilter, options: FilterBarOptions): void {
-  const panel = bar.createDiv({ cls: 'goal-tree-filter__panel', attr: { role: 'dialog' } })
+function renderPanel(wrap: HTMLElement, options: FilterControlOptions): void {
+  const { filter, onChange } = options
+  const panel = wrap.createDiv({ cls: 'goal-tree-filter__panel', attr: { role: 'dialog' } })
   // A click inside redraws the panel; it must not reach the document and close it.
   panel.addEventListener('click', (event) => event.stopPropagation())
-  const set = (next: GoalTreeFilter): void => options.onDraft(next)
 
-  const states = section(panel, statesPart(), 'states')
-  chip(states, 'all', allLabel(), allStates(draft), () => set(toggleState(draft, 'all')))
+  const states = section(panel, t('goals.filter.statesLabel', 'State'), 'states')
   for (const state of TREE_ITEM_STATES) {
-    chip(states, state, goalStatusLabel(state), draft.states.includes(state), () => set(toggleState(draft, state)))
+    const selected = filter.states.includes(state)
+    chip(states, state, goalStatusLabel(state), selected, () => onChange({ ...filter, states: toggle(filter.states, state) }))
   }
 
-  const due = section(panel, duePart(), 'due')
-  for (const value of DUE_ORDER) {
-    chip(due, value, dueLabel(value), draft.due === value, () => set({ ...draft, due: value }))
+  const due = section(panel, t('goals.filter.dueLabel', "Today's list"), 'due')
+  for (const choice of DUE_CHOICES) {
+    const selected = filter.due === choice.value
+    chip(due, choice.value, choice.label(), selected, () =>
+      onChange({ ...filter, due: selected ? 'all' : choice.value }),
+    )
   }
 
-  const kind = section(panel, kindPart(), 'kind')
-  for (const value of KIND_ORDER) {
-    chip(kind, value, kindLabel(value), draft.kind === value, () => set({ ...draft, kind: value }))
+  const kind = section(panel, t('goals.filter.kindLabel', 'Whose task'), 'kind')
+  for (const choice of KIND_CHOICES) {
+    const selected = filter.kind === choice.value
+    chip(
+      kind,
+      choice.value,
+      choice.label(),
+      selected,
+      () => onChange({ ...filter, kind: selected ? 'all' : choice.value }),
+      choice.icon,
+    )
   }
 
   const footer = panel.createDiv({ cls: 'goal-tree-filter__footer' })
-  const reset = footer.createEl('button', {
-    cls: 'goal-tree-filter__reset',
-    attr: { type: 'button' },
+  footer.createSpan({
+    cls: 'goal-tree-filter__hidden',
+    text: options.hiddenCount > 0 ? t('goals.filter.hidden', '{count} hidden', { count: options.hiddenCount }) : '',
   })
-  setIcon(reset.createSpan({ cls: 'goal-tree-filter__icon' }), 'rotate-ccw')
-  reset.createSpan({ text: t('goals.filter.reset', 'Reset') })
-  reset.disabled = sameFilter(draft, DEFAULT_GOAL_TREE_FILTER)
-  reset.addEventListener('click', (event) => {
-    event.preventDefault()
-    set(clone(DEFAULT_GOAL_TREE_FILTER))
-  })
-  const apply = footer.createEl('button', {
-    cls: 'mod-cta goal-tree-filter__apply',
-    attr: { type: 'button' },
-    text: t('goals.filter.apply', 'Apply'),
-  })
-  apply.addEventListener('click', (event) => {
-    event.preventDefault()
-    options.onChange(clone(draft))
-    options.onDraft(null)
-  })
+  if (activeFilterCount(filter) > 0) {
+    const clear = footer.createEl('a', { cls: 'goal-tree-filter__clear', href: '#', text: t('goals.filter.clear', 'Clear all') })
+    clear.addEventListener('click', (event) => {
+      event.preventDefault()
+      onChange({ ...CLEARED, states: [] })
+    })
+  }
+}
+
+function toggle(states: readonly TreeItemState[], state: TreeItemState): TreeItemState[] {
+  return TREE_ITEM_STATES.filter((s) => (s === state ? !states.includes(s) : states.includes(s)))
 }
 
 let sectionIds = 0
@@ -258,19 +125,23 @@ function section(panel: HTMLElement, heading: string, part: string): HTMLElement
   return group.createDiv({ cls: 'goal-tree-filter__options' })
 }
 
-/** A choice as a chip that is on or off (State takes several; Due and Kind one). */
-function chip(parent: HTMLElement, value: string, label: string, selected: boolean, onPick: () => void): void {
+/** A choice as a chip that is on or off; a press applies at once. */
+function chip(
+  parent: HTMLElement,
+  value: string,
+  label: string,
+  selected: boolean,
+  onPick: () => void,
+  icon?: string,
+): void {
   const button = parent.createEl('button', {
     cls: `goal-tree-filter__choice${selected ? ' is-selected' : ''}`,
     attr: { type: 'button', 'aria-pressed': String(selected), 'data-value': value },
-    text: label,
   })
+  if (icon) setIcon(button.createSpan({ cls: 'goal-tree-filter__choice-icon' }), icon)
+  button.createSpan({ text: label })
   button.addEventListener('click', (event) => {
     event.preventDefault()
     onPick()
   })
-}
-
-function clone(filter: GoalTreeFilter): GoalTreeFilter {
-  return { ...filter, states: [...filter.states] }
 }

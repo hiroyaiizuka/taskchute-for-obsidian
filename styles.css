@@ -10198,86 +10198,48 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   margin-bottom: 20px;
 }
 
-/* LEV-495: the filter, one wrapping row under the heading: the conditions as
-   tags ("State: To do ▾ ×"), "Filter" (opens the panel), and how many show ("4/6"). */
+.goal-tree-view__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* LEV-495: the filter, one icon at the top right. It lights while the tree
+   is narrowed; its panel holds the conditions as chips, applied at once. */
 .goal-tree-filter {
-  /* The panel is placed against the row's left edge, so it stays on a phone's screen. */
+  /* The panel hangs from the icon, against its right edge. */
   position: relative;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
-}
-
-.goal-tree-filter__tag {
-  display: inline-flex;
-  align-items: center;
-  overflow: hidden;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 999px;
-  font-size: var(--font-ui-small);
-}
-
-.goal-tree-filter__tag.is-active {
-  border-color: var(--interactive-accent);
-  color: var(--text-accent);
-}
-
-/* Above Obsidian's own button look (its shadow drew a line beside the ×). */
-.goal-tree-filter__tag > .goal-tree-filter__tag-open {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: auto;
-  padding: 3px 6px 3px 10px;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  color: inherit;
-  font-size: inherit;
-}
-
-.goal-tree-filter__tag-remove {
-  /* A bare × (clickable-icon) inside the tag: no box of its own. */
-  width: auto;
-  height: auto;
-  margin-right: 4px;
-  padding: 2px;
-  border: none;
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-muted);
-}
-
-.goal-tree-filter__caret,
-.goal-tree-filter__icon {
-  display: inline-flex;
-}
-
-.goal-tree-filter__caret svg,
-.goal-tree-filter__tag-remove svg {
-  width: 12px;
-  height: 12px;
-}
-
-.goal-tree-filter__icon svg {
-  width: 14px;
-  height: 14px;
 }
 
 .goal-tree-filter__button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--font-ui-small);
+  position: relative;
+}
+
+.goal-tree-filter__button.is-open {
+  background-color: var(--background-modifier-hover);
+}
+
+/* Lit while the tree is narrowed. */
+.goal-tree-filter__button.is-active {
+  background-color: var(--background-modifier-hover);
+  color: var(--text-accent);
+}
+
+.goal-tree-filter__dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--interactive-accent);
 }
 
 .goal-tree-filter__panel {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  right: 0;
   z-index: var(--layer-popover);
   display: flex;
   flex-direction: column;
@@ -10304,8 +10266,11 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .goal-tree-filter__choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   height: auto;
-  padding: 3px 12px;
+  padding: 4px 12px;
   border-radius: 999px;
   font-size: var(--font-ui-small);
 }
@@ -10315,38 +10280,29 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-accent);
 }
 
+.goal-tree-filter__choice-icon {
+  display: inline-flex;
+}
+
+.goal-tree-filter__choice-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
 .goal-tree-filter__footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-}
-
-.goal-tree-filter__reset {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--background-modifier-border);
   color: var(--text-muted);
   font-size: var(--font-ui-small);
 }
 
-/* At the row's end; on a narrow screen it wraps to a line of its own. */
-.goal-tree-filter__hidden {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 4px 12px;
+.goal-tree-filter__clear {
   margin-left: auto;
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-}
-
-/* A goal row: how many of its own projects and tasks the filter shows, out of all. */
-.goal-tree__hidden {
-  color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
-  font-weight: 400;
-  white-space: nowrap;
+  color: var(--text-normal);
 }
 
 .goal-tree-view__message {

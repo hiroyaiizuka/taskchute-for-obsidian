@@ -9,7 +9,7 @@ export type GoalTreeDueFilter = 'all' | 'not-today' | 'today'
 export type GoalTreeKindFilter = 'all' | 'human' | 'ai'
 
 export interface GoalTreeFilter {
-  /** The states shown (projects and tasks). Routines are not filtered by state. */
+  /** The states shown (projects and tasks); none chosen shows every state. Routines are not filtered by state. */
   states: TreeItemState[]
   /** "Due" (期限): tasks on today's list, or not. */
   due: GoalTreeDueFilter
@@ -34,7 +34,7 @@ export const DEFAULT_GOAL_TREE_FILTER: GoalTreeFilter = GOAL_TREE_FILTER_PRESETS
 /** A filter read from the settings; anything unknown falls back to the default's value. */
 export function normalizeGoalTreeFilter(value: unknown): GoalTreeFilter {
   const raw = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>
-  // An empty list is a choice (only routines show); a list of nothing known is not, and falls back.
+  // An empty list is a choice (no state chosen: all show); a list of nothing known is not, and falls back.
   const saved = Array.isArray(raw['states']) ? (raw['states'] as unknown[]) : null
   const known = saved ? TREE_ITEM_STATES.filter((state) => saved.includes(state)) : []
   const states = saved && (saved.length === 0 || known.length > 0) ? known : [...DEFAULT_GOAL_TREE_FILTER.states]
@@ -62,9 +62,14 @@ export function sameFilter(a: GoalTreeFilter, b: GoalTreeFilter): boolean {
   )
 }
 
-/** How many of the three parts narrow the tree (the number on "Filter"). */
+/** Whether the state part narrows the tree: some states chosen, not every one. */
+export function narrowsStates(filter: GoalTreeFilter): boolean {
+  return filter.states.length > 0 && TREE_ITEM_STATES.some((state) => !filter.states.includes(state))
+}
+
+/** How many of the three parts narrow the tree (the filter icon lights when any does). */
 export function activeFilterCount(filter: GoalTreeFilter): number {
-  const states = TREE_ITEM_STATES.some((state) => !filter.states.includes(state)) ? 1 : 0
+  const states = narrowsStates(filter) ? 1 : 0
   return states + (filter.due !== 'all' ? 1 : 0) + (filter.kind !== 'all' ? 1 : 0)
 }
 
@@ -97,6 +102,7 @@ export function filterGoalTree(
   stateOf: (path: string) => TreeItemState,
 ): FilteredGoalTree {
   const narrowsTasks = filter.due !== 'all' || filter.kind !== 'all'
+  const stateShown = (state: TreeItemState): boolean => !narrowsStates(filter) || filter.states.includes(state)
   let totalHidden = 0
   let totalItems = 0
 
@@ -119,7 +125,7 @@ export function filterGoalTree(
     const kept: TreeTaskNode[] = []
     let hidden = 0
     for (const task of tasks) {
-      if (!task.isRoutine && !filter.states.includes(stateOf(task.path))) {
+      if (!task.isRoutine && !stateShown(stateOf(task.path))) {
         hidden += countTasks([task])
         continue
       }
@@ -135,7 +141,7 @@ export function filterGoalTree(
     let hidden = 0
     const projects: TreeProjectNode[] = []
     for (const project of node.projects) {
-      if (!filter.states.includes(projectStateKey(project.status))) {
+      if (!stateShown(projectStateKey(project.status))) {
         hidden += 1 + countTasks(project.tasks)
         continue
       }

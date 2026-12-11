@@ -48,7 +48,7 @@ import { applyProjectLink } from '@/features/project/projectLink'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { filterGoalTree, normalizeGoalTreeFilter, projectStateKey, type GoalTreeFilter, type TreeItemState } from '../GoalTreeFilter'
-import { renderFilterBar } from './GoalTreeFilterBar'
+import { renderFilterControl } from './GoalTreeFilterBar'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
 
 /**
@@ -83,8 +83,8 @@ export class GoalTreeView extends ItemView {
   private arranging = false
   /** A drop's writes are still running; unlike `arranging`, a redraw part way does not clear it. */
   private saving = false
-  /** The "Filter" panel's choices not yet applied; null while it is closed (LEV-495). */
-  private filterDraft: GoalTreeFilter | null = null
+  /** Whether the filter panel is open (LEV-495). */
+  private filterOpen = false
   private readonly drag = new GoalTreePointerDrag({
     canDrop: (source, target, position) => !this.arranging && !this.saving && planTreeMove(this.tree, source, target, position) !== null,
     onDrop: (source, target, position) => {
@@ -137,7 +137,7 @@ export class GoalTreeView extends ItemView {
         if (leaf === this.leaf) reloadStates()
       }),
     )
-    // The filter panel closes on a click elsewhere, or Escape, applying nothing.
+    // The filter panel closes on a click elsewhere, or Escape.
     this.registerDomEvent(this.containerEl.doc, 'click', () => this.closeFilterPanel())
     this.registerDomEvent(this.containerEl.doc, 'keydown', (event) => {
       if (event.key === 'Escape') this.closeFilterPanel()
@@ -491,7 +491,9 @@ export class GoalTreeView extends ItemView {
     }
     root.empty()
     const filter = this.filter()
-    this.renderHeader(root, true)
+    // Drops are still planned against the whole tree (this.tree): a hidden row keeps its place.
+    const filtered = filterGoalTree(tree, filter, (path) => this.taskStateFor(path))
+    this.renderHeader(root, true, tree.length === 0 ? undefined : filtered.hiddenCount)
     if (tree.length === 0) {
       const empty = root.createDiv({ cls: 'goal-tree-view__message' })
       empty.createDiv({ text: t('goals.tree.empty', 'No goals yet.') })
@@ -504,19 +506,6 @@ export class GoalTreeView extends ItemView {
       })
       return
     }
-    // Drops are still planned against the whole tree (this.tree): a hidden row keeps its place.
-    const filtered = filterGoalTree(tree, filter, (path) => this.taskStateFor(path))
-    renderFilterBar(root, {
-      filter,
-      hiddenCount: filtered.hiddenCount,
-      itemCount: filtered.itemCount,
-      draft: this.filterDraft,
-      onChange: (next) => this.setFilter(next),
-      onDraft: (draft) => {
-        this.filterDraft = draft
-        this.refresh()
-      },
-    })
     renderTreeView<TreeEntry>(root, {
       nodes: filtered.nodes.map((node) => this.toTreeNode(node)),
       className: 'goal-tree',
@@ -539,11 +528,25 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  private renderHeader(root: HTMLElement, canCreate: boolean): void {
+  /** The heading, then at the top right the filter (when there is a tree; `hiddenCount` is what it hides) and "Create goal". */
+  private renderHeader(root: HTMLElement, canCreate: boolean, hiddenCount?: number): void {
     const header = root.createDiv({ cls: 'goal-tree-view__header' })
     header.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Goals') })
     if (!canCreate) return
-    const button = header.createEl('button', {
+    const actions = header.createDiv({ cls: 'goal-tree-view__actions' })
+    if (hiddenCount !== undefined) {
+      renderFilterControl(actions, {
+        filter: this.filter(),
+        hiddenCount,
+        open: this.filterOpen,
+        onChange: (next) => this.setFilter(next),
+        onOpen: (open) => {
+          this.filterOpen = open
+          this.refresh()
+        },
+      })
+    }
+    const button = actions.createEl('button', {
       cls: 'mod-cta goal-tree-view__create',
       attr: { type: 'button' },
       text: t('goals.tree.create', 'Create goal'),
@@ -569,8 +572,8 @@ export class GoalTreeView extends ItemView {
   }
 
   private closeFilterPanel(): void {
-    if (!this.filterDraft) return
-    this.filterDraft = null
+    if (!this.filterOpen) return
+    this.filterOpen = false
     this.refresh()
   }
 
@@ -610,13 +613,6 @@ export class GoalTreeView extends ItemView {
     const { goal } = node
     this.attachDrag(row, goal.path, t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it'))
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
-    // How many of this goal's own projects and tasks the filter shows, out of all (LEV-495).
-    if (node.hiddenCount && node.itemCount) {
-      row.createSpan({
-        cls: 'goal-tree__hidden',
-        text: t('goals.filter.shown', '{shown}/{all}', { shown: node.itemCount - node.hiddenCount, all: node.itemCount }),
-      })
-    }
     // Always there, empty without a date, so the buttons line up down the tree.
     const due = row.createSpan({ cls: 'goal-tree__due' })
     if (goal.due) {
