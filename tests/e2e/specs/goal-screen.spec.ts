@@ -95,8 +95,9 @@ test("the menu's Goals lists every goal, nested, and shows the chosen one's fiel
   await expect(page.locator(".goals-view__list-head")).toHaveText("3 goals")
   await expect(items.locator(".goals-view__item-name")).toHaveText(["🎯 Blog", "🎯 Launch the course", "🎯 Get students"])
   await expect(items.nth(2)).toHaveAttribute("style", /--goals-view-depth: 1/)
-  // The due date sits on the card.
-  await expect(items.nth(1).locator(".goals-view__chip")).toHaveText("Due 12/23")
+  // The due date sits on the card ("12/23" within this year, with the year otherwise).
+  const thisYear = await page.evaluate(() => new Date().getFullYear())
+  await expect(items.nth(1).locator(".goals-view__chip")).toHaveText(thisYear === 2026 ? "Due 12/23" : "Due 2026/12/23")
   // Tasks and projects stay in the tree.
   await expect(page.locator(".goals-view .goal-tree__row--task, .goals-view .goal-tree__row--project")).toHaveCount(0)
 
@@ -200,6 +201,8 @@ test("the list is a tree: goals open and close, and a drag moves one beside or u
 
   await row("Alpha").locator(".goals-view__toggle").click()
   await expect(names).toHaveText(["🎯 Alpha", "🎯 Bravo", "🎯 Charlie"])
+  // The redraw keeps the focus where it was, so the keyboard goes on from there.
+  await expect(row("Alpha").locator(".goals-view__toggle")).toBeFocused()
   await row("Alpha").locator(".goals-view__toggle").click()
   await expect(names).toHaveText(["🎯 Alpha", "🎯 Child", "🎯 Bravo", "🎯 Charlie"])
 

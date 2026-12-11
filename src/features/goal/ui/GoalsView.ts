@@ -1,4 +1,4 @@
-import { ItemView, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
+import { ItemView, Notice, Platform, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOALS, type TaskChutePluginLike } from '@/types'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
@@ -39,6 +39,8 @@ export class GoalsView extends ItemView {
   /** A redraw waits while a field is being typed in, and runs when it is left. */
   private refreshPending = false
   private renderToken = 0
+  /** The goal shown on the right when the screen was last drawn. */
+  private drawnPath: string | null = null
   private bodyEl: HTMLElement | null = null
   private detailEl: HTMLElement | null = null
   private aiPaneEl: HTMLElement | null = null
@@ -51,9 +53,12 @@ export class GoalsView extends ItemView {
   /** On a narrow screen: the chosen goal instead of the list. */
   private showingDetail = false
   private tree: GoalTreeNode[] = []
+  /** A drop was made: no other until the list is drawn again from the notes. */
   private moving = false
+  /** A drop is being written: no other until it is done, whatever redraws meanwhile. */
+  private saving = false
   private readonly drag = new GoalTreePointerDrag({
-    canDrop: (source, target, position) => !this.moving && planGoalMove(this.tree, source, target, position) !== null,
+    canDrop: (source, target, position) => !this.moving && !this.saving && planGoalMove(this.tree, source, target, position) !== null,
     onDrop: (source, target, position) => void this.moveGoal(source, target, position),
     selectors: {
       row: '.goals-view__item',
@@ -215,6 +220,14 @@ export class GoalsView extends ItemView {
     }
     this.refreshPending = false
     const token = ++this.renderToken
+    // Opening a goal or a drop redraws the screen: each pane keeps its place, and the list its focus.
+    const listScroll = root.querySelector('.goals-view__list')?.scrollTop ?? 0
+    const detailScroll = root.querySelector('.goals-view__detail')?.scrollTop ?? 0
+    const focused = active?.instanceOf(HTMLElement) ? active : null
+    const focusedRow = focused?.closest<HTMLElement>('.goals-view__list .goals-view__item')
+    const focus = focusedRow
+      ? { path: focusedRow.dataset.goalPath ?? '', toggle: focused?.hasClass('goals-view__toggle') ?? false }
+      : null
     root.empty()
     this.detailEl = null
     const settings = this.plugin.settings
@@ -248,10 +261,21 @@ export class GoalsView extends ItemView {
     const selected = goals.find((goal) => goal.file.path === this.selectedPath) ?? goals[0]
     this.selectedPath = selected.file.path
     const body = root.createDiv({ cls: `goals-view__body${this.showingDetail ? ' is-showing-detail' : ''}` })
-    this.renderList(body.createDiv({ cls: 'goals-view__list' }), goals, selected)
+    const list = body.createDiv({ cls: 'goals-view__list' })
+    this.renderList(list, goals, selected)
+    list.scrollTop = listScroll
+    if (focus) {
+      const row = list.querySelector<HTMLElement>(`.goals-view__item[data-goal-path="${CSS.escape(focus.path)}"]`)
+      ;((focus.toggle ? row?.querySelector<HTMLElement>('.goals-view__toggle') : null) ?? row)?.focus({ preventScroll: true })
+    }
     const detail = body.createDiv({ cls: 'goals-view__detail' })
     this.detailEl = detail
-    void this.renderDetail(detail, repository, goals, selected, token)
+    // The same goal keeps its place on the right; another starts at its top.
+    const keepDetail = selected.file.path === this.drawnPath ? detailScroll : 0
+    this.drawnPath = selected.file.path
+    void this.renderDetail(detail, repository, goals, selected, token).then(() => {
+      if (token === this.renderToken) detail.scrollTop = keepDetail
+    })
   }
 
   private renderHeader(root: HTMLElement, canCreate: boolean): void {
@@ -342,7 +366,16 @@ export class GoalsView extends ItemView {
           this.refresh(true)
         }
       })
-      this.drag.attach(row, path)
+      // On a touch screen only the grip drags, so the list still scrolls.
+      let grip: HTMLElement | undefined
+      if (Platform.isMobile) {
+        grip = row.createSpan({
+          cls: 'goal-tree__grip goals-view__grip',
+          attr: { 'aria-label': t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it') },
+        })
+        setIcon(grip, 'grip-vertical')
+      }
+      this.drag.attach(row, path, grip)
       if (!open) return
       const children = item.createDiv({ cls: 'goals-view__children', attr: { role: 'group' } })
       for (const child of node.children) renderNode(children, child, depth + 1)
@@ -354,7 +387,7 @@ export class GoalsView extends ItemView {
   private async moveGoal(sourcePath: string, targetPath: string, position: GoalDropPosition): Promise<void> {
     const folder = getGoalFolderPath(this.plugin.settings)
     const plan = planGoalMove(this.tree, sourcePath, targetPath, position)
-    if (this.moving || !folder || !plan) return
+    if (this.moving || this.saving || !folder || !plan) return
     const fileAt = (path: string) => {
       const file = this.app.vault.getAbstractFileByPath(path)
       return file instanceof TFile ? file : null
@@ -364,13 +397,15 @@ export class GoalsView extends ItemView {
     const siblings = plan.siblingPaths.map(fileAt).filter((file): file is TFile => file !== null)
     if (!goal || (plan.parentPath && !parent)) return
     this.moving = true
+    this.saving = true
     try {
       await new GoalRepository(this.app, folder).move(goal, parent, siblings)
       if (plan.parentPath) this.collapsed.delete(plan.parentPath)
     } catch (error) {
       console.warn('[Goals] Could not move the goal', error)
       new Notice(t('goals.tree.moveFailed', 'Could not move the goal.'))
-      this.moving = false
+    } finally {
+      this.saving = false
     }
     this.scheduleRefresh()
   }
@@ -393,14 +428,17 @@ export class GoalsView extends ItemView {
     if (token !== this.renderToken) return
     const file = goal.file
     const depths = goalDepths(this.tree)
+    const order = [...depths.keys()]
     renderGoalDetail(
       detail,
       {
         goal,
         sections: readGoalSections(content),
         ancestors: ancestorsOf(goal, goals),
+        // In the list's order, so the indent reads as the tree.
         parents: repository
           .selectableParents(file, goals)
+          .sort((a, b) => order.indexOf(a.file.path) - order.indexOf(b.file.path))
           .map((parent) => ({ goal: parent, depth: depths.get(parent.file.path) ?? 0 })),
         below: countBelow(this.tree, file.path),
       },
@@ -485,7 +523,7 @@ function ancestorsOf(goal: GoalNote, goals: readonly GoalNote[]): GoalNote[] {
   return chain
 }
 
-/** Each goal's depth in the tree (0 at the top), for the parent list's indent. */
+/** Each goal's depth in the tree (0 at the top), for the parent list's indent; keys in the tree's order. */
 function goalDepths(roots: readonly GoalTreeNode[]): Map<string, number> {
   const depths = new Map<string, number>()
   const visit = (node: GoalTreeNode, depth: number) => {
