@@ -1222,6 +1222,24 @@ export const en = {
       invalid: "The AI's proposal was not in the right shape, so nothing was made: {errors}",
       targetMismatch: "The AI's proposal was for something else ({name}), so nothing was made.",
     },
+    filter: {
+      button: "Filter",
+      statesLabel: "State",
+      dueLabel: "Today's list",
+      kindLabel: "Whose task",
+      due: {
+        today: "On today",
+        notToday: "Not on today",
+      },
+      kind: {
+        human: "Human",
+        ai: "AI",
+      },
+      hidden: "{count} hidden",
+      clear: "Clear all",
+      movedToToday: "Put \"{name}\" on today.",
+      movedToTodayAi: "Put \"{name}\" on today as an AI task.",
+    },
     tree: {
       addTask: "Add a task to \"{name}\"",
       addTaskTitle: 'Add a task to "{name}"',
