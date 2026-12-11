@@ -66,6 +66,8 @@ export class GoalTreeView extends ItemView {
   private readonly expanded = new Set<string>()
   private initialized = false
   private refreshTimer = 0
+  /** The goal revealGoal marked, until when: a redraw in that time marks it again. */
+  private revealed: { path: string; until: number } | null = null
   /** Each task's state, read from the logs after the tree is drawn (null until then). */
   private taskStates: Map<string, TaskState> | null = null
   private taskStatesLoad = 0
@@ -180,17 +182,23 @@ export class GoalTreeView extends ItemView {
    * goal itself are opened, and the row is scrolled into view and marked.
    */
   revealGoal(path: string): void {
+    // A change may still be waiting out its debounce: read the tree as it is now.
+    window.clearTimeout(this.refreshTimer)
+    this.refresh()
     const chain = goalChain(this.tree, path)
     if (chain.length === 0) return
     for (const node of chain) this.expanded.add(node.goal.path)
+    this.revealed = { path, until: Date.now() + REVEAL_MS }
     this.refresh()
     const row = this.contentEl.querySelector<HTMLElement>(
       `.goal-tree__item[data-goal-path="${CSS.escape(path)}"] > .goal-tree__row`,
     )
     if (!row) return
     row.scrollIntoView({ block: 'center' })
-    row.addClass('is-revealed')
-    window.setTimeout(() => row.removeClass('is-revealed'), 1600)
+    window.setTimeout(() => {
+      this.revealed = null
+      this.contentEl.querySelectorAll('.goal-tree__row.is-revealed').forEach((el) => el.removeClass('is-revealed'))
+    }, REVEAL_MS)
   }
 
   /** Shows a session (startGoalSession) in the terminal under the tree. */
@@ -630,6 +638,7 @@ export class GoalTreeView extends ItemView {
 
   private renderGoalRow(row: HTMLElement, node: GoalTreeNode & { hiddenCount?: number; itemCount?: number }): void {
     const { goal } = node
+    if (this.revealed?.path === goal.path && Date.now() < this.revealed.until) row.addClass('is-revealed')
     this.attachDrag(row, goal.path, t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it'))
     this.renderLink(row, `🎯 ${goal.name}`, goal.path, 'goal-tree__name')
     // Always there, empty without a date, so the buttons line up down the tree.
@@ -1206,6 +1215,9 @@ function findProject(nodes: readonly GoalTreeNode[], path: string): TreeProjectN
   }
   return null
 }
+
+/** How long revealGoal marks the goal's row. */
+const REVEAL_MS = 1600
 
 /** The goals from the top down to the one at `path` (itself last), or [] when it is not in the tree. */
 function goalChain(nodes: readonly GoalTreeNode[], path: string): GoalTreeNode[] {
