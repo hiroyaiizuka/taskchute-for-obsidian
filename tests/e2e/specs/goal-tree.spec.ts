@@ -37,6 +37,8 @@ async function setGoals(page: Page, on: boolean): Promise<void> {
       plugin.settings.goalFeatureEnabled = enabled
       plugin.settings.goalsFolder = goals
       plugin.settings.projectsFolder = projects
+      // These checks see the whole tree, done rows included (LEV-495 opens on "Current").
+      plugin.settings.goalTreeFilter = { states: ["todo", "in-progress", "done"], due: "all", kind: "all" }
     },
     [PLUGIN_ID, on, GOALS, PROJECTS] as const,
   )

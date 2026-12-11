@@ -1218,6 +1218,24 @@ export const ja = {
       invalid: "AI の案の形が正しくないので作りませんでした：{errors}",
       targetMismatch: "AI の案が別のもの（{name}）宛てなので作りませんでした。",
     },
+    filter: {
+      button: "絞り込み",
+      statesLabel: "状態",
+      dueLabel: "今日の一覧",
+      kindLabel: "だれのタスク",
+      due: {
+        today: "今日のもの",
+        notToday: "今日にないもの",
+      },
+      kind: {
+        human: "人間",
+        ai: "AI",
+      },
+      hidden: "{count} 件を隠しています",
+      clear: "すべて外す",
+      movedToToday: "「{name}」を今日に乗せました",
+      movedToTodayAi: "「{name}」を AI のタスクとして今日に乗せました",
+    },
     tree: {
       addTask: "「{name}」にタスクを追加",
       addTaskTitle: "「{name}」にタスクを追加",
