@@ -1184,6 +1184,11 @@ export const ja = {
       brainstorm: "AI と壁打ち",
       openNote: "ノートを開く",
       toTree: "ツリーでプロジェクト・タスクに分解する",
+      count: "{count} 件",
+      back: "一覧",
+      topLevel: "いちばん上のゴール",
+      noParent: "なし（いちばん上）",
+      below: "この下：子ゴール {goals}・プロジェクト {projects}・タスク {tasks}",
       nameTaken: "「{name}」という名前のノートがもうあります。",
     },
     // ゴールの「AI ▾ → 壁打ちする」と、ゴールの木の AI で共通のもの。
@@ -1249,7 +1254,7 @@ export const ja = {
       movedToTodayAi: "「{name}」を AI のタスクとして今日に乗せました",
     },
     tree: {
-      openGoalScreen: "ゴールの詳細",
+      openGoalScreen: "ゴールの詳細・設定",
       addTask: "「{name}」にタスクを追加",
       addTaskTitle: "「{name}」にタスクを追加",
       addTaskFailed: "タスクを追加できませんでした。",

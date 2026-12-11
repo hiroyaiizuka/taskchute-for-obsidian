@@ -92,8 +92,11 @@ test("the menu's Goals lists every goal, nested, and shows the chosen one's fiel
 
   await expect(page.locator(".goals-view__title")).toHaveText("Goals")
   const items = page.locator(".goals-view__item")
-  await expect(items).toHaveText(["🎯 Blog", "🎯 Launch the course", "🎯 Get students"])
+  await expect(page.locator(".goals-view__list-head")).toHaveText("3 goals")
+  await expect(items.locator(".goals-view__item-name")).toHaveText(["🎯 Blog", "🎯 Launch the course", "🎯 Get students"])
   await expect(items.nth(2)).toHaveAttribute("style", /--goals-view-depth: 1/)
+  // The due date sits on the card.
+  await expect(items.nth(1).locator(".goals-view__chip")).toHaveText("Due 12/23")
   // Tasks and projects stay in the tree.
   await expect(page.locator(".goals-view .goal-tree__row--task, .goals-view .goal-tree__row--project")).toHaveCount(0)
 
@@ -105,8 +108,12 @@ test("the menu's Goals lists every goal, nested, and shows the chosen one's fiel
   await expect(detail.locator(".goals-view__text--notes")).toHaveValue("- talked on 12/1")
   await expect(detail.locator(".goals-view__due")).toHaveValue("2026-12-23")
   await expect(detail.locator(".goals-view__parent")).toHaveValue("")
+  await expect(detail.locator(".goals-view__path")).toHaveText("Top-level goal")
+  await expect(detail.locator(".goals-view__below")).toHaveText("Under it: 1 child goals, 0 projects, 0 tasks")
   // No state field: goals carry no state (12/4).
   await expect(detail).not.toContainText("In progress")
+  await items.nth(2).click()
+  await expect(page.locator(".goals-view__path")).toHaveText("🎯 Launch the course")
 })
 
 test("changing a field writes the goal note; renaming goes through Obsidian's rename, links included", async ({ obsidian }) => {
@@ -134,7 +141,7 @@ test("changing a field writes the goal note; renaming goes through Obsidian's re
   await detail().locator(".goals-view__parent").selectOption({ label: "Blog" })
   await expect.poll(async () => (await frontmatter(page, `${GOALS}/Launch.md`)).parent_goal).toBe("[[Blog]]")
   // A goal cannot sit under one below it.
-  await expect(detail().locator(".goals-view__parent option")).toHaveText(["None", "Blog"])
+  await expect(detail().locator(".goals-view__parent option")).toHaveText(["None (top level)", "Blog"])
 
   const name = detail().locator(".goals-view__name")
   await name.fill("Launch the course")
@@ -167,12 +174,71 @@ test("the goal screen and the tree lead to each other in one click, at the same 
   await expect(row).toBeVisible()
   await expect(row).toBeInViewport()
 
-  // The row's ⋯ → "Goal details" comes back to the goal screen, at that goal.
+  // The row's ⋯ → "Goal details & settings" comes back to the goal screen, at that goal.
   const other = tree.locator('.goal-tree__item[data-goal-path="Goals/Get students.md"] > .goal-tree__row')
   await other.hover()
   await other.locator(".goal-tree__more").click()
-  await page.locator(".menu .menu-item", { hasText: "Goal details" }).click()
+  await page.locator(".menu .menu-item", { hasText: "Goal details & settings" }).click()
   const screen = page.locator(".workspace-leaf.mod-active .goals-view")
   await expect(screen.locator(".goals-view__name")).toHaveValue("Get students")
-  await expect(screen.locator(".goals-view__item.is-selected")).toHaveText("🎯 Get students")
+  await expect(screen.locator(".goals-view__item.is-selected .goals-view__item-name")).toHaveText("🎯 Get students")
+})
+
+test("the list is a tree: goals open and close, and a drag moves one beside or under another", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  await createNotes(page, {
+    [`${GOALS}/Alpha.md`]: ["---", "order: 1", "---", ""],
+    [`${GOALS}/Bravo.md`]: ["---", "order: 2", "---", ""],
+    [`${GOALS}/Charlie.md`]: ["---", "order: 3", "---", ""],
+    [`${GOALS}/Child.md`]: ["---", 'parent_goal: "[[Alpha]]"', "---", ""],
+  })
+  await openGoalScreen(page)
+  const names = page.locator(".goals-view__item-name")
+  const row = (name: string) => page.locator(`.goals-view__item[data-goal-path="${GOALS}/${name}.md"]`)
+  await expect(names).toHaveText(["🎯 Alpha", "🎯 Child", "🎯 Bravo", "🎯 Charlie"])
+
+  await row("Alpha").locator(".goals-view__toggle").click()
+  await expect(names).toHaveText(["🎯 Alpha", "🎯 Bravo", "🎯 Charlie"])
+  await row("Alpha").locator(".goals-view__toggle").click()
+  await expect(names).toHaveText(["🎯 Alpha", "🎯 Child", "🎯 Bravo", "🎯 Charlie"])
+
+  const drag = async (name: string, onto: string, at: number) => {
+    const from = (await row(name).boundingBox())!
+    const to = (await row(onto).boundingBox())!
+    await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(to.x + to.width / 2, to.y + to.height * at, { steps: 12 })
+    if (at > 0.25 && at < 0.75) await expect(page.locator(".goals-view__item.is-drop-inside")).toHaveCount(1)
+    else await expect(page.locator(".goal-tree__drop-line")).toBeVisible()
+    await page.mouse.up()
+  }
+
+  // Charlie under Bravo (the middle of the card).
+  await drag("Charlie", "Bravo", 0.5)
+  await expect.poll(async () => (await frontmatter(page, `${GOALS}/Charlie.md`)).parent_goal).toBe("[[Bravo]]")
+  await expect(row("Charlie")).toHaveAttribute("style", /--goals-view-depth: 1/)
+
+  // Bravo before Alpha (the card's top edge): the top level's order is written.
+  await drag("Bravo", "Alpha", 0.1)
+  await expect(names).toHaveText(["🎯 Bravo", "🎯 Charlie", "🎯 Alpha", "🎯 Child"])
+  expect((await frontmatter(page, `${GOALS}/Bravo.md`)).order).toBe(1)
+  expect((await frontmatter(page, `${GOALS}/Alpha.md`)).order).toBe(2)
+})
+
+test("the list and the chosen goal scroll apart", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  const notes: Record<string, string[]> = {}
+  for (let i = 1; i <= 40; i++) notes[`${GOALS}/Goal ${String(i).padStart(2, "0")}.md`] = ["---", `order: ${i}`, "---", ""]
+  await createNotes(page, notes)
+  await openGoalScreen(page)
+  const list = page.locator(".goals-view__list")
+  const detail = page.locator(".goals-view__detail")
+  await expect(page.locator(".goals-view__item")).toHaveCount(40)
+  await list.evaluate((el) => (el.scrollTop = el.scrollHeight))
+  expect(await list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+  // The right side stays where it was: the name is still in view.
+  expect(await detail.evaluate((el) => el.scrollTop)).toBe(0)
+  await expect(detail.locator(".goals-view__name")).toBeInViewport()
 })

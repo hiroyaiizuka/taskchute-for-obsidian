@@ -1,4 +1,4 @@
-import { ItemView, Notice, TFile, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
+import { ItemView, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOALS, type TaskChutePluginLike } from '@/types'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
@@ -6,11 +6,14 @@ import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAda
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { GoalNameTakenError, GoalRepository, type GoalNote } from '../GoalRepository'
-import { buildGoalOutline } from '../GoalOutline'
+import { buildGoalTree, formatDue, type GoalTreeNode, type TreeTaskNode } from '../GoalTreeModel'
+import { readGoalTreeInputs } from '../GoalTreeData'
+import { planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
 import { readGoalSections, writeGoalSection, type GoalSectionKey } from '../GoalNoteSections'
 import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerGoalCommands'
 import { startGoalSession } from '../goalSession'
-import { renderGoalDetail } from './GoalDetailPanel'
+import { renderGoalDetail, type GoalBelow } from './GoalDetailPanel'
+import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 
 interface GoalsViewState {
   goal?: string
@@ -18,10 +21,13 @@ interface GoalsViewState {
 
 /**
  * The goal screen (LEV-504, ☰ → 🎯 Goals): the goals themselves, apart from
- * the tree of their projects and tasks. On the left every goal, nested; on
- * the right the chosen one's name, purpose, success line, due date, parent
- * and notes, saved to its note as they are changed. "Brainstorm with AI"
- * opens the session in a terminal under the screen.
+ * the tree of their projects and tasks, after 飯塚さん's prototype. On the
+ * left every goal as a card in a tree that opens and closes, and that a drag
+ * rearranges (as in the tree: beside a goal, or inside it); on the right the
+ * chosen one's name, parent, due date, purpose, success line and notes,
+ * saved to its note as they are changed. The two scroll apart; on a narrow
+ * screen one shows at a time. "Brainstorm with AI" opens the session in a
+ * terminal under the screen.
  */
 export class GoalsView extends ItemView {
   private selectedPath: string | null = null
@@ -34,6 +40,22 @@ export class GoalsView extends ItemView {
   private aiPaneEl: HTMLElement | null = null
   private aiPane: AiRunPaneController | null = null
   private readonly disposers = new Set<() => void>()
+  /** Goals closed in the list; every goal starts open. */
+  private readonly collapsed = new Set<string>()
+  /** On a narrow screen: the chosen goal instead of the list. */
+  private showingDetail = false
+  private tree: GoalTreeNode[] = []
+  private moving = false
+  private readonly drag = new GoalTreePointerDrag({
+    canDrop: (source, target, position) => !this.moving && planGoalMove(this.tree, source, target, position) !== null,
+    onDrop: (source, target, position) => void this.moveGoal(source, target, position),
+    selectors: {
+      row: '.goals-view__item',
+      item: '.goals-view__node',
+      scroller: '.goals-view__list',
+      clip: '.goals-view__list',
+    },
+  })
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -67,7 +89,24 @@ export class GoalsView extends ItemView {
   /** Shows `path` on the right (the tree's "Goal details" comes here). */
   select(path: string): void {
     this.selectedPath = path
+    this.showingDetail = true
+    this.revealInList(path)
     this.refresh(true)
+  }
+
+  /** Opens the goals above `path` in the list, so it shows. */
+  private revealInList(path: string): void {
+    const folder = getGoalFolderPath(this.plugin.settings)
+    if (!folder) return
+    const goals = new GoalRepository(this.app, folder).list()
+    const byPath = new Map(goals.map((goal) => [goal.file.path, goal]))
+    const seen = new Set<string>()
+    let parent = byPath.get(path)?.parent ?? null
+    while (parent && !seen.has(parent.path)) {
+      seen.add(parent.path)
+      this.collapsed.delete(parent.path)
+      parent = byPath.get(parent.path)?.parent ?? null
+    }
   }
 
   async onOpen(): Promise<void> {
@@ -94,6 +133,7 @@ export class GoalsView extends ItemView {
 
   async onClose(): Promise<void> {
     window.clearTimeout(this.refreshTimer)
+    this.drag.cancel()
     this.aiPane?.unmount()
     this.aiPane = null
     for (const dispose of [...this.disposers]) dispose()
@@ -161,10 +201,20 @@ export class GoalsView extends ItemView {
       root.createDiv({ cls: 'goals-view__message', text: t('goals.tree.empty', 'No goals yet.') })
       return
     }
+    const inputs = readGoalTreeInputs(
+      this.app,
+      this.plugin.pathManager,
+      folder,
+      new Date(),
+      this.plugin.settings.projectTitlePrefix ?? '',
+    )
+    this.drag.cancel()
+    this.tree = buildGoalTree(inputs)
+    this.moving = false
     const selected = goals.find((goal) => goal.file.path === this.selectedPath) ?? goals[0]
     this.selectedPath = selected.file.path
-    const body = root.createDiv({ cls: 'goals-view__body' })
-    this.renderList(body.createDiv({ cls: 'goals-view__list', attr: { role: 'listbox' } }), goals, selected)
+    const body = root.createDiv({ cls: `goals-view__body${this.showingDetail ? ' is-showing-detail' : ''}` })
+    this.renderList(body.createDiv({ cls: 'goals-view__list' }), goals, selected)
     const detail = body.createDiv({ cls: 'goals-view__detail' })
     this.detailEl = detail
     void this.renderDetail(detail, repository, goals, selected, token)
@@ -187,30 +237,108 @@ export class GoalsView extends ItemView {
   }
 
   private renderList(list: HTMLElement, goals: readonly GoalNote[], selected: GoalNote): void {
-    for (const { goal, depth } of buildGoalOutline(goals)) {
+    list.createDiv({
+      cls: 'goals-view__list-head',
+      text: t('goals.screen.count', '{count} goals', { count: goals.length }),
+    })
+    const byPath = new Map(goals.map((goal) => [goal.file.path, goal]))
+    const tree = list.createDiv({ cls: 'goals-view__tree', attr: { role: 'tree' } })
+    const today = new Date()
+    const renderNode = (parent: HTMLElement, node: GoalTreeNode, depth: number): void => {
+      const goal = byPath.get(node.goal.path)
+      if (!goal) return
+      const path = goal.file.path
       const isSelected = goal.file === selected.file
-      const item = list.createDiv({
+      const hasChildren = node.children.length > 0
+      const open = hasChildren && !this.collapsed.has(path)
+      const item = parent.createDiv({ cls: 'goals-view__node' })
+      const row = item.createDiv({
         cls: `goals-view__item${isSelected ? ' is-selected' : ''}`,
         attr: {
-          role: 'option',
+          role: 'treeitem',
           tabindex: '0',
+          'aria-level': String(depth + 1),
           'aria-selected': String(isSelected),
-          'data-goal-path': goal.file.path,
+          ...(hasChildren ? { 'aria-expanded': String(open) } : {}),
+          'data-goal-path': path,
         },
       })
-      item.style.setProperty('--goals-view-depth', String(depth))
-      item.createSpan({ cls: 'goals-view__item-name', text: `🎯 ${goal.name}` })
-      const choose = () => {
-        if (goal.file.path !== this.selectedPath) this.select(goal.file.path)
+      row.style.setProperty('--goals-view-depth', String(depth))
+      if (hasChildren) {
+        const toggle = row.createEl('button', {
+          cls: 'clickable-icon goals-view__toggle',
+          attr: {
+            type: 'button',
+            'aria-label': open ? t('goals.tree.collapse', 'Collapse') : t('goals.tree.expand', 'Expand'),
+          },
+        })
+        setIcon(toggle, open ? 'chevron-down' : 'chevron-right')
+        toggle.addEventListener('click', (event) => {
+          event.stopPropagation()
+          if (open) this.collapsed.add(path)
+          else this.collapsed.delete(path)
+          this.refresh(true)
+        })
+      } else {
+        row.createSpan({ cls: 'goals-view__toggle-space' })
       }
-      item.addEventListener('click', choose)
-      item.addEventListener('keydown', (event) => {
+      const main = row.createDiv({ cls: 'goals-view__item-main' })
+      main.createDiv({ cls: 'goals-view__item-name', text: `🎯 ${goal.name}` })
+      if (goal.due) {
+        main.createDiv({ cls: 'goals-view__item-meta' }).createSpan({
+          cls: 'goals-view__chip',
+          text: t('goals.tree.due', 'Due {date}', { date: formatDue(goal.due, today) }),
+        })
+      }
+      const choose = () => {
+        this.showingDetail = true
+        if (path !== this.selectedPath) this.select(path)
+        else this.refresh(true)
+      }
+      row.addEventListener('click', choose)
+      row.addEventListener('keydown', (event) => {
+        if (event.target !== row) return
         if (event.key === 'Enter' || event.key === ' ') {
           event.preventDefault()
           choose()
+        } else if (hasChildren && (event.key === 'ArrowRight' || event.key === 'ArrowLeft')) {
+          event.preventDefault()
+          if (event.key === 'ArrowLeft') this.collapsed.add(path)
+          else this.collapsed.delete(path)
+          this.refresh(true)
         }
       })
+      this.drag.attach(row, path)
+      if (!open) return
+      const children = item.createDiv({ cls: 'goals-view__children', attr: { role: 'group' } })
+      for (const child of node.children) renderNode(children, child, depth + 1)
     }
+    for (const node of this.tree) renderNode(tree, node, 0)
+  }
+
+  /** Saves a drop in the list: the goal's parent and its place among its new siblings. */
+  private async moveGoal(sourcePath: string, targetPath: string, position: GoalDropPosition): Promise<void> {
+    const folder = getGoalFolderPath(this.plugin.settings)
+    const plan = planGoalMove(this.tree, sourcePath, targetPath, position)
+    if (this.moving || !folder || !plan) return
+    const fileAt = (path: string) => {
+      const file = this.app.vault.getAbstractFileByPath(path)
+      return file instanceof TFile ? file : null
+    }
+    const goal = fileAt(sourcePath)
+    const parent = plan.parentPath ? fileAt(plan.parentPath) : null
+    const siblings = plan.siblingPaths.map(fileAt).filter((file): file is TFile => file !== null)
+    if (!goal || (plan.parentPath && !parent)) return
+    this.moving = true
+    try {
+      await new GoalRepository(this.app, folder).move(goal, parent, siblings)
+      if (plan.parentPath) this.collapsed.delete(plan.parentPath)
+    } catch (error) {
+      console.warn('[Goals] Could not move the goal', error)
+      new Notice(t('goals.tree.moveFailed', 'Could not move the goal.'))
+      this.moving = false
+    }
+    this.scheduleRefresh()
   }
 
   private async renderDetail(
@@ -230,9 +358,18 @@ export class GoalsView extends ItemView {
     // Another goal was chosen (or the screen redrawn) while the note was read.
     if (token !== this.renderToken) return
     const file = goal.file
+    const depths = goalDepths(this.tree)
     renderGoalDetail(
       detail,
-      { goal, sections: readGoalSections(content), parents: repository.selectableParents(file, goals) },
+      {
+        goal,
+        sections: readGoalSections(content),
+        ancestors: ancestorsOf(goal, goals),
+        parents: repository
+          .selectableParents(file, goals)
+          .map((parent) => ({ goal: parent, depth: depths.get(parent.file.path) ?? 0 })),
+        below: countBelow(this.tree, file.path),
+      },
       {
         rename: (name) =>
           this.save(() => repository.rename(file, name), (error) =>
@@ -249,6 +386,10 @@ export class GoalsView extends ItemView {
         brainstorm: () => void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS }),
         openNote: () => void this.app.workspace.getLeaf('tab').openFile(file),
         openInTree: () => void openGoalTree(this.plugin, file.path),
+        back: () => {
+          this.showingDetail = false
+          this.refresh(true)
+        },
       },
     )
   }
@@ -293,5 +434,49 @@ export class GoalsView extends ItemView {
     })
     this.aiPane.mount(this.aiPaneEl)
     return this.aiPane
+  }
+}
+
+/** The goals above `goal`, from the top one down; a loop someone wrote by hand stops it. */
+function ancestorsOf(goal: GoalNote, goals: readonly GoalNote[]): GoalNote[] {
+  const byFile = new Map(goals.map((note) => [note.file, note]))
+  const chain: GoalNote[] = []
+  let parent = goal.parent ? byFile.get(goal.parent) : undefined
+  while (parent && parent !== goal && !chain.includes(parent)) {
+    chain.unshift(parent)
+    parent = parent.parent ? byFile.get(parent.parent) : undefined
+  }
+  return chain
+}
+
+/** Each goal's depth in the tree (0 at the top), for the parent list's indent. */
+function goalDepths(roots: readonly GoalTreeNode[]): Map<string, number> {
+  const depths = new Map<string, number>()
+  const visit = (node: GoalTreeNode, depth: number) => {
+    depths.set(node.goal.path, depth)
+    for (const child of node.children) visit(child, depth + 1)
+  }
+  for (const root of roots) visit(root, 0)
+  return depths
+}
+
+/** What sits right under a goal in the tree: its child goals, its projects, and the tasks on it and on them. */
+function countBelow(roots: readonly GoalTreeNode[], path: string): GoalBelow {
+  const find = (nodes: readonly GoalTreeNode[]): GoalTreeNode | null => {
+    for (const node of nodes) {
+      if (node.goal.path === path) return node
+      const found = find(node.children)
+      if (found) return found
+    }
+    return null
+  }
+  const node = find(roots)
+  if (!node) return { goals: 0, projects: 0, tasks: 0 }
+  const countTasks = (tasks: readonly TreeTaskNode[]): number =>
+    tasks.reduce((sum, task) => sum + 1 + countTasks(task.subtasks), 0)
+  return {
+    goals: node.children.length,
+    projects: node.projects.length,
+    tasks: countTasks(node.tasks) + node.projects.reduce((sum, project) => sum + countTasks(project.tasks), 0),
   }
 }

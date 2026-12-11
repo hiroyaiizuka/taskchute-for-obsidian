@@ -659,7 +659,7 @@ export class GoalTreeView extends ItemView {
     const menu = new Menu()
     menu.addItem((item) =>
       item
-        .setTitle(t('goals.tree.openGoalScreen', 'Goal details'))
+        .setTitle(t('goals.tree.openGoalScreen', 'Goal details & settings'))
         .setIcon('target')
         .onClick(() => void openGoalScreen(this.plugin, path)),
     )
