@@ -1,5 +1,5 @@
 import { isGoalFeatureEnabled } from '@/features/goal/GoalConfig'
-import { openGoalTree } from '@/features/goal/registerGoalCommands'
+import { openGoalScreen, openGoalTree } from '@/features/goal/registerGoalCommands'
 import { App, Notice, WorkspaceLeaf } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import RoutineManagerModal from '@/features/routine/modals/RoutineManagerModal'
@@ -95,10 +95,10 @@ export default class NavigationSectionController {
 
   async handleNavigationItemClick(section: NavigationSection): Promise<void> {
     if (section === 'goals' || section === 'tree') {
-      // LEV-426: only offered while goals are on.
+      // LEV-426: only offered while goals are on. LEV-507: 🎯 Goals is the goal screen, 🌳 Tree the tree.
       if (isGoalFeatureEnabled(this.host.plugin.settings)) {
-        await openGoalTree(this.host.plugin).catch((error: unknown) => {
-          console.error('[Navigation] Failed to open the goal tree:', error)
+        await (section === 'goals' ? openGoalScreen : openGoalTree)(this.host.plugin).catch((error: unknown) => {
+          console.error(`[Navigation] Failed to open ${section}:`, error)
         })
       }
       this.callbacks.closeNavigation()

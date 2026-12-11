@@ -1,6 +1,6 @@
 import { Notice, TFile, type Plugin } from 'obsidian'
 import { t } from '@/i18n'
-import { VIEW_TYPE_GOAL_TREE, type TaskChutePluginLike } from '@/types'
+import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
 import { getGoalFolderPath, goalName, isGoalFeatureEnabled } from './GoalConfig'
 import { GoalRepository } from './GoalRepository'
@@ -43,6 +43,15 @@ export function registerGoalCommands(plugin: GoalPlugin): void {
     },
   })
   plugin.addCommand({
+    id: 'open-goals',
+    name: t('commands.openGoals', 'Open goals'),
+    checkCallback: (checking) => {
+      if (!isGoalFeatureEnabled(plugin.settings)) return false
+      if (!checking) void openGoalScreen(plugin)
+      return true
+    },
+  })
+  plugin.addCommand({
     id: 'change-goal-parent',
     name: t('commands.changeGoalParent', 'Change parent goal'),
     checkCallback: (checking) => {
@@ -61,6 +70,12 @@ export function registerGoalCommands(plugin: GoalPlugin): void {
 /** Opens (or brings forward) the goal tree (LEV-426). */
 export async function openGoalTree(plugin: Pick<TaskChutePluginLike, 'app'>): Promise<void> {
   await revealView(plugin.app.workspace, VIEW_TYPE_GOAL_TREE)
+}
+
+/** Opens (or brings forward) the goal screen (LEV-504), showing `goalPath` when given. */
+export async function openGoalScreen(plugin: Pick<TaskChutePluginLike, 'app'>, goalPath?: string): Promise<void> {
+  const leaf = await revealView(plugin.app.workspace, VIEW_TYPE_GOALS)
+  if (goalPath) (leaf.view as { select?: (path: string) => void }).select?.(goalPath)
 }
 
 /**

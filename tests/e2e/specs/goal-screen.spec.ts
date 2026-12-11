@@ -1,0 +1,150 @@
+import type { Page } from "@playwright/test"
+import { expect, test } from "../fixtures"
+import { PLUGIN_ID, openTaskChute } from "../helpers/aiTask"
+
+// LEV-504 / LEV-507: ☰ → 🎯 Goals opens the goal screen — every goal on the
+// left, the chosen one's name, purpose, success line, due date, parent and
+// notes on the right, each saved to the goal note as it is changed.
+
+const GOALS = "Goals"
+
+async function createNotes(page: Page, notes: Record<string, string[]>): Promise<void> {
+  await page.evaluate(async (entries) => {
+    const vault = window.app.vault as unknown as {
+      getAbstractFileByPath(path: string): unknown
+      createFolder(path: string): Promise<unknown>
+      create(path: string, data: string): Promise<unknown>
+    }
+    for (const [target, lines] of entries) {
+      const folder = target.slice(0, target.lastIndexOf("/"))
+      if (!vault.getAbstractFileByPath(folder)) await vault.createFolder(folder).catch(() => undefined)
+      await vault.create(target, lines.join("\n"))
+    }
+  }, Object.entries(notes))
+  await page.waitForFunction((paths) => {
+    const app = window.app as unknown as { metadataCache: { getCache(path: string): { frontmatter?: unknown } | null } }
+    return paths.every((p) => !!app.metadataCache.getCache(p)?.frontmatter)
+  }, Object.keys(notes))
+}
+
+async function setGoals(page: Page): Promise<void> {
+  await page.evaluate(
+    ([id, goals]) => {
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+      plugin.settings.goalFeatureEnabled = true
+      plugin.settings.goalsFolder = goals
+    },
+    [PLUGIN_ID, GOALS] as const,
+  )
+}
+
+async function readNote(page: Page, path: string): Promise<string> {
+  return page.evaluate(async (target) => {
+    const vault = window.app.vault as unknown as {
+      getAbstractFileByPath(path: string): unknown
+      read(file: unknown): Promise<string>
+    }
+    const file = vault.getAbstractFileByPath(target)
+    return file ? vault.read(file) : ""
+  }, path)
+}
+
+async function frontmatter(page: Page, path: string): Promise<Record<string, unknown>> {
+  return page.evaluate((target) => {
+    const app = window.app as unknown as { metadataCache: { getCache(path: string): { frontmatter?: Record<string, unknown> } | null } }
+    return { ...(app.metadataCache.getCache(target)?.frontmatter ?? {}) }
+  }, path)
+}
+
+async function openGoalScreen(page: Page): Promise<void> {
+  await openTaskChute(page)
+  const view = page.locator(".taskchute-view-root")
+  await view.locator(".drawer-toggle").click()
+  await view.locator('.navigation-nav-item[data-section="goals"]').click()
+  await expect(page.locator(".goals-view")).toBeVisible()
+}
+
+test("the menu's Goals lists every goal, nested, and shows the chosen one's fields from its note", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  await createNotes(page, {
+    [`${GOALS}/Launch the course.md`]: [
+      "---",
+      "due: 2026-12-23",
+      "---",
+      "## Purpose",
+      "",
+      "Teach goal setting",
+      "",
+      "## Success line",
+      "",
+      "30 students",
+      "",
+      "## Notes",
+      "",
+      "- talked on 12/1",
+      "",
+    ],
+    [`${GOALS}/Get students.md`]: ["---", 'parent_goal: "[[Launch the course]]"', "---", ""],
+    [`${GOALS}/Blog.md`]: ["---", "status: todo", "---", ""],
+  })
+  await openGoalScreen(page)
+
+  await expect(page.locator(".goals-view__title")).toHaveText("Goals")
+  const items = page.locator(".goals-view__item")
+  await expect(items).toHaveText(["🎯 Blog", "🎯 Launch the course", "🎯 Get students"])
+  await expect(items.nth(2)).toHaveAttribute("style", /--goals-view-depth: 1/)
+  // Tasks and projects stay in the tree.
+  await expect(page.locator(".goals-view .goal-tree__row--task, .goals-view .goal-tree__row--project")).toHaveCount(0)
+
+  await items.nth(1).click()
+  const detail = page.locator('.goals-view__detail-body[data-goal-path="Goals/Launch the course.md"]')
+  await expect(detail.locator(".goals-view__name")).toHaveValue("Launch the course")
+  await expect(detail.locator(".goals-view__text--purpose")).toHaveValue("Teach goal setting")
+  await expect(detail.locator(".goals-view__text--successLine")).toHaveValue("30 students")
+  await expect(detail.locator(".goals-view__text--notes")).toHaveValue("- talked on 12/1")
+  await expect(detail.locator(".goals-view__due")).toHaveValue("2026-12-23")
+  await expect(detail.locator(".goals-view__parent")).toHaveValue("")
+  // No state field: goals carry no state (12/4).
+  await expect(detail).not.toContainText("In progress")
+})
+
+test("changing a field writes the goal note; renaming goes through Obsidian's rename, links included", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  await createNotes(page, {
+    [`${GOALS}/Launch.md`]: ["---", "status: todo", "---", "## Purpose", "", "", "## Success line", "", "", "## Notes", "", ""],
+    [`${GOALS}/Get students.md`]: ["---", 'parent_goal: "[[Launch]]"', "---", ""],
+    [`${GOALS}/Blog.md`]: ["---", "status: todo", "---", ""],
+    ["Projects/Course site.md"]: ["---", 'goal: "[[Launch]]"', "---", ""],
+  })
+  await openGoalScreen(page)
+  await page.locator(".goals-view__item", { hasText: "Launch" }).click()
+  const detail = () => page.locator(".goals-view__detail-body")
+
+  await detail().locator(".goals-view__text--purpose").fill("Teach goal setting")
+  await detail().locator(".goals-view__text--successLine").click()
+  await expect.poll(() => readNote(page, `${GOALS}/Launch.md`)).toContain("## Purpose\n\nTeach goal setting\n")
+
+  await detail().locator(".goals-view__text--successLine").fill("30 students")
+  await detail().locator(".goals-view__due").fill("2027-01-31")
+  await expect.poll(() => readNote(page, `${GOALS}/Launch.md`)).toContain("## Success line\n\n30 students\n")
+  await expect.poll(async () => (await frontmatter(page, `${GOALS}/Launch.md`)).due).toBe("2027-01-31")
+
+  await detail().locator(".goals-view__parent").selectOption({ label: "Blog" })
+  await expect.poll(async () => (await frontmatter(page, `${GOALS}/Launch.md`)).parent_goal).toBe("[[Blog]]")
+  // A goal cannot sit under one below it.
+  await expect(detail().locator(".goals-view__parent option")).toHaveText(["None", "Blog"])
+
+  const name = detail().locator(".goals-view__name")
+  await name.fill("Launch the course")
+  await name.press("Enter")
+  // Obsidian's own "Update links" question, as for any rename (the test vault does not update them by itself).
+  await page.locator(".modal button", { hasText: "Just once" }).click()
+  await expect(page.locator(".goals-view__item", { hasText: "Launch the course" })).toHaveClass(/is-selected/)
+  await expect.poll(async () => (await frontmatter(page, `${GOALS}/Get students.md`)).parent_goal).toBe(
+    "[[Launch the course]]",
+  )
+  await expect.poll(async () => (await frontmatter(page, "Projects/Course site.md")).goal).toBe("[[Launch the course]]")
+  await expect(detail().locator(".goals-view__text--purpose")).toHaveValue("Teach goal setting")
+})

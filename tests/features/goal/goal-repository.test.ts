@@ -1,5 +1,5 @@
 import { TFile, TFolder, type App } from 'obsidian'
-import { GoalRepository } from '@/features/goal/GoalRepository'
+import { GoalNameTakenError, GoalRepository } from '@/features/goal/GoalRepository'
 import { goalFileName, goalName, setGoalTitlePrefix } from '@/features/goal/GoalConfig'
 
 interface Note {
@@ -52,6 +52,13 @@ function createVault(goals: Record<string, string | null>) {
       processFrontMatter: async (file: TFile, fn: (fm: Record<string, unknown>) => void) => {
         fn(byFile(file).frontmatter)
       },
+      renameFile: jest.fn(async (file: TFile, path: string) => {
+        const note = byFile(file)
+        notes.delete(file.path)
+        file.path = path
+        file.basename = path.split('/').pop()!.replace(/\.md$/, '')
+        notes.set(path, note)
+      }),
     },
   } as unknown as App
   return { app, notes, file: (name: string) => notes.get(`Goals/${name}.md`)!.file }
@@ -248,5 +255,46 @@ describe('GoalRepository', () => {
     const repository = new GoalRepository(vault.app, 'Goals')
     await expect(repository.move(vault.file('講座ローンチ'), vault.file('第1回'), [vault.file('講座ローンチ')])).rejects.toThrow()
     expect(vault.notes.get('Goals/講座ローンチ.md')!.frontmatter).toEqual({})
+  })
+
+  describe('LEV-504: the goal screen renames and sets the due date', () => {
+    test('a goal with the prefix keeps it, in the folder the goal is in', async () => {
+      setGoalTitlePrefix('Goal - ')
+      const vault = createVault({ 'Goal - 集客する': null })
+      const repository = new GoalRepository(vault.app, 'Goals')
+      const goal = vault.file('Goal - 集客する')
+      await repository.rename(goal, '集客を広げる')
+      expect(goal.path).toBe('Goals/Goal - 集客を広げる.md')
+      expect(goalName(goal.basename)).toBe('集客を広げる')
+    })
+
+    test('a goal named without the prefix keeps its name without it', async () => {
+      setGoalTitlePrefix('Goal - ')
+      const vault = createVault({ 集客する: null })
+      const goal = vault.file('集客する')
+      await new GoalRepository(vault.app, 'Goals').rename(goal, '集客を広げる')
+      expect(goal.path).toBe('Goals/集客を広げる.md')
+    })
+
+    test('the same name does nothing; an empty one and a taken one are refused', async () => {
+      const vault = createVault({ 集客する: null, ブログ: null })
+      const repository = new GoalRepository(vault.app, 'Goals')
+      const goal = vault.file('集客する')
+      await repository.rename(goal, '集客する')
+      await expect(repository.rename(goal, '  ')).rejects.toThrow()
+      await expect(repository.rename(goal, 'ブログ')).rejects.toBeInstanceOf(GoalNameTakenError)
+      expect((vault.app.fileManager.renameFile as jest.Mock).mock.calls).toHaveLength(0)
+      expect(goal.path).toBe('Goals/集客する.md')
+    })
+
+    test('sets and clears the due date', async () => {
+      const vault = createVault({ 集客する: null })
+      const repository = new GoalRepository(vault.app, 'Goals')
+      const goal = vault.file('集客する')
+      await repository.setDue(goal, '2027-01-31')
+      expect(vault.notes.get('Goals/集客する.md')!.frontmatter.due).toBe('2027-01-31')
+      await repository.setDue(goal, null)
+      expect(vault.notes.get('Goals/集客する.md')!.frontmatter).not.toHaveProperty('due')
+    })
   })
 })
