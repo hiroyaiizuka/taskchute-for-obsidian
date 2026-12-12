@@ -516,6 +516,7 @@ module.exports = {
   createSvg,
   getLanguage,
   setIcon,
+  addIcon: jest.fn(),
   normalizePath,
   getFrontMatterInfo,
   parseYaml,

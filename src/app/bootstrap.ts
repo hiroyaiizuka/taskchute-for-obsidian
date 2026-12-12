@@ -1,3 +1,4 @@
+import { registerViewIcons } from "@/ui/viewIcons"
 import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
 import { registerProjectInstructionsSync } from "@/features/project/instructions/registerProjectInstructionsSync"
 import { registerProjectInstructionsCommand } from "@/features/project/instructions/registerProjectInstructionsCommand"
@@ -210,6 +211,8 @@ export async function bootstrapPlugin(
   } catch (error) {
     plugin._log?.("warn", "Settings tab not available:", error)
   }
+
+  registerViewIcons()
 
   plugin.registerView(
     VIEW_TYPE_TASKCHUTE,

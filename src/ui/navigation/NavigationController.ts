@@ -1,3 +1,4 @@
+import { VIEW_EMOJI } from '@/ui/viewIcons'
 import { isGoalFeatureEnabled } from '@/features/goal/GoalConfig'
 import NavigationSectionController, {
   NavigationSection,
@@ -95,11 +96,11 @@ export default class NavigationController {
       // LEV-426: Goals, then Projects, then Recipes. LEV-507: the tree sits right under Goals.
       ...(isGoalFeatureEnabled(this.view.plugin.settings)
         ? [
-            { key: 'goals' as const, label: this.view.tv('navigation.goals', 'Goals'), icon: '🎯' },
-            { key: 'tree' as const, label: this.view.tv('navigation.tree', 'Tree'), icon: '🌳' },
+            { key: 'goals' as const, label: this.view.tv('navigation.goals', 'Goals'), icon: VIEW_EMOJI.goals },
+            { key: 'tree' as const, label: this.view.tv('navigation.tree', 'Tree'), icon: VIEW_EMOJI.tree },
           ]
         : []),
-      { key: 'projects', label: this.view.tv('navigation.projects', 'Projects'), icon: '📁' },
+      { key: 'projects', label: this.view.tv('navigation.projects', 'Projects'), icon: VIEW_EMOJI.projects },
       ...(this.isRecipeFeatureEnabled()
         ? [{ key: 'recipes' as const, label: this.view.tv('navigation.recipes', 'Recipes'), icon: '📄' }]
         : []),

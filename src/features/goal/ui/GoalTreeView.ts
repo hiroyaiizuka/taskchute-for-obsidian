@@ -1,3 +1,4 @@
+import { viewIconId } from '@/ui/viewIcons'
 import { ItemView, Menu, Notice, Platform, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
 import { markProjectInProgress } from '@/features/project/markProjectInProgress'
 import { t } from '@/i18n'
@@ -48,7 +49,7 @@ import { applyProjectLink } from '@/features/project/projectLink'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { RememberedAiRuns } from './RememberedAiRuns'
-import { filterGoalTree, normalizeGoalTreeFilter, projectStateKey, type GoalTreeFilter, type TreeItemState } from '../GoalTreeFilter'
+import { filterGoalTree, narrowingDue, normalizeGoalTreeFilter, projectStateKey, type GoalTreeFilter, type TreeItemState } from '../GoalTreeFilter'
 import { renderFilterControl } from './GoalTreeFilterBar'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
 
@@ -112,7 +113,7 @@ export class GoalTreeView extends ItemView {
   }
 
   getIcon(): string {
-    return 'list-tree'
+    return viewIconId('tree')
   }
 
   async onOpen(): Promise<void> {
@@ -429,7 +430,7 @@ export class GoalTreeView extends ItemView {
         applyTaskDate(frontmatter, task.isToday ? { kind: 'none' } : { kind: 'today' }, file.stat.ctime, today),
       )
       // "Candidates for today" hides the row it went to today's list from: say where it went.
-      if (!task.isToday && this.filter().due === 'not-today') {
+      if (!task.isToday && narrowingDue(this.filter()) === 'not-today') {
         new Notice(
           task.isAi
             ? t('goals.filter.movedToTodayAi', 'Put "{name}" on today as an AI task.', { name: task.name })

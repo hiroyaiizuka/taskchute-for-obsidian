@@ -1,3 +1,4 @@
+import { viewIconId } from '@/ui/viewIcons'
 import { ItemView, Notice, Platform, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOALS, type TaskChutePluginLike } from '@/types'
@@ -85,7 +86,7 @@ export class GoalsView extends ItemView {
   }
 
   getIcon(): string {
-    return 'target'
+    return viewIconId('goals')
   }
 
   getState(): Record<string, unknown> {
