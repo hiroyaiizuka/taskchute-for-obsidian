@@ -11,6 +11,8 @@ export interface GoalDetailHandlers {
   setSection: (key: GoalSectionKey, value: string) => Promise<void>
   brainstorm: () => void
   openNote: () => void
+  /** Deletes the goal, after asking (confirmAndDeleteGoal). */
+  remove: () => void
   /** The tree, opened down to this goal (LEV-507). */
   openInTree: () => void
   /** On a narrow screen: back to the list. */
@@ -59,6 +61,13 @@ export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, ha
   })
   setIcon(open, 'file-text')
   open.addEventListener('click', () => handlers.openNote())
+  const deleteLabel = t('goals.screen.delete', 'Delete the goal')
+  const remove = top.createEl('button', {
+    cls: 'clickable-icon goals-view__delete',
+    attr: { type: 'button', 'aria-label': deleteLabel, title: deleteLabel },
+  })
+  setIcon(remove, 'trash-2')
+  remove.addEventListener('click', () => handlers.remove())
 
   const name = root.createEl('input', {
     cls: 'goals-view__name',

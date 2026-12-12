@@ -5,8 +5,7 @@ import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
 import { formatDate } from '@/utils/date'
-import { getGoalFolderPath, goalName, isGoalFeatureEnabled } from '../GoalConfig'
-import { goalNotesToUnlink, notesLinkedToGoal, setNoteGoal } from '../GoalLinks'
+import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { GoalRepository } from '../GoalRepository'
 import { readGoalTreeInputs } from '../GoalTreeData'
 import { planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition, type TreeMovePlan } from '../GoalTreeMove'
@@ -42,7 +41,7 @@ import { RunningTasksService } from '@/features/core/services/RunningTasksServic
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { goalStatusLabel } from './GoalFormModal'
-import { trashEffectText } from './trashWording'
+import { confirmAndDeleteGoal, confirmAndTrash } from './deleteGoal'
 import { TaskEditModal } from './TaskEditModal'
 import { TASK_STATUS_KEY, applyTaskDate } from '../taskDate'
 import { applyProjectLink } from '@/features/project/projectLink'
@@ -648,65 +647,12 @@ export class GoalTreeView extends ItemView {
     return menu
   }
 
-  /**
-   * Deletes a goal after asking, with what it touches counted in the dialog:
-   * its child goals move up to its parent, the projects and tasks
-   * linked to it stay but lose the link, and its note goes to the trash (the
-   * vault's own trash setting, which may delete it for good).
-   */
+  /** Deletes a goal after asking (confirmAndDeleteGoal). */
   private async deleteGoal(path: string): Promise<void> {
     const folder = getGoalFolderPath(this.plugin.settings)
-    const file = this.app.vault.getAbstractFileByPath(path)
-    if (!folder || !(file instanceof TFile)) return
-    const node = findGoalNode(this.tree, path)
-    const children = node?.children ?? []
-    // Every note linked to the goal: the ones the link index finds, and the
-    // tasks the tree shows (a bare `goal: Goals/…` is not in the index). Tasks
-    // that get the goal from their project lose it with the project's link.
-    const projectPaths = new Set((node?.projects ?? []).map((project) => project.path))
-    const projects = [...projectPaths]
-    const treeTaskPaths = allTasks(this.tree)
-      .filter((task) => task.goalPath === path && task.goalSource !== 'project')
-      .map((task) => task.path)
-    const tasks = goalNotesToUnlink(notesLinkedToGoal(this.app, file, folder), treeTaskPaths, projectPaths)
-    const effects: string[] = []
-    if (children.length > 0) {
-      effects.push(
-        t('goals.delete.children', 'Child goals move up one level: {count}', { count: String(children.length) }),
-      )
-    }
-    if (projects.length + tasks.length > 0) {
-      effects.push(
-        t('goals.delete.links', 'Linked projects and tasks stay, only the link is removed: {projects} projects, {tasks} tasks', {
-          projects: String(projects.length),
-          tasks: String(tasks.length),
-        }),
-      )
-    }
-    const repository = new GoalRepository(this.app, folder)
-    const fileAt = (notePath: string) => {
-      const note = this.app.vault.getAbstractFileByPath(notePath)
-      return note instanceof TFile ? note : null
-    }
-    await this.confirmAndTrash({
-      file,
-      name: goalName(file.basename),
-      trashText: t('goals.delete.trash', 'The goal note goes to the trash (you can restore it from there).'),
-      effects,
-      before: async () => {
-        const parent = repository.read(file).parent
-        for (const child of children) {
-          const childFile = fileAt(child.goal.path)
-          if (childFile) await repository.setParent(childFile, parent)
-        }
-        for (const notePath of [...projects, ...tasks]) {
-          const linkedFile = fileAt(notePath)
-          if (linkedFile) await setNoteGoal(this.app, linkedFile, null)
-        }
-      },
-      done: t('goals.delete.done', 'Deleted the goal "{name}".', { name: goalName(file.basename) }),
-      failed: t('goals.delete.failed', 'Could not delete the goal.'),
-    })
+    if (!folder) return
+    await confirmAndDeleteGoal(this.app, { folder, tree: this.tree, path })
+    this.scheduleRefresh()
   }
 
   private renderProjectRow(row: HTMLElement, project: TreeProjectNode, goalPath: string): void {
@@ -1029,35 +975,8 @@ export class GoalTreeView extends ItemView {
     return button
   }
 
-  /**
-   * Asks, then runs `before` (unlinking what pointed at the note) and moves
-   * the note to the trash. The dialog's first line says where the note goes.
-   */
-  private async confirmAndTrash(options: {
-    file: TFile
-    name: string
-    trashText: string
-    effects: string[]
-    before?: () => Promise<void>
-    done: string
-    failed: string
-  }): Promise<void> {
-    const confirmed = await showConfirmModal(this.app, {
-      title: t('goals.delete.title', 'Delete "{name}"?', { name: options.name }),
-      message: [trashEffectText(this.app, options.trashText), ...options.effects].join('\n'),
-      confirmText: t('goals.delete.confirm', 'Delete'),
-      cancelText: t('common.cancel', 'Cancel'),
-      destructive: true,
-    })
-    if (!confirmed) return
-    try {
-      await options.before?.()
-      await this.app.fileManager.trashFile(options.file)
-      new Notice(options.done, 2000)
-    } catch (error) {
-      console.error('[GoalTree] Could not delete', options.file.path, error)
-      new Notice(options.failed)
-    }
+  private async confirmAndTrash(options: Parameters<typeof confirmAndTrash>[1]): Promise<void> {
+    await confirmAndTrash(this.app, options)
     this.scheduleRefresh()
   }
 
@@ -1158,17 +1077,6 @@ function taskNode(task: TreeTaskNode): TreeViewNode<TreeEntry> {
   return { id: taskTreeId(task.path), data: { kind: 'task', task }, children: task.subtasks.map(taskNode) }
 }
 
-/** Every task in the tree, subtasks included. */
-function allTasks(nodes: readonly GoalTreeNode[]): TreeTaskNode[] {
-  const withSubtasks = (tasks: readonly TreeTaskNode[]): TreeTaskNode[] =>
-    tasks.flatMap((task) => [task, ...withSubtasks(task.subtasks)])
-  return nodes.flatMap((node) => [
-    ...withSubtasks(node.tasks),
-    ...node.projects.flatMap((project) => withSubtasks(project.tasks)),
-    ...allTasks(node.children),
-  ])
-}
-
 function findProject(nodes: readonly GoalTreeNode[], path: string): TreeProjectNode | null {
   for (const node of nodes) {
     const found = node.projects.find((project) => project.path === path) ?? findProject(node.children, path)
@@ -1190,13 +1098,5 @@ function goalChain(nodes: readonly GoalTreeNode[], path: string): GoalTreeNode[]
   return []
 }
 
-function findGoalNode(nodes: readonly GoalTreeNode[], path: string): GoalTreeNode | null {
-  for (const node of nodes) {
-    if (node.goal.path === path) return node
-    const found = findGoalNode(node.children, path)
-    if (found) return found
-  }
-  return null
-}
 
 type TaskState = 'todo' | 'in-progress' | 'done'

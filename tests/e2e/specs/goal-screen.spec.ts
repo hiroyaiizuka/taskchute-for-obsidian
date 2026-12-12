@@ -265,3 +265,38 @@ test("on a phone the parent field keeps its label", async ({ obsidian }) => {
   const label = page.locator(".goals-view__parent .ai-task-link-row__label")
   await expect(label).toBeVisible()
 })
+
+test("a goal is deleted from the list or from its details, after asking, as in the tree", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  await createNotes(page, {
+    [`${GOALS}/Launch the course.md`]: ["---", "status: todo", "---", ""],
+    [`${GOALS}/Get students.md`]: ["---", 'parent_goal: "[[Launch the course]]"', "---", ""],
+    [`${GOALS}/Blog.md`]: ["---", "status: todo", "---", ""],
+  })
+  await openGoalScreen(page)
+  const dialog = page.locator(".modal.taskchute-confirm-modal")
+  const item = (name: string) => page.locator(".goals-view__item", { hasText: name })
+
+  // From the list: the row's trash icon (on hover) asks first; Cancel keeps it.
+  await item("Blog").hover()
+  await item("Blog").locator(".goals-view__item-delete").click()
+  await expect(dialog).toContainText('Delete "Blog"?')
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await expect(item("Blog")).toHaveCount(1)
+  // Right-click has it too.
+  await item("Blog").click({ button: "right" })
+  await page.locator(".menu .menu-item", { hasText: "Delete" }).click()
+  await dialog.getByRole("button", { name: "Delete" }).click()
+  await expect(item("Blog")).toHaveCount(0)
+  await expect.poll(() => readNote(page, `${GOALS}/Blog.md`)).toBe("")
+
+  // From the details: the child goal moves up, and another goal is shown.
+  await item("Launch the course").click()
+  await page.locator(".goals-view__detail .goals-view__delete").click()
+  await expect(dialog).toContainText("Child goals move up one level: 1")
+  await dialog.getByRole("button", { name: "Delete" }).click()
+  await expect(item("Launch the course")).toHaveCount(0)
+  await expect.poll(async () => (await frontmatter(page, `${GOALS}/Get students.md`))["parent_goal"]).toBeUndefined()
+  await expect(page.locator(".goals-view__detail .goals-view__name")).toHaveValue("Get students")
+})

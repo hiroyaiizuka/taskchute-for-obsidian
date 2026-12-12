@@ -4116,6 +4116,15 @@ body.is-phone .taskchute-modal .modal-button-container {
   background: rgba(231, 76, 60, 0.1);
 }
 
+.tooltip-item__icon {
+  display: inline-flex;
+}
+
+.tooltip-item__icon svg {
+  width: 14px;
+  height: 14px;
+}
+
 .tooltip-item.project-item {
   color: var(--text-normal);
 }
@@ -5116,6 +5125,8 @@ body.is-phone .taskchute-modal .modal-button-container {
 }
 
 .routine-table__action-button--danger {
+  display: inline-flex;
+  align-items: center;
   color: var(--text-error);
   border-color: var(--background-modifier-border);
 }
@@ -10215,7 +10226,13 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 24px max(24px, env(safe-area-inset-right, 0px)) 24px max(24px, env(safe-area-inset-left, 0px));
+  /* No right padding here: the panes keep it inside, so their scrollbars sit at the screen's edge. */
+  --goals-view-edge: max(24px, env(safe-area-inset-right, 0px));
+  padding: 24px 0 24px max(24px, env(safe-area-inset-left, 0px));
+}
+
+.goals-view__ai-pane {
+  margin-right: var(--goals-view-edge);
 }
 
 .goals-view__main {
@@ -10232,6 +10249,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  margin-right: var(--goals-view-edge);
   margin-bottom: 20px;
 }
 
@@ -10243,6 +10261,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .goals-view__message {
+  margin-right: var(--goals-view-edge);
   color: var(--text-muted);
 }
 
@@ -10299,6 +10318,19 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .goals-view__item:hover {
   background: var(--background-modifier-hover);
+}
+
+/* A row's delete icon: shown on hover or focus, always on a touch screen. */
+.goals-view__item-delete {
+  flex: 0 0 auto;
+  visibility: hidden;
+  color: var(--text-muted);
+}
+
+.goals-view__item:hover > .goals-view__item-delete,
+.goals-view__item:focus-within > .goals-view__item-delete,
+.is-mobile .goals-view__item-delete {
+  visibility: visible;
 }
 
 .goals-view__item.is-selected {
@@ -10364,6 +10396,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   min-height: 0;
   overflow-y: auto;
   padding-left: 16px;
+  padding-right: var(--goals-view-edge);
   border-left: 1px solid var(--background-modifier-border);
 }
 
@@ -10471,11 +10504,13 @@ button.goals-view__brainstorm:hover {
 @container (max-width: 560px) {
   .goals-view__body > .goals-view__list {
     flex: 1 1 auto;
-    padding-right: 0;
+    padding-right: var(--goals-view-edge);
   }
 
+  /* 4px of room on the left for the name's frame, which reaches 4px past the fields. */
   .goals-view__body > .goals-view__detail {
-    padding-left: 0;
+    margin-left: -4px;
+    padding-left: 4px;
     border-left: none;
   }
 
