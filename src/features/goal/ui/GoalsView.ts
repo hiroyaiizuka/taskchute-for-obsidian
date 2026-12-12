@@ -289,7 +289,7 @@ export class GoalsView extends ItemView {
   }
 
   private renderHeader(root: HTMLElement, canCreate: boolean): void {
-    const header = root.createDiv({ cls: 'goals-view__header' })
+    const header = root.createDiv({ cls: `goals-view__header${this.showingDetail ? ' is-showing-detail' : ''}` })
     const heading = header.createDiv({ cls: 'taskchute-screen-heading' })
     createScreenMenuButton(heading, this.plugin, 'goals')
     heading.createEl('h2', { cls: 'goals-view__title', text: t('goals.screen.title', 'Goals') })

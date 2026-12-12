@@ -10547,7 +10547,7 @@ button.goals-view__to-tree:hover {
   }
 
   /* A goal open on a narrow screen: "‹ List" is the way back, so the screen's heading and "Create goal" go. */
-  .goals-view__header:has(~ .goals-view__body.is-showing-detail) {
+  .goals-view__header.is-showing-detail {
     display: none;
   }
 
