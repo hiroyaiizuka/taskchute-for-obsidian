@@ -1212,7 +1212,7 @@ export default class TaskCreationController {
         }
         const recipeRow = createLinkRow(links, {
           ...rowText("recipe"),
-          icon: "📋",
+          icon: "🍽",
           label: this.host.tv("addTask.links.recipe", "Recipe"),
           searchPlaceholder: this.host.tv("addTask.links.searchRecipe", "Find a recipe by name"),
           emptyText: this.host.tv("addTask.links.noRecipes", "No recipes yet"),

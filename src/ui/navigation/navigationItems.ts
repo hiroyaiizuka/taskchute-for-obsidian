@@ -30,7 +30,7 @@ export function navigationItems(
       : []),
     { key: 'projects', label: label('navigation.projects', 'Projects'), icon: VIEW_EMOJI.projects },
     ...(settings.recipeFeatureEnabled === true
-      ? [{ key: 'recipes' as const, label: label('navigation.recipes', 'Recipes'), icon: '📄' }]
+      ? [{ key: 'recipes' as const, label: label('navigation.recipes', 'Recipes'), icon: '🍽' }]
       : []),
     { key: 'settings', label: label('navigation.settings', 'Settings'), icon: '⚙️' },
   ]
