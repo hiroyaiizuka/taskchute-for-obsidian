@@ -32,6 +32,15 @@ jest.mock(
   }),
 )
 
+const detectCliMock = jest.fn<Promise<boolean>, [string, unknown?]>()
+const invalidateDetectorMock = jest.fn<void, [string?]>()
+jest.mock('@/features/ai-task/services/detectAgentCli', () => ({
+  createAgentCliDetector: jest.fn(() => ({
+    detect: detectCliMock,
+    invalidate: invalidateDetectorMock,
+  })),
+}))
+
 type FakeManager = {
   dispose: jest.Mock
   disposeAndWait: jest.Mock<Promise<void>, []>
@@ -89,60 +98,46 @@ function createTab(): { tab: TaskChuteSettingTab; plugin: FakePlugin } {
   return { tab, plugin }
 }
 
-interface FakeTextComponent {
-  getValue(): string
-  setValue(value: string): FakeTextComponent
-  __triggerEvent(type: string): Promise<void>
-}
-
-interface FakeExtraButton {
-  icon: string | null
-  tooltip: string | null
-  __click(): Promise<void>
-}
-
 /**
- * The CLI path rows are imperative (`render:`) because the text field and its
- * picker share one row, so the test has to run the callback against a Setting
- * and reach for the components it created.
+ * Render the imperative "Enabled AI agents" row into a detached jsdom tree so
+ * tests can drive the switches, detection badges, collapsible path drawers,
+ * inputs, and browse pickers directly.
  */
-function pathRow(
-  tab: TaskChuteSettingTab,
-  pathName: string,
-): { text: FakeTextComponent; browse: FakeExtraButton } {
+function renderAgentsRow(tab: TaskChuteSettingTab): HTMLElement {
   const row = flatten(tab.getSettingDefinitions()).find(
     (item: SettingDefinitionItem): item is SettingDefinitionRender =>
-      'render' in item && item.render !== undefined && item.name === pathName,
+      'render' in item &&
+      item.render !== undefined &&
+      item.name === 'Enabled AI agents',
   )
-  if (!row) throw new Error(`path row for "${pathName}" not found`)
+  if (!row) throw new Error('Enabled AI agents row not found')
 
-  const setting = new Setting(document.createElement('div')) as unknown as {
-    __textComponents?: FakeTextComponent[]
-    __extraButtons?: FakeExtraButton[]
-  }
-  row.render(setting as never, undefined as never)
-
-  const text = setting.__textComponents?.[0]
-  const browse = setting.__extraButtons?.[0]
-  if (!text || !browse) {
-    throw new Error(`path row for "${pathName}" rendered no field or picker`)
-  }
-  return { text, browse }
+  const container = document.createElement('div')
+  const setting = new Setting(container)
+  row.render(setting, undefined as never)
+  return setting.controlEl
 }
 
-/** Types into the field and commits the way the row does: on blur. */
+async function flushMicrotasks(): Promise<void> {
+  await Promise.resolve()
+  await Promise.resolve()
+}
+
+/** Types into one agent's drawer path field and commits on blur. */
 async function typePath(
   tab: TaskChuteSettingTab,
-  pathName: string,
+  host: string,
   value: string,
 ): Promise<void> {
-  const { text } = pathRow(tab, pathName)
-  text.setValue(value)
-  await text.__triggerEvent('blur')
+  const root = renderAgentsRow(tab)
+  const input = root.querySelector<HTMLInputElement>(
+    `input[data-ai-path-input="${host}"]`,
+  )
+  if (!input) throw new Error(`path input for "${host}" not found`)
+  input.value = value
+  input.dispatchEvent(new Event('blur'))
+  await flushMicrotasks()
 }
-
-const CLAUDE_PATH_NAME = 'Claude CLI path (advanced fallback)'
-const CODEX_PATH_NAME = 'Codex CLI path (advanced fallback)'
 
 describe('TaskChute AI task settings section', () => {
   const createAiTaskManagerMock = createAiTaskManager as jest.Mock
@@ -153,6 +148,7 @@ describe('TaskChute AI task settings section', () => {
     Platform.isMacOS = true
     Platform.isLinux = false
     Platform.isWin = false
+    detectCliMock.mockResolvedValue(true)
   })
 
   afterEach(() => {
@@ -189,10 +185,13 @@ describe('TaskChute AI task settings section', () => {
       'claude',
       'codex',
       'cursor',
+      'antigravity',
     ])
 
     await tab.setControlValue('aiTaskDefaultHost', 'codex')
     expect(plugin.settings.aiTaskDefaultHost).toBe('codex')
+    await tab.setControlValue('aiTaskDefaultHost', 'antigravity')
+    expect(plugin.settings.aiTaskDefaultHost).toBe('antigravity')
     await tab.setControlValue('aiTaskDefaultHost', 'gpt')
     expect(plugin.settings.aiTaskDefaultHost).toBe('claude')
   })
@@ -228,7 +227,7 @@ describe('TaskChute AI task settings section', () => {
       expect(findByKey(items, 'aiTaskEnabled')).toBeUndefined()
       expect(findByKey(items, 'aiTaskRunMode')).toBeUndefined()
       expect(findByKey(items, 'aiTaskLogRetentionDays')).toBeUndefined()
-      expect(findByName(items, CLAUDE_PATH_NAME)).toBeUndefined()
+      expect(findByName(items, 'Enabled AI agents')).toBeUndefined()
       expect(headings(items)).not.toContain('AI task')
       // The rest of the tab is unaffected.
       expect(findByName(items, 'Version')).toBeDefined()
@@ -432,66 +431,265 @@ describe('TaskChute AI task settings section', () => {
     })
   })
 
-  describe('CLI paths', () => {
-    test('carry their picker on the same row as the field', () => {
+  describe('enabled AI agents and collapsible CLI paths', () => {
+    test('lists all 4 agents with detection badges and collapsible path drawers (no exposed standalone path rows)', async () => {
+      detectCliMock.mockImplementation(async (host) => host !== 'cursor')
       const { tab } = createTab()
 
-      // A stray "Browse" row of its own would mean the picker drifted back out
-      // of the field's row.
-      expect(findByName(tab.getSettingDefinitions(), 'Browse')).toBeUndefined()
+      // Standalone CLI path rows are gone; paths live inside each agent's drawer.
+      const items = tab.getSettingDefinitions()
+      expect(findByName(items, 'Claude CLI path (advanced fallback)')).toBeUndefined()
+      expect(findByName(items, 'Browse')).toBeUndefined()
 
-      const { browse } = pathRow(tab, CLAUDE_PATH_NAME)
-      expect(browse.icon).toBe('folder')
-      expect(browse.tooltip).toBe('Browse')
+      const root = renderAgentsRow(tab)
+      await flushMicrotasks()
+
+      const rows = Array.from(root.querySelectorAll<HTMLElement>('.taskchute-ai-agent-row'))
+      expect(rows.map((row) => row.dataset.aiHost)).toEqual([
+        'claude',
+        'codex',
+        'cursor',
+        'antigravity',
+      ])
+      // Each row renders its official brand SVG logo (no emoji text).
+      for (const host of ['claude', 'codex', 'cursor', 'antigravity']) {
+        const iconContainer = root.querySelector(
+          `.taskchute-ai-agent-row[data-ai-host="${host}"] .taskchute-ai-agent-row__icon`,
+        )
+        expect(iconContainer?.textContent).toBe('')
+        expect(iconContainer?.querySelector(`svg[data-ai-icon="${host}"]`)).not.toBeNull()
+      }
+      expect(
+        root.querySelector('.taskchute-ai-agent-row[data-ai-host="claude"] .taskchute-ai-agent-row__badge')
+          ?.textContent,
+      ).toContain('Detected')
+      expect(
+        root.querySelector('.taskchute-ai-agent-row[data-ai-host="cursor"] .taskchute-ai-agent-row__badge')
+          ?.textContent,
+      ).toContain('Not detected')
+
+      // Drawers start collapsed when no manual path is stored, and toggle open/closed on click.
+      const toggleBtn = root.querySelector<HTMLButtonElement>('button[data-ai-path-toggle="antigravity"]')!
+      const drawer = root.querySelector<HTMLElement>('div[data-ai-path-drawer="antigravity"]')!
+      expect(drawer.hidden).toBe(true)
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false')
+
+      toggleBtn.click()
+      expect(drawer.hidden).toBe(false)
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('true')
+
+      toggleBtn.click()
+      expect(drawer.hidden).toBe(true)
+      expect(toggleBtn.getAttribute('aria-expanded')).toBe('false')
     })
 
-    test('trim on the way in and invalidate the locator cache', async () => {
+    test('auto-expands the path drawer on initial render when a manual CLI path is already saved', () => {
+      const { tab, plugin } = createTab()
+      plugin.settings.aiTaskAntigravityPath = '/custom/bin/agy'
+
+      const root = renderAgentsRow(tab)
+      expect(
+        root.querySelector<HTMLElement>('div[data-ai-path-drawer="antigravity"]')?.hidden,
+      ).toBe(false)
+      expect(
+        root.querySelector<HTMLElement>('div[data-ai-path-drawer="claude"]')?.hidden,
+      ).toBe(true)
+    })
+
+    test('toggling agents filters Default AI options, auto-switches Default AI when turned off, and enforces min 1 enabled', async () => {
+      const { tab, plugin } = createTab()
+      plugin.settings.aiTaskDefaultHost = 'claude'
+
+      // Turn off Claude (the current default) -> Default AI switches to Codex.
+      let root = renderAgentsRow(tab)
+      root.querySelector<HTMLButtonElement>('button[data-ai-host-toggle="claude"]')?.click()
+      await flushMicrotasks()
+
+      expect(plugin.settings.aiTaskEnabledHosts).toEqual(['codex', 'cursor', 'antigravity'])
+      expect(plugin.settings.aiTaskDefaultHost).toBe('codex')
+      expect(plugin.saveSettings).toHaveBeenCalledTimes(1)
+
+      const defaultRow = findByKey(tab.getSettingDefinitions(), 'aiTaskDefaultHost')
+      expect(
+        Object.keys((defaultRow?.control as { options: Record<string, string> }).options),
+      ).toEqual(['codex', 'cursor', 'antigravity'])
+
+      // Disable down to a single remaining enabled agent (antigravity).
+      plugin.settings.aiTaskEnabledHosts = ['antigravity']
+      plugin.settings.aiTaskDefaultHost = 'antigravity'
+      root = renderAgentsRow(tab)
+      const lastSwitch = root.querySelector<HTMLButtonElement>(
+        'button[data-ai-host-toggle="antigravity"]',
+      )!
+      expect(lastSwitch.getAttribute('aria-disabled')).toBe('true')
+
+      lastSwitch.click()
+      await flushMicrotasks()
+
+      // Still enabled, warning displayed, no extra save.
+      expect(plugin.settings.aiTaskEnabledHosts).toEqual(['antigravity'])
+      expect(root.querySelector('.taskchute-ai-agents__warning')?.textContent).toContain(
+        'at least one',
+      )
+      expect(plugin.saveSettings).toHaveBeenCalledTimes(1)
+
+      // A subsequent re-render clears the warning instead of carrying it across updates.
+      const rerendered = renderAgentsRow(tab)
+      expect(rerendered.querySelector('.taskchute-ai-agents__warning')?.textContent).toBe('')
+      // Disabled rows carry .is-disabled and data-ai-enabled="false".
+      const claudeRow = rerendered.querySelector<HTMLElement>(
+        '.taskchute-ai-agent-row[data-ai-host="claude"]',
+      )
+      const agyRow = rerendered.querySelector<HTMLElement>(
+        '.taskchute-ai-agent-row[data-ai-host="antigravity"]',
+      )
+      expect(claudeRow?.classList.contains('is-disabled')).toBe(true)
+      expect(claudeRow?.dataset.aiEnabled).toBe('false')
+      expect(agyRow?.classList.contains('is-disabled')).toBe(false)
+      expect(agyRow?.dataset.aiEnabled).toBe('true')
+    })
+
+    test('updates the latest rendered badges when a re-render occurs while CLI detection is in flight', async () => {
+      const resolvers = new Map<string, (found: boolean) => void>()
+      detectCliMock.mockImplementation(
+        (host) =>
+          new Promise<boolean>((resolve) => {
+            resolvers.set(host, resolve)
+          }),
+      )
+      const { tab } = createTab()
+
+      // First render kicks off async detection; second render replaces the DOM
+      // while detection promises are still unresolved.
+      renderAgentsRow(tab)
+      const secondRoot = renderAgentsRow(tab)
+
+      expect(
+        secondRoot.querySelector(
+          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
+        )?.textContent,
+      ).toContain('Checking')
+
+      resolvers.get('claude')?.(true)
+      resolvers.get('codex')?.(true)
+      resolvers.get('cursor')?.(false)
+      resolvers.get('antigravity')?.(true)
+      await flushMicrotasks()
+
+      expect(
+        secondRoot.querySelector(
+          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
+        )?.textContent,
+      ).toContain('Detected')
+      expect(
+        secondRoot.querySelector(
+          '.taskchute-ai-agent-row[data-ai-host="cursor"] .taskchute-ai-agent-row__badge',
+        )?.textContent,
+      ).toContain('Not detected')
+    })
+
+    test('quietly refreshes detection on settings revisit without flickering back to Checking', async () => {
+      let agyInstalled = false
+      detectCliMock.mockImplementation(async (host) =>
+        host === 'antigravity' ? agyInstalled : true,
+      )
+      const { tab } = createTab()
+
+      const firstRoot = renderAgentsRow(tab)
+      await flushMicrotasks()
+      expect(
+        firstRoot.querySelector(
+          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
+        )?.textContent,
+      ).toContain('Not detected')
+
+      // User installs agy and re-opens the settings tab.
+      agyInstalled = true
+      const revisitRoot = renderAgentsRow(tab)
+      // Immediately keeps cached badge (no flicker to "Checking…").
+      expect(
+        revisitRoot.querySelector(
+          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
+        )?.textContent,
+      ).toContain('Not detected')
+
+      await flushMicrotasks()
+      expect(
+        revisitRoot.querySelector(
+          '.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge',
+        )?.textContent,
+      ).toContain('Detected')
+    })
+
+    test('always persists normalized aiTaskDefaultHost when toggling an enabled agent', async () => {
+      const { tab, plugin } = createTab()
+      plugin.settings.aiTaskEnabledHosts = ['claude', 'codex', 'antigravity']
+      // Simulate a stale/unnormalized default value in data.json.
+      plugin.settings.aiTaskDefaultHost = 'cursor'
+
+      const root = renderAgentsRow(tab)
+      root.querySelector<HTMLButtonElement>('button[data-ai-host-toggle="codex"]')?.click()
+      await flushMicrotasks()
+
+      expect(plugin.settings.aiTaskEnabledHosts).toEqual(['claude', 'antigravity'])
+      expect(plugin.settings.aiTaskDefaultHost).toBe('claude')
+      expect(plugin.saveSettings).toHaveBeenCalledTimes(1)
+    })
+
+    test('trims paths on blur, invalidates locator cache, and triggers re-detection', async () => {
       const manager = createFakeManager()
       const { tab, plugin } = createTab()
       plugin.aiTaskManager = manager
 
-      await typePath(tab, CLAUDE_PATH_NAME, '  /opt/homebrew/bin/claude  ')
-      await typePath(tab, CODEX_PATH_NAME, ' ')
+      await typePath(tab, 'claude', '  /opt/homebrew/bin/claude  ')
+      await typePath(tab, 'codex', ' ')
+      await typePath(tab, 'antigravity', '  /Users/me/.local/bin/agy  ')
 
       expect(plugin.settings.aiTaskClaudePath).toBe('/opt/homebrew/bin/claude')
       expect(plugin.settings.aiTaskCodexPath).toBe('')
-      expect(plugin.saveSettings).toHaveBeenCalledTimes(2)
-      expect(manager.invalidateBinaryCache).toHaveBeenCalledTimes(2)
+      expect(plugin.settings.aiTaskAntigravityPath).toBe('/Users/me/.local/bin/agy')
+      expect(plugin.saveSettings).toHaveBeenCalledTimes(3)
+      expect(manager.invalidateBinaryCache).toHaveBeenCalledTimes(3)
+      expect(invalidateDetectorMock).toHaveBeenCalledWith('antigravity')
     })
 
-    test('leave the stored path alone when a blur changed nothing', async () => {
+    test('leaves the stored path alone when a blur changed nothing', async () => {
       const manager = createFakeManager()
       const { tab, plugin } = createTab()
       plugin.aiTaskManager = manager
       plugin.settings.aiTaskClaudePath = '/opt/homebrew/bin/claude'
 
-      const { text } = pathRow(tab, CLAUDE_PATH_NAME)
-      await text.__triggerEvent('blur')
+      const root = renderAgentsRow(tab)
+      const input = root.querySelector<HTMLInputElement>('input[data-ai-path-input="claude"]')!
+      input.dispatchEvent(new Event('blur'))
+      await flushMicrotasks()
 
       expect(plugin.saveSettings).not.toHaveBeenCalled()
       expect(manager.invalidateBinaryCache).not.toHaveBeenCalled()
     })
 
-    test('reject Windows command shims with a visible notice', async () => {
+    test('rejects Windows command shims with a visible notice and clears the input', async () => {
       const manager = createFakeManager()
       const { tab, plugin } = createTab()
       plugin.aiTaskManager = manager
 
       await typePath(
         tab,
-        CLAUDE_PATH_NAME,
+        'claude',
         'C:\\Users\\tester\\AppData\\Roaming\\npm\\claude.cmd',
       )
       await typePath(
         tab,
-        CODEX_PATH_NAME,
-        'C:\\Users\\tester\\AppData\\Roaming\\npm\\codex.ps1',
+        'antigravity',
+        'C:\\Users\\tester\\AppData\\Roaming\\npm\\agy.ps1',
       )
 
       expect(plugin.settings.aiTaskClaudePath).toBe('')
-      expect(plugin.settings.aiTaskCodexPath).toBe('')
-      // The rejection rebuilds the tab, so the re-rendered field is empty too.
-      expect(pathRow(tab, CLAUDE_PATH_NAME).text.getValue()).toBe('')
+      expect(plugin.settings.aiTaskAntigravityPath).toBe('')
+      expect(
+        renderAgentsRow(tab).querySelector<HTMLInputElement>('input[data-ai-path-input="claude"]')
+          ?.value,
+      ).toBe('')
       expect(Notice).toHaveBeenCalledTimes(2)
       expect(manager.invalidateBinaryCache).toHaveBeenCalledTimes(2)
     })
@@ -502,7 +700,9 @@ describe('TaskChute AI task settings section', () => {
       plugin.aiTaskManager = manager
       selectFileMock.mockResolvedValue('/opt/homebrew/bin/claude')
 
-      await pathRow(tab, CLAUDE_PATH_NAME).browse.__click()
+      const root = renderAgentsRow(tab)
+      root.querySelector<HTMLButtonElement>('button[data-ai-path-browse="claude"]')?.click()
+      await flushMicrotasks()
 
       expect(plugin.settings.aiTaskClaudePath).toBe('/opt/homebrew/bin/claude')
       expect(manager.invalidateBinaryCache).toHaveBeenCalledTimes(1)
@@ -513,7 +713,9 @@ describe('TaskChute AI task settings section', () => {
       plugin.settings.aiTaskClaudePath = '/existing/claude'
       selectFileMock.mockResolvedValue(null)
 
-      await pathRow(tab, CLAUDE_PATH_NAME).browse.__click()
+      const root = renderAgentsRow(tab)
+      root.querySelector<HTMLButtonElement>('button[data-ai-path-browse="claude"]')?.click()
+      await flushMicrotasks()
 
       expect(plugin.settings.aiTaskClaudePath).toBe('/existing/claude')
       expect(plugin.saveSettings).not.toHaveBeenCalled()

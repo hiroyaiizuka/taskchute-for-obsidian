@@ -133,11 +133,14 @@ test("resumes a session in a new terminal tab with the CLI's resume arguments", 
     const plugin = window.app.plugins.plugins[id] as { aiTaskManager: { getRuns(): Array<{ host: string; taskPath: string; taskName: string; cwd?: string }> } }
     return plugin.aiTaskManager.getRuns().map((run) => ({ host: run.host, taskPath: run.taskPath, taskName: run.taskName, cwd: run.cwd }))
   }, PLUGIN_ID)
-  expect(runs).toEqual([{ host: "shell", taskPath: "", taskName: "👑 引っ越しの準備", cwd: vault }])
+  expect(runs).toEqual([{ host: "shell", taskPath: "", taskName: "引っ越しの準備", cwd: vault }])
 
   // Ctrl+C ends the CLI; the terminal stays, now a shell (exec "$SHELL" -i -l
   // on macOS and Linux, PowerShell on Windows). `exit` ends it.
-  const run = (await resumedRunId(page, "👑 引っ越しの準備"))!
+  const run = (await resumedRunId(page, "引っ越しの準備"))!
+  await expect(
+    page.locator(`.ai-run-pane__tab[data-run-id="${run}"] .ai-run-pane__tab-agent-icon svg[data-ai-icon="claude"]`),
+  ).toBeVisible()
   const status = () =>
     page.evaluate(
       ([id, runId]) =>
@@ -242,8 +245,8 @@ test("a resumed session opens as a new tab beside the task's, and stays when swi
   await expect.poll(() => tabRunIds(page)).toEqual([journalRunId])
   await openHistory(page)
   await page.locator(".ai-session-history__row", { hasText: "引っ越しの準備" }).locator(".ai-session-history__resume").click()
-  await expect.poll(() => resumedRunId(page, "👑 引っ越しの準備"), { timeout: 20_000 }).not.toBeNull()
-  const resumed = (await resumedRunId(page, "👑 引っ越しの準備"))!
+  await expect.poll(() => resumedRunId(page, "引っ越しの準備"), { timeout: 20_000 }).not.toBeNull()
+  const resumed = (await resumedRunId(page, "引っ越しの準備"))!
 
   // A new tab beside the task's, and it is the one shown.
   await expect.soft.poll(() => tabRunIds(page)).toEqual([journalRunId, resumed])
@@ -472,8 +475,8 @@ test("terminals opened with no task keep a row of their own once a task starts",
   // Nothing running: resume a session, then + beside it.
   await openHistory(page)
   await page.locator(".ai-session-history__row", { hasText: "引っ越しの準備" }).locator(".ai-session-history__resume").click()
-  await expect.poll(() => resumedRunId(page, "👑 引っ越しの準備"), { timeout: 20_000 }).not.toBeNull()
-  const resumed = (await resumedRunId(page, "👑 引っ越しの準備"))!
+  await expect.poll(() => resumedRunId(page, "引っ越しの準備"), { timeout: 20_000 }).not.toBeNull()
+  const resumed = (await resumedRunId(page, "引っ越しの準備"))!
   await page.locator(".ai-run-pane__sidebar-history").click()
   await page.locator(".ai-run-pane__panel:not([hidden]) .ai-run-pane__add").click()
   await expect.poll(() => childRunIds(page, resumed), { timeout: 20_000 }).toHaveLength(1)

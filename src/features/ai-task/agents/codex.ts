@@ -83,8 +83,11 @@ function nativeCandidates(npmDirectory: string, dirs: WindowsInstallDirs): strin
 export const codexAgent: AiAgentDefinition = {
   id: 'codex',
   label: { key: 'addTask.aiAgentCodex', fallback: 'Codex' },
-  icon: '📜',
   command: 'codex',
+  defaultModelDecidedBy: {
+    key: 'addTask.aiModelDefaultByCodex',
+    fallback: 'Codex decides',
+  },
   pathSetting: {
     key: 'aiTaskCodexPath',
     name: { key: 'settings.aiTask.codexPathName', fallback: 'Codex CLI path (advanced fallback)' },

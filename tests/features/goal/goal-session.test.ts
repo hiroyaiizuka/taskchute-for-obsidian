@@ -18,6 +18,20 @@ describe('goal sessions (LEV-433, plan C)', () => {
       host: 'codex',
       args: [...getAiAgent('codex').execModes.auto],
     })
+    expect(defaultAiLaunch({ aiTaskDefaultHost: 'antigravity' })).toEqual({
+      host: 'antigravity',
+      args: ['--mode', 'auto'],
+    })
+    // When the stored default AI is disabled, falls back to the first enabled AI.
+    expect(
+      defaultAiLaunch({
+        aiTaskDefaultHost: 'claude',
+        aiTaskEnabledHosts: ['codex', 'antigravity'],
+      }),
+    ).toEqual({
+      host: 'codex',
+      args: [...getAiAgent('codex').execModes.auto],
+    })
   })
 
   test('"advance" decides the next step, splits it, puts down tasks, logs with the date and asks before done', () => {

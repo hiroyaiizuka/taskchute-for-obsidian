@@ -64,7 +64,9 @@ export function buildReasoningArgs(
   if (mode === 'automatic') return []
   const reasoning = getAiAgent(host).reasoning
   if (reasoning === null) return []
-  if (mode === 'ultra') return reasoning.effortArgs(reasoning.ultraValue)
+  if (mode === 'ultra') {
+    return reasoning.ultraValue !== undefined ? reasoning.effortArgs(reasoning.ultraValue) : []
+  }
   if (mode !== 'specified') return []
   if (!reasoning.budgets.some((candidate) => candidate === budget)) return []
   return reasoning.effortArgs(budget)
