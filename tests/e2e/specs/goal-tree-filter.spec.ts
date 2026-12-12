@@ -220,7 +220,8 @@ test("on a phone the filter icon and its panel stay on the screen", async ({ obs
   for (const box of await page
     .locator(".goal-tree-view .goal-tree-filter__button, .goal-tree-view .goal-tree-filter__panel")
     .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => ({ left: r.left, right: r.right })))) {
-    expect(box.left).toBeGreaterThanOrEqual(0)
+    // Inside the tree's own box, which cuts off what runs past it (24px in from the screen's edge).
+    expect(box.left).toBeGreaterThanOrEqual(24)
     expect(box.right).toBeLessThanOrEqual(width)
   }
   await choice(page, "due", "not-today").click()

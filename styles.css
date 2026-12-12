@@ -9305,6 +9305,11 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   height: 54px;
 }
 
+/* The mobile app's bar along the bottom would cover the button: it sits above it. */
+.is-mobile .taskchute-view-root .taskchute-day-comments-button {
+  bottom: var(--taskchute-mobile-bottom-obstruction);
+}
+
 /* --- the window --- */
 .taskchute-day-comments-window {
   position: absolute;

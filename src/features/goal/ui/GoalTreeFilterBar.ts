@@ -158,8 +158,17 @@ const SCREEN_MARGIN = 8
 
 function keepOnScreen(panel: HTMLElement): void {
   if (!panel.isConnected) return
-  // The view clips what runs past its own edge, which may sit inside the screen's.
-  const edge = Math.max(SCREEN_MARGIN, (panel.closest('.view-content')?.getBoundingClientRect().left ?? 0) + SCREEN_MARGIN)
+  // What scrolls or clips around the panel cuts off what runs past its edge, which may sit inside the screen's.
+  const edge = Math.max(SCREEN_MARGIN, clippingLeft(panel) + SCREEN_MARGIN)
   const left = panel.getBoundingClientRect().left
   if (left < edge) panel.style.right = `${left - edge}px`
+}
+
+/** The left edge of the nearest box around `el` that cuts off what overflows it (0: the window). */
+function clippingLeft(el: HTMLElement): number {
+  const win = el.win
+  for (let box = el.parentElement; box; box = box.parentElement) {
+    if (win.getComputedStyle(box).overflowX !== 'visible') return box.getBoundingClientRect().left
+  }
+  return 0
 }
