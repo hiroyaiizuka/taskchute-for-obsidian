@@ -158,6 +158,8 @@ const SCREEN_MARGIN = 8
 
 function keepOnScreen(panel: HTMLElement): void {
   if (!panel.isConnected) return
+  // The view clips what runs past its own edge, which may sit inside the screen's.
+  const edge = Math.max(SCREEN_MARGIN, (panel.closest('.view-content')?.getBoundingClientRect().left ?? 0) + SCREEN_MARGIN)
   const left = panel.getBoundingClientRect().left
-  if (left < SCREEN_MARGIN) panel.style.right = `${left - SCREEN_MARGIN}px`
+  if (left < edge) panel.style.right = `${left - edge}px`
 }

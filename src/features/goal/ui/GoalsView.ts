@@ -56,6 +56,8 @@ export class GoalsView extends ItemView {
   private readonly collapsed = new Set<string>()
   /** On a narrow screen: the chosen goal instead of the list. */
   private showingDetail = false
+  /** Where the list was scrolled to, kept while a phone shows a goal in its place. */
+  private listScrollTop = 0
   private tree: GoalTreeNode[] = []
   /** A drop was made: no other until the list is drawn again from the notes. */
   private moving = false
@@ -225,7 +227,10 @@ export class GoalsView extends ItemView {
     this.refreshPending = false
     const token = ++this.renderToken
     // Opening a goal or a drop redraws the screen: each pane keeps its place, and the list its focus.
-    const listScroll = root.querySelector('.goals-view__list')?.scrollTop ?? 0
+    // On a phone the list is hidden while a goal is shown, and reads 0: keep where it was.
+    const shownList = root.querySelector<HTMLElement>('.goals-view__list')
+    if (shownList && shownList.getClientRects().length > 0) this.listScrollTop = shownList.scrollTop
+    const listScroll = this.listScrollTop
     const detailScroll = root.querySelector('.goals-view__detail')?.scrollTop ?? 0
     const focused = active?.instanceOf(HTMLElement) ? active : null
     const focusedRow = focused?.closest<HTMLElement>('.goals-view__list .goals-view__item')

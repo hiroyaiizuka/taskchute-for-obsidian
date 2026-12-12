@@ -275,6 +275,33 @@ test("on a phone the parent field keeps its label", async ({ obsidian }) => {
   await expect(label).toBeVisible()
 })
 
+test("on a phone the list keeps its place after a goal is opened and closed", async ({ obsidian }) => {
+  const { page } = obsidian
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.evaluate(() => {
+    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
+  })
+  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  await page.waitForFunction(
+    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    PLUGIN_ID,
+  )
+  await setGoals(page)
+  const notes: Record<string, string[]> = {}
+  for (let i = 1; i <= 30; i++) notes[`${GOALS}/Goal ${String(i).padStart(2, "0")}.md`] = ["---", `order: ${i}`, "---", ""]
+  await createNotes(page, notes)
+  await openGoalScreen(page)
+  const list = page.locator(".goals-view__list")
+  await page.locator(".goals-view__item", { hasText: "Goal 25" }).scrollIntoViewIfNeeded()
+  const before = await list.evaluate((el) => el.scrollTop)
+  expect(before).toBeGreaterThan(0)
+  await page.locator(".goals-view__item", { hasText: "Goal 25" }).click()
+  await expect(page.locator(".goals-view__name")).toHaveValue("Goal 25")
+  await page.locator(".goals-view__back").click()
+  await expect(list).toBeVisible()
+  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(before)
+})
+
 test("a goal is deleted from the list or from its details, after asking, as in the tree", async ({ obsidian }) => {
   const { page } = obsidian
   await setGoals(page)
