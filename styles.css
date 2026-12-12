@@ -2077,9 +2077,19 @@ body.is-phone {
   padding-right: var(--tc-modal-close-reserve);
 }
 
-/* A phone centres the title: keep it centred, clear of the close button on both sides. */
-.is-phone .taskchute-modal:not(.taskchute-modal--no-close) .modal-title {
-  padding-inline: var(--tc-modal-close-reserve);
+/* A phone centres the title and floats its round close button at the top
+   right: keep the title centred and clear of it on both sides, and let a long
+   title wrap instead of cutting it short. */
+.is-phone .taskchute-modal .modal-title {
+  padding-inline: 52px;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+/* A confirm's heading starts at the left: only the right is kept clear. */
+.is-phone .taskchute-confirm-modal .modal-header h3 {
+  padding-right: 44px;
 }
 
 /* Every dialog ends in core's `.modal-button-container`, which is what gives
