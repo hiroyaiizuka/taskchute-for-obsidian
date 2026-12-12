@@ -10365,6 +10365,19 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-muted);
 }
 
+/* The toggle, the grip and the delete icon sit on the name's first line,
+   centred on it, however many lines the name and its due date take. */
+.goals-view__item > .goals-view__toggle.clickable-icon,
+.goals-view__item > .goals-view__toggle-space,
+.goals-view__item > .goals-view__grip,
+.goals-view__item > .goals-view__item-delete.clickable-icon {
+  display: inline-flex;
+  align-items: center;
+  height: 1.4em;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
 .goals-view__item:hover > .goals-view__item-delete,
 .goals-view__item:focus-within > .goals-view__item-delete,
 .is-mobile .goals-view__item-delete {
