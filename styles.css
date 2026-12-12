@@ -5210,6 +5210,20 @@ body.is-phone .taskchute-modal .modal-button-container {
   min-width: 0;
 }
 
+.taskchute-screen-heading > h2 {
+  white-space: nowrap;
+}
+
+/* A 360px phone keeps the heading and "Create project" on one line. */
+.is-phone .project-board-view__header {
+  gap: 8px;
+}
+
+.is-phone .project-board-view__create {
+  flex-shrink: 0;
+  padding-inline: 8px;
+}
+
 .project-board-modal__header h2,
 .project-board-view__header h2,
 .goal-tree-view__title,
