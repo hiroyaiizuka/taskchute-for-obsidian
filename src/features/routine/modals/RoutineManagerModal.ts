@@ -307,14 +307,14 @@ export class RoutineManagerModal extends Modal {
     });
     const editLabel = this.tv('tooltips.editRoutine', 'Edit');
     const editBtn = actionsCell.createEl('button', {
-      cls: 'routine-table__action-button',
+      cls: 'clickable-icon routine-table__action-button',
       attr: { title: editLabel, 'aria-label': editLabel },
     });
     setIcon(editBtn, 'pencil');
     // Taking a task off the routines keeps its note, so it is "remove" (×), not delete.
     const removeLabel = this.tv('tooltips.removeRoutine', 'Remove from routine');
     const deleteBtn = actionsCell.createEl('button', {
-      cls: 'routine-table__action-button routine-table__action-button--danger',
+      cls: 'clickable-icon routine-table__action-button routine-table__action-button--danger',
       attr: { title: removeLabel, 'aria-label': removeLabel },
     });
     setIcon(deleteBtn, 'x');

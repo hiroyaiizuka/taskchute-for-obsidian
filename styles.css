@@ -5079,7 +5079,7 @@ body.is-phone .taskchute-modal .modal-button-container {
 
 .routine-table__cell--actions {
   justify-content: flex-end;
-  gap: 6px;
+  gap: 2px;
   padding-right: 12px;
 }
 
@@ -5117,37 +5117,13 @@ body.is-phone .taskchute-modal .modal-button-container {
   background: var(--background-modifier-hover);
 }
 
+/* Pencil and ×: borderless icons, as in the recipe list. */
 .routine-table__action-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 4px 6px;
-  white-space: nowrap;
-  border-radius: var(--tc-radius-md);
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-secondary);
-  color: var(--text-normal);
-  cursor: pointer;
-  transition:
-    background 0.2s ease,
-    color 0.2s ease;
-}
-
-.routine-table__action-button:hover {
-  background: var(--background-modifier-hover);
-}
-
-.routine-table__action-button--danger {
-  display: inline-flex;
-  align-items: center;
-  color: var(--text-error);
-  border-color: var(--background-modifier-border);
+  color: var(--text-muted);
 }
 
 .routine-table__action-button--danger:hover {
-  color: var(--text-on-accent);
-  background: var(--color-red, #e74c3c);
-  border-color: var(--color-red, #e74c3c);
+  color: var(--text-error);
 }
 
 .routine-empty {
