@@ -11063,6 +11063,17 @@ button.goals-view__brainstorm:hover {
   display: none;
 }
 
+/* A goal's parent field keeps its label on a phone: it is the field's only heading. */
+.is-phone .goals-view__parent .ai-task-link-row,
+.is-phone .goal-form-parent .ai-task-link-row {
+  grid-template-columns: 1.5em auto minmax(0, 1fr) auto;
+}
+
+.is-phone .goals-view__parent .ai-task-link-row__label,
+.is-phone .goal-form-parent .ai-task-link-row__label {
+  display: inline;
+}
+
 /* The goal tree's task "Edit": the day as three choices, a date field for the last. */
 .task-edit-date__choices {
   display: flex;

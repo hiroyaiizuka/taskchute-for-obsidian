@@ -246,3 +246,22 @@ test("the list and the chosen goal scroll apart", async ({ obsidian }) => {
   expect(await detail.evaluate((el) => el.scrollTop)).toBe(0)
   await expect(detail.locator(".goals-view__name")).toBeInViewport()
 })
+
+test("on a phone the parent field keeps its label", async ({ obsidian }) => {
+  const { page } = obsidian
+  await page.setViewportSize({ width: 430, height: 880 })
+  await page.evaluate(() => {
+    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
+  })
+  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  await page.waitForFunction(
+    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    PLUGIN_ID,
+  )
+  await setGoals(page)
+  await createNotes(page, { [`${GOALS}/Launch the course.md`]: ["---", "due: 2026-12-23", "---", ""] })
+  await openGoalScreen(page)
+  await page.locator(".goals-view__item").first().click()
+  const label = page.locator(".goals-view__parent .ai-task-link-row__label")
+  await expect(label).toBeVisible()
+})
