@@ -1,10 +1,10 @@
 import type { GoalDropPosition } from '../GoalTreeMove'
 
 /**
- * Dragging a goal, project or task row in the goal tree (LEV-426). With a
- * mouse or a pen the whole row is what you grab; there is no grip to aim at.
- * A touch would steal the list's scrolling that way, so on a touch screen the
- * row carries a grip and only a press on it drags.
+ * Dragging a goal, project or task row in the goal tree (LEV-426). As
+ * everywhere in the plugin (the day's list, recipes), a row moves by the grip
+ * at its left, with a mouse and with a finger alike: the rest of the row keeps
+ * its click, and a swipe on it still scrolls.
  *
  * Pointer Events, not the HTML5 drag-and-drop API: iPadOS and iOS never fire
  * `dragstart` for in-page content (see RecipeReorderPointerDrag). The row under
@@ -71,8 +71,8 @@ export class GoalTreePointerDrag {
   }
 
   /**
-   * A row, by its tree id: a drop target, and dragged by itself. `grip`, when
-   * given, is the only place a touch starts a drag.
+   * A row, by its tree id: a drop target, dragged by its `grip` (by the whole
+   * row when no grip is given).
    */
   attach(row: HTMLElement, path: string, grip?: HTMLElement): void {
     this.paths.set(row, path)
@@ -80,8 +80,8 @@ export class GoalTreePointerDrag {
       if (!event.isPrimary || event.button !== 0 || this.session) return
       const node = event.target as Node | null
       const target = node?.instanceOf(Element) ? node : null
-      if (event.pointerType === 'touch') {
-        if (!grip || !target || !grip.contains(target)) return
+      if (grip) {
+        if (!target || !grip.contains(target)) return
       } else if (target?.closest('button, input, select, textarea')) {
         // The row's own buttons (open, +, edit) keep their click.
         return

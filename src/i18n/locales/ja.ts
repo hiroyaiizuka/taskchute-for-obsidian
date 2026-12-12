@@ -855,6 +855,7 @@ export const ja = {
     heading: "プロジェクト",
     actions: {
       addProject: "新規プロジェクトを追加",
+      drag: "ドラッグで移動",
     },
     newProject: "＋ 新規プロジェクト",
     loadMore: "さらに表示",

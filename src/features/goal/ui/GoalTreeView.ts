@@ -1,5 +1,5 @@
 import { viewIconId } from '@/ui/viewIcons'
-import { ItemView, Menu, Notice, Platform, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
+import { ItemView, Menu, Notice, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
 import { markProjectInProgress } from '@/features/project/markProjectInProgress'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
@@ -48,6 +48,7 @@ import { applyProjectLink } from '@/features/project/projectLink'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { RememberedAiRuns } from './RememberedAiRuns'
+import { createDragGrip } from './dragGrip'
 import { filterGoalTree, narrowingDue, normalizeGoalTreeFilter, projectStateKey, type GoalTreeFilter, type TreeItemState } from '../GoalTreeFilter'
 import { renderFilterControl } from './GoalTreeFilterBar'
 import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView'
@@ -585,14 +586,9 @@ export class GoalTreeView extends ItemView {
     }
   }
 
-  /** Desktop drags the row itself; a touch screen needs a grip, or the drag would take the scroll. */
+  /** A row moves by the grip at its left, with a mouse or a finger (GoalTreePointerDrag). */
   private attachDrag(row: HTMLElement, id: string, label: string): void {
-    let grip: HTMLElement | undefined
-    if (Platform.isMobile) {
-      grip = row.createSpan({ cls: 'goal-tree__grip', attr: { 'aria-label': label } })
-      setIcon(grip, 'grip-vertical')
-    }
-    this.drag.attach(row, id, grip)
+    this.drag.attach(row, id, createDragGrip(row, label))
   }
 
   private renderGoalRow(row: HTMLElement, node: GoalTreeNode & { hiddenCount?: number; itemCount?: number }): void {

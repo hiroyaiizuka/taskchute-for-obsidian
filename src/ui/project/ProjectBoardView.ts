@@ -74,6 +74,10 @@ export class ProjectBoardView extends ItemView {
   private dragPath: string | null = null
   private currentDropTarget: HTMLElement | null = null
   private dragElement: HTMLElement | null = null
+  /** A card's grip held down (beginCardDrag); `started` once it moved far enough to be a drag. */
+  private cardDrag: { pointerId: number; card: HTMLElement; path: string; startX: number; startY: number; started: boolean; stop: () => void } | null = null
+  /** The card whose next click a drag (or a press on its grip) must not turn into opening the project. */
+  private swallowClickOn: HTMLElement | null = null
   private dropIndicatorCard: HTMLElement | null = null
   private dropHint: {
     status: ProjectBoardStatus
@@ -217,9 +221,8 @@ export class ProjectBoardView extends ItemView {
       cls: 'project-board-column__cards',
       attr: { 'data-scroll-region': 'cards' },
     })
-    list.addEventListener('dragover', (event) => this.handleDragOver(event, status, list))
-    list.addEventListener('dragleave', (event) => this.handleColumnDragLeave(event, list))
-    list.addEventListener('drop', (event) => this.handleDrop(event, status, list))
+    // Read back by the drag (cardDropAt), which finds the column under the pointer.
+    list.dataset.status = status
 
     const cards = this.items
       .filter((item) => item.status === status)
@@ -240,19 +243,22 @@ export class ProjectBoardView extends ItemView {
           'data-path': item.path,
         },
       })
+      // Moved by the grip at its left, with a mouse or a finger, as every row in the plugin.
+      const gripLabel = this.translate('projectBoard.actions.drag', 'Drag to move')
+      const grip = card.createSpan({ cls: 'project-board-card__grip', attr: { 'aria-label': gripLabel, title: gripLabel } })
+      setIcon(grip, 'grip-vertical')
+      grip.addEventListener('pointerdown', (event) => this.beginCardDrag(event, card, item.path))
       // Only the name (LEV-421's goal line was taken off the card: the edit dialog shows it).
       const text = card.createSpan({ cls: 'project-board-card__text' })
       text.createSpan({ cls: 'project-board-card__title', text: item.displayTitle })
       this.renderCardInstructionsMark(text, item)
       this.renderCardMenuButton(card, item)
-      card.draggable = true
-      card.addEventListener('dragstart', (event) => this.handleDragStart(event, card, item.path))
-      card.addEventListener('dragend', (event) => this.handleDragEnd(event))
-      card.addEventListener('dragover', (event) => this.handleCardDragOver(event, status, card, item))
-      card.addEventListener('dragleave', (event) => this.handleCardDragLeave(event, card, item))
-      card.addEventListener('drop', (event) => this.handleCardDrop(event, status, item, card))
       card.addEventListener('click', (event) => {
         event.preventDefault()
+        if (this.swallowClickOn === card) {
+          this.swallowClickOn = null
+          return
+        }
         void this.handleOpenProject(item)
       })
       card.addEventListener('contextmenu', (event) => {
@@ -542,92 +548,89 @@ export class ProjectBoardView extends ItemView {
     }
   }
 
-  private handleDragStart(event: DragEvent, card: HTMLElement, path: string): void {
-    this.dragPath = path
-    // The card the listener is on, rather than event.currentTarget: that is
-    // only an EventTarget, and checking it with `instanceof HTMLElement` is
-    // false for a card in a popout window.
-    this.dragElement = card
-    card.classList.add('project-board-card--dragging')
-    if (event.dataTransfer) {
-      event.dataTransfer.setData('text/plain', path)
-      event.dataTransfer.effectAllowed = 'move'
-    }
-  }
-
-  private handleDragOver(event: DragEvent, status: ProjectBoardStatus, target: HTMLElement): void {
-    if (!event.dataTransfer) return
-    const path = this.dragPath ?? event.dataTransfer.getData('text/plain')
-    if (!path) return
-
+  /**
+   * A press on a card's grip. Pointer Events rather than the HTML5 drag API,
+   * which iPadOS and iOS never start for in-page content: the same drag works
+   * with a mouse and a finger (as GoalTreePointerDrag, TaskListPointerDrag).
+   */
+  private beginCardDrag(event: PointerEvent, card: HTMLElement, path: string): void {
+    if (!event.isPrimary || event.button !== 0 || this.cardDrag) return
     event.preventDefault()
-    event.dataTransfer.dropEffect = 'move'
-
-    const cards = Array.from(target.querySelectorAll<HTMLElement>('.project-board-card'))
-    const pointerY = event.clientY
-
-    let anchorCard: HTMLElement | null = null
-    let anchorPath: string | null = null
-    let position: 'before' | 'after' | 'empty' = 'empty'
-
-    if (cards.length > 0) {
-      for (const card of cards) {
-        const rect = card.getBoundingClientRect()
-        if (pointerY < rect.top) {
-          anchorCard = card
-          anchorPath = card.getAttribute('data-path')
-          position = 'before'
-          break
-        }
-        if (pointerY <= rect.bottom) {
-          anchorCard = card
-          anchorPath = card.getAttribute('data-path')
-          position = pointerY < rect.top + rect.height / 2 ? 'before' : 'after'
-          break
-        }
-      }
-
-      if (!anchorCard) {
-        const lastCard = cards[cards.length - 1]
-        const rect = lastCard.getBoundingClientRect()
-        const threshold = rect.bottom + 6
-        anchorCard = lastCard
-        anchorPath = lastCard.getAttribute('data-path')
-        position = pointerY >= threshold ? 'after' : 'before'
-      }
+    event.stopPropagation()
+    // A press on the grip never opens the project, dragged or not.
+    this.swallowClickOn = card
+    const doc = card.ownerDocument
+    const onMove = (e: PointerEvent): void => this.moveCardDrag(e)
+    const onUp = (e: PointerEvent): void => this.finishCardDrag(e, true)
+    const onCancel = (e: PointerEvent): void => this.finishCardDrag(e, false)
+    doc.addEventListener('pointermove', onMove)
+    doc.addEventListener('pointerup', onUp)
+    doc.addEventListener('pointercancel', onCancel)
+    this.cardDrag = {
+      pointerId: event.pointerId,
+      card,
+      path,
+      startX: event.clientX,
+      startY: event.clientY,
+      started: false,
+      stop: () => {
+        doc.removeEventListener('pointermove', onMove)
+        doc.removeEventListener('pointerup', onUp)
+        doc.removeEventListener('pointercancel', onCancel)
+      },
     }
-
-    this.setDropTarget(target, {
-      status,
-      anchorPath,
-      anchorCard,
-      position,
-    })
   }
 
-  private handleColumnDragLeave(event: DragEvent, target: HTMLElement): void {
-    const related = event.relatedTarget as Node | null
-    if (related && target.contains(related)) return
-    if (this.currentDropTarget === target) {
+  private moveCardDrag(event: PointerEvent): void {
+    const drag = this.cardDrag
+    if (!drag || drag.pointerId !== event.pointerId) return
+    if (!drag.started) {
+      if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < CARD_DRAG_THRESHOLD_PX) return
+      drag.started = true
+      this.dragPath = drag.path
+      this.dragElement = drag.card
+      drag.card.classList.add('project-board-card--dragging')
+    }
+    event.preventDefault()
+    this.cardDropAt(drag, event.clientX, event.clientY)
+  }
+
+  /** Shows where the card would land: beside the card under the pointer, or in the column under it. */
+  private cardDropAt(drag: { card: HTMLElement; path: string }, x: number, y: number): void {
+    const hit = drag.card.ownerDocument.elementFromPoint(x, y)
+    const list = hit?.closest<HTMLElement>('.project-board-column__cards') ?? null
+    const status = list?.dataset.status as ProjectBoardStatus | undefined
+    if (!list || !status) {
+      this.clearDropState()
+      return
+    }
+    const over = hit?.closest<HTMLElement>('.project-board-card') ?? null
+    const overPath = over?.getAttribute('data-path') ?? null
+    if (over && overPath && over !== drag.card) {
+      const rect = over.getBoundingClientRect()
       this.setDropTarget(null)
+      this.setCardDropIndicator(over, status, overPath, y - rect.top < rect.height / 2 ? 'before' : 'after')
+      return
     }
+    this.setCardDropIndicator(null)
+    this.setDropTarget(list, { status, ...columnDropHint(list, y) })
   }
 
-  private handleDrop(event: DragEvent, status: ProjectBoardStatus, target: HTMLElement): void {
-    event.preventDefault()
-    const path = this.dragPath || event.dataTransfer?.getData('text/plain')
-    if (!path) return
-    const hint =
-      this.dropHint && this.dropHint.status === status
-        ? this.dropHint
-        : (() => {
-            const lastCard = target.querySelector('.project-board-card:last-of-type')
-            const anchorPath = lastCard?.getAttribute('data-path') ?? null
-            const position: 'before' | 'after' | 'empty' = anchorPath ? 'after' : 'empty'
-            return { status, anchorPath, position }
-          })()
+  private finishCardDrag(event: PointerEvent, drop: boolean): void {
+    const drag = this.cardDrag
+    if (!drag || drag.pointerId !== event.pointerId) return
+    drag.stop()
+    this.cardDrag = null
+    const hint = drop && drag.started ? this.dropHint : null
+    drag.card.classList.remove('project-board-card--dragging')
+    this.dragElement = null
+    this.dragPath = null
     this.clearDropState()
-    void this.handleStatusChange(path, status, hint)
+    // Cleared after the click this release fires, so only that click is swallowed.
+    window.setTimeout(() => {
+      if (this.swallowClickOn === drag.card) this.swallowClickOn = null
+    }, 0)
+    if (hint) void this.handleStatusChange(drag.path, hint.status, hint)
   }
 
   private setDropTarget(
@@ -710,68 +713,6 @@ export class ProjectBoardView extends ItemView {
     card.classList.remove('project-board-card--drop-before', 'project-board-card--drop-after')
     card.classList.add(position === 'before' ? 'project-board-card--drop-before' : 'project-board-card--drop-after')
     this.dropHint = { status, anchorPath, position }
-  }
-
-  private handleCardDragOver(
-    event: DragEvent,
-    status: ProjectBoardStatus,
-    card: HTMLElement,
-    item: ProjectBoardItem,
-  ): void {
-    if (!event.dataTransfer) return
-    const path = this.dragPath ?? event.dataTransfer.getData('text/plain')
-    if (!path) return
-    if (path === item.path && item.status === status) {
-      return
-    }
-
-    event.preventDefault()
-    event.stopPropagation()
-    const rect = card.getBoundingClientRect()
-    const position: 'before' | 'after' =
-      event.clientY - rect.top < rect.height / 2 ? 'before' : 'after'
-    event.dataTransfer.dropEffect = 'move'
-    this.setDropTarget(null)
-    this.setCardDropIndicator(card, status, item.path, position)
-  }
-
-  private handleCardDragLeave(event: DragEvent, card: HTMLElement, item: ProjectBoardItem): void {
-    const related = event.relatedTarget as Node | null
-    if (related && card.contains(related)) return
-    if (this.dropIndicatorCard === card) {
-      this.setCardDropIndicator(null)
-    }
-    if (this.dropHint && this.dropHint.anchorPath === item.path) {
-      this.dropHint = null
-    }
-  }
-
-  private handleCardDrop(
-    event: DragEvent,
-    status: ProjectBoardStatus,
-    item: ProjectBoardItem,
-    card: HTMLElement,
-  ): void {
-    event.preventDefault()
-    event.stopPropagation()
-    const path = this.dragPath || event.dataTransfer?.getData('text/plain')
-    if (!path) return
-    const rect = card.getBoundingClientRect()
-    const position: 'before' | 'after' =
-      event.clientY - rect.top < rect.height / 2 ? 'before' : 'after'
-    this.clearDropState()
-    void this.handleStatusChange(path, status, { status, anchorPath: item.path, position })
-  }
-
-  private handleDragEnd(event?: DragEvent): void {
-    if (event?.currentTarget instanceof HTMLElement) {
-      event.currentTarget.classList.remove('project-board-card--dragging')
-    } else if (this.dragElement) {
-      this.dragElement.classList.remove('project-board-card--dragging')
-    }
-    this.dragElement = null
-    this.clearDropState()
-    this.dragPath = null
   }
 
   private applyLocalStatusUpdate(
@@ -1004,3 +945,24 @@ export class ProjectBoardView extends ItemView {
 }
 
 export default ProjectBoardView
+
+/** Movement before a press on a card's grip counts as a drag rather than a tap. */
+const CARD_DRAG_THRESHOLD_PX = 6
+
+/** Where in a column a card lands for a pointer at `y`: before the card it is over, after the last, or in an empty column. */
+function columnDropHint(
+  list: HTMLElement,
+  y: number,
+): { anchorPath: string | null; anchorCard: HTMLElement | null; position: 'before' | 'after' | 'empty' } {
+  const cards = Array.from(list.querySelectorAll<HTMLElement>('.project-board-card'))
+  if (cards.length === 0) return { anchorPath: null, anchorCard: null, position: 'empty' }
+  for (const card of cards) {
+    const rect = card.getBoundingClientRect()
+    if (y < rect.top) return { anchorPath: card.getAttribute('data-path'), anchorCard: card, position: 'before' }
+    if (y <= rect.bottom) {
+      return { anchorPath: card.getAttribute('data-path'), anchorCard: card, position: y < rect.top + rect.height / 2 ? 'before' : 'after' }
+    }
+  }
+  const last = cards[cards.length - 1]
+  return { anchorPath: last.getAttribute('data-path'), anchorCard: last, position: 'after' }
+}

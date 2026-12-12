@@ -1,5 +1,5 @@
 import { viewIconId } from '@/ui/viewIcons'
-import { ItemView, Menu, Notice, Platform, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
+import { ItemView, Menu, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOALS, type TaskChutePluginLike } from '@/types'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
@@ -18,6 +18,7 @@ import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { RememberedAiRuns } from './RememberedAiRuns'
 import { confirmAndDeleteGoal } from './deleteGoal'
+import { createDragGrip } from './dragGrip'
 
 /** The sessions the goal screen showed, kept on the device (RememberedAiRuns). */
 export const GOALS_RUNS_STORAGE_KEY = 'taskchute-plus.goals-runs.v1'
@@ -343,6 +344,9 @@ export class GoalsView extends ItemView {
       } else {
         row.createSpan({ cls: 'goals-view__toggle-space' })
       }
+      // Dragged by its grip, as every row in the plugin (createDragGrip).
+      const grip = createDragGrip(row, t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it'))
+      grip.addClass('goals-view__grip')
       const main = row.createDiv({ cls: 'goals-view__item-main' })
       main.createDiv({ cls: 'goals-view__item-name', text: `🎯 ${goal.name}` })
       if (goal.due) {
@@ -369,15 +373,6 @@ export class GoalsView extends ItemView {
           this.refresh(true)
         }
       })
-      // On a touch screen only the grip drags, so the list still scrolls.
-      let grip: HTMLElement | undefined
-      if (Platform.isMobile) {
-        grip = row.createSpan({
-          cls: 'goal-tree__grip goals-view__grip',
-          attr: { 'aria-label': t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it') },
-        })
-        setIcon(grip, 'grip-vertical')
-      }
       // Delete: an icon on the row (shown on hover, always on a touch screen) and the right-click menu.
       const deleteLabel = t('goals.screen.deleteNamed', 'Delete "{name}"', { name: goal.name })
       const remove = row.createEl('button', {

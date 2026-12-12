@@ -207,8 +207,17 @@ test("the list is a tree: goals open and close, and a drag moves one beside or u
   await row("Alpha").locator(".goals-view__toggle").click()
   await expect(names).toHaveText(["🎯 Alpha", "🎯 Child", "🎯 Bravo", "🎯 Charlie"])
 
+  // A press elsewhere on the row does not drag: it chooses the goal.
+  const alpha = (await row("Alpha").locator(".goals-view__item-name").boundingBox())!
+  await page.mouse.move(alpha.x + alpha.width / 2, alpha.y + alpha.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(alpha.x + alpha.width / 2, alpha.y + 80, { steps: 8 })
+  await expect(page.locator(".goal-tree__drop-line, .goals-view__item.is-drop-inside")).toHaveCount(0)
+  await page.mouse.up()
+
   const drag = async (name: string, onto: string, at: number) => {
-    const from = (await row(name).boundingBox())!
+    // By the grip at its left, as every row in the plugin.
+    const from = (await row(name).locator(".goals-view__grip").boundingBox())!
     const to = (await row(onto).boundingBox())!
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
     await page.mouse.down()

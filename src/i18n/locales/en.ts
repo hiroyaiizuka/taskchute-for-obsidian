@@ -859,6 +859,7 @@ export const en = {
     heading: "Projects",
     actions: {
       addProject: "Add new project",
+      drag: "Drag to move",
     },
     newProject: "＋ new project",
     loadMore: "Load more",

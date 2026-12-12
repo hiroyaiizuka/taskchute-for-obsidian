@@ -5353,10 +5353,10 @@ body.is-phone .taskchute-modal .modal-button-container {
   text-align: left;
   border: 1px solid var(--background-modifier-border);
   border-radius: 10px;
-  padding: 10px 12px;
+  padding: 10px 12px 10px 6px;
   background: var(--background-primary);
   color: var(--text-normal);
-  cursor: grab;
+  cursor: pointer;
   position: relative;
   transition:
     transform 0.12s ease,
@@ -5366,6 +5366,31 @@ body.is-phone .taskchute-modal .modal-button-container {
 /* A <button>: core's `button:not(.clickable-icon)` (and `.is-mobile button…`,
    (0,2,1)) gives it a fixed height and no wrapping, so a long name ran out of
    the card. One class deeper, and later, so the card grows with its name. */
+/* The card's grip (beginCardDrag), at its left as in every list: shown on
+   hover, always on a touch screen. */
+.project-board-card__grip {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  color: var(--text-faint);
+  cursor: grab;
+  touch-action: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.project-board-card__grip svg {
+  width: 14px;
+  height: 14px;
+}
+
+.project-board-card:hover .project-board-card__grip,
+.is-mobile .project-board-card__grip {
+  opacity: 0.6;
+}
+
 .project-board-column__cards button.project-board-card {
   height: auto;
   min-width: 0;
@@ -10711,16 +10736,28 @@ button.goals-view__brainstorm:hover {
   margin-right: -4px;
 }
 
-/* Drag and drop (LEV-426): a desktop drags the row; a touch screen gets a grip,
-   so a swipe on the row still scrolls the list. Where the row will land. */
+/* Drag and drop (LEV-426): a row moves by the grip at its left, with a mouse
+   or a finger, as in the day's list. Shown on hover, always on a touch screen. */
 .goal-tree__grip {
   --taskchute-icon-size: 14px;
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   margin-left: -4px;
   color: var(--text-faint);
   cursor: grab;
   touch-action: none;
+  -webkit-touch-callout: none;
+  user-select: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+.goal-tree__row:hover .goal-tree__grip,
+.goals-view__item:hover .goal-tree__grip,
+.goal-tree__grip:focus-visible,
+.is-mobile .goal-tree__grip {
+  opacity: 0.6;
 }
 
 .goal-tree__grip svg {
