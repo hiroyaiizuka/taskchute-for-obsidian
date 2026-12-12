@@ -1194,7 +1194,6 @@ export const en = {
       count: "{count} goals",
       back: "List",
       noParent: "None (top level)",
-      below: "Under it: {goals} child goals, {projects} projects, {tasks} tasks",
       nameTaken: "A note named \"{name}\" already exists.",
     },
     // A goal's "AI ▾ → Brainstorm", and what every goal tree AI session shares.
@@ -1260,7 +1259,7 @@ export const en = {
       movedToTodayAi: "Put \"{name}\" on today as an AI task.",
     },
     tree: {
-      openGoalScreen: "Goal details & settings",
+      openGoalScreen: "Goal details",
       addTask: "Add a task to \"{name}\"",
       addTaskTitle: 'Add a task to "{name}"',
       addTaskFailed: "Could not add the task.",
@@ -1345,7 +1344,6 @@ export const en = {
       failed: "Could not save the task.",
     },
     deleteTask: {
-      trash: "The task note goes to the trash (you can restore it from there).",
       history: "Its past execution records stay.",
       running: "This task is running. Stop it in TaskChute before deleting it.",
       done: 'Deleted the task "{name}".',
@@ -1353,14 +1351,12 @@ export const en = {
     },
     // "Delete" in a goal's ⋯ and right-click menus.
     deleteProject: {
-      trash: "The project note goes to the trash (you can restore it from there).",
       tasks: "Its tasks stay, only the link is removed: {count}",
       done: 'Deleted the project "{name}".',
       failed: "Could not delete the project.",
     },
     delete: {
       title: 'Delete "{name}"?',
-      trash: "The goal note goes to the trash (you can restore it from there).",
       children: "Child goals move up one level: {count}",
       links: "Linked projects and tasks stay, only the link is removed: {projects} projects, {tasks} tasks",
       confirm: "Delete",

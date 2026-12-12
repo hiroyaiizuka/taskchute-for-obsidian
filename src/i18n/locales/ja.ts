@@ -1190,7 +1190,6 @@ export const ja = {
       count: "{count} 件",
       back: "一覧",
       noParent: "なし（最上位）",
-      below: "この下：子ゴール {goals}・プロジェクト {projects}・タスク {tasks}",
       nameTaken: "「{name}」という名前のノートがもうあります。",
     },
     // ゴールの「AI ▾ → 壁打ちする」と、ゴールの木の AI で共通のもの。
@@ -1256,7 +1255,7 @@ export const ja = {
       movedToTodayAi: "「{name}」を AI のタスクとして今日に乗せました",
     },
     tree: {
-      openGoalScreen: "ゴールの詳細・設定",
+      openGoalScreen: "ゴールの詳細",
       addTask: "「{name}」にタスクを追加",
       addTaskTitle: "「{name}」にタスクを追加",
       addTaskFailed: "タスクを追加できませんでした。",
@@ -1341,7 +1340,6 @@ export const ja = {
       failed: "タスクを保存できませんでした。",
     },
     deleteTask: {
-      trash: "タスクのノートはごみ箱へ移ります（そこから戻せます）。",
       history: "これまでの実行の記録は残ります。",
       running: "実行中のタスクは、TaskChute で止めてから削除してください。",
       done: "タスク「{name}」を削除しました。",
@@ -1349,14 +1347,12 @@ export const ja = {
     },
     // ゴールの ⋯ と右クリックの「削除」。
     deleteProject: {
-      trash: "プロジェクトのノートはごみ箱へ移ります（そこから戻せます）。",
       tasks: "タスクは残り、つながりだけ外れます：{count} 件",
       done: "プロジェクト「{name}」を削除しました。",
       failed: "プロジェクトを削除できませんでした。",
     },
     delete: {
       title: "「{name}」を削除しますか？",
-      trash: "ゴールのノートは Obsidian のごみ箱に移ります（そこから戻せます）。",
       children: "下のゴールは 1 つ上に移ります：{count} 個",
       links: "つながったプロジェクトとタスクは残し、つなぎだけ外します：プロジェクト {projects} 個、タスク {tasks} 個",
       confirm: "削除する",

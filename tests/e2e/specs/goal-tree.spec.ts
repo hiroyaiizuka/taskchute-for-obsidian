@@ -205,7 +205,7 @@ test("a goal row's ⋯ and right-click edit its parent, due date and projects", 
   // Plan C: "⋯" holds the goal screen (LEV-507), Edit and Delete (the name opens the note); Edit is parent, due date and projects.
   const adsRow = item("Write ads").locator(":scope > .goal-tree__row")
   await adsRow.locator(".goal-tree__more").click()
-  await expect(page.locator(".menu .menu-item")).toHaveText(["Goal details & settings", "Edit", "Delete"])
+  await expect(page.locator(".menu .menu-item")).toHaveText(["Goal details", "Edit", "Delete"])
   await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   const modal = page.locator(".modal.goal-form-modal")
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Write ads"')
@@ -230,7 +230,7 @@ test("a goal row's ⋯ and right-click edit its parent, due date and projects", 
 
   // Right-click offers the same menu; it cannot pick a goal below itself.
   await item("Launch the course").locator(":scope > .goal-tree__row").click({ button: "right" })
-  await expect(page.locator(".menu .menu-item")).toHaveText(["Goal details & settings", "Edit", "Delete"])
+  await expect(page.locator(".menu .menu-item")).toHaveText(["Goal details", "Edit", "Delete"])
   await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Launch the course"')
   await parentGoalInput(modal).click()
@@ -279,9 +279,9 @@ test("dragging a goal's row reorders it, or moves it under another goal", async 
   const line = page.locator(".goal-tree__drop-line")
   const framed = page.locator(".goal-tree__row.is-drop-inside")
   const drag = async (name: string, onto: string, at: number, allowed = true) => {
-    // By the grip at its left, as every row in the plugin; the name keeps its click.
+    // With a mouse the row itself drags; the grip (for a finger) stays hidden even on hover.
     await row(name).hover()
-    await expect(row(name).locator(".goal-tree__grip")).toHaveCSS("opacity", "0.6")
+    await expect(row(name).locator(".goal-tree__grip")).toHaveCSS("visibility", "hidden")
     const from = (await row(name).locator(".goal-tree__grip").boundingBox())!
     const to = (await row(onto).boundingBox())!
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)

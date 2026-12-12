@@ -5,7 +5,7 @@ import { goalName } from '../GoalConfig'
 import { goalNotesToUnlink, notesLinkedToGoal, setNoteGoal } from '../GoalLinks'
 import { GoalRepository } from '../GoalRepository'
 import type { GoalTreeNode, TreeTaskNode } from '../GoalTreeModel'
-import { trashEffectText } from './trashWording'
+import { permanentDeleteWarning } from './trashWording'
 
 /**
  * Asks, then runs `before` (unlinking what pointed at the note) and moves
@@ -17,7 +17,6 @@ export async function confirmAndTrash(
   options: {
     file: TFile
     name: string
-    trashText: string
     effects: string[]
     before?: () => Promise<void>
     done: string
@@ -26,7 +25,9 @@ export async function confirmAndTrash(
 ): Promise<boolean> {
   const confirmed = await showConfirmModal(app, {
     title: t('goals.delete.title', 'Delete "{name}"?', { name: options.name }),
-    message: [trashEffectText(app, options.trashText), ...options.effects].join('\n'),
+    // The warning, if any, in the message; what else changes in small, muted text below.
+    message: permanentDeleteWarning(app) ?? '',
+    description: options.effects.join('\n') || undefined,
     confirmText: t('goals.delete.confirm', 'Delete'),
     cancelText: t('common.cancel', 'Cancel'),
     destructive: true,
@@ -89,7 +90,6 @@ export async function confirmAndDeleteGoal(
   return confirmAndTrash(app, {
     file,
     name: goalName(file.basename),
-    trashText: t('goals.delete.trash', 'The goal note goes to the trash (you can restore it from there).'),
     effects,
     before: async () => {
       const parent = repository.read(file).parent

@@ -8,13 +8,13 @@ import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAda
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
 import { GoalNameTakenError, GoalRepository, type GoalNote } from '../GoalRepository'
-import { buildGoalTree, formatDue, type GoalTreeNode, type TreeTaskNode } from '../GoalTreeModel'
+import { buildGoalTree, formatDue, type GoalTreeNode} from '../GoalTreeModel'
 import { readGoalTreeInputs } from '../GoalTreeData'
 import { planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
 import { readGoalSections, writeGoalSection, type GoalSectionKey } from '../GoalNoteSections'
 import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerGoalCommands'
 import { startGoalSession } from '../goalSession'
-import { renderGoalDetail, type GoalBelow } from './GoalDetailPanel'
+import { renderGoalDetail } from './GoalDetailPanel'
 import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { RememberedAiRuns } from './RememberedAiRuns'
@@ -484,7 +484,6 @@ export class GoalsView extends ItemView {
             .selectableParents(file, goals)
             .sort((a, b) => order.indexOf(a.file.path) - order.indexOf(b.file.path)),
         ),
-        below: countBelow(this.tree, file.path),
       },
       {
         rename: (name) =>
@@ -565,25 +564,4 @@ function goalOrder(roots: readonly GoalTreeNode[]): string[] {
   }
   roots.forEach(visit)
   return order
-}
-
-/** What sits right under a goal in the tree: its child goals, its projects, and the tasks on it and on them. */
-function countBelow(roots: readonly GoalTreeNode[], path: string): GoalBelow {
-  const find = (nodes: readonly GoalTreeNode[]): GoalTreeNode | null => {
-    for (const node of nodes) {
-      if (node.goal.path === path) return node
-      const found = find(node.children)
-      if (found) return found
-    }
-    return null
-  }
-  const node = find(roots)
-  if (!node) return { goals: 0, projects: 0, tasks: 0 }
-  const countTasks = (tasks: readonly TreeTaskNode[]): number =>
-    tasks.reduce((sum, task) => sum + 1 + countTasks(task.subtasks), 0)
-  return {
-    goals: node.children.length,
-    projects: node.projects.length,
-    tasks: countTasks(node.tasks) + node.projects.reduce((sum, project) => sum + countTasks(project.tasks), 0),
-  }
 }

@@ -19,13 +19,6 @@ export interface GoalDetailHandlers {
   back: () => void
 }
 
-/** What sits right under the goal: child goals, projects, and tasks. */
-export interface GoalBelow {
-  goals: number
-  projects: number
-  tasks: number
-}
-
 export interface GoalDetailInput {
   app: App
   goal: GoalNote
@@ -35,7 +28,6 @@ export interface GoalDetailInput {
    * with the goals above it as context, as the other goal fields offer them.
    */
   parents: readonly LinkCandidate[]
-  below: GoalBelow
 }
 
 /**
@@ -115,15 +107,6 @@ export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, ha
   setIcon(toTree.createSpan({ cls: 'goals-view__button-icon' }), 'list-tree')
   toTree.createSpan({ text: t('goals.screen.toTree', 'Show the tree') })
   toTree.addEventListener('click', () => handlers.openInTree())
-
-  root.createDiv({
-    cls: 'goals-view__below',
-    text: t('goals.screen.below', 'Under it: {goals} child goals, {projects} projects, {tasks} tasks', {
-      goals: input.below.goals,
-      projects: input.below.projects,
-      tasks: input.below.tasks,
-    }),
-  })
 }
 
 /**
@@ -178,7 +161,7 @@ function textField(
   const wrap = field(parent, label)
   const area = wrap.createEl('textarea', {
     cls: `goals-view__text goals-view__text--${key}`,
-    attr: { rows: key === 'purpose' ? '2' : key === 'notes' ? '6' : '3', 'data-section': key },
+    attr: { rows: key === 'purpose' ? '3' : key === 'notes' ? '8' : '4', 'data-section': key },
   })
   area.value = value
   commitOnChange(area, value, (next) => handlers.setSection(key, next))

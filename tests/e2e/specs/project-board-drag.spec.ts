@@ -52,11 +52,11 @@ test("a project card moves to another column by its grip, and with a mouse by th
   const card = (name: string) => page.locator(".project-board-card", { hasText: name })
   const column = (id: string) => page.locator(`.project-board-column[data-status="${id}"] .project-board-column__cards`)
 
-  // The grip shows on hover.
+  // With a mouse the grip (for a finger) stays hidden even on hover; the card drags from where it sits.
   await card("Course site").hover()
-  await expect(card("Course site").locator(".project-board-card__grip")).toHaveCSS("opacity", "0.6")
+  await expect(card("Course site").locator(".project-board-card__grip")).toHaveCSS("visibility", "hidden")
 
-  // Dragged by its grip onto the "In progress" column, below Podcast.
+  // Dragged from the grip's place onto the "In progress" column, below Podcast.
   const from = (await card("Course site").locator(".project-board-card__grip").boundingBox())!
   const to = (await card("Podcast").boundingBox())!
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)

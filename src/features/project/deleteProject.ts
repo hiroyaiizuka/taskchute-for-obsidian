@@ -3,7 +3,7 @@ import { t } from '@/i18n'
 import type { PathManagerLike } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { listProjectTaskFiles } from '@/features/goal/GoalTreeData'
-import { trashEffectText } from '@/features/goal/ui/trashWording'
+import { permanentDeleteWarning } from '@/features/goal/ui/trashWording'
 import { applyProjectLink } from './projectLink'
 
 /**
@@ -19,15 +19,13 @@ export async function confirmAndDeleteProject(
 ): Promise<boolean> {
   // Every linked task, not only the ones the goal tree lists under the project.
   const tasks = listProjectTaskFiles(app, pathManager, file.path)
-  const lines = [
-    trashEffectText(app, t('goals.deleteProject.trash', 'The project note goes to the trash (you can restore it from there).')),
-  ]
-  if (tasks.length > 0) {
-    lines.push(t('goals.deleteProject.tasks', 'Its tasks stay, only the link is removed: {count}', { count: String(tasks.length) }))
-  }
   const confirmed = await showConfirmModal(app, {
     title: t('goals.delete.title', 'Delete "{name}"?', { name }),
-    message: lines.join('\n'),
+    message: permanentDeleteWarning(app) ?? '',
+    description:
+      tasks.length > 0
+        ? t('goals.deleteProject.tasks', 'Its tasks stay, only the link is removed: {count}', { count: String(tasks.length) })
+        : undefined,
     confirmText: t('goals.delete.confirm', 'Delete'),
     cancelText: t('common.cancel', 'Cancel'),
     destructive: true,

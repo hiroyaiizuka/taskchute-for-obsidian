@@ -1,6 +1,6 @@
 import { TFile, type App } from 'obsidian'
 import { listProjectTaskFiles } from '@/features/goal/GoalTreeData'
-import { trashEffectText, trashIsRecoverable } from '@/features/goal/ui/trashWording'
+import { permanentDeleteWarning, trashIsRecoverable } from '@/features/goal/ui/trashWording'
 
 function makeFile(path: string): TFile {
   const file = new TFile()
@@ -42,14 +42,14 @@ describe('listProjectTaskFiles (deleting a project)', () => {
   })
 })
 
-describe('trashEffectText (the delete dialogs)', () => {
+describe('permanentDeleteWarning (the delete dialogs)', () => {
   const withTrash = (option: unknown) => ({ vault: { getConfig: () => option } }) as unknown as App
 
   test('says the note can be restored unless the vault deletes for good', () => {
     expect(trashIsRecoverable(withTrash('local'))).toBe(true)
     expect(trashIsRecoverable(withTrash('system'))).toBe(true)
     expect(trashIsRecoverable(withTrash('none'))).toBe(false)
-    expect(trashEffectText(withTrash('local'), 'restorable')).toBe('restorable')
-    expect(trashEffectText(withTrash('none'), 'restorable')).not.toBe('restorable')
+    expect(permanentDeleteWarning(withTrash('local'))).toBeNull()
+    expect(permanentDeleteWarning(withTrash('none'))).not.toBeNull()
   })
 })

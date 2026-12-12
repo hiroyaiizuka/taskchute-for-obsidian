@@ -10281,6 +10281,10 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   gap: 8px;
 }
 
+.goals-view__detail-body > .goals-view__detail-actions {
+  margin-top: 16px;
+}
+
 .goals-view__message {
   margin-right: var(--goals-view-edge);
   color: var(--text-muted);
@@ -10540,12 +10544,6 @@ button.goals-view__to-tree:hover {
 
 .goals-view__button-icon {
   display: inline-flex;
-}
-
-
-.goals-view__below {
-  color: var(--text-faint);
-  font-size: var(--font-ui-small);
 }
 
 @container (max-width: 560px) {
@@ -10852,9 +10850,21 @@ button.goals-view__to-tree:hover {
 }
 
 /* Every grip (the day's list, the tree, the goal screen, the project board,
-   recipes) shows on hover with a mouse, and always where there is no hover:
+   recipes) is for a finger: it shows always where there is no hover,
    Obsidian's mobile app (phones and tablets, `.is-mobile`) or a touch-only
-   screen (`hover: none`). */
+   screen (`hover: none`). With a mouse the row itself drags, so the grip
+   stays out of sight even on hover (飯塚さん 12/12), keeping its place so
+   the rows do not shift. */
+@media (hover: hover) {
+  body:not(.is-mobile) .task-item .drag-handle,
+  body:not(.is-mobile) .goal-tree__grip,
+  body:not(.is-mobile) .project-board-card__grip,
+  body:not(.is-mobile) .recipe-list-drag-handle,
+  body:not(.is-mobile) .recipe-step-drag-handle {
+    visibility: hidden;
+  }
+}
+
 @media (hover: none) {
   .task-item .drag-handle:not(.disabled),
   .goal-tree__grip,

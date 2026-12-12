@@ -626,7 +626,7 @@ export class GoalTreeView extends ItemView {
     const menu = new Menu()
     menu.addItem((item) =>
       item
-        .setTitle(t('goals.tree.openGoalScreen', 'Goal details & settings'))
+        .setTitle(t('goals.tree.openGoalScreen', 'Goal details'))
         .setIcon('target')
         .onClick(() => void openGoalScreen(this.plugin, path)),
     )
@@ -847,7 +847,6 @@ export class GoalTreeView extends ItemView {
     await this.confirmAndTrash({
       file,
       name: task.name,
-      trashText: t('goals.deleteTask.trash', 'The task note goes to the trash (you can restore it from there).'),
       effects:
         this.taskStates?.get(task.path) === 'done'
           ? [t('goals.deleteTask.history', 'Its past execution records stay.')]

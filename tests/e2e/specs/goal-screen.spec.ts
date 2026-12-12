@@ -111,7 +111,6 @@ test("the menu's Goals lists every goal, nested, and shows the chosen one's fiel
   await expect(detail.locator(".goals-view__due")).toHaveValue("2026-12-23")
   // The parent: the same goal search as every other goal field, empty for a top-level goal.
   await expect(parentGoalInput(detail)).toHaveValue("")
-  await expect(detail.locator(".goals-view__below")).toHaveText("Under it: 1 child goals, 0 projects, 0 tasks")
   // No state field: goals carry no state (12/4).
   await expect(detail).not.toContainText("In progress")
   await items.nth(2).click()
@@ -176,11 +175,11 @@ test("the goal screen and the tree lead to each other in one click, at the same 
   await expect(row).toBeVisible()
   await expect(row).toBeInViewport()
 
-  // The row's ⋯ → "Goal details & settings" comes back to the goal screen, at that goal.
+  // The row's ⋯ → "Goal details" comes back to the goal screen, at that goal.
   const other = tree.locator('.goal-tree__item[data-goal-path="Goals/Get students.md"] > .goal-tree__row')
   await other.hover()
   await other.locator(".goal-tree__more").click()
-  await page.locator(".menu .menu-item", { hasText: "Goal details & settings" }).click()
+  await page.locator(".menu .menu-item", { hasText: "Goal details" }).click()
   const screen = page.locator(".workspace-leaf.mod-active .goals-view")
   await expect(screen.locator(".goals-view__name")).toHaveValue("Get students")
   await expect(screen.locator(".goals-view__item.is-selected .goals-view__item-name")).toHaveText("🎯 Get students")
@@ -219,7 +218,7 @@ test("the list is a tree: goals open and close, and a drag moves one beside or u
   await expect(names).toHaveText(["🎯 Alpha", "🎯 Child", "🎯 Bravo", "🎯 Charlie"])
 
   const drag = async (name: string, onto: string, at: number) => {
-    // By the grip at its left, as every row in the plugin.
+    // From the grip's place at its left (hidden with a mouse, the row drags).
     const from = (await row(name).locator(".goals-view__grip").boundingBox())!
     const to = (await row(onto).boundingBox())!
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
