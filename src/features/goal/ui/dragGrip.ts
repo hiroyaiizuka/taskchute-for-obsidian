@@ -17,6 +17,10 @@ export function createDragGrip(row: HTMLElement, label: string): HTMLElement {
  * Obsidian's own gestures (a long pull down opens the command palette).
  */
 export function keepTouchOnGrip(grip: HTMLElement): void {
+  // Do not remove: an element with a click listener counts as tappable, so a
+  // finger on the grip stays on it. Without one Chromium moves the tap to the
+  // nearest tappable element (the row's open/close arrow) and the row never drags.
+  grip.addEventListener('click', () => undefined)
   grip.addEventListener('touchstart', (event) => event.stopPropagation(), { passive: true })
   grip.addEventListener(
     'touchmove',
