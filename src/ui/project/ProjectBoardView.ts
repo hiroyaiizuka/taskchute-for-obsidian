@@ -1,3 +1,4 @@
+import { viewIconId } from '@/ui/viewIcons'
 import { EventRef, ItemView, Menu, Notice, TFile, WorkspaceLeaf, setIcon } from 'obsidian'
 
 import type { TaskChutePluginLike } from '@/types'
@@ -99,6 +100,10 @@ export class ProjectBoardView extends ItemView {
 
   getViewType(): string {
     return VIEW_TYPE_PROJECT_BOARD
+  }
+
+  getIcon(): string {
+    return viewIconId('projects')
   }
 
   getDisplayText(): string {

@@ -125,7 +125,7 @@ test("opens on what is not done, puts what is not on today there with ☀, and k
       const file = path.join(obsidian.vaultDir, ".obsidian", "plugins", PLUGIN_ID, "data.json")
       return (JSON.parse(fs.readFileSync(file, "utf8")) as { goalTreeFilter?: unknown }).goalTreeFilter
     })
-    .toEqual({ states: ["todo", "in-progress"], due: "not-today", kind: "all" })
+    .toEqual({ states: ["todo", "in-progress"], due: ["not-today"], kind: [] })
   await page.evaluate(async (id) => {
     window.app.workspace.detachLeavesOfType("taskchute-goal-tree")
     const plugins = window.app.plugins as unknown as {
@@ -163,11 +163,17 @@ test("chips toggle on and off, and the panel closes with Escape, a click elsewhe
   await expect(selected(page, "states")).toHaveCount(3)
   await expect(rowNames(page)).toHaveCount(6)
   await expect(button(page)).not.toHaveClass(/is-active/)
-  // Whose task: AI, then pressed again, off.
+  // Whose task: AI only.
   await choice(page, "kind", "ai").click()
   await expect(rowNames(page)).toHaveText(["📝 Ask AI for copy"])
   await expect(button(page)).toHaveClass(/is-active/)
+  // Human too: both are on, and every task shows.
   await choice(page, "kind", "human").click()
+  await expect(selected(page, "kind")).toHaveText(["Human", "AI"])
+  await expect(rowNames(page)).toHaveCount(6)
+  await expect(button(page)).not.toHaveClass(/is-active/)
+  // AI off: human tasks only.
+  await choice(page, "kind", "ai").click()
   await expect(selected(page, "kind")).toHaveText(["Human"])
   await expect(rowNames(page)).not.toContainText(["📝 Ask AI for copy"])
   await choice(page, "kind", "human").click()

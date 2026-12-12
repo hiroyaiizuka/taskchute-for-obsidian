@@ -1,5 +1,6 @@
-import { setIcon } from 'obsidian'
+import { setIcon, type App } from 'obsidian'
 import { t } from '@/i18n'
+import { createLinkRow, type LinkCandidate } from '@/ui/task/AiTaskLinkRows'
 import type { GoalNote } from '../GoalRepository'
 import type { GoalSectionKey, GoalSections } from '../GoalNoteSections'
 
@@ -10,6 +11,8 @@ export interface GoalDetailHandlers {
   setSection: (key: GoalSectionKey, value: string) => Promise<void>
   brainstorm: () => void
   openNote: () => void
+  /** Deletes the goal, after asking (confirmAndDeleteGoal). */
+  remove: () => void
   /** The tree, opened down to this goal (LEV-507). */
   openInTree: () => void
   /** On a narrow screen: back to the list. */
@@ -24,12 +27,14 @@ export interface GoalBelow {
 }
 
 export interface GoalDetailInput {
+  app: App
   goal: GoalNote
   sections: GoalSections
-  /** The goals above it, from the top one down. */
-  ancestors: readonly GoalNote[]
-  /** The goals this one may sit under (never itself or one below it), with their depth for the indent. */
-  parents: readonly { goal: GoalNote; depth: number }[]
+  /**
+   * The goals this one may sit under (never itself or one below it), each
+   * with the goals above it as context, as the other goal fields offer them.
+   */
+  parents: readonly LinkCandidate[]
   below: GoalBelow
 }
 
@@ -49,19 +54,20 @@ export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, ha
   setIcon(back.createSpan({ cls: 'goals-view__button-icon' }), 'chevron-left')
   back.createSpan({ text: t('goals.screen.back', 'List') })
   back.addEventListener('click', () => handlers.back())
-  top.createDiv({
-    cls: 'goals-view__path',
-    text:
-      input.ancestors.length > 0
-        ? `🎯 ${input.ancestors.map((ancestor) => ancestor.name).join(' › ')}`
-        : t('goals.screen.topLevel', 'Top-level goal'),
-  })
+  top.createDiv({ cls: 'goals-view__top-space' })
   const open = top.createEl('button', {
     cls: 'clickable-icon goals-view__open-note',
     attr: { type: 'button', 'aria-label': t('goals.screen.openNote', 'Open the note'), title: t('goals.screen.openNote', 'Open the note') },
   })
   setIcon(open, 'file-text')
   open.addEventListener('click', () => handlers.openNote())
+  const deleteLabel = t('goals.screen.delete', 'Delete the goal')
+  const remove = top.createEl('button', {
+    cls: 'clickable-icon goals-view__delete',
+    attr: { type: 'button', 'aria-label': deleteLabel, title: deleteLabel },
+  })
+  setIcon(remove, 'trash-2')
+  remove.addEventListener('click', () => handlers.remove())
 
   const name = root.createEl('input', {
     cls: 'goals-view__name',
@@ -76,21 +82,9 @@ export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, ha
     }
   })
 
-  const row = root.createDiv({ cls: 'goals-view__field-row' })
-  const parentField = field(row, t('goals.parentLabel', 'Parent goal'))
-  const select = parentField.createEl('select', { cls: 'dropdown goals-view__parent' })
-  select.createEl('option', { value: '', text: t('goals.screen.noParent', 'None (top level)') })
-  for (const candidate of input.parents) {
-    // No-break spaces: an option's leading spaces are otherwise dropped.
-    select.createEl('option', {
-      value: candidate.goal.file.path,
-      text: `${'\u00a0\u00a0'.repeat(candidate.depth)}${candidate.goal.name}`,
-    })
-  }
-  select.value = goal.parent?.path ?? ''
-  commitOnChange(select, goal.parent?.path ?? '', (value) => handlers.setParent(value), { event: 'change' })
+  renderParentField(root, input, handlers)
 
-  const dueField = field(row, t('goals.screen.due', 'Due date'))
+  const dueField = field(root, t('goals.screen.due', 'Due date'))
   const due = dueField.createEl('input', { cls: 'goals-view__due', attr: { type: 'date' } })
   due.value = goal.due ?? ''
   commitOnChange(due, goal.due ?? '', (value) => handlers.setDue(value || null), { event: 'change' })
@@ -119,6 +113,42 @@ export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, ha
       tasks: input.below.tasks,
     }),
   })
+}
+
+/**
+ * The parent goal: the same search row as every other goal field (the
+ * add-task and project dialogs), the goals above each one shown beside it.
+ * Empty means a top-level goal. A pick is saved at once; one that fails to
+ * save goes back to what the note has.
+ */
+function renderParentField(root: HTMLElement, input: GoalDetailInput, handlers: GoalDetailHandlers): void {
+  const links = root.createDiv({ cls: 'ai-task-links goals-view__parent' })
+  let saved = input.parents.find((candidate) => candidate.id === input.goal.parent?.path) ?? null
+  let queue = Promise.resolve()
+  const row = createLinkRow(links, {
+    app: input.app,
+    kind: 'parent-goal',
+    icon: '🎯',
+    label: t('goals.parentLabel', 'Parent goal'),
+    unsetText: t('goals.screen.noParent', 'None (top level)'),
+    clearLabel: t('taskChuteView.addTask.links.clear', 'Remove'),
+    searchPlaceholder: t('goals.screen.noParent', 'None (top level)'),
+    emptyText: t('taskChuteView.addTask.links.noGoals', 'No goals yet'),
+    noMatchText: t('taskChuteView.addTask.links.noMatch', 'Nothing by that name'),
+    candidates: () => input.parents,
+    onChange: (picked) => {
+      queue = queue.then(async () => {
+        if ((picked?.id ?? null) === (saved?.id ?? null)) return
+        try {
+          await handlers.setParent(picked?.id ?? '')
+          saved = picked
+        } catch {
+          row.set(saved)
+        }
+      })
+    },
+  })
+  row.set(saved)
 }
 
 function field(parent: HTMLElement, label: string): HTMLElement {

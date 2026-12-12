@@ -2,34 +2,35 @@ import { setIcon } from 'obsidian'
 import { t } from '@/i18n'
 import {
   TREE_ITEM_STATES,
+  GOAL_TREE_DUE_CHOICES,
+  GOAL_TREE_KIND_CHOICES,
   activeFilterCount,
-  type GoalTreeDueFilter,
+  type GoalTreeDueChoice,
   type GoalTreeFilter,
-  type GoalTreeKindFilter,
-  type TreeItemState,
+  type GoalTreeKindChoice,
 } from '../GoalTreeFilter'
 import { goalStatusLabel } from './GoalFormModal'
 
 /**
  * LEV-495: the goal tree's filter, one icon at the top right. It lights
  * while the tree is narrowed, and opens a panel with the three parts as
- * chips: state (several), today's list and whose task (one each, a second
- * press takes it off). A chip applies at once. The panel ends with how many
+ * chips: state, today's list and whose task, several of each (a second
+ * press takes one off). A chip applies at once. The panel ends with how many
  * projects and tasks are hidden and "Clear all".
  */
 
-const DUE_CHOICES: readonly { value: Exclude<GoalTreeDueFilter, 'all'>; label: () => string }[] = [
+const DUE_CHOICES: readonly { value: GoalTreeDueChoice; label: () => string }[] = [
   { value: 'today', label: () => t('goals.filter.due.today', 'On today') },
   { value: 'not-today', label: () => t('goals.filter.due.notToday', 'Not on today') },
 ]
 
-const KIND_CHOICES: readonly { value: Exclude<GoalTreeKindFilter, 'all'>; label: () => string; icon: string }[] = [
+const KIND_CHOICES: readonly { value: GoalTreeKindChoice; label: () => string; icon: string }[] = [
   { value: 'human', label: () => t('goals.filter.kind.human', 'Human'), icon: 'user' },
   { value: 'ai', label: () => t('goals.filter.kind.ai', 'AI'), icon: 'bot' },
 ]
 
 /** No condition: every state, on today or not, anyone's task. */
-const CLEARED: GoalTreeFilter = { states: [], due: 'all', kind: 'all' }
+const CLEARED: GoalTreeFilter = { states: [], due: [], kind: [] }
 
 export interface FilterControlOptions {
   filter: GoalTreeFilter
@@ -72,26 +73,28 @@ function renderPanel(wrap: HTMLElement, options: FilterControlOptions): void {
   const states = section(panel, t('goals.filter.statesLabel', 'State'), 'states')
   for (const state of TREE_ITEM_STATES) {
     const selected = filter.states.includes(state)
-    chip(states, state, goalStatusLabel(state), selected, () => onChange({ ...filter, states: toggle(filter.states, state) }))
+    chip(states, state, goalStatusLabel(state), selected, () =>
+      onChange({ ...filter, states: toggle(TREE_ITEM_STATES, filter.states, state) }),
+    )
   }
 
   const due = section(panel, t('goals.filter.dueLabel', "Today's list"), 'due')
   for (const choice of DUE_CHOICES) {
-    const selected = filter.due === choice.value
+    const selected = filter.due.includes(choice.value)
     chip(due, choice.value, choice.label(), selected, () =>
-      onChange({ ...filter, due: selected ? 'all' : choice.value }),
+      onChange({ ...filter, due: toggle(GOAL_TREE_DUE_CHOICES, filter.due, choice.value) }),
     )
   }
 
   const kind = section(panel, t('goals.filter.kindLabel', 'Whose task'), 'kind')
   for (const choice of KIND_CHOICES) {
-    const selected = filter.kind === choice.value
+    const selected = filter.kind.includes(choice.value)
     chip(
       kind,
       choice.value,
       choice.label(),
       selected,
-      () => onChange({ ...filter, kind: selected ? 'all' : choice.value }),
+      () => onChange({ ...filter, kind: toggle(GOAL_TREE_KIND_CHOICES, filter.kind, choice.value) }),
       choice.icon,
     )
   }
@@ -105,13 +108,14 @@ function renderPanel(wrap: HTMLElement, options: FilterControlOptions): void {
     const clear = footer.createEl('a', { cls: 'goal-tree-filter__clear', href: '#', text: t('goals.filter.clear', 'Clear all') })
     clear.addEventListener('click', (event) => {
       event.preventDefault()
-      onChange({ ...CLEARED, states: [] })
+      onChange({ ...CLEARED })
     })
   }
 }
 
-function toggle(states: readonly TreeItemState[], state: TreeItemState): TreeItemState[] {
-  return TREE_ITEM_STATES.filter((s) => (s === state ? !states.includes(s) : states.includes(s)))
+/** The chosen values with one turned on or off, in the order of every choice. */
+function toggle<T extends string>(choices: readonly T[], chosen: readonly T[], value: T): T[] {
+  return choices.filter((c) => (c === value ? !chosen.includes(c) : chosen.includes(c)))
 }
 
 let sectionIds = 0

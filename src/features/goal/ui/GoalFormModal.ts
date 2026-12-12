@@ -2,7 +2,8 @@ import { Modal, Notice, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
 import { applyIcon } from '@/ui/icons'
-import { closeOpenLinkPanel, createLinkRow } from '@/ui/task/AiTaskLinkRows'
+import { closeOpenLinkPanel, createLinkRow, type LinkRow } from '@/ui/task/AiTaskLinkRows'
+import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
 import type { GoalNote } from '../GoalRepository'
 import type { GoalStatus } from '../GoalConfig'
 
@@ -58,7 +59,8 @@ export interface GoalFormModalOptions {
 /** "Create goal", "Edit goal" and "Change parent goal". Works on mobile: DOM only. */
 export class GoalFormModal extends Modal {
   private nameInput: HTMLInputElement | null = null
-  private parentSelect: HTMLSelectElement | null = null
+  private parentRow: LinkRow | null = null
+  private parentLinksEl: HTMLElement | null = null
   private dueInput: HTMLInputElement | null = null
   /** 'edit' mode: the chosen projects (path → name) and the new ones to make (names). */
   private readonly chosenProjects = new Map<string, string>()
@@ -76,7 +78,7 @@ export class GoalFormModal extends Modal {
   /** Opens with the cursor in the first field (Obsidian moves focus during open()). */
   openWithFocus(): void {
     this.open()
-    ;(this.nameInput ?? this.parentSelect)?.focus()
+    ;(this.nameInput ?? this.parentRow?.el.querySelector('input'))?.focus()
   }
 
   onOpen(): void {
@@ -108,17 +110,25 @@ export class GoalFormModal extends Modal {
       })
     }
 
-    const parentGroup = form.createDiv({ cls: 'form-group' })
-    parentGroup.createEl('label', { cls: 'form-label', text: t('goals.parentLabel', 'Parent goal') })
-    this.parentSelect = parentGroup.createEl('select', { cls: 'dropdown goal-form-parent' })
-    this.parentSelect.createEl('option', {
-      value: '',
-      text: t('goals.noParent', 'None'),
+    // The same goal search as every other goal field: focus to see every goal
+    // (the goals above each one beside it), type to narrow, × for none.
+    const parentGroup = form.createDiv({ cls: 'form-group goal-form-parent-field' })
+    this.parentLinksEl = parentGroup.createDiv({ cls: 'ai-task-links goal-form-parent' })
+    const parents = goalNoteCandidates(this.options.parents)
+    this.parentRow = createLinkRow(this.parentLinksEl, {
+      app: this.app,
+      kind: 'parent-goal',
+      icon: '🎯',
+      label: t('goals.parentLabel', 'Parent goal'),
+      unsetText: t('goals.screen.noParent', 'None (top level)'),
+      clearLabel: t('taskChuteView.addTask.links.clear', 'Remove'),
+      searchPlaceholder: t('goals.screen.noParent', 'None (top level)'),
+      emptyText: t('taskChuteView.addTask.links.noGoals', 'No goals yet'),
+      noMatchText: t('taskChuteView.addTask.links.noMatch', 'Nothing by that name'),
+      candidates: () => parents,
+      onChange: () => {},
     })
-    for (const goal of this.options.parents) {
-      this.parentSelect.createEl('option', { value: goal.file.path, text: goal.name })
-    }
-    this.parentSelect.value = this.options.initialParentPath ?? ''
+    this.parentRow.set(parents.find((goal) => goal.id === this.options.initialParentPath) ?? null)
 
     // A goal carries no state of its own: progress is read from its projects and tasks.
     if (mode === 'create' || mode === 'edit') {
@@ -137,6 +147,7 @@ export class GoalFormModal extends Modal {
         ? [
             {
               text: t('goals.create.submitWithAi', 'Create with AI'),
+              icon: 'bot',
               role: 'secondary' as const,
               cls: ['goal-form-create-ai'],
               onClick: () => {
@@ -158,7 +169,8 @@ export class GoalFormModal extends Modal {
 
   onClose(): void {
     this.nameInput = null
-    this.parentSelect = null
+    this.parentRow = null
+    this.parentLinksEl = null
     this.dueInput = null
     this.chosenProjects.clear()
     this.newProjects.clear()
@@ -257,8 +269,9 @@ export class GoalFormModal extends Modal {
     }
   }
 
-  /** Escape with the project dropdown open closes only the dropdown. */
+  /** Escape with the parent or project dropdown open closes only the dropdown. */
   close(): void {
+    if (this.parentLinksEl && closeOpenLinkPanel(this.parentLinksEl)) return
     if (this.projectLinksEl && closeOpenLinkPanel(this.projectLinksEl)) return
     super.close()
   }
@@ -276,7 +289,7 @@ export class GoalFormModal extends Modal {
     try {
       await handler({
         name,
-        parentPath: this.parentSelect?.value ?? '',
+        parentPath: this.parentRow?.value?.id ?? '',
         due: /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : null,
         status: this.options.initialStatus ?? 'todo',
         projectPaths: this.options.projects ? [...this.chosenProjects.keys()] : undefined,

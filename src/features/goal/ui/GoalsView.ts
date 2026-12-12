@@ -1,4 +1,5 @@
-import { ItemView, Notice, Platform, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
+import { viewIconId } from '@/ui/viewIcons'
+import { ItemView, Menu, Notice, Platform, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOALS, type TaskChutePluginLike } from '@/types'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
@@ -13,8 +14,10 @@ import { readGoalSections, writeGoalSection, type GoalSectionKey } from '../Goal
 import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerGoalCommands'
 import { startGoalSession } from '../goalSession'
 import { renderGoalDetail, type GoalBelow } from './GoalDetailPanel'
+import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { RememberedAiRuns } from './RememberedAiRuns'
+import { confirmAndDeleteGoal } from './deleteGoal'
 
 /** The sessions the goal screen showed, kept on the device (RememberedAiRuns). */
 export const GOALS_RUNS_STORAGE_KEY = 'taskchute-plus.goals-runs.v1'
@@ -84,7 +87,7 @@ export class GoalsView extends ItemView {
   }
 
   getIcon(): string {
-    return 'target'
+    return viewIconId('goals')
   }
 
   getState(): Record<string, unknown> {
@@ -375,12 +378,49 @@ export class GoalsView extends ItemView {
         })
         setIcon(grip, 'grip-vertical')
       }
+      // Delete: an icon on the row (shown on hover, always on a touch screen) and the right-click menu.
+      const deleteLabel = t('goals.screen.deleteNamed', 'Delete "{name}"', { name: goal.name })
+      const remove = row.createEl('button', {
+        cls: 'clickable-icon goals-view__item-delete',
+        attr: { type: 'button', 'aria-label': deleteLabel, title: deleteLabel },
+      })
+      setIcon(remove, 'trash-2')
+      remove.addEventListener('click', (event) => {
+        event.stopPropagation()
+        void this.deleteGoal(path)
+      })
+      row.addEventListener('contextmenu', (event) => {
+        event.preventDefault()
+        const menu = new Menu()
+        menu.addItem((item) =>
+          item
+            .setTitle(t('goals.tree.delete', 'Delete'))
+            .setIcon('trash-2')
+            .setWarning(true)
+            .onClick(() => void this.deleteGoal(path)),
+        )
+        menu.showAtMouseEvent(event)
+      })
       this.drag.attach(row, path, grip)
       if (!open) return
       const children = item.createDiv({ cls: 'goals-view__children', attr: { role: 'group' } })
       for (const child of node.children) renderNode(children, child, depth + 1)
     }
     for (const node of this.tree) renderNode(tree, node, 0)
+  }
+
+  /** Deletes a goal after asking, as the tree does; the screen then shows another goal. */
+  private async deleteGoal(path: string): Promise<void> {
+    const folder = getGoalFolderPath(this.plugin.settings)
+    if (!folder) return
+    const deleted = await confirmAndDeleteGoal(this.app, { folder, tree: this.tree, path })
+    if (!deleted) return
+    if (path === this.selectedPath) {
+      this.selectedPath = null
+      this.showingDetail = false
+    }
+    // Forced: the focus may still be on the details' delete button, which holds an ordinary redraw back.
+    this.refresh(true)
   }
 
   /** Saves a drop in the list: the goal's parent and its place among its new siblings. */
@@ -427,19 +467,20 @@ export class GoalsView extends ItemView {
     // Another goal was chosen (or the screen redrawn) while the note was read.
     if (token !== this.renderToken) return
     const file = goal.file
-    const depths = goalDepths(this.tree)
-    const order = [...depths.keys()]
+    // In the list's order.
+    const order = goalOrder(this.tree)
     renderGoalDetail(
       detail,
       {
+        app: this.app,
         goal,
         sections: readGoalSections(content),
-        ancestors: ancestorsOf(goal, goals),
-        // In the list's order, so the indent reads as the tree.
-        parents: repository
-          .selectableParents(file, goals)
-          .sort((a, b) => order.indexOf(a.file.path) - order.indexOf(b.file.path))
-          .map((parent) => ({ goal: parent, depth: depths.get(parent.file.path) ?? 0 })),
+        parents: goalNoteCandidates(
+          goals,
+          repository
+            .selectableParents(file, goals)
+            .sort((a, b) => order.indexOf(a.file.path) - order.indexOf(b.file.path)),
+        ),
         below: countBelow(this.tree, file.path),
       },
       {
@@ -457,6 +498,7 @@ export class GoalsView extends ItemView {
         setSection: (key, value) => this.save(() => this.writeSection(file, key, value)),
         brainstorm: () => void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS }),
         openNote: () => void this.app.workspace.getLeaf('tab').openFile(file),
+        remove: () => void this.deleteGoal(file.path),
         openInTree: () => void openGoalTree(this.plugin, file.path),
         back: () => {
           this.showingDetail = false
@@ -511,27 +553,15 @@ export class GoalsView extends ItemView {
   }
 }
 
-/** The goals above `goal`, from the top one down; a loop someone wrote by hand stops it. */
-function ancestorsOf(goal: GoalNote, goals: readonly GoalNote[]): GoalNote[] {
-  const byFile = new Map(goals.map((note) => [note.file, note]))
-  const chain: GoalNote[] = []
-  let parent = goal.parent ? byFile.get(goal.parent) : undefined
-  while (parent && parent !== goal && !chain.includes(parent)) {
-    chain.unshift(parent)
-    parent = parent.parent ? byFile.get(parent.parent) : undefined
+/** The goals' paths in the tree's order (each goal, then the goals under it). */
+function goalOrder(roots: readonly GoalTreeNode[]): string[] {
+  const order: string[] = []
+  const visit = (node: GoalTreeNode) => {
+    order.push(node.goal.path)
+    node.children.forEach(visit)
   }
-  return chain
-}
-
-/** Each goal's depth in the tree (0 at the top), for the parent list's indent; keys in the tree's order. */
-function goalDepths(roots: readonly GoalTreeNode[]): Map<string, number> {
-  const depths = new Map<string, number>()
-  const visit = (node: GoalTreeNode, depth: number) => {
-    depths.set(node.goal.path, depth)
-    for (const child of node.children) visit(child, depth + 1)
-  }
-  for (const root of roots) visit(root, 0)
-  return depths
+  roots.forEach(visit)
+  return order
 }
 
 /** What sits right under a goal in the tree: its child goals, its projects, and the tasks on it and on them. */

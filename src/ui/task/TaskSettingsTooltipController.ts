@@ -1,4 +1,4 @@
-import 'obsidian'
+import { setIcon } from 'obsidian'
 import type { TaskInstance } from '@/types'
 import { normalizeReminderTime } from '@/features/reminder/services/ReminderFrontmatterService'
 import type { ScopedTranslator } from '@/i18n'
@@ -385,10 +385,10 @@ export default class TaskSettingsTooltipController {
   }
 
   private appendDelete(inst: TaskInstance, tooltip: HTMLElement): void {
-    const item = tooltip.createDiv( {
-      cls: 'tooltip-item delete-item',
-      text: this.host.tv('buttons.deleteTask', '🗑️ Delete task'),
-    })
+    // Deleting shows Lucide's trash, as every delete in the plugin does.
+    const item = tooltip.createDiv({ cls: 'tooltip-item delete-item' })
+    setIcon(item.createSpan({ cls: 'tooltip-item__icon' }), 'trash-2')
+    item.createSpan({ text: this.host.tv('buttons.deleteTask', 'Delete task') })
     item.addEventListener('click', (event) => {
       event.stopPropagation()
       tooltip.remove()

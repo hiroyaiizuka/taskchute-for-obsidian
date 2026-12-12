@@ -4116,6 +4116,15 @@ body.is-phone .taskchute-modal .modal-button-container {
   background: rgba(231, 76, 60, 0.1);
 }
 
+.tooltip-item__icon {
+  display: inline-flex;
+}
+
+.tooltip-item__icon svg {
+  width: 14px;
+  height: 14px;
+}
+
 .tooltip-item.project-item {
   color: var(--text-normal);
 }
@@ -5116,6 +5125,8 @@ body.is-phone .taskchute-modal .modal-button-container {
 }
 
 .routine-table__action-button--danger {
+  display: inline-flex;
+  align-items: center;
   color: var(--text-error);
   border-color: var(--background-modifier-border);
 }
@@ -10215,7 +10226,13 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 24px max(24px, env(safe-area-inset-right, 0px)) 24px max(24px, env(safe-area-inset-left, 0px));
+  /* No right padding here: the panes keep it inside, so their scrollbars sit at the screen's edge. */
+  --goals-view-edge: max(24px, env(safe-area-inset-right, 0px));
+  padding: 24px 0 24px max(24px, env(safe-area-inset-left, 0px));
+}
+
+.goals-view__ai-pane {
+  margin-right: var(--goals-view-edge);
 }
 
 .goals-view__main {
@@ -10232,6 +10249,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+  margin-right: var(--goals-view-edge);
   margin-bottom: 20px;
 }
 
@@ -10243,6 +10261,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .goals-view__message {
+  margin-right: var(--goals-view-edge);
   color: var(--text-muted);
 }
 
@@ -10299,6 +10318,19 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .goals-view__item:hover {
   background: var(--background-modifier-hover);
+}
+
+/* A row's delete icon: shown on hover or focus, always on a touch screen. */
+.goals-view__item-delete {
+  flex: 0 0 auto;
+  visibility: hidden;
+  color: var(--text-muted);
+}
+
+.goals-view__item:hover > .goals-view__item-delete,
+.goals-view__item:focus-within > .goals-view__item-delete,
+.is-mobile .goals-view__item-delete {
+  visibility: visible;
 }
 
 .goals-view__item.is-selected {
@@ -10364,6 +10396,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   min-height: 0;
   overflow-y: auto;
   padding-left: 16px;
+  padding-right: var(--goals-view-edge);
   border-left: 1px solid var(--background-modifier-border);
 }
 
@@ -10380,18 +10413,17 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   gap: 8px;
 }
 
-.goals-view__path {
+.goals-view__top-space {
   flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .goals-view__back {
   display: none;
+}
+
+/* The due date input keeps its own width under its label. */
+input.goals-view__due {
+  align-self: flex-start;
 }
 
 /* The name is the heading: large, with no frame until it is edited. */
@@ -10422,21 +10454,10 @@ input.goals-view__name:focus {
   gap: 4px;
 }
 
-/* Parent goal and due date side by side. */
-.goals-view__field-row > .goals-view__field {
-  flex: 1 1 160px;
-}
-
 .goals-view__label {
   color: var(--text-muted);
   font-size: var(--font-ui-small);
   font-weight: 600;
-}
-
-.goals-view__field-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
 }
 
 textarea.goals-view__text {
@@ -10483,11 +10504,13 @@ button.goals-view__brainstorm:hover {
 @container (max-width: 560px) {
   .goals-view__body > .goals-view__list {
     flex: 1 1 auto;
-    padding-right: 0;
+    padding-right: var(--goals-view-edge);
   }
 
+  /* 4px of room on the left for the name's frame, which reaches 4px past the fields. */
   .goals-view__body > .goals-view__detail {
-    padding-left: 0;
+    margin-left: -4px;
+    padding-left: 4px;
     border-left: none;
   }
 
@@ -10825,6 +10848,17 @@ button.goals-view__brainstorm:hover {
   color: var(--text-muted);
 }
 
+/* Every "AI" button carries the robot, the same as the goal screen's "Brainstorm with AI". */
+.goal-tree__ai-icon {
+  display: inline-flex;
+  margin-right: 2px;
+}
+
+.goal-tree__ai-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
 .goal-tree__caret {
   display: inline-flex;
 }
@@ -11064,6 +11098,17 @@ button.goals-view__brainstorm:hover {
   display: none;
 }
 
+/* A goal's parent field keeps its label on a phone: it is the field's only heading. */
+.is-phone .goals-view__parent .ai-task-link-row,
+.is-phone .goal-form-parent .ai-task-link-row {
+  grid-template-columns: 1.5em auto minmax(0, 1fr) auto;
+}
+
+.is-phone .goals-view__parent .ai-task-link-row__label,
+.is-phone .goal-form-parent .ai-task-link-row__label {
+  display: inline;
+}
+
 /* The goal tree's task "Edit": the day as three choices, a date field for the last. */
 .task-edit-date__choices {
   display: flex;
@@ -11083,4 +11128,16 @@ button.goals-view__brainstorm:hover {
 /* Only "Pick a date" uses the field: hidden for "Today" and "No date". */
 .task-edit-date__input.hidden {
   display: none;
+}
+
+/* A footer button with an icon before its text ("Create with AI"). */
+.modal-button--with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.modal-button__icon svg {
+  width: 16px;
+  height: 16px;
 }

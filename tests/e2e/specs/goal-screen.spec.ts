@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
 import { PLUGIN_ID, openTaskChute } from "../helpers/aiTask"
+import { parentGoalInput, parentGoalNames, pickParentGoal } from "../helpers/goalField"
 
 // LEV-504 / LEV-507: ☰ → 🎯 Goals opens the goal screen — every goal on the
 // left, the chosen one's name, purpose, success line, due date, parent and
@@ -108,13 +109,13 @@ test("the menu's Goals lists every goal, nested, and shows the chosen one's fiel
   await expect(detail.locator(".goals-view__text--successLine")).toHaveValue("30 students")
   await expect(detail.locator(".goals-view__text--notes")).toHaveValue("- talked on 12/1")
   await expect(detail.locator(".goals-view__due")).toHaveValue("2026-12-23")
-  await expect(detail.locator(".goals-view__parent")).toHaveValue("")
-  await expect(detail.locator(".goals-view__path")).toHaveText("Top-level goal")
+  // The parent: the same goal search as every other goal field, empty for a top-level goal.
+  await expect(parentGoalInput(detail)).toHaveValue("")
   await expect(detail.locator(".goals-view__below")).toHaveText("Under it: 1 child goals, 0 projects, 0 tasks")
   // No state field: goals carry no state (12/4).
   await expect(detail).not.toContainText("In progress")
   await items.nth(2).click()
-  await expect(page.locator(".goals-view__path")).toHaveText("🎯 Launch the course")
+  await expect(parentGoalInput(page.locator(".goals-view__detail-body"))).toHaveValue("Launch the course")
 })
 
 test("changing a field writes the goal note; renaming goes through Obsidian's rename, links included", async ({ obsidian }) => {
@@ -139,10 +140,10 @@ test("changing a field writes the goal note; renaming goes through Obsidian's re
   await expect.poll(() => readNote(page, `${GOALS}/Launch.md`)).toContain("## Success line\n\n30 students\n")
   await expect.poll(async () => (await frontmatter(page, `${GOALS}/Launch.md`)).due).toBe("2027-01-31")
 
-  await detail().locator(".goals-view__parent").selectOption({ label: "Blog" })
-  await expect.poll(async () => (await frontmatter(page, `${GOALS}/Launch.md`)).parent_goal).toBe("[[Blog]]")
   // A goal cannot sit under one below it.
-  await expect(detail().locator(".goals-view__parent option")).toHaveText(["None (top level)", "Blog"])
+  expect(await parentGoalNames(page, detail())).toEqual(["Blog"])
+  await pickParentGoal(page, detail(), "Blog")
+  await expect.poll(async () => (await frontmatter(page, `${GOALS}/Launch.md`)).parent_goal).toBe("[[Blog]]")
 
   const name = detail().locator(".goals-view__name")
   await name.fill("Launch the course")
@@ -244,4 +245,58 @@ test("the list and the chosen goal scroll apart", async ({ obsidian }) => {
   // The right side stays where it was: the name is still in view.
   expect(await detail.evaluate((el) => el.scrollTop)).toBe(0)
   await expect(detail.locator(".goals-view__name")).toBeInViewport()
+})
+
+test("on a phone the parent field keeps its label", async ({ obsidian }) => {
+  const { page } = obsidian
+  await page.setViewportSize({ width: 430, height: 880 })
+  await page.evaluate(() => {
+    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
+  })
+  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  await page.waitForFunction(
+    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    PLUGIN_ID,
+  )
+  await setGoals(page)
+  await createNotes(page, { [`${GOALS}/Launch the course.md`]: ["---", "due: 2026-12-23", "---", ""] })
+  await openGoalScreen(page)
+  await page.locator(".goals-view__item").first().click()
+  const label = page.locator(".goals-view__parent .ai-task-link-row__label")
+  await expect(label).toBeVisible()
+})
+
+test("a goal is deleted from the list or from its details, after asking, as in the tree", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  await createNotes(page, {
+    [`${GOALS}/Launch the course.md`]: ["---", "status: todo", "---", ""],
+    [`${GOALS}/Get students.md`]: ["---", 'parent_goal: "[[Launch the course]]"', "---", ""],
+    [`${GOALS}/Blog.md`]: ["---", "status: todo", "---", ""],
+  })
+  await openGoalScreen(page)
+  const dialog = page.locator(".modal.taskchute-confirm-modal")
+  const item = (name: string) => page.locator(".goals-view__item", { hasText: name })
+
+  // From the list: the row's trash icon (on hover) asks first; Cancel keeps it.
+  await item("Blog").hover()
+  await item("Blog").locator(".goals-view__item-delete").click()
+  await expect(dialog).toContainText('Delete "Blog"?')
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await expect(item("Blog")).toHaveCount(1)
+  // Right-click has it too.
+  await item("Blog").click({ button: "right" })
+  await page.locator(".menu .menu-item", { hasText: "Delete" }).click()
+  await dialog.getByRole("button", { name: "Delete" }).click()
+  await expect(item("Blog")).toHaveCount(0)
+  await expect.poll(() => readNote(page, `${GOALS}/Blog.md`)).toBe("")
+
+  // From the details: the child goal moves up, and another goal is shown.
+  await item("Launch the course").click()
+  await page.locator(".goals-view__detail .goals-view__delete").click()
+  await expect(dialog).toContainText("Child goals move up one level: 1")
+  await dialog.getByRole("button", { name: "Delete" }).click()
+  await expect(item("Launch the course")).toHaveCount(0)
+  await expect.poll(async () => (await frontmatter(page, `${GOALS}/Get students.md`))["parent_goal"]).toBeUndefined()
+  await expect(page.locator(".goals-view__detail .goals-view__name")).toHaveValue("Get students")
 })
