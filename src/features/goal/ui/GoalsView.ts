@@ -13,6 +13,7 @@ import { readGoalSections, writeGoalSection, type GoalSectionKey } from '../Goal
 import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerGoalCommands'
 import { startGoalSession } from '../goalSession'
 import { renderGoalDetail, type GoalBelow } from './GoalDetailPanel'
+import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { RememberedAiRuns } from './RememberedAiRuns'
 
@@ -427,19 +428,20 @@ export class GoalsView extends ItemView {
     // Another goal was chosen (or the screen redrawn) while the note was read.
     if (token !== this.renderToken) return
     const file = goal.file
-    const depths = goalDepths(this.tree)
-    const order = [...depths.keys()]
+    // In the list's order.
+    const order = goalOrder(this.tree)
     renderGoalDetail(
       detail,
       {
+        app: this.app,
         goal,
         sections: readGoalSections(content),
-        ancestors: ancestorsOf(goal, goals),
-        // In the list's order, so the indent reads as the tree.
-        parents: repository
-          .selectableParents(file, goals)
-          .sort((a, b) => order.indexOf(a.file.path) - order.indexOf(b.file.path))
-          .map((parent) => ({ goal: parent, depth: depths.get(parent.file.path) ?? 0 })),
+        parents: goalNoteCandidates(
+          goals,
+          repository
+            .selectableParents(file, goals)
+            .sort((a, b) => order.indexOf(a.file.path) - order.indexOf(b.file.path)),
+        ),
         below: countBelow(this.tree, file.path),
       },
       {
@@ -511,27 +513,15 @@ export class GoalsView extends ItemView {
   }
 }
 
-/** The goals above `goal`, from the top one down; a loop someone wrote by hand stops it. */
-function ancestorsOf(goal: GoalNote, goals: readonly GoalNote[]): GoalNote[] {
-  const byFile = new Map(goals.map((note) => [note.file, note]))
-  const chain: GoalNote[] = []
-  let parent = goal.parent ? byFile.get(goal.parent) : undefined
-  while (parent && parent !== goal && !chain.includes(parent)) {
-    chain.unshift(parent)
-    parent = parent.parent ? byFile.get(parent.parent) : undefined
+/** The goals' paths in the tree's order (each goal, then the goals under it). */
+function goalOrder(roots: readonly GoalTreeNode[]): string[] {
+  const order: string[] = []
+  const visit = (node: GoalTreeNode) => {
+    order.push(node.goal.path)
+    node.children.forEach(visit)
   }
-  return chain
-}
-
-/** Each goal's depth in the tree (0 at the top), for the parent list's indent; keys in the tree's order. */
-function goalDepths(roots: readonly GoalTreeNode[]): Map<string, number> {
-  const depths = new Map<string, number>()
-  const visit = (node: GoalTreeNode, depth: number) => {
-    depths.set(node.goal.path, depth)
-    for (const child of node.children) visit(child, depth + 1)
-  }
-  for (const root of roots) visit(root, 0)
-  return depths
+  roots.forEach(visit)
+  return order
 }
 
 /** What sits right under a goal in the tree: its child goals, its projects, and the tasks on it and on them. */

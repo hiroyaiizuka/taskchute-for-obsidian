@@ -4,6 +4,7 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, todayKey } from "../helpers/aiTask"
 import { closeMenu } from "../helpers/menu"
+import { parentGoalInput, parentGoalNames, pickParentGoal } from "../helpers/goalField"
 
 // LEV-426: the goal tree — from the top-level goals down to today's tasks on
 // one screen, opened from the TaskChute menu (only while goals are on).
@@ -210,8 +211,8 @@ test("a goal row's ⋯ and right-click edit its parent, due date and projects", 
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Write ads"')
   await expect(modal.locator(".goal-form-due")).toHaveValue("2026-12-10")
   // A goal cannot sit under itself.
-  await expect(modal.locator(".goal-form-parent option")).toHaveText(["None", "Get students", "Launch the course"])
-  await modal.locator(".goal-form-parent").selectOption({ label: "Get students" })
+  expect(await parentGoalNames(page, modal)).toEqual(["Get students", "Launch the course"])
+  await pickParentGoal(page, modal, "Get students")
   // A goal has no state to set.
   await expect(modal.locator(".goal-form-status")).toHaveCount(0)
   await modal.locator(".goal-form-due").fill("2026-12-12")
@@ -232,7 +233,9 @@ test("a goal row's ⋯ and right-click edit its parent, due date and projects", 
   await expect(page.locator(".menu .menu-item")).toHaveText(["Goal details & settings", "Edit", "Delete"])
   await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Launch the course"')
-  await expect(modal.locator(".goal-form-parent option")).toHaveText(["None"])
+  await parentGoalInput(modal).click()
+  await expect(page.locator(".suggestion-container .ai-task-link-suggest__item")).toHaveText(["No goals yet"])
+  await page.keyboard.press("Escape")
   // Projects: found by name (with the goal one sits under now), chosen above the field with ×.
   const search = modal.locator(".ai-task-link-row--goal-project .ai-task-link-row__input")
   await search.click()
@@ -347,7 +350,7 @@ test("a goal row's + creates a goal right under it, at once", async ({ obsidian 
   await studentsRow.locator(".goal-tree__add-child").click()
   await expect(page.locator(".menu")).toHaveCount(0)
   await expect(modal.locator(".modal-title")).toHaveText("Create goal")
-  await expect(modal.locator(".goal-form-parent")).toHaveValue("Goals/Get students.md")
+  await expect(parentGoalInput(modal)).toHaveValue("Get students")
   await expect(modal.locator(".goal-form-name")).toBeFocused()
   await modal.locator(".goal-form-name").fill("Write ads")
   await modal.getByRole("button", { name: "Create" }).click()
@@ -363,7 +366,7 @@ test("a goal row's + creates a goal right under it, at once", async ({ obsidian 
   await page.locator(".goal-tree-view__create").click()
   await expect(page.locator(".menu")).toHaveCount(0)
   await expect(modal.locator(".modal-title")).toHaveText("Create goal")
-  await expect(modal.locator(".goal-form-parent")).toHaveValue("")
+  await expect(parentGoalInput(modal)).toHaveValue("")
   await page.keyboard.press("Escape")
 })
 

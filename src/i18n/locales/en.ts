@@ -1190,7 +1190,6 @@ export const en = {
       toTree: "Break it down into projects and tasks in the tree",
       count: "{count} goals",
       back: "List",
-      topLevel: "Top-level goal",
       noParent: "None (top level)",
       below: "Under it: {goals} child goals, {projects} projects, {tasks} tasks",
       nameTaken: "A note named \"{name}\" already exists.",

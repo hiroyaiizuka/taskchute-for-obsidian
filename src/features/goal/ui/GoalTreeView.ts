@@ -988,6 +988,7 @@ export class GoalTreeView extends ItemView {
         'aria-haspopup': 'menu',
       },
     })
+    setIcon(ai.createSpan({ cls: 'goal-tree__ai-icon' }), 'bot')
     ai.createSpan({ text: t('goals.tree.aiShort', 'AI') })
     setIcon(ai.createSpan({ cls: 'goal-tree__caret' }), 'chevron-down')
     ai.addEventListener('click', (event) => {

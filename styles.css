@@ -10380,18 +10380,17 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   gap: 8px;
 }
 
-.goals-view__path {
+.goals-view__top-space {
   flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-muted);
-  font-size: var(--font-ui-small);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .goals-view__back {
   display: none;
+}
+
+/* The due date input keeps its own width under its label. */
+input.goals-view__due {
+  align-self: flex-start;
 }
 
 /* The name is the heading: large, with no frame until it is edited. */
@@ -10422,21 +10421,10 @@ input.goals-view__name:focus {
   gap: 4px;
 }
 
-/* Parent goal and due date side by side. */
-.goals-view__field-row > .goals-view__field {
-  flex: 1 1 160px;
-}
-
 .goals-view__label {
   color: var(--text-muted);
   font-size: var(--font-ui-small);
   font-weight: 600;
-}
-
-.goals-view__field-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
 }
 
 textarea.goals-view__text {
@@ -10825,6 +10813,17 @@ button.goals-view__brainstorm:hover {
   color: var(--text-muted);
 }
 
+/* Every "AI" button carries the robot, the same as the goal screen's "Brainstorm with AI". */
+.goal-tree__ai-icon {
+  display: inline-flex;
+  margin-right: 2px;
+}
+
+.goal-tree__ai-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
 .goal-tree__caret {
   display: inline-flex;
 }
@@ -11083,4 +11082,16 @@ button.goals-view__brainstorm:hover {
 /* Only "Pick a date" uses the field: hidden for "Today" and "No date". */
 .task-edit-date__input.hidden {
   display: none;
+}
+
+/* A footer button with an icon before its text ("Create with AI"). */
+.modal-button--with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.modal-button__icon svg {
+  width: 16px;
+  height: 16px;
 }

@@ -1186,7 +1186,6 @@ export const ja = {
       toTree: "ツリーでプロジェクト・タスクに分解する",
       count: "{count} 件",
       back: "一覧",
-      topLevel: "最上位のゴール",
       noParent: "なし（最上位）",
       below: "この下：子ゴール {goals}・プロジェクト {projects}・タスク {tasks}",
       nameTaken: "「{name}」という名前のノートがもうあります。",
