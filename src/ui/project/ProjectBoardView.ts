@@ -1,5 +1,6 @@
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
+import { keepTouchOnGrip } from '@/features/goal/ui/dragGrip'
 import { EventRef, ItemView, Menu, Notice, TFile, WorkspaceLeaf, setIcon } from 'obsidian'
 
 import type { TaskChutePluginLike } from '@/types'
@@ -247,6 +248,7 @@ export class ProjectBoardView extends ItemView {
       const gripLabel = this.translate('projectBoard.actions.drag', 'Drag to move')
       const grip = card.createSpan({ cls: 'project-board-card__grip', attr: { 'aria-label': gripLabel, title: gripLabel } })
       setIcon(grip, 'grip-vertical')
+      keepTouchOnGrip(grip)
       grip.addEventListener('pointerdown', (event) => this.beginCardDrag(event, card, item.path, true))
       // With a mouse or a pen the card itself drags too; a finger keeps to the grip, so a swipe still scrolls.
       card.addEventListener('pointerdown', (event) => {

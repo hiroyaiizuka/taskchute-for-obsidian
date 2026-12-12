@@ -267,7 +267,7 @@ test("on a phone the parent field keeps its label", async ({ obsidian }) => {
   })
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   await page.waitForFunction(
-    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    (id) => !!(window.app?.plugins?.plugins[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
   await setGoals(page)
@@ -286,7 +286,7 @@ test("on a phone the list keeps its place after a goal is opened and closed", as
   })
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   await page.waitForFunction(
-    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    (id) => !!(window.app?.plugins?.plugins[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
   await setGoals(page)
