@@ -5628,6 +5628,13 @@ body.is-phone .taskchute-modal .modal-button-container {
   scroll-padding-bottom: var(--taskchute-mobile-bottom-obstruction);
 }
 
+.is-mobile .goal-tree-view__tree,
+.is-mobile .goals-view__list,
+.is-mobile .goals-view__detail {
+  padding-bottom: var(--taskchute-mobile-bottom-obstruction);
+  scroll-padding-bottom: var(--taskchute-mobile-bottom-obstruction);
+}
+
 .is-mobile .project-board-view {
   padding-top: var(--taskchute-mobile-top-obstruction);
   padding-bottom: var(--taskchute-mobile-bottom-obstruction);

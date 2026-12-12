@@ -258,7 +258,7 @@ test("the list and the chosen goal scroll apart", async ({ obsidian }) => {
 
 test("on a phone the parent field keeps its label", async ({ obsidian }) => {
   const { page } = obsidian
-  await page.setViewportSize({ width: 430, height: 880 })
+  await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => {
     ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
   })

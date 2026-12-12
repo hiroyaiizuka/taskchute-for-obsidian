@@ -212,7 +212,7 @@ test("on a phone the filter icon and its panel stay on the screen", async ({ obs
     (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
-  await page.setViewportSize({ width: 430, height: 880 })
+  await page.setViewportSize({ width: 390, height: 844 })
   await setUp(page)
   await openGoalTree(page)
   await openPanel(page)
