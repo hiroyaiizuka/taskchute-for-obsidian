@@ -67,6 +67,9 @@ export function renderFilterControl(parent: HTMLElement, options: FilterControlO
 function renderPanel(wrap: HTMLElement, options: FilterControlOptions): void {
   const { filter, onChange } = options
   const panel = wrap.createDiv({ cls: 'goal-tree-filter__panel', attr: { role: 'dialog' } })
+  // Opened under the icon, its right edge on the icon's; on a narrow screen it
+  // would run off the left, so it moves right until it is on the screen.
+  wrap.win.requestAnimationFrame(() => keepOnScreen(panel))
   // A click inside redraws the panel; it must not reach the document and close it.
   panel.addEventListener('click', (event) => event.stopPropagation())
 
@@ -148,4 +151,24 @@ function chip(
     event.preventDefault()
     onPick()
   })
+}
+
+/** The screen's edge a panel keeps away from. */
+const SCREEN_MARGIN = 8
+
+function keepOnScreen(panel: HTMLElement): void {
+  if (!panel.isConnected) return
+  // What scrolls or clips around the panel cuts off what runs past its edge, which may sit inside the screen's.
+  const edge = Math.max(SCREEN_MARGIN, clippingLeft(panel) + SCREEN_MARGIN)
+  const left = panel.getBoundingClientRect().left
+  if (left < edge) panel.style.right = `${left - edge}px`
+}
+
+/** The left edge of the nearest box around `el` that cuts off what overflows it (0: the window). */
+function clippingLeft(el: HTMLElement): number {
+  const win = el.win
+  for (let box = el.parentElement; box; box = box.parentElement) {
+    if (win.getComputedStyle(box).overflowX !== 'visible') return box.getBoundingClientRect().left
+  }
+  return 0
 }

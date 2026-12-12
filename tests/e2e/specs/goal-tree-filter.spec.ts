@@ -212,7 +212,7 @@ test("on a phone the filter icon and its panel stay on the screen", async ({ obs
     (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
-  await page.setViewportSize({ width: 430, height: 880 })
+  await page.setViewportSize({ width: 390, height: 844 })
   await setUp(page)
   await openGoalTree(page)
   await openPanel(page)
@@ -220,7 +220,8 @@ test("on a phone the filter icon and its panel stay on the screen", async ({ obs
   for (const box of await page
     .locator(".goal-tree-view .goal-tree-filter__button, .goal-tree-view .goal-tree-filter__panel")
     .evaluateAll((els) => els.map((el) => el.getBoundingClientRect()).map((r) => ({ left: r.left, right: r.right })))) {
-    expect(box.left).toBeGreaterThanOrEqual(0)
+    // Inside the tree's own box, which cuts off what runs past it (24px in from the screen's edge).
+    expect(box.left).toBeGreaterThanOrEqual(24)
     expect(box.right).toBeLessThanOrEqual(width)
   }
   await choice(page, "due", "not-today").click()

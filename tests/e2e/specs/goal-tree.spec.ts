@@ -279,9 +279,10 @@ test("dragging a goal's row reorders it, or moves it under another goal", async 
   const line = page.locator(".goal-tree__drop-line")
   const framed = page.locator(".goal-tree__row.is-drop-inside")
   const drag = async (name: string, onto: string, at: number, allowed = true) => {
-    // No grip on desktop: the row itself is grabbed, here by its name.
-    await expect(row(name).locator(".goal-tree__grip")).toHaveCount(0)
-    const from = (await row(name).locator(".goal-tree__name").boundingBox())!
+    // By the grip at its left, as every row in the plugin; the name keeps its click.
+    await row(name).hover()
+    await expect(row(name).locator(".goal-tree__grip")).toHaveCSS("opacity", "0.6")
+    const from = (await row(name).locator(".goal-tree__grip").boundingBox())!
     const to = (await row(onto).boundingBox())!
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
     await page.mouse.down()

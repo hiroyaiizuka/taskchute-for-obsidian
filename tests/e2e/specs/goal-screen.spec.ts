@@ -207,8 +207,20 @@ test("the list is a tree: goals open and close, and a drag moves one beside or u
   await row("Alpha").locator(".goals-view__toggle").click()
   await expect(names).toHaveText(["🎯 Alpha", "🎯 Child", "🎯 Bravo", "🎯 Charlie"])
 
+  // With a mouse the row itself drags too; let go back on itself, nothing moves.
+  const alpha = (await row("Alpha").locator(".goals-view__item-name").boundingBox())!
+  const charlie = (await row("Charlie").boundingBox())!
+  await page.mouse.move(alpha.x + alpha.width / 2, alpha.y + alpha.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(charlie.x + charlie.width / 2, charlie.y + charlie.height * 0.9, { steps: 8 })
+  await expect(page.locator(".goal-tree__drop-line")).toBeVisible()
+  await page.mouse.move(alpha.x + alpha.width / 2, alpha.y + alpha.height / 2, { steps: 8 })
+  await page.mouse.up()
+  await expect(names).toHaveText(["🎯 Alpha", "🎯 Child", "🎯 Bravo", "🎯 Charlie"])
+
   const drag = async (name: string, onto: string, at: number) => {
-    const from = (await row(name).boundingBox())!
+    // By the grip at its left, as every row in the plugin.
+    const from = (await row(name).locator(".goals-view__grip").boundingBox())!
     const to = (await row(onto).boundingBox())!
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
     await page.mouse.down()
@@ -249,13 +261,13 @@ test("the list and the chosen goal scroll apart", async ({ obsidian }) => {
 
 test("on a phone the parent field keeps its label", async ({ obsidian }) => {
   const { page } = obsidian
-  await page.setViewportSize({ width: 430, height: 880 })
+  await page.setViewportSize({ width: 390, height: 844 })
   await page.evaluate(() => {
     ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
   })
   await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
   await page.waitForFunction(
-    (id) => !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    (id) => !!(window.app?.plugins?.plugins[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
   await setGoals(page)
@@ -264,6 +276,33 @@ test("on a phone the parent field keeps its label", async ({ obsidian }) => {
   await page.locator(".goals-view__item").first().click()
   const label = page.locator(".goals-view__parent .ai-task-link-row__label")
   await expect(label).toBeVisible()
+})
+
+test("on a phone the list keeps its place after a goal is opened and closed", async ({ obsidian }) => {
+  const { page } = obsidian
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.evaluate(() => {
+    ;(window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true)
+  })
+  await page.waitForFunction(() => document.body.classList.contains("is-mobile"))
+  await page.waitForFunction(
+    (id) => !!(window.app?.plugins?.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    PLUGIN_ID,
+  )
+  await setGoals(page)
+  const notes: Record<string, string[]> = {}
+  for (let i = 1; i <= 30; i++) notes[`${GOALS}/Goal ${String(i).padStart(2, "0")}.md`] = ["---", `order: ${i}`, "---", ""]
+  await createNotes(page, notes)
+  await openGoalScreen(page)
+  const list = page.locator(".goals-view__list")
+  await page.locator(".goals-view__item", { hasText: "Goal 25" }).scrollIntoViewIfNeeded()
+  const before = await list.evaluate((el) => el.scrollTop)
+  expect(before).toBeGreaterThan(0)
+  await page.locator(".goals-view__item", { hasText: "Goal 25" }).click()
+  await expect(page.locator(".goals-view__name")).toHaveValue("Goal 25")
+  await page.locator(".goals-view__back").click()
+  await expect(list).toBeVisible()
+  await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(before)
 })
 
 test("a goal is deleted from the list or from its details, after asking, as in the tree", async ({ obsidian }) => {
@@ -293,10 +332,36 @@ test("a goal is deleted from the list or from its details, after asking, as in t
 
   // From the details: the child goal moves up, and another goal is shown.
   await item("Launch the course").click()
-  await page.locator(".goals-view__detail .goals-view__delete").click()
+  await page.locator(".goals-view__detail .goals-view__more").click()
+  await page.locator(".menu .menu-item", { hasText: "Delete" }).click()
   await expect(dialog).toContainText("Child goals move up one level: 1")
   await dialog.getByRole("button", { name: "Delete" }).click()
   await expect(item("Launch the course")).toHaveCount(0)
   await expect.poll(async () => (await frontmatter(page, `${GOALS}/Get students.md`))["parent_goal"]).toBeUndefined()
   await expect(page.locator(".goals-view__detail .goals-view__name")).toHaveValue("Get students")
+})
+
+test("the menu icon beside each screen's heading goes to the other screens and back to the day's list", async ({ obsidian }) => {
+  const { page } = obsidian
+  await setGoals(page)
+  await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+    plugin.settings.projectsFolder = "Projects"
+    plugin.settings.projectBoardView = "board"
+  }, PLUGIN_ID)
+  await createNotes(page, { [`${GOALS}/Launch.md`]: ["---", "status: todo", "---", ""] })
+  await openGoalScreen(page)
+  const go = async (from: string, to: string) => {
+    await page.locator(`${from} .taskchute-screen-menu`).click()
+    await page.locator(".menu .menu-item", { hasText: to }).click()
+  }
+  await go(".goals-view", "Projects")
+  await expect(page.locator(".project-board-view__header h2")).toBeVisible()
+  // Creating is beside the heading; the columns keep only their own "＋ new project".
+  await expect(page.locator(".project-board-view__create")).toBeVisible()
+  await expect(page.locator(".project-board-column__header button")).toHaveCount(0)
+  await go(".project-board-view__header", "Tree")
+  await expect(page.locator(".goal-tree__row--goal", { hasText: "Launch" })).toBeVisible()
+  await go(".goal-tree-view__header", "Today")
+  await expect(page.locator(".taskchute-view-root")).toBeVisible()
 })

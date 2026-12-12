@@ -1,5 +1,6 @@
 import { viewIconId } from '@/ui/viewIcons'
-import { ItemView, Menu, Notice, Platform, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
+import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
+import { ItemView, Menu, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOALS, type TaskChutePluginLike } from '@/types'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
@@ -18,6 +19,7 @@ import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { RememberedAiRuns } from './RememberedAiRuns'
 import { confirmAndDeleteGoal } from './deleteGoal'
+import { createDragGrip } from './dragGrip'
 
 /** The sessions the goal screen showed, kept on the device (RememberedAiRuns). */
 export const GOALS_RUNS_STORAGE_KEY = 'taskchute-plus.goals-runs.v1'
@@ -55,6 +57,8 @@ export class GoalsView extends ItemView {
   private readonly collapsed = new Set<string>()
   /** On a narrow screen: the chosen goal instead of the list. */
   private showingDetail = false
+  /** Where the list was scrolled to, kept while a phone shows a goal in its place. */
+  private listScrollTop = 0
   private tree: GoalTreeNode[] = []
   /** A drop was made: no other until the list is drawn again from the notes. */
   private moving = false
@@ -224,7 +228,10 @@ export class GoalsView extends ItemView {
     this.refreshPending = false
     const token = ++this.renderToken
     // Opening a goal or a drop redraws the screen: each pane keeps its place, and the list its focus.
-    const listScroll = root.querySelector('.goals-view__list')?.scrollTop ?? 0
+    // On a phone the list is hidden while a goal is shown, and reads 0: keep where it was.
+    const shownList = root.querySelector<HTMLElement>('.goals-view__list')
+    if (shownList && shownList.getClientRects().length > 0) this.listScrollTop = shownList.scrollTop
+    const listScroll = this.listScrollTop
     const detailScroll = root.querySelector('.goals-view__detail')?.scrollTop ?? 0
     const focused = active?.instanceOf(HTMLElement) ? active : null
     const focusedRow = focused?.closest<HTMLElement>('.goals-view__list .goals-view__item')
@@ -282,8 +289,10 @@ export class GoalsView extends ItemView {
   }
 
   private renderHeader(root: HTMLElement, canCreate: boolean): void {
-    const header = root.createDiv({ cls: 'goals-view__header' })
-    header.createEl('h2', { cls: 'goals-view__title', text: t('goals.screen.title', 'Goals') })
+    const header = root.createDiv({ cls: `goals-view__header${this.showingDetail ? ' is-showing-detail' : ''}` })
+    const heading = header.createDiv({ cls: 'taskchute-screen-heading' })
+    createScreenMenuButton(heading, this.plugin, 'goals')
+    heading.createEl('h2', { cls: 'goals-view__title', text: t('goals.screen.title', 'Goals') })
     if (!canCreate) return
     const actions = header.createDiv({ cls: 'goals-view__actions' })
     const create = actions.createEl('button', {
@@ -343,6 +352,9 @@ export class GoalsView extends ItemView {
       } else {
         row.createSpan({ cls: 'goals-view__toggle-space' })
       }
+      // Dragged by its grip, as every row in the plugin (createDragGrip).
+      const grip = createDragGrip(row, t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it'))
+      grip.addClass('goals-view__grip')
       const main = row.createDiv({ cls: 'goals-view__item-main' })
       main.createDiv({ cls: 'goals-view__item-name', text: `🎯 ${goal.name}` })
       if (goal.due) {
@@ -369,15 +381,6 @@ export class GoalsView extends ItemView {
           this.refresh(true)
         }
       })
-      // On a touch screen only the grip drags, so the list still scrolls.
-      let grip: HTMLElement | undefined
-      if (Platform.isMobile) {
-        grip = row.createSpan({
-          cls: 'goal-tree__grip goals-view__grip',
-          attr: { 'aria-label': t('goals.tree.dragHandle', 'Drag to reorder, or onto a goal to move under it') },
-        })
-        setIcon(grip, 'grip-vertical')
-      }
       // Delete: an icon on the row (shown on hover, always on a touch screen) and the right-click menu.
       const deleteLabel = t('goals.screen.deleteNamed', 'Delete "{name}"', { name: goal.name })
       const remove = row.createEl('button', {
