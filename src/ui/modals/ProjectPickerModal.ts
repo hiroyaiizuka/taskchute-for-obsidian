@@ -1,4 +1,4 @@
-import { App, Notice, Platform, SuggestModal, TFile } from 'obsidian'
+import { App, Notice, Platform, SuggestModal, TFile, setIcon } from 'obsidian'
 import { t, type ScopedTranslator } from '@/i18n'
 import type { TaskChutePluginLike } from '@/types'
 import { projectChoices, type ProjectChoice } from '../project/projectChoices'
@@ -56,7 +56,8 @@ export default class ProjectPickerModal extends SuggestModal<ProjectChoice> {
       el.addClass('is-create')
       el.setText(tv('project.pickerCreate', 'Create "{title}"', { title: choice.title }))
     } else if (choice.kind === 'remove') {
-      el.setText(tv('buttons.removeProject', '➖ Remove project'))
+      setIcon(el.createSpan({ cls: 'taskchute-project-picker__icon' }), 'x')
+      el.createSpan({ text: tv('buttons.removeProject', 'Remove project') })
     } else {
       el.createSpan({ text: choice.name })
       if (choice.current) {

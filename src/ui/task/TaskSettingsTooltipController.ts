@@ -128,8 +128,7 @@ export default class TaskSettingsTooltipController {
   }
 
   private appendReset(inst: TaskInstance, tooltip: HTMLElement): void {
-    const label = this.host.tv('buttons.resetToNotStarted', '↩️ Reset to not started')
-    const item = tooltip.createDiv( { cls: 'tooltip-item', text: label })
+    const item = this.iconItem(tooltip, 'rotate-ccw', this.host.tv('buttons.resetToNotStarted', 'Reset to not started'))
     if (inst.state === 'idle') {
       item.classList.add('disabled')
       item.setAttribute('title', this.host.tv('forms.feedbackPrompt', 'This task is not started'))
@@ -210,11 +209,8 @@ export default class TaskSettingsTooltipController {
       this.host.shouldOfferProUpgrade?.() === true &&
       this.host.showProUpgradeForTaskType
     ) {
-      const item = tooltip.createDiv({
-        cls: 'tooltip-item task-change-type-pro',
-        text: this.host.tv('changeType.menuItemPro', '🔁 Change task type'),
-        attr: { title: this.host.tv('changeType.menuItemTitle', 'Switch between a human task and an AI task') },
-      })
+      const item = this.iconItem(tooltip, 'repeat', this.host.tv('changeType.menuItemPro', 'Change task type'), 'task-change-type-pro')
+      item.setAttribute('title', this.host.tv('changeType.menuItemTitle', 'Switch between a human task and an AI task'))
       item.addEventListener('click', (event) => {
         event.stopPropagation()
         tooltip.remove()
@@ -225,10 +221,7 @@ export default class TaskSettingsTooltipController {
     if (!this.host.showChangeTaskTypeModal || this.host.isAiTaskFeatureEnabled?.() !== true) {
       return
     }
-    const item = tooltip.createDiv({
-      cls: 'tooltip-item',
-      text: this.host.tv('changeType.menuItem', '🔁 Change task type'),
-    })
+    const item = this.iconItem(tooltip, 'repeat', this.host.tv('changeType.menuItem', 'Change task type'))
     // A running task's timer and AI run move together; stop it first.
     if (inst.state === 'running') {
       item.classList.add('disabled')
@@ -353,13 +346,8 @@ export default class TaskSettingsTooltipController {
   }
 
   private appendMove(inst: TaskInstance, tooltip: HTMLElement, anchor: HTMLElement): void {
-    const item = tooltip.createDiv( {
-      cls: 'tooltip-item',
-      text: this.host.tv('buttons.moveTask', '📅 Move task'),
-      attr: {
-        title: this.host.tv('forms.moveDescription', 'Move the task to another date'),
-      },
-    })
+    const item = this.iconItem(tooltip, 'calendar', this.host.tv('buttons.moveTask', 'Move task'))
+    item.setAttribute('title', this.host.tv('forms.moveDescription', 'Move the task to another date'))
     item.addEventListener('click', (event) => {
       event.stopPropagation()
       tooltip.remove()
@@ -368,13 +356,8 @@ export default class TaskSettingsTooltipController {
   }
 
   private appendDuplicate(inst: TaskInstance, tooltip: HTMLElement): void {
-    const item = tooltip.createDiv( {
-      cls: 'tooltip-item',
-      text: this.host.tv('buttons.duplicateTask', '📄 Duplicate task'),
-      attr: {
-        title: this.host.tv('forms.duplicateDescription', 'Insert a duplicate task below'),
-      },
-    })
+    const item = this.iconItem(tooltip, 'copy', this.host.tv('buttons.duplicateTask', 'Duplicate task'))
+    item.setAttribute('title', this.host.tv('forms.duplicateDescription', 'Insert a duplicate task below'))
     item.addEventListener('click', (event) => {
       void (async () => {
         event.stopPropagation()
@@ -384,11 +367,17 @@ export default class TaskSettingsTooltipController {
     })
   }
 
+  /** An operation: Lucide's icon, then its name (things — goals, projects, recipes — keep their emoji). */
+  private iconItem(tooltip: HTMLElement, icon: string, label: string, cls = ''): HTMLElement {
+    const item = tooltip.createDiv({ cls: `tooltip-item ${cls}`.trim() })
+    setIcon(item.createSpan({ cls: 'tooltip-item__icon' }), icon)
+    item.createSpan({ text: label })
+    return item
+  }
+
   private appendDelete(inst: TaskInstance, tooltip: HTMLElement): void {
     // Deleting shows Lucide's trash, as every delete in the plugin does.
-    const item = tooltip.createDiv({ cls: 'tooltip-item delete-item' })
-    setIcon(item.createSpan({ cls: 'tooltip-item__icon' }), 'trash-2')
-    item.createSpan({ text: this.host.tv('buttons.deleteTask', 'Delete task') })
+    const item = this.iconItem(tooltip, 'trash-2', this.host.tv('buttons.deleteTask', 'Delete task'), 'delete-item')
     item.addEventListener('click', (event) => {
       event.stopPropagation()
       tooltip.remove()
