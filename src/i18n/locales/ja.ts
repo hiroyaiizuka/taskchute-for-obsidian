@@ -995,7 +995,7 @@ export const ja = {
     confirm: {
       heading: "確認",
       removeMessage: "「{name}」をルーチンから外しますか？",
-      removeButton: "削除",
+      removeButton: "外す",
       cancelButton: "キャンセル",
     },
     tooltips: {
