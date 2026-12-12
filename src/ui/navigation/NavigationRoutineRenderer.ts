@@ -1,5 +1,5 @@
 import type { RoutineTaskShape } from '@/types/routine'
-import type { TFile } from 'obsidian'
+import { setIcon, type TFile } from 'obsidian'
 import type { ScopedTranslator } from '@/i18n'
 
 export type RoutineTaskWithFile = RoutineTaskShape & { file: TFile }
@@ -63,7 +63,10 @@ export default class NavigationRoutineRenderer {
   private createEditButton(task: RoutineTaskWithFile): HTMLElement {
     const button = createEl('button')
     button.className = 'routine-edit-btn'
-    button.textContent = this.host.tv('buttons.edit', 'Edit')
+    const label = this.host.tv('buttons.edit', 'Edit')
+    button.setAttribute('aria-label', label)
+    button.setAttribute('title', label)
+    setIcon(button, 'pencil')
     button.addEventListener('click', (event) => {
       event.stopPropagation()
       this.callbacks.onEdit(task, button)

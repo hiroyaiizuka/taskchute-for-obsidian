@@ -1,4 +1,5 @@
 import { viewIconId } from '@/ui/viewIcons'
+import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { ItemView, Menu, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOALS, type TaskChutePluginLike } from '@/types'
@@ -289,7 +290,9 @@ export class GoalsView extends ItemView {
 
   private renderHeader(root: HTMLElement, canCreate: boolean): void {
     const header = root.createDiv({ cls: 'goals-view__header' })
-    header.createEl('h2', { cls: 'goals-view__title', text: t('goals.screen.title', 'Goals') })
+    const heading = header.createDiv({ cls: 'taskchute-screen-heading' })
+    createScreenMenuButton(heading, this.plugin, 'goals')
+    heading.createEl('h2', { cls: 'goals-view__title', text: t('goals.screen.title', 'Goals') })
     if (!canCreate) return
     const actions = header.createDiv({ cls: 'goals-view__actions' })
     const create = actions.createEl('button', {

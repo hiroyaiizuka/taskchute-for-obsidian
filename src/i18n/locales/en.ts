@@ -250,6 +250,7 @@ export const en = {
       terminalPluginMissing: "Terminal plugin not found. Please install it.",
     },
     navigation: {
+      today: "Today",
       goals: "Goals",
       tree: "Tree",
       routine: "Routine",
@@ -857,8 +858,8 @@ export const en = {
   projectBoard: {
     basesUnavailable: "Turn on the Bases core plugin to open projects as a kanban. Showing the TaskChute board instead.",
     heading: "Projects",
+    create: "Create project",
     actions: {
-      addProject: "Add new project",
       drag: "Drag to move",
     },
     newProject: "＋ new project",
@@ -1188,9 +1189,8 @@ export const en = {
       due: "Due date",
       brainstorm: "Brainstorm with AI",
       openNote: "Open the note",
-      delete: "Delete the goal",
       deleteNamed: 'Delete "{name}"',
-      toTree: "Break it down into projects and tasks in the tree",
+      toTree: "Show the tree",
       count: "{count} goals",
       back: "List",
       noParent: "None (top level)",

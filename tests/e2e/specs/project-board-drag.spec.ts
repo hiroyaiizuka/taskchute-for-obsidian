@@ -46,7 +46,7 @@ function status(page: Page, name: string): Promise<unknown> {
   }, `${PROJECTS}/${name}.md`)
 }
 
-test("a project card moves to another column by its grip, and a press elsewhere does not drag", async ({ obsidian }) => {
+test("a project card moves to another column by its grip, and with a mouse by the card itself", async ({ obsidian }) => {
   const { page } = obsidian
   await setUp(page)
   const card = (name: string) => page.locator(".project-board-card", { hasText: name })
@@ -69,13 +69,14 @@ test("a project card moves to another column by its grip, and a press elsewhere 
   // The drop opened nothing.
   await expect(page.locator(".modal")).toHaveCount(0)
 
-  // A press on the name and a move does not drag.
+  // With a mouse the card itself drags too, and the drop opens nothing.
   const name = (await card("Newsletter").locator(".project-board-card__title").boundingBox())!
-  const target = (await column("done").boundingBox())!
+  const target = (await card("Podcast").boundingBox())!
   await page.mouse.move(name.x + name.width / 2, name.y + name.height / 2)
   await page.mouse.down()
-  await page.mouse.move(target.x + target.width / 2, target.y + 20, { steps: 8 })
-  await expect(page.locator(".project-board-column__cards--drop-target, .project-board-card--drop-before, .project-board-card--drop-after")).toHaveCount(0)
+  await page.mouse.move(target.x + target.width / 2, target.y + target.height * 0.1, { steps: 12 })
+  await expect(card("Podcast")).toHaveClass(/project-board-card--drop-before/)
   await page.mouse.up()
-  expect(await status(page, "Newsletter")).toBe("todo")
+  await expect.poll(() => status(page, "Newsletter")).toBe("in-progress")
+  await expect(page.locator(".modal")).toHaveCount(0)
 })

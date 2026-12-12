@@ -121,7 +121,7 @@ The plugin makes network requests for exactly one purpose: verifying a Pro licen
 
 ### Creating AI tasks
 
-AI tasks are created from the task creation screen by choosing `Task type` → `AI task` (for an existing task, use ⚙ → `🔁 Change task type`). The screen lets you choose the agent, the instructions (prompt), the execution mode (Manual / Auto mode / Skip permissions), the model, the reasoning mode, the working directory, and a recipe. These settings are saved to the task note's frontmatter and its `## Prompt` section.
+AI tasks are created from the task creation screen by choosing `Task type` → `AI task` (for an existing task, use … → `🔁 Change task type`). The screen lets you choose the agent, the instructions (prompt), the execution mode (Manual / Auto mode / Skip permissions), the model, the reasoning mode, the working directory, and a recipe. These settings are saved to the task note's frontmatter and its `## Prompt` section.
 
 ```markdown
 ---

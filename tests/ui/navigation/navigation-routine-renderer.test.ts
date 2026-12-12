@@ -60,7 +60,7 @@ describe('NavigationRoutineRenderer', () => {
     expect(title?.textContent).toBe('Weekly planning')
     expect(badge?.textContent).toBe('Every 2 week(s) on Tue')
     expect(toggle?.checked).toBe(true)
-    expect(edit?.textContent).toBe('Edit')
+    expect(edit?.getAttribute('aria-label')).toBe('Edit')
   })
 
   it('renders multiple weekdays for weekly routines', () => {

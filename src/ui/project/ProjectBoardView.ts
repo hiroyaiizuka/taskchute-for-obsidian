@@ -1,8 +1,8 @@
 import { viewIconId } from '@/ui/viewIcons'
+import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { EventRef, ItemView, Menu, Notice, TFile, WorkspaceLeaf, setIcon } from 'obsidian'
 
 import type { TaskChutePluginLike } from '@/types'
-import { applyIcon } from '../icons'
 import {
   ProjectBoardItem,
   ProjectBoardStatus,
@@ -183,7 +183,15 @@ export class ProjectBoardView extends ItemView {
     }
 
     const header = container.createDiv( { cls: 'project-board-view__header' })
-    header.createEl('h2', { text: this.translate('projectBoard.heading', 'Projects') })
+    const heading = header.createDiv({ cls: 'taskchute-screen-heading' })
+    createScreenMenuButton(heading, this.plugin, 'projects')
+    heading.createEl('h2', { text: this.translate('projectBoard.heading', 'Projects') })
+    const create = header.createEl('button', {
+      cls: 'mod-cta project-board-view__create',
+      attr: { type: 'button' },
+      text: this.translate('projectBoard.create', 'Create project'),
+    })
+    create.addEventListener('click', () => this.handleCreateProject('todo'))
 
     const body = container.createDiv( {
       cls: 'project-board-view__body',
@@ -206,14 +214,6 @@ export class ProjectBoardView extends ItemView {
   private renderColumnHeader(parent: HTMLElement, definition: StatusDefinition): void {
     const header = parent.createDiv( { cls: 'project-board-column__header' })
     header.createSpan( { cls: 'project-board-column__title', text: definition.label })
-
-    const actions = header.createDiv( { cls: 'project-board-column__actions' })
-    const addButton = actions.createEl('button', {
-      cls: 'project-board-button project-board-button--add',
-      attr: { 'aria-label': this.translate('projectBoard.actions.addProject', 'Add new project') },
-    })
-    applyIcon(addButton, 'plus')
-    addButton.addEventListener('click', () => this.handleCreateProject(definition.id))
   }
 
   private renderColumnCards(parent: HTMLElement, status: ProjectBoardStatus): void {
@@ -247,7 +247,14 @@ export class ProjectBoardView extends ItemView {
       const gripLabel = this.translate('projectBoard.actions.drag', 'Drag to move')
       const grip = card.createSpan({ cls: 'project-board-card__grip', attr: { 'aria-label': gripLabel, title: gripLabel } })
       setIcon(grip, 'grip-vertical')
-      grip.addEventListener('pointerdown', (event) => this.beginCardDrag(event, card, item.path))
+      grip.addEventListener('pointerdown', (event) => this.beginCardDrag(event, card, item.path, true))
+      // With a mouse or a pen the card itself drags too; a finger keeps to the grip, so a swipe still scrolls.
+      card.addEventListener('pointerdown', (event) => {
+        if (event.pointerType === 'touch') return
+        const target = event.target as Node | null
+        if (target?.instanceOf(Element) && (grip.contains(target) || target.closest('.project-board-card__menu'))) return
+        this.beginCardDrag(event, card, item.path, false)
+      })
       // Only the name (LEV-421's goal line was taken off the card: the edit dialog shows it).
       const text = card.createSpan({ cls: 'project-board-card__text' })
       text.createSpan({ cls: 'project-board-card__title', text: item.displayTitle })
@@ -553,12 +560,14 @@ export class ProjectBoardView extends ItemView {
    * which iPadOS and iOS never start for in-page content: the same drag works
    * with a mouse and a finger (as GoalTreePointerDrag, TaskListPointerDrag).
    */
-  private beginCardDrag(event: PointerEvent, card: HTMLElement, path: string): void {
+  private beginCardDrag(event: PointerEvent, card: HTMLElement, path: string, byGrip: boolean): void {
     if (!event.isPrimary || event.button !== 0 || this.cardDrag) return
-    event.preventDefault()
-    event.stopPropagation()
-    // A press on the grip never opens the project, dragged or not.
-    this.swallowClickOn = card
+    if (byGrip) {
+      event.preventDefault()
+      event.stopPropagation()
+      // A press on the grip never opens the project, dragged or not.
+      this.swallowClickOn = card
+    }
     const doc = card.ownerDocument
     const onMove = (e: PointerEvent): void => this.moveCardDrag(e)
     const onUp = (e: PointerEvent): void => this.finishCardDrag(e, true)
@@ -587,6 +596,8 @@ export class ProjectBoardView extends ItemView {
     if (!drag.started) {
       if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < CARD_DRAG_THRESHOLD_PX) return
       drag.started = true
+      // Dragged, not clicked: the release must not open the project.
+      this.swallowClickOn = drag.card
       this.dragPath = drag.path
       this.dragElement = drag.card
       drag.card.classList.add('project-board-card--dragging')

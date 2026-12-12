@@ -1,4 +1,5 @@
 import { viewIconId } from '@/ui/viewIcons'
+import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { ItemView, Menu, Notice, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
 import { markProjectInProgress } from '@/features/project/markProjectInProgress'
 import { t } from '@/i18n'
@@ -518,7 +519,9 @@ export class GoalTreeView extends ItemView {
   /** The heading, then at the top right the filter (when there is a tree; `hiddenCount` is what it hides) and "Create goal". */
   private renderHeader(root: HTMLElement, canCreate: boolean, hiddenCount?: number): void {
     const header = root.createDiv({ cls: 'goal-tree-view__header' })
-    header.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Tree') })
+    const heading = header.createDiv({ cls: 'taskchute-screen-heading' })
+    createScreenMenuButton(heading, this.plugin, 'tree')
+    heading.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Tree') })
     if (!canCreate) return
     const actions = header.createDiv({ cls: 'goal-tree-view__actions' })
     if (hiddenCount !== undefined) {

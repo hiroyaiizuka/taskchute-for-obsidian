@@ -2,9 +2,9 @@ import type { GoalDropPosition } from '../GoalTreeMove'
 
 /**
  * Dragging a goal, project or task row in the goal tree (LEV-426). As
- * everywhere in the plugin (the day's list, recipes), a row moves by the grip
- * at its left, with a mouse and with a finger alike: the rest of the row keeps
- * its click, and a swipe on it still scrolls.
+ * everywhere in the plugin, a row has a grip at its left. A finger drags only
+ * by the grip, so a swipe on the row still scrolls; a mouse or a pen drags by
+ * the grip or by the row itself (a click that does not move stays a click).
  *
  * Pointer Events, not the HTML5 drag-and-drop API: iPadOS and iOS never fire
  * `dragstart` for in-page content (see RecipeReorderPointerDrag). The row under
@@ -71,8 +71,8 @@ export class GoalTreePointerDrag {
   }
 
   /**
-   * A row, by its tree id: a drop target, dragged by its `grip` (by the whole
-   * row when no grip is given).
+   * A row, by its tree id: a drop target, dragged by the row itself with a
+   * mouse, and by its `grip` alone with a finger.
    */
   attach(row: HTMLElement, path: string, grip?: HTMLElement): void {
     this.paths.set(row, path)
@@ -80,8 +80,8 @@ export class GoalTreePointerDrag {
       if (!event.isPrimary || event.button !== 0 || this.session) return
       const node = event.target as Node | null
       const target = node?.instanceOf(Element) ? node : null
-      if (grip) {
-        if (!target || !grip.contains(target)) return
+      if (event.pointerType === 'touch') {
+        if (!grip || !target || !grip.contains(target)) return
       } else if (target?.closest('button, input, select, textarea')) {
         // The row's own buttons (open, +, edit) keep their click.
         return

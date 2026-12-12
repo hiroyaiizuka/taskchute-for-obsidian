@@ -218,11 +218,12 @@ export default class RecipeManagerModal extends Modal {
       text: preview || t('recipes.manager.emptyPreview', 'No recipe content'),
     })
     const actions = card.createDiv( { cls: 'recipe-card-actions' })
+    const editLabel = t('recipes.manager.editButton', 'Edit')
     const editButton = actions.createEl('button', {
-      cls: 'form-button cancel recipe-card-edit-button',
-      text: t('recipes.manager.editButton', 'Edit'),
-      attr: { type: 'button' },
+      cls: 'clickable-icon recipe-card-edit-button',
+      attr: { type: 'button', title: editLabel, 'aria-label': editLabel },
     })
+    setIcon(editButton, 'pencil')
     editButton.addEventListener('click', () => {
       this.editing = recipe
       this.mode = 'edit'
@@ -230,7 +231,7 @@ export default class RecipeManagerModal extends Modal {
       this.render()
     })
     const deleteButton = actions.createEl('button', {
-      cls: 'recipe-card-delete-button',
+      cls: 'clickable-icon recipe-card-delete-button',
       attr: {
         type: 'button',
         title: t('recipes.manager.deleteRecipe', 'Delete recipe'),

@@ -2077,6 +2077,11 @@ body.is-phone {
   padding-right: var(--tc-modal-close-reserve);
 }
 
+/* A phone centres the title: keep it centred, clear of the close button on both sides. */
+.is-phone .taskchute-modal:not(.taskchute-modal--no-close) .modal-title {
+  padding-inline: var(--tc-modal-close-reserve);
+}
+
 /* Every dialog ends in core's `.modal-button-container`, which is what gives
    the row its shape: right-aligned on the desktop, a full-width stack on a
    phone. The one thing core gets wrong here is the gutter -- on a phone it
@@ -4065,6 +4070,11 @@ body.is-phone .taskchute-modal .modal-button-container {
   line-height: 1;
 }
 
+.settings-task-button svg {
+  width: 16px;
+  height: 16px;
+}
+
 .settings-task-button:hover {
   opacity: 1;
   background: var(--background-modifier-border);
@@ -5108,7 +5118,10 @@ body.is-phone .taskchute-modal .modal-button-container {
 }
 
 .routine-table__action-button {
-  padding: 4px 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 6px;
   white-space: nowrap;
   border-radius: var(--tc-radius-md);
   border: 1px solid var(--background-modifier-border);
@@ -5213,6 +5226,14 @@ body.is-phone .taskchute-modal .modal-button-container {
   margin-bottom: 20px;
 }
 
+/* The ☰ beside a screen's heading (goals, tree, projects). */
+.taskchute-screen-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
 .project-board-modal__header h2,
 .project-board-view__header h2,
 .goal-tree-view__title,
@@ -5268,31 +5289,6 @@ body.is-phone .taskchute-modal .modal-button-container {
 .project-board-column__title {
   font-size: 15px;
   font-weight: 600;
-}
-
-.project-board-column__actions {
-  display: flex;
-  gap: 6px;
-}
-
-.project-board-button {
-  border: 1px solid var(--background-modifier-border);
-  background: var(--background-primary);
-  color: var(--text-muted);
-  border-radius: var(--tc-radius-md);
-  width: 28px;
-  height: 28px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 16px;
-  padding: 0;
-  cursor: pointer;
-}
-
-.project-board-button:hover {
-  color: var(--text-normal);
-  background: var(--background-modifier-hover);
 }
 
 .project-board-column__cards {
@@ -5855,6 +5851,8 @@ body.is-phone .taskchute-modal .modal-button-container {
 .recipe-card-title {
   font-weight: 600;
   color: var(--text-normal);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .recipe-run-title {
@@ -6147,14 +6145,15 @@ body.is-phone .taskchute-modal .modal-button-container {
   overflow-y: auto;
 }
 
-.recipe-modal-content > .modal-header {
+/* Desktop only: on a phone core pads and centres the header itself. */
+body:not(.is-phone) .recipe-modal-content > .modal-header {
   padding: 0 0 12px;
   margin-bottom: 16px;
 }
 
 /* The manager is the browse-style half of this pair and keeps its close glyph,
    so only it reserves the corner; the select dialog ends in a button row. */
-.recipe-modal-content:not(.taskchute-modal--no-close) > .modal-header {
+body:not(.is-phone) .recipe-modal-content:not(.taskchute-modal--no-close) > .modal-header {
   padding-right: var(--tc-modal-close-reserve);
 }
 
@@ -6266,7 +6265,7 @@ body.is-phone .taskchute-modal .modal-button-container {
   color: var(--text-normal);
   padding: 10px 12px;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   text-align: left;
@@ -6287,10 +6286,6 @@ body.is-phone .taskchute-modal .modal-button-container {
   text-align: left;
 }
 
-.recipe-card + .recipe-card {
-  margin-top: 8px;
-}
-
 .recipe-select-item + .recipe-select-item {
   margin-top: 2px;
 }
@@ -6305,40 +6300,27 @@ body.is-phone .taskchute-modal .modal-button-container {
 }
 
 .recipe-card-main {
+  flex: 1 1 auto;
   min-width: 0;
 }
 
+/* Pencil and bin, beside the name's first line. */
 .recipe-card-actions {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
   flex: 0 0 auto;
 }
 
 .recipe-card-title-row {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
   max-width: 100%;
 }
 
-.recipe-card-delete-button {
-  width: 34px;
-  height: 34px;
-  padding: 0;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--tc-radius-md);
-  background: var(--background-secondary);
-  color: var(--text-muted);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
 .recipe-card-delete-button:hover {
   color: var(--text-error);
-  border-color: var(--text-error);
 }
 
 .recipe-delete-confirm-overlay {
@@ -10237,6 +10219,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
+  container: goal-tree / inline-size;
 }
 
 .goal-tree-view__header {
@@ -10347,7 +10330,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   align-items: flex-start;
   gap: 2px;
   margin-left: calc(var(--goals-view-depth, 0) * 16px);
-  padding: 8px 10px 8px 4px;
+  padding: 7px 10px 7px 4px;
   border: 1px solid transparent;
   border-radius: 8px;
   cursor: pointer;
@@ -10366,14 +10349,17 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 /* The toggle, the grip and the delete icon sit on the name's first line,
-   centred on it, however many lines the name and its due date take. */
+   centred on it, however many lines the name and its due date take. Each is
+   the line's height (in the name's font size) and 3px more above and below,
+   which the name's column takes too, so a finger still has room. */
 .goals-view__item > .goals-view__toggle.clickable-icon,
 .goals-view__item > .goals-view__toggle-space,
 .goals-view__item > .goals-view__grip,
 .goals-view__item > .goals-view__item-delete.clickable-icon {
   display: inline-flex;
   align-items: center;
-  height: 1.4em;
+  font-size: inherit;
+  height: calc(1.4em + 6px);
   padding-top: 0;
   padding-bottom: 0;
 }
@@ -10415,6 +10401,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  padding-block: 3px;
 }
 
 .goals-view__item-name {
@@ -10459,13 +10446,27 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 .goals-view__detail-top {
-  display: flex;
+  /* Only "‹ List" lives here, and only on a narrow screen (below). */
+  display: none;
   align-items: center;
   gap: 8px;
 }
 
-.goals-view__top-space {
+/* The name, and "⋯" right beside it. */
+.goals-view__head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.goals-view__head > input.goals-view__name {
   flex: 1 1 auto;
+  min-width: 0;
+}
+
+.goals-view__more {
+  flex: 0 0 auto;
+  color: var(--text-muted);
 }
 
 .goals-view__back {
@@ -10516,21 +10517,24 @@ textarea.goals-view__text {
   resize: vertical;
 }
 
-.goals-view__brainstorm {
+.goals-view__brainstorm,
+.goals-view__to-tree {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
 
-/* "Brainstorm with AI" is the accent's outline; the way to the tree a link. */
-button.goals-view__brainstorm {
+/* "Brainstorm with AI" and "Show the tree": buttons in the accent's outline. */
+button.goals-view__brainstorm,
+button.goals-view__to-tree {
   border: 1px solid var(--interactive-accent);
   background: transparent;
   box-shadow: none;
   color: var(--text-accent);
 }
 
-button.goals-view__brainstorm:hover {
+button.goals-view__brainstorm:hover,
+button.goals-view__to-tree:hover {
   background: var(--background-modifier-hover);
 }
 
@@ -10538,14 +10542,6 @@ button.goals-view__brainstorm:hover {
   display: inline-flex;
 }
 
-.goals-view__to-tree {
-  color: var(--text-accent);
-  text-decoration: none;
-}
-
-.goals-view__to-tree:hover {
-  text-decoration: underline;
-}
 
 .goals-view__below {
   color: var(--text-faint);
@@ -10570,10 +10566,70 @@ button.goals-view__brainstorm:hover {
     display: none;
   }
 
+  .goals-view__detail-top {
+    display: flex;
+  }
+
   .goals-view__back {
     display: inline-flex;
     align-items: center;
     gap: 2px;
+  }
+}
+
+/* A narrow tree (a phone): the name takes the first line to the right edge;
+   the date or state and the row's buttons go on a second line, the buttons
+   against the right edge on every row. */
+@container goal-tree (max-width: 560px) {
+  .goal-tree {
+    --taskchute-tree-gap: 12px;
+    --taskchute-tree-pad: 0px;
+    --goal-tree-line: 26px;
+  }
+
+  .goal-tree__row {
+    align-items: flex-start;
+    gap: 0 4px;
+    padding-right: 0;
+  }
+
+  .goal-tree .goal-tree__row > .taskchute-tree__toggle,
+  .goal-tree__row > .taskchute-tree__spacer,
+  .goal-tree .goal-tree__row > .goal-tree__grip {
+    height: var(--goal-tree-line);
+  }
+
+  .goal-tree__row > .goal-tree__name,
+  .goal-tree__row > .goal-tree__title {
+    flex: 1 0 calc(100% - 60px);
+    width: 0;
+    padding-block: calc((var(--goal-tree-line) - 1.4em) / 2);
+    line-height: 1.4;
+  }
+
+  .goal-tree__row > :is(.goal-tree__due, .goal-tree__status, .goal-tree__count, .goal-tree__inherited) {
+    align-self: center;
+  }
+
+  .goal-tree .goal-tree__row > .goal-tree__due {
+    min-width: 0;
+    text-align: left;
+  }
+
+  .goal-tree .goal-tree__row > .goal-tree__due:empty {
+    display: none;
+  }
+
+  .goal-tree__row > :is(.goal-tree__name, .goal-tree__title) + :not(.goal-tree__actions) {
+    margin-left: 36px;
+  }
+
+  .goal-tree__actions {
+    margin-left: auto;
+  }
+
+  .taskchute-tree__children > .taskchute-tree__item > .goal-tree__row::before {
+    height: calc(4px + var(--goal-tree-line) / 2 + 1px);
   }
 }
 
@@ -10757,9 +10813,13 @@ button.goals-view__brainstorm:hover {
 }
 
 /* The toggle sits right after the line; the name follows the toggle closely. */
+/* They keep to the name's first line when the name runs onto more. */
 .goal-tree__row > .taskchute-tree__toggle,
 .goal-tree__row > .taskchute-tree__spacer {
   margin-right: -4px;
+  align-self: flex-start;
+  height: calc(var(--line-height-normal, 1.5) * 1em);
+  font-size: inherit;
 }
 
 /* Drag and drop (LEV-426): a row moves by the grip at its left, with a mouse
@@ -10805,6 +10865,14 @@ button.goals-view__brainstorm:hover {
 .goal-tree__grip svg {
   width: 14px;
   height: 14px;
+}
+
+/* In the tree the grip and the toggle keep to the name's first line when the
+   name runs onto more (the row centres everything else on its own line). */
+.goal-tree__row > .goal-tree__grip {
+  align-self: flex-start;
+  height: calc(var(--line-height-normal, 1.5) * 1em);
+  font-size: inherit;
 }
 
 /* Where it lands: one line for "before" / "after" (from the depth it will sit
@@ -10948,21 +11016,28 @@ button.goals-view__brainstorm:hover {
 }
 
 .goal-tree__name {
-  flex: 1 1 12em;
-  min-width: 0;
+  /* Takes what the row leaves, and wraps inside it: the date and the buttons
+     stay on the name's line, at the right, however narrow the view. */
+  flex: 1 1 0;
+  min-width: 4em;
   color: var(--text-normal);
   text-decoration: none;
   overflow-wrap: anywhere;
 }
 
+/* On a phone the date column takes only what its date needs. */
+.is-phone .goal-tree__due {
+  min-width: 0;
+}
+
 /* A task's name with its "☀ Today" mark right after it. */
 .goal-tree__title {
   display: flex;
-  flex: 1 1 12em;
+  flex: 1 1 0;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
-  min-width: 0;
+  min-width: 4em;
 }
 
 .goal-tree__title > .goal-tree__name {
@@ -11030,6 +11105,7 @@ button.goals-view__brainstorm:hover {
 
 .goal-tree__due {
   min-width: 8em;
+  flex: 0 1 auto;
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
   font-weight: 400;

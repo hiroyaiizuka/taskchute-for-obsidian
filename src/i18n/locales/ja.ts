@@ -248,6 +248,7 @@ export const ja = {
       terminalPluginMissing: `${TERMINAL_NAME} プラグインが見つかりません。インストールしてください。`,
     },
     navigation: {
+      today: "今日の一覧",
       goals: "ゴール",
       tree: "ツリー",
       routine: "ルーチン",
@@ -853,8 +854,8 @@ export const ja = {
   projectBoard: {
     basesUnavailable: "Bases コアプラグインを有効にすると、プロジェクトをカンバンで開けます。いまは TaskChute のボードを表示します。",
     heading: "プロジェクト",
+    create: "プロジェクトを作成",
     actions: {
-      addProject: "新規プロジェクトを追加",
       drag: "ドラッグで移動",
     },
     newProject: "＋ 新規プロジェクト",
@@ -1184,9 +1185,8 @@ export const ja = {
       due: "期限",
       brainstorm: "AI と壁打ち",
       openNote: "ノートを開く",
-      delete: "ゴールを削除",
       deleteNamed: "「{name}」を削除",
-      toTree: "ツリーでプロジェクト・タスクに分解する",
+      toTree: "ツリーを表示する",
       count: "{count} 件",
       back: "一覧",
       noParent: "なし（最上位）",

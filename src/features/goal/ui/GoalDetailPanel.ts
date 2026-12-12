@@ -1,4 +1,4 @@
-import { setIcon, type App } from 'obsidian'
+import { Menu, setIcon, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createLinkRow, type LinkCandidate } from '@/ui/task/AiTaskLinkRows'
 import type { GoalNote } from '../GoalRepository'
@@ -54,22 +54,10 @@ export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, ha
   setIcon(back.createSpan({ cls: 'goals-view__button-icon' }), 'chevron-left')
   back.createSpan({ text: t('goals.screen.back', 'List') })
   back.addEventListener('click', () => handlers.back())
-  top.createDiv({ cls: 'goals-view__top-space' })
-  const open = top.createEl('button', {
-    cls: 'clickable-icon goals-view__open-note',
-    attr: { type: 'button', 'aria-label': t('goals.screen.openNote', 'Open the note'), title: t('goals.screen.openNote', 'Open the note') },
-  })
-  setIcon(open, 'file-text')
-  open.addEventListener('click', () => handlers.openNote())
-  const deleteLabel = t('goals.screen.delete', 'Delete the goal')
-  const remove = top.createEl('button', {
-    cls: 'clickable-icon goals-view__delete',
-    attr: { type: 'button', 'aria-label': deleteLabel, title: deleteLabel },
-  })
-  setIcon(remove, 'trash-2')
-  remove.addEventListener('click', () => handlers.remove())
-
-  const name = root.createEl('input', {
+  // The name, and "⋯" beside it with what is done to the goal as a whole:
+  // open its note, delete it (as the tree's "⋯").
+  const head = root.createDiv({ cls: 'goals-view__head' })
+  const name = head.createEl('input', {
     cls: 'goals-view__name',
     attr: { type: 'text', 'aria-label': t('goals.screen.name', 'Name'), spellcheck: 'false' },
   })
@@ -80,6 +68,31 @@ export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, ha
       event.preventDefault()
       name.blur()
     }
+  })
+
+  const moreLabel = t('goals.tree.moreButton', 'More for "{name}"', { name: goal.name })
+  const more = head.createEl('button', {
+    cls: 'clickable-icon goals-view__more',
+    attr: { type: 'button', 'aria-label': moreLabel, 'aria-haspopup': 'menu' },
+  })
+  setIcon(more, 'more-horizontal')
+  more.addEventListener('click', () => {
+    const menu = new Menu()
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.screen.openNote', 'Open the note'))
+        .setIcon('file-text')
+        .onClick(() => handlers.openNote()),
+    )
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.tree.delete', 'Delete'))
+        .setIcon('trash-2')
+        .setWarning(true)
+        .onClick(() => handlers.remove()),
+    )
+    const rect = more.getBoundingClientRect()
+    menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, more.doc)
   })
 
   renderParentField(root, input, handlers)
@@ -98,12 +111,10 @@ export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, ha
   setIcon(brainstorm.createSpan({ cls: 'goals-view__button-icon' }), 'bot')
   brainstorm.createSpan({ text: t('goals.screen.brainstorm', 'Brainstorm with AI') })
   brainstorm.addEventListener('click', () => handlers.brainstorm())
-  const toTree = actions.createEl('a', { cls: 'goals-view__to-tree', attr: { href: '#', role: 'button' } })
-  toTree.setText(`${t('goals.screen.toTree', 'Break it down into projects and tasks in the tree')} →`)
-  toTree.addEventListener('click', (event) => {
-    event.preventDefault()
-    handlers.openInTree()
-  })
+  const toTree = actions.createEl('button', { cls: 'goals-view__to-tree', attr: { type: 'button' } })
+  setIcon(toTree.createSpan({ cls: 'goals-view__button-icon' }), 'list-tree')
+  toTree.createSpan({ text: t('goals.screen.toTree', 'Show the tree') })
+  toTree.addEventListener('click', () => handlers.openInTree())
 
   root.createDiv({
     cls: 'goals-view__below',
