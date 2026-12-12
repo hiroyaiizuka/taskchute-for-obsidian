@@ -5387,6 +5387,7 @@ body.is-phone .taskchute-modal .modal-button-container {
 }
 
 .project-board-card:hover .project-board-card__grip,
+.project-board-card__grip:focus-visible,
 .is-mobile .project-board-card__grip {
   opacity: 0.6;
 }
@@ -10757,6 +10758,22 @@ button.goals-view__brainstorm:hover {
 .goals-view__item:hover .goal-tree__grip,
 .goal-tree__grip:focus-visible,
 .is-mobile .goal-tree__grip {
+  opacity: 0.6;
+}
+
+/* Every grip (the day's list, the tree, the goal screen, the project board,
+   recipes) shows on hover with a mouse, and always where there is no hover:
+   Obsidian's mobile app (phones and tablets, `.is-mobile`) or a touch-only
+   screen (`hover: none`). */
+@media (hover: none) {
+  .task-item .drag-handle:not(.disabled),
+  .goal-tree__grip,
+  .project-board-card__grip {
+    opacity: 0.6;
+  }
+}
+
+.is-mobile .task-item .drag-handle:not(.disabled) {
   opacity: 0.6;
 }
 
