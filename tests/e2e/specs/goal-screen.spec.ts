@@ -352,8 +352,14 @@ test("the menu icon beside each screen's heading goes to the other screens and b
   await openGoalScreen(page)
   const go = async (from: string, to: string) => {
     await page.locator(`${from} .taskchute-screen-menu`).click()
-    await page.locator(".menu .menu-item", { hasText: to }).click()
+    // The same side panel as the day's list's ☰, the screen it opened from marked.
+    await page.locator(".taskchute-screen-menu__panel .navigation-nav-item", { hasText: to }).click()
+    await expect(page.locator(".taskchute-screen-menu__panel")).toHaveCount(0)
   }
+  await page.locator(".goals-view .taskchute-screen-menu").click()
+  await expect(page.locator(".taskchute-screen-menu__panel .navigation-nav-item.active")).toHaveText(/Goals/)
+  await page.locator(".navigation-overlay").last().click({ position: { x: 600, y: 300 } })
+  await expect(page.locator(".taskchute-screen-menu__panel")).toHaveCount(0)
   await go(".goals-view", "Projects")
   await expect(page.locator(".project-board-view__header h2")).toBeVisible()
   // Creating is beside the heading; the columns keep only their own "＋ new project".

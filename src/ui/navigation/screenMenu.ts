@@ -1,4 +1,4 @@
-import { Menu, setIcon } from 'obsidian'
+import { setIcon } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
@@ -14,9 +14,11 @@ interface TaskChuteNavigation {
 }
 
 /**
- * The ☰ beside a screen's heading (goals, tree, projects): the same places as
- * the today list's ☰, plus the today list itself, so every screen reaches
- * every other in one step. `current` is ticked.
+ * The ☰ beside a screen's heading (goals, tree, projects): the same side panel
+ * as the today list's ☰ (NavigationController), with the today list itself at
+ * the top, so every screen reaches every other in one step. `current` is
+ * marked as the active item. The panel and its dimmed overlay live in the
+ * screen's own content, as the today list's do.
  */
 export function createScreenMenuButton(
   parent: HTMLElement,
@@ -26,25 +28,46 @@ export function createScreenMenuButton(
   const label = t('taskChuteView.header.openNavigation', 'Open navigation')
   const button = parent.createEl('button', {
     cls: 'clickable-icon taskchute-screen-menu',
-    attr: { type: 'button', 'aria-label': label, title: label, 'aria-haspopup': 'menu' },
+    attr: { type: 'button', 'aria-label': label, title: label, 'aria-expanded': 'false' },
   })
   setIcon(button, 'menu')
-  button.addEventListener('click', (event) => {
-    event.preventDefault()
-    const menu = new Menu()
-    menu.addItem((item) =>
-      item
-        .setTitle(`${VIEW_EMOJI.today} ${t('taskChuteView.navigation.today', 'Today')}`)
-        .onClick(() => void revealView(plugin.app.workspace, VIEW_TYPE_TASKCHUTE)),
-    )
-    for (const place of navigationItems(plugin.settings, (key, fallback) => t(`taskChuteView.${key}`, fallback))) {
-      menu.addItem((item) => {
-        item.setTitle(`${place.icon} ${place.label}`).onClick(() => void openPlace(plugin, place.key))
-        if (place.key === current) item.setChecked(true)
+  let overlay: HTMLElement | null = null
+  let panel: HTMLElement | null = null
+  const close = () => {
+    overlay?.remove()
+    panel?.remove()
+    overlay = null
+    panel = null
+    button.setAttribute('aria-expanded', 'false')
+  }
+  const open = () => {
+    const host = button.closest<HTMLElement>('.view-content') ?? parent
+    overlay = host.createDiv({ cls: 'navigation-overlay' })
+    overlay.addEventListener('click', close)
+    panel = host.createDiv({ cls: 'navigation-panel taskchute-screen-menu__panel' })
+    const nav = panel.createEl('nav', { cls: 'navigation-nav' })
+    const addItem = (icon: string, text: string, active: boolean, go: () => Promise<unknown>) => {
+      const item = nav.createDiv({ cls: 'navigation-nav-item' })
+      if (active) item.addClass('active')
+      item.createSpan({ cls: 'navigation-nav-icon', text: icon })
+      item.createSpan({ cls: 'navigation-nav-label', text })
+      item.addEventListener('click', () => {
+        close()
+        if (!active) void go()
       })
     }
-    const rect = button.getBoundingClientRect()
-    menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 })
+    addItem(VIEW_EMOJI.today, t('taskChuteView.navigation.today', 'Today'), false, () =>
+      revealView(plugin.app.workspace, VIEW_TYPE_TASKCHUTE),
+    )
+    for (const place of navigationItems(plugin.settings, (key, fallback) => t(`taskChuteView.${key}`, fallback))) {
+      addItem(place.icon, place.label, place.key === current, () => openPlace(plugin, place.key))
+    }
+    button.setAttribute('aria-expanded', 'true')
+  }
+  button.addEventListener('click', (event) => {
+    event.preventDefault()
+    if (panel) close()
+    else open()
   })
   return button
 }
