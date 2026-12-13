@@ -224,6 +224,21 @@ function platformArgs(): string[] {
 }
 
 /**
+ * Linux only: a UTF-8 character locale for Obsidian. Each test's directories
+ * are named after its title, so a title with "⋯" or "🎯" puts non-ASCII
+ * characters in the config dir's path. Under the C/POSIX locale (a bare
+ * container or CI shell with LANG unset) Chromium cannot turn that path into
+ * a native one, IndexedDB fails to open, and Obsidian logs errors that fail
+ * the test. macOS and Windows paths do not depend on the locale.
+ */
+function localeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (process.platform !== "linux") return {}
+  const ctype = env.LC_ALL || env.LC_CTYPE || env.LANG || ""
+  if (/utf-?8/i.test(ctype)) return {}
+  return { LC_ALL: undefined, LC_CTYPE: "C.UTF-8" }
+}
+
+/**
  * Now and then the window this attached to closes while it loads (Playwright:
  * "Target page, context or browser has been closed"), before any test code
  * runs. Obsidian seems to replace its first window at startup. That is not
@@ -257,6 +272,7 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
       stdio: "ignore",
       env: {
         ...process.env,
+        ...localeEnv(process.env),
         LD_LIBRARY_PATH: options.ldLibraryPath,
         ...(options.home ? { HOME: options.home, USERPROFILE: options.home } : {}),
         ...(options.processPath !== undefined ? { PATH: options.processPath } : {}),
