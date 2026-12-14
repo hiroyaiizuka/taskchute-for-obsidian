@@ -348,7 +348,7 @@ export class BinaryLocator {
       argvPrefix: Object.freeze(argvPrefix),
       envPatch: Object.freeze({}),
       source,
-      packageManager: this.classifyPackageManager(executable, argvPrefix),
+      packageManager: this.classifyPackageManager(host, executable, argvPrefix),
       resolvedAt: Date.now(),
       pathFingerprint,
       requiredFiles: Object.freeze(requiredFiles),
@@ -417,6 +417,7 @@ export class BinaryLocator {
   }
 
   private classifyPackageManager(
+    host: AiTaskHost,
     executable: string,
     argvPrefix: readonly string[],
   ): AiCliPackageManager {
@@ -431,11 +432,11 @@ export class BinaryLocator {
     if (joined.includes('/pnpm/') || joined.includes('\\pnpm\\')) return 'pnpm'
     if (joined.includes('node_modules') || /[\\/]npm[\\/]/u.test(joined)) return 'npm'
     if (/^\/(?:usr|opt)\/bin\//u.test(executable)) return 'native'
+    const nativeDirs = ['.local/bin', ...(getAiAgent(host).homeBinDirs ?? [])]
     if (
-      executable.includes('/.local/bin/') ||
-      executable.includes('\\.local\\bin\\') ||
-      executable.includes('/.gemini/bin/') ||
-      executable.includes('\\.gemini\\bin\\')
+      nativeDirs.some(
+        (dir) => executable.includes(`/${dir}/`) || executable.includes(`\\${dir.replace(/\//gu, '\\')}\\`),
+      )
     ) {
       return 'native'
     }
@@ -506,7 +507,7 @@ export class BinaryLocator {
     const home = this.gateway.getBaseEnv()['HOME']?.trim()
     const extraDirs =
       home !== undefined && home.length > 0
-        ? agent.posixCandidateDirs?.(home) ?? []
+        ? (agent.homeBinDirs ?? []).map((dir) => `${home}/${dir}`)
         : []
     const dirs =
       home !== undefined && home.length > 0

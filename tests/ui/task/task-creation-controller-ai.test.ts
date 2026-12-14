@@ -857,7 +857,7 @@ describe('AI mode UI', () => {
     expect(agentCard(modal, 'cursor').textContent).toContain('Cursor')
   })
 
-  test('agent cards render official SVG brand icons for all four agents', () => {
+  test('agent cards render registered brand icons for all four agents', () => {
     const { host } = createHost()
     const modal = openModal(host)
     typeButton(modal, 'ai').click()
@@ -865,7 +865,7 @@ describe('AI mode UI', () => {
     for (const agentId of ['claude', 'codex', 'cursor', 'antigravity'] as const) {
       const iconContainer = agentCard(modal, agentId).querySelector('.ai-task-agent-icon')
       expect(iconContainer?.textContent).toBe('')
-      expect(iconContainer?.querySelector(`svg[data-ai-icon="${agentId}"]`)).not.toBeNull()
+      expect(iconContainer?.querySelector(`[data-ai-icon="${agentId}"][data-icon="taskchute-agent-${agentId}"]`)).not.toBeNull()
     }
   })
 

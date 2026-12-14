@@ -16,6 +16,9 @@ import {
 // Always uses an isolated home directory and minimal PATH so the real user
 // HOME / vault are never touched and CLI auto-detection is deterministic.
 test.use({ isolatedHome: true, language: "ja", processPath: "/usr/bin:/bin" })
+// The fake CLIs are extensionless POSIX launchers on a POSIX PATH; on Windows
+// detection looks for agy.exe, so this scenario cannot run there.
+test.skip(process.platform === "win32", "POSIX-only fake CLIs")
 
 /**
  * Stand-in for `agy`: records argv one per line, emits v1.5.28-shaped
@@ -165,7 +168,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   for (const host of ["claude", "codex", "cursor", "antigravity"]) {
     const row = agentsList.locator(`.taskchute-ai-agent-row[data-ai-host="${host}"]`)
     await expect(row).toBeVisible()
-    await expect(row.locator(`.taskchute-ai-agent-row__icon svg[data-ai-icon="${host}"]`)).toBeVisible()
+    await expect(row.locator(`.taskchute-ai-agent-row__icon [data-ai-icon="${host}"] svg`)).toBeVisible()
   }
   await expect(
     agentsList.locator('.taskchute-ai-agent-row[data-ai-host="claude"] .taskchute-ai-agent-row__badge'),
@@ -204,39 +207,33 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   ).toContainText("検出済み", { timeout: 10_000 })
 
   // Test default-AI auto-fallback when disabling the current default (claude -> codex).
-  const claudeSwitch = agentsList.locator('button[data-ai-host-toggle="claude"]')
-  const codexSwitch = agentsList.locator('button[data-ai-host-toggle="codex"]')
-  const cursorSwitch = agentsList.locator('button[data-ai-host-toggle="cursor"]')
-  const agySwitch = agentsList.locator('button[data-ai-host-toggle="antigravity"]')
+  const claudeSwitch = agentsList.locator('[data-ai-host-toggle="claude"]')
+  const codexSwitch = agentsList.locator('[data-ai-host-toggle="codex"]')
+  const cursorSwitch = agentsList.locator('[data-ai-host-toggle="cursor"]')
+  const agySwitch = agentsList.locator('[data-ai-host-toggle="antigravity"]')
   const defaultSelect = settingsPage
     .locator(".setting-item", { hasText: "既定の AI" })
     .locator("select:not(.is-measuring)")
 
   await expect(defaultSelect).toHaveValue("claude")
   await claudeSwitch.click()
-  await expect(claudeSwitch).toHaveAttribute("aria-checked", "false")
+  await expect(claudeSwitch).not.toHaveClass(/\bis-enabled\b/)
   await expect(defaultSelect).toHaveValue("codex")
 
   // Test minimum-1-enabled guard: turn off codex and cursor so only antigravity stays on.
   await codexSwitch.click()
-  await expect(codexSwitch).toHaveAttribute("aria-checked", "false")
+  await expect(codexSwitch).not.toHaveClass(/\bis-enabled\b/)
   await cursorSwitch.click()
-  await expect(cursorSwitch).toHaveAttribute("aria-checked", "false")
-  await expect(agySwitch).toHaveAttribute("aria-disabled", "true")
-
-  // Playwright treats aria-disabled="true" as non-enabled; force-click simulates
-  // a user clicking the guarded last switch to confirm the inline warning fires.
+  await expect(cursorSwitch).not.toHaveClass(/\bis-enabled\b/)
+  // The last enabled agent's Obsidian toggle is disabled: clicking it changes nothing.
   await agySwitch.click({ force: true })
-  await expect(agySwitch).toHaveAttribute("aria-checked", "true")
-  await expect(agentsList.locator(".taskchute-ai-agents__warning")).toContainText(
-    "使う AI は最低 1 つオンのままにします",
-  )
+  await expect(agySwitch).toHaveClass(/\bis-enabled\b/)
 
   // Turn Claude Code and Codex back on (leaving Cursor off) and keep Default AI = Antigravity.
   await claudeSwitch.click()
-  await expect(claudeSwitch).toHaveAttribute("aria-checked", "true")
+  await expect(claudeSwitch).toHaveClass(/\bis-enabled\b/)
   await codexSwitch.click()
-  await expect(codexSwitch).toHaveAttribute("aria-checked", "true")
+  await expect(codexSwitch).toHaveClass(/\bis-enabled\b/)
   await expect(defaultSelect).toHaveValue("antigravity")
 
   // Ensure Antigravity's drawer is open with clean empty input (auto-detect placeholder)
@@ -271,7 +268,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   await expect(modal.locator('.ai-task-agent-card[data-ai-host="cursor"]')).toHaveCount(0)
   for (const host of ["claude", "codex", "antigravity"]) {
     await expect(
-      modal.locator(`.ai-task-agent-card[data-ai-host="${host}"] .ai-task-agent-icon svg[data-ai-icon="${host}"]`),
+      modal.locator(`.ai-task-agent-card[data-ai-host="${host}"] .ai-task-agent-icon [data-ai-icon="${host}"] svg`),
     ).toBeVisible()
   }
   // Default AI (antigravity) is selected automatically.

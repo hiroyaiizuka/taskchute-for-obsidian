@@ -1,5 +1,6 @@
-import { TFile } from 'obsidian'
+import { TFile, addIcon } from 'obsidian'
 import { antigravityAgent, parseAntigravityModels } from '@/features/ai-task/agents/antigravity'
+import { listAiAgents } from '@/features/ai-task/agents'
 import {
   buildReasoningArgs,
   getAvailableReasoningModes,
@@ -20,11 +21,11 @@ import {
   type BinaryLocatorGateway,
 } from '@/features/ai-task/services/BinaryLocator'
 import type { ExecCaptureResult } from '@/features/ai-task/services/NodeProcessGateway'
+import { EVENT_TEXT_LIMIT } from '@/features/ai-task/services/streams/StreamJsonParser'
 import {
-  EVENT_TEXT_LIMIT,
   createAntigravityStreamParser,
   parseAntigravityLine,
-} from '@/features/ai-task/services/streams/StreamJsonParser'
+} from '@/features/ai-task/services/streams/antigravityStream'
 import { buildTerminalArgs } from '@/features/ai-task/services/TerminalArguments'
 import { programNameFromArgs } from '@/features/ai-task/services/terminal-title/foregroundSnapshot'
 import {
@@ -32,7 +33,7 @@ import {
   parseAntigravityWorkspaceUri,
 } from '@/features/ai-task/sessions/antigravitySessions'
 import type { SessionFileSystem } from '@/features/ai-task/sessions/AgentSessionTypes'
-import { renderAiAgentIcon } from '@/features/ai-task/ui/agentIcons'
+import { aiAgentIconId, renderAiAgentIcon, toObsidianIconContent } from '@/features/ai-task/ui/agentIcons'
 
 const ok = (stdout = ''): ExecCaptureResult => ({ code: 0, stdout, stderr: '', timedOut: false })
 const miss: ExecCaptureResult = { code: 1, stdout: '', stderr: '', timedOut: false }
@@ -247,6 +248,8 @@ describe('Antigravity CLI (agy) agent', () => {
       const spec = await locator.resolve('antigravity')
       expect(execCapture).toHaveBeenCalledWith('where.exe', ['agy'], WHICH_TIMEOUT_MS)
       expect(spec.executable).toBe(winBin)
+      // homeBinDirs marks ~/.gemini/bin as Antigravity's own installer folder.
+      expect(spec.packageManager).toBe('native')
     })
   })
 
@@ -742,6 +745,7 @@ describe('Antigravity CLI (agy) agent', () => {
         return map
       })
 
+      let walSize = 0
       const fs: SessionFileSystem = {
         homeDirectory: () => '/Users/tester',
         listEntries: async (dir) =>
@@ -754,6 +758,9 @@ describe('Antigravity CLI (agy) agent', () => {
         stat: async (p) => {
           if (p.endsWith('conversation_summaries.db')) {
             return { size: 4096, mtimeMs: 1700000000123, isDirectory: false }
+          }
+          if (p.endsWith('conversation_summaries.db-wal')) {
+            return { size: walSize, mtimeMs: 1700000000123 + walSize, isDirectory: false }
           }
           if (p.includes(SESSION_ID) && p.endsWith('transcript.jsonl')) {
             return { size: compactTranscript.length, mtimeMs: 1700000000000, isDirectory: false }
@@ -786,6 +793,11 @@ describe('Antigravity CLI (agy) agent', () => {
       expect(secondSummary?.title).toBe('Second session')
       // All 4 columns were read once total across both sessions thanks to DB caching.
       expect(readSqliteTable).toHaveBeenCalledTimes(4)
+
+      // A commit that only grows the -wal file (WAL mode) makes the tables read again.
+      walSize = 512
+      await antigravitySessions.summarize(fs, files[0])
+      expect(readSqliteTable).toHaveBeenCalledTimes(8)
 
       const searched = await antigravitySessions.conversationText?.(fs, files[0])
       expect(searched).toContain('<div class="hero">Fix alignment</div>')
@@ -866,31 +878,42 @@ describe('Antigravity CLI (agy) agent', () => {
     })
   })
 
-  describe('official SVG agent icons (renderAiAgentIcon)', () => {
-    test('renders all four brand SVGs without textContent and assigns unique mask/filter IDs per Antigravity instance', () => {
+  describe('agent icons (renderAiAgentIcon)', () => {
+    test('registers each logo once with addIcon and shows it through setIcon', () => {
+      const addIconMock = addIcon as jest.Mock
+      addIconMock.mockClear()
       const container = document.createElement('div')
       for (const host of ['claude', 'codex', 'cursor', 'antigravity'] as const) {
-        const slot = document.createElement('span')
-        container.appendChild(slot)
-        const svg = renderAiAgentIcon(slot, host, 20)
-        expect(svg.getAttribute('data-ai-icon')).toBe(host)
-        expect(svg.getAttribute('aria-hidden')).toBe('true')
-        expect(svg.getAttribute('fill')).toBe('none')
-        expect(slot.textContent).toBe('')
+        const span = renderAiAgentIcon(container, host, 20)
+        expect(span.getAttribute('data-ai-icon')).toBe(host)
+        expect(span.getAttribute('aria-hidden')).toBe('true')
+        expect(span.getAttribute('data-icon')).toBe(aiAgentIconId(host))
+        expect(span.style.getPropertyValue('--taskchute-icon-size')).toBe('20px')
       }
+      renderAiAgentIcon(container, 'antigravity', 14)
+      expect(addIconMock.mock.calls.map(([id]) => id)).toEqual([
+        'taskchute-agent-claude',
+        'taskchute-agent-codex',
+        'taskchute-agent-cursor',
+        'taskchute-agent-antigravity',
+      ])
+      expect(container.textContent).toBe('')
+    })
 
-      const secondSlot = document.createElement('span')
-      container.appendChild(secondSlot)
-      renderAiAgentIcon(secondSlot, 'antigravity', 14)
+    test('scales a 24x24 Lobe SVG into the 100x100 box addIcon draws in', () => {
+      const content = toObsidianIconContent(
+        '<svg fill="currentColor" fill-rule="evenodd" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><title>X</title><path d="M0 0h24v24H0z"></path></svg>',
+      )
+      expect(content).toBe(
+        `<g fill="currentColor" fill-rule="evenodd" stroke="none" transform="scale(${100 / 24})"><path d="M0 0h24v24H0z"></path></g>`,
+      )
+    })
 
-      const agySvgs = Array.from(container.querySelectorAll('svg[data-ai-icon="antigravity"]'))
-      expect(agySvgs).toHaveLength(2)
-      const maskIds = agySvgs.map((svg) => svg.querySelector('mask')?.getAttribute('id'))
-      expect(maskIds[0]).toBeTruthy()
-      expect(maskIds[1]).toBeTruthy()
-      expect(maskIds[0]).not.toBe(maskIds[1])
-      expect(agySvgs[0].querySelector('g[mask]')?.getAttribute('mask')).toBe(`url(#${maskIds[0]})`)
-      expect(agySvgs[1].querySelector('g[mask]')?.getAttribute('mask')).toBe(`url(#${maskIds[1]})`)
+    test('every agent logo is an SVG document addIcon can take', () => {
+      for (const agent of listAiAgents()) {
+        expect(() => toObsidianIconContent(agent.logo)).not.toThrow()
+        expect(toObsidianIconContent(agent.logo)).not.toContain('<title>')
+      }
     })
   })
 })

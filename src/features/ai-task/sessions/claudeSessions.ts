@@ -11,7 +11,8 @@
 
 import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
 import { checkedSessionId, isAgentSessionId, joinSessionPath } from './AgentSessionTypes'
-import { isRecord, preview, readJsonLineEnds, type JsonRecord } from './jsonLines'
+import { isRecord, readJsonLineEnds, type JsonRecord } from './jsonLines'
+import { lastMessage, sessionSummary } from './sessionSummary'
 import { forEachJsonLine, joinMessages } from './sessionText'
 
 /** Text the user typed: a string, or text blocks (tool results and wrapped commands are not). */
@@ -84,27 +85,12 @@ export const claudeSessions: AgentSessionSource = {
     const cwd = all.map((line) => line['cwd']).find((value): value is string => typeof value === 'string' && value.length > 0)
     if (!cwd) return null
     const firstText = head.map(userText).find((text) => text !== undefined)
-    let lastText: string | undefined
-    for (let index = tail.length - 1; index >= 0 && lastText === undefined; index -= 1) {
-      lastText = assistantText(tail[index]) ?? userText(tail[index])
-    }
-    const title =
+    const name =
       lastString(tail, 'custom-title', 'customTitle') ??
       lastString(head, 'custom-title', 'customTitle') ??
       lastString(tail, 'ai-title', 'aiTitle') ??
-      lastString(head, 'ai-title', 'aiTitle') ??
-      (firstText ? preview(firstText, 80) : undefined)
-    if (!title) return null
-    return {
-      host: 'claude',
-      id: file.id,
-      path: file.path,
-      cwd,
-      title,
-      ...(firstText ? { firstText: preview(firstText) } : {}),
-      ...(lastText ? { lastText: preview(lastText) } : {}),
-      updatedAt: file.mtimeMs,
-    }
+      lastString(head, 'ai-title', 'aiTitle')
+    return sessionSummary(file, { cwd, name, firstText, lastText: lastMessage(tail, assistantText, userText) })
   },
 
   async conversationText(fs, file): Promise<string | null> {

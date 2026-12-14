@@ -40,8 +40,10 @@ export function createAgentCliDetector(
         return false
       }
     },
-    invalidate(host): void {
-      locator?.invalidateCache(host)
+    invalidate(): void {
+      // A fresh locator: invalidateCache() would leave a forced lookup that is
+      // already running (with the old path) to answer the next detect().
+      locator = null
     },
   }
 }

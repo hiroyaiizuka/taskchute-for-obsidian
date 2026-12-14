@@ -6,6 +6,7 @@
  * delegation.
  */
 
+import codexLogo from '@lobehub/icons-static-svg/icons/openai.svg'
 import { CodexDispatcher } from '../services/dispatchers/CodexDispatcher'
 import { newestPerLine } from '../models/modelLines'
 import type { AiAgentDefinition, AiListedModel, WindowsInstallDirs } from './AiAgentDefinition'
@@ -84,6 +85,7 @@ export const codexAgent: AiAgentDefinition = {
   id: 'codex',
   label: { key: 'addTask.aiAgentCodex', fallback: 'Codex' },
   command: 'codex',
+  logo: codexLogo,
   defaultModelDecidedBy: {
     key: 'addTask.aiModelDefaultByCodex',
     fallback: 'Codex decides',

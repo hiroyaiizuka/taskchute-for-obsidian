@@ -4,7 +4,7 @@
  * Everything that differs between the AI CLIs a task can run (Claude Code,
  * Codex, …) lives in one definition per agent. The rest of the feature reads
  * these definitions instead of branching on the agent, so adding an agent is
- * a new definition (plus its strings and icon), registered in `index.ts`.
+ * a new definition (plus its strings), registered in `index.ts`.
  */
 
 import type { ScopedKey, TranslationKey } from '@/i18n'
@@ -15,7 +15,7 @@ import type {
   AiReasoningBudget,
   AiReasoningMode,
 } from '../config/AiTaskAdvancedOptions'
-import type { AiDispatcher } from '../services/dispatchers/Dispatcher'
+import type { AiDispatcher, AiGraceTimer } from '../services/dispatchers/Dispatcher'
 import type { ProcessGateway } from '../services/NodeProcessGateway'
 import type { AgentSessionSource } from '../sessions/AgentSessionTypes'
 
@@ -128,11 +128,14 @@ export interface AiAgentDefinition {
    * run by name in the terminal. A fixed value, never taken from a task.
    */
   command: string
+  /** The agent's logo: SVG text from @lobehub/icons-static-svg (see ui/agentIcons.ts). */
+  logo: string
   /**
-   * Extra POSIX directories (in addition to `~/.local/bin` and standard system
-   * bin directories) where this CLI may live.
+   * Folders under the home folder, besides `.local/bin`, where the CLI's own
+   * installer puts it (POSIX `/` separators). Searched for the CLI, and a CLI
+   * found there counts as a native install.
    */
-  posixCandidateDirs?: (home: string) => string[]
+  homeBinDirs?: readonly string[]
   /**
    * How an initial prompt is passed to an interactive terminal session.
    * Defaults to `['--', prompt]` when omitted.
@@ -151,7 +154,7 @@ export interface AiAgentDefinition {
   /** Where the agent's CLI keeps past sessions, for the session history. */
   sessions?: AgentSessionSource
   /** Runs the agent headlessly (stream of JSON lines) for one task run. */
-  createDispatcher(gateway: ProcessGateway): AiDispatcher
+  createDispatcher(gateway: ProcessGateway, graceTimer?: AiGraceTimer): AiDispatcher
   /**
    * The option that trusts the task's folder, so the agent starts without
    * first asking whether to (a new folder asks once). Offered in auto mode

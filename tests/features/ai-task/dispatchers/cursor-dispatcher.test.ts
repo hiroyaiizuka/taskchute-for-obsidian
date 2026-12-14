@@ -1,5 +1,5 @@
 import * as path from 'path'
-import { CursorDispatcher } from '@/features/ai-task/services/dispatchers/CursorDispatcher'
+import { cursorAgent } from '@/features/ai-task/agents/cursor'
 import { NodeProcessGateway } from '@/features/ai-task/services/NodeProcessGateway'
 import {
   FIXTURES_DIR,
@@ -11,7 +11,7 @@ import {
 
 const FIXTURE = path.join(FIXTURES_DIR, 'fake-cursor.js')
 
-describe('CursorDispatcher', () => {
+describe('Cursor headless dispatcher', () => {
   let restorePath: () => void
 
   beforeAll(() => {
@@ -25,7 +25,7 @@ describe('CursorDispatcher', () => {
   describe('argv construction (spawn spy)', () => {
     test('runs headless stream-json and keeps the prompt behind --; trusting the folder comes from the task', () => {
       const gateway = createSpyGateway()
-      const dispatcher = new CursorDispatcher(gateway, createRecordingGraceTimer())
+      const dispatcher = cursorAgent.createDispatcher(gateway, createRecordingGraceTimer())
 
       dispatcher.start(
         {
@@ -57,7 +57,7 @@ describe('CursorDispatcher', () => {
 
     test('a follow-up resumes the session; an empty session id is ignored', () => {
       const gateway = createSpyGateway()
-      const dispatcher = new CursorDispatcher(gateway, createRecordingGraceTimer())
+      const dispatcher = cursorAgent.createDispatcher(gateway, createRecordingGraceTimer())
       const callbacks = { onEvent: () => undefined, onExit: () => undefined }
 
       dispatcher.start({ binaryPath: 'c', prompt: 'more', resumeSessionId: 'abc-123' }, callbacks)
@@ -75,7 +75,7 @@ describe('CursorDispatcher', () => {
   describe('real child process (fake-cursor.js)', () => {
     test('streams init, the reply, the tool call, and a successful result', async () => {
       const { events, outcome } = await runDispatcherToCompletion(
-        new CursorDispatcher(new NodeProcessGateway()),
+        cursorAgent.createDispatcher(new NodeProcessGateway()),
         { binaryPath: FIXTURE, prompt: 'say hello' },
       )
 
@@ -91,7 +91,7 @@ describe('CursorDispatcher', () => {
 
     test('a follow-up continues the same session', async () => {
       const { events, outcome } = await runDispatcherToCompletion(
-        new CursorDispatcher(new NodeProcessGateway()),
+        cursorAgent.createDispatcher(new NodeProcessGateway()),
         { binaryPath: FIXTURE, prompt: 'and then?', resumeSessionId: 'earlier-session' },
       )
 
@@ -102,7 +102,7 @@ describe('CursorDispatcher', () => {
 
     test('not logged in: the run fails and the CLI message is kept', async () => {
       const { events, outcome } = await runDispatcherToCompletion(
-        new CursorDispatcher(new NodeProcessGateway()),
+        cursorAgent.createDispatcher(new NodeProcessGateway()),
         { binaryPath: FIXTURE, prompt: 'p', extraArgs: ['--not-logged-in'] },
       )
 

@@ -1,5 +1,5 @@
 import * as path from 'path'
-import { AntigravityDispatcher } from '@/features/ai-task/services/dispatchers/AntigravityDispatcher'
+import { antigravityAgent } from '@/features/ai-task/agents/antigravity'
 import { NodeProcessGateway } from '@/features/ai-task/services/NodeProcessGateway'
 import {
   FIXTURES_DIR,
@@ -11,7 +11,7 @@ import {
 
 const FIXTURE = path.join(FIXTURES_DIR, 'fake-agy.js')
 
-describe('AntigravityDispatcher', () => {
+describe('Antigravity headless dispatcher', () => {
   let restorePath: () => void
 
   beforeAll(() => {
@@ -25,7 +25,7 @@ describe('AntigravityDispatcher', () => {
   describe('argv construction (spawn spy)', () => {
     test('attaches prompt via -p= before --output-format stream-json so flag-like prompts cannot be misinterpreted', () => {
       const gateway = createSpyGateway()
-      const dispatcher = new AntigravityDispatcher(gateway, createRecordingGraceTimer())
+      const dispatcher = antigravityAgent.createDispatcher(gateway, createRecordingGraceTimer())
 
       dispatcher.start(
         {
@@ -60,7 +60,7 @@ describe('AntigravityDispatcher', () => {
       'a=b',
     ])('safely binds prompt %j with -p=<prompt>', (prompt) => {
       const gateway = createSpyGateway()
-      const dispatcher = new AntigravityDispatcher(gateway, createRecordingGraceTimer())
+      const dispatcher = antigravityAgent.createDispatcher(gateway, createRecordingGraceTimer())
 
       dispatcher.start(
         { binaryPath: 'agy', prompt },
@@ -76,7 +76,7 @@ describe('AntigravityDispatcher', () => {
 
     test('includes --resume=<id> for follow-ups and ignores empty resumeSessionId', () => {
       const gateway = createSpyGateway()
-      const dispatcher = new AntigravityDispatcher(gateway, createRecordingGraceTimer())
+      const dispatcher = antigravityAgent.createDispatcher(gateway, createRecordingGraceTimer())
       const callbacks = { onEvent: () => undefined, onExit: () => undefined }
 
       dispatcher.start(
@@ -105,7 +105,7 @@ describe('AntigravityDispatcher', () => {
   describe('real child process (fake-agy.js)', () => {
     test('streams init, assistant text, tool use/result, and a successful result', async () => {
       const { events, outcome } = await runDispatcherToCompletion(
-        new AntigravityDispatcher(new NodeProcessGateway()),
+        antigravityAgent.createDispatcher(new NodeProcessGateway()),
         { binaryPath: FIXTURE, prompt: 'say hello' },
       )
 
@@ -127,7 +127,7 @@ describe('AntigravityDispatcher', () => {
 
     test('continues the same conversation on follow-up', async () => {
       const { events, outcome } = await runDispatcherToCompletion(
-        new AntigravityDispatcher(new NodeProcessGateway()),
+        antigravityAgent.createDispatcher(new NodeProcessGateway()),
         { binaryPath: FIXTURE, prompt: 'next step', resumeSessionId: 'earlier-conv' },
       )
 
@@ -145,7 +145,7 @@ describe('AntigravityDispatcher', () => {
 
     test('propagates CLI error result on failure', async () => {
       const { events, outcome } = await runDispatcherToCompletion(
-        new AntigravityDispatcher(new NodeProcessGateway()),
+        antigravityAgent.createDispatcher(new NodeProcessGateway()),
         { binaryPath: FIXTURE, prompt: 'p', extraArgs: ['--fail-run'] },
       )
 
@@ -162,7 +162,7 @@ describe('AntigravityDispatcher', () => {
 
     test('flushes partial ACTIVE agent_response text when process exits before DONE', async () => {
       const { events, outcome } = await runDispatcherToCompletion(
-        new AntigravityDispatcher(new NodeProcessGateway()),
+        antigravityAgent.createDispatcher(new NodeProcessGateway()),
         { binaryPath: FIXTURE, prompt: 'p', extraArgs: ['--partial-exit'] },
       )
 
