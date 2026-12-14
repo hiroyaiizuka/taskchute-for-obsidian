@@ -106,6 +106,50 @@ describe('Live v2 manager compatibility', () => {
     },
   )
 
+  test.each([
+    ['codex', '3.1.3'],
+    ['cursor', '3.1.3'],
+    ['antigravity', '3.2.0-beta.8'],
+  ] as const)('retries the same v2 %s run once after acquisition', async (host, version) => {
+    const prior = loadV2Bundle(version)
+    const before = makeRuntime(host)
+    const after = makeRuntime(host)
+    const previous = new prior.AiTaskManager(before.deps)
+    const originalStart = before.deps.dispatchers[host].start.mockReturnValue({ stop: jest.fn() })
+    const nextStart = after.deps.dispatchers[host].start.mockReturnValue({ stop: after.stop })
+    try {
+      prior.lease.retainAiTaskManager(before.app, previous)
+      const run = await previous.startRun(before.file, { mode: 'headless' })
+      const first = originalStart.mock.calls[0][1] as AiRunCallbacks
+      const missing = {
+        status: 'failed', exitCode: null, signal: null,
+        launchError: { code: 'ENOENT', message: 'spawn ENOENT' },
+      } as const
+      before.resolve.mockResolvedValueOnce('/resolved/agent')
+      first.onExit(missing)
+      expect(run.status).toBe('starting')
+      expect(before.resolve).toHaveBeenLastCalledWith(host, { forceRefresh: true })
+      prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+      const current = updatePlugin({ ...after.deps, app: before.app })
+      await Promise.resolve()
+      expect({
+        retries: nextStart.mock.calls.length, status: run.status, error: run.errorMessage,
+      }).toEqual({ retries: 1, status: 'running', error: undefined })
+      expect(current.getRun(run.id)).toBe(run)
+      expect(originalStart).toHaveBeenCalledTimes(1)
+      expect(nextStart.mock.calls[0][0]).toMatchObject({ binaryPath: '/resolved/agent', prompt: 'Test' })
+      expect(after.deps.dispatchers.claude.start).not.toHaveBeenCalled()
+      const retry = nextStart.mock.calls[0][1] as AiRunCallbacks
+      retry.onExit(missing)
+      await Promise.resolve()
+      expect(run.status).toBe('failed')
+      expect(nextStart).toHaveBeenCalledTimes(1)
+    } finally {
+      lease.forgetRetainedAiTaskManager(previous)
+      prior.lease.forgetRetainedAiTaskManager(previous)
+    }
+  })
+
   test('a failed v2 launch cannot retry Claude after the update', async () => {
     const prior = loadV2Bundle()
     const before = makeRuntime()

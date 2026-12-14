@@ -25,8 +25,12 @@ import {
   type PreparedAiRun,
 } from '@/features/ai-task/services/AiTaskManager'
 import { AiBinaryNotFoundError } from '@/features/ai-task/services/BinaryLocator'
+import { forgetRetainedAiTaskManager } from '@/features/ai-task/services/AiTaskRuntimeLease'
+import type { AiRunSessionStorageBridge } from '@/features/ai-task/services/AiRunSessionStateStore'
+import type { AiRunCallbacks } from '@/features/ai-task/services/dispatchers/Dispatcher'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import type { TaskChutePluginLike, TaskInstance } from '@/types'
+import { loadV2Bundle, makePersistentRuntime, updatePlugin } from './managerHandoffHarness'
 
 const TASK_PATH = 'TASKS/ai-task.md'
 
@@ -1403,6 +1407,75 @@ describe('interrupted AI run timer reconciliation', () => {
       removeTaskLogForInstanceOnDate,
     }
   }
+
+  test.each(['quota exceeded', 'history evicted'])(
+    'keeps an unlinked timer after a completed v2 run is missing from storage (%s)',
+    async (reason) => {
+      const prior = loadV2Bundle()
+      const data = new Map<string, unknown>()
+      const storage: AiRunSessionStorageBridge = {
+        loadLocalStorage: (key) => data.get(key),
+        saveLocalStorage: (key, value) => {
+          if (reason === 'quota exceeded' && JSON.stringify(value).length > 4096) {
+            throw new Error('Quota exceeded')
+          }
+          data.set(key, value)
+        },
+      }
+      const before = makePersistentRuntime('codex', storage)
+      const after = makePersistentRuntime('codex', storage)
+      const previous = new prior.AiTaskManager(before.deps)
+      const start = before.deps.dispatchers.codex.start.mockReturnValue({ stop: jest.fn() })
+      const inst = makeInstance({ ai_task: true, ai_task_host: 'codex' }, before.file)
+      inst.state = 'running'
+      const startedAt = new Date()
+      inst.startTime = startedAt
+      let current: typeof previous | undefined
+      jest.useFakeTimers()
+      try {
+        prior.lease.retainAiTaskManager(before.app, previous)
+        const run = await previous.startRun(before.file, { mode: 'headless', instanceId: inst.instanceId })
+        const callbacks = start.mock.calls[0][1] as AiRunCallbacks
+        if (reason === 'quota exceeded') callbacks.onEvent({ kind: 'assistant-text', text: 'x'.repeat(7000) })
+        callbacks.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+        if (reason === 'history evicted') {
+          for (let index = 1; index <= 12; index++) {
+            await previous.startRun(before.note(`Later ${index}`, 'codex'), { mode: 'headless' })
+            const later = start.mock.calls[index][1] as AiRunCallbacks
+            later.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+          }
+        }
+        previous.persistSessionStateForRendererReload()
+        expect(run.status).toBe('succeeded')
+        const saved = after.deps.sessionState.load().find(({ record }) => record.id === run.id)
+        expect(saved?.record.status).toBe(reason === 'quota exceeded' ? 'starting' : undefined)
+
+        prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+        current = updatePlugin({ ...after.deps, app: before.app })
+        const { view } = createView({ ...createPluginStub(), aiTaskManager: current })
+        const cleanup = stubInterruptedCleanup(view)
+        view.taskInstances = [inst]
+        view.currentInstance = inst
+        await reconcile(view)
+        expect({
+          state: inst.state,
+          timerDeletes: cleanup.runningTasksDelete.mock.calls.length,
+          logDeletes: cleanup.removeTaskLogForInstanceOnDate.mock.calls.length,
+        }).toEqual({ state: 'running', timerDeletes: 0, logDeletes: 0 })
+        expect(view.currentInstance).toBe(inst)
+        expect(inst.startTime).toBe(startedAt)
+        expect(current).toBe(previous)
+        expect(current.getRun(run.id)).toBe(run)
+      } finally {
+        if (current) forgetRetainedAiTaskManager(current)
+        prior.lease.forgetRetainedAiTaskManager(previous)
+        before.deps.sessionState.flush()
+        after.deps.sessionState.flush()
+        jest.useRealTimers()
+        jest.restoreAllMocks()
+      }
+    },
+  )
 
   test('silently resets a restored timer to idle and only then completes the marker', async () => {
     const { manager, view, execution } = setUp()

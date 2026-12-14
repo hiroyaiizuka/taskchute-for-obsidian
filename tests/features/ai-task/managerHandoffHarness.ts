@@ -17,7 +17,7 @@ import type { AiTaskHost } from '@/features/ai-task/types'
 // 3.1.3 shipped manager API v2 with these three hosts. Keep its module graph
 // separate: rebinding dependencies does not replace the old frontmatter reader,
 // which defaults unknown hosts to Claude.
-export function loadV2Bundle() {
+export function loadV2Bundle(version: '3.1.3' | '3.2.0-beta.8' = '3.1.3') {
   let bundle!: { AiTaskManager: typeof AiTaskManager; lease: typeof lease }
   jest.isolateModules(() => {
     const api = jest.requireActual<{ AI_TASK_MANAGER_API_VERSION: number }>(
@@ -25,7 +25,9 @@ export function loadV2Bundle() {
     )
     const types = jest.requireActual<{ AI_TASK_HOSTS: readonly string[] }>('@/features/ai-task/types')
     jest.replaceProperty(api, 'AI_TASK_MANAGER_API_VERSION', 2)
-    jest.replaceProperty(types, 'AI_TASK_HOSTS', ['claude', 'codex', 'cursor'])
+    const hosts = ['claude', 'codex', 'cursor']
+    if (version === '3.2.0-beta.8') hosts.push('antigravity')
+    jest.replaceProperty(types, 'AI_TASK_HOSTS', hosts)
     bundle = {
       AiTaskManager: jest.requireActual<typeof import('@/features/ai-task/services/AiTaskManager')>(
         '@/features/ai-task/services/AiTaskManager',
@@ -64,11 +66,15 @@ export function makeRuntime(host: AiTaskHost = 'antigravity') {
     write,
     stop,
   }))
-  const headless = { start: jest.fn() }
   const deps = {
     app,
     binaryLocator: { resolve },
-    dispatchers: { claude: headless, codex: headless, cursor: headless, antigravity: headless },
+    dispatchers: {
+      claude: { start: jest.fn() },
+      codex: { start: jest.fn() },
+      cursor: { start: jest.fn() },
+      antigravity: { start: jest.fn() },
+    },
     logWriter: { writeRunLog: jest.fn(), pruneOldLogs: jest.fn() },
     terminal: {
       dispatcher: { start },
