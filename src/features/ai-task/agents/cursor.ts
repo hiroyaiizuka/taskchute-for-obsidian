@@ -1,7 +1,7 @@
 /**
  * AI Task - Cursor (the Cursor Agent CLI)
  *
- * Headless runs: see CursorDispatcher. The installer puts both `agent` and
+ * Headless runs: see cursorHeadless below. The installer puts both `agent` and
  * `cursor-agent` on PATH; `cursor-agent` is the name looked up, since
  * `agent` is too generic to be sure it is Cursor's.
  *
@@ -13,7 +13,8 @@
  */
 
 import cursorLogo from '@lobehub/icons-static-svg/icons/cursor.svg'
-import { CursorDispatcher } from '../services/dispatchers/CursorDispatcher'
+import { StreamJsonDispatcher, type StreamJsonCommand } from '../services/dispatchers/StreamJsonDispatcher'
+import { parseCursorLine } from '../services/streams/StreamJsonParser'
 import { newestPerLine, onePerFamily, withoutVariantWords } from '../models/modelLines'
 import type { AiAgentDefinition, AiListedModel } from './AiAgentDefinition'
 import { windowsJoin } from './windowsPaths'
@@ -56,6 +57,24 @@ export function newestCursorVersionsFirst(names: readonly string[]): string[] {
     .map((entry) => entry.name)
 }
 
+/**
+ * `cursor-agent -p --output-format stream-json [--resume ID] [...args] -- PROMPT`
+ * (verified on 2026.10.01). In a folder not trusted yet the run exits 1
+ * unless the args carry `--trust`; a resumed session keeps its folder.
+ */
+const cursorHeadless: StreamJsonCommand = {
+  args: ({ prompt, extraArgs, resumeSessionId }) => [
+    '-p',
+    '--output-format',
+    'stream-json',
+    ...(resumeSessionId ? ['--resume', resumeSessionId] : []),
+    ...extraArgs,
+    '--',
+    prompt,
+  ],
+  parseLine: parseCursorLine,
+}
+
 export const cursorAgent: AiAgentDefinition = {
   id: 'cursor',
   label: { key: 'addTask.aiAgentCursor', fallback: 'Cursor' },
@@ -87,7 +106,7 @@ export const cursorAgent: AiAgentDefinition = {
       }),
     },
   },
-  createDispatcher: (gateway) => new CursorDispatcher(gateway),
+  createDispatcher: (gateway, graceTimer) => new StreamJsonDispatcher(gateway, cursorHeadless, graceTimer),
   sessions: cursorSessions,
   // Without it, a folder not trusted yet makes the terminal ask first and a
   // headless run exit 1; works in both, not only with -p (verified on 2026.10.01).

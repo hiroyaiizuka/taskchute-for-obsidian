@@ -1,17 +1,37 @@
 /**
  * AI Task - Claude Code
  *
- * Headless runs: see ClaudeCodeDispatcher. Effort is `--effort=<value>`, with
+ * Headless runs: see claudeHeadless below. Effort is `--effort=<value>`, with
  * `ultracode` for the parallel workflow.
  */
 
 import claudeLogo from '@lobehub/icons-static-svg/icons/claude-color.svg'
-import { ClaudeCodeDispatcher } from '../services/dispatchers/ClaudeCodeDispatcher'
+import { StreamJsonDispatcher, type StreamJsonCommand } from '../services/dispatchers/StreamJsonDispatcher'
+import { parseClaudeLine } from '../services/streams/StreamJsonParser'
 import type { AiAgentDefinition } from './AiAgentDefinition'
 import { windowsJoin } from './windowsPaths'
 import { claudeSessions } from '../sessions/claudeSessions'
 
 const EFFORT_PREFIX = '--effort='
+
+/**
+ * `claude -p [--resume ID] --output-format stream-json --verbose [...args] -- PROMPT`.
+ * `--verbose` is required with `-p` + stream-json; `--` keeps a prompt that
+ * starts with `-` from being read as a flag.
+ */
+const claudeHeadless: StreamJsonCommand = {
+  args: ({ prompt, extraArgs, resumeSessionId }) => [
+    '-p',
+    ...(resumeSessionId ? ['--resume', resumeSessionId] : []),
+    '--output-format',
+    'stream-json',
+    '--verbose',
+    ...extraArgs,
+    '--',
+    prompt,
+  ],
+  parseLine: parseClaudeLine,
+}
 
 export const claudeAgent: AiAgentDefinition = {
   id: 'claude',
@@ -47,7 +67,7 @@ export const claudeAgent: AiAgentDefinition = {
       windowsJoin(npmDirectory, 'node_modules', '@anthropic-ai', 'claude-code', 'cli.js'),
     ],
   },
-  createDispatcher: (gateway) => new ClaudeCodeDispatcher(gateway),
+  createDispatcher: (gateway, graceTimer) => new StreamJsonDispatcher(gateway, claudeHeadless, graceTimer),
   sessions: claudeSessions,
   // `--permission-mode manual` is spelled out so a manual task asks even when
   // the user's Claude settings default to another mode (2.1.295 lists

@@ -5,7 +5,7 @@
  * - Interactive launch with initial prompt: `agy [...extraArgs] -i=PROMPT`
  *   (empty prompt: plain `agy [...extraArgs]`).
  * - Headless stream execution: `agy -p=PROMPT --output-format stream-json`
- *   (see AntigravityDispatcher).
+ *   (see antigravityHeadless below).
  * - Execution modes: manual = `[]`, auto (default) = `['--mode', 'auto']`,
  *   skip-permissions = `['--dangerously-skip-permissions']`.
  * - Models & reasoning: `agy models` lists effort-suffixed IDs such as
@@ -17,7 +17,8 @@
  */
 
 import antigravityLogo from '@lobehub/icons-static-svg/icons/antigravity.svg'
-import { AntigravityDispatcher } from '../services/dispatchers/AntigravityDispatcher'
+import { StreamJsonDispatcher, type StreamJsonCommand } from '../services/dispatchers/StreamJsonDispatcher'
+import { createAntigravityStreamParser, parseAntigravityLine } from '../services/streams/StreamJsonParser'
 import { newestPerLine, withoutVariantWords } from '../models/modelLines'
 import type { AiAgentDefinition, AiListedModel } from './AiAgentDefinition'
 import { windowsJoin } from './windowsPaths'
@@ -111,6 +112,24 @@ export function parseAntigravityModels(output: string): AiListedModel[] {
   return newestPerLine(rows, (model) => model.id)
 }
 
+/**
+ * `agy -p=PROMPT --output-format stream-json [--resume=ID] [...args]`
+ * (verified on agy v1.5.29). `-p` takes the prompt as its value; joining
+ * values with `=` keeps Go's flag parser from reading a prompt or id such as
+ * `-h` or `--mode` as a flag of its own.
+ */
+const antigravityHeadless: StreamJsonCommand = {
+  args: ({ prompt, extraArgs, resumeSessionId }) => [
+    `-p=${prompt}`,
+    '--output-format',
+    'stream-json',
+    ...(resumeSessionId ? [`--resume=${resumeSessionId}`] : []),
+    ...extraArgs,
+  ],
+  parseLine: parseAntigravityLine,
+  createParser: createAntigravityStreamParser,
+}
+
 export const antigravityAgent: AiAgentDefinition = {
   id: 'antigravity',
   label: { key: 'addTask.aiAgentAntigravity', fallback: 'Antigravity' },
@@ -150,7 +169,7 @@ export const antigravityAgent: AiAgentDefinition = {
     ],
     packageEntrypoints: () => [],
   },
-  createDispatcher: (gateway) => new AntigravityDispatcher(gateway),
+  createDispatcher: (gateway, graceTimer) => new StreamJsonDispatcher(gateway, antigravityHeadless, graceTimer),
   sessions: antigravitySessions,
   execModes: {
     manual: [],

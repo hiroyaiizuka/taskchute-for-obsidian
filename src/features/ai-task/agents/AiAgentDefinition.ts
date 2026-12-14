@@ -15,7 +15,7 @@ import type {
   AiReasoningBudget,
   AiReasoningMode,
 } from '../config/AiTaskAdvancedOptions'
-import type { AiDispatcher } from '../services/dispatchers/Dispatcher'
+import type { AiDispatcher, AiGraceTimer } from '../services/dispatchers/Dispatcher'
 import type { ProcessGateway } from '../services/NodeProcessGateway'
 import type { AgentSessionSource } from '../sessions/AgentSessionTypes'
 
@@ -153,7 +153,7 @@ export interface AiAgentDefinition {
   /** Where the agent's CLI keeps past sessions, for the session history. */
   sessions?: AgentSessionSource
   /** Runs the agent headlessly (stream of JSON lines) for one task run. */
-  createDispatcher(gateway: ProcessGateway): AiDispatcher
+  createDispatcher(gateway: ProcessGateway, graceTimer?: AiGraceTimer): AiDispatcher
   /**
    * The option that trusts the task's folder, so the agent starts without
    * first asking whether to (a new folder asks once). Offered in auto mode
