@@ -36,6 +36,9 @@ const built = buildSync({
   entryPoints: ['src/main.ts'],
   absWorkingDir: process.cwd(),
   bundle: true,
+  // Match the release entry point and minification in esbuild.config.mjs.
+  alias: { '@xterm/xterm': require.resolve('@xterm/xterm') },
+  minify: true,
   format: 'cjs',
   target: 'es2018',
   external: EXTERNALS,
