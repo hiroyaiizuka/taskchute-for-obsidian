@@ -17,7 +17,8 @@ import type {
   SessionFileSystem,
 } from './AgentSessionTypes'
 import { checkedSessionId, isAgentSessionId, joinSessionPath } from './AgentSessionTypes'
-import { preview, readJsonLineEnds, type JsonRecord } from './jsonLines'
+import { readJsonLineEnds, type JsonRecord } from './jsonLines'
+import { folderName, lastMessage, sessionSummary } from './sessionSummary'
 import { forEachJsonLine, joinMessages } from './sessionText'
 
 const SUMMARY_TABLE = 'conversation_summaries'
@@ -39,10 +40,6 @@ interface SummaryTableCacheEntry {
 }
 
 const summaryTableCache = new WeakMap<SessionFileSystem, SummaryTableCacheEntry>()
-
-function folderName(cwd: string): string {
-  return cwd.replace(/[\\/]+$/u, '').split(/[\\/]/u).pop() || cwd
-}
 
 /** Convert a `file://` URI (POSIX or Windows) into a local directory path. */
 function fileUriToPath(uri: string): string | null {
@@ -267,30 +264,19 @@ export const antigravitySessions: AgentSessionSource = {
     try {
       const { head, tail } = await readJsonLineEnds(fs, file.path, file.size)
       firstText = head.map(userText).find((text) => text !== undefined)
-      for (let index = tail.length - 1; index >= 0 && lastText === undefined; index -= 1) {
-        lastText = assistantText(tail[index]) ?? userText(tail[index])
-      }
+      lastText = lastMessage(tail, assistantText, userText)
     } catch {
       // Unreadable transcript degrades to metadata from conversation_summaries.db.
     }
 
-    const trimmedTitle = dbTitle?.trim()
-    const trimmedPreview = dbPreview?.trim()
-    const effectiveFirst = firstText ?? (trimmedPreview || undefined)
-    const title =
-      (trimmedTitle && trimmedTitle.length > 0 ? trimmedTitle : undefined) ??
-      (effectiveFirst ? preview(effectiveFirst, 80) : folderName(cwd))
-
-    return {
-      host: 'antigravity',
-      id: file.id,
-      path: file.path,
+    return sessionSummary(file, {
       cwd,
-      title,
-      ...(effectiveFirst ? { firstText: preview(effectiveFirst) } : {}),
-      ...(lastText ? { lastText: preview(lastText) } : {}),
+      name: dbTitle,
+      firstText: firstText ?? (dbPreview?.trim() || undefined),
+      lastText,
+      fallbackTitle: folderName(cwd),
       updatedAt: parseModifiedTime(dbModified, file.mtimeMs),
-    }
+    })
   },
 
   async conversationText(fs, file): Promise<string | null> {

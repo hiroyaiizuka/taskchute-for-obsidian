@@ -11,7 +11,8 @@
 
 import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
 import { checkedSessionId, joinSessionPath } from './AgentSessionTypes'
-import { isRecord, preview, readJsonLineEnds, readSmallText, type JsonRecord } from './jsonLines'
+import { isRecord, readJsonLineEnds, readSmallText, type JsonRecord } from './jsonLines'
+import { lastMessage, sessionSummary } from './sessionSummary'
 import { forEachJsonLine, joinMessages } from './sessionText'
 
 const ROLLOUT_ID = /^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/u
@@ -83,22 +84,12 @@ export function createCodexSessions(): AgentSessionSource {
     const cwd = typeof payload?.['cwd'] === 'string' ? payload['cwd'] : undefined
     if (!cwd) return null
     const firstText = head.map((line) => messageText(line, 'user')).find((text) => text !== undefined)
-    let lastText: string | undefined
-    for (let index = tail.length - 1; index >= 0 && lastText === undefined; index -= 1) {
-      lastText = messageText(tail[index], 'assistant') ?? messageText(tail[index], 'user')
-    }
-    const title = threadNames.get(file.id)?.trim() || (firstText ? preview(firstText, 80) : undefined)
-    if (!title) return null
-    return {
-      host: 'codex',
-      id: file.id,
-      path: file.path,
+    return sessionSummary(file, {
       cwd,
-      title,
-      ...(firstText ? { firstText: preview(firstText) } : {}),
-      ...(lastText ? { lastText: preview(lastText) } : {}),
-      updatedAt: file.mtimeMs,
-    }
+      name: threadNames.get(file.id),
+      firstText,
+      lastText: lastMessage(tail, (line) => messageText(line, 'assistant'), (line) => messageText(line, 'user')),
+    })
   },
 
   async conversationText(fs, file): Promise<string | null> {
