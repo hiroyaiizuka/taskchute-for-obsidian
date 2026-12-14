@@ -34,8 +34,8 @@ interface SummaryTables {
 
 interface SummaryTableCacheEntry {
   dbPath: string
-  size: number
-  mtimeMs: number
+  /** Size and mtime of the database and its -wal file. */
+  fingerprint: string
   promise: Promise<SummaryTables>
 }
 
@@ -179,22 +179,15 @@ async function getSummaryTables(
   }
   const stat = await fs.stat(dbPath).catch(() => null)
   if (stat && !stat.isDirectory) {
+    // In WAL mode a commit may touch only the -wal file until a checkpoint.
+    const wal = await fs.stat(`${dbPath}-wal`).catch(() => null)
+    const fingerprint = [stat.size, stat.mtimeMs, wal?.size ?? -1, wal?.mtimeMs ?? -1].join(':')
     const cached = summaryTableCache.get(fs)
-    if (
-      cached &&
-      cached.dbPath === dbPath &&
-      cached.size === stat.size &&
-      cached.mtimeMs === stat.mtimeMs
-    ) {
+    if (cached && cached.dbPath === dbPath && cached.fingerprint === fingerprint) {
       return cached.promise
     }
     const promise = loadAllSummaryTables(fs, dbPath)
-    summaryTableCache.set(fs, {
-      dbPath,
-      size: stat.size,
-      mtimeMs: stat.mtimeMs,
-      promise,
-    })
+    summaryTableCache.set(fs, { dbPath, fingerprint, promise })
     return promise
   }
   // When stat(dbPath) returns null (e.g. test mocks that only stub

@@ -745,6 +745,7 @@ describe('Antigravity CLI (agy) agent', () => {
         return map
       })
 
+      let walSize = 0
       const fs: SessionFileSystem = {
         homeDirectory: () => '/Users/tester',
         listEntries: async (dir) =>
@@ -757,6 +758,9 @@ describe('Antigravity CLI (agy) agent', () => {
         stat: async (p) => {
           if (p.endsWith('conversation_summaries.db')) {
             return { size: 4096, mtimeMs: 1700000000123, isDirectory: false }
+          }
+          if (p.endsWith('conversation_summaries.db-wal')) {
+            return { size: walSize, mtimeMs: 1700000000123 + walSize, isDirectory: false }
           }
           if (p.includes(SESSION_ID) && p.endsWith('transcript.jsonl')) {
             return { size: compactTranscript.length, mtimeMs: 1700000000000, isDirectory: false }
@@ -789,6 +793,11 @@ describe('Antigravity CLI (agy) agent', () => {
       expect(secondSummary?.title).toBe('Second session')
       // All 4 columns were read once total across both sessions thanks to DB caching.
       expect(readSqliteTable).toHaveBeenCalledTimes(4)
+
+      // A commit that only grows the -wal file (WAL mode) makes the tables read again.
+      walSize = 512
+      await antigravitySessions.summarize(fs, files[0])
+      expect(readSqliteTable).toHaveBeenCalledTimes(8)
 
       const searched = await antigravitySessions.conversationText?.(fs, files[0])
       expect(searched).toContain('<div class="hero">Fix alignment</div>')
