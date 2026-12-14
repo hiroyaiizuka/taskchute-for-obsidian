@@ -21,11 +21,11 @@ import {
   type BinaryLocatorGateway,
 } from '@/features/ai-task/services/BinaryLocator'
 import type { ExecCaptureResult } from '@/features/ai-task/services/NodeProcessGateway'
+import { EVENT_TEXT_LIMIT } from '@/features/ai-task/services/streams/StreamJsonParser'
 import {
-  EVENT_TEXT_LIMIT,
   createAntigravityStreamParser,
   parseAntigravityLine,
-} from '@/features/ai-task/services/streams/StreamJsonParser'
+} from '@/features/ai-task/services/streams/antigravityStream'
 import { buildTerminalArgs } from '@/features/ai-task/services/TerminalArguments'
 import { programNameFromArgs } from '@/features/ai-task/services/terminal-title/foregroundSnapshot'
 import {

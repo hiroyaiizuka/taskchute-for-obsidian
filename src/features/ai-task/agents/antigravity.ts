@@ -18,7 +18,7 @@
 
 import antigravityLogo from '@lobehub/icons-static-svg/icons/antigravity.svg'
 import { StreamJsonDispatcher, type StreamJsonCommand } from '../services/dispatchers/StreamJsonDispatcher'
-import { createAntigravityStreamParser, parseAntigravityLine } from '../services/streams/StreamJsonParser'
+import { createAntigravityStreamParser, parseAntigravityLine } from '../services/streams/antigravityStream'
 import { newestPerLine, withoutVariantWords } from '../models/modelLines'
 import type { AiAgentDefinition, AiListedModel } from './AiAgentDefinition'
 import { windowsJoin } from './windowsPaths'
