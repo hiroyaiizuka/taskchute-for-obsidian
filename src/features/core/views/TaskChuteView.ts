@@ -12,6 +12,7 @@ import {
 import { TimerService } from "@/services/TimerService"
 import { loadTasksRefactored } from "../helpers"
 import { RunningTasksService } from "@/features/core/services/RunningTasksService"
+import { refreshTaskProject } from "@/features/project/taskProject"
 import { ExecutionLogService } from "@/features/log/services/ExecutionLogService"
 import DayStateStoreService from "@/services/DayStateStoreService"
 import TaskOrderManager from "@/features/core/services/TaskOrderManager"
@@ -1887,7 +1888,7 @@ export class TaskChuteView
       taskPath: record.taskPath,
     })
     if (!persisted) return
-    await this.stopInstance(this.createRunningInstanceFromRecord(persisted))
+    await this.stopInstance(await this.createRunningInstanceFromRecord(persisted))
   }
 
   private findRunningInstanceForAiRun(record: AiRunRecord): TaskInstance | undefined {
@@ -3038,9 +3039,9 @@ export class TaskChuteView
     if (!instanceId) return
     const inst = this.taskInstances.find((candidate) => candidate.instanceId === instanceId)
     if (!inst) return
-    if (!inst.task?.projectPath && !inst.task?.projectTitle) return
-
     try {
+      await refreshTaskProject(this.app, inst.task)
+      if (!inst.task.projectPath) return
       const syncService = new ProjectNoteSyncService(this.app, this.plugin.pathManager)
       const projectPath = syncService.getProjectNotePath(inst)
       if (!projectPath) return
@@ -3722,7 +3723,7 @@ export class TaskChuteView
         record.taskPath === taskPath &&
         !(record.instanceId !== undefined && stoppedIds.has(record.instanceId)),
     )
-    for (const record of offScreen) await stop(this.createRunningInstanceFromRecord(record))
+    for (const record of offScreen) await stop(await this.createRunningInstanceFromRecord(record))
   }
 
   /** Whether a row of this note runs on screen here (LEV-459 `stop-timer` stops it in this view). */
@@ -4060,8 +4061,8 @@ export class TaskChuteView
     )
   }
 
-  private createRunningInstanceFromRecord(record: RunningTaskRecord): TaskInstance {
-    const task: TaskData = {
+  private async createRunningInstanceFromRecord(record: RunningTaskRecord): Promise<TaskInstance> {
+    const task: TaskData = await this.runningTasksService.resolveTaskDataFromPath(record.taskPath, record.taskId) ?? {
       file: null,
       frontmatter: {},
       path: record.taskPath,
@@ -4094,9 +4095,9 @@ export class TaskChuteView
   ): Promise<void> {
     try {
       const existing = await this.runningTasksService.loadForDate(todayKey)
-      const preserved = existing
+      const preserved = await Promise.all(existing
         .filter((record) => record.instanceId !== instance.instanceId)
-        .map((record) => this.createRunningInstanceFromRecord(record))
+        .map((record) => this.createRunningInstanceFromRecord(record)))
 
       const instanceForSave: TaskInstance = {
         ...instance,

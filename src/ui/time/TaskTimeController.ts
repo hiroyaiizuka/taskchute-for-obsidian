@@ -15,7 +15,7 @@ export interface TaskTimeControllerHost {
   getInstanceDisplayTitle: (inst: TaskInstance) => string
   persistSlotAssignment: (inst: TaskInstance) => void
   executionLogService: {
-    saveTaskLog: (inst: TaskInstance, durationSec: number) => Promise<void>
+    saveTaskLog: (inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean }) => Promise<void>
   }
   calculateCrossDayDuration: (start?: Date, stop?: Date) => number
   saveRunningTasksState: () => Promise<void>
@@ -317,6 +317,7 @@ export default class TaskTimeController {
   ): Promise<void> {
     const displayTitle = this.host.getInstanceDisplayTitle(inst)
     const wasRunning = inst.state === 'running'
+    const wasDone = inst.state === 'done'
     if (inst.state === 'idle' || inst.state === 'running') inst.state = 'done'
     const base = inst.startTime || this.cloneCurrentDate()
     const [sh, sm] = startStr.split(':').map((n) => parseInt(n, 10))
@@ -339,7 +340,8 @@ export default class TaskTimeController {
     let logFailed = false
     let logError: unknown
     try {
-      await this.host.executionLogService.saveTaskLog(inst, durationSec)
+      // Editing a past duration must not relabel it with today's project.
+      await this.host.executionLogService.saveTaskLog(inst, durationSec, { preserveProject: wasDone })
     } catch (error) {
       logFailed = true
       logError = error

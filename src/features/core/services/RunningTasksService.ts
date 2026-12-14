@@ -6,11 +6,12 @@ import type {
   TaskData,
   TaskInstance,
 } from '@/types'
-import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { taskDataFromNote } from './TaskLoaderService'
+import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
+import { refreshTaskProject } from '@/features/project/taskProject'
 import { isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry } from '@/services/dayState/conflictResolver'
 import { getCurrentTimeSlot } from '@/utils/time'
 import type { SectionConfigService } from '@/services/SectionConfigService'
-import { normalizeReminderTime } from '@/features/reminder/services/ReminderFrontmatterService'
 
 export interface RunningTaskRecord {
   date: string;
@@ -514,6 +515,7 @@ export class RunningTasksService {
       }
 
       if (runningInstance) {
+        runningInstance.task = await this.refreshRunningTask(runningInstance.task, record)
         try {
           const desiredSlot = record.slotKey || (this.sectionConfig?.getCurrentTimeSlot(new Date()) ?? getCurrentTimeSlot(new Date()))
           if (runningInstance.slotKey !== desiredSlot) {
@@ -542,8 +544,9 @@ export class RunningTasksService {
       }
 
       const taskData = record.taskPath ? findTaskByPath(record.taskPath) : undefined
-      const resolvedTask =
-        taskData ?? (record.taskPath ? this.resolveTaskDataFromPath(record.taskPath) : undefined)
+      const resolvedTask = taskData
+        ? await this.refreshRunningTask(taskData, record)
+        : await this.resolveTaskDataFromPath(record.taskPath, record.taskId)
       if (!resolvedTask) continue
 
       const recreated: TaskInstance = {
@@ -627,7 +630,15 @@ export class RunningTasksService {
     }
   }
 
-  private resolveTaskDataFromPath(path: string): TaskData | undefined {
+  private async refreshRunningTask(task: TaskData, record: RunningTaskRecord): Promise<TaskData> {
+    // A path can have been reused since the timer started. Keep the timer's
+    // identity for later comment saves, without changing sibling rows.
+    const current = record.taskId && record.taskId !== task.taskId ? { ...task, taskId: record.taskId } : task
+    if (this.plugin.app?.vault) await refreshTaskProject(this.plugin.app, current)
+    return current
+  }
+
+  async resolveTaskDataFromPath(path: string, taskId?: string): Promise<TaskData | undefined> {
     if (!path) return undefined
     const app = this.plugin?.app
     if (!app?.vault || !app.metadataCache) {
@@ -639,21 +650,10 @@ export class RunningTasksService {
       return undefined
     }
 
-    const cache = app.metadataCache.getFileCache(file)
-    const frontmatter = (cache?.frontmatter ?? {}) as Record<string, unknown>
-    const title = typeof frontmatter.title === 'string' ? frontmatter.title.trim() : ''
-    const displayTitle = title.length > 0 ? title : file.basename
-
-    return {
-      file,
-      frontmatter,
-      path: file.path,
-      name: file.basename,
-      displayTitle,
-      isRoutine: frontmatter.isRoutine === true,
-      taskId: extractTaskIdFromFrontmatter(frontmatter),
-      reminder_time: normalizeReminderTime(frontmatter.reminder_time),
-    }
+    const task = taskDataFromNote(app, file, await readTaskFrontmatter(app, file))
+    if (taskId && task.taskId && taskId !== task.taskId) return undefined
+    task.taskId ??= taskId
+    return task
   }
 
   private isValidDateKey(value: string): boolean {

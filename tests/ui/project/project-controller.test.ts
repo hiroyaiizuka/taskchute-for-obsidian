@@ -151,6 +151,25 @@ describe('ProjectController', () => {
     return { controller, controllerOptions, inst, projectDisplay, app, plugin }
   }
 
+  test('selecting a same-named project stores the unambiguous link and clearing it removes both fields', async () => {
+    const file = Object.assign(new TFile(), { path: 'TASKS/Atlas.md', basename: 'Atlas' })
+    const project = Object.assign(new TFile(), { path: 'PROJ/Atlas.md', basename: 'Atlas' })
+    const { app, inst, controller } = createController({ file })
+    const fm: Record<string, unknown> = { project_path: 'Old/Atlas.md' }
+    inst.task.frontmatter = { ...fm }
+    Object.assign(app.metadataCache, { fileToLinktext: () => 'PROJ/Atlas' })
+    ;(app.vault.getAbstractFileByPath as jest.Mock).mockReturnValue(project)
+    app.fileManager.processFrontMatter.mockImplementation(async (_file, edit) => edit(fm))
+    await controller.setProjectForTask(inst.task, project.path)
+    expect(fm).toEqual({ project: '[[PROJ/Atlas]]' })
+    expect(inst.task).toMatchObject({ project: fm.project, projectPath: project.path, projectTitle: 'Atlas' })
+    expect(inst.task.frontmatter).toEqual(fm)
+    await controller.setProjectForTask(inst.task, '')
+    expect(fm).toEqual({})
+    expect(inst.task.frontmatter).toEqual({})
+    expect([inst.task.project, inst.task.projectPath, inst.task.projectTitle]).toEqual([undefined, undefined, undefined])
+  })
+
   test('updateProjectDisplay renders assigned project button and link', () => {
     const { controller, inst, projectDisplay } = createController({
       projectPath: 'PROJ/Project - Alpha.md',

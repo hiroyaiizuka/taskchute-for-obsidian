@@ -168,6 +168,37 @@ function createInstance(overrides: Partial<TaskInstance> = {}): TaskInstance {
 }
 
 describe('ExecutionLogService.saveTaskLog', () => {
+  test('records the project on stop even without a comment', async () => {
+    primeDeviceId('device-alpha')
+    const { plugin, deltaStore, vault } = createPluginStub()
+    const service = new ExecutionLogService(plugin)
+    const inst = createInstance()
+    const file = createTFile(inst.task.path)
+    const project = Object.assign(createTFile('Projects/Atlas.md'), { basename: 'Atlas', extension: 'md' })
+    vault.getAbstractFileByPath.mockImplementation((path) => path === file.path ? file : null)
+    vault.read.mockResolvedValue('---\nproject: "[[Atlas]]"\n---\n')
+    Object.assign(plugin.app, { metadataCache: { getFirstLinkpathDest: () => project } })
+    inst.task.file = file
+    inst.task.projectTitle = 'Old'
+    inst.task.projectPath = 'Projects/Old.md'
+    await service.saveTaskLog(inst, 3600)
+    const raw = deltaStore.get('LOGS/inbox/device-alpha/2025-09.jsonl')!
+    expect(JSON.parse(raw).payload).toMatchObject({ project: '[[Atlas]]', project_path: 'Projects/Atlas.md' })
+  })
+
+  test('a time-only correction does not relabel a past execution', async () => {
+    primeDeviceId('device-alpha')
+    const { plugin, deltaStore } = createPluginStub()
+    const service = new ExecutionLogService(plugin)
+    const inst = createInstance()
+    inst.task.projectTitle = 'Current'
+    inst.task.projectPath = 'Projects/Current.md'
+    await service.saveTaskLog(inst, 3600, { preserveProject: true })
+    const record = JSON.parse(deltaStore.get('LOGS/inbox/device-alpha/2025-09.jsonl')!)
+    expect(record.payload).not.toHaveProperty('project')
+    expect(record.payload).not.toHaveProperty('project_path')
+  })
+
   test('writes delta without modifying snapshot directly', async () => {
     primeDeviceId('device-alpha');
     const { plugin, store, deltaStore, vault } = createPluginStub();
