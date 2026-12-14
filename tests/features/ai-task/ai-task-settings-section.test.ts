@@ -480,10 +480,12 @@ describe('TaskChute AI task settings section', () => {
       const drawer = root.querySelector<HTMLElement>('div[data-ai-path-drawer="antigravity"]')!
       expect(drawer.hidden).toBe(true)
       expect(toggleBtn.getAttribute('aria-expanded')).toBe('false')
+      expect(toggleBtn.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('chevron-right')
 
       toggleBtn.click()
       expect(drawer.hidden).toBe(false)
       expect(toggleBtn.getAttribute('aria-expanded')).toBe('true')
+      expect(toggleBtn.querySelector('[data-icon]')?.getAttribute('data-icon')).toBe('chevron-down')
 
       toggleBtn.click()
       expect(drawer.hidden).toBe(true)

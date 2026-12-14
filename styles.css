@@ -8950,6 +8950,10 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   border-radius: var(--radius-s);
   cursor: pointer;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  --taskchute-icon-size: 14px;
 }
 
 .taskchute-ai-agents button.taskchute-ai-agent-row__path-toggle:hover {

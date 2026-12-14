@@ -18,6 +18,7 @@ import {
   type AgentCliDetector,
 } from "@/features/ai-task/services/detectAgentCli"
 import { renderAiAgentIcon } from "@/features/ai-task/ui/agentIcons"
+import { applyIcon, createIconSpan } from "@/ui/icons"
 import {
   isSkipPermissionsAllowedOnThisDevice,
   setSkipPermissionsAllowedOnThisDevice,
@@ -237,13 +238,14 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
         const pathToggleLabel = t("settings.aiTask.pathSettings", "Path settings")
         const pathToggle = mainEl.createEl("button", {
           cls: "taskchute-ai-agent-row__path-toggle",
-          text: `${pathToggleLabel} ${drawerOpen ? "▾" : "▸"}`,
+          text: pathToggleLabel,
           attr: {
             type: "button",
             "aria-expanded": drawerOpen ? "true" : "false",
             "data-ai-path-toggle": agent.id,
           },
         })
+        const chevronEl = createIconSpan(pathToggle, drawerOpen ? "chevron-down" : "chevron-right")
 
         const useAgentLabel = t("settings.aiTask.useAgentAria", "Use {agent}", {
           agent: name,
@@ -361,7 +363,7 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
           drawerOverrides.set(agent.id, nextOpen)
           drawerEl.hidden = !nextOpen
           pathToggle.setAttribute("aria-expanded", nextOpen ? "true" : "false")
-          pathToggle.textContent = `${pathToggleLabel} ${nextOpen ? "▾" : "▸"}`
+          applyIcon(chevronEl, nextOpen ? "chevron-down" : "chevron-right")
         })
 
         toggle.onChange(() => {
