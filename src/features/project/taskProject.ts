@@ -11,6 +11,15 @@ export interface TaskProjectContext {
   plugin: { pathManager: Pick<PathManagerLike, 'getProjectFolderPath'> }
 }
 
+// Rows are rebuilt on reload, but Obsidian keeps the same TFile across moves.
+// Keep the last confirmed destination even while the link is unresolved.
+const destinations = new WeakMap<TFile, { project: unknown; projectPath: unknown; target: Pick<TFile, 'path'> }>()
+
+export function rememberTaskProject(file: TFile, metadata: Record<string, unknown>, target: TFile | null): void {
+  if (target) destinations.set(file, { project: metadata.project, projectPath: metadata.project_path, target })
+  else destinations.delete(file)
+}
+
 function projectFile(
   { app, plugin }: TaskProjectContext,
   taskPath: string,
@@ -29,15 +38,19 @@ function projectFile(
   const literal = (value.match(/^\[\[(.*)\]\]$/u)?.[1] ?? value).split('|')[0].trim()
   if (!literal) return null
   const link = readWikilinkPath(project)
-  if (link?.includes('/')) {
-    if (literal !== link || /\.md$/iu.test(literal)) {
-      const path = `${literal}.md`
+  if (literal.includes('/') && (literal !== link || /\.md$/iu.test(literal))) {
+    // A # in the folder is not a heading delimiter. Try the actual path
+    // before interpreting a heading or extension on the final component.
+    const heading = literal.indexOf('#', literal.lastIndexOf('/'))
+    const base = heading < 0 ? literal : literal.slice(0, heading).trim()
+    for (const name of new Set([literal, base, base.replace(/\.md$/iu, '')])) {
+      const path = `${name}.md`
       const exact = resolveTaskProjectFile(app, taskPath, { project_path: path })
         ?? app.metadataCache.getFirstLinkpathDest(path, taskPath)
-      if (exact instanceof TFile && exact.basename === literal.split('/').pop()) return exact
+      if (exact instanceof TFile && exact.basename === name.split('/').pop()) return exact
     }
-    return resolveTaskProjectFile(app, taskPath, metadata)
   }
+  if (link?.includes('/')) return resolveTaskProjectFile(app, taskPath, metadata)
   // Aliases and headings don't qualify a short link. Never use Obsidian's
   // nearest same-named sibling as the write destination.
   const folder = plugin.pathManager.getProjectFolderPath()
@@ -54,10 +67,24 @@ export function taskProjectFields(
   context: TaskProjectContext,
   taskPath: string,
   metadata?: Record<string, unknown>,
+  fromNote = false,
 ): Pick<TaskData, 'project' | 'projectPath' | 'projectTitle'> {
   const project = metadata?.project
   const file = projectFile(context, taskPath, metadata)
-  const note = file?.extension === 'md' && file.path !== taskPath ? file : undefined
+  let note = file?.extension === 'md' && file.path !== taskPath ? file : undefined
+  const task = context.app.vault.getAbstractFileByPath(taskPath)
+  if (task instanceof TFile && metadata) {
+    const known = destinations.get(task)
+    if (known && known.project === project && known.projectPath === metadata.project_path) {
+      // A deletion must not turn Atlas#2 into a heading on Atlas, or pick
+      // another folder's Atlas. A restored target can resolve again.
+      if (note?.path !== known.target.path) note = undefined
+      else known.target = note
+    } else if (!known || fromNote) {
+      // A stale cache must not displace a binding verified against the note.
+      rememberTaskProject(task, metadata, note ?? null)
+    }
+  }
   return {
     project: typeof project === 'string' && project.trim() ? project : undefined,
     projectPath: note?.path,
@@ -72,7 +99,15 @@ export async function refreshTaskProject(context: TaskProjectContext, task: Task
   const metadata = file instanceof TFile ? await readTaskFrontmatter(app, file) : undefined
   const id = extractTaskIdFromFrontmatter(metadata)
   const current = task.taskId && id !== task.taskId ? undefined : metadata
-  Object.assign(task, taskProjectFields(context, task.path, current))
+  // The task note itself may have been re-created since this row was loaded.
+  if (file instanceof TFile && current && task.projectPath && !destinations.has(file)) {
+    destinations.set(file, {
+      project: task.project ?? task.frontmatter?.project,
+      projectPath: task.frontmatter?.project_path,
+      target: { path: task.projectPath },
+    })
+  }
+  Object.assign(task, taskProjectFields(context, task.path, current, true))
   const frontmatter = { ...task.frontmatter }
   for (const key of ['project', 'project_path']) {
     if (current && key in current) frontmatter[key] = current[key]

@@ -477,6 +477,7 @@ export function taskDataFromNote(
   context: TaskProjectContext,
   file: TFile,
   metadata: TaskFrontmatterWithLegacy | undefined,
+  fromNote = false,
 ): TaskData {
   const isRoutineTask = metadata?.isRoutine === true
   return {
@@ -485,7 +486,7 @@ export function taskDataFromNote(
     path: file.path,
     name: file.basename,
     displayTitle: deriveDisplayTitle(file, metadata, file.basename),
-    ...taskProjectFields(context, file.path, metadata),
+    ...taskProjectFields(context, file.path, metadata, fromNote),
     recipePath: normalizeRecipeReference(metadata?.recipe),
     isRoutine: isRoutineTask,
     createdMillis: resolveCreatedMillis(file, Date.now()),
@@ -1133,7 +1134,10 @@ async function addDuplicatedInstances(
   }
 }
 
-function applyDuplicatedRecordOverrides(taskData: TaskData, record: DuplicatedRecord): TaskData {
+export function applyDuplicatedRecordOverrides(
+  taskData: TaskData,
+  record: Pick<DuplicatedRecord, 'scheduledTime' | 'reminderTime'>,
+): TaskData {
   const hasScheduleOverride =
     record.scheduledTime !== undefined || record.reminderTime !== undefined
   if (!hasScheduleOverride) {

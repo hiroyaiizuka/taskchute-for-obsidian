@@ -6,7 +6,7 @@ import type {
   TaskData,
   TaskInstance,
 } from '@/types'
-import { taskDataFromNote } from './TaskLoaderService'
+import { applyDuplicatedRecordOverrides, taskDataFromNote } from './TaskLoaderService'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
 import { refreshTaskProject } from '@/features/project/taskProject'
@@ -537,7 +537,7 @@ export class RunningTasksService {
       }
 
       if (runningInstance) {
-        runningInstance.task = await this.refreshRunningTask(runningInstance.task, record)
+        runningInstance.task = await this.refreshRunningTask(runningInstance.task, record, runningInstance.isDuplicate)
         try {
           const desiredSlot = record.slotKey || (this.sectionConfig?.getCurrentTimeSlot(new Date()) ?? getCurrentTimeSlot(new Date()))
           if (runningInstance.slotKey !== desiredSlot) {
@@ -657,13 +657,19 @@ export class RunningTasksService {
     }
   }
 
-  private async refreshRunningTask(task: TaskData, record: RunningTaskRecord): Promise<TaskData> {
-    // A path can have been reused since the timer started. Keep the timer's
-    // identity for later comment saves, without changing sibling rows.
-    const current = record.taskId && record.taskId !== task.taskId ? taskFromRunningRecord(record) : task
-    if (!this.plugin.app?.vault) return current
-    const verified = await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, current)
-    return record.taskId && !verified ? taskFromRunningRecord(record) : current
+  private async refreshRunningTask(task: TaskData, record: RunningTaskRecord, isDuplicate = false): Promise<TaskData> {
+    if (record.taskId && (record.taskId !== task.taskId || !task.file)) {
+      // A stale cache and a replacement note look alike until the note is read.
+      const verified = await this.resolveTaskDataFromPath(task.path, record.taskId)
+      if (!verified) return taskFromRunningRecord(record)
+      return isDuplicate ? applyDuplicatedRecordOverrides(verified, {
+        scheduledTime: task.scheduledTime ?? null,
+        reminderTime: task.reminder_time ?? null,
+      }) : verified
+    }
+    if (!this.plugin.app?.vault) return task
+    const verified = await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, task)
+    return record.taskId && !verified ? taskFromRunningRecord(record) : task
   }
 
   async resolveTaskDataFromPath(path: string, taskId?: string): Promise<TaskData | undefined> {
@@ -680,7 +686,7 @@ export class RunningTasksService {
 
     const metadata = await readTaskFrontmatter(app, file)
     if (taskId && taskId !== extractTaskIdFromFrontmatter(metadata)) return undefined
-    return taskDataFromNote({ app, plugin: this.plugin }, file, metadata)
+    return taskDataFromNote({ app, plugin: this.plugin }, file, metadata, true)
   }
 
   private isValidDateKey(value: string): boolean {

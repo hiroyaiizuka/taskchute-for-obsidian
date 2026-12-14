@@ -1,6 +1,7 @@
 import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
 import { Notice, TFile } from 'obsidian'
 import { applyProjectLink } from '@/features/project/projectLink'
+import { rememberTaskProject } from '@/features/project/taskProject'
 import { TaskData, TaskInstance, TaskChutePluginLike, ProjectBoardStatus } from '@/types'
 import ProjectPickerModal from '../modals/ProjectPickerModal'
 import { listFilesInFolder } from '@/utils/vaultFiles'
@@ -154,6 +155,7 @@ export default class ProjectController {
     // Never mutate Obsidian's cached frontmatter object.
     task.frontmatter = { ...task.frontmatter }
     applyProjectLink(task.frontmatter, link || null)
+    rememberTaskProject(file, task.frontmatter, project)
     task.project = link ? `[[${link}]]` : undefined
     task.projectPath = project?.path
     task.projectTitle = project?.basename

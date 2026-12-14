@@ -242,11 +242,43 @@ test.each(['unreadable', 'bad yaml', 'different id', 'missing id'] as const)(
     expect(notes.get(target.path)).toBe('# Atlas')
     context.app.vault.read.mockImplementation(async file => notes.get((file as TFile).path) ?? '')
     notes.set(taskPath, original)
+    await view.restoreRunningTaskState()
+    expect(view.taskInstances[0].task.file).toBe(context.app.vault.getAbstractFileByPath(taskPath))
     view.taskInstances = []
     await view.restoreRunningTaskState()
     expect(view.taskInstances[0].task.projectPath).toBe(target.path)
   },
 )
+
+test.each([undefined, 'outdated'])('a duplicate timer keeps its editable file and overrides after verifying a stale cached id (%s)', async cachedId => {
+  const { context, taskPath, record, timers, notes, load, restore, plugin } = board(
+    today.replace('tags:', 'taskId: original\ntags:'),
+    { tags: ['task'], target_date: dateString, project, taskId: cachedId },
+  )
+  context.getCurrentDayState().duplicatedInstances.push({
+    instanceId: record.instanceId, originalPath: taskPath, scheduledTime: '12:30', reminderTime: '12:15',
+  })
+  notes.set(timers.path, JSON.stringify([{ ...record, taskId: 'original' }]))
+  await load()
+  const duplicate = context.taskInstances.find(row => row.instanceId === record.instanceId)!
+  expect(duplicate.task.taskId).toBe(cachedId)
+  const file = duplicate.task.file
+  const [running] = await restore(context.taskInstances)
+  const fm = { taskId: 'original', project }
+  Object.assign(plugin.app, { fileManager: {
+    processFrontMatter: async (_file: TFile, edit: (value: typeof fm) => void) => edit(fm),
+  } })
+  const picker = new ProjectController({
+    app: plugin.app, plugin, tv: (_key, fallback) => fallback, getInstanceDisplayTitle: () => 'Draft',
+    renderTaskList: jest.fn(), getTaskListElement: () => null,
+  })
+  await picker.setProjectForTask(running.task, '')
+  expect({ project: fm.project, file: running.task.file, taskId: running.task.taskId,
+    scheduledTime: running.task.scheduledTime, reminderTime: running.task.reminder_time }).toEqual({
+    project: undefined, file, taskId: 'original', scheduledTime: '12:30', reminderTime: '12:15',
+  })
+  expect(running.task.frontmatter).toMatchObject({ taskId: 'original', scheduled_time: '12:30', reminder_time: '12:15' })
+})
 
 test('a timer on a reused visible path cannot edit the replacement through the project picker', async () => {
   const { context, load, notes, timers, record, restore, plugin } = board(today.replace('tags:', 'taskId: replacement\ntags:'))
