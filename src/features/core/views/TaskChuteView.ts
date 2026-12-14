@@ -458,8 +458,8 @@ export class TaskChuteView
       setCurrentInstance: (instance) => this.setCurrentInstance(instance),
       startGlobalTimer: () => this.startGlobalTimer(),
       restartTimerService: () => this.restartTimerService(),
-      removeTaskLogForInstanceOnCurrentDate: (instanceId, taskId) =>
-        this.removeTaskLogForInstanceOnCurrentDate(instanceId, taskId),
+      removeTaskLogForInstanceOnCurrentDate: (instanceId, taskId, start) =>
+        this.removeTaskLogForInstanceOnCurrentDate(instanceId, taskId, start),
       getCurrentDate: () => new Date(this.currentDate),
       getSectionConfig: () => this.sectionConfig,
       syncDuplicateSlotWithScheduledTime: (inst, params) =>
@@ -3040,12 +3040,8 @@ export class TaskChuteView
     const inst = this.taskInstances.find((candidate) => candidate.instanceId === instanceId)
     if (!inst) return
     try {
-      await refreshTaskProject(this.app, inst.task)
-      if (!inst.task.projectPath) return
       const syncService = new ProjectNoteSyncService(this.app, this.plugin.pathManager)
-      const projectPath = syncService.getProjectNotePath(inst)
-      if (!projectPath) return
-      await syncService.syncRunningComment(projectPath, inst, change)
+      await syncService.syncRunningTaskComment(inst, change)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       new Notice(
@@ -3906,7 +3902,10 @@ export class TaskChuteView
     if (stopped) {
       this.maybeStopAiRunForInstance(inst)
       await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
-      await this.aiTaskLinkSync.afterStopped(inst)
+      // The title-based partner search is scoped to the displayed day.
+      if (!inst.date || inst.date === this.getCurrentDateString()) {
+        await this.aiTaskLinkSync.afterStopped(inst)
+      }
     }
     const viewDate = this.getViewDate()
     const today = new Date()
@@ -4026,10 +4025,11 @@ export class TaskChuteView
   private async removeTaskLogForInstanceOnCurrentDate(
     instanceId: string,
     taskId?: string,
+    start?: Date,
   ): Promise<void> {
     try {
       if (!instanceId) return
-      const dateStr = this.getCurrentDateString()
+      const dateStr = start ? this.formatDateKey(start) : this.getCurrentDateString()
       await this.removeTaskLogForInstanceOnDate(instanceId, dateStr, taskId)
     } catch (e) {
       console.error(
@@ -4062,7 +4062,7 @@ export class TaskChuteView
   }
 
   private async createRunningInstanceFromRecord(record: RunningTaskRecord): Promise<TaskInstance> {
-    const task: TaskData = await this.runningTasksService.resolveTaskDataFromPath(record.taskPath, record.taskId) ?? {
+    const task: TaskData = {
       file: null,
       frontmatter: {},
       path: record.taskPath,
@@ -4071,6 +4071,9 @@ export class TaskChuteView
       isRoutine: record.isRoutine === true,
       taskId: record.taskId,
     }
+    // Only the project belongs on this persisted timer. Importing the AI
+    // routine's current linkage can stop a different day's human task.
+    await refreshTaskProject(this, task)
     if (record.taskDescription) {
       ;(task as TaskData & { description?: string }).description =
         record.taskDescription
@@ -4094,24 +4097,7 @@ export class TaskChuteView
     instance: TaskInstance,
   ): Promise<void> {
     try {
-      const existing = await this.runningTasksService.loadForDate(todayKey)
-      const preserved = await Promise.all(existing
-        .filter((record) => record.instanceId !== instance.instanceId)
-        .map((record) => this.createRunningInstanceFromRecord(record)))
-
-      const instanceForSave: TaskInstance = {
-        ...instance,
-        state: "running",
-        startTime: instance.startTime ?? new Date(),
-        slotKey: instance.slotKey ?? "none",
-        originalSlotKey: instance.originalSlotKey,
-        date: todayKey,
-      }
-
-      await this.runningTasksService.save(
-        [...preserved, instanceForSave],
-        todayKey,
-      )
+      await this.runningTasksService.save([instance], todayKey, 'upsert')
     } catch (error) {
       console.error(
         "[TaskChuteView] Failed to persist cross-day running task",

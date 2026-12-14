@@ -95,10 +95,12 @@ export class ExecutionLogService {
     const start = new Date(inst.startTime);
     const monthKey = this.getMonthKey(start);
     const dateKey = this.getDateKey(start);
-    if (!options?.preserveProject) await refreshTaskProject(this.plugin.app, inst.task);
+    const wasLinked = !!inst.task.projectPath;
+    const verified = !options?.preserveProject &&
+      await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, inst.task);
 
     const exec: TaskLogEntry = {
-      ...(!options?.preserveProject && inst.task.projectPath ? projectLogFields(inst.task) : {}),
+      ...(verified && (wasLinked || inst.task.projectPath) ? projectLogFields(inst.task) : {}),
       taskTitle: this.resolveTaskTitle(inst),
       taskPath: inst.task.path,
       taskId: inst.task.taskId,

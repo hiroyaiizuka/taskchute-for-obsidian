@@ -244,7 +244,7 @@ export default class TaskCompletionController {
   ): Promise<void> {
     const { dateKey } = this.getLogPaths(inst.startTime)
     const previousEntry = await this.getExistingTaskComment(inst)
-    await refreshTaskProject(this.host.app, inst.task)
+    const verified = await refreshTaskProject(this.host, inst.task)
 
     const startTime = this.toTimeString(inst.startTime)
     const stopTime = this.toTimeString(inst.stopTime)
@@ -265,7 +265,7 @@ export default class TaskCompletionController {
       stopTime,
       duration: durationSec,
       isCompleted: inst.state === 'done',
-      ...projectLogFields(inst.task),
+      ...(verified ? projectLogFields(inst.task) : {}),
       timestamp: nowIso,
     }
 
@@ -274,7 +274,7 @@ export default class TaskCompletionController {
     }
 
     if (
-      inst.task.projectPath &&
+      verified && inst.task.projectPath &&
       this.hasCommentChanged(previousEntry, payload)
     ) {
       await this.syncCommentToProject(

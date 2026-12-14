@@ -1,6 +1,7 @@
 import { App, TFile } from 'obsidian'
 import type { DayComment, PathManagerLike, TaskInstance } from '@/types'
 import { t } from '@/i18n'
+import { refreshTaskProject } from '../taskProject'
 import {
   addRunningLogEntry,
   ensureLogSection as ensureLogSectionInMarkdown,
@@ -97,8 +98,8 @@ export class ProjectNoteSyncService {
     return `${before}${needsNewline ? '\n' : ''}${body}${after}`
   }
 
-  private runSerialized<T>(projectPath: string, task: () => Promise<T>): Promise<T> {
-    const previous = ProjectNoteSyncService.writeQueues.get(projectPath) ?? Promise.resolve()
+  private runSerialized<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = ProjectNoteSyncService.writeQueues.get(key) ?? Promise.resolve()
     const next = previous.then(task)
     const cleanup = next
       .then(
@@ -106,11 +107,11 @@ export class ProjectNoteSyncService {
         () => undefined,
       )
       .finally(() => {
-        if (ProjectNoteSyncService.writeQueues.get(projectPath) === cleanup) {
-          ProjectNoteSyncService.writeQueues.delete(projectPath)
+        if (ProjectNoteSyncService.writeQueues.get(key) === cleanup) {
+          ProjectNoteSyncService.writeQueues.delete(key)
         }
       })
-    ProjectNoteSyncService.writeQueues.set(projectPath, cleanup)
+    ProjectNoteSyncService.writeQueues.set(key, cleanup)
     return next
   }
 
@@ -174,7 +175,7 @@ export class ProjectNoteSyncService {
     inst: TaskInstance,
     completionData: { executionComment: string; previousExecutionComment?: string; dateKey?: string },
   ): Promise<boolean> {
-    return this.runSerialized(projectPath, async () => {
+    return this.runSerialized(`project:${projectPath}`, async () => {
       const removing = formatExecutionCommentLines(completionData.executionComment).length === 0
       if (removing && !completionData.previousExecutionComment?.trim()) return false
       const file = removing ? this.getProjectFile(projectPath) : this.getProjectFileOrThrow(projectPath)
@@ -195,13 +196,23 @@ export class ProjectNoteSyncService {
     })
   }
 
+  /** Order changes before their asynchronous link reads, then serialize
+   * writes to the resolved project across tasks as usual. */
+  syncRunningTaskComment(inst: TaskInstance, change: RunningCommentSyncChange): Promise<boolean> {
+    return this.runSerialized(`task:${inst.task.path}`, async () => {
+      await refreshTaskProject({ app: this.app, plugin: { pathManager: this.pathManager } }, inst.task)
+      if (!inst.task.projectPath) return false
+      return this.syncRunningComment(inst.task.projectPath, inst, change)
+    })
+  }
+
   // 実行中コメントをプロジェクトノートのログへ同期（追加・編集・削除）
   async syncRunningComment(
     projectPath: string,
     inst: TaskInstance,
     change: RunningCommentSyncChange,
   ): Promise<boolean> {
-    return this.runSerialized(projectPath, async () => {
+    return this.runSerialized(`project:${projectPath}`, async () => {
       const dateString = this.resolveDateString(inst, change.dateKey)
       const taskTitle = this.resolveTaskDisplayTitle(inst)
       const lines = formatRunningCommentLines(change.comment.at, change.comment.text)

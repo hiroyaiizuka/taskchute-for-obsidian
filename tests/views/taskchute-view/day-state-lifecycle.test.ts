@@ -3554,12 +3554,12 @@ describe('TaskChuteView cross-day start handling', () => {
       isRoutine: true,
     };
 
-    const saveSpy = jest
-      .spyOn(view.runningTasksService, 'save')
-      .mockResolvedValue(undefined);
-    jest
-      .spyOn(view.runningTasksService, 'loadForDate')
-      .mockResolvedValue([existingRecord]);
+    const adapter = view.app.vault.adapter;
+    const saved = JSON.stringify([existingRecord]);
+    jest.spyOn(view.runningTasksService, 'loadForDate').mockResolvedValue([existingRecord]);
+    jest.spyOn(adapter, 'exists').mockImplementation(async path => path === 'LOGS/running-task.json');
+    jest.spyOn(adapter, 'read').mockResolvedValue(saved);
+    const writes = jest.spyOn(adapter, 'write');
 
     (view as Mutable<TaskChuteView>)['reloadTasksAndRestore'] = jest
       .fn()
@@ -3586,12 +3586,11 @@ describe('TaskChuteView cross-day start handling', () => {
       instance,
     });
 
-    expect(saveSpy).toHaveBeenCalledTimes(1);
-    const [saved] = saveSpy.mock.calls[0];
-    expect(saved).toHaveLength(2);
-    const paths = saved.map((inst) => inst.task.path);
-    expect(paths).toContain('TASKS/existing.md');
-    expect(paths).toContain('TASKS/new-routine.md');
+    const write = writes.mock.calls.find(([path]) => path === 'LOGS/running-task.json');
+    expect(JSON.parse(write![1])).toEqual([
+      existingRecord,
+      expect.objectContaining({ taskPath: 'TASKS/new-routine.md', instanceId: 'new-inst', date: '2025-01-02' }),
+    ]);
     expect(view.currentDate.getFullYear()).toBe(2025);
     expect(view.currentDate.getMonth()).toBe(0);
     expect(view.currentDate.getDate()).toBe(2);

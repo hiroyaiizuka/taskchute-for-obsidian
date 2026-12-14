@@ -3,24 +3,14 @@ import path from "node:path"
 import { expect, test } from "../fixtures"
 import { openTaskChute, rowState, taskRow, todayKey } from "../helpers/aiTask"
 
-const task = "TaskChute/Task/Draft.md"
+const sameName = "TaskChute/Task/Project - Atlas.md"
 const project = "TaskChute/Project/Project - Atlas.md"
 const log = "TaskChute/Log"
 const link = "[[Project - Atlas]]"
 
-test.use({
-  language: "ja",
-  isolatedHome: true,
-  seedVault: {
-    [log]: null,
-    [project]: "---\nstatus: in-progress\n---\n# Atlas\n",
-    [task]: `---\ntags: [task]\nproject: "${link}"\n---\n`,
-  },
-})
-
 type Entry = { taskPath?: string; project?: string | null; project_path?: string | null; executionComment?: string }
 
-function readLogs(root: string, day: string) {
+function readLogs(root: string, day: string, task: string) {
   const month = day.slice(0, 7)
   const inbox = path.join(root, log, "inbox")
   const snapshotPath = path.join(root, log, `${month}-tasks.json`)
@@ -39,21 +29,42 @@ function readLogs(root: string, day: string) {
 
 // The same add-task reload can reuse today's row or have to reconstruct the
 // timer from running-task.json when the task has been rescheduled.
-for (const scenario of ["today", "rescheduled", "unlinked"] as const) {
+const scenarios = ["today", "rescheduled", "unlinked", "collision", "self", "missing"] as const
+scenarios.forEach((scenario) => test.describe(scenario, () => {
+  const task = scenario === "self" ? sameName : "TaskChute/Task/Draft.md"
+  const unrelated = scenario === "collision" || scenario === "missing"
+  const assigned = scenario !== "missing"
+  test.use({
+    language: "ja",
+    isolatedHome: true,
+    seedVault: {
+      [log]: null,
+      [assigned ? project : "TaskChute/Project"]: assigned ? "---\nstatus: in-progress\n---\n# Atlas\n" : null,
+      ...(unrelated ? { [sameName]: "---\nkind: unrelated\n---\n# Reference\n" } : {}),
+      [task]: `---\ntags: [task]\nproject: "${link}"\n---\n`,
+    },
+  })
+
   test(`running project after adding another task: ${scenario}`, async ({ obsidian }, testInfo) => {
     const { page, vaultDir } = obsidian
     // Narrow panes intentionally hide the project column.
     await page.setViewportSize({ width: 1440, height: 850 })
     const day = await todayKey(page)
-    const note = () => fs.readFileSync(path.join(vaultDir, project), "utf8")
+    const note = () => assigned ? fs.readFileSync(path.join(vaultDir, project), "utf8") : ""
     const row = taskRow(page, task)
     const button = row.locator(".taskchute-project-name")
     await openTaskChute(page)
-    await expect(button).toBeVisible()
-    await expect(button).toHaveText("Atlas")
+    if (assigned) {
+      await expect(button).toBeVisible()
+      await expect(button).toHaveText("Atlas")
+    } else {
+      await expect(row).toBeVisible()
+      await expect.soft(button).toHaveCount(0)
+    }
     await row.locator(".play-stop-button").click()
     await expect.poll(() => rowState(row)).toBe("running")
-    await expect(button).toHaveText("Atlas")
+    if (assigned) await expect(button).toHaveText("Atlas")
+    else await expect.soft(button).toHaveCount(0)
 
     if (scenario === "rescheduled") {
       await page.evaluate(async (file) => {
@@ -82,7 +93,7 @@ for (const scenario of ["today", "rescheduled", "unlinked"] as const) {
     await expect(form).toHaveCount(0)
     await expect(taskRow(page, "TaskChute/Task/Checklist.md")).toBeVisible()
     await expect.poll(() => rowState(row)).toBe("running")
-    const linked = scenario !== "unlinked"
+    const linked = assigned && scenario !== "unlinked"
     if (scenario === "rescheduled") {
       await row.hover()
       await row.screenshot({ path: testInfo.outputPath("running-project.png") })
@@ -107,7 +118,7 @@ for (const scenario of ["today", "rescheduled", "unlinked"] as const) {
       // against the same complete read that passed the readiness checks.
       let logs: ReturnType<typeof readLogs>
       await expect(() => {
-        logs = readLogs(vaultDir, day)
+        logs = readLogs(vaultDir, day, task)
         expect(logs.deltas).toHaveLength(commented ? 2 : 1)
         expect(logs.entries).toHaveLength(1)
         expect(logs.entries[0].executionComment ?? "").toBe(commented ? "Published" : "")
@@ -129,5 +140,10 @@ for (const scenario of ["today", "rescheduled", "unlinked"] as const) {
     expect.soft(content.match(/## ログ/g) ?? [], "log section").toHaveLength(linked ? 1 : 0)
     expect.soft(content.match(/Draft ready/g) ?? [], "running copies").toHaveLength(linked ? 1 : 0)
     expect.soft(content.match(/✓ Published/g) ?? [], "completion copies").toHaveLength(linked ? 1 : 0)
+    if (unrelated || scenario === "self") {
+      const other = fs.readFileSync(path.join(vaultDir, sameName), "utf8")
+      expect(other).not.toMatch(/## ログ|Draft ready|✓ Published/)
+    }
+    if (!assigned) expect(fs.existsSync(path.join(vaultDir, project))).toBe(false)
   })
-}
+}))

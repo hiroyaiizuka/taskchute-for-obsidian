@@ -15,6 +15,7 @@ function board(current: string, cached?: Record<string, unknown>) {
   const { vault, metadataCache } = context.app
   const file = vault.getAbstractFileByPath(taskPath) as TFile
   const timers = Object.assign(new TFile(), { path: 'LOGS/running-task.json' })
+  const snapshot = Object.assign(new TFile(), { path: 'LOGS/2025-09-tasks.json' })
   const record = {
     date: dateString, taskTitle: file.basename, taskPath, instanceId: 'timer',
     startTime: '2025-09-23T23:59:00.000Z', isRoutine: true,
@@ -23,10 +24,12 @@ function board(current: string, cached?: Record<string, unknown>) {
     [taskPath, current], [target.path, '# Atlas'], [other.path, '# Atlas'],
     [timers.path, JSON.stringify([record])],
   ])
-  const files = [file, timers, target, other]
+  const files = [file, timers, target, other, snapshot]
+  const projects = [other]
+  context.plugin.pathManager.getProjectFolderPath = () => 'Projects'
   vault.getAbstractFileByPath.mockImplementation((path) => {
     if (path === 'TASKS') return { children: [file] }
-    if (path === 'PROJECTS') return { children: [other] }
+    if (path === 'Projects') return { children: projects }
     return notes.has(path) ? files.find((f) => f.path === path) ?? null : null
   })
   vault.read.mockImplementation(async (f) => notes.get((f as TFile).path) ?? '')
@@ -58,7 +61,8 @@ function board(current: string, cached?: Record<string, unknown>) {
     calculateCrossDayDuration: () => 120000, tv: (_key, fallback) => fallback,
     getInstanceDisplayTitle: () => 'Draft', renderTaskList: jest.fn(),
   })
-  return { context, taskPath, load, resolve, restore, record, notes, timers, view, stopInstance, completion, appendCommentDelta }
+  return { context, taskPath, load, resolve, restore, record, notes, timers, view, stopInstance, completion, appendCommentDelta,
+    service, snapshot, projects, plugin }
 }
 
 const today = `---\ntags: [task]\ntarget_date: "${dateString}"\nproject: "${project}"\n---\n`
@@ -140,9 +144,10 @@ test('comments follow a changed link, then an explicit unlink, even before the n
 test.each([
   ['missing task', undefined],
   ['replaced task', today.replace('tags:', 'taskId: tc-task-other\ntags:')],
-  ['removed link', '---\ntags: [task]\n---\n'],
-  ['missing path', today.replace(project, '[[Gone/Atlas]]')],
-  ['missing legacy path', today.replace(`project: "${project}"`, 'project_path: Gone/Atlas.md\nproject: "[[Atlas]]"')],
+  ['replacement without an id', today],
+  ['removed link', '---\ntaskId: tc-task-original\ntags: [task]\n---\n'],
+  ['missing path', today.replace(project, '[[Gone/Atlas]]').replace('tags:', 'taskId: tc-task-original\ntags:')],
+  ['missing legacy path', today.replace(`project: "${project}"`, 'taskId: tc-task-original\nproject_path: Gone/Atlas.md\nproject: "[[Atlas]]"')],
 ])('%s cannot transfer comments or a persisted timer to a different project', async (_case, text) => {
   const { context, taskPath, load, view, notes, record, timers, stopInstance, completion, appendCommentDelta } =
     board(today.replace('tags:', 'taskId: tc-task-original\nproject_path: Archive/Atlas.md\ntags:'))
@@ -161,7 +166,14 @@ test.each([
     comment: { instanceId: inst.instanceId, text: 'Private', at, updatedAt: at, id: 'second' },
   })
   await completion['saveTaskComment'](completed, { comment: 'Private too', energy: 3, focus: 4 })
-  expect(appendCommentDelta).toHaveBeenCalledWith(dateString, expect.objectContaining({ project: null, project_path: null }))
+  const payload = appendCommentDelta.mock.calls[0][1]
+  expect(payload.taskId).toBe('tc-task-original')
+  if (text?.includes('taskId: tc-task-original')) {
+    expect(payload).toMatchObject({ project: null, project_path: null })
+  } else {
+    expect(payload).not.toHaveProperty('project')
+    expect(payload).not.toHaveProperty('project_path')
+  }
   expect(notes.get(target.path)).toBe('# Atlas')
   expect(notes.get(other.path)).toBe('# Atlas')
   view.taskInstances = []
@@ -169,4 +181,129 @@ test.each([
   const stopped = stopInstance.mock.calls[0][0]
   expect(stopped.task.taskId).toBe('tc-task-original')
   expect(stopped.task.projectPath).toBeUndefined()
+})
+
+test('a timer with a known id cannot adopt the project of a replacement with no id', async () => {
+  const { context, load, notes, timers, record, restore, taskPath, service } = board(today)
+  await load()
+  notes.set(timers.path, JSON.stringify([{ ...record, taskId: 'original' }]))
+  const [running] = await restore(context.taskInstances)
+  expect(running.task.taskId).toBe('original')
+  expect(running.task.projectPath).toBeUndefined()
+  expect((await service.resolveTaskDataFromPath(taskPath, 'original'))?.projectPath).toBeUndefined()
+  expect((await service.resolveTaskDataFromPath(taskPath))?.projectPath).toBe(target.path)
+})
+
+test('a completed base instance stays unique while its task is still being indexed', async () => {
+  const { load, context, taskPath, notes, snapshot } = board(today.replace('tags:', 'taskId: original\ntags:'))
+  const instanceId = `${taskPath}_${dateString}_base`
+  notes.set(snapshot.path, JSON.stringify({ taskExecutions: { [dateString]: [{
+    taskPath, taskTitle: 'Draft', instanceId, taskId: 'original', startTime: '09:00:00', stopTime: '09:05:00',
+  }] } }))
+  await load()
+  expect(context.taskInstances).toHaveLength(1)
+  expect(context.taskInstances[0]).toMatchObject({
+    instanceId, state: 'done', task: { taskId: 'original', projectPath: target.path },
+  })
+})
+
+test.each(['replacement', undefined])('a completed execution keeps its id after the path is reused (%s)', async (id) => {
+  const { load, context, notes, taskPath, snapshot, completion, appendCommentDelta } =
+    board(id ? today.replace('tags:', `taskId: ${id}\ntags:`) : today, { tags: ['task'], taskId: id, project })
+  const instanceId = `${taskPath}_${dateString}_base`
+  notes.set(snapshot.path, JSON.stringify({ taskExecutions: { [dateString]: [{
+    taskPath, taskTitle: 'Draft', instanceId, taskId: 'original',
+    startTime: '09:00:00', stopTime: '09:05:00', project_path: other.path, project: '[[Atlas]]',
+  }] } }))
+  await load()
+  const completed = context.taskInstances.find(i => i.instanceId === instanceId)!
+  expect(completed.state).toBe('done')
+  await completion['saveTaskComment'](completed, { comment: 'Private', focus: 3, energy: 3 })
+  expect(notes.get(target.path)).toBe('# Atlas')
+  expect(notes.get(other.path)).toBe('# Atlas')
+  expect(completed.task.taskId).toBe('original')
+  expect(completed.task.projectPath).toBeUndefined()
+  const payload = appendCommentDelta.mock.calls[0][1]
+  expect(payload).toMatchObject({ taskId: 'original', instanceId, executionComment: 'Private' })
+  expect(payload).not.toHaveProperty('project_path')
+  expect(payload).not.toHaveProperty('project')
+  expect(context.taskInstances.filter(i => i.instanceId === instanceId)).toHaveLength(1)
+})
+
+test('a failed read preserves the last recorded project without writing a stale note', async () => {
+  const { load, context, notes, completion, appendCommentDelta } = board(today)
+  await load()
+  const inst = context.taskInstances[0]
+  inst.state = 'done'
+  context.app.vault.read.mockRejectedValueOnce(new Error('unavailable'))
+  await completion['saveTaskComment'](inst, { comment: 'Private', focus: 3, energy: 3 })
+  expect(notes.get(target.path)).toBe('# Atlas')
+  const payload = appendCommentDelta.mock.calls[0][1]
+  expect(payload.executionComment).toBe('Private')
+  expect(payload).not.toHaveProperty('project_path')
+  expect(payload).not.toHaveProperty('project')
+})
+
+test('running comment deletion waits for the earlier link read and project write', async () => {
+  const { load, context, view, notes } = board(today)
+  await load()
+  const inst = context.taskInstances[0]
+  inst.state = 'running'
+  view.taskInstances = [inst]
+  let release!: (content: string) => void
+  let reading!: () => void
+  const started = new Promise<void>(resolve => { reading = resolve })
+  context.app.vault.read.mockImplementationOnce(() => new Promise<string>(resolve => {
+    release = resolve
+    reading()
+  }))
+  const comment = { instanceId: inst.instanceId, text: 'Remove me', at: 123, updatedAt: 123, id: 'first' }
+  const add = view['syncRunningCommentToProject']({ type: 'add', dateKey: dateString, comment })
+  await started
+  const remove = view['syncRunningCommentToProject']({ type: 'delete', dateKey: dateString, comment })
+  release(today)
+  await Promise.all([add, remove])
+  expect(notes.get(target.path)).toContain('## ')
+  expect(notes.get(target.path)).not.toContain(comment.text)
+})
+
+test.each(['unique', 'missing', 'ambiguous', 'alias'] as const)(
+  'a same-named unrelated note cannot capture a legacy project link (%s)', async (scenario) => {
+    const link = scenario === 'alias' ? '[[Atlas|Choice]]' : '[[Atlas]]'
+    const { load, context, resolve, projects, restore, view, notes } = board(today.replace(project, link))
+    resolve.mockReturnValue(target)
+    if (scenario === 'missing') projects.length = 0
+    if (scenario === 'ambiguous') projects.push(Object.assign(new TFile(), other, { path: 'Projects/Sub/Atlas.md' }))
+    await load()
+    const expected = scenario === 'alias' ? target.path : scenario === 'unique' ? other.path : undefined
+    expect(context.tasks[0].projectPath).toBe(expected)
+    const [inst] = await restore(context.taskInstances)
+    view.taskInstances = [inst]
+    await view['syncRunningCommentToProject']({
+      type: 'add', dateKey: dateString,
+      comment: { instanceId: inst.instanceId, text: 'Private', at: 123, updatedAt: 123, id: 'first' },
+    })
+    expect(notes.get(target.path)?.includes('Private')).toBe(expected === target.path)
+    expect(notes.get(other.path)?.includes('Private')).toBe(expected === other.path)
+  },
+)
+
+test('moving a running instance to today cannot revive a timer stopped by another view', async () => {
+  const { context, load, view, record, notes, timers, plugin } = board(today)
+  await load()
+  const inst = context.taskInstances[0]
+  const another = { ...record, instanceId: 'keep', extra: 'preserve' }
+  notes.set(timers.path, JSON.stringify([record, another]))
+  Object.assign(context.app.vault.adapter, {
+    exists: async (path: string) => notes.has(path),
+    read: async (path: string) => notes.get(path),
+    write: async (path: string, value: string) => { notes.set(path, value) },
+  })
+  await Promise.all([
+    view['persistCrossDayRunningTasks'](dateString, inst),
+    new RunningTasksService(plugin).deleteByInstanceOrPathStrict({ instanceId: record.instanceId }),
+  ])
+  expect(JSON.parse(notes.get(timers.path)!)).toEqual([
+    another, expect.objectContaining({ instanceId: inst.instanceId, date: dateString }),
+  ])
 })

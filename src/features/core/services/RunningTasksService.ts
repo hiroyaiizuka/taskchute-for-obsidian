@@ -86,7 +86,11 @@ export class RunningTasksService {
     );
   }
 
-  async save(runningInstances: TaskInstance[], viewDateString?: string): Promise<void> {
+  async save(
+    runningInstances: TaskInstance[],
+    viewDateString?: string,
+    mode: 'replace-day' | 'upsert' = 'replace-day',
+  ): Promise<void> {
     const records: RunningTaskRecord[] = runningInstances.map((inst) => {
       const base = inst.startTime ? new Date(inst.startTime) : new Date();
       const y = base.getFullYear();
@@ -123,23 +127,26 @@ export class RunningTasksService {
     const adapter = this.plugin.app.vault.adapter;
     await serializeRunningTaskMutation(adapter, dataPath, async () => {
       // Read existing records
-      let existing: RunningTaskRecord[] = [];
+      let existing: unknown[] = [];
       try {
         if (await adapter.exists(dataPath)) {
           const raw = await adapter.read(dataPath);
           const parsed: unknown = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            existing = parsed.filter(
-              (entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry),
-            );
-          }
+          if (!Array.isArray(parsed)) throw new TypeError('running-task.json must contain an array')
+          existing = parsed
         }
-      } catch {
+      } catch (error) {
+        if (mode === 'upsert') throw error
         // If read fails, start fresh
       }
 
-      // Preserve records for other dates
-      const preserved = existing.filter((r) => !datesToReplace.has(r.date));
+      // A cross-day start only owns its instance. Merge under the same lock
+      // as deletes, without reconstructing the other view's timers.
+      const preserved = existing.filter((r) => {
+        if (!this.isRunningTaskRecord(r)) return mode === 'upsert'
+        if (!datesToReplace.has(r.date)) return true
+        return mode === 'upsert' && !records.some(next => next.instanceId && next.instanceId === r.instanceId)
+      })
       const merged = [...preserved, ...records];
 
       await adapter.write(dataPath, JSON.stringify(merged, null, 2));
@@ -634,7 +641,7 @@ export class RunningTasksService {
     // A path can have been reused since the timer started. Keep the timer's
     // identity for later comment saves, without changing sibling rows.
     const current = record.taskId && record.taskId !== task.taskId ? { ...task, taskId: record.taskId } : task
-    if (this.plugin.app?.vault) await refreshTaskProject(this.plugin.app, current)
+    if (this.plugin.app?.vault) await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, current)
     return current
   }
 
@@ -650,9 +657,8 @@ export class RunningTasksService {
       return undefined
     }
 
-    const task = taskDataFromNote(app, file, await readTaskFrontmatter(app, file))
-    if (taskId && task.taskId && taskId !== task.taskId) return undefined
-    task.taskId ??= taskId
+    const task = taskDataFromNote({ app, plugin: this.plugin }, file, await readTaskFrontmatter(app, file))
+    if (taskId && taskId !== task.taskId) return undefined
     return task
   }
 

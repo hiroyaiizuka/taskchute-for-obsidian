@@ -1,7 +1,7 @@
 import { Notice, TFile, TAbstractFile } from 'obsidian'
 import type { App, CachedMetadata } from 'obsidian'
-import { parseFrontmatterFromContent } from '@/utils/taskFrontmatter'
-import { taskProjectFields } from '@/features/project/taskProject'
+import { parseFrontmatterFromContent, readTaskFrontmatter } from '@/utils/taskFrontmatter'
+import { taskProjectFields, type TaskProjectContext } from '@/features/project/taskProject'
 import RoutineService from '@/features/routine/services/RoutineService'
 import { getScheduledTime } from '@/utils/fieldMigration'
 import { normalizeReminderTime } from '@/features/reminder/services/ReminderFrontmatterService'
@@ -51,6 +51,7 @@ interface TaskExecutionEntry {
 }
 
 interface NormalizedExecution {
+  taskId?: string
   taskTitle: string
   taskPath: string
   slotKey: string
@@ -270,19 +271,23 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
     const executions = await loadTodayExecutions(context, dateKey)
     const taskFiles = getTaskFiles(context)
 
-    const processedTitles = new Set<string>()
+    const filesByPath = new Map(taskFiles.map(file => [file.path, file]))
     const processedPaths = new Set<string>()
-
+    const groups = new Map<string, NormalizedExecution[]>()
     for (const execution of executions) {
-      if (processedTitles.has(execution.taskTitle)) continue
-      processedTitles.add(execution.taskTitle)
+      const key = JSON.stringify([execution.taskPath, execution.taskId, execution.taskTitle])
+      const group = groups.get(key)
+      if (group) group.push(execution)
+      else groups.set(key, [execution])
+    }
 
-      const matchedFile = taskFiles.find(
-        (file) => (execution.taskPath && file.path === execution.taskPath) || file.basename === execution.taskTitle,
-      ) ?? null
-
-      const groupedExecutions = executions.filter((entry) => entry.taskTitle === execution.taskTitle)
-      const hadVisibleInstance = createTaskFromExecutions(context, groupedExecutions, matchedFile, dateKey)
+    for (const group of groups.values()) {
+      const { taskPath, taskTitle, taskId } = group[0]
+      const matchedFile = filesByPath.get(taskPath) ??
+        (taskId && taskPath ? null : taskFiles.find(file => file.basename === taskTitle) ?? null)
+      const hadVisibleInstance = await createTaskFromExecutions(context, group, matchedFile, dateKey)
+      // Even if the path has been reused, another base row for that path
+      // would share the completed instanceId and overwrite its execution.
       if (hadVisibleInstance && matchedFile) {
         processedPaths.add(matchedFile.path)
       }
@@ -372,6 +377,7 @@ async function loadTodayExecutions(context: TaskLoaderHost, dateKey: string): Pr
         ? entry.energyLevel
         : undefined
       return {
+        taskId: toStringField(entry.taskId),
         taskTitle,
         taskPath: taskPath ?? '',
         slotKey,
@@ -389,22 +395,32 @@ async function loadTodayExecutions(context: TaskLoaderHost, dateKey: string): Pr
   }
 }
 
-function createTaskFromExecutions(
+async function createTaskFromExecutions(
   context: TaskLoaderHost,
   executions: NormalizedExecution[],
   file: TFile | null,
   dateKey: string,
-): boolean {
+): Promise<boolean> {
   if (executions.length === 0) {
     return false
   }
 
-  const metadata = file ? getFrontmatter(context, file) : undefined
+  const recordedId = executions[0].taskId
+  let metadata = file ? getFrontmatter(context, file) : undefined
+  if (file && recordedId && recordedId !== resolveTaskId(metadata)) {
+    // The cache may still be indexing the original note. A different or
+    // unverified file must not lend its current project to this execution.
+    metadata = await readTaskFrontmatter(context.app, file)
+    if (recordedId !== resolveTaskId(metadata)) {
+      file = null
+      metadata = undefined
+    }
+  }
   const isRoutineTask = metadata?.isRoutine === true
   const templateName = file?.basename ?? executions[0].taskTitle
   const derivedPath = file?.path ?? (executions[0].taskPath || `${templateName}.md`)
   const createdMillis = resolveCreatedMillis(file, resolveExecutionCreatedMillis(executions, dateKey))
-  const taskId = resolveTaskId(metadata)
+  const taskId = recordedId ?? resolveTaskId(metadata)
 
   const taskData: TaskData = {
     file,
@@ -412,7 +428,7 @@ function createTaskFromExecutions(
     path: derivedPath,
     name: templateName,
     displayTitle: deriveDisplayTitle(file, metadata, executions[0]?.taskTitle),
-    ...taskProjectFields(context.app, derivedPath, metadata),
+    ...taskProjectFields(context, derivedPath, metadata),
     recipePath: normalizeRecipeReference(metadata?.recipe),
     isRoutine: isRoutineTask,
     createdMillis,
@@ -458,7 +474,7 @@ function createTaskFromExecutions(
 
 /** A timer can outlive the day on which its note was scheduled. */
 export function taskDataFromNote(
-  app: Pick<App, 'metadataCache' | 'vault'>,
+  context: TaskProjectContext,
   file: TFile,
   metadata: TaskFrontmatterWithLegacy | undefined,
 ): TaskData {
@@ -469,7 +485,7 @@ export function taskDataFromNote(
     path: file.path,
     name: file.basename,
     displayTitle: deriveDisplayTitle(file, metadata, file.basename),
-    ...taskProjectFields(app, file.path, metadata),
+    ...taskProjectFields(context, file.path, metadata),
     recipePath: normalizeRecipeReference(metadata?.recipe),
     isRoutine: isRoutineTask,
     createdMillis: resolveCreatedMillis(file, Date.now()),
@@ -491,7 +507,7 @@ async function createNonRoutineTask(
   dateKey: string,
   options: { candidateOnly?: boolean } = {},
 ): Promise<void> {
-  const taskData = taskDataFromNote(context.app, file, metadata)
+  const taskData = taskDataFromNote(context, file, metadata)
   const { createdMillis, taskId, isRoutine: isRoutineTask } = taskData
 
   if (!options.candidateOnly) context.tasks.push(taskData)
@@ -702,7 +718,7 @@ async function createRoutineTask(
 
   const dayState = await ensureDayState(context, dateKey)
   const taskData: TaskData = {
-    ...taskDataFromNote(context.app, file, metadata),
+    ...taskDataFromNote(context, file, metadata),
     routine_type: rule.type,
     routine_interval: rule.interval,
     routine_enabled: rule.enabled,
@@ -1049,7 +1065,7 @@ async function addDuplicatedInstances(
           const metadata = getFrontmatter(context, file)
           if (metadata) {
             taskData = {
-              ...taskDataFromNote(context.app, file, metadata),
+              ...taskDataFromNote(context, file, metadata),
               taskId: record.originalTaskId ?? resolveTaskId(metadata),
             }
             originalTasksByPath.set(originalPath, taskData)

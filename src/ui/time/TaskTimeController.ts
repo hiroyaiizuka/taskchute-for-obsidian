@@ -24,7 +24,7 @@ export interface TaskTimeControllerHost {
   setCurrentInstance: (inst: TaskInstance | null) => void
   startGlobalTimer: () => void
   restartTimerService: () => void
-  removeTaskLogForInstanceOnCurrentDate: (instanceId: string, taskId?: string) => Promise<void>
+  removeTaskLogForInstanceOnCurrentDate: (instanceId: string, taskId?: string, start?: Date) => Promise<void>
   getCurrentDate: () => Date
   disambiguateStopTimeDate?: (sameDayDate: Date, nextDayDate: Date) => Promise<'same-day' | 'next-day' | 'cancel'>
   getSectionConfig: () => SectionConfigService
@@ -414,7 +414,8 @@ export default class TaskTimeController {
     const [sh, sm] = startStr.split(':').map((n) => parseInt(n, 10))
 
     if (inst.state !== 'idle' && inst.instanceId) {
-      await this.host.removeTaskLogForInstanceOnCurrentDate(inst.instanceId, inst.task?.taskId)
+      // A timer moved to another board still logged its stop on the start day.
+      await this.host.removeTaskLogForInstanceOnCurrentDate(inst.instanceId, inst.task?.taskId, inst.startTime)
     }
 
     inst.state = 'running'
