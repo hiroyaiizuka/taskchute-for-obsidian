@@ -1,0 +1,205 @@
+import { retirePreviousReleaseAiTaskRuntime } from '@/features/ai-task/registerProcessCleanup'
+import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import * as lease from '@/features/ai-task/services/AiTaskRuntimeLease'
+import type { AiRunCallbacks } from '@/features/ai-task/services/dispatchers/Dispatcher'
+import { loadV2Bundle, makePersistentRuntime, makeRuntime, updatePlugin } from './managerHandoffHarness'
+
+describe('Live v2 manager compatibility', () => {
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  test('requests just one reload for an idle v2 manager and rejects its stale preparation', async () => {
+    const prior = loadV2Bundle()
+    const { file, deps, start } = makeRuntime()
+    const app = { ...deps.app, commands: { executeCommandById: jest.fn() } }
+    const previous = new prior.AiTaskManager({ ...deps, app })
+    jest.useFakeTimers()
+    try {
+      prior.lease.retainAiTaskManager(app, previous)
+      const prepared = await previous.prepareRun(file, { mode: 'terminal' })
+      expect(prepared.host).toBe('claude')
+      prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+      retirePreviousReleaseAiTaskRuntime(app)
+      retirePreviousReleaseAiTaskRuntime(app)
+      jest.runOnlyPendingTimers()
+      expect(app.commands.executeCommandById.mock.calls).toEqual([['app:reload']])
+      expect(previous.isDisposed()).toBe(true)
+      expect(lease.acquireRetainedAiTaskManager(app, deps)).toBeUndefined()
+      await expect(new AiTaskManager(deps).startPreparedRun(prepared))
+        .rejects.toMatchObject({ name: 'AiTaskManagerDisposedError' })
+      expect(start).not.toHaveBeenCalled()
+    } finally {
+      prior.lease.forgetRetainedAiTaskManager(previous)
+      jest.useRealTimers()
+    }
+  })
+
+  test('without licensed acquisition, v2 cannot launch and the original release timer still expires', async () => {
+    const prior = loadV2Bundle()
+    const before = makeRuntime('cursor')
+    const previous = new prior.AiTaskManager(before.deps)
+    jest.useFakeTimers()
+    try {
+      prior.lease.retainAiTaskManager(before.app, previous)
+      await previous.startRun(before.file, { mode: 'terminal' })
+      prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+      retirePreviousReleaseAiTaskRuntime(before.app)
+      await expect(previous.startRun(before.note('Blocked', 'antigravity'), { mode: 'terminal' }))
+        .rejects.toMatchObject({ name: 'AiTaskManagerDisposedError' })
+      expect(before.start).toHaveBeenCalledTimes(1)
+      jest.advanceTimersByTime(lease.AI_TASK_RUNTIME_HANDOFF_GRACE_MS - 1)
+      expect(before.stop).not.toHaveBeenCalled()
+      jest.advanceTimersByTime(1)
+      expect(before.stop).toHaveBeenCalledTimes(1)
+      expect(previous.isDisposed()).toBe(true)
+    } finally {
+      prior.lease.forgetRetainedAiTaskManager(previous)
+      jest.useRealTimers()
+    }
+  })
+
+  test.each(['before acquisition', 'after acquisition', 'direct acquisition'])(
+    'rejects pending and prepared v2 starts (%s)',
+    async (timing) => {
+      const prior = loadV2Bundle()
+      const before = makeRuntime('codex')
+      const after = makeRuntime()
+      const previous = new prior.AiTaskManager(before.deps)
+      const another = new prior.AiTaskManager(before.deps)
+      const deps = { ...after.deps, app: before.app }
+      const options = { mode: 'terminal' } as const
+      const file = before.note('Prepared', 'antigravity')
+      const blocked = { name: 'AiTaskManagerDisposedError' }
+      try {
+        prior.lease.retainAiTaskManager(before.app, previous)
+        const live = await previous.startRun(before.file, options)
+        const prepared = await previous.prepareRun(file, options)
+        expect(prepared.host).toBe('claude')
+        // Suspend one request in cachedRead and another at the prepared-start await.
+        const pending = Promise.allSettled([
+          previous.startRun(before.note('Reading', 'antigravity'), options),
+          previous.startPreparedRun(prepared),
+        ])
+        prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+        if (timing !== 'direct acquisition') retirePreviousReleaseAiTaskRuntime(before.app)
+        if (timing === 'before acquisition') await pending
+        const current = lease.acquireRetainedAiTaskManager(before.app, deps)
+        expect(current).toBe(previous)
+        expect(await pending).toMatchObject([
+          { status: 'rejected', reason: blocked },
+          { status: 'rejected', reason: blocked },
+        ])
+        await expect(previous.startPreparedRun(prepared)).rejects.toMatchObject(blocked)
+        expect(before.start).toHaveBeenCalledTimes(1)
+        expect(after.start).not.toHaveBeenCalled()
+
+        await previous.startRun(file, options)
+        expect(after.start.mock.calls[0][0].terminalFallbackCommand).toBe('agy')
+        expect(previous.getActiveRunForTask(before.file.path)).toBe(live)
+        // The adaptation is local to this instance, including the old-start fence.
+        expect((await another.prepareRun(file, options)).host).toBe('claude')
+      } finally {
+        lease.forgetRetainedAiTaskManager(previous)
+        prior.lease.forgetRetainedAiTaskManager(previous)
+      }
+    },
+  )
+
+  test('a failed v2 launch cannot retry Claude after the update', async () => {
+    const prior = loadV2Bundle()
+    const before = makeRuntime()
+    const after = makeRuntime()
+    const previous = new prior.AiTaskManager(before.deps)
+    const originalStart = before.deps.dispatchers.claude.start
+    originalStart.mockReturnValue({ stop: jest.fn() })
+    const nextStart = after.deps.dispatchers.claude.start
+    nextStart.mockReturnValue({ stop: jest.fn() })
+    try {
+      prior.lease.retainAiTaskManager(before.app, previous)
+      const run = await previous.startRun(before.file, { mode: 'headless' })
+      expect(run.host).toBe('claude')
+      const callbacks = originalStart.mock.calls[0][1] as AiRunCallbacks
+      callbacks.onExit({
+        status: 'failed', exitCode: null, signal: null,
+        launchError: { code: 'ENOENT', message: 'spawn ENOENT' },
+      })
+      expect(run.status).toBe('starting')
+      prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+      const current = updatePlugin({ ...after.deps, app: before.app })
+      await Promise.resolve()
+      expect(originalStart).toHaveBeenCalledTimes(1)
+      expect(nextStart).not.toHaveBeenCalled()
+      expect(current.getRun(run.id)?.status).toBe('failed')
+    } finally {
+      lease.forgetRetainedAiTaskManager(previous)
+      prior.lease.forgetRetainedAiTaskManager(previous)
+    }
+  })
+
+  test('a live v2 run never bypasses the broker protocol check', async () => {
+    const prior = loadV2Bundle()
+    const before = makePersistentRuntime('claude', { loadLocalStorage: jest.fn(), saveLocalStorage: jest.fn() })
+    const previous = new prior.AiTaskManager(before.deps)
+    Object.defineProperty(previous, 'terminalBrokerProtocol', { value: 1 })
+    const getRuns = jest.spyOn(previous, 'getRuns')
+    try {
+      prior.lease.retainAiTaskManager(before.app, previous)
+      await previous.startRun(before.file, { mode: 'terminal' })
+      prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+      expect(lease.acquireRetainedAiTaskManager(before.app, before.deps)).toBeUndefined()
+      expect(getRuns).not.toHaveBeenCalled()
+      expect(before.detach).toHaveBeenCalledTimes(1)
+      expect(previous.isDisposed()).toBe(true)
+    } finally {
+      prior.lease.forgetRetainedAiTaskManager(previous)
+      before.deps.sessionState.flush()
+    }
+  })
+
+  test('a v2 instance with a locked start method retires without partial adoption', async () => {
+    const prior = loadV2Bundle()
+    const before = makePersistentRuntime('codex', { loadLocalStorage: jest.fn(), saveLocalStorage: jest.fn() })
+    const previous = new prior.AiTaskManager(before.deps)
+    const original = previous.startRun
+    Object.defineProperty(previous, 'startPreparedRun', { value: previous.startPreparedRun })
+    try {
+      prior.lease.retainAiTaskManager(before.app, previous)
+      await previous.startRun(before.file, { mode: 'terminal' })
+      prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+      expect(lease.acquireRetainedAiTaskManager(before.app, before.deps)).toBeUndefined()
+      expect(previous.startRun).toBe(original)
+      expect(previous.runtimeApiVersion).toBe(2)
+      expect(previous.isDisposed()).toBe(true)
+      expect(before.detach).toHaveBeenCalledTimes(1)
+    } finally {
+      prior.lease.forgetRetainedAiTaskManager(previous)
+      before.deps.sessionState.flush()
+    }
+  })
+
+  test('a standalone v2 shell stays writable while a new agent session uses agy', async () => {
+    const prior = loadV2Bundle()
+    const before = makeRuntime()
+    const after = makeRuntime()
+    const previous = new prior.AiTaskManager({
+      ...before.deps,
+      terminal: { ...before.deps.terminal, getShellPath: () => '/test/shell' },
+    })
+    try {
+      prior.lease.retainAiTaskManager(before.app, previous)
+      const shell = previous.startShellSession()
+      prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+      const current = updatePlugin({ ...after.deps, app: before.app })
+      expect(current).toBe(previous)
+      await current.startAgentSession({ host: 'antigravity', name: 'New', cwd: '/vault', prompt: 'Test' })
+      expect(after.start.mock.calls[0][0]).toMatchObject({ host: 'antigravity', terminalFallbackCommand: 'agy' })
+      current.sendTerminalInput(shell.id, 'continue\r')
+      expect(before.write).toHaveBeenCalledWith('continue\r')
+      expect(before.stop).not.toHaveBeenCalled()
+    } finally {
+      lease.forgetRetainedAiTaskManager(previous)
+      prior.lease.forgetRetainedAiTaskManager(previous)
+    }
+  })
+})

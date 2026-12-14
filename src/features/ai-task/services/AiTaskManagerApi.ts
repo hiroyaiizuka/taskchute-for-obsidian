@@ -4,8 +4,9 @@
  * A manager adopted by acquireRetainedAiTaskManager keeps its original
  * bundle's methods and host routing even after dependencies are rebound.
  * Bump this when callers need new methods or behavior, including support
- * for a new host. Older managers are retired and the window reloads once
- * so this bundle's own manager restores their sessions.
+ * for a new host. Older managers normally retire with one window reload.
+ * LiveV2ManagerHandoff preserves active v2 runs in place because a reload
+ * loses local processes and may lose broker sessions if storage is full.
  *
  * 1: startAgentSession.
  * 2: requestBrainstormStart.

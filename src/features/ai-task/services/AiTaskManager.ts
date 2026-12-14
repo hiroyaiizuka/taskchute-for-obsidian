@@ -449,6 +449,10 @@ export interface PreparedAiRun {
   }
 }
 
+// A v2 preparation may already have resolved Antigravity to Claude before
+// the update. Only this manager's own preparations may reach dispatch.
+const preparedOwners = new WeakMap<PreparedAiRun, AiTaskManager>()
+
 /**
  * Short-lived, manager-wide ownership marker for the gap between
  * prepareRun() and startPreparedRun().
@@ -697,7 +701,7 @@ export class AiTaskManager {
    * bundle that does not speak this protocol is not adopted (LEV-391).
    */
   readonly terminalBrokerProtocol = BROKER_PROTOCOL_VERSION
-  /** See AiTaskManagerApi: an older one is not adopted across an update. */
+  /** See AiTaskManagerApi for the execution contract across updates. */
   readonly runtimeApiVersion = AI_TASK_MANAGER_API_VERSION
   private readonly runs = new Map<string, InternalRun>()
   private readonly pendingStarts = new Set<string>()
@@ -1054,7 +1058,7 @@ export class AiTaskManager {
       prompt,
     })
 
-    return Object.freeze({
+    const prepared: PreparedAiRun = Object.freeze({
       taskPath,
       taskName: file.basename,
       host: config.host,
@@ -1081,6 +1085,8 @@ export class AiTaskManager {
       recipeSnapshot,
       ...(promptContext ? { promptContext } : {}),
     })
+    preparedOwners.set(prepared, this)
+    return prepared
   }
 
   private startPreparedRunCore(
@@ -1088,6 +1094,7 @@ export class AiTaskManager {
     options?: AiPreparedRunStartOptions,
   ): AiRunRecord {
     this.throwIfDisposed()
+    if (preparedOwners.get(prepared) !== this) throw new AiTaskManagerDisposedError()
     this.assertWorkingFolderAllowed(prepared)
     const {
       taskPath,

@@ -15,6 +15,7 @@
 import type { AiTaskManager, AiTaskManagerDeps } from './AiTaskManager'
 import { BROKER_PROTOCOL_VERSION } from './BrokerProof'
 import { speaksCurrentManagerApi } from './AiTaskManagerApi'
+import { prepareLiveV2Manager } from './LiveV2ManagerHandoff'
 
 export const AI_TASK_RUNTIME_HANDOFF_GRACE_MS = 10_000
 export const AI_TASK_TERMINAL_SHUTDOWN_GRACE_MS = 60_000
@@ -274,12 +275,12 @@ export function speaksCurrentBrokerProtocol(manager: object): boolean {
 }
 
 /**
- * Whether this bundle may adopt a retained manager: it speaks the current
- * broker protocol and has every method this bundle calls (AiTaskManagerApi).
- * Otherwise it is let go the same way, and the window reloads once.
+ * Check the broker first. Only a compatible manager may keep its live
+ * handles while this bundle replaces the v2 start paths.
  */
-function isAdoptable(manager: object): boolean {
-  return speaksCurrentBrokerProtocol(manager) && speaksCurrentManagerApi(manager)
+function prepareForAdoption(manager: AiTaskManager, phase: 'startup' | 'acquire'): boolean {
+  return speaksCurrentBrokerProtocol(manager) &&
+    (speaksCurrentManagerApi(manager) || prepareLiveV2Manager(manager, phase))
 }
 
 /**
@@ -643,7 +644,7 @@ export function retireLegacyRetainedAiTaskManager(
       !slot ||
       slot.app !== app ||
       slot.manager.isDisposed() ||
-      isAdoptable(slot.manager)
+      prepareForAdoption(slot.manager, 'startup')
     ) {
       continue
     }
@@ -690,7 +691,7 @@ export function acquireRetainedAiTaskManager(
     if (!slot.manager.isDisposed()) slot.manager.dispose()
     return undefined
   }
-  if (!isAdoptable(slot.manager)) {
+  if (!prepareForAdoption(slot.manager, 'acquire')) {
     retireLegacySlot(sourceWindow, slot)
     onLegacyRuntimeRetired?.()
     return undefined
