@@ -342,7 +342,11 @@ describe('resolveAiTaskRunArgs keeps every modal-written combination', () => {
       const reasoning = agent.reasoning
       const efforts: string[][] = [
         [],
-        ...(reasoning ? [...reasoning.budgets, reasoning.ultraValue].map((value) => reasoning.effortArgs(value)) : []),
+        ...(reasoning
+          ? [...reasoning.budgets, ...(reasoning.ultraValue !== undefined ? [reasoning.ultraValue] : [])].map((value) =>
+              reasoning.effortArgs(value),
+            )
+          : []),
       ]
       let checked = 0
       for (const mode of modes) {

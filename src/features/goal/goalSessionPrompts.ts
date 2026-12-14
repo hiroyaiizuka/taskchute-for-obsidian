@@ -19,9 +19,9 @@ const EN = {
     goalUpdate:
       '- If we change the purpose or the success line, put the new text in `update.purpose` or `update.successLine`. Leave out what we did not change.',
     proposal:
-      '- When I say OK, write it to {proposalPath} as JSON in the form below. TaskChute writes it at once: new tasks and child goals appear in the goal tree, and a note whose text it writes opens in a tab. If I want changes, write the file again: the text is written again, and only tasks, child goals and log lines not made yet are added (ones already made stay).',
+      '- When I say OK, write it to {proposalPath} as JSON in the form below. TaskChute writes it at once: new tasks and child goals appear in the tree, and a note whose text it writes opens in a tab. If I want changes, write the file again: the text is written again, and only tasks, child goals and log lines not made yet are added (ones already made stay).',
     projectProposal:
-      '- When I say OK, write it to {proposalPath} as JSON in the form below. TaskChute writes it at once: new tasks appear in the goal tree, and a note whose text it writes opens in a tab. If I want changes, write the file again: the text is written again, and only tasks not made yet are added (ones already made stay).',
+      '- When I say OK, write it to {proposalPath} as JSON in the form below. TaskChute writes it at once: new tasks appear in the tree, and a note whose text it writes opens in a tab. If I want changes, write the file again: the text is written again, and only tasks not made yet are added (ones already made stay).',
     keepFiles: '- Do not make, rewrite or delete notes or other files yourself. The proposal file is the only file you write.',
     proposalTitle: 'The form of the proposal (JSON):',
   },
@@ -53,7 +53,7 @@ const EN = {
       '- Split what to do next into TaskChute tasks, each small enough to finish in one sitting, and show me the list first. Do not repeat the tasks that already exist.',
     dates: '- Ask me which day to do each one. Leave `date` null when I have not decided (the task then goes on today).',
     proposal:
-      '- When I say OK, write the list to {proposalPath} as JSON in the form below. TaskChute makes the task notes linked to this project at once, and they appear in the goal tree. If I want changes, write the file again: only tasks not made yet are added.',
+      '- When I say OK, write the list to {proposalPath} as JSON in the form below. TaskChute makes the task notes linked to this project at once, and they appear in the tree. If I want changes, write the file again: only tasks not made yet are added.',
     existing: 'Tasks the project already has:',
   },
   projectBrainstorm: {
@@ -92,9 +92,9 @@ const JA: GoalSessionPrompts = {
     ask: '- 質問・確認・迷ったときの相談は、このターミナルで私に聞く',
     goalUpdate: '- 目的や達成ラインを変えることになったら、新しい文を `update.purpose` や `update.successLine` に入れる。変えないものは入れない',
     proposal:
-      '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。TaskChute がすぐ書く。新しいタスクと子ゴールはゴールの画面の一覧に並び、中身を書いたノートはタブで開く。直したいと言われたら、同じファイルに書き直す。中身は書き直され、タスク・子ゴール・記録はまだ作っていないものだけが足される（作ったものは残る）',
+      '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。TaskChute がすぐ書く。新しいタスクと子ゴールはツリーに並び、中身を書いたノートはタブで開く。直したいと言われたら、同じファイルに書き直す。中身は書き直され、タスク・子ゴール・記録はまだ作っていないものだけが足される（作ったものは残る）',
     projectProposal:
-      '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。TaskChute がすぐ書く。新しいタスクはゴールの画面の一覧に並び、中身を書いたノートはタブで開く。直したいと言われたら、同じファイルに書き直す。中身は書き直され、タスクはまだ作っていないものだけが足される（作ったものは残る）',
+      '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。TaskChute がすぐ書く。新しいタスクはツリーに並び、中身を書いたノートはタブで開く。直したいと言われたら、同じファイルに書き直す。中身は書き直され、タスクはまだ作っていないものだけが足される（作ったものは残る）',
     keepFiles: '- ノートやほかのファイルは自分で作らない・書き換えない・消さない。書いてよいのは案のファイルだけ',
     proposalTitle: '案の形（JSON）：',
   },
@@ -124,7 +124,7 @@ const JA: GoalSessionPrompts = {
     split: '- 次にやることを、1 回で終えられる大きさの TaskChute のタスクに分け、まず一覧にして私に見せる。今あるタスクと重ねない',
     dates: '- それぞれいつやるかは私に聞く。決まっていないものは `date` を null にする（そのタスクは今日に入る）',
     proposal:
-      '- 私が OK したら、一覧を下の形の JSON にして {proposalPath} に書く。TaskChute がすぐ、このプロジェクトにつないだタスクのノートを作り、ゴールの画面の一覧に並ぶ。直したいと言われたら、同じファイルに書き直す。まだ作っていないタスクだけが足される',
+      '- 私が OK したら、一覧を下の形の JSON にして {proposalPath} に書く。TaskChute がすぐ、このプロジェクトにつないだタスクのノートを作り、ツリーに並ぶ。直したいと言われたら、同じファイルに書き直す。まだ作っていないタスクだけが足される',
     existing: 'このプロジェクトにある今のタスク：',
   },
   projectBrainstorm: {

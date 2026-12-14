@@ -176,7 +176,7 @@ describe('NavigationController', () => {
     expect(Array.from(container.querySelectorAll('.navigation-nav-label')).map((item) => item.textContent)).toContain('Recipes');
   });
 
-  test('LEV-426: Goals sits after Log, before Projects and Recipes, only while goals are on', () => {
+  test('LEV-426 / LEV-507: Goals and the tree sit after Log, before Projects and Recipes, only while goals are on', () => {
     const sections = (goals: boolean) => {
       const { controller } = createController(true, goals);
       const container = document.createElement('div');
@@ -184,8 +184,9 @@ describe('NavigationController', () => {
       controller.createNavigationUI(container);
       return Array.from(container.querySelectorAll('.navigation-nav-item')).map((item) => item.getAttribute('data-section'));
     };
-    expect(sections(true)).toEqual(['routine', 'review', 'log', 'goals', 'projects', 'recipes', 'settings']);
+    expect(sections(true)).toEqual(['routine', 'review', 'log', 'goals', 'tree', 'projects', 'recipes', 'settings']);
     expect(sections(false)).not.toContain('goals');
+    expect(sections(false)).not.toContain('tree');
   });
 
   test('initializeNavigationEventListeners connects overlay handler', () => {

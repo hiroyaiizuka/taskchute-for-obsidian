@@ -55,7 +55,7 @@ function createManager(
         }),
       },
     },
-    dispatchers: { claude: dispatcher, codex: dispatcher, cursor: dispatcher },
+    dispatchers: { claude: dispatcher, codex: dispatcher, cursor: dispatcher, antigravity: dispatcher },
     binaryLocator: { resolve: async () => '/bin/agent' },
     logWriter: {
       writeRunLog: async () => 'log.md',

@@ -48,7 +48,7 @@ export class BrokerTerminalDispatcher implements AiTerminalDispatcher {
     const sessionId =
       request.sessionId ??
       `terminal-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
-    const args = buildTerminalArgs(request.extraArgs, request.prompt)
+    const args = buildTerminalArgs(request.extraArgs, request.prompt, request.host)
     const binaryArgsPrefix = request.binaryArgsPrefix ?? []
     const executableArgs = [...binaryArgsPrefix, ...args]
     const conpty = this.gateway.getPtyTransport?.() === 'conpty'

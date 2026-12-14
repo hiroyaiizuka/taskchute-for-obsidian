@@ -175,6 +175,7 @@ export class ProjectEditModal extends Modal {
                   : t('projectInstructions.brainstorm', 'Brainstorm with AI'),
               role: 'secondary' as const,
               cls: ['project-edit-ai'],
+              icon: 'bot',
               attr: aiUnavailable ? { title: aiUnavailable } : undefined,
               ref: (button: HTMLButtonElement) => {
                 button.disabled = aiUnavailable !== null

@@ -173,7 +173,7 @@ function createTerminalHarness(options: HarnessOptions = {}) {
         })),
       },
     },
-    dispatchers: { claude: headless, codex: headless, cursor: headless },
+    dispatchers: { claude: headless, codex: headless, cursor: headless, antigravity: headless },
     binaryLocator: { resolve: jest.fn(async () => '/bin/claude') },
     logWriter: withTerminalWriter
       ? { writeRunLog, writeTerminalRunLog, pruneOldLogs }
@@ -243,6 +243,7 @@ describe('AiTaskManager terminal mode routing', () => {
     expect(record.transcriptPath).toContain('/tmp/fake-transcripts/')
 
     expect(harness.terminal.last.request).toEqual({
+      host: 'claude',
       sessionId: record.id,
       binaryPath: '/bin/claude',
       binaryArgsPrefix: undefined,

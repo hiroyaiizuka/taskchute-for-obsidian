@@ -20,6 +20,8 @@ const COMMAND_IDS = [
   "change-goal-parent",
   // LEV-426
   "open-goal-tree",
+  // LEV-504: the goal screen
+  "open-goals",
 ].map((id) => `${PLUGIN_ID}:${id}`)
 
 test("loads the plugin outside restricted mode", async ({ obsidian }) => {

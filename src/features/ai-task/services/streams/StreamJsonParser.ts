@@ -26,17 +26,17 @@ export const EVENT_TEXT_LIMIT = 16 * 1024
  */
 export const EVENTS_PER_LINE_LIMIT = 256
 
-type UnknownRecord = Record<string, unknown>
+export type UnknownRecord = Record<string, unknown>
 
-function isRecord(value: unknown): value is UnknownRecord {
+export function isRecord(value: unknown): value is UnknownRecord {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function asString(value: unknown): string | undefined {
+export function asString(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
 }
 
-function asFiniteNumber(value: unknown): number | undefined {
+export function asFiniteNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
@@ -49,11 +49,11 @@ function asFiniteNumber(value: unknown): number | undefined {
  * losslessly (including lone surrogates). It deliberately runs for short
  * strings too: a tiny slice can otherwise pin a multi-megabyte parent.
  */
-function flattenSlice(slice: string): string {
+export function flattenSlice(slice: string): string {
   return JSON.parse(JSON.stringify(slice)) as string
 }
 
-function isLowSurrogate(code: number): boolean {
+export function isLowSurrogate(code: number): boolean {
   return code >= 0xdc00 && code <= 0xdfff
 }
 
@@ -61,7 +61,7 @@ function isHighSurrogate(code: number): boolean {
   return code >= 0xd800 && code <= 0xdbff
 }
 
-function capTextTail(text: string): string {
+export function capTextTail(text: string): string {
   if (text.length <= EVENT_TEXT_LIMIT) return flattenSlice(text)
   let start = text.length - EVENT_TEXT_LIMIT
   // Never start on the low half of a surrogate pair the cut split.
@@ -70,7 +70,7 @@ function capTextTail(text: string): string {
   return `…[+${text.length - tail.length} chars truncated]\n${tail}`
 }
 
-function capOptionalTextTail(text: string | undefined): string | undefined {
+export function capOptionalTextTail(text: string | undefined): string | undefined {
   return text === undefined ? undefined : capTextTail(text)
 }
 
@@ -89,7 +89,7 @@ export function capEventText(text: string): string {
  */
 export const EVENT_FIELD_LIMIT = 512
 
-function capField(value: string | undefined): string | undefined {
+export function capField(value: string | undefined): string | undefined {
   if (value === undefined) return undefined
   if (value.length <= EVENT_FIELD_LIMIT) return flattenSlice(value)
   let end = EVENT_FIELD_LIMIT
@@ -102,7 +102,7 @@ function capField(value: string | undefined): string | undefined {
  * string (head slice; tool inputs carry their signal up front). Small inputs
  * pass through untouched so downstream JSON handling keeps working.
  */
-function capToolUseInput(input: unknown): unknown {
+export function capToolUseInput(input: unknown): unknown {
   if (input === undefined) return undefined
   let serialized: string | undefined
   try {
@@ -156,7 +156,7 @@ function finishLineEvents(accumulator: LineEventAccumulator): AiStreamEvent[] {
   return accumulator.events
 }
 
-function rawEvent(line: string): AiStreamEvent[] {
+export function rawEvent(line: string): AiStreamEvent[] {
   return [{ kind: 'raw', text: capTextTail(line) }]
 }
 
@@ -167,7 +167,7 @@ function rawEvent(line: string): AiStreamEvent[] {
  * (Claude's `system` subtypes such as `api_retry` are the common case), while
  * the type name is enough to tell what was skipped.
  */
-function unhandledLabel(label: string): AiStreamEvent[] {
+export function unhandledLabel(label: string): AiStreamEvent[] {
   return [{ kind: 'raw', text: `[unhandled] ${label}` }]
 }
 
@@ -177,7 +177,7 @@ function unhandledEvent(payload: UnknownRecord): AiStreamEvent[] {
   return unhandledLabel(subtype === undefined ? type : `${type}/${subtype}`)
 }
 
-function tryParseRecord(line: string): UnknownRecord | null {
+export function tryParseRecord(line: string): UnknownRecord | null {
   try {
     const parsed: unknown = JSON.parse(line)
     return isRecord(parsed) ? parsed : null
@@ -505,4 +505,10 @@ export function parseCursorLine(line: string): AiStreamEvent[] {
     ]
   }
   return unhandledEvent(payload)
+}
+
+/** Run-scoped stateful stream-json line parser (optional flush on EOF). */
+export interface AiStreamLineParser {
+  parseLine(line: string): AiStreamEvent[]
+  flush?(): AiStreamEvent[]
 }

@@ -1,5 +1,5 @@
 import { TFile, type App } from 'obsidian'
-import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
+import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
 import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
@@ -97,7 +97,7 @@ export function createAiRequestHost(
       return 'done'
     },
     closeRunTabs: (runIds) => {
-      const closers = [VIEW_TYPE_TASKCHUTE, VIEW_TYPE_GOAL_TREE]
+      const closers = [VIEW_TYPE_TASKCHUTE, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS]
         .flatMap((type) => plugin.app.workspace.getLeavesOfType(type))
         .map((leaf) => leaf.view as Partial<FinishedRunTabCloser> | undefined)
         .filter((view): view is FinishedRunTabCloser => typeof view?.closeFinishedAiRunTab === 'function')

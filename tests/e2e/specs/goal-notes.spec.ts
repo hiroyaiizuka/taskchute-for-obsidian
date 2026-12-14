@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
 import { PLUGIN_ID } from "../helpers/aiTask"
+import { parentGoalNames, pickParentGoal } from "../helpers/goalField"
 
 // LEV-420: goals are one note per goal, nested by `parent_goal`. Off by
 // default; turned on, "Create goal" makes a templated note and links it to
@@ -53,7 +54,7 @@ async function createGoal(page: Page, name: string, parent?: string, due?: strin
   await expect(modal).toBeVisible()
   await expect(modal.locator(".goal-form-name")).toBeFocused()
   await modal.locator(".goal-form-name").fill(name)
-  if (parent) await modal.locator(".goal-form-parent").selectOption({ label: parent })
+  if (parent) await pickParentGoal(page, modal, parent)
   if (due) await modal.locator(".goal-form-due").fill(due)
   await modal.getByRole("button", { name: "Create" }).click()
   await expect(modal).toHaveCount(0)
@@ -108,8 +109,7 @@ test("Create goal makes a templated note linked to its parent, and the link surv
   expect(await runCommand(page, "change-goal-parent")).toBe(true)
   const modal = page.locator(".modal.goal-form-modal")
   await expect(modal).toBeVisible()
-  const options = await modal.locator(".goal-form-parent option").allTextContents()
-  expect(options).toEqual(["None", "Launch the course"])
+  expect(await parentGoalNames(page, modal, { clear: true })).toEqual(["Launch the course"])
   await modal.getByRole("button", { name: "Cancel" }).click()
 
   // Renaming the parent keeps the child's link. A fresh vault would ask

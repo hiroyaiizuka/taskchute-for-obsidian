@@ -15,9 +15,13 @@ export function trashIsRecoverable(app: Pick<App, 'vault'>): boolean {
   }
 }
 
-/** The line a delete dialog shows about where the note goes. */
-export function trashEffectText(app: Pick<App, 'vault'>, recoverable: string): string {
-  if (trashIsRecoverable(app)) return recoverable
+/**
+ * What a delete dialog says about where the note goes: nothing while it goes
+ * to a trash it can be restored from (飯塚さん 12/12: keep the dialog quiet),
+ * a warning when Obsidian is set to delete for good.
+ */
+export function permanentDeleteWarning(app: Pick<App, 'vault'>): string | null {
+  if (trashIsRecoverable(app)) return null
   return t(
     'goals.trashPermanent',
     "The note is deleted permanently and cannot be restored, as set in Obsidian's files and links settings.",

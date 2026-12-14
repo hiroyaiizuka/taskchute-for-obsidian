@@ -66,7 +66,7 @@ export function isInsideFolder(cwd: string, folder: string): boolean {
 
 export class AgentSessionHistory {
   private files: AgentSessionFile[] = []
-  private readonly summaries = new Map<string, { size: number; mtimeMs: number; summary: AgentSessionSummary | null }>()
+  private readonly summaries = new Map<string, { size: number; mtimeMs: number; revision?: string; summary: AgentSessionSummary | null }>()
   private readonly folderExists = new Map<string, boolean>()
   private readonly texts = new Map<string, ConversationText>()
   private readonly extracting = new Map<string, Promise<ConversationText | null>>()
@@ -168,7 +168,9 @@ export class AgentSessionHistory {
 
   private async summarize(file: AgentSessionFile): Promise<AgentSessionSummary | null> {
     const cached = this.summaries.get(file.path)
-    if (cached && cached.size === file.size && cached.mtimeMs === file.mtimeMs) return cached.summary
+    if (cached && cached.size === file.size && cached.mtimeMs === file.mtimeMs && cached.revision === file.revision) {
+      return cached.summary
+    }
     const source = this.sources.get(file.host)
     let summary: AgentSessionSummary | null = null
     try {
@@ -176,7 +178,7 @@ export class AgentSessionHistory {
     } catch {
       summary = null
     }
-    this.summaries.set(file.path, { size: file.size, mtimeMs: file.mtimeMs, summary })
+    this.summaries.set(file.path, { size: file.size, mtimeMs: file.mtimeMs, revision: file.revision, summary })
     return summary
   }
 

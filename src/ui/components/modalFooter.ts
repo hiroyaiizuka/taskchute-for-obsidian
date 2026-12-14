@@ -1,4 +1,5 @@
 import { createElCompat } from './domCompat'
+import { createIconSpan } from '../icons'
 
 /**
  * The one place a dialog's action row is built.
@@ -46,6 +47,8 @@ export interface ModalFooterButtonSpec {
    * enables the button later), and those hooks outlive this refactor.
    */
   cls?: string | string[]
+  /** An icon before the text (e.g. 'bot' on every "… with AI" button). */
+  icon?: string
   attr?: Record<string, string>
   /**
    * Handed the button as it is built. Callers that have to reach back into the
@@ -87,10 +90,15 @@ export function createModalFooter(
     const extra = spec.cls === undefined ? [] : Array.isArray(spec.cls) ? spec.cls : [spec.cls]
     const button = createElCompat(footer, 'button', {
       cls: [...ROLE_CLASSES[spec.role], ...extra],
-      text: spec.text,
+      text: spec.icon ? undefined : spec.text,
       type: spec.type ?? 'button',
       attr: spec.attr,
     })
+    if (spec.icon) {
+      button.addClass('modal-button--with-icon')
+      createIconSpan(button, spec.icon, 'modal-button__icon')
+      button.createSpan({ text: spec.text })
+    }
     if (spec.onClick) {
       const handler = spec.onClick
       button.addEventListener('click', (event) => {

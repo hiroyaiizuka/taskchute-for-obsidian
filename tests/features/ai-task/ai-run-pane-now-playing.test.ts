@@ -1352,7 +1352,7 @@ describe('AiRunPaneController × + AiTaskManager persist ordering', () => {
           getFileCache: jest.fn(() => ({ frontmatter: { ai_task: true } })),
         },
       },
-      dispatchers: { claude: headlessDispatcher, codex: headlessDispatcher, cursor: headlessDispatcher },
+      dispatchers: { claude: headlessDispatcher, codex: headlessDispatcher, cursor: headlessDispatcher, antigravity: headlessDispatcher },
       binaryLocator: { resolve: jest.fn(async () => '/bin/claude') },
       logWriter: {
         writeRunLog: jest.fn(async () => 'log.md'),

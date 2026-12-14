@@ -125,6 +125,19 @@ describe('prepareTaskForAiStart', () => {
     expect(h.app.vault.modify).toHaveBeenCalledTimes(1)
   })
 
+  test('falls back to the first enabled AI when the stored default AI is disabled', async () => {
+    const h = harness(
+      { content: humanNote(['']), frontmatter: { tags: ['task'], taskId: 'tc-task-1' } },
+      { aiTaskDefaultHost: 'claude', aiTaskEnabledHosts: ['antigravity'] },
+    )
+
+    await prepareTaskForAiStart(h.plugin, h.file, 'Sign-up form')
+
+    expect(h.content()).toContain('ai_task_host: antigravity')
+    expect(h.content()).toContain('--mode')
+    expect(h.content()).toContain('auto')
+  })
+
   test('leaves an AI task as it is', async () => {
     const content = ['---', 'ai_task: true', 'ai_task_host: cursor', 'taskId: tc-task-1', '---', ''].join('\n')
     const h = harness(

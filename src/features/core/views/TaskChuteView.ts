@@ -1,3 +1,4 @@
+import { viewIconId } from '@/ui/viewIcons'
 import { EventRef, ItemView, Notice, Platform, TAbstractFile, TFile, WorkspaceLeaf } from 'obsidian'
 import {
   TaskData,
@@ -895,7 +896,7 @@ export class TaskChuteView
   }
 
   getIcon(): string {
-    return "checkmark"
+    return viewIconId('today')
   }
 
   // ===========================================

@@ -173,19 +173,21 @@ export async function goalPathBlockFor(
 
 /**
  * Starts a goal session ("advance" or "brainstorm") for `goal` and shows it
- * in the goal tree's terminal (opening the goal tree when it is not open).
+ * in the terminal of `hostView` — the tree unless said otherwise (the goal
+ * screen shows its own), opened when it is not open.
  * Returns the run id, or null when it could not start (the person is told why).
  */
 export async function startGoalSession(
   plugin: GoalSessionPlugin,
   goal: TFile,
   mode: GoalSessionMode = 'brainstorm',
+  options: { hostView?: string } = {},
 ): Promise<string | null> {
   const manager = readySessionStarter(plugin)
   if (!manager) return null
   const app = plugin.app
   const base = vaultBasePath(app)
-  return startProposalSession(plugin, manager, goal, 'goal', async (proposalPath) => {
+  return startProposalSession(plugin, manager, goal, 'goal', options.hostView ?? VIEW_TYPE_GOAL_TREE, async (proposalPath) => {
     const input: GoalPromptInput = {
       goalName: goal.basename,
       goalNotePath: absolute(base, goal.path),
@@ -413,7 +415,7 @@ export async function startProjectSession(
   const base = vaultBasePath(app)
   // The session's tab shows the name people see; the prompt keeps the note name, which the proposal's target must match.
   const shown = projectName(project.basename, app.metadataCache.getFileCache(project)?.frontmatter, plugin.settings.projectTitlePrefix ?? '')
-  return startProposalSession(plugin, manager, project, 'project', async (proposalPath) => {
+  return startProposalSession(plugin, manager, project, 'project', VIEW_TYPE_GOAL_TREE, async (proposalPath) => {
     const note = options.instructionsNote ?? new ProjectInstructionsStore(app).findNote(project)
     const input: ProjectBrainstormPromptInput = {
       projectName: project.basename,
@@ -448,7 +450,7 @@ export async function startGoalCreateSession(
   if (!manager) return null
   const app = plugin.app
   const base = vaultBasePath(app)
-  return startProposalSession(plugin, manager, goal, 'goal', async (proposalPath) => ({
+  return startProposalSession(plugin, manager, goal, 'goal', VIEW_TYPE_GOAL_TREE, async (proposalPath) => ({
     name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goalName(goal.basename) }),
     prompt: goalCreatePrompt({
       goalName: goal.basename,
@@ -464,13 +466,14 @@ export async function startGoalCreateSession(
  * Runs a session that hands back a proposal file for `target`, and writes
  * each proposal it hands back at once (the person said OK in the terminal):
  * new tasks and child goals show in the goal tree, and the notes whose text
- * was written open in tabs beside it.
+ * was written open in tabs beside `hostView`, the view whose terminal shows it.
  */
 async function startProposalSession(
   plugin: GoalSessionPlugin,
   manager: SessionStarter,
   target: TFile,
   kind: AiProposalTargetKind,
+  hostView: string,
   build: (proposalPath: string) => Promise<{ name: string; prompt: string }>,
 ): Promise<string | null> {
   const app = plugin.app
@@ -483,7 +486,7 @@ async function startProposalSession(
     return null
   }
   const { name, prompt } = await build(proposalPath)
-  const runId = await runInGoalTree(plugin, manager, name, prompt)
+  const runId = await runInView(plugin, manager, hostView, name, prompt)
   if (!runId) return null
 
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
@@ -515,8 +518,8 @@ async function startProposalSession(
             if (!result || !pending.kept) return
             revisions.remember(pending.kept, result)
             if (result.written.length === 0) return
-            const goalTree = app.workspace.getLeavesOfType(VIEW_TYPE_GOAL_TREE)[0] ?? null
-            await openWrittenNotes(app.workspace, result.written, goalTree)
+            const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
+            await openWrittenNotes(app.workspace, result.written, host)
           })
           .catch((error) => console.error('[Goals] Could not make the proposed notes', error)),
       )
@@ -534,17 +537,18 @@ function isRunAlive(manager: SessionStarter, runId: string): boolean {
   return status === 'starting' || status === 'running' || status === 'stopping'
 }
 
-/** Opens (or shows) the goal tree, starts the session there and shows it in its terminal. */
-async function runInGoalTree(
+/** Opens (or shows) `viewType`, starts the session there and shows it in its terminal. */
+async function runInView(
   plugin: GoalSessionPlugin,
   manager: SessionStarter,
+  viewType: string,
   name: string,
   prompt: string,
 ): Promise<string | null> {
   const app = plugin.app
   const base = vaultBasePath(app)
-  // The goal tree first, so the session opens where the person is looking.
-  const leaf = await revealView(app.workspace, VIEW_TYPE_GOAL_TREE)
+  // The view first, so the session opens where the person is looking.
+  const leaf = await revealView(app.workspace, viewType)
 
   const launch = defaultAiLaunch(plugin.settings)
   try {

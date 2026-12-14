@@ -35,6 +35,14 @@ export interface CreateGoalInput {
   body?: string
 }
 
+/** Another note already has the name a goal was to be renamed to. */
+export class GoalNameTakenError extends Error {
+  constructor(readonly goalName: string) {
+    super(`A note named "${goalName}" already exists`)
+    this.name = 'GoalNameTakenError'
+  }
+}
+
 /** The goal notes in the goal folder, and the links between them (LEV-420). */
 export class GoalRepository {
   constructor(
@@ -184,6 +192,33 @@ export class GoalRepository {
         frontmatter[GOAL_ORDER_KEY] = order
       })
     }
+  }
+
+  /**
+   * Renames a goal (LEV-504, the goal screen's name field), in the folder it
+   * is in: its file name becomes `name`, with the prefix when it had one.
+   * Obsidian's rename takes care of the links to it (it asks, or updates them,
+   * as its own setting says). Refuses an empty name and one another note has.
+   */
+  async rename(goal: TFile, name: string): Promise<void> {
+    const hadPrefix = goalName(goal.basename) !== goal.basename
+    const base = sanitizeGoalFileName(hadPrefix ? goalFileName(name) : name)
+    if (!base) throw new Error('A goal needs a name')
+    const folder = goal.parent?.path ?? this.folder
+    const path = normalizePath(`${folder}/${base}.${goal.extension}`)
+    if (path === goal.path) return
+    const taken = this.app.vault.getAbstractFileByPath(path)
+    // Only the case differs: the same note on a file system that ignores case.
+    if (taken && taken !== goal) throw new GoalNameTakenError(goalName(base))
+    await this.app.fileManager.renameFile(goal, path)
+  }
+
+  /** Sets (or, with null, clears) a goal's due date (YYYY-MM-DD). */
+  async setDue(goal: TFile, due: string | null): Promise<void> {
+    await this.app.fileManager.processFrontMatter(goal, (frontmatter: Record<string, unknown>) => {
+      if (due) frontmatter[GOAL_DUE_KEY] = due
+      else delete frontmatter[GOAL_DUE_KEY]
+    })
   }
 
   /** A wikilink Obsidian keeps up to date when the parent is renamed. */

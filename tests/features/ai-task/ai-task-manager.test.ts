@@ -122,6 +122,7 @@ function createHarness(options: HarnessOptions = {}) {
   const claude = new FakeDispatcher()
   const codex = new FakeDispatcher()
   const cursor = new FakeDispatcher()
+  const antigravity = new FakeDispatcher()
   const timer = createFiringTimer()
   const writeRunLog = jest.fn(async () => 'log-path.md')
   const upsertRunLog = jest.fn<Promise<string>, [AiRunRecord, AiStreamEvent[]?]>(
@@ -152,7 +153,7 @@ function createHarness(options: HarnessOptions = {}) {
         getFileCache: jest.fn(() => (frontmatter ? { frontmatter } : null)),
       },
     },
-    dispatchers: { claude, codex, cursor },
+    dispatchers: { claude, codex, cursor, antigravity },
     binaryLocator: { resolve, invalidateCache },
     logWriter: options.withUpsert
       ? { writeRunLog, upsertRunLog, pruneOldLogs }
@@ -166,6 +167,7 @@ function createHarness(options: HarnessOptions = {}) {
     claude,
     codex,
     cursor,
+    antigravity,
     timer,
     writeRunLog,
     upsertRunLog,

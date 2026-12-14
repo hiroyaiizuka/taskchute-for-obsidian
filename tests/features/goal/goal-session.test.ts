@@ -18,6 +18,20 @@ describe('goal sessions (LEV-433, plan C)', () => {
       host: 'codex',
       args: [...getAiAgent('codex').execModes.auto],
     })
+    expect(defaultAiLaunch({ aiTaskDefaultHost: 'antigravity' })).toEqual({
+      host: 'antigravity',
+      args: ['--mode', 'auto'],
+    })
+    // When the stored default AI is disabled, falls back to the first enabled AI.
+    expect(
+      defaultAiLaunch({
+        aiTaskDefaultHost: 'claude',
+        aiTaskEnabledHosts: ['codex', 'antigravity'],
+      }),
+    ).toEqual({
+      host: 'codex',
+      args: [...getAiAgent('codex').execModes.auto],
+    })
   })
 
   test('"advance" decides the next step, splits it, puts down tasks, logs with the date and asks before done', () => {
@@ -45,7 +59,7 @@ describe('goal sessions (LEV-433, plan C)', () => {
     for (const build of [advancePrompt, brainstormPrompt]) {
       const prompt = build(input)
       expect(prompt).toContain('write it to /v/.taskchute/inbox/proposal-1.json as JSON')
-      expect(prompt).toContain('new tasks and child goals appear in the goal tree, and a note whose text it writes opens in a tab')
+      expect(prompt).toContain('new tasks and child goals appear in the tree, and a note whose text it writes opens in a tab')
       expect(prompt).toContain('The proposal file is the only file you write.')
       expect(prompt).toContain('`update.purpose`')
       expect(prompt).toContain('here in this terminal')
