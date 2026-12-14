@@ -37,6 +37,11 @@ export interface AgentSessionFile {
   path: string
   size: number
   mtimeMs: number
+  /**
+   * What else the summary is read from, when not only this file (Antigravity's
+   * title database): a change here reads the summary again.
+   */
+  revision?: string
 }
 
 /** What the list shows for one session. */

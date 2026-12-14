@@ -31,6 +31,8 @@ export function createScreenMenuButton(
     attr: { type: 'button', 'aria-label': label, title: label, 'aria-expanded': 'false' },
   })
   setIcon(button, 'menu')
+  // A heading drawn again replaces its ☰: a panel the old one left open goes with it.
+  removeStalePanels(parent.closest<HTMLElement>('.view-content') ?? parent)
   let overlay: HTMLElement | null = null
   let panel: HTMLElement | null = null
   const close = () => {
@@ -42,18 +44,30 @@ export function createScreenMenuButton(
   }
   const open = () => {
     const host = button.closest<HTMLElement>('.view-content') ?? parent
+    removeStalePanels(host)
     overlay = host.createDiv({ cls: 'navigation-overlay' })
     overlay.addEventListener('click', close)
     panel = host.createDiv({ cls: 'navigation-panel taskchute-screen-menu__panel' })
     const nav = panel.createEl('nav', { cls: 'navigation-nav' })
     const addItem = (icon: string, text: string, active: boolean, go: () => Promise<unknown>) => {
-      const item = nav.createDiv({ cls: 'navigation-nav-item' })
-      if (active) item.addClass('active')
+      // Reached by Tab and taken with Enter or Space, as well as by a click.
+      const item = nav.createDiv({ cls: 'navigation-nav-item', attr: { role: 'button', tabindex: '0' } })
+      if (active) {
+        item.addClass('active')
+        item.setAttribute('aria-current', 'page')
+      }
       item.createSpan({ cls: 'navigation-nav-icon', text: icon })
       item.createSpan({ cls: 'navigation-nav-label', text })
-      item.addEventListener('click', () => {
+      const choose = () => {
         close()
+        button.focus()
         if (!active) void go()
+      }
+      item.addEventListener('click', choose)
+      item.addEventListener('keydown', (event: KeyboardEvent) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return
+        event.preventDefault()
+        choose()
       })
     }
     addItem(VIEW_EMOJI.today, t('taskChuteView.navigation.today', 'Today'), false, () =>
@@ -62,7 +76,14 @@ export function createScreenMenuButton(
     for (const place of navigationItems(plugin.settings, (key, fallback) => t(`taskChuteView.${key}`, fallback))) {
       addItem(place.icon, place.label, place.key === current, () => openPlace(plugin, place.key))
     }
+    panel.addEventListener('keydown', (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      close()
+      button.focus()
+    })
     button.setAttribute('aria-expanded', 'true')
+    nav.querySelector<HTMLElement>('.navigation-nav-item')?.focus()
   }
   button.addEventListener('click', (event) => {
     event.preventDefault()
@@ -70,6 +91,15 @@ export function createScreenMenuButton(
     else open()
   })
   return button
+}
+
+/** Takes away a screen menu's panel and overlay left in `host` by a ☰ that is gone. */
+function removeStalePanels(host: HTMLElement): void {
+  host.querySelectorAll(':scope > .taskchute-screen-menu__panel').forEach((panel) => {
+    const overlay = panel.previousElementSibling
+    if (overlay?.classList.contains('navigation-overlay')) overlay.remove()
+    panel.remove()
+  })
 }
 
 async function openPlace(plugin: ScreenMenuPlugin, section: NavigationSection): Promise<void> {

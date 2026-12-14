@@ -303,7 +303,8 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
             activeDetector,
           )
           committed = saved
-          if (pathInput.value !== committed) {
+          // Only the text this commit sent is tidied: anything typed while it saved is kept.
+          if (pathInput.value === rawValue && rawValue !== committed) {
             pathInput.value = committed
           }
           runDetection(agent.id, { forceRefresh: true, showChecking: true })

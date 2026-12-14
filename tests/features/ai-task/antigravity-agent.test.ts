@@ -779,10 +779,13 @@ describe('Antigravity CLI (agy) agent', () => {
       }
 
       const files = await antigravitySessions.listFiles(fs)
+      // The full transcript is listed when there is one: the search reads it, so its size and time keep the kept text fresh.
       expect(files.map((f) => ({ id: f.id, isFull: f.path.endsWith('transcript_full.jsonl') }))).toEqual([
-        { id: SESSION_ID, isFull: false },
+        { id: SESSION_ID, isFull: true },
         { id: SESSION_ID_2, isFull: true },
       ])
+      // The summary database's state rides along, so a title edited only there is read again.
+      expect(files[0].revision).toBe(`4096:1700000000123:${walSize}:${1700000000123 + walSize}`)
 
       const [firstSummary, secondSummary] = await Promise.all([
         antigravitySessions.summarize(fs, files[0]),

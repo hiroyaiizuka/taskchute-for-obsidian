@@ -177,11 +177,8 @@ async function getSummaryTables(
       modifiedTimes: new Map(),
     }
   }
-  const stat = await fs.stat(dbPath).catch(() => null)
-  if (stat && !stat.isDirectory) {
-    // In WAL mode a commit may touch only the -wal file until a checkpoint.
-    const wal = await fs.stat(`${dbPath}-wal`).catch(() => null)
-    const fingerprint = [stat.size, stat.mtimeMs, wal?.size ?? -1, wal?.mtimeMs ?? -1].join(':')
+  const fingerprint = await summaryDbFingerprint(fs, dbPath)
+  if (fingerprint) {
     const cached = summaryTableCache.get(fs)
     if (cached && cached.dbPath === dbPath && cached.fingerprint === fingerprint) {
       return cached.promise
@@ -195,6 +192,15 @@ async function getSummaryTables(
   return loadAllSummaryTables(fs, dbPath)
 }
 
+/** The summary database's size and time, its -wal file's included; null when there is no database. */
+async function summaryDbFingerprint(fs: SessionFileSystem, dbPath: string): Promise<string | null> {
+  const stat = await fs.stat(dbPath).catch(() => null)
+  if (!stat || stat.isDirectory) return null
+  // In WAL mode a commit may touch only the -wal file until a checkpoint.
+  const wal = await fs.stat(`${dbPath}-wal`).catch(() => null)
+  return [stat.size, stat.mtimeMs, wal?.size ?? -1, wal?.mtimeMs ?? -1].join(':')
+}
+
 function parseModifiedTime(raw: string | undefined, fallbackMs: number): number {
   if (!raw || raw.trim().length === 0) return fallbackMs
   const parsed = Date.parse(raw)
@@ -206,30 +212,25 @@ export const antigravitySessions: AgentSessionSource = {
     const home = fs.homeDirectory()
     if (!home) return []
     const brainRoot = joinSessionPath(home, '.gemini', 'antigravity-cli', 'brain')
+    // Titles and folders come from the summary database, which changes without the transcript.
+    const revision = await summaryDbFingerprint(fs, joinSessionPath(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'))
     const files: AgentSessionFile[] = []
     for (const entry of await fs.listEntries(brainRoot)) {
       if (!entry.isDirectory || !isAgentSessionId(entry.name)) continue
       const logsDir = joinSessionPath(brainRoot, entry.name, '.system_generated', 'logs')
-      const compactPath = joinSessionPath(logsDir, 'transcript.jsonl')
-      const compactStat = await fs.stat(compactPath)
-      let chosenPath = compactPath
-      let chosenStat = compactStat && !compactStat.isDirectory ? compactStat : null
-      if (!chosenStat) {
-        const fullPath = joinSessionPath(logsDir, 'transcript_full.jsonl')
-        const fullStat = await fs.stat(fullPath)
-        if (fullStat && !fullStat.isDirectory) {
-          chosenPath = fullPath
-          chosenStat = fullStat
+      // The full transcript first: it is what the conversation search reads, so its
+      // size and time are what tell the kept text is stale.
+      let chosen: { path: string; size: number; mtimeMs: number } | null = null
+      for (const name of ['transcript_full.jsonl', 'transcript.jsonl']) {
+        const path = joinSessionPath(logsDir, name)
+        const stat = await fs.stat(path)
+        if (stat && !stat.isDirectory) {
+          chosen = { path, size: stat.size, mtimeMs: stat.mtimeMs }
+          break
         }
       }
-      if (!chosenStat) continue
-      files.push({
-        host: 'antigravity',
-        id: entry.name,
-        path: chosenPath,
-        size: chosenStat.size,
-        mtimeMs: chosenStat.mtimeMs,
-      })
+      if (!chosen) continue
+      files.push({ host: 'antigravity', id: entry.name, ...chosen, ...(revision ? { revision } : {}) })
     }
     return files
   },
