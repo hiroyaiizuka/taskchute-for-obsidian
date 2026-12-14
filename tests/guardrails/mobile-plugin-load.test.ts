@@ -39,6 +39,8 @@ const built = buildSync({
   format: 'cjs',
   target: 'es2018',
   external: EXTERNALS,
+  // As in esbuild.config.mjs: the agent logos are imported as SVG text.
+  loader: { '.svg': 'text' },
   treeShaking: true,
   logLevel: 'silent',
   write: false,
