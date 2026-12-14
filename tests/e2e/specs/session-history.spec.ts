@@ -139,7 +139,7 @@ test("resumes a session in a new terminal tab with the CLI's resume arguments", 
   // on macOS and Linux, PowerShell on Windows). `exit` ends it.
   const run = (await resumedRunId(page, "引っ越しの準備"))!
   await expect(
-    page.locator(`.ai-run-pane__tab[data-run-id="${run}"] .ai-run-pane__tab-agent-icon svg[data-ai-icon="claude"]`),
+    page.locator(`.ai-run-pane__tab[data-run-id="${run}"] .ai-run-pane__tab-agent-icon [data-ai-icon="claude"] svg`),
   ).toBeVisible()
   const status = () =>
     page.evaluate(

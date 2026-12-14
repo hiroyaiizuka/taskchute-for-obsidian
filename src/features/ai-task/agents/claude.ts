@@ -5,6 +5,7 @@
  * `ultracode` for the parallel workflow.
  */
 
+import claudeLogo from '@lobehub/icons-static-svg/icons/claude-color.svg'
 import { ClaudeCodeDispatcher } from '../services/dispatchers/ClaudeCodeDispatcher'
 import type { AiAgentDefinition } from './AiAgentDefinition'
 import { windowsJoin } from './windowsPaths'
@@ -16,6 +17,7 @@ export const claudeAgent: AiAgentDefinition = {
   id: 'claude',
   label: { key: 'addTask.aiAgentClaude', fallback: 'Claude Code' },
   command: 'claude',
+  logo: claudeLogo,
   defaultModelDecidedBy: {
     key: 'addTask.aiModelDefaultByClaude',
     fallback: 'Claude Code picks one for your plan',

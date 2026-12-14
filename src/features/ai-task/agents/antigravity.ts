@@ -16,6 +16,7 @@
  *   `--effort`.
  */
 
+import antigravityLogo from '@lobehub/icons-static-svg/icons/antigravity.svg'
 import { AntigravityDispatcher } from '../services/dispatchers/AntigravityDispatcher'
 import { newestPerLine, withoutVariantWords } from '../models/modelLines'
 import type { AiAgentDefinition, AiListedModel } from './AiAgentDefinition'
@@ -114,6 +115,7 @@ export const antigravityAgent: AiAgentDefinition = {
   id: 'antigravity',
   label: { key: 'addTask.aiAgentAntigravity', fallback: 'Antigravity' },
   command: 'agy',
+  logo: antigravityLogo,
   posixCandidateDirs: (home) => [`${home}/.gemini/bin`],
   interactivePromptArgs: (prompt) => [`-i=${prompt}`],
   settingsNote: {

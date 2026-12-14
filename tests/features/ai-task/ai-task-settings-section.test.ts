@@ -451,13 +451,13 @@ describe('TaskChute AI task settings section', () => {
         'cursor',
         'antigravity',
       ])
-      // Each row renders its official brand SVG logo (no emoji text).
+      // Each row renders its registered brand logo (no emoji text).
       for (const host of ['claude', 'codex', 'cursor', 'antigravity']) {
         const iconContainer = root.querySelector(
           `.taskchute-ai-agent-row[data-ai-host="${host}"] .taskchute-ai-agent-row__icon`,
         )
         expect(iconContainer?.textContent).toBe('')
-        expect(iconContainer?.querySelector(`svg[data-ai-icon="${host}"]`)).not.toBeNull()
+        expect(iconContainer?.querySelector(`[data-ai-icon="${host}"][data-icon="taskchute-agent-${host}"]`)).not.toBeNull()
       }
       expect(
         root.querySelector('.taskchute-ai-agent-row[data-ai-host="claude"] .taskchute-ai-agent-row__badge')

@@ -12,6 +12,7 @@
  * because a `.cmd` shim cannot be stopped reliably (verified on 2026.10.01).
  */
 
+import cursorLogo from '@lobehub/icons-static-svg/icons/cursor.svg'
 import { CursorDispatcher } from '../services/dispatchers/CursorDispatcher'
 import { newestPerLine, onePerFamily, withoutVariantWords } from '../models/modelLines'
 import type { AiAgentDefinition, AiListedModel } from './AiAgentDefinition'
@@ -59,6 +60,7 @@ export const cursorAgent: AiAgentDefinition = {
   id: 'cursor',
   label: { key: 'addTask.aiAgentCursor', fallback: 'Cursor' },
   command: 'cursor-agent',
+  logo: cursorLogo,
   defaultModelDecidedBy: {
     key: 'addTask.aiModelDefaultByCursor',
     fallback: 'Cursor decides',

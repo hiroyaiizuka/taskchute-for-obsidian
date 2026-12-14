@@ -165,7 +165,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   for (const host of ["claude", "codex", "cursor", "antigravity"]) {
     const row = agentsList.locator(`.taskchute-ai-agent-row[data-ai-host="${host}"]`)
     await expect(row).toBeVisible()
-    await expect(row.locator(`.taskchute-ai-agent-row__icon svg[data-ai-icon="${host}"]`)).toBeVisible()
+    await expect(row.locator(`.taskchute-ai-agent-row__icon [data-ai-icon="${host}"] svg`)).toBeVisible()
   }
   await expect(
     agentsList.locator('.taskchute-ai-agent-row[data-ai-host="claude"] .taskchute-ai-agent-row__badge'),
@@ -271,7 +271,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   await expect(modal.locator('.ai-task-agent-card[data-ai-host="cursor"]')).toHaveCount(0)
   for (const host of ["claude", "codex", "antigravity"]) {
     await expect(
-      modal.locator(`.ai-task-agent-card[data-ai-host="${host}"] .ai-task-agent-icon svg[data-ai-icon="${host}"]`),
+      modal.locator(`.ai-task-agent-card[data-ai-host="${host}"] .ai-task-agent-icon [data-ai-icon="${host}"] svg`),
     ).toBeVisible()
   }
   // Default AI (antigravity) is selected automatically.
