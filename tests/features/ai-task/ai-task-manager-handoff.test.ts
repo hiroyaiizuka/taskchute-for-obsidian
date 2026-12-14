@@ -1,13 +1,17 @@
 import { TFile } from 'obsidian'
 import { getAiAgent } from '@/features/ai-task/agents'
-import { retirePreviousReleaseAiTaskRuntime } from '@/features/ai-task/registerProcessCleanup'
+import { reloadRendererOnce, retirePreviousReleaseAiTaskRuntime } from '@/features/ai-task/registerProcessCleanup'
 import {
   AiRunSessionStateStore,
   type AiRunSessionStorageBridge,
 } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AiTaskManager, type AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
 import * as lease from '@/features/ai-task/services/AiTaskRuntimeLease'
-import type { TerminalRunRequest } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
+import type {
+  TerminalRunCallbacks,
+  TerminalRunHandle,
+  TerminalRunRequest,
+} from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import type { AiTaskHost } from '@/features/ai-task/types'
 
 // 3.1.3 shipped manager API v2 with these three hosts. Keep its module graph
@@ -47,9 +51,10 @@ function makeRuntime(host: AiTaskHost = 'antigravity') {
   }
   const resolve = jest.fn(async (target: AiTaskHost) => `/bin/${getAiAgent(target).command}`)
   const stop = jest.fn()
-  const start = jest.fn((request: TerminalRunRequest) => ({
+  const write = jest.fn()
+  const start = jest.fn<TerminalRunHandle, [TerminalRunRequest, TerminalRunCallbacks]>((request) => ({
     sessionId: request.sessionId,
-    write: jest.fn(),
+    write,
     stop,
   }))
   const headless = { start: jest.fn() }
@@ -65,13 +70,12 @@ function makeRuntime(host: AiTaskHost = 'antigravity') {
       readAndDeleteFile: jest.fn(),
     },
   } satisfies AiTaskManagerDeps
-  return { app, file, deps, resolve, start, stop }
+  return { app, file, deps, resolve, start, stop, write }
 }
 
 function makePersistentRuntime(host: AiTaskHost, storage: AiRunSessionStorageBridge) {
-  const { deps, file, start, stop } = makeRuntime(host)
+  const { deps, file, start, stop, write } = makeRuntime(host)
   const app = { ...deps.app, commands: { executeCommandById: jest.fn() } }
-  const write = jest.fn()
   const attach = jest.fn((sessionId: string) => ({ sessionId, write, stop }))
   const detach = jest.fn()
   const dispatcher = { isPersistent: true, start, attach, detach }
@@ -84,6 +88,18 @@ function makePersistentRuntime(host: AiTaskHost, storage: AiRunSessionStorageBri
       sessionState: new AiRunSessionStateStore(storage),
     },
   }
+}
+
+function updatePlugin(deps: AiTaskManagerDeps) {
+  const { app } = deps
+  retirePreviousReleaseAiTaskRuntime(app)
+  const retained = lease.acquireRetainedAiTaskManager(
+    app, deps, undefined, undefined, undefined, () => reloadRendererOnce(app),
+  )
+  if (retained) return retained
+  const manager = new AiTaskManager(deps)
+  lease.retainAiTaskManager(app, manager)
+  return manager
 }
 
 describe('AI task manager handoff', () => {
@@ -124,6 +140,94 @@ describe('AI task manager handoff', () => {
       expect(adopted).toBe(scenario === 'current hot reload' ? previous : undefined)
     },
   )
+
+  test.each([
+    ['codex', 'headless'],
+    ['cursor', 'terminal'],
+  ] as const)('keeps a running v2 %s %s process without a broker', async (host, mode) => {
+    const prior = loadV2Bundle()
+    const before = makeRuntime(host)
+    const after = makeRuntime(host)
+    const app = { ...before.app, commands: { executeCommandById: jest.fn(() => false) } }
+    before.deps.dispatchers[host].start.mockReturnValue({ stop: before.stop })
+    const previous = new prior.AiTaskManager({ ...before.deps, app })
+    let current: AiTaskManager | undefined
+    jest.useFakeTimers()
+    try {
+      prior.lease.retainAiTaskManager(app, previous)
+      const run = await previous.startRun(before.file, { mode })
+      expect(run.status).toBe('running')
+      prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+      current = updatePlugin({ ...after.deps, app })
+      jest.advanceTimersByTime(lease.AI_TASK_RUNTIME_HANDOFF_GRACE_MS + 1)
+
+      expect(before.stop).not.toHaveBeenCalled()
+      expect(app.commands.executeCommandById).not.toHaveBeenCalled()
+      expect(current.getActiveRunForTask(before.file.path)).toMatchObject({ id: run.id, status: 'running' })
+      if (mode === 'terminal') {
+        current.sendTerminalInput(run.id, 'continue\r')
+        expect(before.write).toHaveBeenCalledWith('continue\r')
+      }
+      current.stopRun(run.id)
+      expect(before.stop).toHaveBeenCalledTimes(1)
+    } finally {
+      if (current) lease.forgetRetainedAiTaskManager(current)
+      prior.lease.forgetRetainedAiTaskManager(previous)
+      jest.useRealTimers()
+    }
+  })
+
+  test('keeps a v2 broker task writable and unique when its latest snapshot exceeds quota', async () => {
+    const prior = loadV2Bundle()
+    const data = new Map<string, unknown>()
+    const storage: AiRunSessionStorageBridge = {
+      loadLocalStorage: (key) => data.get(key),
+      saveLocalStorage: (key, value) => {
+        if (JSON.stringify(value).length > 4096) throw new Error('Quota exceeded')
+        data.set(key, value)
+      },
+    }
+    const before = makePersistentRuntime('claude', storage)
+    const after = makePersistentRuntime('claude', storage)
+    const previous = new prior.AiTaskManager(before.deps)
+    let current: AiTaskManager | undefined
+    jest.useFakeTimers()
+    try {
+      prior.lease.retainAiTaskManager(before.app, previous)
+      const run = await previous.startRun(before.file, { mode: 'terminal' })
+      before.start.mock.calls[0][1].onData('x'.repeat(7000))
+      before.deps.sessionState.flush()
+      const saved = after.deps.sessionState.load()[0].record
+      expect(saved).toMatchObject({ id: run.id, status: 'starting' })
+      expect(saved.terminalSessionId).toBeUndefined()
+
+      prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+      current = updatePlugin({ ...after.deps, app: before.app })
+      jest.advanceTimersByTime(lease.AI_TASK_RUNTIME_HANDOFF_GRACE_MS + 1)
+      current.sendTerminalInput(run.id, 'continue\r')
+      const retry = await current.startRun(after.file, { mode: 'terminal' }).then(
+        () => 'started again', (error: Error) => error.name,
+      )
+      expect({
+        status: current.getRun(run.id)?.status,
+        input: [...before.write.mock.calls, ...after.write.mock.calls],
+        starts: before.start.mock.calls.length + after.start.mock.calls.length,
+        retry,
+      }).toEqual({
+        status: 'running',
+        input: [['continue\r']],
+        starts: 1,
+        retry: 'AiRunAlreadyActiveError',
+      })
+      expect(before.stop).not.toHaveBeenCalled()
+    } finally {
+      if (current) lease.forgetRetainedAiTaskManager(current)
+      prior.lease.forgetRetainedAiTaskManager(previous)
+      before.deps.sessionState.flush()
+      after.deps.sessionState.flush()
+      jest.useRealTimers()
+    }
+  })
 
   test.each([
     ['claude', 'claude'],
