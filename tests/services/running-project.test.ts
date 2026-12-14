@@ -261,7 +261,7 @@ test.each([undefined, 'outdated'])('a duplicate timer keeps its editable file an
   notes.set(timers.path, JSON.stringify([{ ...record, taskId: 'original' }]))
   await load()
   const duplicate = context.taskInstances.find(row => row.instanceId === record.instanceId)!
-  expect(duplicate.task.taskId).toBe(cachedId)
+  expect(duplicate.task.taskId).toBe(cachedId ?? 'original')
   const file = duplicate.task.file
   const [running] = await restore(context.taskInstances)
   const fm = { taskId: 'original', project }

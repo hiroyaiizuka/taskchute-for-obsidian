@@ -312,6 +312,7 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
         } else if (isObsidianLinkedAiRoutine(frontmatter)) {
           await createRoutineTask(context, file, frontmatter, dateKey, {
             candidateOnly: true,
+            note: note(),
           })
         }
       } else {
@@ -408,42 +409,20 @@ async function createTaskFromExecutions(
     return false
   }
 
-  const recordedId = executions[0].taskId
-  let metadata = file ? getFrontmatter(context, file) : undefined
-  if (file && recordedId && recordedId !== resolveTaskId(metadata)) {
-    // The cache may still be indexing the original note. A different or
-    // unverified file must not lend its current project to this execution.
-    metadata = await readTaskFrontmatter(context.app, file)
-    if (recordedId !== resolveTaskId(metadata)) {
-      file = null
-      metadata = undefined
-    }
-  }
-  const isRoutineTask = metadata?.isRoutine === true
-  const templateName = file?.basename ?? executions[0].taskTitle
-  const derivedPath = file?.path ?? (executions[0].taskPath || `${templateName}.md`)
-  const createdMillis = resolveCreatedMillis(file, resolveExecutionCreatedMillis(executions, dateKey))
-  const taskId = recordedId ?? resolveTaskId(metadata)
-
-  const taskData: TaskData = {
-    file,
-    frontmatter: metadata ?? {},
-    path: derivedPath,
-    name: templateName,
-    displayTitle: deriveDisplayTitle(file, metadata, executions[0]?.taskTitle),
-    ...taskProjectFields(context, derivedPath, metadata),
-    recipePath: normalizeRecipeReference(metadata?.recipe),
-    isRoutine: isRoutineTask,
-    createdMillis,
-    routine_type: isRoutineTask ? metadata?.routine_type : undefined,
-    routine_interval: isRoutineTask && typeof metadata?.routine_interval === 'number'
-      ? metadata.routine_interval
-      : undefined,
-    routine_enabled: metadata?.routine_enabled,
-    scheduledTime: getScheduledTime(metadata) || undefined,
-    reminder_time: normalizeReminderTime(metadata?.reminder_time),
+  // A completed row is also the template for a new run.
+  const { taskId, taskPath, taskTitle } = executions[0]
+  const loaded = file ? await loadRecordedTask(context, file, taskId) : undefined
+  const taskData: TaskData = loaded ?? {
+    file: null,
+    frontmatter: {},
+    path: taskPath || `${taskTitle}.md`,
+    name: taskTitle,
+    displayTitle: deriveDisplayTitle(null, undefined, taskTitle),
+    isRoutine: false,
     taskId,
   }
+  const createdMillis = resolveCreatedMillis(taskData.file, resolveExecutionCreatedMillis(executions, dateKey))
+  taskData.createdMillis = createdMillis
 
   let created = 0
   for (const execution of executions) {
@@ -512,14 +491,25 @@ function listedTaskData(
   note?: TaskFrontmatterWithLegacy,
 ): TaskData {
   const taskId = resolveTaskId(metadata)
-  if (!metadata || !note || (taskId && taskId !== resolveTaskId(note))) {
+  const noteId = resolveTaskId(note)
+  if (!note || (taskId && taskId !== noteId)) {
     return taskDataFromNote(context, file, metadata)
   }
-  // The cache may not have indexed an ID yet. Only copy the link, never
-  // adopt another note's identity or its schedule.
-  const current = { ...metadata }
+  // Bind the timer to the same note as the link, even before the cache
+  // indexes its ID. Keep the cached schedule and any per-row overrides.
+  const current = { ...(metadata ?? note) }
+  if (!taskId && noteId) current.taskId = noteId
   copyTaskProject(current, note)
   return taskDataFromNote(context, file, current, true)
+}
+
+async function loadRecordedTask(context: TaskLoaderHost, file: TFile, recordedId?: string): Promise<TaskData | undefined> {
+  const cached = getFrontmatter(context, file)
+  const note = await readTaskFrontmatter(context.app, file)
+  if (recordedId && recordedId !== resolveTaskId(note ?? cached)) return undefined
+  // A stale cache can still describe a different task at the same path.
+  const metadata = recordedId && recordedId !== resolveTaskId(cached) ? note : cached
+  return listedTaskData(context, file, metadata, note)
 }
 
 async function createNonRoutineTask(
@@ -625,10 +615,11 @@ export async function loadTaskCandidateForDate(
   context.linkedAiTaskCandidates ??= []
   const candidates = context.linkedAiTaskCandidates
   const before = candidates.length
+  const options = { candidateOnly: true, note: await readTaskFrontmatter(context.app, file) }
   if (frontmatter.isRoutine === true) {
-    await createRoutineTask(context, file, frontmatter, dateKey, { candidateOnly: true })
+    await createRoutineTask(context, file, frontmatter, dateKey, options)
   } else {
-    await createNonRoutineTask(context, file, frontmatter, dateKey, { candidateOnly: true })
+    await createNonRoutineTask(context, file, frontmatter, dateKey, options)
   }
   return candidates.length > before ? candidates[candidates.length - 1] : null
 }
@@ -1081,18 +1072,10 @@ async function addDuplicatedInstances(
       const createdMillis = record.createdMillis ?? record.timestamp ?? Date.now()
 
       let taskData = originalTasksByPath.get(originalPath)
-      if (!taskData) {
+      if (!taskData || (record.originalTaskId && record.originalTaskId !== taskData.taskId)) {
         const file = context.app.vault.getAbstractFileByPath(originalPath)
-        if (file instanceof TFile) {
-          const metadata = getFrontmatter(context, file)
-          if (metadata) {
-            taskData = {
-              ...listedTaskData(context, file, metadata, await readTaskFrontmatter(context.app, file)),
-              taskId: record.originalTaskId ?? resolveTaskId(metadata),
-            }
-            originalTasksByPath.set(originalPath, taskData)
-          }
-        }
+        taskData = file instanceof TFile ? await loadRecordedTask(context, file, record.originalTaskId) : undefined
+        if (taskData) originalTasksByPath.set(originalPath, taskData)
       }
 
       if (!taskData) {
@@ -1106,10 +1089,6 @@ async function addDuplicatedInstances(
           isRoutine: false,
           taskId: record.originalTaskId,
         }
-      }
-
-      if (!taskData.taskId && record.originalTaskId) {
-        taskData.taskId = record.originalTaskId
       }
 
       const duplicateTaskData = applyDuplicatedRecordOverrides(taskData, record)
