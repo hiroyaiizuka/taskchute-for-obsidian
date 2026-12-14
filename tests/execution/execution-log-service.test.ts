@@ -205,7 +205,7 @@ describe('ExecutionLogService.saveTaskLog', () => {
     inst.task.file = abstractStore.get(inst.task.path) as TFile
     Object.assign(plugin.app, { fileManager: {
       processFrontMatter: async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
-        const fm = { project_path: 'Projects/Atlas.md' }
+        const fm = { taskId: inst.task.taskId, project_path: 'Projects/Atlas.md' }
         edit(fm)
         if (!fm.project_path) store.set(file.path, note + '---\n')
       },

@@ -4,9 +4,8 @@ import { expect, test } from "../fixtures"
 import { openTaskChute, rowState, taskRow, todayKey } from "../helpers/aiTask"
 
 const sameName = "TaskChute/Task/Project - Atlas.md"
-const project = "TaskChute/Project/Project - Atlas.md"
+const atlas = "TaskChute/Project/Project - Atlas.md"
 const log = "TaskChute/Log"
-const link = "[[Project - Atlas]]"
 
 type Entry = { taskPath?: string; project?: string | null; project_path?: string | null; executionComment?: string }
 
@@ -29,19 +28,34 @@ function readLogs(root: string, day: string, task: string) {
 
 // The same add-task reload can reuse today's row or have to reconstruct the
 // timer from running-task.json when the task has been rescheduled.
-const scenarios = ["today", "rescheduled", "unlinked", "collision", "self", "missing"] as const
+const scenarios = [
+  "today", "rescheduled", "unlinked", "collision", "self", "missing",
+  "alias", "missingAlias", "heading", "pathAlias", "hash", "hashPath", "extension",
+] as const
 scenarios.forEach((scenario) => test.describe(scenario, () => {
   const task = scenario === "self" ? sameName : "TaskChute/Task/Draft.md"
-  const unrelated = scenario === "collision" || scenario === "missing"
-  const assigned = scenario !== "missing"
+  const title = scenario === "hash" || scenario === "hashPath" ? "Atlas#2" : scenario === "extension" ? "Atlas.md" : "Atlas"
+  const project = `TaskChute/Project/Project - ${title}.md`
+  const link = `[[Project - ${title}]]`
+  const sourceLink: Record<string, string> = {
+    alias: "[[Project - Atlas|別名]]",
+    missingAlias: "[[Project - Atlas|別名]]",
+    heading: "[[Project - Atlas#Details]]",
+    pathAlias: "[[TaskChute/Project/Project - Atlas|別名]]",
+    hashPath: "[[TaskChute/Project/Project - Atlas#2]]",
+  }
+  const sibling = ["collision", "missing", "alias", "missingAlias", "heading", "pathAlias"].includes(scenario)
+  const assigned = scenario !== "missing" && scenario !== "missingAlias"
+  const wrongNote = project !== atlas ? atlas : sibling || scenario === "self" ? sameName : undefined
   test.use({
     language: "ja",
     isolatedHome: true,
     seedVault: {
       [log]: null,
       [assigned ? project : "TaskChute/Project"]: assigned ? "---\nstatus: in-progress\n---\n# Atlas\n" : null,
-      ...(unrelated ? { [sameName]: "---\nkind: unrelated\n---\n# Reference\n" } : {}),
-      [task]: `---\ntags: [task]\nproject: "${link}"\n---\n`,
+      ...(sibling ? { [sameName]: "---\nkind: unrelated\n---\n# Reference\n" } : {}),
+      ...(project !== atlas ? { [atlas]: "---\nstatus: in-progress\n---\n# Other project\n" } : {}),
+      [task]: `---\ntags: [task]\nproject: "${sourceLink[scenario] ?? link}"\n---\n`,
     },
   })
 
@@ -51,19 +65,31 @@ scenarios.forEach((scenario) => test.describe(scenario, () => {
     await page.setViewportSize({ width: 1440, height: 850 })
     const day = await todayKey(page)
     const note = () => assigned ? fs.readFileSync(path.join(vaultDir, project), "utf8") : ""
+    const other = () => wrongNote ? fs.readFileSync(path.join(vaultDir, wrongNote), "utf8") : ""
+    if (scenario === "hashPath") {
+      const generated = await page.evaluate(([from, dest]) => {
+        const app = window.app as unknown as {
+          vault: { getAbstractFileByPath(p: string): unknown; setConfig(key: string, value: string): void }
+          metadataCache: { fileToLinktext(file: unknown, source: string, omitMd: boolean): string }
+        }
+        app.vault.setConfig("newLinkFormat", "absolute")
+        return app.metadataCache.fileToLinktext(app.vault.getAbstractFileByPath(dest), from, true)
+      }, [task, project] as const)
+      expect.soft(`[[${generated}]]`, "picker link").toBe(sourceLink[scenario])
+    }
     const row = taskRow(page, task)
     const button = row.locator(".taskchute-project-name")
     await openTaskChute(page)
     if (assigned) {
       await expect(button).toBeVisible()
-      await expect(button).toHaveText("Atlas")
+      expect.soft(await button.allTextContents(), "initial row").toEqual([title])
     } else {
       await expect(row).toBeVisible()
       await expect.soft(button).toHaveCount(0)
     }
     await row.locator(".play-stop-button").click()
     await expect.poll(() => rowState(row)).toBe("running")
-    if (assigned) await expect(button).toHaveText("Atlas")
+    if (assigned) expect.soft(await button.allTextContents(), "started row").toEqual([title])
     else await expect.soft(button).toHaveCount(0)
 
     if (scenario === "rescheduled") {
@@ -98,7 +124,7 @@ scenarios.forEach((scenario) => test.describe(scenario, () => {
       await row.hover()
       await row.screenshot({ path: testInfo.outputPath("running-project.png") })
     }
-    expect.soft(await button.allTextContents(), "running row").toEqual(linked ? ["Atlas"] : [])
+    expect.soft(await button.allTextContents(), "running row").toEqual(linked ? [title] : [])
     expect.soft(await row.locator(".taskchute-external-link").count(), "project link").toBe(linked ? 1 : 0)
 
     await row.locator(".comment-button").click()
@@ -109,7 +135,10 @@ scenarios.forEach((scenario) => test.describe(scenario, () => {
     await expect(popover.locator(".taskchute-comment-text")).toHaveText(["Draft ready"])
     await page.keyboard.press("Escape")
     await expect(popover).toHaveCount(0)
-    if (linked) await expect.soft.poll(note, "running comment").toContain("Draft ready")
+    if (linked) {
+      await expect.soft.poll(() => note() + other(), "running comment").toContain("Draft ready")
+      expect.soft(note(), "running destination").toContain("Draft ready")
+    }
 
     await row.locator(".play-stop-button").click()
     await expect.poll(() => rowState(row)).toBe("done")
@@ -140,9 +169,11 @@ scenarios.forEach((scenario) => test.describe(scenario, () => {
     expect.soft(content.match(/## ログ/g) ?? [], "log section").toHaveLength(linked ? 1 : 0)
     expect.soft(content.match(/Draft ready/g) ?? [], "running copies").toHaveLength(linked ? 1 : 0)
     expect.soft(content.match(/✓ Published/g) ?? [], "completion copies").toHaveLength(linked ? 1 : 0)
-    if (unrelated || scenario === "self") {
-      const other = fs.readFileSync(path.join(vaultDir, sameName), "utf8")
-      expect(other).not.toMatch(/## ログ|Draft ready|✓ Published/)
+    if (wrongNote) {
+      const unrelated = other()
+      expect.soft(unrelated).not.toContain("## ログ")
+      expect.soft(unrelated).not.toContain("Draft ready")
+      expect.soft(unrelated).not.toContain("✓ Published")
     }
     if (!assigned) expect(fs.existsSync(path.join(vaultDir, project))).toBe(false)
   })

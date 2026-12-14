@@ -170,6 +170,19 @@ describe('ProjectController', () => {
     expect([inst.task.project, inst.task.projectPath, inst.task.projectTitle]).toEqual([undefined, undefined, undefined])
   })
 
+  test.each(['replacement', undefined])('a note replaced while the picker is open keeps its own project (%s)', async (taskId) => {
+    const file = Object.assign(new TFile(), { path: 'TASKS/sample.md', basename: 'sample' })
+    const { app, inst, controller } = createController({ file, projectPath: 'PROJ/Original.md' })
+    inst.task.taskId = 'original'
+    inst.task.frontmatter = { taskId: 'original', project: '[[Original]]' }
+    const fm = { taskId, project: '[[Replacement]]' }
+    app.fileManager.processFrontMatter.mockImplementation(async (_file, edit) => edit(fm))
+    await controller.setProjectForTask(inst.task, '')
+    expect(fm.project).toBe('[[Replacement]]')
+    expect(inst.task.projectPath).toBe('PROJ/Original.md')
+    expect(inst.task.frontmatter.project).toBe('[[Original]]')
+  })
+
   test('updateProjectDisplay renders assigned project button and link', () => {
     const { controller, inst, projectDisplay } = createController({
       projectPath: 'PROJ/Project - Alpha.md',

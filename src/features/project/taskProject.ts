@@ -22,18 +22,32 @@ function projectFile(
     return resolveTaskProjectFile(app, taskPath, { project_path: explicit })
   }
   const project = metadata?.project
+  if (typeof project !== 'string') return null
+  // The old picker used the actual basename. A trailing ".md" or "#2"
+  // can therefore be part of the name, even when a shorter note exists.
+  const value = project.trim()
+  const literal = (value.match(/^\[\[(.*)\]\]$/u)?.[1] ?? value).split('|')[0].trim()
+  if (!literal) return null
   const link = readWikilinkPath(project)
-  if (!link || typeof project !== 'string') return null
-  if (link.includes('/') || project.includes('|') || project.includes('#')) {
+  if (link?.includes('/')) {
+    if (literal !== link || /\.md$/iu.test(literal)) {
+      const path = `${literal}.md`
+      const exact = resolveTaskProjectFile(app, taskPath, { project_path: path })
+        ?? app.metadataCache.getFirstLinkpathDest(path, taskPath)
+      if (exact instanceof TFile && exact.basename === literal.split('/').pop()) return exact
+    }
     return resolveTaskProjectFile(app, taskPath, metadata)
   }
-  // Older pickers stored only a basename, even if Obsidian would resolve it
-  // to a sibling of the task. Only a unique project is safe to write to.
+  // Aliases and headings don't qualify a short link. Never use Obsidian's
+  // nearest same-named sibling as the write destination.
   const folder = plugin.pathManager.getProjectFolderPath()
-  const name = link.replace(/\.md$/iu, '')
-  const matches = listFilesInFolder(app, folder, { markdownOnly: true })
-    .filter(file => file.basename === name && file.path !== taskPath)
-  return matches.length === 1 ? matches[0] : null
+  const files = listFilesInFolder(app, folder, { markdownOnly: true })
+  for (const name of new Set([literal, link, link?.replace(/\.md$/iu, '')])) {
+    if (!name) continue
+    const matches = files.filter(file => file.basename === name && file.path !== taskPath)
+    if (matches.length) return matches.length === 1 ? matches[0] : null
+  }
+  return null
 }
 
 export function taskProjectFields(

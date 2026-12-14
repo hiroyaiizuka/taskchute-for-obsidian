@@ -11,7 +11,7 @@ import {
 } from "@/types"
 import { TimerService } from "@/services/TimerService"
 import { loadTasksRefactored } from "../helpers"
-import { RunningTasksService } from "@/features/core/services/RunningTasksService"
+import { RunningTasksService, taskFromRunningRecord } from "@/features/core/services/RunningTasksService"
 import { refreshTaskProject } from "@/features/project/taskProject"
 import { ExecutionLogService } from "@/features/log/services/ExecutionLogService"
 import DayStateStoreService from "@/services/DayStateStoreService"
@@ -4062,22 +4062,10 @@ export class TaskChuteView
   }
 
   private async createRunningInstanceFromRecord(record: RunningTaskRecord): Promise<TaskInstance> {
-    const task: TaskData = {
-      file: null,
-      frontmatter: {},
-      path: record.taskPath,
-      name: record.taskTitle,
-      displayTitle: record.taskTitle,
-      isRoutine: record.isRoutine === true,
-      taskId: record.taskId,
-    }
+    const task = taskFromRunningRecord(record)
     // Only the project belongs on this persisted timer. Importing the AI
     // routine's current linkage can stop a different day's human task.
     await refreshTaskProject(this, task)
-    if (record.taskDescription) {
-      ;(task as TaskData & { description?: string }).description =
-        record.taskDescription
-    }
     const instanceId =
       record.instanceId ??
       this.generateInstanceId(task, record.date ?? this.getCurrentDateString())

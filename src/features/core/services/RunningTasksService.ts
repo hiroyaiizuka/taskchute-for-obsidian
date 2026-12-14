@@ -7,6 +7,7 @@ import type {
   TaskInstance,
 } from '@/types'
 import { taskDataFromNote } from './TaskLoaderService'
+import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
 import { refreshTaskProject } from '@/features/project/taskProject'
 import { isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry } from '@/services/dayState/conflictResolver'
@@ -24,6 +25,20 @@ export interface RunningTaskRecord {
   taskDescription?: string;
   isRoutine?: boolean;
   taskId?: string;
+}
+
+/** Keep the timer usable without granting access to an unverified note. */
+export function taskFromRunningRecord(record: RunningTaskRecord): TaskData {
+  return {
+    file: null,
+    frontmatter: {},
+    path: record.taskPath,
+    name: record.taskTitle,
+    displayTitle: record.taskTitle,
+    isRoutine: record.isRoutine === true,
+    taskId: record.taskId,
+    description: record.taskDescription,
+  }
 }
 
 /**
@@ -551,10 +566,15 @@ export class RunningTasksService {
       }
 
       const taskData = record.taskPath ? findTaskByPath(record.taskPath) : undefined
-      const resolvedTask = taskData
+      let resolvedTask = taskData
         ? await this.refreshRunningTask(taskData, record)
         : await this.resolveTaskDataFromPath(record.taskPath, record.taskId)
-      if (!resolvedTask) continue
+      if (!resolvedTask) {
+        // Dropping a timer here would also delete it on the next daily save.
+        // Keep the existing skip for deleted notes and day-state exclusions.
+        if (!record.taskId || !(this.plugin.app?.vault.getAbstractFileByPath(record.taskPath) instanceof TFile)) continue
+        resolvedTask = taskFromRunningRecord(record)
+      }
 
       const recreated: TaskInstance = {
         task: resolvedTask,
@@ -640,9 +660,10 @@ export class RunningTasksService {
   private async refreshRunningTask(task: TaskData, record: RunningTaskRecord): Promise<TaskData> {
     // A path can have been reused since the timer started. Keep the timer's
     // identity for later comment saves, without changing sibling rows.
-    const current = record.taskId && record.taskId !== task.taskId ? { ...task, taskId: record.taskId } : task
-    if (this.plugin.app?.vault) await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, current)
-    return current
+    const current = record.taskId && record.taskId !== task.taskId ? taskFromRunningRecord(record) : task
+    if (!this.plugin.app?.vault) return current
+    const verified = await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, current)
+    return record.taskId && !verified ? taskFromRunningRecord(record) : current
   }
 
   async resolveTaskDataFromPath(path: string, taskId?: string): Promise<TaskData | undefined> {
@@ -657,9 +678,9 @@ export class RunningTasksService {
       return undefined
     }
 
-    const task = taskDataFromNote({ app, plugin: this.plugin }, file, await readTaskFrontmatter(app, file))
-    if (taskId && taskId !== task.taskId) return undefined
-    return task
+    const metadata = await readTaskFrontmatter(app, file)
+    if (taskId && taskId !== extractTaskIdFromFrontmatter(metadata)) return undefined
+    return taskDataFromNote({ app, plugin: this.plugin }, file, metadata)
   }
 
   private isValidDateKey(value: string): boolean {
