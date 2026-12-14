@@ -10550,33 +10550,26 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   background: var(--background-modifier-hover);
 }
 
-/* A row's delete icon: shown on hover or focus, always on a touch screen. */
-.goals-view__item-delete {
+/* A row's ⋯, always shown as in the tree. */
+.goals-view__item-more {
   flex: 0 0 auto;
-  visibility: hidden;
   color: var(--text-muted);
 }
 
-/* The toggle, the grip and the delete icon sit on the name's first line,
+/* The toggle, the grip and the ⋯ sit on the name's first line,
    centred on it, however many lines the name and its due date take. Each is
    the line's height (in the name's font size) and 3px more above and below,
    which the name's column takes too, so a finger still has room. */
 .goals-view__item > .goals-view__toggle.clickable-icon,
 .goals-view__item > .goals-view__toggle-space,
 .goals-view__item > .goals-view__grip,
-.goals-view__item > .goals-view__item-delete.clickable-icon {
+.goals-view__item > .goals-view__item-more.clickable-icon {
   display: inline-flex;
   align-items: center;
   font-size: inherit;
   height: calc(1.4em + 6px);
   padding-top: 0;
   padding-bottom: 0;
-}
-
-.goals-view__item:hover > .goals-view__item-delete,
-.goals-view__item:focus-within > .goals-view__item-delete,
-.is-mobile .goals-view__item-delete {
-  visibility: visible;
 }
 
 .goals-view__item.is-selected {

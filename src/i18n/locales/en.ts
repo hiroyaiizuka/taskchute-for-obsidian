@@ -1207,7 +1207,6 @@ export const en = {
       due: "Due date",
       brainstorm: "Brainstorm with AI",
       openNote: "Open the note",
-      deleteNamed: 'Delete "{name}"',
       toTree: "Show the tree",
       count: "{count} goals",
       back: "List",

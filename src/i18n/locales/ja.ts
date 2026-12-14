@@ -1202,7 +1202,6 @@ export const ja = {
       due: "期限",
       brainstorm: "AI と壁打ち",
       openNote: "ノートを開く",
-      deleteNamed: "「{name}」を削除",
       toTree: "ツリーを表示する",
       count: "{count} 件",
       back: "一覧",

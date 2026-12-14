@@ -316,9 +316,10 @@ test("a goal is deleted from the list or from its details, after asking, as in t
   const dialog = page.locator(".modal.taskchute-confirm-modal")
   const item = (name: string) => page.locator(".goals-view__item", { hasText: name })
 
-  // From the list: the row's trash icon (on hover) asks first; Cancel keeps it.
-  await item("Blog").hover()
-  await item("Blog").locator(".goals-view__item-delete").click()
+  // From the list: the row's ⋯ has the details' menu (open the note, delete); Delete asks first, Cancel keeps it.
+  await item("Blog").locator(".goals-view__item-more").click()
+  await expect(page.locator(".menu .menu-item")).toHaveText([/Open the note/, /Delete/])
+  await page.locator(".menu .menu-item", { hasText: "Delete" }).click()
   await expect(dialog).toContainText('Delete "Blog"?')
   await dialog.getByRole("button", { name: "Cancel" }).click()
   await expect(item("Blog")).toHaveCount(1)

@@ -381,28 +381,21 @@ export class GoalsView extends ItemView {
           this.refresh(true)
         }
       })
-      // Delete: an icon on the row (shown on hover, always on a touch screen) and the right-click menu.
-      const deleteLabel = t('goals.screen.deleteNamed', 'Delete "{name}"', { name: goal.name })
-      const remove = row.createEl('button', {
-        cls: 'clickable-icon goals-view__item-delete',
-        attr: { type: 'button', 'aria-label': deleteLabel, title: deleteLabel },
+      // ⋯ and right-click: the same menu as the details' ⋯ (open the note, delete).
+      const moreLabel = t('goals.tree.moreButton', 'More for "{name}"', { name: goal.name })
+      const more = row.createEl('button', {
+        cls: 'clickable-icon goals-view__item-more',
+        attr: { type: 'button', 'aria-label': moreLabel, title: moreLabel, 'aria-haspopup': 'menu' },
       })
-      setIcon(remove, 'trash-2')
-      remove.addEventListener('click', (event) => {
+      setIcon(more, 'more-horizontal')
+      more.addEventListener('click', (event) => {
         event.stopPropagation()
-        void this.deleteGoal(path)
+        const rect = more.getBoundingClientRect()
+        this.goalMenu(path).showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, more.doc)
       })
       row.addEventListener('contextmenu', (event) => {
         event.preventDefault()
-        const menu = new Menu()
-        menu.addItem((item) =>
-          item
-            .setTitle(t('goals.tree.delete', 'Delete'))
-            .setIcon('trash-2')
-            .setWarning(true)
-            .onClick(() => void this.deleteGoal(path)),
-        )
-        menu.showAtMouseEvent(event)
+        this.goalMenu(path).showAtMouseEvent(event)
       })
       this.drag.attach(row, path, grip)
       if (!open) return
@@ -410,6 +403,28 @@ export class GoalsView extends ItemView {
       for (const child of node.children) renderNode(children, child, depth + 1)
     }
     for (const node of this.tree) renderNode(tree, node, 0)
+  }
+
+  /** A goal's menu in the list, as the details' ⋯: open the note, delete. */
+  private goalMenu(path: string): Menu {
+    const menu = new Menu()
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.screen.openNote', 'Open the note'))
+        .setIcon('file-text')
+        .onClick(() => {
+          const file = this.app.vault.getAbstractFileByPath(path)
+          if (file instanceof TFile) void this.app.workspace.getLeaf('tab').openFile(file)
+        }),
+    )
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.tree.delete', 'Delete'))
+        .setIcon('trash-2')
+        .setWarning(true)
+        .onClick(() => void this.deleteGoal(path)),
+    )
+    return menu
   }
 
   /** Deletes a goal after asking, as the tree does; the screen then shows another goal. */
