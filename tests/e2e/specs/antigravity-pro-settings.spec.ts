@@ -204,39 +204,33 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   ).toContainText("検出済み", { timeout: 10_000 })
 
   // Test default-AI auto-fallback when disabling the current default (claude -> codex).
-  const claudeSwitch = agentsList.locator('button[data-ai-host-toggle="claude"]')
-  const codexSwitch = agentsList.locator('button[data-ai-host-toggle="codex"]')
-  const cursorSwitch = agentsList.locator('button[data-ai-host-toggle="cursor"]')
-  const agySwitch = agentsList.locator('button[data-ai-host-toggle="antigravity"]')
+  const claudeSwitch = agentsList.locator('[data-ai-host-toggle="claude"]')
+  const codexSwitch = agentsList.locator('[data-ai-host-toggle="codex"]')
+  const cursorSwitch = agentsList.locator('[data-ai-host-toggle="cursor"]')
+  const agySwitch = agentsList.locator('[data-ai-host-toggle="antigravity"]')
   const defaultSelect = settingsPage
     .locator(".setting-item", { hasText: "既定の AI" })
     .locator("select:not(.is-measuring)")
 
   await expect(defaultSelect).toHaveValue("claude")
   await claudeSwitch.click()
-  await expect(claudeSwitch).toHaveAttribute("aria-checked", "false")
+  await expect(claudeSwitch).not.toHaveClass(/\bis-enabled\b/)
   await expect(defaultSelect).toHaveValue("codex")
 
   // Test minimum-1-enabled guard: turn off codex and cursor so only antigravity stays on.
   await codexSwitch.click()
-  await expect(codexSwitch).toHaveAttribute("aria-checked", "false")
+  await expect(codexSwitch).not.toHaveClass(/\bis-enabled\b/)
   await cursorSwitch.click()
-  await expect(cursorSwitch).toHaveAttribute("aria-checked", "false")
-  await expect(agySwitch).toHaveAttribute("aria-disabled", "true")
-
-  // Playwright treats aria-disabled="true" as non-enabled; force-click simulates
-  // a user clicking the guarded last switch to confirm the inline warning fires.
+  await expect(cursorSwitch).not.toHaveClass(/\bis-enabled\b/)
+  // The last enabled agent's Obsidian toggle is disabled: clicking it changes nothing.
   await agySwitch.click({ force: true })
-  await expect(agySwitch).toHaveAttribute("aria-checked", "true")
-  await expect(agentsList.locator(".taskchute-ai-agents__warning")).toContainText(
-    "使う AI は最低 1 つオンのままにします",
-  )
+  await expect(agySwitch).toHaveClass(/\bis-enabled\b/)
 
   // Turn Claude Code and Codex back on (leaving Cursor off) and keep Default AI = Antigravity.
   await claudeSwitch.click()
-  await expect(claudeSwitch).toHaveAttribute("aria-checked", "true")
+  await expect(claudeSwitch).toHaveClass(/\bis-enabled\b/)
   await codexSwitch.click()
-  await expect(codexSwitch).toHaveAttribute("aria-checked", "true")
+  await expect(codexSwitch).toHaveClass(/\bis-enabled\b/)
   await expect(defaultSelect).toHaveValue("antigravity")
 
   // Ensure Antigravity's drawer is open with clean empty input (auto-detect placeholder)

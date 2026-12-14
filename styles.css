@@ -8957,47 +8957,6 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-normal);
 }
 
-.taskchute-ai-agents button.taskchute-ai-agent-row__switch {
-  position: relative;
-  width: 42px;
-  height: 24px;
-  min-height: 24px;
-  border-radius: 999px;
-  background-color: var(--background-modifier-border-hover);
-  border: 0;
-  box-shadow: none;
-  padding: 0;
-  cursor: pointer;
-  flex: none;
-  transition: background-color 150ms ease;
-}
-
-.taskchute-ai-agents button.taskchute-ai-agent-row__switch::after {
-  content: "";
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  background-color: var(--text-on-accent);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-  transition: transform 150ms ease;
-}
-
-.taskchute-ai-agents button.taskchute-ai-agent-row__switch[aria-checked="true"] {
-  background-color: var(--interactive-accent);
-}
-
-.taskchute-ai-agents button.taskchute-ai-agent-row__switch[aria-checked="true"]::after {
-  transform: translateX(18px);
-}
-
-.taskchute-ai-agents button.taskchute-ai-agent-row__switch[aria-disabled="true"] {
-  opacity: 0.55;
-  cursor: not-allowed;
-}
-
 .taskchute-ai-agent-row__drawer {
   margin: 10px 0 2px 36px;
   padding: 10px 12px;
@@ -9043,13 +9002,6 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .taskchute-ai-agents__warning:empty {
   display: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .taskchute-ai-agents button.taskchute-ai-agent-row__switch,
-  .taskchute-ai-agents button.taskchute-ai-agent-row__switch::after {
-    transition: none;
-  }
 }
 
 .taskchute-license-devices {

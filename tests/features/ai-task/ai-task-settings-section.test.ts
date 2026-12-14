@@ -139,6 +139,13 @@ async function typePath(
   await flushMicrotasks()
 }
 
+/** Flips an agent's Obsidian toggle the way a click does: the checkbox changes, then `change` fires. */
+function flipAgentToggle(root: HTMLElement, host: string): void {
+  const input = root.querySelector<HTMLInputElement>(`[data-ai-host-toggle="${host}"] input[type="checkbox"]`)!
+  input.checked = !input.checked
+  input.dispatchEvent(new Event('change'))
+}
+
 describe('TaskChute AI task settings section', () => {
   const createAiTaskManagerMock = createAiTaskManager as jest.Mock
 
@@ -502,7 +509,7 @@ describe('TaskChute AI task settings section', () => {
 
       // Turn off Claude (the current default) -> Default AI switches to Codex.
       let root = renderAgentsRow(tab)
-      root.querySelector<HTMLButtonElement>('button[data-ai-host-toggle="claude"]')?.click()
+      flipAgentToggle(root, 'claude')
       await flushMicrotasks()
 
       expect(plugin.settings.aiTaskEnabledHosts).toEqual(['codex', 'cursor', 'antigravity'])
@@ -518,19 +525,14 @@ describe('TaskChute AI task settings section', () => {
       plugin.settings.aiTaskEnabledHosts = ['antigravity']
       plugin.settings.aiTaskDefaultHost = 'antigravity'
       root = renderAgentsRow(tab)
-      const lastSwitch = root.querySelector<HTMLButtonElement>(
-        'button[data-ai-host-toggle="antigravity"]',
-      )!
-      expect(lastSwitch.getAttribute('aria-disabled')).toBe('true')
-
-      lastSwitch.click()
-      await flushMicrotasks()
-
-      // Still enabled, warning displayed, no extra save.
+      const lastToggle = root.querySelector<HTMLElement>('[data-ai-host-toggle="antigravity"]')!
+      const lastInput = lastToggle.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+      // Obsidian's own ToggleComponent, disabled, with the reason as its tooltip.
+      expect(lastToggle.classList.contains('checkbox-container')).toBe(true)
+      expect(lastInput.checked).toBe(true)
+      expect(lastInput.disabled).toBe(true)
+      expect(lastToggle.getAttribute('aria-label')).toBe('Use Antigravity')
       expect(plugin.settings.aiTaskEnabledHosts).toEqual(['antigravity'])
-      expect(root.querySelector('.taskchute-ai-agents__warning')?.textContent).toContain(
-        'at least one',
-      )
       expect(plugin.saveSettings).toHaveBeenCalledTimes(1)
 
       // A subsequent re-render clears the warning instead of carrying it across updates.
@@ -628,7 +630,7 @@ describe('TaskChute AI task settings section', () => {
       plugin.settings.aiTaskDefaultHost = 'cursor'
 
       const root = renderAgentsRow(tab)
-      root.querySelector<HTMLButtonElement>('button[data-ai-host-toggle="codex"]')?.click()
+      flipAgentToggle(root, 'codex')
       await flushMicrotasks()
 
       expect(plugin.settings.aiTaskEnabledHosts).toEqual(['claude', 'antigravity'])

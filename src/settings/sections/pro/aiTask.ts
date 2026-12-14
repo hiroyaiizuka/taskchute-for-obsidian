@@ -1,4 +1,4 @@
-import { Notice, setIcon } from "obsidian"
+import { Notice, ToggleComponent, setIcon } from "obsidian"
 import type { Setting, SettingDefinitionRender } from "obsidian"
 import { t } from "@/i18n"
 import { ElectronDirectoryPicker } from "@/features/ai-task/services/ElectronDirectoryPicker"
@@ -245,19 +245,19 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
           },
         })
 
-        const switchEl = mainEl.createEl("button", {
-          cls: "taskchute-ai-agent-row__switch",
-          attr: {
-            type: "button",
-            role: "switch",
-            "aria-checked": isEnabled ? "true" : "false",
-            "aria-label": t("settings.aiTask.useAgentAria", "Use {agent}", {
-              agent: name,
-            }),
-            "data-ai-host-toggle": agent.id,
-            ...(isLastEnabled ? { "aria-disabled": "true" } : {}),
-          },
+        const useAgentLabel = t("settings.aiTask.useAgentAria", "Use {agent}", {
+          agent: name,
         })
+        const toggle = new ToggleComponent(mainEl)
+          .setValue(isEnabled)
+          .setDisabled(isLastEnabled)
+          .setTooltip(
+            isLastEnabled
+              ? t("settings.aiTask.minOneAgentWarning", "Keep at least one AI agent enabled.")
+              : useAgentLabel,
+          )
+        toggle.toggleEl.setAttr("data-ai-host-toggle", agent.id)
+        toggle.toggleEl.setAttr("aria-label", useAgentLabel)
 
         const drawerEl = rowEl.createDiv({
           cls: "taskchute-ai-agent-row__drawer",
@@ -364,10 +364,11 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
           pathToggle.textContent = `${pathToggleLabel} ${nextOpen ? "▾" : "▸"}`
         })
 
-        switchEl.addEventListener("click", () => {
+        toggle.onChange(() => {
           void (async () => {
             const result = toggleEnabledAiHost(ctx.plugin.settings, agent.id)
             if (!result.ok) {
+              toggle.setValue(true)
               warningEl.textContent = t(
                 "settings.aiTask.minOneAgentWarning",
                 "Keep at least one AI agent enabled.",

@@ -502,6 +502,7 @@ module.exports = {
   TextComponent,
   ButtonComponent,
   ExtraButtonComponent,
+  ToggleComponent,
   AbstractInputSuggest,
   Notice,
   PluginSettingTab,
