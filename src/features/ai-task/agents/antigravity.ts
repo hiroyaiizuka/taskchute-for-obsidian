@@ -135,7 +135,7 @@ export const antigravityAgent: AiAgentDefinition = {
   label: { key: 'addTask.aiAgentAntigravity', fallback: 'Antigravity' },
   command: 'agy',
   logo: antigravityLogo,
-  posixCandidateDirs: (home) => [`${home}/.gemini/bin`],
+  homeBinDirs: ['.gemini/bin'],
   interactivePromptArgs: (prompt) => [`-i=${prompt}`],
   settingsNote: {
     key: 'settings.aiTask.antigravityNote',

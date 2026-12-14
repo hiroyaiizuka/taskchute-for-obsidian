@@ -248,6 +248,8 @@ describe('Antigravity CLI (agy) agent', () => {
       const spec = await locator.resolve('antigravity')
       expect(execCapture).toHaveBeenCalledWith('where.exe', ['agy'], WHICH_TIMEOUT_MS)
       expect(spec.executable).toBe(winBin)
+      // homeBinDirs marks ~/.gemini/bin as Antigravity's own installer folder.
+      expect(spec.packageManager).toBe('native')
     })
   })
 

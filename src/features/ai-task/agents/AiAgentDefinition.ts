@@ -131,10 +131,11 @@ export interface AiAgentDefinition {
   /** The agent's logo: SVG text from @lobehub/icons-static-svg (see ui/agentIcons.ts). */
   logo: string
   /**
-   * Extra POSIX directories (in addition to `~/.local/bin` and standard system
-   * bin directories) where this CLI may live.
+   * Folders under the home folder, besides `.local/bin`, where the CLI's own
+   * installer puts it (POSIX `/` separators). Searched for the CLI, and a CLI
+   * found there counts as a native install.
    */
-  posixCandidateDirs?: (home: string) => string[]
+  homeBinDirs?: readonly string[]
   /**
    * How an initial prompt is passed to an interactive terminal session.
    * Defaults to `['--', prompt]` when omitted.
