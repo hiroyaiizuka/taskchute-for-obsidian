@@ -11063,10 +11063,19 @@ button.goals-view__to-tree:hover {
 @media (hover: hover) {
   body:not(.is-mobile) .task-item .drag-handle,
   body:not(.is-mobile) .goal-tree__grip,
-  body:not(.is-mobile) .project-board-card__grip,
-  body:not(.is-mobile) .recipe-list-drag-handle,
-  body:not(.is-mobile) .recipe-step-drag-handle {
+  body:not(.is-mobile) .project-board-card__grip {
     visibility: hidden;
+  }
+
+  /* Recipe grips also carry Alt+Arrow reordering, so they stay focusable:
+     faded out rather than hidden, and shown while focused from the keyboard. */
+  body:not(.is-mobile) :is(.recipe-step-row, .recipe-run-step) :is(.recipe-list-drag-handle, .recipe-step-drag-handle):not(:focus-visible),
+  body:not(.is-mobile) :is(.recipe-step-row, .recipe-run-step):hover :is(.recipe-list-drag-handle, .recipe-step-drag-handle):not(:focus-visible) {
+    opacity: 0;
+  }
+
+  body:not(.is-mobile) :is(.recipe-list-drag-handle, .recipe-step-drag-handle):focus-visible {
+    opacity: 1;
   }
 }
 

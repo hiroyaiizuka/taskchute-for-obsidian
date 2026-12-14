@@ -76,7 +76,18 @@ export class ProjectBoardView extends ItemView {
   private currentDropTarget: HTMLElement | null = null
   private dragElement: HTMLElement | null = null
   /** A card's grip held down (beginCardDrag); `started` once it moved far enough to be a drag. */
-  private cardDrag: { pointerId: number; card: HTMLElement; path: string; startX: number; startY: number; started: boolean; stop: () => void } | null = null
+  private cardDrag: {
+    pointerId: number
+    card: HTMLElement
+    path: string
+    startX: number
+    startY: number
+    lastX: number
+    lastY: number
+    started: boolean
+    scrollFrame: number | null
+    stop: () => void
+  } | null = null
   /** The card whose next click a drag (or a press on its grip) must not turn into opening the project. */
   private swallowClickOn: HTMLElement | null = null
   private dropIndicatorCard: HTMLElement | null = null
@@ -130,6 +141,7 @@ export class ProjectBoardView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    this.cancelCardDrag()
     this.containerEl.empty()
     this.containerEl.removeClass('project-board-view')
     await Promise.resolve()
@@ -170,6 +182,8 @@ export class ProjectBoardView extends ItemView {
 
   private render(): void {
     const container = this.containerEl
+    // The cards are drawn again, so a drag in progress has nothing left to drop.
+    this.cancelCardDrag()
     this.clearDropState()
     container.empty()
 
@@ -583,7 +597,10 @@ export class ProjectBoardView extends ItemView {
       path,
       startX: event.clientX,
       startY: event.clientY,
+      lastX: event.clientX,
+      lastY: event.clientY,
       started: false,
+      scrollFrame: null,
       stop: () => {
         doc.removeEventListener('pointermove', onMove)
         doc.removeEventListener('pointerup', onUp)
@@ -605,7 +622,69 @@ export class ProjectBoardView extends ItemView {
       drag.card.classList.add('project-board-card--dragging')
     }
     event.preventDefault()
+    drag.lastX = event.clientX
+    drag.lastY = event.clientY
     this.cardDropAt(drag, event.clientX, event.clientY)
+    this.updateCardEdgeScroll(drag)
+  }
+
+  /**
+   * The board follows the pointer near the edges of whatever scrolls around the
+   * card: on a phone the columns stack, and the grip's `touch-action: none`
+   * leaves no other way to reach a column below the screen in one drag.
+   */
+  private updateCardEdgeScroll(drag: NonNullable<ProjectBoardView['cardDrag']>): void {
+    const x = drag.lastX
+    const y = drag.lastY
+    let scroller: HTMLElement | null = null
+    let dx = 0
+    let dy = 0
+    for (let box = drag.card.parentElement; box && box !== this.containerEl.parentElement; box = box.parentElement) {
+      const rect = box.getBoundingClientRect()
+      const canY = box.scrollHeight > box.clientHeight
+      const canX = box.scrollWidth > box.clientWidth
+      dy = canY ? (y - rect.top < CARD_EDGE_SCROLL_ZONE_PX ? -CARD_EDGE_SCROLL_STEP_PX : rect.bottom - y < CARD_EDGE_SCROLL_ZONE_PX ? CARD_EDGE_SCROLL_STEP_PX : 0) : 0
+      dx = canX ? (x - rect.left < CARD_EDGE_SCROLL_ZONE_PX ? -CARD_EDGE_SCROLL_STEP_PX : rect.right - x < CARD_EDGE_SCROLL_ZONE_PX ? CARD_EDGE_SCROLL_STEP_PX : 0) : 0
+      if (dx !== 0 || dy !== 0) {
+        scroller = box
+        break
+      }
+    }
+    if (!scroller) {
+      this.stopCardEdgeScroll(drag)
+      return
+    }
+    if (drag.scrollFrame !== null) this.stopCardEdgeScroll(drag)
+    const target = scroller
+    const win = target.ownerDocument.defaultView ?? window
+    const step = (): void => {
+      if (this.cardDrag !== drag) return
+      target.scrollTop += dy
+      target.scrollLeft += dx
+      // Where the pointer is now: the card under it changes as the board moves.
+      this.cardDropAt(drag, drag.lastX, drag.lastY)
+      drag.scrollFrame = win.requestAnimationFrame(step)
+    }
+    drag.scrollFrame = win.requestAnimationFrame(step)
+  }
+
+  private stopCardEdgeScroll(drag: NonNullable<ProjectBoardView['cardDrag']>): void {
+    if (drag.scrollFrame === null) return
+    ;(drag.card.ownerDocument.defaultView ?? window).cancelAnimationFrame(drag.scrollFrame)
+    drag.scrollFrame = null
+  }
+
+  /** Ends a drag without dropping: its listeners, edge scroll and hints go with it. */
+  private cancelCardDrag(): void {
+    const drag = this.cardDrag
+    if (!drag) return
+    drag.stop()
+    this.stopCardEdgeScroll(drag)
+    this.cardDrag = null
+    drag.card.classList.remove('project-board-card--dragging')
+    this.dragElement = null
+    this.dragPath = null
+    this.clearDropState()
   }
 
   /** Shows where the card would land: beside the card under the pointer, or in the column under it. */
@@ -626,13 +705,20 @@ export class ProjectBoardView extends ItemView {
       return
     }
     this.setCardDropIndicator(null)
-    this.setDropTarget(list, { status, ...columnDropHint(list, y) })
+    const hint = columnDropHint(list, y)
+    // Back over its own card: leaving it where it was is no drop at all.
+    if (hint.anchorCard === drag.card) {
+      this.clearDropState()
+      return
+    }
+    this.setDropTarget(list, { status, ...hint })
   }
 
   private finishCardDrag(event: PointerEvent, drop: boolean): void {
     const drag = this.cardDrag
     if (!drag || drag.pointerId !== event.pointerId) return
     drag.stop()
+    this.stopCardEdgeScroll(drag)
     this.cardDrag = null
     const hint = drop && drag.started ? this.dropHint : null
     drag.card.classList.remove('project-board-card--dragging')
@@ -961,6 +1047,10 @@ export default ProjectBoardView
 
 /** Movement before a press on a card's grip counts as a drag rather than a tap. */
 const CARD_DRAG_THRESHOLD_PX = 6
+
+/** How near an edge of what scrolls around a dragged card starts scrolling it, and by how much a frame. */
+const CARD_EDGE_SCROLL_ZONE_PX = 48
+const CARD_EDGE_SCROLL_STEP_PX = 12
 
 /** Where in a column a card lands for a pointer at `y`: before the card it is over, after the last, or in an empty column. */
 function columnDropHint(

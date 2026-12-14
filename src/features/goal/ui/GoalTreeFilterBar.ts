@@ -158,17 +158,27 @@ const SCREEN_MARGIN = 8
 
 function keepOnScreen(panel: HTMLElement): void {
   if (!panel.isConnected) return
-  // What scrolls or clips around the panel cuts off what runs past its edge, which may sit inside the screen's.
-  const edge = Math.max(SCREEN_MARGIN, clippingLeft(panel) + SCREEN_MARGIN)
-  const left = panel.getBoundingClientRect().left
-  if (left < edge) panel.style.right = `${left - edge}px`
+  // What scrolls or clips around the panel cuts off what runs past its edges, which may sit inside the screen's.
+  const clip = clippingBounds(panel)
+  const minLeft = Math.max(SCREEN_MARGIN, clip.left + SCREEN_MARGIN)
+  const maxRight = Math.min(panel.win.innerWidth - SCREEN_MARGIN, clip.right - SCREEN_MARGIN)
+  if (maxRight > minLeft) panel.style.maxWidth = `${maxRight - minLeft}px`
+  const rect = panel.getBoundingClientRect()
+  // `right` pushes the panel left when positive, right when negative.
+  let shift = 0
+  if (rect.right > maxRight) shift = rect.right - maxRight
+  if (rect.left - shift < minLeft) shift = rect.left - minLeft
+  if (shift !== 0) panel.style.right = `${shift}px`
 }
 
-/** The left edge of the nearest box around `el` that cuts off what overflows it (0: the window). */
-function clippingLeft(el: HTMLElement): number {
+/** The edges of the nearest box around `el` that cuts off what overflows it (the window when none). */
+function clippingBounds(el: HTMLElement): { left: number; right: number } {
   const win = el.win
   for (let box = el.parentElement; box; box = box.parentElement) {
-    if (win.getComputedStyle(box).overflowX !== 'visible') return box.getBoundingClientRect().left
+    if (win.getComputedStyle(box).overflowX !== 'visible') {
+      const rect = box.getBoundingClientRect()
+      return { left: rect.left, right: rect.right }
+    }
   }
-  return 0
+  return { left: 0, right: win.innerWidth }
 }
