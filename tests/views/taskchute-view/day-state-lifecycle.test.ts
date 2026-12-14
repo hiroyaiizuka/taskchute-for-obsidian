@@ -18,12 +18,12 @@ import {
   createRoutineLoadContext,
 } from '@tests/utils/taskViewTestUtils';
 import { HeatmapService } from '@/features/log/services/HeatmapService';
-// This suite automocks obsidian, but `Modal` has to keep its real behaviour:
-// the log dialog is a Modal now, and an automocked `open()` would never run
-// `onOpen`, so nothing would render. Everything else stays automocked.
+// Keep Modal.open and the frontmatter readers used by the daily list functional.
 jest.mock('obsidian', () => ({
   ...jest.createMockFromModule<Record<string, unknown>>('obsidian'),
   Modal: jest.requireActual('obsidian').Modal,
+  getFrontMatterInfo: jest.requireActual('obsidian').getFrontMatterInfo,
+  parseYaml: jest.requireActual('obsidian').parseYaml,
 }));
 jest.mock('@/features/log/services/HeatmapService', () => {
   const updateDailyStats = jest.fn().mockResolvedValue(undefined);

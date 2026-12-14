@@ -24,7 +24,7 @@ afterEach(() => {
   window.localStorage.removeItem(DEVICE_ID_STORAGE_KEY)
 })
 
-async function start(link: string, destination: string, folder = 'Projects') {
+async function projectVault(link: string, destination: string, folder = 'Projects') {
   const { plugin, store, abstractStore, deltaStore } = createPluginStub()
   const { app, pathManager } = plugin
   pathManager.getTaskFolderPath = () => 'Tasks'
@@ -73,6 +73,20 @@ async function start(link: string, destination: string, folder = 'Projects') {
   const view = new TaskChuteView({ containerEl: document.createElement('div') } as unknown as WorkspaceLeaf, plugin)
   const service = view.executionLogService
   await service.ensureReconciled()
+  const logs = () => {
+    const lines = deltaStore.get('LOGS/inbox/device-alpha/2025-09.jsonl')!.trim().split('\n')
+    const monthly = JSON.parse(store.get('LOGS/2025-09-tasks.json')!).taskExecutions[day]
+    const project = (entry: TaskLogEntry) => [entry.project ?? null, entry.project_path ?? null]
+    return [project(JSON.parse(lines.at(-1)!).payload), project(monthly[0])]
+  }
+  const project = abstractStore.get(destination) as TFile
+  return { plugin, deltaStore, store, project, move, remove, put, setLink, view, app, pathManager, fields, logs }
+}
+
+async function start(link: string, destination: string, folder = 'Projects') {
+  const board = await projectVault(link, destination, folder)
+  const { view, plugin, logs } = board
+  const service = view.executionLogService
   const load = async () => (await new RunningTasksService(plugin).resolveTaskDataFromPath(taskPath, 'original'))!
   const inst: TaskInstance = {
     task: await load(), instanceId: 'run', state: 'running', slotKey: 'none', startTime: new Date(2025, 8, 24, 9),
@@ -81,12 +95,6 @@ async function start(link: string, destination: string, folder = 'Projects') {
   const comment = (text: string) => view['syncRunningCommentToProject']({
     type: 'add', dateKey: day, comment: { instanceId: 'run', text, id: text, at: Date.now(), updatedAt: Date.now() },
   })
-  const logs = () => {
-    const lines = deltaStore.get('LOGS/inbox/device-alpha/2025-09.jsonl')!.trim().split('\n')
-    const monthly = JSON.parse(store.get('LOGS/2025-09-tasks.json')!).taskExecutions[day]
-    const project = (entry: TaskLogEntry) => [entry.project ?? null, entry.project_path ?? null]
-    return [project(JSON.parse(lines.at(-1)!).payload), project(monthly[0])]
-  }
   const finish = async () => {
     inst.state = 'done'
     inst.stopTime = new Date()
@@ -98,9 +106,155 @@ async function start(link: string, destination: string, folder = 'Projects') {
     await service.ensureReconciled()
     return [stop, logs()]
   }
-  const project = abstractStore.get(destination) as TFile
-  return { inst, store, load, comment, finish, project, move, remove, put, setLink, view, app, pathManager, fields, logs }
+  return { ...board, inst, load, comment, finish }
 }
+
+const literal = 'Projects/Atlas#2.md'
+
+async function dailyBoard(kind: 'task' | 'routine' | 'duplicate' | 'duplicate only' = 'task') {
+  const board = await projectVault('[[Atlas]]', shorter)
+  const { view, plugin, app, put, deltaStore } = board
+  const timers = 'LOGS/running-task.json'
+  put(timers, '[]')
+  const read = app.vault.read
+  app.vault.read = file => file.path === timers ? Promise.resolve(deltaStore.get(timers) ?? '[]') : read(file)
+  app.vault.adapter.exists = async path => deltaStore.has(path)
+  const duplicate = kind === 'duplicate' || kind === 'duplicate only'
+  Object.assign(plugin.dayStateService, {
+    loadDay: async () => ({
+      duplicatedInstances: duplicate ? [{
+        instanceId: 'copy', originalPath: taskPath, originalTaskId: 'original', scheduledTime: '11:00', reminderTime: '10:45',
+      }] : [],
+    }),
+  })
+  Object.assign(view, {
+    currentDate: new Date(), renderTaskList: jest.fn(), startGlobalTimer: jest.fn(),
+    restartTimerService: jest.fn(), stopTimers: jest.fn(), saveTaskOrders: jest.fn(), sortTaskInstancesByTimeOrder: jest.fn(),
+  })
+  const schedule = kind === 'routine' ? 'isRoutine: true\nroutine_type: daily\nroutine_start: "2025-09-01"'
+    : `target_date: "${kind === 'duplicate only' ? '2025-10-01' : day}"`
+  const edit = (fields: string) => put(taskPath, `---\ntags: [task]\ntaskId: original\n${schedule}\n${fields}\n---\n`)
+  const row = () => view.taskInstances.find(item => duplicate ? item.instanceId === 'copy' : item.task.path === taskPath)!
+  put(literal)
+  edit('project: "[[Atlas]]"')
+  await view.loadTasks()
+  expect(row().task.projectPath).toBe(shorter)
+  return { ...board, edit, row, timers }
+}
+
+test.each([
+  ['task', false, false], ['task', true, false], ['routine', true, false],
+  ['duplicate', true, false], ['duplicate only', true, false],
+  ['task', false, true], ['task', true, true],
+] as const)('a %s protects its edited project after play (reload %s, unindexed id %s)', async (kind, reload, unindexed) => {
+  const { row, app, remove, edit, put, view, store, logs, timers, deltaStore } = await dailyBoard(kind)
+  const file = row().task.file
+  if (unindexed) {
+    const getCache = app.metadataCache.getFileCache
+    app.metadataCache.getFileCache = note => {
+      const cache = getCache(note)
+      if (note !== file || !cache?.frontmatter) return cache
+      const frontmatter = { ...cache.frontmatter }
+      delete frontmatter.taskId
+      return { frontmatter }
+    }
+  }
+  edit('project: "[[Atlas#2]]"')
+  await view.loadTasks()
+  const inst = row()
+  expect(inst.task.file).toBe(file)
+  expect(inst.task).toMatchObject({ projectPath: literal, projectTitle: 'Atlas#2' })
+  if (kind.startsWith('duplicate')) expect(inst.task).toMatchObject({ scheduledTime: '11:00', reminder_time: '10:45' })
+  await view.startInstance(inst)
+  expect(inst.state).toBe('running')
+  const [record] = JSON.parse(deltaStore.get(timers)!)
+  expect(record.instanceId).toBe(inst.instanceId)
+  expect(record.taskId).toBe(unindexed ? undefined : 'original')
+  remove(app.vault.getAbstractFileByPath(literal) as TFile)
+  if (reload) {
+    put('Tasks/Another.md', `---\ntags: [task]\ntarget_date: "${day}"\n---\n`)
+    await view.reloadTasksAndRestore()
+    expect(view.taskInstances.some(item => item.task.path === 'Tasks/Another.md')).toBe(true)
+    expect(row()).not.toBe(inst)
+  }
+  const running = row()
+  expect(running).toMatchObject({ instanceId: inst.instanceId, state: 'running' })
+  await view['syncRunningCommentToProject']({
+    type: 'add', dateKey: day,
+    comment: { instanceId: running.instanceId, text: 'Private', id: 'first', at: Date.now(), updatedAt: Date.now() },
+  })
+  const afterComment = running.task.projectPath
+  jest.setSystemTime(new Date(2025, 8, 24, 10, 10))
+  await view.stopInstance(running)
+  await view.executionLogService.ensureReconciled()
+  expect(running.state).toBe('done')
+  const stop = logs()
+  jest.setSystemTime(new Date(2025, 8, 24, 10, 11))
+  await view.taskCompletionController['saveTaskComment'](running, { comment: 'Published', focus: 3, energy: 4 })
+  await view.executionLogService.ensureReconciled()
+  expect({ afterComment, content: store.get(shorter), stop, completion: logs() }).toEqual({
+    afterComment: undefined, content: '# Project',
+    stop: [[null, null], [null, null]], completion: [[null, null], [null, null]],
+  })
+})
+
+test('a stale cache cannot combine a previous project_path with a newly written link', async () => {
+  const { row, edit, app, view, remove, logs } = await dailyBoard()
+  const cached = { ...row().task.frontmatter, project_path: shorter }
+  app.metadataCache.getFileCache = () => ({ frontmatter: cached })
+  edit('project: "[[Atlas#2]]"')
+  await view.loadTasks()
+  const inst = row()
+  expect(inst.task).toMatchObject({ project: '[[Atlas#2]]', projectPath: literal })
+  expect(inst.task.frontmatter).not.toHaveProperty('project_path')
+  expect(cached.project_path).toBe(shorter)
+  await view.startInstance(inst)
+  remove(app.vault.getAbstractFileByPath(literal) as TFile)
+  await view.reloadTasksAndRestore()
+  expect(row().task.projectPath).toBeUndefined()
+  await view.stopInstance(row())
+  await view.executionLogService.ensureReconciled()
+  expect(logs()).toEqual([[null, null], [null, null]])
+})
+
+test('a failed first comment read cannot release a destination verified on the daily list', async () => {
+  const { row, edit, app, view, remove, store } = await dailyBoard()
+  edit('project: "[[Atlas#2]]"')
+  await view.loadTasks()
+  const inst = row()
+  await view.startInstance(inst)
+  remove(app.vault.getAbstractFileByPath(literal) as TFile)
+  const read = app.vault.read
+  const comment = (text: string) => view['syncRunningCommentToProject']({
+    type: 'add', dateKey: day, comment: { instanceId: inst.instanceId, text, id: text, at: Date.now(), updatedAt: Date.now() },
+  })
+  app.vault.read = async file => {
+    if (file.path === taskPath) throw new Error('unavailable')
+    return read(file)
+  }
+  await comment('First')
+  app.vault.read = read
+  await comment('Second')
+  expect(store.get(shorter)).toBe('# Project')
+})
+
+test('a daily list change, unlink and reselection intentionally reset the verified target', async () => {
+  const { row, edit, app, view, remove, put } = await dailyBoard()
+  for (const [fields, expected] of [
+    ['project: "[[Atlas#2]]"', literal],
+    ['project_path: Projects/Atlas.md', shorter],
+    ['', undefined],
+  ] as const) {
+    edit(fields)
+    await view.loadTasks()
+    expect(row().task.projectPath).toBe(expected)
+  }
+  remove(app.vault.getAbstractFileByPath(shorter) as TFile)
+  put('Projects/New/Atlas.md')
+  edit('project: "[[Atlas]]"')
+  await view.loadTasks()
+  expect(row().task.projectPath).toBe('Projects/New/Atlas.md')
+})
 
 test.each([
   ['[[Atlas#2]]', 'Projects/Atlas#2.md'],

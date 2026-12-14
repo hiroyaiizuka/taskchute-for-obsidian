@@ -1,7 +1,7 @@
 import { Notice, TFile, TAbstractFile } from 'obsidian'
 import type { App, CachedMetadata } from 'obsidian'
 import { parseFrontmatterFromContent, readTaskFrontmatter } from '@/utils/taskFrontmatter'
-import { taskProjectFields, type TaskProjectContext } from '@/features/project/taskProject'
+import { copyTaskProject, taskProjectFields, type TaskProjectContext } from '@/features/project/taskProject'
 import RoutineService from '@/features/routine/services/RoutineService'
 import { getScheduledTime } from '@/utils/fieldMigration'
 import { normalizeReminderTime } from '@/features/reminder/services/ReminderFrontmatterService'
@@ -297,15 +297,18 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       if (processedPaths.has(file.path)) continue
 
       const content = await context.app.vault.read(file)
-      const frontmatter = getFrontmatter(context, file) ?? parseFrontmatterFromContent(content)
+      const cached = getFrontmatter(context, file)
+      const frontmatter = cached ?? parseFrontmatterFromContent(content)
       if (!isTaskFile(content, frontmatter)) continue
 
+      // Only parse cached notes that will actually have a row on the board.
+      const note = () => cached ? parseFrontmatterFromContent(content) : frontmatter
       const isActiveRoutine = frontmatter?.isRoutine === true &&
         (frontmatter as Record<string, unknown>).routine_enabled !== false
 
       if (isActiveRoutine) {
         if (shouldShowRoutineTask(frontmatter, dateKey)) {
-          await createRoutineTask(context, file, frontmatter, dateKey)
+          await createRoutineTask(context, file, frontmatter, dateKey, { note: note() })
         } else if (isObsidianLinkedAiRoutine(frontmatter)) {
           await createRoutineTask(context, file, frontmatter, dateKey, {
             candidateOnly: true,
@@ -319,7 +322,7 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
           shouldShow = await shouldShowNonRoutineTask(context, file, frontmatter, dateKey)
         }
         if (shouldShow) {
-          await createNonRoutineTask(context, file, frontmatter, dateKey)
+          await createNonRoutineTask(context, file, frontmatter, dateKey, { note: note() })
         }
       }
     }
@@ -501,14 +504,32 @@ export function taskDataFromNote(
   }
 }
 
+// Keep scheduling and duplicate overrides separate from the verified project.
+function listedTaskData(
+  context: TaskProjectContext,
+  file: TFile,
+  metadata?: TaskFrontmatterWithLegacy,
+  note?: TaskFrontmatterWithLegacy,
+): TaskData {
+  const taskId = resolveTaskId(metadata)
+  if (!metadata || !note || (taskId && taskId !== resolveTaskId(note))) {
+    return taskDataFromNote(context, file, metadata)
+  }
+  // The cache may not have indexed an ID yet. Only copy the link, never
+  // adopt another note's identity or its schedule.
+  const current = { ...metadata }
+  copyTaskProject(current, note)
+  return taskDataFromNote(context, file, current, true)
+}
+
 async function createNonRoutineTask(
   context: TaskLoaderHost,
   file: TFile,
   metadata: TaskFrontmatterWithLegacy | undefined,
   dateKey: string,
-  options: { candidateOnly?: boolean } = {},
+  options: { candidateOnly?: boolean; note?: TaskFrontmatterWithLegacy } = {},
 ): Promise<void> {
-  const taskData = taskDataFromNote(context, file, metadata)
+  const taskData = listedTaskData(context, file, metadata, options.note)
   const { createdMillis, taskId, isRoutine: isRoutineTask } = taskData
 
   if (!options.candidateOnly) context.tasks.push(taskData)
@@ -712,14 +733,14 @@ async function createRoutineTask(
   file: TFile,
   metadata: TaskFrontmatterWithLegacy,
   dateKey: string,
-  options: { candidateOnly?: boolean } = {},
+  options: { candidateOnly?: boolean; note?: TaskFrontmatterWithLegacy } = {},
 ): Promise<void> {
   const rule = RoutineService.parseFrontmatter(metadata)
   if (!rule || rule.enabled === false) return
 
   const dayState = await ensureDayState(context, dateKey)
   const taskData: TaskData = {
-    ...taskDataFromNote(context, file, metadata),
+    ...listedTaskData(context, file, metadata, options.note),
     routine_type: rule.type,
     routine_interval: rule.interval,
     routine_enabled: rule.enabled,
@@ -1066,7 +1087,7 @@ async function addDuplicatedInstances(
           const metadata = getFrontmatter(context, file)
           if (metadata) {
             taskData = {
-              ...taskDataFromNote(context, file, metadata),
+              ...listedTaskData(context, file, metadata, await readTaskFrontmatter(context.app, file)),
               taskId: record.originalTaskId ?? resolveTaskId(metadata),
             }
             originalTasksByPath.set(originalPath, taskData)

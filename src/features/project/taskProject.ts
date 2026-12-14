@@ -92,6 +92,14 @@ export function taskProjectFields(
   }
 }
 
+/** Both fields must come from the same read, including when either was removed. */
+export function copyTaskProject(frontmatter: Record<string, unknown>, current?: Record<string, unknown>): void {
+  for (const key of ['project', 'project_path']) {
+    if (current && key in current) frontmatter[key] = current[key]
+    else delete frontmatter[key]
+  }
+}
+
 /** Refresh just the link. Duplicates may have their own schedule and reminders. */
 export async function refreshTaskProject(context: TaskProjectContext, task: TaskData): Promise<boolean> {
   const { app } = context
@@ -108,12 +116,8 @@ export async function refreshTaskProject(context: TaskProjectContext, task: Task
     })
   }
   Object.assign(task, taskProjectFields(context, task.path, current, true))
-  const frontmatter = { ...task.frontmatter }
-  for (const key of ['project', 'project_path']) {
-    if (current && key in current) frontmatter[key] = current[key]
-    else delete frontmatter[key]
-  }
-  task.frontmatter = frontmatter
+  task.frontmatter = { ...task.frontmatter }
+  copyTaskProject(task.frontmatter, current)
   // A failed read or an unverified identity is not an instruction to unlink.
   return current !== undefined
 }
