@@ -145,17 +145,19 @@ export default class ProjectController {
 
   private async writeProject(task: TaskData, file: TFile, project: TFile | null, fallback = ''): Promise<void> {
     const link = project ? this.host.app.metadataCache.fileToLinktext(project, file.path, true) : fallback
+    let written = task.frontmatter
     await this.host.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
       // A picker can stay open while another task replaces the file.
       if (task.taskId && task.taskId !== extractTaskIdFromFrontmatter(fm)) {
         throw new Error('The original task is no longer at this path')
       }
       applyProjectLink(fm, link || null)
+      written = fm
     })
     // Never mutate Obsidian's cached frontmatter object.
     task.frontmatter = { ...task.frontmatter }
     applyProjectLink(task.frontmatter, link || null)
-    rememberTaskProject(file, task.frontmatter, project)
+    rememberTaskProject(this.host.app.vault, file, written, project)
     task.project = link ? `[[${link}]]` : undefined
     task.projectPath = project?.path
     task.projectTitle = project?.basename

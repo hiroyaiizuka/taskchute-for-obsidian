@@ -227,11 +227,77 @@ async function commentAndStop(board: Awaited<ReturnType<typeof dailyBoard>>, ins
   return { stop, completion: pair() }
 }
 
-function unlinkedRun(id: string) {
-  const row = { id, task: 'original', project: null, path: null, comment: '' }
+function unlinkedRun(id: string, legacy = false) {
+  const row = { id, task: legacy ? undefined : 'original', project: null, path: null, comment: '' }
   const commented = { ...row, comment: 'Published' }
   return { stop: [row, row], completion: [commented, commented] }
 }
+
+test.each(['current', 'unindexed', 'legacy'])('recreating the task before reload preserves its missing destination (%s)', async mode => {
+  const board = await dailyBoard()
+  const { view, row, edit, app, put, remove, store, timers, deltaStore } = board
+  edit('project: "[[Atlas#2]]"')
+  const legacy = mode === 'legacy'
+  if (legacy) put(taskPath, store.get(taskPath)!.replace('taskId: original\n', ''))
+  const content = store.get(taskPath)!
+  await view.loadTasks()
+  const inst = row()
+  expect(inst.task.projectPath).toBe(literal)
+  await view.startInstance(inst)
+  const [timer] = JSON.parse(deltaStore.get(timers)!)
+  expect(timer.taskId).toBe(legacy ? undefined : 'original')
+
+  remove(app.vault.getAbstractFileByPath(literal) as TFile)
+  remove(inst.task.file!)
+  put(taskPath, content)
+  const recreated = app.vault.getAbstractFileByPath(taskPath) as TFile
+  expect(recreated).not.toBe(inst.task.file)
+  if (mode === 'unindexed') omitCachedId(app, recreated)
+  put('Tasks/Another.md', `---\ntags: [task]\ntarget_date: "${day}"\n---\n`)
+  await view.reloadTasksAndRestore()
+  expect(view.taskInstances.some(item => item.task.path === 'Tasks/Another.md')).toBe(true)
+  const running = row()
+  expect(running).not.toBe(inst)
+  expect(running.task.file).toBe(recreated)
+  expect(running.instanceId).toBe(timer.instanceId)
+  const path = running.task.projectPath
+  const results = await commentAndStop(board, running)
+  expect({ path, results, note: store.get(shorter) }).toEqual({
+    path: undefined, results: unlinkedRun(timer.instanceId, legacy), note: '# Project',
+  })
+})
+
+test('the same link can refer to a heading in another vault, task path or task ID', async () => {
+  const { app, plugin, project, remove, put, store } = await start('[[Atlas#2]]', literal)
+  remove(project)
+  const other = await start('[[Atlas#2]]', shorter)
+  expect(other.inst.task.projectPath).toBe(shorter)
+  const service = new RunningTasksService(plugin)
+  const content = store.get(taskPath)!
+  put('Tasks/Copy.md', content)
+  expect((await service.resolveTaskDataFromPath('Tasks/Copy.md', 'original'))?.projectPath).toBe(shorter)
+  expect((await service.resolveTaskDataFromPath(taskPath, 'original'))?.projectPath).toBeUndefined()
+  const file = app.vault.getAbstractFileByPath(taskPath)
+  put(taskPath, content.replace('taskId: original', 'taskId: other'))
+  expect(app.vault.getAbstractFileByPath(taskPath)).toBe(file)
+  expect((await service.resolveTaskDataFromPath(taskPath, 'other'))?.projectPath).toBe(shorter)
+})
+
+test('a changed link and an explicit unlink supersede the destination of a recreated task', async () => {
+  const { inst, project, remove, put, setLink, load, view } = await start('[[Atlas#2]]', literal)
+  remove(project)
+  remove(inst.task.file!)
+  put('Projects/New.md')
+  setLink('[[New]]')
+  const current = await load()
+  expect(current.projectPath).toBe('Projects/New.md')
+  await view.projectController.setProjectForTask(current, '')
+  remove(current.file!)
+  setLink('[[New]]')
+  remove(view.app.vault.getAbstractFileByPath('Projects/New.md') as TFile)
+  put('Projects/Sub/New.md')
+  expect((await load()).projectPath).toBe('Projects/Sub/New.md')
+})
 
 test.each(['remeasure', 'existing duplicate'])('a completed row protects a new run from a deleted project (%s)', async mode => {
   const board = await dailyBoard(mode === 'remeasure' ? 'task' : 'duplicate')

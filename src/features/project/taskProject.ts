@@ -11,13 +11,43 @@ export interface TaskProjectContext {
   plugin: { pathManager: Pick<PathManagerLike, 'getProjectFolderPath'> }
 }
 
-// Rows are rebuilt on reload, but Obsidian keeps the same TFile across moves.
-// Keep the last confirmed destination even while the link is unresolved.
-const destinations = new WeakMap<TFile, { project: unknown; projectPath: unknown; target: Pick<TFile, 'path'> }>()
+type Destination = { project: unknown; projectPath: unknown; target: Pick<TFile, 'path'> }
 
-export function rememberTaskProject(file: TFile, metadata: Record<string, unknown>, target: TFile | null): void {
-  if (target) destinations.set(file, { project: metadata.project, projectPath: metadata.project_path, target })
-  else destinations.delete(file)
+// A sync can replace both the TFile and the board row. Scope the guard to
+// the vault, path and task ID. Legacy notes without an ID only match each other.
+const destinations = new WeakMap<App['vault'], Map<string, Destination>>()
+const previousKeys = new WeakMap<TFile, { key: string; id?: string }>()
+
+function taskDestination(vault: App['vault'], file: TFile, metadata: Record<string, unknown>) {
+  let records = destinations.get(vault)
+  if (!records) {
+    records = new Map<string, Destination>()
+    destinations.set(vault, records)
+  }
+  const id = extractTaskIdFromFrontmatter(metadata)
+  const key = JSON.stringify([file.path, id])
+  // Obsidian preserves the TFile across moves.
+  const previous = previousKeys.get(file)
+  if (previous && previous.id === id && previous.key !== key) {
+    const known = records.get(previous.key)
+    if (known) {
+      records.delete(previous.key)
+      records.set(key, known)
+    }
+  }
+  if (previous?.key !== key) previousKeys.set(file, { key, id })
+  return { records, key }
+}
+
+export function rememberTaskProject(
+  vault: App['vault'],
+  file: TFile,
+  metadata: Record<string, unknown>,
+  target: TFile | null,
+): void {
+  const { records, key } = taskDestination(vault, file, metadata)
+  if (target) records.set(key, { project: metadata.project, projectPath: metadata.project_path, target })
+  else records.delete(key)
 }
 
 function projectFile(
@@ -74,7 +104,8 @@ export function taskProjectFields(
   let note = file?.extension === 'md' && file.path !== taskPath ? file : undefined
   const task = context.app.vault.getAbstractFileByPath(taskPath)
   if (task instanceof TFile && metadata) {
-    const known = destinations.get(task)
+    const { records, key } = taskDestination(context.app.vault, task, metadata)
+    const known = records.get(key)
     if (known && known.project === project && known.projectPath === metadata.project_path) {
       // A deletion must not turn Atlas#2 into a heading on Atlas, or pick
       // another folder's Atlas. A restored target can resolve again.
@@ -82,7 +113,7 @@ export function taskProjectFields(
       else known.target = note
     } else if (!known || fromNote) {
       // A stale cache must not displace a binding verified against the note.
-      rememberTaskProject(task, metadata, note ?? null)
+      rememberTaskProject(context.app.vault, task, metadata, note ?? null)
     }
   }
   return {
@@ -108,8 +139,9 @@ export async function refreshTaskProject(context: TaskProjectContext, task: Task
   const id = extractTaskIdFromFrontmatter(metadata)
   const current = task.taskId && id !== task.taskId ? undefined : metadata
   // The task note itself may have been re-created since this row was loaded.
-  if (file instanceof TFile && current && task.projectPath && !destinations.has(file)) {
-    destinations.set(file, {
+  if (file instanceof TFile && current && task.projectPath && task.taskId === id) {
+    const { records, key } = taskDestination(app.vault, file, current)
+    if (!records.has(key)) records.set(key, {
       project: task.project ?? task.frontmatter?.project,
       projectPath: task.frontmatter?.project_path,
       target: { path: task.projectPath },
