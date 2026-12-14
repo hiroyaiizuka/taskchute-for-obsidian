@@ -16,6 +16,9 @@ import {
 // Always uses an isolated home directory and minimal PATH so the real user
 // HOME / vault are never touched and CLI auto-detection is deterministic.
 test.use({ isolatedHome: true, language: "ja", processPath: "/usr/bin:/bin" })
+// The fake CLIs are extensionless POSIX launchers on a POSIX PATH; on Windows
+// detection looks for agy.exe, so this scenario cannot run there.
+test.skip(process.platform === "win32", "POSIX-only fake CLIs")
 
 /**
  * Stand-in for `agy`: records argv one per line, emits v1.5.28-shaped
