@@ -32,7 +32,7 @@ export async function pickParentGoal(page: Page, scope: Locator, name: string): 
   await input.pressSequentially(name)
   await page
     .locator(".suggestion-container .ai-task-link-suggest__item")
-    .filter({ has: page.locator(".ai-task-link-suggest__name", { hasText: new RegExp(`^🎯 ${name}$`) }) })
+    .filter({ has: page.locator(".ai-task-link-suggest__name").getByText(`🎯 ${name}`, { exact: true }) })
     .first()
     .click()
   await expect(input).toHaveValue(name)

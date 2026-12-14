@@ -118,6 +118,7 @@ export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, ha
 function renderParentField(root: HTMLElement, input: GoalDetailInput, handlers: GoalDetailHandlers): void {
   const links = root.createDiv({ cls: 'ai-task-links goals-view__parent' })
   let saved = input.parents.find((candidate) => candidate.id === input.goal.parent?.path) ?? null
+  let latest = saved
   let queue = Promise.resolve()
   const row = createLinkRow(links, {
     app: input.app,
@@ -131,13 +132,15 @@ function renderParentField(root: HTMLElement, input: GoalDetailInput, handlers: 
     noMatchText: t('taskChuteView.addTask.links.noMatch', 'Nothing by that name'),
     candidates: () => input.parents,
     onChange: (picked) => {
+      latest = picked
       queue = queue.then(async () => {
         if ((picked?.id ?? null) === (saved?.id ?? null)) return
         try {
           await handlers.setParent(picked?.id ?? '')
           saved = picked
         } catch {
-          row.set(saved)
+          // Put back what the note has only if nothing newer was picked meanwhile.
+          if (latest === picked) row.set(saved)
         }
       })
     },

@@ -302,8 +302,10 @@ export function createLinkRow(parent: HTMLElement, options: LinkRowOptions): Lin
 
   return {
     el: wrap,
+    // A box emptied by hand counts as unpicked at once, not only after the
+    // blur timer above: a dialog saved straight away must not send the old pick.
     get value() {
-      return value
+      return input.value.trim() === '' ? null : value
     },
     set(picked) {
       value = picked
