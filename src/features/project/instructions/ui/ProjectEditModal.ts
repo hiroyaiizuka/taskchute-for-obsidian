@@ -32,7 +32,7 @@ export interface ProjectEditModalOptions {
    * "Brainstorm with AI" ('edit'), calling this instead of onSubmit.
    */
   chooseAi?: (anchor: HTMLElement, scope: Scope) => Promise<AiLaunchChoice | null>
-  onSubmitWithAi?: (value: ProjectEditValue, choice?: AiLaunchChoice) => Promise<void>
+  onSubmitWithAi?: (value: ProjectEditValue, choice?: AiLaunchChoice, signal?: AbortSignal) => Promise<void>
   /** Why that button can't be used here (shown greyed out, with this as its tooltip), or null. */
   withAiUnavailableReason?: string | null
 }
@@ -91,6 +91,7 @@ export class ProjectEditModal extends Modal {
   private goalRow: LinkRow | null = null
   private goalLinksEl: HTMLElement | null = null
   private saving = false
+  private pendingLaunch?: AbortController
 
   constructor(private readonly options: ProjectEditModalOptions) {
     super(options.app)
@@ -193,7 +194,9 @@ export class ProjectEditModal extends Modal {
                   return
                 }
                 void this.options.chooseAi(aiButton, this.scope).then(choice => {
-                  if (choice && aiButton.isConnected) void this.submit(value => withAi(value, choice))
+                  if (!choice || !aiButton.isConnected || this.saving) return
+                  const launch = new AbortController()
+                  void this.submit(value => withAi(value, choice, launch.signal), launch)
                 })
               },
             },
@@ -374,12 +377,16 @@ export class ProjectEditModal extends Modal {
       cancel()
       return
     }
-    if (this.goalLinksEl && closeOpenLinkPanel(this.goalLinksEl)) return
-    if (this.addTaskLinksEl && closeOpenLinkPanel(this.addTaskLinksEl)) return
+    if (this.pendingLaunch) this.pendingLaunch.abort()
+    else {
+      if (this.goalLinksEl && closeOpenLinkPanel(this.goalLinksEl)) return
+      if (this.addTaskLinksEl && closeOpenLinkPanel(this.addTaskLinksEl)) return
+    }
     super.close()
   }
 
   onClose(): void {
+    this.pendingLaunch?.abort()
     this.titleInput = null
     this.instructionsInput = null
     this.taskRows.clear()
@@ -392,7 +399,10 @@ export class ProjectEditModal extends Modal {
     this.contentEl.empty()
   }
 
-  private async submit(handler: (value: ProjectEditValue) => Promise<void> = this.options.onSubmit): Promise<void> {
+  private async submit(
+    handler: (value: ProjectEditValue) => Promise<void> = this.options.onSubmit,
+    launch?: AbortController,
+  ): Promise<void> {
     if (this.saving) return
     const title = this.titleInput?.value.trim() ?? this.options.projectName ?? ''
     if (!title) {
@@ -401,6 +411,12 @@ export class ProjectEditModal extends Modal {
       return
     }
     this.saving = true
+    this.pendingLaunch = launch
+    // Cancel stays usable while saving and resolving the selected executable.
+    const locked = launch ? Array.from(this.contentEl.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLButtonElement>(
+      'input:enabled, textarea:enabled, button:enabled:not(.mod-cancel)',
+    )) : []
+    for (const control of locked) control.disabled = true
     try {
       const removed = [...this.taskRows.keys()].filter(
         (path) => this.removedTasks.has(path) || this.removedWithParent(path),
@@ -423,10 +439,13 @@ export class ProjectEditModal extends Modal {
         addedTaskPaths: [...this.addedTasks.keys()],
         newTaskNames,
       })
-      this.close()
+      this.pendingLaunch = undefined
+      if (!launch?.signal.aborted) this.close()
     } catch {
       // The caller has already told the user what went wrong.
     } finally {
+      this.pendingLaunch = undefined
+      for (const control of locked) control.disabled = false
       this.saving = false
     }
   }

@@ -7,7 +7,7 @@ import { ProjectInstructionsStore, aiRoomsRoot } from './ProjectInstructionsStor
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { ProjectEditModal, type ProjectEditValue } from './ui/ProjectEditModal'
 import type { LinkCandidate } from '@/ui/task/AiTaskLinkRows'
-import { taskProjectLink, type TaskProjectLink } from './taskProjectLink'
+import { readTaskLink, type TaskLink, type TaskLinkKey } from './taskProjectLink'
 import { projectGoalFieldOptions, saveProjectGoal } from './projectGoalField'
 import { ProjectRenameError, moveProjectNote, planProjectRename } from './renameProject'
 import { applyProjectLink } from '../projectLink'
@@ -117,7 +117,6 @@ export async function openProjectInstructionsEditor(
   }
   let pendingRename: {
     oldBasename: string
-    links: Map<string, TaskProjectLink>
     note: TFile | null
     instructions: string | null
     updateTitle?: Awaited<ReturnType<typeof moveProjectNote>>
@@ -156,6 +155,9 @@ export async function openProjectInstructionsEditor(
   const addableTasks = listAddableTasks(plugin, projectFile)
   // Keep even a failed rename tied to the row that was actually shown.
   const shownTasks = new Map<string, ReturnType<typeof snapshot>>()
+  const addedLinks = new Map<string, { value: string; projectPath: string }>()
+  const pendingLinks = new Map<string, { before: TaskLink; target: TFile; path: string; key: TaskLinkKey }>()
+  const parents = new Map<string, string>()
   const remember = (path: string) => {
     const file = app.vault.getAbstractFileByPath(path)
     if (file instanceof TFile) shownTasks.set(path, snapshot(file))
@@ -163,6 +165,7 @@ export async function openProjectInstructionsEditor(
   const rememberRows = (rows: readonly TreeTaskNode[]) => {
     for (const row of rows) {
       remember(row.path)
+      for (const child of row.subtasks) parents.set(child.path, row.path)
       rememberRows(row.subtasks)
     }
   }
@@ -193,7 +196,7 @@ export async function openProjectInstructionsEditor(
       ? {
           withAiUnavailableReason: projectSessionUnavailableReason(plugin),
           chooseAi,
-          onSubmitWithAi: async (value: ProjectEditValue, choice?: AiLaunchChoice) => {
+          onSubmitWithAi: async (value: ProjectEditValue, choice?: AiLaunchChoice, signal?: AbortSignal) => {
             if (!current()) {
               notifyPickChanged()
               throw new Error('Project changed')
@@ -202,7 +205,7 @@ export async function openProjectInstructionsEditor(
               throw new Error('AI selection unavailable')
             }
             const saved = await save(value, true)
-            if (saved.tasksFailed || !current()) return
+            if (signal?.aborted || saved.tasksFailed || !current()) return
             // What was just saved, not the metadata cache, which may not have caught up
             // yet: only the task changes that went through, under the names they were saved as.
             const existingTasks = savedTaskNames(tasks, saved.applied, addableTasks)
@@ -212,39 +215,62 @@ export async function openProjectInstructionsEditor(
               throw new StaleGoalError()
             }
             let expired = false
-            const launch = startProjectBrainstorm(plugin, projectFile, {
+            await startProjectBrainstorm(plugin, projectFile, {
               choice,
               goal: selected?.file ?? savedGoal(plugin, projectFile, value.goalPath),
-              ...(selected && { goalCurrent: () => {
-                expired = !selected.current()
+              goalCurrent: () => {
+                expired = !!signal?.aborted || !current() || selected?.current() === false
+                  || [...addedLinks.keys(), ...savedNames.keys()].some(shown => !shownTasks.get(shown)?.current())
                 return !expired
-              } }),
+              },
               existingTasks,
               instructionsNote: saved.note,
             })
-            // Keep the draft until the final launch check has accepted this goal.
-            if (selected) {
-              await launch
-              if (expired) throw new StaleGoalError()
-            }
+            if (expired && !signal?.aborted) throw new StaleGoalError()
           },
         }
       : {}),
   }).openWithFocus()
 
-  // Only tasks already moved by this editor can have a pending link rewrite.
-  async function acceptProjectLinkUpdates(): Promise<void> {
-    if (!pendingRename) return
-    for (const [shown, before] of pendingRename.links) {
+  // A file still at its displayed path can have a new mtime because this
+  // dialog moved its project or parent. Only accept that exact link rewrite.
+  async function acceptLinkUpdates(): Promise<void> {
+    for (const [shown, change] of pendingLinks) {
+      const { before, target, path, key } = change
       const previous = shownTasks.get(shown)
       if (!previous || previous.current() || previous.path !== previous.file.path) continue
       const after = snapshot(previous.file)
-      if (!after.current()) continue
-      const link = await taskProjectLink(app, after.file, projectFile)
-      if (link && link.destination !== before.destination && link.rest === before.rest && after.current() && current()) {
-        shownTasks.set(shown, after)
-        pendingRename.links.delete(shown)
-      }
+      if (!after.current() || target.path !== path) continue
+      const link = await readTaskLink(app, after.file, target, key)
+      if (!link || link.destination === before.destination || link.rest !== before.rest
+        || !after.current() || !current() || target.path !== path || app.vault.getAbstractFileByPath(path) !== target) continue
+      shownTasks.set(shown, after)
+      pendingLinks.delete(shown)
+      if (key === 'project' && addedLinks.has(shown)) addedLinks.set(shown, { value: link.value, projectPath: path })
+    }
+  }
+
+  // When automatic link updates were declined the old name can already
+  // belong to another project. Repair only the exact link we wrote ourselves.
+  async function repairAddedLinks(): Promise<void> {
+    for (const [shown, link] of addedLinks) {
+      const task = shownTasks.get(shown)
+      if (!task?.current()) throw new StaleProjectTaskError('Added task changed')
+      if (link.projectPath === project.path) continue
+      const destination = app.metadataCache.fileToLinktext(projectFile, task.path, true)
+      await app.fileManager.processFrontMatter(task.file, (fm: Record<string, unknown>) => {
+        checkCurrent()
+        if (!task.current() || fm.project !== link.value || fm.project_path !== undefined
+          || app.metadataCache.getFirstLinkpathDest(destination, task.path) !== projectFile) {
+          throw new StaleProjectTaskError('Project link changed')
+        }
+        applyProjectLink(fm, destination)
+      })
+      const after = snapshot(task.file)
+      if (after.path !== task.path || !after.current()) throw new StaleProjectTaskError('Added task moved')
+      shownTasks.set(shown, after)
+      pendingLinks.delete(shown)
+      addedLinks.set(shown, { value: '[[' + destination + ']]', projectPath: project.path })
     }
   }
 
@@ -276,6 +302,8 @@ export async function openProjectInstructionsEditor(
       },
     })
     checkCurrent()
+    if (pendingLinks.size) await acceptLinkUpdates()
+    await repairAddedLinks()
     pendingRename = null
   }
 
@@ -308,12 +336,13 @@ export async function openProjectInstructionsEditor(
       checkCurrent(frontmatter)
       if (goalPath && !shownGoals.get(goalPath)?.current()) throw new StaleGoalError()
       for (const shown of savedNames.keys()) assertTask(shown)
+      for (const shown of addedLinks.keys()) assertTask(shown)
       for (const task of renamedTasks) assertTask(task.path)
       for (const path of [...addedTaskPaths, ...removedTaskPaths]) assertTask(path)
       return loadedNote?.file ?? null
     }
     try {
-      if (pendingRename) await acceptProjectLinkUpdates()
+      if (pendingLinks.size) await acceptLinkUpdates()
       checkSelection()
     } catch (error) {
       notifyPickChanged()
@@ -366,6 +395,10 @@ export async function openProjectInstructionsEditor(
       throw error
     }
     // A partial save can leave the dialog pointing to paths that already moved.
+    const onLinked = (file: TFile, link: string) => {
+      shownTasks.set(file.path, snapshot(file))
+      addedLinks.set(file.path, { value: '[[' + link + ']]', projectPath: project.path })
+    }
     let tasksFailed = false
     progress.renamed.clear()
     try {
@@ -383,7 +416,22 @@ export async function openProjectInstructionsEditor(
         // A task can be linked and then renamed as part of the same save.
         shownTasks.set(shown, snapshot(file))
       }
-      await saveTaskChanges(app, taskRenames, remove, { project: projectFile, addedPaths: add }, progress, checkTask)
+      const beforeRename = async (file: TFile, target: string | null) => {
+        if (pendingLinks.size) await acceptLinkUpdates()
+        if (!target) return
+        const parent = planned.find(plan => plan.file === file)
+        if (!parent) return
+        for (const child of planned) {
+          if (parents.get(child.shown) !== parent.shown) continue
+          assertTask(child.shown)
+          const before = await readTaskLink(app, child.file, file, 'parent_task')
+          assertTask(child.shown)
+          if (before) pendingLinks.set(child.shown, { before, target: file, path: target, key: 'parent_task' })
+        }
+      }
+      await saveTaskChanges(app, taskRenames, remove, {
+        project: projectFile, addedPaths: add, onLinked,
+      }, progress, checkTask, beforeRename)
     } catch (error) {
       if (error instanceof StaleProjectTaskError) {
         notifyPickChanged()
@@ -398,10 +446,12 @@ export async function openProjectInstructionsEditor(
         throw error
       }
       tasksFailed = true
-    }
-    for (const plan of planned) {
-      if (progress.renamed.has(plan.path)) {
-        savedNames.set(plan.shown, { ...plan, path: plan.file.path })
+    } finally {
+      // A stale child must not make a completed parent move disappear on retry.
+      for (const plan of planned) {
+        if (progress.renamed.has(plan.path)) {
+          savedNames.set(plan.shown, { ...plan, path: plan.file.path })
+        }
       }
     }
     // New tasks are made after the planned renames, so none takes a name a rename was
@@ -413,7 +463,11 @@ export async function openProjectInstructionsEditor(
         let created = createdTasks.get(name)
         if (!created) {
           created = await new TaskCreationService(plugin).createTaskFile(name, formatDate(new Date()))
-          await saveTaskChanges(app, [], [], { project: projectFile, addedPaths: [created.path] })
+          const made = snapshot(created)
+          await saveTaskChanges(app, [], [], { project: projectFile, addedPaths: [created.path], onLinked }, undefined, (file, written) => {
+            if (file !== made.file || (!written && !made.current()) || file.path !== made.path
+              || app.vault.getAbstractFileByPath(made.path) !== file) throw new StaleProjectTaskError('Created task changed')
+          })
           createdTasks.set(name, created)
         } else if (app.vault.getAbstractFileByPath(created.path) !== created) {
           throw new Error('Created task changed')
@@ -428,11 +482,11 @@ export async function openProjectInstructionsEditor(
     if (target) {
       try {
         checkCurrent()
-        const links = new Map<string, TaskProjectLink>()
-        if (!tasksFailed && savedNames.size) {
-          for (const [shown, saved] of savedNames) {
+        const links = new Map<string, TaskLink>()
+        if (!tasksFailed && (savedNames.size || addedLinks.size)) {
+          for (const shown of new Set([...savedNames.keys(), ...addedLinks.keys()])) {
             assertTask(shown)
-            const link = await taskProjectLink(app, saved.file, projectFile)
+            const link = await readTaskLink(app, shownTasks.get(shown)!.file, projectFile, 'project')
             if (link) links.set(shown, link)
           }
           checkSelection()
@@ -447,7 +501,10 @@ export async function openProjectInstructionsEditor(
           project = snapshot(projectFile)
           awaitingIndex = true
           currentName = title
-          pendingRename = { oldBasename, links, note, instructions: next, updateTitle }
+          for (const [shown, before] of links) {
+            pendingLinks.set(shown, { before, target: projectFile, path: target, key: 'project' })
+          }
+          pendingRename = { oldBasename, note, instructions: next, updateTitle }
           await finishRename()
         })
       } catch (error) {
@@ -661,9 +718,10 @@ export async function saveTaskChanges(
   app: App,
   renames: readonly TaskRenamePlan[],
   removedPaths: readonly string[],
-  added?: { project: TFile; addedPaths: readonly string[] },
+  added?: { project: TFile; addedPaths: readonly string[]; onLinked?: (file: TFile, link: string) => void },
   progress?: TaskChangeProgress,
   checkTask?: (file: TFile, writtenPath?: string) => void,
+  beforeRename?: (file: TFile, target: string | null) => Promise<void>,
 ): Promise<void> {
   // Added first, before a rename here moves a note the link is written to.
   for (const path of added?.addedPaths ?? []) {
@@ -677,6 +735,7 @@ export async function saveTaskChanges(
     })
     checkTask?.(file, path)
     progress?.linked.add(path)
+    added?.onLinked?.(file, link)
   }
   const removed = new Set(removedPaths)
   for (const path of removedPaths) {
@@ -695,6 +754,7 @@ export async function saveTaskChanges(
   }
   for (const { file, target } of renames) {
     const shownPath = file.path
+    if (beforeRename) await beforeRename(file, target)
     checkTask?.(file)
     if (target) {
       const updateTitle = await moveProjectNote(app, file, target)
