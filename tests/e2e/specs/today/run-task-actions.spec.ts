@@ -9,6 +9,8 @@ import {
   taskRow,
   todayKey,
   writeFakeClaude,
+  showBoard,
+  stateOn
 } from "../../helpers/aiTask"
 
 // LEV-338: a task's ⚡ actions run when the user starts it. The AI task they
@@ -119,7 +121,7 @@ test("starting a human task opens its URL and starts its AI task, which keeps ru
       ].join("\n"),
     ],
   ])
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
   await recordOpenedUrls(page)
 
   const human = taskRow(page, HUMAN_PATH)
@@ -130,18 +132,19 @@ test("starting a human task opens its URL and starts its AI task, which keeps ru
 
   await human.locator(".play-stop-button").click()
 
-  await expect.poll(() => rowState(human)).toBe("running")
-  await expect.poll(() => rowState(ai)).toBe("running")
+  await expect.poll(() => stateOn(page, "human", human)).toBe("running")
+  await expect.poll(() => stateOn(page, "ai", ai)).toBe("running")
   await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: AI_PATH, status: "running" }])
   expect(await openedUrls(page)).toEqual([MEETING_URL])
   await expect.poll(async () => (await frontmatterOf(page, AI_PATH))?.["target_date"]).toBe(today)
 
+  await showBoard(page, "human")
   await human.locator(".play-stop-button").click()
 
-  await expect.poll(() => rowState(human)).toBe("done")
+  await expect.poll(() => stateOn(page, "human", human)).toBe("done")
   // Only started, never coupled: the AI task is still running.
   await page.waitForTimeout(1_000)
-  expect(await rowState(ai)).toBe("running")
+  expect(await stateOn(page, "ai", ai)).toBe("running")
   expect(await aiRuns(page)).toEqual([{ taskPath: AI_PATH, status: "running" }])
   expect(await openedUrls(page)).toEqual([MEETING_URL])
 })
