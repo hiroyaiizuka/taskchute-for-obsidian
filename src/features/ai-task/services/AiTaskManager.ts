@@ -718,7 +718,7 @@ export class AiTaskManager {
   private readonly pendingStarts = new Set<string>()
   private readonly preparedStartReservations =
     new Map<string, AiTaskStartReservation>()
-  /** Installed only when a v2 view still owns a timer start at acquisition. */
+  /** Installed only when a v2 view still owns a timer start during handoff. */
   declare readonly v2TimerHandoff?: V2TimerHandoff
   /**
    * Task paths whose stop request arrived while startRun()/followUp() was
@@ -919,7 +919,6 @@ export class AiTaskManager {
     ) {
       this.stopRequestedDuringStart.delete(reservation.taskPath)
     }
-    this.v2TimerHandoff?.release(reservation, this)
   }
 
   /** Spawn a value returned by prepareRun after the caller starts its timer. */

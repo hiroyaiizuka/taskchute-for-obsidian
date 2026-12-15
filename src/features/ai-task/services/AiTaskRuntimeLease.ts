@@ -16,6 +16,7 @@ import type { AiTaskManager, AiTaskManagerDeps } from './AiTaskManager'
 import { BROKER_PROTOCOL_VERSION } from './BrokerProof'
 import { speaksCurrentManagerApi } from './AiTaskManagerApi'
 import { prepareLiveV2Manager, type ManagerAdoption } from './LiveV2ManagerHandoff'
+import type { V2TimerHandoff } from './V2TimerHandoff'
 
 export const AI_TASK_RUNTIME_HANDOFF_GRACE_MS = 10_000
 export const AI_TASK_TERMINAL_SHUTDOWN_GRACE_MS = 60_000
@@ -274,13 +275,25 @@ export function speaksCurrentBrokerProtocol(manager: object): boolean {
   return typeof version === 'number' && version >= BROKER_PROTOCOL_VERSION
 }
 
-/**
- * Check the broker first. Only a compatible manager may keep its live
- * handles while this bundle replaces the v2 start paths.
- */
+// Index only the pending timer repairs for unlicensed views. The v2
+// instance owns them across bundles. A slow v2 finally can outlast the
+// lease, but this lookup must never keep the manager or a view alive.
+const pendingTimers = new WeakMap<object, WeakRef<V2TimerHandoff>>()
+
+export function pendingV2TimerHandoff(app: object): V2TimerHandoff | undefined {
+  const timers = pendingTimers.get(app)?.deref()
+  return timers?.active ? timers : undefined
+}
+
 function prepareForAdoption(slot: AnyAiTaskRuntimeSlot, phase: 'startup' | 'acquire'): ManagerAdoption {
   if (!speaksCurrentBrokerProtocol(slot.manager)) return { kind: 'legacy' }
-  return speaksCurrentManagerApi(slot.manager) ? { kind: 'reuse' } : prepareLiveV2Manager(slot, phase)
+  const adoption: ManagerAdoption = speaksCurrentManagerApi(slot.manager)
+    ? { kind: 'reuse' }
+    : prepareLiveV2Manager(slot, phase)
+  if (adoption.kind === 'reuse' && slot.manager.v2TimerHandoff?.active) {
+    pendingTimers.set(slot.app, new WeakRef(slot.manager.v2TimerHandoff))
+  }
+  return adoption
 }
 
 /**

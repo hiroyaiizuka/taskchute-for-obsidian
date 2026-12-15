@@ -79,6 +79,7 @@ import {
   AiWorkingFolderNotAllowedError,
 } from "@/features/ai-task/services/AiTaskManager"
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
+import { pendingV2TimerHandoff } from "@/features/ai-task/services/AiTaskRuntimeLease"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
 import {
   isSkipPermissionsAllowedOnThisDevice,
@@ -360,7 +361,7 @@ export class TaskChuteView
     this.sectionConfig = new SectionConfigService(this.plugin.settings.customSections)
 
     // Services
-    this.runningTasksService = new RunningTasksService(this.plugin)
+    this.runningTasksService = new RunningTasksService(this.plugin, () => this.getV2TimerHandoff())
     this.executionLogService = new ExecutionLogService(this.plugin)
     this.taskCreationService = new TaskCreationService(this.plugin)
     this.taskReuseService = new TaskReuseService(this.plugin)
@@ -3950,25 +3951,23 @@ export class TaskChuteView
   // Running Task Persistence Methods
   // ===========================================
 
+  private getV2TimerHandoff() {
+    if (this.isClosingOrClosed) return undefined
+    return pendingV2TimerHandoff(this.app)
+  }
+
   private watchV2TimerRollbacks(date: string, instances: TaskInstance[]): void {
-    const manager = this.plugin.aiTaskManager
-    if (!manager?.v2TimerHandoff || this.isClosingOrClosed) return
+    const timers = this.getV2TimerHandoff()
+    if (!timers) return
     for (const instance of instances) {
       if (instance.state !== 'running' || !readAiTaskConfig(instance.task.frontmatter)) continue
-      manager.v2TimerHandoff.restored(date, instance, () => {
-        if (this.plugin.aiTaskManager === manager && !this.isClosingOrClosed &&
+      timers.restored(date, instance, () => {
+        if (this.getV2TimerHandoff() === timers &&
             this.getCurrentDateString() === date && this.taskInstances.includes(instance)) {
           this.idleReconciledAiRunInstances([instance])
         }
       })
     }
-  }
-
-  private rememberV2TimerSave(date: string, instances: TaskInstance[]): void {
-    if (this.isClosingOrClosed) return
-    this.plugin.aiTaskManager?.v2TimerHandoff?.rememberSave(
-      date, instances, (rows) => this.runningTasksService.save(rows, date),
-    )
   }
 
   async saveRunningTasksState(): Promise<void> {
@@ -3977,7 +3976,6 @@ export class TaskChuteView
         (inst) => inst.state === "running",
       )
       const viewDateString = this.getCurrentDateString()
-      this.rememberV2TimerSave(viewDateString, runningInstances)
       await this.runningTasksService.save(runningInstances, viewDateString)
     } catch (e) {
       console.error(
@@ -4134,9 +4132,7 @@ export class TaskChuteView
         date: todayKey,
       }
 
-      const running = [...preserved, instanceForSave]
-      this.rememberV2TimerSave(todayKey, running)
-      await this.runningTasksService.save(running, todayKey)
+      await this.runningTasksService.save([...preserved, instanceForSave], todayKey)
     } catch (error) {
       console.error(
         "[TaskChuteView] Failed to persist cross-day running task",

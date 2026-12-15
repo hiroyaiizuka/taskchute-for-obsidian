@@ -55,6 +55,22 @@ function guardV2Manager(slot: HandoffSlot) {
     retryHeadlessLaunch: { configurable: true, value: work.retryHeadlessLaunch },
     dispatchHeadlessAttempt: { configurable: true, value: work.dispatchHeadlessAttempt },
   }
+  // A new board can already save human timers before acquisition. Observe
+  // the old view's finally from startup, without opening any start path.
+  const timers = AiTaskManager.captureV2Timers(manager)
+  if (timers) {
+    const release = manager.releaseTaskStartReservation.bind(manager)
+    methods.v2TimerHandoff = { value: timers }
+    methods.releaseTaskStartReservation = {
+      configurable: true, writable: true,
+      value: (reservation: Parameters<typeof release>[0]) => {
+        release(reservation)
+        // Disposal can clear the manager's reservations while v2 awaits
+        // its read. The original token still identifies its last write.
+        timers.release(reservation, manager)
+      },
+    }
+  }
   if (work.hasPendingFollowUp()) {
     // v2 followUp holds its text only on the async stack. It shares an
     // argument-less disposal check with all starts, then calls throwIfReleased
@@ -117,13 +133,6 @@ function guardV2Manager(slot: HandoffSlot) {
       const entries: PropertyDescriptorMap = { runtimeApiVersion: { value: targetVersion } }
       for (const key of entryPoints) {
         entries[key] = { configurable: true, writable: true, value: proto[key].bind(current) }
-      }
-      const timers = AiTaskManager.captureV2Timers(manager)
-      if (timers) {
-        entries.v2TimerHandoff = { value: timers }
-        entries.releaseTaskStartReservation = {
-          configurable: true, writable: true, value: proto.releaseTaskStartReservation.bind(current),
-        }
       }
       Object.defineProperties(manager, entries)
       return work.activate

@@ -1,4 +1,5 @@
 import { TFile } from 'obsidian'
+import type { V2TimerHandoff } from '@/features/ai-task/services/V2TimerHandoff'
 import type {
   DeletedInstance,
   HiddenRoutine,
@@ -62,7 +63,10 @@ async function serializeRunningTaskMutation<T>(
 export class RunningTasksService {
   private sectionConfig: SectionConfigService | null = null
 
-  constructor(private plugin: TaskChutePluginLike) {}
+  constructor(
+    private plugin: TaskChutePluginLike,
+    private readonly v2Timers?: () => V2TimerHandoff | undefined,
+  ) {}
 
   setSectionConfig(config: SectionConfigService): void {
     this.sectionConfig = config
@@ -86,6 +90,9 @@ export class RunningTasksService {
   }
 
   async save(runningInstances: TaskInstance[], viewDateString?: string): Promise<void> {
+    // A leaf may close before its queued write settles. Only successful
+    // mutations that began in a successor view count toward v2 recovery.
+    const timers = this.v2Timers?.()
     const records: RunningTaskRecord[] = runningInstances.map((inst) => {
       const base = inst.startTime ? new Date(inst.startTime) : new Date();
       const y = base.getFullYear();
@@ -142,6 +149,23 @@ export class RunningTasksService {
       const merged = [...preserved, ...records];
 
       await adapter.write(dataPath, JSON.stringify(merged, null, 2));
+      timers?.committed(this, existing, merged)
+    })
+  }
+
+  /** A v2 rollback may have overwritten a newer timer. Merge under the
+   * same lock as starts and stops, and never replace unreadable data. */
+  async reconcileV2TimerRollback(merge: (rows: RunningTaskRecord[]) => RunningTaskRecord[] | undefined): Promise<void> {
+    const dataPath = `${this.plugin.pathManager.getLogDataPath()}/running-task.json`
+    const adapter = this.plugin.app.vault.adapter
+    await serializeRunningTaskMutation(adapter, dataPath, async () => {
+      if (!await adapter.exists(dataPath)) return
+      const rows: unknown = JSON.parse(await adapter.read(dataPath))
+      if (!Array.isArray(rows) || !rows.every((row) => this.isRunningTaskRecord(row))) {
+        throw new TypeError('Invalid running-task.json during v2 timer rollback')
+      }
+      const merged = merge(rows)
+      if (merged) await adapter.write(dataPath, JSON.stringify(merged, null, 2))
     })
   }
 
@@ -226,6 +250,7 @@ export class RunningTasksService {
     }
     if (!instanceId && !taskPath && !taskId) return 0
 
+    const timers = this.v2Timers?.()
     const logDataPath = this.plugin.pathManager.getLogDataPath()
     const dataPath = `${logDataPath}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
@@ -262,6 +287,10 @@ export class RunningTasksService {
 
       if (moved === 0) return 0
       await adapter.write(dataPath, JSON.stringify(updated, null, 2))
+      timers?.committed(this,
+        entries.filter((row) => this.isRunningTaskRecord(row)),
+        updated.filter((row) => this.isRunningTaskRecord(row)),
+      )
       return moved
     })
   }
@@ -278,6 +307,7 @@ export class RunningTasksService {
     const { instanceId, taskPath, taskId } = options
     if (!instanceId && !taskPath && !taskId) return 0
 
+    const timers = this.v2Timers?.()
     const logDataPath = this.plugin.pathManager.getLogDataPath();
     const dataPath = `${logDataPath}/running-task.json`;
     const adapter = this.plugin.app.vault.adapter;
@@ -307,6 +337,7 @@ export class RunningTasksService {
       // cannot delete the newly written completion log.
       await beforeDelete?.()
       await adapter.write(dataPath, JSON.stringify(filtered, null, 2))
+      timers?.committed(this, records, filtered)
       return records.length - filtered.length
     })
   }
