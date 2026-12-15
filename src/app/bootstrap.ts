@@ -9,6 +9,7 @@ import { TaskChuteSettingTab } from "../settings"
 import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_COMMAND_CENTER, type TaskChutePlugin } from "../types"
 import { CommandCenterView } from "@/features/command-center/CommandCenterView"
 import { registerCommandCenter } from "@/features/command-center/registerCommandCenter"
+import { registerProjectMemory } from "@/features/project/project-memory/registerProjectMemory"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
@@ -259,6 +260,7 @@ export async function bootstrapPlugin(
   registerProjectInstructionsMigration(plugin)
   registerGoalCommands(plugin)
   registerCommandCenter(plugin)
+  registerProjectMemory(plugin)
 
   // Initialize reminder system (always enabled)
   let reminderManager: ReminderSystemManager | undefined

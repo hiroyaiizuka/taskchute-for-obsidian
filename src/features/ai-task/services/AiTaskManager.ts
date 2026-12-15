@@ -340,7 +340,7 @@ export interface AiTaskManagerDeps {
     getInstructions(
       taskFile: TFile,
       frontmatter: Record<string, unknown> | undefined,
-    ): Promise<{ projectName: string; text: string; notePath: string } | null>
+    ): Promise<{ projectName: string; text: string; notePath: string; memoryNotePath?: string } | null>
     /** LEV-434: the task's project, for the run's project mark. */
     describeProject?(taskPath: string): { path: string; name: string } | null
   }
@@ -446,6 +446,8 @@ export interface PreparedAiRun {
   readonly promptContext?: {
     readonly goalNotes: readonly string[]
     readonly instructionsNote?: string
+    /** LEV-422: the project's memory note, when it went with the prompt. */
+    readonly memoryNote?: string
     readonly chars: number
     readonly truncated: boolean
   }
@@ -506,6 +508,11 @@ export interface AiAgentSessionOptions {
   /** LEV-434: the project the session is started for (a project's +). */
   projectPath?: string
   projectName?: string
+  /** What the first message carried (LEV-419 instructions, LEV-422 memory), for the crumb. */
+  promptInstructionsNote?: string
+  promptMemoryNote?: string
+  /** The CLI session id given up front (claude --session-id), so the run can be resumed. */
+  sessionId?: string
 }
 
 export interface AiShellSessionOptions {
@@ -1063,6 +1070,7 @@ export class AiTaskManager {
         ? Object.freeze({
             goalNotes: Object.freeze(goalPath?.entries.map((entry) => entry.notePath) ?? []),
             ...(projectInstructions ? { instructionsNote: projectInstructions.notePath } : {}),
+            ...(projectInstructions?.memoryNotePath ? { memoryNote: projectInstructions.memoryNotePath } : {}),
             chars: context.chars,
             truncated: context.truncated,
           })
@@ -1160,6 +1168,9 @@ export class AiTaskManager {
             promptGoalNotes: [...prepared.promptContext.goalNotes],
             ...(prepared.promptContext.instructionsNote
               ? { promptInstructionsNote: prepared.promptContext.instructionsNote }
+              : {}),
+            ...(prepared.promptContext.memoryNote
+              ? { promptMemoryNote: prepared.promptContext.memoryNote }
               : {}),
             promptContextChars: prepared.promptContext.chars,
             promptContextTruncated: prepared.promptContext.truncated,
@@ -1641,6 +1652,9 @@ export class AiTaskManager {
       parentRunId?: string
       projectPath?: string
       projectName?: string
+      promptInstructionsNote?: string
+      promptMemoryNote?: string
+      sessionId?: string
     },
     extraArgs: string[],
     prompt: string,
@@ -1673,6 +1687,9 @@ export class AiTaskManager {
       startedAt: Date.now(),
       events: [],
       ...this.projectMarkFrom(options, parentRunId),
+      ...(options.promptInstructionsNote ? { promptInstructionsNote: options.promptInstructionsNote } : {}),
+      ...(options.promptMemoryNote ? { promptMemoryNote: options.promptMemoryNote } : {}),
+      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
     }
     record.transcriptPath = terminal.makeTempFilePath(`taskchute-${record.id}`)
     record.rows = options.rows ?? DEFAULT_TERMINAL_ROWS

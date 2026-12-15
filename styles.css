@@ -12094,3 +12094,24 @@ button.goals-view__to-tree:hover {
     grid-template-columns: repeat(4, minmax(150px, 70%));
   }
 }
+
+/* LEV-422: the project's memory in its workspace */
+.tc-pw__memory {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+.tc-pw__memory-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: var(--font-semibold);
+}
+.tc-pw__memory-line {
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

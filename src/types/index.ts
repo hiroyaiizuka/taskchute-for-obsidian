@@ -157,6 +157,8 @@ type TaskChutePluginAugment = {
   aiTaskManager?: AiTaskManager
   /** Entitlement state. Always created; gates the AI task feature. */
   licenseManager?: LicenseManager
+  /** LEV-508: the AI's structured mode, while AI tasks are on. */
+  getStructuredRunner?(): import('@/features/ai-task/structured/StructuredRunner').StructuredRunner | null
   /** False as soon as plugin unload begins; fences async settings callbacks. */
   aiTaskLifecycleActive?: boolean
   /** Changes on every load/unload transition to reject stale callbacks. */
