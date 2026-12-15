@@ -83,6 +83,25 @@ describe('one-off launch through the task dispatcher', () => {
     return { manager, resolve, start, other }
   }
 
+  test('concurrent preparations of one task keep brainstorm instructions local to the pick', async () => {
+    const h = harness({ content: humanNote(['## Prompt', '', 'Draft']), frontmatter: saved })
+    const { manager, start } = runtime(h, 'none')
+    let resume!: (body: string) => void
+    h.app.vault.cachedRead.mockReturnValueOnce(new Promise(resolve => { resume = resolve }))
+    const pending = manager.preparePickedRun(h.file, { ...choice, mode: 'brainstorm' })
+    const advance = await manager.preparePickedRun(h.file, choice)
+    const ordinary = await manager.prepareRun(h.file)
+    resume(h.content())
+    const brainstorm = await pending
+    await manager.startPreparedRun(advance)
+    manager.dispose()
+    const instruction = 'Do not start the work yet.'
+    expect(brainstorm.prompt).toContain(instruction)
+    expect(ordinary.prompt).not.toContain(instruction)
+    expect(advance.prompt).not.toContain(instruction)
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ prompt: advance.prompt }), expect.anything())
+  })
+
   test.each([true, false])('only the selected CLI receives the original prompt, AI note = %s', async ai => {
     const h = harness({ content: humanNote(['## Prompt', '', 'Keep this request.', '']),
       frontmatter: ai ? saved : { taskId: 'tc-task-1' } })

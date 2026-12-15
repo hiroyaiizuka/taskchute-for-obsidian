@@ -2266,6 +2266,45 @@ describe('LEV-509: enabled agents filtering, default AI initial selection, and A
     return { file, inst }
   }
 
+  test.each(['model', 'catalog', 'submit'])('rechecks effort on %s changes for a new task', async change => {
+    const { host, taskCreationService } = createHost({
+      aiTaskDefaultHost: 'antigravity',
+      aiTaskAgentDefaults: { antigravity: { modelId: 'gemini-4-neon', effort: 'high' } },
+    })
+    const { AiModelCatalog } = await import('@/features/ai-task/models/AiModelCatalog')
+    let levels = ['low', 'high']
+    const catalog = new AiModelCatalog({}, async () => [
+      { id: 'gemini-4-neon', label: 'Neon', reasoningLevels: levels },
+      { id: 'gemini-4-carbon', label: 'Carbon', reasoningLevels: ['low'] },
+    ])
+    await catalog.refresh('antigravity')
+    Object.assign(host.plugin.aiTaskManager!, { getModelCatalog: () => catalog })
+    const modal = openModal(host)
+    modal.querySelector<HTMLInputElement>('input.form-input')!.value = 'Draft'
+    typeButton(modal, 'ai').click()
+    setPrompt(modal, 'Draft')
+    expect(previewCode(modal)).toContain('--effort high')
+    if (change === 'model') setModel(modal, 'gemini-4-carbon')
+    else {
+      levels = ['low']
+      if (change === 'catalog') await catalog.refresh('antigravity')
+      else jest.spyOn(catalog, 'find').mockReturnValue({ id: 'gemini-4-neon', label: 'Neon', reasoningLevels: levels })
+    }
+    if (change !== 'submit') {
+      expect(modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-mode')!.value).toBe('automatic')
+      expect(Array.from(modal.querySelectorAll<HTMLOptionElement>('.ai-task-reasoning-budget option'), el => el.value))
+        .toEqual(['low'])
+      expect(previewCode(modal)).not.toContain('--effort')
+    }
+    await submit(modal)
+    const model = change === 'model' ? 'gemini-4-carbon' : 'gemini-4-neon'
+    expect(taskCreationService.createTaskFile).toHaveBeenCalledWith(
+      'Draft', expect.anything(), undefined, expect.objectContaining({
+        aiTask: expect.objectContaining({ args: ['--mode', 'auto', `--model=${model}`] }),
+      }),
+    )
+  })
+
   test('new tasks use the defaults of the selected agent, including after switching', async () => {
     const { host, taskCreationService } = createHost({
       aiTaskAgentDefaults: {

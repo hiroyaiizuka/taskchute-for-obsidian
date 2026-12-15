@@ -18,6 +18,15 @@ import type { ProjectEditValue } from '@/features/project/instructions/ui/Projec
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { startProjectSession } from '@/features/goal/goalSession'
 
+jest.mock('obsidian', () => ({
+  ...jest.requireActual('obsidian'),
+  Scope: class {
+    escape?: () => boolean
+    register(_modifiers: string[], key: string, run: () => boolean) {
+      if (key === 'Escape') this.escape = run
+    }
+  },
+}))
 jest.mock('@/features/ai-task/services/detectAgentCli', () => ({
   createAgentCliDetector: () => ({ detect: async () => true }),
 }))
@@ -437,6 +446,67 @@ describe('openProjectInstructionsEditor', () => {
     expect(save).not.toHaveBeenCalled()
   })
 
+  async function openForBrainstorm() {
+    const { v, save, plugin } = setup(true)
+    const keymap = { pushScope: jest.fn(), popScope: jest.fn() }
+    Object.assign(v.app, { keymap })
+    Object.assign(plugin, { aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn() } })
+    Object.assign(plugin.settings, { aiTaskEnabled: true, aiTaskEnabledHosts: ['antigravity'] })
+    Object.assign(plugin.pathManager, { getAiLogsPath: () => '', getAiLogsMonthPath: () => '' })
+    const open = jest.spyOn(ProjectEditModal.prototype, 'openWithFocus')
+    await openProjectInstructionsEditor(plugin as never, v.files.get('Projects/講座.md')!)
+    const modal = open.mock.instances[0] as unknown as ProjectEditModal
+    const ai = modal.contentEl.querySelector<HTMLButtonElement>('.project-edit-ai')!
+    const draft = modal.contentEl.querySelector<HTMLTextAreaElement>('.project-instructions-input')!
+    draft.value = 'Keep me'
+    const pick = async () => {
+      ai.click()
+      await flush()
+      document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!.click()
+      await flush()
+      await flush()
+    }
+    return { v, modal, ai, draft, keymap, save, pick }
+  }
+
+  test.each(['scope', 'close', 'backdrop'])('the first %s dismisses only the picker, then a retry works', async route => {
+    const { modal, ai, draft, keymap, save, pick } = await openForBrainstorm()
+    ai.click()
+    await flush()
+    if (route === 'scope') expect(keymap.pushScope.mock.calls[0]?.[0].escape()).toBe(false)
+    else if (route === 'close') modal.close()
+    else modal.containerEl.querySelector<HTMLElement>('.modal-bg')!.click()
+    await flush()
+    expect(document.querySelector('.ai-launch-picker')).toBeNull()
+    expect(draft.isConnected).toBe(true)
+    expect(draft.value).toBe('Keep me')
+    expect(save).not.toHaveBeenCalled()
+    expect(keymap.popScope).toHaveBeenCalledWith(keymap.pushScope.mock.calls[0][0])
+    await pick()
+    expect(startProjectSession).toHaveBeenCalledTimes(1)
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(keymap.popScope).toHaveBeenCalledTimes(2)
+    expect(draft.isConnected).toBe(false)
+    ;(startProjectSession as jest.Mock).mockClear()
+  })
+
+  test('a rejected first task rename preserves the draft for a corrected retry', async () => {
+    const { v, modal, draft, pick } = await openForBrainstorm()
+    const name = modal.contentEl.querySelector<HTMLInputElement>('.project-edit-tasks__name')!
+    name.value = 'Draft'
+    v.app.fileManager.renameFile.mockRejectedValueOnce(new Error('locked'))
+    await pick()
+    expect(startProjectSession).not.toHaveBeenCalled()
+    expect(name.isConnected).toBe(true)
+    expect(name.value).toBe('Draft')
+    expect(draft.value).toBe('Keep me')
+    name.value = 'Revised'
+    await pick()
+    expect(v.files.has('Tasks/Revised.md')).toBe(true)
+    expect(startProjectSession).toHaveBeenCalledTimes(1)
+    ;(startProjectSession as jest.Mock).mockClear()
+  })
+
   test('cancel preserves the draft, save failure never launches and a second click cannot submit twice', async () => {
     const { v, save, plugin } = setup(true)
     Object.assign(plugin, { aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn() } })
@@ -550,7 +620,11 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
       if (file.path === 'Tasks/告知.md') throw new Error('locked')
       return real(file, edit)
     })
+    // Supply a valid pick and verify the first write so a missing-choice guard
+    // cannot make this test pass without attempting the partial save.
     await options.onSubmitWithAi!(value({ removedTaskPaths: ['Tasks/台本.md', 'Tasks/告知.md'] }), choice)
+    expect(v.fm('Tasks/台本.md').project).toBeUndefined()
+    expect(v.app.fileManager.processFrontMatter).toHaveBeenCalledTimes(2)
     await flush()
     expect(startProjectSession).not.toHaveBeenCalled()
   })

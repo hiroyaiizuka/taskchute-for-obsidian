@@ -1,4 +1,6 @@
-import { Notice, Platform } from 'obsidian'
+import { GoalsView } from '@/features/goal/ui/GoalsView'
+import { pickedTaskConfig } from '@/features/ai-task/config/aiLaunchChoice'
+import { Notice, Platform, TFile, TFolder } from 'obsidian'
 import { pickAiLaunch } from '@/features/goal/ui/AiLaunchPicker'
 import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
 
@@ -98,6 +100,88 @@ test('keyboard traversal skips collapsed options and disabled rows', async () =>
   expect(document.querySelector('.ai-launch-picker')).not.toBeNull()
   button('[data-ai-start="claude"]').click()
   await expect(result).resolves.toEqual({ host: 'claude', modelId: 'haiku', effort: 'automatic', mode: 'brainstorm' })
+})
+
+test('same-agent task defaults refer to the note, never the CLI model it overrides', async () => {
+  jest.spyOn(catalog, 'defaultModel').mockResolvedValue('haiku')
+  const host = { ...plugin, settings: { aiTaskEnabled: true, aiTaskEnabledHosts: ['claude', 'codex'] } }
+  const result = pickAiLaunch(anchor, host as never, 'task', false, { taskHost: 'claude' })
+  await tick()
+  const row = button('[data-ai-start="claude"]')
+  expect(row.textContent).toContain('Use task settings')
+  expect(row.textContent).not.toContain('haiku')
+  expect(button('[data-ai-start="codex"]').textContent).not.toContain('Use task settings')
+  row.click()
+  const note = { host: 'claude' as const, args: ['--model=opus', '--effort=high'] }
+  expect(pickedTaskConfig(note, (await result)!)).toEqual(note)
+})
+
+test('Tab stays inside a brainstorm panel during detection and with no detected agents', async () => {
+  const result = pickAiLaunch(anchor, {
+    ...plugin, settings: { aiTaskEnabled: true, aiTaskEnabledHosts: ['cursor'] },
+  } as never, 'goal', true)
+  for (const shiftKey of [false, true]) {
+    const tab = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true })
+    document.activeElement!.dispatchEvent(tab)
+    expect(tab.defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(document.querySelector('.ai-launch-picker'))
+    await tick()
+  }
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await expect(result).resolves.toBeNull()
+})
+
+test('saving goal notes defers a redraw until the brainstorm panel closes', async () => {
+  jest.useFakeTimers()
+  try {
+    const file = Object.assign(new TFile(), { path: 'Goals/Draft.md', basename: 'Draft', extension: 'md' })
+    const folder = Object.assign(new TFolder(), { path: 'Goals', children: [file] })
+    let changed!: () => void
+    const app = {
+      vault: {
+        getAbstractFileByPath: (path: string) => path === 'Goals' ? folder : null,
+        cachedRead: async () => '', on: jest.fn(),
+        process: jest.fn(async () => { changed() }),
+      },
+      metadataCache: {
+        getFileCache: () => ({ frontmatter: {} }),
+        on: (_event: string, callback: () => void) => { changed = callback },
+      },
+      workspace: { onLayoutReady: jest.fn() },
+    }
+    const host = {
+      ...plugin, app, settings: { ...settings, goalsFolder: 'Goals', goalFeatureEnabled: true },
+      pathManager: { ...plugin.pathManager, getTaskFolderPath: () => 'Tasks', getProjectFolderPath: () => 'Projects' },
+    }
+    const view = new GoalsView({ app } as never, host as never)
+    const root = document.body.createDiv()
+    Object.assign(view, {
+      app, containerEl: root, contentEl: root.createDiv(), registerEvent: jest.fn(),
+      registerDomEvent: (el: HTMLElement, name: string, listener: EventListener) => el.addEventListener(name, listener),
+    })
+    await GoalsView.prototype.onOpen.call(view)
+    await tick()
+    const area = root.querySelector<HTMLTextAreaElement>('.goals-view__text--notes')!
+    area.focus()
+    area.value = 'Updated'
+    const brainstorm = button('.goals-view__brainstorm')
+    brainstorm.focus()
+    brainstorm.click()
+    await tick()
+    expect(app.vault.process).toHaveBeenCalledTimes(1)
+    jest.advanceTimersByTime(251)
+    await tick()
+    expect(button('[data-ai-start="antigravity"]')).not.toBeNull()
+    expect(brainstorm.isConnected).toBe(true)
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await tick()
+    jest.advanceTimersByTime(251)
+    await tick()
+    expect(brainstorm.isConnected).toBe(false)
+    expect(button('.goals-view__brainstorm')).not.toBeNull()
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 test('mobile keeps the existing desktop notice without starting detection', async () => {

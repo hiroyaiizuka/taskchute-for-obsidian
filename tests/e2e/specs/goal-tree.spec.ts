@@ -602,6 +602,12 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor", "scr
         await page.locator(".project-edit-ai").click()
         await expect(panel).toBeVisible()
         await page.keyboard.press("Escape")
+        await expect(panel).toHaveCount(0)
+        await expect(draft).toHaveValue("Check the outline")
+        await page.locator(".project-edit-ai").click()
+        await expect(panel).toBeVisible()
+        await page.mouse.click(4, 4)
+        await expect(panel).toHaveCount(0)
         await expect(draft).toHaveValue("Check the outline")
         await page.locator(".project-edit-ai").click()
       }
