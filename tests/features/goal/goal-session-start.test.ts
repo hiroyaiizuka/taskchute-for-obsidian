@@ -1,3 +1,5 @@
+import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
 import { Notice, TFile } from 'obsidian'
 import { startGoalSession, startProjectSession } from '@/features/goal/goalSession'
 
@@ -45,8 +47,10 @@ describe('startGoalSession', () => {
   test.each([
     ['goal', 'advance'], ['goal', 'brainstorm'], ['project', 'advance'], ['project', 'brainstorm'],
   ] as const)('the %s %s prompt goes to the selected agent once', async (target, mode) => {
-    const startAgentSession = jest.fn(async () => ({ id: 'picked' }))
-    const host = plugin({ startAgentSession, preparePickedRun: jest.fn() })
+    const startAgentSession = jest.fn(async (_options: unknown) => ({ id: 'picked' }))
+    const host = plugin({ startAgentSession, preparePickedRun: jest.fn(),
+      startPickedAgentSession: (options: unknown) => startAgentSession(options),
+    })
     const showAgentRun = jest.fn()
     const getLeavesOfType = jest.fn(() => [{ view: { showAgentRun } }])
     Object.assign(host.app.workspace, { getLeavesOfType })
@@ -82,7 +86,7 @@ describe('startGoalSession', () => {
     let levels = ['low', 'high']
     let current = goal
     const getModelCatalog = () => ({ find: () => ({ reasoningLevels: levels }) })
-    const host = plugin({ startAgentSession, preparePickedRun: jest.fn(), getModelCatalog })
+    const host = plugin({ startAgentSession, startPickedAgentSession: startAgentSession, preparePickedRun: jest.fn(), getModelCatalog })
     Object.assign(host.app.workspace, { getLeavesOfType: () => {
       if (change === 'catalog') levels = ['low']
       else current = Object.assign(new TFile(), { path: goal.path, basename: goal.basename })
@@ -100,6 +104,56 @@ describe('startGoalSession', () => {
     expect(startAgentSession).not.toHaveBeenCalled()
     expect(result).toBeNull()
     if (change === 'catalog') expect(NoticeMock).toHaveBeenCalledWith(expect.stringMatching(/effort/i))
+  })
+
+  test.each(['goal', 'project', 'disabled', 'valid'] as const)('the last %s check runs after binary lookup, before recording or sending', async kind => {
+    const choice = { mode: 'advance', host: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' } as const
+    const catalog = new AiModelCatalog({}, async () => [{ id: choice.modelId, label: 'Neon', reasoningLevels: ['low'] }])
+    const note = Object.assign(new TFile(), { path: 'Notes/Draft.md', basename: 'Draft' })
+    let current = note
+    const host = plugin(undefined)
+    Object.assign(host.app.workspace, { getLeavesOfType: () => [{ view: {} }] })
+    Object.assign(host.app, { metadataCache: { getFileCache: () => ({ frontmatter: {} }) } })
+    Object.assign(host.app.vault, { getAbstractFileByPath: () => current, cachedRead: async () => '' })
+    Object.assign(host.app.vault.adapter, { exists: async (path: string) => path.endsWith('inbox') })
+    host.register = dispose => dispose()
+    const start = jest.fn(() => ({ pid: 1, sessionId: 'fake', write: jest.fn(), stop: jest.fn(), forceKill: jest.fn() }))
+    const makeTempFilePath = jest.fn(() => '/fake/log')
+    const resolve = jest.fn(async () => {
+      if (kind === 'goal') await catalog.refresh(choice.host)
+      else if (kind === 'project') current = Object.assign(new TFile(), { path: note.path })
+      else if (kind === 'disabled') Object.assign(host.settings, { aiTaskEnabledHosts: ['claude'] })
+      return '/fake/agy'
+    })
+    const manager = new AiTaskManager({
+      app: host.app, modelCatalog: catalog, dispatchers: {} as never,
+      terminal: { isSupported: () => true, makeTempFilePath, dispatcher: { start }, readAndDeleteFile: async () => '' },
+      logWriter: { writeRunLog: async () => '', pruneOldLogs: async () => undefined }, binaryLocator: { resolve },
+    })
+    host.aiTaskManager = manager
+    const changed = jest.fn()
+    manager.onChange(changed)
+    try {
+      const result = kind === 'goal'
+        ? await startGoalSession(host, note, 'advance', { choice })
+        : await startProjectSession(host, note, { choice, mode: 'advance', goal: null, existingTasks: [], instructionsNote: note })
+      expect(resolve).toHaveBeenCalledTimes(1)
+      if (kind === 'valid') {
+        expect(result).toBeTruthy()
+        expect(start).toHaveBeenCalledTimes(1)
+        expect(start).toHaveBeenCalledWith(expect.objectContaining({
+          host: choice.host, extraArgs: ['--mode', 'auto', '--model=gemini-4-neon', '--effort', 'high'],
+        }), expect.anything())
+        return
+      }
+      expect(start).not.toHaveBeenCalled()
+      expect(makeTempFilePath).not.toHaveBeenCalled()
+      expect(changed).not.toHaveBeenCalled()
+      expect(manager.getRuns()).toEqual([])
+      expect(result).toBeNull()
+    } finally {
+      manager.dispose()
+    }
   })
 
   test('an older session API cannot drop the choice before launch', async () => {

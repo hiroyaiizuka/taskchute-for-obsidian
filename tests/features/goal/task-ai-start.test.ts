@@ -24,6 +24,7 @@ function harness(initial: { content: string; frontmatter: Record<string, unknown
   }
   const app = {
     vault: {
+      getAbstractFileByPath: jest.fn((path: string): TFile | null => path === file.path ? file : null),
       read: jest.fn(async () => content),
       cachedRead: jest.fn(async () => content),
       modify: jest.fn(async (_file: TFile, updated: string) => {
@@ -99,6 +100,26 @@ describe('one-off launch through the task dispatcher', () => {
     manager.dispose()
   })
 
+  test.each(['file', 'effort'])('rechecks %s inside the last asynchronous dispatch boundary', async change => {
+    const h = harness({ content: humanNote(['## Prompt', '', 'Draft']), frontmatter: saved })
+    const { manager, start } = runtime(h)
+    const { AiModelCatalog } = await import('@/features/ai-task/models/AiModelCatalog')
+    const catalog = new AiModelCatalog({})
+    jest.spyOn(manager, 'getModelCatalog').mockReturnValue(catalog)
+    try {
+      const prepared = await manager.preparePickedRun(h.file, choice)
+      const pending = manager.startPreparedRun(prepared)
+      if (change === 'file') h.app.vault.getAbstractFileByPath.mockReturnValue(Object.assign(new TFile(), { path: h.file.path }))
+      else jest.spyOn(catalog, 'find').mockReturnValue({ id: choice.modelId, label: 'Neon', reasoningLevels: ['high'] })
+      await expect(pending).rejects.toThrow()
+      expect(manager.hasTaskRunLifecycle(h.file.path)).toBe(false)
+      expect(manager.getRuns()).toEqual([])
+      expect(start).not.toHaveBeenCalled()
+    } finally {
+      manager.dispose()
+    }
+  })
+
   test('concurrent preparations of one task keep brainstorm instructions local to the pick', async () => {
     const h = harness({ content: humanNote(['## Prompt', '', 'Draft']), frontmatter: saved })
     const { manager, start } = runtime(h, 'none')
@@ -161,6 +182,17 @@ describe('one-off launch through the task dispatcher', () => {
 })
 
 describe('prepareTaskForAiStart', () => {
+  test.each(['cachedRead', 'read'] as const)('does not convert a replacement during %s', async operation => {
+    const h = harness({ content: humanNote(['## Prompt', '', 'Draft']), frontmatter: { taskId: 'tc-task-1' } })
+    h.app.vault[operation].mockImplementationOnce(async () => {
+      h.app.vault.getAbstractFileByPath.mockReturnValue(Object.assign(new TFile(), { path: h.file.path }))
+      return h.content()
+    })
+    const result = await prepareTaskForAiStart(h.plugin, h.file, 'Draft')
+    expect(result).toBeNull()
+    expect(h.app.vault.modify).not.toHaveBeenCalled()
+  })
+
   test('makes a human task an AI task on the default AI, keeping its Prompt section and start time', async () => {
     const h = harness(
       {

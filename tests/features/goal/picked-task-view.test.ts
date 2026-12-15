@@ -12,7 +12,7 @@ const pick = { host: 'antigravity', modelId: 'gemini-4-neon', effort: 'medium', 
 function setup(preparePickedRun?: jest.Mock) {
   const file = Object.assign(new TFile(), { path: 'Tasks/Draft.md' })
   const inst = { state: 'idle', instanceId: 'draft', task: {
-    file, path: file.path, frontmatter: { ai_task: true, ai_task_host: 'claude', ai_task_args: ['--dangerously-skip-permissions'] },
+    file, path: file.path, taskId: 'tc-draft', frontmatter: { taskId: 'tc-draft', ai_task: true, ai_task_host: 'claude', ai_task_args: ['--dangerously-skip-permissions'] },
   } } as unknown as TaskInstance
   const manager = {
     getActiveRunForTask: jest.fn(), startRun: jest.fn(), prepareRun: jest.fn(),
@@ -21,7 +21,10 @@ function setup(preparePickedRun?: jest.Mock) {
   const timer = jest.fn(async () => { inst.state = 'running'; return true })
   const settings = Object.freeze({ aiTaskRunMode: 'headless', aiTaskDefaultHost: 'claude' })
   const view = Object.assign(Object.create(TaskChuteView.prototype) as object, {
-    plugin: { aiTaskManager: manager, settings }, app: { saveLocalStorage: jest.fn() },
+    plugin: { aiTaskManager: manager, settings }, app: {
+      saveLocalStorage: jest.fn(), vault: { getAbstractFileByPath: () => file },
+      metadataCache: { getFileCache: () => ({ frontmatter: inst.task.frontmatter }) },
+    },
     aiStartGenerations: new WeakMap(), taskExecutionService: { startInstance: timer },
     taskInstances: [inst], linkedAiTaskCandidates: [], renderTaskList: jest.fn(),
     notifyAiRunArgs: jest.fn(), notifyAiRunError: jest.fn(),

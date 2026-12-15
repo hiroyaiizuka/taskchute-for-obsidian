@@ -59,7 +59,7 @@ describe('TaskActionAiTaskStarter', () => {
     })
     const starter = new TaskActionAiTaskStarter(host)
     const choice = { host: 'antigravity', modelId: 'gemini-4-neon', effort: 'high', mode: 'advance' } as const
-    await starter.start(TASK_ID, choice)
+    await starter.start(TASK_ID, choice, { file: idle.task.file!, path: idle.task.path, current: () => true })
     expect(host.startAiTask).toHaveBeenCalledTimes(1)
     expect(host.startAiTask).toHaveBeenCalledWith(idle, choice)
     await starter.start(TASK_ID)

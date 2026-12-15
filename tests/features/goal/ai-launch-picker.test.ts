@@ -27,7 +27,7 @@ const settings = {
 const plugin = {
   app: {}, settings, licenseManager: { isActive: () => true },
   pathManager: { getAiLogsPath: () => '', getAiLogsMonthPath: () => '' },
-  aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn(), getModelCatalog: () => catalog },
+  aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn(), startPickedAgentSession: jest.fn(), getModelCatalog: () => catalog },
 }
 const open = (fixed = false) => pickAiLaunch(anchor, plugin as never, 'goal', fixed)
 const tick = async () => { await Promise.resolve(); await Promise.resolve() }
@@ -372,6 +372,63 @@ test.each(['escape', 'outside', 'moved'])('saving goal notes defers a redraw and
   }
 })
 
+test.each(['escape', 'launch', 'external'])('goal rename while choosing respects the initiating editor (%s)', async route => {
+  jest.useFakeTimers()
+  try {
+    const { app, host, mount, file } = goalHost()
+    let renamed!: (file: TFile, previous: string) => void
+    app.vault.on.mockImplementation((event, listener) => { if (event === 'rename') renamed = listener })
+    let finish!: () => void
+    const move = (path: string) => {
+      const previous = file.path
+      file.path = path
+      file.basename = 'Changed'
+      renamed(file, previous)
+    }
+    Object.assign(app, { fileManager: { renameFile: async (_file: TFile, path: string) => {
+      await new Promise<void>(resolve => { finish = resolve })
+      move(path)
+    } } })
+    const start = jest.spyOn(sessions, 'startGoalSession').mockResolvedValue(null)
+    const view = new GoalsView({ app } as never, host as never)
+    await mount(view)
+    const name = view.contentEl.querySelector<HTMLInputElement>('.goals-view__name')!
+    name.focus()
+    if (route !== 'external') name.value = 'Changed'
+    const ai = button('.goals-view__brainstorm')
+    ai.focus()
+    await tick()
+    ai.click()
+    await tick()
+    const chosen = button('[data-ai-start="antigravity"]')
+    expect(chosen).not.toBeNull()
+    if (route === 'external') move('Goals/Changed.md')
+    else finish()
+    await tick()
+    jest.advanceTimersByTime(251)
+    await tick()
+    expect(file.path).toBe('Goals/Changed.md')
+    if (route === 'external') {
+      chosen.click()
+      await tick()
+      expect(start).not.toHaveBeenCalled()
+      expect(chosen.isConnected).toBe(false)
+      return
+    }
+    expect(chosen.isConnected).toBe(true)
+    if (route === 'escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    else chosen.click()
+    await tick()
+    await tick()
+    if (route === 'escape') {
+      expect(start).not.toHaveBeenCalled()
+      expect(document.activeElement).toBe(button('.goals-view__brainstorm'))
+    } else expect(start).toHaveBeenCalledWith(host, file, 'brainstorm', expect.anything())
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
 test('mobile keeps the existing desktop notice without starting detection', async () => {
   const desktop = Platform.isDesktop
   try {
@@ -383,6 +440,16 @@ test('mobile keeps the existing desktop notice without starting detection', asyn
   } finally {
     Platform.isDesktop = desktop
   }
+})
+
+test('a runtime with picked preparation but no final session check refuses before opening', async () => {
+  const old = { startAgentSession: jest.fn(), preparePickedRun: jest.fn() }
+  const result = pickAiLaunch(anchor, { ...plugin, aiTaskManager: old } as never, 'goal')
+  await tick()
+  button('[data-ai-start="antigravity"]')?.click()
+  await expect(result).resolves.toBeNull()
+  expect(old.startAgentSession).not.toHaveBeenCalled()
+  expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/reload/i))
 })
 
 test.each(['goal', 'project', 'task'] as const)('an older manager cannot silently accept a %s pick', async kind => {

@@ -451,7 +451,7 @@ describe('openProjectInstructionsEditor', () => {
     const { v, save, plugin } = setup(true)
     const keymap = { pushScope: jest.fn(), popScope: jest.fn() }
     Object.assign(v.app, { keymap })
-    Object.assign(plugin, { aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn() } })
+    Object.assign(plugin, { aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn(), startPickedAgentSession: jest.fn() } })
     Object.assign(plugin.settings, { aiTaskEnabled: true, aiTaskEnabledHosts: ['antigravity'] })
     Object.assign(plugin.pathManager, { getAiLogsPath: () => '', getAiLogsMonthPath: () => '' })
     const open = jest.spyOn(ProjectEditModal.prototype, 'openWithFocus')
@@ -504,6 +504,41 @@ describe('openProjectInstructionsEditor', () => {
     expect(draft.value).toBe('Keep me')
   })
 
+  test.each(['New', 'Revised'])('retries the AI room after its project rename without repeating task writes (%s)', async next => {
+    const { v, modal, draft, pick } = await openForBrainstorm()
+    const title = modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!
+    const original = v.files.get('Projects/講座.md')!
+    const follow = jest.spyOn(ProjectInstructionsStore.prototype, 'followProjectRename')
+      .mockRejectedValueOnce(new Error('locked')).mockResolvedValue(undefined)
+    const create = jest.spyOn(TaskCreationService.prototype, 'createTaskFile').mockImplementation(async name => {
+      const file = makeFile('Tasks/' + name + '.md')
+      v.files.set(file.path, file)
+      return file
+    })
+    const input = modal.contentEl.querySelector<HTMLInputElement>('.ai-task-link-row--project-task .ai-task-link-row__input')!
+    input.value = 'Outline'
+    input.dispatchEvent(new Event('input'))
+    await flush()
+    document.querySelector<HTMLElement>('.suggestion-item.is-create')!.click()
+    await flush()
+    modal.contentEl.querySelector<HTMLInputElement>('.project-edit-tasks__name')!.value = 'Script'
+    title.value = 'New'
+    await pick()
+    expect(v.files.get('Projects/New.md')).toBe(original)
+    expect(draft.isConnected).toBe(true)
+    expect(startProjectSession).not.toHaveBeenCalled()
+    title.value = next
+    await pick()
+    expect(startProjectSession).toHaveBeenCalledTimes(1)
+    expect(v.files.get('Projects/' + next + '.md')).toBe(original)
+    expect(follow.mock.calls[1][1]).toBe('講座')
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(v.app.fileManager.renameFile.mock.calls.filter(([, path]) => path === 'Tasks/Script.md')).toHaveLength(1)
+    expect(startProjectSession).toHaveBeenCalledWith(expect.anything(), original,
+      expect.objectContaining({ existingTasks: expect.arrayContaining(['Script', 'Outline']) }))
+    expect(draft.isConnected).toBe(false)
+  })
+
   test('a rejected first task rename preserves the draft for a corrected retry', async () => {
     const { v, modal, draft, pick } = await openForBrainstorm()
     const name = modal.contentEl.querySelector<HTMLInputElement>('.project-edit-tasks__name')!
@@ -523,7 +558,7 @@ describe('openProjectInstructionsEditor', () => {
 
   test('cancel preserves the draft, save failure never launches and a second click cannot submit twice', async () => {
     const { v, save, plugin } = setup(true)
-    Object.assign(plugin, { aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn() } })
+    Object.assign(plugin, { aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn(), startPickedAgentSession: jest.fn() } })
     Object.assign(plugin.settings, { aiTaskEnabled: true, aiTaskEnabledHosts: ['antigravity'] })
     Object.assign(plugin.pathManager, { getAiLogsPath: () => '', getAiLogsMonthPath: () => '' })
     await openProjectInstructionsEditor(plugin as never, v.files.get('Projects/講座.md')!)
@@ -595,7 +630,7 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
       pathManager: { getTaskFolderPath: () => 'Tasks', getProjectFolderPath: () => 'Projects' },
       licenseManager: { isActive: () => true },
     }
-    Object.assign(plugin, { aiTaskManager: { preparePickedRun: jest.fn(), startAgentSession: jest.fn() } })
+    Object.assign(plugin, { aiTaskManager: { preparePickedRun: jest.fn(), startPickedAgentSession: jest.fn(), startAgentSession: jest.fn() } })
     await openProjectInstructionsEditor(plugin as never, v.files.get('Projects/講座.md')!, { projectName: '講座' })
     return { v, options: options! }
   }
