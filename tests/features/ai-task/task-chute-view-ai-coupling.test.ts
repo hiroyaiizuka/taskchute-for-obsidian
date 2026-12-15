@@ -1424,7 +1424,7 @@ describe('interrupted AI run timer reconciliation', () => {
       Object.assign(app.metadataCache, before.app.metadataCache)
       const previous = new old.AiTaskManager({ ...before.deps, app })
       old.lease.retainAiTaskManager(app, previous)
-      function makeBoard(manager: typeof previous) {
+      function makeBoard(manager?: typeof previous) {
         const containerEl = document.createElement('div')
         const view = new TaskChuteView({ containerEl } as unknown as WorkspaceLeaf, { ...plugin, aiTaskManager: manager })
         view.containerEl = containerEl
@@ -1457,18 +1457,28 @@ describe('interrupted AI run timer reconciliation', () => {
           })
         },
         delayRead() { pauseRead = true },
-        async upgrade() {
+        async upgrade(scenario = '') {
           await jest.advanceTimersByTimeAsync(0)
           expect(waiting).toBe(true)
           await first.onClose()
           old.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+          if (scenario === 'after late licensing') {
+            next = makeBoard()
+            await next.reloadTasksAndRestore()
+          }
           const deps = { ...after.deps, app }
           current = control
             ? old.lease.acquireRetainedAiTaskManager(app, deps)
             : updatePlugin(deps)
           if (!current) throw new Error('Runtime missing')
-          next = makeBoard(current)
-          await next.reloadTasksAndRestore()
+          if (next) {
+            next.plugin.aiTaskManager = current
+            await reconcile(next)
+          } else {
+            next = makeBoard(current)
+            if (scenario === 'from yesterday') next.currentDate = new Date(2026, 6, 16)
+            await next.reloadTasksAndRestore()
+          }
           return { current, next }
         },
         records: () => (JSON.parse(files.get(timers.path) ?? '[]') as { taskPath: string; date: string }[]),
@@ -1565,20 +1575,20 @@ describe('interrupted AI run timer reconciliation', () => {
         }
       })
 
-      test.each(['before', 'after'])('B starts %s the cross-day A reservation settles', async (timing) => {
+      test.each(['before rollback', 'after rollback', 'from yesterday', 'after late licensing'])('B starts %s', async (timing) => {
         const runtime = setupViews(control)
         const { a, b, first, resume, records, after } = runtime
         try {
           first.currentDate = new Date(2026, 6, 16)
           runtime.delayRead()
           const pending = first.startInstance(first.taskInstances[0])
-          const { current, next } = await runtime.upgrade()
+          const { current, next } = await runtime.upgrade(timing)
           expect(records()).toMatchObject([{ taskPath: a.path, date: '2026-07-17' }])
+          if (timing !== 'after rollback') await next.startInstance(next.taskInstances[1])
           expect(next.taskInstances[0].state).toBe('running')
-          if (timing === 'before') await next.startInstance(next.taskInstances[1])
           resume()
           await pending
-          if (timing === 'after') await next.startInstance(next.taskInstances[1])
+          if (timing === 'after rollback') await next.startInstance(next.taskInstances[1])
           await jest.advanceTimersByTimeAsync(11_000)
           expect(current.getActiveRunForTask(b.path)?.status).toBe('running')
           expect({
