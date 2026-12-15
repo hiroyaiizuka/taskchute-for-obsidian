@@ -9,12 +9,21 @@ const group = 'Example/TaskChute'
 const folder = group + '/Log'
 const path = folder + '/running-task.json'
 
-async function setup(options: { inherited?: boolean; configured?: boolean; parallel?: boolean } = {}) {
+async function setup(options: {
+  inherited?: boolean
+  configured?: boolean
+  parallel?: boolean
+  taskFolder?: string
+  oldGroup?: string
+} = {}) {
   const bundle = loadV2Bundle()
   const { app, deps, note, start } = makeRuntime('codex')
+  if (options.oldGroup) {
+    Object.assign(deps.logWriter, { deps: { pathManager: { getAiLogsPath: () => options.oldGroup + '/AI/Logs' } } })
+  }
   const manager = new bundle.AiTaskManager(deps)
   async function reserve(name: string) {
-    const file = note(`${group}/Task/${name}`, 'codex')
+    const file = note(`${options.taskFolder ?? group + '/Task'}/${name}`, 'codex')
     const prepared = await manager.prepareRun(file, { mode: 'terminal' })
     const token = manager.reserveTaskStart(file.path)
     const row = {
@@ -103,6 +112,52 @@ describe('a released v2 view reading its rollback file', () => {
     } finally { fixture.cleanup() }
   })
 
+  test.each(['Elsewhere/TaskChute', 'Other/TaskChute/Tasks/Archive/TaskChute'])(
+    'uses the old log root even when the task belongs to %s', async (other) => {
+      const fixture = await setup({ oldGroup: group, taskFolder: other + '/Tasks' })
+      const { a, adapter, original, knownFiles, keep } = fixture
+      try {
+        const decoy = other.split('/Tasks/')[0] + '/Log/running-task.json'
+        knownFiles.add(decoy)
+        await a.reject()
+        const unrelated = Promise.resolve(JSON.stringify([a.row]))
+        const then = jest.spyOn(unrelated, 'then')
+        original.mockReturnValueOnce(unrelated)
+        expect(adapter.read(decoy)).toBe(unrelated)
+        expect(then).not.toHaveBeenCalled()
+        fixture.store([a.row, keep])
+        await adapter.read(path)
+        fixture.store([])
+        a.release()
+        await jest.advanceTimersByTimeAsync(0)
+        expect(adapter.write).toHaveBeenCalledTimes(1)
+        expect(adapter.write).toHaveBeenCalledWith(path, expect.any(String))
+        expect(fixture.data()).toEqual([keep])
+      } finally { fixture.cleanup() }
+    },
+  )
+
+  test.each([
+    { taskFolder: group + '/Tasks/Archive/TaskChute/Tasks' },
+    { oldGroup: 'Unknown/Logs' },
+    { oldGroup: 'Another/TaskChute', configured: true },
+  ])('does not guess an ambiguous or conflicting old log group (%j)', async (options) => {
+    const fixture = await setup(options)
+    const { a, adapter, original, keep } = fixture
+    try {
+      await a.reject()
+      expect(original).not.toHaveBeenCalled()
+      expect(adapter.read).toBe(original)
+      fixture.store([a.row, keep])
+      await adapter.read(path)
+      fixture.store([])
+      a.release()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(original).toHaveBeenCalledTimes(1)
+      expect(adapter.write).not.toHaveBeenCalled()
+    } finally { fixture.cleanup() }
+  })
+
   test.each([true, false])('preserves the read contract and restores the descriptor (inherited=%s)', async (inherited) => {
     const fixture = await setup({ inherited })
     const { a, adapter, original, proto, descriptor, keep, start } = fixture
@@ -176,7 +231,14 @@ describe('a released v2 view reading its rollback file', () => {
       original.mockReturnValueOnce(pending)
       expect(adapter.read(path)).toBe(pending)
       const replacement = jest.fn((file: string) => read.call(adapter, file))
-      if (event === 'replaced') adapter.read = replacement
+      if (event === 'replaced') {
+        adapter.read = replacement
+        const bypass = Promise.resolve('ignored')
+        const then = jest.spyOn(bypass, 'then')
+        original.mockReturnValueOnce(bypass)
+        expect(adapter.read(path)).toBe(bypass)
+        expect(then).not.toHaveBeenCalled()
+      }
       if (event === 'expired') {
         await jest.advanceTimersByTimeAsync(10_000)
         expect(adapter.read).toBe(original)
