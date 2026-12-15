@@ -13,7 +13,12 @@ import { ConversationLedger, runAi, type AppThread } from './ConversationLedger'
 type LedgerPlugin = {
   app: App
   settings: object
-  pathManager: { getAiProjectsPath?: () => string; getTaskFolderPath(): string }
+  pathManager: {
+    getAiProjectsPath?: () => string
+    getTaskFolderPath(): string
+    getLogDataPath(): string
+    getReviewDataPath(): string
+  }
   aiTaskManager?: unknown
   getStructuredRunner?(): StructuredRunner | null
   registerInterval(id: number): number
@@ -90,11 +95,18 @@ export function registerLedger(plugin: LedgerPlugin): void {
   // What each open conversation made: notes created or changed while it ran.
   const artifacts = new Map<string, Set<string>>()
   const internalRoot = aiRootPath(plugin.pathManager)
-  const taskRoot = plugin.pathManager.getTaskFolderPath()
+  // TaskChute's own folders (tasks, logs, reviews) change while any run goes on.
+  const ownRoots = [
+    internalRoot,
+    plugin.pathManager.getTaskFolderPath(),
+    plugin.pathManager.getLogDataPath(),
+    plugin.pathManager.getReviewDataPath(),
+  ]
   const noteArtifact = (file: TAbstractFile) => {
     if (!(file instanceof TFile) || artifacts.size === 0) return
     const path = file.path
-    if (path.startsWith(`${internalRoot}/`) || path.startsWith(`${taskRoot}/`) || path.startsWith('.')) return
+    if (file.extension !== 'md' || path.startsWith('.')) return
+    if (ownRoots.some((root) => path.startsWith(`${root}/`))) return
     for (const set of artifacts.values()) set.add(path)
   }
   plugin.registerEvent(app.vault.on('create', noteArtifact))
