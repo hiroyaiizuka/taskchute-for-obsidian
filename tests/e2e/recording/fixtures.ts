@@ -13,7 +13,7 @@ export const RECORDINGS_DIR = path.join(REPO_ROOT, "e2e-results", "recordings")
 interface Fixtures {
   /** Obsidian's UI language. Recordings are for Japanese readers by default. */
   language: ObsidianLanguage
-  /** true gives Obsidian a fresh, empty home folder of its own (see `home`). */
+  /** On by default: Obsidian gets a fresh, empty home folder (see `home`). Off, it refuses to start. */
   isolatedHome: boolean
   /** That home folder, when isolatedHome is on. */
   home: string | undefined
@@ -32,7 +32,7 @@ function slug(title: string): string {
 export const test = base.extend<Fixtures>({
   language: ["ja", { option: true }],
 
-  isolatedHome: [false, { option: true }],
+  isolatedHome: [true, { option: true }],
 
   seedVault: [undefined, { option: true }],
 

@@ -7,7 +7,7 @@ export { expect }
 interface Fixtures {
   /** Obsidian's UI language for the test; override with test.use(). */
   language: ObsidianLanguage
-  /** true gives Obsidian a fresh, empty home folder of its own (see `home`). */
+  /** On by default: Obsidian gets a fresh, empty home folder (see `home`). Off, it refuses to start. */
   isolatedHome: boolean
   /** That home folder, when isolatedHome is on. */
   home: string | undefined
@@ -21,7 +21,7 @@ interface Fixtures {
 
 export const test = base.extend<Fixtures>({
   language: ["en", { option: true }],
-  isolatedHome: [false, { option: true }],
+  isolatedHome: [true, { option: true }],
   processPath: [undefined, { option: true }],
   seedVault: [undefined, { option: true }],
   home: async ({ isolatedHome }, use, testInfo) => {

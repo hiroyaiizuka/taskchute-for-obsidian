@@ -76,8 +76,9 @@ other windows; the picture is taken from the window itself, not the screen.
 - **Real Claude Code**: `tests/e2e/recording/aiTerminal.ts` finds it on PATH
   (`realClaudePath`), waits for its screen and accepts the trust prompt of
   the fresh vault (`waitForClaude`), and reads what a terminal printed
-  (`printed`) — Windows has no transcript file. The recorder's account and folder paths are in the video;
-  say so on the page.
+  (`printed`) — Windows has no transcript file. Obsidian and the CLI run with
+  an empty home folder, so the CLI does not find the recorder's sign-in there.
+  Folder paths are in the video; say so on the page.
 - Native Windows works (2026-10-28, Windows 11, Obsidian 1.14.5). Run it
   from cmd in the Windows clone, with ffmpeg from winget.
 
