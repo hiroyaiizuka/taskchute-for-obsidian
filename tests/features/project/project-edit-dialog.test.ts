@@ -633,6 +633,151 @@ describe('openProjectInstructionsEditor', () => {
     },
   )
 
+  test.each(['retry', 'correct', 'ordinary', 'reused', 'replacement', 'body', 'wrong parent'])(
+    'a late parent link rewrite cannot lose the moved child or its pending title (%s)', async stage => {
+      const { v, modal, pick, draft } = await openForBrainstorm(undefined, v => {
+        v.fm('Tasks/第1回.md')!.title = '第1回'
+      })
+      const bodies = mockTaskContent(v)
+      const child = v.files.get('Tasks/第1回.md')!
+      const fields = modal.contentEl.querySelectorAll<HTMLInputElement>('.project-edit-tasks__name')
+      fields[0].value = 'Parent'
+      fields[1].value = 'Child'
+      const write = v.app.fileManager.processFrontMatter
+      const real = write.getMockImplementation()!
+      write.mockImplementationOnce(async (file, edit) => {
+        v.fm(file.path)!.parent_task = stage === 'wrong parent' ? '[[Other]]' : '[[Parent]]'
+        if (stage === 'body') bodies.set(child, 'Edited elsewhere')
+        file.stat.mtime++
+        await real(file, edit)
+      })
+      await pick()
+      expect(child.path).toBe('Tasks/Child.md')
+      expect(draft.isConnected).toBe(true)
+      expect(startProjectSession).not.toHaveBeenCalled()
+      if (stage === 'replacement') v.files.set(child.path, makeFile(child.path))
+      if (stage === 'reused') v.files.set('Tasks/第1回.md', makeFile('Tasks/第1回.md'))
+      if (stage !== 'retry') fields[1].value = 'Correction'
+      if (stage === 'ordinary') await saveNormally(modal)
+      else await pick()
+      const stale = ['body', 'replacement', 'wrong parent'].includes(stage)
+      expect(draft.isConnected).toBe(stale)
+      expect(startProjectSession).toHaveBeenCalledTimes(stale || stage === 'ordinary' ? 0 : 1)
+      expect(child.basename).toBe(stale ? 'Child' : fields[1].value)
+      expect(v.fm(child.path)!.title).toBe(stale ? '第1回' : fields[1].value)
+      if (!stale && stage !== 'ordinary') {
+        expect(jest.mocked(startProjectSession).mock.calls[0][2].existingTasks).toEqual(['Parent', fields[1].value])
+      }
+    },
+  )
+
+  async function retryProjectTitle(add?: string) {
+    const { v, modal, pick, draft } = await openForBrainstorm(undefined, v => {
+      v.fm('Projects/講座.md')!.title = '講座'
+      if (add === 'previous') {
+        v.files.set('Projects/Other.md', makeFile('Projects/Other.md'))
+        Object.assign(v.fm('Tasks/別件.md')!, { project: '[[Other]]', project_path: 'Projects/Other.md' })
+      }
+    })
+    const bodies = mockTaskContent(v)
+    const project = v.files.get('Projects/講座.md')!
+    const task = v.files.get('Tasks/別件.md')!
+    if (add) {
+      const input = modal.contentEl.querySelector<HTMLInputElement>('.ai-task-link-row--project-task input')!
+      input.value = '別件'
+      input.dispatchEvent(new Event('input'))
+      await flush()
+      document.querySelector<HTMLElement>('.suggestion-item')!.click()
+      await flush()
+      if (add === 'renamed') modal.contentEl.querySelector<HTMLInputElement>('.is-added .project-edit-tasks__name')!.value = 'Moved'
+    }
+    modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!.value = 'New'
+    const write = v.app.fileManager.processFrontMatter
+    const real = write.getMockImplementation()!
+    let locked = true
+    write.mockImplementation(async (file, edit) => {
+      if (file === project && locked) {
+        locked = false
+        throw new Error('locked')
+      }
+      await real(file, edit)
+      file.stat.mtime++
+    })
+    await pick()
+    expect(project.basename).toBe('New')
+    expect(draft.isConnected).toBe(true)
+    expect(startProjectSession).not.toHaveBeenCalled()
+    write.mockClear()
+    return { v, modal, pick, draft, bodies, project, task, write }
+  }
+
+  test.each(['rename', 'remove', 'ordinary rename', 'ordinary remove', 'replacement', 'body', 'different project'])(
+    'a project title retry can edit a previously untouched row after link updates (%s)', async stage => {
+      const { v, modal, pick, draft, bodies, project } = await retryProjectTitle()
+      const parent = v.files.get('Tasks/台本.md')!
+      const child = v.files.get('Tasks/第1回.md')!
+      for (const file of [parent, child]) {
+        v.fm(file.path)!.project = stage === 'different project' ? '[[Other]]' : '[[New]]'
+        file.stat.mtime++
+      }
+      if (stage === 'replacement') v.files.set(parent.path, makeFile(parent.path))
+      if (stage === 'body') bodies.set(parent, 'Edited elsewhere')
+      const remove = stage.endsWith('remove')
+      if (remove) modal.contentEl.querySelector<HTMLButtonElement>('.project-edit-tasks__remove')!.click()
+      else modal.contentEl.querySelector<HTMLInputElement>('.project-edit-tasks__name')!.value = 'Script'
+      const ordinary = stage.startsWith('ordinary')
+      if (ordinary) await saveNormally(modal)
+      else await pick()
+      const stale = ['body', 'replacement', 'different project'].includes(stage)
+      expect(draft.isConnected).toBe(stale)
+      expect(startProjectSession).toHaveBeenCalledTimes(stale || ordinary ? 0 : 1)
+      expect(v.fm(project.path)!.title).toBe(stale ? '講座' : 'New')
+      expect(parent.basename).toBe(stale || remove ? '台本' : 'Script')
+      if (remove) {
+        expect(v.fm(parent.path)!.project).toBeUndefined()
+        expect(v.fm(child.path)!.project).toBeUndefined()
+      }
+      if (!stale && !ordinary) {
+        expect(jest.mocked(startProjectSession).mock.calls[0][2].existingTasks).toEqual(remove ? [] : ['Script', '第1回'])
+      }
+    },
+  )
+
+  test.each(['undo', 'ordinary', 'renamed', 'previous', 'auto', 'other', 'replacement', 'body', 'during undo'])(
+    'a cancelled addition is not repaired into the renamed project (%s)', async stage => {
+      const { v, modal, pick, draft, bodies, task, write } = await retryProjectTitle(stage)
+      expect(v.fm(task.path)!.project).toBe('[[講座]]')
+      modal.contentEl.querySelector<HTMLButtonElement>('.is-added .project-edit-tasks__remove')!.click()
+      if (stage === 'replacement') v.files.set(task.path, makeFile(task.path))
+      if (['auto', 'other', 'body'].includes(stage)) {
+        v.fm(task.path)!.project = stage === 'other' ? '[[Other]]' : '[[New]]'
+        if (stage === 'body') bodies.set(task, 'External edit')
+        task.stat.mtime++
+      }
+      if (stage === 'during undo') {
+        const real = write.getMockImplementation()!
+        write.mockImplementation(async (file, edit) => {
+          if (file === task) {
+            v.fm(task.path)!.project = '[[Other]]'
+            task.stat.mtime++
+          }
+          await real(file, edit)
+        })
+      }
+      if (stage === 'ordinary') await saveNormally(modal)
+      else await pick()
+      expect(draft.isConnected).toBe(false)
+      expect(startProjectSession).toHaveBeenCalledTimes(stage === 'ordinary' ? 0 : 1)
+      if (stage !== 'ordinary') expect(jest.mocked(startProjectSession).mock.calls[0][2].existingTasks).toEqual(['台本', '第1回'])
+      if (['replacement', 'body', 'other'].includes(stage)) expect(write.mock.calls.some(([f]) => f === task)).toBe(false)
+      if (stage === 'previous') expect(v.fm(task.path)).toEqual({ project: '[[Other]]', project_path: 'Projects/Other.md' })
+      else if (stage === 'other' || stage === 'during undo') expect(v.fm(task.path)!.project).toBe('[[Other]]')
+      else if (stage === 'body') expect(v.fm(task.path)!.project).toBe('[[New]]')
+      else if (stage !== 'replacement') expect(v.fm(task.path)!.project).toBeUndefined()
+      if (stage === 'renamed') expect(task.basename).toBe('Moved')
+    },
+  )
+
   test.each(['automatic', 'ordinary', 'unrelated body', 'different parent', 'replacement', 'retry'])(
     'joint parent and child rename verifies only parent_task changed (%s)', async stage => {
       const { v, modal, pick, draft } = await openForBrainstorm()

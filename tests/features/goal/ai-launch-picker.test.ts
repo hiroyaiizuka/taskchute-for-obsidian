@@ -1,3 +1,4 @@
+import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { GoalTreeView } from '@/features/goal/ui/GoalTreeView'
 import ProjectBoardView from '@/ui/project/ProjectBoardView'
 import * as sessions from '@/features/goal/goalSession'
@@ -6,6 +7,8 @@ import { pickedTaskConfig } from '@/features/ai-task/config/aiLaunchChoice'
 import { Notice, Platform, TFile, TFolder } from 'obsidian'
 import { pickAiLaunch } from '@/features/goal/ui/AiLaunchPicker'
 import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
+
+jest.mock('obsidian', () => ({ ...jest.requireActual('obsidian'), FileSystemAdapter: class {} }))
 
 const mockDetect = jest.fn(async (host: string) => host !== 'cursor')
 jest.mock('@/features/ai-task/services/detectAgentCli', () => ({
@@ -438,6 +441,74 @@ async function mountedBoard() {
   await ProjectBoardView.prototype.onOpen.call(view)
   return { ...fixture, view, start, publish, write }
 }
+
+test.each([
+  ['goal', 'open'], ['instructions', 'open'], ['goal', 'lookup'], ['instructions', 'lookup'],
+  ['goal', 'edited'], ['instructions', 'edited'], ['goal', 'linked'], ['instructions', 'linked'],
+  ['goal', 'unchanged'],
+])('a board pick keeps the same %s through launch (%s)', async (kind, stage) => {
+  const { app, host, start, folder, file, index, note, write } = await mountedBoard()
+  start.mockRestore()
+  const path = 'Rooms/Plan/AGENTS.md'
+  let instructions = Object.assign(note('AGENTS'), { path })
+  Object.assign(index, { ai_instructions: '[[Rooms/Plan/AGENTS]]' })
+  if (stage === 'linked') {
+    if (kind === 'goal') folder.children.shift()
+    else Object.assign(index, { ai_instructions: '' })
+  }
+  const lookup = app.vault.getAbstractFileByPath
+  Object.assign(app.vault, {
+    adapter: { exists: async (key: string) => key.endsWith('inbox') },
+    getAbstractFileByPath: (key: string) => key === path ? instructions : lookup(key),
+    cachedRead: async (target: TFile) => '## Purpose\n' + (target === file ? 'Original purpose' : 'Replacement purpose'),
+  })
+  Object.assign(app.metadataCache, {
+    getFirstLinkpathDest: (name: string) => name + '.md' === path ? instructions : lookup('Goals/' + name + '.md'),
+  })
+  Object.assign(app.workspace, { getLeavesOfType: () => [{ view: {} }] })
+  Object.assign(host, { register: (dispose: () => void) => dispose() })
+  const change = () => {
+    if (stage === 'edited') Object.assign(kind === 'goal' ? file : instructions, { stat: { mtime: 2 } })
+    else if (stage === 'linked' && kind === 'goal') folder.children.unshift(file)
+    else if (stage === 'linked') Object.assign(index, { ai_instructions: '[[Rooms/Plan/AGENTS]]' })
+    else if (kind === 'goal') folder.children[0] = note('Draft')
+    else instructions = Object.assign(note('AGENTS'), { path })
+  }
+  const dispatch = jest.fn(() => ({ pid: 1, sessionId: 'fake', write: jest.fn(), stop: jest.fn(), forceKill: jest.fn() }))
+  const resolve = jest.fn(async () => {
+    if (stage === 'lookup' || stage === 'edited') change()
+    return '/fake/agy'
+  })
+  const manager = new AiTaskManager({
+    app: app as never, modelCatalog: catalog, dispatchers: {} as never, binaryLocator: { resolve },
+    terminal: { isSupported: () => true, makeTempFilePath: () => '/fake/log', dispatcher: { start: dispatch }, readAndDeleteFile: async () => '' },
+    logWriter: { writeRunLog: async () => '', pruneOldLogs: async () => undefined },
+  })
+  Object.assign(host, { aiTaskManager: manager })
+  jest.mocked(Notice).mockClear()
+  try {
+    button('.project-board-card__ai').click()
+    await tick()
+    if (stage === 'open' || stage === 'linked') change()
+    button('[data-ai-start="antigravity"]').click()
+    for (let i = 0; i < 35; i++) await tick()
+    if (stage === 'unchanged') {
+      expect(dispatch).toHaveBeenCalledTimes(1)
+      expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+        host: 'antigravity', prompt: expect.stringContaining('Original purpose'),
+      }), expect.anything())
+      expect(write).toHaveBeenCalledTimes(1)
+      return
+    }
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(manager.getRuns()).toEqual([])
+    expect(write).not.toHaveBeenCalled()
+    expect(resolve).toHaveBeenCalledTimes(stage === 'open' || stage === 'linked' ? 0 : 1)
+    expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
+  } finally {
+    manager.dispose()
+  }
+})
 
 test.each(['before', 'redraw', 'open', 'delivery', 'index'])('a revised board project needs a fresh pick (%s)', async phase => {
   const { project, nextGoal, view, start, publish, disk, write } = await mountedBoard()
