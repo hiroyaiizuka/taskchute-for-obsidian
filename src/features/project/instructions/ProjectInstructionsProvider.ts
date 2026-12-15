@@ -64,6 +64,15 @@ export class ProjectInstructionsProvider {
     return { projectName: this.displayName(project), text, notePath: note.path }
   }
 
+  /** LEV-434: the project a task belongs to, as an AI run marks it. */
+  describeProject(taskPath: string): { path: string; name: string } | null {
+    const file = this.app.vault.getAbstractFileByPath(taskPath)
+    if (!(file instanceof TFile)) return null
+    const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter
+    const project = resolveTaskProjectFile(this.app, taskPath, frontmatter)
+    return project ? { path: project.path, name: this.displayName(project) } : null
+  }
+
   /** For the AI task settings: the project whose instructions would be sent. */
   describe(
     taskPath: string,
