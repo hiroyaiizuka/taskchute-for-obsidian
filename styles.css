@@ -6143,6 +6143,11 @@ body.is-phone .taskchute-modal .modal-button-container {
   height: 36px;
 }
 
+/* Outrank both .taskchute-modal button and Obsidian's body.emulate-mobile button. */
+.recipe-steps-list .recipe-step-drag-handle {
+  touch-action: none;
+}
+
 .recipe-step-drag-handle-icon {
   fill: currentColor;
   opacity: 0.7;
