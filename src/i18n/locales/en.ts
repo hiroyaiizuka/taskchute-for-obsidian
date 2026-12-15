@@ -908,13 +908,18 @@ export const en = {
       name: "Manager",
     },
   },
+  ledger: {
+    title: "Past conversations",
+    resume: "Continue this conversation",
+    resumeFailed: "Could not continue the conversation.",
+    reflectionPrompt:
+      "Look back on this conversation for the project \"{name}\". Answer only with JSON: {\"summary\": \"<what was done, in one line>\", \"lines\": [\"<at most 3 short lines worth remembering the next time an AI works on this project: facts, decisions, preferences; none that only matter today>\"]}.",
+  },
   projectMemory: {
     open: "Open the memory",
     title: "Memory",
     aiHeading: "Added by AI",
     added: "Added {count} lines to the memory of \"{name}\".",
-    proposalPrompt:
-      "Looking back on this conversation for the project \"{name}\": what is worth remembering the next time an AI works on it? Give at most 3 short lines (facts, decisions, preferences), none that only matter today. If nothing is worth keeping, give none. Answer only with JSON: {\"lines\": [\"...\"]}.",
   },
   commandCenter: {
     workspace: {

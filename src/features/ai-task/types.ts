@@ -262,6 +262,8 @@ export interface AiRunRecord {
    * in it (its title, else its name). Absent while nothing runs: the tab then
    * shows the session's own name. See ShellTitleTracker.
    */
+  /** LEV-423: the AI running in an agent session's terminal (host is 'shell' there). */
+  agentHost?: AiTaskHost
   terminalLabel?: string
   /**
    * The latest thing the user should know about the terminal machinery

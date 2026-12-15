@@ -12324,3 +12324,53 @@ button.goals-view__to-tree:hover {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* LEV-423: past conversations in a project's workspace */
+.tc-pw__threads {
+  margin-top: 10px;
+}
+.tc-pw__threads-head {
+  font-weight: var(--font-semibold);
+  margin-bottom: 4px;
+}
+.tc-pw__thread {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 2px 6px;
+  padding: 4px 6px;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+.tc-pw__thread:hover {
+  background: var(--background-modifier-hover);
+}
+.tc-pw__thread-main {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+}
+.tc-pw__thread-date {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tc-pw__thread-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--font-ui-small);
+}
+.tc-pw__thread-artifacts {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tc-pw__artifact {
+  padding: 0 6px;
+  border-radius: 9px;
+  background: var(--background-secondary);
+  font-size: var(--font-ui-smaller);
+}

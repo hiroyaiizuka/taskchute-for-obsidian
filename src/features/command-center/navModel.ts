@@ -84,3 +84,9 @@ export function buildNavGroups(projects: readonly NavProjectInput[], runs: reado
   if (loose.length > 0) groups.push({ project: null, runs: loose })
   return groups
 }
+
+/** A run's name in the command center: an agent session keeps the name it was started with. */
+export function runLabel(run: Pick<AiRunRecord, 'host' | 'agentHost' | 'terminalLabel' | 'taskName'>): string {
+  if (run.host === 'shell' && !run.agentHost) return run.terminalLabel?.trim() || run.taskName
+  return run.taskName
+}

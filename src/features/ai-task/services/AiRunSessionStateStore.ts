@@ -319,6 +319,9 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
   assignString('projectPath')
   assignString('promptMemoryNote')
   assignString('projectName', 1024)
+  if (typeof source.agentHost === 'string' && (AI_TASK_HOSTS as readonly string[]).includes(source.agentHost)) {
+    record.agentHost = source.agentHost as AiRunRecord['agentHost']
+  }
   assignNumber('promptContextChars')
   if (typeof source.promptContextTruncated === 'boolean') {
     record.promptContextTruncated = source.promptContextTruncated

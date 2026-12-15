@@ -19,7 +19,7 @@ import { projectName } from '@/features/project/projectName'
 import { isGoalFeatureEnabled } from '@/features/goal/GoalConfig'
 import { ItemsInbox } from '@/features/bot/ItemsInbox'
 import { itemsFolderPath } from '@/features/bot/aiPaths'
-import { buildNavGroups, runDot, type NavGroup, type NavProjectInput } from './navModel'
+import { buildNavGroups, runDot, runLabel, type NavGroup, type NavProjectInput } from './navModel'
 import { switchScreen } from './screenSwitch'
 import { renderScreenArrow } from './ui/CommandCenterButton'
 import { startProjectAi, type ProjectRef } from './projectAi'
@@ -304,7 +304,7 @@ export class CommandCenterView extends ItemView {
     }
     if (isCollapsed) return
     for (const run of group.runs) {
-      const item = this.navItem(wrap, '', run.host === 'shell' ? run.terminalLabel?.trim() || run.taskName : run.taskName, { kind: 'ai', runId: run.id }, 'tc-cc__item--ai')
+      const item = this.navItem(wrap, '', runLabel(run), { kind: 'ai', runId: run.id }, 'tc-cc__item--ai')
       item.setAttribute('data-run-id', run.id)
       const dot = createSpan({ cls: `tc-cc__dot is-${runDot(run.status)}` })
       item.prepend(dot)
@@ -383,7 +383,7 @@ export class CommandCenterView extends ItemView {
     const path = crumb.createDiv({ cls: 'tc-cc__crumb-path', attr: { 'data-testid': 'tc-cc-crumb' } })
     path.createSpan({ text: `📁 ${run.projectName ?? t('commandCenter.noProject', 'No project')}` })
     path.createSpan({ cls: 'tc-cc__crumb-sep', text: '›' })
-    path.createSpan({ text: run.host === 'shell' ? run.terminalLabel?.trim() || run.taskName : run.taskName })
+    path.createSpan({ text: runLabel(run) })
     if (run.promptInstructionsNote) {
       crumb.createSpan({ cls: 'tc-cc__given', text: `✓ ${t('commandCenter.instructionsSent', 'Instructions given')}` })
     }
