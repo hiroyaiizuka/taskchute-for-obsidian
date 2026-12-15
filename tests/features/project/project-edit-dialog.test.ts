@@ -479,13 +479,22 @@ describe('openProjectInstructionsEditor', () => {
     for (let i = 0; i < 8; i++) await flush()
   }
 
-  test.each(['redirected', 'delayed index'])('the first link write checks the actual project (%s)', async route => {
+  test.each(['redirected', 'replacement', 'delayed index'])('the first link write checks the actual project (%s)', async route => {
     const { v, draft, pick, save } = await openForBrainstorm()
     save.mockRestore()
     const project = v.files.get('Projects/講座.md')!
     const disk: Record<string, unknown> = {}
+    const success = route === 'delayed index'
+    const path = 'TaskChute/AI/Projects/講座/AGENTS.md'
+    const room = new TFolder()
+    room.path = path.slice(0, path.lastIndexOf('/'))
+    const trashFile = jest.fn(async () => undefined)
+    Object.assign(v.app.fileManager, { trashFile })
+    const lookup = v.app.vault.getAbstractFileByPath
+    let made = false
     Object.assign(v.app.vault, {
-      createFolder: async () => undefined,
+      getAbstractFileByPath: (key: string) => made && key === room.path ? room : lookup(key),
+      createFolder: async (key: string) => { if (key === room.path) made = true },
       create: async (path: string) => {
         const note = makeFile(path)
         v.files.set(path, note)
@@ -495,14 +504,21 @@ describe('openProjectInstructionsEditor', () => {
     // The cache still shows no link when the frontmatter callback runs.
     v.app.fileManager.processFrontMatter.mockImplementationOnce(async (_file, edit) => {
       if (route === 'redirected') disk.ai_instructions = '[[Rooms/B/AGENTS]]'
+      if (route === 'replacement') v.files.set(path, makeFile(path))
       edit(disk)
       project.stat.mtime++
     })
     await pick()
     expect(v.app.fileManager.processFrontMatter).toHaveBeenCalledTimes(1)
-    expect(disk.ai_instructions).toBe(route === 'redirected' ? '[[Rooms/B/AGENTS]]' : '[[TaskChute/AI/Projects/講座/AGENTS]]')
-    expect(startProjectSession).toHaveBeenCalledTimes(route === 'redirected' ? 0 : 1)
-    expect(draft.isConnected).toBe(route === 'redirected')
+    if (route === 'replacement') {
+      expect(disk.ai_instructions).toBeUndefined()
+      expect(trashFile).not.toHaveBeenCalled()
+    } else {
+      expect(disk.ai_instructions).toBe(success ? '[[TaskChute/AI/Projects/講座/AGENTS]]' : '[[Rooms/B/AGENTS]]')
+      expect(trashFile).toHaveBeenCalledTimes(success ? 0 : 1)
+    }
+    expect(startProjectSession).toHaveBeenCalledTimes(success ? 1 : 0)
+    expect(draft.isConnected).toBe(!success)
     expect(draft.value).toBe('Keep me')
   })
 
@@ -800,101 +816,102 @@ describe('openProjectInstructionsEditor', () => {
 
   test.each(['title', 'link', 'corrected', 'delayed index', 'ordinary', 'external edit', 'rename event', 'new link'])(
     'a retry finishes the pending %s write before launching, without a second move', async stage => {
-    const note = Object.assign(makeFile('TaskChute/AI/Projects/講座/AGENTS.md'), { stat: { mtime: 1 } })
-    const oldLink = '[[TaskChute/AI/Projects/講座/AGENTS]]'
-    const { v, modal, draft, pick, save } = await openForBrainstorm(undefined, v => {
-      const fm = v.fm('Projects/講座.md')!
-      if (stage === 'title') fm.title = '講座'
-      v.files.set(note.path, note)
-      fm.ai_instructions = oldLink
-    })
-    const original = v.files.get('Projects/講座.md')!
-    save.mockRestore()
-    const move = jest.fn(async (folder: TFolder, path: string) => {
-      v.files.delete(note.path)
-      folder.path = path
-      note.path = path + '/AGENTS.md'
-      note.stat.mtime++
-      v.files.set(note.path, note)
-    })
-    let body = 'Original'
-    const process = jest.fn(async (file: TFile, edit: (text: string) => string) => {
-      body = edit(body)
-      file.stat.mtime++
-    })
-    Object.assign(v.app.vault, { rename: move, process })
-    const write = v.app.fileManager.processFrontMatter
-    if (stage === 'rename event') {
-      const rename = v.app.fileManager.renameFile
-      const realRename = rename.getMockImplementation()!
-      rename.mockImplementationOnce(async (file, path) => {
-        const oldName = file.basename
-        await realRename(file, path)
-        // The rename event is delivered while fileManager.renameFile is pending.
-        await new ProjectInstructionsStore(v.app).followProjectRename(file, oldName).catch(() => undefined)
+      const note = Object.assign(makeFile('TaskChute/AI/Projects/講座/AGENTS.md'), { stat: { mtime: 1 } })
+      const oldLink = '[[TaskChute/AI/Projects/講座/AGENTS]]'
+      const { v, modal, draft, pick, save } = await openForBrainstorm(undefined, v => {
+        const fm = v.fm('Projects/講座.md')!
+        if (stage === 'title') fm.title = '講座'
+        v.files.set(note.path, note)
+        fm.ai_instructions = oldLink
       })
-    }
-    const real = write.getMockImplementation()!
-    write.mockImplementation(async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
-      await real(file, edit)
-      file.stat.mtime++
-    })
-    if (stage === 'delayed index') {
-      const read = v.app.metadataCache.getFileCache
-      Object.assign(v.app.metadataCache, { getFileCache: (file: TFile) => file === original
-        ? { frontmatter: { ai_instructions: oldLink } } : read(file) })
-    }
-    write.mockRejectedValueOnce(new Error('locked')).mockRejectedValueOnce(new Error('still locked'))
-    modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!.value = 'New'
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      await pick()
-      expect(v.files.get('Projects/New.md')).toBe(original)
-      expect(write).toHaveBeenCalledTimes(attempt)
-      expect(move).toHaveBeenCalledTimes(stage === 'title' ? 0 : 1)
-      expect(draft.isConnected).toBe(true)
-      expect(startProjectSession).not.toHaveBeenCalled()
-    }
-    expect(body.trim()).toBe('Keep me')
-    if (stage !== 'title' && stage !== 'link') draft.value = 'Corrected'
-    if (stage === 'external edit') {
-      body = 'External'
-      note.stat.mtime++
-    }
-    if (stage === 'new link') {
-      const disk = { ai_instructions: '[[Rooms/B/AGENTS]]' }
-      write.mockImplementationOnce(async (_file, edit) => { edit(disk) })
-      await pick()
-      expect(disk.ai_instructions).toBe('[[Rooms/B/AGENTS]]')
+      const original = v.files.get('Projects/講座.md')!
+      save.mockRestore()
+      const move = jest.fn(async (folder: TFolder, path: string) => {
+        v.files.delete(note.path)
+        folder.path = path
+        note.path = path + '/AGENTS.md'
+        note.stat.mtime++
+        v.files.set(note.path, note)
+      })
+      let body = 'Original'
+      const process = jest.fn(async (file: TFile, edit: (text: string) => string) => {
+        body = edit(body)
+        file.stat.mtime++
+      })
+      Object.assign(v.app.vault, { rename: move, process })
+      const write = v.app.fileManager.processFrontMatter
+      if (stage === 'rename event') {
+        const rename = v.app.fileManager.renameFile
+        const realRename = rename.getMockImplementation()!
+        rename.mockImplementationOnce(async (file, path) => {
+          const oldName = file.basename
+          await realRename(file, path)
+          // The rename event is delivered while fileManager.renameFile is pending.
+          await new ProjectInstructionsStore(v.app).followProjectRename(file, oldName).catch(() => undefined)
+        })
+      }
+      const real = write.getMockImplementation()!
+      write.mockImplementation(async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
+        await real(file, edit)
+        file.stat.mtime++
+      })
+      if (stage === 'delayed index') {
+        const read = v.app.metadataCache.getFileCache
+        Object.assign(v.app.metadataCache, { getFileCache: (file: TFile) => file === original
+          ? { frontmatter: { ai_instructions: oldLink } } : read(file) })
+      }
+      write.mockRejectedValueOnce(new Error('locked')).mockRejectedValueOnce(new Error('still locked'))
+      modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!.value = 'New'
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        await pick()
+        expect(v.files.get('Projects/New.md')).toBe(original)
+        expect(write).toHaveBeenCalledTimes(attempt)
+        expect(move).toHaveBeenCalledTimes(stage === 'title' ? 0 : 1)
+        expect(draft.isConnected).toBe(true)
+        expect(startProjectSession).not.toHaveBeenCalled()
+      }
       expect(body.trim()).toBe('Keep me')
-      expect(draft.isConnected).toBe(true)
-      expect(startProjectSession).not.toHaveBeenCalled()
-      return
-    }
-    if (stage === 'ordinary') await saveNormally(modal)
-    else await pick()
-    expect(v.app.fileManager.renameFile).toHaveBeenCalledTimes(1)
-    expect(move).toHaveBeenCalledTimes(1)
-    if (stage === 'external edit') {
-      expect(body).toBe('External')
-      expect(draft.isConnected).toBe(true)
-      expect(startProjectSession).not.toHaveBeenCalled()
-      return
-    }
-    expect(body.trim()).toBe(draft.value)
-    expect(process).toHaveBeenCalledTimes(stage === 'title' || stage === 'link' ? 1 : 2)
-    expect(draft.isConnected).toBe(false)
-    if (stage === 'title') expect(v.fm(original.path)?.title).toBe('New')
-    expect(note.path).toBe('TaskChute/AI/Projects/New/AGENTS.md')
-    expect(v.files.get(note.path)).toBe(note)
-    expect(v.fm(original.path)?.ai_instructions).toBe('[[TaskChute/AI/Projects/New/AGENTS]]')
-    if (stage === 'ordinary') {
-      expect(startProjectSession).not.toHaveBeenCalled()
-      return
-    }
-    expect(startProjectSession).toHaveBeenCalledTimes(1)
-    expect(startProjectSession).toHaveBeenCalledWith(expect.anything(), original, expect.objectContaining({ instructionsNote: note }))
-    expect(draft.isConnected).toBe(false)
-  })
+      if (stage !== 'title' && stage !== 'link') draft.value = 'Corrected'
+      if (stage === 'external edit') {
+        body = 'External'
+        note.stat.mtime++
+      }
+      if (stage === 'new link') {
+        const disk = { ai_instructions: '[[Rooms/B/AGENTS]]' }
+        write.mockImplementationOnce(async (_file, edit) => { edit(disk) })
+        await pick()
+        expect(disk.ai_instructions).toBe('[[Rooms/B/AGENTS]]')
+        expect(body.trim()).toBe('Keep me')
+        expect(draft.isConnected).toBe(true)
+        expect(startProjectSession).not.toHaveBeenCalled()
+        return
+      }
+      if (stage === 'ordinary') await saveNormally(modal)
+      else await pick()
+      expect(v.app.fileManager.renameFile).toHaveBeenCalledTimes(1)
+      expect(move).toHaveBeenCalledTimes(1)
+      if (stage === 'external edit') {
+        expect(body).toBe('External')
+        expect(draft.isConnected).toBe(true)
+        expect(startProjectSession).not.toHaveBeenCalled()
+        return
+      }
+      expect(body.trim()).toBe(draft.value)
+      expect(process).toHaveBeenCalledTimes(stage === 'title' || stage === 'link' ? 1 : 2)
+      expect(draft.isConnected).toBe(false)
+      if (stage === 'title') expect(v.fm(original.path)?.title).toBe('New')
+      expect(note.path).toBe('TaskChute/AI/Projects/New/AGENTS.md')
+      expect(v.files.get(note.path)).toBe(note)
+      expect(v.fm(original.path)?.ai_instructions).toBe('[[TaskChute/AI/Projects/New/AGENTS]]')
+      if (stage === 'ordinary') {
+        expect(startProjectSession).not.toHaveBeenCalled()
+        return
+      }
+      expect(startProjectSession).toHaveBeenCalledTimes(1)
+      expect(startProjectSession).toHaveBeenCalledWith(expect.anything(), original, expect.objectContaining({ instructionsNote: note }))
+      expect(draft.isConnected).toBe(false)
+    },
+  )
 
   test('a rejected first task rename preserves the draft for a corrected retry', async () => {
     const { v, modal, draft, pick } = await openForBrainstorm()
@@ -959,7 +976,7 @@ describe('openProjectInstructionsEditor', () => {
     expect(document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!.value).toBe('指示')
     document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
     await flush()
-    expect(save).toHaveBeenCalledWith(v.files.get('Projects/講座.md'), '指示')
+    expect(save).toHaveBeenCalledWith(v.files.get('Projects/講座.md'), '指示', expect.any(Function))
   })
 })
 
