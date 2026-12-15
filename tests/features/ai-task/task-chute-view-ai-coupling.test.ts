@@ -25,7 +25,10 @@ import {
   type PreparedAiRun,
 } from '@/features/ai-task/services/AiTaskManager'
 import { AiBinaryNotFoundError } from '@/features/ai-task/services/BinaryLocator'
-import { forgetRetainedAiTaskManager } from '@/features/ai-task/services/AiTaskRuntimeLease'
+import {
+  forgetRetainedAiTaskManager,
+  retireLegacyRetainedAiTaskManager,
+} from '@/features/ai-task/services/AiTaskRuntimeLease'
 import type { AiRunSessionStorageBridge } from '@/features/ai-task/services/AiRunSessionStateStore'
 import type { AiRunCallbacks } from '@/features/ai-task/services/dispatchers/Dispatcher'
 import type { AiRunRecord } from '@/features/ai-task/types'
@@ -1387,7 +1390,7 @@ describe('AI run tab close coupling back to TaskChute', () => {
 
 describe('interrupted AI run timer reconciliation', () => {
   describe.each(['3.0.9-beta.18', '3.1.3', '3.2.0-beta.8'] as const)('delayed v2 view from %s', (version) => {
-    function setupViews(control: boolean) {
+    function setupViews(control: boolean, human = false) {
       jest.useFakeTimers()
       jest.setSystemTime(new Date(2026, 6, 17, 10))
       const old = loadV2Bundle(version)
@@ -1407,13 +1410,26 @@ describe('interrupted AI run timer reconciliation', () => {
         exists: async (path: string) => files.has(path),
         read: async (path: string) => files.get(path),
         write: async (path: string, raw: string) => { files.set(path, raw) },
+        list: async (dir: string) => {
+          const children = [...files.keys()].filter((path) => path.startsWith(dir + '/'))
+          const names = children.map((path) => path.slice(dir.length + 1))
+          return {
+            files: children.filter((_, i) => !names[i].includes('/')),
+            folders: [...new Set(names.filter((name) => name.includes('/')).map((name) => dir + '/' + name.split('/')[0]))],
+          }
+        },
       })
       Object.assign(app.vault, {
         cachedRead: before.app.vault.cachedRead,
-        getAbstractFileByPath: (path: string) => path === timers.path && files.has(path) ? timers : null,
+        getAbstractFileByPath: (path: string) => files.has(path) ? (path === timers.path ? timers : makeTaskFile(path)) : null,
+        create: async (path: string, raw: string) => {
+          files.set(path, raw)
+          return makeTaskFile(path)
+        },
+        modify: async (file: TFile, raw: string) => { files.set(file.path, raw) },
         read: async (file: TFile) => {
           const snapshot = files.get(file.path)
-          if (pauseRead && file === timers) {
+          if (pauseRead && file === timers && snapshot?.includes(a.path)) {
             pauseRead = false
             waiting = true
             await paused
@@ -1432,10 +1448,10 @@ describe('interrupted AI run timer reconciliation', () => {
         view.onClose = TaskChuteView.prototype.onClose.bind(view)
         view.renderTaskList = jest.fn()
         view.startGlobalTimer = jest.fn()
-        view.removeTaskLogForInstanceOnDate = jest.fn()
-        const rows = () => [a, b].map((file) => ({
+        jest.spyOn(view, 'removeTaskLogForInstanceOnDate')
+        const rows = (): TaskInstance[] => [a, b].map((file) => ({
           ...makeInstance({ ai_task: true, ai_task_host: 'codex' }, file), instanceId: file.basename,
-        }))
+        })).concat(human ? [makeHumanInstance('Ordinary')] : [])
         view.taskInstances = rows()
         view.loadTasks = async () => {
           await view.ensureDayStateForCurrentDate()
@@ -1446,8 +1462,22 @@ describe('interrupted AI run timer reconciliation', () => {
       const first = makeBoard(previous)
       let current: typeof previous | undefined
       let next: TaskChuteView | undefined
+      async function handoff() {
+        await jest.advanceTimersByTimeAsync(0)
+        expect(waiting).toBe(true)
+        await first.onClose()
+        old.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+      }
+      function acquire() {
+        const deps = { ...after.deps, app }
+        current = control
+          ? old.lease.acquireRetainedAiTaskManager(app, deps)
+          : updatePlugin(deps)
+        if (!current) throw new Error('Runtime missing')
+        return current
+      }
       return {
-        a, b, first, after, previous, resume,
+        a, b, first, after, before, previous, resume, makeBoard,
         delayLoadDay() {
           const loadDay = plugin.dayStateService.loadDay
           jest.spyOn(plugin.dayStateService, 'loadDay').mockImplementationOnce(async (...args) => {
@@ -1457,29 +1487,43 @@ describe('interrupted AI run timer reconciliation', () => {
           })
         },
         delayRead() { pauseRead = true },
+        async beforeLicense() {
+          await handoff()
+          const startup = control ? old.lease.retireLegacyRetainedAiTaskManager : retireLegacyRetainedAiTaskManager
+          expect(startup(app)).toBe(false)
+          const board = makeBoard()
+          next = board
+          await board.reloadTasksAndRestore()
+          return {
+            board,
+            async license() {
+              board.plugin.aiTaskManager = acquire()
+              await reconcile(board)
+            },
+          }
+        },
         async upgrade(scenario = '') {
-          await jest.advanceTimersByTimeAsync(0)
-          expect(waiting).toBe(true)
-          await first.onClose()
-          old.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+          await handoff()
           if (scenario === 'after late licensing') {
             next = makeBoard()
             await next.reloadTasksAndRestore()
           }
-          const deps = { ...after.deps, app }
-          current = control
-            ? old.lease.acquireRetainedAiTaskManager(app, deps)
-            : updatePlugin(deps)
-          if (!current) throw new Error('Runtime missing')
+          const manager = acquire()
           if (next) {
-            next.plugin.aiTaskManager = current
+            next.plugin.aiTaskManager = manager
             await reconcile(next)
           } else {
-            next = makeBoard(current)
+            next = makeBoard(manager)
             if (scenario === 'from yesterday') next.currentDate = new Date(2026, 6, 16)
             await next.reloadTasksAndRestore()
           }
-          return { current, next }
+          return { current: manager, next }
+        },
+        completions() {
+          const month = JSON.parse(files.get('LOGS/2026-07-tasks.json') ?? '{}') as {
+            taskExecutions?: Record<string, { taskPath: string }[]>
+          }
+          return (month.taskExecutions?.['2026-07-17'] ?? []).map((row) => row.taskPath)
         },
         records: () => (JSON.parse(files.get(timers.path) ?? '[]') as { taskPath: string; date: string }[]),
         async cleanup() {
@@ -1492,6 +1536,77 @@ describe('interrupted AI run timer reconciliation', () => {
         },
       }
     }
+
+    test.each(['stop', 'restart', 'expiry', 'revocation'])('honors timer changes by another view during v2 handoff (%s)', async (change) => {
+      const runtime = setupViews(false, true)
+      const { first, previous, before, after, records } = runtime
+      let other: TaskChuteView | undefined
+      try {
+        first.currentDate = new Date(2026, 6, 16)
+        runtime.delayRead()
+        const pending = first.startInstance(first.taskInstances[0])
+        const { board, license } = await runtime.beforeLicense()
+        const original = board.taskInstances[2]
+        await board.startInstance(original)
+        if (change === 'expiry') {
+          await jest.advanceTimersByTimeAsync(10_001)
+          expect(previous.isDisposed()).toBe(true)
+        } else {
+          await license()
+          if (change === 'revocation') {
+            forgetRetainedAiTaskManager(previous)
+            previous.dispose()
+            board.plugin.aiTaskManager = undefined
+          }
+        }
+        other = runtime.makeBoard(board.plugin.aiTaskManager)
+        await other.reloadTasksAndRestore()
+        await jest.advanceTimersByTimeAsync(1_000)
+        await other.stopInstance(other.taskInstances[2])
+        expect(original.state).toBe('running')
+        expect(records().some((row) => row.taskPath === original.task.path)).toBe(false)
+        if (change === 'restart') {
+          await other.reloadTasksAndRestore()
+          await other.startInstance(other.taskInstances[2])
+          expect(other.taskInstances[2].startTime).not.toEqual(original.startTime)
+        }
+        runtime.resume()
+        await pending
+        await jest.advanceTimersByTimeAsync(11_000)
+        await board.reloadTasksAndRestore()
+        const restarted = change === 'restart'
+        expect(records().filter((row) => row.taskPath === original.task.path)).toHaveLength(restarted ? 1 : 0)
+        expect(board.taskInstances[2].startTime).toEqual(restarted ? other.taskInstances[2].startTime : undefined)
+        expect(before.start).not.toHaveBeenCalled()
+        expect(after.start).not.toHaveBeenCalled()
+      } finally {
+        await other?.onClose()
+        await runtime.cleanup()
+      }
+    })
+
+    test('does not replay an unsuccessful save from a new view after rollback', async () => {
+      const runtime = setupViews(false, true)
+      const { first, records } = runtime
+      try {
+        first.currentDate = new Date(2026, 6, 16)
+        runtime.delayRead()
+        const pending = first.startInstance(first.taskInstances[0])
+        const { next } = await runtime.upgrade()
+        const human = next.taskInstances[2]
+        const error = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+        jest.spyOn(next.plugin.app.vault.adapter, 'write').mockRejectedValueOnce(new Error('Save failed'))
+        await next.startInstance(human)
+        expect(error).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: 'Save failed' }))
+        expect(records().some((row) => row.taskPath === human.task.path)).toBe(false)
+        runtime.resume()
+        await pending
+        await jest.advanceTimersByTimeAsync(11_000)
+        expect(records()).toEqual([])
+      } finally {
+        await runtime.cleanup()
+      }
+    })
 
     test('a live A with a late read stays attached and keeps its timer', async () => {
       const runtime = setupViews(false)
@@ -1550,6 +1665,101 @@ describe('interrupted AI run timer reconciliation', () => {
 
     describe.each(['v2 control', 'v3 upgrade'])('%s', (target) => {
       const control = target === 'v2 control'
+      test('keeps a pre-existing timer stopped when the old read still includes it', async () => {
+        const runtime = setupViews(control, true)
+        const { first, records } = runtime
+        try {
+          const human = first.taskInstances[2]
+          await first.startInstance(human)
+          first.currentDate = new Date(2026, 6, 16)
+          await first.reloadTasksAndRestore()
+          runtime.delayRead()
+          const pending = first.startInstance(first.taskInstances[0])
+          const { next } = await runtime.upgrade('from yesterday')
+          await next.stopTaskTimersForRequest(human.task.path)
+          expect(records().some((row) => row.taskPath === human.task.path)).toBe(false)
+          runtime.resume()
+          await pending
+          await jest.advanceTimersByTimeAsync(11_000)
+          expect(records().some((row) => row.taskPath === human.task.path)).toBe(false)
+        } finally {
+          await runtime.cleanup()
+        }
+      })
+
+      test.each(['close tab', 'restart terminals'])('keeps the offscreen completion when B stops via %s', async (action) => {
+        const runtime = setupViews(control)
+        const { first, after, b, records, completions } = runtime
+        try {
+          first.currentDate = new Date(2026, 6, 16)
+          runtime.delayRead()
+          const pending = first.startInstance(first.taskInstances[0])
+          const { next, current } = await runtime.upgrade()
+          await next.startInstance(next.taskInstances[1])
+          const run = current.getActiveRunForTask(b.path)
+          if (!run || run.mode !== 'terminal') throw new Error('Expected a terminal run')
+          next.currentDate = new Date(2026, 6, 16)
+          await next.reloadTasksAndRestore()
+          await jest.advanceTimersByTimeAsync(1000)
+          if (action === 'close tab') {
+            const pane = next as unknown as { stopTaskForAiRunClose(record: AiRunRecord): Promise<void> }
+            await pane.stopTaskForAiRunClose(run)
+          } else {
+            await next.stopAiTaskTimersForTerminalRestart()
+          }
+          expect(after.stop).toHaveBeenCalledTimes(1)
+          after.start.mock.calls[0][1].onExit({ status: 'stopped', exitCode: null, signal: 'SIGTERM' })
+          current.releaseRun(run.id)
+          await next.executionLogService.ensureReconciled()
+          expect(completions()).toEqual([b.path])
+          expect(records().some((row) => row.taskPath === b.path)).toBe(false)
+
+          runtime.resume()
+          await pending
+          await jest.advanceTimersByTimeAsync(11_000)
+          const saved = records().filter((row) => row.taskPath === b.path)
+          next.currentDate = new Date(2026, 6, 17)
+          await next.reloadTasksAndRestore()
+          await next.executionLogService.ensureReconciled()
+          expect({ saved, completed: completions(), deletes: jest.mocked(next.removeTaskLogForInstanceOnDate).mock.calls.length })
+            .toEqual({ saved: [], completed: [b.path], deletes: 0 })
+          expect(after.start).toHaveBeenCalledTimes(control ? 2 : 1)
+        } finally {
+          await runtime.cleanup()
+        }
+      })
+
+      test.each(['before', 'after'])('preserves a human timer started without a license when A settles %s acquisition', async (timing) => {
+        const runtime = setupViews(control, true)
+        const { first, after, before, records } = runtime
+        try {
+          first.currentDate = new Date(2026, 6, 16)
+          runtime.delayRead()
+          const pending = first.startInstance(first.taskInstances[0])
+          const { board, license } = await runtime.beforeLicense()
+          const human = board.taskInstances[2]
+          await board.startInstance(human)
+          expect(human.state).toBe('running')
+          expect(records().some((row) => row.taskPath === human.task.path)).toBe(true)
+          if (timing === 'after') await license()
+          runtime.resume()
+          await pending
+          await jest.advanceTimersByTimeAsync(0)
+          if (timing === 'before') await license()
+          await jest.advanceTimersByTimeAsync(11_000)
+          await board.reloadTasksAndRestore()
+          expect({
+            saved: records().filter((row) => row.taskPath === human.task.path).length,
+            timer: board.taskInstances[2].state,
+            startedAt: board.taskInstances[2].startTime,
+            aiStarts: before.start.mock.calls.length + after.start.mock.calls.length,
+          }).toEqual({ saved: 1, timer: 'running', startedAt: human.startTime, aiStarts: control ? 1 : 0 })
+          expect(board.taskInstances[0].state).toBe(control ? 'running' : 'idle')
+        } finally {
+          await runtime.cleanup()
+        }
+      })
+
       test('a closed view resuming loadDay cannot repair the new running task', async () => {
         const runtime = setupViews(control)
         const { a, first, previous, resume, records } = runtime
