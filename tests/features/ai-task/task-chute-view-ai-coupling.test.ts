@@ -1390,7 +1390,7 @@ describe('AI run tab close coupling back to TaskChute', () => {
 
 describe('interrupted AI run timer reconciliation', () => {
   describe.each(['3.0.9-beta.18', '3.1.3', '3.2.0-beta.8'] as const)('delayed v2 view from %s', (version) => {
-    function setupViews(control: boolean, human = false) {
+    function setupViews(control: boolean, human = false, duplicate = false) {
       jest.useFakeTimers()
       jest.setSystemTime(new Date(2026, 6, 17, 10))
       const old = loadV2Bundle(version)
@@ -1400,8 +1400,12 @@ describe('interrupted AI run timer reconciliation', () => {
       const { app } = plugin
       const a = before.file
       const b = before.note('Other', 'codex')
+      const ordinary = makeTaskFile('TASKS/Ordinary.md', 'Ordinary')
       const timers = makeTaskFile('LOGS/running-task.json')
       const files = new Map<string, string>()
+      const records = () => (JSON.parse(files.get(timers.path) ?? '[]') as {
+        taskPath: string; date: string; instanceId: string
+      }[])
       let pauseRead = false
       let waiting = false
       let resume!: () => void
@@ -1429,7 +1433,7 @@ describe('interrupted AI run timer reconciliation', () => {
         modify: async (file: TFile, raw: string) => { files.set(file.path, raw) },
         read: async (file: TFile) => {
           const snapshot = files.get(file.path)
-          if (pauseRead && file === timers && snapshot?.includes(a.path)) {
+          if (pauseRead && file === timers && records().some((row) => row.instanceId === a.basename)) {
             pauseRead = false
             waiting = true
             await paused
@@ -1449,9 +1453,14 @@ describe('interrupted AI run timer reconciliation', () => {
         view.renderTaskList = jest.fn()
         view.startGlobalTimer = jest.fn()
         jest.spyOn(view, 'removeTaskLogForInstanceOnDate')
-        const rows = (): TaskInstance[] => [a, b].map((file) => ({
-          ...makeInstance({ ai_task: true, ai_task_host: 'codex' }, file), instanceId: file.basename,
-        })).concat(human ? [makeHumanInstance('Ordinary')] : [])
+        const rows = (): TaskInstance[] => {
+          const instances = [a, b].map((file) => ({
+            ...makeInstance({ ai_task: true, ai_task_host: 'codex' }, file), instanceId: file.basename,
+          }))
+          if (human) instances.push({ ...makeInstance({}, ordinary), instanceId: 'human-1' })
+          if (duplicate) instances.push({ ...instances[0], isDuplicate: true, instanceId: 'sibling-A' })
+          return instances
+        }
         view.taskInstances = rows()
         view.loadTasks = async () => {
           await view.ensureDayStateForCurrentDate()
@@ -1477,7 +1486,36 @@ describe('interrupted AI run timer reconciliation', () => {
         return current
       }
       return {
-        a, b, first, after, before, previous, resume, makeBoard,
+        a, b, first, after, before, previous, resume, makeBoard, ordinary, records,
+        // The v2 request is already suspended in restoreForDate. Its last
+        // two writes use a different bundle's queue on the same adapter.
+        interleaveWrites() {
+          jest.isolateModules(() => {
+            const { RunningTasksService } = jest.requireActual<typeof import('@/features/core/services/RunningTasksService')>(
+              '@/features/core/services/RunningTasksService',
+            )
+            Object.assign(first, { runningTasksService: new RunningTasksService(first.plugin) })
+          })
+          let tail = Promise.resolve()
+          const enqueue = <T>(path: string, work: () => Promise<T>): Promise<T> => {
+            if (path !== timers.path) return work()
+            const run = tail.then(async () => {
+              await new Promise<void>((done) => setTimeout(done, 1))
+              return work()
+            })
+            tail = run.then(() => undefined)
+            return run
+          }
+          const adapter = app.vault.adapter
+          const exists = adapter.exists.bind(adapter)
+          const read = adapter.read.bind(adapter)
+          const write = adapter.write.bind(adapter)
+          Object.assign(adapter, {
+            exists: (path: string) => enqueue(path, () => exists(path)),
+            read: (path: string) => enqueue(path, () => read(path)),
+            write: (path: string, raw: string) => enqueue(path, () => write(path, raw)),
+          })
+        },
         delayLoadDay() {
           const loadDay = plugin.dayStateService.loadDay
           jest.spyOn(plugin.dayStateService, 'loadDay').mockImplementationOnce(async (...args) => {
@@ -1525,7 +1563,6 @@ describe('interrupted AI run timer reconciliation', () => {
           }
           return (month.taskExecutions?.['2026-07-17'] ?? []).map((row) => row.taskPath)
         },
-        records: () => (JSON.parse(files.get(timers.path) ?? '[]') as { taskPath: string; date: string }[]),
         async cleanup() {
           resume()
           if (next) await next.onClose()
@@ -1690,6 +1727,105 @@ describe('interrupted AI run timer reconciliation', () => {
 
     describe.each(['v2 control', 'v3 upgrade'])('%s', (target) => {
       const control = target === 'v2 control'
+      test.each(['start AI', 'start human', 'stop human'])('protects a completed sibling of A independently of B (%s)', async (action) => {
+        const runtime = setupViews(control, true, true)
+        const { first, a, before, records } = runtime
+        try {
+          const sibling = first.taskInstances[3]
+          await first.startInstance(sibling)
+          const completed = runtime.previous.getActiveRunForTask(a.path)
+          expect(completed?.instanceId).toBe(sibling.instanceId)
+          await jest.advanceTimersByTimeAsync(1000)
+          before.start.mock.calls[0][1].onExit({ status: 'succeeded', exitCode: 0, signal: null })
+          await jest.advanceTimersByTimeAsync(1000)
+          expect(completed?.status).toBe('succeeded')
+          if (action === 'stop human') await first.startInstance(first.taskInstances[2])
+          first.currentDate = new Date(2026, 6, 16)
+          await first.reloadTasksAndRestore()
+          runtime.delayRead()
+          const pending = first.startInstance(first.taskInstances[0])
+          const { next } = await runtime.upgrade()
+          expect(next.taskInstances[0].state).toBe('running')
+          expect(next.taskInstances[3].state).toBe('running')
+          const b = next.taskInstances[action === 'start AI' ? 1 : 2]
+          if (action === 'stop human') await next.stopInstance(b)
+          else await next.startInstance(b)
+          runtime.resume()
+          await pending
+          await jest.advanceTimersByTimeAsync(11_000)
+          expect({
+            original: next.taskInstances[0].state, sibling: next.taskInstances[3].state,
+            saved: records().map((row) => row.instanceId).sort(),
+          }).toEqual({
+            original: control ? 'running' : 'idle', sibling: 'running',
+            saved: [sibling.instanceId, ...(control ? [a.basename] : []), ...(action === 'stop human' ? [] : [b.instanceId])].sort(),
+          })
+        } finally {
+          await runtime.cleanup()
+        }
+      })
+
+      test.each(['stop existing', 'stop new', 'keep new'])('preserves a human timer rename across rollback (%s)', async (action) => {
+        const runtime = setupViews(control, true)
+        const { first, ordinary, records, completions } = runtime
+        try {
+          if (action === 'stop existing') await first.startInstance(first.taskInstances[2])
+          first.currentDate = new Date(2026, 6, 16)
+          await first.reloadTasksAndRestore()
+          runtime.delayRead()
+          const pending = first.startInstance(first.taskInstances[0])
+          const { next } = await runtime.upgrade()
+          if (action !== 'stop existing') await next.startInstance(next.taskInstances[2])
+          const oldPath = ordinary.path
+          ordinary.path = 'TASKS/Renamed.md'
+          ordinary.basename = 'Renamed'
+          await (next as unknown as { handleFileRename(file: TFile, old: string): Promise<void> })
+            .handleFileRename(ordinary, oldPath)
+          expect(records().some((row) => row.taskPath === ordinary.path)).toBe(true)
+          const stop = action !== 'keep new'
+          if (stop) await next.stopInstance(next.taskInstances[2])
+          runtime.resume()
+          await pending
+          await jest.advanceTimersByTimeAsync(11_000)
+          await next.executionLogService.ensureReconciled()
+          expect(completions()).toEqual(stop ? [ordinary.path] : [])
+          expect(records().filter((row) => row.instanceId === 'human-1').map((row) => row.taskPath))
+            .toEqual(stop ? [] : [ordinary.path])
+        } finally {
+          await runtime.cleanup()
+        }
+      })
+
+      test.each([false, true])('handles the first queued save spanning reservation release (licensed %s)', async (licensed) => {
+        const runtime = setupViews(control, true)
+        const { first, before, after, records } = runtime
+        try {
+          first.currentDate = new Date(2026, 6, 16)
+          runtime.delayRead()
+          const pending = first.startInstance(first.taskInstances[0])
+          const next = licensed ? (await runtime.upgrade()).next : (await runtime.beforeLicense()).board
+          runtime.interleaveWrites()
+          runtime.resume()
+          await jest.advanceTimersByTimeAsync(4)
+          const start = next.startInstance(next.taskInstances[2])
+          await jest.advanceTimersByTimeAsync(3000)
+          await Promise.all([pending, start])
+          const saved = records().map((row) => row.instanceId).sort()
+          const loading = next.reloadTasksAndRestore()
+          await jest.advanceTimersByTimeAsync(3000)
+          await loading
+          expect({
+            saved, a: next.taskInstances[0].state, human: next.taskInstances[2].state,
+            launches: before.start.mock.calls.length + after.start.mock.calls.length,
+          }).toEqual({
+            saved: control ? ['Task', 'human-1'] : ['human-1'], a: control ? 'running' : 'idle',
+            human: 'running', launches: control ? 1 : 0,
+          })
+        } finally {
+          await runtime.cleanup()
+        }
+      })
+
       test.each(['stay', 'return'])('keeps just the target date after another view moves a running timer (%s)', async (move) => {
         const runtime = setupViews(control, true)
         const { first, records } = runtime
@@ -1743,9 +1879,13 @@ describe('interrupted AI run timer reconciliation', () => {
         }
       })
 
-      test.each(['close tab', 'restart terminals'])('keeps the offscreen completion when B stops via %s', async (action) => {
+      test.each([
+        ['close tab', null], ['restart terminals', null], ['close board', null],
+        ['close tab', 2], ['restart terminals', 2], ['close tab', 4], ['restart terminals', 4],
+      ] as const)('keeps the offscreen completion when B stops via %s (delay %s)', async (action, tick) => {
         const runtime = setupViews(control)
         const { first, after, b, records, completions } = runtime
+        let replacement: TaskChuteView | undefined
         try {
           first.currentDate = new Date(2026, 6, 16)
           runtime.delayRead()
@@ -1757,30 +1897,48 @@ describe('interrupted AI run timer reconciliation', () => {
           next.currentDate = new Date(2026, 6, 16)
           await next.reloadTasksAndRestore()
           await jest.advanceTimersByTimeAsync(1000)
-          if (action === 'close tab') {
-            const pane = next as unknown as { stopTaskForAiRunClose(record: AiRunRecord): Promise<void> }
-            await pane.stopTaskForAiRunClose(run)
-          } else {
-            await next.stopAiTaskTimersForTerminalRestart()
+          if (tick !== null) {
+            runtime.interleaveWrites()
+            runtime.resume()
+            await jest.advanceTimersByTimeAsync(tick)
           }
-          expect(after.stop).toHaveBeenCalledTimes(1)
+          const pane = next as unknown as { stopTaskForAiRunClose(record: AiRunRecord): Promise<void> }
+          const stopping = action === 'restart terminals'
+            ? next.stopAiTaskTimersForTerminalRestart()
+            : pane.stopTaskForAiRunClose(run)
+          if (action === 'close board') await next.onClose()
+          if (tick !== null) await jest.advanceTimersByTimeAsync(3000)
+          await stopping
           after.start.mock.calls[0][1].onExit({ status: 'stopped', exitCode: null, signal: 'SIGTERM' })
           current.releaseRun(run.id)
           await next.executionLogService.ensureReconciled()
-          expect(completions()).toEqual([b.path])
-          expect(records().some((row) => row.taskPath === b.path)).toBe(false)
+          const beforeReload = completions()
+          if (tick === null) {
+            expect(beforeReload).toEqual([b.path])
+            expect(records().some((row) => row.taskPath === b.path)).toBe(false)
+          }
 
           runtime.resume()
           await pending
           await jest.advanceTimersByTimeAsync(11_000)
           const saved = records().filter((row) => row.taskPath === b.path)
-          next.currentDate = new Date(2026, 6, 17)
-          await next.reloadTasksAndRestore()
-          await next.executionLogService.ensureReconciled()
-          expect({ saved, completed: completions(), deletes: jest.mocked(next.removeTaskLogForInstanceOnDate).mock.calls.length })
-            .toEqual({ saved: [], completed: [b.path], deletes: 0 })
+          if (action === 'close board') replacement = runtime.makeBoard(current)
+          const board = replacement ?? next
+          board.currentDate = new Date(2026, 6, 17)
+          const loading = board.reloadTasksAndRestore()
+          if (tick !== null) await jest.advanceTimersByTimeAsync(3000)
+          await loading
+          await board.executionLogService.ensureReconciled()
+          // Only the v2 control has also launched A before a delayed restart.
+          const expected = control && action === 'restart terminals' && tick !== null ? [b.path, runtime.a.path] : [b.path]
+          expect({
+            saved, beforeReload: beforeReload.sort(), completed: completions().sort(),
+            deletes: jest.mocked(board.removeTaskLogForInstanceOnDate).mock.calls.length,
+          }).toEqual({ saved: [], beforeReload: expected, completed: expected, deletes: 0 })
+          expect(after.stop).toHaveBeenCalledTimes(expected.length)
           expect(after.start).toHaveBeenCalledTimes(control ? 2 : 1)
         } finally {
+          await replacement?.onClose()
           await runtime.cleanup()
         }
       })
