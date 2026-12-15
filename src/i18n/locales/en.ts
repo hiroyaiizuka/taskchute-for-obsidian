@@ -909,6 +909,22 @@ export const en = {
     },
   },
   commandCenter: {
+    workspace: {
+      openNote: "Open the project note",
+      purpose: "Purpose",
+      successLine: "Success line",
+      goalAbove: "Goal above",
+      materials: "Materials",
+      ai: "AI",
+      aiGo: "Move forward with AI",
+      aiPro: "Moving a project forward with AI needs TaskChute Plus Pro.",
+      column: {
+        unscheduled: "Not scheduled",
+        today: "Today",
+        doing: "In progress",
+        done: "Done",
+      },
+    },
     aiUnavailable: "Turn on AI tasks to start an AI here.",
     startFailed: "Could not start the AI.",
     prompt: {

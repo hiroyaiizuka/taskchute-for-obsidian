@@ -904,6 +904,22 @@ export const ja = {
     },
   },
   commandCenter: {
+    workspace: {
+      openNote: "プロジェクトのノートを開く",
+      purpose: "目的",
+      successLine: "達成ライン",
+      goalAbove: "上のゴール",
+      materials: "資料",
+      ai: "AI",
+      aiGo: "AI で進める",
+      aiPro: "AI でプロジェクトを進めるには TaskChute Plus Pro が必要です",
+      column: {
+        unscheduled: "予定なし",
+        today: "今日",
+        doing: "進行中",
+        done: "完了",
+      },
+    },
     aiUnavailable: "ここで AI を始めるには、AI タスク（Pro）をオンにしてください",
     startFailed: "AI を始められませんでした",
     prompt: {
