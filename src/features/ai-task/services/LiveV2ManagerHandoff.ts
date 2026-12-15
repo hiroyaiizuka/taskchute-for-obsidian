@@ -17,7 +17,17 @@ const v2Methods = [
 
 // Review this transition again if the current contract or manager state changes.
 const targetVersion: number = 3
-const waiting = new WeakMap<AiTaskManager, ReturnType<typeof guardV2Manager>>()
+
+export type ManagerAdoption =
+  | { kind: 'reuse'; activate?: () => void }
+  | { kind: 'empty-v2' | 'legacy' }
+
+// The runtime slot outlives a bundle loaded before the license is confirmed.
+// Keep the guard with that slot, including the original stop handles and queue.
+interface HandoffSlot {
+  readonly manager: AiTaskManager
+  pendingV2ToV3?: ReturnType<typeof guardV2Manager>
+}
 
 function rejectOldStart(): never {
   throw new AiTaskManagerDisposedError()
@@ -27,13 +37,14 @@ function rejectOldAsyncStart(): Promise<never> {
   return Promise.reject(new AiTaskManagerDisposedError())
 }
 
-function guardV2Manager(manager: AiTaskManager) {
+function guardV2Manager(slot: HandoffSlot) {
+  const { manager } = slot
+  let proto = AiTaskManager.prototype
   // New calls use this bundle's methods against the same mutable state.
   // Old async continuations retain the original receiver. Neither bundle's
   // prototype is modified.
   const current = new Proxy(manager, {
     get(target, key, receiver): unknown {
-      const proto = AiTaskManager.prototype
       const source = Object.prototype.hasOwnProperty.call(proto, key) ? proto : target
       return Reflect.get(source, key, receiver)
     },
@@ -94,7 +105,20 @@ function guardV2Manager(manager: AiTaskManager) {
     }
   }
   Object.defineProperties(manager, methods)
-  return { current, activate: work.activate }
+  return Object.freeze({
+    slot, manager,
+    bind: (licensedPrototype: AiTaskManager) => {
+      // The acquiring bundle supplies both public and internal methods.
+      // Keep the receiver whose identity the pending continuations check.
+      proto = licensedPrototype
+      const entries: PropertyDescriptorMap = { runtimeApiVersion: { value: targetVersion } }
+      for (const key of entryPoints) {
+        entries[key] = { configurable: true, writable: true, value: proto[key].bind(current) }
+      }
+      Object.defineProperties(manager, entries)
+      return work.activate
+    },
+  })
 }
 
 /**
@@ -106,9 +130,10 @@ function guardV2Manager(manager: AiTaskManager) {
  * unpatchable instance follows normal retirement, never v2 adoption.
  */
 export function prepareLiveV2Manager(
-  manager: AiTaskManager,
+  slot: HandoffSlot,
   phase: 'startup' | 'acquire',
-): boolean {
+): ManagerAdoption {
+  const { manager } = slot
   try {
     const state = manager as unknown as Record<string, unknown>
     if (
@@ -121,36 +146,37 @@ export function prepareLiveV2Manager(
       !Object.getOwnPropertyDescriptor(manager, 'runtimeApiVersion')?.writable ||
       !v2Methods.every((key) => typeof state[key] === 'function' &&
         Object.getOwnPropertyDescriptor(manager, key)?.configurable !== false)
-    ) return false
+    ) return { kind: 'legacy' }
+    // Native size getters check the internal slots even for a popout's
+    // Map and Set. A lookalike throws and takes the legacy path below.
+    const runs = manager.getRuns()
+    if (
+      runs.length !== Reflect.get(Map.prototype, 'size', state.runs) ||
+      typeof Reflect.get(Set.prototype, 'size', state.pendingStarts) !== 'number'
+    ) return { kind: 'legacy' }
+
+    let handoff = slot.pendingV2ToV3
+    // A shipped v2 has this method on its prototype. An own method without
+    // the matching slot means someone already installed a different guard.
+    if (handoff === undefined) {
+      if (Object.prototype.hasOwnProperty.call(manager, 'dispatchHeadlessAttempt')) return { kind: 'legacy' }
+    } else if (
+      handoff.slot !== slot || handoff.manager !== manager ||
+      !Object.isFrozen(handoff) || typeof handoff.bind !== 'function'
+    ) return { kind: 'legacy' }
     // Even a completed run can still own a running TaskChute timer. Storage
     // can omit that record through quota failure or bounded history eviction.
-    if (manager.getRuns().length === 0) return false
+    if (runs.length === 0) return { kind: 'empty-v2' }
 
-    // Startup and acquisition must share the original snapshot and queue.
-    let handoff = waiting.get(manager)
     if (!handoff) {
-      handoff = guardV2Manager(manager)
-      waiting.set(manager, handoff)
+      handoff = guardV2Manager(slot)
+      slot.pendingV2ToV3 = handoff
     }
-    if (phase === 'acquire') {
-      const methods: PropertyDescriptorMap = { runtimeApiVersion: { value: targetVersion } }
-      for (const key of entryPoints) {
-        methods[key] = {
-          configurable: true, writable: true, value: AiTaskManager.prototype[key].bind(handoff.current),
-        }
-      }
-      Object.defineProperties(manager, methods)
-    }
-    return true
+    if (phase === 'startup') return { kind: 'reuse' }
+    const activate = handoff.bind(AiTaskManager.prototype)
+    delete slot.pendingV2ToV3
+    return { kind: 'reuse', activate }
   } catch {
-    return false
+    return { kind: 'legacy' }
   }
-}
-
-/** Only a successfully rebound lease can consume the pending launches. */
-export function activateLiveV2Manager(manager: AiTaskManager): void {
-  const handoff = waiting.get(manager)
-  if (!handoff) return
-  waiting.delete(manager)
-  handoff.activate()
 }
