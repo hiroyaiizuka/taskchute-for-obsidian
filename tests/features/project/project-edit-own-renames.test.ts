@@ -177,9 +177,10 @@ function world(notes: Record<string, string>, goals = false) {
       copy.stat.mtime = file.stat.mtime
     },
     /**
-     * What Obsidian does once a note was renamed: the links in `source` take
-     * the new name. A link in the body changes in place; one in a property
-     * goes through the YAML writer, which puts the whole block back.
+     * What Obsidian does once a note was renamed: each link to it in `source`
+     * is written again, with the new path and, when its text was the note's
+     * name, the new name. A link in the body changes in place; one in a
+     * property goes through the YAML writer, which puts the whole block back.
      */
     follow: (source: TFile, from: string, to: string) => {
       const start = getFrontMatterInfo(text(source)).contentStart
@@ -262,6 +263,14 @@ const LINKS: Record<string, (name: string, up: string) => { properties: string; 
   'a vault-path Markdown link': name => ({ properties: '', body: '[draft](Tasks/' + name + '.md#Intro)\n' }),
   'a relative Markdown link': (name, up) => ({ properties: '', body: '[draft](' + up + 'Tasks/' + name + '.md)\n' }),
   'a Markdown link in angle brackets': name => ({ properties: '', body: '[draft](<Tasks/' + name + '.md> "notes")\n' }),
+  'a Markdown link named after the note': name => ({
+    properties: '', body: '[' + name + '](' + name + '.md) and ![' + name + '](Tasks/' + name + '.md#Intro)\n',
+  }),
+  'a Markdown link named by its path': name => ({ properties: '', body: '[Tasks/' + name + '](Tasks/' + name + '.md)\n' }),
+  'a wikilink with its path and name': name => ({
+    properties: 'related: "[[Tasks/' + name + '|' + name + ']]"\n',
+    body: '[[Tasks/' + name + '|' + name + ']] and in a table [[Tasks/' + name + '\\|shown]]\n',
+  }),
   'several links': (name, up) => ({
     properties: 'related:\n  - "[[' + name + '|shown]]"\n  - "[[別件]]"\nsource: "[[' + name + ']]"\n',
     body: '[[' + name + ']] [a](' + name + '.md) [b](Tasks/' + name + '.md) [c](' + up + 'Tasks/' + name + '.md#Intro) [[別件]] [web](https://example.com/notes.md)\n',
@@ -289,10 +298,13 @@ describe('a link to a renamed task follows wherever it is written', () => {
     ['the project', 'a property'], ['the project', 'a list property'], ['the project', 'a wikilink'],
     ['the project', 'a shortest-path Markdown link'], ['the project', 'a vault-path Markdown link'],
     ['the project', 'a relative Markdown link'], ['the project', 'a Markdown link in angle brackets'],
-    ['the project', 'several links'],
+    ['the project', 'a Markdown link named after the note'], ['the project', 'a Markdown link named by its path'],
+    ['the project', 'a wikilink with its path and name'], ['the project', 'several links'],
     ['the instructions', 'a property'], ['the instructions', 'a shortest-path Markdown link'],
-    ['the instructions', 'a vault-path Markdown link'], ['the instructions', 'several links'],
-    ['the goal', 'a property'], ['the goal', 'a shortest-path Markdown link'], ['the goal', 'several links'],
+    ['the instructions', 'a vault-path Markdown link'], ['the instructions', 'a Markdown link named after the note'],
+    ['the instructions', 'several links'],
+    ['the goal', 'a property'], ['the goal', 'a shortest-path Markdown link'],
+    ['the goal', 'a Markdown link named after the note'], ['the goal', 'several links'],
   ]
   const both = (rows: string[][]) => rows.flatMap(row => [[...row, 'Brainstorm'], [...row, 'Save']])
 
@@ -315,7 +327,7 @@ describe('a link to a renamed task follows wherever it is written', () => {
 
   const kinds = [
     'only its parent link', TYPED, 'a property', 'a list property', 'a shortest-path Markdown link',
-    'a vault-path Markdown link', 'several links',
+    'a vault-path Markdown link', 'a Markdown link named after the note', 'a wikilink with its path and name', 'several links',
   ]
 
   // The dialog writes a subtask only when that one is renamed too.
@@ -349,6 +361,34 @@ describe('a link to a renamed task follows wherever it is written', () => {
     expect(task.path).toBe('Tasks/Script (2).md')
     expect(w.properties(task)).toMatchObject({ title: 'Script (2)' })
     expect(w.text(subject)).toContain('[draft](Script%20(2).md)')
+    expect(editor.isOpen()).toBe(false)
+    expect(w.dispatch).toHaveBeenCalledTimes(how === 'Save' ? 0 : 1)
+  })
+
+  // Each link as Obsidian 1.13 writes it again, with the vault set to the shortest path.
+  const rewrites: [what: string, before: string, after: string][] = [
+    ['links of every kind, in the vault\'s own format',
+      '[draft](../Tasks/Draft.md) and [[Tasks/Draft#Intro|shown]] and [Draft](<../Tasks/Draft.md>)\n',
+      '[draft](Script.md) and [[Script#Intro|shown]] and [Script](<Script.md>)\n'],
+    ['a wikilink without a folder, or in a table, which keeps the old name',
+      '[[Draft|Draft]] and [[Tasks/Draft\\|Draft]]\n', '[[Script|Draft]] and [[Script\\|Draft]]\n'],
+    ['a name with spaces around it', '[ Draft ](Draft.md)\n', '[Script](Script.md)\n'],
+    ['an empty alias', '[[Draft|]]\n', '[[Script]]\n'],
+    ['a name that an older Obsidian keeps', '[Draft](Draft.md) and [[Tasks/Draft|Draft]]\n', '[Draft](Script.md) and [[Script|Draft]]\n'],
+  ]
+
+  test.each(rewrites.flatMap(([what, was, now]) => [[what, 'Brainstorm', was, now], [what, 'Save', was, now]]))('%s (%s)', async (_what, how, was, now) => {
+    const w = world(projectNotes({ [PROJECT]: note('status: in-progress\n', was) }))
+    const editor = await openEditor(w)
+    const [project, task] = [w.file(PROJECT), w.file(TASK)]
+    editor.rename('Draft', 'Script')
+    after(w.app.fileManager.renameFile, file => {
+      if (file === task) w.write(project, note('status: in-progress\n', now))
+    })
+    if (how === 'Save') await editor.save()
+    else await editor.brainstorm()
+    expect(w.properties(task)).toMatchObject({ title: 'Script' })
+    expect(w.text(project)).toBe(note('status: in-progress\n', now))
     expect(editor.isOpen()).toBe(false)
     expect(w.dispatch).toHaveBeenCalledTimes(how === 'Save' ? 0 : 1)
   })
@@ -420,6 +460,32 @@ describe('a change that is not the link following the rename stops the save', ()
     expect(editor.isOpen()).toBe(true)
     expect(w.dispatch).not.toHaveBeenCalled()
     expect(w.text(subject)).toBe(seen)
+    expect(w.properties(task)).toMatchObject({ title: 'Draft' })
+  })
+})
+
+describe('a link rewritten as Obsidian would not', () => {
+  test.each([
+    ['its text renamed to something else', '[Draft](Draft.md)\n', '[Other](Script.md)\n'],
+    ['text that was not the name renamed', '[draft](Draft.md)\n', '[Script](Script.md)\n'],
+    ['its heading changed', '[[Draft#Intro|shown]]\n', '[[Script#Outro|shown]]\n'],
+    ['its tooltip changed', '[draft](Draft.md "old")\n', '[draft](Script.md "new")\n'],
+    ['a name added', '[[Draft]]\n', '[[Script|Draft]]\n'],
+    ['made another kind of link', '[[Draft]]\n', '[Draft](Script.md)\n'],
+  ])('%s', async (_change, before, rewritten) => {
+    const w = world(projectNotes({ [PROJECT]: note('status: in-progress\n', before) }))
+    const editor = await openEditor(w)
+    const [project, task] = [w.file(PROJECT), w.file(TASK)]
+    editor.rename('Draft', 'Script')
+    after(w.app.fileManager.renameFile, file => {
+      if (file === task) w.write(project, note('status: in-progress\n', rewritten))
+    })
+    await editor.brainstorm()
+    await editor.brainstorm()
+    await editor.save()
+    expect(editor.isOpen()).toBe(true)
+    expect(w.dispatch).not.toHaveBeenCalled()
+    expect(w.text(project)).toBe(note('status: in-progress\n', rewritten))
     expect(w.properties(task)).toMatchObject({ title: 'Draft' })
   })
 })
