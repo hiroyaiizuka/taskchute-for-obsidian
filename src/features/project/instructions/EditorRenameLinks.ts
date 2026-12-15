@@ -1,77 +1,81 @@
 import { getFrontMatterInfo, parseYaml, type App, type TFile } from 'obsidian'
 import { resolveTaskProjectFile } from './ProjectInstructionsProvider'
+import { follows, internalLinks, notation, pointsTo, type Link } from './linkRewrites'
 
-type TaskKey = 'project' | 'parent_task'
+/** A note the editor moved, and the path it moved to. */
 interface Move {
   target: TFile
   path: string
-  key?: TaskKey
 }
 
-// Keep the original byte range of the path only. Labels, fragments and
-// everything surrounding a rewritten link must still match after the move.
-function internalLinks(text: string) {
-  const pattern = /\[\[([^\]#|\r\n]+)(?:[|#][^\]\r\n]*)?\]\]|\[[^\]\r\n]*\]\((?:<([^>#\r\n]+)(?:#[^>\r\n]*)?>|([^\s()#<>]+)(?:#[^\s()]*)?)(?:[ \t]+"[^"\r\n]*")?\)/g
-  return Array.from(text.matchAll(pattern), match => {
-    const [value, wiki, angled, plain] = match
-    const offset = wiki ? 2 : value.indexOf('](') + (angled ? 3 : 2)
-    return { value, destination: wiki ?? angled ?? plain, start: match.index + offset, markdown: !wiki }
-  })
+type Fields = Record<string, unknown>
+
+const isRecord = (value: unknown): value is Fields => Object.prototype.toString.call(value) === '[object Object]'
+
+// Obsidian rewrites a link in the body in place, but one in a property by
+// writing the whole block again, as the editor's own property writes do.
+// So the body is compared byte for byte and the properties as data.
+function split(text: string) {
+  const info = getFrontMatterInfo(text)
+  return { head: text.slice(0, info.contentStart), yaml: info.exists ? info.frontmatter : '', body: text.slice(info.contentStart) }
 }
 
-type Link = ReturnType<typeof internalLinks>[number]
-
-function pointsTo(app: App, file: TFile, link: Link, target: TFile): boolean {
-  if (!link.markdown) return app.metadataCache.getFirstLinkpathDest(link.destination, file.path) === target
-  let path: string
+function readFields(yaml: string): Fields | null {
   try {
-    path = decodeURIComponent(link.destination)
+    const fields: unknown = yaml.trim() ? parseYaml(yaml) : {}
+    return fields == null ? {} : isRecord(fields) ? fields : null
   } catch {
-    return false
+    return null
   }
-  if (path.startsWith('//') || /[:\\?#\r\n]/.test(path)) return false
-  const parts = path.startsWith('/') ? [] : file.path.split('/').slice(0, -1)
-  for (const part of path.split('/')) {
-    if (part === '..') {
-      if (!parts.pop()) return false
-    } else if (part && part !== '.') parts.push(part)
-  }
-  const resolved = parts.join('/')
-  return app.vault.getAbstractFileByPath(resolved) === target
 }
 
-/** Preserve draft edits. Update only the same, still-unedited links from the saved body. */
-export function followDraftLinks(draft: string, before: string, after: string): string {
-  if (before && draft.startsWith(before)) return after + draft.slice(before.length)
-  const original = internalLinks(before)
-  const updated = internalLinks(after)
-  const links = internalLinks(draft)
-  if (original.length !== updated.length || links.length !== original.length) return draft
-  let result = draft
-  for (let index = links.length - 1; index >= 0; index--) {
-    const link = links[index]
-    if (link.value !== original[index].value || link.destination === updated[index].destination) continue
-    result = result.slice(0, link.start) + updated[index].destination + result.slice(link.start + link.destination.length)
-  }
-  return result
+function strings(value: unknown): string[] {
+  if (typeof value === 'string') return [value]
+  if (Array.isArray(value)) return (value as unknown[]).flatMap(strings)
+  return isRecord(value) ? Object.values(value).flatMap(strings) : []
 }
 
-/** A matching string in the body must not stand in for a task's actual link field. */
-function matchesField(app: App, file: TFile, text: string, link: Link, key: TaskKey, target: TFile): boolean {
-  const { frontmatter } = getFrontMatterInfo(text)
-  const line = frontmatter.split('\n').find(row => row.startsWith(key + ':'))
-  if (!line || text.indexOf(frontmatter) + frontmatter.indexOf(line) + line.indexOf('[[') + 2 !== link.start) return false
-  const fields = parseYaml(frontmatter) as Record<string, unknown>
-  return fields[key] === link.value && (key !== 'project' || resolveTaskProjectFile(app, file.path, fields) === target)
+function noteLinks(text: string): Link[] {
+  const { yaml, body } = split(text)
+  return [...strings(readFields(yaml)).flatMap(internalLinks), ...internalLinks(body)]
+}
+
+const together = (results: (Move[] | null)[]) => results.includes(null) ? null : (results as Move[][]).flat()
+
+const sameScalar = (was: unknown, now: unknown) =>
+  Object.is(was, now) || (was instanceof Date && now instanceof Date && was.getTime() === now.getTime())
+
+/** The moves that turn the property `was` into `now`, or null when it changed in any other way. */
+function followedValue(was: unknown, now: unknown, follow: (was: string, now: string) => Move[] | null): Move[] | null {
+  if (typeof was === 'string' && typeof now === 'string') return follow(was, now)
+  if (Array.isArray(was) && Array.isArray(now)) {
+    const items = now as unknown[]
+    return was.length === items.length ? together((was as unknown[]).map((item, index) => followedValue(item, items[index], follow))) : null
+  }
+  if (isRecord(was) && isRecord(now)) {
+    return together([...new Set([...Object.keys(was), ...Object.keys(now)])].map(key => followedValue(was[key], now[key], follow)))
+  }
+  return sameScalar(was, now) ? [] : null
+}
+
+interface Accepted {
+  text: string
+  /** How each link to a moved note is written, until Obsidian has rewritten it. */
+  moves: Map<string, Move>
+  /** The properties the editor has written itself since `text`. */
+  written: Map<string, string>
 }
 
 /**
- * The editor moves several targets in sequence, but Obsidian may update their
- * links in one write. Record the original destinations before each move, and
- * accept a revision only if undoing these exact rewrites restores every byte.
+ * The editor moves notes, and Obsidian then rewrites the links to them: in a
+ * property or in the body, in any link format, before or after the editor's
+ * own writes to the same note. For each open note this keeps the text the
+ * editor last accepted, and accepts a later one only if every difference is a
+ * link that pointed to a moved note and points to it still, or a property the
+ * editor wrote itself.
  */
 export class EditorRenameLinks {
-  private readonly pending = new Map<TFile, { text: string; moves: Map<number, Move> }>()
+  private readonly pending = new Map<TFile, Accepted>()
 
   constructor(private readonly app: App) {}
 
@@ -79,63 +83,94 @@ export class EditorRenameLinks {
     this.pending.delete(file)
   }
 
-  async remember(file: TFile, target: TFile, path: string, key?: TaskKey): Promise<void> {
+  /** Before `target` moves to `path`: `file` is as the editor accepts it, and may link to it. */
+  async remember(file: TFile, target: TFile, path: string): Promise<void> {
     const version = file.stat?.mtime
     try {
       const text = await this.app.vault.read(file)
       if (file.stat?.mtime !== version) return
-      const previous = this.pending.get(file)
-      const earlier = previous && internalLinks(previous.text)
-      const { contentStart } = getFrontMatterInfo(text)
-      const moves = new Map<number, Move>()
-      for (const [index, link] of internalLinks(text).entries()) {
-        // Refresh the baseline after our own title write without forgetting
-        // the parent link that is still waiting for Obsidian to update it.
-        const prior = previous?.moves.get(index)
-        if (prior && earlier?.[index]?.value === link.value) moves.set(index, prior)
-        if (!pointsTo(this.app, file, link, target)) continue
-        if (link.start < contentStart) {
-          if (key && matchesField(this.app, file, text, link, key, target)) moves.set(index, { target, path, key })
-        } else {
-          moves.set(index, { target, path })
-        }
+      const moves = new Map(this.pending.get(file)?.moves)
+      for (const link of noteLinks(text)) {
+        if (pointsTo(this.app, file, link, target)) moves.set(notation(link), { target, path })
       }
-      if (moves.size) this.pending.set(file, { text, moves })
+      this.accept(file, text, moves)
     } catch {
       // No evidence for this move: a later revision will require a fresh edit.
     }
   }
 
+  /** The editor has just set these properties of `file` itself. */
+  wrote(file: TFile, fields: Record<string, string>): void {
+    const accepted = this.pending.get(file)
+    if (accepted) for (const [key, value] of Object.entries(fields)) accepted.written.set(key, value)
+  }
+
   async verify(file: TFile) {
-    const previous = this.pending.get(file)
-    if (!previous) return null
+    const accepted = this.pending.get(file)
+    if (!accepted) return null
     const version = file.stat?.mtime
     try {
       const text = await this.app.vault.read(file)
-      if (file.stat?.mtime !== version || text === previous.text) return null
-      const before = internalLinks(previous.text)
-      const after = internalLinks(text)
-      if (before.length !== after.length) return null
-      const remaining = new Map(previous.moves)
-      let restored = text
+      if (file.stat?.mtime !== version || text === accepted.text) return null
+      const before = split(accepted.text)
+      const after = split(text)
+      const follow = (was: string, now: string) => this.followed(file, was, now, accepted.moves)
+      if (!follow(before.body, after.body)) return null
       let project: { value: string; projectPath: string } | undefined
-      for (let index = after.length - 1; index >= 0; index--) {
-        const link = after[index]
-        if (link.destination === before[index].destination) continue
-        const move = previous.moves.get(index)
-        if (!move || move.target.path !== move.path || this.app.vault.getAbstractFileByPath(move.path) !== move.target
-          || !pointsTo(this.app, file, link, move.target)
-          || (move.key && !matchesField(this.app, file, text, link, move.key, move.target))) return null
-        if (move.key === 'project') project = { value: link.value, projectPath: move.path }
-        restored = restored.slice(0, link.start) + before[index].destination + restored.slice(link.start + link.destination.length)
-        remaining.delete(index)
+      if (before.head !== after.head || accepted.written.size) {
+        const was = readFields(before.yaml)
+        const now = readFields(after.yaml)
+        if (!was || !now) return null
+        // Someone else writing the same properties another way is not the editor's change.
+        let ours = accepted.written.size > 0
+        for (const key of new Set([...Object.keys(was), ...Object.keys(now), ...accepted.written.keys()])) {
+          if (accepted.written.has(key)) {
+            if (now[key] !== accepted.written.get(key)) return null
+            continue
+          }
+          const used = followedValue(was[key], now[key], follow)
+          if (!used) return null
+          if (!used.length) continue
+          ours = true
+          const value = now[key]
+          if (key === 'project' && typeof value === 'string' && resolveTaskProjectFile(this.app, file.path, now) === used[0].target) {
+            project = { value, projectPath: used[0].path }
+          }
+        }
+        if (!ours) return null
       }
-      if (restored !== previous.text) return null
-      if (remaining.size) this.pending.set(file, { text, moves: remaining })
-      else this.forget(file)
-      return { before: previous.text, after: text, project }
+      this.accept(file, text, accepted.moves)
+      return { before: accepted.text, after: text, project }
     } catch {
       return null
     }
+  }
+
+  /** `text` is the note as the editor accepts it. A move whose link is no longer written there is done. */
+  private accept(file: TFile, text: string, moves: Map<string, Move>): void {
+    const written = new Set(noteLinks(text).map(notation))
+    const waiting = new Map([...moves].filter(([key]) => written.has(key)))
+    if (waiting.size) this.pending.set(file, { text, moves: waiting, written: new Map() })
+    else this.pending.delete(file)
+  }
+
+  /** The moves that turn the links of `before` into those of `after`, or null when anything else differs. */
+  private followed(file: TFile, before: string, after: string, moves: Map<string, Move>): Move[] | null {
+    if (before === after) return []
+    const was = internalLinks(before)
+    const now = internalLinks(after)
+    if (was.length !== now.length) return null
+    const used: Move[] = []
+    let restored = after
+    for (let index = now.length - 1; index >= 0; index--) {
+      const [old, link] = [was[index], now[index]]
+      if (link.value === old.value) continue
+      const move = moves.get(notation(old))
+      if (!move || move.target.path !== move.path || this.app.vault.getAbstractFileByPath(move.path) !== move.target
+        || !follows(old, link) || !pointsTo(this.app, file, link, move.target)) return null
+      used.push(move)
+      restored = restored.slice(0, link.start) + old.value + restored.slice(link.start + link.value.length)
+    }
+    return restored === before ? used : null
   }
 }

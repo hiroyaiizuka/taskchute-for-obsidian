@@ -391,7 +391,10 @@ export class GoalTreeView extends ItemView {
     }
     const manager = this.plugin.aiTaskManager
     if (!canUsePickedLaunch(manager)) return
-    const available = () => choice.referencesCurrent?.() !== false && manager === this.plugin.aiTaskManager && isAiTaskFeatureAvailable(this.plugin)
+    // The note as it was picked, then as each write here leaves it. Any other revision ends this start.
+    let readyVersion = version
+    const available = () => file.stat?.mtime === readyVersion && choice.referencesCurrent?.() !== false
+      && manager === this.plugin.aiTaskManager && isAiTaskFeatureAvailable(this.plugin)
       && getEnabledAiHosts(this.plugin.settings).includes(choice.host) && checkPickedEffort(choice, manager)
     if (file.path !== task.path || this.app.vault.getAbstractFileByPath(task.path) !== file) return
     if (file.stat?.mtime !== version || choice.referencesCurrent?.() === false) {
@@ -401,19 +404,20 @@ export class GoalTreeView extends ItemView {
     if (task.taskId && extractTaskIdFromFrontmatter(this.app.metadataCache.getFileCache(file)?.frontmatter) !== task.taskId) return
     let target: TaskAiStartTarget | null
     try {
-      target = await prepareTaskForAiStart(this.plugin, file, task.name, undefined, available)
+      target = await prepareTaskForAiStart(this.plugin, file, task.name, undefined, available, () => {
+        readyVersion = file.stat?.mtime
+      })
     } catch (error) {
       console.error('[GoalTree] Could not make the task an AI task', error)
       failed()
       return
     }
     if (!target) {
-      if (choice.referencesCurrent?.() === false) notifyPickChanged()
+      if (file.stat?.mtime !== readyVersion || choice.referencesCurrent?.() === false) notifyPickChanged()
       else failed()
       return
     }
     // The list still holds the note as it was; a stale row would be started as a second copy.
-    const readyVersion = target.changed ? file.stat?.mtime : version
     if (target.changed) await view.reloadTasksAndRestore?.({ runBoundaryCheck: true })
     if (file.stat?.mtime !== readyVersion || choice.referencesCurrent?.() === false) {
       notifyPickChanged()

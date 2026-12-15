@@ -2,12 +2,13 @@ import { Notice, TFile, normalizePath, type App, type Scope } from 'obsidian'
 import { t } from '@/i18n'
 import type { TaskChutePluginLike } from '@/types'
 import { resolveTaskProjectFile } from './ProjectInstructionsProvider'
-import { readProjectInstructionsLink, stripFrontmatter } from './ProjectInstructionsConfig'
+import { PROJECT_INSTRUCTIONS_LINK_KEY, readProjectInstructionsLink, stripFrontmatter } from './ProjectInstructionsConfig'
 import { ProjectInstructionsStore, aiRoomsRoot } from './ProjectInstructionsStore'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { ProjectEditModal, type ProjectEditValue } from './ui/ProjectEditModal'
 import type { LinkCandidate } from '@/ui/task/AiTaskLinkRows'
-import { EditorRenameLinks, followDraftLinks } from './EditorRenameLinks'
+import { EditorRenameLinks } from './EditorRenameLinks'
+import { followDraftLinks } from './linkRewrites'
 import { projectGoalFieldOptions, saveProjectGoal } from './projectGoalField'
 import { ProjectRenameError, moveProjectNote, planProjectRename } from './renameProject'
 import { applyProjectLink } from '../projectLink'
@@ -157,7 +158,6 @@ export async function openProjectInstructionsEditor(
   const shownTasks = new Map<string, ReturnType<typeof snapshot>>()
   const addedLinks = new Map<string, { value: string; projectPath: string; previous: PreviousProject }>()
   const renamedLinks = new EditorRenameLinks(app)
-  const parents = new Map<string, string>()
   const remember = (path: string) => {
     const file = app.vault.getAbstractFileByPath(path)
     if (file instanceof TFile) shownTasks.set(path, snapshot(file))
@@ -165,7 +165,6 @@ export async function openProjectInstructionsEditor(
   const rememberRows = (rows: readonly TreeTaskNode[]) => {
     for (const row of rows) {
       remember(row.path)
-      for (const child of row.subtasks) parents.set(child.path, row.path)
       rememberRows(row.subtasks)
     }
   }
@@ -285,7 +284,8 @@ export async function openProjectInstructionsEditor(
       const after = snapshot(previous.file)
       if (!after.current()) continue
       const change = await renamedLinks.verify(after.file)
-      if (!change || !after.current() || !current()) continue
+      // Each caller checks the project again: a link that followed there meanwhile must not undo this one.
+      if (!change || !after.current()) continue
       shownTasks.set(shown, after)
       const added = addedLinks.get(shown)
       if (change.project && added) addedLinks.set(shown, { ...added, ...change.project })
@@ -351,6 +351,7 @@ export async function openProjectInstructionsEditor(
     checkCurrent()
     if (pending.updateTitle) {
       await pending.updateTitle(checkCurrent)
+      renamedLinks.wrote(projectFile, { title: projectFile.basename })
       pending.updateTitle = undefined
       projectWritten()
       checkCurrent()
@@ -370,6 +371,7 @@ export async function openProjectInstructionsEditor(
       linked(path) {
         projectWritten()
         diskLink = path.replace(/\.md$/, '')
+        renamedLinks.wrote(projectFile, { [PROJECT_INSTRUCTIONS_LINK_KEY]: '[[' + diskLink + ']]' })
       },
     })
     checkCurrent()
@@ -445,20 +447,17 @@ export async function openProjectInstructionsEditor(
       const original = savedNames.get(shown)?.original ?? (typeof title === 'string' && title.trim() ? title.trim() : file.basename)
       return { shown, file, path: file.path, original, requested: name }
     })
-    // Obsidian can update either side of a pair of mutually linked tasks.
-    // Only a real child or project member may also follow a frontmatter field.
+    // Obsidian can rewrite a link to the moved note in any of these, the moved note included.
     const rememberMove = async (file: TFile, destination: string) => {
       if (!current()) throw new StaleProjectTaskError('Project changed')
-      if (file !== projectFile) await renamedLinks.remember(projectFile, file, destination)
+      await renamedLinks.remember(projectFile, file, destination)
       if (loadedNote?.current()) await renamedLinks.remember(loadedNote.file, file, destination)
       const goal = selectedPath && shownGoals.get(selectedPath)
       if (goal && goal.current()) await renamedLinks.remember(goal.file, file, destination)
-      const parent = planned.find(plan => plan.file === file)
       for (const shown of [...members, ...addedLinks.keys()]) {
         const task = shownTasks.get(shown)
-        if (!task?.current() || task.file === file || removedTaskPaths.includes(shown)) continue
-        const key = file === projectFile ? 'project' : parent && parents.get(shown) === parent.shown ? 'parent_task' : undefined
-        await renamedLinks.remember(task.file, file, destination, key)
+        if (!task?.current() || removedTaskPaths.includes(shown)) continue
+        await renamedLinks.remember(task.file, file, destination)
       }
     }
     let note: TFile | null
@@ -529,7 +528,7 @@ export async function openProjectInstructionsEditor(
       }
       await saveTaskChanges(app, taskRenames, remove, {
         project: projectFile, addedPaths: add, onLinked,
-      }, progress, checkTask, beforeRename, acceptEditorUpdates)
+      }, progress, checkTask, beforeRename, acceptEditorUpdates, file => renamedLinks.wrote(file, { title: file.basename }))
     } catch (error) {
       if (error instanceof StaleProjectTaskError) {
         if (!current()) await acceptEditorUpdates()
@@ -819,6 +818,7 @@ export async function saveTaskChanges(
   checkTask?: (file: TFile, writtenPath?: string) => void,
   beforeRename?: (file: TFile, target: string | null) => Promise<void>,
   afterMove?: () => Promise<void>,
+  afterTitle?: (file: TFile) => void,
 ): Promise<void> {
   // Added first, before a rename here moves a note the link is written to.
   for (const path of added?.addedPaths ?? []) {
@@ -869,11 +869,13 @@ export async function saveTaskChanges(
     }
     if (updateTitle) {
       await updateTitle(() => checkTask?.(file))
+      afterTitle?.(file)
     } else if (!target || pendingTitle) {
       await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
         checkTask?.(file)
         fm.title = file.basename
       })
+      afterTitle?.(file)
     }
     checkTask?.(file, target ?? shownPath)
     progress?.renamed.add(shownPath)

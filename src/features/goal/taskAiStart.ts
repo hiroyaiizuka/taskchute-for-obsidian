@@ -17,7 +17,8 @@ export interface TaskAiStartTarget {
  * has none and, when it is a human task, makes it an AI task on the default
  * AI, in the default execution mode (defaultAiLaunch), with the Prompt section it already holds (its name when it holds none).
  * Resolves once the metadata cache has the change, so the start that follows
- * reads the note as an AI task.
+ * reads the note as an AI task. `written` is told of each write here before
+ * Obsidian indexes it, so `available` can hold the note to that revision.
  */
 export async function prepareTaskForAiStart(
   plugin: TaskChutePluginLike,
@@ -25,6 +26,7 @@ export async function prepareTaskForAiStart(
   taskName: string,
   editService: Pick<AiTaskEditService, 'loadForTypeChange' | 'save'> = new AiTaskEditService(plugin.app),
   available: () => boolean = () => true,
+  written?: () => void,
 ): Promise<TaskAiStartTarget | null> {
   const { app } = plugin
   const path = file.path
@@ -43,6 +45,7 @@ export async function prepareTaskForAiStart(
       fm[TASK_ID_FRONTMATTER_KEY] = id
     })
     if (!indexing) return null
+    written?.()
     await indexing
     taskId = id
     changed = true
@@ -67,6 +70,7 @@ export async function prepareTaskForAiStart(
     return true
   })
   if (!indexed) return null
+  written?.()
   await indexed
   return currentTask() ? { taskId, changed: true } : null
 }
