@@ -1,4 +1,12 @@
+import type { TerminalRunRequest } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import { TaskChuteView } from '@/features/core/views/TaskChuteView'
+import type { TaskInstance } from '@/types'
+import { TaskActionAiTaskStarter } from '@/features/task-actions/TaskActionAiTaskStarter'
+import { RecipeService } from '@/features/recipe/services/RecipeService'
+import { RecipeContextProvider } from '@/features/recipe/services/RecipeContextProvider'
+import { RecipeDocumentCodec } from '@/features/recipe/services/RecipeDocumentCodec'
+import { buildTerminalArgs } from '@/features/ai-task/services/TerminalArguments'
 import { GoalTreeView } from '@/features/goal/ui/GoalTreeView'
 import ProjectBoardView from '@/ui/project/ProjectBoardView'
 import * as sessions from '@/features/goal/goalSession'
@@ -613,6 +621,101 @@ test.each([
     jest.useRealTimers()
   }
 })
+
+test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'disabled', 'outside', 'valid', 'custom'])(
+  'a selected task sends only its original enabled recipe (%s)', async stage => {
+    jest.useFakeTimers()
+    const { app, host, file, note, tasks, links, mount, changed } = projectFixture()
+    const task = Object.assign(note('Task'), { path: 'Tasks/Task.md', stat: { mtime: 1 } })
+    tasks.children.push(task)
+    const folder = stage === 'custom' ? 'Notes/Recipes' : 'TaskChute/Recipes'
+    const path = (stage === 'outside' ? folder + '-Archive' : folder) + '/Plan.md'
+    const original = Object.assign(note('Plan'), { path, stat: { mtime: 1 } })
+    let recipe: TFile | null = stage === 'appeared' ? null : original
+    const fm = { taskId: 'tc-task', ai_task: true, ai_task_host: 'claude', goal: '[[Draft]]',
+      recipe: '[[' + path.replace(/\.md$/, '') + '|Plan]]' }
+    links.set(task, fm)
+    const replace = () => {
+      original.path = folder + '/Backup.md'
+      recipe = Object.assign(note('Plan'), { path, stat: { mtime: 1 } })
+    }
+    const lookup = app.vault.getAbstractFileByPath
+    const read = jest.fn(async (source: TFile) => new RecipeDocumentCodec().stringify(undefined, {
+      title: 'Plan', goal: source === original && source.stat.mtime === 1 ? 'Original recipe' : 'Other recipe',
+      steps: [{ id: 'step-one', text: 'Read' }], qualityChecks: [], constraints: [],
+    }))
+    Object.assign(app.vault, {
+      getAbstractFileByPath: (key: string) => key === path ? recipe : lookup(key),
+      read, cachedRead: async () => '## Prompt\n\nRead task\n', adapter: { getBasePath: () => '/fake' },
+    })
+    const enabled = stage !== 'disabled'
+    Object.assign(host.settings, { aiTaskRunMode: 'terminal', aiTaskDefaultHost: 'claude', recipeFeatureEnabled: enabled })
+    if (stage === 'custom') Object.assign(host.pathManager, { getRecipeFolderPath: () => folder })
+    const service = new RecipeService(host as never)
+    const recipeContextProvider = new RecipeContextProvider({
+      isFeatureEnabled: () => enabled, getRecipeFolderPath: () => service.getRecipeFolderPath(),
+      loadRecipe: key => service.loadRecipe(key), sha256: async () => 'fake',
+    })
+    const dispatch = jest.fn((_input: TerminalRunRequest) => ({
+      pid: 1, sessionId: 'fake', write: jest.fn(), stop: jest.fn(), forceKill: jest.fn(),
+    }))
+    const manager = new AiTaskManager({
+      app, modelCatalog: catalog, dispatchers: {} as never, recipeContextProvider,
+      binaryLocator: { resolve: async () => { if (stage === 'lookup') replace(); return '/fake/program' } },
+      terminal: { isSupported: () => true, makeTempFilePath: () => '/fake/log', dispatcher: { start: dispatch }, readAndDeleteFile: async () => '' },
+      logWriter: { writeRunLog: async () => '', pruneOldLogs: async () => undefined },
+    })
+    Object.assign(host, { aiTaskManager: manager })
+    const rows = [{ instanceId: 'one', state: 'idle', slotKey: 'none',
+      task: { file: task, name: 'Task', frontmatter: fm, path: task.path, taskId: fm.taskId } }] as unknown as TaskInstance[]
+    const view = Object.create(TaskChuteView.prototype) as {
+      startLinkedAiTask: (row: TaskInstance, choice: unknown) => Promise<TaskInstance | null>
+    }
+    const starter = new TaskActionAiTaskStarter({
+      getVisibleInstances: () => rows, getCandidateInstances: () => [], isAiRunActive: key => manager.hasTaskRunLifecycle(key),
+      startAiTask: (row, choice) => view.startLinkedAiTask(row, choice), findTaskFileByTaskId: jest.fn(),
+      loadCandidate: jest.fn(), hasExecutionHistory: jest.fn(), moveCandidateToDay: jest.fn(), dropCandidate: jest.fn(),
+    })
+    const timer = jest.fn(async (row: TaskInstance) => { row.state = 'running'; return true })
+    Object.assign(view, {
+      app, plugin: host, aiTaskStarter: starter, taskInstances: rows, linkedAiTaskCandidates: [], aiStartGenerations: new WeakMap(),
+      taskExecutionService: { startInstance: timer }, renderTaskList: jest.fn(), notifyAiRunArgs: jest.fn(), notifyAiRunError: jest.fn(),
+    })
+    Object.assign(app.workspace, { getLeavesOfType: () => [{ view }] })
+    try {
+      const tree = new GoalTreeView({ app } as never, host as never)
+      Object.assign(tree, { loadTaskStates: jest.fn(), expanded: new Set([file.path]) })
+      await mount(tree)
+      button('.goal-tree__row--task .goal-tree__ai').click()
+      await tick()
+      if (stage === 'brainstorm') button('[data-mode="brainstorm"]').click()
+      if (stage === 'edit') original.stat.mtime++
+      if (stage === 'deleted') recipe = null
+      if (['replace', 'brainstorm', 'appeared', 'disabled'].includes(stage)) replace()
+      changed(recipe ?? original)
+      jest.advanceTimersByTime(550)
+      await tick()
+      button('[data-ai-start="antigravity"]').click()
+      for (let i = 0; i < 80; i++) await tick()
+      const runs = ['valid', 'disabled', 'custom'].includes(stage) ? 1 : 0
+      expect(dispatch).toHaveBeenCalledTimes(runs)
+      expect(timer).toHaveBeenCalledTimes(runs)
+      expect(manager.getRuns()).toHaveLength(runs)
+      if (runs) {
+        const [request] = dispatch.mock.calls[0]
+        expect(request.host).toBe('antigravity')
+        const args = buildTerminalArgs(request.extraArgs, request.prompt, request.host).join(' ')
+        expect(args).not.toContain('Other recipe')
+        expect(args.includes('Original recipe')).toBe(enabled)
+      }
+      if (!runs) expect(manager.hasTaskRunLifecycle(task.path)).toBe(false)
+      if (!enabled || stage === 'outside' || (!runs && stage !== 'lookup')) expect(read).not.toHaveBeenCalled()
+    } finally {
+      manager.dispose()
+      jest.useRealTimers()
+    }
+  },
+)
 
 test.each(['before', 'redraw', 'open', 'delivery', 'index'])('a revised board project needs a fresh pick (%s)', async phase => {
   const { project, nextGoal, view, start, publish, disk, write } = await mountedBoard()

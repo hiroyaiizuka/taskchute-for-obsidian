@@ -884,7 +884,112 @@ describe('openProjectInstructionsEditor', () => {
     expect(draft.value).toBe('Keep me')
   })
 
-  test.each(['project', 'instructions', 'ordinary project', 'ordinary instructions', 'late', 'room', 'retry', 'ordinary delayed', 'delayed correction', 'body', 'wrong link', 'replacement'])(
+  test.each(['parent body', 'both', 'ordinary', 'correction', 'external', 'wrong parent', 'replacement'])(
+    'task moves follow mutual body links separately from the parent field (%s)', async stage => {
+      const { v, modal, pick, draft } = await openForBrainstorm('台本', v => {
+        v.fm('Tasks/第1回.md')!.title = '第1回'
+        v.fm('Projects/講座.md')!.title = '講座'
+      })
+      const bodies = mockTaskContent(v)
+      const parent = v.files.get('Tasks/台本.md')!
+      const child = v.files.get('Tasks/第1回.md')!
+      const fields = modal.contentEl.querySelectorAll<HTMLInputElement>('.project-edit-tasks__name')
+      fields[0].value = 'Parent'
+      fields[1].value = 'Child'
+      const refer = (file: TFile) => 'Refer [[' + file.basename + '|first]] and [again](./' + file.basename + '.md)'
+      bodies.set(parent, refer(child))
+      if (stage !== 'parent body') bodies.set(child, refer(parent))
+      const move = v.app.fileManager.renameFile
+      const real = move.getMockImplementation()!
+      move.mockImplementation(async (file, path) => {
+        await real(file, path)
+        if (file === parent) {
+          v.fm(child.path)!.parent_task = stage === 'wrong parent' ? '[[別件]]' : '[[Parent]]'
+          if (stage !== 'parent body') bodies.set(child, refer(parent))
+          child.stat.mtime++
+        } else if (file === child) {
+          bodies.set(parent, refer(child) + (stage === 'external' ? ' changed' : ''))
+          parent.stat.mtime++
+          if (stage === 'replacement') v.files.set(parent.path, makeFile(parent.path))
+        }
+      })
+      if (stage === 'correction') {
+        modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!.value = 'New'
+        const write = v.app.fileManager.processFrontMatter
+        const realWrite = write.getMockImplementation()!
+        write.mockImplementationOnce(realWrite).mockImplementationOnce(realWrite).mockRejectedValueOnce(new Error('locked'))
+        await pick()
+        expect(startProjectSession).not.toHaveBeenCalled()
+        expect(child.basename).toBe('Child')
+        fields[1].value = 'Correction'
+      }
+      if (stage === 'ordinary') await saveNormally(modal)
+      else await pick()
+      const stale = ['external', 'wrong parent', 'replacement'].includes(stage)
+      if (stale) await saveNormally(modal)
+      expect(draft.isConnected).toBe(stale)
+      expect(startProjectSession).toHaveBeenCalledTimes(stale || stage === 'ordinary' ? 0 : 1)
+      if (stage === 'wrong parent') expect(child.basename).toBe('第1回')
+      if (stale) return
+      expect(v.fm(parent.path)!.title).toBe('Parent')
+      expect(v.fm(child.path)).toMatchObject({ title: fields[1].value, parent_task: '[[Parent]]' })
+      expect(bodies.get(parent)).toBe(refer(child))
+    },
+  )
+
+  test.each(['project', 'task', 'ordinary', 'correction', 'external', 'replacement', 'wrong link'])(
+    'the selected goal can follow editor moves without accepting other purpose changes (%s)', async stage => {
+      const goal = Object.assign(makeFile('Goals/Alpha.md'), { stat: { mtime: 1 } })
+      const { v, modal, pick, draft } = await openForBrainstorm('台本', v => {
+        const folder = Object.assign(new TFolder(), { path: 'Goals', children: [goal] })
+        const lookup = v.app.vault.getAbstractFileByPath
+        Object.assign(v.app.vault, { getAbstractFileByPath: (path: string) => path === folder.path ? folder : lookup(path) })
+        v.files.set(goal.path, goal)
+        Object.assign(v.fm('Projects/講座.md')!, { goal: '[[Alpha]]', title: '講座' })
+      }, true)
+      const bodies = mockTaskContent(v)
+      const read = v.app.vault.read
+      Object.assign(v.app.vault, { read: (file: TFile) => file === goal ? bodies.get(goal) : read(file) })
+      const target = v.files.get(stage === 'task' ? 'Tasks/台本.md' : 'Projects/講座.md')!
+      const purpose = () => 'Purpose [[' + target.basename + ']] and [note](../' + target.path + '#Section)'
+      bodies.set(goal, purpose())
+      const field = modal.contentEl.querySelector<HTMLInputElement>(stage === 'task' ? '.project-edit-tasks__name' : '.project-edit-title')!
+      field.value = 'Edited'
+      const move = v.app.fileManager.renameFile
+      const real = move.getMockImplementation()!
+      move.mockImplementation(async (file, path) => {
+        await real(file, path)
+        if (file !== target) return
+        bodies.set(goal, stage === 'wrong link' ? purpose().replace('[[Edited]]', '[[別件]]')
+          : purpose() + (stage === 'external' ? ' new purpose' : ''))
+        goal.stat.mtime++
+        if (stage === 'replacement') v.files.set(goal.path, makeFile(goal.path))
+      })
+      if (stage === 'correction') {
+        v.app.fileManager.processFrontMatter.mockRejectedValueOnce(new Error('locked'))
+        await pick()
+        expect(target.basename).toBe('Edited')
+        expect(startProjectSession).not.toHaveBeenCalled()
+        field.value = 'Corrected'
+      }
+      if (stage === 'ordinary') await saveNormally(modal)
+      else await pick()
+      const stale = ['external', 'replacement', 'wrong link'].includes(stage)
+      if (stale) {
+        field.value = 'Blocked'
+        await saveNormally(modal)
+        expect(target.basename).toBe('Edited')
+      }
+      expect(draft.isConnected).toBe(stale)
+      expect(startProjectSession).toHaveBeenCalledTimes(stale || stage === 'ordinary' ? 0 : 1)
+      if (stale) return
+      expect(v.fm(target.path)!.title).toBe(field.value)
+      if (stage !== 'ordinary') expect(jest.mocked(startProjectSession).mock.calls[0][2].goalCurrent?.()).toBe(true)
+    },
+  )
+
+  test.each(['markdown project', 'markdown instructions', 'ordinary markdown project', 'ordinary markdown instructions',
+    'markdown retry', 'markdown external', 'markdown wrong path', 'project', 'instructions', 'ordinary project', 'ordinary instructions', 'late', 'room', 'retry', 'ordinary delayed', 'delayed correction', 'body', 'wrong link', 'replacement'])(
     'only the editor’s own link updates may change the project or its draft (%s)', async stage => {
       const path = 'Rooms/Custom/AGENTS.md'
       const room = Object.assign(makeFile(path), { stat: { mtime: 1 } })
@@ -897,8 +1002,13 @@ describe('openProjectInstructionsEditor', () => {
       const task = v.files.get('Tasks/台本.md')!
       const subject = stage.includes('project') || stage === 'late' ? project : room
       const old = stage === 'room' ? '講座' : '台本'
-      const next = stage === 'room' ? 'New' : 'Script'
-      const original = 'Link [[' + old + ']] and [[' + old + '|alias]]'
+      const markdown = stage.includes('markdown')
+      const next = stage === 'room' ? 'New' : markdown ? 'New Script' : 'Script'
+      const link = (name: string) => markdown
+        ? 'Link [draft](' + (subject === project ? '../' : '../../../') + (stage === 'markdown wrong path' && name === next ? 'Notes/' : 'Tasks/')
+          + encodeURIComponent(name) + '.md#Intro) and [[' + name + '|alias]]'
+        : 'Link [[' + name + ']] and [[' + name + '|alias]]'
+      const original = link(old)
       draft.value = subject === room ? original : 'Keep me'
       const bodies = new Map([[project, original], [room, draft.value]])
       const read = async (file: TFile) => bodies.get(file) ?? ''
@@ -912,7 +1022,7 @@ describe('openProjectInstructionsEditor', () => {
       const real = move.getMockImplementation()!
       const change = () => {
         const replacement = stage === 'wrong link' ? 'Other' : next
-        bodies.set(subject, bodies.get(subject)!.split('[[' + old).join('[[' + replacement) + (stage === 'body' ? 'External edit' : ''))
+        bodies.set(subject, link(replacement) + (['body', 'markdown external'].includes(stage) ? 'External edit' : ''))
         subject.stat.mtime++
         if (stage === 'replacement') v.files.set(subject.path, makeFile(subject.path))
       }
@@ -923,17 +1033,17 @@ describe('openProjectInstructionsEditor', () => {
       const write = v.app.fileManager.processFrontMatter
       const writeReal = write.getMockImplementation()!
       if (stage === 'late') write.mockImplementationOnce(async (file, edit) => { change(); await writeReal(file, edit) })
-      if (stage === 'retry' || stage.includes('delayed')) {
+      if (stage.endsWith('retry') || stage.includes('delayed')) {
         modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!.value = 'New'
         write.mockImplementationOnce(writeReal).mockRejectedValueOnce(new Error('title locked'))
-        move.mockImplementation(async (file, path) => { await real(file, path); if (file === task && stage === 'retry') change() })
+        move.mockImplementation(async (file, path) => { await real(file, path); if (file === task && stage.endsWith('retry')) change() })
       }
       const ordinary = stage.startsWith('ordinary')
       if (ordinary) await saveNormally(modal)
       else await pick()
-      if (stage === 'retry') {
+      if (stage.endsWith('retry')) {
         expect(draft.isConnected).toBe(true)
-        expect(draft.value).toContain('[[Script]]')
+        expect(draft.value).toContain(link(next))
         draft.value += ' with correction'
       }
       if (stage.includes('delayed')) {
@@ -943,7 +1053,7 @@ describe('openProjectInstructionsEditor', () => {
       }
       if (draft.isConnected && !ordinary) await pick()
       if (draft.isConnected) await saveNormally(modal)
-      const stale = ['body', 'wrong link', 'replacement'].includes(stage)
+      const stale = ['body', 'wrong link', 'replacement', 'markdown external', 'markdown wrong path'].includes(stage)
       expect(startProjectSession).toHaveBeenCalledTimes(stale || ordinary ? 0 : 1)
       expect(draft.isConnected).toBe(stale)
       if (stale) {
@@ -953,7 +1063,7 @@ describe('openProjectInstructionsEditor', () => {
       }
       expect(v.fm(task.path)!.title).toBe(task.basename)
       expect(v.fm(project.path)!.title).toBe(project.basename)
-      expect(bodies.get(subject)!.trim()).toBe(original.split('[[' + old).join('[[' + next) + (['retry', 'delayed correction'].includes(stage) ? ' with correction' : ''))
+      expect(bodies.get(subject)!.trim()).toBe(link(next) + (['retry', 'markdown retry', 'delayed correction'].includes(stage) ? ' with correction' : ''))
     },
   )
 
