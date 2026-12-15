@@ -7,8 +7,9 @@ name: Beta Release (manual)
 # publishes the result as a GitHub prerelease. BRAT (v1.1.0+) installs from
 # release assets, prereleases included; everyone else keeps the stable version.
 #
-# Run it from any branch ("Use workflow from" in the Actions tab) to try a
-# change on a device before it is merged.
+# Run it from a release branch (release/*, "Use workflow from" in the Actions
+# tab). Each release branch holds one version's work, so a beta always comes
+# from the branch that will ship; other branches are refused.
 on:
   workflow_dispatch:
     inputs:
@@ -39,13 +40,20 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Verify ref is a branch
+      - name: Verify ref is a release branch
         run: |
           set -euo pipefail
           if [ "$GITHUB_REF_TYPE" != "branch" ]; then
             echo "::error::beta release must run on a branch, got ${GITHUB_REF_TYPE} ${GITHUB_REF_NAME}"
             exit 1
           fi
+          case "$GITHUB_REF_NAME" in
+            release/?*) ;;
+            *)
+              echo "::error::beta release must run on a release/* branch, got ${GITHUB_REF_NAME}"
+              exit 1
+              ;;
+          esac
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
