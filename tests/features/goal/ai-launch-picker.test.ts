@@ -510,6 +510,110 @@ test.each([
   }
 })
 
+test.each([
+  ['goals', 'parent'], ['goals', 'lookup'], ['goals', 'valid'],
+  ['goal', 'parent'], ['goal', 'grandparent'], ['goal', 'new parent'], ['goal', 'outside chain'],
+  ['project', 'parent'], ['project', 'goal'], ['project', 'instructions'], ['project', 'lookup'], ['project', 'valid'],
+  ['board', 'parent'], ['board', 'lookup'], ['board', 'valid'],
+  ['task', 'parent'], ['task', 'project'], ['task', 'instructions'], ['task', 'valid'],
+  ['human', 'parent'], ['human', 'project'], ['human', 'valid'],
+])('the %s picker pins the references actually included in the prompt (%s)', async (kind, stage) => {
+  jest.useFakeTimers()
+  const board = kind === 'board' ? await mountedBoard() : null
+  board?.start.mockRestore()
+  const fixture = board ?? projectFixture()
+  const { app, host, mount, folder, file, nextGoal, links, index, tasks, project, note, changed } = fixture
+  const grandparent = note('Root')
+  const beyond = note('Beyond')
+  folder.children.push(grandparent, beyond)
+  links.set(file, { parent_goal: '[[Next]]' })
+  links.set(nextGoal, { parent_goal: '[[Root]]' })
+  links.set(grandparent, { parent_goal: '[[Beyond]]' })
+  if (stage === 'new parent') links.delete(file)
+  const task = Object.assign(note('Task'), { path: 'Tasks/Task.md' })
+  tasks.children.push(task)
+  links.set(task, { taskId: 'tc-task', ai_task: kind === 'task', ai_task_host: 'claude', project_path: project.path })
+  const room = Object.assign(note('AGENTS'), { path: 'Rooms/Plan/AGENTS.md' })
+  Object.assign(index, { ai_instructions: '[[Rooms/Plan/AGENTS]]' })
+  const lookup = app.vault.getAbstractFileByPath
+  const replaced = new Map<string, TFile>([[room.path, room]])
+  Object.assign(app.vault, {
+    adapter: { exists: async (key: string) => key.endsWith('inbox') },
+    getAbstractFileByPath: (path: string) => replaced.get(path) ?? lookup(path),
+    cachedRead: async (target: TFile) => '## Purpose\n' + (target === nextGoal ? 'Original parent' : target === file ? 'Current' : 'Other'),
+  })
+  Object.assign(app.metadataCache, {
+    getFirstLinkpathDest: (name: string) => replaced.get(name + '.md') ?? lookup('Goals/' + name + '.md'),
+  })
+  Object.assign(app.workspace, { getLeavesOfType: () => [{ view: {} }] })
+  Object.assign(host, { register: (dispose: () => void) => dispose() })
+  if (kind !== 'board') Object.assign(app, { fileManager: { processFrontMatter: jest.fn() } })
+  const change = () => {
+    if (stage === 'new parent') links.set(file, { parent_goal: '[[Next]]' })
+    else if (stage === 'outside chain') Object.assign(beyond, { stat: { mtime: 2 } })
+    else if (stage === 'grandparent') Object.assign(grandparent, { stat: { mtime: 2 } })
+    else {
+      const old = stage === 'goal' ? file : stage === 'instructions' ? room : stage === 'project' ? project : nextGoal
+      const replacement = Object.assign(note(old.basename), { path: old.path })
+      replaced.set(old.path, replacement)
+      if (folder.children.includes(old)) folder.children[folder.children.indexOf(old)] = replacement
+    }
+    if (kind !== 'board') changed(nextGoal)
+  }
+  const dispatch = jest.fn(() => ({ pid: 1, sessionId: 'fake', write: jest.fn(), stop: jest.fn(), forceKill: jest.fn() }))
+  const resolve = jest.fn(async () => {
+    if (stage === 'lookup') change()
+    return '/fake/agy'
+  })
+  const manager = new AiTaskManager({
+    app, modelCatalog: catalog, dispatchers: {} as never, binaryLocator: { resolve },
+    terminal: { isSupported: () => true, makeTempFilePath: () => '/fake/log', dispatcher: { start: dispatch }, readAndDeleteFile: async () => '' },
+    logWriter: { writeRunLog: async () => '', pruneOldLogs: async () => undefined },
+  })
+  Object.assign(host, { aiTaskManager: manager })
+  const startTask = jest.fn()
+  try {
+    if (kind === 'goals') {
+      const view = new GoalsView({ app } as never, host as never)
+      await mount(view)
+      view.select(file.path)
+    } else if (kind !== 'board') {
+      const view = new GoalTreeView({ app } as never, host as never)
+      Object.assign(view, { expanded: new Set([...folder.children.map(f => f.path), 'project:' + project.path]),
+        loadTaskStates: jest.fn(), startTaskSession: startTask })
+      await mount(view)
+    }
+    for (let i = 0; i < 8; i++) await tick()
+    const isTask = kind === 'task' || kind === 'human'
+    const selector = kind === 'board' ? '.project-board-card__ai' : kind === 'goals' ? '.goals-view__brainstorm'
+      : kind === 'goal' ? '[data-goal-path="Goals/Draft.md"] .goal-tree__ai'
+        : '.goal-tree__row--' + (isTask ? 'task' : 'project') + ' .goal-tree__ai'
+    button(selector).click()
+    await tick()
+    jest.mocked(Notice).mockClear()
+    if (stage !== 'lookup' && stage !== 'valid') change()
+    jest.advanceTimersByTime(550)
+    await tick()
+    button('[data-ai-start="antigravity"]').click()
+    for (let i = 0; i < 40; i++) await tick()
+    const valid = stage === 'valid' || stage === 'outside chain'
+    expect(startTask).toHaveBeenCalledTimes(valid && isTask ? 1 : 0)
+    expect(dispatch).toHaveBeenCalledTimes(valid && !isTask ? 1 : 0)
+    if (valid && !isTask) {
+      expect(dispatch).toHaveBeenCalledWith(expect.objectContaining({
+        host: 'antigravity', prompt: expect.stringContaining('Original parent'),
+      }), expect.anything())
+    } else if (!valid) {
+      expect(manager.getRuns()).toEqual([])
+      expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
+      expect(resolve).toHaveBeenCalledTimes(stage === 'lookup' ? 1 : 0)
+    }
+  } finally {
+    manager.dispose()
+    jest.useRealTimers()
+  }
+})
+
 test.each(['before', 'redraw', 'open', 'delivery', 'index'])('a revised board project needs a fresh pick (%s)', async phase => {
   const { project, nextGoal, view, start, publish, disk, write } = await mountedBoard()
   const select = () => button('.project-board-card__ai').click()

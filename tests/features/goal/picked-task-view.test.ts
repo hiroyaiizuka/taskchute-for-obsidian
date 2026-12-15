@@ -51,6 +51,27 @@ test.each(['old', 'mismatch', 'missing'])('a %s preparation cannot start a timer
   expect(Notice).toHaveBeenCalled()
 })
 
+test.each(['before', 'prepare', 'dispatch', 'unchanged'])('a picked task keeps its referenced notes through %s', async stage => {
+  let current = stage !== 'before'
+  const selection = { ...pick, referencesCurrent: () => current }
+  const prepare = jest.fn(async () => {
+    if (stage === 'prepare') current = false
+    return { host: pick.host, cwdIsVault: true }
+  })
+  const { view, inst, manager, timer } = setup(prepare)
+  Object.assign(view, { rollbackAiTimerStart: jest.fn() })
+  timer.mockImplementation(async () => {
+    if (stage === 'dispatch') current = false
+    inst.state = 'running'
+    return true
+  })
+  await view.startLinkedAiTask(inst, selection)
+  expect(prepare).toHaveBeenCalledTimes(stage === 'before' ? 0 : 1)
+  expect(timer).toHaveBeenCalledTimes(stage === 'dispatch' || stage === 'unchanged' ? 1 : 0)
+  expect(manager.startPreparedRun).toHaveBeenCalledTimes(stage === 'unchanged' ? 1 : 0)
+  expect(manager.startRun).not.toHaveBeenCalled()
+})
+
 test('the linked start passes the selected preparation through once', async () => {
   const prepared = { host: pick.host, cwdIsVault: true }
   const prepare = jest.fn(async () => prepared)
