@@ -105,6 +105,7 @@ import {
 } from "@/features/task-actions/TaskActionAiTaskStarter"
 import { readTaskActions } from "@/features/task-actions/TaskActionsConfig"
 import { TaskActionsModal } from "@/features/task-actions/ui/TaskActionsModal"
+import { DayForecastController } from "@/features/estimate/DayForecastController"
 import { TaskGoalController } from "@/features/goal/ui/TaskGoalController"
 import { shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
 import { ProUpgradeModal } from "@/features/license/ui/ProUpgradeModal"
@@ -213,6 +214,8 @@ export class TaskChuteView
   private readonly taskActionRunner: TaskActionRunner
   private readonly aiTaskStarter: TaskActionAiTaskStarter
   private readonly taskGoalController: TaskGoalController
+  /** LEV-500: the row estimates and the forecast line above the list. */
+  private readonly dayForecastController: DayForecastController
   public readonly recipeService: RecipeService
   private readonly recipeRunPopover: RecipeRunPopover
   public sectionConfig: SectionConfigService
@@ -590,6 +593,14 @@ export class TaskChuteView
       () => this.plugin.settings,
       () => this.renderTaskList(),
     )
+    this.dayForecastController = new DayForecastController({
+      app: this.app,
+      tv: (key, fallback, vars) => this.tv(key, fallback, vars),
+      getCurrentDate: () => this.currentDate,
+      getDesiredEndTimes: () => this.plugin.settings.desiredEndTimes,
+      renderTaskList: () => this.renderTaskList(),
+      registerInterval: (id) => this.registerInterval(id),
+    })
     this.taskSettingsTooltipController = new TaskSettingsTooltipController({
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       resetTaskToIdle: (inst) => this.resetTaskToIdle(inst),
@@ -828,6 +839,8 @@ export class TaskChuteView
       showTaskActions: (inst) => view.showTaskActionsModal(inst),
       describeTaskGoal: (inst) => view.taskGoalController.describe(inst),
       showTaskGoalPicker: (inst) => view.taskGoalController.showPicker(inst),
+      editEstimate: (inst, anchor) => view.dayForecastController.edit(inst, anchor),
+      renderDayForecast: (ordered) => view.dayForecastController.update(ordered),
     }
   }
 
@@ -957,8 +970,9 @@ export class TaskChuteView
   // ===========================================
 
   private setupUI(container: HTMLElement): void {
-    const { taskListElement, taskListArea, aiPaneContainer } = this.taskViewLayout.render(container)
+    const { taskListElement, taskListArea, taskListContainer, aiPaneContainer } = this.taskViewLayout.render(container)
     this.taskListElement = taskListElement
+    this.dayForecastController.mount(taskListArea, taskListContainer)
     this.aiPaneContainer = aiPaneContainer
     this.mountComments(container, taskListArea)
     this.mountAiRunPane()

@@ -74,6 +74,13 @@ export interface TaskChuteSettings {
   // Section customization (undefined = default boundaries [0:00, 8:00, 12:00, 16:00])
   customSections?: SectionBoundary[]
 
+  /**
+   * LEV-500: the time the day should end by, per weekday (index 0 = Sunday,
+   * `HH:MM`, empty = not set). The forecast above today's list says how far
+   * past it the estimates run.
+   */
+  desiredEndTimes?: string[]
+
   // Collapsible time slots (click header to collapse/expand)
   collapsibleTimeSlots?: boolean
 

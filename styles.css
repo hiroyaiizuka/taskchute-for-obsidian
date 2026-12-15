@@ -11522,3 +11522,95 @@ button.goals-view__to-tree:hover {
   width: 16px;
   height: 16px;
 }
+
+/* ===========================================
+   LEV-500: estimates and today's forecast
+   =========================================== */
+.tc-forecast {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--background-modifier-border);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.tc-forecast.is-hidden {
+  display: none;
+}
+
+.tc-forecast.is-overflowing {
+  background: rgba(var(--color-red-rgb), 0.08);
+}
+
+.tc-forecast__end b {
+  margin-left: 6px;
+  font-size: var(--font-ui-medium);
+  color: var(--text-normal);
+  font-variant-numeric: tabular-nums;
+}
+
+.tc-forecast__overflow {
+  color: var(--text-error);
+  font-weight: 600;
+}
+
+.tc-estimate {
+  flex: none;
+  padding: 0 6px;
+  border: 1px dashed var(--background-modifier-border-hover);
+  border-radius: 4px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.tc-estimate:hover {
+  color: var(--text-normal);
+  border-color: var(--interactive-accent);
+}
+
+.tc-estimate.is-empty {
+  opacity: 0;
+}
+
+.task-item:hover .tc-estimate.is-empty,
+.tc-estimate.is-empty:focus-visible {
+  opacity: 1;
+}
+
+.tc-estimate.is-over {
+  color: var(--text-error);
+  border-color: rgba(var(--color-red-rgb), 0.5);
+}
+
+.tc-estimate-editor {
+  position: fixed;
+  left: var(--tc-estimate-left);
+  top: var(--tc-estimate-top);
+  z-index: var(--layer-popover);
+  padding: 6px;
+  background: var(--background-primary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  box-shadow: var(--shadow-s);
+}
+
+.tc-estimate-editor__input {
+  width: 110px;
+}
+
+.tc-estimate-editor__input.is-invalid {
+  border-color: var(--text-error);
+}
+
+@media (hover: none) {
+  .tc-estimate.is-empty {
+    opacity: 0.6;
+  }
+}
