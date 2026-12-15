@@ -1765,7 +1765,7 @@ describe('interrupted AI run timer reconciliation', () => {
         }
       })
 
-      test.each(['stop existing', 'stop new', 'keep new'])('preserves a human timer rename across rollback (%s)', async (action) => {
+      test.each(['stop existing', 'stop new', 'keep new', 'rename back'])('preserves a human timer rename across rollback (%s)', async (action) => {
         const runtime = setupViews(control, true)
         const { first, ordinary, records, completions } = runtime
         try {
@@ -1779,10 +1779,16 @@ describe('interrupted AI run timer reconciliation', () => {
           const oldPath = ordinary.path
           ordinary.path = 'TASKS/Renamed.md'
           ordinary.basename = 'Renamed'
-          await (next as unknown as { handleFileRename(file: TFile, old: string): Promise<void> })
-            .handleFileRename(ordinary, oldPath)
+          const view = next as unknown as { handleFileRename(file: TFile, old: string): Promise<void> }
+          await view.handleFileRename(ordinary, oldPath)
           expect(records().some((row) => row.taskPath === ordinary.path)).toBe(true)
-          const stop = action !== 'keep new'
+          if (action === 'rename back') {
+            const renamed = ordinary.path
+            ordinary.path = oldPath
+            ordinary.basename = 'Ordinary'
+            await view.handleFileRename(ordinary, renamed)
+          }
+          const stop = action.startsWith('stop')
           if (stop) await next.stopInstance(next.taskInstances[2])
           runtime.resume()
           await pending
@@ -1826,7 +1832,7 @@ describe('interrupted AI run timer reconciliation', () => {
         }
       })
 
-      test.each(['stay', 'return'])('keeps just the target date after another view moves a running timer (%s)', async (move) => {
+      test.each(['stay', 'return', 'overlap'])('keeps just the target date after another view moves a running timer (%s)', async (move) => {
         const runtime = setupViews(control, true)
         const { first, records } = runtime
         let other: TaskChuteView | undefined
@@ -1838,9 +1844,16 @@ describe('interrupted AI run timer reconciliation', () => {
           const human = next.taskInstances[2]
           await next.startInstance(human)
           other = runtime.makeBoard(current)
-          expect(await other.runningTasksService.moveRunningTaskToDateStrict({
+          if (move === 'overlap') {
+            runtime.interleaveWrites()
+            runtime.resume()
+            await jest.advanceTimersByTimeAsync(2)
+          }
+          const moving = other.runningTasksService.moveRunningTaskToDateStrict({
             instanceId: human.instanceId, targetDate: '2026-07-16',
-          })).toBe(1)
+          })
+          if (move === 'overlap') await jest.advanceTimersByTimeAsync(3000)
+          expect(await moving).toBe(1)
           if (move === 'return') {
             expect(await other.runningTasksService.moveRunningTaskToDateStrict({
               instanceId: human.instanceId, targetDate: '2026-07-17',
