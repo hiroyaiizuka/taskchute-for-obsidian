@@ -14,9 +14,12 @@ import { syncAiTaskManagerToLicense } from "./features/ai-task/licenseGate"
 import { notifyAiTaskSettingsChanged } from "./features/ai-task/notifyAiTaskSettingsChanged"
 import {
   getSharedAiTaskManagersPendingDisposal,
+  isRendererReloadRequested,
+  previousReleaseAiTaskRuntimeRemains,
   registerAiTaskAppShutdownCleanup,
   retirePreviousReleaseAiTaskRuntime,
 } from "./features/ai-task/registerProcessCleanup"
+import { finishObsidianConfigSaves } from "./features/ai-task/finishObsidianConfigSaves"
 import { createAiTaskAmbientScheduler } from "./features/ai-task/AiTaskAmbientRuntime"
 import type { AiTaskAmbientScheduler } from "./features/ai-task/services/AiTaskAmbientScheduler"
 import {
@@ -86,6 +89,11 @@ export default class TaskChutePlusPlugin extends Plugin {
     this.aiTaskLifecycleGeneration += 1
     this.aiTaskLifecycleActive = true
     // Before anything decides whether AI tasks may run (LEV-391).
+    if (previousReleaseAiTaskRuntimeRemains(this.app) && !isRendererReloadRequested(this.app)) {
+      await finishObsidianConfigSaves(this.app, this.manifest.id)
+      // Switched off during the wait: leave the old runtime to its own timer.
+      if (!this.aiTaskLifecycleActive) return
+    }
     retirePreviousReleaseAiTaskRuntime(this.app)
 
     this.settings = await prepareSettings(this)

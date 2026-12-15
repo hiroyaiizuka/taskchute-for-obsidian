@@ -3,6 +3,7 @@ import type { AiTaskManager } from './services/AiTaskManager'
 import {
   AI_TASK_TERMINAL_SHUTDOWN_GRACE_MS,
   fenceLegacyManager,
+  hasLegacyRetainedAiTaskManager,
   forgetRetainedAiTaskManager,
   retireLegacyRetainedAiTaskManager,
   speaksCurrentBrokerProtocol,
@@ -136,6 +137,10 @@ function legacyReleaseRanHere(root: object): boolean {
   return registry[REGISTRY_PROOF_MARK] !== true || registry[REGISTRY_LEGACY_MARK] === true
 }
 
+export function previousReleaseAiTaskRuntimeRemains(app: object, root: object = window): boolean {
+  return hasLegacyRetainedAiTaskManager(app) || (Platform.isDesktop && legacyReleaseRanHere(root))
+}
+
 /**
  * On every plugin start, whether or not AI tasks can start: let go of a
  * runtime a release before LEV-391 retained across this update, and reload
@@ -151,10 +156,9 @@ export function retirePreviousReleaseAiTaskRuntime(
   app: object,
   root: object = window,
 ): void {
-  const retired = retireLegacyRetainedAiTaskManager(app)
-  if (retired || (Platform.isDesktop && legacyReleaseRanHere(root))) {
-    reloadRendererOnce(app)
-  }
+  if (!previousReleaseAiTaskRuntimeRemains(app, root)) return
+  retireLegacyRetainedAiTaskManager(app)
+  reloadRendererOnce(app)
 }
 
 const reloadRequested = new WeakSet<object>()
