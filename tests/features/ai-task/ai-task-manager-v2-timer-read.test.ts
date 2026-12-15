@@ -144,8 +144,64 @@ describe('a released v2 view reading its rollback file', () => {
     } finally { fixture.cleanup() }
   })
 
-  test('the new Log setting cannot identify v2 when both Log and Logs have a board', async () => {
-    const fixture = await setup({ configured: true, oldGroup: group, bothLogs: true })
+  test.each([true, false])('keeps the later B generation when A was stopped before midnight (restart first=%s)', async (restartFirst) => {
+    jest.setSystemTime(new Date(2026, 6, 17, 23, 59, 57))
+    const fixture = await setup({ oldGroup: group })
+    const { a, app, adapter, original, keep } = fixture
+    try {
+      const earlier = { ...keep, startTime: new Date(Date.now() - 2000).toISOString() }
+      const later = { ...keep, startTime: new Date(Date.now() - 1000).toISOString() }
+      const tomorrow = { ...keep, instanceId: 'other-day', date: '2026-07-18' }
+      fixture.store([restartFirst ? later : earlier])
+      pendingV2TimerHandoff(app)?.beginStorageSetup(10_000)
+      const refusal = a.reject()
+      await jest.advanceTimersByTimeAsync(10_600)
+      await refusal
+      expect(adapter.read).toBe(original)
+      // An old view can return the previous generation. A different writer
+      // can also have already committed the later one under that same ID.
+      fixture.store([restartFirst ? earlier : later, tomorrow])
+      a.release()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(fixture.data()).toEqual(expect.arrayContaining([later, tomorrow]))
+      expect(fixture.data()).toHaveLength(2)
+    } finally { fixture.cleanup() }
+  })
+
+  test('the stale board must not remove a different generation of the reserved ID', async () => {
+    const fixture = await setup({ configured: true, oldGroup: group })
+    const { a, adapter } = fixture
+    try {
+      await a.reject()
+      await adapter.read(path)
+      const other = { ...a.row, startTime: new Date(Date.now() - 1000).toISOString() }
+      fixture.store([other])
+      a.release()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(fixture.data()).toEqual([other])
+      expect(adapter.write).not.toHaveBeenCalled()
+    } finally { fixture.cleanup() }
+  })
+
+  test('a timer moved off the replaced day is not copied back by its stale row', async () => {
+    const fixture = await setup({ configured: true, oldGroup: group })
+    const { a, adapter, keep } = fixture
+    try {
+      const moved = { ...keep, date: '2026-07-18' }
+      fixture.store([a.row, keep])
+      await a.reject()
+      await adapter.read(path)
+      fixture.store([moved])
+      await adapter.read(path)
+      fixture.store([moved, keep])
+      a.release()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(fixture.data()).toEqual([moved])
+    } finally { fixture.cleanup() }
+  })
+
+  test.each([group, undefined])('the new Log setting cannot identify v2 when both Log and Logs have a board (writer=%s)', async (oldGroup) => {
+    const fixture = await setup({ configured: true, oldGroup, bothLogs: true })
     const { a, adapter, original } = fixture
     try {
       const earlier = { ...a.row, startTime: new Date(Date.now() - 120_000).toISOString() }
