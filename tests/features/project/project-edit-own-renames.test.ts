@@ -369,7 +369,7 @@ describe('a link to a renamed task follows wherever it is written', () => {
     expect(w.dispatch).toHaveBeenCalledTimes(how === 'Save' ? 0 : 1)
   })
 
-  // Each link as Obsidian 1.13 writes it again, with the vault set to the shortest path.
+  // Each link as Obsidian 1.15 writes it again, with the vault set to the shortest path.
   const rewrites: [what: string, before: string, after: string][] = [
     ['links of every kind, in the vault\'s own format',
       '[draft](../Tasks/Draft.md) and [[Tasks/Draft#Intro|shown]] and [Draft](<../Tasks/Draft.md>)\n',
