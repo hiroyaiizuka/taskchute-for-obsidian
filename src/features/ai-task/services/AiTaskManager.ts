@@ -411,6 +411,10 @@ export interface AiRunStartOptions {
   cols?: number
 }
 
+// Retained managers can acquire new methods without running the constructor.
+// Key guards by the original frozen request so concurrent picks stay independent.
+const pickedChecks = new WeakMap<PreparedAiRun, () => void>()
+
 export type AiPreparedRunStartOptions = Omit<
   AiRunStartOptions,
   'mode' | 'allowSkipPermissions'
@@ -856,10 +860,6 @@ export class AiTaskManager {
     )
   }
 
-  // Keep the final check local to the selected preparation, including parallel
-  // preparations of the same path. Ordinary runs never acquire this guard.
-  private readonly pickedChecks = new WeakMap<PreparedAiRun, () => void>()
-
   /** A separate entry point so an older runtime cannot silently ignore the choice. */
   async preparePickedRun(
     file: TFile,
@@ -879,7 +879,7 @@ export class AiTaskManager {
     check()
     const prepared = await this.prepareRunCore(file, options?.mode, options?.allowSkipPermissions === true, choice)
     check()
-    this.pickedChecks.set(prepared, check)
+    pickedChecks.set(prepared, check)
     return prepared
   }
 
@@ -1134,7 +1134,7 @@ export class AiTaskManager {
     } = prepared
     const extraArgs = [...prepared.extraArgs]
 
-    this.pickedChecks.get(prepared)?.()
+    pickedChecks.get(prepared)?.()
     this.runSequence += 1
     const record: AiRunRecord = {
       id: `ai-run-${Date.now()}-${this.runSequence}`,
