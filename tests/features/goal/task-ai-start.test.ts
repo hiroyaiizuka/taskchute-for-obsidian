@@ -100,6 +100,22 @@ describe('one-off launch through the task dispatcher', () => {
     manager.dispose()
   })
 
+  test('a picked task keeps the exact validated preparation through dispatch', async () => {
+    const h = harness({ content: humanNote(['## Prompt', '', 'Draft']), frontmatter: saved })
+    const { manager, start } = runtime(h)
+    // The runtime can key its ownership checks by the frozen preparation.
+    const core = jest.spyOn(manager as unknown as { prepareRunCore(): Promise<unknown> }, 'prepareRunCore')
+    try {
+      const prepared = await manager.preparePickedRun(h.file, choice)
+      expect(core).toHaveBeenCalledTimes(1)
+      expect(prepared).toBe(await core.mock.results[0].value)
+      await manager.startPreparedRun(prepared)
+      expect(start).toHaveBeenCalledTimes(1)
+    } finally {
+      manager.dispose()
+    }
+  })
+
   test.each(['ordinary', 'picked', 'replaced'])('a running manager without picker fields supports %s preparations', async route => {
     const h = harness({ content: humanNote(['## Prompt', '', 'Draft']), frontmatter: saved })
     const { manager, start, other } = runtime(h, 'none')
