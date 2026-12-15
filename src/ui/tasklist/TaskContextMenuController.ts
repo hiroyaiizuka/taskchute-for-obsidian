@@ -57,7 +57,7 @@ export default class TaskContextMenuController {
       } else {
         await this.host.deleteNonRoutineTask(inst)
       }
-    }, 'trash')
+    }, 'trash-2')
 
     menu.showAtMouseEvent(event)
   }

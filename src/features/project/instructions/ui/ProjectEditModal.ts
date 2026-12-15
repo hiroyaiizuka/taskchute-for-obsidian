@@ -1,4 +1,6 @@
-import { Modal, Notice, type App } from 'obsidian'
+import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
+import { aiPickerWithin } from '@/features/goal/ui/AiLaunchPicker'
+import { Modal, Notice, type App, type Scope } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
 import { applyIcon } from '@/ui/icons'
@@ -29,7 +31,9 @@ export interface ProjectEditModalOptions {
    * For Pro: the button on the left, "Create with AI" ('create') or
    * "Brainstorm with AI" ('edit'), calling this instead of onSubmit.
    */
-  onSubmitWithAi?: (value: ProjectEditValue) => Promise<void>
+  onSubmitWithAi?: (value: ProjectEditValue, choice?: AiLaunchChoice) => Promise<void>
+  /** Asks which AI before onSubmitWithAi. Null leaves the dialog as it is, with nothing saved. */
+  chooseAi?: (anchor: HTMLElement, scope: Scope) => Promise<AiLaunchChoice | null>
   /** Why that button can't be used here (shown greyed out, with this as its tooltip), or null. */
   withAiUnavailableReason?: string | null
 }
@@ -163,6 +167,7 @@ export class ProjectEditModal extends Modal {
     if (mode === 'edit' && this.options.tasks) this.renderTasks(form, this.options.tasks)
 
     // Pro: "Create with AI" / "Brainstorm with AI" on the left, apart from Cancel and Create / Save.
+    let aiButton: HTMLButtonElement
     const withAi = this.options.onSubmitWithAi
     const aiUnavailable = this.options.withAiUnavailableReason ?? null
     createModalFooter(this.contentEl, [
@@ -175,12 +180,22 @@ export class ProjectEditModal extends Modal {
                   : t('projectInstructions.brainstorm', 'Brainstorm with AI'),
               role: 'secondary' as const,
               cls: ['project-edit-ai'],
+              icon: 'bot',
               attr: aiUnavailable ? { title: aiUnavailable } : undefined,
               ref: (button: HTMLButtonElement) => {
+                aiButton = button
+                if (this.options.chooseAi) button.setAttribute('aria-haspopup', 'dialog')
                 button.disabled = aiUnavailable !== null
               },
               onClick: () => {
-                void this.submit(withAi)
+                if (this.saving) return
+                if (!this.options.chooseAi) {
+                  void this.submit(withAi)
+                  return
+                }
+                void this.options.chooseAi(aiButton, this.scope).then((choice) => {
+                  if (choice && aiButton.isConnected) void this.submit((value) => withAi(value, choice))
+                })
               },
             },
           ]
@@ -353,8 +368,13 @@ export class ProjectEditModal extends Modal {
     this.instructionsInput.value = this.options.instructions ?? ''
   }
 
-  /** Escape with the goal dropdown open closes only the dropdown. */
+  /** Escape with the AI picker or the goal dropdown open closes only that. */
   close(): void {
+    const closePicker = aiPickerWithin(this.contentEl)
+    if (closePicker) {
+      closePicker()
+      return
+    }
     if (this.goalLinksEl && closeOpenLinkPanel(this.goalLinksEl)) return
     if (this.addTaskLinksEl && closeOpenLinkPanel(this.addTaskLinksEl)) return
     super.close()

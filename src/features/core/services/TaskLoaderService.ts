@@ -1,5 +1,7 @@
-import { Notice, TFile, TAbstractFile, getFrontMatterInfo, parseYaml } from 'obsidian'
+import { Notice, TFile, TAbstractFile } from 'obsidian'
 import type { App, CachedMetadata } from 'obsidian'
+import { parseFrontmatterFromContent, readTaskFrontmatter } from '@/utils/taskFrontmatter'
+import { copyTaskProject, taskProjectFields, type TaskProjectContext } from '@/features/project/taskProject'
 import RoutineService from '@/features/routine/services/RoutineService'
 import { getScheduledTime } from '@/utils/fieldMigration'
 import { normalizeReminderTime } from '@/features/reminder/services/ReminderFrontmatterService'
@@ -49,6 +51,7 @@ interface TaskExecutionEntry {
 }
 
 interface NormalizedExecution {
+  taskId?: string
   taskTitle: string
   taskPath: string
   slotKey: string
@@ -268,19 +271,23 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
     const executions = await loadTodayExecutions(context, dateKey)
     const taskFiles = getTaskFiles(context)
 
-    const processedTitles = new Set<string>()
+    const filesByPath = new Map(taskFiles.map(file => [file.path, file]))
     const processedPaths = new Set<string>()
-
+    const groups = new Map<string, NormalizedExecution[]>()
     for (const execution of executions) {
-      if (processedTitles.has(execution.taskTitle)) continue
-      processedTitles.add(execution.taskTitle)
+      const key = JSON.stringify([execution.taskPath, execution.taskId, execution.taskTitle])
+      const group = groups.get(key)
+      if (group) group.push(execution)
+      else groups.set(key, [execution])
+    }
 
-      const matchedFile = taskFiles.find(
-        (file) => (execution.taskPath && file.path === execution.taskPath) || file.basename === execution.taskTitle,
-      ) ?? null
-
-      const groupedExecutions = executions.filter((entry) => entry.taskTitle === execution.taskTitle)
-      const hadVisibleInstance = createTaskFromExecutions(context, groupedExecutions, matchedFile, dateKey)
+    for (const group of groups.values()) {
+      const { taskPath, taskTitle, taskId } = group[0]
+      const matchedFile = filesByPath.get(taskPath) ??
+        (taskId && taskPath ? null : taskFiles.find(file => file.basename === taskTitle) ?? null)
+      const hadVisibleInstance = await createTaskFromExecutions(context, group, matchedFile, dateKey)
+      // Even if the path has been reused, another base row for that path
+      // would share the completed instanceId and overwrite its execution.
       if (hadVisibleInstance && matchedFile) {
         processedPaths.add(matchedFile.path)
       }
@@ -290,18 +297,22 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
       if (processedPaths.has(file.path)) continue
 
       const content = await context.app.vault.read(file)
-      const frontmatter = getFrontmatter(context, file) ?? parseFrontmatterFromContent(content)
+      const cached = getFrontmatter(context, file)
+      const frontmatter = cached ?? parseFrontmatterFromContent(content)
       if (!isTaskFile(content, frontmatter)) continue
 
+      // Only parse cached notes that will actually have a row on the board.
+      const note = () => cached ? parseFrontmatterFromContent(content) : frontmatter
       const isActiveRoutine = frontmatter?.isRoutine === true &&
         (frontmatter as Record<string, unknown>).routine_enabled !== false
 
       if (isActiveRoutine) {
         if (shouldShowRoutineTask(frontmatter, dateKey)) {
-          await createRoutineTask(context, file, frontmatter, dateKey)
+          await createRoutineTask(context, file, frontmatter, dateKey, { note: note() })
         } else if (isObsidianLinkedAiRoutine(frontmatter)) {
           await createRoutineTask(context, file, frontmatter, dateKey, {
             candidateOnly: true,
+            note: note(),
           })
         }
       } else {
@@ -312,7 +323,7 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
           shouldShow = await shouldShowNonRoutineTask(context, file, frontmatter, dateKey)
         }
         if (shouldShow) {
-          await createNonRoutineTask(context, file, frontmatter, dateKey)
+          await createNonRoutineTask(context, file, frontmatter, dateKey, { note: note() })
         }
       }
     }
@@ -370,6 +381,7 @@ async function loadTodayExecutions(context: TaskLoaderHost, dateKey: string): Pr
         ? entry.energyLevel
         : undefined
       return {
+        taskId: toStringField(entry.taskId),
         taskTitle,
         taskPath: taskPath ?? '',
         slotKey,
@@ -387,45 +399,30 @@ async function loadTodayExecutions(context: TaskLoaderHost, dateKey: string): Pr
   }
 }
 
-function createTaskFromExecutions(
+async function createTaskFromExecutions(
   context: TaskLoaderHost,
   executions: NormalizedExecution[],
   file: TFile | null,
   dateKey: string,
-): boolean {
+): Promise<boolean> {
   if (executions.length === 0) {
     return false
   }
 
-  const metadata = file ? getFrontmatter(context, file) : undefined
-  const isRoutineTask = metadata?.isRoutine === true
-  const projectInfo = resolveProjectInfo(context, metadata)
-  const templateName = file?.basename ?? executions[0].taskTitle
-  const derivedPath = file?.path ?? (executions[0].taskPath || `${templateName}.md`)
-  const createdMillis = resolveCreatedMillis(file, resolveExecutionCreatedMillis(executions, dateKey))
-  const taskId = resolveTaskId(metadata)
-
-  const taskData: TaskData = {
-    file,
-    frontmatter: metadata ?? {},
-    path: derivedPath,
-    name: templateName,
-    displayTitle: deriveDisplayTitle(file, metadata, executions[0]?.taskTitle),
-    project: toStringField(metadata?.project),
-    projectPath: projectInfo?.path,
-    projectTitle: projectInfo?.title,
-    recipePath: normalizeRecipeReference(metadata?.recipe),
-    isRoutine: isRoutineTask,
-    createdMillis,
-    routine_type: isRoutineTask ? metadata?.routine_type : undefined,
-    routine_interval: isRoutineTask && typeof metadata?.routine_interval === 'number'
-      ? metadata.routine_interval
-      : undefined,
-    routine_enabled: metadata?.routine_enabled,
-    scheduledTime: getScheduledTime(metadata) || undefined,
-    reminder_time: normalizeReminderTime(metadata?.reminder_time),
+  // A completed row is also the template for a new run.
+  const { taskId, taskPath, taskTitle } = executions[0]
+  const loaded = file ? await loadRecordedTask(context, file, taskId) : undefined
+  const taskData: TaskData = loaded ?? {
+    file: null,
+    frontmatter: {},
+    path: taskPath || `${taskTitle}.md`,
+    name: taskTitle,
+    displayTitle: deriveDisplayTitle(null, undefined, taskTitle),
+    isRoutine: false,
     taskId,
   }
+  const createdMillis = resolveCreatedMillis(taskData.file, resolveExecutionCreatedMillis(executions, dateKey))
+  taskData.createdMillis = createdMillis
 
   let created = 0
   for (const execution of executions) {
@@ -457,29 +454,24 @@ function createTaskFromExecutions(
   return created > 0
 }
 
-async function createNonRoutineTask(
-  context: TaskLoaderHost,
+/** A timer can outlive the day on which its note was scheduled. */
+export function taskDataFromNote(
+  context: TaskProjectContext,
   file: TFile,
   metadata: TaskFrontmatterWithLegacy | undefined,
-  dateKey: string,
-  options: { candidateOnly?: boolean } = {},
-): Promise<void> {
+  fromNote = false,
+): TaskData {
   const isRoutineTask = metadata?.isRoutine === true
-  const projectInfo = resolveProjectInfo(context, metadata)
-  const createdMillis = resolveCreatedMillis(file, Date.now())
-  const taskId = resolveTaskId(metadata)
-  const taskData: TaskData = {
+  return {
     file,
     frontmatter: metadata ?? {},
     path: file.path,
     name: file.basename,
     displayTitle: deriveDisplayTitle(file, metadata, file.basename),
-    project: toStringField(metadata?.project),
-    projectPath: projectInfo?.path,
-    projectTitle: projectInfo?.title,
+    ...taskProjectFields(context, file.path, metadata, fromNote),
     recipePath: normalizeRecipeReference(metadata?.recipe),
     isRoutine: isRoutineTask,
-    createdMillis,
+    createdMillis: resolveCreatedMillis(file, Date.now()),
     routine_type: isRoutineTask ? metadata?.routine_type : undefined,
     routine_interval: isRoutineTask && typeof metadata?.routine_interval === 'number'
       ? metadata.routine_interval
@@ -487,8 +479,48 @@ async function createNonRoutineTask(
     routine_enabled: isRoutineTask ? metadata?.routine_enabled : undefined,
     scheduledTime: getScheduledTime(metadata) || undefined,
     reminder_time: normalizeReminderTime(metadata?.reminder_time),
-    taskId,
+    taskId: resolveTaskId(metadata),
   }
+}
+
+// Keep scheduling and duplicate overrides separate from the verified project.
+function listedTaskData(
+  context: TaskProjectContext,
+  file: TFile,
+  metadata?: TaskFrontmatterWithLegacy,
+  note?: TaskFrontmatterWithLegacy,
+): TaskData {
+  const taskId = resolveTaskId(metadata)
+  const noteId = resolveTaskId(note)
+  if (!note || (taskId && taskId !== noteId)) {
+    return taskDataFromNote(context, file, metadata)
+  }
+  // Bind the timer to the same note as the link, even before the cache
+  // indexes its ID. Keep the cached schedule and any per-row overrides.
+  const current = { ...(metadata ?? note) }
+  if (!taskId && noteId) current.taskId = noteId
+  copyTaskProject(current, note)
+  return taskDataFromNote(context, file, current, true)
+}
+
+async function loadRecordedTask(context: TaskLoaderHost, file: TFile, recordedId?: string): Promise<TaskData | undefined> {
+  const cached = getFrontmatter(context, file)
+  const note = await readTaskFrontmatter(context.app, file)
+  if (recordedId && recordedId !== resolveTaskId(note ?? cached)) return undefined
+  // A stale cache can still describe a different task at the same path.
+  const metadata = recordedId && recordedId !== resolveTaskId(cached) ? note : cached
+  return listedTaskData(context, file, metadata, note)
+}
+
+async function createNonRoutineTask(
+  context: TaskLoaderHost,
+  file: TFile,
+  metadata: TaskFrontmatterWithLegacy | undefined,
+  dateKey: string,
+  options: { candidateOnly?: boolean; note?: TaskFrontmatterWithLegacy } = {},
+): Promise<void> {
+  const taskData = listedTaskData(context, file, metadata, options.note)
+  const { createdMillis, taskId, isRoutine: isRoutineTask } = taskData
 
   if (!options.candidateOnly) context.tasks.push(taskData)
 
@@ -583,10 +615,11 @@ export async function loadTaskCandidateForDate(
   context.linkedAiTaskCandidates ??= []
   const candidates = context.linkedAiTaskCandidates
   const before = candidates.length
+  const options = { candidateOnly: true, note: await readTaskFrontmatter(context.app, file) }
   if (frontmatter.isRoutine === true) {
-    await createRoutineTask(context, file, frontmatter, dateKey, { candidateOnly: true })
+    await createRoutineTask(context, file, frontmatter, dateKey, options)
   } else {
-    await createNonRoutineTask(context, file, frontmatter, dateKey, { candidateOnly: true })
+    await createNonRoutineTask(context, file, frontmatter, dateKey, options)
   }
   return candidates.length > before ? candidates[candidates.length - 1] : null
 }
@@ -691,28 +724,14 @@ async function createRoutineTask(
   file: TFile,
   metadata: TaskFrontmatterWithLegacy,
   dateKey: string,
-  options: { candidateOnly?: boolean } = {},
+  options: { candidateOnly?: boolean; note?: TaskFrontmatterWithLegacy } = {},
 ): Promise<void> {
   const rule = RoutineService.parseFrontmatter(metadata)
   if (!rule || rule.enabled === false) return
 
   const dayState = await ensureDayState(context, dateKey)
-  const projectInfo = resolveProjectInfo(context, metadata)
-  const createdMillis = resolveCreatedMillis(file, Date.now())
-  const taskId = resolveTaskId(metadata)
-
   const taskData: TaskData = {
-    file,
-    frontmatter: metadata,
-    path: file.path,
-    name: file.basename,
-    displayTitle: deriveDisplayTitle(file, metadata, file.basename),
-    project: toStringField(metadata.project),
-    projectPath: projectInfo?.path,
-    projectTitle: projectInfo?.title,
-    recipePath: normalizeRecipeReference(metadata.recipe),
-    isRoutine: true,
-    createdMillis,
+    ...listedTaskData(context, file, metadata, options.note),
     routine_type: rule.type,
     routine_interval: rule.interval,
     routine_enabled: rule.enabled,
@@ -727,10 +746,8 @@ async function createRoutineTask(
       : undefined,
     routine_weeks: normalizeRoutineWeeks(metadata),
     routine_weekdays: normalizeRoutineWeekdays(metadata),
-    scheduledTime: getScheduledTime(metadata) || undefined,
-    reminder_time: normalizeReminderTime(metadata.reminder_time),
-    taskId,
   }
+  const { createdMillis, taskId } = taskData
 
   const { value: rawStoredSlot } = getSlotOverrideValue(dayState.slotOverrides, taskId, file.path)
   const storedSlot = rawStoredSlot && context.getSectionConfig().isValidSlotKey(rawStoredSlot) ? rawStoredSlot : undefined
@@ -1055,30 +1072,10 @@ async function addDuplicatedInstances(
       const createdMillis = record.createdMillis ?? record.timestamp ?? Date.now()
 
       let taskData = originalTasksByPath.get(originalPath)
-      if (!taskData) {
+      if (!taskData || (record.originalTaskId && record.originalTaskId !== taskData.taskId)) {
         const file = context.app.vault.getAbstractFileByPath(originalPath)
-        if (file instanceof TFile) {
-          const metadata = getFrontmatter(context, file)
-          if (metadata) {
-            const projectInfo = resolveProjectInfo(context, metadata)
-            taskData = {
-              file,
-              frontmatter: metadata,
-              path: originalPath,
-              name: file.basename,
-              displayTitle: deriveDisplayTitle(file, metadata, file.basename),
-              project: toStringField(metadata.project),
-              projectPath: projectInfo?.path,
-              projectTitle: projectInfo?.title,
-              recipePath: normalizeRecipeReference(metadata.recipe),
-              isRoutine: metadata.isRoutine === true,
-              scheduledTime: getScheduledTime(metadata) || undefined,
-              reminder_time: normalizeReminderTime(metadata.reminder_time),
-              taskId: record.originalTaskId ?? resolveTaskId(metadata),
-            }
-            originalTasksByPath.set(originalPath, taskData)
-          }
-        }
+        taskData = file instanceof TFile ? await loadRecordedTask(context, file, record.originalTaskId) : undefined
+        if (taskData) originalTasksByPath.set(originalPath, taskData)
       }
 
       if (!taskData) {
@@ -1092,10 +1089,6 @@ async function addDuplicatedInstances(
           isRoutine: false,
           taskId: record.originalTaskId,
         }
-      }
-
-      if (!taskData.taskId && record.originalTaskId) {
-        taskData.taskId = record.originalTaskId
       }
 
       const duplicateTaskData = applyDuplicatedRecordOverrides(taskData, record)
@@ -1141,7 +1134,10 @@ async function addDuplicatedInstances(
   }
 }
 
-function applyDuplicatedRecordOverrides(taskData: TaskData, record: DuplicatedRecord): TaskData {
+export function applyDuplicatedRecordOverrides(
+  taskData: TaskData,
+  record: Pick<DuplicatedRecord, 'scheduledTime' | 'reminderTime'>,
+): TaskData {
   const hasScheduleOverride =
     record.scheduledTime !== undefined || record.reminderTime !== undefined
   if (!hasScheduleOverride) {
@@ -1346,66 +1342,9 @@ function isVisibleInstance(
   return true
 }
 
-function resolveProjectInfo(
-  context: TaskLoaderHost,
-  metadata: TaskFrontmatterWithLegacy | undefined,
-): { path?: string; title?: string } | undefined {
-  if (!metadata) return undefined
-
-  const explicitPath = toStringField(
-    (metadata as Record<string, unknown>).project_path,
-  )
-  if (explicitPath) {
-    return {
-      path: explicitPath,
-      title: extractProjectTitle(metadata.project),
-    }
-  }
-
-  const title = extractProjectTitle(metadata.project)
-  if (!title) return undefined
-
-  const projectFolderPath = context.plugin.pathManager.getProjectFolderPath()
-  const candidates = projectFolderPath
-    ? listFilesInFolder(context.app, projectFolderPath, { markdownOnly: true })
-    : []
-  const file = candidates.find((candidate) => candidate.basename === title)
-  if (!file) return { title }
-  return { title, path: file.path }
-}
-
-function extractProjectTitle(projectField: unknown): string | undefined {
-  const value = toStringField(projectField)
-  if (!value) return undefined
-  const wikilinkMatch = value.match(/\[\[([^\]]+)\]\]/u)
-  if (wikilinkMatch) {
-    return wikilinkMatch[1]
-  }
-  return value
-}
-
 function getFrontmatter(context: TaskLoaderHost, file: TFile): TaskFrontmatterWithLegacy | undefined {
   const cache = context.app.metadataCache.getFileCache(file)
   return cache?.frontmatter as TaskFrontmatterWithLegacy | undefined
-}
-
-/**
- * The note's own frontmatter, for when the metadata cache has none. Right
- * after a note is rewritten (the task IDs written at startup, an edit from
- * another device) Obsidian re-reads it, and meanwhile getFileCache() has no
- * frontmatter: a list loaded then would see no `tags: task` and leave the
- * task out until the next reload.
- */
-function parseFrontmatterFromContent(content: string): TaskFrontmatterWithLegacy | undefined {
-  const info = getFrontMatterInfo(content)
-  if (!info.exists) return undefined
-  try {
-    const parsed: unknown = parseYaml(info.frontmatter)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
-    return parsed as TaskFrontmatterWithLegacy
-  } catch {
-    return undefined
-  }
 }
 
 export function isTaskFile(

@@ -410,6 +410,70 @@ describe('ProjectBoardView', () => {
     }
   })
 
+  describe('dragging a card', () => {
+    type DragView = MutableView & {
+      beginCardDrag: (event: PointerEvent, card: HTMLElement, path: string, byGrip: boolean) => void
+      moveCardDrag: (event: PointerEvent) => void
+      finishCardDrag: (event: PointerEvent, drop: boolean) => void
+      cardDrag: unknown
+      dropHint: unknown
+    }
+    const pointer = (x: number, y: number): PointerEvent =>
+      ({ isPrimary: true, button: 0, pointerId: 1, clientX: x, clientY: y, preventDefault: jest.fn(), stopPropagation: jest.fn() }) as unknown as PointerEvent
+
+    function setup() {
+      const items = [createItem('todo', 'Alpha'), createItem('todo', 'Beta'), createItem('todo', 'Gamma')]
+      const { view, service } = createView({ items })
+      const mutable = view as unknown as DragView
+      mutable.items = items
+      mutable.statusDefs = [{ id: 'todo', label: 'To Do' }]
+      mutable.render()
+      document.body.appendChild(view.containerEl)
+      const cards = Array.from(view.containerEl.querySelectorAll<HTMLElement>('.project-board-card'))
+      cards.forEach((card, index) => {
+        card.getBoundingClientRect = () => ({ top: index * 40, bottom: index * 40 + 30, height: 30, left: 0, right: 200, width: 200 }) as DOMRect
+      })
+      return { view, mutable, service, cards }
+    }
+
+    afterEach(() => {
+      document.body.innerHTML = ''
+      ;(document as { elementFromPoint?: unknown }).elementFromPoint = undefined
+    })
+
+    test('dropping a card back onto itself leaves the order alone', () => {
+      const { mutable, service, cards } = setup()
+      document.elementFromPoint = jest.fn(() => cards[0])
+      mutable.beginCardDrag(pointer(10, 10), cards[0], 'Projects/Alpha.md', true)
+      mutable.moveCardDrag(pointer(10, 20))
+      expect(mutable.dropHint).toBeNull()
+      mutable.finishCardDrag(pointer(10, 20), true)
+      expect(service.updateProjectStatus).not.toHaveBeenCalled()
+    })
+
+    test('drawing the board again, or closing it, ends a drag without dropping', async () => {
+      const { mutable, service, cards } = setup()
+      document.elementFromPoint = jest.fn(() => cards[2])
+      mutable.beginCardDrag(pointer(10, 10), cards[0], 'Projects/Alpha.md', true)
+      mutable.moveCardDrag(pointer(10, 95))
+      expect(mutable.dropHint).not.toBeNull()
+      mutable.render()
+      expect(mutable.cardDrag).toBeNull()
+      expect(mutable.dropHint).toBeNull()
+      document.dispatchEvent(Object.assign(new Event('pointerup'), { pointerId: 1 }))
+      expect(service.updateProjectStatus).not.toHaveBeenCalled()
+
+      const again = setup()
+      document.elementFromPoint = jest.fn(() => again.cards[2])
+      again.mutable.beginCardDrag(pointer(10, 10), again.cards[0], 'Projects/Alpha.md', true)
+      again.mutable.moveCardDrag(pointer(10, 95))
+      // The obsidian mock stubs onClose on the instance; run the view's own.
+      await ProjectBoardView.prototype.onClose.call(again.view)
+      expect(again.mutable.cardDrag).toBeNull()
+      expect(again.service.updateProjectStatus).not.toHaveBeenCalled()
+    })
+  })
+
   describe('reloadItemsPreservingState', () => {
     type ReloadableView = {
       items: ProjectBoardItem[]

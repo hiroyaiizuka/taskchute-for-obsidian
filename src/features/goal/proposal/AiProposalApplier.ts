@@ -4,6 +4,7 @@ import { replaceBody } from '@/features/project/instructions/ProjectInstructions
 import { GoalRepository } from '../GoalRepository'
 import { setNoteGoal } from '../GoalLinks'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
+import { endsInOpenFence, fencedLines, headingLines } from '../MarkdownHeadings'
 import type { AiProposal } from './AiProposal'
 
 type ApplierApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
@@ -36,7 +37,15 @@ export interface AiProposalApplyResult {
 
 /** Section text cannot end its section: a line that would read as a heading (ATX or setext) is escaped. */
 function sectionText(value: string): string {
-  return value.replace(/^( {0,3})#/gm, '$1\\#').replace(/^( {0,3})(=+|-+)[ \t]*$/gm, '$1\\$2')
+  const lines = value.split('\n')
+  // A closed fenced block is code and stays as written; an unclosed one would
+  // swallow the rest of the note, so its lines are escaped like any other.
+  const fenced = endsInOpenFence(lines) ? lines.map(() => false) : fencedLines(lines)
+  return lines
+    .map((line, index) =>
+      fenced[index] ? line : line.replace(/^( {0,3})#/, '$1\\#').replace(/^( {0,3})(=+|-+)[ \t]*$/, '$1\\$2'),
+    )
+    .join('\n')
 }
 
 /** Puts `value` under the `## heading` line of a note made from goalNoteTemplate. */
@@ -48,26 +57,6 @@ export function fillSection(content: string, heading: string, value: string): st
   if (at < 0) return `${content.replace(/\n*$/, '\n')}\n## ${heading}\n\n${text}\n`
   lines.splice(at + 1, 0, '', text)
   return lines.join('\n')
-}
-
-/** The ATX headings of a note, by line; a heading inside a fenced code block is code, not a section. */
-function headingLines(lines: readonly string[]): { index: number; level: number; text: string }[] {
-  const found: { index: number; level: number; text: string }[] = []
-  let fence: string | null = null
-  for (const [index, line] of lines.entries()) {
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1]
-    if (fence) {
-      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null
-      continue
-    }
-    if (marker) {
-      fence = marker
-      continue
-    }
-    const heading = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line)
-    if (heading) found.push({ index, level: heading[1].length, text: heading[2].trim() })
-  }
-  return found
 }
 
 /**

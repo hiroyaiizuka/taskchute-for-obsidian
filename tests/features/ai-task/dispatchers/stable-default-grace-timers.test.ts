@@ -1,4 +1,4 @@
-import { ClaudeCodeDispatcher } from '@/features/ai-task/services/dispatchers/ClaudeCodeDispatcher'
+import { claudeAgent } from '@/features/ai-task/agents/claude'
 import { STOP_GRACE_MS } from '@/features/ai-task/services/dispatchers/Dispatcher'
 import { TerminalDispatcher } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import type { NodeKillSignal } from '@/features/ai-task/services/NodeProcessGateway'
@@ -53,7 +53,7 @@ describe('AI dispatcher default grace timers', () => {
     const replacementPopout = createPopoutWindow()
     const gateway = createSpyGateway()
     const kill = installInertSpawn(gateway)
-    const dispatcher = new ClaudeCodeDispatcher(gateway)
+    const dispatcher = claudeAgent.createDispatcher(gateway)
 
     setActiveWindow(focusedPopout)
     const handle = dispatcher.start(

@@ -213,6 +213,8 @@ export default [
       // also outside the typed lint project.
       "tests/setup/xterm-stub.js",
       "tests/setup/build-info-stub.js",
+      // Jest transformer that loads .svg files as text (jest.config.js).
+      "tests/setup/svg-text-transform.js",
       // The shared Modal mock the dialog tests build on; a plain CJS module,
       // so likewise outside the typed lint project.
       "tests/setup/obsidian-modal-mock.js",
@@ -317,11 +319,13 @@ export default [
         {
           enforceCamelCaseLower: false,
           brands: [
+            "Antigravity",
             "Bases",
             "Claude",
             "Claude Code",
             "Codex",
             "Cursor",
+            "Gemini",
             "Google Calendar",
             "Linux",
             "Markdown",

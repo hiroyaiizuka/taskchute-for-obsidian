@@ -346,7 +346,8 @@ export class AiTaskEditService {
     file: TFile,
     scheduledTime: string | undefined,
     aiTask: CreateTaskFileAiTaskOptions,
-  ): Promise<void> {
+    beforeWrite?: () => boolean,
+  ): Promise<string | undefined> {
     const resolvedRecipePath = aiTask.recipePath === undefined
       ? undefined
       : this.recipeAssignments?.resolve({ recipePath: aiTask.recipePath })
@@ -354,6 +355,7 @@ export class AiTaskEditService {
       throw new Error('Recipe assignment service is unavailable')
     }
     const original = await this.app.vault.read(file)
+    if (beforeWrite && !beforeWrite()) return undefined
     const withFrontmatter = updateFrontmatter(
       original,
       scheduledTime,
@@ -362,6 +364,8 @@ export class AiTaskEditService {
     )
     const updated = updatePrompt(withFrontmatter, aiTask.prompt, file.path)
     await this.writeIfChanged(file, original, updated)
+    // The note as this save left it, so a caller can tell a later edit from its own write.
+    return updated
   }
 
   /** The one place this service writes: only the selected task note, only when it changed. */

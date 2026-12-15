@@ -847,27 +847,55 @@ describe('AI mode UI', () => {
     typeButton(modal, 'ai').click()
 
     const cards = modal.querySelectorAll('.ai-task-agent-card')
-    expect(cards).toHaveLength(3)
+    expect(cards).toHaveLength(4)
     expect(agentCard(modal, 'claude').classList.contains('is-selected')).toBe(true)
     expect(agentCard(modal, 'codex').classList.contains('is-selected')).toBe(false)
     expect(agentCard(modal, 'cursor').classList.contains('is-selected')).toBe(false)
+    expect(agentCard(modal, 'antigravity').classList.contains('is-selected')).toBe(false)
     expect(agentCard(modal, 'claude').textContent).toContain('Claude Code')
     expect(agentCard(modal, 'codex').textContent).toContain('Codex')
     expect(agentCard(modal, 'cursor').textContent).toContain('Cursor')
   })
 
-  test('agent cards carry the reference icons (👑 Claude Code / 📜 Codex)', () => {
-    // Carried fix: the reference main-agents.ts uses 👑 for Claude Code.
+  test('agent cards render registered brand icons for all four agents', () => {
     const { host } = createHost()
     const modal = openModal(host)
     typeButton(modal, 'ai').click()
 
-    expect(
-      agentCard(modal, 'claude').querySelector('.ai-task-agent-icon')?.textContent,
-    ).toBe('👑')
-    expect(
-      agentCard(modal, 'codex').querySelector('.ai-task-agent-icon')?.textContent,
-    ).toBe('📜')
+    for (const agentId of ['claude', 'codex', 'cursor', 'antigravity'] as const) {
+      const iconContainer = agentCard(modal, agentId).querySelector('.ai-task-agent-icon')
+      expect(iconContainer?.textContent).toBe('')
+      expect(iconContainer?.querySelector(`[data-ai-icon="${agentId}"][data-icon="taskchute-agent-${agentId}"]`)).not.toBeNull()
+    }
+  })
+
+  test('Antigravity command preview formats -i="<prompt>" safely for flag-like and equals prompts', () => {
+    const { host } = createHost()
+    const modal = openModal(host)
+    typeButton(modal, 'ai').click()
+    agentCard(modal, 'antigravity').click()
+
+    const promptInput = modal.querySelector<HTMLTextAreaElement>('.ai-task-prompt-input')!
+    const previewCode = modal.querySelector<HTMLElement>('.ai-task-command-preview code')!
+
+    for (const [prompt, expected] of [
+      ['競合リサーチを要約して', 'agy --mode auto -i="競合リサーチを要約して"'],
+      ['-h', 'agy --mode auto -i="-h"'],
+      ['--help', 'agy --mode auto -i="--help"'],
+      ['--dangerously-skip-permissions', 'agy --mode auto -i="--dangerously-skip-permissions"'],
+      ['- bullet', 'agy --mode auto -i="- bullet"'],
+      ['a=b', 'agy --mode auto -i="a=b"'],
+    ] as const) {
+      promptInput.value = prompt
+      promptInput.dispatchEvent(new Event('input'))
+      expect(previewCode.textContent).toBe(expected)
+    }
+
+    // Other agents keep the `-- "<prompt>"` form even when the prompt looks like `-flag=val`.
+    agentCard(modal, 'claude').click()
+    promptInput.value = '-x=1'
+    promptInput.dispatchEvent(new Event('input'))
+    expect(previewCode.textContent).toBe('claude --permission-mode auto -- "-x=1"')
   })
 
   test('clicking the Codex card selects it and deselects Claude Code', () => {
@@ -1644,7 +1672,7 @@ describe('reuse mode hides the AI configuration (carried fix)', () => {
 })
 
 describe('label parity with the reference modal (carried fix)', () => {
-  test('the agent and cwd field label fallbacks carry the reference emojis', () => {
+  test('the agent label is clean text without crown emoji and cwd label keeps its folder prefix', () => {
     const { host } = createHost()
     const modal = openModal(host)
     typeButton(modal, 'ai').click()
@@ -1653,13 +1681,14 @@ describe('label parity with the reference modal (carried fix)', () => {
       modal.querySelectorAll<HTMLElement>('.ai-task-section .form-label'),
       (label) => label.textContent ?? '',
     )
-    expect(labels.some((text) => text.startsWith('👑 '))).toBe(true)
+    expect(labels).toContain('Main agent')
+    expect(labels.some((text) => text.startsWith('👑 '))).toBe(false)
     expect(labels.some((text) => text.startsWith('📁 '))).toBe(true)
   })
 
-  test('en and ja locales share the reference emoji prefixes', () => {
-    expect(en.taskChuteView.addTask.aiAgentLabel.startsWith('👑 ')).toBe(true)
-    expect(ja.taskChuteView.addTask.aiAgentLabel.startsWith('👑 ')).toBe(true)
+  test('en and ja locales use clean agent labels and preserve the cwd folder prefix', () => {
+    expect(en.taskChuteView.addTask.aiAgentLabel).toBe('Main agent')
+    expect(ja.taskChuteView.addTask.aiAgentLabel).toBe('メインエージェント')
     expect(en.taskChuteView.addTask.aiCwdLabel.startsWith('📁 ')).toBe(true)
     expect(ja.taskChuteView.addTask.aiCwdLabel.startsWith('📁 ')).toBe(true)
   })
@@ -2215,5 +2244,183 @@ describe('approving the working folder on this device', () => {
     )
     expect(saved(saveLocalStorage, APPROVED)).toEqual([])
     expect(saved(saveLocalStorage, TRUSTED)).toEqual([])
+  })
+})
+
+describe('LEV-509: enabled agents filtering, default AI initial selection, and Antigravity', () => {
+  const makeEditedTask = () => {
+    const file = new TFile()
+    file.path = 'TASKS/Edit Target.md'
+    const inst = {
+      instanceId: 'edit-1',
+      state: 'idle',
+      slotKey: '8:00-12:00',
+      task: {
+        file,
+        path: file.path,
+        name: 'Edit Target',
+        displayTitle: 'Edit Target',
+        frontmatter: { ai_task: true, ai_task_host: 'cursor' },
+      },
+    } as unknown as TaskInstance
+    return { file, inst }
+  }
+
+  test.each(['model', 'catalog', 'submit'])('rechecks effort on %s changes for a new task', async change => {
+    const { host, taskCreationService } = createHost({
+      aiTaskDefaultHost: 'antigravity',
+      aiTaskAgentDefaults: { antigravity: { modelId: 'gemini-4-neon', effort: 'high' } },
+    })
+    const { AiModelCatalog } = await import('@/features/ai-task/models/AiModelCatalog')
+    let levels = ['low', 'high']
+    const catalog = new AiModelCatalog({}, async () => [
+      { id: 'gemini-4-neon', label: 'Neon', reasoningLevels: levels },
+      { id: 'gemini-4-carbon', label: 'Carbon', reasoningLevels: ['low'] },
+    ])
+    await catalog.refresh('antigravity')
+    Object.assign(host.plugin.aiTaskManager!, { getModelCatalog: () => catalog })
+    const modal = openModal(host)
+    modal.querySelector<HTMLInputElement>('input.form-input')!.value = 'Draft'
+    typeButton(modal, 'ai').click()
+    setPrompt(modal, 'Draft')
+    expect(previewCode(modal)).toContain('--effort high')
+    if (change === 'model') setModel(modal, 'gemini-4-carbon')
+    else {
+      levels = ['low']
+      if (change === 'catalog') await catalog.refresh('antigravity')
+      else jest.spyOn(catalog, 'find').mockReturnValue({ id: 'gemini-4-neon', label: 'Neon', reasoningLevels: levels })
+    }
+    if (change !== 'submit') {
+      expect(modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-mode')!.value).toBe('automatic')
+      expect(Array.from(modal.querySelectorAll<HTMLOptionElement>('.ai-task-reasoning-budget option'), el => el.value))
+        .toEqual(['low'])
+      expect(previewCode(modal)).not.toContain('--effort')
+    }
+    await submit(modal)
+    const model = change === 'model' ? 'gemini-4-carbon' : 'gemini-4-neon'
+    expect(taskCreationService.createTaskFile).toHaveBeenCalledWith(
+      'Draft', expect.anything(), undefined, expect.objectContaining({
+        aiTask: expect.objectContaining({ args: ['--mode', 'auto', `--model=${model}`] }),
+      }),
+    )
+  })
+
+  test('new tasks use the defaults of the selected agent, including after switching', async () => {
+    const { host, taskCreationService } = createHost({
+      aiTaskAgentDefaults: {
+        claude: { modelId: 'opus', effort: 'high' },
+        antigravity: { modelId: 'gemini-4-neon', effort: 'low' },
+      },
+    })
+    const modal = openModal(host)
+    modal.querySelector<HTMLInputElement>('input.form-input')!.value = 'Draft'
+    typeButton(modal, 'ai').click()
+    expect(modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-budget')!.value).toBe('high')
+    expect(modal.querySelector('.ai-task-command-preview code')?.textContent).toContain('--model=opus')
+    modal.querySelector<HTMLButtonElement>('[data-ai-host="antigravity"]')!.click()
+    modal.querySelector<HTMLTextAreaElement>('.ai-task-prompt-input')!.value = 'Draft'
+    await submit(modal)
+    expect(taskCreationService.createTaskFile).toHaveBeenCalledWith(
+      'Draft', expect.anything(), undefined, expect.objectContaining({
+        aiTask: expect.objectContaining({ host: 'antigravity', args: ['--mode', 'auto', '--model=gemini-4-neon', '--effort', 'low'] }),
+      }),
+    )
+  })
+
+  test('new AI task shows only enabled agents and starts with aiTaskDefaultHost selected', async () => {
+    const { host, taskCreationService } = createHost({
+      aiTaskEnabledHosts: ['claude', 'antigravity'],
+      aiTaskDefaultHost: 'antigravity',
+    })
+    const modal = openModal(host)
+    ;(modal.querySelector('input.form-input') as HTMLInputElement).value = 'Gemini Research'
+    typeButton(modal, 'ai').click()
+
+    const cards = Array.from(modal.querySelectorAll<HTMLButtonElement>('.ai-task-agent-card'))
+    expect(cards.map((card) => card.dataset.aiHost)).toEqual(['claude', 'antigravity'])
+    expect(
+      modal.querySelector('.ai-task-agent-card[data-ai-host="antigravity"]')?.classList.contains('is-selected'),
+    ).toBe(true)
+
+    const promptInput = modal.querySelector<HTMLTextAreaElement>('.ai-task-prompt-input')!
+    promptInput.value = 'Summarize competitor notes'
+    promptInput.dispatchEvent(new Event('input'))
+
+    // Interactive preview uses `agy --mode auto -i="..."`.
+    expect(modal.querySelector('.ai-task-command-preview code')?.textContent).toBe(
+      'agy --mode auto -i="Summarize competitor notes"',
+    )
+
+    await submit(modal)
+    expect(taskCreationService.createTaskFile).toHaveBeenCalledWith(
+      'Gemini Research',
+      '2025-10-09',
+      undefined,
+      expect.objectContaining({
+        aiTask: expect.objectContaining({
+          host: 'antigravity',
+          args: ['--mode', 'auto'],
+          prompt: 'Summarize competitor notes',
+        }),
+      }),
+    )
+  })
+
+  test('changing a human task to AI starts with the configured Default AI', async () => {
+    const { host, aiTaskEditService } = createHost({
+      aiTaskEnabledHosts: ['codex', 'antigravity'],
+      aiTaskDefaultHost: 'antigravity',
+    })
+    const { file, inst } = makeEditedTask()
+    inst.task.frontmatter = {}
+    aiTaskEditService.loadForTypeChange.mockResolvedValue({
+      file,
+      taskName: 'Human Task',
+      host: 'claude',
+      args: [],
+      prompt: '',
+    })
+
+    const controller = new TaskCreationController(host)
+    await controller.showChangeTaskTypeModal(inst)
+    const modal = document.querySelector<HTMLElement>('.modal-container')!
+    typeButton(modal, 'ai').click()
+
+    const cards = Array.from(modal.querySelectorAll<HTMLButtonElement>('.ai-task-agent-card'))
+    expect(cards.map((card) => card.dataset.aiHost)).toEqual(['codex', 'antigravity'])
+    expect(
+      modal.querySelector('.ai-task-agent-card[data-ai-host="antigravity"]')?.classList.contains('is-selected'),
+    ).toBe(true)
+  })
+
+  test('editing an existing AI task preserves its disabled host instead of silently switching it', async () => {
+    const { host, aiTaskEditService } = createHost({
+      aiTaskEnabledHosts: ['claude', 'antigravity'],
+      aiTaskDefaultHost: 'antigravity',
+    })
+    const { file, inst } = makeEditedTask()
+    aiTaskEditService.load.mockResolvedValue({
+      ...existingCodexEditValue(file),
+      host: 'cursor' as const,
+      args: ['--sandbox', 'disabled'],
+    })
+
+    const modal = await openEditModal(host, inst)
+    const cards = Array.from(modal.querySelectorAll<HTMLButtonElement>('.ai-task-agent-card'))
+    // Enabled hosts plus the note's own disabled host ('cursor') in canonical order.
+    expect(cards.map((card) => card.dataset.aiHost)).toEqual(['claude', 'cursor', 'antigravity'])
+    expect(
+      modal.querySelector('.ai-task-agent-card[data-ai-host="cursor"]')?.classList.contains('is-selected'),
+    ).toBe(true)
+
+    await submit(modal)
+    expect(aiTaskEditService.save).toHaveBeenCalledWith(
+      file,
+      '08:45',
+      expect.objectContaining({
+        host: 'cursor',
+        args: ['--sandbox', 'disabled'],
+      }),
+    )
   })
 })

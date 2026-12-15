@@ -6,11 +6,13 @@ import type {
   TaskData,
   TaskInstance,
 } from '@/types'
+import { applyDuplicatedRecordOverrides, taskDataFromNote } from './TaskLoaderService'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { readTaskFrontmatter } from '@/utils/taskFrontmatter'
+import { refreshTaskProject } from '@/features/project/taskProject'
 import { isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry } from '@/services/dayState/conflictResolver'
 import { getCurrentTimeSlot } from '@/utils/time'
 import type { SectionConfigService } from '@/services/SectionConfigService'
-import { normalizeReminderTime } from '@/features/reminder/services/ReminderFrontmatterService'
 
 export interface RunningTaskRecord {
   date: string;
@@ -23,6 +25,20 @@ export interface RunningTaskRecord {
   taskDescription?: string;
   isRoutine?: boolean;
   taskId?: string;
+}
+
+/** Keep the timer usable without granting access to an unverified note. */
+export function taskFromRunningRecord(record: RunningTaskRecord): TaskData {
+  return {
+    file: null,
+    frontmatter: {},
+    path: record.taskPath,
+    name: record.taskTitle,
+    displayTitle: record.taskTitle,
+    isRoutine: record.isRoutine === true,
+    taskId: record.taskId,
+    description: record.taskDescription,
+  }
 }
 
 /**
@@ -85,7 +101,11 @@ export class RunningTasksService {
     );
   }
 
-  async save(runningInstances: TaskInstance[], viewDateString?: string): Promise<void> {
+  async save(
+    runningInstances: TaskInstance[],
+    viewDateString?: string,
+    mode: 'replace-day' | 'upsert' = 'replace-day',
+  ): Promise<void> {
     const records: RunningTaskRecord[] = runningInstances.map((inst) => {
       const base = inst.startTime ? new Date(inst.startTime) : new Date();
       const y = base.getFullYear();
@@ -122,23 +142,26 @@ export class RunningTasksService {
     const adapter = this.plugin.app.vault.adapter;
     await serializeRunningTaskMutation(adapter, dataPath, async () => {
       // Read existing records
-      let existing: RunningTaskRecord[] = [];
+      let existing: unknown[] = [];
       try {
         if (await adapter.exists(dataPath)) {
           const raw = await adapter.read(dataPath);
           const parsed: unknown = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            existing = parsed.filter(
-              (entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry),
-            );
-          }
+          if (!Array.isArray(parsed)) throw new TypeError('running-task.json must contain an array')
+          existing = parsed
         }
-      } catch {
+      } catch (error) {
+        if (mode === 'upsert') throw error
         // If read fails, start fresh
       }
 
-      // Preserve records for other dates
-      const preserved = existing.filter((r) => !datesToReplace.has(r.date));
+      // A cross-day start only owns its instance. Merge under the same lock
+      // as deletes, without reconstructing the other view's timers.
+      const preserved = existing.filter((r) => {
+        if (!this.isRunningTaskRecord(r)) return mode === 'upsert'
+        if (!datesToReplace.has(r.date)) return true
+        return mode === 'upsert' && !records.some(next => next.instanceId && next.instanceId === r.instanceId)
+      })
       const merged = [...preserved, ...records];
 
       await adapter.write(dataPath, JSON.stringify(merged, null, 2));
@@ -514,6 +537,7 @@ export class RunningTasksService {
       }
 
       if (runningInstance) {
+        runningInstance.task = await this.refreshRunningTask(runningInstance.task, record, runningInstance.isDuplicate)
         try {
           const desiredSlot = record.slotKey || (this.sectionConfig?.getCurrentTimeSlot(new Date()) ?? getCurrentTimeSlot(new Date()))
           if (runningInstance.slotKey !== desiredSlot) {
@@ -542,9 +566,15 @@ export class RunningTasksService {
       }
 
       const taskData = record.taskPath ? findTaskByPath(record.taskPath) : undefined
-      const resolvedTask =
-        taskData ?? (record.taskPath ? this.resolveTaskDataFromPath(record.taskPath) : undefined)
-      if (!resolvedTask) continue
+      let resolvedTask = taskData
+        ? await this.refreshRunningTask(taskData, record)
+        : await this.resolveTaskDataFromPath(record.taskPath, record.taskId)
+      if (!resolvedTask) {
+        // Dropping a timer here would also delete it on the next daily save.
+        // Keep the existing skip for deleted notes and day-state exclusions.
+        if (!record.taskId || !(this.plugin.app?.vault.getAbstractFileByPath(record.taskPath) instanceof TFile)) continue
+        resolvedTask = taskFromRunningRecord(record)
+      }
 
       const recreated: TaskInstance = {
         task: resolvedTask,
@@ -627,7 +657,22 @@ export class RunningTasksService {
     }
   }
 
-  private resolveTaskDataFromPath(path: string): TaskData | undefined {
+  private async refreshRunningTask(task: TaskData, record: RunningTaskRecord, isDuplicate = false): Promise<TaskData> {
+    if (record.taskId && (record.taskId !== task.taskId || !task.file)) {
+      // A stale cache and a replacement note look alike until the note is read.
+      const verified = await this.resolveTaskDataFromPath(task.path, record.taskId)
+      if (!verified) return taskFromRunningRecord(record)
+      return isDuplicate ? applyDuplicatedRecordOverrides(verified, {
+        scheduledTime: task.scheduledTime ?? null,
+        reminderTime: task.reminder_time ?? null,
+      }) : verified
+    }
+    if (!this.plugin.app?.vault) return task
+    const verified = await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, task)
+    return record.taskId && !verified ? taskFromRunningRecord(record) : task
+  }
+
+  async resolveTaskDataFromPath(path: string, taskId?: string): Promise<TaskData | undefined> {
     if (!path) return undefined
     const app = this.plugin?.app
     if (!app?.vault || !app.metadataCache) {
@@ -639,21 +684,9 @@ export class RunningTasksService {
       return undefined
     }
 
-    const cache = app.metadataCache.getFileCache(file)
-    const frontmatter = (cache?.frontmatter ?? {}) as Record<string, unknown>
-    const title = typeof frontmatter.title === 'string' ? frontmatter.title.trim() : ''
-    const displayTitle = title.length > 0 ? title : file.basename
-
-    return {
-      file,
-      frontmatter,
-      path: file.path,
-      name: file.basename,
-      displayTitle,
-      isRoutine: frontmatter.isRoutine === true,
-      taskId: extractTaskIdFromFrontmatter(frontmatter),
-      reminder_time: normalizeReminderTime(frontmatter.reminder_time),
-    }
+    const metadata = await readTaskFrontmatter(app, file)
+    if (taskId && taskId !== extractTaskIdFromFrontmatter(metadata)) return undefined
+    return taskDataFromNote({ app, plugin: this.plugin }, file, metadata, true)
   }
 
   private isValidDateKey(value: string): boolean {

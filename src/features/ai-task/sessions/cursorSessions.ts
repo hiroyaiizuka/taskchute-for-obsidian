@@ -17,8 +17,9 @@
 
 import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
 import { checkedSessionId, isAgentSessionId, joinSessionPath } from './AgentSessionTypes'
-import { isRecord, preview, readSmallText } from './jsonLines'
+import { isRecord, readSmallText } from './jsonLines'
 import { joinMessages } from './sessionText'
+import { folderName, sessionSummary } from './sessionSummary'
 
 const META_MAX_BYTES = 64 * 1024
 /** Message blobs read from each end of a conversation to find the first prompt and the last reply. */
@@ -28,10 +29,6 @@ const MESSAGE_ID_BYTES = 32
 const UNNAMED_CHAT = 'New Agent'
 const META_TABLE = { name: 'meta', key: 'key', value: 'value' }
 const BLOBS_TABLE = { name: 'blobs', key: 'id', value: 'data' }
-
-function folderName(cwd: string): string {
-  return cwd.replace(/[\\/]+$/u, '').split(/[\\/]/u).pop() || cwd
-}
 
 function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -199,16 +196,7 @@ export const cursorSessions: AgentSessionSource = {
     if (!cwd) return null
     const updatedAt = typeof meta['updatedAtMs'] === 'number' ? meta['updatedAtMs'] : file.mtimeMs
     const { name, firstText, lastText } = await readConversation(fs, storePathOf(file))
-    return {
-      host: 'cursor',
-      id: file.id,
-      path: file.path,
-      cwd,
-      title: name ?? (firstText ? preview(firstText, 80) : folderName(cwd)),
-      ...(firstText ? { firstText: preview(firstText) } : {}),
-      ...(lastText ? { lastText: preview(lastText) } : {}),
-      updatedAt,
-    }
+    return sessionSummary(file, { cwd, name, firstText, lastText, fallbackTitle: folderName(cwd), updatedAt })
   },
 
   async conversationText(fs, file): Promise<string | null> {

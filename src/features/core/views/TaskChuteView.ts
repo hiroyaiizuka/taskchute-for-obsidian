@@ -1,3 +1,4 @@
+import { viewIconId } from '@/ui/viewIcons'
 import { EventRef, ItemView, Notice, Platform, TAbstractFile, TFile, WorkspaceLeaf } from 'obsidian'
 import {
   TaskData,
@@ -11,7 +12,8 @@ import {
 } from "@/types"
 import { TimerService } from "@/services/TimerService"
 import { loadTasksRefactored } from "../helpers"
-import { RunningTasksService } from "@/features/core/services/RunningTasksService"
+import { RunningTasksService, taskFromRunningRecord } from "@/features/core/services/RunningTasksService"
+import { refreshTaskProject } from "@/features/project/taskProject"
 import { ExecutionLogService } from "@/features/log/services/ExecutionLogService"
 import DayStateStoreService from "@/services/DayStateStoreService"
 import TaskOrderManager from "@/features/core/services/TaskOrderManager"
@@ -69,6 +71,9 @@ import { TaskRecipeAssignmentService } from "@/features/recipe/services/TaskReci
 import { RecipeRunPopover } from "@/features/recipe/ui/RecipeRunPopover"
 import { RecipeSelectModal } from "@/features/recipe/modals/RecipeSelectModal"
 import RecipeManagerModal from "@/features/recipe/modals/RecipeManagerModal"
+import type { AiLaunchChoice } from "@/features/ai-task/config/aiLaunchChoice"
+import { getEnabledAiHosts } from "@/features/ai-task/config/enabledAgents"
+import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from "@/features/goal/pickedLaunchSupport"
 import { evaluateAiTaskAvailability, isAiTaskFeatureAvailable } from "@/features/ai-task/availability"
 import { AiRunPaneController } from "@/features/ai-task/ui/AiRunPaneController"
 import { createTerminalViewAdapter } from "@/features/ai-task/ui/TerminalViewAdapter"
@@ -457,8 +462,8 @@ export class TaskChuteView
       setCurrentInstance: (instance) => this.setCurrentInstance(instance),
       startGlobalTimer: () => this.startGlobalTimer(),
       restartTimerService: () => this.restartTimerService(),
-      removeTaskLogForInstanceOnCurrentDate: (instanceId, taskId) =>
-        this.removeTaskLogForInstanceOnCurrentDate(instanceId, taskId),
+      removeTaskLogForInstanceOnCurrentDate: (instanceId, taskId, start) =>
+        this.removeTaskLogForInstanceOnCurrentDate(instanceId, taskId, start),
       getCurrentDate: () => new Date(this.currentDate),
       getSectionConfig: () => this.sectionConfig,
       syncDuplicateSlotWithScheduledTime: (inst, params) =>
@@ -706,13 +711,13 @@ export class TaskChuteView
       loadCandidate: (file) =>
         loadTaskCandidateForDate(this, file, this.getCurrentDateString()),
       hasExecutionHistory: (taskPath) => this.hasExecutionHistory(taskPath),
-      moveCandidateToDay: (candidate) => this.moveTaskActionCandidateToDay(candidate),
+      moveCandidateToDay: (candidate, current) => this.moveTaskActionCandidateToDay(candidate, current),
       dropCandidate: (candidate) => {
         this.linkedAiTaskCandidates = this.linkedAiTaskCandidates.filter(
           (inst) => inst !== candidate,
         )
       },
-      startAiTask: (target) => this.startLinkedAiTask(target),
+      startAiTask: (target, choice) => this.startLinkedAiTask(target, choice),
     })
     this.taskActionRunner = createTaskActionRunner({
       app: this.app,
@@ -895,7 +900,7 @@ export class TaskChuteView
   }
 
   getIcon(): string {
-    return "checkmark"
+    return viewIconId('today')
   }
 
   // ===========================================
@@ -1079,6 +1084,8 @@ export class TaskChuteView
     inst: TaskInstance,
     manager: AiTaskManager,
     trigger: AiRunTrigger,
+    choice?: AiLaunchChoice,
+    guard?: { current: () => boolean; dateRevision: { mtime: number | undefined } },
   ): Promise<
     | { kind: 'not-needed' }
     | { kind: 'ready'; prepared: PreparedAiRun }
@@ -1091,16 +1098,27 @@ export class TaskChuteView
     // Older injected test doubles intentionally implement only startRun.
     // Production managers always expose prepareRun; keep the legacy fallback
     // so unrelated host tests do not gain a new mock requirement.
-    if (typeof manager.prepareRun !== 'function') return { kind: 'not-needed' }
+    if (choice && typeof manager.preparePickedRun !== 'function') {
+      notifyPickUnavailable()
+      return { kind: 'failed' }
+    }
+    if (!choice && typeof manager.prepareRun !== 'function') return { kind: 'not-needed' }
     const file = inst.task.file
     try {
       const mode: AiRunMode =
         this.plugin.settings.aiTaskRunMode === 'headless' ? 'headless' : 'terminal'
       // LEV-386: the note only asks for skip-permissions; this device decides.
-      let prepared = await manager.prepareRun(file, {
-        mode,
-        allowSkipPermissions: isSkipPermissionsAllowedOnThisDevice(this.app),
-      })
+      const prepare = async (allowSkipPermissions: boolean) => {
+        const options = { mode, allowSkipPermissions }
+        if (!choice) return manager.prepareRun(file, options)
+        if (!checkPickedEffort(choice, manager)) return null
+        const run = await manager.preparePickedRun(file, choice, { ...options, ...guard })
+        if (run?.host === choice.host) return run
+        notifyPickUnavailable()
+        return null
+      }
+      let prepared = await prepare(isSkipPermissionsAllowedOnThisDevice(this.app))
+      if (!prepared) return { kind: 'failed' }
       // LEV-390: first where it runs. A working folder (or its trust) this
       // device has not approved is asked about on ▶, and held otherwise.
       const folder = folderConsentNeeded(this.app, {
@@ -1125,7 +1143,10 @@ export class TaskChuteView
       if (prepared.skipPermissionsDowngraded === true && trigger === 'manual') {
         const allowSkipPermissions = await resolveSkipPermissionsForRun({
           storage: this.app,
-          frontmatter: inst.task.frontmatter,
+          // A different agent always starts in auto mode and cannot inherit
+          // a saved request to skip permissions from the note's agent.
+          frontmatter: choice && readAiTaskConfig(inst.task.frontmatter)?.host !== choice.host
+            ? undefined : inst.task.frontmatter,
           trigger,
           confirm: () =>
             showConfirmModal(this.app, this.skipPermissionsConfirmOptions(inst)),
@@ -1133,7 +1154,8 @@ export class TaskChuteView
         if (allowSkipPermissions) {
           // The note may have changed meanwhile: the manager checks the
           // folder of this one again before it spawns.
-          prepared = await manager.prepareRun(file, { mode, allowSkipPermissions })
+          prepared = await prepare(allowSkipPermissions)
+          if (!prepared) return { kind: 'failed' }
         }
       }
       this.notifyAiRunArgs(prepared, trigger)
@@ -1505,6 +1527,7 @@ export class TaskChuteView
 
   private async startLinkedAiTask(
     target: TaskInstance,
+    choice?: AiLaunchChoice,
   ): Promise<TaskInstance | null> {
     // The link must never mutate timer state when the AI subsystem is not
     // available. maybeStartAiRunForInstance is intentionally a no-op in that
@@ -1512,13 +1535,26 @@ export class TaskChuteView
     const managerAtDispatch = this.plugin.aiTaskManager
     if (!managerAtDispatch) return null
 
+    const { file, path, taskId } = target.task
+    const id = taskId ?? extractTaskIdFromFrontmatter(target.task.frontmatter)
+    const dateRevision = { mtime: file?.stat?.mtime }
+    const current = (row: TaskInstance = target) => !choice || (
+      !!file && !!id && file.stat?.mtime === dateRevision.mtime && row.task.file === file && row.task.path === path &&
+      (row.task.taskId ?? extractTaskIdFromFrontmatter(row.task.frontmatter)) === id &&
+      this.plugin.aiTaskManager === managerAtDispatch && this.isPickedTaskCurrent(file, path, id, choice)
+    )
+    if (!current()) return null
     const targetGeneration = this.beginAiStartAttempt(target)
     const preflight = await this.prepareAiRunForInstance(
       target,
       managerAtDispatch,
       'automatic',
+      choice,
+      choice ? { current, dateRevision } : undefined,
     )
-    if (preflight.kind === 'failed') return null
+    // A picked run must never fall through to the note-based startRun path.
+    if (preflight.kind === 'failed' || (choice && preflight.kind !== 'ready')) return null
+    if (!current() || (choice && !checkPickedEffort(choice, managerAtDispatch))) return null
 
     let reservation: AiTaskStartReservation | undefined
     if (preflight.kind === 'ready') {
@@ -1571,7 +1607,7 @@ export class TaskChuteView
         this.taskInstances.includes(startedTarget) ||
         this.linkedAiTaskCandidates.includes(startedTarget)
 
-      if (this.plugin.aiTaskManager !== managerAtDispatch) {
+      if (this.plugin.aiTaskManager !== managerAtDispatch || !current(startedTarget)) {
         await rollbackMaterializedTarget()
         return null
       }
@@ -1587,9 +1623,16 @@ export class TaskChuteView
 
       let started = false
       try {
-        started = await this.taskExecutionService.startInstance(
-          startedTarget,
-        )
+        if (choice && file) {
+          started = await this.taskExecutionService.startInstance(startedTarget, async todayKey => {
+            const valid = () => current(startedTarget) && this.isCurrentAiStartAttempt(startedTarget, startedTargetGeneration)
+              && checkPickedEffort(choice, managerAtDispatch)
+            // Accept only our own date write, not later edits during the row reload.
+            dateRevision.mtime = await this.writeTaskDate(file, id, todayKey, valid)
+          })
+        } else {
+          started = await this.taskExecutionService.startInstance(startedTarget)
+        }
       } catch (error) {
         // TaskExecutionService normally reports failure with false, but an
         // injected/alternate implementation must not leave a materialized
@@ -1611,10 +1654,10 @@ export class TaskChuteView
           startedTarget,
           startedTargetGeneration,
         ) ||
-        !currentTarget
+        !currentTarget || !current(currentTarget)
       ) {
         const rollbackTarget =
-          currentTarget ??
+          (choice && currentTarget?.task.file !== file ? undefined : currentTarget) ??
           (startedTarget.state === 'running' ? startedTarget : undefined)
         if (rollbackTarget?.state === 'running') {
           await this.rollbackAiTimerStart(
@@ -1627,13 +1670,17 @@ export class TaskChuteView
       }
 
       if (preflight.kind === 'ready') {
-        const record = await this.startAiRunWithManager(
-          currentTarget,
-          managerAtDispatch,
-          {},
-          preflight.prepared,
-          reservation,
-        )
+        // Model discovery may finish during the asynchronous start. Use the
+        // existing rollback path if this effort is no longer accepted.
+        const record = choice && !checkPickedEffort(choice, managerAtDispatch)
+          ? null
+          : await this.startAiRunWithManager(
+            currentTarget,
+            managerAtDispatch,
+            {},
+            preflight.prepared,
+            reservation,
+          )
         if (!record) {
           await this.rollbackAiTimerStart(currentTarget, preStartSnapshot)
           await rollbackMaterializedTarget()
@@ -1887,7 +1934,7 @@ export class TaskChuteView
       taskPath: record.taskPath,
     })
     if (!persisted) return
-    await this.stopInstance(this.createRunningInstanceFromRecord(persisted))
+    await this.stopInstance(await this.createRunningInstanceFromRecord(persisted))
   }
 
   private findRunningInstanceForAiRun(record: AiRunRecord): TaskInstance | undefined {
@@ -3038,13 +3085,9 @@ export class TaskChuteView
     if (!instanceId) return
     const inst = this.taskInstances.find((candidate) => candidate.instanceId === instanceId)
     if (!inst) return
-    if (!inst.task?.projectPath && !inst.task?.projectTitle) return
-
     try {
       const syncService = new ProjectNoteSyncService(this.app, this.plugin.pathManager)
-      const projectPath = syncService.getProjectNotePath(inst)
-      if (!projectPath) return
-      await syncService.syncRunningComment(projectPath, inst, change)
+      await syncService.syncRunningTaskComment(inst, change)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       new Notice(
@@ -3692,6 +3735,22 @@ export class TaskChuteView
     await this.taskActionRunner.run([{ type: 'run_ai_task', taskId }])
   }
 
+  private isPickedTaskCurrent(file: TFile, path: string, taskId: string, choice: AiLaunchChoice): boolean {
+    if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file || choice.referencesCurrent?.() === false) return false
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter
+    return extractTaskIdFromFrontmatter(fm) === taskId && !!readAiTaskConfig(fm)
+      && this.isAiTaskFeatureEnabled() && getEnabledAiHosts(this.plugin.settings).includes(choice.host)
+  }
+
+  /** File-bound entry point. Older views can only resolve the first matching ID. */
+  async startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiLaunchChoice): Promise<void> {
+    const manager = this.plugin.aiTaskManager
+    if (!canUsePickedLaunch(manager)) return
+    const current = () => this.plugin.aiTaskManager === manager && this.isPickedTaskCurrent(file, path, taskId, choice)
+      && checkPickedEffort(choice, manager)
+    await this.aiTaskStarter.start(taskId, choice, { file, path, current })
+  }
+
   /**
    * `start-ai` of obsidian://taskchute (LEV-459): startAiTaskById, telling
    * the caller what happened. A taskId no AI task has throws
@@ -3722,7 +3781,7 @@ export class TaskChuteView
         record.taskPath === taskPath &&
         !(record.instanceId !== undefined && stoppedIds.has(record.instanceId)),
     )
-    for (const record of offScreen) await stop(this.createRunningInstanceFromRecord(record))
+    for (const record of offScreen) await stop(await this.createRunningInstanceFromRecord(record))
   }
 
   /** Whether a row of this note runs on screen here (LEV-459 `stop-timer` stops it in this view). */
@@ -3770,14 +3829,27 @@ export class TaskChuteView
     }).openWithFocus()
   }
 
-  /** Gives a non-routine task from another day today's date (LEV-338). */
-  private async moveTaskActionCandidateToDay(candidate: TaskInstance): Promise<void> {
-    const file = candidate.task.file
-    if (!(file instanceof TFile)) return
-    const dateKey = this.getCurrentDateString()
+  private async writeTaskDate(
+    file: TFile, id: string | null | undefined, dateKey: string, current?: () => boolean,
+  ): Promise<number | undefined> {
+    const version = file.stat?.mtime
     await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      if (current && (file.stat?.mtime !== version || !current() || extractTaskIdFromFrontmatter(frontmatter) !== id)) {
+        throw new Error('The selected task changed before the date could be saved')
+      }
       frontmatter.target_date = dateKey
     })
+    return file.stat?.mtime
+  }
+
+  /** Gives a non-routine task from another day today's date (LEV-338). */
+  private async moveTaskActionCandidateToDay(candidate: TaskInstance, current?: () => boolean): Promise<number | undefined> {
+    const file = candidate.task.file
+    if (!(file instanceof TFile)) return undefined
+    const dateKey = this.getCurrentDateString()
+    const id = candidate.task.taskId ?? extractTaskIdFromFrontmatter(candidate.task.frontmatter)
+    const written = await this.writeTaskDate(file, id, dateKey, current)
+    if (current && !current()) return written
     candidate.task.frontmatter = { ...candidate.task.frontmatter, target_date: dateKey }
     this.linkedAiTaskCandidates = this.linkedAiTaskCandidates.filter(
       (inst) => inst !== candidate,
@@ -3785,6 +3857,7 @@ export class TaskChuteView
     if (!this.tasks.includes(candidate.task)) this.tasks.push(candidate.task)
     this.taskInstances.push(candidate)
     this.renderTaskList()
+    return written
   }
 
   /** Resolves the running instance the start produced, or null when it did not start. */
@@ -3905,7 +3978,10 @@ export class TaskChuteView
     if (stopped) {
       this.maybeStopAiRunForInstance(inst)
       await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
-      await this.aiTaskLinkSync.afterStopped(inst)
+      // The title-based partner search is scoped to the displayed day.
+      if (!inst.date || inst.date === this.getCurrentDateString()) {
+        await this.aiTaskLinkSync.afterStopped(inst)
+      }
     }
     const viewDate = this.getViewDate()
     const today = new Date()
@@ -4025,10 +4101,11 @@ export class TaskChuteView
   private async removeTaskLogForInstanceOnCurrentDate(
     instanceId: string,
     taskId?: string,
+    start?: Date,
   ): Promise<void> {
     try {
       if (!instanceId) return
-      const dateStr = this.getCurrentDateString()
+      const dateStr = start ? this.formatDateKey(start) : this.getCurrentDateString()
       await this.removeTaskLogForInstanceOnDate(instanceId, dateStr, taskId)
     } catch (e) {
       console.error(
@@ -4060,20 +4137,11 @@ export class TaskChuteView
     )
   }
 
-  private createRunningInstanceFromRecord(record: RunningTaskRecord): TaskInstance {
-    const task: TaskData = {
-      file: null,
-      frontmatter: {},
-      path: record.taskPath,
-      name: record.taskTitle,
-      displayTitle: record.taskTitle,
-      isRoutine: record.isRoutine === true,
-      taskId: record.taskId,
-    }
-    if (record.taskDescription) {
-      ;(task as TaskData & { description?: string }).description =
-        record.taskDescription
-    }
+  private async createRunningInstanceFromRecord(record: RunningTaskRecord): Promise<TaskInstance> {
+    const task = taskFromRunningRecord(record)
+    // Only the project belongs on this persisted timer. Importing the AI
+    // routine's current linkage can stop a different day's human task.
+    await refreshTaskProject(this, task)
     const instanceId =
       record.instanceId ??
       this.generateInstanceId(task, record.date ?? this.getCurrentDateString())
@@ -4093,24 +4161,7 @@ export class TaskChuteView
     instance: TaskInstance,
   ): Promise<void> {
     try {
-      const existing = await this.runningTasksService.loadForDate(todayKey)
-      const preserved = existing
-        .filter((record) => record.instanceId !== instance.instanceId)
-        .map((record) => this.createRunningInstanceFromRecord(record))
-
-      const instanceForSave: TaskInstance = {
-        ...instance,
-        state: "running",
-        startTime: instance.startTime ?? new Date(),
-        slotKey: instance.slotKey ?? "none",
-        originalSlotKey: instance.originalSlotKey,
-        date: todayKey,
-      }
-
-      await this.runningTasksService.save(
-        [...preserved, instanceForSave],
-        todayKey,
-      )
+      await this.runningTasksService.save([instance], todayKey, 'upsert')
     } catch (error) {
       console.error(
         "[TaskChuteView] Failed to persist cross-day running task",

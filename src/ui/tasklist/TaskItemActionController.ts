@@ -1,4 +1,4 @@
-import { Platform } from 'obsidian'
+import { Platform, setIcon } from 'obsidian'
 import type { TaskInstance } from '@/types'
 import type { ScopedTranslator } from '@/i18n'
 
@@ -227,11 +227,12 @@ export class TaskItemActionController {
   }
 
   renderSettingsButton(taskItem: HTMLElement, inst: TaskInstance): void {
+    const label = this.host.tv('forms.taskSettings', 'Task settings')
     const button = taskItem.createEl('button', {
       cls: 'settings-task-button',
-      text: '⚙️',
-      attr: { title: this.host.tv('forms.taskSettings', 'Task settings') },
+      attr: { title: label, 'aria-label': label, 'aria-haspopup': 'menu' },
     })
+    setIcon(button, 'more-horizontal')
 
     this.registerTapEvent(button, (event) => {
       event.stopPropagation()

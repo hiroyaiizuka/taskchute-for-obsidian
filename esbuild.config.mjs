@@ -3,7 +3,7 @@ import process from "process";
 import fs from "fs";
 import path from "path";
 // Use Node's built-in modules list to avoid JSON import assertions incompatibility
-import { builtinModules as nodeBuiltinModules } from "module";
+import { builtinModules as nodeBuiltinModules, createRequire } from "module";
 import { execFileSync } from "child_process";
 
 const banner =
@@ -90,6 +90,10 @@ const context = await esbuild.context({
 	},
 	entryPoints: ["src/main.ts"],
 	bundle: true,
+	// esbuild 0.25 minifying xterm 6's ESM for ES2018 drops a local in
+	// requestMode. Codex's first mode query then stalls all subsequent writes.
+	// Bundle the same package's CommonJS entry, which already inlines the enum.
+	alias: { "@xterm/xterm": createRequire(import.meta.url).resolve("@xterm/xterm") },
 	external: [
 		"obsidian",
 		"electron",
@@ -106,6 +110,9 @@ const context = await esbuild.context({
     "@lezer/lr",
     ...nodeBuiltinModules
 	],
+	// The AI agents' brand logos come from @lobehub/icons-static-svg as SVG
+	// text and are registered with Obsidian's addIcon (agentIcons.ts).
+	loader: { ".svg": "text" },
 	format: "cjs",
 	target: "es2018",
 	logLevel: "info",

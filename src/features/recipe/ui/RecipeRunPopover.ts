@@ -1,4 +1,4 @@
-import { Notice, Platform } from 'obsidian'
+import { Notice, Platform, setIcon } from 'obsidian'
 import type { RecipeProgressEntry, TaskInstance } from '@/types'
 import {
   Recipe,
@@ -361,22 +361,7 @@ export class RecipeRunPopover {
   }
 
   private appendEditIcon(container: HTMLElement): void {
-    const svg = createSvg('svg')
-    svg.setAttribute('viewBox', '0 0 24 24')
-    svg.setAttribute('width', '14')
-    svg.setAttribute('height', '14')
-    svg.setAttribute('aria-hidden', 'true')
-    svg.setAttribute('fill', 'none')
-    svg.setAttribute('stroke', 'currentColor')
-    svg.setAttribute('stroke-width', '2')
-    svg.setAttribute('stroke-linecap', 'round')
-    svg.setAttribute('stroke-linejoin', 'round')
-    const path = createSvg('path')
-    path.setAttribute('d', 'M12 20h9')
-    const pencil = createSvg('path')
-    pencil.setAttribute('d', 'M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z')
-    svg.append(path, pencil)
-    container.appendChild(svg)
+    setIcon(container, 'pencil')
   }
 
   private normalizeStepOrder(steps: RecipeStep[], savedOrder: string[] | undefined): string[] {

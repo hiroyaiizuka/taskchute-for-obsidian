@@ -1,3 +1,4 @@
+import { registerViewIcons } from "@/ui/viewIcons"
 import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
 import { registerProjectInstructionsSync } from "@/features/project/instructions/registerProjectInstructionsSync"
 import { registerProjectInstructionsCommand } from "@/features/project/instructions/registerProjectInstructionsCommand"
@@ -5,8 +6,9 @@ import { registerProjectInstructionsMigration } from "@/features/project/instruc
 import 'obsidian'
 import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
-import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, type TaskChutePlugin } from "../types"
+import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, type TaskChutePlugin } from "../types"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
+import { GoalsView } from "@/features/goal/ui/GoalsView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
 import { createCommandRegistrar } from "../commands/registerTaskCommands"
 import type { CommandRegistrar } from "../types/Commands"
@@ -210,6 +212,8 @@ export async function bootstrapPlugin(
     plugin._log?.("warn", "Settings tab not available:", error)
   }
 
+  registerViewIcons()
+
   plugin.registerView(
     VIEW_TYPE_TASKCHUTE,
     (leaf) => new TaskChuteView(leaf, plugin),
@@ -223,6 +227,11 @@ export async function bootstrapPlugin(
   plugin.registerView(
     VIEW_TYPE_GOAL_TREE,
     (leaf) => new GoalTreeView(leaf, plugin),
+  )
+
+  plugin.registerView(
+    VIEW_TYPE_GOALS,
+    (leaf) => new GoalsView(leaf, plugin),
   )
 
   const viewController = new TaskChuteViewController(plugin)

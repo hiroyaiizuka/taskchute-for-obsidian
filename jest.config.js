@@ -17,7 +17,11 @@ module.exports = {
   },
   transform: {
     '^.+\\.tsx?$': ['ts-jest', { tsconfig: '<rootDir>/tsconfig.test.json' }],
+    // esbuild loads SVG files as text (esbuild.config.mjs); Jest does the same.
+    '^.+\\.svg$': '<rootDir>/tests/setup/svg-text-transform.js',
   },
+  // The agent logos are imported straight from this package's .svg files.
+  transformIgnorePatterns: ['/node_modules/(?!@lobehub/icons-static-svg/)'],
   setupFilesAfterEnv: [
     '<rootDir>/tests/setup/web-platform-globals.ts',
     '<rootDir>/tests/setup/obsidian-dom-globals.ts',

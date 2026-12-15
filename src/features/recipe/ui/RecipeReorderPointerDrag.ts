@@ -86,9 +86,26 @@ export default class RecipeReorderPointerDrag {
       if (this.session) return
       this.begin(event, handle, row)
     })
-    handle.addEventListener('pointermove', (event) => this.move(event))
-    handle.addEventListener('pointerup', (event) => this.finish(event))
-    handle.addEventListener('pointercancel', (event) => {
+    this.listen(handle)
+    // With a mouse or a pen the row itself drags too, as every list in the
+    // plugin; a finger keeps to the grip, so a swipe on the row still scrolls.
+    row.addEventListener('pointerdown', (event) => {
+      if (!event.isPrimary || event.button !== 0 || event.pointerType === 'touch') return
+      if (this.session) return
+      const target = event.target as Node | null
+      if (!target?.instanceOf(Element) || handle.contains(target)) return
+      if (target.closest('button, a, input, select, textarea, label, [contenteditable="true"]')) return
+      event.preventDefault()
+      this.begin(event, row, row)
+    })
+    this.listen(row)
+  }
+
+  /** The moves and the release of a drag that `el` captured. */
+  private listen(el: HTMLElement): void {
+    el.addEventListener('pointermove', (event) => this.move(event))
+    el.addEventListener('pointerup', (event) => this.finish(event))
+    el.addEventListener('pointercancel', (event) => {
       if (this.session?.pointerId !== event.pointerId) return
       this.teardown(this.session)
     })
@@ -129,6 +146,15 @@ export default class RecipeReorderPointerDrag {
       scrollFrame: null,
       lastClientY: event.clientY,
     }
+    // A drag by the row itself takes the pointer only once it moves (start),
+    // so a plain click still lands on the badge or text under it.
+    if (handle === row) {
+      const release = (up: PointerEvent): void => {
+        if (this.session && !this.session.started && this.session.pointerId === up.pointerId) this.session = null
+      }
+      handle.ownerDocument.addEventListener('pointerup', release, { once: true, capture: true })
+      return
+    }
     // Capture up front: once the finger leaves the small grip -- which it does
     // immediately -- only the capturing element keeps receiving moves.
     try {
@@ -160,6 +186,12 @@ export default class RecipeReorderPointerDrag {
 
   private start(session: DragSession): void {
     session.started = true
+    // A drag by the row takes the pointer here (the grip took it on the press).
+    try {
+      session.handle.setPointerCapture(session.pointerId)
+    } catch {
+      // Synthetic pointers in tests have no capture to take.
+    }
     session.row.classList.add(this.options.draggingClass)
 
     // The pointer stays on the grip for the whole drag, so both the browser's

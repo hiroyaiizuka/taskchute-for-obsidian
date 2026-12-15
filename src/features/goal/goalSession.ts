@@ -9,6 +9,9 @@ import { revealView } from '@/utils/showLeaf'
 import { joinVaultPath } from '@/utils/vaultPath'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 import { getGoalFolderPath, goalName } from './GoalConfig'
+import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
+import { pickedLaunch, type AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
+import { canUsePickedLaunch, checkPickedEffort, notifyPickChanged, notifyPickUnavailable } from './pickedLaunchSupport'
 import { defaultAiLaunch } from './defaultAiLaunch'
 import { projectName } from '@/features/project/projectName'
 import { readGoalPathEntries } from './GoalPath'
@@ -173,19 +176,21 @@ export async function goalPathBlockFor(
 
 /**
  * Starts a goal session ("advance" or "brainstorm") for `goal` and shows it
- * in the goal tree's terminal (opening the goal tree when it is not open).
+ * in the terminal of `hostView` — the tree unless said otherwise (the goal
+ * screen shows its own), opened when it is not open.
  * Returns the run id, or null when it could not start (the person is told why).
  */
 export async function startGoalSession(
   plugin: GoalSessionPlugin,
   goal: TFile,
   mode: GoalSessionMode = 'brainstorm',
+  options: { hostView?: string; choice?: AiLaunchChoice } = {},
 ): Promise<string | null> {
   const manager = readySessionStarter(plugin)
   if (!manager) return null
   const app = plugin.app
   const base = vaultBasePath(app)
-  return startProposalSession(plugin, manager, goal, 'goal', async (proposalPath) => {
+  return startProposalSession(plugin, manager, goal, 'goal', options.hostView ?? VIEW_TYPE_GOAL_TREE, async (proposalPath) => {
     const input: GoalPromptInput = {
       goalName: goal.basename,
       goalNotePath: absolute(base, goal.path),
@@ -201,7 +206,7 @@ export async function startGoalSession(
           name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goalName(goal.basename) }),
           prompt: brainstormPrompt(input),
         }
-  })
+  }, options.choice)
 }
 
 /** Checks Pro and AI, then returns the manager that starts sessions (or null, with the person told why). */
@@ -398,7 +403,11 @@ export async function startProjectSession(
   project: TFile,
   options: {
     mode: GoalSessionMode
+    choice?: AiLaunchChoice
     goal: TFile | null
+    goalCurrent?: () => boolean
+    /** Start on the project as it is by then, not only as it was when asked: the "Edit" dialog, which has just saved it. */
+    anyRevision?: boolean
     existingTasks: readonly string[]
     /** The project was made just now ("Create with AI"). */
     creating?: boolean
@@ -413,7 +422,7 @@ export async function startProjectSession(
   const base = vaultBasePath(app)
   // The session's tab shows the name people see; the prompt keeps the note name, which the proposal's target must match.
   const shown = projectName(project.basename, app.metadataCache.getFileCache(project)?.frontmatter, plugin.settings.projectTitlePrefix ?? '')
-  return startProposalSession(plugin, manager, project, 'project', async (proposalPath) => {
+  return startProposalSession(plugin, manager, project, 'project', VIEW_TYPE_GOAL_TREE, async (proposalPath) => {
     const note = options.instructionsNote ?? new ProjectInstructionsStore(app).findNote(project)
     const input: ProjectBrainstormPromptInput = {
       projectName: project.basename,
@@ -435,7 +444,7 @@ export async function startProjectSession(
           name: t('goals.projectBrainstorm.sessionName', 'Brainstorm project - {name}', { name: shown }),
           prompt: projectBrainstormPrompt(input),
         }
-  })
+  }, options.choice, options.goalCurrent, options.anyRevision)
 }
 
 /** Starts the session a goal made with AI begins with, in the goal tree's terminal. */
@@ -448,7 +457,7 @@ export async function startGoalCreateSession(
   if (!manager) return null
   const app = plugin.app
   const base = vaultBasePath(app)
-  return startProposalSession(plugin, manager, goal, 'goal', async (proposalPath) => ({
+  return startProposalSession(plugin, manager, goal, 'goal', VIEW_TYPE_GOAL_TREE, async (proposalPath) => ({
     name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goalName(goal.basename) }),
     prompt: goalCreatePrompt({
       goalName: goal.basename,
@@ -464,16 +473,22 @@ export async function startGoalCreateSession(
  * Runs a session that hands back a proposal file for `target`, and writes
  * each proposal it hands back at once (the person said OK in the terminal):
  * new tasks and child goals show in the goal tree, and the notes whose text
- * was written open in tabs beside it.
+ * was written open in tabs beside `hostView`, the view whose terminal shows it.
  */
 async function startProposalSession(
   plugin: GoalSessionPlugin,
   manager: SessionStarter,
   target: TFile,
   kind: AiProposalTargetKind,
+  hostView: string,
   build: (proposalPath: string) => Promise<{ name: string; prompt: string }>,
+  choice?: AiLaunchChoice,
+  goalCurrent?: () => boolean,
+  anyRevision = false,
 ): Promise<string | null> {
+  if (choice && !canUsePickedLaunch(manager)) return null
   const app = plugin.app
+  const picked = choice && { choice, goalCurrent, anyRevision, target, path: target.path, version: target.stat?.mtime }
   const proposalPath = newProposalPath()
   try {
     await ensureProposalInbox(app.vault.adapter)
@@ -482,8 +497,12 @@ async function startProposalSession(
     new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
     return null
   }
+  if (picked && (picked.goalCurrent?.() === false || picked.choice.referencesCurrent?.() === false)) {
+    notifyPickChanged()
+    return null
+  }
   const { name, prompt } = await build(proposalPath)
-  const runId = await runInGoalTree(plugin, manager, name, prompt)
+  const runId = await runInView(plugin, manager, hostView, name, prompt, picked)
   if (!runId) return null
 
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
@@ -515,8 +534,8 @@ async function startProposalSession(
             if (!result || !pending.kept) return
             revisions.remember(pending.kept, result)
             if (result.written.length === 0) return
-            const goalTree = app.workspace.getLeavesOfType(VIEW_TYPE_GOAL_TREE)[0] ?? null
-            await openWrittenNotes(app.workspace, result.written, goalTree)
+            const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
+            await openWrittenNotes(app.workspace, result.written, host)
           })
           .catch((error) => console.error('[Goals] Could not make the proposed notes', error)),
       )
@@ -534,30 +553,53 @@ function isRunAlive(manager: SessionStarter, runId: string): boolean {
   return status === 'starting' || status === 'running' || status === 'stopping'
 }
 
-/** Opens (or shows) the goal tree, starts the session there and shows it in its terminal. */
-async function runInGoalTree(
+/** Opens (or shows) `viewType`, starts the session there and shows it in its terminal. */
+async function runInView(
   plugin: GoalSessionPlugin,
   manager: SessionStarter,
+  viewType: string,
   name: string,
   prompt: string,
+  picked?: { choice: AiLaunchChoice; target: TFile; path: string; version: number | undefined; anyRevision: boolean; goalCurrent?: () => boolean },
 ): Promise<string | null> {
   const app = plugin.app
   const base = vaultBasePath(app)
-  // The goal tree first, so the session opens where the person is looking.
-  const leaf = await revealView(app.workspace, VIEW_TYPE_GOAL_TREE)
+  // The view first, so the session opens where the person is looking.
+  const leaf = await revealView(app.workspace, viewType)
 
-  const launch = defaultAiLaunch(plugin.settings)
+  // Prompt construction and revealing the view both yield to vault changes.
   try {
-    const record = await manager.startAgentSession({
-      host: launch.host,
-      extraArgs: launch.args,
-      cwd: base ?? '',
-      name,
-      prompt,
-    })
+    const session = { cwd: base ?? '', name, prompt }
+    let record: { id: string }
+    if (picked) {
+      if (!canUsePickedLaunch(manager)) return null
+      const { target, path, choice, version } = picked
+      const current = () => {
+        if (plugin.aiTaskManager !== manager) {
+          notifyPickUnavailable()
+          return false
+        }
+        const held = target.path === path && target.stat?.mtime === version && app.vault.getAbstractFileByPath(path) === target
+        if ((!picked.anyRevision && !held)
+          || picked.goalCurrent?.() === false || choice.referencesCurrent?.() === false
+          || !isAiTaskFeatureAvailable(plugin) || !getEnabledAiHosts(plugin.settings).includes(choice.host)) {
+          notifyPickChanged()
+          return false
+        }
+        return checkPickedEffort(choice, manager)
+      }
+      if (!current()) return null
+      const launch = pickedLaunch(choice)
+      record = await manager.startPickedAgentSession({ ...session, host: launch.host, extraArgs: launch.args, current })
+    } else {
+      const launch = defaultAiLaunch(plugin.settings)
+      record = await manager.startAgentSession({ ...session, host: launch.host, extraArgs: launch.args })
+    }
     ;(leaf.view as unknown as Partial<GoalSessionHost>).showAgentRun?.(record.id)
     return record.id
   } catch (error) {
+    // The final guard has already explained why this particular choice expired.
+    if (picked && error instanceof Error && error.name === 'AiPickCancelledError') return null
     console.error('[Goals] Could not start the goal session', error)
     new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
     return null

@@ -438,6 +438,7 @@ export function createNonRoutineLoadContext(options: NonRoutineContextOptions = 
         },
       },
       metadataCache: {
+        getFirstLinkpathDest: jest.fn(() => null),
         getFileCache: jest.fn((file: unknown) => {
           if (file === taskFile) {
             return { frontmatter: metadata };

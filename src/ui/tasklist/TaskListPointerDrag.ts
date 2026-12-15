@@ -66,6 +66,8 @@ export default class TaskListPointerDrag {
   private readonly rows = new WeakMap<HTMLElement, TaskInstance>()
   private readonly slotHeaders = new WeakMap<HTMLElement, string>()
   private session: DragSession | null = null
+  /** The row whose click a drag by the row itself must not turn into selecting it. */
+  private swallowClickOn: HTMLElement | null = null
 
   constructor(private readonly host: TaskListPointerDragHost) {}
 
@@ -92,6 +94,36 @@ export default class TaskListPointerDrag {
       if (this.session) return
       this.begin(event, handle, taskItem, payload)
     })
+    this.listen(handle)
+    // With a mouse or a pen the row itself drags too, as every list in the
+    // plugin; a finger keeps to the grip, so a swipe on the row still scrolls.
+    this.host.registerManagedDomEvent(taskItem, 'pointerdown', (event) => {
+      if (!(event instanceof PointerEvent)) return
+      if (!event.isPrimary || event.button !== 0 || event.pointerType === 'touch') return
+      if (this.session) return
+      const target = event.target
+      if (!(target instanceof Element) || handle.contains(target)) return
+      if (target.closest('button, a, input, select, textarea, [contenteditable="true"]')) return
+      // No text selection starting under the pointer; the click still comes.
+      event.preventDefault()
+      this.begin(event, taskItem, taskItem, payload)
+    })
+    this.listen(taskItem)
+    // A drag by the row ends on the row: its click must not select the task.
+    taskItem.addEventListener(
+      'click',
+      (event) => {
+        if (this.swallowClickOn !== taskItem) return
+        this.swallowClickOn = null
+        event.preventDefault()
+        event.stopPropagation()
+      },
+      true,
+    )
+  }
+
+  /** The moves and the release of a drag that `handle` captured. */
+  private listen(handle: HTMLElement): void {
     this.host.registerManagedDomEvent(handle, 'pointermove', (event) => {
       if (!(event instanceof PointerEvent)) return
       this.move(event)
@@ -130,6 +162,15 @@ export default class TaskListPointerDrag {
       scrollFrame: null,
       lastClientY: event.clientY,
     }
+    // A drag by the row itself takes the pointer only once it moves (start),
+    // so a plain click still lands on the badge or text under it.
+    if (handle === taskItem) {
+      const release = (up: PointerEvent): void => {
+        if (this.session && !this.session.started && this.session.pointerId === up.pointerId) this.session = null
+      }
+      handle.ownerDocument.addEventListener('pointerup', release, { once: true, capture: true })
+      return
+    }
     // Capture up front: once the finger leaves the 24px grip -- which it does
     // immediately -- only the capturing element keeps receiving moves.
     try {
@@ -161,6 +202,12 @@ export default class TaskListPointerDrag {
 
   private start(session: DragSession): void {
     session.started = true
+    // A drag by the row takes the pointer here (the grip took it on the press).
+    try {
+      session.handle.setPointerCapture(session.pointerId)
+    } catch {
+      // Synthetic pointers in tests have no capture to take.
+    }
     this.host.onDragStateChange(true)
     session.taskItem.classList.add('dragging')
 
@@ -285,6 +332,13 @@ export default class TaskListPointerDrag {
     }
 
     event.preventDefault()
+    if (session.handle === session.taskItem) {
+      this.swallowClickOn = session.taskItem
+      // Only the click this release fires.
+      window.setTimeout(() => {
+        if (this.swallowClickOn === session.taskItem) this.swallowClickOn = null
+      }, 0)
+    }
     const hover = session.hover
     if (hover?.kind === 'row') {
       this.host.handleDrop({ clientY: event.clientY }, hover.el, hover.inst, session.payload)

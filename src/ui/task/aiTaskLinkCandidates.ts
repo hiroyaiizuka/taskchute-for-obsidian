@@ -31,7 +31,16 @@ export function goalCandidates(app: App, settings: TaskChuteSettings): GoalCandi
     console.warn('[AiTaskLinks] Could not list goals', error)
     return null
   }
-  const byPath = new Map(goals.map((goal) => [goal.file.path, goal]))
+  return goalNoteCandidates(goals)
+}
+
+/**
+ * Goals as link-row candidates, each with the goals above it as context
+ * ("Launch › Get students"), read from `all`; `offered` (default: all of
+ * them) are the ones the row shows.
+ */
+export function goalNoteCandidates(all: readonly GoalNote[], offered: readonly GoalNote[] = all): GoalCandidate[] {
+  const byPath = new Map(all.map((goal) => [goal.file.path, goal]))
   const pathNames = (goal: GoalNote): string[] => {
     const names: string[] = []
     const seen = new Set<string>()
@@ -43,7 +52,7 @@ export function goalCandidates(app: App, settings: TaskChuteSettings): GoalCandi
     }
     return names
   }
-  return goals.map((goal) => ({
+  return offered.map((goal) => ({
     id: goal.file.path,
     file: goal.file,
     name: goal.name,

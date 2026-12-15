@@ -24,7 +24,11 @@ import {
 } from "@/features/ai-task/services/AiTaskAmbientScheduleStateStore"
 import { extractTaskIdFromFrontmatter } from "@/services/TaskIdManager"
 import type { AiTaskHost } from "@/features/ai-task/types"
-import { getAiAgent, listAiAgents } from "@/features/ai-task/agents"
+import { getAiAgent } from "@/features/ai-task/agents"
+import {
+  listModalAiAgents,
+  resolveDefaultAiHost,
+} from "@/features/ai-task/config/enabledAgents"
 import { buildTerminalArgs } from "@/features/ai-task/services/TerminalArguments"
 import type {
   AiTaskEditService,
@@ -57,9 +61,11 @@ import {
 } from "@/features/ai-task/services/WorkingDirectoryHistory"
 import { ElectronDirectoryPicker } from "@/features/ai-task/services/ElectronDirectoryPicker"
 import { WorkingDirectorySelectController } from "@/features/ai-task/ui/WorkingDirectorySelectController"
+import { agentDefaults, modelEfforts } from "@/features/ai-task/config/aiLaunchChoice"
 import { AiModelCatalog } from "@/features/ai-task/models/AiModelCatalog"
 import { AiModelSelectController } from "@/features/ai-task/ui/AiModelSelectController"
 import { AiTrustFolderControl } from "@/features/ai-task/ui/AiTrustFolderControl"
+import { renderAiAgentIcon } from "@/features/ai-task/ui/agentIcons"
 import {
   approveFolderOnThisDevice,
   folderKey,
@@ -136,6 +142,22 @@ const AI_PREVIEW_PROMPT_HEAD_LIMIT = 40
 function quotePreviewPrompt(value: string): string {
   const escaped = value.replace(/[\\"$`]/g, '\\$&')
   return `"${escaped}"`
+}
+
+/**
+ * Format the final prompt token for a POSIX shell command preview.
+ * When the agent attaches the prompt to a flag (`-i=<value>`), keep the flag
+ * prefix unquoted and quote only the value (`-i="..."`); otherwise quote the
+ * entire bare prompt token.
+ */
+function formatPreviewPromptToken(token: string, rawPrompt: string): string {
+  if (token !== rawPrompt) {
+    const flagMatch = /^(-[A-Za-z0-9-]+=)([\s\S]*)$/u.exec(token)
+    if (flagMatch) {
+      return `${flagMatch[1]}${quotePreviewPrompt(flagMatch[2])}`
+    }
+  }
+  return quotePreviewPrompt(token)
 }
 
 /** Live view of the AI-mode controls; null when the feature is unavailable */
@@ -935,8 +957,17 @@ export default class TaskCreationController {
   ): AiTaskControls | null {
     if (!isAiTaskFeatureAvailable(this.host.plugin)) return null
 
+    const isExistingAiTask = Boolean(initialValue && initialValue.initialType !== "human")
+    const initialHost: AiTaskHost =
+      isExistingAiTask && initialValue
+        ? initialValue.host
+        : resolveDefaultAiHost(this.host.plugin.settings)
+    const visibleAgents = listModalAiAgents(
+      this.host.plugin.settings,
+      isExistingAiTask ? initialValue?.host : undefined,
+    )
     let taskType: TaskType = initialValue?.initialType ?? (initialValue ? "ai" : newTaskType)
-    let selectedHost: AiTaskHost = initialValue?.host ?? "claude"
+    let selectedHost: AiTaskHost = initialHost
     let reuseActive = false
     const storageApp = this.host.plugin.app as unknown as {
       loadLocalStorage?: (key: string) => unknown
@@ -955,6 +986,8 @@ export default class TaskCreationController {
         isSafeAiModelId,
       )
       : null
+    // An untouched note may name a model or effort no longer in the catalog.
+    let keepSavedReasoning = decodedInitialArgs !== null
     let passthroughArgs = [...(decodedInitialArgs?.passthroughArgs ?? [])]
     // The execution-mode tokens as the note has them, kept until the mode is
     // changed, so saving an untouched task writes back exactly what it had.
@@ -1032,24 +1065,23 @@ export default class TaskCreationController {
       return body
     }
 
-    // Main-agent card grid (Claude Code / Codex). The label leads with the
-    // reference's 👑 emoji; the text after an emoji stays lowercase per the
-    // obsidianmd sentence-case rule (the emoji counts as the sentence start).
+    // Main-agent card grid with official brand SVG logos.
     const agentField = buildField(
-      this.host.tv("addTask.aiAgentLabel", "👑 main agent"),
+      this.host.tv("addTask.aiAgentLabel", "Main agent"),
     )
     const agentGrid = doc.win.createDiv()
     agentGrid.className = "ai-task-agent-grid"
     agentField.appendChild(agentGrid)
     const agentCards = new Map<AiTaskHost, HTMLButtonElement>()
-    for (const agent of listAiAgents()) {
+    for (const agent of visibleAgents) {
       const card = doc.win.createEl("button")
       card.type = "button"
       card.className = "ai-task-agent-card"
       card.dataset.aiHost = agent.id
       const icon = doc.win.createSpan()
       icon.className = "ai-task-agent-icon"
-      icon.textContent = agent.icon
+      icon.setAttribute("aria-hidden", "true")
+      renderAiAgentIcon(icon, agent.id, 20)
       const name = doc.win.createSpan()
       name.className = "ai-task-agent-name"
       name.textContent = this.host.tv(agent.label.key, agent.label.fallback)
@@ -1212,7 +1244,7 @@ export default class TaskCreationController {
         }
         const recipeRow = createLinkRow(links, {
           ...rowText("recipe"),
-          icon: "📋",
+          icon: "🍽",
           label: this.host.tv("addTask.links.recipe", "Recipe"),
           searchPlaceholder: this.host.tv("addTask.links.searchRecipe", "Find a recipe by name"),
           emptyText: this.host.tv("addTask.links.noRecipes", "No recipes yet"),
@@ -1309,12 +1341,12 @@ export default class TaskCreationController {
           "addTask.aiModelPlaceholder",
           "Default model",
         ),
-        defaultDecidedBy: (host) =>
-          host === "claude"
-            ? this.host.tv("addTask.aiModelDefaultByClaude", "Claude Code picks one for your plan")
-            : host === "codex"
-              ? this.host.tv("addTask.aiModelDefaultByCodex", "Codex decides")
-              : this.host.tv("addTask.aiModelDefaultByCursor", "Cursor decides"),
+        defaultDecidedBy: (host) => {
+          const decidedBy = getAiAgent(host).defaultModelDecidedBy
+          return decidedBy
+            ? this.host.tv(decidedBy.key, decidedBy.fallback)
+            : this.host.tv("addTask.aiModelDefaultByCli", "The CLI decides")
+        },
         refresh: this.host.tv("addTask.aiModelRefresh", "Get the latest models"),
         refreshing: this.host.tv("addTask.aiModelRefreshing", "Getting…"),
         fetchedAt: (time) =>
@@ -1344,6 +1376,7 @@ export default class TaskCreationController {
         ),
       },
       onChange: () => {
+        keepSavedReasoning = false
         passthroughArgs = this.removeModelArgs(passthroughArgs)
         rebuildReasoningModeOptions()
         updateReasoningBudgetVisibility()
@@ -1470,13 +1503,12 @@ export default class TaskCreationController {
       if (model.length > 0 && isSafeAiModelId(model)) {
         args.push(`--model=${model}`)
       }
-      args.push(
-        ...buildReasoningArgs(
-          selectedHost,
-          reasoningModeSelect.value as AiReasoningMode,
-          reasoningBudgetSelect.value,
-        ),
-      )
+      const mode = reasoningModeSelect.value as AiReasoningMode
+      const budget = reasoningBudgetSelect.value
+      if (mode !== "specified" || keepSavedReasoning ||
+        modelEfforts(selectedHost, model, modelCatalog).some(level => level === budget)) {
+        args.push(...buildReasoningArgs(selectedHost, mode, budget))
+      }
       args.push(...passthroughArgs)
       return args
     }
@@ -1492,11 +1524,11 @@ export default class TaskCreationController {
           sanitizedPrompt.length > AI_PREVIEW_PROMPT_HEAD_LIMIT
             ? `${sanitizedPrompt.slice(0, AI_PREVIEW_PROMPT_HEAD_LIMIT)}…`
             : sanitizedPrompt
-        const previewArgs = buildTerminalArgs(baseArgs, head)
+        const previewArgs = buildTerminalArgs(baseArgs, head, selectedHost)
         text = [
           command,
           ...previewArgs.slice(0, -1),
-          quotePreviewPrompt(previewArgs[previewArgs.length - 1]),
+          formatPreviewPromptToken(previewArgs[previewArgs.length - 1], head),
         ].join(" ")
       }
       previewCode.textContent = text
@@ -1568,32 +1600,41 @@ export default class TaskCreationController {
             : {}),
         },
       )
-      for (const mode of modes) {
-        appendReasoningModeOption(mode)
+      const budgets = selectedModel.modelId
+        ? modelEfforts(selectedHost, selectedModel.modelId, modelCatalog)
+        : [...AI_REASONING_BUDGETS[selectedHost]]
+      if (keepSavedReasoning && decodedInitialArgs?.reasoningMode === "specified"
+        && !budgets.includes(decodedInitialArgs.reasoningBudget)) {
+        budgets.push(decodedInitialArgs.reasoningBudget)
       }
-      reasoningModeSelect.value =
-        preserveSelection && modes.some((mode) => mode === previousMode)
-          ? previousMode
-          : "automatic"
-    }
-
-    // A list fetched while the dialog is open can change what efforts the model takes.
-    const stopWatchingModels = modelCatalog.subscribe((host) => {
-      if (host === selectedHost) rebuildReasoningModeOptions()
-    })
-
-    const rebuildReasoningBudgetOptions = () => {
+      for (const mode of modes) {
+        if (mode !== "specified" || budgets.length) appendReasoningModeOption(mode)
+      }
+      if (keepSavedReasoning && decodedInitialArgs && !modes.includes(decodedInitialArgs.reasoningMode)) {
+        appendReasoningModeOption(decodedInitialArgs.reasoningMode)
+      }
+      const previousBudget = reasoningBudgetSelect.value
       reasoningBudgetSelect.replaceChildren()
-      for (const budget of AI_REASONING_BUDGETS[selectedHost]) {
+      for (const budget of budgets) {
         const option = doc.win.createEl("option")
         option.value = budget
         option.textContent = reasoningBudgetLabel(budget)
         reasoningBudgetSelect.appendChild(option)
       }
-      reasoningBudgetSelect.value = "medium"
-      reasoningModeSelect.value = "automatic"
-      reasoningBudgetField.classList.add("hidden")
+      const keepBudget = preserveSelection && budgets.some(level => level === previousBudget)
+      reasoningBudgetSelect.value = keepBudget ? previousBudget : budgets.includes("medium") ? "medium" : budgets[0] ?? ""
+      const keepMode = preserveSelection && (previousMode !== "specified" || keepBudget)
+        && Array.from(reasoningModeSelect.options).some(option => option.value === previousMode)
+      reasoningModeSelect.value = keepMode ? previousMode : "automatic"
     }
+
+    // A list fetched while the dialog is open can change what efforts the model takes.
+    const stopWatchingModels = modelCatalog.subscribe((host) => {
+      if (host !== selectedHost) return
+      rebuildReasoningModeOptions()
+      updateReasoningBudgetVisibility()
+      refreshPreview()
+    })
 
     const updateReasoningBudgetVisibility = () => {
       reasoningBudgetField.classList.toggle(
@@ -1613,13 +1654,20 @@ export default class TaskCreationController {
       // The variant set belongs to the host: reset to its default.
       rebuildExecModeOptions()
       if (hostChanged) {
+        keepSavedReasoning = false
         passthroughArgs = []
         keptExecMode = null
         trustControl.setChecked(false)
         modelSelect.setHost(nextHost)
       }
+      const defaults = isExistingAiTask ? null : agentDefaults(this.host.plugin.settings, nextHost, modelCatalog)
+      if (defaults) modelSelect.setValue(defaults.modelId || null)
       rebuildReasoningModeOptions(false)
-      rebuildReasoningBudgetOptions()
+      if (defaults && defaults.effort !== "automatic") {
+        reasoningModeSelect.value = "specified"
+        reasoningBudgetSelect.value = defaults.effort
+      }
+      updateReasoningBudgetVisibility()
       refreshPreview()
     }
 
@@ -1653,6 +1701,8 @@ export default class TaskCreationController {
     }
     promptInput.addEventListener("input", refreshPreview)
     reasoningModeSelect.addEventListener("change", () => {
+      keepSavedReasoning = false
+      rebuildReasoningModeOptions()
       passthroughArgs = this.removeReasoningArgs(
         passthroughArgs,
         selectedHost,
@@ -1660,25 +1710,26 @@ export default class TaskCreationController {
       updateReasoningBudgetVisibility()
       refreshPreview()
     })
-    reasoningBudgetSelect.addEventListener("change", refreshPreview)
+    reasoningBudgetSelect.addEventListener("change", () => {
+      keepSavedReasoning = false
+      rebuildReasoningModeOptions()
+      updateReasoningBudgetVisibility()
+      refreshPreview()
+    })
     execModeSelect.addEventListener("change", () => {
       keptExecMode = null
       refreshPreview()
     })
 
     selectTaskType(initialValue?.initialType ?? (initialValue ? "ai" : newTaskType))
-    selectHost(initialValue?.host ?? "claude")
+    selectHost(initialHost)
     if (decodedInitialArgs) {
       execModeSelect.value = decodedInitialArgs.execModeId
       trustControl.setChecked(decodedInitialArgs.trustFolder)
-      const modeAvailable = Array.from(reasoningModeSelect.options).some(
-        (option) => option.value === decodedInitialArgs.reasoningMode,
-      )
-      if (!modeAvailable) {
-        appendReasoningModeOption(decodedInitialArgs.reasoningMode)
-      }
       reasoningModeSelect.value = decodedInitialArgs.reasoningMode
-      reasoningBudgetSelect.value = decodedInitialArgs.reasoningBudget
+      if (decodedInitialArgs.reasoningMode === "specified") {
+        reasoningBudgetSelect.value = decodedInitialArgs.reasoningBudget
+      }
       updateReasoningBudgetVisibility()
       refreshPreview()
     }
@@ -1841,7 +1892,7 @@ export default class TaskCreationController {
           : null
         goalCarriedByProject = goal instanceof TFile && projectGoal?.path === goal.path
         await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-          frontmatter.project = `[[${project.basename}]]`
+          frontmatter.project = `[[${app.metadataCache.fileToLinktext(project, file.path, true)}]]`
           delete frontmatter.project_path
         })
         written.push("project")
