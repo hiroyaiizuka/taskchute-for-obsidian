@@ -1251,23 +1251,53 @@ export class AiTaskManager {
   }
 
   /**
-   * A v2 callback may start a retry or finish its binary lookup across a
-   * reload. Only the original run can spend its one retry. Claude is
-   * ambiguous in v2 because the reader also used it for unknown hosts.
+   * Only v2 callbacks retain the original receiver. Snapshot the runs at
+   * startup, before a pending lookup can finish, and let the current receiver
+   * dispatch them only after the lease and dependencies have both moved.
    */
-  static bindV2HeadlessRetries(previous: AiTaskManager, current?: AiTaskManager) {
-    const eligible = new WeakMap<InternalRun, AiTaskHost>()
-    for (const run of current?.runs.values() ?? []) {
-      const { mode, host, status } = run.record
-      if (
-        !run.exited &&
-        mode === 'headless' &&
-        (status === 'running' || status === 'starting') &&
-        (host === 'codex' || host === 'cursor' || host === 'antigravity')
-      ) {
-        eligible.set(run, host)
+  static bindV2HeadlessWork(previous: AiTaskManager, current: AiTaskManager) {
+    const eligible = new WeakMap<InternalRun, {
+      id: string; taskPath: string; host: AiTaskHost; sessionId?: string; attempt: 0 | 1
+    }>()
+    const followUps = new Set<string>()
+    for (const run of previous.runs.values()) {
+      const { id, mode, host, status, sessionId, taskPath, viewClosed } = run.record
+      // v2 also called unknown hosts Claude. Never replay that ambiguity.
+      if (mode !== 'headless' || (host !== 'codex' && host !== 'cursor' && host !== 'antigravity')) continue
+      if (!run.exited && (status === 'running' || status === 'starting')) {
+        eligible.set(run, { id, taskPath, host, sessionId, attempt: 1 })
+      } else if (run.exited && sessionId && !viewClosed && previous.pendingStarts.has(taskPath)) {
+        eligible.set(run, { id, taskPath, host, sessionId, attempt: 0 })
+        followUps.add(taskPath)
       }
     }
+
+    function verify(run: InternalRun, saved = eligible.get(run)) {
+      current.throwIfDisposed()
+      const { id, host, mode, taskPath, sessionId } = run.record
+      if (
+        !saved || saved.id !== id || saved.host !== host || saved.sessionId !== sessionId ||
+        saved.taskPath !== taskPath || mode !== 'headless' || previous.runs.get(id) !== run ||
+        previous.stopRequestedDuringStart.has(taskPath)
+      ) {
+        throw new AiTaskManagerDisposedError()
+      }
+      return saved
+    }
+
+    // v2 calls this right after each unqualified disposal check in followUp,
+    // before it modifies the finished record or appends the submitted text.
+    const throwIfReleased: AiTaskManager['throwIfReleased'] = (id, run) => {
+      current.throwIfReleased(id, run)
+      const saved = verify(run)
+      if (
+        saved.attempt !== 0 || !run.exited || run.record.viewClosed ||
+        !previous.pendingStarts.has(saved.taskPath)
+      ) {
+        throw new AiTaskManagerDisposedError()
+      }
+    }
+
     // A late v2 onExit would reset 'stopping' to 'starting' before lookup.
     // Keep the old receiver so even this path passes the dispatch guard.
     const retryHeadlessLaunch: AiTaskManager['retryHeadlessLaunch'] = async (
@@ -1279,27 +1309,64 @@ export class AiTaskManager {
       }
       await AiTaskManager.prototype.retryHeadlessLaunch.call(previous, run, host, prompt, sessionId, failure)
     }
+
+    let acquired = false
+    const waiting = new Set<() => void>()
     const dispatchHeadlessAttempt: AiTaskManager['dispatchHeadlessAttempt'] = (
-      internal, host, launch, prompt, resumeSessionId, attempt,
+      run, host, launch, prompt, sessionId, attempt,
     ) => {
-      if (!current) throw new AiTaskManagerDisposedError()
-      current.throwIfDisposed()
-      const { record } = internal
+      const saved = verify(run)
       if (
-        attempt !== 1 ||
-        eligible.get(internal) !== host ||
-        current.runs.get(record.id) !== internal ||
-        internal.exited ||
-        record.status !== 'starting' ||
-        record.host !== host ||
-        record.mode !== 'headless'
+        saved.attempt !== attempt || saved.host !== host || saved.sessionId !== sessionId ||
+        run.exited || run.record.status !== 'starting' ||
+        (attempt === 0 && !previous.pendingStarts.has(saved.taskPath))
       ) {
-        throw new Error('Cannot verify the previous AI task launch for retry')
+        throw new AiTaskManagerDisposedError()
       }
-      eligible.delete(internal)
-      return current.dispatchHeadlessAttempt(internal, host, launch, prompt, resumeSessionId, 1)
+
+      eligible.delete(run)
+      const dispatch = () => {
+        verify(run, saved)
+        return current.dispatchHeadlessAttempt(run, host, launch, prompt, sessionId, attempt)
+      }
+      if (attempt === 0) followUps.delete(saved.taskPath)
+      if (acquired) return dispatch()
+
+      // v2 expects a synchronous process handle and marks the run active.
+      // Keep that exclusion until adoption. Its stop/dispose sweep cancels
+      // this handle too, including expiry of the existing ten-second lease.
+      const placeholder: AiRunProcessHandle = {
+        stop: () => {
+          if (!waiting.delete(resume)) return
+          run.handle = null
+          previous.handleExit(run, { status: 'stopped', exitCode: null, signal: null })
+        },
+      }
+      const resume = () => {
+        if (!waiting.delete(resume) || run.handle !== placeholder || run.exited) return
+        try {
+          if (run.record.status !== 'running') throw new AiTaskManagerDisposedError()
+          run.handle = dispatch()
+          if (!run.exited && run.record.status === 'running') {
+            run.record.pid = run.handle.pid
+            current.notifyChange(run.record)
+          }
+        } catch (error) {
+          run.handle = null
+          current.handleExit(run, toLaunchFailureOutcome(error))
+        }
+      }
+      waiting.add(resume)
+      return placeholder
     }
-    return { retryHeadlessLaunch, dispatchHeadlessAttempt }
+    return {
+      hasPendingFollowUp: () => Array.from(followUps).some((path) => previous.pendingStarts.has(path)),
+      throwIfReleased, retryHeadlessLaunch, dispatchHeadlessAttempt,
+      activate: () => {
+        acquired = true
+        for (const resume of waiting) resume()
+      },
+    }
   }
 
   /**

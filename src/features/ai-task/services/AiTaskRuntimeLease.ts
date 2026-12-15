@@ -15,7 +15,7 @@
 import type { AiTaskManager, AiTaskManagerDeps } from './AiTaskManager'
 import { BROKER_PROTOCOL_VERSION } from './BrokerProof'
 import { speaksCurrentManagerApi } from './AiTaskManagerApi'
-import { prepareLiveV2Manager } from './LiveV2ManagerHandoff'
+import { activateLiveV2Manager, prepareLiveV2Manager } from './LiveV2ManagerHandoff'
 
 export const AI_TASK_RUNTIME_HANDOFF_GRACE_MS = 10_000
 export const AI_TASK_TERMINAL_SHUTDOWN_GRACE_MS = 60_000
@@ -760,6 +760,7 @@ export function acquireRetainedAiTaskManager(
       currentSlot.manager,
       nextRendererLease,
     )
+    activateLiveV2Manager(currentSlot.manager)
     return currentSlot.manager
   } catch {
     clearSlot(win, currentSlot)
