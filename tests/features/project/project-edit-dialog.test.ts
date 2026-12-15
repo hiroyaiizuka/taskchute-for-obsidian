@@ -481,6 +481,187 @@ describe('openProjectInstructionsEditor', () => {
     for (let i = 0; i < 8; i++) await flush()
   }
 
+  test.each(['cancel', 'close', 'without goal', 'saving', 'locked', 'expired', 'confirmed'])(
+    'a confirmed project draft is fixed until launch or cancellation (%s)', async stage => {
+      const goal = Object.assign(makeFile('Goals/Alpha.md'), { stat: { mtime: 1 } })
+      const note = Object.assign(makeFile('Rooms/A/AGENTS.md'), { stat: { mtime: 1 } })
+      const { v, modal, draft, ai, save, pick, plugin } = await openForBrainstorm(undefined, v => {
+        const folder = Object.assign(new TFolder(), { path: 'Goals', children: [goal] })
+        const lookup = v.app.vault.getAbstractFileByPath
+        Object.assign(v.app.vault, { getAbstractFileByPath: (key: string) => key === folder.path ? folder : lookup(key) })
+        v.files.set(goal.path, goal)
+        v.files.set(note.path, note)
+        Object.assign(v.fm('Projects/講座.md')!, { goal: '[[Alpha]]', ai_instructions: '[[Rooms/A/AGENTS]]' })
+      }, stage !== 'without goal')
+      let release!: () => void
+      const wait = new Promise<void>(resolve => { release = resolve })
+      const send = jest.fn()
+      const lookup = jest.fn(async ({ current, prompt }: { current: () => boolean; prompt: string }) => {
+        await wait
+        if (current()) send(prompt)
+        throw Object.assign(new Error('mock terminal'), { name: 'AiPickCancelledError' })
+      })
+      Object.assign(v.app, { workspace: { getLeavesOfType: () => [{ view: {} }] } })
+      Object.assign(v.app.vault, { adapter: { exists: async (path: string) => path.endsWith('inbox') } })
+      Object.assign(plugin, { aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn(), startPickedAgentSession: lookup } })
+      const real = jest.requireActual<typeof import('@/features/goal/goalSession')>('@/features/goal/goalSession')
+      jest.mocked(startProjectSession).mockImplementationOnce(real.startProjectSession)
+      let body = ''
+      save.mockImplementationOnce(async (_file, text) => {
+        if (stage === 'saving') await wait
+        body = text
+        note.stat.mtime++
+        return note
+      })
+      const cancel = modal.contentEl.querySelector<HTMLButtonElement>('.mod-cancel')!
+      await pick()
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(lookup).toHaveBeenCalledTimes(stage === 'saving' ? 0 : 1)
+      if (stage === 'locked') {
+        expect(draft.disabled || draft.readOnly).toBe(true)
+        expect(Array.from(modal.contentEl.querySelectorAll<HTMLInputElement>('input')).every(el => el.disabled || el.readOnly)).toBe(true)
+        expect(modal.contentEl.querySelector<HTMLButtonElement>('.project-edit-tasks__remove')!.disabled).toBe(true)
+        expect(ai.disabled).toBe(true)
+        expect(cancel.disabled).toBe(false)
+      }
+      if (stage === 'close') modal.close()
+      else if (stage === 'expired') goal.stat.mtime++
+      else if (stage !== 'confirmed') cancel.click()
+      release()
+      for (let i = 0; i < 8; i++) await flush()
+      expect(body).toBe('Keep me')
+      expect(send).toHaveBeenCalledTimes(stage === 'confirmed' ? 1 : 0)
+      if (stage === 'confirmed') expect(send).toHaveBeenCalledWith(expect.stringContaining(note.path))
+      if (stage === 'saving') expect(startProjectSession).not.toHaveBeenCalled()
+      expect(draft.isConnected).toBe(stage === 'expired')
+      if (stage === 'expired') {
+        expect(draft.disabled || draft.readOnly).toBe(false)
+        expect(ai.disabled).toBe(false)
+      }
+    },
+  )
+
+  function mockTaskContent(v: ReturnType<typeof vault>) {
+    const bodies = new Map<TFile, string>()
+    const read = async (file: TFile) => {
+      const fields = Object.entries(v.fm(file.path)!).map(([key, value]) => key + ': ' + JSON.stringify(value))
+      return ['---', ...fields, '---', bodies.get(file) ?? 'Body'].join('\n')
+    }
+    Object.assign(v.app.vault, { read, cachedRead: read })
+    return bodies
+  }
+
+  test.each(['old name reused', 'automatic', 'ordinary', 'immediate', 'renamed', 'third attempt', 'other', 'body', 'replaced', 'during repair'])(
+    'an added task stays linked to the same renamed project (%s)', async stage => {
+      const { v, modal, pick, draft } = await openForBrainstorm(undefined, v => {
+        v.fm('Projects/講座.md')!.title = '講座'
+      })
+      const bodies = mockTaskContent(v)
+      const task = v.files.get('Tasks/別件.md')!
+      const project = v.files.get('Projects/講座.md')!
+      const input = modal.contentEl.querySelector<HTMLInputElement>('.ai-task-link-row--project-task input')!
+      input.value = '別件'
+      input.dispatchEvent(new Event('input'))
+      await flush()
+      document.querySelector<HTMLElement>('.suggestion-item')!.click()
+      await flush()
+      const added = modal.contentEl.querySelector<HTMLInputElement>('.is-added .project-edit-tasks__name')!
+      expect(added.value).toBe('別件')
+      if (stage === 'renamed') added.value = 'New task'
+      modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!.value = 'New'
+      const write = v.app.fileManager.processFrontMatter
+      const real = write.getMockImplementation()!
+      let failures = stage === 'immediate' ? 0 : stage === 'third attempt' ? 2 : 1
+      let taskWrites = 0
+      write.mockImplementation(async (file, edit) => {
+        if (file === project && failures-- > 0) throw new Error('locked')
+        if (file === task && ++taskWrites === 2 && stage === 'during repair') {
+          v.files.set(file.path, makeFile(file.path))
+          v.fm(file.path)!.project = '[[Other]]'
+        }
+        await real(file, edit)
+        file.stat.mtime++
+      })
+      await pick()
+      expect(project.path).toBe('Projects/New.md')
+      if (stage !== 'immediate') {
+        expect(draft.isConnected).toBe(true)
+        expect(startProjectSession).not.toHaveBeenCalled()
+        expect(v.fm(task.path)!.project).toBe('[[講座]]')
+        v.files.set('Projects/講座.md', makeFile('Projects/講座.md'))
+        if (['automatic', 'ordinary', 'body', 'other'].includes(stage)) {
+          v.fm(task.path)!.project = stage === 'other' ? '[[Other]]' : '[[New]]'
+          task.stat.mtime++
+          if (stage === 'body') bodies.set(task, 'External edit')
+        }
+        if (stage === 'replaced') v.files.set(task.path, makeFile(task.path))
+        if (stage === 'third attempt') {
+          await pick()
+          expect(startProjectSession).not.toHaveBeenCalled()
+          expect(draft.isConnected).toBe(true)
+        }
+        if (stage === 'ordinary') await saveNormally(modal)
+        else await pick()
+      }
+      const stale = ['other', 'body', 'replaced', 'during repair'].includes(stage)
+      expect(draft.isConnected).toBe(stale)
+      expect(startProjectSession).toHaveBeenCalledTimes(stale || stage === 'ordinary' ? 0 : 1)
+      if (stale) {
+        if (stage === 'other' || stage === 'during repair') expect(v.fm(task.path)!.project).toBe('[[Other]]')
+        return
+      }
+      expect(v.fm(task.path)!.project).toBe('[[New]]')
+      expect(v.fm(project.path)!.title).toBe('New')
+      expect(taskWrites).toBe(['automatic', 'ordinary'].includes(stage) ? 1 : 2)
+      if (stage !== 'ordinary') expect(jest.mocked(startProjectSession).mock.calls[0][2].existingTasks).toContain(added.value)
+    },
+  )
+
+  test.each(['automatic', 'ordinary', 'unrelated body', 'different parent', 'replacement', 'retry'])(
+    'joint parent and child rename verifies only parent_task changed (%s)', async stage => {
+      const { v, modal, pick, draft } = await openForBrainstorm()
+      const bodies = mockTaskContent(v)
+      const parent = v.files.get('Tasks/台本.md')!
+      const child = v.files.get('Tasks/第1回.md')!
+      const fields = modal.contentEl.querySelectorAll<HTMLInputElement>('.project-edit-tasks__name')
+      fields[0].value = 'Parent'
+      fields[1].value = 'Child'
+      const move = v.app.fileManager.renameFile
+      const real = move.getMockImplementation()!
+      let unreadable = stage === 'retry'
+      const read = v.app.vault.read
+      Object.assign(v.app.vault, { read: async (file: TFile) => {
+        if (file === child && parent.basename === 'Parent' && unreadable) throw new Error('index pending')
+        return read(file)
+      } })
+      move.mockImplementation(async (file, path) => {
+        await real(file, path)
+        if (file !== parent) return
+        v.fm(child.path)!.parent_task = stage === 'different parent' ? '[[Other]]' : '[[Parent]]'
+        if (stage === 'unrelated body') bodies.set(child, 'External edit')
+        if (stage === 'replacement') v.files.set(child.path, makeFile(child.path))
+        child.stat.mtime++
+      })
+      if (stage === 'ordinary') await saveNormally(modal)
+      else await pick()
+      if (stage === 'retry') {
+        expect(move).toHaveBeenCalledTimes(1)
+        expect(draft.isConnected).toBe(true)
+        expect(startProjectSession).not.toHaveBeenCalled()
+        unreadable = false
+        await pick()
+      }
+      const stale = ['different parent', 'replacement', 'unrelated body'].includes(stage)
+      expect(move).toHaveBeenCalledTimes(stale ? 1 : 2)
+      expect(child.path).toBe(stale ? 'Tasks/第1回.md' : 'Tasks/Child.md')
+      expect(draft.isConnected).toBe(stale)
+      expect(startProjectSession).toHaveBeenCalledTimes(stale || stage === 'ordinary' ? 0 : 1)
+      if (!stale && stage !== 'ordinary') {
+        expect(jest.mocked(startProjectSession).mock.calls[0][2].existingTasks).toEqual(['Parent', 'Child'])
+      }
+    },
+  )
+
   test.each(['picker', 'edited', 'ordinary', 'saving', 'writing', 'after write', 'lookup', 'unrelated', 'unchanged'])(
     'the goal selected in the editor remains the displayed note through %s', async stage => {
       const alpha = Object.assign(makeFile('Goals/Alpha.md'), { stat: { mtime: 1 } })
