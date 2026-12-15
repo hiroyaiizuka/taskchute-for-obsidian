@@ -44,6 +44,10 @@ export type TaskListRendererHost = {
   showTaskSettingsTooltip: (inst: TaskInstance, element: HTMLElement) => void
   showTaskContextMenu: (e: MouseEvent, inst: TaskInstance) => void
   calculateCrossDayDuration: (start: Date, stop: Date) => number
+  /** LEV-500: the estimate box for a row. */
+  editEstimate?: (inst: TaskInstance, anchor: HTMLElement) => void
+  /** LEV-500: redraws the forecast line with the rows in the order they are drawn. */
+  renderDayForecast?: (orderedInstances: TaskInstance[]) => void
   showStartTimePopup: (inst: TaskInstance, anchor: HTMLElement) => void
   showStopTimePopup: (inst: TaskInstance, anchor: HTMLElement) => void
   showReminderSettingsModal: (inst: TaskInstance) => void
@@ -148,6 +152,9 @@ export default class TaskListRenderer {
         ? () => this.host.isRecipeFeatureEnabled!()
         : undefined,
       calculateCrossDayDuration: (start, stop) => this.host.calculateCrossDayDuration(start, stop),
+      editEstimate: this.host.editEstimate
+        ? (inst, anchor) => this.host.editEstimate!(inst, anchor)
+        : undefined,
       app: this.host.app,
     })
     if (this.host.isAiTaskFeatureEnabled && this.host.editAiTask) {
@@ -225,6 +232,20 @@ export default class TaskListRenderer {
     this.host.getTimeSlotKeys().forEach((slot) => {
       this.renderTimeSlotGroup(slot, timeSlots[slot] || [])
     })
+
+    if (this.host.renderDayForecast) {
+      // The day's order for the forecast: the time slots in order, then the
+      // tasks without a time. Every row counts, whatever the board view shows.
+      const bySlot: Record<string, TaskInstance[]> = {}
+      const loose: TaskInstance[] = []
+      for (const inst of taskInstances) {
+        const slot = inst.slotKey && validSlotKeys.has(inst.slotKey) ? inst.slotKey : null
+        if (slot) (bySlot[slot] ??= []).push(inst)
+        else loose.push(inst)
+      }
+      const ordered = this.host.getTimeSlotKeys().flatMap((slot) => this.host.sortByOrder(bySlot[slot] ?? []))
+      this.host.renderDayForecast([...ordered, ...this.host.sortByOrder(loose)])
+    }
 
     taskList.scrollTop = scrollTop
     taskList.scrollLeft = scrollLeft
@@ -358,6 +379,7 @@ export default class TaskListRenderer {
     this.actions.renderProject(main, inst)
     this.rowController.renderTimeRangeDisplay(main, inst)
     this.rowController.renderDurationDisplay(main, inst)
+    this.rowController.renderEstimate(main, inst)
     this.actions.renderCommentButton(taskItem, inst)
     this.actions.renderRoutineButton(taskItem, inst)
     this.actions.renderSettingsButton(taskItem, inst)
