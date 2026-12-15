@@ -91,19 +91,21 @@ function world(notes: Record<string, string>, goals = false) {
     return info.exists ? (parse(info.frontmatter) as Fields | null) ?? {} : undefined
   }
   const body = (file: TFile) => text(file).slice(getFrontMatterInfo(text(file)).contentStart)
-  // Like Obsidian: an explicit relative path, then a path from the vault root, then the note of that name nearest the source.
+  // Like Obsidian, in any letter case and with or without `.md`: an explicit relative path,
+  // then a path from the vault root, then the note of that name nearest the source.
   const resolve = (linkpath: string, source: string): TFile | null => {
-    const name = linkpath.replace(/\.md$/, '')
+    const name = linkpath.replace(/\.md$/i, '').toLowerCase()
+    const at = (path: string) => [...files.values()].find(file => file.path.toLowerCase() === path + '.md')
     if (/^\.{1,2}\//.test(name)) {
-      const parts = folderOf(source).split('/')
+      const parts = folderOf(source).toLowerCase().split('/')
       for (const part of name.split('/')) {
         if (part === '..') parts.pop()
         else if (part !== '.') parts.push(part)
       }
-      return files.get(parts.join('/') + '.md') ?? null
+      return at(parts.join('/')) ?? null
     }
-    const named = [...files.values()].filter(file => file.basename === name)
-    return files.get(name + '.md') ?? named.find(file => folderOf(file.path) === folderOf(source)) ?? named[0] ?? null
+    const named = [...files.values()].filter(file => file.basename.toLowerCase() === name)
+    return at(name) ?? named.find(file => folderOf(file.path) === folderOf(source)) ?? named[0] ?? null
   }
   const app = {
     keymap: { pushScope: jest.fn(), popScope: jest.fn() },
@@ -375,6 +377,9 @@ describe('a link to a renamed task follows wherever it is written', () => {
     ['a name with spaces around it', '[ Draft ](Draft.md)\n', '[Script](Script.md)\n'],
     ['an empty alias', '[[Draft|]]\n', '[[Script]]\n'],
     ['a name that an older Obsidian keeps', '[Draft](Draft.md) and [[Tasks/Draft|Draft]]\n', '[Draft](Script.md) and [[Script|Draft]]\n'],
+    ['a relative path in another letter case and without `.md`', '[notes](../tasks/draft)\n', '[notes](Script.md)\n'],
+    ['a title in single quotes, spaces inside the brackets, and brackets in the text',
+      '[a [b] c]( Draft.md \'notes\' )\n', '[a [b] c]( Script.md \'notes\' )\n'],
   ]
 
   test.each(rewrites.flatMap(([what, was, now]) => [[what, 'Brainstorm', was, now], [what, 'Save', was, now]]))('%s (%s)', async (_what, how, was, now) => {
@@ -389,6 +394,24 @@ describe('a link to a renamed task follows wherever it is written', () => {
     else await editor.brainstorm()
     expect(w.properties(task)).toMatchObject({ title: 'Script' })
     expect(w.text(project)).toBe(note('status: in-progress\n', now))
+    expect(editor.isOpen()).toBe(false)
+    expect(w.dispatch).toHaveBeenCalledTimes(how === 'Save' ? 0 : 1)
+  })
+
+  // Obsidian reads a link in the composed form of its letters, whichever form it was typed in.
+  test.each(['Brainstorm', 'Save'])('a link typed in the decomposed form of its letters (%s)', async how => {
+    const typed = note('status: in-progress\n', '[[' + 'ガイド'.normalize('NFD') + ']]\n')
+    const w = world({ [PROJECT]: typed, 'Tasks/ガイド.md': note(yaml({ title: 'ガイド', project: '[[講座]]' }), 'Body\n') })
+    const editor = await openEditor(w)
+    const [project, task] = [w.file(PROJECT), w.file('Tasks/ガイド.md')]
+    expect(w.text(project)).not.toContain('ガイド')
+    editor.rename('ガイド', '案内')
+    after(w.app.fileManager.renameFile, file => {
+      if (file === task) w.write(project, note('status: in-progress\n', '[[案内]]\n'))
+    })
+    if (how === 'Save') await editor.save()
+    else await editor.brainstorm()
+    expect(w.properties(task)).toMatchObject({ title: '案内' })
     expect(editor.isOpen()).toBe(false)
     expect(w.dispatch).toHaveBeenCalledTimes(how === 'Save' ? 0 : 1)
   })
