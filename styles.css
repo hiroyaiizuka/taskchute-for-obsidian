@@ -10883,6 +10883,10 @@ button.goals-view__to-tree:hover {
   box-shadow: var(--shadow-s);
 }
 
+.goal-tree-filter__panel.is-placing {
+  visibility: hidden;
+}
+
 .goal-tree-filter__heading {
   margin-bottom: 6px;
   color: var(--text-muted);
