@@ -12374,3 +12374,92 @@ button.goals-view__to-tree:hover {
   background: var(--background-secondary);
   font-size: var(--font-ui-smaller);
 }
+
+/* ===========================================
+   LEV-502: the manager bot's home (command center)
+   =========================================== */
+.tc-bot {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px 16px 24px;
+}
+.tc-bot__mothership {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px dashed var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+.tc-bot__card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-left: 3px solid var(--color-orange);
+  border-radius: var(--radius-m);
+}
+.tc-bot__card.is-done,
+.tc-bot__card.is-answered {
+  border-left-color: var(--color-green);
+}
+.tc-bot__card-title {
+  font-weight: var(--font-semibold);
+}
+.tc-bot__card-body {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  white-space: pre-wrap;
+}
+.tc-bot__choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.tc-bot__answer {
+  font-size: var(--font-ui-small);
+}
+.tc-bot__answer-you {
+  color: var(--text-muted);
+}
+.tc-bot__reply {
+  margin-top: 4px;
+}
+.tc-bot__suggestion {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+}
+.tc-bot__suggestion:hover {
+  background: var(--background-modifier-hover);
+}
+.tc-bot__suggestion-text {
+  flex: 1;
+  min-width: 0;
+}
+.tc-bot__make {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+.tc-bot__automation {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+}
+.tc-bot__automation-next {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  font-variant-numeric: tabular-nums;
+}
+.tc-bot .is-running {
+  opacity: 0.5;
+}

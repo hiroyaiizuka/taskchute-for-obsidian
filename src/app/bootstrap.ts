@@ -11,6 +11,7 @@ import { CommandCenterView } from "@/features/command-center/CommandCenterView"
 import { registerCommandCenter } from "@/features/command-center/registerCommandCenter"
 import { registerProjectMemory } from "@/features/project/project-memory/registerProjectMemory"
 import { registerLedger } from "@/features/ledger/registerLedger"
+import { registerManagerBot } from "@/features/bot/registerManagerBot"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
@@ -263,6 +264,7 @@ export async function bootstrapPlugin(
   registerCommandCenter(plugin)
   registerProjectMemory(plugin)
   registerLedger(plugin)
+  ;(plugin as unknown as { managerBot?: unknown }).managerBot = registerManagerBot(plugin)
 
   // Initialize reminder system (always enabled)
   let reminderManager: ReminderSystemManager | undefined

@@ -80,6 +80,12 @@ export interface TaskChuteSettings {
    * `HH:MM`, empty = not set). The forecast above today's list says how far
    * past it the estimates run.
    */
+  /** LEV-502: the machine that runs the bots (this Mac is the mothership when it matches its id). */
+  activeRunnerMachineId?: string
+  /** LEV-502: each bot automation on or off, by id. */
+  botAutomations?: Record<string, boolean>
+  /** LEV-502: how many times bots may start an AI in a day. */
+  botDailyLaunchCap?: number
   desiredEndTimes?: string[]
 
   // Collapsible time slots (click header to collapse/expand)
