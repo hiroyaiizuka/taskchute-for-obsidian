@@ -359,6 +359,157 @@ test('a newer revision of the same file also requires a fresh tree row', async (
   expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
 })
 
+function projectFixture() {
+  const fixture = goalHost()
+  const { app, note, folder } = fixture
+  const nextGoal = note('Next')
+  folder.children.push(nextGoal)
+  const project = Object.assign(note('Plan'), { path: 'Projects/Plan.md', stat: { mtime: 1 } })
+  const projects = Object.assign(new TFolder(), { path: 'Projects', children: [project] })
+  const tasks = Object.assign(new TFolder(), { path: 'Tasks', children: [] as TFile[] })
+  const lookup = app.vault.getAbstractFileByPath
+  Object.assign(app.vault, {
+    getAbstractFileByPath: (path: string) => [projects, tasks, project, ...tasks.children].find(f => f.path === path) ?? lookup(path),
+  })
+  const disk = { title: 'Old', goal: '[[Draft]]', status: 'todo' }
+  const index = { ...disk }
+  const links = new Map<TFile, Record<string, unknown>>()
+  Object.assign(app.metadataCache, {
+    getFileCache: (file: TFile) => ({ frontmatter: file === project ? index : links.get(file) ?? {} }),
+    getCache: () => ({ frontmatter: index }),
+    getFirstLinkpathDest: (name: string) => folder.children.find(child => child.basename === name),
+  })
+  return { ...fixture, project, tasks, nextGoal, index, disk, links }
+}
+
+test.each(['advance', 'brainstorm'])('the project tree reads membership at confirmation for %s', async mode => {
+  jest.useFakeTimers()
+  try {
+    const { app, host, mount, note, tasks, project, links, changed } = projectFixture()
+    const a = Object.assign(note('A'), { path: 'Tasks/A.md' })
+    const b = Object.assign(note('B'), { path: 'Tasks/B.md' })
+    tasks.children.push(a, b)
+    links.set(a, { project_path: project.path })
+    const start = jest.spyOn(sessions, 'startProjectSession').mockResolvedValue(null)
+    const view = new GoalTreeView({ app } as never, host as never)
+    Object.assign(view, { loadTaskStates: jest.fn() })
+    await mount(view)
+    const origin = button('.goal-tree__row--project .goal-tree__ai')
+    origin.click()
+    await tick()
+    if (mode === 'brainstorm') button('[data-mode="brainstorm"]').click()
+    links.delete(a)
+    links.set(b, { project_path: project.path, title: 'New member' })
+    changed(a)
+    changed(b)
+    jest.advanceTimersByTime(600)
+    await tick()
+    expect(origin.isConnected).toBe(true)
+    button('[data-ai-start="antigravity"]').click()
+    await tick()
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(start.mock.calls[0][1]).toBe(project)
+    expect(start.mock.calls[0][2]).toMatchObject({ mode, existingTasks: ['New member'] })
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+async function mountedBoard() {
+  const fixture = projectFixture()
+  const { app, host, disk, index, project } = fixture
+  const listeners = new Set<(file: TFile) => void>()
+  const publish = () => {
+    Object.assign(index, disk)
+    for (const listener of [...listeners]) listener(project)
+  }
+  Object.assign(app.metadataCache, {
+    on: (_event: string, listener: (file: TFile) => void) => { listeners.add(listener); return listener },
+    offref: (listener: (file: TFile) => void) => listeners.delete(listener),
+  })
+  const write = jest.fn(async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
+    edit(disk)
+    file.stat.mtime++
+  })
+  Object.assign(app, { fileManager: { processFrontMatter: write } })
+  const start = jest.spyOn(sessions, 'startProjectSession').mockResolvedValue('run')
+  const view = new ProjectBoardView({ app } as never, host as never)
+  Object.assign(view, { app, containerEl: document.body.createDiv(), registerEvent: jest.fn() })
+  await ProjectBoardView.prototype.onOpen.call(view)
+  return { ...fixture, view, start, publish, write }
+}
+
+test.each(['before', 'redraw', 'open', 'delivery', 'index'])('a revised board project needs a fresh pick (%s)', async phase => {
+  const { project, nextGoal, view, start, publish, disk, write } = await mountedBoard()
+  const select = () => button('.project-board-card__ai').click()
+  const confirm = () => button('[data-ai-start="antigravity"]')?.click()
+  jest.mocked(Notice).mockClear()
+  if (phase === 'open' || phase === 'delivery') {
+    select()
+    await tick()
+    if (phase === 'delivery') confirm()
+  }
+  disk.title = 'Revised'
+  disk.goal = '[[Next]]'
+  if (phase !== 'index') project.stat.mtime++
+  publish()
+  if (phase === 'redraw') view.onGoalFeatureSettingsChanged()
+  expect(button('.project-board-card__title').textContent).toBe('Old')
+  if (phase !== 'open' && phase !== 'delivery') select()
+  await tick()
+  if (phase !== 'delivery') confirm()
+  for (let i = 0; i < 5; i++) await tick()
+  expect(start).not.toHaveBeenCalled()
+  expect(write).not.toHaveBeenCalled()
+  expect(Notice).toHaveBeenCalledTimes(1)
+  expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
+  expect(button('.project-board-card__title').textContent).toBe('Revised')
+  select()
+  await tick()
+  confirm()
+  for (let i = 0; i < 5; i++) await tick()
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(start.mock.calls[0][2].goal).toBe(nextGoal)
+  expect(start.mock.calls[0][2].choice?.host).toBe('antigravity')
+  publish()
+})
+
+test.each(['delayed', 'before index', 'immediate', 'completed', 'failed'])(
+  'a board reorder cannot undo the status after a brainstorm (%s)', async route => {
+    const { view, start, publish, project, disk, write } = await mountedBoard()
+    if (route === 'failed') start.mockResolvedValueOnce(null)
+    if (route === 'immediate' || route === 'completed') {
+      const original = write.getMockImplementation()!
+      write.mockImplementationOnce(async (file, edit) => {
+        if (route === 'completed') disk.status = 'done'
+        await original(file, edit)
+        if (route === 'immediate') publish()
+      })
+    }
+    button('.project-board-card__ai').click()
+    await tick()
+    button('[data-ai-start="antigravity"]').click()
+    for (let i = 0; i < 6; i++) await tick()
+    const expected = route === 'failed' ? 'todo' : route === 'completed' ? 'done' : 'in-progress'
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(write).toHaveBeenCalledTimes(route === 'failed' ? 0 : 1)
+    expect(disk.status).toBe(expected)
+    if (route !== 'before index') publish()
+    await tick()
+    const state = view as unknown as {
+      items: { status: string; frontmatter: Record<string, unknown> }[]
+      handleStatusChange(path: string, status: string): Promise<void>
+    }
+    const column = button('.project-board-card').dataset.status!
+    await state.handleStatusChange(project.path, column)
+    expect(disk.status).toBe(expected)
+    publish()
+    await tick()
+    expect(button('.project-board-card').dataset.status).toBe(expected)
+    expect(state.items[0]).toMatchObject({ status: expected, frontmatter: { status: expected } })
+  },
+)
+
 async function openBoard({ app, host, file }: ReturnType<typeof goalHost>) {
   const boardService = { loadProjectItems: () => [{ file, path: file.path, displayTitle: 'Draft', status: 'todo' }] }
   const view = new ProjectBoardView({ app } as never, host as never, { boardService: boardService as never })
