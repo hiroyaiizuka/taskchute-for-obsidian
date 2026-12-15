@@ -568,3 +568,26 @@ test.each([false, true])('moving the linked file between subfolders preserves th
   await comment('Transferred')
   expect(store.get(file.path)).toContain('Transferred')
 })
+
+test('a legacy task whose last YAML was removed drops its project on reload, even while the cache is stale', async () => {
+  const { view, app, put, store } = await projectVault('[[Atlas]]', shorter)
+  Object.assign(view, {
+    currentDate: new Date(), renderTaskList: jest.fn(), startGlobalTimer: jest.fn(),
+    restartTimerService: jest.fn(), stopTimers: jest.fn(), saveTaskOrders: jest.fn(), sortTaskInstancesByTimeOrder: jest.fn(),
+  })
+  Object.assign(view.plugin.dayStateService, { loadDay: async () => ({ duplicatedInstances: [] }) })
+  // A legacy note: #task in the body, no task ID.
+  put(taskPath, `---\ntarget_date: "${day}"\nproject: "[[Atlas]]"\n---\n#task\n`)
+  const row = () => view.taskInstances.find(item => item.task.path === taskPath)!
+  await view.loadTasks()
+  expect(row().task.projectPath).toBe(shorter)
+
+  // The project and with it the whole YAML block are removed; the cache has not caught up.
+  const stale = { frontmatter: { target_date: day, project: '[[Atlas]]' } }
+  const getCache = app.metadataCache.getFileCache
+  app.metadataCache.getFileCache = file => (file.path === taskPath ? stale : getCache(file))
+  store.set(taskPath, '#task\n')
+  await view.loadTasks()
+  expect(row().task.projectPath).toBeUndefined()
+  expect(row().task.projectTitle).toBeUndefined()
+})
