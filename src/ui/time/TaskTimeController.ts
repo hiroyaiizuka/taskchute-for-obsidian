@@ -15,7 +15,7 @@ export interface TaskTimeControllerHost {
   getInstanceDisplayTitle: (inst: TaskInstance) => string
   persistSlotAssignment: (inst: TaskInstance) => void
   executionLogService: {
-    saveTaskLog: (inst: TaskInstance, durationSec: number) => Promise<void>
+    saveTaskLog: (inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean }) => Promise<void>
   }
   calculateCrossDayDuration: (start?: Date, stop?: Date) => number
   saveRunningTasksState: () => Promise<void>
@@ -24,7 +24,7 @@ export interface TaskTimeControllerHost {
   setCurrentInstance: (inst: TaskInstance | null) => void
   startGlobalTimer: () => void
   restartTimerService: () => void
-  removeTaskLogForInstanceOnCurrentDate: (instanceId: string, taskId?: string) => Promise<void>
+  removeTaskLogForInstanceOnCurrentDate: (instanceId: string, taskId?: string, start?: Date) => Promise<void>
   getCurrentDate: () => Date
   disambiguateStopTimeDate?: (sameDayDate: Date, nextDayDate: Date) => Promise<'same-day' | 'next-day' | 'cancel'>
   getSectionConfig: () => SectionConfigService
@@ -317,6 +317,7 @@ export default class TaskTimeController {
   ): Promise<void> {
     const displayTitle = this.host.getInstanceDisplayTitle(inst)
     const wasRunning = inst.state === 'running'
+    const wasDone = inst.state === 'done'
     if (inst.state === 'idle' || inst.state === 'running') inst.state = 'done'
     const base = inst.startTime || this.cloneCurrentDate()
     const [sh, sm] = startStr.split(':').map((n) => parseInt(n, 10))
@@ -339,7 +340,8 @@ export default class TaskTimeController {
     let logFailed = false
     let logError: unknown
     try {
-      await this.host.executionLogService.saveTaskLog(inst, durationSec)
+      // Editing a past duration must not relabel it with today's project.
+      await this.host.executionLogService.saveTaskLog(inst, durationSec, { preserveProject: wasDone })
     } catch (error) {
       logFailed = true
       logError = error
@@ -412,7 +414,8 @@ export default class TaskTimeController {
     const [sh, sm] = startStr.split(':').map((n) => parseInt(n, 10))
 
     if (inst.state !== 'idle' && inst.instanceId) {
-      await this.host.removeTaskLogForInstanceOnCurrentDate(inst.instanceId, inst.task?.taskId)
+      // A timer moved to another board still logged its stop on the start day.
+      await this.host.removeTaskLogForInstanceOnCurrentDate(inst.instanceId, inst.task?.taskId, inst.startTime)
     }
 
     inst.state = 'running'

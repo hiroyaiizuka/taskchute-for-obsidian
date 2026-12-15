@@ -1368,6 +1368,40 @@ describe('AI run tab close coupling back to TaskChute', () => {
     )
   })
 
+  test.each(['request', 'tab'])('stopping a previous-day AI routine leaves today’s matching task running (%s)', async (via) => {
+    const plugin = createPluginStub()
+    const { view, execution } = createView(plugin)
+    view.app = plugin.app
+    view.currentDate = new Date(2026, 6, 19)
+    const human = makeHumanInstance('Draft')
+    human.state = 'running'
+    view.taskInstances = [human]
+    const record = {
+      date: '2026-07-18', taskTitle: 'Previous routine', taskPath: TASK_PATH, isRoutine: true,
+      instanceId: 'previous', startTime: '2026-07-18T09:14:28.784Z',
+    }
+    const project = makeTaskFile('PROJECTS/Atlas.md', 'Atlas')
+    const file = makeTaskFile()
+    jest.spyOn(plugin.app.vault, 'getAbstractFileByPath').mockImplementation(path =>
+      path === TASK_PATH ? file : path === project.path ? project : null)
+    jest.spyOn(plugin.app.vault, 'read').mockResolvedValue([
+      '---', 'ai_task: true', 'isRoutine: true', 'project_path: PROJECTS/Atlas.md',
+      'obsidian_sync: { enabled: true, taskTitle: Draft, matchType: exact }', '---', '',
+    ].join('\n'))
+    if (via === 'request') {
+      jest.spyOn(view.runningTasksService, 'loadAll').mockResolvedValue([record])
+      await view.stopTaskTimersForRequest(TASK_PATH)
+    } else {
+      jest.spyOn(view.runningTasksService, 'findByInstanceOrPathStrict').mockResolvedValue(record)
+      await view['stopTaskForAiRunClose'](makeRecord({ instanceId: record.instanceId, taskPath: TASK_PATH }))
+    }
+    expect(human.state).toBe('running')
+    expect(execution.stopInstance).toHaveBeenCalledTimes(1)
+    const stopped = execution.stopInstance.mock.calls[0][0]
+    expect(stopped.task).toMatchObject({ name: record.taskTitle, projectPath: project.path })
+    expect(stopped.task.frontmatter).not.toHaveProperty('obsidian_sync')
+  })
+
   test('does not stop an idle or unrelated task', async () => {
     const { view, execution } = setUp()
     const idle = makeInstance()
