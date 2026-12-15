@@ -14,6 +14,7 @@ import { planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
 import { readGoalSections, writeGoalSection, type GoalSectionKey } from '../GoalNoteSections'
 import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerGoalCommands'
 import { aiPickerWithin, deferPickerRedraw, pickAiLaunch } from './AiLaunchPicker'
+import { notifyPickChanged } from '../pickedLaunchSupport'
 import { startGoalSession } from '../goalSession'
 import { renderGoalDetail } from './GoalDetailPanel'
 import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
@@ -44,8 +45,8 @@ export class GoalsView extends ItemView {
   private refreshTimer = 0
   /** A redraw waits while a field is being typed in, and runs when it is left. */
   private refreshPending = false
-  /** Keep a confirmed pick attached to this detail until its own rename completes. */
-  private awaitingRename = false
+  /** Keep a confirmed pick attached to this detail until its own saves complete. */
+  private awaitingDetailSave = false
   private renderToken = 0
   /** The goal shown on the right when the screen was last drawn. */
   private drawnPath: string | null = null
@@ -231,7 +232,7 @@ export class GoalsView extends ItemView {
         this.refresh()
       } else this.scheduleRefresh()
     })) return
-    if (!force && this.awaitingRename) {
+    if (!force && this.awaitingDetailSave) {
       this.refreshPending = true
       return
     }
@@ -495,21 +496,42 @@ export class GoalsView extends ItemView {
     goal: GoalNote,
     token: number,
   ): Promise<void> {
+    const file = goal.file
+    let version = file.stat?.mtime
     let content: string
     try {
-      content = await this.app.vault.cachedRead(goal.file)
+      content = await this.app.vault.cachedRead(file)
     } catch (error) {
       console.error('[Goals] Could not read the goal note', error)
       content = ''
     }
     // Another goal was chosen (or the screen redrawn) while the note was read.
     if (token !== this.renderToken) return
-    const file = goal.file
     let path = file.path
     let pendingPath: string | undefined
-    let renaming: Promise<void> | undefined
+    const saves = new Set<Promise<void>>()
+    const sections = readGoalSections(content)
     const sameGoal = () => token === this.renderToken && this.selectedPath === file.path
       && (file.path === path || file.path === pendingPath) && this.app.vault.getAbstractFileByPath(file.path) === file
+    // Blur saves and a rename can still be in flight when the picker opens.
+    // Only accept a new revision if it reflects the sections this editor saved.
+    const saveDetail = (run: () => Promise<void>, describe?: (error: unknown) => string | null) => {
+      const startedCurrent = version === file.stat?.mtime && sameGoal()
+      const saving = this.save(async () => {
+        await run()
+        const written = file.stat?.mtime
+        if (!startedCurrent || !sameGoal() || written === version) return
+        // A failed verification must not undo the field after a successful save.
+        const verified = await this.app.vault.cachedRead(file).catch(() => null)
+        if (verified === null) return
+        const actual = readGoalSections(verified)
+        if (actual.purpose === sections.purpose && actual.successLine === sections.successLine && actual.notes === sections.notes) {
+          version = written
+        }
+      }, describe).finally(() => { saves.delete(saving) })
+      saves.add(saving)
+      return saving
+    }
     // In the list's order.
     const order = goalOrder(this.tree)
     renderGoalDetail(
@@ -517,7 +539,7 @@ export class GoalsView extends ItemView {
       {
         app: this.app,
         goal,
-        sections: readGoalSections(content),
+        sections,
         parents: goalNoteCandidates(
           goals,
           repository
@@ -527,7 +549,7 @@ export class GoalsView extends ItemView {
       },
       {
         rename: (name) => {
-          renaming = this.save(async () => {
+          return saveDetail(async () => {
             if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) throw new Error('Goal changed')
             pendingPath = repository.planRename(file, name).path
             await repository.rename(file, name)
@@ -541,34 +563,44 @@ export class GoalsView extends ItemView {
               : null,
           ).finally(() => {
             pendingPath = undefined
-            renaming = undefined
           })
-          return renaming
         },
         setParent: (path) => {
           const parent = path ? this.app.vault.getAbstractFileByPath(path) : null
-          return this.save(() => repository.setParent(file, parent instanceof TFile ? parent : null))
+          return saveDetail(() => repository.setParent(file, parent instanceof TFile ? parent : null))
         },
-        setDue: (due) => this.save(() => repository.setDue(file, due)),
-        setSection: (key, value) => this.save(() => this.writeSection(file, key, value)),
+        setDue: (due) => saveDetail(() => repository.setDue(file, due)),
+        setSection: (key, value) => saveDetail(async () => {
+          await this.writeSection(file, key, value)
+          sections[key] = value.trim()
+        }),
         brainstorm: (button) => {
           const folder = getGoalFolderPath(this.plugin.settings)
-          const current = () => !this.closed && sameGoal()
+          const current = () => !this.closed && sameGoal() && (saves.size > 0 || file.stat?.mtime === version)
             && isGoalFeatureEnabled(this.plugin.settings) && getGoalFolderPath(this.plugin.settings) === folder
+          if (!current()) {
+            notifyPickChanged()
+            this.scheduleRefresh()
+            return
+          }
           void pickAiLaunch(button, this.plugin, 'goal', true, { current }).then(async choice => {
             if (!choice) return
-            if (renaming) {
-              this.awaitingRename = true
+            if (saves.size) {
+              this.awaitingDetailSave = true
               try {
-                await renaming
+                await Promise.all(saves)
               } catch {
                 return // The field already reported the failed save.
               } finally {
-                this.awaitingRename = false
+                this.awaitingDetailSave = false
                 if (this.refreshPending && !this.closed) this.scheduleRefresh()
               }
             }
-            if (current()) void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS, choice })
+            if (current() && !saves.size) void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS, choice })
+            else if (!this.closed && sameGoal()) {
+              notifyPickChanged()
+              this.scheduleRefresh()
+            }
           })
         },
         openNote: () => void this.app.workspace.getLeaf('tab').openFile(file),

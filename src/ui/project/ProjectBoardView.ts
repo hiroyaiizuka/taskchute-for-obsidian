@@ -106,6 +106,7 @@ export class ProjectBoardView extends ItemView {
     position: 'before' | 'after' | 'empty'
   } | null = null
   private expandedStatuses = new Set<ProjectBoardStatus>()
+  private readonly pendingBrainstorms = new WeakMap<TFile, { status: ProjectBoardStatus; revision?: number }>()
   private optimisticItems = new Map<string, OptimisticProjectState>()
   private metadataSyncWaits = new Map<string, Promise<void>>()
   private metadataSyncAttempts = new Map<string, number>()
@@ -370,7 +371,10 @@ export class ProjectBoardView extends ItemView {
         // observed during the write until the metadata cache can supply it.
         latest.status = observed
         latest.frontmatter = { ...latest.frontmatter, status: observed }
-        this.renderWhenIndexed(path)
+        const watching = this.pendingBrainstorms.has(latest.file)
+        this.pendingBrainstorms.set(latest.file, { status: observed, revision: latest.revision })
+        if (watching) this.render()
+        else this.renderWhenIndexed(path, latest.file)
       } else {
         this.render()
       }
@@ -547,7 +551,7 @@ export class ProjectBoardView extends ItemView {
    * and `goal` links are not in the metadata cache yet, so the card would
    * miss its instructions mark or show the goal it had.
    */
-  private renderWhenIndexed(path: string): void {
+  private renderWhenIndexed(path: string, pending?: TFile): void {
     this.render()
     const cache = this.app.metadataCache
     let done = false
@@ -555,15 +559,25 @@ export class ProjectBoardView extends ItemView {
       if (done) return
       done = true
       cache.offref(ref)
-      window.clearTimeout(timer)
+      if (timer !== undefined) window.clearTimeout(timer)
       this.reloadItemsPreservingState()
       this.render()
     }
     const ref = cache.on('changed', (changed) => {
-      if (changed.path === path) finish()
+      if (changed.path !== path) return
+      if (pending) {
+        const awaiting = this.pendingBrainstorms.get(pending)
+        const status: unknown = cache.getFileCache(changed)?.frontmatter?.status
+        if (awaiting && changed === pending && awaiting.revision === changed.stat?.mtime
+          && (normalizeBoardStatus(status) ?? 'todo') === 'todo') return
+        this.pendingBrainstorms.delete(pending)
+      }
+      finish()
     })
     this.registerEvent(ref)
-    const timer = window.setTimeout(finish, 3000)
+    // A stale index cannot undo a successful write. Keep this listener
+    // registered until the write is indexed or the view unloads.
+    const timer = pending ? undefined : window.setTimeout(finish, 3000)
   }
 
   /** LEV-421: the goal field of the project dialog, while goals are on. */
@@ -618,6 +632,12 @@ export class ProjectBoardView extends ItemView {
       let mutated = false
 
       this.items = loaded.map((item) => {
+        const pending = this.pendingBrainstorms.get(item.file)
+        if (pending && pending.revision === item.file.stat?.mtime && item.status === 'todo') {
+          item = { ...item, status: pending.status, frontmatter: { ...item.frontmatter, status: pending.status } }
+        } else if (pending) {
+          this.pendingBrainstorms.delete(item.file)
+        }
         const optimistic = this.optimisticItems.get(item.path)
         if (!optimistic) return item
 
@@ -1111,10 +1131,23 @@ export class ProjectBoardView extends ItemView {
     const leavingDone = item.status === 'done' && status !== 'done'
 
     try {
-      await this.boardService.updateProjectStatus(path, status, {
-        order: targetOrder,
-        markCompleted: leavingDone ? false : markCompleted,
-      })
+      if (statusChanged) {
+        await this.boardService.updateProjectStatus(path, status, {
+          order: targetOrder,
+          markCompleted: leavingDone ? false : markCompleted,
+        })
+      } else {
+        // Reordering must not copy a stale column (or completion date) back
+        // over a newer status written by a session or another editor.
+        await this.app.fileManager.processFrontMatter(item.file, (fm: Record<string, unknown>) => {
+          if (item.file.path !== path || this.app.vault.getAbstractFileByPath(path) !== item.file) {
+            throw new Error('Project changed')
+          }
+          fm.order = targetOrder
+          status = normalizeBoardStatus(fm.status) ?? 'todo'
+        })
+      }
+      this.pendingBrainstorms.delete(item.file)
       this.applyLocalStatusUpdate(item, status, targetOrder, {
         markCompleted,
         leavingDone,

@@ -7,7 +7,7 @@ import { listFilesInFolder } from '@/utils/vaultFiles'
 import { ProjectEditModal, type ProjectEditValue } from './ui/ProjectEditModal'
 import type { LinkCandidate } from '@/ui/task/AiTaskLinkRows'
 import { projectGoalFieldOptions, saveProjectGoal } from './projectGoalField'
-import { ProjectRenameError, moveProjectNote, planProjectRename, renameProject } from './renameProject'
+import { ProjectRenameError, moveProjectNote, planProjectRename } from './renameProject'
 import { applyProjectLink } from '../projectLink'
 import { projectName } from '../projectName'
 import { isAiTaskLicensed } from '@/features/ai-task/availability'
@@ -23,6 +23,8 @@ import { startProjectSession } from '@/features/goal/goalSession'
 import { markProjectInProgress } from '../markProjectInProgress'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { formatDate } from '@/utils/date'
+
+class StaleProjectTaskError extends Error {}
 
 type EditorPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings' | 'manifest'> & {
   licenseManager?: { isActive: () => boolean }
@@ -81,8 +83,19 @@ export async function openProjectInstructionsEditor(
   const app: App = plugin.app
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
   // Without Pro there is no field, so the AGENTS.md is neither shown nor written.
+  const snapshot = (file: TFile) => {
+    const { path } = file
+    const version = file.stat?.mtime
+    return {
+      file, path,
+      current: () => file.path === path && file.stat?.mtime === version && app.vault.getAbstractFileByPath(path) === file,
+    }
+  }
+  let loadedNote: ReturnType<typeof snapshot> | undefined
   let instructions: string | undefined
   if (isAiTaskLicensed(plugin)) {
+    const linked = store.findNote(projectFile)
+    if (linked) loadedNote = snapshot(linked)
     instructions = ''
     try {
       instructions = await store.read(projectFile)
@@ -106,6 +119,34 @@ export async function openProjectInstructionsEditor(
   let currentName = options.projectName ?? projectDisplayName(plugin, projectFile)
   const tasks = readProjectTasks(app, plugin.pathManager, projectFile.path, new Date())
   const addableTasks = listAddableTasks(plugin, projectFile)
+  // Keep even a failed rename tied to the row that was actually shown.
+  const shownTasks = new Map<string, ReturnType<typeof snapshot>>()
+  const remember = (path: string) => {
+    const file = app.vault.getAbstractFileByPath(path)
+    if (file instanceof TFile) shownTasks.set(path, snapshot(file))
+  }
+  const rememberRows = (rows: readonly TreeTaskNode[]) => {
+    for (const row of rows) {
+      remember(row.path)
+      rememberRows(row.subtasks)
+    }
+  }
+  rememberRows(tasks)
+  for (const task of addableTasks) remember(task.id)
+  let selectionCurrent = current
+  let projectCurrent = current
+  function chooseAi(button: HTMLElement, scope: Scope) {
+    const project = snapshot(projectFile)
+    const linked = store.findNote(projectFile)
+    // A failed room rename can leave its own link pending until the retry.
+    const pending = pendingRename?.note
+    const note = pending ? snapshot(pending) : loadedNote ?? (linked && snapshot(linked))
+    const unchanged = () => current() && project.current() && store.findNote(projectFile) === linked
+    projectCurrent = unchanged
+    const valid = () => unchanged() && (!note || (note.current() && (note.file === linked || (!!pending && !linked))))
+    selectionCurrent = valid
+    return pickAiLaunch(button, plugin, 'project', true, { scope, current: valid })
+  }
   new ProjectEditModal({
     app,
     mode: 'edit',
@@ -121,9 +162,13 @@ export async function openProjectInstructionsEditor(
     ...(offersCreateWithAi(plugin)
       ? {
           withAiUnavailableReason: projectSessionUnavailableReason(plugin),
-          chooseAi: (button: HTMLElement, scope: Scope) => pickAiLaunch(button, plugin, 'project', true, { scope, current }),
+          chooseAi,
           onSubmitWithAi: async (value: ProjectEditValue, choice?: AiLaunchChoice) => {
-            if (!choice || !current() || !canUsePickedLaunch(plugin.aiTaskManager) || !checkPickedEffort(choice, plugin.aiTaskManager)) {
+            if (!selectionCurrent()) {
+              notifyPickChanged()
+              throw new Error('Project changed')
+            }
+            if (!choice || !canUsePickedLaunch(plugin.aiTaskManager) || !checkPickedEffort(choice, plugin.aiTaskManager)) {
               throw new Error('AI selection unavailable')
             }
             const saved = await save(value, true)
@@ -179,6 +224,22 @@ export async function openProjectInstructionsEditor(
       }
       throw error
     }
+    const assertTask = (path: string) => {
+      if (!shownTasks.get(path)?.current()) throw new StaleProjectTaskError('Task changed')
+    }
+    const checkSelection = () => {
+      if (!selectionCurrent()) throw new Error('Project or instructions changed')
+      for (const task of renamedTasks) assertTask(task.path)
+      for (const path of [...addedTaskPaths, ...removedTaskPaths]) assertTask(path)
+    }
+    if (forBrainstorm) {
+      try {
+        checkSelection()
+      } catch (error) {
+        notifyPickChanged()
+        throw error
+      }
+    }
     const requested = new Map(renamedTasks.map(task => [task.path, task.name]))
     for (const [shown, saved] of savedNames) {
       if (saved.file.path !== saved.path || app.vault.getAbstractFileByPath(saved.path) !== saved.file) {
@@ -202,9 +263,15 @@ export async function openProjectInstructionsEditor(
       const retry = pendingRename
       if (retry) await finishRename()
       if ((forBrainstorm || retry) && !current()) throw new Error('Project changed')
+      const previousNote = store.findNote(projectFile)
       note = retry && retry.instructions === next ? retry.note
-        : next === null ? store.findNote(projectFile) : await store.save(projectFile, next)
-      if (forBrainstorm && !current()) throw new Error('Project changed')
+        : next === null ? store.findNote(projectFile)
+          : forBrainstorm ? await store.save(projectFile, next, checkSelection) : await store.save(projectFile, next)
+      if (forBrainstorm && (!current() || (!retry && previousNote === note && !projectCurrent())
+        || (note && app.vault.getAbstractFileByPath(note.path) !== note))) {
+        throw new Error('Project changed')
+      }
+      if (note) loadedNote = snapshot(note)
       await saveProjectGoal(app, plugin.settings, projectFile, goalPath)
     } catch (error) {
       console.error('[ProjectInstructions] Failed to save project instructions', error)
@@ -217,8 +284,28 @@ export async function openProjectInstructionsEditor(
     try {
       const remove = removedTaskPaths.map(path => savedNames.get(path)?.path ?? path).filter(path => !progress.removed.has(path))
       const add = addedTaskPaths.filter(path => !progress.linked.has(path))
-      await saveTaskChanges(app, taskRenames, remove, { project: projectFile, addedPaths: add }, progress)
+      const checkTask = (file: TFile, writtenPath?: string) => {
+        const shown = planned.find(plan => plan.file === file)?.shown
+          ?? [...savedNames].find(([, saved]) => saved.file === file)?.[0] ?? file.path
+        if (shownTasks.get(shown)?.file !== file) throw new StaleProjectTaskError('Task replaced')
+        if (!writtenPath) return assertTask(shown)
+        if (file.path !== writtenPath || app.vault.getAbstractFileByPath(writtenPath) !== file) {
+          throw new StaleProjectTaskError('Task replaced during save')
+        }
+        // A task can be linked and then renamed as part of the same save.
+        shownTasks.set(shown, snapshot(file))
+      }
+      if (forBrainstorm) {
+        for (const plan of planned) assertTask(plan.shown)
+        for (const path of [...addedTaskPaths, ...removedTaskPaths]) assertTask(path)
+      }
+      await saveTaskChanges(app, taskRenames, remove, { project: projectFile, addedPaths: add }, progress,
+        forBrainstorm ? checkTask : undefined)
     } catch (error) {
+      if (error instanceof StaleProjectTaskError) {
+        notifyPickChanged()
+        throw error
+      }
       console.error('[ProjectInstructions] Failed to change the tasks', error)
       // Before the first task change we can safely retry without creating
       // any pending new tasks twice. A rename can move a file before its title fails.
@@ -230,7 +317,9 @@ export async function openProjectInstructionsEditor(
       tasksFailed = true
     }
     for (const plan of planned) {
-      if (progress.renamed.has(plan.path)) savedNames.set(plan.shown, { ...plan, path: plan.file.path })
+      if (progress.renamed.has(plan.path)) {
+        savedNames.set(plan.shown, { ...plan, path: plan.file.path })
+      }
     }
     // New tasks are made after the planned renames, so none takes a name a rename was
     // checked against, and each one on its own: one that fails leaves the others linked.
@@ -269,6 +358,14 @@ export async function openProjectInstructionsEditor(
         console.error('[ProjectInstructions] Failed to rename the project', error)
         new Notice(t('projectInstructions.renameFailed', 'Could not rename the project.'))
         throw error
+      }
+    }
+    if (forBrainstorm && !tasksFailed) {
+      const unchanged = [...savedNames.values()].every(saved =>
+        saved.file.path === saved.path && app.vault.getAbstractFileByPath(saved.path) === saved.file)
+      if (!unchanged || !current() || (note && app.vault.getAbstractFileByPath(note.path) !== note)) {
+        notifyPickChanged()
+        throw new Error('Project changed during save')
       }
     }
     if (tasksFailed) {
@@ -470,6 +567,7 @@ export async function saveTaskChanges(
   removedPaths: readonly string[],
   added?: { project: TFile; addedPaths: readonly string[] },
   progress?: TaskChangeProgress,
+  checkTask?: (file: TFile, writtenPath?: string) => void,
 ): Promise<void> {
   // Added first, before a rename here moves a note the link is written to.
   for (const path of added?.addedPaths ?? []) {
@@ -478,8 +576,10 @@ export async function saveTaskChanges(
     // Linked from the task, as Obsidian would: a task named like the project would take a bare name.
     const link = app.metadataCache.fileToLinktext(added!.project, file.path, true)
     await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+      checkTask?.(file)
       applyProjectLink(fm, link)
     })
+    checkTask?.(file, path)
     progress?.linked.add(path)
   }
   const removed = new Set(removedPaths)
@@ -490,20 +590,27 @@ export async function saveTaskChanges(
     const parent = readParentTaskPath(app, path, frontmatter)
     const keepsParent = parent !== null && removed.has(parent)
     await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+      checkTask?.(file)
       applyProjectLink(fm, null)
       if (!keepsParent) delete fm[PARENT_TASK_KEY]
     })
+    checkTask?.(file, path)
     progress?.removed.add(path)
   }
   for (const { file, target } of renames) {
     const shownPath = file.path
+    checkTask?.(file)
     if (target) {
-      await renameProject(app, file, target)
+      const updateTitle = await moveProjectNote(app, file, target)
+      checkTask?.(file, target)
+      if (updateTitle) await updateTitle()
     } else {
       await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+        checkTask?.(file)
         fm.title = file.basename
       })
     }
+    checkTask?.(file, target ?? shownPath)
     progress?.renamed.add(shownPath)
   }
 }

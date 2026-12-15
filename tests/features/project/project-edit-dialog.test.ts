@@ -763,7 +763,7 @@ describe('openProjectInstructionsEditor', () => {
     draft.value = 'Final draft'
     await pick()
     expect(save).toHaveBeenCalledTimes(2)
-    expect(save).toHaveBeenLastCalledWith(expect.anything(), 'Final draft')
+    expect(save).toHaveBeenLastCalledWith(expect.anything(), 'Final draft', expect.any(Function))
     expect(startProjectSession).toHaveBeenCalledTimes(1)
     expect(startProjectSession).toHaveBeenCalledWith(expect.anything(), expect.anything(),
       expect.objectContaining({ mode: 'brainstorm', choice: expect.objectContaining({ host: 'antigravity' }) }))

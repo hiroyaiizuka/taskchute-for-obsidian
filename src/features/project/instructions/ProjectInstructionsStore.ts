@@ -104,20 +104,28 @@ export class ProjectInstructionsStore {
    * link stay, so the next save writes to the same place). An old
    * instructions note is moved into a room first.
    */
-  save(projectFile: TFile, text: string): Promise<TFile | null> {
-    return inProjectQueue(projectFile.path, () => this.saveNow(projectFile, text))
+  save(projectFile: TFile, text: string, check?: () => void): Promise<TFile | null> {
+    return inProjectQueue(projectFile.path, () => this.saveNow(projectFile, text, check))
   }
 
-  private async saveNow(projectFile: TFile, text: string): Promise<TFile | null> {
+  private async saveNow(projectFile: TFile, text: string, check?: () => void): Promise<TFile | null> {
+    // Both the per-project queue and Vault.process may wait for other writers.
+    check?.()
     const body = text.trim()
     let note = this.findNote(projectFile)
-    if (note && this.isLegacyNote(note)) note = await this.migrateNow(projectFile)
+    const migrating = note && this.isLegacyNote(note)
+    if (migrating) note = await this.migrateNow(projectFile, check)
     if (note) {
-      await this.app.vault.process(note, (content) => replaceBody(content, body))
+      const path = note.path
+      await this.app.vault.process(note, (content) => {
+        if (!migrating) check?.()
+        if (check && this.app.vault.getAbstractFileByPath(path) !== note) throw new Error('Instructions changed')
+        return replaceBody(content, body)
+      })
       return note
     }
     if (!body) return null
-    return this.createRoom(projectFile, `${body}\n`)
+    return this.createRoom(projectFile, `${body}\n`, check)
   }
 
   /**
@@ -130,11 +138,12 @@ export class ProjectInstructionsStore {
     return inProjectQueue(projectFile.path, () => this.migrateNow(projectFile))
   }
 
-  private async migrateNow(projectFile: TFile): Promise<TFile | null> {
+  private async migrateNow(projectFile: TFile, check?: () => void): Promise<TFile | null> {
     const old = this.findNote(projectFile)
     if (!old || !this.isLegacyNote(old)) return old
     const content = await this.app.vault.read(old)
-    const agents = await this.createRoom(projectFile, legacyToAgents(content))
+    check?.()
+    const agents = await this.createRoom(projectFile, legacyToAgents(content), check)
     try {
       await this.app.fileManager.trashFile(old)
     } catch (error) {
@@ -225,7 +234,7 @@ export class ProjectInstructionsStore {
   }
 
   /** Makes `<root>/<name>/` with AGENTS.md, CLAUDE.md and sources/, and links it. */
-  private async createRoom(projectFile: TFile, agentsContent: string): Promise<TFile> {
+  private async createRoom(projectFile: TFile, agentsContent: string, check?: () => void): Promise<TFile> {
     const vault = this.app.vault
     const folder = pickFreeFolderPath(
       this.roomsRoot,
@@ -234,6 +243,7 @@ export class ProjectInstructionsStore {
     )
     await this.ensureFolder(folder)
     try {
+      check?.()
       const agents = await vault.create(`${folder}/${ROOM_INSTRUCTIONS_FILE}`, agentsContent)
       if (!vault.getAbstractFileByPath(`${folder}/${ROOM_CLAUDE_FILE}`)) {
         await vault.create(`${folder}/${ROOM_CLAUDE_FILE}`, ROOM_CLAUDE_CONTENT)
@@ -242,6 +252,7 @@ export class ProjectInstructionsStore {
       await this.app.fileManager.processFrontMatter(
         projectFile,
         (frontmatter: Record<string, unknown>) => {
+          check?.()
           frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${agents.path.replace(/\.md$/, '')}]]`
         },
       )
