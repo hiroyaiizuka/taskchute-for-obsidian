@@ -249,6 +249,7 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     }
   }
 
+  assignString('taskId')
   assignString('cwd')
   assignString('recipePath')
   assignString('recipeContentHash', 512)
