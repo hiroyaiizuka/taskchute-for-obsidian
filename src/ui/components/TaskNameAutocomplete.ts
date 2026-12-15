@@ -138,7 +138,11 @@ export class TaskNameAutocomplete {
   };
 
   private handleWindowResize = () => {
-    this.hideSuggestions();
+    if (this.doc.body.classList.contains('is-mobile')) {
+      this.positionSuggestions();
+    } else {
+      this.hideSuggestions();
+    }
   };
 
   private handleWindowScroll = (event: Event) => {
@@ -153,6 +157,11 @@ export class TaskNameAutocomplete {
       ? (event.target)
       : null;
     if (target && this.suggestionsElement.contains(target)) {
+      return;
+    }
+
+    if (event.target === this.win || target?.contains(this.inputElement)) {
+      this.handleWindowResize();
       return;
     }
 
@@ -255,6 +264,8 @@ export class TaskNameAutocomplete {
 
     this.win.addEventListener('resize', this.handleWindowResize as EventListener);
     this.win.addEventListener('scroll', this.handleWindowScroll, true);
+    this.win.visualViewport?.addEventListener('resize', this.positionSuggestions);
+    this.win.visualViewport?.addEventListener('scroll', this.positionSuggestions);
   }
 
   private setupFileEventListeners(): void {
@@ -387,16 +398,35 @@ export class TaskNameAutocomplete {
       this.suggestionsElement!.appendChild(item);
     });
 
-    const rect = this.inputElement.getBoundingClientRect();
-    this.suggestionsElement.style.top = `${rect.bottom + 2}px`;
-    this.suggestionsElement.style.left = `${rect.left}px`;
-    this.suggestionsElement.style.width = `${rect.width}px`;
-
     const body = this.doc.body ?? activeDocument.body;
     body.appendChild(this.suggestionsElement);
-
+    this.positionSuggestions();
     this.isVisible = true;
   }
+
+  private positionSuggestions = () => {
+    const list = this.suggestionsElement;
+    if (!list) return;
+
+    const rect = this.inputElement.getBoundingClientRect();
+    const viewport = this.win.visualViewport;
+    const top = viewport?.offsetTop ?? 0;
+    const bottom = top + (viewport?.height ?? this.win.innerHeight);
+    const belowStart = Math.max(top, rect.bottom + 2);
+    const aboveEnd = Math.min(bottom, rect.top - 2);
+    const below = bottom - belowStart;
+    const above = aboveEnd - top;
+
+    list.style.width = `${rect.width}px`;
+    const rowHeight = list.lastElementChild!.getBoundingClientRect().height;
+    const borders = list.offsetHeight - list.clientHeight;
+    const placeAbove = below < rowHeight + borders && above > below;
+    const available = Math.max(0, placeAbove ? above : below);
+    list.style.setProperty('--tc-task-name-space', `${available}px`);
+    list.style.left = `${this.win.scrollX + rect.left}px`;
+    list.style.top = `${this.win.scrollY + (placeAbove ? aboveEnd : belowStart)}px`;
+    list.style.transform = placeAbove ? 'translateY(-100%)' : '';
+  };
 
   private hideSuggestions(): void {
     if (this.suggestionsElement) {
@@ -513,6 +543,8 @@ export class TaskNameAutocomplete {
     this.inputElement.removeEventListener('keydown', this.handleKeydown);
     this.win.removeEventListener('resize', this.handleWindowResize as EventListener);
     this.win.removeEventListener('scroll', this.handleWindowScroll, true);
+    this.win.visualViewport?.removeEventListener('resize', this.positionSuggestions);
+    this.win.visualViewport?.removeEventListener('scroll', this.positionSuggestions);
 
     this.fileEventRefs.forEach((ref) => {
       this.plugin.app.vault.offref(ref);

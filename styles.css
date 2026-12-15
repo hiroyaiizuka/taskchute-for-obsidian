@@ -562,7 +562,7 @@ body.is-phone {
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--tc-radius-sm);
   box-shadow: var(--tc-shadow-popup);
-  max-height: min(320px, 60vh);
+  max-height: min(320px, 60vh, var(--tc-task-name-space, 100vh));
   overflow-y: auto;
   z-index: var(--tc-z-panel);
 }
