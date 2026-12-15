@@ -316,6 +316,8 @@ export function pickAiLaunch(
       }
       rows.set(host, refreshEffort)
       refreshEffort()
+      // Someone who only launches from here must still get the CLI's current efforts.
+      catalog.refreshIfStale(host)
       void detector.detect(host).then(found => {
         if (closed) return
         row.classList.toggle('is-disabled', !found)

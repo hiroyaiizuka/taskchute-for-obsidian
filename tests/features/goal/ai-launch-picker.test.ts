@@ -1226,3 +1226,10 @@ test.each(['goal', 'project', 'task'] as const)('an older manager cannot silentl
   expect(legacy.startAgentSession).not.toHaveBeenCalled()
   expect(legacy.startRun).not.toHaveBeenCalled()
 })
+
+test('opening the picker asks each listed CLI for its models when the list is stale', async () => {
+  const stale = jest.spyOn(catalog, 'refreshIfStale')
+  void open()
+  await tick()
+  expect(stale.mock.calls.map(([host]) => host)).toEqual(['antigravity', 'claude', 'cursor'])
+})
