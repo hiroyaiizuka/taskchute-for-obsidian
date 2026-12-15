@@ -481,7 +481,7 @@ describe('openProjectInstructionsEditor', () => {
     for (let i = 0; i < 8; i++) await flush()
   }
 
-  test.each(['cancel', 'close', 'without goal', 'saving', 'locked', 'expired', 'confirmed'])(
+  test.each(['cancel', 'close', 'without goal', 'saving', 'locked', 'expired', 'instructions', 'added task', 'confirmed'])(
     'a confirmed project draft is fixed until launch or cancellation (%s)', async stage => {
       const goal = Object.assign(makeFile('Goals/Alpha.md'), { stat: { mtime: 1 } })
       const note = Object.assign(makeFile('Rooms/A/AGENTS.md'), { stat: { mtime: 1 } })
@@ -513,6 +513,14 @@ describe('openProjectInstructionsEditor', () => {
         note.stat.mtime++
         return note
       })
+      if (stage === 'added task') {
+        const input = modal.contentEl.querySelector<HTMLInputElement>('.ai-task-link-row--project-task input')!
+        input.value = '別件'
+        input.dispatchEvent(new Event('input'))
+        await flush()
+        document.querySelector<HTMLElement>('.suggestion-item')!.click()
+        await flush()
+      }
       const cancel = modal.contentEl.querySelector<HTMLButtonElement>('.mod-cancel')!
       await pick()
       expect(save).toHaveBeenCalledTimes(1)
@@ -526,6 +534,11 @@ describe('openProjectInstructionsEditor', () => {
       }
       if (stage === 'close') modal.close()
       else if (stage === 'expired') goal.stat.mtime++
+      else if (stage === 'instructions') note.stat.mtime++
+      else if (stage === 'added task') {
+        expect(v.fm('Tasks/別件.md')!.project).toBe('[[講座]]')
+        v.files.set('Tasks/別件.md', makeFile('Tasks/別件.md'))
+      }
       else if (stage !== 'confirmed') cancel.click()
       release()
       for (let i = 0; i < 8; i++) await flush()
@@ -533,8 +546,9 @@ describe('openProjectInstructionsEditor', () => {
       expect(send).toHaveBeenCalledTimes(stage === 'confirmed' ? 1 : 0)
       if (stage === 'confirmed') expect(send).toHaveBeenCalledWith(expect.stringContaining(note.path))
       if (stage === 'saving') expect(startProjectSession).not.toHaveBeenCalled()
-      expect(draft.isConnected).toBe(stage === 'expired')
-      if (stage === 'expired') {
+      const stale = ['expired', 'instructions', 'added task'].includes(stage)
+      expect(draft.isConnected).toBe(stale)
+      if (stale) {
         expect(draft.disabled || draft.readOnly).toBe(false)
         expect(ai.disabled).toBe(false)
       }
@@ -551,7 +565,7 @@ describe('openProjectInstructionsEditor', () => {
     return bodies
   }
 
-  test.each(['old name reused', 'automatic', 'ordinary', 'immediate', 'renamed', 'third attempt', 'other', 'body', 'replaced', 'during repair'])(
+  test.each(['old name reused', 'automatic', 'ordinary', 'immediate', 'renamed', 'third attempt', 'failed repair', 'other', 'body', 'replaced', 'during repair'])(
     'an added task stays linked to the same renamed project (%s)', async stage => {
       const { v, modal, pick, draft } = await openForBrainstorm(undefined, v => {
         v.fm('Projects/講座.md')!.title = '講座'
@@ -575,7 +589,9 @@ describe('openProjectInstructionsEditor', () => {
       let taskWrites = 0
       write.mockImplementation(async (file, edit) => {
         if (file === project && failures-- > 0) throw new Error('locked')
-        if (file === task && ++taskWrites === 2 && stage === 'during repair') {
+        if (file === task) taskWrites++
+        if (file === task && taskWrites === 2 && stage === 'failed repair') throw new Error('retry later')
+        if (file === task && taskWrites === 2 && stage === 'during repair') {
           v.files.set(file.path, makeFile(file.path))
           v.fm(file.path)!.project = '[[Other]]'
         }
@@ -595,7 +611,7 @@ describe('openProjectInstructionsEditor', () => {
           if (stage === 'body') bodies.set(task, 'External edit')
         }
         if (stage === 'replaced') v.files.set(task.path, makeFile(task.path))
-        if (stage === 'third attempt') {
+        if (stage === 'third attempt' || stage === 'failed repair') {
           await pick()
           expect(startProjectSession).not.toHaveBeenCalled()
           expect(draft.isConnected).toBe(true)
@@ -612,7 +628,7 @@ describe('openProjectInstructionsEditor', () => {
       }
       expect(v.fm(task.path)!.project).toBe('[[New]]')
       expect(v.fm(project.path)!.title).toBe('New')
-      expect(taskWrites).toBe(['automatic', 'ordinary'].includes(stage) ? 1 : 2)
+      expect(taskWrites).toBe(stage === 'failed repair' ? 3 : ['automatic', 'ordinary'].includes(stage) ? 1 : 2)
       if (stage !== 'ordinary') expect(jest.mocked(startProjectSession).mock.calls[0][2].existingTasks).toContain(added.value)
     },
   )
@@ -1228,6 +1244,7 @@ describe('openProjectInstructionsEditor', () => {
     expect(v.files.get('Projects/' + next + '.md')).toBe(original)
     expect(follow.mock.calls[1][1]).toBe('講座')
     expect(create).toHaveBeenCalledTimes(1)
+    expect(v.fm('Tasks/Outline.md')!.project).toBe('[[' + next + ']]')
     expect(v.app.fileManager.renameFile.mock.calls.filter(([, path]) => path === 'Tasks/Script.md')).toHaveLength(1)
     expect(startProjectSession).toHaveBeenCalledWith(expect.anything(), original,
       expect.objectContaining({ existingTasks: expect.arrayContaining(['Script', 'Outline']) }))
