@@ -15,7 +15,10 @@ test.describe("Choose a past task while typing a new name", () => {
     test(`The last suggestion stays readable and tappable with the keyboard open at ${width}px`, async ({ obsidian }) => {
       const { page } = obsidian
       const cdp = await page.context().newCDPSession(page)
-      await cdp.send("Emulation.setDeviceMetricsOverride", { width, height: 844, deviceScaleFactor: 1, mobile: false })
+      const resize = (height: number) => cdp.send("Emulation.setDeviceMetricsOverride", {
+        width, height, deviceScaleFactor: 1, mobile: false,
+      })
+      await resize(844)
       await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true })
       await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true })
       await page.evaluate(() => (window.app as E2EObsidianApp & { emulateMobile(on: boolean): void }).emulateMobile(true))
@@ -35,6 +38,20 @@ test.describe("Choose a past task while typing a new name", () => {
       const list = page.locator(".taskchute-autocomplete-suggestions")
       const rows = list.locator(".suggestion-item")
       await expect(rows).toHaveCount(15)
+
+      if (width === 820) {
+        for (const [height, layout] of [[504, /is-phone/], [844, /is-tablet/]] as const) {
+          await resize(height)
+          await expect(page.locator("body")).toHaveClass(layout)
+          await expect(async () => {
+            const anchor = await input.boundingBox()
+            const popup = await list.boundingBox()
+            expect(popup?.x).toBeCloseTo(anchor!.x, 0)
+            expect(popup?.width).toBeCloseTo(anchor!.width, 0)
+            expect(popup?.y).toBeCloseTo(anchor!.y + anchor!.height + 2, 0)
+          }).toPass({ timeout: 5000 })
+        }
+      }
 
       // The keyboard can shrink or pan the visual viewport without resizing the layout.
       const viewport = (height: number, offsetTop = 0) => page.evaluate(([height, offsetTop]) => {
