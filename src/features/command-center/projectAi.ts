@@ -18,6 +18,9 @@ interface AgentStarter {
     extraArgs?: readonly string[]
     projectPath?: string
     projectName?: string
+    promptInstructionsNote?: string
+    promptMemoryNote?: string
+    sessionId?: string
   }): Promise<AiRunRecord>
 }
 
@@ -27,7 +30,7 @@ export interface ProjectRef {
 }
 
 /** A provider of the project's memory (LEV-422); absent: the prompt has none. */
-export type ProjectMemoryReader = (project: TFile) => Promise<string>
+export type ProjectMemoryReader = (project: TFile) => Promise<{ text: string; notePath: string } | null>
 
 function starter(manager: unknown): AgentStarter | null {
   const candidate = manager as Partial<AgentStarter> | null | undefined
@@ -58,18 +61,26 @@ export async function startProjectAi(
   const file = plugin.app.vault.getAbstractFileByPath(project.path)
   const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
   const instructions = file instanceof TFile ? await store.read(file) : ''
-  const memory = file instanceof TFile && readMemory ? (await readMemory(file)).trim() : ''
+  const instructionsNote = instructions && file instanceof TFile ? store.findNote(file)?.path : undefined
+  const memoryRead = file instanceof TFile && readMemory ? await readMemory(file) : null
+  const memory = memoryRead?.text.trim() ?? ''
   const prompt = composeProjectPrompt(project.name, instructions, memory)
   const launch = defaultAiLaunch(plugin.settings)
+  // Claude Code takes its session id up front, so the conversation can be
+  // found again (LEV-423) and resumed (LEV-422 memory, a bot's answer).
+  const sessionId = launch.host === 'claude' ? crypto.randomUUID() : undefined
   try {
     return await manager.startAgentSession({
       host: launch.host,
-      extraArgs: launch.args,
+      extraArgs: sessionId ? [...launch.args, '--session-id', sessionId] : launch.args,
+      ...(sessionId ? { sessionId } : {}),
       cwd: vaultBase(plugin.app),
       name: project.name,
       prompt,
       projectPath: project.path,
       projectName: project.name,
+      ...(instructionsNote ? { promptInstructionsNote: instructionsNote } : {}),
+      ...(memory && memoryRead ? { promptMemoryNote: memoryRead.notePath } : {}),
     })
   } catch (error) {
     console.error('[CommandCenter] Could not start the AI', error)

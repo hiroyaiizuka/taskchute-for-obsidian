@@ -27,6 +27,8 @@ export interface StructuredOptions {
   readOnly?: boolean
   /** Continue an earlier conversation. */
   resumeSessionId?: string
+  /** With resume: continue in a copy, leaving the original conversation as it was. */
+  forkSession?: boolean
   /** Claude Code validates the final answer against this JSON Schema. */
   jsonSchema?: Record<string, unknown>
   model?: string
@@ -47,6 +49,7 @@ export const STRUCTURED_COMMANDS: Record<AiTaskHost, StructuredCommandSpec> = {
       // Reply-only: no built-in tools and no MCP servers, so nothing can be written.
       ...(o.readOnly ? ['--tools', '', '--strict-mcp-config'] : []),
       ...(o.resumeSessionId ? ['--resume', o.resumeSessionId] : []),
+      ...(o.resumeSessionId && o.forkSession ? ['--fork-session'] : []),
       ...(o.jsonSchema ? ['--json-schema', JSON.stringify(o.jsonSchema)] : []),
       ...(o.model ? ['--model', o.model] : []),
       ...(o.extraArgs ?? []),

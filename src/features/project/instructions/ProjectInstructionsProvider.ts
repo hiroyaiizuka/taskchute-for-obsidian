@@ -1,6 +1,8 @@
 import { TFile, normalizePath, type App } from 'obsidian'
 import { readWikilinkPath } from '@/utils/wikilink'
-import { ProjectInstructionsStore } from './ProjectInstructionsStore'
+import { t } from '@/i18n'
+import { ProjectInstructionsStore, DEFAULT_AI_ROOMS_ROOT } from './ProjectInstructionsStore'
+import { ProjectMemoryStore } from '../project-memory/ProjectMemoryStore'
 
 type ProviderApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
 
@@ -29,6 +31,7 @@ export function resolveTaskProjectFile(
 /** Feeds AiTaskManager the instructions of a task's project (LEV-419). */
 export class ProjectInstructionsProvider {
   private readonly store: ProjectInstructionsStore
+  private readonly memory: ProjectMemoryStore
 
   /**
    * `titlePrefix` is the "Project - " part of a project's note name. The
@@ -40,6 +43,7 @@ export class ProjectInstructionsProvider {
     private readonly titlePrefix: () => string = () => '',
   ) {
     this.store = new ProjectInstructionsStore(app)
+    this.memory = new ProjectMemoryStore(app, DEFAULT_AI_ROOMS_ROOT)
   }
 
   private displayName(project: TFile): string {
@@ -54,14 +58,23 @@ export class ProjectInstructionsProvider {
   async getInstructions(
     taskFile: TFile,
     frontmatter: Record<string, unknown> | undefined,
-  ): Promise<{ projectName: string; text: string; notePath: string } | null> {
+  ): Promise<{ projectName: string; text: string; notePath: string; memoryNotePath?: string } | null> {
     const project = resolveTaskProjectFile(this.app, taskFile.path, frontmatter)
     if (!project) return null
     const note = this.store.findNote(project)
-    if (!note) return null
-    const text = await this.store.read(project)
-    if (!text) return null
-    return { projectName: this.displayName(project), text, notePath: note.path }
+    const text = note ? await this.store.read(project) : ''
+    // LEV-422: the project's memory follows the instructions, as reference.
+    const memoryNote = this.memory.findNote(project)
+    const memory = memoryNote ? await this.memory.read(project) : ''
+    if (!text && !memory) return null
+    const parts = [text]
+    if (memory) parts.push(`## ${t('commandCenter.prompt.memory', 'Reference memory')}\n\n${memory}`)
+    return {
+      projectName: this.displayName(project),
+      text: parts.filter(Boolean).join('\n\n'),
+      notePath: (text ? note?.path : memoryNote?.path) ?? '',
+      ...(memory && memoryNote ? { memoryNotePath: memoryNote.path } : {}),
+    }
   }
 
   /** LEV-434: the project a task belongs to, as an AI run marks it. */

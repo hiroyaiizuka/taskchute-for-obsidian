@@ -903,6 +903,14 @@ export const ja = {
       name: "マネージャー",
     },
   },
+  projectMemory: {
+    open: "記憶を開く",
+    title: "記憶",
+    aiHeading: "AI が書き足したこと",
+    added: "「{name}」の記憶に {count} 行書き足しました",
+    proposalPrompt:
+      "プロジェクト「{name}」についてのこの会話をふり返って、次に AI がこのプロジェクトで働くときに覚えておくとよいことを、短い行で 3 つまで挙げてください（事実・決めたこと・好み）。今日だけのことは入れないでください。残すことがなければ空にしてください。JSON だけで答えてください：{\"lines\": [\"...\"]}",
+  },
   commandCenter: {
     workspace: {
       openNote: "プロジェクトのノートを開く",

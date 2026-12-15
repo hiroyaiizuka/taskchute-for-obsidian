@@ -28,6 +28,7 @@ export interface StructuredRunner {
     schema?: Record<string, unknown>
     validate?: (value: unknown) => T
     resumeSessionId?: string
+    forkSession?: boolean
   }): Promise<{ result: StructuredTurnResult; value: T | undefined; sessionId?: string }>
 }
 
@@ -51,11 +52,12 @@ export function createStructuredRunner(plugin: RunnerPlugin): StructuredRunner |
   }
   return {
     open,
-    async replyOnly({ prompt, cwd, schema, validate, resumeSessionId }) {
+    async replyOnly({ prompt, cwd, schema, validate, resumeSessionId, forkSession }) {
       const session = await open('claude', cwd ?? vaultBasePath(plugin.app), {
         readOnly: true,
         jsonSchema: schema,
         resumeSessionId,
+        forkSession,
       })
       try {
         const result = await session.send(prompt)

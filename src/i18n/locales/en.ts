@@ -908,6 +908,14 @@ export const en = {
       name: "Manager",
     },
   },
+  projectMemory: {
+    open: "Open the memory",
+    title: "Memory",
+    aiHeading: "Added by AI",
+    added: "Added {count} lines to the memory of \"{name}\".",
+    proposalPrompt:
+      "Looking back on this conversation for the project \"{name}\": what is worth remembering the next time an AI works on it? Give at most 3 short lines (facts, decisions, preferences), none that only matter today. If nothing is worth keeping, give none. Answer only with JSON: {\"lines\": [\"...\"]}.",
+  },
   commandCenter: {
     workspace: {
       openNote: "Open the project note",
