@@ -70,6 +70,9 @@ import { TaskRecipeAssignmentService } from "@/features/recipe/services/TaskReci
 import { RecipeRunPopover } from "@/features/recipe/ui/RecipeRunPopover"
 import { RecipeSelectModal } from "@/features/recipe/modals/RecipeSelectModal"
 import RecipeManagerModal from "@/features/recipe/modals/RecipeManagerModal"
+import type { AiLaunchChoice } from "@/features/ai-task/config/aiLaunchChoice"
+import { getEnabledAiHosts } from "@/features/ai-task/config/enabledAgents"
+import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from "@/features/goal/pickedLaunchSupport"
 import { evaluateAiTaskAvailability, isAiTaskFeatureAvailable } from "@/features/ai-task/availability"
 import { AiRunPaneController } from "@/features/ai-task/ui/AiRunPaneController"
 import { createTerminalViewAdapter } from "@/features/ai-task/ui/TerminalViewAdapter"
@@ -79,9 +82,6 @@ import {
   AiWorkingFolderNotAllowedError,
 } from "@/features/ai-task/services/AiTaskManager"
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
-import type { AiLaunchChoice } from "@/features/ai-task/config/aiLaunchChoice"
-import { getEnabledAiHosts } from "@/features/ai-task/config/enabledAgents"
-import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from "@/features/goal/pickedLaunchSupport"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
 import {
   isSkipPermissionsAllowedOnThisDevice,
@@ -1084,7 +1084,7 @@ export class TaskChuteView
     manager: AiTaskManager,
     trigger: AiRunTrigger,
     choice?: AiLaunchChoice,
-    current?: () => boolean,
+    guard?: { current: () => boolean; dateRevision: { mtime: number | undefined } },
   ): Promise<
     | { kind: 'not-needed' }
     | { kind: 'ready'; prepared: PreparedAiRun }
@@ -1111,7 +1111,7 @@ export class TaskChuteView
         const options = { mode, allowSkipPermissions }
         if (!choice) return manager.prepareRun(file, options)
         if (!checkPickedEffort(choice, manager)) return null
-        const run = await manager.preparePickedRun(file, choice, current ? { ...options, current } : options)
+        const run = await manager.preparePickedRun(file, choice, { ...options, ...guard })
         if (run?.host === choice.host) return run
         notifyPickUnavailable()
         return null
@@ -1536,8 +1536,9 @@ export class TaskChuteView
 
     const { file, path, taskId } = target.task
     const id = taskId ?? extractTaskIdFromFrontmatter(target.task.frontmatter)
+    const dateRevision = { mtime: file?.stat?.mtime }
     const current = (row: TaskInstance = target) => !choice || (
-      !!file && !!id && row.task.file === file && row.task.path === path &&
+      !!file && !!id && file.stat?.mtime === dateRevision.mtime && row.task.file === file && row.task.path === path &&
       (row.task.taskId ?? extractTaskIdFromFrontmatter(row.task.frontmatter)) === id &&
       this.plugin.aiTaskManager === managerAtDispatch && this.isPickedTaskCurrent(file, path, id, choice)
     )
@@ -1548,7 +1549,7 @@ export class TaskChuteView
       managerAtDispatch,
       'automatic',
       choice,
-      choice ? current : undefined,
+      choice ? { current, dateRevision } : undefined,
     )
     // A picked run must never fall through to the note-based startRun path.
     if (preflight.kind === 'failed' || (choice && preflight.kind !== 'ready')) return null
@@ -1621,9 +1622,16 @@ export class TaskChuteView
 
       let started = false
       try {
-        started = await this.taskExecutionService.startInstance(
-          startedTarget,
-        )
+        if (choice && file) {
+          started = await this.taskExecutionService.startInstance(startedTarget, async todayKey => {
+            const valid = () => current(startedTarget) && this.isCurrentAiStartAttempt(startedTarget, startedTargetGeneration)
+              && checkPickedEffort(choice, managerAtDispatch)
+            // Accept only our own date write, not later edits during the row reload.
+            dateRevision.mtime = await this.writeTaskDate(file, id, todayKey, valid)
+          })
+        } else {
+          started = await this.taskExecutionService.startInstance(startedTarget)
+        }
       } catch (error) {
         // TaskExecutionService normally reports failure with false, but an
         // injected/alternate implementation must not leave a materialized
@@ -3824,19 +3832,26 @@ export class TaskChuteView
     }).openWithFocus()
   }
 
+  private async writeTaskDate(
+    file: TFile, id: string | null | undefined, dateKey: string, current?: () => boolean,
+  ): Promise<number | undefined> {
+    const version = file.stat?.mtime
+    await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      if (current && (file.stat?.mtime !== version || !current() || extractTaskIdFromFrontmatter(frontmatter) !== id)) {
+        throw new Error('The selected task changed before the date could be saved')
+      }
+      frontmatter.target_date = dateKey
+    })
+    return file.stat?.mtime
+  }
+
   /** Gives a non-routine task from another day today's date (LEV-338). */
   private async moveTaskActionCandidateToDay(candidate: TaskInstance, current?: () => boolean): Promise<void> {
     const file = candidate.task.file
     if (!(file instanceof TFile)) return
     const dateKey = this.getCurrentDateString()
-    const version = file.stat?.mtime
-    await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-      if (current && (file.stat?.mtime !== version || !current() || extractTaskIdFromFrontmatter(frontmatter) !==
-        (candidate.task.taskId ?? extractTaskIdFromFrontmatter(candidate.task.frontmatter)))) {
-        throw new Error('The selected task changed before the date could be saved')
-      }
-      frontmatter.target_date = dateKey
-    })
+    const id = candidate.task.taskId ?? extractTaskIdFromFrontmatter(candidate.task.frontmatter)
+    await this.writeTaskDate(file, id, dateKey, current)
     if (current && !current()) return
     candidate.task.frontmatter = { ...candidate.task.frontmatter, target_date: dateKey }
     this.linkedAiTaskCandidates = this.linkedAiTaskCandidates.filter(

@@ -18,7 +18,7 @@ import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { offersCreateWithAi, projectSessionUnavailableReason } from '@/features/goal/createWithAi'
 import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import { pickAiLaunch } from '@/features/goal/ui/AiLaunchPicker'
-import { canUsePickedLaunch, checkPickedEffort } from '@/features/goal/pickedLaunchSupport'
+import { canUsePickedLaunch, checkPickedEffort, notifyPickChanged } from '@/features/goal/pickedLaunchSupport'
 import { startProjectSession } from '@/features/goal/goalSession'
 import { markProjectInProgress } from '../markProjectInProgress'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
@@ -99,7 +99,8 @@ export async function openProjectInstructionsEditor(
   } | null = null
   // Only a failed final rename can leave this dialog open after tasks were saved.
   const createdTasks = new Map<string, TFile>()
-  const savedNames = new Map<string, string>()
+  // The dialog keeps its original row paths even after a successful task move.
+  const savedNames = new Map<string, { file: TFile; path: string; original: string; requested: string }>()
   const progress: TaskChangeProgress = { linked: new Set(), removed: new Set(), renamed: new Set() }
   const current = () => projectFile.path === projectPath && app.vault.getAbstractFileByPath(projectPath) === projectFile
   let currentName = options.projectName ?? projectDisplayName(plugin, projectFile)
@@ -178,7 +179,24 @@ export async function openProjectInstructionsEditor(
       }
       throw error
     }
-    const taskRenames = planTaskRenames(app, renamedTasks.filter(task => !progress.renamed.has(task.path)))
+    const requested = new Map(renamedTasks.map(task => [task.path, task.name]))
+    for (const [shown, saved] of savedNames) {
+      if (saved.file.path !== saved.path || app.vault.getAbstractFileByPath(saved.path) !== saved.file) {
+        notifyPickChanged()
+        throw new Error('Renamed task changed')
+      }
+      // Returning to the original display name removes the row from renamedTasks.
+      if (!requested.has(shown) && !removedTaskPaths.includes(shown)) requested.set(shown, saved.original)
+      if (requested.get(shown) === saved.requested) requested.delete(shown)
+    }
+    const pending = [...requested].map(([shown, name]) => ({ shown, name, path: savedNames.get(shown)?.path ?? shown }))
+    const taskRenames = planTaskRenames(app, pending)
+    const planned = taskRenames.map(({ file }) => {
+      const { shown, name } = pending.find(task => task.path === file.path)!
+      const title: unknown = app.metadataCache.getFileCache(file)?.frontmatter?.title
+      const original = savedNames.get(shown)?.original ?? (typeof title === 'string' && title.trim() ? title.trim() : file.basename)
+      return { shown, file, path: file.path, original, requested: name }
+    })
     let note: TFile | null
     try {
       const retry = pendingRename
@@ -193,16 +211,11 @@ export async function openProjectInstructionsEditor(
       new Notice(t('projectInstructions.saveFailed', 'Could not save the AI instructions.'))
       throw error
     }
-    // Keyed by the paths the dialog showed: a rename below moves the files.
-    for (const plan of taskRenames) {
-      const entered = renamedTasks.find((task) => task.path === plan.file.path)?.name
-      const name = plan.target ? plan.target.slice(plan.target.lastIndexOf('/') + 1).replace(/\.md$/, '') : entered
-      if (name) savedNames.set(plan.file.path, name)
-    }
     // A partial save can leave the dialog pointing to paths that already moved.
     let tasksFailed = false
+    progress.renamed.clear()
     try {
-      const remove = removedTaskPaths.filter(path => !progress.removed.has(path))
+      const remove = removedTaskPaths.map(path => savedNames.get(path)?.path ?? path).filter(path => !progress.removed.has(path))
       const add = addedTaskPaths.filter(path => !progress.linked.has(path))
       await saveTaskChanges(app, taskRenames, remove, { project: projectFile, addedPaths: add }, progress)
     } catch (error) {
@@ -210,11 +223,14 @@ export async function openProjectInstructionsEditor(
       // Before the first task change we can safely retry without creating
       // any pending new tasks twice. A rename can move a file before its title fails.
       if (forBrainstorm && !progress.linked.size && !progress.removed.size && !progress.renamed.size
-        && taskRenames.every(plan => savedNames.has(plan.file.path))) {
+        && planned.every(plan => plan.path === plan.file.path)) {
         new Notice(t('projectInstructions.tasksFailed', 'Saved the project, but could not change all of its tasks.'))
         throw error
       }
       tasksFailed = true
+    }
+    for (const plan of planned) {
+      if (progress.renamed.has(plan.path)) savedNames.set(plan.shown, { ...plan, path: plan.file.path })
     }
     // New tasks are made after the planned renames, so none takes a name a rename was
     // checked against, and each one on its own: one that fails leaves the others linked.
@@ -262,10 +278,8 @@ export async function openProjectInstructionsEditor(
     }
     options.onSaved?.()
     const applied: AppliedTaskChanges = {
-      renamedTasks: renamedTasks
-        .filter((task) => progress.renamed.has(task.path))
-        .map((task) => ({ path: task.path, name: savedNames.get(task.path) ?? task.name })),
-      removedTaskPaths: removedTaskPaths.filter((path) => progress.removed.has(path)),
+      renamedTasks: [...savedNames].map(([path, saved]) => ({ path, name: saved.file.basename })),
+      removedTaskPaths: removedTaskPaths.filter(path => progress.removed.has(savedNames.get(path)?.path ?? path)),
       addedTaskPaths: addedTaskPaths.filter((path) => progress.linked.has(path)),
       newTaskNames: createdNames,
     }
@@ -300,8 +314,11 @@ async function startProjectBrainstorm(
   projectFile: TFile,
   context: { choice: AiLaunchChoice; goal: TFile | null; existingTasks: string[]; instructionsNote: TFile | null },
 ): Promise<void> {
+  const path = projectFile.path
   const runId = await startProjectSession(plugin, projectFile, { mode: 'brainstorm', ...context })
-  if (runId) await markProjectInProgress(plugin.app, projectFile)
+  if (runId && projectFile.path === path && plugin.app.vault.getAbstractFileByPath(path) === projectFile) {
+    await markProjectInProgress(plugin.app, projectFile)
+  }
 }
 
 export async function brainstormProjectFromBoard(

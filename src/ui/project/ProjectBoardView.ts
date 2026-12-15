@@ -19,6 +19,7 @@ import {
   projectSessionUnavailableReason,
   startCreatedProjectSession,
 } from '@/features/goal/createWithAi'
+import { notifyPickChanged } from '@/features/goal/pickedLaunchSupport'
 import { brainstormProjectFromBoard, openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { projectGoalFieldOptions, saveProjectGoal } from '@/features/project/instructions/projectGoalField'
@@ -341,6 +342,15 @@ export class ProjectBoardView extends ItemView {
         title: reason ?? label, tabindex: '0', 'aria-disabled': String(!!reason) },
     })
     setIcon(button, 'bot')
+    const path = item.path
+    const file = item.file ?? this.app.vault.getAbstractFileByPath(path)
+    const current = () => file instanceof TFile && file.path === path && this.app.vault.getAbstractFileByPath(path) === file
+    const reloadIfStale = () => {
+      if (!button.isConnected || current()) return
+      this.optimisticItems.delete(path)
+      this.loadData()
+      this.render()
+    }
     button.addEventListener('click', event => {
       event.preventDefault()
       event.stopPropagation()
@@ -351,8 +361,13 @@ export class ProjectBoardView extends ItemView {
         new Notice(currentReason)
         return
       }
-      const file = item.file ?? this.app.vault.getAbstractFileByPath(item.path)
-      if (file instanceof TFile) void brainstormProjectFromBoard(this.plugin, file, button)
+      if (!button.isConnected) return
+      if (!(file instanceof TFile) || !current()) {
+        notifyPickChanged()
+        reloadIfStale()
+        return
+      }
+      void brainstormProjectFromBoard(this.plugin, file, button).finally(reloadIfStale)
     })
     button.addEventListener('keydown', event => {
       if (event.key !== 'Enter' && event.key !== ' ') return

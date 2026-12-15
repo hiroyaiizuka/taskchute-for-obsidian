@@ -58,7 +58,7 @@ export class TaskExecutionService {
    * ticking timer. Callers coupling side effects to a human start (e.g. AI
    * runs) must gate on this flag.
    */
-  async startInstance(inst: TaskInstance): Promise<boolean> {
+  async startInstance(inst: TaskInstance, writeTargetDate?: (todayKey: string) => Promise<void>): Promise<boolean> {
     const previousState = inst.state
     const previousStartTime = inst.startTime
     const previousSlotKey = inst.slotKey
@@ -102,7 +102,10 @@ export class TaskExecutionService {
         const d = String(today.getDate()).toString().padStart(2, '0')
         const todayKey = `${y}-${m}-${d}`
         const isDuplicate = this.host.isDuplicateInstance?.(inst) ?? false
-        if (!isDuplicate) {
+        if (!isDuplicate && writeTargetDate) {
+          // A prepared AI request must roll back if its guarded date move fails.
+          await writeTargetDate(todayKey)
+        } else if (!isDuplicate) {
           try {
             const file = this.host.app.vault.getAbstractFileByPath(inst.task.path)
             if (file instanceof TFile) {
