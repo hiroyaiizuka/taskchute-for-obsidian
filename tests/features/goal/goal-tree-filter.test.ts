@@ -98,7 +98,7 @@ describe('filterGoalTree', () => {
   })
 
   test('no state chosen ("Clear all") filters no state', () => {
-    const cleared = { states: [], due: 'all', kind: 'all' } as const
+    const cleared = { states: [], due: [], kind: [] }
     expect(run({ ...cleared, states: [] }).hiddenCount).toBe(0)
     expect(activeFilterCount({ ...cleared, states: [] })).toBe(0)
   })
@@ -109,37 +109,54 @@ describe('filterGoalTree', () => {
   })
 
   test('a task that does not match stays when one of its subtasks does', () => {
-    const result = run({ states: ['todo', 'in-progress', 'done'], due: 'today', kind: 'all' })
+    const result = run({ states: ['todo', 'in-progress', 'done'], due: ['today'], kind: [] })
     expect(rows(result.nodes)).toEqual(['G/Launch(2)', 'G/Students(4)', 'Site', 'T/form', 'T/routine', 'T/plan', 'T/plan-sub-done'])
   })
 
-  test('"kind" picks human or AI tasks', () => {
-    expect(rows(run({ ...GOAL_TREE_FILTER_PRESETS.current, kind: 'ai' }).nodes)).toEqual([
+  test('"kind" picks human or AI tasks, and both is every task', () => {
+    expect(rows(run({ ...GOAL_TREE_FILTER_PRESETS.current, kind: ['ai'] }).nodes)).toEqual([
       'G/Launch(5)',
       'G/Students(4)',
       'Site',
       'T/copy',
     ])
-    expect(rows(run({ ...GOAL_TREE_FILTER_PRESETS.current, kind: 'human' }).nodes)).toContain('T/form')
+    expect(rows(run({ ...GOAL_TREE_FILTER_PRESETS.current, kind: ['human'] }).nodes)).toContain('T/form')
+    const both = { ...GOAL_TREE_FILTER_PRESETS.current, kind: ['human', 'ai'] as ('human' | 'ai')[] }
+    expect(rows(run(both).nodes)).toEqual(rows(run(GOAL_TREE_FILTER_PRESETS.current).nodes))
+    expect(activeFilterCount(both)).toBe(1)
+  })
+
+  test('"today\'s list" with both chosen is every task', () => {
+    const both = { ...GOAL_TREE_FILTER_PRESETS.current, due: ['today', 'not-today'] as ('today' | 'not-today')[] }
+    expect(rows(run(both).nodes)).toEqual(rows(run(GOAL_TREE_FILTER_PRESETS.current).nodes))
   })
 })
 
 describe('the filter itself', () => {
   test('anything unknown in the settings falls back to "Current"', () => {
     expect(normalizeGoalTreeFilter(undefined)).toEqual(GOAL_TREE_FILTER_PRESETS.current)
-    expect(normalizeGoalTreeFilter({ states: ['done', 'x'], due: 'later', kind: 'ai' })).toEqual({
+    expect(normalizeGoalTreeFilter({ states: ['done', 'x'], due: ['later'], kind: ['ai', 'human'] })).toEqual({
       states: ['done'],
-      due: 'all',
-      kind: 'ai',
+      due: [],
+      kind: ['human', 'ai'],
     })
     // Nothing known in the list falls back too; an empty list is kept as chosen.
-    expect(normalizeGoalTreeFilter({ states: ['x'], due: 'all', kind: 'all' }).states).toEqual(['todo', 'in-progress'])
-    expect(normalizeGoalTreeFilter({ states: [], due: 'all', kind: 'all' }).states).toEqual([])
+    expect(normalizeGoalTreeFilter({ states: ['x'], due: [], kind: [] }).states).toEqual(['todo', 'in-progress'])
+    expect(normalizeGoalTreeFilter({ states: [], due: [], kind: [] }).states).toEqual([])
+  })
+
+  test('reads a filter saved when only one choice could be picked', () => {
+    expect(normalizeGoalTreeFilter({ states: ['todo'], due: 'not-today', kind: 'all' })).toEqual({
+      states: ['todo'],
+      due: ['not-today'],
+      kind: [],
+    })
+    expect(normalizeGoalTreeFilter({ states: ['todo'], due: 'all', kind: 'ai' }).kind).toEqual(['ai'])
   })
 
   test('names its preset, and counts the parts that narrow', () => {
-    expect(matchingPreset({ states: ['in-progress', 'todo'], due: 'not-today', kind: 'all' })).toBe('today-candidates')
-    expect(matchingPreset({ states: ['todo'], due: 'all', kind: 'all' })).toBeNull()
+    expect(matchingPreset({ states: ['in-progress', 'todo'], due: ['not-today'], kind: [] })).toBe('today-candidates')
+    expect(matchingPreset({ states: ['todo'], due: [], kind: [] })).toBeNull()
     expect(activeFilterCount(GOAL_TREE_FILTER_PRESETS.all)).toBe(0)
     expect(activeFilterCount(GOAL_TREE_FILTER_PRESETS.current)).toBe(1)
     expect(activeFilterCount(GOAL_TREE_FILTER_PRESETS['today-candidates'])).toBe(2)

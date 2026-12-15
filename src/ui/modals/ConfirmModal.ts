@@ -53,13 +53,15 @@ class ConfirmModal extends Modal {
     const header = createElCompat(contentEl, 'div', { cls: 'modal-header' })
     createElCompat(header, 'h3', { text: this.titleText })
 
-    const messageEl = createElCompat(contentEl, 'p', { cls: 'modal-message' })
-    this.messageText.split('\n').forEach((line, index) => {
-      if (index > 0) {
-        createElCompat(messageEl, 'br')
-      }
-      messageEl.appendChild(activeDocument.createTextNode(line))
-    })
+    if (this.messageText) {
+      const messageEl = createElCompat(contentEl, 'p', { cls: 'modal-message' })
+      this.messageText.split('\n').forEach((line, index) => {
+        if (index > 0) {
+          createElCompat(messageEl, 'br')
+        }
+        messageEl.appendChild(activeDocument.createTextNode(line))
+      })
+    }
 
     if (this.description) {
       const descriptionEl = createElCompat(contentEl, 'p', { cls: 'modal-description' })

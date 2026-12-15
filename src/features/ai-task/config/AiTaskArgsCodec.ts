@@ -262,7 +262,11 @@ function scanAiTaskArgs(
       const range = Array.from({ length: effort.length }, (_, offset) => index + offset)
       if (range.some((position) => position >= args.length || consumed[position])) continue
       const budget = reasoning.budgets.find((candidate) => candidate === effort.value)
-      if (effort.value !== undefined && effort.value === reasoning.ultraValue) {
+      if (
+        reasoning.ultraValue !== undefined &&
+        effort.value !== undefined &&
+        effort.value === reasoning.ultraValue
+      ) {
         reasoningMode = 'ultra'
       } else if (budget !== undefined) {
         reasoningMode = 'specified'

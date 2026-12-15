@@ -4,7 +4,6 @@ name: Lint
 # can be skipped with --no-verify, so CI lints the whole tree.
 on:
   pull_request:
-    branches: [main]
 
 permissions:
   contents: read

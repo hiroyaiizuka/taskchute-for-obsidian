@@ -53,10 +53,12 @@ describe('AI agent definitions', () => {
           expect.objectContaining({ reasoningMode: 'specified', reasoningBudget: budget, passthroughArgs: [] }),
         )
       }
-      const ultra = buildReasoningArgs(agent.id, 'ultra', 'medium')
-      expect(decodeAiTaskArgs(agent.id, ultra, () => false)).toEqual(
-        expect.objectContaining({ reasoningMode: 'ultra', passthroughArgs: [] }),
-      )
+      if (agent.reasoning?.ultraValue !== undefined) {
+        const ultra = buildReasoningArgs(agent.id, 'ultra', 'medium')
+        expect(decodeAiTaskArgs(agent.id, ultra, () => false)).toEqual(
+          expect.objectContaining({ reasoningMode: 'ultra', passthroughArgs: [] }),
+        )
+      }
     }
   })
 

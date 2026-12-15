@@ -2,34 +2,35 @@ import { setIcon } from 'obsidian'
 import { t } from '@/i18n'
 import {
   TREE_ITEM_STATES,
+  GOAL_TREE_DUE_CHOICES,
+  GOAL_TREE_KIND_CHOICES,
   activeFilterCount,
-  type GoalTreeDueFilter,
+  type GoalTreeDueChoice,
   type GoalTreeFilter,
-  type GoalTreeKindFilter,
-  type TreeItemState,
+  type GoalTreeKindChoice,
 } from '../GoalTreeFilter'
 import { goalStatusLabel } from './GoalFormModal'
 
 /**
  * LEV-495: the goal tree's filter, one icon at the top right. It lights
  * while the tree is narrowed, and opens a panel with the three parts as
- * chips: state (several), today's list and whose task (one each, a second
- * press takes it off). A chip applies at once. The panel ends with how many
+ * chips: state, today's list and whose task, several of each (a second
+ * press takes one off). A chip applies at once. The panel ends with how many
  * projects and tasks are hidden and "Clear all".
  */
 
-const DUE_CHOICES: readonly { value: Exclude<GoalTreeDueFilter, 'all'>; label: () => string }[] = [
+const DUE_CHOICES: readonly { value: GoalTreeDueChoice; label: () => string }[] = [
   { value: 'today', label: () => t('goals.filter.due.today', 'On today') },
   { value: 'not-today', label: () => t('goals.filter.due.notToday', 'Not on today') },
 ]
 
-const KIND_CHOICES: readonly { value: Exclude<GoalTreeKindFilter, 'all'>; label: () => string; icon: string }[] = [
+const KIND_CHOICES: readonly { value: GoalTreeKindChoice; label: () => string; icon: string }[] = [
   { value: 'human', label: () => t('goals.filter.kind.human', 'Human'), icon: 'user' },
   { value: 'ai', label: () => t('goals.filter.kind.ai', 'AI'), icon: 'bot' },
 ]
 
 /** No condition: every state, on today or not, anyone's task. */
-const CLEARED: GoalTreeFilter = { states: [], due: 'all', kind: 'all' }
+const CLEARED: GoalTreeFilter = { states: [], due: [], kind: [] }
 
 export interface FilterControlOptions {
   filter: GoalTreeFilter
@@ -66,32 +67,37 @@ export function renderFilterControl(parent: HTMLElement, options: FilterControlO
 function renderPanel(wrap: HTMLElement, options: FilterControlOptions): void {
   const { filter, onChange } = options
   const panel = wrap.createDiv({ cls: 'goal-tree-filter__panel', attr: { role: 'dialog' } })
+  // Opened under the icon, its right edge on the icon's; on a narrow screen it
+  // would run off the left, so it moves right until it is on the screen.
+  wrap.win.requestAnimationFrame(() => keepOnScreen(panel))
   // A click inside redraws the panel; it must not reach the document and close it.
   panel.addEventListener('click', (event) => event.stopPropagation())
 
   const states = section(panel, t('goals.filter.statesLabel', 'State'), 'states')
   for (const state of TREE_ITEM_STATES) {
     const selected = filter.states.includes(state)
-    chip(states, state, goalStatusLabel(state), selected, () => onChange({ ...filter, states: toggle(filter.states, state) }))
+    chip(states, state, goalStatusLabel(state), selected, () =>
+      onChange({ ...filter, states: toggle(TREE_ITEM_STATES, filter.states, state) }),
+    )
   }
 
   const due = section(panel, t('goals.filter.dueLabel', "Today's list"), 'due')
   for (const choice of DUE_CHOICES) {
-    const selected = filter.due === choice.value
+    const selected = filter.due.includes(choice.value)
     chip(due, choice.value, choice.label(), selected, () =>
-      onChange({ ...filter, due: selected ? 'all' : choice.value }),
+      onChange({ ...filter, due: toggle(GOAL_TREE_DUE_CHOICES, filter.due, choice.value) }),
     )
   }
 
   const kind = section(panel, t('goals.filter.kindLabel', 'Whose task'), 'kind')
   for (const choice of KIND_CHOICES) {
-    const selected = filter.kind === choice.value
+    const selected = filter.kind.includes(choice.value)
     chip(
       kind,
       choice.value,
       choice.label(),
       selected,
-      () => onChange({ ...filter, kind: selected ? 'all' : choice.value }),
+      () => onChange({ ...filter, kind: toggle(GOAL_TREE_KIND_CHOICES, filter.kind, choice.value) }),
       choice.icon,
     )
   }
@@ -105,13 +111,14 @@ function renderPanel(wrap: HTMLElement, options: FilterControlOptions): void {
     const clear = footer.createEl('a', { cls: 'goal-tree-filter__clear', href: '#', text: t('goals.filter.clear', 'Clear all') })
     clear.addEventListener('click', (event) => {
       event.preventDefault()
-      onChange({ ...CLEARED, states: [] })
+      onChange({ ...CLEARED })
     })
   }
 }
 
-function toggle(states: readonly TreeItemState[], state: TreeItemState): TreeItemState[] {
-  return TREE_ITEM_STATES.filter((s) => (s === state ? !states.includes(s) : states.includes(s)))
+/** The chosen values with one turned on or off, in the order of every choice. */
+function toggle<T extends string>(choices: readonly T[], chosen: readonly T[], value: T): T[] {
+  return choices.filter((c) => (c === value ? !chosen.includes(c) : chosen.includes(c)))
 }
 
 let sectionIds = 0
@@ -144,4 +151,34 @@ function chip(
     event.preventDefault()
     onPick()
   })
+}
+
+/** The screen's edge a panel keeps away from. */
+const SCREEN_MARGIN = 8
+
+function keepOnScreen(panel: HTMLElement): void {
+  if (!panel.isConnected) return
+  // What scrolls or clips around the panel cuts off what runs past its edges, which may sit inside the screen's.
+  const clip = clippingBounds(panel)
+  const minLeft = Math.max(SCREEN_MARGIN, clip.left + SCREEN_MARGIN)
+  const maxRight = Math.min(panel.win.innerWidth - SCREEN_MARGIN, clip.right - SCREEN_MARGIN)
+  if (maxRight > minLeft) panel.style.maxWidth = `${maxRight - minLeft}px`
+  const rect = panel.getBoundingClientRect()
+  // `right` pushes the panel left when positive, right when negative.
+  let shift = 0
+  if (rect.right > maxRight) shift = rect.right - maxRight
+  if (rect.left - shift < minLeft) shift = rect.left - minLeft
+  if (shift !== 0) panel.style.right = `${shift}px`
+}
+
+/** The edges of the nearest box around `el` that cuts off what overflows it (the window when none). */
+function clippingBounds(el: HTMLElement): { left: number; right: number } {
+  const win = el.win
+  for (let box = el.parentElement; box; box = box.parentElement) {
+    if (win.getComputedStyle(box).overflowX !== 'visible') {
+      const rect = box.getBoundingClientRect()
+      return { left: rect.left, right: rect.right }
+    }
+  }
+  return { left: 0, right: win.innerWidth }
 }

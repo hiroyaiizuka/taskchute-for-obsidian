@@ -1,4 +1,4 @@
-import { App, Modal, Notice } from 'obsidian'
+import { App, Modal, Notice, setIcon } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { Recipe, RecipeService, normalizeRecipeReference } from '../services/RecipeService'
 import { renderRecipeEmptyState } from '../ui/RecipeEmptyState'
@@ -218,11 +218,12 @@ export default class RecipeManagerModal extends Modal {
       text: preview || t('recipes.manager.emptyPreview', 'No recipe content'),
     })
     const actions = card.createDiv( { cls: 'recipe-card-actions' })
+    const editLabel = t('recipes.manager.editButton', 'Edit')
     const editButton = actions.createEl('button', {
-      cls: 'form-button cancel recipe-card-edit-button',
-      text: t('recipes.manager.editButton', 'Edit'),
-      attr: { type: 'button' },
+      cls: 'clickable-icon recipe-card-edit-button',
+      attr: { type: 'button', title: editLabel, 'aria-label': editLabel },
     })
+    setIcon(editButton, 'pencil')
     editButton.addEventListener('click', () => {
       this.editing = recipe
       this.mode = 'edit'
@@ -230,14 +231,14 @@ export default class RecipeManagerModal extends Modal {
       this.render()
     })
     const deleteButton = actions.createEl('button', {
-      cls: 'recipe-card-delete-button',
+      cls: 'clickable-icon recipe-card-delete-button',
       attr: {
         type: 'button',
         title: t('recipes.manager.deleteRecipe', 'Delete recipe'),
         'aria-label': t('recipes.manager.deleteRecipe', 'Delete recipe'),
       },
     })
-    this.appendTrashIcon(deleteButton)
+    setIcon(deleteButton, 'trash-2')
     deleteButton.addEventListener('click', (event) => {
       event.preventDefault()
       event.stopPropagation()
@@ -381,32 +382,6 @@ export default class RecipeManagerModal extends Modal {
     const arrow = createSvg('path')
     arrow.setAttribute('d', 'M9 7h8v8')
     svg.append(path, arrow)
-    container.appendChild(svg)
-  }
-
-  private appendTrashIcon(container: HTMLElement): void {
-    const svg = createSvg('svg')
-    svg.setAttribute('viewBox', '0 0 24 24')
-    svg.setAttribute('width', '14')
-    svg.setAttribute('height', '14')
-    svg.setAttribute('aria-hidden', 'true')
-    svg.setAttribute('fill', 'none')
-    svg.setAttribute('stroke', 'currentColor')
-    svg.setAttribute('stroke-width', '2')
-    svg.setAttribute('stroke-linecap', 'round')
-    svg.setAttribute('stroke-linejoin', 'round')
-    const paths = [
-      'M3 6h18',
-      'M8 6V4h8v2',
-      'M19 6l-1 14H6L5 6',
-      'M10 11v5',
-      'M14 11v5',
-    ]
-    paths.forEach((d) => {
-      const path = createSvg('path')
-      path.setAttribute('d', d)
-      svg.appendChild(path)
-    })
     container.appendChild(svg)
   }
 

@@ -4,6 +4,7 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, todayKey } from "../helpers/aiTask"
 import { closeMenu } from "../helpers/menu"
+import { parentGoalInput, parentGoalNames, pickParentGoal } from "../helpers/goalField"
 
 // LEV-426: the goal tree — from the top-level goals down to today's tasks on
 // one screen, opened from the TaskChute menu (only while goals are on).
@@ -38,7 +39,7 @@ async function setGoals(page: Page, on: boolean): Promise<void> {
       plugin.settings.goalsFolder = goals
       plugin.settings.projectsFolder = projects
       // These checks see the whole tree, done rows included (LEV-495 opens on "Current").
-      plugin.settings.goalTreeFilter = { states: ["todo", "in-progress", "done"], due: "all", kind: "all" }
+      plugin.settings.goalTreeFilter = { states: ["todo", "in-progress", "done"], due: [], kind: [] }
     },
     [PLUGIN_ID, on, GOALS, PROJECTS] as const,
   )
@@ -50,14 +51,16 @@ async function navSections(page: Page): Promise<string[]> {
     .evaluateAll((items) => items.map((item) => item.getAttribute("data-section") ?? ""))
 }
 
+/** ☰ → 🌳 Tree (LEV-507): the tree, under the name "Tree". */
 async function openGoalsFromMenu(page: Page): Promise<void> {
   const view = page.locator(".taskchute-view-root")
   await view.locator(".drawer-toggle").click()
-  await view.locator('.navigation-nav-item[data-section="goals"]').click()
+  await view.locator('.navigation-nav-item[data-section="tree"]').click()
   await expect(page.locator(".goal-tree-view")).toBeVisible()
+  await expect(page.locator(".goal-tree-view__title")).toHaveText("Tree")
 }
 
-test("the menu reads Routine, Review, Log, Goals, Projects, Recipes, Settings, and follows the setting at once", async ({ obsidian }) => {
+test("the menu reads Routine, Review, Log, Goals, Tree, Projects, Recipes, Settings, and follows the setting at once", async ({ obsidian }) => {
   const { page } = obsidian
   await page.evaluate((id) => {
     ;(window.app.plugins.plugins[id] as { settings: Record<string, unknown> }).settings.recipeFeatureEnabled = true
@@ -75,9 +78,10 @@ test("the menu reads Routine, Review, Log, Goals, Projects, Recipes, Settings, a
   const toggle = settings.locator(".setting-item", { hasText: "Enable goal feature" }).locator(".checkbox-container")
   await toggle.scrollIntoViewIfNeeded()
   await toggle.click()
-  await expect.poll(() => navSections(page)).toEqual(["routine", "review", "log", "goals", "projects", "recipes", "settings"])
+  await expect.poll(() => navSections(page)).toEqual(["routine", "review", "log", "goals", "tree", "projects", "recipes", "settings"])
   await toggle.click()
   await expect.poll(() => navSections(page)).not.toContain("goals")
+  await expect.poll(() => navSections(page)).not.toContain("tree")
   await settings.close()
 })
 
@@ -198,17 +202,17 @@ test("a goal row's ⋯ and right-click edit its parent, due date and projects", 
   const item = (name: string) => tree.locator(`.goal-tree__item[data-goal-path="Goals/${name}.md"]`).first()
   const read = (name: string) => fs.readFileSync(path.join(vaultDir, GOALS, `${name}.md`), "utf8")
 
-  // Plan C: "⋯" holds Edit and Delete (the name opens the note); Edit is parent, due date and projects.
+  // Plan C: "⋯" holds the goal screen (LEV-507), Edit and Delete (the name opens the note); Edit is parent, due date and projects.
   const adsRow = item("Write ads").locator(":scope > .goal-tree__row")
   await adsRow.locator(".goal-tree__more").click()
-  await expect(page.locator(".menu .menu-item")).toHaveText(["Edit", "Delete"])
+  await expect(page.locator(".menu .menu-item")).toHaveText(["Goal details", "Edit", "Delete"])
   await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   const modal = page.locator(".modal.goal-form-modal")
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Write ads"')
   await expect(modal.locator(".goal-form-due")).toHaveValue("2026-12-10")
   // A goal cannot sit under itself.
-  await expect(modal.locator(".goal-form-parent option")).toHaveText(["None", "Get students", "Launch the course"])
-  await modal.locator(".goal-form-parent").selectOption({ label: "Get students" })
+  expect(await parentGoalNames(page, modal)).toEqual(["Get students", "Launch the course"])
+  await pickParentGoal(page, modal, "Get students")
   // A goal has no state to set.
   await expect(modal.locator(".goal-form-status")).toHaveCount(0)
   await modal.locator(".goal-form-due").fill("2026-12-12")
@@ -226,10 +230,12 @@ test("a goal row's ⋯ and right-click edit its parent, due date and projects", 
 
   // Right-click offers the same menu; it cannot pick a goal below itself.
   await item("Launch the course").locator(":scope > .goal-tree__row").click({ button: "right" })
-  await expect(page.locator(".menu .menu-item")).toHaveText(["Edit", "Delete"])
+  await expect(page.locator(".menu .menu-item")).toHaveText(["Goal details", "Edit", "Delete"])
   await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
   await expect(modal.locator(".modal-title")).toHaveText('Edit "Launch the course"')
-  await expect(modal.locator(".goal-form-parent option")).toHaveText(["None"])
+  await parentGoalInput(modal).click()
+  await expect(page.locator(".suggestion-container .ai-task-link-suggest__item")).toHaveText(["No goals yet"])
+  await page.keyboard.press("Escape")
   // Projects: found by name (with the goal one sits under now), chosen above the field with ×.
   const search = modal.locator(".ai-task-link-row--goal-project .ai-task-link-row__input")
   await search.click()
@@ -273,9 +279,10 @@ test("dragging a goal's row reorders it, or moves it under another goal", async 
   const line = page.locator(".goal-tree__drop-line")
   const framed = page.locator(".goal-tree__row.is-drop-inside")
   const drag = async (name: string, onto: string, at: number, allowed = true) => {
-    // No grip on desktop: the row itself is grabbed, here by its name.
-    await expect(row(name).locator(".goal-tree__grip")).toHaveCount(0)
-    const from = (await row(name).locator(".goal-tree__name").boundingBox())!
+    // With a mouse the row itself drags; the grip (for a finger) stays hidden even on hover.
+    await row(name).hover()
+    await expect(row(name).locator(".goal-tree__grip")).toHaveCSS("visibility", "hidden")
+    const from = (await row(name).locator(".goal-tree__grip").boundingBox())!
     const to = (await row(onto).boundingBox())!
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
     await page.mouse.down()
@@ -344,7 +351,7 @@ test("a goal row's + creates a goal right under it, at once", async ({ obsidian 
   await studentsRow.locator(".goal-tree__add-child").click()
   await expect(page.locator(".menu")).toHaveCount(0)
   await expect(modal.locator(".modal-title")).toHaveText("Create goal")
-  await expect(modal.locator(".goal-form-parent")).toHaveValue("Goals/Get students.md")
+  await expect(parentGoalInput(modal)).toHaveValue("Get students")
   await expect(modal.locator(".goal-form-name")).toBeFocused()
   await modal.locator(".goal-form-name").fill("Write ads")
   await modal.getByRole("button", { name: "Create" }).click()
@@ -360,7 +367,7 @@ test("a goal row's + creates a goal right under it, at once", async ({ obsidian 
   await page.locator(".goal-tree-view__create").click()
   await expect(page.locator(".menu")).toHaveCount(0)
   await expect(modal.locator(".modal-title")).toHaveText("Create goal")
-  await expect(modal.locator(".goal-form-parent")).toHaveValue("")
+  await expect(parentGoalInput(modal)).toHaveValue("")
   await page.keyboard.press("Escape")
 })
 

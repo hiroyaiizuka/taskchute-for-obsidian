@@ -464,6 +464,8 @@ const createSvg = (tag, options = {}) => {
 const activeDocument = document
 const activeWindow = window
 const getLanguage = jest.fn(() => 'en')
+const addIcon = jest.fn()
+
 const setIcon = jest.fn((element, iconId) => {
   element?.setAttribute?.('data-icon', iconId)
 })
@@ -500,6 +502,7 @@ module.exports = {
   TextComponent,
   ButtonComponent,
   ExtraButtonComponent,
+  ToggleComponent,
   AbstractInputSuggest,
   Notice,
   PluginSettingTab,
@@ -516,6 +519,7 @@ module.exports = {
   createSvg,
   getLanguage,
   setIcon,
+  addIcon,
   normalizePath,
   getFrontMatterInfo,
   parseYaml,

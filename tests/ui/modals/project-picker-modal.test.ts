@@ -91,7 +91,7 @@ describe('ProjectPickerModal', () => {
 
   test('the linked project is marked, choosing it again changes nothing, and it can be removed', async () => {
     const { onSubmit, rows } = await openPicker({ currentProjectPath: 'Projects/Project - 引っ越し.md' })
-    expect(rows().map((row) => row.textContent)).toEqual(['➖ Remove project', '引っ越し✓', 'ブログ記事'])
+    expect(rows().map((row) => row.textContent)).toEqual(['Remove project', '引っ越し✓', 'ブログ記事'])
     rows()[1].click()
     await flush()
     expect(onSubmit).not.toHaveBeenCalled()

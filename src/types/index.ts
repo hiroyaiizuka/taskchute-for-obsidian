@@ -94,8 +94,10 @@ export interface TaskChuteSettings {
   aiTaskClaudePath?: string // advanced fallback only (empty = cross-platform auto detect)
   aiTaskCodexPath?: string // advanced fallback only (empty = cross-platform auto detect)
   aiTaskCursorPath?: string // advanced fallback only (empty = cross-platform auto detect)
+  aiTaskAntigravityPath?: string // advanced fallback only (empty = cross-platform auto detect)
+  aiTaskEnabledHosts?: AiTaskHost[] // undefined = all hosts enabled; minimum 1 enforced in UI
   aiTaskLogRetentionDays?: number // default 30; run log notes older than this are pruned
-  aiTaskDefaultHost?: AiTaskHost // default 'claude'; the AI a human task becomes when started with AI
+  aiTaskDefaultHost?: AiTaskHost // default 'claude'; default AI for new AI tasks and goal-tree AI starts
   aiProjectTemplatePath?: string | null // the note a project made with AI starts from (null: the usual project template)
   aiGoalTemplatePath?: string | null // the note a goal made with AI starts from (null: the usual goal sections)
 
@@ -115,6 +117,8 @@ export const VIEW_TYPE_TASKCHUTE = "taskchute-view" as const
 export const VIEW_TYPE_PROJECT_BOARD = "taskchute-project-board" as const
 /** LEV-426: the goal tree. */
 export const VIEW_TYPE_GOAL_TREE = "taskchute-goal-tree" as const
+/** LEV-504: the goal screen (☰ → 🎯 Goals), the goals themselves apart from the tree. */
+export const VIEW_TYPE_GOALS = "taskchute-goals" as const
 
 /**
  * Calling convention for `plugin._log?.(...)`.

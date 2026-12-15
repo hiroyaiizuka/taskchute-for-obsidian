@@ -4,7 +4,7 @@
  * Everything that differs between the AI CLIs a task can run (Claude Code,
  * Codex, …) lives in one definition per agent. The rest of the feature reads
  * these definitions instead of branching on the agent, so adding an agent is
- * a new definition (plus its strings and icon), registered in `index.ts`.
+ * a new definition (plus its strings), registered in `index.ts`.
  */
 
 import type { ScopedKey, TranslationKey } from '@/i18n'
@@ -15,12 +15,16 @@ import type {
   AiReasoningBudget,
   AiReasoningMode,
 } from '../config/AiTaskAdvancedOptions'
-import type { AiDispatcher } from '../services/dispatchers/Dispatcher'
+import type { AiDispatcher, AiGraceTimer } from '../services/dispatchers/Dispatcher'
 import type { ProcessGateway } from '../services/NodeProcessGateway'
 import type { AgentSessionSource } from '../sessions/AgentSessionTypes'
 
 /** Settings that hold a manually chosen CLI path, one per agent. */
-export type AiCliPathSettingKey = 'aiTaskClaudePath' | 'aiTaskCodexPath' | 'aiTaskCursorPath'
+export type AiCliPathSettingKey =
+  | 'aiTaskClaudePath'
+  | 'aiTaskCodexPath'
+  | 'aiTaskCursorPath'
+  | 'aiTaskAntigravityPath'
 
 export interface AiAgentLabel<K extends string> {
   key: K
@@ -68,9 +72,9 @@ export interface AiAgentWindowsInstall {
 /** How an agent's CLI takes a reasoning effort, when it has one. */
 export interface AiAgentReasoning {
   budgets: readonly AiReasoningBudget[]
-  /** The effort value that means the agent's ultra mode (e.g. `ultracode`). */
-  ultraValue: string
-  ultraLabel: AiAgentLabel<ScopedKey<'taskChuteView'>>
+  /** The effort value that means the agent's ultra mode (e.g. `ultracode`), when the agent has one. */
+  ultraValue?: string
+  ultraLabel?: AiAgentLabel<ScopedKey<'taskChuteView'>>
   /**
    * Modes offered for a concrete model; the CLI's default model only gets
    * "automatic". `isUnlisted` is a model the list does not know (an older
@@ -119,12 +123,28 @@ export interface AiAgentDefinition {
   /** The `ai_task_host` value in task notes. Never change it once released. */
   id: AiTaskHost
   label: AiAgentLabel<ScopedKey<'taskChuteView'>>
-  icon: string
   /**
    * The CLI's command name: looked up on PATH (`command -v`, `where.exe`) and
    * run by name in the terminal. A fixed value, never taken from a task.
    */
   command: string
+  /** The agent's logo: SVG text from @lobehub/icons-static-svg (see ui/agentIcons.ts). */
+  logo: string
+  /**
+   * Folders under the home folder, besides `.local/bin`, where the CLI's own
+   * installer puts it (POSIX `/` separators). Searched for the CLI, and a CLI
+   * found there counts as a native install.
+   */
+  homeBinDirs?: readonly string[]
+  /**
+   * How an initial prompt is passed to an interactive terminal session.
+   * Defaults to `['--', prompt]` when omitted.
+   */
+  interactivePromptArgs?: (prompt: string) => string[]
+  /** Short note shown after the CLI command in Pro settings (optional). */
+  settingsNote?: AiAgentLabel<TranslationKey>
+  /** Shown under "Default model" when the CLI settings name no model. */
+  defaultModelDecidedBy?: AiAgentLabel<ScopedKey<'taskChuteView'>>
   pathSetting: {
     key: AiCliPathSettingKey
     name: AiAgentLabel<TranslationKey>
@@ -134,7 +154,7 @@ export interface AiAgentDefinition {
   /** Where the agent's CLI keeps past sessions, for the session history. */
   sessions?: AgentSessionSource
   /** Runs the agent headlessly (stream of JSON lines) for one task run. */
-  createDispatcher(gateway: ProcessGateway): AiDispatcher
+  createDispatcher(gateway: ProcessGateway, graceTimer?: AiGraceTimer): AiDispatcher
   /**
    * The option that trusts the task's folder, so the agent starts without
    * first asking whether to (a new folder asks once). Offered in auto mode

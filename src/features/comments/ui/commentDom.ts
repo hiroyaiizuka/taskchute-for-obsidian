@@ -45,7 +45,7 @@ export function createCommentItem(list: HTMLElement, comment: DayComment, option
     iconButton(actions, 'taskchute-comment-edit', 'pencil', options.editLabel ?? '', () => onEdit(comment))
   }
   if (onDelete) {
-    iconButton(actions, 'taskchute-comment-delete', 'x', options.deleteLabel ?? '', () => onDelete(comment))
+    iconButton(actions, 'taskchute-comment-delete', 'trash-2', options.deleteLabel ?? '', () => onDelete(comment))
   }
   return item
 }

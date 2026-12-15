@@ -348,7 +348,7 @@ export class BinaryLocator {
       argvPrefix: Object.freeze(argvPrefix),
       envPatch: Object.freeze({}),
       source,
-      packageManager: this.classifyPackageManager(executable, argvPrefix),
+      packageManager: this.classifyPackageManager(host, executable, argvPrefix),
       resolvedAt: Date.now(),
       pathFingerprint,
       requiredFiles: Object.freeze(requiredFiles),
@@ -417,6 +417,7 @@ export class BinaryLocator {
   }
 
   private classifyPackageManager(
+    host: AiTaskHost,
     executable: string,
     argvPrefix: readonly string[],
   ): AiCliPackageManager {
@@ -431,7 +432,12 @@ export class BinaryLocator {
     if (joined.includes('/pnpm/') || joined.includes('\\pnpm\\')) return 'pnpm'
     if (joined.includes('node_modules') || /[\\/]npm[\\/]/u.test(joined)) return 'npm'
     if (/^\/(?:usr|opt)\/bin\//u.test(executable)) return 'native'
-    if (executable.includes('/.local/bin/') || executable.includes('\\.local\\bin\\')) {
+    const nativeDirs = ['.local/bin', ...(getAiAgent(host).homeBinDirs ?? [])]
+    if (
+      nativeDirs.some(
+        (dir) => executable.includes(`/${dir}/`) || executable.includes(`\\${dir.replace(/\//gu, '\\')}\\`),
+      )
+    ) {
       return 'native'
     }
     return 'unknown'
@@ -496,13 +502,26 @@ export class BinaryLocator {
   }
 
   private candidatePaths(host: AiTaskHost): string[] {
-    const command = getAiAgent(host).command
+    const agent = getAiAgent(host)
+    const command = agent.command
     const home = this.gateway.getBaseEnv()['HOME']?.trim()
+    const extraDirs =
+      home !== undefined && home.length > 0
+        ? (agent.homeBinDirs ?? []).map((dir) => `${home}/${dir}`)
+        : []
     const dirs =
       home !== undefined && home.length > 0
-        ? [`${home}/.local/bin`, ...KNOWN_BIN_DIRS]
+        ? [`${home}/.local/bin`, ...extraDirs, ...KNOWN_BIN_DIRS]
         : [...KNOWN_BIN_DIRS]
-    return dirs.map((dir) => `${dir}/${command}`)
+    const seen = new Set<string>()
+    const paths: string[] = []
+    for (const dir of dirs) {
+      const normalized = dir.replace(/\/+$/u, '')
+      if (normalized.length === 0 || seen.has(normalized)) continue
+      seen.add(normalized)
+      paths.push(`${normalized}/${command}`)
+    }
+    return paths
   }
 
   private async probeKnownPaths(host: AiTaskHost): Promise<string | undefined> {

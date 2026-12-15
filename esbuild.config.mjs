@@ -106,6 +106,9 @@ const context = await esbuild.context({
     "@lezer/lr",
     ...nodeBuiltinModules
 	],
+	// The AI agents' brand logos come from @lobehub/icons-static-svg as SVG
+	// text and are registered with Obsidian's addIcon (agentIcons.ts).
+	loader: { ".svg": "text" },
 	format: "cjs",
 	target: "es2018",
 	logLevel: "info",

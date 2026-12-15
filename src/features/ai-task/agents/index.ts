@@ -10,6 +10,7 @@ import type { AiAgentDefinition } from './AiAgentDefinition'
 import { claudeAgent } from './claude'
 import { codexAgent } from './codex'
 import { cursorAgent } from './cursor'
+import { antigravityAgent } from './antigravity'
 
 export type { AiAgentDefinition, AiCliPathSettingKey } from './AiAgentDefinition'
 
@@ -17,6 +18,7 @@ const AI_AGENTS: Record<AiTaskHost, AiAgentDefinition> = {
   claude: claudeAgent,
   codex: codexAgent,
   cursor: cursorAgent,
+  antigravity: antigravityAgent,
 }
 
 export function getAiAgent(host: AiTaskHost): AiAgentDefinition {

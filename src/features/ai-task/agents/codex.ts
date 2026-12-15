@@ -6,6 +6,7 @@
  * delegation.
  */
 
+import codexLogo from '@lobehub/icons-static-svg/icons/openai.svg'
 import { CodexDispatcher } from '../services/dispatchers/CodexDispatcher'
 import { newestPerLine } from '../models/modelLines'
 import type { AiAgentDefinition, AiListedModel, WindowsInstallDirs } from './AiAgentDefinition'
@@ -83,8 +84,12 @@ function nativeCandidates(npmDirectory: string, dirs: WindowsInstallDirs): strin
 export const codexAgent: AiAgentDefinition = {
   id: 'codex',
   label: { key: 'addTask.aiAgentCodex', fallback: 'Codex' },
-  icon: '📜',
   command: 'codex',
+  logo: codexLogo,
+  defaultModelDecidedBy: {
+    key: 'addTask.aiModelDefaultByCodex',
+    fallback: 'Codex decides',
+  },
   pathSetting: {
     key: 'aiTaskCodexPath',
     name: { key: 'settings.aiTask.codexPathName', fallback: 'Codex CLI path (advanced fallback)' },

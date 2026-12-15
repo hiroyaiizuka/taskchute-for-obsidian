@@ -1,4 +1,4 @@
-import { isGoalFeatureEnabled } from '@/features/goal/GoalConfig'
+import { navigationItems } from './navigationItems'
 import NavigationSectionController, {
   NavigationSection,
   NavigationSectionHost,
@@ -6,12 +6,6 @@ import NavigationSectionController, {
 import NavigationLogController from './NavigationLogController'
 import NavigationReviewController from './NavigationReviewController'
 import NavigationRoutineController from './NavigationRoutineController'
-
-interface NavigationItem {
-  key: NavigationSection
-  label: string
-  icon: string
-}
 
 export interface NavigationControllerOptions {
   logController?: NavigationLogController
@@ -83,25 +77,8 @@ export default class NavigationController {
     this.renderNavigationItems(this.navMenu)
   }
 
-  private isRecipeFeatureEnabled(): boolean {
-    return this.view.plugin.settings.recipeFeatureEnabled === true
-  }
-
   private renderNavigationItems(navMenu: HTMLElement): void {
-    const items: NavigationItem[] = [
-      { key: 'routine', label: this.view.tv('navigation.routine', 'Routine'), icon: '🔄' },
-      { key: 'review', label: this.view.tv('navigation.review', 'Review'), icon: '📋' },
-      { key: 'log', label: this.view.tv('navigation.log', 'Log'), icon: '📊' },
-      // LEV-426: Goals, then Projects, then Recipes.
-      ...(isGoalFeatureEnabled(this.view.plugin.settings)
-        ? [{ key: 'goals' as const, label: this.view.tv('navigation.goals', 'Goals'), icon: '🎯' }]
-        : []),
-      { key: 'projects', label: this.view.tv('navigation.projects', 'Projects'), icon: '📁' },
-      ...(this.isRecipeFeatureEnabled()
-        ? [{ key: 'recipes' as const, label: this.view.tv('navigation.recipes', 'Recipes'), icon: '📄' }]
-        : []),
-      { key: 'settings', label: this.view.tv('navigation.settings', 'Settings'), icon: '⚙️' },
-    ]
+    const items = navigationItems(this.view.plugin.settings, (key, fallback) => this.view.tv(key, fallback))
 
     items.forEach((item) => {
       const navItem = navMenu.createDiv( {

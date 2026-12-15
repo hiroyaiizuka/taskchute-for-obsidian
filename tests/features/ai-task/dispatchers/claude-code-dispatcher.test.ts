@@ -1,6 +1,6 @@
 import * as fs from 'fs'
 import * as path from 'path'
-import { ClaudeCodeDispatcher } from '@/features/ai-task/services/dispatchers/ClaudeCodeDispatcher'
+import { claudeAgent } from '@/features/ai-task/agents/claude'
 import { STOP_GRACE_MS } from '@/features/ai-task/services/dispatchers/Dispatcher'
 import { NodeProcessGateway } from '@/features/ai-task/services/NodeProcessGateway'
 import {
@@ -32,7 +32,7 @@ async function waitForProcessExit(pid: number, timeoutMs: number): Promise<boole
   return !isProcessAlive(pid)
 }
 
-describe('ClaudeCodeDispatcher', () => {
+describe('Claude Code headless dispatcher', () => {
   let restorePath: () => void
 
   beforeAll(() => {
@@ -46,7 +46,7 @@ describe('ClaudeCodeDispatcher', () => {
   describe('argv construction (spawn spy)', () => {
     test('builds headless stream-json argv and appends extra args', () => {
       const gateway = createSpyGateway()
-      const dispatcher = new ClaudeCodeDispatcher(gateway, createRecordingGraceTimer())
+      const dispatcher = claudeAgent.createDispatcher(gateway, createRecordingGraceTimer())
 
       dispatcher.start(
         {
@@ -77,7 +77,7 @@ describe('ClaudeCodeDispatcher', () => {
 
     test('omits cwd and extra args when not provided', () => {
       const gateway = createSpyGateway()
-      const dispatcher = new ClaudeCodeDispatcher(gateway, createRecordingGraceTimer())
+      const dispatcher = claudeAgent.createDispatcher(gateway, createRecordingGraceTimer())
 
       const handle = dispatcher.start(
         { binaryPath: '/fake/bin/claude', prompt: 'p' },
@@ -92,7 +92,7 @@ describe('ClaudeCodeDispatcher', () => {
 
     test('prepends a Windows npm entrypoint while preserving shell metacharacters as one argv token', () => {
       const gateway = createSpyGateway()
-      const dispatcher = new ClaudeCodeDispatcher(gateway, createRecordingGraceTimer())
+      const dispatcher = claudeAgent.createDispatcher(gateway, createRecordingGraceTimer())
       const prompt = '%PATH% & | ^ ! " 日本語'
 
       dispatcher.start(
@@ -116,7 +116,7 @@ describe('ClaudeCodeDispatcher', () => {
 
     test('passes model and reasoning effort through as literal argv tokens', () => {
       const gateway = createSpyGateway()
-      const dispatcher = new ClaudeCodeDispatcher(gateway, createRecordingGraceTimer())
+      const dispatcher = claudeAgent.createDispatcher(gateway, createRecordingGraceTimer())
 
       dispatcher.start(
         {
@@ -141,7 +141,7 @@ describe('ClaudeCodeDispatcher', () => {
 
     test('keeps a prompt starting with a dash behind the end-of-options separator', () => {
       const gateway = createSpyGateway()
-      const dispatcher = new ClaudeCodeDispatcher(gateway, createRecordingGraceTimer())
+      const dispatcher = claudeAgent.createDispatcher(gateway, createRecordingGraceTimer())
 
       dispatcher.start(
         { binaryPath: '/fake/bin/claude', prompt: '- first bullet of the prompt' },
@@ -156,7 +156,7 @@ describe('ClaudeCodeDispatcher', () => {
 
     test('builds resume argv when resumeSessionId is set', () => {
       const gateway = createSpyGateway()
-      const dispatcher = new ClaudeCodeDispatcher(gateway, createRecordingGraceTimer())
+      const dispatcher = claudeAgent.createDispatcher(gateway, createRecordingGraceTimer())
 
       dispatcher.start(
         {
@@ -187,7 +187,7 @@ describe('ClaudeCodeDispatcher', () => {
 
     test('ignores an empty resumeSessionId', () => {
       const gateway = createSpyGateway()
-      const dispatcher = new ClaudeCodeDispatcher(gateway, createRecordingGraceTimer())
+      const dispatcher = claudeAgent.createDispatcher(gateway, createRecordingGraceTimer())
 
       dispatcher.start(
         { binaryPath: '/fake/bin/claude', prompt: 'p', resumeSessionId: '' },
@@ -201,7 +201,7 @@ describe('ClaudeCodeDispatcher', () => {
 
   describe('fixture integration (real gateway)', () => {
     test('emits normalized events in order and maps exit 0 to succeeded', async () => {
-      const dispatcher = new ClaudeCodeDispatcher(new NodeProcessGateway())
+      const dispatcher = claudeAgent.createDispatcher(new NodeProcessGateway())
       const { events, outcome } = await runDispatcherToCompletion(dispatcher, {
         binaryPath: FIXTURE,
         prompt: 'say hi',
@@ -224,7 +224,7 @@ describe('ClaudeCodeDispatcher', () => {
     }, 20_000)
 
     test('reassembles a multibyte character split mid-sequence across stdout chunks', async () => {
-      const dispatcher = new ClaudeCodeDispatcher(new NodeProcessGateway())
+      const dispatcher = claudeAgent.createDispatcher(new NodeProcessGateway())
       const { events } = await runDispatcherToCompletion(dispatcher, {
         binaryPath: FIXTURE,
         prompt: 'say hi',
@@ -240,7 +240,7 @@ describe('ClaudeCodeDispatcher', () => {
       process.env.CLAUDECODE = '1'
       process.env.CLAUDE_CODE_ENTRYPOINT = 'cli'
       try {
-        const dispatcher = new ClaudeCodeDispatcher(new NodeProcessGateway())
+        const dispatcher = claudeAgent.createDispatcher(new NodeProcessGateway())
         const { events } = await runDispatcherToCompletion(dispatcher, {
           binaryPath: FIXTURE,
           prompt: 'say hi',
@@ -269,7 +269,7 @@ describe('ClaudeCodeDispatcher', () => {
       try {
         const gateway = new NodeProcessGateway()
         await gateway.primeLoginShellPath()
-        const dispatcher = new ClaudeCodeDispatcher(gateway)
+        const dispatcher = claudeAgent.createDispatcher(gateway)
         const { events } = await runDispatcherToCompletion(dispatcher, {
           binaryPath: FIXTURE,
           prompt: 'say hi',
@@ -297,7 +297,7 @@ describe('ClaudeCodeDispatcher', () => {
     }, 20_000)
 
     test('maps a non-zero exit code to failed', async () => {
-      const dispatcher = new ClaudeCodeDispatcher(new NodeProcessGateway())
+      const dispatcher = claudeAgent.createDispatcher(new NodeProcessGateway())
       const { outcome } = await runDispatcherToCompletion(dispatcher, {
         binaryPath: FIXTURE,
         prompt: 'say hi',
@@ -309,7 +309,7 @@ describe('ClaudeCodeDispatcher', () => {
     }, 20_000)
 
     test('maps an is_error result to failed even when the exit code is 0', async () => {
-      const dispatcher = new ClaudeCodeDispatcher(new NodeProcessGateway())
+      const dispatcher = claudeAgent.createDispatcher(new NodeProcessGateway())
       const { events, outcome } = await runDispatcherToCompletion(dispatcher, {
         binaryPath: FIXTURE,
         prompt: 'say hi',
@@ -324,7 +324,7 @@ describe('ClaudeCodeDispatcher', () => {
 
     test('stop() terminates a hanging child via SIGTERM and clears the grace timer', async () => {
       const graceTimer = createRecordingGraceTimer()
-      const dispatcher = new ClaudeCodeDispatcher(new NodeProcessGateway(), graceTimer)
+      const dispatcher = claudeAgent.createDispatcher(new NodeProcessGateway(), graceTimer)
       const run = startDispatcherRun(dispatcher, {
         binaryPath: FIXTURE,
         prompt: 'say hi',
@@ -343,7 +343,7 @@ describe('ClaudeCodeDispatcher', () => {
     }, 20_000)
 
     test('stop() kills grandchild tool subprocesses via the process group', async () => {
-      const dispatcher = new ClaudeCodeDispatcher(new NodeProcessGateway(), createRecordingGraceTimer())
+      const dispatcher = claudeAgent.createDispatcher(new NodeProcessGateway(), createRecordingGraceTimer())
       const run = startDispatcherRun(dispatcher, {
         binaryPath: FIXTURE,
         prompt: 'say hi',
@@ -368,7 +368,7 @@ describe('ClaudeCodeDispatcher', () => {
     }, 20_000)
 
     test('resume flow emits the continuation stream', async () => {
-      const dispatcher = new ClaudeCodeDispatcher(new NodeProcessGateway())
+      const dispatcher = claudeAgent.createDispatcher(new NodeProcessGateway())
       const { events, outcome } = await runDispatcherToCompletion(dispatcher, {
         binaryPath: FIXTURE,
         prompt: 'continue please',
@@ -384,7 +384,7 @@ describe('ClaudeCodeDispatcher', () => {
 
     test('stop() after exit is a no-op', async () => {
       const graceTimer = createRecordingGraceTimer()
-      const dispatcher = new ClaudeCodeDispatcher(new NodeProcessGateway(), graceTimer)
+      const dispatcher = claudeAgent.createDispatcher(new NodeProcessGateway(), graceTimer)
       const run = startDispatcherRun(dispatcher, { binaryPath: FIXTURE, prompt: 'say hi' })
 
       const outcome = await run.waitForExit()
@@ -395,7 +395,7 @@ describe('ClaudeCodeDispatcher', () => {
     }, 20_000)
 
     test('reports a spawn failure as a structured launch error without emitting output', async () => {
-      const dispatcher = new ClaudeCodeDispatcher(new NodeProcessGateway())
+      const dispatcher = claudeAgent.createDispatcher(new NodeProcessGateway())
       const { events, outcome } = await runDispatcherToCompletion(dispatcher, {
         binaryPath: '/nonexistent/fake-claude-binary',
         prompt: 'say hi',

@@ -1,4 +1,4 @@
-import { App, Modal, Notice, TFile, WorkspaceLeaf } from 'obsidian'
+import { App, Modal, Notice, TFile, WorkspaceLeaf, setIcon } from 'obsidian'
 ;
 
 import { t, type ScopedKey, type Variables } from '@/i18n';
@@ -305,15 +305,19 @@ export class RoutineManagerModal extends Modal {
     const actionsCell = rowEl.createDiv( {
       cls: 'routine-table__cell routine-table__cell--actions',
     });
+    const editLabel = this.tv('tooltips.editRoutine', 'Edit');
     const editBtn = actionsCell.createEl('button', {
-      text: this.tv('tooltips.editRoutine', 'Edit'),
-      cls: 'routine-table__action-button',
+      cls: 'clickable-icon routine-table__action-button',
+      attr: { title: editLabel, 'aria-label': editLabel },
     });
+    setIcon(editBtn, 'pencil');
+    // Taking a task off the routines keeps its note, so it is "remove" (×), not delete.
+    const removeLabel = this.tv('tooltips.removeRoutine', 'Remove from routine');
     const deleteBtn = actionsCell.createEl('button', {
-      text: '🗑️',
-      cls: 'routine-table__action-button routine-table__action-button--danger',
-      attr: { title: this.tv('tooltips.removeRoutine', 'Remove from routine') },
+      cls: 'clickable-icon routine-table__action-button routine-table__action-button--danger',
+      attr: { title: removeLabel, 'aria-label': removeLabel },
     });
+    setIcon(deleteBtn, 'x');
 
     editBtn.addEventListener('click', () => {
       const { file: currentFile } = this.filtered[index];
