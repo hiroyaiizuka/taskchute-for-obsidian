@@ -179,6 +179,18 @@ export const en = {
       defaultMinutesName: "Default reminder time (minutes)",
       defaultMinutesDesc: "Default value when setting a new reminder.",
     },
+    desiredEnd: {
+      heading: "Day end",
+      desc: "When you want to be done (HH:MM). Today's forecast shows how far past it the estimates run. Leave empty for none.",
+      invalid: "Use HH:MM, like 18:00",
+      sun: "Sunday",
+      mon: "Monday",
+      tue: "Tuesday",
+      wed: "Wednesday",
+      thu: "Thursday",
+      fri: "Friday",
+      sat: "Saturday",
+    },
     goals: {
       heading: "Goals",
       enable: "Enable goal feature",
@@ -254,6 +266,17 @@ export const en = {
     reviewTemplateReadFailed: "Failed to read review template: {message}",
   },
   taskChuteView: {
+    estimate: {
+      add: "Estimate",
+      tooltip: "Estimate (minutes). Type 45, 1h30 or 1:30; leave empty to clear.",
+      placeholder: "45 / 1h30",
+      endAt: "Ends at",
+      desiredEnd: "Wanted {time}",
+      remaining: "{time} left",
+      unestimated: "{count} without estimate",
+      overflow: "{time} over",
+      saveFailed: "Could not save the estimate",
+    },
     header: {
       openNavigation: "Open navigation",
       openCalendar: "Open calendar",

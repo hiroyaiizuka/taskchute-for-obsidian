@@ -3,6 +3,7 @@ import type { TaskInstance } from '@/types'
 import { ReminderIconRenderer } from '@/features/reminder/ui/ReminderIconRenderer'
 import { RecipeIconRenderer, type RecipeProgressSummary } from '@/features/recipe/ui/RecipeIconRenderer'
 import type { ScopedTranslator } from '@/i18n'
+import { formatEstimate, readEstimateMinutes } from '@/features/estimate/estimateMinutes'
 
 export interface TaskRowControllerHost {
   tv: ScopedTranslator<'taskChuteView'>
@@ -16,6 +17,8 @@ export interface TaskRowControllerHost {
   showRecipeRunPopover?: (inst: TaskInstance, anchor: HTMLElement) => void
   isRecipeFeatureEnabled?: () => boolean
   calculateCrossDayDuration: (start: Date, stop: Date) => number
+  /** LEV-500: opens the estimate box for the row; absent hosts draw no estimate. */
+  editEstimate?: (inst: TaskInstance, anchor: HTMLElement) => void
   app: {
     workspace: {
       openLinkText: (path: string, sourcePath: string, newLeaf?: boolean) => Promise<void> | void
@@ -286,6 +289,37 @@ export default class TaskRowController {
       })
       this.updateTimerDisplay(timerEl, inst)
     }
+  }
+
+  /**
+   * LEV-500: the estimate beside the duration. Pressing it opens the box to
+   * type one. A done row shows it next to the measured time, so the estimate
+   * and the actual are read side by side; a row that ran over is marked.
+   *
+   * @param parent the row's `.task-item__main` column.
+   */
+  renderEstimate(parent: HTMLElement, inst: TaskInstance): void {
+    const edit = this.host.editEstimate
+    if (!edit) return
+    const minutes = readEstimateMinutes(inst)
+    const el = parent.createSpan({
+      cls: 'tc-estimate' + (minutes === null ? ' is-empty' : ''),
+      text: minutes === null ? this.host.tv('estimate.add', 'Estimate') : formatEstimate(minutes),
+      attr: {
+        role: 'button',
+        tabindex: '0',
+        title: this.host.tv('estimate.tooltip', 'Estimate (minutes)'),
+        'data-testid': 'tc-estimate',
+      },
+    })
+    if (minutes !== null && inst.state === 'done' && inst.startTime && inst.stopTime) {
+      const actual = this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime) / 60000
+      el.toggleClass('is-over', actual > minutes + 0.5)
+    }
+    this.registerTapEvent(el, (e) => {
+      e.stopPropagation()
+      edit(inst, el)
+    })
   }
 
   updateTimerDisplay(timerEl: HTMLElement, inst: TaskInstance): void {

@@ -176,6 +176,18 @@ export const ja = {
       defaultMinutesName: "デフォルトのリマインダー時間（分）",
       defaultMinutesDesc: "新規リマインダー設定時のデフォルト値です。",
     },
+    desiredEnd: {
+      heading: "終わりたい時刻",
+      desc: "その日を何時に終えたいか（HH:MM）。今日の終了予定がこれを超えると、あふれた分を出します。空なら出しません",
+      invalid: "18:00 のように HH:MM で入れてください",
+      sun: "日曜日",
+      mon: "月曜日",
+      tue: "火曜日",
+      wed: "水曜日",
+      thu: "木曜日",
+      fri: "金曜日",
+      sat: "土曜日",
+    },
     goals: {
       heading: "ゴール",
       enable: "ゴール機能を有効化",
@@ -251,6 +263,17 @@ export const ja = {
     reviewTemplateReadFailed: "レビュー用テンプレートの読み込みに失敗しました: {message}",
   },
   taskChuteView: {
+    estimate: {
+      add: "見積もり",
+      tooltip: "見積もり（分）。45・1h30・1:30 のように入れる。空にすると消える",
+      placeholder: "45 / 1h30",
+      endAt: "終了予定",
+      desiredEnd: "終わりたい時刻 {time}",
+      remaining: "残り {time}",
+      unestimated: "見積もりなし {count}件",
+      overflow: "{time} あふれています",
+      saveFailed: "見積もりを保存できませんでした",
+    },
     header: {
       openNavigation: "ナビゲーションを開く",
       openCalendar: "カレンダーを開く",
