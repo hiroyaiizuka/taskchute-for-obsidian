@@ -1022,7 +1022,7 @@ describe('openProjectInstructionsEditor', () => {
       const real = move.getMockImplementation()!
       const change = () => {
         const replacement = stage === 'wrong link' ? 'Other' : next
-        bodies.set(subject, link(replacement) + (['body', 'markdown external'].includes(stage) ? 'External edit' : ''))
+        bodies.set(subject, bodies.get(subject)!.replace(original, link(replacement)) + (['body', 'markdown external'].includes(stage) ? 'External edit' : ''))
         subject.stat.mtime++
         if (stage === 'replacement') v.files.set(subject.path, makeFile(subject.path))
       }
