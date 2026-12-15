@@ -39,6 +39,7 @@ const runningTaskMutationTails = new WeakMap<
 async function serializeRunningTaskMutation<T>(
   adapter: object,
   dataPath: string,
+  handoff: V2TimerHandoff | undefined,
   operation: () => Promise<T>,
 ): Promise<T> {
   let byPath = runningTaskMutationTails.get(adapter)
@@ -46,17 +47,25 @@ async function serializeRunningTaskMutation<T>(
     byPath = new Map()
     runningTaskMutationTails.set(adapter, byPath)
   }
-  const previous = byPath.get(dataPath) ?? Promise.resolve()
+  // An unlicensed reload can leave the repair in another module. While
+  // the same board is in handoff, join both queues and publish to both.
+  const local = byPath.get(dataPath)
+  const shared = handoff?.mutationTail
+  const previous = shared && local && shared !== local
+    ? Promise.all([local, shared])
+    : shared ?? local ?? Promise.resolve()
   const run = previous.then(operation, operation)
   const tail = run.then(
     () => undefined,
     () => undefined,
   )
   byPath.set(dataPath, tail)
+  if (handoff) handoff.mutationTail = tail
   try {
     return await run
   } finally {
     if (byPath.get(dataPath) === tail) byPath.delete(dataPath)
+    if (handoff?.mutationTail === tail) handoff.mutationTail = undefined
   }
 }
 
@@ -87,12 +96,15 @@ export function parseV2TimerBoard(raw: string): RunningTaskRecord[] {
 
 /** Capture and repair share the queue with successor starts and stops. */
 export async function reconcileV2TimerRollback(
-  { adapter, path }: V2TimerFile,
+  file: V2TimerFile,
+  handoff: V2TimerHandoff,
   merge: (rows: RunningTaskRecord[]) => RunningTaskRecord[],
 ): Promise<void> {
-  await serializeRunningTaskMutation(adapter, path, async () => {
-    if (!await adapter.exists(path)) return
+  const { adapter, path } = file
+  await serializeRunningTaskMutation(adapter, path, handoff, async () => {
+    if (!await adapter.exists(path) || !handoff.accepts(file)) return
     const rows = parseV2TimerBoard(await adapter.read(path))
+    if (!handoff.accepts(file)) return
     const merged = merge(rows)
     if (merged !== rows) await adapter.write(path, JSON.stringify(merged, null, 2))
   })
@@ -176,7 +188,7 @@ export class RunningTasksService {
 
     const adapter = this.plugin.app.vault.adapter;
     timers?.queued(this, records)
-    await serializeRunningTaskMutation(adapter, dataPath, async () => {
+    await serializeRunningTaskMutation(adapter, dataPath, timers, async () => {
       // Read existing records
       let existing: RunningTaskRecord[] = [];
       try {
@@ -241,7 +253,7 @@ export class RunningTasksService {
     const dataPath = `${logDataPath}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
 
-    return await serializeRunningTaskMutation(adapter, dataPath, async () => {
+    return await serializeRunningTaskMutation(adapter, dataPath, timers, async () => {
       if (!(await adapter.exists(dataPath))) return undefined
       const raw = await adapter.read(dataPath)
       if (!raw) return undefined
@@ -296,7 +308,7 @@ export class RunningTasksService {
     const dataPath = `${logDataPath}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
 
-    return await serializeRunningTaskMutation(adapter, dataPath, async () => {
+    return await serializeRunningTaskMutation(adapter, dataPath, timers, async () => {
       if (!(await adapter.exists(dataPath))) return 0
       const raw = await adapter.read(dataPath)
       if (!raw) return 0
@@ -355,7 +367,7 @@ export class RunningTasksService {
     const logDataPath = this.plugin.pathManager.getLogDataPath();
     const dataPath = `${logDataPath}/running-task.json`;
     const adapter = this.plugin.app.vault.adapter;
-    return await serializeRunningTaskMutation(adapter, dataPath, async () => {
+    return await serializeRunningTaskMutation(adapter, dataPath, timers, async () => {
       if (!(await adapter.exists(dataPath))) return 0
       const raw = await adapter.read(dataPath)
       if (!raw) return 0
@@ -422,7 +434,7 @@ export class RunningTasksService {
       const logDataPath = this.plugin.pathManager.getLogDataPath();
       const dataPath = `${logDataPath}/running-task.json`;
       const adapter = this.plugin.app.vault.adapter;
-      await serializeRunningTaskMutation(adapter, dataPath, async () => {
+      await serializeRunningTaskMutation(adapter, dataPath, timers, async () => {
         if (!(await adapter.exists(dataPath))) {
           return;
         }
@@ -663,7 +675,7 @@ export class RunningTasksService {
       }
       const dataPath = `${logDataPath}/running-task.json`
 
-      await serializeRunningTaskMutation(adapter, dataPath, async () => {
+      await serializeRunningTaskMutation(adapter, dataPath, this.timerHandoff(), async () => {
         if (!(await adapter.exists(dataPath))) {
           return
         }

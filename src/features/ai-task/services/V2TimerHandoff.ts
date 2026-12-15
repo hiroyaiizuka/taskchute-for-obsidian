@@ -3,7 +3,8 @@ import {
   parseV2TimerBoard, reconcileV2TimerRollback,
   type RunningTaskRecord, type RunningTasksService, type V2TimerFile,
 } from '@/features/core/services/RunningTasksService'
-import { legacyTimerFile, observeV2TimerRead, releasedTimerGroup, timerPaths } from './V2TimerReadObserver'
+import { legacyTimerFile, matchesTimerFile, observeV2TimerRead, releasedTimerGroup } from './V2TimerReadObserver'
+import { formatDate } from '@/utils/date'
 import type { TaskInstance } from '@/types'
 import type { AiTaskManager, AiTaskManagerDeps, AiTaskStartReservation } from './AiTaskManager'
 
@@ -20,7 +21,7 @@ interface PendingStart {
   timers: Map<string, RestoredTimer>
   instanceId?: string
   owner?: RestoredTimer
-  snapshot?: Map<string, RunningTaskRecord>
+  snapshot?: { date: string; rows: Map<string, RunningTaskRecord> }
   unwatch?: () => void
   releasing?: boolean
 }
@@ -46,9 +47,8 @@ function byGeneration(rows: RunningTaskRecord[]): Map<string, RunningTaskRecord>
 
 /**
  * The old view rolls its timer back by writing a stale board before releasing
- * the reservation. Its read-modify-write can also lose the destination of a
- * concurrent move. Capture the committed board independently of locating
- * the rejected timer, which may already have been moved or stopped.
+ * the reservation. Protect the one day it replaces independently of
+ * locating the rejected timer, which may already have been moved or stopped.
  */
 export class V2TimerHandoff {
   private readonly pending = new Map<string, PendingStart>()
@@ -59,8 +59,11 @@ export class V2TimerHandoff {
   private readonly vault: Vault
   private readonly group: string | null | undefined
   private file?: V2TimerFile
+  private stopped = false
   private storageReady?: Promise<void>
   private finishSetup?: () => void
+  // One verified adapter/path per handoff, including later plugin bundles.
+  mutationTail?: Promise<void>
 
   constructor(reservations: Iterable<AiTaskStartReservation>, deps: AiTaskManagerDeps) {
     this.vault = deps.app.vault as Vault
@@ -75,7 +78,7 @@ export class V2TimerHandoff {
   // onload fences old starts before the configured log folder is known.
   // Only defer the refusal that triggers a v2 board write, never a launch.
   beginStorageSetup(graceMs: number): void {
-    if (this.file || this.storageReady) return
+    if (this.stopped || this.file || this.storageReady) return
     this.storageReady = new Promise<void>((resolve) => {
       const timeout = window.setTimeout(() => this.endStorageSetup(), graceMs)
       this.finishSetup = () => {
@@ -121,62 +124,76 @@ export class V2TimerHandoff {
     entry.instanceId = instanceId
     return this.capture(entry, instanceId).then(() => {
       const refusal = reject()
-      this.observeRollback(entry, instanceId)
+      this.observeRollback(entry)
       return refusal
     })
   }
 
   private async capture(entry: PendingStart, instanceId: string): Promise<void> {
-    if (!this.file && this.storageReady) await this.storageReady
-    if (!this.file || entry.releasing) return
+    // A unique board in the old writer's group is already usable. Waiting
+    // for new settings here could outlive the lease and miss a queued stop.
+    // A task-folder candidate alone allows observing v2's own read only.
+    const indexed = !this.file && this.storageReady
+      ? legacyTimerFile(this.vault, this.group, entry.reservation.taskPath)
+      : undefined
+    if (!this.file && !indexed && this.storageReady) await this.storageReady
+    const file = this.file ?? (this.group ? indexed : undefined)
+    if (this.stopped || entry.releasing || !file || !this.accepts(file)) return
     // v2 will replace the source board. Prefer the generation restored
     // before any move, even if the destination is now the only saved row.
     entry.owner = [...entry.timers.values()].find((timer) =>
       timer.instanceId === instanceId && timer.timerStartedAt <= this.handoffAt)
-    await reconcileV2TimerRollback(this.file, (rows) => {
-      if (entry.releasing) return rows
+    await reconcileV2TimerRollback(file, this, (rows) => {
+      if (this.stopped || entry.releasing) return rows
       const saved = this.current(rows)
-      const source = saved.find((row) => row.instanceId === instanceId && row.taskPath === entry.reservation.taskPath)
-      if (!entry.owner && source && Date.parse(source.startTime) <= this.handoffAt) {
-        entry.owner = this.identify(source.date, source.taskPath, instanceId, Date.parse(source.startTime))
-      }
-      // v2 gives us only an instance ID. Its old view can replace a day
-      // with no remaining rows, even when the timer is now on another day.
-      // Trust absence only after a successful read and only for the duration
-      // of this rollback. Another reservation may remain pending much longer.
-      entry.snapshot = byGeneration(saved)
+      this.rememberDay(entry, file, saved)
       return rows
     }).catch((error: unknown) => {
       console.warn('[AiTask] Failed to read timers before v2 rollback', error)
     })
   }
 
-  private observeRollback(entry: PendingStart, instanceId: string): void {
-    if (entry.releasing) return
+  private rememberDay(entry: PendingStart, file: V2TimerFile, rows: RunningTaskRecord[]): void {
+    if (!this.accepts(file) || !entry.instanceId) return
+    const matches = rows.filter((row) => row.instanceId === entry.instanceId)
+    const { taskPath } = entry.reservation
+    if (!matches.length) {
+      // Another v2 view can stop A before the pending B save. Trust absence
+      // only in a confirmed file, never solely from a task-folder candidate.
+      if ((!this.file && !this.group) || (!entry.owner && rows.some((row) => row.taskPath === taskPath))) return
+    } else {
+      const source = matches[0]
+      if (matches.length !== 1 || source.taskPath !== taskPath) return
+      const time = Date.parse(source.startTime)
+      if (time > this.handoffAt || (entry.owner && entry.owner.timerStartedAt !== time)) return
+      entry.owner ??= this.identify(source.date, taskPath, entry.instanceId, time)
+      if (!entry.owner) return
+    }
+    // v2 moves a previous-day start to today's board before dispatch.
+    // A move retains the start time. Without A, limit the repair to the
+    // day of handoff, even if settings finish loading after midnight.
+    const date = formatDate(new Date(entry.owner?.timerStartedAt ?? this.handoffAt))
+    this.file = file
+    entry.snapshot = { date, rows: byGeneration(rows.filter((row) => row.date === date)) }
+  }
+
+  private observeRollback(entry: PendingStart): void {
+    if (this.stopped || entry.releasing) return
     const { taskPath } = entry.reservation
     try {
       const file = this.file ?? legacyTimerFile(this.vault, this.group, taskPath)
-      if (!file || file.adapter !== this.vault.adapter) return
+      if (!file || !this.accepts(file)) return
       entry.unwatch = observeV2TimerRead(file, (raw) => {
-        if (this.file && this.file.path !== file.path) return
-        const rows = parseV2TimerBoard(raw)
-        const matches = rows.filter((row) => row.instanceId === instanceId)
-        if (matches.length !== 1 || matches[0].taskPath !== taskPath) return
-        const source = matches[0]
-        const time = Date.parse(source.startTime)
-        if (time > this.handoffAt || (entry.owner && entry.owner.timerStartedAt !== time)) return
-        entry.owner ??= this.identify(source.date, source.taskPath, instanceId, time)
-        if (!entry.owner) return
-        // This read precedes v2's exact-ID deletion. It includes successful
-        // v2 writes that the successor's queue could not wait for. The later
-        // full-day save reads a board without the owner and cannot replace it.
-        this.file = file
-        entry.snapshot = byGeneration(rows)
+        // v2 reads again just before saving the day. Include any stop or
+        // move committed after its first read, even when A is now absent.
+        if (this.stopped || entry.releasing || !this.accepts(file)) return
+        this.rememberDay(entry, file, parseV2TimerBoard(raw))
       })
     } catch { /* A missing or locked adapter cannot provide a verified read. */ }
   }
 
   stopObserving(): void {
+    this.stopped = true
     for (const entry of this.pending.values()) {
       entry.unwatch?.()
       entry.unwatch = undefined
@@ -184,9 +201,8 @@ export class V2TimerHandoff {
   }
 
   accepts(file: V2TimerFile): boolean {
-    if (file.adapter !== this.vault.adapter || this.group === null) return false
-    if (this.file) return this.file.path === file.path && this.file.adapter === file.adapter
-    return !this.group || timerPaths(this.group).includes(file.path)
+    if (this.file && (this.file.path !== file.path || this.file.adapter !== file.adapter)) return false
+    return matchesTimerFile(this.vault, this.group, file)
   }
 
   // Register storage when the plugin or successor view becomes available,
@@ -206,16 +222,18 @@ export class V2TimerHandoff {
   // after v2 wrote it but before our final repair, even inside a locked read.
   current(rows: RunningTaskRecord[]): RunningTaskRecord[] {
     const expected = new Map(this.changes)
-    let captured = false
-    for (const { snapshot } of this.pending.values()) {
+    const captured = new Set<string>()
+    const reserved = new Set<string>()
+    for (const { snapshot, instanceId } of this.pending.values()) {
+      if (instanceId) reserved.add(instanceId)
       if (!snapshot) continue
-      captured = true
+      captured.add(snapshot.date)
       // A confirmed save, move, rename or deletion supersedes the snapshot.
-      for (const [id, row] of snapshot) {
+      for (const [id, row] of snapshot.rows) {
         if (!expected.has(id)) expected.set(id, row)
       }
     }
-    if (!expected.size && !captured) return rows
+    if (!expected.size && !captured.size) return rows
     const additions = new Map<string, RunningTaskRecord>()
     for (const row of expected.values()) {
       if (row?.instanceId && !this.cancelled.has(timerIdentity(row.instanceId, Date.parse(row.startTime)))) {
@@ -227,11 +245,16 @@ export class V2TimerHandoff {
       const time = Date.parse(row.startTime)
       const change = expected.get(key(row.date, row.taskPath, row.instanceId, time))
       if (change === null || this.cancelled.has(timerIdentity(row.instanceId, time))) return false
-      // Only the old view's pre-update rows can have reappeared through
-      // its stale board save. Keep newer starts and confirmed changes.
-      if (!change && time <= this.handoffAt && captured) return false
+      // Only the stale day can resurrect a stopped timer. Cancellation of
+      // a reserved ID requires the exact generation above. For a restarted
+      // sibling, prefer the later start even if both predate the handoff.
+      const id = JSON.stringify([row.date, row.instanceId])
+      if (!change && time <= this.handoffAt && captured.has(row.date) && !reserved.has(row.instanceId)) {
+        const saved = additions.get(id)
+        if (!saved || time <= Date.parse(saved.startTime)) return false
+      }
       // Never overwrite a newer generation already present on disk.
-      additions.delete(JSON.stringify([row.date, row.instanceId]))
+      additions.delete(id)
       return true
     })
     return kept.length !== rows.length || additions.size ? [...kept, ...additions.values()] : rows
@@ -289,6 +312,8 @@ export class V2TimerHandoff {
     }
     // A legitimate sibling does not exempt the rest of the board from
     // repair. Keep tracking successful changes until this queued read runs.
-    if (this.file) await reconcileV2TimerRollback(this.file, (rows) => this.current(rows))
+    if (this.file && this.accepts(this.file)) {
+      await reconcileV2TimerRollback(this.file, this, (rows) => this.current(rows))
+    }
   }
 }

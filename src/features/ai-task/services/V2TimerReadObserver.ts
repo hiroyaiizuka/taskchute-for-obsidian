@@ -31,17 +31,26 @@ function taskGroup(taskPath: string): string | undefined {
   return root
 }
 
-export function timerPaths(root: string): string[] {
-  return Object.values(FOLDER_NAME_PAIRS.log).map((folder) => `${root}/${folder}/running-task.json`)
+// The released writer identifies the group, not the Log/Logs choice.
+// A successor's settings cannot disambiguate two existing boards.
+export function legacyTimerFile(vault: Vault, group: string | undefined | null, taskPath?: string): V2TimerFile | undefined {
+  const root = group === undefined && taskPath ? taskGroup(taskPath) : group
+  if (!root) return
+  try {
+    const files = Object.values(FOLDER_NAME_PAIRS.log)
+      .map((folder) => `${root}/${folder}/running-task.json`)
+      .filter((path) => vault.getAbstractFileByPath(path)?.path === path)
+    if (files.length === 1) return { adapter: vault.adapter, path: files[0] }
+  } catch { /* A missing index cannot establish which board belongs to v2. */ }
 }
 
-// Without registered storage, require a single indexed candidate. Only
-// the old view's subsequent read with the exact owner can confirm it.
-export function legacyTimerFile(vault: Vault, group: string | undefined | null, taskPath: string): V2TimerFile | undefined {
-  const root = group === undefined ? taskGroup(taskPath) : group
-  if (!root) return
-  const files = timerPaths(root).filter((path) => vault.getAbstractFileByPath(path)?.path === path)
-  if (files.length === 1) return { adapter: vault.adapter, path: files[0] }
+export function matchesTimerFile(vault: Vault, group: string | undefined | null, file: V2TimerFile): boolean {
+  if (file.adapter !== vault.adapter || group === null) return false
+  // Even without a log writer, the configured path must not silently
+  // select a different board when both spellings exist.
+  const folders = file.path.split('/').slice(0, -2)
+  const root = group ?? (folders[folders.length - 1] === PathService.GROUP ? folders.join('/') : undefined)
+  return !root || legacyTimerFile(vault, root)?.path === file.path
 }
 
 interface Watch {
