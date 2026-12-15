@@ -12,6 +12,8 @@ import {
   taskRow,
   todayKey,
   writeFakeClaude,
+  stateOn,
+  showBoard
 } from "../helpers/aiTask"
 
 // A task's own instance for the day gets the same id on every load
@@ -62,7 +64,7 @@ async function createDailyRoutine(page: Page, title: string): Promise<string> {
 
 async function reopenView(page: Page) {
   await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
 }
 
 async function settingsItem(page: Page, taskPath: string, label: string) {
@@ -198,23 +200,29 @@ test("a linked human task started again after reset and a reload still starts it
   const { page } = obsidian
   await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
   const pair = await createLinkedPair(page)
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
   const human = () => taskRow(page, pair.humanPath)
   const ai = () => taskRow(page, pair.aiPath)
+  const humanState = () => stateOn(page, "human", human())
+  const aiState = () => stateOn(page, "ai", ai())
 
+  await showBoard(page, "human")
   await human().locator(".play-stop-button").click()
-  await expect.poll(() => rowState(ai())).toBe("running")
+  await expect.poll(() => aiState()).toBe("running")
+  await showBoard(page, "human")
   await human().locator(".play-stop-button").click()
-  await expect.poll(() => rowState(human())).toBe("done")
-  await expect.poll(() => rowState(ai())).toBe("done")
+  await expect.poll(() => humanState()).toBe("done")
+  await expect.poll(() => aiState()).toBe("done")
 
+  await showBoard(page, "human")
   await settingsItem(page, pair.humanPath, "Reset to not started")
-  await expect.poll(() => rowState(human())).toBe("idle")
-  await expect.poll(() => rowState(ai())).toBe("idle")
+  await expect.poll(() => humanState()).toBe("idle")
+  await expect.poll(() => aiState()).toBe("idle")
   await reopenView(page)
 
+  await showBoard(page, "human")
   await human().locator(".play-stop-button").click()
-  await expect.poll(() => rowState(human())).toBe("running")
-  await expect.poll(() => rowState(ai())).toBe("running")
+  await expect.poll(() => humanState()).toBe("running")
+  await expect.poll(() => aiState()).toBe("running")
   await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: pair.aiPath, status: "running" }])
 })

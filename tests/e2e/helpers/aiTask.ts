@@ -264,3 +264,15 @@ export function aiRunLogStatuses(vaultDir: string): Record<string, string> {
   }
   return statuses
 }
+
+/** LEV-505: the day shows one board at a time; switch to the one a row lives on. */
+export async function showBoard(page: Page, board: "ai" | "human"): Promise<void> {
+  const segment = page.locator(`.taskchute-view-root .ai-board-view-switch__segment[data-view="${board}"]`)
+  if ((await segment.getAttribute("aria-pressed")) !== "true") await segment.click()
+}
+
+/** A row's state, read on the board it lives on. */
+export async function stateOn(page: Page, board: "ai" | "human", row: Locator): Promise<string> {
+  await showBoard(page, board)
+  return rowState(row)
+}

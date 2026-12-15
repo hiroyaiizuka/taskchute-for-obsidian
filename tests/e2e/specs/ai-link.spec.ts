@@ -1,4 +1,3 @@
-import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
 import {
   type FakeClaudeBehaviour,
@@ -9,9 +8,10 @@ import {
   enableAiTasks,
   openTaskChute,
   readRunningTaskPaths,
-  rowState,
   taskRow,
   writeFakeClaude,
+  showBoard,
+  stateOn
 } from "../helpers/aiTask"
 
 // #183: a human task and the AI routine linked to it through `obsidian_sync`
@@ -19,15 +19,6 @@ import {
 
 // LEV-505: the mixed board is gone, so the human task is on the human side and
 // the AI routine on the AI side; each is read (and clicked) on its own side.
-type Board = "human" | "ai"
-async function showBoard(page: Page, board: Board): Promise<void> {
-  const segment = page.locator(`.taskchute-view-root .ai-board-view-switch__segment[data-view="${board}"]`)
-  if ((await segment.getAttribute("aria-pressed")) !== "true") await segment.click()
-}
-async function stateOn(page: Page, board: Board, row: Locator) {
-  await showBoard(page, board)
-  return rowState(row)
-}
 
 test.describe("human task and linked AI routine", () => {
   async function setUp(

@@ -309,13 +309,13 @@ test("the add-task dialog has no goal or project row while goals are off", async
   await expect(modal.locator(".ai-task-link-row--project")).toHaveCount(0)
 })
 
-test("LEV-396: from the AI list, + opens a new task as an AI task; from the mixed list, as a human task", async ({ obsidian }, testInfo) => {
+test("LEV-396: from the AI list, + opens a new task as an AI task; from the people's list, as a human task", async ({ obsidian }, testInfo) => {
   const { page } = obsidian
   await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
   await openTaskChute(page)
   const view = page.locator(".taskchute-view-root")
   const modal = page.locator(".modal-container")
-  for (const [segment, expected] of [["ai", "ai"], ["mixed", "human"], ["human", "human"]] as const) {
+  for (const [segment, expected] of [["ai", "ai"], ["human", "human"]] as const) {
     await view.locator(`.ai-board-view-switch__segment[data-view="${segment}"]`).click()
     await view.locator(".add-task-button").click()
     await expect(modal.locator(`.task-type-option[data-task-type="${expected}"]`)).toHaveClass(/is-selected/)
