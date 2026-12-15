@@ -7,6 +7,8 @@ import { RoutineAliasService } from "../features/routine/services/RoutineAliasSe
 import DayStatePersistenceService from "../services/DayStatePersistenceService";
 
 import type { TaskChutePlugin } from "../types";
+import { pendingV2TimerHandoff } from "../features/ai-task/services/AiTaskRuntimeLease"
+import { RunningTasksService } from "../features/core/services/RunningTasksService"
 
 export interface InitializedServices {
   pathManager: PathService;
@@ -18,6 +20,8 @@ export async function initializeServices(plugin: TaskChutePlugin): Promise<Initi
   const pathManager = new PathService(plugin);
   // RoutineAliasService expects plugin.pathManager to exist when loading aliases
   plugin.pathManager = pathManager;
+  // An old board can roll back before the aliases or license are loaded.
+  pendingV2TimerHandoff(plugin.app)?.queued(new RunningTasksService(plugin))
   const dayStateService = new DayStatePersistenceService(plugin);
   const routineAliasService = new RoutineAliasService(plugin);
   await routineAliasService.loadAliases();

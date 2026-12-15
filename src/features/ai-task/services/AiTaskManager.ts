@@ -1268,7 +1268,7 @@ export class AiTaskManager {
 
   static captureV2Timers(manager: AiTaskManager): V2TimerHandoff | undefined {
     const reservations = manager.preparedStartReservations
-    return reservations.size ? new V2TimerHandoff(reservations.values()) : undefined
+    return reservations.size ? new V2TimerHandoff(reservations.values(), manager.deps) : undefined
   }
 
   /**

@@ -1,4 +1,4 @@
-import { TFile } from 'obsidian'
+import { TFile, type DataAdapter } from 'obsidian'
 import type { V2TimerHandoff } from '@/features/ai-task/services/V2TimerHandoff'
 import type {
   DeletedInstance,
@@ -60,6 +60,44 @@ async function serializeRunningTaskMutation<T>(
   }
 }
 
+export interface V2TimerFile {
+  adapter: DataAdapter
+  path: string
+}
+
+// Only a complete, identifiable board can establish absence in a rollback.
+// Do not silently discard malformed rows or overwrite an unrecognised file.
+export function parseV2TimerBoard(raw: string): RunningTaskRecord[] {
+  const rows: unknown = JSON.parse(raw)
+  const ids = new Set<string>()
+  if (!Array.isArray(rows) || !rows.every((row: unknown): row is RunningTaskRecord => {
+    if (!row || typeof row !== 'object') return false
+    const record = row as Partial<RunningTaskRecord>
+    if (typeof record.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(record.date) ||
+        typeof record.taskTitle !== 'string' || typeof record.taskPath !== 'string' || !record.taskPath ||
+        typeof record.instanceId !== 'string' || !record.instanceId ||
+        typeof record.startTime !== 'string' || !Number.isFinite(Date.parse(record.startTime))) return false
+    const id = JSON.stringify([record.date, record.instanceId])
+    if (ids.has(id)) return false
+    ids.add(id)
+    return true
+  })) throw new TypeError('Invalid running-task.json during v2 timer rollback')
+  return rows
+}
+
+/** Capture and repair share the queue with successor starts and stops. */
+export async function reconcileV2TimerRollback(
+  { adapter, path }: V2TimerFile,
+  merge: (rows: RunningTaskRecord[]) => RunningTaskRecord[],
+): Promise<void> {
+  await serializeRunningTaskMutation(adapter, path, async () => {
+    if (!await adapter.exists(path)) return
+    const rows = parseV2TimerBoard(await adapter.read(path))
+    const merged = merge(rows)
+    if (merged !== rows) await adapter.write(path, JSON.stringify(merged, null, 2))
+  })
+}
+
 export class RunningTasksService {
   private sectionConfig: SectionConfigService | null = null
   private pendingTimers?: V2TimerHandoff
@@ -75,7 +113,7 @@ export class RunningTasksService {
   // lookup. Its following delete still belongs to the same handoff.
   private timerHandoff(): V2TimerHandoff | undefined {
     if (!this.pendingTimers?.active) this.pendingTimers = this.v2Timers?.()
-    return this.pendingTimers
+    return this.pendingTimers?.accepts(this.v2TimerFile()) ? this.pendingTimers : undefined
   }
 
   setSectionConfig(config: SectionConfigService): void {
@@ -165,20 +203,8 @@ export class RunningTasksService {
     })
   }
 
-  /** Capture and repair use the same queue as starts and stops. Return
-   * the same rows for a read alone. Never replace unreadable data. */
-  async reconcileV2TimerRollback(merge: (rows: RunningTaskRecord[]) => RunningTaskRecord[]): Promise<void> {
-    const dataPath = `${this.plugin.pathManager.getLogDataPath()}/running-task.json`
-    const adapter = this.plugin.app.vault.adapter
-    await serializeRunningTaskMutation(adapter, dataPath, async () => {
-      if (!await adapter.exists(dataPath)) return
-      const rows: unknown = JSON.parse(await adapter.read(dataPath))
-      if (!Array.isArray(rows) || !rows.every((row) => this.isRunningTaskRecord(row))) {
-        throw new TypeError('Invalid running-task.json during v2 timer rollback')
-      }
-      const merged = merge(rows)
-      if (merged !== rows) await adapter.write(dataPath, JSON.stringify(merged, null, 2))
-    })
+  v2TimerFile(): V2TimerFile {
+    return { adapter: this.plugin.app.vault.adapter, path: `${this.plugin.pathManager.getLogDataPath()}/running-task.json` }
   }
 
   async deleteByInstanceOrPath(options: {

@@ -3958,7 +3958,7 @@ export class TaskChuteView
 
   private watchV2TimerRollbacks(date: string, instances: TaskInstance[]): void {
     const timers = this.getV2TimerHandoff()
-    if (!timers) return
+    if (!timers?.accepts(this.runningTasksService.v2TimerFile())) return
     for (const instance of instances) {
       if (instance.state !== 'running' || !readAiTaskConfig(instance.task.frontmatter)) continue
       timers.restored(date, instance, () => {

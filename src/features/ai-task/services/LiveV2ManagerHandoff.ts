@@ -63,8 +63,8 @@ function guardV2Manager(slot: HandoffSlot) {
   function fenceReservedStarts(entries: PropertyDescriptorMap, start: AiTaskManager['startPreparedRun']) {
     if (!timers) return
     const guarded: AiTaskManager['startPreparedRun'] = (prepared, options, reservation) => {
-      const snapshot = timers.beforeRollback(reservation, options?.instanceId)
-      return snapshot ? snapshot.then(rejectOldStart) : start(prepared, options, reservation)
+      return timers.rejectReservedStart(reservation, options?.instanceId, prepared.taskPath, rejectOldAsyncStart)
+        ?? start(prepared, options, reservation)
     }
     entries.startPreparedRun = { configurable: true, writable: true, value: guarded }
   }
@@ -77,6 +77,7 @@ function guardV2Manager(slot: HandoffSlot) {
     methods.dispose = {
       configurable: true, writable: true,
       value: () => {
+        timers.stopObserving()
         timers.endStorageSetup()
         dispose()
       },
