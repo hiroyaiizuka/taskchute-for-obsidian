@@ -14,10 +14,10 @@ import type {
 } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import type { AiTaskHost } from '@/features/ai-task/types'
 
-// 3.1.3 shipped manager API v2 with these three hosts. Keep its module graph
+// 3.0.9-beta.18 and 3.1.3 shipped manager API v2 with these three hosts. Keep its module graph
 // separate: rebinding dependencies does not replace the old frontmatter reader,
 // which defaults unknown hosts to Claude.
-export function loadV2Bundle(version: '3.1.3' | '3.2.0-beta.8' = '3.1.3') {
+export function loadV2Bundle(version: '3.0.9-beta.18' | '3.1.3' | '3.2.0-beta.8' = '3.1.3') {
   let bundle!: { AiTaskManager: typeof AiTaskManager; lease: typeof lease }
   jest.isolateModules(() => {
     const api = jest.requireActual<{ AI_TASK_MANAGER_API_VERSION: number }>(

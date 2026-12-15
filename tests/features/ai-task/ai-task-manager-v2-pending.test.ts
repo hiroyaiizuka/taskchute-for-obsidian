@@ -1,3 +1,5 @@
+import { TFile } from 'obsidian'
+import { AiTaskLogWriter } from '@/features/ai-task/services/AiTaskLogWriter'
 import {
   disposeAiTaskManagerTracked,
   retirePreviousReleaseAiTaskRuntime,
@@ -109,6 +111,56 @@ describe('v2 headless work spanning licensed acquisition', () => {
   })
 
   describe.each(['before', 'after'])('follow-up lookup resolves %s acquisition', (timing) => {
+    test.each(hosts)('a synchronous %s failure leaves no duplicate in history or the log after manual retry', async (host, version) => {
+      const runtime = await startV2(host, version)
+      const { previous, before, after, next, run } = runtime
+      const note = new TFile()
+      note.path = 'session.md'
+      let content = '## Transcript\n'
+      const logWriter = new AiTaskLogWriter({
+        app: {
+          vault: {
+            getAbstractFileByPath: () => note, read: async () => content,
+            modify: async (_file, text) => { content = text }, create: jest.fn(),
+          },
+          fileManager: { trashFile: jest.fn() },
+        },
+        pathManager: { getAiLogsPath: () => '', getAiLogsMonthPath: () => '', ensureFolderExists: jest.fn() },
+        getRetentionDays: () => 0,
+      })
+      before.deps.logWriter.writeRunLog.mockResolvedValue(note.path)
+      Object.assign(after.deps, { logWriter })
+      const counts = () => ({
+        history: run.events.filter((event) => event.kind === 'user-text').length,
+        log: content.match(/> user: Continue/g)?.length ?? 0,
+      })
+      try {
+        runtime.finish()
+        const follow = previous.followUp(run.id, 'Continue').catch(() => undefined)
+        await flush()
+        expect(run.logNotePath).toBe(note.path)
+        runtime.startup()
+        next.mockImplementationOnce(() => { throw new Error('Cannot start') })
+        if (timing === 'after') runtime.acquire()
+        runtime.resolve()
+        await follow
+        if (timing === 'before') runtime.acquire()
+        await flush()
+        expect(run.status).toBe('failed')
+        const failed = counts()
+        await previous.followUp(run.id, 'Continue')
+        expect(next).toHaveBeenCalledTimes(2)
+        const callbacks = next.mock.calls[1][1] as AiRunCallbacks
+        callbacks.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+        await flush()
+        expect({ failed, succeeded: counts() }).toEqual({
+          failed: { history: 0, log: 0 }, succeeded: { history: 1, log: 1 },
+        })
+      } finally {
+        runtime.cleanup()
+      }
+    })
+
     test.each(hosts)('preserves the submitted %s input across pane replacement', async (host, version) => {
       const runtime = await startV2(host, version)
       const { previous, before, after, start, next, run } = runtime
@@ -152,6 +204,31 @@ describe('v2 headless work spanning licensed acquisition', () => {
         runtime.cleanup()
       }
     })
+  })
+
+  test('a failed v2 lookup retry keeps the original accepted follow-up in history', async () => {
+    const runtime = await startV2('codex', '3.1.3')
+    const { previous, run, start, next } = runtime
+    try {
+      runtime.finish()
+      const follow = previous.followUp(run.id, 'Already accepted')
+      runtime.resolve()
+      await follow
+      const callbacks = start.mock.calls[1][1] as AiRunCallbacks
+      callbacks.onExit(missing)
+      runtime.startup()
+      await flush()
+      expect(next).not.toHaveBeenCalled()
+      next.mockImplementationOnce(() => { throw new Error('Retry failed') })
+      runtime.acquire()
+      await flush()
+      expect(next).toHaveBeenCalledTimes(1)
+      expect(run.status).toBe('failed')
+      expect(run.events.filter((event) => event.kind === 'user-text'))
+        .toEqual([{ kind: 'user-text', text: 'Already accepted' }])
+    } finally {
+      runtime.cleanup()
+    }
   })
 
   test.each(['before', 'after'])(
