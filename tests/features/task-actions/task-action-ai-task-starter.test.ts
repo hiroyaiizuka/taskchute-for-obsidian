@@ -130,6 +130,7 @@ describe('TaskActionAiTaskStarter', () => {
       loadCandidate: jest.fn(async () => candidate),
       moveCandidateToDay: jest.fn(async () => {
         order.push('move')
+        return undefined
       }),
       startAiTask: jest.fn(async (target: TaskInstance) => {
         order.push('start')

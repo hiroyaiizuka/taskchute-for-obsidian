@@ -61,7 +61,7 @@ function setup(sessionState?: AiRunSessionStateStore) {
   }
   const timer = jest.fn(async (task: TaskInstance) => { task.state = 'running'; return true })
   const rollback = jest.fn(async (task: TaskInstance) => { task.state = 'idle' })
-  const move = jest.fn(async () => undefined)
+  const move = jest.fn(async (): Promise<number | undefined> => undefined)
   const history = jest.fn(async () => false)
   const load = jest.fn(async (file: TFile) => file === b.task.file ? b : a)
   const drop = jest.fn()
@@ -300,3 +300,24 @@ test.each(['different host', 'same values', 'different values', 'live follow-up'
     }
   },
 )
+
+test.each([false, true])('a hidden pick moved to today launches only the note it dated (edited after the date: %s)', async edited => {
+  const h = setup()
+  h.rows.pop()
+  Object.assign(h.b.task.file!, { stat: { mtime: 1 } })
+  h.move.mockImplementation(async () => {
+    // Our own date write, then possibly a prompt edit before the launch resumes.
+    Object.assign(h.b.task.file!, { stat: { mtime: 2 } })
+    const written = 2
+    if (edited) Object.assign(h.b.task.file!, { stat: { mtime: 3 } })
+    return written
+  })
+  try {
+    await h.launch()
+    expect(h.move).toHaveBeenCalledWith(h.b, expect.any(Function))
+    expect(h.timer).toHaveBeenCalledTimes(edited ? 0 : 1)
+    expect(h.start).toHaveBeenCalledTimes(edited ? 0 : 1)
+  } finally {
+    h.manager.dispose()
+  }
+})

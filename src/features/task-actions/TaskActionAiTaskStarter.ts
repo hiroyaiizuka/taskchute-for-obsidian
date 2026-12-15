@@ -25,8 +25,11 @@ export interface TaskActionAiTaskStarterHost {
   /** Loads the note as a hidden candidate for the day on screen. */
   loadCandidate: (file: TFile) => Promise<TaskInstance | null>
   hasExecutionHistory: (taskPath: string) => Promise<boolean>
-  /** Gives a not-started, non-routine candidate this day as its date. */
-  moveCandidateToDay: (candidate: TaskInstance, current?: () => boolean) => Promise<void>
+  /**
+   * Gives a not-started, non-routine candidate this day as its date. Resolves
+   * with the note's mtime right after that write, so a later edit shows.
+   */
+  moveCandidateToDay: (candidate: TaskInstance, current?: () => boolean) => Promise<number | undefined>
   /** Forgets a candidate this class loaded, once it has been used. */
   dropCandidate: (candidate: TaskInstance) => void
   /**
@@ -106,13 +109,17 @@ export class TaskActionAiTaskStarter {
         candidate.task.frontmatter['isRoutine'] === true
       const moveToToday = !isRoutine && !(await this.host.hasExecutionHistory(candidate.task.path))
       if (selected && file.stat?.mtime !== version) return 'not-started'
+      let revision = version
       if (moveToToday) {
         if (selected) {
           const current = () => selected.current() && matches(candidate)
           if (!current()) return 'not-started'
-          await this.host.moveCandidateToDay(candidate, current)
+          revision = await this.host.moveCandidateToDay(candidate, current)
         } else await this.host.moveCandidateToDay(candidate)
       }
+      // Only our own date write may change the note between the pick and the
+      // launch. The launch takes the note's mtime as its baseline in this tick.
+      if (selected && file.stat?.mtime !== revision) return 'not-started'
       return outcomeOf(await launch(candidate))
     } finally {
       this.host.dropCandidate(candidate)

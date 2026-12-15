@@ -3846,13 +3846,13 @@ export class TaskChuteView
   }
 
   /** Gives a non-routine task from another day today's date (LEV-338). */
-  private async moveTaskActionCandidateToDay(candidate: TaskInstance, current?: () => boolean): Promise<void> {
+  private async moveTaskActionCandidateToDay(candidate: TaskInstance, current?: () => boolean): Promise<number | undefined> {
     const file = candidate.task.file
-    if (!(file instanceof TFile)) return
+    if (!(file instanceof TFile)) return undefined
     const dateKey = this.getCurrentDateString()
     const id = candidate.task.taskId ?? extractTaskIdFromFrontmatter(candidate.task.frontmatter)
-    await this.writeTaskDate(file, id, dateKey, current)
-    if (current && !current()) return
+    const written = await this.writeTaskDate(file, id, dateKey, current)
+    if (current && !current()) return written
     candidate.task.frontmatter = { ...candidate.task.frontmatter, target_date: dateKey }
     this.linkedAiTaskCandidates = this.linkedAiTaskCandidates.filter(
       (inst) => inst !== candidate,
@@ -3860,6 +3860,7 @@ export class TaskChuteView
     if (!this.tasks.includes(candidate.task)) this.tasks.push(candidate.task)
     this.taskInstances.push(candidate)
     this.renderTaskList()
+    return written
   }
 
   /** Resolves the running instance the start produced, or null when it did not start. */
