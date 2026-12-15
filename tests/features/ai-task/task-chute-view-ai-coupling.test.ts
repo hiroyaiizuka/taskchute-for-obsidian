@@ -1608,6 +1608,31 @@ describe('interrupted AI run timer reconciliation', () => {
       }
     })
 
+    test('keeps a newer generation written between the old board save and reservation release', async () => {
+      const runtime = setupViews(false, true)
+      const { first, records } = runtime
+      try {
+        first.currentDate = new Date(2026, 6, 16)
+        runtime.delayRead()
+        const pending = first.startInstance(first.taskInstances[0])
+        const { next } = await runtime.upgrade()
+        await next.startInstance(next.taskInstances[2])
+        const human = records().find((row) => row.taskPath === next.taskInstances[2].task.path)
+        const latest = { ...human, startTime: new Date(2026, 6, 17, 10, 1).toISOString() }
+        const save = first.runningTasksService.save.bind(first.runningTasksService)
+        jest.spyOn(first.runningTasksService, 'save').mockImplementationOnce(async (...args) => {
+          await save(...args)
+          await first.plugin.app.vault.adapter.write('LOGS/running-task.json', JSON.stringify([latest]))
+        })
+        runtime.resume()
+        await pending
+        await jest.advanceTimersByTimeAsync(11_000)
+        expect(records()).toEqual([latest])
+      } finally {
+        await runtime.cleanup()
+      }
+    })
+
     test('a live A with a late read stays attached and keeps its timer', async () => {
       const runtime = setupViews(false)
       const { first, a, previous, resume, records } = runtime
@@ -1665,6 +1690,32 @@ describe('interrupted AI run timer reconciliation', () => {
 
     describe.each(['v2 control', 'v3 upgrade'])('%s', (target) => {
       const control = target === 'v2 control'
+      test('keeps just the target date after another view moves a running timer', async () => {
+        const runtime = setupViews(control, true)
+        const { first, records } = runtime
+        let other: TaskChuteView | undefined
+        try {
+          first.currentDate = new Date(2026, 6, 16)
+          runtime.delayRead()
+          const pending = first.startInstance(first.taskInstances[0])
+          const { next, current } = await runtime.upgrade()
+          const human = next.taskInstances[2]
+          await next.startInstance(human)
+          other = runtime.makeBoard(current)
+          expect(await other.runningTasksService.moveRunningTaskToDateStrict({
+            instanceId: human.instanceId, targetDate: '2026-07-16',
+          })).toBe(1)
+          runtime.resume()
+          await pending
+          await jest.advanceTimersByTimeAsync(11_000)
+          expect(records().filter((row) => row.taskPath === human.task.path).map((row) => row.date))
+            .toEqual(['2026-07-16'])
+        } finally {
+          await other?.onClose()
+          await runtime.cleanup()
+        }
+      })
+
       test('keeps a pre-existing timer stopped when the old read still includes it', async () => {
         const runtime = setupViews(control, true)
         const { first, records } = runtime
