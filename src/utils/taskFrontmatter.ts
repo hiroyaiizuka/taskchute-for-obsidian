@@ -21,7 +21,13 @@ export async function readTaskFrontmatter(
 ): Promise<RoutineFrontmatter | undefined> {
   try {
     const content = await app.vault.read?.(file)
-    if (typeof content === 'string') return parseFrontmatterFromContent(content)
+    if (typeof content === 'string') {
+      // A note with no YAML left, or an empty block, was read fine and holds nothing:
+      // a legacy #task note whose project was removed must not look like a failed read.
+      const info = getFrontMatterInfo(content)
+      if (!info.exists || info.frontmatter.trim() === '') return {} as RoutineFrontmatter
+      return parseFrontmatterFromContent(content)
+    }
     return app.metadataCache.getFileCache(file)?.frontmatter as RoutineFrontmatter | undefined
   } catch {
     // A deleted or unreadable note must not redirect a comment to a stale project.
