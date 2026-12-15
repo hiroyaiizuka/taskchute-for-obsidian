@@ -1690,7 +1690,7 @@ describe('interrupted AI run timer reconciliation', () => {
 
     describe.each(['v2 control', 'v3 upgrade'])('%s', (target) => {
       const control = target === 'v2 control'
-      test('keeps just the target date after another view moves a running timer', async () => {
+      test.each(['stay', 'return'])('keeps just the target date after another view moves a running timer (%s)', async (move) => {
         const runtime = setupViews(control, true)
         const { first, records } = runtime
         let other: TaskChuteView | undefined
@@ -1705,11 +1705,16 @@ describe('interrupted AI run timer reconciliation', () => {
           expect(await other.runningTasksService.moveRunningTaskToDateStrict({
             instanceId: human.instanceId, targetDate: '2026-07-16',
           })).toBe(1)
+          if (move === 'return') {
+            expect(await other.runningTasksService.moveRunningTaskToDateStrict({
+              instanceId: human.instanceId, targetDate: '2026-07-17',
+            })).toBe(1)
+          }
           runtime.resume()
           await pending
           await jest.advanceTimersByTimeAsync(11_000)
           expect(records().filter((row) => row.taskPath === human.task.path).map((row) => row.date))
-            .toEqual(['2026-07-16'])
+            .toEqual([move === 'return' ? '2026-07-17' : '2026-07-16'])
         } finally {
           await other?.onClose()
           await runtime.cleanup()
