@@ -1,4 +1,4 @@
-import type { TerminalRunRequest } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
+import type { TerminalRunHandle, TerminalRunRequest } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import type { TaskInstance } from '@/types'
@@ -622,7 +622,7 @@ test.each([
   }
 })
 
-test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'disabled', 'outside', 'valid', 'custom'])(
+test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'dispatch', 'disabled', 'outside', 'valid', 'custom'])(
   'a selected task sends only its original enabled recipe (%s)', async stage => {
     jest.useFakeTimers()
     const { app, host, file, note, tasks, links, mount, changed } = projectFixture()
@@ -656,7 +656,7 @@ test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'di
       isFeatureEnabled: () => enabled, getRecipeFolderPath: () => service.getRecipeFolderPath(),
       loadRecipe: key => service.loadRecipe(key), sha256: async () => 'fake',
     })
-    const dispatch = jest.fn((_input: TerminalRunRequest) => ({
+    const dispatch = jest.fn<TerminalRunHandle, [TerminalRunRequest]>(() => ({
       pid: 1, sessionId: 'fake', write: jest.fn(), stop: jest.fn(), forceKill: jest.fn(),
     }))
     const manager = new AiTaskManager({
@@ -665,6 +665,13 @@ test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'di
       terminal: { isSupported: () => true, makeTempFilePath: () => '/fake/log', dispatcher: { start: dispatch }, readAndDeleteFile: async () => '' },
       logWriter: { writeRunLog: async () => '', pruneOldLogs: async () => undefined },
     })
+    if (stage === 'dispatch') {
+      const start = manager.startPreparedRun.bind(manager)
+      jest.spyOn(manager, 'startPreparedRun').mockImplementation((...args) => {
+        replace()
+        return start(...args)
+      })
+    }
     Object.assign(host, { aiTaskManager: manager })
     const rows = [{ instanceId: 'one', state: 'idle', slotKey: 'none',
       task: { file: task, name: 'Task', frontmatter: fm, path: task.path, taskId: fm.taskId } }] as unknown as TaskInstance[]
@@ -680,6 +687,7 @@ test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'di
     Object.assign(view, {
       app, plugin: host, aiTaskStarter: starter, taskInstances: rows, linkedAiTaskCandidates: [], aiStartGenerations: new WeakMap(),
       taskExecutionService: { startInstance: timer }, renderTaskList: jest.fn(), notifyAiRunArgs: jest.fn(), notifyAiRunError: jest.fn(),
+      saveRunningTasksState: jest.fn(), removeRunningTaskRecord: jest.fn(),
     })
     Object.assign(app.workspace, { getLeavesOfType: () => [{ view }] })
     try {
@@ -699,7 +707,8 @@ test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'di
       for (let i = 0; i < 80; i++) await tick()
       const runs = ['valid', 'disabled', 'custom'].includes(stage) ? 1 : 0
       expect(dispatch).toHaveBeenCalledTimes(runs)
-      expect(timer).toHaveBeenCalledTimes(runs)
+      expect(timer).toHaveBeenCalledTimes(stage === 'dispatch' ? 1 : runs)
+      if (!runs) expect(rows[0].state).toBe('idle')
       expect(manager.getRuns()).toHaveLength(runs)
       if (runs) {
         const [request] = dispatch.mock.calls[0]
@@ -709,7 +718,7 @@ test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'di
         expect(args.includes('Original recipe')).toBe(enabled)
       }
       if (!runs) expect(manager.hasTaskRunLifecycle(task.path)).toBe(false)
-      if (!enabled || stage === 'outside' || (!runs && stage !== 'lookup')) expect(read).not.toHaveBeenCalled()
+      if (!enabled || stage === 'outside' || (!runs && stage !== 'lookup' && stage !== 'dispatch')) expect(read).not.toHaveBeenCalled()
     } finally {
       manager.dispose()
       jest.useRealTimers()
