@@ -226,6 +226,8 @@ async function openEditor(w: World) {
     /** Names the row that was shown as `shown`. */
     rename: (shown: string, to: string) => { names.get(shown)!.value = to },
     renameProject: (to: string) => { modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!.value = to },
+    /** Types `text` above the instructions as the dialog shows them. */
+    typeAbove: (text: string) => { draft.value = text + draft.value },
     /** "Brainstorm with AI", on the one AI this vault offers. */
     brainstorm: async () => {
       modal.contentEl.querySelector<HTMLButtonElement>('.project-edit-ai')!.click()
@@ -376,7 +378,7 @@ describe('a link to a renamed task follows wherever it is written', () => {
       '[[Draft|Draft]] and [[Tasks/Draft\\|Draft]]\n', '[[Script|Draft]] and [[Script\\|Draft]]\n'],
     ['a name with spaces around it', '[ Draft ](Draft.md)\n', '[Script](Script.md)\n'],
     ['an empty alias', '[[Draft|]]\n', '[[Script]]\n'],
-    ['a name that an older Obsidian keeps', '[Draft](Draft.md) and [[Tasks/Draft|Draft]]\n', '[Draft](Script.md) and [[Script|Draft]]\n'],
+    ['a name left as it was', '[Draft](Draft.md) and [[Tasks/Draft|Draft]]\n', '[Draft](Script.md) and [[Script|Draft]]\n'],
     ['a relative path in another letter case and without `.md`', '[notes](../tasks/draft)\n', '[notes](Script.md)\n'],
     ['a title in single quotes, spaces inside the brackets, and brackets in the text',
       '[a [b] c]( Draft.md \'notes\' )\n', '[a [b] c]( Script.md \'notes\' )\n'],
@@ -801,6 +803,30 @@ describe('a renamed note that links to itself', () => {
     expect(editor.isOpen()).toBe(false)
     expect(w.properties(project)).toMatchObject({ title: 'New' })
     expect(w.text(project)).toContain('Top of [[New#Plan]]')
+    expect(w.dispatch).toHaveBeenCalledTimes(how === 'Save' ? 0 : 1)
+  })
+})
+
+describe('instructions edited in the dialog, not saved yet', () => {
+  test.each(['Brainstorm', 'Save'])('follow a link named after the renamed task, under text typed above it (%s)', async how => {
+    const project = { status: 'in-progress', ai_instructions: '[[TaskChute/AI/Projects/Custom/AGENTS]]' }
+    const w = world(projectNotes({ [PROJECT]: note(yaml(project), 'Plan\n'), [ROOM]: '[Draft](Draft.md)\n' }))
+    const editor = await openEditor(w)
+    const room = w.file(ROOM)
+    editor.rename('Draft', 'Script')
+    w.locate.mockImplementationOnce(async () => {
+      w.follow(room, 'Draft', 'Script')
+      return '/fake/agy'
+    })
+    await editor.brainstorm()
+    expect(w.dispatch).not.toHaveBeenCalled()
+    expect(editor.isOpen()).toBe(true)
+    editor.typeAbove('Typed first. ')
+    if (how === 'Save') await editor.save()
+    else await editor.brainstorm()
+    expect(editor.isOpen()).toBe(false)
+    expect(w.text(room)).toContain('Typed first. [Script](Script.md)')
+    expect(w.text(room)).not.toContain('Draft')
     expect(w.dispatch).toHaveBeenCalledTimes(how === 'Save' ? 0 : 1)
   })
 })
