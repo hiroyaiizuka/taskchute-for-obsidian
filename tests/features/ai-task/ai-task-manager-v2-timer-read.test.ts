@@ -1,0 +1,222 @@
+import { TFile } from 'obsidian'
+import { retirePreviousReleaseAiTaskRuntime } from '@/features/ai-task/registerProcessCleanup'
+import { pendingV2TimerHandoff } from '@/features/ai-task/services/AiTaskRuntimeLease'
+import { RunningTasksService } from '@/features/core/services/RunningTasksService'
+import type { TaskChutePluginLike } from '@/types'
+import { loadV2Bundle, makeRuntime } from './managerHandoffHarness'
+
+const group = 'Example/TaskChute'
+const folder = group + '/Log'
+const path = folder + '/running-task.json'
+
+async function setup(options: { inherited?: boolean; configured?: boolean; parallel?: boolean } = {}) {
+  const bundle = loadV2Bundle()
+  const { app, deps, note, start } = makeRuntime('codex')
+  const manager = new bundle.AiTaskManager(deps)
+  async function reserve(name: string) {
+    const file = note(`${group}/Task/${name}`, 'codex')
+    const prepared = await manager.prepareRun(file, { mode: 'terminal' })
+    const token = manager.reserveTaskStart(file.path)
+    const row = {
+      taskTitle: name, taskPath: file.path, instanceId: name + '-1',
+      date: '2026-07-17', startTime: new Date().toISOString(),
+    }
+    return {
+      row,
+      reject: () => expect(manager.startPreparedRun(prepared, { instanceId: row.instanceId }, token))
+        .rejects.toMatchObject({ name: 'AiTaskManagerDisposedError' }),
+      rejectCopy: () => expect(manager.startPreparedRun(prepared, { instanceId: row.instanceId }, { ...token }))
+        .rejects.toMatchObject({ name: 'AiTaskManagerDisposedError' }),
+      release: () => manager.releaseTaskStartReservation(token),
+    }
+  }
+  const a = await reserve('A')
+  const b = options.parallel ? await reserve('B') : undefined
+  const keep = { ...a.row, taskPath: 'Other.md', instanceId: 'other' }
+  let raw = JSON.stringify([a.row, ...(b ? [b.row] : [])])
+  const original = jest.fn<Promise<string>, [string, ...unknown[]]>(async () => raw)
+  const proto = { read: original }
+  const adapter = Object.assign(Object.create(proto) as typeof proto, {
+    exists: jest.fn(async (file: string) => file === path),
+    write: jest.fn(async (_file: string, data: string) => { raw = data }),
+  })
+  if (!options.inherited) {
+    Object.defineProperty(adapter, 'read', { value: original, configurable: true, writable: true })
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(adapter, 'read')
+  const knownFiles = new Set([path])
+  Object.assign(app.vault, {
+    adapter,
+    getAbstractFileByPath: (file: string) => knownFiles.has(file) ? Object.assign(new TFile(), { path: file }) : null,
+  })
+  bundle.lease.retainAiTaskManager(app, manager)
+  bundle.lease.scheduleAiTaskManagerHotReloadHandoff(manager)
+  retirePreviousReleaseAiTaskRuntime(app)
+  if (options.configured) {
+    const plugin = { app, pathManager: { getLogDataPath: () => folder } } as unknown as TaskChutePluginLike
+    pendingV2TimerHandoff(app)?.queued(new RunningTasksService(plugin))
+  }
+  expect(adapter.read).toBe(original)
+  return {
+    a, b, app, start, original, proto, adapter, keep, descriptor, knownFiles,
+    store: (rows: unknown[]) => { raw = JSON.stringify(rows) },
+    data: () => JSON.parse(raw) as unknown[],
+    cleanup() {
+      a.release()
+      b?.release()
+      bundle.lease.forgetRetainedAiTaskManager(manager)
+    },
+  }
+}
+
+describe('a released v2 view reading its rollback file', () => {
+  beforeEach(() => {
+    jest.useFakeTimers()
+    jest.setSystemTime(new Date(2026, 6, 17, 10))
+  })
+  afterEach(() => { jest.useRealTimers() })
+
+  test('a copied token or release before refusal cannot install an observer', async () => {
+    const fixture = await setup({ configured: true })
+    const { a, adapter, original } = fixture
+    try {
+      await a.rejectCopy()
+      expect(adapter.read).toBe(original)
+      const pending = a.reject()
+      a.release()
+      await pending
+      expect(adapter.read).toBe(original)
+    } finally { fixture.cleanup() }
+  })
+
+  test('a different generation of the same instance cannot supply the board', async () => {
+    const fixture = await setup({ configured: true })
+    const { a, adapter, keep } = fixture
+    try {
+      await a.reject()
+      fixture.store([{ ...a.row, startTime: new Date(Date.now() - 1).toISOString() }, keep])
+      await adapter.read(path)
+      fixture.store([])
+      a.release()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(adapter.write).not.toHaveBeenCalled()
+    } finally { fixture.cleanup() }
+  })
+
+  test.each([true, false])('preserves the read contract and restores the descriptor (inherited=%s)', async (inherited) => {
+    const fixture = await setup({ inherited })
+    const { a, adapter, original, proto, descriptor, keep, start } = fixture
+    try {
+      const write = adapter.write
+      await a.reject()
+      expect(adapter.read).not.toBe(original)
+      expect(proto.read).toBe(original)
+      expect(adapter.write).toBe(write)
+      const unrelated = Promise.resolve('unrelated')
+      const then = jest.spyOn(unrelated, 'then')
+      original.mockReturnValueOnce(unrelated)
+      const receiver = {}
+      expect(adapter.read.call(receiver, 'Notes/text.md', 1, receiver)).toBe(unrelated)
+      expect(original.mock.contexts[0]).toBe(receiver)
+      expect(original).toHaveBeenCalledWith('Notes/text.md', 1, receiver)
+      expect(then).not.toHaveBeenCalled()
+      const failure = new Error('read failed')
+      original.mockImplementationOnce(() => { throw failure })
+      expect(() => adapter.read(path)).toThrow(failure)
+      const failed = Promise.reject<string>(failure)
+      original.mockReturnValueOnce(failed)
+      expect(adapter.read(path)).toBe(failed)
+      await expect(failed).rejects.toBe(failure)
+      const committed = Promise.resolve(JSON.stringify([a.row, keep]))
+      original.mockReturnValueOnce(committed)
+      expect(adapter.read(path)).toBe(committed)
+      await committed
+      fixture.store([])
+      a.release()
+      expect(Object.getOwnPropertyDescriptor(adapter, 'read')).toEqual(descriptor)
+      expect(adapter.read).toBe(original)
+      await jest.advanceTimersByTimeAsync(0)
+      expect(fixture.data()).toEqual([keep])
+      expect(start).not.toHaveBeenCalled()
+    } finally { fixture.cleanup() }
+  })
+
+  test('keeps one observer until the last overlapping rollback ends', async () => {
+    const fixture = await setup({ parallel: true, configured: true })
+    const { a, b, original, adapter, keep } = fixture
+    try {
+      if (!b) throw new Error('Expected second reservation')
+      await a.reject()
+      const read = adapter.read
+      expect(read).not.toBe(original)
+      await b.reject()
+      expect(adapter.read).toBe(read)
+      a.release()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(adapter.read).toBe(read)
+      fixture.store([b.row, keep])
+      await adapter.read(path)
+      fixture.store([])
+      b.release()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(adapter.read).toBe(original)
+      expect(fixture.data()).toEqual([keep])
+    } finally { fixture.cleanup() }
+  })
+
+  test.each(['late read', 'replaced', 'expired'])('detaches without affecting another reader (%s)', async (event) => {
+    const fixture = await setup()
+    const { a, adapter, original, keep } = fixture
+    try {
+      await a.reject()
+      const read = adapter.read
+      expect(read).not.toBe(original)
+      let finish!: (value: string) => void
+      const pending = new Promise<string>((resolve) => { finish = resolve })
+      original.mockReturnValueOnce(pending)
+      expect(adapter.read(path)).toBe(pending)
+      const replacement = jest.fn((file: string) => read.call(adapter, file))
+      if (event === 'replaced') adapter.read = replacement
+      if (event === 'expired') {
+        await jest.advanceTimersByTimeAsync(10_000)
+        expect(adapter.read).toBe(original)
+      }
+      a.release()
+      expect(adapter.read).toBe(event === 'replaced' ? replacement : original)
+      const later = Promise.resolve(JSON.stringify([a.row, keep]))
+      const then = jest.spyOn(later, 'then')
+      original.mockReturnValueOnce(later)
+      expect(read.call(adapter, path)).toBe(later)
+      expect(then).not.toHaveBeenCalled()
+      finish(JSON.stringify([a.row, keep]))
+      await jest.advanceTimersByTimeAsync(0)
+      expect(adapter.write).not.toHaveBeenCalled()
+    } finally { fixture.cleanup() }
+  })
+
+  test.each(['wrong path', 'wrong task', 'wrong ID', 'newer', 'invalid', 'ambiguous', 'unreadable'])(
+    'never adopts an unverified rollback file (%s)', async (kind) => {
+      const fixture = await setup()
+      const { a, adapter, original, knownFiles, keep } = fixture
+      try {
+        if (kind === 'ambiguous') knownFiles.add(group + '/Logs/running-task.json')
+        await a.reject()
+        const row = { ...a.row }
+        if (kind === 'wrong task') row.taskPath = 'Another.md'
+        if (kind === 'wrong ID') row.instanceId = 'sibling'
+        if (kind === 'newer') row.startTime = new Date(Date.now() + 1).toISOString()
+        const value = Promise.resolve(kind === 'invalid' ? '{' : JSON.stringify([row, keep]))
+        const then = jest.spyOn(value, 'then')
+        original.mockReturnValueOnce(value)
+        const result = adapter.read(kind === 'wrong path' ? 'Elsewhere/TaskChute/Log/running-task.json' : path)
+        if (kind === 'wrong path' || kind === 'ambiguous') expect(then).not.toHaveBeenCalled()
+        await result
+        fixture.store(kind === 'unreadable' ? [{}] : [])
+        a.release()
+        await jest.advanceTimersByTimeAsync(0)
+        expect(adapter.read).toBe(original)
+        expect(adapter.write).not.toHaveBeenCalled()
+      } finally { fixture.cleanup() }
+    },
+  )
+})
