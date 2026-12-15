@@ -136,9 +136,11 @@ async function pickFromAi(page: Page, label: string): Promise<void> {
   const row = page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
   await row.hover()
   await row.locator(".goal-tree__ai").click()
-  const items = page.locator(".menu .menu-item")
-  await expect(items).toHaveText(["Advance with AI", "Brainstorm with AI"])
-  await items.filter({ hasText: label }).click()
+  const panel = page.locator(".ai-launch-picker")
+  await expect(panel).toHaveCount(1)
+  await expect(panel.locator('[data-mode="advance"]')).toHaveAttribute("aria-pressed", "true")
+  if (label === "Brainstorm with AI") await panel.locator('[data-mode="brainstorm"]').click()
+  await panel.locator('[data-ai-start="claude"]').click()
 }
 
 /** No task note, and the goal tree stays the active view with the terminal under it. */
@@ -190,6 +192,8 @@ test("the goal screen's Brainstorm with AI opens the session in a terminal under
   const screen = page.locator(".workspace-leaf.mod-active .goals-view")
   await expect(screen.locator(".goals-view__name")).toHaveValue(GOAL)
   await screen.locator(".goals-view__brainstorm").click()
+  await expect(page.locator(".ai-launch-picker [data-mode]")).toHaveCount(0)
+  await page.locator('[data-ai-start="claude"]').click()
 
   await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
   // The goal screen stays in front, with the terminal under it; the tree is not opened for it.
@@ -202,7 +206,7 @@ test("the goal screen's Brainstorm with AI opens the session in a terminal under
   expect(prompt).toContain(`Note: ${path.join(vaultDir, GOAL_PATH)}`)
 })
 
-test("every goal's AI ▾ has \"Advance with AI\" above \"Brainstorm with AI\", not right-click: advancing starts a session with the goal path", async ({ obsidian }, testInfo) => {
+test("the goal picker defaults to Advance: advancing starts a session with the goal path", async ({ obsidian }, testInfo) => {
   const { page, vaultDir } = obsidian
   const { cli, argvFile } = fakeClaude(testInfo)
   await enableAiTasks(page, cli, "terminal")
@@ -255,7 +259,8 @@ test("without Pro, AI ▾ is still there and its items open the Pro dialog", asy
   await turnGoalsOn(page)
   await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n" })
   await openGoalTree(page)
-  await pickFromAi(page, "Brainstorm with AI")
+  await page.locator(".goal-tree__ai").click()
+  await page.locator(".menu .menu-item", { hasText: "Brainstorm with AI" }).click()
   const dialog = page.locator(".modal.taskchute-pro-upgrade-modal")
   await expect(dialog).toBeVisible()
   await expect(dialog).toContainText("Advancing or brainstorming a goal with AI needs TaskChute Plus Pro.")

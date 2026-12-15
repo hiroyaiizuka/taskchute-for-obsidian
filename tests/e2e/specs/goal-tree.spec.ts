@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, openTaskChute, todayKey } from "../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, todayKey, writeNodeCli } from "../helpers/aiTask"
 import { closeMenu } from "../helpers/menu"
 import { parentGoalInput, parentGoalNames, pickParentGoal } from "../helpers/goalField"
 
@@ -553,3 +553,84 @@ test("the goal tree's heading has the project board's size and margins", async (
   expect(goal.header.marginBottom).toBe((await look(".project-board-view__header")).marginBottom)
   expect(goal.page.paddingLeft).toBe((await look(".project-board-view")).paddingLeft)
 })
+
+for (const entry of ["goal", "project", "task", "human", "board", "editor"]) {
+  test(`AI picker sends the ${entry} request to the selected agent once`, async ({ obsidian }, testInfo) => {
+    const { page, vaultDir } = obsidian
+    const log = testInfo.outputPath("starts.jsonl")
+    const fake = (name: string) => writeNodeCli(testInfo.outputPath("bin"), name, [
+      `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify([${JSON.stringify(name)}, ...process.argv.slice(2)]) + "\\n")`,
+      "setInterval(() => {}, 1000)",
+    ].join("\n"))
+    await enableAiTasks(page, fake("claude"))
+    await setGoals(page, true)
+    await page.evaluate(([id, cli]) => {
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+      Object.assign(plugin.settings, {
+        aiTaskEnabledHosts: ["claude", "antigravity"], aiTaskDefaultHost: "claude",
+        aiTaskAntigravityPath: cli,
+        aiTaskAgentDefaults: { antigravity: { modelId: "gemini-4-neon", effort: "high" } },
+      })
+    }, [PLUGIN_ID, fake("agy")] as const)
+    const taskPath = `${TASK_FOLDER}/Draft.md`
+    await createNotes(page, {
+      [`${GOALS}/Publish.md`]: ["---", "status: in-progress", "---", ""],
+      [`${PROJECTS}/Site.md`]: ["---", "status: in-progress", 'goal: "[[Publish]]"', "---", ""],
+      [taskPath]: ["---", "tags: [task]", "taskId: tc-task-draft", `target_date: "${await todayKey(page)}"`,
+        'project: "[[Site]]"', ...(entry === "human" ? [] :
+          ["ai_task: true", "ai_task_host: claude", 'ai_task_args: ["--model=opus"]']),
+        "---", "", "## Prompt", "", "Check the draft.", ""],
+    })
+    await openTaskChute(page)
+    const panel = page.locator(".ai-launch-picker")
+    if (entry === "board" || entry === "editor") {
+      await page.locator(".taskchute-view-root .drawer-toggle").click()
+      await page.locator('.taskchute-view-root .navigation-nav-item[data-section="projects"]').click()
+      const card = page.locator(".project-board-card", { hasText: "Site" })
+      if (entry === "board") await card.locator(".project-board-card__ai").click()
+      else {
+        await card.locator(".project-board-card__menu").click()
+        await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
+        const draft = page.locator(".project-instructions-input")
+        await draft.fill("Check the outline")
+        await page.locator(".project-edit-ai").click()
+        await expect(panel).toBeVisible()
+        await page.keyboard.press("Escape")
+        await expect(draft).toHaveValue("Check the outline")
+        await page.locator(".project-edit-ai").click()
+      }
+      await expect(panel.locator("[data-mode]")).toHaveCount(0)
+    } else {
+      await openGoalsFromMenu(page)
+      const goal = page.locator('.goal-tree__item[data-goal-path="Goals/Publish.md"] > .goal-tree__row')
+      const project = page.locator(".goal-tree__row--project")
+      if (entry === "task" || entry === "human") await project.locator(".goal-tree__toggle").click()
+      const row = entry === "goal" ? goal : entry === "project" ? project : page.locator(".goal-tree__row--task")
+      await row.hover()
+      await row.locator(".goal-tree__ai").click()
+      await panel.locator('[data-mode="brainstorm"]').click()
+    }
+    await panel.locator('[data-ai-effort="antigravity"]').click()
+    await panel.locator('[data-effort="low"]').click()
+    expect(fs.existsSync(log)).toBe(false)
+    await panel.locator('[data-ai-start="antigravity"]').click()
+    await expect.poll(() => fs.existsSync(log), { timeout: 20000 }).toBe(true)
+    const lines = fs.readFileSync(log, "utf8").trim().split("\n")
+    expect(lines).toHaveLength(1)
+    const argv = JSON.parse(lines[0]) as string[]
+    expect(argv[0]).toBe("agy")
+    expect(argv).toEqual(expect.arrayContaining(["--mode", "auto", "--model=gemini-4-neon", "--effort", "low"]))
+    expect(argv).not.toContain("--model=opus")
+    if (entry === "task" || entry === "human") {
+      expect(argv.join(" ")).toContain("Check the draft.")
+      expect(argv.join(" ")).toContain("Do not start the work yet.")
+      const note = fs.readFileSync(path.join(vaultDir, taskPath), "utf8")
+      expect(note).not.toContain("gemini-4-neon")
+      expect(note).not.toContain("antigravity")
+      if (entry === "task") expect(note).toContain("--model=opus")
+    } else {
+      expect(argv.join(" ")).toContain(entry === "goal" ? "Publish" : "Site")
+      if (entry === "editor") expect(argv.join(" ")).toContain("AGENTS.md")
+    }
+  })
+}

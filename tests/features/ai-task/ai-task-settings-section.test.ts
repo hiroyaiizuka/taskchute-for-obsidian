@@ -166,6 +166,24 @@ describe('TaskChute AI task settings section', () => {
     delete (Platform as Partial<typeof Platform>).isWin
   })
 
+  test('each agent keeps its own model and effort, clearing unsupported effort on a model change', () => {
+    const { tab, plugin } = createTab()
+    const root = renderAgentsRow(tab)
+    const change = (field: string, value: string) => {
+      const control = root.querySelector<HTMLSelectElement>(`[data-ai-default-${field}="claude"]`)!
+      control.value = value
+      control.dispatchEvent(new Event('change'))
+    }
+    change('model', 'opus')
+    change('effort', 'high')
+    expect(plugin.settings.aiTaskAgentDefaults).toEqual({ claude: { modelId: 'opus', effort: 'high' } })
+    expect(renderAgentsRow(tab).querySelector<HTMLSelectElement>('[data-ai-default-effort="claude"]')!.value).toBe('high')
+    change('model', 'haiku')
+    expect(root.querySelector<HTMLSelectElement>('[data-ai-default-effort="claude"]')!.disabled).toBe(true)
+    expect(plugin.settings.aiTaskAgentDefaults).toEqual({ claude: { modelId: 'haiku', effort: 'automatic' } })
+    expect(plugin.saveSettings).toHaveBeenCalled()
+  })
+
   test('is disabled by default with a 30-day retention', () => {
     expect(DEFAULT_SETTINGS.aiTaskEnabled).toBe(false)
     expect(DEFAULT_SETTINGS.aiTaskLogRetentionDays).toBe(30)

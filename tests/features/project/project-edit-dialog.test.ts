@@ -18,6 +18,9 @@ import type { ProjectEditValue } from '@/features/project/instructions/ui/Projec
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { startProjectSession } from '@/features/goal/goalSession'
 
+jest.mock('@/features/ai-task/services/detectAgentCli', () => ({
+  createAgentCliDetector: () => ({ detect: async () => true }),
+}))
 jest.mock('@/features/goal/goalSession', () => ({
   ...jest.requireActual('@/features/goal/goalSession'),
   startProjectSession: jest.fn(async () => null),
@@ -434,6 +437,46 @@ describe('openProjectInstructionsEditor', () => {
     expect(save).not.toHaveBeenCalled()
   })
 
+  test('cancel preserves the draft, save failure never launches and a second click cannot submit twice', async () => {
+    const { v, save, plugin } = setup(true)
+    Object.assign(plugin, { aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn() } })
+    Object.assign(plugin.settings, { aiTaskEnabled: true, aiTaskEnabledHosts: ['antigravity'] })
+    Object.assign(plugin.pathManager, { getAiLogsPath: () => '', getAiLogsMonthPath: () => '' })
+    await openProjectInstructionsEditor(plugin as never, v.files.get('Projects/講座.md')!)
+    const draft = document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!
+    draft.value = 'Unsaved draft'
+    const ai = document.querySelector<HTMLButtonElement>('.project-edit-ai')!
+    ai.click()
+    await flush()
+    expect(document.querySelector('.ai-launch-picker')).not.toBeNull()
+    expect(document.querySelector('[data-mode]')).toBeNull()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flush()
+    expect(save).not.toHaveBeenCalled()
+    expect(draft.isConnected).toBe(true)
+    expect(draft.value).toBe('Unsaved draft')
+    const pick = async () => {
+      ai.click()
+      await flush()
+      const row = document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!
+      row.click()
+      row.click()
+      await flush()
+    }
+    save.mockRejectedValueOnce(new Error('locked'))
+    await pick()
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(startProjectSession).not.toHaveBeenCalled()
+    draft.value = 'Final draft'
+    await pick()
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenLastCalledWith(expect.anything(), 'Final draft')
+    expect(startProjectSession).toHaveBeenCalledTimes(1)
+    expect(startProjectSession).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+      expect.objectContaining({ mode: 'brainstorm', choice: expect.objectContaining({ host: 'antigravity' }) }))
+    ;(startProjectSession as jest.Mock).mockClear()
+  })
+
   test('with Pro, the field shows AGENTS.md and saves it', async () => {
     const { v, save, plugin } = setup(true)
     await openProjectInstructionsEditor(plugin as never, v.files.get('Projects/講座.md')!)
@@ -494,7 +537,7 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
     )
   })
 
-  test('when one change fails, the brainstorm gets only the changes that went through', async () => {
+  test('when a task change fails, the brainstorm does not start', async () => {
     const { v, options } = await open({
       'Projects/講座.md': {},
       'Tasks/台本.md': { project: '[[講座]]' },
@@ -507,12 +550,7 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
     })
     await options.onSubmitWithAi!(value({ removedTaskPaths: ['Tasks/台本.md', 'Tasks/告知.md'] }))
     await flush()
-    // 台本 left the project even though the cache may still list it; 告知 could not.
-    expect(startProjectSession).toHaveBeenCalledWith(
-      expect.anything(),
-      expect.anything(),
-      expect.objectContaining({ existingTasks: ['告知'] }),
-    )
+    expect(startProjectSession).not.toHaveBeenCalled()
   })
 
   test('new tasks are made after the renames, each linked on its own even when another fails', async () => {

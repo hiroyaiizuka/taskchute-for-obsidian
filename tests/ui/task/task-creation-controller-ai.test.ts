@@ -2266,6 +2266,28 @@ describe('LEV-509: enabled agents filtering, default AI initial selection, and A
     return { file, inst }
   }
 
+  test('new tasks use the defaults of the selected agent, including after switching', async () => {
+    const { host, taskCreationService } = createHost({
+      aiTaskAgentDefaults: {
+        claude: { modelId: 'opus', effort: 'high' },
+        antigravity: { modelId: 'gemini-4-neon', effort: 'low' },
+      },
+    })
+    const modal = openModal(host)
+    modal.querySelector<HTMLInputElement>('input.form-input')!.value = 'Draft'
+    typeButton(modal, 'ai').click()
+    expect(modal.querySelector<HTMLSelectElement>('.ai-task-reasoning-budget')!.value).toBe('high')
+    expect(modal.querySelector('.ai-task-command-preview code')?.textContent).toContain('--model=opus')
+    modal.querySelector<HTMLButtonElement>('[data-ai-host="antigravity"]')!.click()
+    modal.querySelector<HTMLTextAreaElement>('.ai-task-prompt-input')!.value = 'Draft'
+    await submit(modal)
+    expect(taskCreationService.createTaskFile).toHaveBeenCalledWith(
+      'Draft', expect.anything(), undefined, expect.objectContaining({
+        aiTask: expect.objectContaining({ host: 'antigravity', args: ['--mode', 'auto', '--model=gemini-4-neon', '--effort', 'low'] }),
+      }),
+    )
+  })
+
   test('new AI task shows only enabled agents and starts with aiTaskDefaultHost selected', async () => {
     const { host, taskCreationService } = createHost({
       aiTaskEnabledHosts: ['claude', 'antigravity'],

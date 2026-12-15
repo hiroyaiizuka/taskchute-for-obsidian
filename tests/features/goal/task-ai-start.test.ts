@@ -2,6 +2,7 @@
  * The goal tree's "AI ▾" on a task: a human task becomes an AI task on the
  * default AI, keeping its Prompt section, before it is started by taskId.
  */
+import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { TFile } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
@@ -61,6 +62,63 @@ function harness(initial: { content: string; frontmatter: Record<string, unknown
 
 const humanNote = (body: string[]) =>
   ['---', 'tags:', '  - task', 'taskId: tc-task-1', 'scheduled_time: "09:00"', '---', '', '# Sign-up form', '', ...body].join('\n')
+
+describe('one-off launch through the task dispatcher', () => {
+  const choice = { host: 'antigravity', modelId: 'gemini-4-neon', effort: 'low', mode: 'advance' } as const
+  const saved = { taskId: 'tc-task-1', ai_task: true, ai_task_host: 'claude',
+    ai_task_args: ['--dangerously-skip-permissions', '--model=opus', '--effort=high', '--unknown'] }
+  function runtime(h: ReturnType<typeof harness>, missing = 'claude') {
+    const start = jest.fn(() => ({ pid: 1, stop: jest.fn(), forceKill: jest.fn() }))
+    const other = { start: jest.fn() }
+    const resolve = jest.fn(async (host: string) => {
+      if (host === missing) throw new Error('missing')
+      return '/fake/' + host
+    })
+    const manager = new AiTaskManager({
+      app: { ...h.app, vault: { ...h.app.vault, adapter: { getBasePath: () => '/vault' } } },
+      dispatchers: { claude: other, codex: other, cursor: other, antigravity: { start } },
+      binaryLocator: { resolve },
+      logWriter: { writeRunLog: async () => 'log.md', pruneOldLogs: async () => undefined },
+    })
+    return { manager, resolve, start, other }
+  }
+
+  test.each([true, false])('only the selected CLI receives the original prompt, AI note = %s', async ai => {
+    const h = harness({ content: humanNote(['## Prompt', '', 'Keep this request.', '']),
+      frontmatter: ai ? saved : { taskId: 'tc-task-1' } })
+    await prepareTaskForAiStart(h.plugin, h.file, 'Draft')
+    const before = h.content()
+    const { manager, start, other, resolve } = runtime(h)
+    const prepared = await manager.preparePickedRun(h.file, choice, { mode: 'headless', allowSkipPermissions: true })
+    await manager.startPreparedRun(prepared)
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({
+      binaryPath: '/fake/antigravity', prompt: expect.stringContaining('Keep this request.'),
+      extraArgs: ['--mode', 'auto', '--model=gemini-4-neon', '--effort', 'low'],
+    }), expect.anything())
+    expect(resolve.mock.calls).toEqual([['antigravity']])
+    expect(other.start).not.toHaveBeenCalled()
+    expect(h.content()).toBe(before)
+    expect(h.frontmatter().ai_task_host).toBe('claude')
+    if (ai) expect(h.frontmatter()).toEqual(saved)
+    manager.dispose()
+  })
+
+  test('missing picked CLI never falls back, and ordinary preparation still uses the note', async () => {
+    const h = harness({ content: humanNote(['## Prompt', '', 'Draft']), frontmatter: saved })
+    const { manager, start, other } = runtime(h, 'antigravity')
+    await expect(manager.preparePickedRun(h.file, choice)).rejects.toThrow('missing')
+    const normal = await manager.prepareRun(h.file)
+    expect(normal.host).toBe('claude')
+    expect(normal.extraArgs).toEqual(['--permission-mode', 'auto', '--model=opus', '--effort=high'])
+    const auto = await manager.preparePickedRun(h.file, { ...choice, host: 'claude', modelId: 'opus', effort: 'automatic' })
+    expect(auto.extraArgs).toEqual(['--permission-mode', 'auto', '--model=opus'])
+    expect(auto.skipPermissionsDowngraded).toBe(true)
+    expect(start).not.toHaveBeenCalled()
+    expect(other.start).not.toHaveBeenCalled()
+    manager.dispose()
+  })
+})
 
 describe('prepareTaskForAiStart', () => {
   test('makes a human task an AI task on the default AI, keeping its Prompt section and start time', async () => {
