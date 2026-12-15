@@ -1406,6 +1406,9 @@ describe('interrupted AI run timer reconciliation', () => {
       const a = group ? before.note(`${group}/Task/Task`, 'codex') : before.file
       const logs = group ? `${group}/Log` : 'LOGS'
       plugin.pathManager.getLogDataPath = () => logs
+      if (group) {
+        Object.assign(before.deps.logWriter, { deps: { pathManager: { getAiLogsPath: () => group + '/AI/Logs' } } })
+      }
       const b = before.note('Other', 'codex')
       const ordinary = makeTaskFile('TASKS/Ordinary.md', 'Ordinary')
       const timers = makeTaskFile(`${logs}/running-task.json`)
@@ -1576,11 +1579,11 @@ describe('interrupted AI run timer reconciliation', () => {
             if (control) old.lease.retireLegacyRetainedAiTaskManager(app)
             resume()
             await jest.advanceTimersByTimeAsync(0)
-            if (scenario === 'settings timeout') {
+            if (scenario.startsWith('settings timeout')) {
               await jest.advanceTimersByTimeAsync(10_000)
               expect(previous.isDisposed()).toBe(true)
             }
-            if (boot && scenario === 'settings failure') {
+            if (boot && scenario.startsWith('settings failure')) {
               boot.fail(new Error('settings unavailable'))
               await expect(boot.loading).rejects.toThrow('settings unavailable')
             } else {
@@ -1811,14 +1814,15 @@ describe('interrupted AI run timer reconciliation', () => {
 
     describe.each(['v2 control', 'v3 upgrade'])('%s', (target) => {
       const control = target === 'v2 control'
-      test.each(['start human', 'stop AI'])('keeps an old B save queued ahead of the A rollback (%s)', async (action) => {
+      test.each(['start human', 'stop AI', 'stop AI after A stopped'])('keeps an old B save queued ahead of the A rollback (%s)', async (action) => {
         const runtime = setupViews(control, true)
         const { first, previous, before, after, records, completions } = runtime
         const side = runtime.makeBoard(previous)
-        const stopping = action === 'stop AI'
+        const stopping = action.startsWith('stop AI')
         const index = stopping ? 1 : 2
         const path = side.taskInstances[index].task.path
         const saved = () => records().filter((row) => row.taskPath === path).length
+        const logs = () => action.endsWith('A stopped') ? completions().filter((task) => task === path) : completions()
         let finishWrite!: () => void
         const writing = new Promise<void>((done) => { finishWrite = done })
         try {
@@ -1833,6 +1837,12 @@ describe('interrupted AI run timer reconciliation', () => {
           runtime.delayRead()
           const pending = first.startInstance(first.taskInstances[0])
           await jest.advanceTimersByTimeAsync(0)
+          if (action.endsWith('A stopped')) {
+            await side.reloadTasksAndRestore()
+            await side.stopInstance(side.taskInstances[0])
+            await side.executionLogService.ensureReconciled()
+            expect(records().map((row) => row.taskPath)).toEqual([path])
+          }
           // Closing B's pane on yesterday's board removes B by instance ID.
           // Only A's stale view will subsequently replace today's board.
           if (stopping) side.currentDate = new Date(2026, 6, 16)
@@ -1862,14 +1872,14 @@ describe('interrupted AI run timer reconciliation', () => {
           await Promise.all([saving, pending])
           await side.executionLogService.ensureReconciled()
           await jest.advanceTimersByTimeAsync(0)
-          expect(completions()).toEqual(stopping ? [path] : [])
+          expect(logs()).toEqual(stopping ? [path] : [])
           if (completed) current.releaseRun(completed.id)
           const persisted = saved()
           await next.reloadTasksAndRestore()
           await next.executionLogService.ensureReconciled()
           expect({
             persisted, running: next.taskInstances[index].state === 'running',
-            log: completions(), deletes: jest.mocked(next.removeTaskLogForInstanceOnDate).mock.calls.length,
+            log: logs(), deletes: jest.mocked(next.removeTaskLogForInstanceOnDate).mock.calls.length,
           }).toEqual({ persisted: Number(!stopping), running: !stopping, log: stopping ? [path] : [], deletes: 0 })
           expect(after.start).toHaveBeenCalledTimes(Number(control))
         } finally {
@@ -1882,12 +1892,12 @@ describe('interrupted AI run timer reconciliation', () => {
       const changes = ['start AI', 'stop AI', 'start human', 'stop human', 'restart human']
       test.each([
         ...['ready', 'settings pending'].flatMap((timing) => changes.map((action) => ({ action, timing }))),
-        ...['settings failure', 'settings timeout'].flatMap((timing) =>
+        ...['settings failure', 'settings timeout', 'settings failure after stop A', 'settings timeout after stop A'].flatMap((timing) =>
           ['start human', 'stop human', 'stop AI'].map((action) => ({ action, timing }))),
         ...['move A', 'stop A'].flatMap((timing) => ['start human', 'stop AI'].map((action) => ({ action, timing }))),
       ])(
         'keeps B changes committed between the old A read and the update ($action, $timing)', async ({ action, timing }) => {
-          const unavailable = timing === 'settings failure' || timing === 'settings timeout'
+          const unavailable = timing.startsWith('settings failure') || timing.startsWith('settings timeout')
           const runtime = setupViews(control, true, false, unavailable ? 'Example/TaskChute' : '')
           const { first, previous, before, after, records, completions } = runtime
           const side = runtime.makeBoard(previous)
@@ -1927,14 +1937,14 @@ describe('interrupted AI run timer reconciliation', () => {
               Object.assign(side.app, { fileManager: { processFrontMatter: jest.fn() } })
               expect(await side.taskScheduleController.moveTaskToDate(side.taskInstances[0], '2026-07-18')).toBe(true)
               expect(dates()).toEqual(['2026-07-18'])
-            } else if (timing === 'stop A') {
+            } else if (timing.endsWith('stop A')) {
               await side.stopInstance(side.taskInstances[0])
               await side.executionLogService.ensureReconciled()
               expect(dates()).toEqual([])
             }
             const confirmed = saved()
             expect(confirmed).toHaveLength(running ? 1 : 0)
-            const logs = () => timing === 'stop A' ? completions().filter((task) => task === path) : completions()
+            const logs = () => timing.endsWith('stop A') ? completions().filter((task) => task === path) : completions()
             expect(logs()).toEqual(stopping ? [path] : [])
             await side.onClose()
             const { next, current } = await runtime.upgrade(timing, pending)
@@ -1951,7 +1961,7 @@ describe('interrupted AI run timer reconciliation', () => {
             expect({
               persisted, running: next.taskInstances[index].state === 'running',
               log: logs(), deletes: jest.mocked(next.removeTaskLogForInstanceOnDate).mock.calls
-                .filter((args) => !control || timing !== 'settings timeout' || args[3] === path).length,
+                .filter((args) => !control || !timing.startsWith('settings timeout') || args[3] === path).length,
             }).toEqual({ persisted: confirmed, running, log: stopping ? [path] : [], deletes: 0 })
             if (!control) expect(dates()).toEqual([])
             const oldLaunch = control && timing.startsWith('settings ')

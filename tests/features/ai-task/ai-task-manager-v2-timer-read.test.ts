@@ -13,6 +13,7 @@ async function setup(options: {
   inherited?: boolean
   configured?: boolean
   parallel?: boolean
+  bothLogs?: boolean
   taskFolder?: string
   oldGroup?: string
 } = {}) {
@@ -54,6 +55,7 @@ async function setup(options: {
   }
   const descriptor = Object.getOwnPropertyDescriptor(adapter, 'read')
   const knownFiles = new Set([path])
+  if (options.bothLogs) knownFiles.add(group + '/Logs/running-task.json')
   Object.assign(app.vault, {
     adapter,
     getAbstractFileByPath: (file: string) => knownFiles.has(file) ? Object.assign(new TFile(), { path: file }) : null,
@@ -61,13 +63,11 @@ async function setup(options: {
   bundle.lease.retainAiTaskManager(app, manager)
   bundle.lease.scheduleAiTaskManagerHotReloadHandoff(manager)
   retirePreviousReleaseAiTaskRuntime(app)
-  if (options.configured) {
-    const plugin = { app, pathManager: { getLogDataPath: () => folder } } as unknown as TaskChutePluginLike
-    pendingV2TimerHandoff(app)?.queued(new RunningTasksService(plugin))
-  }
+  const plugin = { app, pathManager: { getLogDataPath: () => folder } } as unknown as TaskChutePluginLike
+  if (options.configured) pendingV2TimerHandoff(app)?.queued(new RunningTasksService(plugin))
   expect(adapter.read).toBe(original)
   return {
-    a, b, app, start, original, proto, adapter, keep, descriptor, knownFiles,
+    a, b, app, manager, plugin, start, original, proto, adapter, keep, descriptor, knownFiles,
     store: (rows: unknown[]) => { raw = JSON.stringify(rows) },
     data: () => JSON.parse(raw) as unknown[],
     cleanup() {
@@ -84,6 +84,104 @@ describe('a released v2 view reading its rollback file', () => {
     jest.setSystemTime(new Date(2026, 6, 17, 10))
   })
   afterEach(() => { jest.useRealTimers() })
+
+  test('a second bundle shares the pending repair queue with a stop before licensing', async () => {
+    const fixture = await setup({ configured: true, oldGroup: group })
+    const { a, app, plugin, adapter, keep } = fixture
+    let finish!: () => void
+    const writing = new Promise<void>((resolve) => { finish = resolve })
+    try {
+      await jest.advanceTimersByTimeAsync(2000)
+      let service!: RunningTasksService
+      jest.isolateModules(() => {
+        const lease = jest.requireActual<typeof import('@/features/ai-task/services/AiTaskRuntimeLease')>(
+          '@/features/ai-task/services/AiTaskRuntimeLease',
+        )
+        const next = jest.requireActual<typeof import('@/features/core/services/RunningTasksService')>(
+          '@/features/core/services/RunningTasksService',
+        )
+        expect(lease.pendingV2TimerHandoff).not.toBe(pendingV2TimerHandoff)
+        expect(next.RunningTasksService).not.toBe(RunningTasksService)
+        expect(lease.retireLegacyRetainedAiTaskManager(app)).toBe(false)
+        expect(lease.pendingV2TimerHandoff(app)).toBe(pendingV2TimerHandoff(app))
+        service = new next.RunningTasksService(plugin, () => lease.pendingV2TimerHandoff(app))
+      })
+      fixture.store([a.row, keep])
+      await a.reject()
+      await adapter.read(path)
+      fixture.store([])
+      const write = adapter.write.getMockImplementation()!
+      adapter.write.mockImplementationOnce(async (...args) => { await writing; await write(...args) })
+      a.release()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(adapter.write).toHaveBeenCalledTimes(1)
+      const stopped = service.deleteByInstanceOrPathStrict({ instanceId: keep.instanceId })
+      await jest.advanceTimersByTimeAsync(0)
+      finish()
+      expect(await stopped).toBe(1)
+      await jest.advanceTimersByTimeAsync(0)
+      expect(fixture.data()).toEqual([])
+    } finally { finish(); fixture.cleanup() }
+  })
+
+  test.each(['move', 'rename', 'stop'])('does not undo an external %s on another day', async (action) => {
+    const fixture = await setup({ configured: true, oldGroup: group })
+    const { a, adapter, keep } = fixture
+    try {
+      const b = { ...keep, startTime: '2026-07-15T12:00:00.000Z', date: '2026-07-15' }
+      fixture.store([a.row, b])
+      await a.reject()
+      await adapter.read(path)
+      // Another process commits after v2 deletes A but before it saves today.
+      const latest = action === 'stop' ? [] : [action === 'move'
+        ? { ...b, date: '2026-07-14' } : { ...b, taskPath: 'Renamed.md' }]
+      fixture.store(latest)
+      await adapter.read(path)
+      a.release()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(fixture.data()).toEqual(latest)
+      expect(adapter.write).not.toHaveBeenCalled()
+    } finally { fixture.cleanup() }
+  })
+
+  test('the new Log setting cannot identify v2 when both Log and Logs have a board', async () => {
+    const fixture = await setup({ configured: true, oldGroup: group, bothLogs: true })
+    const { a, adapter, original } = fixture
+    try {
+      const earlier = { ...a.row, startTime: new Date(Date.now() - 120_000).toISOString() }
+      fixture.store([earlier])
+      await a.reject()
+      a.release()
+      await jest.advanceTimersByTimeAsync(0)
+      expect(fixture.data()).toEqual([earlier])
+      expect(original).not.toHaveBeenCalled()
+      expect(adapter.write).not.toHaveBeenCalled()
+    } finally { fixture.cleanup() }
+  })
+
+  test.each(['settings', 'pending read'])('cannot reinstall a reader past the original deadline (%s)', async (phase) => {
+    const fixture = await setup({ configured: phase === 'pending read', oldGroup: group })
+    const { a, app, manager, adapter, original, start } = fixture
+    let finish!: () => void
+    const read = new Promise<void>((resolve) => { finish = resolve })
+    try {
+      if (phase === 'settings') pendingV2TimerHandoff(app)?.beginStorageSetup(10_000)
+      else original.mockImplementationOnce(async () => { await read; return JSON.stringify([a.row]) })
+      const refusal = a.reject()
+      await jest.advanceTimersByTimeAsync(10_000)
+      expect(manager.isDisposed()).toBe(true)
+      finish()
+      await refusal
+      await jest.advanceTimersByTimeAsync(12_000)
+      const probe = Promise.resolve(JSON.stringify([a.row]))
+      const then = jest.spyOn(probe, 'then')
+      original.mockReturnValueOnce(probe)
+      expect(adapter.read(path)).toBe(probe)
+      expect(then).not.toHaveBeenCalled()
+      expect(adapter.read).toBe(original)
+      expect(start).not.toHaveBeenCalled()
+    } finally { finish(); fixture.cleanup() }
+  })
 
   test('a copied token or release before refusal cannot install an observer', async () => {
     const fixture = await setup({ configured: true })
