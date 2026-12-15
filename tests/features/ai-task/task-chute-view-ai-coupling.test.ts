@@ -1758,7 +1758,7 @@ describe('interrupted AI run timer reconciliation', () => {
       }
     })
 
-    test.each(['settings failure', 'deadline'])('bounds a reserved v2 start waiting for storage (%s)', async (reason) => {
+    test.each(['settings failure', 'deadline', 'late startup'])('bounds a reserved v2 start waiting for storage (%s)', async (reason) => {
       const runtime = setupViews(false)
       const { first, previous, before, a } = runtime
       try {
@@ -1766,22 +1766,24 @@ describe('interrupted AI run timer reconciliation', () => {
         runtime.delayRead()
         const pending = first.startInstance(first.taskInstances[0])
         await runtime.handoff()
+        const elapsed = reason === 'late startup' ? 9000 : 0
+        await jest.advanceTimersByTimeAsync(elapsed)
         const boot = runtime.startLoading()
         runtime.resume()
         await jest.advanceTimersByTimeAsync(0)
         expect(previous.hasTaskRunLifecycle(a.path)).toBe(true)
-        if (reason === 'deadline') {
-          await jest.advanceTimersByTimeAsync(10_000)
-          expect(previous.isDisposed()).toBe(true)
-        } else {
+        if (reason === 'settings failure') {
           boot.fail(new Error('settings unavailable'))
           await expect(boot.loading).rejects.toThrow('settings unavailable')
+        } else {
+          await jest.advanceTimersByTimeAsync(10_000 - elapsed)
+          expect(previous.isDisposed()).toBe(true)
         }
-        await pending
         await jest.advanceTimersByTimeAsync(0)
         expect(pendingV2TimerHandoff(first.app)).toBeUndefined()
+        await pending
         expect(previous.hasTaskRunLifecycle(a.path)).toBe(false)
-        if (reason === 'deadline') {
+        if (reason !== 'settings failure') {
           boot.ready()
           await boot.loading
         }
