@@ -989,7 +989,7 @@ describe('openProjectInstructionsEditor', () => {
   )
 
   test.each(['markdown project', 'markdown instructions', 'ordinary markdown project', 'ordinary markdown instructions',
-    'markdown retry', 'markdown external', 'markdown wrong path', 'project', 'instructions', 'ordinary project', 'ordinary instructions', 'late', 'room', 'retry', 'ordinary delayed', 'delayed correction', 'body', 'wrong link', 'replacement'])(
+    'markdown retry', 'markdown delayed correction', 'markdown external', 'markdown wrong path', 'project', 'instructions', 'ordinary project', 'ordinary instructions', 'late', 'room', 'retry', 'ordinary delayed', 'delayed correction', 'body', 'wrong link', 'replacement'])(
     'only the editor’s own link updates may change the project or its draft (%s)', async stage => {
       const path = 'Rooms/Custom/AGENTS.md'
       const room = Object.assign(makeFile(path), { stat: { mtime: 1 } })
@@ -1005,7 +1005,7 @@ describe('openProjectInstructionsEditor', () => {
       const markdown = stage.includes('markdown')
       const next = stage === 'room' ? 'New' : markdown ? 'New Script' : 'Script'
       const link = (name: string) => markdown
-        ? 'Link [draft](' + (subject === project ? '../' : '../../../') + (stage === 'markdown wrong path' && name === next ? 'Notes/' : 'Tasks/')
+        ? 'Link [draft](' + (subject === project ? '../' : '../../') + (stage === 'markdown wrong path' && name === next ? 'Notes/' : 'Tasks/')
           + encodeURIComponent(name) + '.md#Intro) and [[' + name + '|alias]]'
         : 'Link [[' + name + ']] and [[' + name + '|alias]]'
       const original = link(old)
@@ -1050,6 +1050,7 @@ describe('openProjectInstructionsEditor', () => {
         expect(draft.isConnected).toBe(true)
         change()
         if (stage === 'delayed correction') draft.value += ' with correction'
+        if (stage === 'markdown delayed correction') draft.value = 'Corrected ' + draft.value
       }
       if (draft.isConnected && !ordinary) await pick()
       if (draft.isConnected) await saveNormally(modal)
@@ -1063,7 +1064,7 @@ describe('openProjectInstructionsEditor', () => {
       }
       expect(v.fm(task.path)!.title).toBe(task.basename)
       expect(v.fm(project.path)!.title).toBe(project.basename)
-      expect(bodies.get(subject)!.trim()).toBe(link(next) + (['retry', 'markdown retry', 'delayed correction'].includes(stage) ? ' with correction' : ''))
+      expect(bodies.get(subject)!.trim()).toBe((stage === 'markdown delayed correction' ? 'Corrected ' : '') + link(next) + (['retry', 'markdown retry', 'delayed correction'].includes(stage) ? ' with correction' : ''))
     },
   )
 
