@@ -532,6 +532,7 @@ describe('openProjectInstructionsEditor', () => {
       await pick()
       if (route === 'replacement' || route === 'failed correction') {
         expect(startProjectSession).not.toHaveBeenCalled()
+        if (route === 'failed correction') expect(rename).toHaveBeenLastCalledWith(task, 'Tasks/Final.md')
         expect(v.files.has('Tasks/Final.md')).toBe(false)
         return
       }

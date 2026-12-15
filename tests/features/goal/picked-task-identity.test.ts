@@ -36,6 +36,7 @@ function setup(sessionState?: AiRunSessionStateStore) {
   const remove = () => { current = null }
   const view = Object.create(TaskChuteView.prototype) as {
     startLinkedAiTask(target: TaskInstance, pick?: AiLaunchChoice): Promise<TaskInstance | null>
+    invalidateAiStartAttempt(target: TaskInstance): void
   }
   const app = {
     workspace: { getLeavesOfType: () => [{ view }] },
@@ -165,7 +166,9 @@ test.each(['replaced', 'edited'])('the task date stays put if the selected candi
   }
 })
 
-test.each(['saved host', 'other host', 'missing CLI', 'write failed', 'edited', 'replaced'])(
+test.each([
+  'saved host', 'other host', 'missing CLI', 'write failed', 'cancelled', 'before write', 'after write', 'edited', 'replaced',
+])(
   'starting a past-day row accepts only its own date write (%s)', async route => {
     const h = setup()
     const { view, b, plugin } = h
@@ -174,8 +177,12 @@ test.each(['saved host', 'other host', 'missing CLI', 'write failed', 'edited', 
     fm.target_date = b.date = '2001-01-01'
     const write = jest.fn(async (target: TFile, edit: (data: Record<string, unknown>) => void) => {
       if (route === 'write failed') throw new Error('locked')
+      if (route === 'cancelled') view.invalidateAiStartAttempt(b)
+      if (route === 'before write') target.stat.mtime++
       edit(fm)
       target.stat.mtime++
+      // Between the write's direct continuation and the cross-day reload.
+      if (route === 'after write') void Promise.resolve().then(() => queueMicrotask(() => { target.stat.mtime++ }))
     })
     if (route === 'missing CLI') h.resolve.mockRejectedValueOnce(new Error('missing'))
     Object.assign(plugin.app, { fileManager: { processFrontMatter: write } })
@@ -195,7 +202,7 @@ test.each(['saved host', 'other host', 'missing CLI', 'write failed', 'edited', 
       ? { ...choice, host: 'claude', modelId: '', effort: 'automatic' } as const : choice
     try {
       await h.launch(pick)
-      const moved = !['missing CLI', 'write failed'].includes(route)
+      const moved = !['missing CLI', 'write failed', 'cancelled', 'before write'].includes(route)
       const started = route === 'saved host' || route === 'other host'
       expect(write).toHaveBeenCalledTimes(route === 'missing CLI' ? 0 : 1)
       if (moved) expect(fm.target_date).not.toBe('2001-01-01')
