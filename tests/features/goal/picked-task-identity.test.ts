@@ -135,10 +135,14 @@ test.each(['deleted', 'replaced', 'edited', 'new ID', 'disabled', 'starting', 'd
   }
 })
 
-test('the task date stays put if the selected candidate was replaced while checking its history', async () => {
+test.each(['replaced', 'edited'])('the task date stays put if the selected candidate was %s while checking its history', async change => {
   const h = setup()
   h.rows.length = 0
-  h.history.mockImplementation(async () => { h.replace(); return false })
+  h.history.mockImplementation(async () => {
+    if (change === 'replaced') h.replace()
+    else Object.assign(h.b.task.file!, { stat: { mtime: 2 } })
+    return false
+  })
   try {
     await h.launch()
     expect(h.load.mock.calls[0][0]).toBe(h.b.task.file)

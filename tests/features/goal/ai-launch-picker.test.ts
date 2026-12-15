@@ -395,10 +395,13 @@ test.each(['tree', 'goals', 'board'])('a replacement at the same path cannot rec
   }
   await tick()
   folder.children[0] = note('Draft')
+  jest.mocked(Notice).mockClear()
   button('[data-ai-start="antigravity"]').click()
   await tick()
   expect(goalStart).not.toHaveBeenCalled()
   expect(projectStart).not.toHaveBeenCalled()
+  expect(Notice).toHaveBeenCalledTimes(1)
+  expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
 })
 
 test('a tree target removed during a pending refresh closes the picker and drops stale rows', async () => {
