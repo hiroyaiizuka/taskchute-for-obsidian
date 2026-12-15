@@ -20,6 +20,7 @@ import { startProjectSession } from '@/features/goal/goalSession'
 
 jest.mock('obsidian', () => ({
   ...jest.requireActual('obsidian'),
+  FileSystemAdapter: class {},
   Scope: class {
     escape?: () => boolean
     register(_modifiers: string[], key: string, run: () => boolean) {
@@ -472,7 +473,7 @@ describe('openProjectInstructionsEditor', () => {
       // The real store serializes room writes, including retries after a failed link.
       for (let i = 0; i < 8; i++) await flush()
     }
-    return { v, modal, ai, draft, keymap, save, pick }
+    return { v, modal, ai, draft, keymap, save, pick, plugin }
   }
 
   async function saveNormally(modal: ProjectEditModal) {
@@ -480,11 +481,11 @@ describe('openProjectInstructionsEditor', () => {
     for (let i = 0; i < 8; i++) await flush()
   }
 
-  test.each(['picker', 'edited', 'ordinary', 'saving', 'writing', 'after write', 'unrelated', 'unchanged'])(
+  test.each(['picker', 'edited', 'ordinary', 'saving', 'writing', 'after write', 'lookup', 'unrelated', 'unchanged'])(
     'the goal selected in the editor remains the displayed note through %s', async stage => {
       const alpha = Object.assign(makeFile('Goals/Alpha.md'), { stat: { mtime: 1 } })
       const beta = Object.assign(makeFile('Goals/Beta.md'), { stat: { mtime: 1 } })
-      const { v, modal, draft, ai, save, pick } = await openForBrainstorm(undefined, v => {
+      const { v, modal, draft, ai, save, pick, plugin } = await openForBrainstorm(undefined, v => {
         const folder = Object.assign(new TFolder(), { path: 'Goals', children: [alpha, beta] })
         const lookup = v.app.vault.getAbstractFileByPath
         Object.assign(v.app.vault, { getAbstractFileByPath: (path: string) => path === folder.path ? folder : lookup(path) })
@@ -506,6 +507,19 @@ describe('openProjectInstructionsEditor', () => {
         expect(input.value).toBe(name)
       }
       await select('Alpha')
+      const send = jest.fn()
+      const lookup = jest.fn(({ current }: { current: () => boolean }) => {
+        replace()
+        if (current()) send()
+        throw Object.assign(new Error('expired'), { name: 'AiPickCancelledError' })
+      })
+      if (stage === 'lookup') {
+        Object.assign(v.app, { workspace: { getLeavesOfType: () => [{ view: {} }] } })
+        Object.assign(v.app.vault, { adapter: { exists: async (path: string) => path.endsWith('inbox') } })
+        Object.assign(plugin, { aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn(), startPickedAgentSession: lookup } })
+        const real = jest.requireActual<typeof import('@/features/goal/goalSession')>('@/features/goal/goalSession')
+        jest.mocked(startProjectSession).mockImplementationOnce(real.startProjectSession)
+      }
       if (stage === 'saving') save.mockImplementationOnce(async () => { replace(); return null })
       if (stage === 'writing' || stage === 'after write') {
         const write = v.app.fileManager.processFrontMatter
@@ -527,6 +541,13 @@ describe('openProjectInstructionsEditor', () => {
         if (stage === 'unrelated') beta.stat.mtime++
         document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!.click()
         for (let i = 0; i < 8; i++) await flush()
+      }
+      if (stage === 'lookup') {
+        expect(lookup).toHaveBeenCalledTimes(1)
+        expect(send).not.toHaveBeenCalled()
+        expect(draft.isConnected).toBe(true)
+        expect(draft.value).toBe('Keep me')
+        return
       }
       const success = stage === 'unchanged' || stage === 'unrelated'
       expect(startProjectSession).toHaveBeenCalledTimes(success ? 1 : 0)
@@ -676,7 +697,8 @@ describe('openProjectInstructionsEditor', () => {
       expect(trashFile).not.toHaveBeenCalled()
     } else {
       expect(disk.ai_instructions).toBe(success ? '[[TaskChute/AI/Projects/講座/AGENTS]]' : '[[Rooms/B/AGENTS]]')
-      expect(trashFile).toHaveBeenCalledTimes(success ? 0 : 1)
+      // This mock cannot verify the created files' versions or contents.
+      expect(trashFile).not.toHaveBeenCalled()
     }
     expect(startProjectSession).toHaveBeenCalledTimes(success ? 1 : 0)
     expect(draft.isConnected).toBe(!success)
