@@ -1,3 +1,6 @@
+import { GoalTreeView } from '@/features/goal/ui/GoalTreeView'
+import ProjectBoardView from '@/ui/project/ProjectBoardView'
+import * as sessions from '@/features/goal/goalSession'
 import { GoalsView } from '@/features/goal/ui/GoalsView'
 import { pickedTaskConfig } from '@/features/ai-task/config/aiLaunchChoice'
 import { Notice, Platform, TFile, TFolder } from 'obsidian'
@@ -131,37 +134,212 @@ test('Tab stays inside a brainstorm panel during detection and with no detected 
   await expect(result).resolves.toBeNull()
 })
 
-test('saving goal notes defers a redraw until the brainstorm panel closes', async () => {
-  jest.useFakeTimers()
-  try {
-    const file = Object.assign(new TFile(), { path: 'Goals/Draft.md', basename: 'Draft', extension: 'md' })
-    const folder = Object.assign(new TFolder(), { path: 'Goals', children: [file] })
-    let changed!: () => void
-    const app = {
-      vault: {
-        getAbstractFileByPath: (path: string) => path === 'Goals' ? folder : null,
-        cachedRead: async () => '', on: jest.fn(),
-        process: jest.fn(async () => { changed() }),
-      },
-      metadataCache: {
-        getFileCache: () => ({ frontmatter: {} }),
-        on: (_event: string, callback: () => void) => { changed = callback },
-      },
-      workspace: { onLayoutReady: jest.fn() },
-    }
-    const host = {
-      ...plugin, app, settings: { ...settings, goalsFolder: 'Goals', goalFeatureEnabled: true },
-      pathManager: { ...plugin.pathManager, getTaskFolderPath: () => 'Tasks', getProjectFolderPath: () => 'Projects' },
-    }
-    const view = new GoalsView({ app } as never, host as never)
-    const root = document.body.createDiv()
+test('the open panel follows a pending catalog refresh without changing the model, mode or settings', async () => {
+  let levels = ['low', 'high']
+  const live = new AiModelCatalog({}, async () => [
+    { id: 'gemini-4-neon', label: 'Neon', reasoningLevels: levels },
+  ])
+  await live.refresh('antigravity')
+  const before = JSON.stringify(settings)
+  const host = { ...plugin, aiTaskManager: { ...plugin.aiTaskManager, getModelCatalog: () => live } }
+  levels = ['low']
+  const pending = live.refresh('antigravity')
+  const result = pickAiLaunch(anchor, host as never, 'goal')
+  await pending
+  await tick()
+  expect(button('[data-ai-effort="antigravity"]').textContent).toContain('Auto')
+  button('[data-mode="brainstorm"]').click()
+  button('[data-ai-effort="antigravity"]').click()
+  expect(button('[data-effort="high"]')).toBeNull()
+  button('[data-effort="low"]').click()
+  levels = ['low', 'medium']
+  await live.refresh('antigravity')
+  expect(button('[data-ai-effort="antigravity"]').textContent).toContain('Low')
+  button('[data-ai-start="antigravity"]').click()
+  await expect(result).resolves.toEqual({
+    host: 'antigravity', modelId: 'gemini-4-neon', effort: 'low', mode: 'brainstorm',
+  })
+  expect(JSON.stringify(settings)).toBe(before)
+})
+
+test('a stale effort at click time cannot escape the picker', async () => {
+  const result = open()
+  await tick()
+  jest.spyOn(catalog, 'find').mockReturnValue({ id: 'gemini-4-neon', label: 'Neon', reasoningLevels: ['low'] })
+  button('[data-ai-start="antigravity"]').click()
+  expect(button('[data-ai-effort="antigravity"]')?.textContent).toContain('Auto')
+  button('[data-ai-start="antigravity"]').click()
+  await expect(result).resolves.toEqual({
+    host: 'antigravity', modelId: 'gemini-4-neon', effort: 'automatic', mode: 'advance',
+  })
+})
+
+function goalHost() {
+  const note = (basename: string) => Object.assign(new TFile(), { path: 'Goals/' + basename + '.md', basename, extension: 'md' })
+  const file = note('Draft')
+  const folder = Object.assign(new TFolder(), { path: 'Goals', children: [file] })
+  let changed!: (file: TFile) => void
+  const app = {
+    vault: {
+      getAbstractFileByPath: (path: string) => path === 'Goals' ? folder : folder.children.find(child => child.path === path) ?? null,
+      cachedRead: async () => '', on: jest.fn(),
+      process: jest.fn(async () => { changed(file) }),
+    },
+    metadataCache: {
+      getFileCache: () => ({ frontmatter: {} }),
+      on: (_event: string, callback: typeof changed) => { changed = callback },
+    },
+    workspace: { onLayoutReady: jest.fn(), on: jest.fn() },
+  }
+  const host = {
+    ...plugin, app, settings: { ...settings, goalsFolder: 'Goals', goalFeatureEnabled: true },
+    aiTaskManager: { ...plugin.aiTaskManager, onChange: jest.fn() },
+    pathManager: { ...plugin.pathManager, getTaskFolderPath: () => 'Tasks', getProjectFolderPath: () => 'Projects' },
+  }
+  const root = document.body.createDiv()
+  const mount = async (view: GoalsView | GoalTreeView) => {
     Object.assign(view, {
       app, containerEl: root, contentEl: root.createDiv(), registerEvent: jest.fn(),
-      registerDomEvent: (el: HTMLElement, name: string, listener: EventListener) => el.addEventListener(name, listener),
+      registerDomEvent: (el: HTMLElement, name: string, listener: EventListener) => {
+        if (el !== document) el.addEventListener(name, listener)
+      },
     })
-    await GoalsView.prototype.onOpen.call(view)
+    if (view instanceof GoalsView) await GoalsView.prototype.onOpen.call(view)
+    else await GoalTreeView.prototype.onOpen.call(view)
     await tick()
-    const area = root.querySelector<HTMLTextAreaElement>('.goals-view__text--notes')!
+  }
+  return { app, host, file, folder, note, mount, changed: (target: TFile) => changed(target) }
+}
+
+test.each(['escape', 'outside', 'launch'])('a background tree refresh waits for %s and redraws the right row', async route => {
+  jest.useFakeTimers()
+  try {
+    const { app, host, mount, file, note, folder, changed } = goalHost()
+    const start = jest.spyOn(sessions, 'startGoalSession').mockResolvedValue(null)
+    const view = new GoalTreeView({ app } as never, host as never)
+    await mount(view)
+    const selector = '[data-goal-path="Goals/Draft.md"] .goal-tree__ai'
+    const origin = button(selector)
+    origin.click()
+    await tick()
+    const another = note('Another')
+    folder.children.push(another)
+    changed(another)
+    jest.advanceTimersByTime(251)
+    await tick()
+    expect(origin.isConnected).toBe(true)
+    expect(button('[data-ai-start="antigravity"]')).not.toBeNull()
+    if (route === 'escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    if (route === 'outside') {
+      anchor.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      anchor.focus()
+    }
+    if (route === 'launch') button('[data-ai-start="antigravity"]').click()
+    await tick()
+    jest.advanceTimersByTime(251)
+    await tick()
+    expect(document.querySelectorAll('.goal-tree__ai')).toHaveLength(2)
+    expect(origin.isConnected).toBe(false)
+    if (route === 'escape') expect(document.activeElement).toBe(button(selector))
+    if (route === 'outside') expect(document.activeElement).toBe(anchor)
+    if (route === 'launch') expect(start).toHaveBeenCalledWith(host, file, 'advance', expect.anything())
+    else expect(start).not.toHaveBeenCalled()
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+async function openBoard({ app, host, file }: ReturnType<typeof goalHost>) {
+  const boardService = { loadProjectItems: () => [{ file, path: file.path, displayTitle: 'Draft', status: 'todo' }] }
+  const view = new ProjectBoardView({ app } as never, host as never, { boardService: boardService as never })
+  Object.assign(view, { app, containerEl: document.body.createDiv() })
+  await ProjectBoardView.prototype.onOpen.call(view)
+  button('.project-board-card__ai').click()
+  await tick()
+  return view
+}
+
+test('board updates wait for the chooser, then restore its button on Escape', async () => {
+  const view = await openBoard(goalHost())
+  const original = button('.project-board-card__ai')
+  view.onGoalFeatureSettingsChanged()
+  await tick()
+  expect(button('[data-ai-start="antigravity"]')).not.toBeNull()
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await tick()
+  expect(original.isConnected).toBe(false)
+  expect(document.activeElement).toBe(button('.project-board-card__ai'))
+})
+
+test.each(['tree', 'goals', 'board'])('a replacement at the same path cannot receive a stale %s request', async kind => {
+  const fixture = goalHost()
+  const { app, host, mount, note, folder } = fixture
+  const goalStart = jest.spyOn(sessions, 'startGoalSession').mockResolvedValue(null)
+  const projectStart = jest.spyOn(sessions, 'startProjectSession').mockResolvedValue(null)
+  if (kind === 'board') {
+    await openBoard(fixture)
+  } else {
+    if (kind === 'tree') await mount(new GoalTreeView({ app } as never, host as never))
+    else await mount(new GoalsView({ app } as never, host as never))
+    button(kind === 'tree' ? '.goal-tree__ai' : '.goals-view__brainstorm').click()
+  }
+  await tick()
+  folder.children[0] = note('Draft')
+  button('[data-ai-start="antigravity"]').click()
+  await tick()
+  expect(goalStart).not.toHaveBeenCalled()
+  expect(projectStart).not.toHaveBeenCalled()
+})
+
+test('a tree target removed during a pending refresh closes the picker and drops stale rows', async () => {
+  const { app, host, mount, folder } = goalHost()
+  const view = new GoalTreeView({ app } as never, host as never)
+  await mount(view)
+  button('.goal-tree__ai').click()
+  await tick()
+  folder.children.length = 0
+  view.refresh()
+  await tick()
+  expect(document.querySelector('.ai-launch-picker')).toBeNull()
+  expect(button('.goal-tree__ai')).toBeNull()
+})
+
+test('choosing another goal during delivery never launches or refocuses the previous one', async () => {
+  const { app, host, mount, note, folder } = goalHost()
+  const next = note('Next')
+  folder.children.push(next)
+  const start = jest.spyOn(sessions, 'startGoalSession').mockResolvedValue(null)
+  const view = new GoalsView({ app } as never, host as never)
+  await mount(view)
+  button('.goals-view__brainstorm').click()
+  await tick()
+  button('[data-ai-start="antigravity"]').click()
+  view.select(next.path)
+  anchor.focus()
+  await tick()
+  expect(start).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(anchor)
+})
+
+test('closing the tree before a confirmed choice is delivered cancels its launch', async () => {
+  const { app, host, mount } = goalHost()
+  const view = new GoalTreeView({ app } as never, host as never)
+  const start = jest.spyOn(sessions, 'startGoalSession').mockResolvedValue(null)
+  await mount(view)
+  button('.goal-tree__ai').click()
+  await tick()
+  button('[data-ai-start="antigravity"]').click()
+  await GoalTreeView.prototype.onClose.call(view)
+  expect(start).not.toHaveBeenCalled()
+})
+
+test.each(['escape', 'outside', 'moved'])('saving goal notes defers a redraw and respects focus after %s', async route => {
+  jest.useFakeTimers()
+  try {
+    const { app, host, mount } = goalHost()
+    const view = new GoalsView({ app } as never, host as never)
+    await mount(view)
+    const area = view.contentEl.querySelector<HTMLTextAreaElement>('.goals-view__text--notes')!
     area.focus()
     area.value = 'Updated'
     const brainstorm = button('.goals-view__brainstorm')
@@ -173,12 +351,22 @@ test('saving goal notes defers a redraw until the brainstorm panel closes', asyn
     await tick()
     expect(button('[data-ai-start="antigravity"]')).not.toBeNull()
     expect(brainstorm.isConnected).toBe(true)
-    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    if (route === 'outside') {
+      anchor.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+      anchor.focus()
+    } else {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+      if (route === 'moved') {
+        await Promise.resolve()
+        anchor.focus()
+      }
+    }
     await tick()
     jest.advanceTimersByTime(251)
     await tick()
     expect(brainstorm.isConnected).toBe(false)
     expect(button('.goals-view__brainstorm')).not.toBeNull()
+    expect(document.activeElement).toBe(route === 'escape' ? button('.goals-view__brainstorm') : anchor)
   } finally {
     jest.useRealTimers()
   }

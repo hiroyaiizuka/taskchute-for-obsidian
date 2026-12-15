@@ -414,6 +414,7 @@ describe('openProjectInstructionsEditor', () => {
   afterEach(() => {
     document.body.innerHTML = ''
     jest.restoreAllMocks()
+    ;(startProjectSession as jest.Mock).mockClear()
   })
 
   function setup(licensed: boolean) {
@@ -488,6 +489,19 @@ describe('openProjectInstructionsEditor', () => {
     expect(keymap.popScope).toHaveBeenCalledTimes(2)
     expect(draft.isConnected).toBe(false)
     ;(startProjectSession as jest.Mock).mockClear()
+  })
+
+  test('replacing the project while choosing cannot save a draft into the replacement', async () => {
+    const { v, draft, save, ai } = await openForBrainstorm()
+    ai.click()
+    await flush()
+    v.files.set('Projects/講座.md', makeFile('Projects/講座.md'))
+    document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!.click()
+    await flush()
+    expect(save).not.toHaveBeenCalled()
+    expect(startProjectSession).not.toHaveBeenCalled()
+    expect(draft.isConnected).toBe(true)
+    expect(draft.value).toBe('Keep me')
   })
 
   test('a rejected first task rename preserves the draft for a corrected retry', async () => {

@@ -83,6 +83,22 @@ describe('one-off launch through the task dispatcher', () => {
     return { manager, resolve, start, other }
   }
 
+  test('the dispatcher refuses a picked effort the current catalog no longer offers', async () => {
+    const h = harness({ content: humanNote(['## Prompt', '', 'Draft']), frontmatter: saved })
+    const { manager, start } = runtime(h)
+    const { AiModelCatalog } = await import('@/features/ai-task/models/AiModelCatalog')
+    const catalog = new AiModelCatalog({}, async () => [
+      { id: choice.modelId, label: 'Neon', reasoningLevels: ['low'] },
+    ])
+    await catalog.refresh(choice.host)
+    jest.spyOn(manager, 'getModelCatalog').mockReturnValue(catalog)
+    await expect(manager.preparePickedRun(h.file, { ...choice, effort: 'high' })).rejects.toThrow(/effort/i)
+    const valid = await manager.preparePickedRun(h.file, choice)
+    expect(valid.extraArgs).toEqual(['--mode', 'auto', '--model=gemini-4-neon', '--effort', 'low'])
+    expect(start).not.toHaveBeenCalled()
+    manager.dispose()
+  })
+
   test('concurrent preparations of one task keep brainstorm instructions local to the pick', async () => {
     const h = harness({ content: humanNote(['## Prompt', '', 'Draft']), frontmatter: saved })
     const { manager, start } = runtime(h, 'none')

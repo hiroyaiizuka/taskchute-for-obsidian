@@ -57,6 +57,27 @@ test('the linked start passes the selected preparation through once', async () =
   expect(manager.startRun).not.toHaveBeenCalled()
 })
 
+test.each(['prepare', 'dispatch'])('a picked effort withdrawn during %s never reaches the task dispatcher', async stage => {
+  let levels = ['low', 'medium']
+  const prepare = jest.fn(async () => {
+    if (stage === 'prepare') levels = ['low']
+    return { host: pick.host, cwdIsVault: true }
+  })
+  const { view, inst, manager, timer } = setup(prepare)
+  Object.assign(manager, { getModelCatalog: () => ({ find: () => ({ reasoningLevels: levels }) }) })
+  Object.assign(view, { rollbackAiTimerStart: jest.fn() })
+  timer.mockImplementation(async () => {
+    levels = ['low']
+    inst.state = 'running'
+    return true
+  })
+  await expect(view.startLinkedAiTask(inst, pick)).resolves.toBeNull()
+  expect(timer).toHaveBeenCalledTimes(stage === 'prepare' ? 0 : 1)
+  expect(manager.startPreparedRun).not.toHaveBeenCalled()
+  expect(manager.startRun).not.toHaveBeenCalled()
+  expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/effort/i))
+})
+
 test('a second preparation after permission confirmation retains the pick and checks its host again', async () => {
   const prepare = jest.fn()
     .mockResolvedValueOnce({ host: pick.host, skipPermissionsDowngraded: true })

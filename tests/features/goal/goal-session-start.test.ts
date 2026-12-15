@@ -76,6 +76,27 @@ describe('startGoalSession', () => {
     }))
   })
 
+  test('a catalog change during view activation cancels an unsupported launch', async () => {
+    const startAgentSession = jest.fn(async () => ({ id: 'stale' }))
+    let levels = ['low', 'high']
+    const getModelCatalog = () => ({ find: () => ({ reasoningLevels: levels }) })
+    const host = plugin({ startAgentSession, preparePickedRun: jest.fn(), getModelCatalog })
+    Object.assign(host.app.workspace, { getLeavesOfType: () => {
+      levels = ['low']
+      return [{ view: {} }]
+    } })
+    Object.assign(host.app, { metadataCache: { getFileCache: () => ({ frontmatter: {} }) } })
+    Object.assign(host.app.vault, { cachedRead: async () => '' })
+    Object.assign(host.app.vault.adapter, { exists: async (path: string) => path.endsWith('inbox') })
+    host.register = dispose => dispose()
+    const choice = { mode: 'advance', host: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' } as const
+    const result = await startGoalSession(host, goal, 'advance', { choice })
+    expect(levels).toEqual(['low'])
+    expect(startAgentSession).not.toHaveBeenCalled()
+    expect(result).toBeNull()
+    expect(NoticeMock).toHaveBeenCalledWith(expect.stringMatching(/effort/i))
+  })
+
   test('an older session API cannot drop the choice before launch', async () => {
     const startAgentSession = jest.fn()
     const host = plugin({ startAgentSession })
