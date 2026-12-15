@@ -1,8 +1,16 @@
-import { retirePreviousReleaseAiTaskRuntime } from '@/features/ai-task/registerProcessCleanup'
+import {
+  disposeAiTaskManagerTracked,
+  retirePreviousReleaseAiTaskRuntime,
+} from '@/features/ai-task/registerProcessCleanup'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import * as lease from '@/features/ai-task/services/AiTaskRuntimeLease'
 import type { AiRunCallbacks } from '@/features/ai-task/services/dispatchers/Dispatcher'
 import { loadV2Bundle, makePersistentRuntime, makeRuntime, updatePlugin } from './managerHandoffHarness'
+
+const missingBinary = {
+  status: 'failed', exitCode: null, signal: null,
+  launchError: { code: 'ENOENT', message: 'spawn ENOENT' },
+} as const
 
 describe('Live v2 manager compatibility', () => {
   afterEach(() => {
@@ -107,10 +115,11 @@ describe('Live v2 manager compatibility', () => {
   )
 
   test.each([
-    ['codex', '3.1.3'],
-    ['cursor', '3.1.3'],
-    ['antigravity', '3.2.0-beta.8'],
-  ] as const)('retries the same v2 %s run once after acquisition', async (host, version) => {
+    ['codex', '3.1.3', 'before'],
+    ['cursor', '3.1.3', 'before'],
+    ['antigravity', '3.2.0-beta.8', 'before'],
+    ['codex', '3.1.3', 'after'],
+  ] as const)('retries the same v2 %s run once (%s failure %s acquisition)', async (host, version, timing) => {
     const prior = loadV2Bundle(version)
     const before = makeRuntime(host)
     const after = makeRuntime(host)
@@ -121,16 +130,16 @@ describe('Live v2 manager compatibility', () => {
       prior.lease.retainAiTaskManager(before.app, previous)
       const run = await previous.startRun(before.file, { mode: 'headless' })
       const first = originalStart.mock.calls[0][1] as AiRunCallbacks
-      const missing = {
-        status: 'failed', exitCode: null, signal: null,
-        launchError: { code: 'ENOENT', message: 'spawn ENOENT' },
-      } as const
-      before.resolve.mockResolvedValueOnce('/resolved/agent')
-      first.onExit(missing)
-      expect(run.status).toBe('starting')
-      expect(before.resolve).toHaveBeenLastCalledWith(host, { forceRefresh: true })
+      const failFirstLaunch = (runtime: typeof before) => {
+        runtime.resolve.mockResolvedValueOnce('/resolved/agent')
+        first.onExit(missingBinary)
+        expect(run.status).toBe('starting')
+        expect(runtime.resolve).toHaveBeenLastCalledWith(host, { forceRefresh: true })
+      }
+      if (timing === 'before') failFirstLaunch(before)
       prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
       const current = updatePlugin({ ...after.deps, app: before.app })
+      if (timing === 'after') failFirstLaunch(after)
       await Promise.resolve()
       expect({
         retries: nextStart.mock.calls.length, status: run.status, error: run.errorMessage,
@@ -140,7 +149,7 @@ describe('Live v2 manager compatibility', () => {
       expect(nextStart.mock.calls[0][0]).toMatchObject({ binaryPath: '/resolved/agent', prompt: 'Test' })
       expect(after.deps.dispatchers.claude.start).not.toHaveBeenCalled()
       const retry = nextStart.mock.calls[0][1] as AiRunCallbacks
-      retry.onExit(missing)
+      retry.onExit(missingBinary)
       await Promise.resolve()
       expect(run.status).toBe('failed')
       expect(nextStart).toHaveBeenCalledTimes(1)
@@ -149,6 +158,55 @@ describe('Live v2 manager compatibility', () => {
       prior.lease.forgetRetainedAiTaskManager(previous)
     }
   })
+
+  test.each([
+    'before acquisition', 'license revoked', 'stop during lookup', 'stop before failure', 'host mismatch',
+  ])(
+    'does not dispatch a pending v2 retry (%s)',
+    async (scenario) => {
+      const prior = loadV2Bundle()
+      const before = makeRuntime('codex')
+      const after = makeRuntime('codex')
+      const previous = new prior.AiTaskManager(before.deps)
+      const start = before.deps.dispatchers.codex.start.mockReturnValue({ stop: before.stop })
+      const stopping = scenario === 'stop during lookup' || scenario === 'stop before failure'
+      for (const dispatcher of Object.values(after.deps.dispatchers)) {
+        dispatcher.start.mockReturnValue({ stop: after.stop })
+      }
+      jest.useFakeTimers()
+      try {
+        prior.lease.retainAiTaskManager(before.app, previous)
+        const run = await previous.startRun(before.file, { mode: 'headless' })
+        const callbacks = start.mock.calls[0][1] as AiRunCallbacks
+        if (scenario !== 'stop before failure') {
+          callbacks.onExit(missingBinary)
+          expect(before.resolve).toHaveBeenLastCalledWith('codex', { forceRefresh: true })
+        }
+        prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+        retirePreviousReleaseAiTaskRuntime(before.app)
+        if (scenario !== 'before acquisition') {
+          const current = lease.acquireRetainedAiTaskManager(before.app, { ...after.deps, app: before.app })
+          expect(current).toBe(previous)
+          if (scenario === 'license revoked') disposeAiTaskManagerTracked({}, previous)
+          if (stopping) previous.stopRun(run.id)
+          if (scenario === 'stop before failure') callbacks.onExit(missingBinary)
+          if (scenario === 'host mismatch') run.host = 'cursor'
+        }
+        await Promise.resolve()
+        expect(start).toHaveBeenCalledTimes(1)
+        for (const dispatcher of Object.values(after.deps.dispatchers)) {
+          expect(dispatcher.start).not.toHaveBeenCalled()
+        }
+        if (scenario === 'license revoked') expect(previous.isDisposed()).toBe(true)
+        else expect(run.status).toBe(stopping ? 'stopped' : 'failed')
+      } finally {
+        lease.forgetRetainedAiTaskManager(previous)
+        prior.lease.forgetRetainedAiTaskManager(previous)
+        jest.runOnlyPendingTimers()
+        jest.useRealTimers()
+      }
+    },
+  )
 
   test('a failed v2 launch cannot retry Claude after the update', async () => {
     const prior = loadV2Bundle()
@@ -164,10 +222,7 @@ describe('Live v2 manager compatibility', () => {
       const run = await previous.startRun(before.file, { mode: 'headless' })
       expect(run.host).toBe('claude')
       const callbacks = originalStart.mock.calls[0][1] as AiRunCallbacks
-      callbacks.onExit({
-        status: 'failed', exitCode: null, signal: null,
-        launchError: { code: 'ENOENT', message: 'spawn ENOENT' },
-      })
+      callbacks.onExit(missingBinary)
       expect(run.status).toBe('starting')
       prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
       const current = updatePlugin({ ...after.deps, app: before.app })
@@ -175,6 +230,13 @@ describe('Live v2 manager compatibility', () => {
       expect(originalStart).toHaveBeenCalledTimes(1)
       expect(nextStart).not.toHaveBeenCalled()
       expect(current.getRun(run.id)?.status).toBe('failed')
+      // A fresh v3 request for Claude has no fallback ambiguity.
+      const next = await current.startRun(before.note('New', 'claude'), { mode: 'headless' })
+      const nextCallbacks = nextStart.mock.calls[0][1] as AiRunCallbacks
+      nextCallbacks.onExit(missingBinary)
+      await Promise.resolve()
+      expect(nextStart).toHaveBeenCalledTimes(2)
+      expect(next.status).toBe('running')
     } finally {
       lease.forgetRetainedAiTaskManager(previous)
       prior.lease.forgetRetainedAiTaskManager(previous)

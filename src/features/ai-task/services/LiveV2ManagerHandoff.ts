@@ -10,6 +10,7 @@ const entryPoints = [
   'startShellSession', 'startAgentSession', 'resumeAgentSession', 'followUp',
   'rebindRuntimeDependencies',
 ] as const
+const v2Methods = [...entryPoints, 'throwIfDisposed', 'retryHeadlessLaunch', 'dispatchHeadlessAttempt']
 
 // Review this transition again if the current contract or manager state changes.
 const targetVersion: number = 3
@@ -36,46 +37,43 @@ export function prepareLiveV2Manager(
       state.runtimeApiVersion !== 2 ||
       manager.terminalBrokerProtocol !== BROKER_PROTOCOL_VERSION ||
       AI_TASK_MANAGER_API_VERSION !== targetVersion ||
-      typeof state.throwIfDisposed !== 'function' ||
-      typeof state.dispatchHeadlessAttempt !== 'function' ||
       typeof state.runSequence !== 'number' ||
       state.disposed !== false ||
       !Object.isExtensible(manager) ||
       !Object.getOwnPropertyDescriptor(manager, 'runtimeApiVersion')?.writable ||
-      !entryPoints.every((key) => typeof manager[key] === 'function' &&
+      !v2Methods.every((key) => typeof state[key] === 'function' &&
         Object.getOwnPropertyDescriptor(manager, key)?.configurable !== false)
     ) return false
-    if (!manager.getRuns().some(({ status }) =>
-      status === 'starting' || status === 'running' || status === 'stopping',
-    )) return false
-
-    // Fence the original receiver immediately, before the first await in
-    // plugin startup. Leave the release timer armed until licensed adoption.
-    // A failed headless spawn can be waiting on a fresh binary lookup.
-    // Its retry checks the disposed field directly, skipping throwIfDisposed.
-    Object.defineProperties(manager, {
-      throwIfDisposed: { configurable: true, value: rejectOldStart },
-      dispatchHeadlessAttempt: { configurable: true, value: rejectOldStart },
-    })
-    if (phase === 'startup') return true
+    // Even a completed run can still own a running TaskChute timer. Storage
+    // can omit that record through quota failure or bounded history eviction.
+    if (manager.getRuns().length === 0) return false
 
     // New calls use this bundle's methods against the same mutable state.
-    // Old async continuations still have the original receiver and hit the
-    // fence above. Neither bundle's prototype is modified.
-    const current = new Proxy(manager, {
+    // Old async continuations retain the original receiver. Neither bundle's
+    // prototype is modified.
+    const current = phase === 'startup' ? undefined : new Proxy(manager, {
       get(target, key, receiver): unknown {
         const proto = AiTaskManager.prototype
         const source = Object.prototype.hasOwnProperty.call(proto, key) ? proto : target
         return Reflect.get(source, key, receiver)
       },
     })
-    const methods: PropertyDescriptorMap = {}
-    for (const key of entryPoints) {
-      methods[key] = {
-        configurable: true, writable: true, value: AiTaskManager.prototype[key].bind(current),
-      }
+    // Fence old starts before the first await in plugin startup. Leave the
+    // release timer armed and reject retries until licensed acquisition.
+    const retry = AiTaskManager.bindV2HeadlessRetries(manager, current)
+    const methods: PropertyDescriptorMap = {
+      throwIfDisposed: { configurable: true, value: rejectOldStart },
+      retryHeadlessLaunch: { configurable: true, value: retry.retryHeadlessLaunch },
+      dispatchHeadlessAttempt: { configurable: true, value: retry.dispatchHeadlessAttempt },
     }
-    methods.runtimeApiVersion = { value: targetVersion }
+    if (current) {
+      for (const key of entryPoints) {
+        methods[key] = {
+          configurable: true, writable: true, value: AiTaskManager.prototype[key].bind(current),
+        }
+      }
+      methods.runtimeApiVersion = { value: targetVersion }
+    }
     Object.defineProperties(manager, methods)
     return true
   } catch {

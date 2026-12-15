@@ -1251,6 +1251,58 @@ export class AiTaskManager {
   }
 
   /**
+   * A v2 callback may start a retry or finish its binary lookup across a
+   * reload. Only the original run can spend its one retry. Claude is
+   * ambiguous in v2 because the reader also used it for unknown hosts.
+   */
+  static bindV2HeadlessRetries(previous: AiTaskManager, current?: AiTaskManager) {
+    const eligible = new WeakMap<InternalRun, AiTaskHost>()
+    for (const run of current?.runs.values() ?? []) {
+      const { mode, host, status } = run.record
+      if (
+        !run.exited &&
+        mode === 'headless' &&
+        (status === 'running' || status === 'starting') &&
+        (host === 'codex' || host === 'cursor' || host === 'antigravity')
+      ) {
+        eligible.set(run, host)
+      }
+    }
+    // A late v2 onExit would reset 'stopping' to 'starting' before lookup.
+    // Keep the old receiver so even this path passes the dispatch guard.
+    const retryHeadlessLaunch: AiTaskManager['retryHeadlessLaunch'] = async (
+      run, host, prompt, sessionId, failure,
+    ) => {
+      if (isStoppingRun(run.record)) {
+        previous.handleExit(run, { status: 'stopped', exitCode: failure.exitCode, signal: failure.signal })
+        return
+      }
+      await AiTaskManager.prototype.retryHeadlessLaunch.call(previous, run, host, prompt, sessionId, failure)
+    }
+    const dispatchHeadlessAttempt: AiTaskManager['dispatchHeadlessAttempt'] = (
+      internal, host, launch, prompt, resumeSessionId, attempt,
+    ) => {
+      if (!current) throw new AiTaskManagerDisposedError()
+      current.throwIfDisposed()
+      const { record } = internal
+      if (
+        attempt !== 1 ||
+        eligible.get(internal) !== host ||
+        current.runs.get(record.id) !== internal ||
+        internal.exited ||
+        record.status !== 'starting' ||
+        record.host !== host ||
+        record.mode !== 'headless'
+      ) {
+        throw new Error('Cannot verify the previous AI task launch for retry')
+      }
+      eligible.delete(internal)
+      return current.dispatchHeadlessAttempt(internal, host, launch, prompt, resumeSessionId, 1)
+    }
+    return { retryHeadlessLaunch, dispatchHeadlessAttempt }
+  }
+
+  /**
    * Dispatch one headless attempt. Only a failure that proves the OS/shell
    * could not launch the command, before any event was emitted, is eligible
    * for the single forced-refresh retry.
