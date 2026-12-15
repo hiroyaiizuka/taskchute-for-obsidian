@@ -193,12 +193,21 @@ describe('Live v2 manager compatibility', () => {
           if (scenario === 'host mismatch') run.host = 'cursor'
         }
         await Promise.resolve()
+        if (scenario === 'before acquisition') {
+          expect(start).toHaveBeenCalledTimes(1)
+          expect(after.deps.dispatchers.codex.start).not.toHaveBeenCalled()
+          jest.advanceTimersByTime(lease.AI_TASK_RUNTIME_HANDOFF_GRACE_MS)
+          expect(lease.acquireRetainedAiTaskManager(before.app, after.deps)).toBeUndefined()
+        }
         expect(start).toHaveBeenCalledTimes(1)
         for (const dispatcher of Object.values(after.deps.dispatchers)) {
           expect(dispatcher.start).not.toHaveBeenCalled()
         }
-        if (scenario === 'license revoked') expect(previous.isDisposed()).toBe(true)
-        else expect(run.status).toBe(stopping ? 'stopped' : 'failed')
+        if (scenario === 'license revoked' || scenario === 'before acquisition') {
+          expect(previous.isDisposed()).toBe(true)
+        } else {
+          expect(run.status).toBe(stopping ? 'stopped' : 'failed')
+        }
       } finally {
         lease.forgetRetainedAiTaskManager(previous)
         prior.lease.forgetRetainedAiTaskManager(previous)
