@@ -12126,3 +12126,37 @@ button.goals-view__to-tree:hover {
     border-bottom: 1px solid var(--background-modifier-border);
   }
 }
+
+/* LEV-434: the AI pane's left list as a project → AI tree */
+.ai-run-pane__group + .ai-run-pane__group {
+  margin-top: 6px;
+}
+.ai-run-pane__group-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+.ai-run-pane__group-head:hover {
+  color: var(--text-normal);
+}
+.ai-run-pane__group-chevron {
+  display: inline-flex;
+  padding: 0;
+}
+.ai-run-pane__group-chevron svg {
+  width: 12px;
+  height: 12px;
+}
+.ai-run-pane__group-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ai-run-pane__group.is-collapsed .ai-run-pane__group-runs {
+  display: none;
+}

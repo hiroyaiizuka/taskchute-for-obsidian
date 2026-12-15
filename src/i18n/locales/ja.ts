@@ -408,6 +408,9 @@ export const ja = {
         failed: "失敗",
         stopped: "停止",
       },
+      noProject: "プロジェクトなし",
+      collapseGroup: "たたむ",
+      expandGroup: "ひらく",
       boardView: {
         label: "ボード表示",
         human: "人間",
