@@ -346,6 +346,7 @@ export class AiTaskEditService {
     file: TFile,
     scheduledTime: string | undefined,
     aiTask: CreateTaskFileAiTaskOptions,
+    beforeWrite?: () => boolean,
   ): Promise<void> {
     const resolvedRecipePath = aiTask.recipePath === undefined
       ? undefined
@@ -354,6 +355,7 @@ export class AiTaskEditService {
       throw new Error('Recipe assignment service is unavailable')
     }
     const original = await this.app.vault.read(file)
+    if (beforeWrite && !beforeWrite()) return
     const withFrontmatter = updateFrontmatter(
       original,
       scheduledTime,

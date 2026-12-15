@@ -14,9 +14,10 @@ export function notifyPickUnavailable(): void {
 }
 
 /** A retained runtime may predate one or more agents, even with startAgentSession. */
-export function canUsePickedLaunch(manager: unknown): manager is Pick<AiTaskManager, 'preparePickedRun' | 'getModelCatalog' | 'startAgentSession'> {
+export function canUsePickedLaunch(manager: unknown): manager is Pick<AiTaskManager, 'preparePickedRun' | 'getModelCatalog' | 'startAgentSession' | 'startPickedAgentSession'> {
   const candidate = manager as Partial<AiTaskManager> | null
-  if (typeof candidate?.preparePickedRun === 'function' && typeof candidate.startAgentSession === 'function') return true
+  if (typeof candidate?.preparePickedRun === 'function' && typeof candidate.startAgentSession === 'function'
+    && typeof candidate.startPickedAgentSession === 'function') return true
   notifyPickUnavailable()
   return false
 }

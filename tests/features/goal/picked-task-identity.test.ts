@@ -67,9 +67,9 @@ function setup() {
     rollbackAiTimerStart: rollback, renderTaskList: jest.fn(), notifyAiRunArgs: jest.fn(), notifyAiRunError: jest.fn(),
   })
   const tree = Object.assign(Object.create(GoalTreeView.prototype) as object, { app, plugin }) as unknown as {
-    startTaskSession(task: TaskInstance['task'] & { isAi: boolean }, pick: typeof choice): Promise<void>
+    startTaskSession(task: TaskInstance['task'] & { isAi: boolean }, pick: typeof choice, file: TFile): Promise<void>
   }
-  const launch = () => tree.startTaskSession({ ...b.task, isAi: true }, choice)
+  const launch = () => tree.startTaskSession({ ...b.task, isAi: true }, choice, b.task.file!)
   return { a, b, rows, manager, timer, rollback, launch, resolve, start, replace, remove, history, move, load, drop, plugin, view }
 }
 
@@ -89,7 +89,7 @@ test.each(['visible', 'hidden', 'other running', 'same file twice'])('only the p
     }), expect.anything())
     if (kind === 'hidden') {
       expect(h.load).toHaveBeenCalledWith(h.b.task.file)
-      expect(h.move).toHaveBeenCalledWith(h.b)
+      expect(h.move).toHaveBeenCalledWith(h.b, expect.any(Function))
     }
   } finally {
     h.manager.dispose()

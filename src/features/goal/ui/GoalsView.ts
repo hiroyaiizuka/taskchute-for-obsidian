@@ -499,6 +499,11 @@ export class GoalsView extends ItemView {
     // Another goal was chosen (or the screen redrawn) while the note was read.
     if (token !== this.renderToken) return
     const file = goal.file
+    let path = file.path
+    let pendingPath: string | undefined
+    let renaming: Promise<void> | undefined
+    const sameGoal = () => token === this.renderToken && this.selectedPath === file.path
+      && (file.path === path || file.path === pendingPath) && this.app.vault.getAbstractFileByPath(file.path) === file
     // In the list's order.
     const order = goalOrder(this.tree)
     renderGoalDetail(
@@ -515,12 +520,25 @@ export class GoalsView extends ItemView {
         ),
       },
       {
-        rename: (name) =>
-          this.save(() => repository.rename(file, name), (error) =>
+        rename: (name) => {
+          renaming = this.save(async () => {
+            if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) throw new Error('Goal changed')
+            pendingPath = repository.planRename(file, name).path
+            await repository.rename(file, name)
+            if (file.path === pendingPath && sameGoal()) {
+              path = file.path
+              this.drawnPath = path
+            }
+          }, (error) =>
             error instanceof GoalNameTakenError
               ? t('goals.screen.nameTaken', 'A note named "{name}" already exists.', { name: error.goalName })
               : null,
-          ),
+          ).finally(() => {
+            pendingPath = undefined
+            renaming = undefined
+          })
+          return renaming
+        },
         setParent: (path) => {
           const parent = path ? this.app.vault.getAbstractFileByPath(path) : null
           return this.save(() => repository.setParent(file, parent instanceof TFile ? parent : null))
@@ -528,13 +546,19 @@ export class GoalsView extends ItemView {
         setDue: (due) => this.save(() => repository.setDue(file, due)),
         setSection: (key, value) => this.save(() => this.writeSection(file, key, value)),
         brainstorm: (button) => {
-          const path = file.path
           const folder = getGoalFolderPath(this.plugin.settings)
-          const current = () => !this.closed && token === this.renderToken && this.selectedPath === path
-            && file.path === path && this.app.vault.getAbstractFileByPath(path) === file
+          const current = () => !this.closed && sameGoal()
             && isGoalFeatureEnabled(this.plugin.settings) && getGoalFolderPath(this.plugin.settings) === folder
-          void pickAiLaunch(button, this.plugin, 'goal', true, { current }).then(choice => {
-            if (choice && current()) void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS, choice })
+          void pickAiLaunch(button, this.plugin, 'goal', true, { current }).then(async choice => {
+            if (!choice) return
+            if (renaming) {
+              try {
+                await renaming
+              } catch {
+                return // The field already reported the failed save.
+              }
+            }
+            if (current()) void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS, choice })
           })
         },
         openNote: () => void this.app.workspace.getLeaf('tab').openFile(file),

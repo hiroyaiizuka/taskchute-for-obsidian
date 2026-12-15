@@ -80,7 +80,8 @@ import {
 } from "@/features/ai-task/services/AiTaskManager"
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
 import type { AiLaunchChoice } from "@/features/ai-task/config/aiLaunchChoice"
-import { checkPickedEffort, notifyPickUnavailable } from "@/features/goal/pickedLaunchSupport"
+import { getEnabledAiHosts } from "@/features/ai-task/config/enabledAgents"
+import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from "@/features/goal/pickedLaunchSupport"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
 import {
   isSkipPermissionsAllowedOnThisDevice,
@@ -709,7 +710,7 @@ export class TaskChuteView
       loadCandidate: (file) =>
         loadTaskCandidateForDate(this, file, this.getCurrentDateString()),
       hasExecutionHistory: (taskPath) => this.hasExecutionHistory(taskPath),
-      moveCandidateToDay: (candidate) => this.moveTaskActionCandidateToDay(candidate),
+      moveCandidateToDay: (candidate, current) => this.moveTaskActionCandidateToDay(candidate, current),
       dropCandidate: (candidate) => {
         this.linkedAiTaskCandidates = this.linkedAiTaskCandidates.filter(
           (inst) => inst !== candidate,
@@ -1083,6 +1084,7 @@ export class TaskChuteView
     manager: AiTaskManager,
     trigger: AiRunTrigger,
     choice?: AiLaunchChoice,
+    current?: () => boolean,
   ): Promise<
     | { kind: 'not-needed' }
     | { kind: 'ready'; prepared: PreparedAiRun }
@@ -1109,7 +1111,7 @@ export class TaskChuteView
         const options = { mode, allowSkipPermissions }
         if (!choice) return manager.prepareRun(file, options)
         if (!checkPickedEffort(choice, manager)) return null
-        const run = await manager.preparePickedRun(file, choice, options)
+        const run = await manager.preparePickedRun(file, choice, current ? { ...options, current } : options)
         if (run?.host === choice.host) return run
         notifyPickUnavailable()
         return null
@@ -1532,16 +1534,25 @@ export class TaskChuteView
     const managerAtDispatch = this.plugin.aiTaskManager
     if (!managerAtDispatch) return null
 
+    const { file, path, taskId } = target.task
+    const id = taskId ?? extractTaskIdFromFrontmatter(target.task.frontmatter)
+    const current = (row: TaskInstance = target) => !choice || (
+      !!file && !!id && row.task.file === file && row.task.path === path &&
+      (row.task.taskId ?? extractTaskIdFromFrontmatter(row.task.frontmatter)) === id &&
+      this.plugin.aiTaskManager === managerAtDispatch && this.isPickedTaskCurrent(file, path, id, choice)
+    )
+    if (!current()) return null
     const targetGeneration = this.beginAiStartAttempt(target)
     const preflight = await this.prepareAiRunForInstance(
       target,
       managerAtDispatch,
       'automatic',
       choice,
+      choice ? current : undefined,
     )
     // A picked run must never fall through to the note-based startRun path.
     if (preflight.kind === 'failed' || (choice && preflight.kind !== 'ready')) return null
-    if (choice && !checkPickedEffort(choice, managerAtDispatch)) return null
+    if (!current() || (choice && !checkPickedEffort(choice, managerAtDispatch))) return null
 
     let reservation: AiTaskStartReservation | undefined
     if (preflight.kind === 'ready') {
@@ -1594,7 +1605,7 @@ export class TaskChuteView
         this.taskInstances.includes(startedTarget) ||
         this.linkedAiTaskCandidates.includes(startedTarget)
 
-      if (this.plugin.aiTaskManager !== managerAtDispatch) {
+      if (this.plugin.aiTaskManager !== managerAtDispatch || !current(startedTarget)) {
         await rollbackMaterializedTarget()
         return null
       }
@@ -1634,10 +1645,10 @@ export class TaskChuteView
           startedTarget,
           startedTargetGeneration,
         ) ||
-        !currentTarget
+        !currentTarget || !current(currentTarget)
       ) {
         const rollbackTarget =
-          currentTarget ??
+          (choice && currentTarget?.task.file !== file ? undefined : currentTarget) ??
           (startedTarget.state === 'running' ? startedTarget : undefined)
         if (rollbackTarget?.state === 'running') {
           await this.rollbackAiTimerStart(
@@ -3719,13 +3730,20 @@ export class TaskChuteView
     await this.taskActionRunner.run([{ type: 'run_ai_task', taskId }])
   }
 
-  async startPickedAiTaskById(taskId: string, choice: AiLaunchChoice): Promise<void> {
-    if (!this.isAiTaskFeatureEnabled()) return
-    if (typeof this.plugin.aiTaskManager?.preparePickedRun !== 'function') {
-      notifyPickUnavailable()
-      return
-    }
-    await this.aiTaskStarter.start(taskId, choice)
+  private isPickedTaskCurrent(file: TFile, path: string, taskId: string, choice: AiLaunchChoice): boolean {
+    if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) return false
+    const fm = this.app.metadataCache.getFileCache(file)?.frontmatter
+    return extractTaskIdFromFrontmatter(fm) === taskId && !!readAiTaskConfig(fm)
+      && this.isAiTaskFeatureEnabled() && getEnabledAiHosts(this.plugin.settings).includes(choice.host)
+  }
+
+  /** File-bound entry point. Older views can only resolve the first matching ID. */
+  async startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiLaunchChoice): Promise<void> {
+    const manager = this.plugin.aiTaskManager
+    if (!canUsePickedLaunch(manager)) return
+    const current = () => this.plugin.aiTaskManager === manager && this.isPickedTaskCurrent(file, path, taskId, choice)
+      && checkPickedEffort(choice, manager)
+    await this.aiTaskStarter.start(taskId, choice, { file, path, current })
   }
 
   /**
@@ -3807,13 +3825,18 @@ export class TaskChuteView
   }
 
   /** Gives a non-routine task from another day today's date (LEV-338). */
-  private async moveTaskActionCandidateToDay(candidate: TaskInstance): Promise<void> {
+  private async moveTaskActionCandidateToDay(candidate: TaskInstance, current?: () => boolean): Promise<void> {
     const file = candidate.task.file
     if (!(file instanceof TFile)) return
     const dateKey = this.getCurrentDateString()
     await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      if (current && (!current() || extractTaskIdFromFrontmatter(frontmatter) !==
+        (candidate.task.taskId ?? extractTaskIdFromFrontmatter(candidate.task.frontmatter)))) {
+        throw new Error('The selected task changed before the date could be saved')
+      }
       frontmatter.target_date = dateKey
     })
+    if (current && !current()) return
     candidate.task.frontmatter = { ...candidate.task.frontmatter, target_date: dateKey }
     this.linkedAiTaskCandidates = this.linkedAiTaskCandidates.filter(
       (inst) => inst !== candidate,

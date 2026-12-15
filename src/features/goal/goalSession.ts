@@ -9,6 +9,7 @@ import { revealView } from '@/utils/showLeaf'
 import { joinVaultPath } from '@/utils/vaultPath'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 import { getGoalFolderPath, goalName } from './GoalConfig'
+import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
 import { pickedLaunch, type AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from './pickedLaunchSupport'
 import { defaultAiLaunch } from './defaultAiLaunch'
@@ -558,22 +559,28 @@ async function runInView(
   const leaf = await revealView(app.workspace, viewType)
 
   // Prompt construction and revealing the view both yield to vault changes.
-  if (picked && (picked.target.path !== picked.path || app.vault.getAbstractFileByPath(picked.path) !== picked.target)) return null
-  const choice = picked?.choice
-  if (choice && plugin.aiTaskManager !== manager) {
-    notifyPickUnavailable()
-    return null
-  }
   try {
-    if (choice && (!canUsePickedLaunch(manager) || !checkPickedEffort(choice, manager))) return null
-    const launch = choice ? pickedLaunch(choice) : defaultAiLaunch(plugin.settings)
-    const record = await manager.startAgentSession({
-      host: launch.host,
-      extraArgs: launch.args,
-      cwd: base ?? '',
-      name,
-      prompt,
-    })
+    const session = { cwd: base ?? '', name, prompt }
+    let record: { id: string }
+    if (picked) {
+      if (!canUsePickedLaunch(manager)) return null
+      const { target, path, choice } = picked
+      const current = () => {
+        if (plugin.aiTaskManager !== manager) {
+          notifyPickUnavailable()
+          return false
+        }
+        return target.path === path && app.vault.getAbstractFileByPath(path) === target
+          && isAiTaskFeatureAvailable(plugin) && getEnabledAiHosts(plugin.settings).includes(choice.host)
+          && checkPickedEffort(choice, manager)
+      }
+      if (!current()) return null
+      const launch = pickedLaunch(choice)
+      record = await manager.startPickedAgentSession({ ...session, host: launch.host, extraArgs: launch.args, current })
+    } else {
+      const launch = defaultAiLaunch(plugin.settings)
+      record = await manager.startAgentSession({ ...session, host: launch.host, extraArgs: launch.args })
+    }
     ;(leaf.view as unknown as Partial<GoalSessionHost>).showAgentRun?.(record.id)
     return record.id
   } catch (error) {

@@ -47,10 +47,8 @@ describe('startGoalSession', () => {
   test.each([
     ['goal', 'advance'], ['goal', 'brainstorm'], ['project', 'advance'], ['project', 'brainstorm'],
   ] as const)('the %s %s prompt goes to the selected agent once', async (target, mode) => {
-    const startAgentSession = jest.fn(async (_options: unknown) => ({ id: 'picked' }))
-    const host = plugin({ startAgentSession, preparePickedRun: jest.fn(),
-      startPickedAgentSession: (options: unknown) => startAgentSession(options),
-    })
+    const startAgentSession = jest.fn(async () => ({ id: 'picked' }))
+    const host = plugin({ startAgentSession, preparePickedRun: jest.fn(), startPickedAgentSession: startAgentSession })
     const showAgentRun = jest.fn()
     const getLeavesOfType = jest.fn(() => [{ view: { showAgentRun } }])
     Object.assign(host.app.workspace, { getLeavesOfType })

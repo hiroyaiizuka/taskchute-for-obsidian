@@ -856,16 +856,31 @@ export class AiTaskManager {
     )
   }
 
+  // Keep the final check local to the selected preparation, including parallel
+  // preparations of the same path. Ordinary runs never acquire this guard.
+  private readonly pickedChecks = new WeakMap<PreparedAiRun, () => void>()
+
   /** A separate entry point so an older runtime cannot silently ignore the choice. */
   async preparePickedRun(
     file: TFile,
     choice: AiLaunchChoice,
-    options?: Pick<AiRunStartOptions, 'mode' | 'allowSkipPermissions'>,
+    options?: Pick<AiRunStartOptions, 'mode' | 'allowSkipPermissions'> & { current?: () => boolean },
   ): Promise<PreparedAiRun> {
     this.throwIfDisposed()
-    this.assertCanStart(file.path)
-    if (!supportsPickedEffort(choice, this.getModelCatalog())) throw new Error('Unsupported model effort')
-    return this.prepareRunCore(file, options?.mode, options?.allowSkipPermissions === true, choice)
+    const path = file.path
+    this.assertCanStart(path)
+    const vault = this.deps.app.vault as { getAbstractFileByPath?(path: string): unknown }
+    const check = () => {
+      if (file.path !== path || vault.getAbstractFileByPath?.(path) !== file || (options?.current && !options.current())) {
+        throw new Error('The selected task is no longer available')
+      }
+      if (!supportsPickedEffort(choice, this.getModelCatalog())) throw new Error('Unsupported model effort')
+    }
+    check()
+    const prepared = await this.prepareRunCore(file, options?.mode, options?.allowSkipPermissions === true, choice)
+    check()
+    this.pickedChecks.set(prepared, check)
+    return prepared
   }
 
   /**
@@ -1119,6 +1134,7 @@ export class AiTaskManager {
     } = prepared
     const extraArgs = [...prepared.extraArgs]
 
+    this.pickedChecks.get(prepared)?.()
     this.runSequence += 1
     const record: AiRunRecord = {
       id: `ai-run-${Date.now()}-${this.runSequence}`,
@@ -1612,11 +1628,20 @@ export class AiTaskManager {
     return this.launchAgentSession(options, [...(options.extraArgs ?? [])], options.prompt)
   }
 
+  /** A retained runtime without this entry point cannot honor a pick. */
+  async startPickedAgentSession(options: AiAgentSessionOptions & { current: () => boolean }): Promise<AiRunRecord> {
+    this.throwIfDisposed()
+    await this.ensureTerminalSupportSettled('terminal')
+    if (!this.deps.terminal || !this.supportsSessionResume()) throw new AiShellUnavailableError()
+    return this.launchAgentSession(options, [...(options.extraArgs ?? [])], options.prompt, options.current)
+  }
+
   /** Starts the agent CLI for a session tied to no task (resumed or new). */
   private async launchAgentSession(
     options: { host: AiTaskHost; cwd: string; name: string; cols?: number; rows?: number; parentRunId?: string },
     extraArgs: string[],
     prompt: string,
+    current?: () => boolean,
   ): Promise<AiRunRecord> {
     const terminal = this.deps.terminal
     if (!terminal) throw new AiShellUnavailableError()
@@ -1633,6 +1658,7 @@ export class AiTaskManager {
         ? options.parentRunId
         : undefined
 
+    if (current && !current()) throw new Error('The selected session is no longer available')
     this.runSequence += 1
     const record: AiRunRecord = {
       id: `ai-run-${Date.now()}-${this.runSequence}`,

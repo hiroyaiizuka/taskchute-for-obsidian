@@ -4,6 +4,13 @@ import type { TaskInstance } from '@/types'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 
+export interface PickedTaskTarget {
+  readonly file: TFile
+  readonly path: string
+  /** Includes the live vault identity, task ID and availability of the selected agent. */
+  current(): boolean
+}
+
 export interface TaskActionAiTaskStarterHost {
   /** The rows of the day on screen. */
   getVisibleInstances: () => readonly TaskInstance[]
@@ -19,7 +26,7 @@ export interface TaskActionAiTaskStarterHost {
   loadCandidate: (file: TFile) => Promise<TaskInstance | null>
   hasExecutionHistory: (taskPath: string) => Promise<boolean>
   /** Gives a not-started, non-routine candidate this day as its date. */
-  moveCandidateToDay: (candidate: TaskInstance) => Promise<void>
+  moveCandidateToDay: (candidate: TaskInstance, current?: () => boolean) => Promise<void>
   /** Forgets a candidate this class loaded, once it has been used. */
   dropCandidate: (candidate: TaskInstance) => void
   /**
@@ -56,14 +63,20 @@ export class TaskActionTargetNotFoundError extends Error {
 export class TaskActionAiTaskStarter {
   constructor(private readonly host: TaskActionAiTaskStarterHost) {}
 
-  async start(taskId: string, choice?: AiLaunchChoice): Promise<AiTaskStartOutcome> {
-    const launch = (target: TaskInstance) =>
-      choice ? this.host.startAiTask(target, choice) : this.host.startAiTask(target)
+  start(taskId: string): Promise<AiTaskStartOutcome>
+  start(taskId: string, choice: AiLaunchChoice, selected: PickedTaskTarget): Promise<AiTaskStartOutcome>
+  async start(taskId: string, choice?: AiLaunchChoice, selected?: PickedTaskTarget): Promise<AiTaskStartOutcome> {
+    if (choice && !selected) return 'not-started'
+    if (selected && !selected.current()) return 'not-started'
+    const matches = (inst: TaskInstance) => isAiTaskWithId(inst, taskId) &&
+      (!selected || (inst.task.file === selected.file && inst.task.path === selected.path))
+    const launch = (target: TaskInstance) => {
+      if (selected && (!selected.current() || !matches(target))) return null
+      return choice ? this.host.startAiTask(target, choice) : this.host.startAiTask(target)
+    }
     const visible = this.host.getVisibleInstances()
     const candidates = this.host.getCandidateInstances()
-    const known = [...visible, ...candidates].filter((inst) =>
-      isAiTaskWithId(inst, taskId),
-    )
+    const known = [...visible, ...candidates].filter(matches)
     if (known.some((inst) => inst.state === 'running')) return 'already-running'
     if (known.some((inst) => this.host.isAiRunActive(inst.task.path))) {
       return 'already-running'
@@ -76,12 +89,13 @@ export class TaskActionAiTaskStarter {
       known.find((inst) => candidates.includes(inst))
     if (loaded) return outcomeOf(await launch(loaded))
 
-    const file = this.host.findTaskFileByTaskId(taskId)
+    const file = selected ? selected.file : this.host.findTaskFileByTaskId(taskId)
     if (!file) throw new TaskActionTargetNotFoundError(taskId)
     if (this.host.isAiRunActive(file.path)) return 'already-running'
     const candidate = await this.host.loadCandidate(file)
     if (!candidate) throw new TaskActionTargetNotFoundError(taskId)
     try {
+      if (selected && (!selected.current() || !matches(candidate))) return 'not-started'
       if (!readAiTaskConfig(candidate.task.frontmatter)) {
         throw new TaskActionTargetNotFoundError(taskId)
       }
@@ -89,7 +103,11 @@ export class TaskActionAiTaskStarter {
         candidate.task.isRoutine === true ||
         candidate.task.frontmatter['isRoutine'] === true
       if (!isRoutine && !(await this.host.hasExecutionHistory(candidate.task.path))) {
-        await this.host.moveCandidateToDay(candidate)
+        if (selected) {
+          const current = () => selected.current() && matches(candidate)
+          if (!current()) return 'not-started'
+          await this.host.moveCandidateToDay(candidate, current)
+        } else await this.host.moveCandidateToDay(candidate)
       }
       return outcomeOf(await launch(candidate))
     } finally {

@@ -2,7 +2,7 @@ import type { TFile } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { AiTaskEditService } from '@/features/ai-task/services/AiTaskEditService'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
-import { TaskIdManager, extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { extractTaskIdFromFrontmatter, generateTaskId, TASK_ID_FRONTMATTER_KEY } from '@/services/TaskIdManager'
 import { waitForIndexed } from './GoalLinks'
 import { defaultAiLaunch } from './defaultAiLaunch'
 
@@ -24,30 +24,48 @@ export async function prepareTaskForAiStart(
   file: TFile,
   taskName: string,
   editService: Pick<AiTaskEditService, 'loadForTypeChange' | 'save'> = new AiTaskEditService(plugin.app),
+  available: () => boolean = () => true,
 ): Promise<TaskAiStartTarget | null> {
   const { app } = plugin
+  const path = file.path
+  const currentFile = () => file.path === path && app.vault.getAbstractFileByPath(path) === file && available()
+  if (!currentFile()) return null
   const frontmatter = () => app.metadataCache.getFileCache(file)?.frontmatter ?? {}
   let changed = false
 
   let taskId = extractTaskIdFromFrontmatter(frontmatter()) ?? null
   if (!taskId) {
-    const indexed = waitForIndexed(app, file.path)
-    taskId = await new TaskIdManager(plugin).ensureTaskIdForFile(file)
-    await indexed
+    const id = generateTaskId()
+    let indexing: Promise<void> | undefined
+    await app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+      if (!currentFile() || extractTaskIdFromFrontmatter(fm)) return
+      indexing = waitForIndexed(app, path)
+      fm[TASK_ID_FRONTMATTER_KEY] = id
+    })
+    if (!indexing) return null
+    await indexing
+    taskId = id
     changed = true
   }
-  if (!taskId) return null
+  const currentTask = () => currentFile() && extractTaskIdFromFrontmatter(frontmatter()) === taskId
+  if (!currentTask()) return null
 
   const current = frontmatter()
   if (readAiTaskConfig(current)) return { taskId, changed }
 
   const target = await editService.loadForTypeChange(file, current, taskName)
-  const indexed = waitForIndexed(app, file.path)
+  if (!currentTask()) return null
+  let indexed: Promise<void> | undefined
   await editService.save(file, target.scheduledTime, {
     ...defaultAiLaunch(plugin.settings),
     prompt: target.prompt.trim().length > 0 ? target.prompt : taskName,
     recipePath: undefined,
+  }, () => {
+    if (!currentTask() || readAiTaskConfig(frontmatter())) return false
+    indexed = waitForIndexed(app, path)
+    return true
   })
+  if (!indexed) return null
   await indexed
-  return { taskId, changed: true }
+  return currentTask() ? { taskId, changed: true } : null
 }

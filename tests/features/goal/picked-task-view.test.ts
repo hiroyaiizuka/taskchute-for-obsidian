@@ -19,9 +19,12 @@ function setup(preparePickedRun?: jest.Mock) {
     startPreparedRun: jest.fn(async () => ({ id: 'new' })), preparePickedRun,
   }
   const timer = jest.fn(async () => { inst.state = 'running'; return true })
-  const settings = Object.freeze({ aiTaskRunMode: 'headless', aiTaskDefaultHost: 'claude' })
+  const settings = Object.freeze({ aiTaskEnabled: true, aiTaskRunMode: 'headless', aiTaskDefaultHost: 'claude' })
   const view = Object.assign(Object.create(TaskChuteView.prototype) as object, {
-    plugin: { aiTaskManager: manager, settings }, app: {
+    plugin: {
+      aiTaskManager: manager, settings, licenseManager: { isActive: () => true },
+      pathManager: { getAiLogsPath: () => 'AI', getAiLogsMonthPath: () => 'AI/month' },
+    }, app: {
       saveLocalStorage: jest.fn(), vault: { getAbstractFileByPath: () => file },
       metadataCache: { getFileCache: () => ({ frontmatter: inst.task.frontmatter }) },
     },

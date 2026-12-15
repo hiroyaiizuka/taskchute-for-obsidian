@@ -90,9 +90,14 @@ export async function openProjectInstructionsEditor(
       console.error('[ProjectInstructions] Failed to read project instructions', error)
     }
   }
-  const projectPath = projectFile.path
+  let projectPath = projectFile.path
+  let pendingRoom: { oldBasename: string; note: TFile | null; instructions: string | null } | null = null
+  // Only a failed final rename can leave this dialog open after tasks were saved.
+  const createdTasks = new Map<string, TFile>()
+  const savedNames = new Map<string, string>()
+  const progress: TaskChangeProgress = { linked: new Set(), removed: new Set(), renamed: new Set() }
   const current = () => projectFile.path === projectPath && app.vault.getAbstractFileByPath(projectPath) === projectFile
-  const currentName = options.projectName ?? projectDisplayName(plugin, projectFile)
+  let currentName = options.projectName ?? projectDisplayName(plugin, projectFile)
   const tasks = readProjectTasks(app, plugin.pathManager, projectFile.path, new Date())
   const addableTasks = listAddableTasks(plugin, projectFile)
   new ProjectEditModal({
@@ -116,7 +121,7 @@ export async function openProjectInstructionsEditor(
               throw new Error('AI selection unavailable')
             }
             const saved = await save(value, true)
-            if (saved.tasksFailed) return
+            if (saved.tasksFailed || !current()) return
             // What was just saved, not the metadata cache, which may not have caught up
             // yet: only the task changes that went through, under the names they were saved as.
             const existingTasks = savedTaskNames(tasks, saved.applied, addableTasks)
@@ -153,10 +158,21 @@ export async function openProjectInstructionsEditor(
       }
       throw error
     }
-    const taskRenames = planTaskRenames(app, renamedTasks)
+    const taskRenames = planTaskRenames(app, renamedTasks.filter(task => !progress.renamed.has(task.path)))
     let note: TFile | null
     try {
-      note = next === null ? store.findNote(projectFile) : await store.save(projectFile, next)
+      const retry = pendingRoom
+      if (retry) {
+        if (!current() || (retry.note && app.vault.getAbstractFileByPath(retry.note.path) !== retry.note)) {
+          throw new Error('Project changed')
+        }
+        await store.followProjectRename(projectFile, retry.oldBasename, retry.note)
+        pendingRoom = null
+      }
+      if ((forBrainstorm || retry) && !current()) throw new Error('Project changed')
+      note = retry && retry.instructions === next ? retry.note
+        : next === null ? store.findNote(projectFile) : await store.save(projectFile, next)
+      if (forBrainstorm && !current()) throw new Error('Project changed')
       await saveProjectGoal(app, plugin.settings, projectFile, goalPath)
     } catch (error) {
       console.error('[ProjectInstructions] Failed to save project instructions', error)
@@ -164,7 +180,6 @@ export async function openProjectInstructionsEditor(
       throw error
     }
     // Keyed by the paths the dialog showed: a rename below moves the files.
-    const savedNames = new Map<string, string>()
     for (const plan of taskRenames) {
       const entered = renamedTasks.find((task) => task.path === plan.file.path)?.name
       const name = plan.target ? plan.target.slice(plan.target.lastIndexOf('/') + 1).replace(/\.md$/, '') : entered
@@ -172,9 +187,10 @@ export async function openProjectInstructionsEditor(
     }
     // A partial save can leave the dialog pointing to paths that already moved.
     let tasksFailed = false
-    const progress: TaskChangeProgress = { linked: new Set(), removed: new Set(), renamed: new Set() }
     try {
-      await saveTaskChanges(app, taskRenames, removedTaskPaths, { project: projectFile, addedPaths: addedTaskPaths }, progress)
+      const remove = removedTaskPaths.filter(path => !progress.removed.has(path))
+      const add = addedTaskPaths.filter(path => !progress.linked.has(path))
+      await saveTaskChanges(app, taskRenames, remove, { project: projectFile, addedPaths: add }, progress)
     } catch (error) {
       console.error('[ProjectInstructions] Failed to change the tasks', error)
       // Before the first task change we can safely retry without creating
@@ -192,8 +208,14 @@ export async function openProjectInstructionsEditor(
     const createdNames: string[] = []
     for (const name of newTaskNames) {
       try {
-        const created = await new TaskCreationService(plugin).createTaskFile(name, formatDate(new Date()))
-        await saveTaskChanges(app, [], [], { project: projectFile, addedPaths: [created.path] })
+        let created = createdTasks.get(name)
+        if (!created) {
+          created = await new TaskCreationService(plugin).createTaskFile(name, formatDate(new Date()))
+          await saveTaskChanges(app, [], [], { project: projectFile, addedPaths: [created.path] })
+          createdTasks.set(name, created)
+        } else if (app.vault.getAbstractFileByPath(created.path) !== created) {
+          throw new Error('Created task changed')
+        }
         createdNames.push(created.basename)
       } catch (error) {
         console.error('[ProjectInstructions] Failed to make a task', error)
@@ -203,9 +225,17 @@ export async function openProjectInstructionsEditor(
     // Renamed last, then the AI room is given the new name too.
     if (target) {
       try {
+        if (forBrainstorm && !current()) throw new Error('Project changed')
         const oldBasename = projectFile.basename
         await renameProject(app, projectFile, target)
+        if (projectFile.path !== target || app.vault.getAbstractFileByPath(target) !== projectFile) {
+          throw new Error('Project changed')
+        }
+        projectPath = target
+        currentName = title
+        pendingRoom = { oldBasename, note, instructions: next }
         await store.followProjectRename(projectFile, oldBasename, note)
+        pendingRoom = null
       } catch (error) {
         console.error('[ProjectInstructions] Failed to rename the project', error)
         new Notice(t('projectInstructions.renameFailed', 'Could not rename the project.'))
