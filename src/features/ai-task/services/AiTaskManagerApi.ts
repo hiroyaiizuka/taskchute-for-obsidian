@@ -4,9 +4,8 @@
  * A manager adopted by acquireRetainedAiTaskManager keeps its original
  * bundle's methods and host routing even after dependencies are rebound.
  * Bump this when callers need new methods or behavior, including support
- * for a new host. LiveV2ManagerHandoff preserves compatible v2 run records,
- * including timer ownership and pending work. An empty, safely retired v2
- * can be replaced without reloading the window.
+ * for a new host. Older managers are retired and the window reloads once
+ * so this bundle's own manager restores their sessions.
  *
  * 1: startAgentSession.
  * 2: requestBrainstormStart.

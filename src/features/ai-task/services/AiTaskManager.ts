@@ -41,7 +41,6 @@ import { stripAnsiSequences } from './streams/AnsiStripper'
 import { capEventText } from './streams/StreamJsonParser'
 import { BROKER_PROTOCOL_VERSION } from './BrokerProof'
 import { AI_TASK_MANAGER_API_VERSION } from './AiTaskManagerApi'
-import { V2TimerHandoff } from './V2TimerHandoff'
 import type {
   AiDispatcher,
   AiGraceTimer,
@@ -450,10 +449,6 @@ export interface PreparedAiRun {
   }
 }
 
-// A v2 preparation may already have resolved Antigravity to Claude before
-// the update. Only this manager's own preparations may reach dispatch.
-const preparedOwners = new WeakMap<PreparedAiRun, AiTaskManager>()
-
 /**
  * Short-lived, manager-wide ownership marker for the gap between
  * prepareRun() and startPreparedRun().
@@ -619,16 +614,6 @@ function appendBoundedEvent(buffer: BoundedEventBuffer, event: AiStreamEvent): v
   events.push(event)
 }
 
-// A synchronous launch failure never delivered this segment. Remove the
-// exact event shared by the record and the log continuation, even if a
-// previous successful segment contained the same text.
-function rollbackFollowUp(internal: InternalRun, event = internal.continuation?.events[0]): void {
-  internal.continuation = null
-  if (event?.kind !== 'user-text') return
-  const index = internal.record.events.lastIndexOf(event)
-  if (index >= 0) internal.record.events.splice(index, 1)
-}
-
 function createDefaultTimer(): AiGraceTimer {
   return stableTimeoutSource
 }
@@ -712,14 +697,12 @@ export class AiTaskManager {
    * bundle that does not speak this protocol is not adopted (LEV-391).
    */
   readonly terminalBrokerProtocol = BROKER_PROTOCOL_VERSION
-  /** See AiTaskManagerApi for the execution contract across updates. */
+  /** See AiTaskManagerApi: an older one is not adopted across an update. */
   readonly runtimeApiVersion = AI_TASK_MANAGER_API_VERSION
   private readonly runs = new Map<string, InternalRun>()
   private readonly pendingStarts = new Set<string>()
   private readonly preparedStartReservations =
     new Map<string, AiTaskStartReservation>()
-  /** Installed only when a v2 view still owns a timer start during handoff. */
-  declare readonly v2TimerHandoff?: V2TimerHandoff
   /**
    * Task paths whose stop request arrived while startRun()/followUp() was
    * still in its async window (before the run registered or dispatched).
@@ -772,7 +755,7 @@ export class AiTaskManager {
   private readonly shellTitles = new ShellTitleTracker(() => Date.now())
   private readonly shellForeground: ShellForegroundMonitor
 
-  constructor(private deps: AiTaskManagerDeps, options?: { skipSessionRestore?: boolean }) {
+  constructor(private deps: AiTaskManagerDeps) {
     this.timer = deps.timer ?? createDefaultTimer()
     this.shellForeground = new ShellForegroundMonitor({
       getProbe: () => this.deps.terminal?.probeShellForeground,
@@ -788,7 +771,7 @@ export class AiTaskManager {
       },
       log: (level, ...args) => this.deps.log?.(level, ...args),
     })
-    if (!options?.skipSessionRestore) this.restoreSessionState()
+    this.restoreSessionState()
   }
 
   /**
@@ -931,9 +914,6 @@ export class AiTaskManager {
     // has no remaining I/O before dispatch.
     await Promise.resolve()
     this.throwIfDisposed()
-    // An old view can reach the newly bound method while it owns a timer.
-    // Its finally block releases the reservation only after rollback.
-    if (preparedOwners.get(prepared) !== this) throw new AiTaskManagerDisposedError()
     this.assertCanStart(prepared.taskPath, reservation)
     this.pendingStarts.add(prepared.taskPath)
     if (reservation) {
@@ -1074,7 +1054,7 @@ export class AiTaskManager {
       prompt,
     })
 
-    const prepared: PreparedAiRun = Object.freeze({
+    return Object.freeze({
       taskPath,
       taskName: file.basename,
       host: config.host,
@@ -1101,8 +1081,6 @@ export class AiTaskManager {
       recipeSnapshot,
       ...(promptContext ? { promptContext } : {}),
     })
-    preparedOwners.set(prepared, this)
-    return prepared
   }
 
   private startPreparedRunCore(
@@ -1110,7 +1088,6 @@ export class AiTaskManager {
     options?: AiPreparedRunStartOptions,
   ): AiRunRecord {
     this.throwIfDisposed()
-    if (preparedOwners.get(prepared) !== this) throw new AiTaskManagerDisposedError()
     this.assertWorkingFolderAllowed(prepared)
     const {
       taskPath,
@@ -1264,133 +1241,6 @@ export class AiTaskManager {
       this.stopRun(record.id)
     }
     return record
-  }
-
-  static captureV2Timers(manager: AiTaskManager): V2TimerHandoff | undefined {
-    const reservations = manager.preparedStartReservations
-    return reservations.size ? new V2TimerHandoff(reservations.values(), manager.deps) : undefined
-  }
-
-  /**
-   * Only v2 callbacks retain the original receiver. Snapshot the runs at
-   * startup, before a pending lookup can finish, and let the current receiver
-   * dispatch them only after the lease and dependencies have both moved.
-   */
-  static bindV2HeadlessWork(previous: AiTaskManager, current: AiTaskManager) {
-    const eligible = new WeakMap<InternalRun, {
-      id: string; taskPath: string; host: AiTaskHost; sessionId?: string; attempt: 0 | 1
-    }>()
-    const followUps = new Set<string>()
-    for (const run of previous.runs.values()) {
-      const { id, mode, host, status, sessionId, taskPath, viewClosed } = run.record
-      // v2 also called unknown hosts Claude. Never replay that ambiguity.
-      if (mode !== 'headless' || (host !== 'codex' && host !== 'cursor' && host !== 'antigravity')) continue
-      if (!run.exited && (status === 'running' || status === 'starting')) {
-        eligible.set(run, { id, taskPath, host, sessionId, attempt: 1 })
-      } else if (run.exited && sessionId && !viewClosed && previous.pendingStarts.has(taskPath)) {
-        eligible.set(run, { id, taskPath, host, sessionId, attempt: 0 })
-        followUps.add(taskPath)
-      }
-    }
-
-    function verify(run: InternalRun, saved = eligible.get(run)) {
-      current.throwIfDisposed()
-      const { id, host, mode, taskPath, sessionId } = run.record
-      if (
-        !saved || saved.id !== id || saved.host !== host || saved.sessionId !== sessionId ||
-        saved.taskPath !== taskPath || mode !== 'headless' || previous.runs.get(id) !== run ||
-        previous.stopRequestedDuringStart.has(taskPath)
-      ) {
-        throw new AiTaskManagerDisposedError()
-      }
-      return saved
-    }
-
-    // v2 calls this right after each unqualified disposal check in followUp,
-    // before it modifies the finished record or appends the submitted text.
-    const throwIfReleased: AiTaskManager['throwIfReleased'] = (id, run) => {
-      current.throwIfReleased(id, run)
-      const saved = verify(run)
-      if (
-        saved.attempt !== 0 || !run.exited || run.record.viewClosed ||
-        !previous.pendingStarts.has(saved.taskPath)
-      ) {
-        throw new AiTaskManagerDisposedError()
-      }
-    }
-
-    // A late v2 onExit would reset 'stopping' to 'starting' before lookup.
-    // Keep the old receiver so even this path passes the dispatch guard.
-    const retryHeadlessLaunch: AiTaskManager['retryHeadlessLaunch'] = async (
-      run, host, prompt, sessionId, failure,
-    ) => {
-      if (isStoppingRun(run.record)) {
-        previous.handleExit(run, { status: 'stopped', exitCode: failure.exitCode, signal: failure.signal })
-        return
-      }
-      await AiTaskManager.prototype.retryHeadlessLaunch.call(previous, run, host, prompt, sessionId, failure)
-    }
-
-    let acquired = false
-    const waiting = new Set<() => void>()
-    const dispatchHeadlessAttempt: AiTaskManager['dispatchHeadlessAttempt'] = (
-      run, host, launch, prompt, sessionId, attempt,
-    ) => {
-      const saved = verify(run)
-      if (
-        saved.attempt !== attempt || saved.host !== host || saved.sessionId !== sessionId ||
-        run.exited || run.record.status !== 'starting' ||
-        (attempt === 0 && !previous.pendingStarts.has(saved.taskPath))
-      ) {
-        throw new AiTaskManagerDisposedError()
-      }
-
-      eligible.delete(run)
-      const dispatch = () => {
-        verify(run, saved)
-        return current.dispatchHeadlessAttempt(run, host, launch, prompt, sessionId, attempt)
-      }
-      if (attempt === 0) followUps.delete(saved.taskPath)
-      if (acquired) return dispatch()
-
-      // v2 expects a synchronous process handle and marks the run active.
-      // Keep that exclusion until adoption. Its stop/dispose sweep cancels
-      // this handle too, including expiry of the existing ten-second lease.
-      const placeholder: AiRunProcessHandle = {
-        stop: () => {
-          if (!waiting.delete(resume)) return
-          run.handle = null
-          previous.handleExit(run, { status: 'stopped', exitCode: null, signal: null })
-        },
-      }
-      const resume = () => {
-        if (!waiting.delete(resume) || run.handle !== placeholder || run.exited) return
-        try {
-          if (run.record.status !== 'running') throw new AiTaskManagerDisposedError()
-          run.handle = dispatch()
-          if (!run.exited && run.record.status === 'running') {
-            run.record.pid = run.handle.pid
-            current.notifyChange(run.record)
-          }
-        } catch (error) {
-          // v2 already returned the placeholder to followUp. Its synchronous
-          // catch can no longer undo a failed first launch at acquisition.
-          if (attempt === 0 && run.handle === placeholder) rollbackFollowUp(run)
-          run.handle = null
-          current.handleExit(run, toLaunchFailureOutcome(error))
-        }
-      }
-      waiting.add(resume)
-      return placeholder
-    }
-    return {
-      hasPendingFollowUp: () => Array.from(followUps).some((path) => previous.pendingStarts.has(path)),
-      throwIfReleased, retryHeadlessLaunch, dispatchHeadlessAttempt,
-      activate: () => {
-        acquired = true
-        for (const resume of waiting) resume()
-      },
-    }
   }
 
   /**
@@ -1953,7 +1803,13 @@ export class AiTaskManager {
         )
       } catch (error) {
         internal.exited = true
-        rollbackFollowUp(internal, userEvent)
+        internal.continuation = null
+        // Roll back the user-text event so a successful retry does not
+        // render the prompt twice in the pane and the transcript.
+        const userEventIndex = record.events.lastIndexOf(userEvent)
+        if (userEventIndex >= 0) {
+          record.events.splice(userEventIndex, 1)
+        }
         record.status = 'failed'
         record.endedAt = Date.now()
         record.errorMessage = error instanceof Error ? error.message : String(error)

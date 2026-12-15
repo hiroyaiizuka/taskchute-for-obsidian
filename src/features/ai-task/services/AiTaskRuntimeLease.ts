@@ -15,8 +15,6 @@
 import type { AiTaskManager, AiTaskManagerDeps } from './AiTaskManager'
 import { BROKER_PROTOCOL_VERSION } from './BrokerProof'
 import { speaksCurrentManagerApi } from './AiTaskManagerApi'
-import { prepareLiveV2Manager, type ManagerAdoption } from './LiveV2ManagerHandoff'
-import type { V2TimerHandoff } from './V2TimerHandoff'
 
 export const AI_TASK_RUNTIME_HANDOFF_GRACE_MS = 10_000
 export const AI_TASK_TERMINAL_SHUTDOWN_GRACE_MS = 60_000
@@ -275,25 +273,13 @@ export function speaksCurrentBrokerProtocol(manager: object): boolean {
   return typeof version === 'number' && version >= BROKER_PROTOCOL_VERSION
 }
 
-// Index only the pending timer repairs for unlicensed views. The v2
-// instance owns them across bundles. A slow v2 finally can outlast the
-// lease, but this lookup must never keep the manager or a view alive.
-const pendingTimers = new WeakMap<object, WeakRef<V2TimerHandoff>>()
-
-export function pendingV2TimerHandoff(app: object): V2TimerHandoff | undefined {
-  const timers = pendingTimers.get(app)?.deref()
-  return timers?.active ? timers : undefined
-}
-
-function prepareForAdoption(slot: AnyAiTaskRuntimeSlot, phase: 'startup' | 'acquire'): ManagerAdoption {
-  if (!speaksCurrentBrokerProtocol(slot.manager)) return { kind: 'legacy' }
-  const adoption: ManagerAdoption = speaksCurrentManagerApi(slot.manager)
-    ? { kind: 'reuse' }
-    : prepareLiveV2Manager(slot, phase)
-  if (adoption.kind === 'reuse' && slot.manager.v2TimerHandoff?.active) {
-    pendingTimers.set(slot.app, new WeakRef(slot.manager.v2TimerHandoff))
-  }
-  return adoption
+/**
+ * Whether this bundle may adopt a retained manager: it speaks the current
+ * broker protocol and has every method this bundle calls (AiTaskManagerApi).
+ * Otherwise it is let go the same way, and the window reloads once.
+ */
+function isAdoptable(manager: object): boolean {
+  return speaksCurrentBrokerProtocol(manager) && speaksCurrentManagerApi(manager)
 }
 
 /**
@@ -304,11 +290,7 @@ function prepareForAdoption(slot: AnyAiTaskRuntimeSlot, phase: 'startup' | 'acqu
 interface LegacyManagerInternals {
   disposed?: boolean
   shellForeground?: { dispose?: () => void }
-  deps?: { terminal?: { dispatcher?: { broker?: {
-    closing?: boolean
-    socket?: unknown
-    connectPromise?: unknown
-  } } } }
+  deps?: { terminal?: { dispatcher?: { broker?: { closing?: boolean } } } }
 }
 
 /**
@@ -323,33 +305,19 @@ interface LegacyManagerInternals {
  *   keep the old manager alive, forever.
  */
 export function fenceLegacyManager(manager: object): void {
-  tryFenceLegacyManager(manager)
-}
-
-function tryFenceLegacyManager(manager: object, verifyEmptyV2 = false): boolean {
   const legacy = manager as unknown as LegacyManagerInternals
-  let fenced = true
   try {
     legacy.disposed = true
     const broker = legacy.deps?.terminal?.dispatcher?.broker
     if (broker && typeof broker === 'object') broker.closing = true
-    // v2 catches detach errors internally. A client still connected or
-    // connecting needs the same renderer teardown as an unknown runtime.
-    if (verifyEmptyV2 && broker && (!broker.closing || broker.socket != null || broker.connectPromise != null)) {
-      fenced = false
-    }
   } catch {
     // A frozen or exotic object: nothing more can be done from here.
-    fenced = false
   }
   try {
-    if (verifyEmptyV2 && typeof legacy.shellForeground?.dispose !== 'function') fenced = false
     legacy.shellForeground?.dispose?.()
   } catch {
     // Its timer stops on its own once nothing is tracked.
-    fenced = false
   }
-  return fenced
 }
 
 function cancelManagerTerminalShutdownGrace(
@@ -645,25 +613,22 @@ function moveSlotToCurrentSchema(
 function retireLegacySlot(
   sourceWindow: AiTaskRuntimeWindow,
   slot: AnyAiTaskRuntimeSlot,
-  kind: 'empty-v2' | 'legacy',
-): boolean {
+): void {
   clearSlot(sourceWindow, slot)
-  // An empty, compatible v2 has no session handles to preserve. Closing the
-  // client and blocking stale starts is sufficient if both steps succeed.
-  let needsReload = kind !== 'empty-v2'
   try {
     slot.manager.prepareForRendererReload()
   } catch {
-    needsReload = true
+    // The old broker stops itself after its idle TTL.
   }
-  const fenced = tryFenceLegacyManager(slot.manager, !needsReload)
-  return needsReload || !fenced || !slot.manager.isDisposed()
+  fenceLegacyManager(slot.manager)
 }
 
 /**
  * Run on every plugin start, before and regardless of whether AI tasks can
  * start (an unlicensed vault never reaches acquireRetainedAiTaskManager).
- * Returns true only when retirement requires a window reload.
+ * Returns true when a retained runtime this bundle cannot adopt (a release
+ * before LEV-391, or an older AiTaskManagerApi) was let go; the caller then
+ * reloads the window (see reloadRendererOnce).
  */
 export function retireLegacyRetainedAiTaskManager(
   app: object,
@@ -674,11 +639,16 @@ export function retireLegacyRetainedAiTaskManager(
   for (const candidate of [win, legacyFocusedWindow]) {
     if (!candidate) continue
     const slot = candidate[AI_TASK_RUNTIME_SLOT_KEY]
-    if (!slot || slot.app !== app || slot.manager.isDisposed()) continue
-    const adoption = prepareForAdoption(slot, 'startup')
-    // An empty compatible v2 keeps its original disposal deadline. Only
-    // acquisition can replace its client without shutting down the broker.
-    if (adoption.kind === 'legacy' && retireLegacySlot(candidate, slot, adoption.kind)) return true
+    if (
+      !slot ||
+      slot.app !== app ||
+      slot.manager.isDisposed() ||
+      isAdoptable(slot.manager)
+    ) {
+      continue
+    }
+    retireLegacySlot(candidate, slot)
+    return true
   }
   return false
 }
@@ -698,8 +668,6 @@ export function acquireRetainedAiTaskManager(
    * hot reload keep their own), so only a renderer reload ends them all.
    */
   onLegacyRuntimeRetired?: () => void,
-  /** Only this acquisition proved that the previous workspace was empty. */
-  onEmptyV2Retired?: () => void,
 ): AiTaskManager | undefined {
   let sourceWindow = win
   let slot = win[AI_TASK_RUNTIME_SLOT_KEY]
@@ -722,10 +690,9 @@ export function acquireRetainedAiTaskManager(
     if (!slot.manager.isDisposed()) slot.manager.dispose()
     return undefined
   }
-  const adoption = prepareForAdoption(slot, 'acquire')
-  if (adoption.kind !== 'reuse') {
-    if (retireLegacySlot(sourceWindow, slot, adoption.kind)) onLegacyRuntimeRetired?.()
-    else if (adoption.kind === 'empty-v2') onEmptyV2Retired?.()
+  if (!isAdoptable(slot.manager)) {
+    retireLegacySlot(sourceWindow, slot)
+    onLegacyRuntimeRetired?.()
     return undefined
   }
   let currentSlot: AiTaskRuntimeSlot
@@ -792,7 +759,6 @@ export function acquireRetainedAiTaskManager(
       currentSlot.manager,
       nextRendererLease,
     )
-    adoption.activate?.()
     return currentSlot.manager
   } catch {
     clearSlot(win, currentSlot)

@@ -21,7 +21,6 @@ import { createAiTaskAmbientScheduler } from "./features/ai-task/AiTaskAmbientRu
 import type { AiTaskAmbientScheduler } from "./features/ai-task/services/AiTaskAmbientScheduler"
 import {
   AI_TASK_RUNTIME_HANDOFF_GRACE_MS,
-  pendingV2TimerHandoff,
   scheduleAiTaskManagerHotReloadHandoff,
 } from "./features/ai-task/services/AiTaskRuntimeLease"
 import { VIEW_TYPE_TASKCHUTE } from "./types"
@@ -89,17 +88,10 @@ export default class TaskChutePlusPlugin extends Plugin {
     // Before anything decides whether AI tasks may run (LEV-391).
     retirePreviousReleaseAiTaskRuntime(this.app)
 
-    const timers = pendingV2TimerHandoff(this.app)
-    timers?.beginStorageSetup(AI_TASK_RUNTIME_HANDOFF_GRACE_MS)
-    let context: PluginContext
-    try {
-      this.settings = await prepareSettings(this)
-      setGoalTitlePrefix(this.settings.goalTitlePrefix)
-      context = await bootstrapPlugin(this)
-    } finally {
-      // A failed settings read must not strand an old view's reservation.
-      timers?.endStorageSetup()
-    }
+    this.settings = await prepareSettings(this)
+    setGoalTitlePrefix(this.settings.goalTitlePrefix)
+
+    const context: PluginContext = await bootstrapPlugin(this)
     this.viewController = context.viewController
     this.reminderManager = context.reminderManager
     registerAiTaskAppShutdownCleanup(this)

@@ -79,7 +79,6 @@ import {
   AiWorkingFolderNotAllowedError,
 } from "@/features/ai-task/services/AiTaskManager"
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
-import { pendingV2TimerHandoff } from "@/features/ai-task/services/AiTaskRuntimeLease"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
 import {
   isSkipPermissionsAllowedOnThisDevice,
@@ -361,7 +360,7 @@ export class TaskChuteView
     this.sectionConfig = new SectionConfigService(this.plugin.settings.customSections)
 
     // Services
-    this.runningTasksService = new RunningTasksService(this.plugin, () => this.getV2TimerHandoff())
+    this.runningTasksService = new RunningTasksService(this.plugin)
     this.executionLogService = new ExecutionLogService(this.plugin)
     this.taskCreationService = new TaskCreationService(this.plugin)
     this.taskReuseService = new TaskReuseService(this.plugin)
@@ -2105,8 +2104,6 @@ export class TaskChuteView
   private async reconcileInterruptedAiRunTasks(): Promise<void> {
     const manager = this.plugin.aiTaskManager
     if (!manager) return
-    // A license refresh can attach the manager after the board was restored.
-    this.watchV2TimerRollbacks(this.getCurrentDateString(), this.taskInstances)
     const recoveries: Promise<void>[] = []
     for (const record of manager.getRuns()) {
       if (
@@ -3951,25 +3948,6 @@ export class TaskChuteView
   // Running Task Persistence Methods
   // ===========================================
 
-  private getV2TimerHandoff() {
-    if (this.isClosingOrClosed) return undefined
-    return pendingV2TimerHandoff(this.app)
-  }
-
-  private watchV2TimerRollbacks(date: string, instances: TaskInstance[]): void {
-    const timers = this.getV2TimerHandoff()
-    if (!timers?.accepts(this.runningTasksService.v2TimerFile())) return
-    for (const instance of instances) {
-      if (instance.state !== 'running' || !readAiTaskConfig(instance.task.frontmatter)) continue
-      timers.restored(date, instance, () => {
-        if (this.getV2TimerHandoff() === timers &&
-            this.getCurrentDateString() === date && this.taskInstances.includes(instance)) {
-          this.idleReconciledAiRunInstances([instance])
-        }
-      })
-    }
-  }
-
   async saveRunningTasksState(): Promise<void> {
     try {
       const runningInstances = this.taskInstances.filter(
@@ -4011,8 +3989,6 @@ export class TaskChuteView
         findTaskByPath: (path) => this.tasks.find((task) => task.path === path),
         generateInstanceId: (task) => this.generateInstanceId(task, dateKey),
       })
-
-      this.watchV2TimerRollbacks(dateKey, restoredInstances)
 
       const lastRestored =
         restoredInstances.length > 0
@@ -4132,7 +4108,10 @@ export class TaskChuteView
         date: todayKey,
       }
 
-      await this.runningTasksService.save([...preserved, instanceForSave], todayKey)
+      await this.runningTasksService.save(
+        [...preserved, instanceForSave],
+        todayKey,
+      )
     } catch (error) {
       console.error(
         "[TaskChuteView] Failed to persist cross-day running task",

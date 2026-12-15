@@ -44,13 +44,11 @@ import { RecipeContextProvider } from '../recipe/services/RecipeContextProvider'
 import { AiRunSessionStateStore } from './services/AiRunSessionStateStore'
 import { folderConsentNeeded } from './services/AiFolderConsent'
 import { reloadRendererOnce } from './registerProcessCleanup'
-import { RunningTasksService } from '../core/services/RunningTasksService'
 import {
   acquireRetainedAiTaskManager,
   AI_TASK_TERMINAL_RENDERER_LEASE_GENERATION_STORAGE_KEY,
   createAiTaskTerminalRendererLeaseIdentity,
   getAiTaskRuntimeLeaseGeneration,
-  pendingV2TimerHandoff,
   retainAiTaskManager,
 } from './services/AiTaskRuntimeLease'
 
@@ -89,9 +87,6 @@ function getVaultBrokerIdentity(app: App): string | undefined {
  */
 export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | undefined {
   plugin.aiTaskRuntimeLeaseGeneration = undefined
-  // A pending v2 view can finish before any replacement board opens,
-  // including while the license is still unknown.
-  pendingV2TimerHandoff(plugin.app)?.queued(new RunningTasksService(plugin))
   const availability = evaluateAiTaskAvailability(plugin)
   if (!availability.available) {
     if (availability.reason === 'unlicensed') {
@@ -321,7 +316,6 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
     log,
   }
 
-  let skipSessionRestore = false
   const retained = acquireRetainedAiTaskManager(
     plugin.app,
     deps,
@@ -335,11 +329,6 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
       // sessions are restored by the next renderer as on any reload.
       log('warn', '[AiTask] Reloading once to retire the previous release\'s terminal clients')
       reloadRendererOnce(plugin.app)
-    },
-    () => {
-      // The previous workspace is empty in memory. If its last save failed,
-      // storage can still list a live terminal. Skip only this restore.
-      skipSessionRestore = true
     },
   )
   if (retained) {
@@ -374,7 +363,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
       error,
     )
   }
-  const manager = new AiTaskManager(deps, { skipSessionRestore })
+  const manager = new AiTaskManager(deps)
   retainAiTaskManager(
     plugin.app,
     manager,
