@@ -1202,6 +1202,7 @@ export const en = {
   goals: {
     aiPicker: {
       taskSettings: "Use task settings",
+      effortChanged: "The model’s available effort levels changed. Choose again.",
       goal: "Ask AI about this goal",
       project: "Ask AI about this project",
       task: "Ask AI about this task",

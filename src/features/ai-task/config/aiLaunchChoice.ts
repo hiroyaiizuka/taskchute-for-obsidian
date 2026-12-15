@@ -37,6 +37,13 @@ export function agentDefaults(
   return { modelId, effort }
 }
 
+export function supportsPickedEffort(
+  { host, modelId, effort }: AiLaunchChoice,
+  catalog: AiModelCatalog | undefined,
+): boolean {
+  return !catalog || !modelId || effort === 'automatic' || modelEfforts(host, modelId, catalog).includes(effort)
+}
+
 function modelArgs({ host, modelId, effort }: AiLaunchChoice): string[] {
   if (!modelId) return []
   if (!isSafeAiModelId(modelId)) throw new Error('Invalid model')

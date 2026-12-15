@@ -1,5 +1,6 @@
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
+import { aiPickerWithin, deferPickerRedraw } from '@/features/goal/ui/AiLaunchPicker'
 import { keepTouchOnGrip } from '@/features/goal/ui/dragGrip'
 import { EventRef, ItemView, Menu, Notice, TFile, WorkspaceLeaf, setIcon } from 'obsidian'
 
@@ -141,6 +142,7 @@ export class ProjectBoardView extends ItemView {
   }
 
   async onClose(): Promise<void> {
+    aiPickerWithin(this.containerEl)?.(false)
     this.cancelCardDrag()
     this.containerEl.empty()
     this.containerEl.removeClass('project-board-view')
@@ -182,6 +184,17 @@ export class ProjectBoardView extends ItemView {
 
   private render(): void {
     const container = this.containerEl
+    if (deferPickerRedraw(container, () => {
+      if (!container.isConnected || !container.classList.contains('project-board-view')) return
+      const focused = container.ownerDocument.activeElement
+      const path = focused?.classList.contains('project-board-card__ai') && container.contains(focused)
+        ? focused.closest<HTMLElement>('[data-path]')?.dataset.path : undefined
+      this.render()
+      if (path) {
+        const card = Array.from(container.querySelectorAll<HTMLElement>('[data-path]')).find(el => el.dataset.path === path)
+        card?.querySelector<HTMLElement>('.project-board-card__ai')?.focus({ preventScroll: true })
+      }
+    })) return
     // The cards are drawn again, so a drag in progress has nothing left to drop.
     this.cancelCardDrag()
     this.clearDropState()

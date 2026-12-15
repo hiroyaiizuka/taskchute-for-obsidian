@@ -18,7 +18,7 @@ import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { offersCreateWithAi, projectSessionUnavailableReason } from '@/features/goal/createWithAi'
 import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import { pickAiLaunch } from '@/features/goal/ui/AiLaunchPicker'
-import { canUsePickedLaunch } from '@/features/goal/pickedLaunchSupport'
+import { canUsePickedLaunch, checkPickedEffort } from '@/features/goal/pickedLaunchSupport'
 import { startProjectSession } from '@/features/goal/goalSession'
 import { markProjectInProgress } from '../markProjectInProgress'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
@@ -90,6 +90,8 @@ export async function openProjectInstructionsEditor(
       console.error('[ProjectInstructions] Failed to read project instructions', error)
     }
   }
+  const projectPath = projectFile.path
+  const current = () => projectFile.path === projectPath && app.vault.getAbstractFileByPath(projectPath) === projectFile
   const currentName = options.projectName ?? projectDisplayName(plugin, projectFile)
   const tasks = readProjectTasks(app, plugin.pathManager, projectFile.path, new Date())
   const addableTasks = listAddableTasks(plugin, projectFile)
@@ -108,9 +110,11 @@ export async function openProjectInstructionsEditor(
     ...(offersCreateWithAi(plugin)
       ? {
           withAiUnavailableReason: projectSessionUnavailableReason(plugin),
-          chooseAi: (button: HTMLElement, scope: Scope) => pickAiLaunch(button, plugin, 'project', true, { scope }),
+          chooseAi: (button: HTMLElement, scope: Scope) => pickAiLaunch(button, plugin, 'project', true, { scope, current }),
           onSubmitWithAi: async (value: ProjectEditValue, choice?: AiLaunchChoice) => {
-            if (!choice || !canUsePickedLaunch(plugin.aiTaskManager)) throw new Error('AI selection unavailable')
+            if (!choice || !current() || !canUsePickedLaunch(plugin.aiTaskManager) || !checkPickedEffort(choice, plugin.aiTaskManager)) {
+              throw new Error('AI selection unavailable')
+            }
             const saved = await save(value, true)
             if (saved.tasksFailed) return
             // What was just saved, not the metadata cache, which may not have caught up
@@ -260,8 +264,11 @@ async function startProjectBrainstorm(
 export async function brainstormProjectFromBoard(
   plugin: EditorPlugin, project: TFile, anchor: HTMLElement,
 ): Promise<void> {
-  const choice = await pickAiLaunch(anchor, plugin, 'project', true)
-  if (!choice) return
+  const path = project.path
+  const current = () => anchor.isConnected && project.path === path && plugin.app.vault.getAbstractFileByPath(path) === project
+    && !projectSessionUnavailableReason(plugin)
+  const choice = await pickAiLaunch(anchor, plugin, 'project', true, { current })
+  if (!choice || !current()) return
   const tasks = readProjectTasks(plugin.app, plugin.pathManager, project.path, new Date())
   await startProjectBrainstorm(plugin, project, {
     choice,

@@ -59,7 +59,7 @@ import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDel
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { composeAiTaskInitialPromptWithContext } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
-import { pickedTaskConfig, type AiLaunchChoice } from '../config/aiLaunchChoice'
+import { pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice } from '../config/aiLaunchChoice'
 import { resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
 import { folderKey, resolveTaskFolder, type RunFolder } from './AiFolderConsent'
 import {
@@ -864,6 +864,7 @@ export class AiTaskManager {
   ): Promise<PreparedAiRun> {
     this.throwIfDisposed()
     this.assertCanStart(file.path)
+    if (!supportsPickedEffort(choice, this.getModelCatalog())) throw new Error('Unsupported model effort')
     return this.prepareRunCore(file, options?.mode, options?.allowSkipPermissions === true, choice)
   }
 

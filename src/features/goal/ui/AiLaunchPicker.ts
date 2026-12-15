@@ -10,7 +10,7 @@ import { createAgentCliDetector } from '@/features/ai-task/services/detectAgentC
 import { renderAiAgentIcon } from '@/features/ai-task/ui/agentIcons'
 import { effortLabel } from '@/features/ai-task/ui/effortLabel'
 import { goalSessionUnavailableReason, offerProForGoalSession } from '../goalSession'
-import { canUsePickedLaunch, notifyPickUnavailable } from '../pickedLaunchSupport'
+import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from '../pickedLaunchSupport'
 
 type Target = 'goal' | 'project' | 'task'
 type PickerPlugin = Pick<TaskChutePluginLike, 'app' | 'manifest' | 'settings' | 'pathManager'> & {
@@ -18,9 +18,29 @@ type PickerPlugin = Pick<TaskChutePluginLike, 'app' | 'manifest' | 'settings' | 
   aiTaskManager?: unknown
 }
 
-const active = new WeakMap<Document, { anchor: HTMLElement; cancel: () => void }>()
+interface ActivePicker {
+  anchor: HTMLElement
+  cancel: (focus?: boolean) => void
+  current: () => boolean
+  redraw?: () => void
+}
 
-export function aiPickerWithin(root: HTMLElement): (() => void) | undefined {
+const active = new WeakMap<Document, ActivePicker>()
+
+/** Coalesce background updates without discarding the row that owns the picker. */
+export function deferPickerRedraw(root: HTMLElement, redraw: () => void): boolean {
+  const picker = active.get(root.ownerDocument)
+  if (!picker || !root.contains(picker.anchor)) return false
+  if (!picker.current()) {
+    picker.redraw = undefined
+    picker.cancel(false)
+    return false
+  }
+  picker.redraw = redraw
+  return true
+}
+
+export function aiPickerWithin(root: HTMLElement): ActivePicker['cancel'] | undefined {
   const picker = active.get(root.ownerDocument)
   return picker && root.contains(picker.anchor) ? picker.cancel : undefined
 }
@@ -28,10 +48,10 @@ export function aiPickerWithin(root: HTMLElement): (() => void) | undefined {
 /** No note, settings or timer changes until the caller receives a choice. */
 export function pickAiLaunch(
   anchor: HTMLElement, plugin: PickerPlugin, target: Target, brainstormOnly = false,
-  options: { taskHost?: AiTaskHost; scope?: Scope } = {},
+  options: { taskHost?: AiTaskHost; scope?: Scope; current?: () => boolean } = {},
 ): Promise<AiLaunchChoice | null> {
   const doc = anchor.ownerDocument
-  active.get(doc)?.cancel()
+  active.get(doc)?.cancel(false)
   if (offerProForGoalSession(plugin)) return Promise.resolve(null)
   const reason = goalSessionUnavailableReason(plugin)
   if (reason) {
@@ -76,6 +96,8 @@ export function pickAiLaunch(
     // Obsidian can handle Escape before the DOM listener in an editor.
     const escapeScope = options.scope && plugin.app.keymap && typeof Scope === 'function' ? new Scope(options.scope) : null
     let closed = false
+    const rows = new Map<AiTaskHost, () => void>()
+    const stopWatching = catalog.subscribe(host => rows.get(host)?.())
     const position = () => {
       const rect = anchor.getBoundingClientRect()
       const left = Math.max(8, Math.min(rect.left, win.innerWidth - panel.offsetWidth - 8))
@@ -88,6 +110,7 @@ export function pickAiLaunch(
       closed = true
       active.delete(doc)
       if (escapeScope) plugin.app.keymap.popScope(escapeScope)
+      stopWatching()
       observer.disconnect()
       doc.removeEventListener('mousedown', outside, true)
       doc.removeEventListener('click', outside, true)
@@ -98,6 +121,9 @@ export function pickAiLaunch(
       anchor.setAttribute('aria-expanded', 'false')
       if (focus && anchor.isConnected) anchor.focus({ preventScroll: true })
       resolve(choice)
+      // Deliver the choice against the original button before replacing it.
+      const redraw = picker.redraw
+      if (redraw) void Promise.resolve().then(redraw)
     }
     const outside = (event: MouseEvent) => {
       const target = event.target as Node
@@ -137,7 +163,12 @@ export function pickAiLaunch(
       if (!anchor.isConnected || !panel.isConnected) finish(null, false)
     })
     observer.observe(doc.body, { childList: true, subtree: true })
-    active.set(doc, { anchor, cancel: () => finish(null) })
+    const picker: ActivePicker = {
+      anchor,
+      cancel: focus => finish(null, focus),
+      current: () => anchor.isConnected && (options.current?.() ?? true),
+    }
+    active.set(doc, picker)
     if (escapeScope) {
       escapeScope.register([], 'Escape', () => {
         finish(null)
@@ -156,6 +187,7 @@ export function pickAiLaunch(
       const agent = getAiAgent(host)
       const name = t(`taskChuteView.${agent.label.key}`, agent.label.fallback)
       const defaults = agentDefaults(settings, host, catalog)
+      const savedEffort = settings.aiTaskAgentDefaults?.[host]?.effort
       const { modelId } = defaults
       let effort = defaults.effort
       const row = panel.createDiv({ cls: 'ai-launch-picker__row is-disabled' })
@@ -186,6 +218,10 @@ export function pickAiLaunch(
       }
       start.addEventListener('click', () => {
         if (closed || start.disabled) return
+        if (!picker.current()) {
+          finish(null, false)
+          return
+        }
         if (manager !== plugin.aiTaskManager) {
           notifyPickUnavailable()
           finish(null)
@@ -197,22 +233,42 @@ export function pickAiLaunch(
           finish(null)
           return
         }
-        finish({ host, modelId, effort, mode })
+        const choice = { host, modelId, effort, mode }
+        if (!checkPickedEffort(choice, manager)) {
+          refreshEffort()
+          return
+        }
+        finish(choice)
       })
-      const levels = modelEfforts(host, modelId, catalog)
       let toggle: HTMLButtonElement | undefined
-      if (!levels.length) {
-        row.createSpan({ cls: 'ai-launch-picker__dash', text: '—' })
-      } else {
+      let previousLevels: string | undefined
+      const refreshEffort = () => {
+        if (modelId) model.textContent = catalog.find(host, modelId)?.label ?? modelId
+        const levels = modelEfforts(host, modelId, catalog)
+        if (previousLevels === levels.join()) return
+        previousLevels = levels.join()
+        const expanded = toggle?.getAttribute('aria-expanded') === 'true'
+        const focused = row.contains(doc.activeElement) && !start.contains(doc.activeElement)
+        if (expanded) fold?.()
+        while (start.nextSibling) start.nextSibling.remove()
+        toggle = undefined
+        const defaultEffort = levels.find(level => level === savedEffort) ?? 'automatic'
+        if (effort !== 'automatic' && !levels.includes(effort)) effort = 'automatic'
+        if (!levels.length) {
+          row.createSpan({ cls: 'ai-launch-picker__dash', text: '—' })
+          if (focused) start.focus()
+          position()
+          return
+        }
         const control = button(row, 'ai-launch-picker__effort')
         toggle = control
-        control.disabled = true
+        control.disabled = start.disabled
         control.dataset.aiEffort = host
         const choices = row.createDiv({ cls: 'ai-launch-picker__choices' })
         const update = () => {
           control.textContent = effortLabel(effort) + ' ▾'
           control.setAttribute('aria-label', t('goals.aiPicker.effortFor', 'Effort for {agent}', { agent: name }) + ' ' + effortLabel(effort))
-          control.classList.toggle('is-changed', effort !== defaults.effort)
+          control.classList.toggle('is-changed', effort !== defaultEffort)
           for (const el of Array.from(choices.children)) el.setAttribute('aria-pressed', String(el.getAttribute('data-effort') === effort))
         }
         const collapse = () => {
@@ -220,8 +276,9 @@ export function pickAiLaunch(
           control.setAttribute('aria-expanded', 'false')
           fold = undefined
         }
-        choices.hidden = true
-        control.setAttribute('aria-expanded', 'false')
+        choices.hidden = !expanded
+        control.setAttribute('aria-expanded', String(expanded))
+        if (expanded) fold = collapse
         control.addEventListener('click', () => {
           const expand = choices.hidden
           fold?.()
@@ -237,7 +294,7 @@ export function pickAiLaunch(
           const option = button(choices, 'ai-launch-picker__choice')
           option.dataset.effort = value
           option.textContent = effortLabel(value)
-          if (defaults.effort === value) badge(option)
+          if (defaultEffort === value) badge(option)
           option.addEventListener('click', () => {
             effort = value
             update()
@@ -247,7 +304,11 @@ export function pickAiLaunch(
           })
         }
         update()
+        if (focused) control.focus()
+        position()
       }
+      rows.set(host, refreshEffort)
+      refreshEffort()
       void detector.detect(host).then(found => {
         if (closed) return
         row.classList.toggle('is-disabled', !found)

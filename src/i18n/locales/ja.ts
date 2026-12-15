@@ -1197,6 +1197,7 @@ export const ja = {
   goals: {
     aiPicker: {
       taskSettings: "タスクの設定を使用",
+      effortChanged: "モデルで使える思考量が変わりました。もう一度選んでください。",
       goal: "このゴールを AI に頼む",
       project: "このプロジェクトを AI に頼む",
       task: "このタスクを AI に頼む",

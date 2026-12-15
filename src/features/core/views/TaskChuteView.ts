@@ -80,7 +80,7 @@ import {
 } from "@/features/ai-task/services/AiTaskManager"
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
 import type { AiLaunchChoice } from "@/features/ai-task/config/aiLaunchChoice"
-import { notifyPickUnavailable } from "@/features/goal/pickedLaunchSupport"
+import { checkPickedEffort, notifyPickUnavailable } from "@/features/goal/pickedLaunchSupport"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
 import {
   isSkipPermissionsAllowedOnThisDevice,
@@ -1108,6 +1108,7 @@ export class TaskChuteView
       const prepare = async (allowSkipPermissions: boolean) => {
         const options = { mode, allowSkipPermissions }
         if (!choice) return manager.prepareRun(file, options)
+        if (!checkPickedEffort(choice, manager)) return null
         const run = await manager.preparePickedRun(file, choice, options)
         if (run?.host === choice.host) return run
         notifyPickUnavailable()
@@ -1540,6 +1541,7 @@ export class TaskChuteView
     )
     // A picked run must never fall through to the note-based startRun path.
     if (preflight.kind === 'failed' || (choice && preflight.kind !== 'ready')) return null
+    if (choice && !checkPickedEffort(choice, managerAtDispatch)) return null
 
     let reservation: AiTaskStartReservation | undefined
     if (preflight.kind === 'ready') {
@@ -1648,13 +1650,17 @@ export class TaskChuteView
       }
 
       if (preflight.kind === 'ready') {
-        const record = await this.startAiRunWithManager(
-          currentTarget,
-          managerAtDispatch,
-          {},
-          preflight.prepared,
-          reservation,
-        )
+        // Model discovery may finish during the asynchronous start. Use the
+        // existing rollback path if this effort is no longer accepted.
+        const record = choice && !checkPickedEffort(choice, managerAtDispatch)
+          ? null
+          : await this.startAiRunWithManager(
+            currentTarget,
+            managerAtDispatch,
+            {},
+            preflight.prepared,
+            reservation,
+          )
         if (!record) {
           await this.rollbackAiTimerStart(currentTarget, preStartSnapshot)
           await rollbackMaterializedTarget()

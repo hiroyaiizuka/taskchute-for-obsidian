@@ -10,7 +10,7 @@ import { joinVaultPath } from '@/utils/vaultPath'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 import { getGoalFolderPath, goalName } from './GoalConfig'
 import { pickedLaunch, type AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
-import { canUsePickedLaunch, notifyPickUnavailable } from './pickedLaunchSupport'
+import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from './pickedLaunchSupport'
 import { defaultAiLaunch } from './defaultAiLaunch'
 import { projectName } from '@/features/project/projectName'
 import { readGoalPathEntries } from './GoalPath'
@@ -482,6 +482,7 @@ async function startProposalSession(
 ): Promise<string | null> {
   if (choice && !canUsePickedLaunch(manager)) return null
   const app = plugin.app
+  const picked = choice && { choice, target, path: target.path }
   const proposalPath = newProposalPath()
   try {
     await ensureProposalInbox(app.vault.adapter)
@@ -491,7 +492,7 @@ async function startProposalSession(
     return null
   }
   const { name, prompt } = await build(proposalPath)
-  const runId = await runInView(plugin, manager, hostView, name, prompt, choice)
+  const runId = await runInView(plugin, manager, hostView, name, prompt, picked)
   if (!runId) return null
 
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
@@ -549,18 +550,22 @@ async function runInView(
   viewType: string,
   name: string,
   prompt: string,
-  choice?: AiLaunchChoice,
+  picked?: { choice: AiLaunchChoice; target: TFile; path: string },
 ): Promise<string | null> {
   const app = plugin.app
   const base = vaultBasePath(app)
   // The view first, so the session opens where the person is looking.
   const leaf = await revealView(app.workspace, viewType)
 
+  // Prompt construction and revealing the view both yield to vault changes.
+  if (picked && (picked.target.path !== picked.path || app.vault.getAbstractFileByPath(picked.path) !== picked.target)) return null
+  const choice = picked?.choice
   if (choice && plugin.aiTaskManager !== manager) {
     notifyPickUnavailable()
     return null
   }
   try {
+    if (choice && (!canUsePickedLaunch(manager) || !checkPickedEffort(choice, manager))) return null
     const launch = choice ? pickedLaunch(choice) : defaultAiLaunch(plugin.settings)
     const record = await manager.startAgentSession({
       host: launch.host,

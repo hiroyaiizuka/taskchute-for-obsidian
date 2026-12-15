@@ -1,6 +1,13 @@
 import { Notice } from 'obsidian'
 import { t } from '@/i18n'
+import { supportsPickedEffort, type AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+
+export function checkPickedEffort(choice: AiLaunchChoice, manager: Pick<AiTaskManager, 'getModelCatalog'>): boolean {
+  if (supportsPickedEffort(choice, manager.getModelCatalog?.())) return true
+  new Notice(t('goals.aiPicker.effortChanged', 'The model’s available effort levels changed. Choose again.'))
+  return false
+}
 
 export function notifyPickUnavailable(): void {
   new Notice(t('goals.aiPicker.reload', 'Reload Obsidian to start with the selected AI.'))

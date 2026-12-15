@@ -13,7 +13,7 @@ import { readGoalTreeInputs } from '../GoalTreeData'
 import { planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
 import { readGoalSections, writeGoalSection, type GoalSectionKey } from '../GoalNoteSections'
 import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerGoalCommands'
-import { aiPickerWithin, pickAiLaunch } from './AiLaunchPicker'
+import { aiPickerWithin, deferPickerRedraw, pickAiLaunch } from './AiLaunchPicker'
 import { startGoalSession } from '../goalSession'
 import { renderGoalDetail } from './GoalDetailPanel'
 import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
@@ -171,6 +171,7 @@ export class GoalsView extends ItemView {
 
   async onClose(): Promise<void> {
     this.closed = true
+    aiPickerWithin(this.contentEl)?.(false)
     window.clearTimeout(this.refreshTimer)
     this.drag.cancel()
     this.aiPane?.unmount()
@@ -222,7 +223,14 @@ export class GoalsView extends ItemView {
     const root = this.bodyEl
     if (!root) return
     const active = this.containerEl.doc.activeElement
-    if (!force && (aiPickerWithin(root) || (active?.instanceOf(Node) && this.detailEl?.contains(active)))) {
+    if (!force && deferPickerRedraw(root, () => {
+      if (this.closed || !root.isConnected) return
+      if (root.contains(root.ownerDocument.activeElement) && root.ownerDocument.activeElement?.classList.contains('goals-view__brainstorm')) {
+        this.refresh(true)
+      } else this.scheduleRefresh()
+    })) return
+    if (!force && active?.instanceOf(Node) && this.detailEl?.contains(active)
+      && !active.classList.contains('goals-view__brainstorm')) {
       this.refreshPending = true
       return
     }
@@ -235,6 +243,7 @@ export class GoalsView extends ItemView {
     const listScroll = this.listScrollTop
     const detailScroll = root.querySelector('.goals-view__detail')?.scrollTop ?? 0
     const focused = active?.instanceOf(HTMLElement) ? active : null
+    const focusBrainstorm = focused?.classList.contains('goals-view__brainstorm') && root.contains(focused) ? this.drawnPath : null
     const focusedRow = focused?.closest<HTMLElement>('.goals-view__list .goals-view__item')
     const focus = focusedRow
       ? { path: focusedRow.dataset.goalPath ?? '', toggle: focused?.hasClass('goals-view__toggle') ?? false }
@@ -285,7 +294,11 @@ export class GoalsView extends ItemView {
     const keepDetail = selected.file.path === this.drawnPath ? detailScroll : 0
     this.drawnPath = selected.file.path
     void this.renderDetail(detail, repository, goals, selected, token).then(() => {
-      if (token === this.renderToken) detail.scrollTop = keepDetail
+      if (token !== this.renderToken || this.closed) return
+      detail.scrollTop = keepDetail
+      if (focusBrainstorm === selected.file.path && root.ownerDocument.activeElement === root.ownerDocument.body) {
+        detail.querySelector<HTMLElement>('.goals-view__brainstorm')?.focus({ preventScroll: true })
+      }
     })
   }
 
@@ -515,12 +528,13 @@ export class GoalsView extends ItemView {
         setDue: (due) => this.save(() => repository.setDue(file, due)),
         setSection: (key, value) => this.save(() => this.writeSection(file, key, value)),
         brainstorm: (button) => {
-          void pickAiLaunch(button, this.plugin, 'goal', true).then(choice => {
-            if (this.refreshPending && !this.closed && !aiPickerWithin(this.contentEl)) {
-              if (button === button.ownerDocument.activeElement) this.refresh(true)
-              else this.scheduleRefresh() // Let an outside click reach its target first.
-            }
-            if (choice) void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS, choice })
+          const path = file.path
+          const folder = getGoalFolderPath(this.plugin.settings)
+          const current = () => !this.closed && token === this.renderToken && this.selectedPath === path
+            && file.path === path && this.app.vault.getAbstractFileByPath(path) === file
+            && isGoalFeatureEnabled(this.plugin.settings) && getGoalFolderPath(this.plugin.settings) === folder
+          void pickAiLaunch(button, this.plugin, 'goal', true, { current }).then(choice => {
+            if (choice && current()) void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS, choice })
           })
         },
         openNote: () => void this.app.workspace.getLeaf('tab').openFile(file),
