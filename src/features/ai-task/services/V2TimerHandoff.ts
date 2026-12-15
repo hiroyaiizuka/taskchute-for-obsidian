@@ -3,7 +3,6 @@ import type { TaskInstance } from '@/types'
 import type { AiTaskManager, AiTaskStartReservation } from './AiTaskManager'
 
 interface RestoredTimer {
-  date: string
   taskPath: string
   instanceId: string
   timerStartedAt: number
@@ -12,55 +11,39 @@ interface RestoredTimer {
 
 interface PendingStart {
   reservation: AiTaskStartReservation
-  timer?: RestoredTimer
+  timers: Map<string, RestoredTimer>
   releasing?: boolean
 }
 
-// Changes are scoped to one board date. null means this exact timer was removed.
-type TimerChanges = Map<string, RunningTaskRecord | null>
-
-function key(path: string, id: string, startedAt: number): string {
-  return JSON.stringify([path, id, startedAt])
+function key(date: string, path: string, id: string, startedAt: number): string {
+  return JSON.stringify([date, path, id, startedAt])
 }
 
-function byGeneration(rows: RunningTaskRecord[], date: string): Map<string, RunningTaskRecord> {
+function byGeneration(rows: RunningTaskRecord[]): Map<string, RunningTaskRecord> {
   const records = new Map<string, RunningTaskRecord>()
   for (const row of rows) {
     const time = Date.parse(row.startTime)
-    if (row.date === date && row.instanceId && Number.isFinite(time)) {
-      records.set(key(row.taskPath, row.instanceId, time), row)
+    if (row.instanceId && Number.isFinite(time)) {
+      records.set(key(row.date, row.taskPath, row.instanceId, time), row)
     }
   }
   return records
 }
 
-function mergeChanges(rows: RunningTaskRecord[], date: string, changes: TimerChanges) {
-  const additions = new Map<string, RunningTaskRecord>()
-  for (const row of changes.values()) {
-    if (row?.instanceId) additions.set(row.instanceId, row)
-  }
-  const kept = rows.filter((row) => {
-    if (row.date !== date || !row.instanceId) return true
-    if (changes.get(key(row.taskPath, row.instanceId, Date.parse(row.startTime))) === null) return false
-    // Never overwrite a newer generation already present on disk.
-    additions.delete(row.instanceId)
-    return true
-  })
-  if (kept.length !== rows.length || additions.size) return [...kept, ...additions.values()]
-}
-
 /**
- * A v2 view writes its stale board before releasing its timer reservation.
- * Keep only confirmed changes from successor views while that write is
- * outstanding. A stop can use a different TaskInstance on another board.
+ * The old view rolls its timer back by writing a stale board before releasing
+ * the reservation. Its read-modify-write can also lose the destination of a
+ * concurrent move. Track only the rows changed by confirmed successor writes,
+ * separately from deciding which timers belonged to the rejected v2 starts.
  */
 export class V2TimerHandoff {
   private readonly pending = new Map<string, PendingStart>()
-  private readonly changes = new Map<string, TimerChanges>()
+  // A null value removes only that exact generation (including its old path).
+  private readonly changes = new Map<string, RunningTaskRecord | null>()
   private storage?: RunningTasksService
 
   constructor(reservations: Iterable<AiTaskStartReservation>) {
-    for (const reservation of reservations) this.pending.set(reservation.taskPath, { reservation })
+    for (const reservation of reservations) this.pending.set(reservation.taskPath, { reservation, timers: new Map() })
   }
 
   get active(): boolean {
@@ -69,11 +52,16 @@ export class V2TimerHandoff {
 
   private identify(date: string, taskPath: string, instanceId: string, timerStartedAt: number) {
     const entry = this.pending.get(taskPath)
-    if (!entry || !instanceId || !Number.isFinite(timerStartedAt)) return
-    const timer = entry.timer ??= { date, taskPath, instanceId, timerStartedAt, views: new Map() }
-    if (timer.date === date && timer.instanceId === instanceId && timer.timerStartedAt === timerStartedAt) {
-      return timer
+    if (!entry || entry.releasing || !instanceId || !Number.isFinite(timerStartedAt)) return
+    // v2 reserved a path. A completed run may still own a sibling timer
+    // on the same path, so the first row restored need not be the owner.
+    const id = key(date, taskPath, instanceId, timerStartedAt)
+    let timer = entry.timers.get(id)
+    if (!timer) {
+      timer = { taskPath, instanceId, timerStartedAt, views: new Map() }
+      entry.timers.set(id, timer)
     }
+    return timer
   }
 
   restored(date: string, instance: TaskInstance, idle: () => void): void {
@@ -81,34 +69,46 @@ export class V2TimerHandoff {
     this.identify(date, instance.task.path, instance.instanceId, instance.startTime.getTime())?.views.set(instance, idle)
   }
 
-  committed(storage: RunningTasksService, before: RunningTaskRecord[], after: RunningTaskRecord[]): void {
-    if (!this.active) return
-    // Cross-day starts and off-screen stops can precede mounting the board.
-    for (const row of before) {
+  // Register before the first await, so release queues its repair behind
+  // even a first save that still has the rejected timer in its input.
+  queued(storage: RunningTasksService, rows: RunningTaskRecord[] = []): void {
+    this.storage = storage
+    for (const row of rows) {
       if (row.instanceId) this.identify(row.date, row.taskPath, row.instanceId, Date.parse(row.startTime))
     }
-    const dates = new Set([...this.pending.values()].map((entry) => entry.timer?.date))
-    for (const date of dates) {
-      if (!date) continue
-      const previous = byGeneration(before, date)
-      const saved = byGeneration(after, date)
-      const changes = this.changes.get(date) ?? new Map<string, RunningTaskRecord | null>()
-      for (const id of previous.keys()) {
-        if (!saved.has(id)) changes.set(id, null)
-      }
-      for (const [id, row] of saved) {
-        // A stale leaf can still report a stopped timer. Only a move
-        // back from another date restores that exact start time.
-        if (changes.get(id) === null && !before.some((source) =>
-          source.date !== date && source.instanceId === row.instanceId &&
-          source.taskPath === row.taskPath && source.startTime === row.startTime,
-        )) continue
-        if (!previous.has(id) || changes.has(id)) changes.set(id, row)
-      }
-      if (changes.size) {
-        this.changes.set(date, changes)
-        this.storage = storage
-      }
+  }
+
+  // The old bundle has its own write queue. A stop can see the stale board
+  // after v2 wrote it but before our final repair, even inside a locked read.
+  current(rows: RunningTaskRecord[]): RunningTaskRecord[] {
+    if (!this.changes.size) return rows
+    const additions = new Map<string, RunningTaskRecord>()
+    for (const row of this.changes.values()) {
+      if (row) additions.set(JSON.stringify([row.date, row.instanceId]), row)
+    }
+    const kept = rows.filter((row) => {
+      if (!row.instanceId) return true
+      if (this.changes.get(key(row.date, row.taskPath, row.instanceId, Date.parse(row.startTime))) === null) return false
+      // Never overwrite a newer generation already present on disk.
+      additions.delete(JSON.stringify([row.date, row.instanceId]))
+      return true
+    })
+    return kept.length !== rows.length || additions.size ? [...kept, ...additions.values()] : rows
+  }
+
+  committed(operation: 'save' | 'move' | 'rename' | 'delete', before: RunningTaskRecord[], after: RunningTaskRecord[]): void {
+    if (!this.active) return
+    const previous = byGeneration(before)
+    const saved = byGeneration(after)
+    for (const id of previous.keys()) {
+      if (!saved.has(id)) this.changes.set(id, null)
+    }
+    for (const [id, row] of saved) {
+      const added = !previous.has(id)
+      // A stale leaf can still report a stopped timer. Only a confirmed
+      // move or rename back can legitimately restore that same generation.
+      if (this.changes.get(id) === null && !(added && (operation === 'move' || operation === 'rename'))) continue
+      if (added || this.changes.has(id)) this.changes.set(id, row)
     }
   }
 
@@ -116,7 +116,7 @@ export class V2TimerHandoff {
     const entry = this.pending.get(reservation.taskPath)
     if (entry?.reservation !== reservation || entry.releasing) return
     entry.releasing = true
-    void this.reconcile(entry.timer, manager).catch((error: unknown) => {
+    void this.reconcile(entry, manager).catch((error: unknown) => {
       console.warn('[AiTask] Failed to restore timers after v2 rollback', error)
     }).finally(() => {
       this.pending.delete(reservation.taskPath)
@@ -127,20 +127,19 @@ export class V2TimerHandoff {
     })
   }
 
-  private async reconcile(timer: RestoredTimer | undefined, manager: AiTaskManager): Promise<void> {
-    if (!timer || manager.hasTaskRunLifecycle(timer.taskPath, timer)) return
-    for (const [instance, idle] of timer.views) {
-      if (instance.state === 'running' && instance.task.path === timer.taskPath &&
-          instance.instanceId === timer.instanceId && instance.startTime?.getTime() === timer.timerStartedAt) {
-        idle()
+  private async reconcile(entry: PendingStart, manager: AiTaskManager): Promise<void> {
+    for (const [id, timer] of entry.timers) {
+      if (manager.hasTaskRunLifecycle(timer.taskPath, timer)) continue
+      this.changes.set(id, null)
+      for (const [instance, idle] of timer.views) {
+        if (instance.state === 'running' && instance.task.path === timer.taskPath &&
+            instance.instanceId === timer.instanceId && instance.startTime?.getTime() === timer.timerStartedAt) {
+          idle()
+        }
       }
     }
-    timer.views.clear()
-    const changes = this.changes.get(timer.date)
-    if (!changes || !this.storage) return
-    // Keep listening through already queued stops. Another v2 reservation
-    // on this date may still write the old generation back a second time.
-    changes.set(key(timer.taskPath, timer.instanceId, timer.timerStartedAt), null)
-    await this.storage.reconcileV2TimerRollback((rows) => mergeChanges(rows, timer.date, changes))
+    // A legitimate sibling does not exempt the rest of the board from
+    // repair. Keep tracking successful changes until this queued read runs.
+    await this.storage?.reconcileV2TimerRollback((rows) => this.current(rows))
   }
 }

@@ -62,11 +62,19 @@ async function serializeRunningTaskMutation<T>(
 
 export class RunningTasksService {
   private sectionConfig: SectionConfigService | null = null
+  private pendingTimers?: V2TimerHandoff
 
   constructor(
     private plugin: TaskChutePluginLike,
     private readonly v2Timers?: () => V2TimerHandoff | undefined,
   ) {}
+
+  // The pane may close its leaf while an off-screen stop awaits the
+  // lookup. Its following delete still belongs to the same handoff.
+  private timerHandoff(): V2TimerHandoff | undefined {
+    if (!this.pendingTimers?.active) this.pendingTimers = this.v2Timers?.()
+    return this.pendingTimers
+  }
 
   setSectionConfig(config: SectionConfigService): void {
     this.sectionConfig = config
@@ -92,7 +100,7 @@ export class RunningTasksService {
   async save(runningInstances: TaskInstance[], viewDateString?: string): Promise<void> {
     // A leaf may close before its queued write settles. Only successful
     // mutations that began in a successor view count toward v2 recovery.
-    const timers = this.v2Timers?.()
+    const timers = this.timerHandoff()
     const records: RunningTaskRecord[] = runningInstances.map((inst) => {
       const base = inst.startTime ? new Date(inst.startTime) : new Date();
       const y = base.getFullYear();
@@ -127,6 +135,7 @@ export class RunningTasksService {
     const dataPath = `${logDataPath}/running-task.json`;
 
     const adapter = this.plugin.app.vault.adapter;
+    timers?.queued(this, records)
     await serializeRunningTaskMutation(adapter, dataPath, async () => {
       // Read existing records
       let existing: RunningTaskRecord[] = [];
@@ -144,18 +153,19 @@ export class RunningTasksService {
         // If read fails, start fresh
       }
 
+      if (timers) existing = timers.current(existing)
       // Preserve records for other dates
       const preserved = existing.filter((r) => !datesToReplace.has(r.date));
       const merged = [...preserved, ...records];
 
       await adapter.write(dataPath, JSON.stringify(merged, null, 2));
-      timers?.committed(this, existing, merged)
+      timers?.committed('save', existing, merged)
     })
   }
 
   /** A v2 rollback may have overwritten a newer timer. Merge under the
    * same lock as starts and stops, and never replace unreadable data. */
-  async reconcileV2TimerRollback(merge: (rows: RunningTaskRecord[]) => RunningTaskRecord[] | undefined): Promise<void> {
+  async reconcileV2TimerRollback(merge: (rows: RunningTaskRecord[]) => RunningTaskRecord[]): Promise<void> {
     const dataPath = `${this.plugin.pathManager.getLogDataPath()}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
     await serializeRunningTaskMutation(adapter, dataPath, async () => {
@@ -165,7 +175,7 @@ export class RunningTasksService {
         throw new TypeError('Invalid running-task.json during v2 timer rollback')
       }
       const merged = merge(rows)
-      if (merged) await adapter.write(dataPath, JSON.stringify(merged, null, 2))
+      if (merged !== rows) await adapter.write(dataPath, JSON.stringify(merged, null, 2))
     })
   }
 
@@ -198,6 +208,7 @@ export class RunningTasksService {
     const { instanceId, taskPath, taskId } = options
     if (!instanceId && !taskPath && !taskId) return undefined
 
+    const timers = this.timerHandoff()
     const logDataPath = this.plugin.pathManager.getLogDataPath()
     const dataPath = `${logDataPath}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
@@ -210,10 +221,11 @@ export class RunningTasksService {
       if (!Array.isArray(parsed)) {
         throw new TypeError('running-task.json must contain an array')
       }
-      const records = parsed.filter(
+      const stored = parsed.filter(
         (entry): entry is RunningTaskRecord =>
           this.isRunningTaskRecord(entry),
       )
+      const records = timers?.current(stored) ?? stored
       if (instanceId) {
         const exact = records.find(
           (record) => record.instanceId === instanceId,
@@ -250,7 +262,8 @@ export class RunningTasksService {
     }
     if (!instanceId && !taskPath && !taskId) return 0
 
-    const timers = this.v2Timers?.()
+    const timers = this.timerHandoff()
+    timers?.queued(this)
     const logDataPath = this.plugin.pathManager.getLogDataPath()
     const dataPath = `${logDataPath}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
@@ -272,7 +285,9 @@ export class RunningTasksService {
       }
 
       let moved = 0
-      const entries: unknown[] = parsed
+      const entries: unknown[] = timers && parsed.every((row) => this.isRunningTaskRecord(row))
+        ? timers.current(parsed)
+        : parsed
       const updated = entries.map((entry): unknown => {
         if (
           !this.isRunningTaskRecord(entry) ||
@@ -287,7 +302,7 @@ export class RunningTasksService {
 
       if (moved === 0) return 0
       await adapter.write(dataPath, JSON.stringify(updated, null, 2))
-      timers?.committed(this,
+      timers?.committed('move',
         entries.filter((row) => this.isRunningTaskRecord(row)),
         updated.filter((row) => this.isRunningTaskRecord(row)),
       )
@@ -307,7 +322,8 @@ export class RunningTasksService {
     const { instanceId, taskPath, taskId } = options
     if (!instanceId && !taskPath && !taskId) return 0
 
-    const timers = this.v2Timers?.()
+    const timers = this.timerHandoff()
+    timers?.queued(this)
     const logDataPath = this.plugin.pathManager.getLogDataPath();
     const dataPath = `${logDataPath}/running-task.json`;
     const adapter = this.plugin.app.vault.adapter;
@@ -318,9 +334,10 @@ export class RunningTasksService {
       const parsed: unknown = JSON.parse(raw)
       if (!Array.isArray(parsed)) return 0
 
-      const records = parsed.filter(
+      const stored = parsed.filter(
         (entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry),
       )
+      const records = timers?.current(stored) ?? stored
       let filtered = records
       if (instanceId) {
         filtered = records.filter((record) => record.instanceId !== instanceId)
@@ -337,7 +354,7 @@ export class RunningTasksService {
       // cannot delete the newly written completion log.
       await beforeDelete?.()
       await adapter.write(dataPath, JSON.stringify(filtered, null, 2))
-      timers?.committed(this, records, filtered)
+      timers?.committed('delete', records, filtered)
       return records.length - filtered.length
     })
   }
@@ -349,6 +366,7 @@ export class RunningTasksService {
   /** Every persisted timer, whatever board date it belongs to. */
   async loadAll(): Promise<RunningTaskRecord[]> {
     try {
+      const timers = this.timerHandoff()
       const logDataPath = this.plugin.pathManager.getLogDataPath();
       const dataPath = `${logDataPath}/running-task.json`;
       const file = this.plugin.app.vault.getAbstractFileByPath(dataPath);
@@ -356,7 +374,8 @@ export class RunningTasksService {
       const raw = await this.plugin.app.vault.read(file);
       const parsed: unknown = JSON.parse(raw);
       if (!Array.isArray(parsed)) return [];
-      return parsed.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry));
+      const records = parsed.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry));
+      return timers?.current(records) ?? records
     } catch {
       return [];
     }
@@ -370,6 +389,8 @@ export class RunningTasksService {
     }
 
     try {
+      const timers = this.timerHandoff()
+      timers?.queued(this)
       const logDataPath = this.plugin.pathManager.getLogDataPath();
       const dataPath = `${logDataPath}/running-task.json`;
       const adapter = this.plugin.app.vault.adapter;
@@ -389,7 +410,10 @@ export class RunningTasksService {
         }
 
         let mutated = false;
-        const updated = (parsed as unknown[]).map((entry) => {
+        const entries: unknown[] = timers && parsed.every((row) => this.isRunningTaskRecord(row))
+          ? timers.current(parsed)
+          : parsed
+        const updated = entries.map((entry) => {
           if (!this.isRunningTaskRecord(entry)) {
             return entry;
           }
@@ -406,6 +430,10 @@ export class RunningTasksService {
 
         if (mutated) {
           await adapter.write(dataPath, JSON.stringify(updated, null, 2));
+          timers?.committed('rename',
+            entries.filter((row) => this.isRunningTaskRecord(row)),
+            updated.filter((row) => this.isRunningTaskRecord(row)),
+          )
         }
       });
     } catch (error) {
