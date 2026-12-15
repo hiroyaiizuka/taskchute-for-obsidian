@@ -108,8 +108,8 @@ GitHub **prerelease** that only BRAT users receive. Obsidian's own updater reads
 `manifest.json` at `main`'s HEAD, and the workflow writes to no branch, so regular users
 are not offered it.
 
-- Run it from any branch ("Use workflow from") to try a change on a device before merging.
-  It runs the same gates as the stable release.
+- Run it from a `release/*` branch ("Use workflow from"), such as `release/3.1.4`; the
+  workflow refuses any other branch. It runs the same gates as the stable release.
 - The version is the next stable version plus `-beta.N`: `main` at `2.2.16` with `patch`
   gives `2.2.17-beta.1`, then `-beta.2`, … across all branches. The tag points at the
   dispatched commit; the beta version exists only in the attached `manifest.json`.
