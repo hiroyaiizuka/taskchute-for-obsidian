@@ -274,14 +274,19 @@ export class ProjectInstructionsStore {
     await this.ensureFolder(folder)
     const made = vault.getAbstractFileByPath(folder)
     const path = `${folder}/${ROOM_INSTRUCTIONS_FILE}`
-    let ownsRoom = () => !vault.getAbstractFileByPath(path)
+    const created: { file: TFile; path: string; version: number; content: string }[] = []
+    const create = async (key: string, content: string) => {
+      const file = await vault.create(key, content)
+      created.push({ file, path: key, version: file.stat?.mtime, content })
+      return file
+    }
     try {
       check?.()
-      const agents = await vault.create(path, agentsContent)
+      const agents = await create(path, agentsContent)
       const version = agents.stat?.mtime
-      ownsRoom = () => vault.getAbstractFileByPath(path) === agents && agents.path === path && agents.stat?.mtime === version
+      const ownsRoom = () => vault.getAbstractFileByPath(path) === agents && agents.path === path && agents.stat?.mtime === version
       if (!vault.getAbstractFileByPath(`${folder}/${ROOM_CLAUDE_FILE}`)) {
-        await vault.create(`${folder}/${ROOM_CLAUDE_FILE}`, ROOM_CLAUDE_CONTENT)
+        await create(`${folder}/${ROOM_CLAUDE_FILE}`, ROOM_CLAUDE_CONTENT)
       }
       await this.ensureFolder(`${folder}/${ROOM_SOURCES_FOLDER}`)
       await this.app.fileManager.processFrontMatter(
@@ -296,7 +301,21 @@ export class ProjectInstructionsStore {
     } catch (error) {
       // An editor can lose the room to a sync while waiting to write its
       // link. Only clean up files that still belong to this attempt.
-      if (made && vault.getAbstractFileByPath(folder) === made && (!check || ownsRoom())) {
+      if (check) {
+        // Sync can add files even to a newly made sources/ folder. Never
+        // trash a directory or a note we cannot verify after the read.
+        for (const { file, path: key, version, content } of created) {
+          const unchanged = () => file.path === key && vault.getAbstractFileByPath(key) === file
+            && Number.isFinite(version) && file.stat?.mtime === version
+          try {
+            if (unchanged() && await vault.read(file) === content && unchanged()) {
+              await this.app.fileManager.trashFile(file)
+            }
+          } catch (cleanup) {
+            console.warn('[ProjectInstructions] Could not clean up an unused instructions file', cleanup)
+          }
+        }
+      } else if (made && vault.getAbstractFileByPath(folder) === made) {
         await this.app.fileManager.trashFile(made).catch((cleanup: unknown) => {
           console.warn('[ProjectInstructions] Could not remove the half-made AI room', cleanup)
         })

@@ -40,6 +40,7 @@ export async function saveProjectGoal(
   project: TFile,
   goalPath: string | null | undefined,
   onWritten?: () => void,
+  beforeWrite?: () => void,
 ): Promise<void> {
   if (goalPath === undefined) return
   const folder = goalFolderForUi(settings)
@@ -53,6 +54,7 @@ export async function saveProjectGoal(
   }
   const goal = app.vault.getAbstractFileByPath(goalPath)
   if (!(goal instanceof TFile)) return
-  await setNoteGoal(app, project, goal)
+  if (beforeWrite) await setNoteGoal(app, project, goal, beforeWrite)
+  else await setNoteGoal(app, project, goal)
   onWritten?.()
 }

@@ -405,6 +405,7 @@ export async function startProjectSession(
     mode: GoalSessionMode
     choice?: AiLaunchChoice
     goal: TFile | null
+    goalCurrent?: () => boolean
     existingTasks: readonly string[]
     /** The project was made just now ("Create with AI"). */
     creating?: boolean
@@ -441,7 +442,7 @@ export async function startProjectSession(
           name: t('goals.projectBrainstorm.sessionName', 'Brainstorm project - {name}', { name: shown }),
           prompt: projectBrainstormPrompt(input),
         }
-  }, options.choice)
+  }, options.choice, options.goalCurrent)
 }
 
 /** Starts the session a goal made with AI begins with, in the goal tree's terminal. */
@@ -480,10 +481,11 @@ async function startProposalSession(
   hostView: string,
   build: (proposalPath: string) => Promise<{ name: string; prompt: string }>,
   choice?: AiLaunchChoice,
+  goalCurrent?: () => boolean,
 ): Promise<string | null> {
   if (choice && !canUsePickedLaunch(manager)) return null
   const app = plugin.app
-  const picked = choice && { choice, target, path: target.path, version: target.stat?.mtime }
+  const picked = choice && { choice, goalCurrent, target, path: target.path, version: target.stat?.mtime }
   const proposalPath = newProposalPath()
   try {
     await ensureProposalInbox(app.vault.adapter)
@@ -551,7 +553,7 @@ async function runInView(
   viewType: string,
   name: string,
   prompt: string,
-  picked?: { choice: AiLaunchChoice; target: TFile; path: string; version: number | undefined },
+  picked?: { choice: AiLaunchChoice; target: TFile; path: string; version: number | undefined; goalCurrent?: () => boolean },
 ): Promise<string | null> {
   const app = plugin.app
   const base = vaultBasePath(app)
@@ -571,7 +573,7 @@ async function runInView(
           return false
         }
         if (target.path !== path || target.stat?.mtime !== version || app.vault.getAbstractFileByPath(path) !== target
-          || !isAiTaskFeatureAvailable(plugin) || !getEnabledAiHosts(plugin.settings).includes(choice.host)) {
+          || picked.goalCurrent?.() === false || !isAiTaskFeatureAvailable(plugin) || !getEnabledAiHosts(plugin.settings).includes(choice.host)) {
           notifyPickChanged()
           return false
         }
