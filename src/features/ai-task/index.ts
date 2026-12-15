@@ -44,11 +44,13 @@ import { RecipeContextProvider } from '../recipe/services/RecipeContextProvider'
 import { AiRunSessionStateStore } from './services/AiRunSessionStateStore'
 import { folderConsentNeeded } from './services/AiFolderConsent'
 import { reloadRendererOnce } from './registerProcessCleanup'
+import { RunningTasksService } from '../core/services/RunningTasksService'
 import {
   acquireRetainedAiTaskManager,
   AI_TASK_TERMINAL_RENDERER_LEASE_GENERATION_STORAGE_KEY,
   createAiTaskTerminalRendererLeaseIdentity,
   getAiTaskRuntimeLeaseGeneration,
+  pendingV2TimerHandoff,
   retainAiTaskManager,
 } from './services/AiTaskRuntimeLease'
 
@@ -87,6 +89,9 @@ function getVaultBrokerIdentity(app: App): string | undefined {
  */
 export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | undefined {
   plugin.aiTaskRuntimeLeaseGeneration = undefined
+  // A pending v2 view can finish before any replacement board opens,
+  // including while the license is still unknown.
+  pendingV2TimerHandoff(plugin.app)?.queued(new RunningTasksService(plugin))
   const availability = evaluateAiTaskAvailability(plugin)
   if (!availability.available) {
     if (availability.reason === 'unlicensed') {

@@ -65,9 +65,11 @@ export class RunningTasksService {
   private pendingTimers?: V2TimerHandoff
 
   constructor(
-    private plugin: TaskChutePluginLike,
+    private plugin: Pick<TaskChutePluginLike, 'app' | 'pathManager'>,
     private readonly v2Timers?: () => V2TimerHandoff | undefined,
-  ) {}
+  ) {
+    v2Timers?.()?.queued(this)
+  }
 
   // The pane may close its leaf while an off-screen stop awaits the
   // lookup. Its following delete still belongs to the same handoff.
@@ -163,8 +165,8 @@ export class RunningTasksService {
     })
   }
 
-  /** A v2 rollback may have overwritten a newer timer. Merge under the
-   * same lock as starts and stops, and never replace unreadable data. */
+  /** Capture and repair use the same queue as starts and stops. Return
+   * the same rows for a read alone. Never replace unreadable data. */
   async reconcileV2TimerRollback(merge: (rows: RunningTaskRecord[]) => RunningTaskRecord[]): Promise<void> {
     const dataPath = `${this.plugin.pathManager.getLogDataPath()}/running-task.json`
     const adapter = this.plugin.app.vault.adapter

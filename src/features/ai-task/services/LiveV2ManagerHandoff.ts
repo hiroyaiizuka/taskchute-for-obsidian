@@ -58,6 +58,16 @@ function guardV2Manager(slot: HandoffSlot) {
   // A new board can already save human timers before acquisition. Observe
   // the old view's finally from startup, without opening any start path.
   const timers = AiTaskManager.captureV2Timers(manager)
+  // Only the old view holds one of these exact reservations. Take the
+  // last good board snapshot before rejecting it, even before acquisition.
+  function fenceReservedStarts(entries: PropertyDescriptorMap, start: AiTaskManager['startPreparedRun']) {
+    if (!timers) return
+    const guarded: AiTaskManager['startPreparedRun'] = (prepared, options, reservation) => {
+      const snapshot = timers.beforeRollback(reservation, options?.instanceId)
+      return snapshot ? snapshot.then(rejectOldStart) : start(prepared, options, reservation)
+    }
+    entries.startPreparedRun = { configurable: true, writable: true, value: guarded }
+  }
   if (timers) {
     const release = manager.releaseTaskStartReservation.bind(manager)
     methods.v2TimerHandoff = { value: timers }
@@ -123,6 +133,7 @@ function guardV2Manager(slot: HandoffSlot) {
       methods[key] = { configurable: true, value: sync ? rejectOldStart : rejectOldAsyncStart }
     }
   }
+  fenceReservedStarts(methods, rejectOldAsyncStart)
   Object.defineProperties(manager, methods)
   return Object.freeze({
     slot, manager,
@@ -134,6 +145,7 @@ function guardV2Manager(slot: HandoffSlot) {
       for (const key of entryPoints) {
         entries[key] = { configurable: true, writable: true, value: proto[key].bind(current) }
       }
+      fenceReservedStarts(entries, proto.startPreparedRun.bind(current))
       Object.defineProperties(manager, entries)
       return work.activate
     },
