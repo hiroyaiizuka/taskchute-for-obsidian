@@ -232,6 +232,13 @@ describe('v2 handoff across unlicensed plugin reloads', () => {
         old.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
         current.cleanup.retirePreviousReleaseAiTaskRuntime(app)
         current.cleanup.retirePreviousReleaseAiTaskRuntime(app)
+        if (['fake map', 'fake set', 'old protocol', 'failed fence'].includes(scenario)) {
+          expect(current.cleanup.isRendererReloadRequested(app)).toBe(true)
+        }
+        // Only a licensed replacement has a reason to detach an idle client.
+        expect(current.lease.acquireRetainedAiTaskManager(
+          app, { ...deps, app }, undefined, undefined, undefined, () => current.cleanup.reloadRendererOnce(app),
+        )).toBeUndefined()
         await jest.advanceTimersByTimeAsync(12_000)
         expect(app.commands.executeCommandById.mock.calls).toEqual(scenario === 'popout' ? [] : [['app:reload']])
         expect(current.lease.acquireRetainedAiTaskManager(app, deps)).toBeUndefined()
