@@ -650,6 +650,106 @@ test('closing the tree before a confirmed choice is delivered cancels its launch
   expect(start).not.toHaveBeenCalled()
 })
 
+test.each(['open', 'delivery', 'local', 'pending', 'after save'])(
+  'a goal brainstorm only follows the displayed revision and its own edits (%s)', async route => {
+    jest.useFakeTimers()
+    try {
+      const { app, host, mount, file, changed } = goalHost()
+      Object.assign(file, { stat: { mtime: 1 } })
+      let body = '## Purpose\n\nOriginal\n'
+      let finish!: () => void
+      Object.assign(app.vault, {
+        cachedRead: async () => body,
+        process: async (_file: TFile, edit: (text: string) => string) => {
+          if (route === 'pending') await new Promise<void>(resolve => { finish = resolve })
+          body = edit(body)
+          file.stat.mtime++
+          changed(file)
+        },
+      })
+      const start = jest.spyOn(sessions, 'startGoalSession').mockResolvedValue(null)
+      const view = new GoalsView({ app } as never, host as never)
+      await mount(view)
+      const area = () => view.contentEl.querySelector<HTMLTextAreaElement>('[data-section="purpose"]')!
+      expect(area().value).toBe('Original')
+      if (route === 'local' || route === 'pending' || route === 'after save') {
+        area().focus()
+        area().value = 'Local'
+        button('.goals-view__brainstorm').focus()
+      }
+      button('.goals-view__brainstorm').click()
+      for (let i = 0; i < 5; i++) await tick()
+      const choice = button('[data-ai-start="antigravity"]')
+      if (route === 'delivery' || route === 'pending') choice.click()
+      if (route === 'pending') {
+        await tick()
+        expect(start).not.toHaveBeenCalled()
+        finish()
+        for (let i = 0; i < 6; i++) await tick()
+      } else if (route !== 'local') {
+        body = '## Purpose\n\nExternal\n'
+        file.stat.mtime++
+        changed(file)
+      }
+      jest.advanceTimersByTime(600)
+      await tick()
+      if (route !== 'delivery' && route !== 'pending') choice.click()
+      for (let i = 0; i < 5; i++) await tick()
+      if (route === 'local' || route === 'pending') {
+        expect(body).toContain('Local')
+        expect(start).toHaveBeenCalledTimes(1)
+      } else {
+        expect(start).not.toHaveBeenCalled()
+        jest.advanceTimersByTime(600)
+        await tick()
+        expect(area().value).toBe('External')
+        button('.goals-view__brainstorm').click()
+        await tick()
+        button('[data-ai-start="antigravity"]').click()
+        await tick()
+        expect(start).toHaveBeenCalledTimes(1)
+      }
+    } finally {
+      jest.useRealTimers()
+    }
+  },
+)
+
+test.each(['late', 'concurrent'])('board status survives %s indexing and an order-only drag', async route => {
+  jest.useFakeTimers()
+  try {
+    const { view, publish, project, disk, write } = await mountedBoard()
+    button('.project-board-card__ai').click()
+    await tick()
+    button('[data-ai-start="antigravity"]').click()
+    for (let i = 0; i < 6; i++) await tick()
+    expect(disk.status).toBe('in-progress')
+    jest.advanceTimersByTime(3100)
+    await tick()
+    const before = button('.project-board-card').dataset.status
+    publish()
+    await tick()
+    const column = button('.project-board-card').dataset.status!
+    const original = write.getMockImplementation()!
+    write.mockImplementationOnce(async (file, edit) => {
+      if (route === 'concurrent') Object.assign(disk, { status: 'done', completed: '2026-01-01' })
+      await original(file, edit)
+    })
+    await (view as unknown as { handleStatusChange(path: string, status: string): Promise<void> })
+      .handleStatusChange(project.path, column)
+    expect(disk.status).toBe(route === 'late' ? 'in-progress' : 'done')
+    if (route === 'concurrent') expect(disk).toHaveProperty('completed', '2026-01-01')
+    expect(disk).toHaveProperty('order', 0)
+    expect(before).toBe('in-progress')
+    expect(column).toBe('in-progress')
+    publish()
+    await tick()
+    expect(button('.project-board-card').dataset.status).toBe(disk.status)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
 test.each(['escape', 'outside', 'moved'])('saving goal notes defers a redraw and respects focus after %s', async route => {
   jest.useFakeTimers()
   try {

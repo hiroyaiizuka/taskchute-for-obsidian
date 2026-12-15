@@ -449,8 +449,10 @@ describe('openProjectInstructionsEditor', () => {
     expect(save).not.toHaveBeenCalled()
   })
 
-  async function openForBrainstorm(taskTitle?: string) {
+  async function openForBrainstorm(taskTitle?: string, prepare?: (v: ReturnType<typeof vault>) => void) {
     const { v, save, plugin } = setup(true, taskTitle)
+    for (const file of v.files.values()) Object.assign(file, { stat: { mtime: 1 } })
+    prepare?.(v)
     const keymap = { pushScope: jest.fn(), popScope: jest.fn() }
     Object.assign(v.app, { keymap })
     Object.assign(plugin, { aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn(), startPickedAgentSession: jest.fn() } })
@@ -471,6 +473,90 @@ describe('openProjectInstructionsEditor', () => {
     }
     return { v, modal, ai, draft, keymap, save, pick }
   }
+
+  test.each(['link', 'version', 'note', 'replacement', 'queue', 'process', 'unchanged'])(
+    'the brainstorm draft stays bound to its instructions through %s', async route => {
+      const a = Object.assign(makeFile('Rooms/A/AGENTS.md'), { stat: { mtime: 1 } })
+      const b = makeFile('Rooms/B/AGENTS.md')
+      const { v, ai, draft, save } = await openForBrainstorm(undefined, v => {
+        v.files.set(a.path, a)
+        v.files.set(b.path, b)
+        v.fm('Projects/講座.md')!.ai_instructions = '[[Rooms/A/AGENTS]]'
+      })
+      save.mockRestore()
+      const project = v.files.get('Projects/講座.md')!
+      const body = new Map([[a.path, 'Original'], [b.path, 'Other']])
+      const redirect = () => {
+        v.fm(project.path)!.ai_instructions = '[[Rooms/B/AGENTS]]'
+        project.stat.mtime++
+      }
+      let unblock!: () => void
+      const process = jest.fn(async (file: TFile, edit: (content: string) => string) => {
+        if (route === 'process') redirect()
+        body.set(file.path, edit(body.get(file.path)!))
+      })
+      if (route === 'queue') process.mockImplementationOnce(() => new Promise<void>(resolve => { unblock = resolve }))
+      Object.assign(v.app.vault, { process })
+      const earlier = route === 'queue' ? new ProjectInstructionsStore(v.app).save(project, 'Earlier') : null
+      ai.click()
+      await flush()
+      if (route === 'link') redirect()
+      if (route === 'version') project.stat.mtime++
+      if (route === 'note') a.stat.mtime++
+      if (route === 'replacement') v.files.set(a.path, makeFile(a.path))
+      document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!.click()
+      await flush()
+      if (earlier) {
+        expect(process).toHaveBeenCalledTimes(1)
+        redirect()
+        unblock()
+        await earlier
+      }
+      for (let i = 0; i < 8; i++) await flush()
+      expect(body.get(b.path)).toBe('Other')
+      if (route === 'unchanged') {
+        expect(body.get(a.path)?.trim()).toBe('Keep me')
+        expect(startProjectSession).toHaveBeenCalledTimes(1)
+        expect(draft.isConnected).toBe(false)
+      } else {
+        expect(body.get(a.path)).toBe('Original')
+        expect(startProjectSession).not.toHaveBeenCalled()
+        expect(draft.isConnected).toBe(true)
+        expect(draft.value).toBe('Keep me')
+      }
+    },
+  )
+
+  test.each(['retry', 'choosing', 'saving', 'edited'])(
+    'a task shown in the editor cannot be replaced while %s', async route => {
+      const { v, modal, draft, pick, save } = await openForBrainstorm('Original')
+      const input = modal.contentEl.querySelector<HTMLInputElement>('.project-edit-tasks__name')!
+      const path = 'Tasks/台本.md'
+      const rename = v.app.fileManager.renameFile
+      if (route === 'retry') {
+        input.value = 'First attempt'
+        rename.mockRejectedValueOnce(new Error('locked'))
+        await pick()
+        expect(rename).toHaveBeenCalledTimes(1)
+        expect(startProjectSession).not.toHaveBeenCalled()
+        rename.mockClear()
+      }
+      const replace = () => {
+        if (route === 'edited') v.files.get(path)!.stat.mtime++
+        else v.files.set(path, makeFile(path))
+        Object.assign(v.fm(path)!, { title: 'Unrelated', project: '[[Other]]' })
+      }
+      if (route === 'saving') save.mockImplementationOnce(async () => { replace(); return null })
+      else replace()
+      input.value = 'Correction'
+      await pick()
+      expect(rename).not.toHaveBeenCalled()
+      expect(v.fm(path)?.title).toBe('Unrelated')
+      expect(startProjectSession).not.toHaveBeenCalled()
+      expect(draft.isConnected).toBe(true)
+      expect(input.value).toBe('Correction')
+    },
+  )
 
   test.each(['scope', 'close', 'backdrop'])('the first %s dismisses only the picker, then a retry works', async route => {
     const { modal, ai, draft, keymap, save, pick } = await openForBrainstorm()
