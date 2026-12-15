@@ -12,7 +12,7 @@ const entryPoints = [
 ] as const
 const v2Methods = [
   ...entryPoints, 'throwIfDisposed', 'throwIfReleased', 'assertCanStart', 'startPreparedRunCore',
-  'retryHeadlessLaunch', 'dispatchHeadlessAttempt', 'releaseTaskStartReservation',
+  'retryHeadlessLaunch', 'dispatchHeadlessAttempt', 'releaseTaskStartReservation', 'dispose',
 ]
 
 // Review this transition again if the current contract or manager state changes.
@@ -70,7 +70,17 @@ function guardV2Manager(slot: HandoffSlot) {
   }
   if (timers) {
     const release = manager.releaseTaskStartReservation.bind(manager)
+    const dispose = manager.dispose.bind(manager)
     methods.v2TimerHandoff = { value: timers }
+    // The old bundle armed its own deadline before onload. A late startup
+    // must not extend the wait past that original disposal.
+    methods.dispose = {
+      configurable: true, writable: true,
+      value: () => {
+        timers.endStorageSetup()
+        dispose()
+      },
+    }
     methods.releaseTaskStartReservation = {
       configurable: true, writable: true,
       value: (reservation: Parameters<typeof release>[0]) => {
