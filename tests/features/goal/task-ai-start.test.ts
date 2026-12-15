@@ -325,3 +325,20 @@ describe('prepareTaskForAiStart', () => {
     expect(h.content()).toBe(content)
   })
 })
+
+test('a prompt edited right after the conversion write cancels the start instead of becoming its revision', async () => {
+  const h = harness({
+    content: humanNote(['## Prompt', '', 'Draft']),
+    frontmatter: { tags: ['task'], taskId: 'tc-task-1', scheduled_time: '09:00' },
+  })
+  const write = h.app.vault.modify.getMockImplementation()!
+  h.app.vault.modify.mockImplementation(async (file: TFile, updated: string) => {
+    await write(file, updated)
+    // The user edits the prompt before save() resolves.
+    h.app.vault.read.mockImplementation(async () => updated.replace('Draft', 'Edited'))
+  })
+  const written = jest.fn()
+
+  await expect(prepareTaskForAiStart(h.plugin, h.file, 'Sign-up form', undefined, () => true, written)).resolves.toBeNull()
+  expect(written).not.toHaveBeenCalled()
+})

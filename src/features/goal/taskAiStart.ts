@@ -60,7 +60,7 @@ export async function prepareTaskForAiStart(
   const target = await editService.loadForTypeChange(file, current, taskName)
   if (!currentTask() || file.stat?.mtime !== version) return null
   let indexed: Promise<void> | undefined
-  await editService.save(file, target.scheduledTime, {
+  const saved = await editService.save(file, target.scheduledTime, {
     ...defaultAiLaunch(plugin.settings),
     prompt: target.prompt.trim().length > 0 ? target.prompt : taskName,
     recipePath: undefined,
@@ -69,7 +69,10 @@ export async function prepareTaskForAiStart(
     indexed = waitForIndexed(app, path)
     return true
   })
-  if (!indexed) return null
+  if (!indexed || saved === undefined) return null
+  // Adopt the note's revision only while it still holds our own write: a prompt
+  // edited after the write must cancel the launch, not become its baseline.
+  if (await app.vault.read(file) !== saved) return null
   written?.()
   await indexed
   return currentTask() ? { taskId, changed: true } : null
