@@ -15,6 +15,9 @@
  * inst.state untouched, and success by mutating inst.state and returning true.
  */
 import { Notice, TFile, WorkspaceLeaf } from 'obsidian'
+import TaskChutePlusPlugin from '@/main'
+import * as bootstrap from '@/app/bootstrap'
+import { createAiTaskManager } from '@/features/ai-task'
 import {
   TaskChuteView,
   type AmbientAiTaskStartedRun,
@@ -27,6 +30,7 @@ import {
 import { AiBinaryNotFoundError } from '@/features/ai-task/services/BinaryLocator'
 import {
   forgetRetainedAiTaskManager,
+  pendingV2TimerHandoff,
   retireLegacyRetainedAiTaskManager,
 } from '@/features/ai-task/services/AiTaskRuntimeLease'
 import type { AiRunSessionStorageBridge } from '@/features/ai-task/services/AiRunSessionStateStore'
@@ -1486,8 +1490,26 @@ describe('interrupted AI run timer reconciliation', () => {
         if (!current) throw new Error('Runtime missing')
         return current
       }
+      function startLoading() {
+        let ready!: () => void
+        let fail!: (error: Error) => void
+        const settings = new Promise<void>((resolve, reject) => { ready = resolve; fail = reject })
+        Object.assign(app.workspace, { on: jest.fn(), onLayoutReady: jest.fn() })
+        const host = Object.assign(Object.create(TaskChutePlusPlugin.prototype) as TaskChutePlusPlugin, {
+          app, loadData: jest.fn(async () => { await settings; return plugin.settings }), registerEvent: jest.fn(),
+        })
+        // Run the real startup fence and settings await. Only initialize the
+        // unlicensed manager factory once the configured paths are available.
+        jest.spyOn(bootstrap, 'bootstrapPlugin').mockImplementationOnce(async () => {
+          expect(createAiTaskManager(plugin)).toBeUndefined()
+          return {} as Awaited<ReturnType<typeof bootstrap.bootstrapPlugin>>
+        })
+        const loading = host.onload()
+        expect(host.loadData).toHaveBeenCalledTimes(1)
+        return { loading, ready, fail }
+      }
       return {
-        a, b, first, after, before, previous, resume, makeBoard, ordinary, records,
+        a, b, first, after, before, previous, resume, makeBoard, ordinary, records, handoff, startLoading,
         // The v2 request is already suspended in restoreForDate. Its last
         // two writes use a different bundle's queue on the same adapter.
         interleaveWrites() {
@@ -1541,8 +1563,18 @@ describe('interrupted AI run timer reconciliation', () => {
             },
           }
         },
-        async upgrade(scenario = '') {
+        async upgrade(scenario = '', pending?: Promise<void>) {
           await handoff()
+          if (scenario === 'settings pending') {
+            const boot = control ? undefined : startLoading()
+            if (control) old.lease.retireLegacyRetainedAiTaskManager(app)
+            resume()
+            await jest.advanceTimersByTimeAsync(0)
+            boot?.ready()
+            await boot?.loading
+            await pending
+            await jest.advanceTimersByTimeAsync(0)
+          }
           if (scenario === 'after late licensing') {
             next = makeBoard()
             await next.reloadTasksAndRestore()
@@ -1726,10 +1758,48 @@ describe('interrupted AI run timer reconciliation', () => {
       }
     })
 
+    test.each(['settings failure', 'deadline'])('bounds a reserved v2 start waiting for storage (%s)', async (reason) => {
+      const runtime = setupViews(false)
+      const { first, previous, before, a } = runtime
+      try {
+        first.currentDate = new Date(2026, 6, 16)
+        runtime.delayRead()
+        const pending = first.startInstance(first.taskInstances[0])
+        await runtime.handoff()
+        const boot = runtime.startLoading()
+        runtime.resume()
+        await jest.advanceTimersByTimeAsync(0)
+        expect(previous.hasTaskRunLifecycle(a.path)).toBe(true)
+        if (reason === 'deadline') {
+          await jest.advanceTimersByTimeAsync(10_000)
+          expect(previous.isDisposed()).toBe(true)
+        } else {
+          boot.fail(new Error('settings unavailable'))
+          await expect(boot.loading).rejects.toThrow('settings unavailable')
+        }
+        await pending
+        await jest.advanceTimersByTimeAsync(0)
+        expect(pendingV2TimerHandoff(first.app)).toBeUndefined()
+        expect(previous.hasTaskRunLifecycle(a.path)).toBe(false)
+        if (reason === 'deadline') {
+          boot.ready()
+          await boot.loading
+        }
+        expect(runtime.records()).toEqual([])
+        expect(before.start).not.toHaveBeenCalled()
+      } finally {
+        await runtime.cleanup()
+      }
+    })
+
     describe.each(['v2 control', 'v3 upgrade'])('%s', (target) => {
       const control = target === 'v2 control'
-      test.each(['start AI', 'stop AI', 'start human', 'stop human', 'restart human'])(
-        'keeps B changes committed between the old A read and the update (%s)', async (action) => {
+      const changes = ['start AI', 'stop AI', 'start human', 'stop human', 'restart human']
+      test.each([
+        ...['ready', 'settings pending'].flatMap((timing) => changes.map((action) => ({ action, timing }))),
+        ...['move A', 'stop A'].flatMap((timing) => ['start human', 'stop AI'].map((action) => ({ action, timing }))),
+      ])(
+        'keeps B changes committed between the old A read and the update ($action, $timing)', async ({ action, timing }) => {
           const runtime = setupViews(control, true)
           const { first, previous, before, after, records, completions } = runtime
           const side = runtime.makeBoard(previous)
@@ -1764,12 +1834,23 @@ describe('interrupted AI run timer reconciliation', () => {
               if (stopping) await side.reloadTasksAndRestore()
               await side.startInstance(side.taskInstances[index])
             }
+            const dates = () => records().filter((row) => row.taskPath === runtime.a.path).map((row) => row.date)
+            if (timing === 'move A') {
+              Object.assign(side.app, { fileManager: { processFrontMatter: jest.fn() } })
+              expect(await side.taskScheduleController.moveTaskToDate(side.taskInstances[0], '2026-07-18')).toBe(true)
+              expect(dates()).toEqual(['2026-07-18'])
+            } else if (timing === 'stop A') {
+              await side.stopInstance(side.taskInstances[0])
+              await side.executionLogService.ensureReconciled()
+              expect(dates()).toEqual([])
+            }
             const confirmed = saved()
             expect(confirmed).toHaveLength(running ? 1 : 0)
-            expect(completions()).toEqual(stopping ? [path] : [])
+            const logs = () => timing === 'stop A' ? completions().filter((task) => task === path) : completions()
+            expect(logs()).toEqual(stopping ? [path] : [])
             await side.onClose()
-            const { next, current } = await runtime.upgrade()
-            expect(next.taskInstances[index].state === 'running').toBe(running)
+            const { next, current } = await runtime.upgrade(timing, pending)
+            if (timing !== 'settings pending') expect(next.taskInstances[index].state === 'running').toBe(running)
             runtime.resume()
             await pending
             await jest.advanceTimersByTimeAsync(11_000)
@@ -1781,9 +1862,12 @@ describe('interrupted AI run timer reconciliation', () => {
             await next.executionLogService.ensureReconciled()
             expect({
               persisted, running: next.taskInstances[index].state === 'running',
-              log: completions(), deletes: jest.mocked(next.removeTaskLogForInstanceOnDate).mock.calls.length,
+              log: logs(), deletes: jest.mocked(next.removeTaskLogForInstanceOnDate).mock.calls.length,
             }).toEqual({ persisted: confirmed, running, log: stopping ? [path] : [], deletes: 0 })
-            expect(after.start).toHaveBeenCalledTimes(control ? 1 : 0)
+            if (!control) expect(dates()).toEqual([])
+            const oldLaunch = control && timing === 'settings pending'
+            expect(before.start).toHaveBeenCalledTimes(Number(oldLaunch) + Number(index === 1))
+            expect(after.start).toHaveBeenCalledTimes(Number(control && !oldLaunch))
           } finally {
             await side.onClose()
             await runtime.cleanup()
