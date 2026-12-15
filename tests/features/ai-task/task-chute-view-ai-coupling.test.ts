@@ -30,7 +30,7 @@ import type { AiRunSessionStorageBridge } from '@/features/ai-task/services/AiRu
 import type { AiRunCallbacks } from '@/features/ai-task/services/dispatchers/Dispatcher'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import type { TaskChutePluginLike, TaskInstance } from '@/types'
-import { loadV2Bundle, makePersistentRuntime, updatePlugin } from './managerHandoffHarness'
+import { loadV2Bundle, makePersistentRuntime, makeRuntime, updatePlugin } from './managerHandoffHarness'
 
 const TASK_PATH = 'TASKS/ai-task.md'
 
@@ -1407,6 +1407,121 @@ describe('interrupted AI run timer reconciliation', () => {
       removeTaskLogForInstanceOnDate,
     }
   }
+
+  describe.each(['3.1.3', '3.2.0-beta.8'] as const)('v2 timer handoff from %s', (version) => {
+    test.each(['reserved start', 'reserved start with another run', 'orphan repair', 'interrupted repair'])(
+      'keeps the task locked until the old view finishes its %s',
+      async (scenario) => {
+        jest.useFakeTimers()
+        const old = loadV2Bundle(version)
+        const before = makeRuntime()
+        const after = makeRuntime()
+        const plugin = createPluginStub()
+        const { app } = plugin
+        const vault = new Map<string, string>()
+        const saved = () => JSON.parse(vault.get('LOGS/running-task.json') ?? '[]') as unknown[]
+        Object.assign(app.vault.adapter, before.app.vault.adapter, {
+          exists: async (path: string) => vault.has(path),
+          read: async (path: string) => vault.get(path),
+          write: async (path: string, data: string) => { vault.set(path, data) },
+        })
+        Object.assign(app.vault, { cachedRead: before.app.vault.cachedRead })
+        Object.assign(app.metadataCache, before.app.metadataCache)
+        const frontmatter = { ai_task: true, ai_task_host: 'antigravity' }
+        const original = makeInstance(frontmatter, before.file)
+        const record = makeRecord({ taskPath: before.file.path, instanceId: original.instanceId })
+        const sessionState = scenario === 'interrupted repair' ? {
+          load: () => [{ record, extraArgs: [] }],
+          flush: jest.fn(), saveNow: jest.fn(), scheduleSave: jest.fn(),
+        } : undefined
+        const previous = new old.AiTaskManager({ ...before.deps, app, sessionState })
+        const first = createView({ ...plugin, aiTaskManager: previous })
+        first.view.taskInstances = [original]
+        let finishStart!: () => void
+        const saving = new Promise<void>((done) => { finishStart = done })
+        let finishDelete!: () => void
+        const deleting = new Promise<void>((done) => { finishDelete = done })
+        const service = first.view.runningTasksService
+        const remove = service.deleteByInstanceOrPathStrict.bind(service)
+        const deletion = jest.spyOn(service, 'deleteByInstanceOrPathStrict').mockImplementation(async (...args) => {
+          await deleting
+          return remove(...args)
+        })
+        jest.spyOn(first.view, 'removeTaskLogForInstanceOnDate').mockResolvedValue(undefined)
+        const persistStart = async (view: TaskChuteView, instance: TaskInstance) => {
+          instance.state = 'running'
+          instance.startTime = new Date()
+          await view.saveRunningTasksState()
+        }
+        first.execution.startInstance.mockImplementation(async (instance) => {
+          await persistStart(first.view, instance)
+          await saving
+          return true
+        })
+        let current: typeof previous | undefined
+        let pending: Promise<void> | undefined
+        try {
+          old.lease.retainAiTaskManager(app, previous)
+          if (scenario === 'reserved start with another run') {
+            await previous.startRun(before.note('Side', 'cursor'), { mode: 'terminal' })
+          }
+          const repairing = scenario === 'orphan repair' || scenario === 'interrupted repair'
+          if (repairing) {
+            await persistStart(first.view, original)
+            pending = reconcile(first.view)
+          } else {
+            pending = first.view.startInstance(original)
+          }
+          await jest.advanceTimersByTimeAsync(0)
+          expect(saved()).toHaveLength(1)
+          if (scenario === 'interrupted repair') {
+            expect(previous.getRun(record.id)?.status).toBe('interrupted')
+            previous.releaseRun(record.id)
+            expect(previous.getRuns()).toEqual([])
+          }
+          expect(previous.hasTaskRunLifecycle(before.file.path)).toBe(!repairing)
+          old.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+          current = updatePlugin({ ...after.deps, app })
+          const next = createView({ ...plugin, aiTaskManager: current })
+          const fresh = makeInstance(frontmatter, before.file)
+          next.view.taskInstances = [fresh]
+          next.execution.startInstance.mockImplementation(async (instance) => {
+            await persistStart(next.view, instance)
+            return true
+          })
+          await next.view.startInstance(fresh)
+          const startsBeforeRollback = after.start.mock.calls.length
+          finishStart()
+          await jest.advanceTimersByTimeAsync(0)
+          expect(deletion).toHaveBeenCalledTimes(1)
+          if (!startsBeforeRollback) await next.view.startInstance(fresh)
+          const startsDuringRollback = after.start.mock.calls.length
+          finishDelete()
+          await pending
+          expect({
+            startsBeforeRollback, startsDuringRollback, saved: saved().length,
+            active: current.getActiveRunForTask(before.file.path)?.status,
+          }).toEqual({ startsBeforeRollback: 0, startsDuringRollback: 0, saved: 0, active: undefined })
+          expect(current).toBe(previous)
+          expect(next.execution.startInstance).not.toHaveBeenCalled()
+          expect(before.start).toHaveBeenCalledTimes(scenario === 'reserved start with another run' ? 1 : 0)
+          await next.view.startInstance(fresh)
+          expect(after.start).toHaveBeenCalledTimes(1)
+          expect(after.start.mock.calls[0][0].terminalFallbackCommand).toBe('agy')
+          expect(saved()).toHaveLength(1)
+          expect(current.getActiveRunForTask(before.file.path)?.status).toBe('running')
+        } finally {
+          finishStart()
+          finishDelete()
+          await pending
+          if (current) forgetRetainedAiTaskManager(current)
+          old.lease.forgetRetainedAiTaskManager(previous)
+          jest.restoreAllMocks()
+          jest.useRealTimers()
+        }
+      },
+    )
+  })
 
   test.each(['quota exceeded', 'history evicted'])(
     'keeps an unlinked timer after a completed v2 run is missing from storage (%s)',

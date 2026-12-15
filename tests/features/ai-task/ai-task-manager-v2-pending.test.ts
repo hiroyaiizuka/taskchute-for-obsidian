@@ -172,7 +172,8 @@ describe('v2 headless work spanning licensed acquisition', () => {
         const session = previous.startAgentSession({ host: 'cursor', cwd: '/vault', name: 'Session', prompt: 'Test' })
         await flush()
         expect(before.resolve.mock.calls.flat().sort()).toEqual(['claude', 'cursor'])
-        const pending = Promise.allSettled([task, session, previous.startPreparedRun(prepared)])
+        const reservation = previous.reserveTaskStart(prepared.taskPath)
+        const pending = Promise.allSettled([task, session, previous.startPreparedRun(prepared, undefined, reservation)])
         runtime.startup()
         await expect(previous.startRun(before.note('During startup', 'antigravity')))
           .rejects.toMatchObject({ name: 'AiTaskManagerDisposedError' })
@@ -182,6 +183,11 @@ describe('v2 headless work spanning licensed acquisition', () => {
           status: 'rejected', reason: { name: 'AiTaskManagerDisposedError' },
         }))
         if (timing === 'before') runtime.acquire()
+        // v2 was already suspended at the public start's await. Its rejection
+        // must leave the reservation with the view until timer rollback ends.
+        expect(previous.hasTaskRunLifecycle(prepared.taskPath)).toBe(true)
+        previous.releaseTaskStartReservation(reservation)
+        expect(previous.hasTaskRunLifecycle(prepared.taskPath)).toBe(false)
         await expect(previous.startPreparedRun(prepared)).rejects.toMatchObject({ name: 'AiTaskManagerDisposedError' })
         expect(before.start).not.toHaveBeenCalled()
         expect(after.start).not.toHaveBeenCalled()
