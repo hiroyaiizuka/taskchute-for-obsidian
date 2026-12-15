@@ -377,7 +377,7 @@ function projectFixture() {
   Object.assign(app.metadataCache, {
     getFileCache: (file: TFile) => ({ frontmatter: file === project ? index : links.get(file) ?? {} }),
     getCache: () => ({ frontmatter: index }),
-    getFirstLinkpathDest: (name: string) => folder.children.find(child => child.basename === name),
+    getFirstLinkpathDest: (name: string) => folder.children.find(child => child instanceof TFile && child.basename === name),
   })
   return { ...fixture, project, tasks, nextGoal, index, disk, links }
 }
@@ -501,8 +501,11 @@ test.each(['delayed', 'before index', 'immediate', 'completed', 'failed'])(
       handleStatusChange(path: string, status: string): Promise<void>
     }
     const column = button('.project-board-card').dataset.status!
+    const beforeReorder = state.items[0].status
     await state.handleStatusChange(project.path, column)
     expect(disk.status).toBe(expected)
+    expect(column).toBe(expected)
+    expect(beforeReorder).toBe(expected)
     publish()
     await tick()
     expect(button('.project-board-card').dataset.status).toBe(expected)
