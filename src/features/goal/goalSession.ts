@@ -406,6 +406,8 @@ export async function startProjectSession(
     choice?: AiLaunchChoice
     goal: TFile | null
     goalCurrent?: () => boolean
+    /** Start on the project as it is by then, not only as it was when asked: the "Edit" dialog, which has just saved it. */
+    anyRevision?: boolean
     existingTasks: readonly string[]
     /** The project was made just now ("Create with AI"). */
     creating?: boolean
@@ -442,7 +444,7 @@ export async function startProjectSession(
           name: t('goals.projectBrainstorm.sessionName', 'Brainstorm project - {name}', { name: shown }),
           prompt: projectBrainstormPrompt(input),
         }
-  }, options.choice, options.goalCurrent)
+  }, options.choice, options.goalCurrent, options.anyRevision)
 }
 
 /** Starts the session a goal made with AI begins with, in the goal tree's terminal. */
@@ -482,10 +484,11 @@ async function startProposalSession(
   build: (proposalPath: string) => Promise<{ name: string; prompt: string }>,
   choice?: AiLaunchChoice,
   goalCurrent?: () => boolean,
+  anyRevision = false,
 ): Promise<string | null> {
   if (choice && !canUsePickedLaunch(manager)) return null
   const app = plugin.app
-  const picked = choice && { choice, goalCurrent, target, path: target.path, version: target.stat?.mtime }
+  const picked = choice && { choice, goalCurrent, anyRevision, target, path: target.path, version: target.stat?.mtime }
   const proposalPath = newProposalPath()
   try {
     await ensureProposalInbox(app.vault.adapter)
@@ -557,7 +560,7 @@ async function runInView(
   viewType: string,
   name: string,
   prompt: string,
-  picked?: { choice: AiLaunchChoice; target: TFile; path: string; version: number | undefined; goalCurrent?: () => boolean },
+  picked?: { choice: AiLaunchChoice; target: TFile; path: string; version: number | undefined; anyRevision: boolean; goalCurrent?: () => boolean },
 ): Promise<string | null> {
   const app = plugin.app
   const base = vaultBasePath(app)
@@ -576,7 +579,8 @@ async function runInView(
           notifyPickUnavailable()
           return false
         }
-        if (target.path !== path || target.stat?.mtime !== version || app.vault.getAbstractFileByPath(path) !== target
+        const held = target.path === path && target.stat?.mtime === version && app.vault.getAbstractFileByPath(path) === target
+        if ((!picked.anyRevision && !held)
           || picked.goalCurrent?.() === false || choice.referencesCurrent?.() === false
           || !isAiTaskFeatureAvailable(plugin) || !getEnabledAiHosts(plugin.settings).includes(choice.host)) {
           notifyPickChanged()

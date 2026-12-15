@@ -8,14 +8,6 @@ import {
   stripFrontmatter,
 } from './ProjectInstructionsConfig'
 
-type CheckInstructions = (frontmatter?: Record<string, unknown>) => TFile | null
-
-interface RoomRenameGuard {
-  check(frontmatter?: Record<string, unknown>): void
-  moved(path: string): void
-  linked(path: string): void
-}
-
 type StoreApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
 
 /** Where the AI rooms live when no PathService is at hand. */
@@ -43,11 +35,8 @@ export const ROOM_CLAUDE_CONTENT = '@AGENTS.md\n'
  * ("<name> の指示", `taskchute_kind: project-instructions`). Such a note keeps
  * working until it is moved into a room (`migrate`).
  */
-/** Only one caller moves the room and writes its new link. */
-const editorRenames = new WeakMap<TFile, string>()
-const followingRooms = new WeakMap<TFile, Promise<void>>()
-/** The folder already moved. Only the link to this exact note still needs saving. */
-const pendingLinks = new WeakMap<TFile, { project: TFile; oldBasename: string; path: string }>()
+/** Rooms being renamed right now, so one rename is not followed twice. */
+const followingRooms = new Set<string>()
 /**
  * The save or move running for each project. The startup migration and an
  * edit can both reach one project's old note; run one after the other, so
@@ -113,29 +102,20 @@ export class ProjectInstructionsStore {
    * link stay, so the next save writes to the same place). An old
    * instructions note is moved into a room first.
    */
-  save(projectFile: TFile, text: string, check?: CheckInstructions): Promise<TFile | null> {
-    return inProjectQueue(projectFile.path, () => this.saveNow(projectFile, text, check))
+  save(projectFile: TFile, text: string): Promise<TFile | null> {
+    return inProjectQueue(projectFile.path, () => this.saveNow(projectFile, text))
   }
 
-  private async saveNow(projectFile: TFile, text: string, check?: CheckInstructions): Promise<TFile | null> {
-    // Both the per-project queue and Vault.process may wait for other writers.
-    // An editor supplies the exact note it read (including null). After a
-    // room move the cache may still point at its old, now empty path.
+  private async saveNow(projectFile: TFile, text: string): Promise<TFile | null> {
     const body = text.trim()
-    let note = check ? check() : this.findNote(projectFile)
-    const migrating = note && this.isLegacyNote(note)
-    if (migrating) note = await this.migrateNow(projectFile, check)
+    let note = this.findNote(projectFile)
+    if (note && this.isLegacyNote(note)) note = await this.migrateNow(projectFile)
     if (note) {
-      const path = note.path
-      await this.app.vault.process(note, (content) => {
-        if (!migrating) check?.()
-        if (check && this.app.vault.getAbstractFileByPath(path) !== note) throw new Error('Instructions changed')
-        return replaceBody(content, body)
-      })
+      await this.app.vault.process(note, (content) => replaceBody(content, body))
       return note
     }
     if (!body) return null
-    return this.createRoom(projectFile, `${body}\n`, check)
+    return this.createRoom(projectFile, `${body}\n`)
   }
 
   /**
@@ -148,12 +128,11 @@ export class ProjectInstructionsStore {
     return inProjectQueue(projectFile.path, () => this.migrateNow(projectFile))
   }
 
-  private async migrateNow(projectFile: TFile, check?: CheckInstructions): Promise<TFile | null> {
+  private async migrateNow(projectFile: TFile): Promise<TFile | null> {
     const old = this.findNote(projectFile)
     if (!old || !this.isLegacyNote(old)) return old
     const content = await this.app.vault.read(old)
-    check?.()
-    const agents = await this.createRoom(projectFile, legacyToAgents(content), check)
+    const agents = await this.createRoom(projectFile, legacyToAgents(content))
     try {
       await this.app.fileManager.trashFile(old)
     } catch (error) {
@@ -178,50 +157,18 @@ export class ProjectInstructionsStore {
     return note !== null && this.isLegacyNote(note)
   }
 
-  /** The editor will explicitly move the room with its draft checks. Don't
-   * let the synchronous vault rename event race it with an unguarded move. */
-  async renameFromEditor(project: TFile, work: () => Promise<void>): Promise<void> {
-    if (editorRenames.has(project)) throw new Error('Project rename in progress')
-    editorRenames.set(project, project.basename)
-    try {
-      await work()
-    } finally {
-      editorRenames.delete(project)
-    }
-  }
-
   /**
    * After a project note was renamed, gives its room the matching name
    * (with " 2", … when that name is taken). Obsidian updates the links.
    * A room the person renamed by hand keeps the name they chose.
    */
-  async followProjectRename(
-    projectFile: TFile, oldBasename: string, knownNote?: TFile | null,
-    guard?: RoomRenameGuard,
-  ): Promise<void> {
-    if (knownNote === undefined && editorRenames.get(projectFile) === oldBasename) return
+  async followProjectRename(projectFile: TFile, oldBasename: string, knownNote?: TFile | null): Promise<void> {
     // `knownNote`: the room's AGENTS.md when the caller has just written it
     // and the project's link to it may not be indexed yet.
-    const note = knownNote === undefined ? this.findNote(projectFile) : knownNote
+    const note = knownNote ?? this.findNote(projectFile)
     if (!note || !this.isRoomNote(note)) return
-    const running = followingRooms.get(note)
-    if (running) return running
-    const work = this.moveAndLinkRoom(projectFile, oldBasename, note, guard)
-    followingRooms.set(note, work)
-    try {
-      await work
-    } finally {
-      followingRooms.delete(note)
-    }
-  }
-
-  private async moveAndLinkRoom(projectFile: TFile, oldBasename: string, note: TFile, guard?: RoomRenameGuard): Promise<void> {
-    const pending = pendingLinks.get(note)
-    if (pending?.project === projectFile && pending.oldBasename === oldBasename) {
-      return this.linkMovedRoom(projectFile, note, pending.path, guard)
-    }
     const room = note.parent
-    if (!room) return
+    if (!room || followingRooms.has(room.path)) return
     const name = room.path.split('/').pop() ?? ''
     const oldName = roomName(oldBasename)
     if (!isGeneratedName(name, oldName)) return
@@ -230,23 +177,20 @@ export class ProjectInstructionsStore {
       return found !== null && found !== room
     })
     if (target === room.path) return
-    // vault.rename does not rewrite the project's link to the room.
-    guard?.check()
-    await this.app.vault.rename(room, target)
-    const path = `${target}/${ROOM_INSTRUCTIONS_FILE}`
-    pendingLinks.set(note, { project: projectFile, oldBasename, path })
-    guard?.moved(path)
-    await this.linkMovedRoom(projectFile, note, path, guard)
-  }
-
-  private async linkMovedRoom(projectFile: TFile, note: TFile, path: string, guard?: RoomRenameGuard): Promise<void> {
-    if (note.path !== path || this.app.vault.getAbstractFileByPath(path) !== note) throw new Error('Instructions changed')
-    await this.app.fileManager.processFrontMatter(projectFile, (frontmatter: Record<string, unknown>) => {
-      guard?.check(frontmatter)
-      frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${path.replace(/\.md$/, '')}]]`
-    })
-    guard?.linked(path)
-    pendingLinks.delete(note)
+    // The rename event and the edit dialog can both get here for one rename.
+    // Obsidian changes room.path in place on rename; forget the path added.
+    const from = room.path
+    followingRooms.add(from)
+    try {
+      // Renamed without Obsidian's "Update links?" question (the person has
+      // just answered it for the project); the one link is rewritten here.
+      await this.app.vault.rename(room, target)
+      await this.app.fileManager.processFrontMatter(projectFile, (frontmatter: Record<string, unknown>) => {
+        frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${target}/${ROOM_INSTRUCTIONS_FILE.replace(/\.md$/, '')}]]`
+      })
+    } finally {
+      followingRooms.delete(from)
+    }
   }
 
   /** Whether `file` is an old instructions note (to leave it out of project lists). */
@@ -264,7 +208,7 @@ export class ProjectInstructionsStore {
   }
 
   /** Makes `<root>/<name>/` with AGENTS.md, CLAUDE.md and sources/, and links it. */
-  private async createRoom(projectFile: TFile, agentsContent: string, check?: CheckInstructions): Promise<TFile> {
+  private async createRoom(projectFile: TFile, agentsContent: string): Promise<TFile> {
     const vault = this.app.vault
     const folder = pickFreeFolderPath(
       this.roomsRoot,
@@ -272,50 +216,24 @@ export class ProjectInstructionsStore {
       (path) => vault.getAbstractFileByPath(path) !== null,
     )
     await this.ensureFolder(folder)
-    const made = vault.getAbstractFileByPath(folder)
-    const path = `${folder}/${ROOM_INSTRUCTIONS_FILE}`
-    const created: { file: TFile; path: string; version: number; content: string }[] = []
-    const create = async (key: string, content: string) => {
-      const file = await vault.create(key, content)
-      created.push({ file, path: key, version: file.stat?.mtime, content })
-      return file
-    }
     try {
-      check?.()
-      const agents = await create(path, agentsContent)
-      const version = agents.stat?.mtime
-      const ownsRoom = () => vault.getAbstractFileByPath(path) === agents && agents.path === path && agents.stat?.mtime === version
+      const agents = await vault.create(`${folder}/${ROOM_INSTRUCTIONS_FILE}`, agentsContent)
       if (!vault.getAbstractFileByPath(`${folder}/${ROOM_CLAUDE_FILE}`)) {
-        await create(`${folder}/${ROOM_CLAUDE_FILE}`, ROOM_CLAUDE_CONTENT)
+        await vault.create(`${folder}/${ROOM_CLAUDE_FILE}`, ROOM_CLAUDE_CONTENT)
       }
       await this.ensureFolder(`${folder}/${ROOM_SOURCES_FOLDER}`)
       await this.app.fileManager.processFrontMatter(
         projectFile,
         (frontmatter: Record<string, unknown>) => {
-          if (check && !ownsRoom()) throw new Error('New instructions changed')
-          check?.(frontmatter)
           frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${agents.path.replace(/\.md$/, '')}]]`
         },
       )
       return agents
     } catch (error) {
-      // An editor can lose the room to a sync while waiting to write its
-      // link. Only clean up files that still belong to this attempt.
-      if (check) {
-        // Sync can add files even to a newly made sources/ folder. Never
-        // trash a directory or a note we cannot verify after the read.
-        for (const { file, path: key, version, content } of created) {
-          const unchanged = () => file.path === key && vault.getAbstractFileByPath(key) === file
-            && Number.isFinite(version) && file.stat?.mtime === version
-          try {
-            if (unchanged() && await vault.read(file) === content && unchanged()) {
-              await this.app.fileManager.trashFile(file)
-            }
-          } catch (cleanup) {
-            console.warn('[ProjectInstructions] Could not clean up an unused instructions file', cleanup)
-          }
-        }
-      } else if (made && vault.getAbstractFileByPath(folder) === made) {
+      // The folder was free a moment ago, so all of it is this attempt's.
+      // Leave nothing half-made behind for the next try to step around.
+      const made = vault.getAbstractFileByPath(folder)
+      if (made) {
         await this.app.fileManager.trashFile(made).catch((cleanup: unknown) => {
           console.warn('[ProjectInstructions] Could not remove the half-made AI room', cleanup)
         })

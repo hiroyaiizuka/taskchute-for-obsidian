@@ -39,20 +39,12 @@ export function planProjectRename(app: App, prefix: string, file: TFile, name: s
  * so does its AI room. A `title` in the frontmatter is changed with it.
  */
 export async function renameProject(app: App, file: TFile, target: string): Promise<void> {
-  const updateTitle = await moveProjectNote(app, file, target)
-  if (updateTitle) await updateTitle()
-}
-
-type UpdateTitle = (check?: (frontmatter: Record<string, unknown>) => void) => Promise<void>
-
-/** Keep the title write retryable once the original path no longer exists. */
-export async function moveProjectNote(app: App, file: TFile, target: string): Promise<UpdateTitle | undefined> {
   const hasTitle = typeof app.metadataCache.getFileCache(file)?.frontmatter?.title === 'string'
   await app.fileManager.renameFile(file, target)
-  if (!hasTitle) return undefined
-  const base = target.split('/').pop()!.replace(/\.md$/, '')
-  return check => app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-    check?.(frontmatter)
-    frontmatter.title = base
-  })
+  if (hasTitle) {
+    const base = target.split('/').pop()!.replace(/\.md$/, '')
+    await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      frontmatter.title = base
+    })
+  }
 }
