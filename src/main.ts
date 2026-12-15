@@ -1,4 +1,5 @@
 import { Notice, Plugin } from 'obsidian'
+import { createStructuredRunner, type StructuredRunner } from './features/ai-task/structured/StructuredRunner'
 
 import type { TaskChuteSettings } from "./types"
 import type { PathService } from "./services/PathService"
@@ -43,6 +44,16 @@ export default class TaskChutePlusPlugin extends Plugin {
   reminderManager?: ReminderSystemManager
   /** AI task run manager (present only when enabled on desktop and licensed) */
   aiTaskManager?: AiTaskManager
+  private structuredRunnerInstance: StructuredRunner | null = null
+  /**
+   * LEV-508: the AI's structured mode (bots, reply-only proposals). Like AI
+   * tasks it needs Pro, so it is there only while the AI task manager is.
+   */
+  getStructuredRunner(): StructuredRunner | null {
+    if (!this.aiTaskManager) return null
+    this.structuredRunnerInstance ??= createStructuredRunner(this)
+    return this.structuredRunnerInstance
+  }
   /** Entitlement state. Always created; gates the AI task feature. */
   licenseManager?: LicenseManager
   /**
