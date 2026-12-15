@@ -147,11 +147,11 @@ function makeInstance(path: string, aiTask: boolean): TaskInstance {
 }
 
 describe('TaskChuteView board view state', () => {
-  test("defaults to 'mixed' when nothing is stored", () => {
+  test("defaults to 'human' when nothing is stored (LEV-505: no more mixed)", () => {
     const { plugin } = createPluginStub()
     const view = createView(plugin)
 
-    expect(view.getAiTaskBoardView()).toBe('mixed')
+    expect(view.getAiTaskBoardView()).toBe('human')
   })
 
   test('restores the stored view on creation', () => {
@@ -164,20 +164,20 @@ describe('TaskChuteView board view state', () => {
     )
   })
 
-  test("an invalid stored value falls back to 'mixed'", () => {
+  test("an invalid stored value falls back to 'human'", () => {
     const { plugin } = createPluginStub('everything')
     const view = createView(plugin)
 
-    expect(view.getAiTaskBoardView()).toBe('mixed')
+    expect(view.getAiTaskBoardView()).toBe('human')
   })
 
-  test('a plugin app without the localStorage helpers still constructs (mixed)', () => {
+  test('a plugin app without the localStorage helpers still constructs (human)', () => {
     const { plugin } = createPluginStub()
     delete (plugin.app as { loadLocalStorage?: unknown }).loadLocalStorage
     delete (plugin.app as { saveLocalStorage?: unknown }).saveLocalStorage
 
     const view = createView(plugin)
-    expect(view.getAiTaskBoardView()).toBe('mixed')
+    expect(view.getAiTaskBoardView()).toBe('human')
     // The setter must not crash either.
     view.setAiTaskBoardView('ai')
     expect(view.getAiTaskBoardView()).toBe('ai')

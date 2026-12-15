@@ -28,6 +28,11 @@ export interface TaskHeaderControllerHost {
   isAiTaskFeatureEnabled?: () => boolean
   getAiTaskBoardView?: () => AiTaskBoardView
   setAiTaskBoardView?: (view: AiTaskBoardView) => void
+  /**
+   * LEV-505: draws [司令塔 (n)] and ↑ (to the tree) right before ＋, after a
+   * small gap from the board switch.
+   */
+  renderScreenNav?: (actionSection: HTMLElement) => void
 }
 
 const TERMINAL_COMMAND_ID = 'terminal:open-terminal.integrated.root'
@@ -60,14 +65,8 @@ const BOARD_VIEW_SEGMENTS: ReadonlyArray<{
     ariaKey: 'aiTask.boardView.aiAria',
     ariaFallback: 'Show AI tasks only',
   },
-  {
-    view: 'mixed',
-    icon: 'layers',
-    labelKey: 'aiTask.boardView.mixed',
-    labelFallback: 'Mixed',
-    ariaKey: 'aiTask.boardView.mixedAria',
-    ariaFallback: 'Show all tasks',
-  },
+  // LEV-505: "Mixed" is gone — today's list shows people's work or the AI's,
+  // and the command center is where the two meet.
 ]
 
 export interface TaskHeaderControllerDependencies {
@@ -254,6 +253,7 @@ export default class TaskHeaderController {
     // Keep the view switch immediately beside the primary add action.
     // Optional legacy actions stay before this pair.
     this.renderAiTaskBoardSwitch(actionSection)
+    this.host.renderScreenNav?.(actionSection)
 
     const addTaskButton = actionSection.createEl('button', {
       cls: 'add-task-button repositioned',

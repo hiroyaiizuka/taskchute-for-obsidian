@@ -25,11 +25,10 @@ export class DayForecastController {
   private bar: HTMLElement | null = null
   private ordered: TaskInstance[] = []
 
-  constructor(private readonly host: DayForecastHost) {
-    this.host.registerInterval(window.setInterval(() => this.redraw(), 60_000))
-  }
+  constructor(private readonly host: DayForecastHost) {}
 
   mount(listArea: HTMLElement, before: HTMLElement): void {
+    if (!this.bar) this.host.registerInterval(window.setInterval(() => this.redraw(), 60_000))
     this.bar = listArea.createDiv({ cls: 'tc-forecast is-hidden', attr: { 'data-testid': 'tc-forecast' } })
     listArea.insertBefore(this.bar, before)
   }

@@ -126,6 +126,8 @@ export const VIEW_TYPE_PROJECT_BOARD = "taskchute-project-board" as const
 export const VIEW_TYPE_GOAL_TREE = "taskchute-goal-tree" as const
 /** LEV-504: the goal screen (☰ → 🎯 Goals), the goals themselves apart from the tree. */
 export const VIEW_TYPE_GOALS = "taskchute-goals" as const
+/** LEV-505: the command center (the middle screen between today and the tree). */
+export const VIEW_TYPE_COMMAND_CENTER = "taskchute-command-center" as const
 
 /**
  * Calling convention for `plugin._log?.(...)`.
