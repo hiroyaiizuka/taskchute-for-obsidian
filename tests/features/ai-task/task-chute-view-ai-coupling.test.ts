@@ -1428,6 +1428,8 @@ describe('interrupted AI run timer reconciliation', () => {
         const containerEl = document.createElement('div')
         const view = new TaskChuteView({ containerEl } as unknown as WorkspaceLeaf, { ...plugin, aiTaskManager: manager })
         view.containerEl = containerEl
+        // The ItemView mock shadows this lifecycle method on the instance.
+        view.onClose = TaskChuteView.prototype.onClose.bind(view)
         view.renderTaskList = jest.fn()
         view.startGlobalTimer = jest.fn()
         view.removeTaskLogForInstanceOnDate = jest.fn()
