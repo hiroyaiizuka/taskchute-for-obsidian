@@ -650,16 +650,23 @@ test('closing the tree before a confirmed choice is delivered cancels its launch
   expect(start).not.toHaveBeenCalled()
 })
 
-test.each(['open', 'delivery', 'local', 'pending', 'after save'])(
+test.each(['open', 'delivery', 'local', 'pending', 'after save', 'verification'])(
   'a goal brainstorm only follows the displayed revision and its own edits (%s)', async route => {
     jest.useFakeTimers()
     try {
       const { app, host, mount, file, changed } = goalHost()
       Object.assign(file, { stat: { mtime: 1 } })
       let body = '## Purpose\n\nOriginal\n'
+      let failRead = route === 'verification'
       let finish!: () => void
       Object.assign(app.vault, {
-        cachedRead: async () => body,
+        cachedRead: async () => {
+          if (failRead && body.includes('Local')) {
+            failRead = false
+            throw new Error('unavailable')
+          }
+          return body
+        },
         process: async (_file: TFile, edit: (text: string) => string) => {
           if (route === 'pending') await new Promise<void>(resolve => { finish = resolve })
           body = edit(body)
@@ -672,7 +679,7 @@ test.each(['open', 'delivery', 'local', 'pending', 'after save'])(
       await mount(view)
       const area = () => view.contentEl.querySelector<HTMLTextAreaElement>('[data-section="purpose"]')!
       expect(area().value).toBe('Original')
-      if (route === 'local' || route === 'pending' || route === 'after save') {
+      if (route === 'local' || route === 'pending' || route === 'after save' || route === 'verification') {
         area().focus()
         area().value = 'Local'
         button('.goals-view__brainstorm').focus()
@@ -686,6 +693,8 @@ test.each(['open', 'delivery', 'local', 'pending', 'after save'])(
         expect(start).not.toHaveBeenCalled()
         finish()
         for (let i = 0; i < 6; i++) await tick()
+      } else if (route === 'verification') {
+        expect(area().value).toBe('Local')
       } else if (route !== 'local') {
         body = '## Purpose\n\nExternal\n'
         file.stat.mtime++
@@ -702,7 +711,7 @@ test.each(['open', 'delivery', 'local', 'pending', 'after save'])(
         expect(start).not.toHaveBeenCalled()
         jest.advanceTimersByTime(600)
         await tick()
-        expect(area().value).toBe('External')
+        expect(area().value).toBe(route === 'verification' ? 'Local' : 'External')
         button('.goals-view__brainstorm').click()
         await tick()
         button('[data-ai-start="antigravity"]').click()
