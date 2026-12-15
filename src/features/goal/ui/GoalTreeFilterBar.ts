@@ -68,8 +68,23 @@ function renderPanel(wrap: HTMLElement, options: FilterControlOptions): void {
   const { filter, onChange } = options
   const panel = wrap.createDiv({ cls: 'goal-tree-filter__panel', attr: { role: 'dialog' } })
   // Opened under the icon, its right edge on the icon's; on a narrow screen it
-  // would run off the left, so it moves right until it is on the screen.
-  wrap.win.requestAnimationFrame(() => keepOnScreen(panel))
+  // would run off the left, so it moves right until it is on the screen. The
+  // icon still moves after this (the buttons after it are drawn later), so it
+  // is placed once on the page and again whenever the row around the icon
+  // changes size.
+  const win = wrap.win
+  win.requestAnimationFrame(() => placeOnScreen(panel))
+  const Observer = wrap.ownerDocument.defaultView?.ResizeObserver
+  if (Observer) {
+    const observer = new Observer(() => {
+      if (!panel.isConnected) {
+        observer.disconnect()
+        return
+      }
+      placeOnScreen(panel)
+    })
+    observer.observe(wrap.parentElement ?? wrap)
+  }
   // A click inside redraws the panel; it must not reach the document and close it.
   panel.addEventListener('click', (event) => event.stopPropagation())
 
@@ -155,6 +170,14 @@ function chip(
 
 /** The screen's edge a panel keeps away from. */
 const SCREEN_MARGIN = 8
+
+/** Places the panel from where it hangs by default, so an earlier move does not count twice. */
+function placeOnScreen(panel: HTMLElement): void {
+  if (!panel.isConnected) return
+  panel.style.removeProperty('right')
+  panel.style.removeProperty('max-width')
+  keepOnScreen(panel)
+}
 
 function keepOnScreen(panel: HTMLElement): void {
   if (!panel.isConnected) return
