@@ -104,7 +104,11 @@ describe('startGoalSession', () => {
     if (change === 'catalog') expect(NoticeMock).toHaveBeenCalledWith(expect.stringMatching(/effort/i))
   })
 
-  test.each(['goal', 'project', 'disabled', 'valid'] as const)('the last %s check runs after binary lookup, before recording or sending', async kind => {
+  test.each([
+    ['goal', 'catalog'], ['goal', 'target'], ['goal', 'edited'], ['project', 'catalog'], ['project', 'target'],
+    ['project', 'edited'], ['project', 'disabled'], ['project', 'failure'], ['project', 'valid'],
+  ] as const)('the last %s check after binary lookup handles %s before recording or sending', async (kind, change) => {
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => undefined)
     const choice = { mode: 'advance', host: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' } as const
     const catalog = new AiModelCatalog({}, async () => [{ id: choice.modelId, label: 'Neon', reasoningLevels: ['low'] }])
     const note = Object.assign(new TFile(), { path: 'Notes/Draft.md', basename: 'Draft' })
@@ -118,9 +122,11 @@ describe('startGoalSession', () => {
     const start = jest.fn(() => ({ pid: 1, sessionId: 'fake', write: jest.fn(), stop: jest.fn(), forceKill: jest.fn() }))
     const makeTempFilePath = jest.fn(() => '/fake/log')
     const resolve = jest.fn(async () => {
-      if (kind === 'goal') await catalog.refresh(choice.host)
-      else if (kind === 'project') current = Object.assign(new TFile(), { path: note.path })
-      else if (kind === 'disabled') Object.assign(host.settings, { aiTaskEnabledHosts: ['claude'] })
+      if (change === 'failure') throw new Error('lookup failed')
+      if (change === 'edited') Object.assign(note, { stat: { mtime: 2 } })
+      if (change === 'catalog') await catalog.refresh(choice.host)
+      else if (change === 'target') current = Object.assign(new TFile(), { path: note.path })
+      else if (change === 'disabled') Object.assign(host.settings, { aiTaskEnabledHosts: ['claude'] })
       return '/fake/agy'
     })
     const manager = new AiTaskManager({
@@ -136,7 +142,7 @@ describe('startGoalSession', () => {
         ? await startGoalSession(host, note, 'advance', { choice })
         : await startProjectSession(host, note, { choice, mode: 'advance', goal: null, existingTasks: [], instructionsNote: note })
       expect(resolve).toHaveBeenCalledTimes(1)
-      if (kind === 'valid') {
+      if (change === 'valid') {
         expect(result).toBeTruthy()
         expect(start).toHaveBeenCalledTimes(1)
         expect(start).toHaveBeenCalledWith(expect.objectContaining({
@@ -148,8 +154,17 @@ describe('startGoalSession', () => {
       expect(makeTempFilePath).not.toHaveBeenCalled()
       expect(changed).not.toHaveBeenCalled()
       expect(manager.getRuns()).toEqual([])
+      expect(manager.hasTaskRunLifecycle(note.path)).toBe(false)
       expect(result).toBeNull()
+      expect(logged).toHaveBeenCalledTimes(change === 'failure' ? 1 : 0)
+      if (change === 'failure') expect(logged).toHaveBeenCalledWith(
+        '[Goals] Could not start the goal session', expect.objectContaining({ message: 'lookup failed' }),
+      )
+      expect(NoticeMock).toHaveBeenCalledTimes(1)
+      if (change === 'catalog') expect(NoticeMock).toHaveBeenCalledWith(expect.stringMatching(/effort/i))
+      if (change === 'edited' || change === 'target') expect(NoticeMock).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
     } finally {
+      logged.mockRestore()
       manager.dispose()
     }
   })

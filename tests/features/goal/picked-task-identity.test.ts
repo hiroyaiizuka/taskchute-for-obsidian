@@ -96,11 +96,12 @@ test.each(['visible', 'hidden', 'other running', 'same file twice'])('only the p
   }
 })
 
-test.each(['deleted', 'replaced', 'new ID', 'disabled', 'starting', 'dispatch'])('a stale pick stops before send (%s)', async stage => {
+test.each(['deleted', 'replaced', 'edited', 'new ID', 'disabled', 'starting', 'dispatch'])('a stale pick stops before send (%s)', async stage => {
   const h = setup()
   h.rows.shift()
   try {
     h.resolve.mockImplementation(async () => {
+      if (stage === 'edited') Object.assign(h.b.task.file!, { stat: { mtime: 2 } })
       if (stage === 'deleted') h.remove()
       if (stage === 'replaced') h.replace()
       if (stage === 'new ID') h.b.task.frontmatter.taskId = 'tc-other'

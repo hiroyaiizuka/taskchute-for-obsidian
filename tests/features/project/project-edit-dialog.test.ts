@@ -91,6 +91,8 @@ function vault(notes: Record<string, Record<string, unknown>>) {
       }),
       renameFile: jest.fn(async (file: TFile, target: string) => {
         files.delete(file.path)
+        frontmatters.set(target, frontmatters.get(file.path) ?? {})
+        frontmatters.delete(file.path)
         file.path = target
         file.basename = target.split('/').pop()!.replace(/\.md$/, '')
         files.set(target, file)
@@ -464,8 +466,8 @@ describe('openProjectInstructionsEditor', () => {
       ai.click()
       await flush()
       document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!.click()
-      await flush()
-      await flush()
+      // The real store serializes room writes, including retries after a failed link.
+      for (let i = 0; i < 8; i++) await flush()
     }
     return { v, modal, ai, draft, keymap, save, pick }
   }
@@ -536,6 +538,45 @@ describe('openProjectInstructionsEditor', () => {
     expect(v.app.fileManager.renameFile.mock.calls.filter(([, path]) => path === 'Tasks/Script.md')).toHaveLength(1)
     expect(startProjectSession).toHaveBeenCalledWith(expect.anything(), original,
       expect.objectContaining({ existingTasks: expect.arrayContaining(['Script', 'Outline']) }))
+    expect(draft.isConnected).toBe(false)
+  })
+
+  test.each(['title', 'link'])('a retry finishes the pending %s write before launching, without a second move', async stage => {
+    const { v, modal, draft, pick, save } = await openForBrainstorm()
+    const original = v.files.get('Projects/講座.md')!
+    const fm = v.fm(original.path)!
+    if (stage === 'title') fm.title = '講座'
+    const note = makeFile('TaskChute/AI/Projects/講座/AGENTS.md')
+    v.files.set(note.path, note)
+    fm.ai_instructions = '[[TaskChute/AI/Projects/講座/AGENTS]]'
+    save.mockRestore()
+    const move = jest.fn(async (folder: TFolder, path: string) => {
+      v.files.delete(note.path)
+      folder.path = path
+      note.path = path + '/AGENTS.md'
+      v.files.set(note.path, note)
+    })
+    Object.assign(v.app.vault, { rename: move, process: jest.fn(async () => undefined) })
+    const write = v.app.fileManager.processFrontMatter
+    write.mockRejectedValueOnce(new Error('locked')).mockRejectedValueOnce(new Error('still locked'))
+    modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!.value = 'New'
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await pick()
+      expect(v.files.get('Projects/New.md')).toBe(original)
+      expect(write).toHaveBeenCalledTimes(attempt)
+      expect(move).toHaveBeenCalledTimes(stage === 'title' ? 0 : 1)
+      expect(draft.isConnected).toBe(true)
+      expect(startProjectSession).not.toHaveBeenCalled()
+    }
+    await pick()
+    expect(v.app.fileManager.renameFile).toHaveBeenCalledTimes(1)
+    expect(move).toHaveBeenCalledTimes(1)
+    if (stage === 'title') expect(v.fm(original.path)?.title).toBe('New')
+    expect(note.path).toBe('TaskChute/AI/Projects/New/AGENTS.md')
+    expect(v.files.get(note.path)).toBe(note)
+    expect(v.fm(original.path)?.ai_instructions).toBe('[[TaskChute/AI/Projects/New/AGENTS]]')
+    expect(startProjectSession).toHaveBeenCalledTimes(1)
+    expect(startProjectSession).toHaveBeenCalledWith(expect.anything(), original, expect.objectContaining({ instructionsNote: note }))
     expect(draft.isConnected).toBe(false)
   })
 

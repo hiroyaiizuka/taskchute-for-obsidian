@@ -105,6 +105,41 @@ test('keyboard traversal skips collapsed options and disabled rows', async () =>
   await expect(result).resolves.toEqual({ host: 'claude', modelId: 'haiku', effort: 'automatic', mode: 'brainstorm' })
 })
 
+test.each(['body', 'origin', 'outside'])('Escape with focus on %s closes the front picker and restores its anchor', async focus => {
+  const selection = open()
+  await tick()
+  if (focus === 'body') (document.activeElement as HTMLElement).blur()
+  else if (focus === 'origin') anchor.focus()
+  else document.body.createEl('button').focus()
+  const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+  document.activeElement!.dispatchEvent(escape)
+  expect(document.querySelector('.ai-launch-picker')).toBeNull()
+  expect(escape.defaultPrevented).toBe(true)
+  expect(document.activeElement).toBe(anchor)
+  await expect(selection).resolves.toBeNull()
+})
+
+test('a modal opened above the picker gets Escape first, even if focus fell back to the body', async () => {
+  const selection = open()
+  await tick()
+  const front = document.body.createDiv({ cls: 'modal-container' })
+  const other = front.createEl('button')
+  other.focus()
+  const escape = () => {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    document.activeElement!.dispatchEvent(event)
+    expect(event.defaultPrevented).toBe(false)
+    expect(document.querySelector('.ai-launch-picker')).not.toBeNull()
+  }
+  escape()
+  other.blur()
+  escape()
+  front.remove()
+  document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  expect(document.querySelector('.ai-launch-picker')).toBeNull()
+  await expect(selection).resolves.toBeNull()
+})
+
 test('same-agent task defaults refer to the note, never the CLI model it overrides', async () => {
   jest.spyOn(catalog, 'defaultModel').mockResolvedValue('haiku')
   const host = { ...plugin, settings: { aiTaskEnabled: true, aiTaskEnabledHosts: ['claude', 'codex'] } }
@@ -247,6 +282,81 @@ test.each(['escape', 'outside', 'launch'])('a background tree refresh waits for 
   } finally {
     jest.useRealTimers()
   }
+})
+
+test.each(['goal', 'project', 'task'] as const)('a stale %s button cannot pick a replacement during a deferred redraw', async kind => {
+  jest.useFakeTimers()
+  try {
+    const { app, host, mount, note, file, folder, changed } = goalHost()
+    const root = kind === 'goal' ? 'Goals' : kind === 'project' ? 'Projects' : 'Tasks'
+    const make = () => Object.assign(note('Other'), { path: root + '/Other.md', stat: { mtime: 1 } })
+    const old = make()
+    const parent = kind === 'goal' ? folder : Object.assign(new TFolder(), { path: root, children: [] as TFile[] })
+    parent.children.push(old)
+    const lookup = app.vault.getAbstractFileByPath
+    Object.assign(app.vault, { getAbstractFileByPath: (path: string) => path === root ? parent
+      : parent.children.find(child => child.path === path) ?? lookup(path) })
+    Object.assign(app.metadataCache, {
+      getFileCache: (target: TFile) => ({ frontmatter: target === file ? {} : {
+        taskId: 'tc-shared', title: target === old ? 'Previous' : 'Updated', goal: '[[Draft]]', ai_task: true, ai_task_host: 'claude',
+      } }),
+      getFirstLinkpathDest: () => file,
+    })
+    const goal = jest.spyOn(sessions, 'startGoalSession').mockResolvedValue(null)
+    const project = jest.spyOn(sessions, 'startProjectSession').mockResolvedValue(null)
+    const view = new GoalTreeView({ app } as never, host as never)
+    const task = jest.fn()
+    Object.assign(view, { loadTaskStates: jest.fn(), startTaskSession: task })
+    await mount(view)
+    const selector = kind === 'goal' ? '[data-goal-path="Goals/Other.md"] .goal-tree__ai'
+      : '.goal-tree__row--' + kind + ' .goal-tree__ai'
+    const previous = button(selector)
+    expect(previous).not.toBeNull()
+    button('[data-goal-path="Goals/Draft.md"] .goal-tree__ai').click()
+    await tick()
+    const replacement = make()
+    parent.children[parent.children.indexOf(old)] = replacement
+    changed(replacement)
+    jest.advanceTimersByTime(600)
+    await tick()
+    expect(previous.isConnected).toBe(true)
+    previous.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    await tick()
+    previous.focus()
+    previous.click()
+    await tick()
+    jest.advanceTimersByTime(600)
+    await tick()
+    button('[data-ai-start="antigravity"]')?.click()
+    await tick()
+    expect(goal).not.toHaveBeenCalled()
+    expect(project).not.toHaveBeenCalled()
+    expect(task).not.toHaveBeenCalled()
+    expect(previous.isConnected).toBe(false)
+    expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
+    button(selector).click()
+    await tick()
+    button('[data-ai-start="antigravity"]').click()
+    await tick()
+    const launch = kind === 'task' ? task : kind === 'goal' ? goal : project
+    expect(launch).toHaveBeenCalledTimes(1)
+    expect(launch.mock.calls[0]).toContain(replacement)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test('a newer revision of the same file also requires a fresh tree row', async () => {
+  const { app, host, mount, file } = goalHost()
+  Object.assign(file, { stat: { mtime: 1 } })
+  await mount(new GoalTreeView({ app } as never, host as never))
+  const previous = button('.goal-tree__ai')
+  file.stat.mtime++
+  previous.click()
+  await tick()
+  expect(document.querySelector('.ai-launch-picker')).toBeNull()
+  expect(previous.isConnected).toBe(false)
+  expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
 })
 
 async function openBoard({ app, host, file }: ReturnType<typeof goalHost>) {
@@ -424,6 +534,58 @@ test.each(['escape', 'launch', 'external'])('goal rename while choosing respects
       expect(start).not.toHaveBeenCalled()
       expect(document.activeElement).toBe(button('.goals-view__brainstorm'))
     } else expect(start).toHaveBeenCalledWith(host, file, 'brainstorm', expect.anything())
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test.each(['refresh', 'switch', 'replace', 'close'])('an accepted choice waits for its own goal rename during %s', async route => {
+  jest.useFakeTimers()
+  try {
+    const { app, host, mount, file, note, changed, folder } = goalHost()
+    const other = note('Other')
+    folder.children.push(other)
+    let renamed!: (file: TFile, previous: string) => void
+    app.vault.on.mockImplementation((event, listener) => { if (event === 'rename') renamed = listener })
+    let finish!: () => void
+    Object.assign(app, { fileManager: { renameFile: async (_file: TFile, path: string) => {
+      await new Promise<void>(resolve => { finish = resolve })
+      const previous = file.path
+      file.path = path
+      file.basename = 'Changed'
+      renamed(file, previous)
+    } } })
+    const start = jest.spyOn(sessions, 'startGoalSession').mockResolvedValue(null)
+    const view = new GoalsView({ app } as never, host as never)
+    await mount(view)
+    const name = view.contentEl.querySelector<HTMLInputElement>('.goals-view__name')!
+    name.focus()
+    name.value = 'Changed'
+    const ai = button('.goals-view__brainstorm')
+    ai.focus()
+    await tick()
+    ai.click()
+    await tick()
+    changed(other)
+    jest.advanceTimersByTime(251)
+    await tick()
+    button('[data-ai-start="antigravity"]').click()
+    await tick()
+    expect(start).not.toHaveBeenCalled()
+    if (route === 'switch') view.select(other.path)
+    if (route === 'replace') folder.children[0] = note('Changed')
+    if (route === 'close') await GoalsView.prototype.onClose.call(view)
+    finish()
+    for (let i = 0; i < 8; i++) await tick()
+    jest.advanceTimersByTime(251)
+    await tick()
+    expect(file.path).toBe('Goals/Changed.md')
+    if (route === 'refresh') {
+      expect(start).toHaveBeenCalledTimes(1)
+      expect(start).toHaveBeenCalledWith(host, file, 'brainstorm', expect.objectContaining({
+        choice: expect.objectContaining({ host: 'antigravity' }),
+      }))
+    } else expect(start).not.toHaveBeenCalled()
   } finally {
     jest.useRealTimers()
   }
