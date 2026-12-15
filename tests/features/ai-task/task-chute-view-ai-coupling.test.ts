@@ -32,6 +32,7 @@ import {
 import type { AiRunSessionStorageBridge } from '@/features/ai-task/services/AiRunSessionStateStore'
 import type { AiRunCallbacks } from '@/features/ai-task/services/dispatchers/Dispatcher'
 import type { AiRunRecord } from '@/features/ai-task/types'
+import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
 import type { TaskChutePluginLike, TaskInstance } from '@/types'
 import { loadV2Bundle, makePersistentRuntime, makeRuntime, updatePlugin } from './managerHandoffHarness'
 
@@ -1727,6 +1728,109 @@ describe('interrupted AI run timer reconciliation', () => {
 
     describe.each(['v2 control', 'v3 upgrade'])('%s', (target) => {
       const control = target === 'v2 control'
+      test.each(['start AI', 'stop AI', 'start human', 'stop human', 'restart human'])(
+        'keeps B changes committed between the old A read and the update (%s)', async (action) => {
+          const runtime = setupViews(control, true)
+          const { first, previous, before, after, records, completions } = runtime
+          const side = runtime.makeBoard(previous)
+          const index = action.endsWith('AI') ? 1 : 2
+          const path = side.taskInstances[index].task.path
+          const saved = () => records().filter((row) => row.taskPath === path)
+          try {
+            const stopping = !action.startsWith('start')
+            if (stopping) {
+              await side.startInstance(side.taskInstances[index])
+              await jest.advanceTimersByTimeAsync(1000)
+            }
+            const completed = previous.getActiveRunForTask(path)
+            if (completed) {
+              before.start.mock.calls[0][1].onExit({ status: 'succeeded', exitCode: 0, signal: null })
+              await jest.advanceTimersByTimeAsync(1000)
+              expect(completed.status).toBe('succeeded')
+            }
+            first.currentDate = new Date(2026, 6, 16)
+            await first.reloadTasksAndRestore()
+            runtime.delayRead()
+            const pending = first.startInstance(first.taskInstances[0])
+            await jest.advanceTimersByTimeAsync(0)
+            await side.reloadTasksAndRestore()
+            expect(side.taskInstances[0].state).toBe('running')
+            if (stopping) {
+              await side.stopInstance(side.taskInstances[index])
+              await side.executionLogService.ensureReconciled()
+            }
+            const running = !action.startsWith('stop')
+            if (running) {
+              if (stopping) await side.reloadTasksAndRestore()
+              await side.startInstance(side.taskInstances[index])
+            }
+            const confirmed = saved()
+            expect(confirmed).toHaveLength(running ? 1 : 0)
+            expect(completions()).toEqual(stopping ? [path] : [])
+            await side.onClose()
+            const { next, current } = await runtime.upgrade()
+            expect(next.taskInstances[index].state === 'running').toBe(running)
+            runtime.resume()
+            await pending
+            await jest.advanceTimersByTimeAsync(11_000)
+            const persisted = saved()
+            // Closing the finished tab removes the last ownership evidence.
+            // Restoring a stale B would now delete its completion as orphaned.
+            if (completed) current.releaseRun(completed.id)
+            await next.reloadTasksAndRestore()
+            await next.executionLogService.ensureReconciled()
+            expect({
+              persisted, running: next.taskInstances[index].state === 'running',
+              log: completions(), deletes: jest.mocked(next.removeTaskLogForInstanceOnDate).mock.calls.length,
+            }).toEqual({ persisted: confirmed, running, log: stopping ? [path] : [], deletes: 0 })
+            expect(after.start).toHaveBeenCalledTimes(control ? 1 : 0)
+          } finally {
+            await side.onClose()
+            await runtime.cleanup()
+          }
+        },
+      )
+
+      test.each(['2026-07-15', '2026-07-18'])('does not leave the rejected A timer on %s blocking a retry', async (date) => {
+        const runtime = setupViews(control)
+        const { first, a, records, before, after } = runtime
+        try {
+          first.currentDate = new Date(2026, 6, 16)
+          runtime.delayRead()
+          const pending = first.startInstance(first.taskInstances[0])
+          const { next, current } = await runtime.upgrade()
+          Object.assign(next.app, { fileManager: { processFrontMatter: jest.fn() } })
+          expect(await next.taskScheduleController.moveTaskToDate(next.taskInstances[0], date)).toBe(true)
+          expect(records().map((row) => row.date)).toEqual([date])
+          runtime.resume()
+          await pending
+          await jest.advanceTimersByTimeAsync(11_000)
+          const note = { path: a.path, taskId: 'a', name: a.basename, isAiTask: true }
+          next.taskInstances[0].task.taskId = note.taskId
+          const api = new AiRequestHandler({
+            unavailableReason: () => null, getManager: () => current, findTask: () => note, taskAtPath: () => note,
+            loadRunningTimers: () => next.runningTasksService.loadAll(),
+            startAiTask: (id) => next.startAiTaskForRequest(id),
+            reconcileInterruptedRuns: () => reconcile(next), stopTaskTimers: async () => 'done', closeRunTabs: () => {},
+          })
+          const request = { requestId: 'retry', taskId: note.taskId }
+          const status = await api.handle({ ...request, op: 'ai-status' })
+          const dates = records().map((row) => row.date)
+          expect(before.start).not.toHaveBeenCalled()
+          expect(after.start).toHaveBeenCalledTimes(control ? 1 : 0)
+          const retry = await api.handle({ ...request, op: 'start-ai' })
+          expect({
+            dates, timers: status?.timers?.length, runs: status?.runs?.length, reason: retry?.reason,
+            launched: retry?.runs?.length, dispatches: after.start.mock.calls.length,
+          }).toEqual({
+            dates: control ? [date] : [], timers: control ? 1 : 0, runs: control ? 1 : 0,
+            reason: control ? 'already_running' : undefined, launched: 1, dispatches: 1,
+          })
+        } finally {
+          await runtime.cleanup()
+        }
+      })
+
       test.each(['start AI', 'start human', 'stop human'])('protects a completed sibling of A independently of B (%s)', async (action) => {
         const runtime = setupViews(control, true, true)
         const { first, a, before, records } = runtime
