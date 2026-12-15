@@ -1,6 +1,7 @@
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { ItemView, Menu, Notice, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
+import { RecipeService } from '@/features/recipe/services/RecipeService'
 import { markProjectInProgress } from '@/features/project/markProjectInProgress'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
@@ -316,7 +317,9 @@ export class GoalTreeView extends ItemView {
   ): void {
     const reason = goalSessionUnavailableReason(this.plugin)
     if (!reason && !shouldOfferProUpgrade(this.plugin)) {
-      const referencesCurrent = capturePickedReferences(this.app, this.plugin.settings, target, file)
+      const recipes = target === 'task' ? new RecipeService(this.plugin) : undefined
+      const referencesCurrent = capturePickedReferences(this.app, this.plugin.settings, target, file,
+        () => this.plugin.settings.recipeFeatureEnabled === true ? recipes?.getRecipeFolderPath() : undefined)
       const note = target === 'task' ? readAiTaskConfig(this.app.metadataCache.getFileCache(file)?.frontmatter) : null
       void pickAiLaunch(button, this.plugin, target, false, { taskHost: note?.host, current }).then(choice => {
         if (!choice || !current()) return

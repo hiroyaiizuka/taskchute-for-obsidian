@@ -8,20 +8,44 @@ interface Move {
   key?: TaskKey
 }
 
-function wikiLinks(text: string) {
-  return Array.from(text.matchAll(/\[\[([^\]#|\r\n]+)(?:[|#][^\]\r\n]*)?\]\]/g), match => ({
-    value: match[0], destination: match[1], start: match.index + 2,
-  }))
+// Keep the original byte range of the path only. Labels, fragments and
+// everything surrounding a rewritten link must still match after the move.
+function internalLinks(text: string) {
+  const pattern = /\[\[([^\]#|\r\n]+)(?:[|#][^\]\r\n]*)?\]\]|\[[^\]\r\n]*\]\((?:<([^>#\r\n]+)(?:#[^>\r\n]*)?>|([^\s()#<>]+)(?:#[^\s()]*)?)(?:[ \t]+"[^"\r\n]*")?\)/g
+  return Array.from(text.matchAll(pattern), match => {
+    const [value, wiki, angled, plain] = match
+    const offset = wiki ? 2 : value.indexOf('](') + (angled ? 3 : 2)
+    return { value, destination: wiki ?? angled ?? plain, start: match.index + offset, markdown: !wiki }
+  })
 }
 
-type Link = ReturnType<typeof wikiLinks>[number]
+type Link = ReturnType<typeof internalLinks>[number]
 
-/** Preserve draft edits. Update only the same, still-unedited wikilinks from the saved body. */
+function pointsTo(app: App, file: TFile, link: Link, target: TFile): boolean {
+  if (!link.markdown) return app.metadataCache.getFirstLinkpathDest(link.destination, file.path) === target
+  let path: string
+  try {
+    path = decodeURIComponent(link.destination)
+  } catch {
+    return false
+  }
+  if (path.startsWith('//') || /[:\\?#\r\n]/.test(path)) return false
+  const parts = path.startsWith('/') ? [] : file.path.split('/').slice(0, -1)
+  for (const part of path.split('/')) {
+    if (part === '..') {
+      if (!parts.pop()) return false
+    } else if (part && part !== '.') parts.push(part)
+  }
+  const resolved = parts.join('/')
+  return app.vault.getAbstractFileByPath(resolved) === target
+}
+
+/** Preserve draft edits. Update only the same, still-unedited links from the saved body. */
 export function followDraftLinks(draft: string, before: string, after: string): string {
   if (before && draft.startsWith(before)) return after + draft.slice(before.length)
-  const original = wikiLinks(before)
-  const updated = wikiLinks(after)
-  const links = wikiLinks(draft)
+  const original = internalLinks(before)
+  const updated = internalLinks(after)
+  const links = internalLinks(draft)
   if (original.length !== updated.length || links.length !== original.length) return draft
   let result = draft
   for (let index = links.length - 1; index >= 0; index--) {
@@ -61,16 +85,20 @@ export class EditorRenameLinks {
       const text = await this.app.vault.read(file)
       if (file.stat?.mtime !== version) return
       const previous = this.pending.get(file)
-      const earlier = previous && wikiLinks(previous.text)
+      const earlier = previous && internalLinks(previous.text)
+      const { contentStart } = getFrontMatterInfo(text)
       const moves = new Map<number, Move>()
-      for (const [index, link] of wikiLinks(text).entries()) {
+      for (const [index, link] of internalLinks(text).entries()) {
         // Refresh the baseline after our own title write without forgetting
         // the parent link that is still waiting for Obsidian to update it.
         const prior = previous?.moves.get(index)
         if (prior && earlier?.[index]?.value === link.value) moves.set(index, prior)
-        if (this.app.metadataCache.getFirstLinkpathDest(link.destination, file.path) !== target) continue
-        if (key && !matchesField(this.app, file, text, link, key, target)) continue
-        moves.set(index, { target, path, key })
+        if (!pointsTo(this.app, file, link, target)) continue
+        if (link.start < contentStart) {
+          if (key && matchesField(this.app, file, text, link, key, target)) moves.set(index, { target, path, key })
+        } else {
+          moves.set(index, { target, path })
+        }
       }
       if (moves.size) this.pending.set(file, { text, moves })
     } catch {
@@ -85,8 +113,8 @@ export class EditorRenameLinks {
     try {
       const text = await this.app.vault.read(file)
       if (file.stat?.mtime !== version || text === previous.text) return null
-      const before = wikiLinks(previous.text)
-      const after = wikiLinks(text)
+      const before = internalLinks(previous.text)
+      const after = internalLinks(text)
       if (before.length !== after.length) return null
       const remaining = new Map(previous.moves)
       let restored = text
@@ -96,7 +124,7 @@ export class EditorRenameLinks {
         if (link.destination === before[index].destination) continue
         const move = previous.moves.get(index)
         if (!move || move.target.path !== move.path || this.app.vault.getAbstractFileByPath(move.path) !== move.target
-          || this.app.metadataCache.getFirstLinkpathDest(link.destination, file.path) !== move.target
+          || !pointsTo(this.app, file, link, move.target)
           || (move.key && !matchesField(this.app, file, text, link, move.key, move.target))) return null
         if (move.key === 'project') project = { value: link.value, projectPath: move.path }
         restored = restored.slice(0, link.start) + before[index].destination + restored.slice(link.start + link.destination.length)
