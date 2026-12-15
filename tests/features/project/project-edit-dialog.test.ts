@@ -419,10 +419,10 @@ describe('openProjectInstructionsEditor', () => {
     ;(startProjectSession as jest.Mock).mockClear()
   })
 
-  function setup(licensed: boolean) {
+  function setup(licensed: boolean, taskTitle?: string) {
     const v = vault({
       'Projects/講座.md': {},
-      'Tasks/台本.md': { project: '[[講座]]' },
+      'Tasks/台本.md': { project: '[[講座]]', ...(taskTitle ? { title: taskTitle } : {}) },
       'Tasks/第1回.md': { project: '[[講座]]', parent_task: '[[台本]]' },
       'Tasks/別件.md': {},
     })
@@ -449,8 +449,8 @@ describe('openProjectInstructionsEditor', () => {
     expect(save).not.toHaveBeenCalled()
   })
 
-  async function openForBrainstorm() {
-    const { v, save, plugin } = setup(true)
+  async function openForBrainstorm(taskTitle?: string) {
+    const { v, save, plugin } = setup(true, taskTitle)
     const keymap = { pushScope: jest.fn(), popScope: jest.fn() }
     Object.assign(v.app, { keymap })
     Object.assign(plugin, { aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn(), startPickedAgentSession: jest.fn() } })
@@ -505,6 +505,45 @@ describe('openProjectInstructionsEditor', () => {
     expect(draft.isConnected).toBe(true)
     expect(draft.value).toBe('Keep me')
   })
+
+  test.each(['title', 'moved', 'failed correction', 'replacement', 'original'])(
+    'a corrected task name after a project rename failure uses the saved file (%s)', async route => {
+      const { v, modal, draft, pick } = await openForBrainstorm('Old')
+      const input = modal.contentEl.querySelector<HTMLInputElement>('.project-edit-tasks__name')!
+      expect(input.value).toBe('Old')
+      input.value = route === 'title' ? '台本' : 'Draft'
+      modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!.value = 'Updated'
+      const task = v.files.get('Tasks/台本.md')!
+      const rename = v.app.fileManager.renameFile
+      const real = rename.getMockImplementation()!
+      rename.mockImplementation(async (file: TFile, path: string) => {
+        if (path === 'Projects/Updated.md') throw new Error('locked')
+        await real(file, path)
+      })
+      await pick()
+      expect(draft.isConnected).toBe(true)
+      expect(startProjectSession).not.toHaveBeenCalled()
+      expect(v.fm(task.path)?.title).toBe(input.value)
+      rename.mockImplementation(real)
+      if (route === 'replacement') v.files.set(task.path, makeFile(task.path))
+      if (route === 'failed correction') rename.mockRejectedValueOnce(new Error('cannot update task'))
+      const corrected = route === 'original' ? 'Old' : 'Final'
+      input.value = corrected
+      await pick()
+      if (route === 'replacement' || route === 'failed correction') {
+        expect(startProjectSession).not.toHaveBeenCalled()
+        expect(v.files.has('Tasks/Final.md')).toBe(false)
+        return
+      }
+      expect(task.path).toBe('Tasks/' + corrected + '.md')
+      expect(v.fm(task.path)?.title).toBe(corrected)
+      expect(startProjectSession).toHaveBeenCalledTimes(1)
+      expect(startProjectSession).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.objectContaining({
+        existingTasks: expect.arrayContaining([corrected]),
+      }))
+      expect(draft.isConnected).toBe(false)
+    },
+  )
 
   test.each(['New', 'Revised'])('retries the AI room after its project rename without repeating task writes (%s)', async next => {
     const { v, modal, draft, pick } = await openForBrainstorm()

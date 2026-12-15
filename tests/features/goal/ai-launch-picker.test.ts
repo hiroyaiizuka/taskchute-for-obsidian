@@ -369,6 +369,56 @@ async function openBoard({ app, host, file }: ReturnType<typeof goalHost>) {
   return view
 }
 
+test.each(['moved', 'replaced', 'during choice'])('a stale board card reloads before a fresh pick (%s)', async route => {
+  const { app, host, note } = goalHost()
+  const path = 'Projects/Draft.md'
+  const old = Object.assign(note('Draft'), { path })
+  const files = [old]
+  const projects = Object.assign(new TFolder(), { path: 'Projects', children: files })
+  const lookup = app.vault.getAbstractFileByPath
+  Object.assign(app.vault, { getAbstractFileByPath: (key: string) =>
+    key === projects.path ? projects : files.find(file => file.path === key) ?? lookup(key) })
+  const write = jest.fn(async (_file: TFile, edit: (fm: Record<string, unknown>) => void) => { edit({}) })
+  Object.assign(app, { fileManager: { processFrontMatter: write } })
+  const start = jest.spyOn(sessions, 'startProjectSession').mockResolvedValue('run')
+  const loadProjectItems = jest.fn(() => files.filter(file => file.path.startsWith('Projects/'))
+    .map(file => ({ file, path: file.path, displayTitle: file.basename, status: 'todo' })))
+  const view = new ProjectBoardView({ app } as never, host as never, { boardService: { loadProjectItems } as never })
+  Object.assign(view, { app, containerEl: document.body.createDiv() })
+  await ProjectBoardView.prototype.onOpen.call(view)
+  const stale = button('.project-board-card__ai')
+  if (route === 'during choice') {
+    stale.click()
+    await tick()
+  }
+  if (route === 'replaced') files.pop()
+  else Object.assign(old, { path: 'Archive/Other.md', basename: 'Other' })
+  const replacement = Object.assign(note('Draft'), { path })
+  files.push(replacement)
+  jest.mocked(Notice).mockClear()
+  expect(button('.project-board-card').dataset.path).toBe(path)
+  if (route !== 'during choice') stale.click()
+  await tick()
+  button('[data-ai-start="antigravity"]')?.click()
+  await tick()
+  await tick()
+  expect(start).not.toHaveBeenCalled()
+  expect(write).not.toHaveBeenCalled()
+  expect(Notice).toHaveBeenCalledTimes(1)
+  expect(Notice).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
+  expect(stale.isConnected).toBe(false)
+  expect(loadProjectItems).toHaveBeenCalledTimes(2)
+  button('.project-board-card__ai').click()
+  await tick()
+  button('[data-ai-start="antigravity"]').click()
+  await tick()
+  await tick()
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(start.mock.calls[0][1]).toBe(replacement)
+  expect(write).toHaveBeenCalledTimes(1)
+  expect(write.mock.calls[0][0]).toBe(replacement)
+})
+
 test('board updates wait for the chooser, then restore its button on Escape', async () => {
   const view = await openBoard(goalHost())
   const original = button('.project-board-card__ai')

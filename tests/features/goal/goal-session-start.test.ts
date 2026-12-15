@@ -1,4 +1,5 @@
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
 import { Notice, TFile } from 'obsidian'
 import { startGoalSession, startProjectSession } from '@/features/goal/goalSession'
@@ -165,6 +166,30 @@ describe('startGoalSession', () => {
       if (change === 'edited' || change === 'target') expect(NoticeMock).toHaveBeenCalledWith(expect.stringMatching(/choose again/i))
     } finally {
       logged.mockRestore()
+      manager.dispose()
+    }
+  })
+
+  test('a picked terminal session stores no one-off model or effort, while an ordinary one keeps its arguments', async () => {
+    let value: unknown
+    const store = new AiRunSessionStateStore({ loadLocalStorage: () => value, saveLocalStorage: (_key, next) => { value = next } })
+    const start = jest.fn(() => ({ pid: 1, sessionId: 'fake', write: jest.fn(), stop: jest.fn(), forceKill: jest.fn() }))
+    const manager = new AiTaskManager({
+      app: plugin(undefined).app, sessionState: store, dispatchers: {} as never,
+      terminal: { isSupported: () => true, makeTempFilePath: () => '/fake/log', dispatcher: { start }, readAndDeleteFile: async () => '' },
+      logWriter: { writeRunLog: async () => '', pruneOldLogs: async () => undefined }, binaryLocator: { resolve: async () => '/fake/agy' },
+    })
+    const extraArgs = ['--mode', 'auto', '--model=gemini-4-neon', '--effort', 'high']
+    const options = { host: 'antigravity', cwd: '/fake', name: 'Draft', prompt: 'Draft', extraArgs } as const
+    try {
+      const picked = await manager.startPickedAgentSession({ ...options, current: () => true })
+      const ordinary = await manager.startAgentSession(options)
+      expect(start).toHaveBeenCalledTimes(2)
+      expect(start).toHaveBeenNthCalledWith(1, expect.objectContaining({ extraArgs }), expect.anything())
+      const saved = store.load()
+      expect(saved.find(item => item.record.id === ordinary.id)?.extraArgs).toEqual(extraArgs)
+      expect(saved.find(item => item.record.id === picked.id)?.extraArgs).toEqual(['--mode', 'auto'])
+    } finally {
       manager.dispose()
     }
   })

@@ -3,9 +3,18 @@ import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { TaskActionAiTaskStarter } from '@/features/task-actions/TaskActionAiTaskStarter'
 import { GoalTreeView } from '@/features/goal/ui/GoalTreeView'
 import { TaskChuteView } from '@/features/core/views/TaskChuteView'
+import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
+import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
+import { TaskExecutionService } from '@/features/core/services/TaskExecutionService'
+import type { AiRunCallbacks, AiRunRequest } from '@/features/ai-task/services/dispatchers/Dispatcher'
+import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import type { TaskInstance } from '@/types'
 
 const choice = { host: 'antigravity', modelId: 'gemini-4-neon', effort: 'high', mode: 'advance' } as const
+
+function processHandle() {
+  return { pid: 1, stop: jest.fn(), forceKill: jest.fn() }
+}
 
 function row(name: string): TaskInstance {
   const file = Object.assign(new TFile(), { path: 'Tasks/' + name + '.md', basename: name })
@@ -18,7 +27,7 @@ function row(name: string): TaskInstance {
   }
 }
 
-function setup() {
+function setup(sessionState?: AiRunSessionStateStore) {
   const a = row('A')
   const b = row('B')
   const rows = [a, b]
@@ -26,7 +35,7 @@ function setup() {
   const replace = () => { current = row('B').task.file }
   const remove = () => { current = null }
   const view = Object.create(TaskChuteView.prototype) as {
-    startLinkedAiTask(target: TaskInstance, pick?: typeof choice): Promise<TaskInstance | null>
+    startLinkedAiTask(target: TaskInstance, pick?: AiLaunchChoice): Promise<TaskInstance | null>
   }
   const app = {
     workspace: { getLeavesOfType: () => [{ view }] },
@@ -37,10 +46,10 @@ function setup() {
     },
     metadataCache: { getFileCache: (file: TFile) => ({ frontmatter: file === b.task.file ? b.task.frontmatter : a.task.frontmatter }) },
   }
-  const start = jest.fn(() => ({ pid: 1, stop: jest.fn(), forceKill: jest.fn() }))
+  const start = jest.fn<ReturnType<typeof processHandle>, [AiRunRequest, AiRunCallbacks]>(processHandle)
   const resolve = jest.fn(async () => '/fake/agy')
   const manager = new AiTaskManager({
-    app, binaryLocator: { resolve },
+    app, sessionState, binaryLocator: { resolve },
     dispatchers: { antigravity: { start }, claude: { start }, codex: { start }, cursor: { start } },
     logWriter: { writeRunLog: async () => 'log.md', pruneOldLogs: async () => undefined },
   })
@@ -59,7 +68,7 @@ function setup() {
     getVisibleInstances: () => rows, getCandidateInstances: () => [],
     findTaskFileByTaskId: () => a.task.file!, isAiRunActive: path => manager.hasTaskRunLifecycle(path),
     loadCandidate: load, hasExecutionHistory: history, moveCandidateToDay: move, dropCandidate: drop,
-    startAiTask: (target, pick) => view.startLinkedAiTask(target, pick as typeof choice),
+    startAiTask: (target, pick) => view.startLinkedAiTask(target, pick),
   })
   Object.assign(view, {
     app, plugin, aiTaskStarter: starter, taskInstances: rows, linkedAiTaskCandidates: [],
@@ -67,9 +76,9 @@ function setup() {
     rollbackAiTimerStart: rollback, renderTaskList: jest.fn(), notifyAiRunArgs: jest.fn(), notifyAiRunError: jest.fn(),
   })
   const tree = Object.assign(Object.create(GoalTreeView.prototype) as object, { app, plugin }) as unknown as {
-    startTaskSession(task: TaskInstance['task'] & { isAi: boolean }, pick: typeof choice, file: TFile): Promise<void>
+    startTaskSession(task: TaskInstance['task'] & { isAi: boolean }, pick: AiLaunchChoice, file: TFile): Promise<void>
   }
-  const launch = () => tree.startTaskSession({ ...b.task, isAi: true }, choice, b.task.file!)
+  const launch = (pick: AiLaunchChoice = choice) => tree.startTaskSession({ ...b.task, isAi: true }, pick, b.task.file!)
   return { a, b, rows, manager, timer, rollback, launch, resolve, start, replace, remove, history, move, load, drop, plugin, view }
 }
 
@@ -155,3 +164,132 @@ test.each(['replaced', 'edited'])('the task date stays put if the selected candi
     h.manager.dispose()
   }
 })
+
+test.each(['saved host', 'other host', 'missing CLI', 'write failed', 'edited', 'replaced'])(
+  'starting a past-day row accepts only its own date write (%s)', async route => {
+    const h = setup()
+    const { view, b, plugin } = h
+    const file = Object.assign(b.task.file!, { stat: { mtime: 1 } })
+    const fm = b.task.frontmatter
+    fm.target_date = b.date = '2001-01-01'
+    const write = jest.fn(async (target: TFile, edit: (data: Record<string, unknown>) => void) => {
+      if (route === 'write failed') throw new Error('locked')
+      edit(fm)
+      target.stat.mtime++
+    })
+    if (route === 'missing CLI') h.resolve.mockRejectedValueOnce(new Error('missing'))
+    Object.assign(plugin.app, { fileManager: { processFrontMatter: write } })
+    Object.assign(view, {
+      taskExecutionService: new TaskExecutionService(view as never),
+      tv: (_key: string, fallback: string) => fallback, currentDate: new Date(2001, 0, 1),
+      isDuplicateInstance: () => false, startGlobalTimer: jest.fn(), restartTimerService: jest.fn(),
+      moveDuplicateEntryToDate: async () => false, clearTaskDeletionForDate: jest.fn(), persistCrossDayRunningTasks: jest.fn(),
+      reloadTasksAndRestore: async () => {
+        h.rows[1] = { ...b, task: { ...b.task } }
+        if (route === 'edited') file.stat.mtime++
+        if (route === 'replaced') h.replace()
+      },
+      taskHeaderController: { refreshDateLabel: jest.fn() },
+    })
+    const pick = route === 'saved host'
+      ? { ...choice, host: 'claude', modelId: '', effort: 'automatic' } as const : choice
+    try {
+      await h.launch(pick)
+      const moved = !['missing CLI', 'write failed'].includes(route)
+      const started = route === 'saved host' || route === 'other host'
+      expect(write).toHaveBeenCalledTimes(route === 'missing CLI' ? 0 : 1)
+      if (moved) expect(fm.target_date).not.toBe('2001-01-01')
+      else expect(fm.target_date).toBe('2001-01-01')
+      expect(h.start).toHaveBeenCalledTimes(started ? 1 : 0)
+      expect(h.manager.getRuns()).toHaveLength(started ? 1 : 0)
+      if (started) expect(h.manager.getRuns()[0].host).toBe(pick.host)
+      expect(h.manager.hasTaskRunLifecycle(file.path)).toBe(started)
+      expect(h.rows[1].state).toBe(started ? 'running' : 'idle')
+      expect(h.rollback).toHaveBeenCalledTimes(moved && !started ? 1 : 0)
+    } finally {
+      h.manager.dispose()
+    }
+  },
+)
+
+const settle = async () => {
+  for (let i = 0; i < 24; i++) await Promise.resolve()
+}
+
+test.each(['valid', 'replacement', 'withdrawn effort', 'async failure'])(
+  'the first picked request is checked again after a forced lookup (%s)', async route => {
+    const h = setup()
+    const catalog = new AiModelCatalog({}, async () => [{ id: choice.modelId, label: 'Neon', reasoningLevels: ['low'] }])
+    jest.spyOn(h.manager, 'getModelCatalog').mockReturnValue(catalog)
+    h.start.mockImplementationOnce((_request, callbacks) => {
+      if (route !== 'async failure') throw Object.assign(new Error('missing'), { code: 'ENOENT' })
+      void Promise.resolve().then(() => callbacks.onExit({
+        status: 'failed', exitCode: null, signal: null, launchError: { code: 'ENOENT', message: 'missing' },
+      }))
+      return processHandle()
+    })
+    h.resolve.mockResolvedValueOnce('/fake/former').mockImplementationOnce(async () => {
+      if (route === 'replacement' || route === 'async failure') h.replace()
+      if (route === 'withdrawn effort') await catalog.refresh(choice.host)
+      return '/fake/updated'
+    })
+    try {
+      await h.launch()
+      await settle()
+      expect(h.resolve).toHaveBeenLastCalledWith(choice.host, { forceRefresh: true })
+      expect(h.start).toHaveBeenCalledTimes(route === 'valid' ? 2 : 1)
+      const runs = h.manager.getRuns()
+      expect(runs).toHaveLength(1)
+      if (route === 'valid') {
+        expect(h.start.mock.calls[1][0]).toMatchObject({ binaryPath: '/fake/updated', extraArgs: h.start.mock.calls[0][0].extraArgs })
+        expect(runs[0].status).toBe('running')
+      } else {
+        expect(runs[0].status).toBe('failed')
+        expect(h.manager.hasTaskRunLifecycle(h.b.task.path)).toBe(false)
+      }
+    } finally {
+      h.manager.dispose()
+    }
+  },
+)
+
+test.each(['different host', 'same values', 'different values', 'live follow-up'])(
+  'only the note-compatible arguments survive a picked start (%s)', async route => {
+    const values = new Map<string, unknown>()
+    const store = new AiRunSessionStateStore({
+      loadLocalStorage: key => values.get(key),
+      saveLocalStorage: (key, value) => { values.set(key, JSON.parse(JSON.stringify(value))) },
+    })
+    const h = setup(store)
+    const normal = ['--mode', 'auto']
+    const picked = [...normal, '--model=' + choice.modelId, '--effort', 'high']
+    const sameHost = route === 'same values' || route === 'different values'
+    const expected = sameHost ? [...normal, '--model=' + choice.modelId, '--effort', route === 'same values' ? 'high' : 'low'] : normal
+    if (sameHost) Object.assign(h.b.task.frontmatter, { ai_task_host: choice.host, ai_task_args: [...expected] })
+    let resumed = h
+    try {
+      await h.launch()
+      expect(h.start.mock.calls[0][0].extraArgs).toEqual(picked)
+      const stored = store.load()
+      expect(stored).toHaveLength(1)
+      const callbacks = h.start.mock.calls[0][1]
+      callbacks.onEvent({ kind: 'init', sessionId: 'session-1' })
+      callbacks.onExit({ status: 'succeeded', signal: null, exitCode: 0 })
+      await settle()
+      if (route !== 'live follow-up') {
+        h.manager.dispose()
+        resumed = setup(store)
+      }
+      const run = resumed.manager.getRuns()[0]
+      expect(run).toMatchObject({ host: choice.host, status: 'succeeded', sessionId: 'session-1' })
+      await resumed.manager.followUp(run.id, 'continue')
+      expect(resumed.start).toHaveBeenLastCalledWith(expect.objectContaining({
+        resumeSessionId: 'session-1', prompt: 'continue', extraArgs: expected,
+      }), expect.anything())
+      expect(stored[0].extraArgs).toEqual(expected)
+      expect(store.load()[0].extraArgs).toEqual(expected)
+    } finally {
+      resumed.manager.dispose()
+    }
+  },
+)
