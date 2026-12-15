@@ -92,6 +92,8 @@ export class TaskActionAiTaskStarter {
     const file = selected ? selected.file : this.host.findTaskFileByTaskId(taskId)
     if (!file) throw new TaskActionTargetNotFoundError(taskId)
     if (this.host.isAiRunActive(file.path)) return 'already-running'
+    // The note must still be the revision the user saw until our own date write.
+    const version = selected?.file.stat?.mtime
     const candidate = await this.host.loadCandidate(file)
     if (!candidate) throw new TaskActionTargetNotFoundError(taskId)
     try {
@@ -102,7 +104,9 @@ export class TaskActionAiTaskStarter {
       const isRoutine =
         candidate.task.isRoutine === true ||
         candidate.task.frontmatter['isRoutine'] === true
-      if (!isRoutine && !(await this.host.hasExecutionHistory(candidate.task.path))) {
+      const moveToToday = !isRoutine && !(await this.host.hasExecutionHistory(candidate.task.path))
+      if (selected && file.stat?.mtime !== version) return 'not-started'
+      if (moveToToday) {
         if (selected) {
           const current = () => selected.current() && matches(candidate)
           if (!current()) return 'not-started'

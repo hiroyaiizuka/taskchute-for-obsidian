@@ -3829,8 +3829,9 @@ export class TaskChuteView
     const file = candidate.task.file
     if (!(file instanceof TFile)) return
     const dateKey = this.getCurrentDateString()
+    const version = file.stat?.mtime
     await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-      if (current && (!current() || extractTaskIdFromFrontmatter(frontmatter) !==
+      if (current && (file.stat?.mtime !== version || !current() || extractTaskIdFromFrontmatter(frontmatter) !==
         (candidate.task.taskId ?? extractTaskIdFromFrontmatter(candidate.task.frontmatter)))) {
         throw new Error('The selected task changed before the date could be saved')
       }

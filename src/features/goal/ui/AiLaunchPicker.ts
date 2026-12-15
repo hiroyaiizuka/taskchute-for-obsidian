@@ -10,7 +10,7 @@ import { createAgentCliDetector } from '@/features/ai-task/services/detectAgentC
 import { renderAiAgentIcon } from '@/features/ai-task/ui/agentIcons'
 import { effortLabel } from '@/features/ai-task/ui/effortLabel'
 import { goalSessionUnavailableReason, offerProForGoalSession } from '../goalSession'
-import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from '../pickedLaunchSupport'
+import { canUsePickedLaunch, checkPickedEffort, notifyPickChanged, notifyPickUnavailable } from '../pickedLaunchSupport'
 
 type Target = 'goal' | 'project' | 'task'
 type PickerPlugin = Pick<TaskChutePluginLike, 'app' | 'manifest' | 'settings' | 'pathManager'> & {
@@ -225,6 +225,7 @@ export function pickAiLaunch(
       start.addEventListener('click', () => {
         if (closed || start.disabled) return
         if (!picker.current()) {
+          notifyPickChanged()
           finish(null, false)
           return
         }
