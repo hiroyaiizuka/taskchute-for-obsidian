@@ -100,6 +100,32 @@ describe('one-off launch through the task dispatcher', () => {
     manager.dispose()
   })
 
+  test.each(['ordinary', 'picked', 'replaced'])('a running manager without picker fields supports %s preparations', async route => {
+    const h = harness({ content: humanNote(['## Prompt', '', 'Draft']), frontmatter: saved })
+    const { manager, start, other } = runtime(h, 'none')
+    other.start.mockReturnValue({ pid: 1, stop: jest.fn(), forceKill: jest.fn() })
+    // A live instance can gain new methods without running the new constructor.
+    Reflect.deleteProperty(manager, 'pickedChecks')
+    try {
+      const prepared = route === 'ordinary'
+        ? await manager.prepareRun(h.file)
+        : await manager.preparePickedRun(h.file, choice)
+      const pending = manager.startPreparedRun(prepared)
+      if (route === 'replaced') {
+        h.app.vault.getAbstractFileByPath.mockReturnValue(Object.assign(new TFile(), { path: h.file.path }))
+        await expect(pending).rejects.toThrow()
+        expect(manager.hasTaskRunLifecycle(h.file.path)).toBe(false)
+        expect(manager.getRuns()).toEqual([])
+      } else {
+        await expect(pending).resolves.toMatchObject({ host: route === 'ordinary' ? 'claude' : choice.host })
+      }
+      expect(other.start).toHaveBeenCalledTimes(route === 'ordinary' ? 1 : 0)
+      expect(start).toHaveBeenCalledTimes(route === 'picked' ? 1 : 0)
+    } finally {
+      manager.dispose()
+    }
+  })
+
   test.each(['file', 'effort'])('rechecks %s inside the last asynchronous dispatch boundary', async change => {
     const h = harness({ content: humanNote(['## Prompt', '', 'Draft']), frontmatter: saved })
     const { manager, start } = runtime(h)
