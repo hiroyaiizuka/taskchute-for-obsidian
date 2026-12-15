@@ -1833,6 +1833,9 @@ describe('interrupted AI run timer reconciliation', () => {
           runtime.delayRead()
           const pending = first.startInstance(first.taskInstances[0])
           await jest.advanceTimersByTimeAsync(0)
+          // Closing B's pane on yesterday's board removes B by instance ID.
+          // Only A's stale view will subsequently replace today's board.
+          if (stopping) side.currentDate = new Date(2026, 6, 16)
           await side.reloadTasksAndRestore()
           runtime.useOldQueue(first, side)
           const adapter = first.app.vault.adapter
@@ -1845,7 +1848,9 @@ describe('interrupted AI run timer reconciliation', () => {
             }
             return write(...args)
           })
-          const saving = stopping ? side.stopInstance(side.taskInstances[index]) : side.startInstance(side.taskInstances[index])
+          const saving = stopping
+            ? (side as unknown as { stopTaskForAiRunClose(record: AiRunRecord): Promise<void> }).stopTaskForAiRunClose(completed)
+            : side.startInstance(side.taskInstances[index])
           await jest.advanceTimersByTimeAsync(0)
           expect(blocked).toBe(true)
           await side.onClose()
