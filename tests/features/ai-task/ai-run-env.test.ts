@@ -22,7 +22,12 @@ interface SpawnedChild {
   failToLaunch(): void
 }
 
-const STALE = { TCO_TASK_ID: 'stale-task', TCO_RUN_ID: 'stale-run' }
+const IDS = ['TCO_TASK_ID', 'TCO_RUN_ID']
+// Windows ignores case in names, so there a child reads tco_run_id as TCO_RUN_ID.
+const STALE = {
+  darwin: { TCO_TASK_ID: 'stale-task', TCO_RUN_ID: 'stale-run' },
+  win32: { tco_task_id: 'stale-task', Tco_Run_Id: 'stale-run' },
+}
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 /**
@@ -31,10 +36,13 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
  */
 function createHarness(
   frontmatter: Record<string, unknown>,
-  storage?: AiRunSessionStorageBridge,
+  { platform = 'darwin', storage }: {
+    platform?: 'darwin' | 'win32'
+    storage?: AiRunSessionStorageBridge
+  } = {},
 ) {
   const children: SpawnedChild[] = []
-  const gateway = new NodeProcessGateway(undefined, 'darwin')
+  const gateway = new NodeProcessGateway(undefined, platform)
   jest.spyOn(gateway, 'spawnProcess').mockImplementation((request: SpawnProcessRequest) => {
     let onExit: ProcessExit = () => undefined
     let onStdout: (text: string) => void = () => undefined
@@ -42,7 +50,9 @@ function createHarness(
     const env = request.env ?? {}
     children.push({
       identity: Object.fromEntries(
-        Object.entries(env).filter(([key]) => key.startsWith('TCO_')),
+        Object.entries(env)
+          .map(([key, value]) => [platform === 'win32' ? key.toUpperCase() : key, value] as const)
+          .filter(([key]) => IDS.includes(key)),
       ),
       stdout: (text) => onStdout(text),
       exit: (code) => onExit(code, null),
@@ -107,17 +117,14 @@ const WITHOUT_ID = { ai_task: true }
 const INIT_LINE = `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-1' })}\n`
 
 describe('task and run identity in the environment of an AI process', () => {
-  const saved = { TCO_TASK_ID: process.env.TCO_TASK_ID, TCO_RUN_ID: process.env.TCO_RUN_ID }
+  const savedEnv = process.env
 
   beforeEach(() => {
-    Object.assign(process.env, STALE)
+    process.env = { ...savedEnv, ...STALE.darwin }
   })
 
   afterEach(() => {
-    for (const key of ['TCO_TASK_ID', 'TCO_RUN_ID'] as const) {
-      if (saved[key] === undefined) delete process.env[key]
-      else process.env[key] = saved[key]
-    }
+    process.env = savedEnv
   })
 
   describe.each<AiRunMode>(['terminal', 'headless'])('%s mode', (mode) => {
@@ -177,14 +184,14 @@ describe('task and run identity in the environment of an AI process', () => {
       // localStorage keeps text, so nothing but plain JSON survives.
       saveLocalStorage: (key, value) => stored.set(key, JSON.parse(JSON.stringify(value))),
     }
-    const before = createHarness(WITH_ID, storage)
+    const before = createHarness(WITH_ID, { storage })
     const record = await before.manager.startRun(makeTaskFile(), { mode: 'headless' })
     before.children[0].stdout(INIT_LINE)
     before.children[0].exit(0)
     await flush()
     before.manager.prepareForRendererReload()
 
-    const after = createHarness(WITH_ID, storage)
+    const after = createHarness(WITH_ID, { storage })
     await after.manager.followUp(record.id, 'continue')
 
     expect(after.children.map((child) => child.identity)).toEqual([
@@ -201,6 +208,24 @@ describe('task and run identity in the environment of an AI process', () => {
 
     expect(children).toHaveLength(2)
     expect(children[1].identity).toEqual({ TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: record.id })
+  })
+
+  test('on Windows, inherited ids are removed however their names are written', async () => {
+    for (const key of IDS) delete process.env[key]
+    Object.assign(process.env, STALE.win32)
+    const { manager, children } = createHarness(WITHOUT_ID, { platform: 'win32' })
+
+    const terminal = await manager.startRun(makeTaskFile(), { mode: 'terminal' })
+    manager.startShellSession({ parentRunId: terminal.id })
+    children[0].exit(0)
+    await flush()
+    const conversation = await manager.startRun(makeTaskFile(), { mode: 'headless' })
+
+    expect(children.map((child) => child.identity)).toEqual([
+      { TCO_RUN_ID: terminal.id },
+      {},
+      { TCO_RUN_ID: conversation.id },
+    ])
   })
 
   const session = { host: 'claude' as const, cwd: '/work', name: 'Session' }
