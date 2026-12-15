@@ -999,7 +999,11 @@ describe('openProjectInstructionsEditor', () => {
       if (stale) return
       expect(v.fm(child.path)).toMatchObject({ parent_task: '[[Parent]]', project: '[[New]]', title: fields[1].value })
       expect(v.fm(project.path)!.title).toBe('New')
-      if (stage !== 'ordinary') expect(jest.mocked(startProjectSession).mock.calls[0][2].existingTasks).toEqual(['Parent', fields[1].value])
+      if (stage !== 'ordinary') {
+        const launch = jest.mocked(startProjectSession).mock.calls[0][2]
+        expect(launch.goalCurrent?.()).toBe(true)
+        expect(launch.existingTasks).toEqual(['Parent', fields[1].value])
+      }
     },
   )
 
