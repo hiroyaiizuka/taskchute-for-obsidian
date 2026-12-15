@@ -56,6 +56,7 @@ describe('startGoalSession', () => {
     host.register = dispose => dispose()
     const choice = { mode, host: 'antigravity', modelId: 'gemini-4-neon', effort: 'low' } as const
     const note = Object.assign(new TFile(), { path: 'Notes/Draft.md', basename: 'Draft' })
+    Object.assign(host.app.vault, { getAbstractFileByPath: () => note })
     const result = target === 'goal'
       ? await startGoalSession(host, note, mode, { choice, hostView: 'goal-screen' })
       : await startProjectSession(host, note, {
@@ -76,13 +77,15 @@ describe('startGoalSession', () => {
     }))
   })
 
-  test('a catalog change during view activation cancels an unsupported launch', async () => {
+  test.each(['catalog', 'target'])('a %s change during view activation cancels a stale launch', async change => {
     const startAgentSession = jest.fn(async () => ({ id: 'stale' }))
     let levels = ['low', 'high']
+    let current = goal
     const getModelCatalog = () => ({ find: () => ({ reasoningLevels: levels }) })
     const host = plugin({ startAgentSession, preparePickedRun: jest.fn(), getModelCatalog })
     Object.assign(host.app.workspace, { getLeavesOfType: () => {
-      levels = ['low']
+      if (change === 'catalog') levels = ['low']
+      else current = Object.assign(new TFile(), { path: goal.path, basename: goal.basename })
       return [{ view: {} }]
     } })
     Object.assign(host.app, { metadataCache: { getFileCache: () => ({ frontmatter: {} }) } })
@@ -90,11 +93,13 @@ describe('startGoalSession', () => {
     Object.assign(host.app.vault.adapter, { exists: async (path: string) => path.endsWith('inbox') })
     host.register = dispose => dispose()
     const choice = { mode: 'advance', host: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' } as const
+    Object.assign(host.app.vault, { getAbstractFileByPath: () => current })
     const result = await startGoalSession(host, goal, 'advance', { choice })
-    expect(levels).toEqual(['low'])
+    if (change === 'catalog') expect(levels).toEqual(['low'])
+    else expect(current).not.toBe(goal)
     expect(startAgentSession).not.toHaveBeenCalled()
     expect(result).toBeNull()
-    expect(NoticeMock).toHaveBeenCalledWith(expect.stringMatching(/effort/i))
+    if (change === 'catalog') expect(NoticeMock).toHaveBeenCalledWith(expect.stringMatching(/effort/i))
   })
 
   test('an older session API cannot drop the choice before launch', async () => {

@@ -200,7 +200,7 @@ function goalHost() {
   const mount = async (view: GoalsView | GoalTreeView) => {
     Object.assign(view, {
       app, containerEl: root, contentEl: root.createDiv(), registerEvent: jest.fn(),
-      registerDomEvent: (el: HTMLElement, name: string, listener: EventListener) => {
+      registerDomEvent: (el: HTMLElement | Document, name: string, listener: EventListener) => {
         if (el !== document) el.addEventListener(name, listener)
       },
     })
