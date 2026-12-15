@@ -35,6 +35,10 @@ export interface InboxItem {
   /** For a suggestion: the task it would make. */
   taskName?: string
   project?: string
+  /** The bot run that asked (its conversation is resumed on this Mac with the answer). */
+  runId?: string
+  /** What the bot said back to the answer. */
+  reply?: string
 }
 
 export interface NewInboxItem {
@@ -47,6 +51,7 @@ export interface NewInboxItem {
   taskName?: string
   project?: string
   status?: InboxItemStatus
+  runId?: string
 }
 
 const KINDS: readonly InboxItemKind[] = ['card', 'question', 'approval', 'suggestion']
@@ -72,6 +77,8 @@ export function readInboxItem(path: string, fm: Record<string, unknown> | undefi
     created: str(fm.created),
     taskName: str(fm.taskName),
     project: str(fm.project),
+    runId: str(fm.runId),
+    reply: str(fm.reply),
   }
 }
 
@@ -125,12 +132,22 @@ export class ItemsInbox {
       ...(input.choices?.length ? { choices: input.choices } : {}),
       ...(input.taskName ? { taskName: input.taskName } : {}),
       ...(input.project ? { project: input.project } : {}),
+      ...(input.runId ? { runId: input.runId } : {}),
       created: stamp.toISOString(),
     }
     const yaml = Object.entries(fm)
       .map(([k, v]) => `${k}: ${JSON.stringify(v)}`)
       .join('\n')
     return this.app.vault.create(`${folder}/${id}.md`, `---\n${yaml}\n---\n${input.body ?? ''}\n`)
+  }
+
+  /** Sets fields of an item (the bot's reply, a new status). */
+  async update(path: string, fields: Record<string, unknown>): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile)) return
+    await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+      Object.assign(fm, fields)
+    })
   }
 
   /** Records the person's answer: the bot picks it up on its next run. */
