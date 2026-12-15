@@ -527,7 +527,7 @@ describe('openProjectInstructionsEditor', () => {
     },
   )
 
-  test.each(['retry', 'choosing', 'saving', 'edited'])(
+  test.each(['retry', 'choosing', 'saving', 'edited', 'after move'])(
     'a task shown in the editor cannot be replaced while %s', async route => {
       const { v, modal, draft, pick, save } = await openForBrainstorm('Original')
       const input = modal.contentEl.querySelector<HTMLInputElement>('.project-edit-tasks__name')!
@@ -547,11 +547,18 @@ describe('openProjectInstructionsEditor', () => {
         Object.assign(v.fm(path)!, { title: 'Unrelated', project: '[[Other]]' })
       }
       if (route === 'saving') save.mockImplementationOnce(async () => { replace(); return null })
-      else replace()
+      else if (route === 'after move') {
+        const move = rename.getMockImplementation()!
+        rename.mockImplementationOnce(async (file, target) => {
+          await move(file, target)
+          v.files.set(target, makeFile(target))
+          v.fm(target)!.title = 'Unrelated'
+        })
+      } else replace()
       input.value = 'Correction'
       await pick()
-      expect(rename).not.toHaveBeenCalled()
-      expect(v.fm(path)?.title).toBe('Unrelated')
+      expect(rename).toHaveBeenCalledTimes(route === 'after move' ? 1 : 0)
+      expect(v.fm(route === 'after move' ? 'Tasks/Correction.md' : path)?.title).toBe('Unrelated')
       expect(startProjectSession).not.toHaveBeenCalled()
       expect(draft.isConnected).toBe(true)
       expect(input.value).toBe('Correction')
