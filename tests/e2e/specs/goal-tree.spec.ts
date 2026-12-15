@@ -554,7 +554,7 @@ test("the goal tree's heading has the project board's size and margins", async (
   expect(goal.page.paddingLeft).toBe((await look(".project-board-view")).paddingLeft)
 })
 
-for (const entry of ["goal", "project", "task", "human", "board", "editor"]) {
+for (const entry of ["goal", "project", "task", "human", "board", "editor", "screen"]) {
   test(`AI picker sends the ${entry} request to the selected agent once`, async ({ obsidian }, testInfo) => {
     const { page, vaultDir } = obsidian
     const log = testInfo.outputPath("starts.jsonl")
@@ -583,7 +583,13 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor"]) {
     })
     await openTaskChute(page)
     const panel = page.locator(".ai-launch-picker")
-    if (entry === "board" || entry === "editor") {
+    if (entry === "screen") {
+      await page.locator(".taskchute-view-root .drawer-toggle").click()
+      await page.locator('.taskchute-view-root .navigation-nav-item[data-section="goals"]').click()
+      await page.locator(".goals-view__brainstorm").click()
+      await expect(panel).toBeVisible()
+      await expect(panel.locator("[data-mode]")).toHaveCount(0)
+    } else if (entry === "board" || entry === "editor") {
       await page.locator(".taskchute-view-root .drawer-toggle").click()
       await page.locator('.taskchute-view-root .navigation-nav-item[data-section="projects"]').click()
       const card = page.locator(".project-board-card", { hasText: "Site" })
@@ -629,7 +635,8 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor"]) {
       expect(note).not.toContain("antigravity")
       if (entry === "task") expect(note).toContain("--model=opus")
     } else {
-      expect(argv.join(" ")).toContain(entry === "goal" ? "Publish" : "Site")
+      const target = entry === "goal" || entry === "screen" ? 'goal "Publish"' : 'project "Site"'
+      expect(argv.join(" ")).toContain(`Brainstorm the TaskChute ${target}`)
       if (entry === "editor") expect(argv.join(" ")).toContain("AGENTS.md")
     }
   })

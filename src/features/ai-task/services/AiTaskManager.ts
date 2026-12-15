@@ -59,6 +59,7 @@ import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDel
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { composeAiTaskInitialPromptWithContext } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
+import { pickedTaskConfig, type AiLaunchChoice } from '../config/aiLaunchChoice'
 import { resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
 import { folderKey, resolveTaskFolder, type RunFolder } from './AiFolderConsent'
 import {
@@ -855,6 +856,22 @@ export class AiTaskManager {
     )
   }
 
+  /** A separate entry point so an older runtime cannot silently ignore the choice. */
+  async preparePickedRun(
+    file: TFile,
+    choice: AiLaunchChoice,
+    options?: Pick<AiRunStartOptions, 'mode' | 'allowSkipPermissions'>,
+  ): Promise<PreparedAiRun> {
+    this.throwIfDisposed()
+    this.assertCanStart(file.path)
+    const end = choice.mode === 'brainstorm' ? this.requestBrainstormStart(file.path) : undefined
+    try {
+      return await this.prepareRunCore(file, options?.mode, options?.allowSkipPermissions === true, choice)
+    } finally {
+      end?.()
+    }
+  }
+
   /**
    * Runs of this task prepared until the returned function is called open
    * with the brainstorm request (buildBrainstormBlock). The caller calls it
@@ -963,11 +980,13 @@ export class AiTaskManager {
     file: TFile,
     requestedMode?: AiRunMode,
     allowSkipPermissions = false,
+    choice?: AiLaunchChoice,
   ): Promise<PreparedAiRun> {
     const taskPath = file.path
     const cache = this.deps.app.metadataCache.getFileCache(file) ?? undefined
-    const config = readAiTaskConfig(cache?.frontmatter)
-    if (!config) throw new AiTaskNotConfiguredError(taskPath)
+    const note = readAiTaskConfig(cache?.frontmatter)
+    if (!note) throw new AiTaskNotConfiguredError(taskPath)
+    const config = choice ? pickedTaskConfig(note, choice) : note
     // The note only asks; see resolveAiTaskRunArgs (LEV-386).
     const runArgs = resolveAiTaskRunArgs(config.host, config.args, {
       allowSkipPermissions,

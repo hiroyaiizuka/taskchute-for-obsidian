@@ -13,6 +13,7 @@ import { readGoalTreeInputs } from '../GoalTreeData'
 import { planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
 import { readGoalSections, writeGoalSection, type GoalSectionKey } from '../GoalNoteSections'
 import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerGoalCommands'
+import { pickAiLaunch } from './AiLaunchPicker'
 import { startGoalSession } from '../goalSession'
 import { renderGoalDetail } from './GoalDetailPanel'
 import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
@@ -513,7 +514,11 @@ export class GoalsView extends ItemView {
         },
         setDue: (due) => this.save(() => repository.setDue(file, due)),
         setSection: (key, value) => this.save(() => this.writeSection(file, key, value)),
-        brainstorm: () => void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS }),
+        brainstorm: (button) => {
+          void pickAiLaunch(button, this.plugin, 'goal', true).then(choice => {
+            if (choice) void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS, choice })
+          })
+        },
         openNote: () => void this.app.workspace.getLeaf('tab').openFile(file),
         remove: () => void this.deleteGoal(file.path),
         openInTree: () => void openGoalTree(this.plugin, file.path),

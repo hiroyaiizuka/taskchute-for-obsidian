@@ -51,6 +51,21 @@ function createHost(
 }
 
 describe('TaskActionAiTaskStarter', () => {
+  test.each([true, false])('keeps a pick local to the current start (already loaded = %s)', async loaded => {
+    const idle = aiInstance('idle')
+    const host = createHost(loaded ? [idle] : [], [], {
+      findTaskFileByTaskId: () => idle.task.file ?? null,
+      loadCandidate: async () => idle,
+    })
+    const starter = new TaskActionAiTaskStarter(host)
+    const choice = { host: 'antigravity', modelId: 'gemini-4-neon', effort: 'high', mode: 'advance' } as const
+    await starter.start(TASK_ID, choice)
+    expect(host.startAiTask).toHaveBeenCalledTimes(1)
+    expect(host.startAiTask).toHaveBeenCalledWith(idle, choice)
+    await starter.start(TASK_ID)
+    expect(host.startAiTask).toHaveBeenLastCalledWith(idle)
+  })
+
   test('does nothing while the AI task is already running', async () => {
     const running = aiInstance('running')
     const host = createHost([aiInstance('done'), running])

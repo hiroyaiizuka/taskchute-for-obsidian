@@ -9,6 +9,8 @@ import { revealView } from '@/utils/showLeaf'
 import { joinVaultPath } from '@/utils/vaultPath'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 import { getGoalFolderPath, goalName } from './GoalConfig'
+import { pickedLaunch, type AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
+import { canUsePickedLaunch, notifyPickUnavailable } from './pickedLaunchSupport'
 import { defaultAiLaunch } from './defaultAiLaunch'
 import { projectName } from '@/features/project/projectName'
 import { readGoalPathEntries } from './GoalPath'
@@ -181,7 +183,7 @@ export async function startGoalSession(
   plugin: GoalSessionPlugin,
   goal: TFile,
   mode: GoalSessionMode = 'brainstorm',
-  options: { hostView?: string } = {},
+  options: { hostView?: string; choice?: AiLaunchChoice } = {},
 ): Promise<string | null> {
   const manager = readySessionStarter(plugin)
   if (!manager) return null
@@ -203,7 +205,7 @@ export async function startGoalSession(
           name: t('goals.brainstorm.sessionName', 'Brainstorm goal - {name}', { name: goalName(goal.basename) }),
           prompt: brainstormPrompt(input),
         }
-  })
+  }, options.choice)
 }
 
 /** Checks Pro and AI, then returns the manager that starts sessions (or null, with the person told why). */
@@ -400,6 +402,7 @@ export async function startProjectSession(
   project: TFile,
   options: {
     mode: GoalSessionMode
+    choice?: AiLaunchChoice
     goal: TFile | null
     existingTasks: readonly string[]
     /** The project was made just now ("Create with AI"). */
@@ -437,7 +440,7 @@ export async function startProjectSession(
           name: t('goals.projectBrainstorm.sessionName', 'Brainstorm project - {name}', { name: shown }),
           prompt: projectBrainstormPrompt(input),
         }
-  })
+  }, options.choice)
 }
 
 /** Starts the session a goal made with AI begins with, in the goal tree's terminal. */
@@ -475,7 +478,9 @@ async function startProposalSession(
   kind: AiProposalTargetKind,
   hostView: string,
   build: (proposalPath: string) => Promise<{ name: string; prompt: string }>,
+  choice?: AiLaunchChoice,
 ): Promise<string | null> {
+  if (choice && !canUsePickedLaunch(manager)) return null
   const app = plugin.app
   const proposalPath = newProposalPath()
   try {
@@ -486,7 +491,7 @@ async function startProposalSession(
     return null
   }
   const { name, prompt } = await build(proposalPath)
-  const runId = await runInView(plugin, manager, hostView, name, prompt)
+  const runId = await runInView(plugin, manager, hostView, name, prompt, choice)
   if (!runId) return null
 
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
@@ -544,14 +549,19 @@ async function runInView(
   viewType: string,
   name: string,
   prompt: string,
+  choice?: AiLaunchChoice,
 ): Promise<string | null> {
   const app = plugin.app
   const base = vaultBasePath(app)
   // The view first, so the session opens where the person is looking.
   const leaf = await revealView(app.workspace, viewType)
 
-  const launch = defaultAiLaunch(plugin.settings)
+  if (choice && plugin.aiTaskManager !== manager) {
+    notifyPickUnavailable()
+    return null
+  }
   try {
+    const launch = choice ? pickedLaunch(choice) : defaultAiLaunch(plugin.settings)
     const record = await manager.startAgentSession({
       host: launch.host,
       extraArgs: launch.args,

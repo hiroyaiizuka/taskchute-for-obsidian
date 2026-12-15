@@ -30,8 +30,11 @@ import {
   offerProForGoalSession,
   startGoalSession,
   startProjectSession,
-  type GoalSessionMode,
 } from '../goalSession'
+import { pickAiLaunch } from './AiLaunchPicker'
+import { canUsePickedLaunch, notifyPickUnavailable } from '../pickedLaunchSupport'
+import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
+import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
 import { prepareTaskForAiStart, type TaskAiStartTarget } from '../taskAiStart'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
 import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
@@ -273,55 +276,44 @@ export class GoalTreeView extends ItemView {
   }
 
   /** "Advance" or "Brainstorm" one goal (startGoalSession checks Pro and AI). */
-  private runGoalSession(path: string, mode: GoalSessionMode): void {
+  private runGoalSession(path: string, choice: AiLaunchChoice): void {
     const file = this.app.vault.getAbstractFileByPath(path)
     if (!(file instanceof TFile)) return
-    void startGoalSession(this.plugin, file, mode)
+    void startGoalSession(this.plugin, file, choice.mode, { choice })
   }
 
-  /** A goal's, a project's or a task's "AI ▾": "Advance with AI" above "Brainstorm with AI". */
-  private showAiMenu(button: HTMLElement, run: (mode: GoalSessionMode) => void): void {
-    this.showAiItems(button, [
-      { label: t('goals.advance.menu', 'Advance with AI'), icon: 'play', run: () => run('advance') },
-      {
-        label: t('goals.brainstorm.menu', 'Brainstorm with AI'),
-        icon: 'messages-square',
-        run: () => run('brainstorm'),
-      },
-    ])
-  }
-
-  /**
-   * An "AI ▾" menu. Like the goal's: shown but not selectable where AI can't
-   * run, with why; read now, so a setting changed while the tree is open counts.
-   */
-  private showAiItems(
-    button: HTMLElement,
-    items: { label: string; icon: string; run: () => void }[],
+  private showAiMenu(
+    button: HTMLElement, target: 'goal' | 'project' | 'task', run: (choice: AiLaunchChoice) => void,
   ): void {
     const reason = goalSessionUnavailableReason(this.plugin)
+    if (!reason && !shouldOfferProUpgrade(this.plugin)) {
+      void pickAiLaunch(button, this.plugin, target).then(choice => {
+        if (choice) run(choice)
+      })
+      return
+    }
+    // Keep the existing disabled explanations and upgrade prompt.
     const menu = new Menu()
-    for (const item of items) {
-      menu.addItem((menuItem) =>
-        menuItem
-          .setTitle(reason ? `${item.label} — ${reason}` : item.label)
-          .setIcon(item.icon)
-          .setDisabled(reason !== null)
-          .onClick(item.run),
-      )
+    for (const [label, icon] of [
+      [t('goals.advance.menu', 'Advance with AI'), 'play'],
+      [t('goals.brainstorm.menu', 'Brainstorm with AI'), 'messages-square'],
+    ]) {
+      menu.addItem(item => item.setTitle(reason ? `${label} — ${reason}` : label)
+        .setIcon(icon).setDisabled(reason !== null).onClick(() => { offerProForGoalSession(this.plugin) }))
     }
     const rect = button.getBoundingClientRect()
     menu.showAtPosition({ x: rect.right, y: rect.bottom + 4, left: true }, button.doc)
   }
 
   /** "Advance" or "Brainstorm" on a project: what the AI proposes shows up under it once kept. */
-  private runProjectSession(project: TreeProjectNode, goalPath: string, mode: GoalSessionMode): void {
+  private runProjectSession(project: TreeProjectNode, goalPath: string, choice: AiLaunchChoice): void {
     const file = this.app.vault.getAbstractFileByPath(project.path)
     if (!(file instanceof TFile)) return
     const goal = this.app.vault.getAbstractFileByPath(goalPath)
     this.expanded.add(projectTreeId(project.path))
     void startProjectSession(this.plugin, file, {
-      mode,
+      mode: choice.mode,
+      choice,
       goal: goal instanceof TFile ? goal : null,
       // Every task of the project, subtasks shown under another task included.
       existingTasks: this.lastTasks.filter((task) => task.projectPath === project.path).map((task) => task.name),
@@ -334,7 +326,7 @@ export class GoalTreeView extends ItemView {
    * "Advance" or "Brainstorm" on a task: starts it as an AI task today, in
    * the TaskChute view. A human task becomes an AI task first, without asking.
    */
-  private async startTaskSession(task: TreeTaskInput, mode: GoalSessionMode): Promise<void> {
+  private async startTaskSession(task: TreeTaskInput, choice: AiLaunchChoice): Promise<void> {
     if (offerProForGoalSession(this.plugin)) return
     const file = this.app.vault.getAbstractFileByPath(task.path)
     if (!(file instanceof TFile)) return
@@ -344,6 +336,16 @@ export class GoalTreeView extends ItemView {
     }
     const failed = () =>
       new Notice(t('goals.tree.taskStartFailed', 'Could not start the task. Open TaskChute and start it there.'))
+    const leaf = await revealView(this.app.workspace, VIEW_TYPE_TASKCHUTE)
+    const view = leaf.view as unknown as {
+      startPickedAiTaskById?: (taskId: string, choice: AiLaunchChoice) => Promise<void>
+      reloadTasksAndRestore?: (options?: { runBoundaryCheck?: boolean }) => Promise<void>
+    }
+    if (typeof view.startPickedAiTaskById !== 'function') {
+      notifyPickUnavailable()
+      return
+    }
+    if (!canUsePickedLaunch(this.plugin.aiTaskManager)) return
     let target: TaskAiStartTarget | null
     try {
       target = await prepareTaskForAiStart(this.plugin, file, task.name)
@@ -356,23 +358,14 @@ export class GoalTreeView extends ItemView {
       failed()
       return
     }
-    const leaf = await revealView(this.app.workspace, VIEW_TYPE_TASKCHUTE)
-    const view = leaf.view as unknown as {
-      startAiTaskById?: (taskId: string) => Promise<void>
-      reloadTasksAndRestore?: (options?: { runBoundaryCheck?: boolean }) => Promise<void>
-    }
-    if (typeof view.startAiTaskById !== 'function') {
-      failed()
-      return
-    }
     // The list still holds the note as it was; a stale row would be started as a second copy.
     if (target.changed) await view.reloadTasksAndRestore?.({ runBoundaryCheck: true })
-    const endBrainstorm =
-      mode === 'brainstorm' ? this.plugin.aiTaskManager?.requestBrainstormStart(task.path) : undefined
     try {
-      await view.startAiTaskById(target.taskId)
-    } finally {
-      endBrainstorm?.()
+      await view.startPickedAiTaskById(target.taskId, choice)
+    } catch (error) {
+      console.error('[GoalTree] Could not start the selected AI', error)
+      failed()
+      return
     }
     // The start reports its own failures; the project moves on only if the task runs.
     const started = (this.plugin.aiTaskManager?.getRuns() ?? []).some(
@@ -609,7 +602,7 @@ export class GoalTreeView extends ItemView {
     // name opens the note.
     this.renderRowActions(row, {
       name: goal.name,
-      onAi: (button) => this.showAiMenu(button, (mode) => this.runGoalSession(goal.path, mode)),
+      onAi: (button) => this.showAiMenu(button, 'goal', (choice) => this.runGoalSession(goal.path, choice)),
       middle: (actions) =>
         this.renderIconButton(actions, {
           cls: 'goal-tree__add-child',
@@ -670,7 +663,7 @@ export class GoalTreeView extends ItemView {
     })
     this.renderRowActions(row, {
       name: project.name,
-      onAi: (button) => this.showAiMenu(button, (mode) => this.runProjectSession(project, goalPath, mode)),
+      onAi: (button) => this.showAiMenu(button, 'project', (choice) => this.runProjectSession(project, goalPath, choice)),
       middle: (actions) =>
         this.renderIconButton(actions, {
           cls: 'goal-tree__add-task',
@@ -774,7 +767,7 @@ export class GoalTreeView extends ItemView {
     }
     this.renderRowActions(row, {
       name: task.name,
-      onAi: (button) => this.showAiMenu(button, (mode) => void this.startTaskSession(task, mode)),
+      onAi: (button) => this.showAiMenu(button, 'task', (choice) => void this.startTaskSession(task, choice)),
       // "☀" where goals and projects have "+": one press puts the task on today's list.
       middle: (actions) => {
         if (task.isRoutine) {
@@ -930,7 +923,7 @@ export class GoalTreeView extends ItemView {
       attr: {
         type: 'button',
         'aria-label': t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: options.name }),
-        'aria-haspopup': 'menu',
+        'aria-haspopup': goalSessionUnavailableReason(this.plugin) || shouldOfferProUpgrade(this.plugin) ? 'menu' : 'dialog',
       },
     })
     setIcon(ai.createSpan({ cls: 'goal-tree__ai-icon' }), 'bot')

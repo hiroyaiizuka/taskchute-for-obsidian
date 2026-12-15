@@ -259,6 +259,7 @@ test("without Pro, AI ▾ is still there and its items open the Pro dialog", asy
   await turnGoalsOn(page)
   await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n" })
   await openGoalTree(page)
+  await page.locator(".goal-tree__row").hover()
   await page.locator(".goal-tree__ai").click()
   await page.locator(".menu .menu-item", { hasText: "Brainstorm with AI" }).click()
   const dialog = page.locator(".modal.taskchute-pro-upgrade-modal")

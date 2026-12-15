@@ -1,4 +1,4 @@
-import { Notice } from 'obsidian'
+import { Notice, Platform } from 'obsidian'
 import { pickAiLaunch } from '@/features/goal/ui/AiLaunchPicker'
 import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
 
@@ -80,6 +80,37 @@ test('single host, advertised efforts only, outside dismissal and superseded sel
   expect(document.querySelector('.ai-launch-picker')).toBeNull()
   await expect(first).resolves.toBeNull()
   await expect(current).resolves.toBeNull()
+})
+
+test('keyboard traversal skips collapsed options and disabled rows', async () => {
+  const result = open(true)
+  await tick()
+  const tab = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
+  tab()
+  expect(document.activeElement).toBe(button('[data-ai-start="antigravity"]'))
+  tab()
+  expect(document.activeElement).toBe(button('[data-ai-effort]'))
+  tab()
+  expect(document.activeElement).toBe(button('[data-ai-start="claude"]'))
+  tab()
+  expect(document.activeElement).toBe(button('[data-ai-start="antigravity"]'))
+  button('[data-ai-start="cursor"]').click()
+  expect(document.querySelector('.ai-launch-picker')).not.toBeNull()
+  button('[data-ai-start="claude"]').click()
+  await expect(result).resolves.toEqual({ host: 'claude', modelId: 'haiku', effort: 'automatic', mode: 'brainstorm' })
+})
+
+test('mobile keeps the existing desktop notice without starting detection', async () => {
+  const desktop = Platform.isDesktop
+  try {
+    Platform.isDesktop = false
+    mockDetect.mockClear()
+    await expect(open()).resolves.toBeNull()
+    expect(Notice).toHaveBeenCalledWith(expect.stringContaining('desktop'))
+    expect(mockDetect).not.toHaveBeenCalled()
+  } finally {
+    Platform.isDesktop = desktop
+  }
 })
 
 test.each(['goal', 'project', 'task'] as const)('an older manager cannot silently accept a %s pick', async kind => {

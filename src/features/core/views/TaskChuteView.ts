@@ -79,6 +79,8 @@ import {
   AiWorkingFolderNotAllowedError,
 } from "@/features/ai-task/services/AiTaskManager"
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
+import type { AiLaunchChoice } from "@/features/ai-task/config/aiLaunchChoice"
+import { notifyPickUnavailable } from "@/features/goal/pickedLaunchSupport"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
 import {
   isSkipPermissionsAllowedOnThisDevice,
@@ -713,7 +715,7 @@ export class TaskChuteView
           (inst) => inst !== candidate,
         )
       },
-      startAiTask: (target) => this.startLinkedAiTask(target),
+      startAiTask: (target, choice) => this.startLinkedAiTask(target, choice),
     })
     this.taskActionRunner = createTaskActionRunner({
       app: this.app,
@@ -1080,6 +1082,7 @@ export class TaskChuteView
     inst: TaskInstance,
     manager: AiTaskManager,
     trigger: AiRunTrigger,
+    choice?: AiLaunchChoice,
   ): Promise<
     | { kind: 'not-needed' }
     | { kind: 'ready'; prepared: PreparedAiRun }
@@ -1092,16 +1095,26 @@ export class TaskChuteView
     // Older injected test doubles intentionally implement only startRun.
     // Production managers always expose prepareRun; keep the legacy fallback
     // so unrelated host tests do not gain a new mock requirement.
-    if (typeof manager.prepareRun !== 'function') return { kind: 'not-needed' }
+    if (choice && typeof manager.preparePickedRun !== 'function') {
+      notifyPickUnavailable()
+      return { kind: 'failed' }
+    }
+    if (!choice && typeof manager.prepareRun !== 'function') return { kind: 'not-needed' }
     const file = inst.task.file
     try {
       const mode: AiRunMode =
         this.plugin.settings.aiTaskRunMode === 'headless' ? 'headless' : 'terminal'
       // LEV-386: the note only asks for skip-permissions; this device decides.
-      let prepared = await manager.prepareRun(file, {
-        mode,
-        allowSkipPermissions: isSkipPermissionsAllowedOnThisDevice(this.app),
-      })
+      const prepare = async (allowSkipPermissions: boolean) => {
+        const options = { mode, allowSkipPermissions }
+        if (!choice) return manager.prepareRun(file, options)
+        const run = await manager.preparePickedRun(file, choice, options)
+        if (run?.host === choice.host) return run
+        notifyPickUnavailable()
+        return null
+      }
+      let prepared = await prepare(isSkipPermissionsAllowedOnThisDevice(this.app))
+      if (!prepared) return { kind: 'failed' }
       // LEV-390: first where it runs. A working folder (or its trust) this
       // device has not approved is asked about on ▶, and held otherwise.
       const folder = folderConsentNeeded(this.app, {
@@ -1126,7 +1139,10 @@ export class TaskChuteView
       if (prepared.skipPermissionsDowngraded === true && trigger === 'manual') {
         const allowSkipPermissions = await resolveSkipPermissionsForRun({
           storage: this.app,
-          frontmatter: inst.task.frontmatter,
+          // A different agent always starts in auto mode and cannot inherit
+          // a saved request to skip permissions from the note's agent.
+          frontmatter: choice && readAiTaskConfig(inst.task.frontmatter)?.host !== choice.host
+            ? undefined : inst.task.frontmatter,
           trigger,
           confirm: () =>
             showConfirmModal(this.app, this.skipPermissionsConfirmOptions(inst)),
@@ -1134,7 +1150,8 @@ export class TaskChuteView
         if (allowSkipPermissions) {
           // The note may have changed meanwhile: the manager checks the
           // folder of this one again before it spawns.
-          prepared = await manager.prepareRun(file, { mode, allowSkipPermissions })
+          prepared = await prepare(allowSkipPermissions)
+          if (!prepared) return { kind: 'failed' }
         }
       }
       this.notifyAiRunArgs(prepared, trigger)
@@ -1506,6 +1523,7 @@ export class TaskChuteView
 
   private async startLinkedAiTask(
     target: TaskInstance,
+    choice?: AiLaunchChoice,
   ): Promise<TaskInstance | null> {
     // The link must never mutate timer state when the AI subsystem is not
     // available. maybeStartAiRunForInstance is intentionally a no-op in that
@@ -1518,8 +1536,10 @@ export class TaskChuteView
       target,
       managerAtDispatch,
       'automatic',
+      choice,
     )
-    if (preflight.kind === 'failed') return null
+    // A picked run must never fall through to the note-based startRun path.
+    if (preflight.kind === 'failed' || (choice && preflight.kind !== 'ready')) return null
 
     let reservation: AiTaskStartReservation | undefined
     if (preflight.kind === 'ready') {
@@ -3691,6 +3711,15 @@ export class TaskChuteView
    */
   async startAiTaskById(taskId: string): Promise<void> {
     await this.taskActionRunner.run([{ type: 'run_ai_task', taskId }])
+  }
+
+  async startPickedAiTaskById(taskId: string, choice: AiLaunchChoice): Promise<void> {
+    if (!this.isAiTaskFeatureEnabled()) return
+    if (typeof this.plugin.aiTaskManager?.preparePickedRun !== 'function') {
+      notifyPickUnavailable()
+      return
+    }
+    await this.aiTaskStarter.start(taskId, choice)
   }
 
   /**

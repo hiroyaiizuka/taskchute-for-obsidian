@@ -1,0 +1,15 @@
+import { Notice } from 'obsidian'
+import { t } from '@/i18n'
+import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
+
+export function notifyPickUnavailable(): void {
+  new Notice(t('goals.aiPicker.reload', 'Reload Obsidian to start with the selected AI.'))
+}
+
+/** A retained runtime may predate one or more agents, even with startAgentSession. */
+export function canUsePickedLaunch(manager: unknown): manager is Pick<AiTaskManager, 'preparePickedRun' | 'getModelCatalog' | 'startAgentSession'> {
+  const candidate = manager as Partial<AiTaskManager> | null
+  if (typeof candidate?.preparePickedRun === 'function' && typeof candidate.startAgentSession === 'function') return true
+  notifyPickUnavailable()
+  return false
+}

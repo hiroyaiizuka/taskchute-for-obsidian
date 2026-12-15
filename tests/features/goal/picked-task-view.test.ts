@@ -13,7 +13,7 @@ function setup(preparePickedRun?: jest.Mock) {
   const file = Object.assign(new TFile(), { path: 'Tasks/Draft.md' })
   const inst = { state: 'idle', instanceId: 'draft', task: {
     file, path: file.path, frontmatter: { ai_task: true, ai_task_host: 'claude', ai_task_args: ['--dangerously-skip-permissions'] },
-  } } as TaskInstance
+  } } as unknown as TaskInstance
   const manager = {
     getActiveRunForTask: jest.fn(), startRun: jest.fn(), prepareRun: jest.fn(),
     startPreparedRun: jest.fn(async () => ({ id: 'new' })), preparePickedRun,

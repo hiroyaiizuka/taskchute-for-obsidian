@@ -61,6 +61,7 @@ import {
 } from "@/features/ai-task/services/WorkingDirectoryHistory"
 import { ElectronDirectoryPicker } from "@/features/ai-task/services/ElectronDirectoryPicker"
 import { WorkingDirectorySelectController } from "@/features/ai-task/ui/WorkingDirectorySelectController"
+import { agentDefaults } from "@/features/ai-task/config/aiLaunchChoice"
 import { AiModelCatalog } from "@/features/ai-task/models/AiModelCatalog"
 import { AiModelSelectController } from "@/features/ai-task/ui/AiModelSelectController"
 import { AiTrustFolderControl } from "@/features/ai-task/ui/AiTrustFolderControl"
@@ -1647,8 +1648,15 @@ export default class TaskCreationController {
         trustControl.setChecked(false)
         modelSelect.setHost(nextHost)
       }
+      const defaults = isExistingAiTask ? null : agentDefaults(this.host.plugin.settings, nextHost, modelCatalog)
+      if (defaults) modelSelect.setValue(defaults.modelId || null)
       rebuildReasoningModeOptions(false)
       rebuildReasoningBudgetOptions()
+      if (defaults && defaults.effort !== "automatic") {
+        reasoningModeSelect.value = "specified"
+        reasoningBudgetSelect.value = defaults.effort
+        updateReasoningBudgetVisibility()
+      }
       refreshPreview()
     }
 

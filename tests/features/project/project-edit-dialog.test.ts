@@ -494,13 +494,14 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
     ;(startProjectSession as jest.Mock).mockClear()
   })
 
+  const choice = { host: 'antigravity', modelId: '', effort: 'automatic', mode: 'brainstorm' } as const
   /** Opens the dialog without drawing it, and hands back what it would call. */
   async function open(notes: Record<string, Record<string, unknown>>) {
     const v = vault(notes)
     jest.spyOn(ProjectInstructionsStore.prototype, 'read').mockResolvedValue('')
     jest.spyOn(ProjectInstructionsStore.prototype, 'save').mockResolvedValue(null)
     jest.spyOn(ProjectInstructionsStore.prototype, 'findNote').mockReturnValue(null)
-    let options: { onSubmit: (value: ProjectEditValue) => Promise<void>; onSubmitWithAi?: (value: ProjectEditValue) => Promise<void> } | null = null
+    let options: { onSubmit: (value: ProjectEditValue) => Promise<void>; onSubmitWithAi?: (value: ProjectEditValue, pick: typeof choice) => Promise<void> } | null = null
     jest.spyOn(ProjectEditModal.prototype, 'openWithFocus').mockImplementation(function (this: unknown) {
       options = (this as { options: NonNullable<typeof options> }).options
     })
@@ -510,6 +511,7 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
       pathManager: { getTaskFolderPath: () => 'Tasks', getProjectFolderPath: () => 'Projects' },
       licenseManager: { isActive: () => true },
     }
+    Object.assign(plugin, { aiTaskManager: { preparePickedRun: jest.fn(), startAgentSession: jest.fn() } })
     await openProjectInstructionsEditor(plugin as never, v.files.get('Projects/講座.md')!, { projectName: '講座' })
     return { v, options: options! }
   }
@@ -528,7 +530,7 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
 
   test('the brainstorm gets a renamed task under the name it was saved as', async () => {
     const { options } = await open({ 'Projects/講座.md': {}, 'Tasks/Draft.md': { project: '[[講座]]' } })
-    await options.onSubmitWithAi!(value({ renamedTasks: [{ path: 'Tasks/Draft.md', name: 'Plan: phase 1' }] }))
+    await options.onSubmitWithAi!(value({ renamedTasks: [{ path: 'Tasks/Draft.md', name: 'Plan: phase 1' }] }), choice)
     await flush()
     expect(startProjectSession).toHaveBeenCalledWith(
       expect.anything(),
@@ -548,7 +550,7 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
       if (file.path === 'Tasks/告知.md') throw new Error('locked')
       return real(file, edit)
     })
-    await options.onSubmitWithAi!(value({ removedTaskPaths: ['Tasks/台本.md', 'Tasks/告知.md'] }))
+    await options.onSubmitWithAi!(value({ removedTaskPaths: ['Tasks/台本.md', 'Tasks/告知.md'] }), choice)
     await flush()
     expect(startProjectSession).not.toHaveBeenCalled()
   })

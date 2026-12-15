@@ -1,3 +1,4 @@
+import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import type { TFile } from 'obsidian'
 import type { TaskInstance } from '@/types'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
@@ -26,7 +27,7 @@ export interface TaskActionAiTaskStarterHost {
    * is a visible, not-started row, otherwise as a duplicate on the day.
    * Resolves with the row that runs, or null when it did not start.
    */
-  startAiTask: (target: TaskInstance) => Promise<TaskInstance | null>
+  startAiTask: (target: TaskInstance, choice?: AiLaunchChoice) => Promise<TaskInstance | null>
 }
 
 /** What start() did. 'not-started': refused or failed, and the start said why. */
@@ -55,7 +56,9 @@ export class TaskActionTargetNotFoundError extends Error {
 export class TaskActionAiTaskStarter {
   constructor(private readonly host: TaskActionAiTaskStarterHost) {}
 
-  async start(taskId: string): Promise<AiTaskStartOutcome> {
+  async start(taskId: string, choice?: AiLaunchChoice): Promise<AiTaskStartOutcome> {
+    const launch = (target: TaskInstance) =>
+      choice ? this.host.startAiTask(target, choice) : this.host.startAiTask(target)
     const visible = this.host.getVisibleInstances()
     const candidates = this.host.getCandidateInstances()
     const known = [...visible, ...candidates].filter((inst) =>
@@ -71,7 +74,7 @@ export class TaskActionAiTaskStarter {
       onList.find((inst) => inst.state === 'idle') ??
       onList.find((inst) => inst.state === 'done') ??
       known.find((inst) => candidates.includes(inst))
-    if (loaded) return outcomeOf(await this.host.startAiTask(loaded))
+    if (loaded) return outcomeOf(await launch(loaded))
 
     const file = this.host.findTaskFileByTaskId(taskId)
     if (!file) throw new TaskActionTargetNotFoundError(taskId)
@@ -88,7 +91,7 @@ export class TaskActionAiTaskStarter {
       if (!isRoutine && !(await this.host.hasExecutionHistory(candidate.task.path))) {
         await this.host.moveCandidateToDay(candidate)
       }
-      return outcomeOf(await this.host.startAiTask(candidate))
+      return outcomeOf(await launch(candidate))
     } finally {
       this.host.dropCandidate(candidate)
     }

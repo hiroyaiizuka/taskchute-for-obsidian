@@ -9,7 +9,7 @@ export interface GoalDetailHandlers {
   setParent: (parentPath: string) => Promise<void>
   setDue: (due: string | null) => Promise<void>
   setSection: (key: GoalSectionKey, value: string) => Promise<void>
-  brainstorm: () => void
+  brainstorm: (button: HTMLElement) => void
   openNote: () => void
   /** Deletes the goal, after asking (confirmAndDeleteGoal). */
   remove: () => void
@@ -99,10 +99,10 @@ export function renderGoalDetail(parent: HTMLElement, input: GoalDetailInput, ha
   textField(root, 'notes', t('goals.template.notes', 'Notes'), sections.notes, handlers)
 
   const actions = root.createDiv({ cls: 'goals-view__detail-actions' })
-  const brainstorm = actions.createEl('button', { cls: 'goals-view__brainstorm', attr: { type: 'button' } })
+  const brainstorm = actions.createEl('button', { cls: 'goals-view__brainstorm', attr: { type: 'button', 'aria-haspopup': 'dialog' } })
   setIcon(brainstorm.createSpan({ cls: 'goals-view__button-icon' }), 'bot')
   brainstorm.createSpan({ text: t('goals.screen.brainstorm', 'Brainstorm with AI') })
-  brainstorm.addEventListener('click', () => handlers.brainstorm())
+  brainstorm.addEventListener('click', () => handlers.brainstorm(brainstorm))
   const toTree = actions.createEl('button', { cls: 'goals-view__to-tree', attr: { type: 'button' } })
   setIcon(toTree.createSpan({ cls: 'goals-view__button-icon' }), 'list-tree')
   toTree.createSpan({ text: t('goals.screen.toTree', 'Show the tree') })

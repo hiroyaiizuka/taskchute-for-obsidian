@@ -16,6 +16,9 @@ import type { TreeTaskNode } from '@/features/goal/GoalTreeModel'
 import { PARENT_TASK_KEY, getGoalFolderPath } from '@/features/goal/GoalConfig'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { offersCreateWithAi, projectSessionUnavailableReason } from '@/features/goal/createWithAi'
+import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
+import { pickAiLaunch } from '@/features/goal/ui/AiLaunchPicker'
+import { canUsePickedLaunch } from '@/features/goal/pickedLaunchSupport'
 import { startProjectSession } from '@/features/goal/goalSession'
 import { markProjectInProgress } from '../markProjectInProgress'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
@@ -105,12 +108,16 @@ export async function openProjectInstructionsEditor(
     ...(offersCreateWithAi(plugin)
       ? {
           withAiUnavailableReason: projectSessionUnavailableReason(plugin),
-          onSubmitWithAi: async (value: ProjectEditValue) => {
+          chooseAi: (button: HTMLElement) => pickAiLaunch(button, plugin, 'project', true),
+          onSubmitWithAi: async (value: ProjectEditValue, choice?: AiLaunchChoice) => {
+            if (!choice || !canUsePickedLaunch(plugin.aiTaskManager)) throw new Error('AI selection unavailable')
             const saved = await save(value)
+            if (saved.tasksFailed) return
             // What was just saved, not the metadata cache, which may not have caught up
             // yet: only the task changes that went through, under the names they were saved as.
             const existingTasks = savedTaskNames(tasks, saved.applied, addableTasks)
             void startProjectBrainstorm(plugin, projectFile, {
+              choice,
               goal: savedGoal(plugin, projectFile, value.goalPath),
               existingTasks,
               instructionsNote: saved.note,
@@ -207,11 +214,12 @@ export async function openProjectInstructionsEditor(
       addedTaskPaths: addedTaskPaths.filter((path) => progress.linked.has(path)),
       newTaskNames: createdNames,
     }
-    return { note, applied }
+    return { note, applied, tasksFailed }
   }
 }
 
 interface SavedProject {
+  tasksFailed: boolean
   note: TFile | null
   /** The task changes that went through, keyed by the paths the dialog showed. */
   applied: AppliedTaskChanges
@@ -235,10 +243,24 @@ export interface TaskChangeProgress {
 async function startProjectBrainstorm(
   plugin: EditorPlugin,
   projectFile: TFile,
-  context: { goal: TFile | null; existingTasks: string[]; instructionsNote: TFile | null },
+  context: { choice: AiLaunchChoice; goal: TFile | null; existingTasks: string[]; instructionsNote: TFile | null },
 ): Promise<void> {
   const runId = await startProjectSession(plugin, projectFile, { mode: 'brainstorm', ...context })
   if (runId) await markProjectInProgress(plugin.app, projectFile)
+}
+
+export async function brainstormProjectFromBoard(
+  plugin: EditorPlugin, project: TFile, anchor: HTMLElement,
+): Promise<void> {
+  const choice = await pickAiLaunch(anchor, plugin, 'project', true)
+  if (!choice) return
+  const tasks = readProjectTasks(plugin.app, plugin.pathManager, project.path, new Date())
+  await startProjectBrainstorm(plugin, project, {
+    choice,
+    goal: savedGoal(plugin, project, undefined),
+    existingTasks: savedTaskNames(tasks, { renamedTasks: [], removedTaskPaths: [], addedTaskPaths: [] }, []),
+    instructionsNote: new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager)).findNote(project),
+  })
 }
 
 /** The project's goal after saving: the one chosen in the dialog, or the one it already had. */

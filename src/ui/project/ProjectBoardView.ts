@@ -18,7 +18,7 @@ import {
   projectSessionUnavailableReason,
   startCreatedProjectSession,
 } from '@/features/goal/createWithAi'
-import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
+import { brainstormProjectFromBoard, openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { projectGoalFieldOptions, saveProjectGoal } from '@/features/project/instructions/projectGoalField'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
@@ -268,13 +268,14 @@ export class ProjectBoardView extends ItemView {
       card.addEventListener('pointerdown', (event) => {
         if (event.pointerType === 'touch') return
         const target = event.target as Node | null
-        if (target?.instanceOf(Element) && (grip.contains(target) || target.closest('.project-board-card__menu'))) return
+        if (target?.instanceOf(Element) && (grip.contains(target) || target.closest('.project-board-card__menu, .project-board-card__ai'))) return
         this.beginCardDrag(event, card, item.path, false)
       })
       // Only the name (LEV-421's goal line was taken off the card: the edit dialog shows it).
       const text = card.createSpan({ cls: 'project-board-card__text' })
       text.createSpan({ cls: 'project-board-card__title', text: item.displayTitle })
       this.renderCardInstructionsMark(text, item)
+      if (offersCreateWithAi(this.plugin)) this.renderBrainstormButton(card, item)
       this.renderCardMenuButton(card, item)
       card.addEventListener('click', (event) => {
         event.preventDefault()
@@ -316,6 +317,41 @@ export class ProjectBoardView extends ItemView {
       attr: { 'aria-label': label, title: label },
     })
     setIcon(mark, 'scroll-text')
+  }
+
+  private renderBrainstormButton(card: HTMLElement, item: ProjectBoardItem): void {
+    const label = t('projectInstructions.brainstorm', 'Brainstorm with AI')
+    const reason = projectSessionUnavailableReason(this.plugin)
+    const button = card.createSpan({
+      cls: 'project-board-card__ai',
+      attr: { role: 'button', 'aria-label': label, 'aria-haspopup': 'dialog',
+        title: reason ?? label, tabindex: '0', 'aria-disabled': String(!!reason) },
+    })
+    setIcon(button, 'bot')
+    button.addEventListener('click', event => {
+      event.preventDefault()
+      event.stopPropagation()
+      const currentReason = projectSessionUnavailableReason(this.plugin)
+      button.title = currentReason ?? label
+      button.setAttribute('aria-disabled', String(!!currentReason))
+      if (currentReason) {
+        new Notice(currentReason)
+        return
+      }
+      const file = item.file ?? this.app.vault.getAbstractFileByPath(item.path)
+      if (file instanceof TFile) void brainstormProjectFromBoard(this.plugin, file, button)
+    })
+    button.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) button.click()
+    })
+    button.addEventListener('keyup', event => {
+      if (event.key !== ' ') return
+      event.preventDefault()
+      event.stopPropagation()
+    })
   }
 
   /** The card's "⋯": the same menu as a right-click (and as the goal tree's ⋯). */

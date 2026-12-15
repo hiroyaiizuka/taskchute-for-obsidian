@@ -1,5 +1,10 @@
 import { Notice, TFile } from 'obsidian'
-import { startGoalSession } from '@/features/goal/goalSession'
+import { startGoalSession, startProjectSession } from '@/features/goal/goalSession'
+
+jest.mock('obsidian', () => ({
+  ...jest.requireActual('obsidian'),
+  FileSystemAdapter: class {},
+}))
 
 /**
  * Iizuka's report on 3.0.9-beta.9 (Mac, AI tasks on): "Create goal ▾ → Brainstorm
@@ -35,6 +40,49 @@ describe('startGoalSession', () => {
     const message = String(NoticeMock.mock.calls[0][0])
     expect(message).not.toMatch(/Turn on AI tasks/)
     expect(message).toMatch(/Reload|restart/i)
+  })
+
+  test.each([
+    ['goal', 'advance'], ['goal', 'brainstorm'], ['project', 'advance'], ['project', 'brainstorm'],
+  ] as const)('the %s %s prompt goes to the selected agent once', async (target, mode) => {
+    const startAgentSession = jest.fn(async () => ({ id: 'picked' }))
+    const host = plugin({ startAgentSession, preparePickedRun: jest.fn() })
+    const showAgentRun = jest.fn()
+    const getLeavesOfType = jest.fn(() => [{ view: { showAgentRun } }])
+    Object.assign(host.app.workspace, { getLeavesOfType })
+    Object.assign(host.app, { metadataCache: { getFileCache: () => ({ frontmatter: {} }) } })
+    Object.assign(host.app.vault, { cachedRead: async () => '' })
+    Object.assign(host.app.vault.adapter, { exists: async (path: string) => path.endsWith('inbox') })
+    host.register = dispose => dispose()
+    const choice = { mode, host: 'antigravity', modelId: 'gemini-4-neon', effort: 'low' } as const
+    const note = Object.assign(new TFile(), { path: 'Notes/Draft.md', basename: 'Draft' })
+    const result = target === 'goal'
+      ? await startGoalSession(host, note, mode, { choice, hostView: 'goal-screen' })
+      : await startProjectSession(host, note, {
+        choice, mode, goal: null, existingTasks: ['Outline'],
+        instructionsNote: Object.assign(new TFile(), { path: 'Room/AGENTS.md' }),
+      })
+    expect(result).toBe('picked')
+    expect(showAgentRun).toHaveBeenCalledWith('picked')
+    expect(startAgentSession).toHaveBeenCalledTimes(1)
+    const intro = mode === 'brainstorm' ? 'Brainstorm' : 'Move'
+    expect(startAgentSession).toHaveBeenCalledWith(expect.objectContaining({
+      host: 'antigravity', extraArgs: ['--mode', 'auto', '--model=gemini-4-neon', '--effort', 'low'],
+      prompt: expect.stringContaining(`${intro} the TaskChute ${target} "Draft"`),
+    }))
+    if (target === 'goal') expect(getLeavesOfType).toHaveBeenCalledWith('goal-screen')
+    else expect(startAgentSession).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: expect.stringContaining('Room/AGENTS.md'),
+    }))
+  })
+
+  test('an older session API cannot drop the choice before launch', async () => {
+    const startAgentSession = jest.fn()
+    const host = plugin({ startAgentSession })
+    const choice = { host: 'codex', mode: 'advance', modelId: '', effort: 'automatic' } as const
+    await expect(startGoalSession(host, goal, 'advance', { choice })).resolves.toBeNull()
+    expect(startAgentSession).not.toHaveBeenCalled()
+    expect(NoticeMock).toHaveBeenCalledWith(expect.stringMatching(/reload/i))
   })
 
   test('with AI tasks off it still says to turn them on', async () => {

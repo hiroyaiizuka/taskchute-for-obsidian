@@ -17,6 +17,7 @@ import {
   createAgentCliDetector,
   type AgentCliDetector,
 } from "@/features/ai-task/services/detectAgentCli"
+import { renderAgentDefaults } from "./aiAgentDefaults"
 import { renderAiAgentIcon } from "@/features/ai-task/ui/agentIcons"
 import { applyIcon, createIconSpan } from "@/ui/icons"
 import {
@@ -235,7 +236,7 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
           })
         }
 
-        const pathToggleLabel = t("settings.aiTask.pathSettings", "Path settings")
+        const pathToggleLabel = t("settings.aiTask.pathSettings", "Model and path")
         const pathToggle = mainEl.createEl("button", {
           cls: "taskchute-ai-agent-row__path-toggle",
           text: pathToggleLabel,
@@ -266,6 +267,7 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
           attr: { "data-ai-path-drawer": agent.id },
         })
         drawerEl.hidden = !drawerOpen
+        renderAgentDefaults(drawerEl, ctx, agent.id)
 
         const drawerRowEl = drawerEl.createDiv({
           cls: "taskchute-ai-agent-row__drawer-row",

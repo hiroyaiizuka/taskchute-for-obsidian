@@ -108,7 +108,12 @@ describe('one-off launch through the task dispatcher', () => {
     const h = harness({ content: humanNote(['## Prompt', '', 'Draft']), frontmatter: saved })
     const { manager, start, other } = runtime(h, 'antigravity')
     await expect(manager.preparePickedRun(h.file, choice)).rejects.toThrow('missing')
+    const brainstorm = await manager.preparePickedRun(h.file, {
+      ...choice, host: 'claude', modelId: 'opus', mode: 'brainstorm',
+    })
+    expect(brainstorm.prompt).toContain('Do not start the work yet.')
     const normal = await manager.prepareRun(h.file)
+    expect(normal.prompt).not.toContain('Do not start the work yet.')
     expect(normal.host).toBe('claude')
     expect(normal.extraArgs).toEqual(['--permission-mode', 'auto', '--model=opus', '--effort=high'])
     const auto = await manager.preparePickedRun(h.file, { ...choice, host: 'claude', modelId: 'opus', effort: 'automatic' })
