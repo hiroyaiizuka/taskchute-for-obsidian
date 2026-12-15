@@ -31,6 +31,7 @@ import {
   startGoalSession,
   startProjectSession,
 } from '../goalSession'
+import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import { pickAiLaunch } from './AiLaunchPicker'
 import { canUsePickedLaunch, notifyPickUnavailable } from '../pickedLaunchSupport'
 import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
@@ -284,10 +285,13 @@ export class GoalTreeView extends ItemView {
 
   private showAiMenu(
     button: HTMLElement, target: 'goal' | 'project' | 'task', run: (choice: AiLaunchChoice) => void,
+    taskPath?: string,
   ): void {
     const reason = goalSessionUnavailableReason(this.plugin)
     if (!reason && !shouldOfferProUpgrade(this.plugin)) {
-      void pickAiLaunch(button, this.plugin, target).then(choice => {
+      const file = taskPath ? this.app.vault.getAbstractFileByPath(taskPath) : null
+      const note = file instanceof TFile ? readAiTaskConfig(this.app.metadataCache.getFileCache(file)?.frontmatter) : null
+      void pickAiLaunch(button, this.plugin, target, false, { taskHost: note?.host }).then(choice => {
         if (choice) run(choice)
       })
       return
@@ -767,7 +771,7 @@ export class GoalTreeView extends ItemView {
     }
     this.renderRowActions(row, {
       name: task.name,
-      onAi: (button) => this.showAiMenu(button, 'task', (choice) => void this.startTaskSession(task, choice)),
+      onAi: (button) => this.showAiMenu(button, 'task', (choice) => void this.startTaskSession(task, choice), task.path),
       // "☀" where goals and projects have "+": one press puts the task on today's list.
       middle: (actions) => {
         if (task.isRoutine) {

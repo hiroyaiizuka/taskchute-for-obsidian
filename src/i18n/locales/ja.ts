@@ -1196,6 +1196,7 @@ export const ja = {
   // LEV-420: 1 ゴール 1 ノート。parent_goal で親子になる。
   goals: {
     aiPicker: {
+      taskSettings: "タスクの設定を使用",
       goal: "このゴールを AI に頼む",
       project: "このプロジェクトを AI に頼む",
       task: "このタスクを AI に頼む",

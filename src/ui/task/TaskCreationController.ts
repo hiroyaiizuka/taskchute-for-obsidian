@@ -61,7 +61,7 @@ import {
 } from "@/features/ai-task/services/WorkingDirectoryHistory"
 import { ElectronDirectoryPicker } from "@/features/ai-task/services/ElectronDirectoryPicker"
 import { WorkingDirectorySelectController } from "@/features/ai-task/ui/WorkingDirectorySelectController"
-import { agentDefaults } from "@/features/ai-task/config/aiLaunchChoice"
+import { agentDefaults, modelEfforts } from "@/features/ai-task/config/aiLaunchChoice"
 import { AiModelCatalog } from "@/features/ai-task/models/AiModelCatalog"
 import { AiModelSelectController } from "@/features/ai-task/ui/AiModelSelectController"
 import { AiTrustFolderControl } from "@/features/ai-task/ui/AiTrustFolderControl"
@@ -986,6 +986,8 @@ export default class TaskCreationController {
         isSafeAiModelId,
       )
       : null
+    // An untouched note may name a model or effort no longer in the catalog.
+    let keepSavedReasoning = decodedInitialArgs !== null
     let passthroughArgs = [...(decodedInitialArgs?.passthroughArgs ?? [])]
     // The execution-mode tokens as the note has them, kept until the mode is
     // changed, so saving an untouched task writes back exactly what it had.
@@ -1374,6 +1376,7 @@ export default class TaskCreationController {
         ),
       },
       onChange: () => {
+        keepSavedReasoning = false
         passthroughArgs = this.removeModelArgs(passthroughArgs)
         rebuildReasoningModeOptions()
         updateReasoningBudgetVisibility()
@@ -1500,13 +1503,12 @@ export default class TaskCreationController {
       if (model.length > 0 && isSafeAiModelId(model)) {
         args.push(`--model=${model}`)
       }
-      args.push(
-        ...buildReasoningArgs(
-          selectedHost,
-          reasoningModeSelect.value as AiReasoningMode,
-          reasoningBudgetSelect.value,
-        ),
-      )
+      const mode = reasoningModeSelect.value as AiReasoningMode
+      const budget = reasoningBudgetSelect.value
+      if (mode !== "specified" || keepSavedReasoning ||
+        modelEfforts(selectedHost, model, modelCatalog).some(level => level === budget)) {
+        args.push(...buildReasoningArgs(selectedHost, mode, budget))
+      }
       args.push(...passthroughArgs)
       return args
     }
@@ -1598,32 +1600,41 @@ export default class TaskCreationController {
             : {}),
         },
       )
-      for (const mode of modes) {
-        appendReasoningModeOption(mode)
+      const budgets = selectedModel.modelId
+        ? modelEfforts(selectedHost, selectedModel.modelId, modelCatalog)
+        : [...AI_REASONING_BUDGETS[selectedHost]]
+      if (keepSavedReasoning && decodedInitialArgs?.reasoningMode === "specified"
+        && !budgets.includes(decodedInitialArgs.reasoningBudget)) {
+        budgets.push(decodedInitialArgs.reasoningBudget)
       }
-      reasoningModeSelect.value =
-        preserveSelection && modes.some((mode) => mode === previousMode)
-          ? previousMode
-          : "automatic"
-    }
-
-    // A list fetched while the dialog is open can change what efforts the model takes.
-    const stopWatchingModels = modelCatalog.subscribe((host) => {
-      if (host === selectedHost) rebuildReasoningModeOptions()
-    })
-
-    const rebuildReasoningBudgetOptions = () => {
+      for (const mode of modes) {
+        if (mode !== "specified" || budgets.length) appendReasoningModeOption(mode)
+      }
+      if (keepSavedReasoning && decodedInitialArgs && !modes.includes(decodedInitialArgs.reasoningMode)) {
+        appendReasoningModeOption(decodedInitialArgs.reasoningMode)
+      }
+      const previousBudget = reasoningBudgetSelect.value
       reasoningBudgetSelect.replaceChildren()
-      for (const budget of AI_REASONING_BUDGETS[selectedHost]) {
+      for (const budget of budgets) {
         const option = doc.win.createEl("option")
         option.value = budget
         option.textContent = reasoningBudgetLabel(budget)
         reasoningBudgetSelect.appendChild(option)
       }
-      reasoningBudgetSelect.value = "medium"
-      reasoningModeSelect.value = "automatic"
-      reasoningBudgetField.classList.add("hidden")
+      const keepBudget = preserveSelection && budgets.some(level => level === previousBudget)
+      reasoningBudgetSelect.value = keepBudget ? previousBudget : budgets.includes("medium") ? "medium" : budgets[0] ?? ""
+      const keepMode = preserveSelection && (previousMode !== "specified" || keepBudget)
+        && Array.from(reasoningModeSelect.options).some(option => option.value === previousMode)
+      reasoningModeSelect.value = keepMode ? previousMode : "automatic"
     }
+
+    // A list fetched while the dialog is open can change what efforts the model takes.
+    const stopWatchingModels = modelCatalog.subscribe((host) => {
+      if (host !== selectedHost) return
+      rebuildReasoningModeOptions()
+      updateReasoningBudgetVisibility()
+      refreshPreview()
+    })
 
     const updateReasoningBudgetVisibility = () => {
       reasoningBudgetField.classList.toggle(
@@ -1643,6 +1654,7 @@ export default class TaskCreationController {
       // The variant set belongs to the host: reset to its default.
       rebuildExecModeOptions()
       if (hostChanged) {
+        keepSavedReasoning = false
         passthroughArgs = []
         keptExecMode = null
         trustControl.setChecked(false)
@@ -1651,12 +1663,11 @@ export default class TaskCreationController {
       const defaults = isExistingAiTask ? null : agentDefaults(this.host.plugin.settings, nextHost, modelCatalog)
       if (defaults) modelSelect.setValue(defaults.modelId || null)
       rebuildReasoningModeOptions(false)
-      rebuildReasoningBudgetOptions()
       if (defaults && defaults.effort !== "automatic") {
         reasoningModeSelect.value = "specified"
         reasoningBudgetSelect.value = defaults.effort
-        updateReasoningBudgetVisibility()
       }
+      updateReasoningBudgetVisibility()
       refreshPreview()
     }
 
@@ -1690,6 +1701,8 @@ export default class TaskCreationController {
     }
     promptInput.addEventListener("input", refreshPreview)
     reasoningModeSelect.addEventListener("change", () => {
+      keepSavedReasoning = false
+      rebuildReasoningModeOptions()
       passthroughArgs = this.removeReasoningArgs(
         passthroughArgs,
         selectedHost,
@@ -1697,7 +1710,12 @@ export default class TaskCreationController {
       updateReasoningBudgetVisibility()
       refreshPreview()
     })
-    reasoningBudgetSelect.addEventListener("change", refreshPreview)
+    reasoningBudgetSelect.addEventListener("change", () => {
+      keepSavedReasoning = false
+      rebuildReasoningModeOptions()
+      updateReasoningBudgetVisibility()
+      refreshPreview()
+    })
     execModeSelect.addEventListener("change", () => {
       keptExecMode = null
       refreshPreview()
@@ -1708,14 +1726,10 @@ export default class TaskCreationController {
     if (decodedInitialArgs) {
       execModeSelect.value = decodedInitialArgs.execModeId
       trustControl.setChecked(decodedInitialArgs.trustFolder)
-      const modeAvailable = Array.from(reasoningModeSelect.options).some(
-        (option) => option.value === decodedInitialArgs.reasoningMode,
-      )
-      if (!modeAvailable) {
-        appendReasoningModeOption(decodedInitialArgs.reasoningMode)
-      }
       reasoningModeSelect.value = decodedInitialArgs.reasoningMode
-      reasoningBudgetSelect.value = decodedInitialArgs.reasoningBudget
+      if (decodedInitialArgs.reasoningMode === "specified") {
+        reasoningBudgetSelect.value = decodedInitialArgs.reasoningBudget
+      }
       updateReasoningBudgetVisibility()
       refreshPreview()
     }

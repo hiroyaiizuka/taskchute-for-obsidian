@@ -11573,8 +11573,6 @@ button.goals-view__to-tree:hover {
   text-align: left;
 }
 
-.ai-launch-picker__heading,
-.ai-launch-picker__hint,
 .ai-launch-picker__model {
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
@@ -11582,10 +11580,16 @@ button.goals-view__to-tree:hover {
 }
 
 .ai-launch-picker__heading {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.45;
   padding: 2px 6px 8px;
 }
 
 .ai-launch-picker__hint {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  line-height: 1.45;
   border-top: 1px solid var(--background-modifier-border);
   margin-top: 5px;
   padding: 9px 6px 2px;
@@ -11690,8 +11694,7 @@ button.goals-view__to-tree:hover {
 }
 
 .ai-launch-picker button.ai-launch-picker__effort,
-.ai-launch-picker button.ai-launch-picker__choice,
-.ai-launch-picker__dash {
+.ai-launch-picker button.ai-launch-picker__choice {
   border: 1px solid var(--background-modifier-border);
   border-radius: 20px;
   font-size: var(--font-ui-smaller);
@@ -11701,7 +11704,10 @@ button.goals-view__to-tree:hover {
 .ai-launch-picker__dash {
   padding: 4px 16px;
   color: var(--text-faint);
-  border-style: dashed;
+  border: 1px dashed var(--background-modifier-border);
+  border-radius: 20px;
+  font-size: var(--font-ui-smaller);
+  background-color: var(--background-primary);
 }
 
 .ai-launch-picker button.ai-launch-picker__effort.is-changed {

@@ -13,7 +13,7 @@ import { readGoalTreeInputs } from '../GoalTreeData'
 import { planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
 import { readGoalSections, writeGoalSection, type GoalSectionKey } from '../GoalNoteSections'
 import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerGoalCommands'
-import { pickAiLaunch } from './AiLaunchPicker'
+import { aiPickerWithin, pickAiLaunch } from './AiLaunchPicker'
 import { startGoalSession } from '../goalSession'
 import { renderGoalDetail } from './GoalDetailPanel'
 import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
@@ -222,7 +222,7 @@ export class GoalsView extends ItemView {
     const root = this.bodyEl
     if (!root) return
     const active = this.containerEl.doc.activeElement
-    if (!force && active?.instanceOf(Node) && this.detailEl?.contains(active)) {
+    if (!force && (aiPickerWithin(root) || (active?.instanceOf(Node) && this.detailEl?.contains(active)))) {
       this.refreshPending = true
       return
     }
@@ -516,6 +516,10 @@ export class GoalsView extends ItemView {
         setSection: (key, value) => this.save(() => this.writeSection(file, key, value)),
         brainstorm: (button) => {
           void pickAiLaunch(button, this.plugin, 'goal', true).then(choice => {
+            if (this.refreshPending && !this.closed && !aiPickerWithin(this.contentEl)) {
+              if (button === button.ownerDocument.activeElement) this.refresh(true)
+              else this.scheduleRefresh() // Let an outside click reach its target first.
+            }
             if (choice) void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS, choice })
           })
         },

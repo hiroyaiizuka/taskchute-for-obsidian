@@ -1,5 +1,6 @@
 import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
-import { Modal, Notice, type App } from 'obsidian'
+import { aiPickerWithin } from '@/features/goal/ui/AiLaunchPicker'
+import { Modal, Notice, type App, type Scope } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
 import { applyIcon } from '@/ui/icons'
@@ -30,7 +31,7 @@ export interface ProjectEditModalOptions {
    * For Pro: the button on the left, "Create with AI" ('create') or
    * "Brainstorm with AI" ('edit'), calling this instead of onSubmit.
    */
-  chooseAi?: (anchor: HTMLElement) => Promise<AiLaunchChoice | null>
+  chooseAi?: (anchor: HTMLElement, scope: Scope) => Promise<AiLaunchChoice | null>
   onSubmitWithAi?: (value: ProjectEditValue, choice?: AiLaunchChoice) => Promise<void>
   /** Why that button can't be used here (shown greyed out, with this as its tooltip), or null. */
   withAiUnavailableReason?: string | null
@@ -191,7 +192,7 @@ export class ProjectEditModal extends Modal {
                   void this.submit(withAi)
                   return
                 }
-                void this.options.chooseAi(aiButton).then(choice => {
+                void this.options.chooseAi(aiButton, this.scope).then(choice => {
                   if (choice && aiButton.isConnected) void this.submit(value => withAi(value, choice))
                 })
               },
@@ -366,8 +367,13 @@ export class ProjectEditModal extends Modal {
     this.instructionsInput.value = this.options.instructions ?? ''
   }
 
-  /** Escape with the goal dropdown open closes only the dropdown. */
+  /** Escape dismisses the innermost picker before the dialog. */
   close(): void {
+    const cancel = aiPickerWithin(this.contentEl)
+    if (cancel) {
+      cancel()
+      return
+    }
     if (this.goalLinksEl && closeOpenLinkPanel(this.goalLinksEl)) return
     if (this.addTaskLinksEl && closeOpenLinkPanel(this.addTaskLinksEl)) return
     super.close()

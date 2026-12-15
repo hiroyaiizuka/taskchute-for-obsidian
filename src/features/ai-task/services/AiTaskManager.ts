@@ -864,12 +864,7 @@ export class AiTaskManager {
   ): Promise<PreparedAiRun> {
     this.throwIfDisposed()
     this.assertCanStart(file.path)
-    const end = choice.mode === 'brainstorm' ? this.requestBrainstormStart(file.path) : undefined
-    try {
-      return await this.prepareRunCore(file, options?.mode, options?.allowSkipPermissions === true, choice)
-    } finally {
-      end?.()
-    }
+    return this.prepareRunCore(file, options?.mode, options?.allowSkipPermissions === true, choice)
   }
 
   /**
@@ -1002,7 +997,7 @@ export class AiTaskManager {
       ? await this.deps.recipeContextProvider.getSnapshot(cache?.frontmatter)
       : null
     this.throwIfDisposed()
-    const brainstorm = this.brainstormStarts.has(taskPath)
+    const brainstorm = choice ? choice.mode === 'brainstorm' : this.brainstormStarts.has(taskPath)
     // A brainstorm has a request of its own, so it needs no Prompt section.
     if (extractedPrompt === null && mode !== 'terminal' && recipeSnapshot === null && !brainstorm) {
       throw new AiPromptNotFoundError(taskPath)

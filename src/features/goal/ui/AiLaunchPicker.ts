@@ -1,6 +1,7 @@
-import { Notice, setIcon } from 'obsidian'
+import { Notice, Scope, setIcon } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { t } from '@/i18n'
+import type { AiTaskHost } from '@/features/ai-task/types'
 import { getAiAgent } from '@/features/ai-task/agents'
 import { agentDefaults, modelEfforts, type AiEffort, type AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import { getEnabledAiHosts, resolveDefaultAiHost } from '@/features/ai-task/config/enabledAgents'
@@ -17,14 +18,20 @@ type PickerPlugin = Pick<TaskChutePluginLike, 'app' | 'manifest' | 'settings' | 
   aiTaskManager?: unknown
 }
 
-const active = new WeakMap<Document, () => void>()
+const active = new WeakMap<Document, { anchor: HTMLElement; cancel: () => void }>()
+
+export function aiPickerWithin(root: HTMLElement): (() => void) | undefined {
+  const picker = active.get(root.ownerDocument)
+  return picker && root.contains(picker.anchor) ? picker.cancel : undefined
+}
 
 /** No note, settings or timer changes until the caller receives a choice. */
 export function pickAiLaunch(
   anchor: HTMLElement, plugin: PickerPlugin, target: Target, brainstormOnly = false,
+  options: { taskHost?: AiTaskHost; scope?: Scope } = {},
 ): Promise<AiLaunchChoice | null> {
   const doc = anchor.ownerDocument
-  active.get(doc)?.()
+  active.get(doc)?.cancel()
   if (offerProForGoalSession(plugin)) return Promise.resolve(null)
   const reason = goalSessionUnavailableReason(plugin)
   if (reason) {
@@ -66,6 +73,8 @@ export function pickAiLaunch(
   }
 
   return new Promise(resolve => {
+    // Obsidian can handle Escape before the DOM listener in an editor.
+    const escapeScope = options.scope && plugin.app.keymap && typeof Scope === 'function' ? new Scope(options.scope) : null
     let closed = false
     const position = () => {
       const rect = anchor.getBoundingClientRect()
@@ -78,6 +87,7 @@ export function pickAiLaunch(
       if (closed) return
       closed = true
       active.delete(doc)
+      if (escapeScope) plugin.app.keymap.popScope(escapeScope)
       observer.disconnect()
       doc.removeEventListener('mousedown', outside, true)
       doc.removeEventListener('click', outside, true)
@@ -90,9 +100,19 @@ export function pickAiLaunch(
       resolve(choice)
     }
     const outside = (event: MouseEvent) => {
-      if (!panel.contains(event.target as Node)) finish(null, false)
+      const target = event.target as Node
+      if (panel.contains(target)) return
+      if (modal?.contains(target)) {
+        // Keep the shield until click so the same gesture cannot close the editor.
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        if (event.type === 'click') finish(null)
+        return
+      }
+      finish(null, false)
     }
     const keydown = (event: KeyboardEvent) => {
+      if (event.target !== doc && event.target !== win && !panel.contains(event.target as Node)) return
       if (event.key === 'Escape') {
         event.preventDefault()
         event.stopImmediatePropagation()
@@ -102,9 +122,12 @@ export function pickAiLaunch(
       if (!['Tab', 'ArrowDown', 'ArrowUp'].includes(event.key)) return
       const items = Array.from(panel.querySelectorAll<HTMLButtonElement>('button:enabled'))
         .filter(item => !item.closest('[hidden]'))
-      if (!items.length) return
       event.preventDefault()
       event.stopImmediatePropagation()
+      if (!items.length) {
+        panel.focus()
+        return
+      }
       const index = items.findIndex(item => item === doc.activeElement)
       const back = event.key === 'ArrowUp' || (event.key === 'Tab' && event.shiftKey)
       const next = back ? (index <= 0 ? items.length - 1 : index - 1) : (index + 1) % items.length
@@ -114,7 +137,14 @@ export function pickAiLaunch(
       if (!anchor.isConnected || !panel.isConnected) finish(null, false)
     })
     observer.observe(doc.body, { childList: true, subtree: true })
-    active.set(doc, () => finish(null, false))
+    active.set(doc, { anchor, cancel: () => finish(null) })
+    if (escapeScope) {
+      escapeScope.register([], 'Escape', () => {
+        finish(null)
+        return false
+      })
+      plugin.app.keymap.pushScope(escapeScope)
+    }
     anchor.setAttribute('aria-expanded', 'true')
     doc.addEventListener('mousedown', outside, true)
     doc.addEventListener('click', outside, true)
@@ -142,11 +172,14 @@ export function pickAiLaunch(
           : t('goals.aiPicker.brainstormWith', 'Brainstorm with {agent}', { agent: name })
       })
       if (host === preferred) badge(title)
+      const useTaskSettings = target === 'task' && host === options.taskHost && !modelId
       const model = text.createSpan({
         cls: 'ai-launch-picker__model',
-        text: catalog.find(host, modelId)?.label ?? (modelId || effortLabel('automatic')),
+        text: useTaskSettings
+          ? t('goals.aiPicker.taskSettings', 'Use task settings')
+          : catalog.find(host, modelId)?.label ?? (modelId || effortLabel('automatic')),
       })
-      if (!modelId) {
+      if (!modelId && !useTaskSettings) {
         void catalog.defaultModel(host).then(label => {
           if (label && !closed) model.textContent = label
         })

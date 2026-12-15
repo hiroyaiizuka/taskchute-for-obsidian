@@ -1,4 +1,4 @@
-import { Notice, TFile, normalizePath, type App } from 'obsidian'
+import { Notice, TFile, normalizePath, type App, type Scope } from 'obsidian'
 import { t } from '@/i18n'
 import type { TaskChutePluginLike } from '@/types'
 import { resolveTaskProjectFile } from './ProjectInstructionsProvider'
@@ -108,10 +108,10 @@ export async function openProjectInstructionsEditor(
     ...(offersCreateWithAi(plugin)
       ? {
           withAiUnavailableReason: projectSessionUnavailableReason(plugin),
-          chooseAi: (button: HTMLElement) => pickAiLaunch(button, plugin, 'project', true),
+          chooseAi: (button: HTMLElement, scope: Scope) => pickAiLaunch(button, plugin, 'project', true, { scope }),
           onSubmitWithAi: async (value: ProjectEditValue, choice?: AiLaunchChoice) => {
             if (!choice || !canUsePickedLaunch(plugin.aiTaskManager)) throw new Error('AI selection unavailable')
-            const saved = await save(value)
+            const saved = await save(value, true)
             if (saved.tasksFailed) return
             // What was just saved, not the metadata cache, which may not have caught up
             // yet: only the task changes that went through, under the names they were saved as.
@@ -132,7 +132,8 @@ export async function openProjectInstructionsEditor(
    * whether every task change went through, and the names the renamed tasks
    * were saved under (a name a file cannot carry is cleaned up).
    */
-  async function save({ title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths, newTaskNames }: ProjectEditValue): Promise<SavedProject> {
+  async function save(value: ProjectEditValue, forBrainstorm = false): Promise<SavedProject> {
+    const { title, instructions: next, goalPath, renamedTasks, removedTaskPaths, addedTaskPaths, newTaskNames } = value
     let target: string | null
     try {
       target =
@@ -165,13 +166,20 @@ export async function openProjectInstructionsEditor(
       const name = plan.target ? plan.target.slice(plan.target.lastIndexOf('/') + 1).replace(/\.md$/, '') : entered
       if (name) savedNames.set(plan.file.path, name)
     }
-    // A failure here still closes the dialog: its rows would name paths a rename already moved.
+    // A partial save can leave the dialog pointing to paths that already moved.
     let tasksFailed = false
     const progress: TaskChangeProgress = { linked: new Set(), removed: new Set(), renamed: new Set() }
     try {
       await saveTaskChanges(app, taskRenames, removedTaskPaths, { project: projectFile, addedPaths: addedTaskPaths }, progress)
     } catch (error) {
       console.error('[ProjectInstructions] Failed to change the tasks', error)
+      // Before the first task change we can safely retry without creating
+      // any pending new tasks twice. A rename can move a file before its title fails.
+      if (forBrainstorm && !progress.linked.size && !progress.removed.size && !progress.renamed.size
+        && taskRenames.every(plan => savedNames.has(plan.file.path))) {
+        new Notice(t('projectInstructions.tasksFailed', 'Saved the project, but could not change all of its tasks.'))
+        throw error
+      }
       tasksFailed = true
     }
     // New tasks are made after the planned renames, so none takes a name a rename was

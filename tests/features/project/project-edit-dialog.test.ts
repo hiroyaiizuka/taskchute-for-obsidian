@@ -623,7 +623,7 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
     // Supply a valid pick and verify the first write so a missing-choice guard
     // cannot make this test pass without attempting the partial save.
     await options.onSubmitWithAi!(value({ removedTaskPaths: ['Tasks/台本.md', 'Tasks/告知.md'] }), choice)
-    expect(v.fm('Tasks/台本.md').project).toBeUndefined()
+    expect(v.fm('Tasks/台本.md')).toEqual({})
     expect(v.app.fileManager.processFrontMatter).toHaveBeenCalledTimes(2)
     await flush()
     expect(startProjectSession).not.toHaveBeenCalled()

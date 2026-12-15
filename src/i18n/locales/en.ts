@@ -1201,6 +1201,7 @@ export const en = {
   // LEV-420: one note per goal, nested by parent_goal.
   goals: {
     aiPicker: {
+      taskSettings: "Use task settings",
       goal: "Ask AI about this goal",
       project: "Ask AI about this project",
       task: "Ask AI about this task",
