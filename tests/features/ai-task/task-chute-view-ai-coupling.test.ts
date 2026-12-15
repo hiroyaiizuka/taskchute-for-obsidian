@@ -1395,7 +1395,7 @@ describe('AI run tab close coupling back to TaskChute', () => {
 
 describe('interrupted AI run timer reconciliation', () => {
   describe.each(['3.0.9-beta.18', '3.1.3', '3.2.0-beta.8'] as const)('delayed v2 view from %s', (version) => {
-    function setupViews(control: boolean, human = false, duplicate = false) {
+    function setupViews(control: boolean, human = false, duplicate = false, group = '') {
       jest.useFakeTimers()
       jest.setSystemTime(new Date(2026, 6, 17, 10))
       const old = loadV2Bundle(version)
@@ -1403,10 +1403,12 @@ describe('interrupted AI run timer reconciliation', () => {
       const after = makeRuntime('codex')
       const plugin = createPluginStub()
       const { app } = plugin
-      const a = before.file
+      const a = group ? before.note(`${group}/Task/Task`, 'codex') : before.file
+      const logs = group ? `${group}/Log` : 'LOGS'
+      plugin.pathManager.getLogDataPath = () => logs
       const b = before.note('Other', 'codex')
       const ordinary = makeTaskFile('TASKS/Ordinary.md', 'Ordinary')
-      const timers = makeTaskFile('LOGS/running-task.json')
+      const timers = makeTaskFile(`${logs}/running-task.json`)
       const files = new Map<string, string>()
       const records = () => (JSON.parse(files.get(timers.path) ?? '[]') as {
         taskPath: string; date: string; instanceId: string
@@ -1487,6 +1489,7 @@ describe('interrupted AI run timer reconciliation', () => {
         current = control
           ? old.lease.acquireRetainedAiTaskManager(app, deps)
           : updatePlugin(deps)
+        if (control && !current && previous.isDisposed()) current = new old.AiTaskManager(deps)
         if (!current) throw new Error('Runtime missing')
         return current
       }
@@ -1508,17 +1511,20 @@ describe('interrupted AI run timer reconciliation', () => {
         expect(host.loadData).toHaveBeenCalledTimes(1)
         return { loading, ready, fail }
       }
+      function useOldQueue(...views: TaskChuteView[]) {
+        jest.isolateModules(() => {
+          const { RunningTasksService } = jest.requireActual<typeof import('@/features/core/services/RunningTasksService')>(
+            '@/features/core/services/RunningTasksService',
+          )
+          for (const view of views) Object.assign(view, { runningTasksService: new RunningTasksService(view.plugin) })
+        })
+      }
       return {
-        a, b, first, after, before, previous, resume, makeBoard, ordinary, records, handoff, startLoading,
+        a, b, first, after, before, previous, resume, makeBoard, ordinary, records, handoff, startLoading, useOldQueue,
         // The v2 request is already suspended in restoreForDate. Its last
         // two writes use a different bundle's queue on the same adapter.
         interleaveWrites() {
-          jest.isolateModules(() => {
-            const { RunningTasksService } = jest.requireActual<typeof import('@/features/core/services/RunningTasksService')>(
-              '@/features/core/services/RunningTasksService',
-            )
-            Object.assign(first, { runningTasksService: new RunningTasksService(first.plugin) })
-          })
+          useOldQueue(first)
           let tail = Promise.resolve()
           const enqueue = <T>(path: string, work: () => Promise<T>): Promise<T> => {
             if (path !== timers.path) return work()
@@ -1565,13 +1571,22 @@ describe('interrupted AI run timer reconciliation', () => {
         },
         async upgrade(scenario = '', pending?: Promise<void>) {
           await handoff()
-          if (scenario === 'settings pending') {
+          if (scenario.startsWith('settings ')) {
             const boot = control ? undefined : startLoading()
             if (control) old.lease.retireLegacyRetainedAiTaskManager(app)
             resume()
             await jest.advanceTimersByTimeAsync(0)
-            boot?.ready()
-            await boot?.loading
+            if (scenario === 'settings timeout') {
+              await jest.advanceTimersByTimeAsync(10_000)
+              expect(previous.isDisposed()).toBe(true)
+            }
+            if (boot && scenario === 'settings failure') {
+              boot.fail(new Error('settings unavailable'))
+              await expect(boot.loading).rejects.toThrow('settings unavailable')
+            } else {
+              boot?.ready()
+              await boot?.loading
+            }
             await pending
             await jest.advanceTimersByTimeAsync(0)
           }
@@ -1591,7 +1606,7 @@ describe('interrupted AI run timer reconciliation', () => {
           return { current: manager, next }
         },
         completions() {
-          const month = JSON.parse(files.get('LOGS/2026-07-tasks.json') ?? '{}') as {
+          const month = JSON.parse(files.get(`${logs}/2026-07-tasks.json`) ?? '{}') as {
             taskExecutions?: Record<string, { taskPath: string }[]>
           }
           return (month.taskExecutions?.['2026-07-17'] ?? []).map((row) => row.taskPath)
@@ -1796,13 +1811,79 @@ describe('interrupted AI run timer reconciliation', () => {
 
     describe.each(['v2 control', 'v3 upgrade'])('%s', (target) => {
       const control = target === 'v2 control'
+      test.each(['start human', 'stop AI'])('keeps an old B save queued ahead of the A rollback (%s)', async (action) => {
+        const runtime = setupViews(control, true)
+        const { first, previous, before, after, records, completions } = runtime
+        const side = runtime.makeBoard(previous)
+        const stopping = action === 'stop AI'
+        const index = stopping ? 1 : 2
+        const path = side.taskInstances[index].task.path
+        const saved = () => records().filter((row) => row.taskPath === path).length
+        let finishWrite!: () => void
+        const writing = new Promise<void>((done) => { finishWrite = done })
+        try {
+          if (stopping) {
+            await side.startInstance(side.taskInstances[index])
+            before.start.mock.calls[0][1].onExit({ status: 'succeeded', exitCode: 0, signal: null })
+            await jest.advanceTimersByTimeAsync(1000)
+          }
+          const completed = previous.getRuns()[0]
+          first.currentDate = new Date(2026, 6, 16)
+          await first.reloadTasksAndRestore()
+          runtime.delayRead()
+          const pending = first.startInstance(first.taskInstances[0])
+          await jest.advanceTimersByTimeAsync(0)
+          await side.reloadTasksAndRestore()
+          runtime.useOldQueue(first, side)
+          const adapter = first.app.vault.adapter
+          const write = adapter.write.bind(adapter)
+          let blocked = false
+          jest.spyOn(adapter, 'write').mockImplementation(async (...args) => {
+            if (!blocked && args[0] === 'LOGS/running-task.json') {
+              blocked = true
+              await writing
+            }
+            return write(...args)
+          })
+          const saving = stopping ? side.stopInstance(side.taskInstances[index]) : side.startInstance(side.taskInstances[index])
+          await jest.advanceTimersByTimeAsync(0)
+          expect(blocked).toBe(true)
+          await side.onClose()
+          const { current, next } = await runtime.upgrade()
+          runtime.resume()
+          await jest.advanceTimersByTimeAsync(0)
+          expect(saved()).toBe(Number(stopping))
+          finishWrite()
+          await Promise.all([saving, pending])
+          await side.executionLogService.ensureReconciled()
+          await jest.advanceTimersByTimeAsync(0)
+          expect(completions()).toEqual(stopping ? [path] : [])
+          if (completed) current.releaseRun(completed.id)
+          const persisted = saved()
+          await next.reloadTasksAndRestore()
+          await next.executionLogService.ensureReconciled()
+          expect({
+            persisted, running: next.taskInstances[index].state === 'running',
+            log: completions(), deletes: jest.mocked(next.removeTaskLogForInstanceOnDate).mock.calls.length,
+          }).toEqual({ persisted: Number(!stopping), running: !stopping, log: stopping ? [path] : [], deletes: 0 })
+          expect(after.start).toHaveBeenCalledTimes(Number(control))
+        } finally {
+          finishWrite()
+          await side.onClose()
+          await runtime.cleanup()
+        }
+      })
+
       const changes = ['start AI', 'stop AI', 'start human', 'stop human', 'restart human']
       test.each([
         ...['ready', 'settings pending'].flatMap((timing) => changes.map((action) => ({ action, timing }))),
+        ...['settings failure', 'settings timeout'].flatMap((timing) =>
+          ['start human', 'stop human', 'stop AI'].map((action) => ({ action, timing }))),
         ...['move A', 'stop A'].flatMap((timing) => ['start human', 'stop AI'].map((action) => ({ action, timing }))),
       ])(
         'keeps B changes committed between the old A read and the update ($action, $timing)', async ({ action, timing }) => {
-          const runtime = setupViews(control, true)
+          const unavailable = timing === 'settings failure' || timing === 'settings timeout'
+          const runtime = setupViews(control, true, false, unavailable ? 'Example/TaskChute' : '')
           const { first, previous, before, after, records, completions } = runtime
           const side = runtime.makeBoard(previous)
           const index = action.endsWith('AI') ? 1 : 2
@@ -1852,7 +1933,7 @@ describe('interrupted AI run timer reconciliation', () => {
             expect(logs()).toEqual(stopping ? [path] : [])
             await side.onClose()
             const { next, current } = await runtime.upgrade(timing, pending)
-            if (timing !== 'settings pending') expect(next.taskInstances[index].state === 'running').toBe(running)
+            if (!timing.startsWith('settings ')) expect(next.taskInstances[index].state === 'running').toBe(running)
             runtime.resume()
             await pending
             await jest.advanceTimersByTimeAsync(11_000)
@@ -1864,10 +1945,11 @@ describe('interrupted AI run timer reconciliation', () => {
             await next.executionLogService.ensureReconciled()
             expect({
               persisted, running: next.taskInstances[index].state === 'running',
-              log: logs(), deletes: jest.mocked(next.removeTaskLogForInstanceOnDate).mock.calls.length,
+              log: logs(), deletes: jest.mocked(next.removeTaskLogForInstanceOnDate).mock.calls
+                .filter((args) => !control || timing !== 'settings timeout' || args[3] === path).length,
             }).toEqual({ persisted: confirmed, running, log: stopping ? [path] : [], deletes: 0 })
             if (!control) expect(dates()).toEqual([])
-            const oldLaunch = control && timing === 'settings pending'
+            const oldLaunch = control && timing.startsWith('settings ')
             expect(before.start).toHaveBeenCalledTimes(Number(oldLaunch) + Number(index === 1))
             expect(after.start).toHaveBeenCalledTimes(Number(control && !oldLaunch))
           } finally {
