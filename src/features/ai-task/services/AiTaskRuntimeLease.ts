@@ -685,6 +685,8 @@ export function acquireRetainedAiTaskManager(
    * hot reload keep their own), so only a renderer reload ends them all.
    */
   onLegacyRuntimeRetired?: () => void,
+  /** Only this acquisition proved that the previous workspace was empty. */
+  onEmptyV2Retired?: () => void,
 ): AiTaskManager | undefined {
   let sourceWindow = win
   let slot = win[AI_TASK_RUNTIME_SLOT_KEY]
@@ -710,6 +712,7 @@ export function acquireRetainedAiTaskManager(
   const adoption = prepareForAdoption(slot, 'acquire')
   if (adoption.kind !== 'reuse') {
     if (retireLegacySlot(sourceWindow, slot, adoption.kind)) onLegacyRuntimeRetired?.()
+    else if (adoption.kind === 'empty-v2') onEmptyV2Retired?.()
     return undefined
   }
   let currentSlot: AiTaskRuntimeSlot

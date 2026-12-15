@@ -759,7 +759,7 @@ export class AiTaskManager {
   private readonly shellTitles = new ShellTitleTracker(() => Date.now())
   private readonly shellForeground: ShellForegroundMonitor
 
-  constructor(private deps: AiTaskManagerDeps) {
+  constructor(private deps: AiTaskManagerDeps, options?: { skipSessionRestore?: boolean }) {
     this.timer = deps.timer ?? createDefaultTimer()
     this.shellForeground = new ShellForegroundMonitor({
       getProbe: () => this.deps.terminal?.probeShellForeground,
@@ -775,7 +775,7 @@ export class AiTaskManager {
       },
       log: (level, ...args) => this.deps.log?.(level, ...args),
     })
-    this.restoreSessionState()
+    if (!options?.skipSessionRestore) this.restoreSessionState()
   }
 
   /**
@@ -918,6 +918,9 @@ export class AiTaskManager {
     // has no remaining I/O before dispatch.
     await Promise.resolve()
     this.throwIfDisposed()
+    // An old view can reach the newly bound method while it owns a timer.
+    // Its finally block releases the reservation only after rollback.
+    if (preparedOwners.get(prepared) !== this) throw new AiTaskManagerDisposedError()
     this.assertCanStart(prepared.taskPath, reservation)
     this.pendingStarts.add(prepared.taskPath)
     if (reservation) {

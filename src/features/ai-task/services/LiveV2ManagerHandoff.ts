@@ -11,7 +11,7 @@ const entryPoints = [
   'rebindRuntimeDependencies',
 ] as const
 const v2Methods = [
-  ...entryPoints, 'throwIfDisposed', 'throwIfReleased', 'startPreparedRunCore',
+  ...entryPoints, 'throwIfDisposed', 'throwIfReleased', 'assertCanStart', 'startPreparedRunCore',
   'retryHeadlessLaunch', 'dispatchHeadlessAttempt',
 ]
 
@@ -97,6 +97,9 @@ function guardV2Manager(slot: HandoffSlot) {
       if (manager.isDisposed() || !work.hasPendingFollowUp()) rejectOldStart()
     }
     methods.throwIfReleased = { configurable: true, value: work.throwIfReleased }
+    // While throwIfDisposed admits followUp, a suspended v2 startPreparedRun
+    // must still stop before it consumes the view's timer lock.
+    methods.assertCanStart = { configurable: true, value: rejectOldStart }
     methods.startPreparedRunCore = { configurable: true, value: rejectOldStart }
     // Close the public entry points while the old continuations drain.
     for (const key of entryPoints) {
@@ -166,7 +169,16 @@ export function prepareLiveV2Manager(
     ) return { kind: 'legacy' }
     // Even a completed run can still own a running TaskChute timer. Storage
     // can omit that record through quota failure or bounded history eviction.
-    if (runs.length === 0) {
+    // A view can still be saving or rolling back a timer before dispatch,
+    // or repairing one after the last run was closed. Keep the manager that
+    // owns these locks until the view releases them. A pending binary lookup
+    // alone has no timer reservation and is fenced below.
+    if (
+      runs.length === 0 &&
+      Reflect.get(Map.prototype, 'size', state.preparedStartReservations) === 0 &&
+      Reflect.get(Set.prototype, 'size', state.orphanedTaskPathReconciliationClaims) === 0 &&
+      Reflect.get(Set.prototype, 'size', state.interruptedTaskPathReconciliationClaims) === 0
+    ) {
       if (phase === 'startup') {
         // Block both new and suspended v2 starts immediately. Its original
         // dispose() still needs to set disposed and shut down the client if

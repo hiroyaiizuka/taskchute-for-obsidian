@@ -316,6 +316,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
     log,
   }
 
+  let skipSessionRestore = false
   const retained = acquireRetainedAiTaskManager(
     plugin.app,
     deps,
@@ -329,6 +330,11 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
       // sessions are restored by the next renderer as on any reload.
       log('warn', '[AiTask] Reloading once to retire the previous release\'s terminal clients')
       reloadRendererOnce(plugin.app)
+    },
+    () => {
+      // The previous workspace is empty in memory. If its last save failed,
+      // storage can still list a live terminal. Skip only this restore.
+      skipSessionRestore = true
     },
   )
   if (retained) {
@@ -363,7 +369,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
       error,
     )
   }
-  const manager = new AiTaskManager(deps)
+  const manager = new AiTaskManager(deps, { skipSessionRestore })
   retainAiTaskManager(
     plugin.app,
     manager,
