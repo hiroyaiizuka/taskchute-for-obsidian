@@ -11951,3 +11951,147 @@ button.goals-view__to-tree:hover {
 .ai-run-pane__group.is-collapsed .ai-run-pane__group-runs {
   display: none;
 }
+
+/* ===========================================
+   LEV-424: a project's workspace (command center)
+   =========================================== */
+.tc-pw {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 12px 16px 24px;
+}
+.tc-pw__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tc-pw__title {
+  margin: 0;
+  font-size: var(--font-ui-large);
+}
+.tc-pw__goal {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+.tc-pw__goal-row {
+  display: contents;
+}
+.tc-pw__goal-label {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+.tc-pw__goal-value {
+  white-space: pre-wrap;
+}
+.tc-pw__goal-value.is-link,
+.tc-pw__material,
+.tc-pw__run,
+.tc-pw__card {
+  cursor: pointer;
+}
+.tc-pw__board {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(140px, 1fr));
+  gap: 8px;
+  overflow-x: auto;
+}
+.tc-pw__col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 120px;
+  padding: 8px;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+}
+.tc-pw__col.is-over {
+  outline: 2px dashed var(--interactive-accent);
+}
+.tc-pw__col-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  color: var(--text-muted);
+}
+.tc-pw__count {
+  font-variant-numeric: tabular-nums;
+}
+.tc-pw__cards {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tc-pw__card {
+  padding: 6px 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-primary);
+  font-size: var(--font-ui-small);
+}
+.tc-pw__card:hover {
+  border-color: var(--interactive-accent);
+}
+.tc-pw__card.is-dragging {
+  opacity: 0.5;
+}
+.tc-pw__col.is-done .tc-pw__card-name {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+.tc-pw__card-meta {
+  display: flex;
+  gap: 8px;
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+.tc-pw__card-meta:empty {
+  display: none;
+}
+.tc-pw__section h4 {
+  margin: 0 0 6px;
+  font-size: var(--font-ui-medium);
+}
+.tc-pw__section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tc-pw__go {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tc-pw__go-icon {
+  display: inline-flex;
+}
+.tc-pw__go-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.tc-pw__material,
+.tc-pw__run {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  border-radius: var(--radius-s);
+}
+.tc-pw__material:hover,
+.tc-pw__run:hover {
+  background: var(--background-modifier-hover);
+}
+.tc-pw__empty {
+  color: var(--text-faint);
+}
+@container (max-width: 640px) {
+  .tc-pw__board {
+    grid-template-columns: repeat(4, minmax(150px, 70%));
+  }
+}
