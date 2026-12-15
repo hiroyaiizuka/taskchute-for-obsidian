@@ -565,6 +565,62 @@ describe('openProjectInstructionsEditor', () => {
     },
   )
 
+  test.each(['indexed before rename', 'indexed during rename', 'indexed after move', 'redirected'])(
+    'ordinary project rename after a name conflict and first room creation (%s)', async stage => {
+      const { v, modal, draft, save } = await openForBrainstorm()
+      save.mockRestore()
+      const project = v.files.get('Projects/講座.md')!
+      const task = v.files.get('Tasks/台本.md')!
+      const name = modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!
+      const taken = makeFile('Projects/Ads.md')
+      v.files.set(taken.path, taken)
+      name.value = 'Ads'
+      await saveNormally(modal)
+      expect(draft.isConnected).toBe(true)
+      expect(v.app.fileManager.renameFile).not.toHaveBeenCalled()
+      const oldPath = 'TaskChute/AI/Projects/講座/AGENTS.md'
+      const newPath = 'TaskChute/AI/Projects/Landing page/AGENTS.md'
+      const cache = v.app.metadataCache.getFileCache
+      let indexed = stage === 'indexed before rename'
+      Object.assign(v.app.metadataCache, { getFileCache: (file: TFile) =>
+        file === project && !indexed ? { frontmatter: {} } : cache(file) })
+      Object.assign(v.app.vault, {
+        createFolder: async () => undefined,
+        create: async (key: string) => {
+          const file = Object.assign(makeFile(key), { stat: { mtime: 1 } })
+          v.files.set(key, file)
+          return file
+        },
+        rename: async (folder: TFolder, target: string) => {
+          const file = v.files.get(oldPath)!
+          v.files.delete(oldPath)
+          folder.path = target
+          file.path = target + '/AGENTS.md'
+          v.files.set(file.path, file)
+          indexed = true
+          if (stage === 'redirected') v.fm(project.path)!.ai_instructions = '[[Other/AGENTS]]'
+        },
+      })
+      const rename = v.app.fileManager.renameFile
+      const real = rename.getMockImplementation()!
+      rename.mockImplementationOnce(async (file, target) => {
+        await real(file, target)
+        v.fm(task.path)!.project = '[[Landing page]]'
+        task.stat.mtime++
+        if (stage === 'indexed during rename') indexed = true
+      })
+      name.value = 'Landing page'
+      await saveNormally(modal)
+      expect(rename).toHaveBeenCalledTimes(1)
+      expect(v.fm(task.path)!.project).toBe('[[Landing page]]')
+      expect(v.files.get(newPath)).toBeDefined()
+      expect(v.fm(project.path)!.ai_instructions).toBe(stage === 'redirected'
+        ? '[[Other/AGENTS]]' : '[[TaskChute/AI/Projects/Landing page/AGENTS]]')
+      expect(draft.isConnected).toBe(stage === 'redirected')
+      expect(startProjectSession).not.toHaveBeenCalled()
+    },
+  )
+
   test.each(['retry', 'ordinary', 'unchanged', 'body', 'title', 'different link', 'replacement', 'unreadable'])(
     'a pending title retry accepts only its own task project link rewrite (%s)', async stage => {
       const { v, modal, draft, pick } = await openForBrainstorm(undefined, v => {
@@ -576,7 +632,7 @@ describe('openProjectInstructionsEditor', () => {
       const read = async (file: TFile) => {
         if (stage === 'unreadable') throw new Error('unavailable')
         const fm = v.fm(file.path)!
-        return ['---', 'project: "' + String(fm.project) + '"', 'title: ' + String(fm.title ?? 'Task'), '---', body].join('\n')
+        return ['---', 'project: "' + String(fm.project) + '"', 'title: ' + (typeof fm.title === 'string' ? fm.title : 'Task'), '---', body].join('\n')
       }
       Object.assign(v.app.vault, { read, cachedRead: read })
       modal.contentEl.querySelector<HTMLInputElement>('.project-edit-tasks__name')!.value = 'Script'
@@ -639,7 +695,7 @@ describe('openProjectInstructionsEditor', () => {
           return value
         },
       })
-      const trash = jest.fn(async (_file: TFile | TFolder) => undefined)
+      const trash = jest.fn<Promise<void>, [TFile | TFolder]>().mockResolvedValue(undefined)
       Object.assign(v.app.fileManager, { trashFile: trash })
       const disk = { ai_instructions: '[[Rooms/B/AGENTS]]' }
       v.app.fileManager.processFrontMatter.mockImplementationOnce(async (_file, edit) => {
