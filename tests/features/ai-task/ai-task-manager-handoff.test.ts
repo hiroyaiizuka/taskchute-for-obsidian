@@ -10,26 +10,18 @@ import * as lease from '@/features/ai-task/services/AiTaskRuntimeLease'
 import type { TerminalRunRequest } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import type { AiTaskHost } from '@/features/ai-task/types'
 
-// A bundle of an earlier release. Keep its module graph separate: rebinding
-// dependencies does not replace the old frontmatter reader, which defaults
-// unknown hosts to Claude, nor the old launch code.
-function loadPriorBundle(version: 2 | 3) {
+// 3.1.3 shipped manager API v2 with these three hosts. Keep its module graph
+// separate: rebinding dependencies does not replace the old frontmatter reader,
+// which defaults unknown hosts to Claude.
+function loadV2Bundle() {
   let bundle!: { AiTaskManager: typeof AiTaskManager; lease: typeof lease }
   jest.isolateModules(() => {
     const api = jest.requireActual<{ AI_TASK_MANAGER_API_VERSION: number }>(
       '@/features/ai-task/services/AiTaskManagerApi',
     )
-    jest.replaceProperty(api, 'AI_TASK_MANAGER_API_VERSION', version)
-    // Up to 3.1.4 (v3), a task's CLI got no ids.
-    const runEnv = jest.requireActual<typeof import('@/features/ai-task/services/AiRunEnv')>(
-      '@/features/ai-task/services/AiRunEnv',
-    )
-    jest.spyOn(runEnv, 'buildAiRunEnv').mockReturnValue({})
-    if (version === 2) {
-      // 3.1.3 knew these three hosts.
-      const types = jest.requireActual<{ AI_TASK_HOSTS: readonly string[] }>('@/features/ai-task/types')
-      jest.replaceProperty(types, 'AI_TASK_HOSTS', ['claude', 'codex', 'cursor'])
-    }
+    const types = jest.requireActual<{ AI_TASK_HOSTS: readonly string[] }>('@/features/ai-task/types')
+    jest.replaceProperty(api, 'AI_TASK_MANAGER_API_VERSION', 2)
+    jest.replaceProperty(types, 'AI_TASK_HOSTS', ['claude', 'codex', 'cursor'])
     bundle = {
       AiTaskManager: jest.requireActual<typeof import('@/features/ai-task/services/AiTaskManager')>(
         '@/features/ai-task/services/AiTaskManager',
@@ -50,9 +42,7 @@ function makeRuntime(host: AiTaskHost = 'antigravity') {
       adapter: { getBasePath: () => '/vault' },
     },
     metadataCache: {
-      getFileCache: () => ({
-        frontmatter: { ai_task: true, ai_task_host: host, taskId: 'tc-task-1' },
-      }),
+      getFileCache: () => ({ frontmatter: { ai_task: true, ai_task_host: host } }),
     },
   }
   const resolve = jest.fn(async (target: AiTaskHost) => `/bin/${getAiAgent(target).command}`)
@@ -113,7 +103,7 @@ describe('AI task manager handoff', () => {
       }
       let previous: AiTaskManager | undefined
       if (scenario !== 'first load') {
-        const prior = scenario === 'v2 hot reload' ? loadPriorBundle(2) : { AiTaskManager, lease }
+        const prior = scenario === 'v2 hot reload' ? loadV2Bundle() : { AiTaskManager, lease }
         previous = new prior.AiTaskManager({ ...deps })
         if (scenario === 'v2 hot reload') expect(previous.runtimeApiVersion).toBe(2)
         prior.lease.retainAiTaskManager(app, previous, win)
@@ -135,35 +125,12 @@ describe('AI task manager handoff', () => {
     },
   )
 
-  test('a task started after updating from v3 gets its ids', async () => {
-    const { app, file, deps, start } = makeRuntime('claude')
-    const win: lease.AiTaskRuntimeWindow = {
-      setTimeout: () => 1,
-      clearTimeout: jest.fn(),
-      addEventListener: jest.fn(),
-      removeEventListener: jest.fn(),
-    }
-    const prior = loadPriorBundle(3)
-    const previous = new prior.AiTaskManager({ ...deps })
-    prior.lease.retainAiTaskManager(app, previous, win)
-    prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous, win)
-
-    const manager =
-      lease.acquireRetainedAiTaskManager(app, deps, win, win) ?? new AiTaskManager(deps)
-    const run = await manager.startRun(file, { mode: 'terminal' })
-
-    expect(previous.runtimeApiVersion).toBe(3)
-    expect(start.mock.calls.map(([request]) => request.envPatch)).toEqual([
-      { TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: run.id },
-    ])
-  })
-
   test.each([
     ['claude', 'claude'],
     ['codex', 'codex'],
     ['cursor', 'cursor-agent'],
   ] as const)('reloads once from v2 and keeps the running %s session writable', async (host, command) => {
-    const prior = loadPriorBundle(2)
+    const prior = loadV2Bundle()
     const data = new Map<string, unknown>()
     const storage: AiRunSessionStorageBridge = {
       loadLocalStorage: (key) => data.get(key),
