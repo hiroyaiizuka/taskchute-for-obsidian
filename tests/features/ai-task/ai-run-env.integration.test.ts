@@ -47,7 +47,7 @@ describePosix('ids read by the processes of AI tasks', () => {
   jest.setTimeout(60_000)
 
   const savedEnv = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]))
-  // macOS users get zsh; the CI image has no zsh, and bash is the default there.
+  // zsh is the macOS default; bash stands in where zsh is not installed.
   const shell = resolveBinary('zsh') ?? '/bin/bash'
   const startupFiles = shell.endsWith('zsh') ? 'zprofile,zshrc' : 'bash_profile'
   let root: string
