@@ -480,7 +480,7 @@ test.each([
     return '/fake/agy'
   })
   const manager = new AiTaskManager({
-    app: app as never, modelCatalog: catalog, dispatchers: {} as never, binaryLocator: { resolve },
+    app, modelCatalog: catalog, dispatchers: {} as never, binaryLocator: { resolve },
     terminal: { isSupported: () => true, makeTempFilePath: () => '/fake/log', dispatcher: { start: dispatch }, readAndDeleteFile: async () => '' },
     logWriter: { writeRunLog: async () => '', pruneOldLogs: async () => undefined },
   })

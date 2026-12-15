@@ -633,7 +633,7 @@ describe('openProjectInstructionsEditor', () => {
     },
   )
 
-  test.each(['retry', 'correct', 'ordinary', 'reused', 'replacement', 'body', 'wrong parent'])(
+  test.each(['retry', 'correct', 'ordinary', 'reused', 'index', 'index corrected', 'replacement', 'body', 'wrong parent'])(
     'a late parent link rewrite cannot lose the moved child or its pending title (%s)', async stage => {
       const { v, modal, pick, draft } = await openForBrainstorm(undefined, v => {
         v.fm('Tasks/第1回.md')!.title = '第1回'
@@ -657,7 +657,11 @@ describe('openProjectInstructionsEditor', () => {
       expect(startProjectSession).not.toHaveBeenCalled()
       if (stage === 'replacement') v.files.set(child.path, makeFile(child.path))
       if (stage === 'reused') v.files.set('Tasks/第1回.md', makeFile('Tasks/第1回.md'))
-      if (stage !== 'retry') fields[1].value = 'Correction'
+      if (stage.startsWith('index')) {
+        const indexed = v.app.metadataCache.getFileCache
+        Object.assign(v.app.metadataCache, { getFileCache: (file: TFile) => file === child ? null : indexed(file) })
+      }
+      if (stage !== 'retry' && stage !== 'index') fields[1].value = 'Correction'
       if (stage === 'ordinary') await saveNormally(modal)
       else await pick()
       const stale = ['body', 'replacement', 'wrong parent'].includes(stage)
@@ -743,7 +747,7 @@ describe('openProjectInstructionsEditor', () => {
     },
   )
 
-  test.each(['undo', 'ordinary', 'renamed', 'previous', 'auto', 'other', 'replacement', 'body', 'during undo'])(
+  test.each(['undo', 'ordinary', 'renamed', 'previous', 'auto', 'other', 'replacement', 'body', 'during undo', 'retry'])(
     'a cancelled addition is not repaired into the renamed project (%s)', async stage => {
       const { v, modal, pick, draft, bodies, task, write } = await retryProjectTitle(stage)
       expect(v.fm(task.path)!.project).toBe('[[講座]]')
@@ -753,6 +757,22 @@ describe('openProjectInstructionsEditor', () => {
         v.fm(task.path)!.project = stage === 'other' ? '[[Other]]' : '[[New]]'
         if (stage === 'body') bodies.set(task, 'External edit')
         task.stat.mtime++
+      }
+      if (stage === 'retry') {
+        const real = write.getMockImplementation()!
+        let locked = true
+        write.mockImplementation(async (file, edit) => {
+          if (file !== task && locked) {
+            locked = false
+            throw new Error('still locked')
+          }
+          await real(file, edit)
+        })
+        await pick()
+        expect(draft.isConnected).toBe(true)
+        expect(startProjectSession).not.toHaveBeenCalled()
+        expect(v.fm(task.path)!.project).toBeUndefined()
+        write.mockClear()
       }
       if (stage === 'during undo') {
         const real = write.getMockImplementation()!
@@ -769,7 +789,7 @@ describe('openProjectInstructionsEditor', () => {
       expect(draft.isConnected).toBe(false)
       expect(startProjectSession).toHaveBeenCalledTimes(stage === 'ordinary' ? 0 : 1)
       if (stage !== 'ordinary') expect(jest.mocked(startProjectSession).mock.calls[0][2].existingTasks).toEqual(['台本', '第1回'])
-      if (['replacement', 'body', 'other'].includes(stage)) expect(write.mock.calls.some(([f]) => f === task)).toBe(false)
+      if (['replacement', 'body', 'other', 'retry'].includes(stage)) expect(write.mock.calls.some(([f]) => f === task)).toBe(false)
       if (stage === 'previous') expect(v.fm(task.path)).toEqual({ project: '[[Other]]', project_path: 'Projects/Other.md' })
       else if (stage === 'other' || stage === 'during undo') expect(v.fm(task.path)!.project).toBe('[[Other]]')
       else if (stage === 'body') expect(v.fm(task.path)!.project).toBe('[[New]]')
