@@ -1,7 +1,15 @@
+import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import type { TFile } from 'obsidian'
 import type { TaskInstance } from '@/types'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+
+export interface PickedTaskTarget {
+  readonly file: TFile
+  readonly path: string
+  /** Includes the live vault identity, task ID and availability of the selected agent. */
+  current(): boolean
+}
 
 export interface TaskActionAiTaskStarterHost {
   /** The rows of the day on screen. */
@@ -17,8 +25,11 @@ export interface TaskActionAiTaskStarterHost {
   /** Loads the note as a hidden candidate for the day on screen. */
   loadCandidate: (file: TFile) => Promise<TaskInstance | null>
   hasExecutionHistory: (taskPath: string) => Promise<boolean>
-  /** Gives a not-started, non-routine candidate this day as its date. */
-  moveCandidateToDay: (candidate: TaskInstance) => Promise<void>
+  /**
+   * Gives a not-started, non-routine candidate this day as its date. Resolves
+   * with the note's mtime right after that write, so a later edit shows.
+   */
+  moveCandidateToDay: (candidate: TaskInstance, current?: () => boolean) => Promise<number | undefined>
   /** Forgets a candidate this class loaded, once it has been used. */
   dropCandidate: (candidate: TaskInstance) => void
   /**
@@ -26,7 +37,7 @@ export interface TaskActionAiTaskStarterHost {
    * is a visible, not-started row, otherwise as a duplicate on the day.
    * Resolves with the row that runs, or null when it did not start.
    */
-  startAiTask: (target: TaskInstance) => Promise<TaskInstance | null>
+  startAiTask: (target: TaskInstance, choice?: AiLaunchChoice) => Promise<TaskInstance | null>
 }
 
 /** What start() did. 'not-started': refused or failed, and the start said why. */
@@ -55,12 +66,20 @@ export class TaskActionTargetNotFoundError extends Error {
 export class TaskActionAiTaskStarter {
   constructor(private readonly host: TaskActionAiTaskStarterHost) {}
 
-  async start(taskId: string): Promise<AiTaskStartOutcome> {
+  start(taskId: string): Promise<AiTaskStartOutcome>
+  start(taskId: string, choice: AiLaunchChoice, selected: PickedTaskTarget): Promise<AiTaskStartOutcome>
+  async start(taskId: string, choice?: AiLaunchChoice, selected?: PickedTaskTarget): Promise<AiTaskStartOutcome> {
+    if (choice && !selected) return 'not-started'
+    if (selected && !selected.current()) return 'not-started'
+    const matches = (inst: TaskInstance) => isAiTaskWithId(inst, taskId) &&
+      (!selected || (inst.task.file === selected.file && inst.task.path === selected.path))
+    const launch = (target: TaskInstance) => {
+      if (selected && (!selected.current() || !matches(target))) return null
+      return choice ? this.host.startAiTask(target, choice) : this.host.startAiTask(target)
+    }
     const visible = this.host.getVisibleInstances()
     const candidates = this.host.getCandidateInstances()
-    const known = [...visible, ...candidates].filter((inst) =>
-      isAiTaskWithId(inst, taskId),
-    )
+    const known = [...visible, ...candidates].filter(matches)
     if (known.some((inst) => inst.state === 'running')) return 'already-running'
     if (known.some((inst) => this.host.isAiRunActive(inst.task.path))) {
       return 'already-running'
@@ -71,24 +90,37 @@ export class TaskActionAiTaskStarter {
       onList.find((inst) => inst.state === 'idle') ??
       onList.find((inst) => inst.state === 'done') ??
       known.find((inst) => candidates.includes(inst))
-    if (loaded) return outcomeOf(await this.host.startAiTask(loaded))
+    if (loaded) return outcomeOf(await launch(loaded))
 
-    const file = this.host.findTaskFileByTaskId(taskId)
+    const file = selected ? selected.file : this.host.findTaskFileByTaskId(taskId)
     if (!file) throw new TaskActionTargetNotFoundError(taskId)
     if (this.host.isAiRunActive(file.path)) return 'already-running'
+    // The note must still be the revision the user saw until our own date write.
+    const version = selected?.file.stat?.mtime
     const candidate = await this.host.loadCandidate(file)
     if (!candidate) throw new TaskActionTargetNotFoundError(taskId)
     try {
+      if (selected && (!selected.current() || !matches(candidate))) return 'not-started'
       if (!readAiTaskConfig(candidate.task.frontmatter)) {
         throw new TaskActionTargetNotFoundError(taskId)
       }
       const isRoutine =
         candidate.task.isRoutine === true ||
         candidate.task.frontmatter['isRoutine'] === true
-      if (!isRoutine && !(await this.host.hasExecutionHistory(candidate.task.path))) {
-        await this.host.moveCandidateToDay(candidate)
+      const moveToToday = !isRoutine && !(await this.host.hasExecutionHistory(candidate.task.path))
+      if (selected && file.stat?.mtime !== version) return 'not-started'
+      let revision = version
+      if (moveToToday) {
+        if (selected) {
+          const current = () => selected.current() && matches(candidate)
+          if (!current()) return 'not-started'
+          revision = await this.host.moveCandidateToDay(candidate, current)
+        } else await this.host.moveCandidateToDay(candidate)
       }
-      return outcomeOf(await this.host.startAiTask(candidate))
+      // Only our own date write may change the note between the pick and the
+      // launch. The launch takes the note's mtime as its baseline in this tick.
+      if (selected && file.stat?.mtime !== revision) return 'not-started'
+      return outcomeOf(await launch(candidate))
     } finally {
       this.host.dropCandidate(candidate)
     }

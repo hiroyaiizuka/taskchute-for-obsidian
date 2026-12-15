@@ -18,6 +18,19 @@ import type { ProjectEditValue } from '@/features/project/instructions/ui/Projec
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { startProjectSession } from '@/features/goal/goalSession'
 
+jest.mock('obsidian', () => ({
+  ...jest.requireActual('obsidian'),
+  FileSystemAdapter: class {},
+  Scope: class {
+    escape?: () => boolean
+    register(_modifiers: string[], key: string, run: () => boolean) {
+      if (key === 'Escape') this.escape = run
+    }
+  },
+}))
+jest.mock('@/features/ai-task/services/detectAgentCli', () => ({
+  createAgentCliDetector: () => ({ detect: async () => true }),
+}))
 jest.mock('@/features/goal/goalSession', () => ({
   ...jest.requireActual('@/features/goal/goalSession'),
   startProjectSession: jest.fn(async () => null),
@@ -444,7 +457,94 @@ describe('openProjectInstructionsEditor', () => {
   })
 })
 
+describe('openProjectInstructionsEditor: the window that picks the AI', () => {
+  afterEach(() => {
+    document.body.replaceChildren()
+    jest.restoreAllMocks()
+    ;(startProjectSession as jest.Mock).mockClear()
+  })
+
+  const settle = async () => {
+    for (let turn = 0; turn < 3; turn += 1) await new Promise(resolve => setTimeout(resolve, 0))
+  }
+
+  /** The dialog with one AI on, and "Keep me" typed over the instructions. */
+  async function openWithAi() {
+    const v = vault({ 'Projects/講座.md': {}, 'Tasks/台本.md': { project: '[[講座]]' } })
+    jest.spyOn(ProjectInstructionsStore.prototype, 'read').mockResolvedValue('指示')
+    const save = jest.spyOn(ProjectInstructionsStore.prototype, 'save').mockResolvedValue(null)
+    const opened = jest.spyOn(ProjectEditModal.prototype, 'openWithFocus')
+    const keymap = { pushScope: jest.fn(), popScope: jest.fn() }
+    const plugin = {
+      app: Object.assign(v.app, { keymap }),
+      settings: { aiTaskEnabled: true, aiTaskEnabledHosts: ['antigravity'] },
+      pathManager: {
+        getTaskFolderPath: () => 'Tasks', getProjectFolderPath: () => 'Projects', getAiLogsPath: () => '', getAiLogsMonthPath: () => '',
+      },
+      licenseManager: { isActive: () => true },
+      aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn(), startPickedAgentSession: jest.fn() },
+    }
+    await openProjectInstructionsEditor(plugin as never, v.files.get('Projects/講座.md')!)
+    const modal = opened.mock.instances[0] as unknown as ProjectEditModal
+    const draft = document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!
+    draft.value = 'Keep me'
+    const openPicker = async () => {
+      document.querySelector<HTMLButtonElement>('.project-edit-ai')!.click()
+      await settle()
+    }
+    /** Opens the window and clicks the one AI twice, as an impatient hand does. */
+    const pick = async () => {
+      await openPicker()
+      const row = document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!
+      row.click()
+      row.click()
+      await settle()
+    }
+    return { modal, draft, save, keymap, openPicker, pick }
+  }
+
+  // Obsidian answers Escape through its key scopes, and its "×" calls close().
+  test.each(['Escape in a key scope', 'close()', 'a click on the backdrop'])('%s closes the window alone; a pick then saves and starts', async route => {
+    const { modal, draft, save, keymap, openPicker, pick } = await openWithAi()
+    await openPicker()
+    expect(document.querySelector('.ai-launch-picker')).not.toBeNull()
+    expect(document.querySelector('[data-mode]')).toBeNull()
+    if (route === 'close()') modal.close()
+    else if (route === 'a click on the backdrop') modal.containerEl.querySelector<HTMLElement>('.modal-bg')!.click()
+    else expect(keymap.pushScope.mock.calls[0]?.[0].escape()).toBe(false)
+    await settle()
+    expect(document.querySelector('.ai-launch-picker')).toBeNull()
+    expect(draft.isConnected).toBe(true)
+    expect(draft.value).toBe('Keep me')
+    expect(save).not.toHaveBeenCalled()
+    expect(startProjectSession).not.toHaveBeenCalled()
+    await pick()
+    expect(draft.isConnected).toBe(false)
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(startProjectSession).toHaveBeenCalledTimes(1)
+  })
+
+  test('a save that fails starts nothing and keeps the dialog; picking again saves what it holds now', async () => {
+    const { draft, save, pick } = await openWithAi()
+    save.mockRejectedValueOnce(new Error('locked'))
+    await pick()
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(draft.isConnected).toBe(true)
+    expect(startProjectSession).not.toHaveBeenCalled()
+    draft.value = 'Final draft'
+    await pick()
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1][1]).toBe('Final draft')
+    expect(draft.isConnected).toBe(false)
+    expect(startProjectSession).toHaveBeenCalledTimes(1)
+    expect(startProjectSession).toHaveBeenCalledWith(expect.anything(), expect.anything(),
+      expect.objectContaining({ mode: 'brainstorm', choice: expect.objectContaining({ host: 'antigravity' }) }))
+  })
+})
+
 describe('openProjectInstructionsEditor: saving the tasks', () => {
+  const choice = { host: 'antigravity', modelId: '', effort: 'automatic', mode: 'brainstorm' } as const
+
   afterEach(() => {
     document.body.innerHTML = ''
     jest.restoreAllMocks()
@@ -457,7 +557,7 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
     jest.spyOn(ProjectInstructionsStore.prototype, 'read').mockResolvedValue('')
     jest.spyOn(ProjectInstructionsStore.prototype, 'save').mockResolvedValue(null)
     jest.spyOn(ProjectInstructionsStore.prototype, 'findNote').mockReturnValue(null)
-    let options: { onSubmit: (value: ProjectEditValue) => Promise<void>; onSubmitWithAi?: (value: ProjectEditValue) => Promise<void> } | null = null
+    let options: { onSubmit: (value: ProjectEditValue) => Promise<void>; onSubmitWithAi?: (value: ProjectEditValue, pick: typeof choice) => Promise<void> } | null = null
     jest.spyOn(ProjectEditModal.prototype, 'openWithFocus').mockImplementation(function (this: unknown) {
       options = (this as { options: NonNullable<typeof options> }).options
     })
@@ -466,6 +566,7 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
       settings: {},
       pathManager: { getTaskFolderPath: () => 'Tasks', getProjectFolderPath: () => 'Projects' },
       licenseManager: { isActive: () => true },
+      aiTaskManager: { startAgentSession: jest.fn(), preparePickedRun: jest.fn(), startPickedAgentSession: jest.fn() },
     }
     await openProjectInstructionsEditor(plugin as never, v.files.get('Projects/講座.md')!, { projectName: '講座' })
     return { v, options: options! }
@@ -485,7 +586,7 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
 
   test('the brainstorm gets a renamed task under the name it was saved as', async () => {
     const { options } = await open({ 'Projects/講座.md': {}, 'Tasks/Draft.md': { project: '[[講座]]' } })
-    await options.onSubmitWithAi!(value({ renamedTasks: [{ path: 'Tasks/Draft.md', name: 'Plan: phase 1' }] }))
+    await options.onSubmitWithAi!(value({ renamedTasks: [{ path: 'Tasks/Draft.md', name: 'Plan: phase 1' }] }), choice)
     await flush()
     expect(startProjectSession).toHaveBeenCalledWith(
       expect.anything(),
@@ -505,7 +606,7 @@ describe('openProjectInstructionsEditor: saving the tasks', () => {
       if (file.path === 'Tasks/告知.md') throw new Error('locked')
       return real(file, edit)
     })
-    await options.onSubmitWithAi!(value({ removedTaskPaths: ['Tasks/台本.md', 'Tasks/告知.md'] }))
+    await options.onSubmitWithAi!(value({ removedTaskPaths: ['Tasks/台本.md', 'Tasks/告知.md'] }), choice)
     await flush()
     // 台本 left the project even though the cache may still list it; 告知 could not.
     expect(startProjectSession).toHaveBeenCalledWith(

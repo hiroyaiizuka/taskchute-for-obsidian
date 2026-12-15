@@ -13,6 +13,9 @@ import { readGoalTreeInputs } from '../GoalTreeData'
 import { planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
 import { readGoalSections, writeGoalSection, type GoalSectionKey } from '../GoalNoteSections'
 import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerGoalCommands'
+import { aiPickerWithin, deferPickerRedraw, pickAiLaunch } from './AiLaunchPicker'
+import { capturePickedReferences } from '../pickedReferences'
+import { notifyPickChanged } from '../pickedLaunchSupport'
 import { startGoalSession } from '../goalSession'
 import { renderGoalDetail } from './GoalDetailPanel'
 import { goalNoteCandidates } from '@/ui/task/aiTaskLinkCandidates'
@@ -43,6 +46,8 @@ export class GoalsView extends ItemView {
   private refreshTimer = 0
   /** A redraw waits while a field is being typed in, and runs when it is left. */
   private refreshPending = false
+  /** Keep a confirmed pick attached to this detail until its own saves complete. */
+  private awaitingDetailSave = false
   private renderToken = 0
   /** The goal shown on the right when the screen was last drawn. */
   private drawnPath: string | null = null
@@ -170,6 +175,7 @@ export class GoalsView extends ItemView {
 
   async onClose(): Promise<void> {
     this.closed = true
+    aiPickerWithin(this.contentEl)?.(false)
     window.clearTimeout(this.refreshTimer)
     this.drag.cancel()
     this.aiPane?.unmount()
@@ -221,7 +227,18 @@ export class GoalsView extends ItemView {
     const root = this.bodyEl
     if (!root) return
     const active = this.containerEl.doc.activeElement
-    if (!force && active?.instanceOf(Node) && this.detailEl?.contains(active)) {
+    if (!force && deferPickerRedraw(root, () => {
+      if (this.closed || !root.isConnected) return
+      if (root.contains(root.ownerDocument.activeElement) && root.ownerDocument.activeElement?.classList.contains('goals-view__brainstorm')) {
+        this.refresh()
+      } else this.scheduleRefresh()
+    })) return
+    if (!force && this.awaitingDetailSave) {
+      this.refreshPending = true
+      return
+    }
+    if (!force && active?.instanceOf(Node) && this.detailEl?.contains(active)
+      && !active.classList.contains('goals-view__brainstorm')) {
       this.refreshPending = true
       return
     }
@@ -234,6 +251,7 @@ export class GoalsView extends ItemView {
     const listScroll = this.listScrollTop
     const detailScroll = root.querySelector('.goals-view__detail')?.scrollTop ?? 0
     const focused = active?.instanceOf(HTMLElement) ? active : null
+    const focusBrainstorm = focused?.classList.contains('goals-view__brainstorm') && root.contains(focused) ? this.drawnPath : null
     const focusedRow = focused?.closest<HTMLElement>('.goals-view__list .goals-view__item')
     const focus = focusedRow
       ? { path: focusedRow.dataset.goalPath ?? '', toggle: focused?.hasClass('goals-view__toggle') ?? false }
@@ -284,7 +302,11 @@ export class GoalsView extends ItemView {
     const keepDetail = selected.file.path === this.drawnPath ? detailScroll : 0
     this.drawnPath = selected.file.path
     void this.renderDetail(detail, repository, goals, selected, token).then(() => {
-      if (token === this.renderToken) detail.scrollTop = keepDetail
+      if (token !== this.renderToken || this.closed) return
+      detail.scrollTop = keepDetail
+      if (focusBrainstorm === selected.file.path && root.ownerDocument.activeElement === root.ownerDocument.body) {
+        detail.querySelector<HTMLElement>('.goals-view__brainstorm')?.focus({ preventScroll: true })
+      }
     })
   }
 
@@ -475,16 +497,42 @@ export class GoalsView extends ItemView {
     goal: GoalNote,
     token: number,
   ): Promise<void> {
+    const file = goal.file
+    let version = file.stat?.mtime
     let content: string
     try {
-      content = await this.app.vault.cachedRead(goal.file)
+      content = await this.app.vault.cachedRead(file)
     } catch (error) {
       console.error('[Goals] Could not read the goal note', error)
       content = ''
     }
     // Another goal was chosen (or the screen redrawn) while the note was read.
     if (token !== this.renderToken) return
-    const file = goal.file
+    let path = file.path
+    let pendingPath: string | undefined
+    const saves = new Set<Promise<void>>()
+    const sections = readGoalSections(content)
+    const sameGoal = () => token === this.renderToken && this.selectedPath === file.path
+      && (file.path === path || file.path === pendingPath) && this.app.vault.getAbstractFileByPath(file.path) === file
+    // Blur saves and a rename can still be in flight when the picker opens.
+    // Only accept a new revision if it reflects the sections this editor saved.
+    const saveDetail = (run: () => Promise<void>, describe?: (error: unknown) => string | null) => {
+      const startedCurrent = version === file.stat?.mtime && sameGoal()
+      const saving = this.save(async () => {
+        await run()
+        const written = file.stat?.mtime
+        if (!startedCurrent || !sameGoal() || written === version) return
+        // A failed verification must not undo the field after a successful save.
+        const verified = await this.app.vault.cachedRead(file).catch(() => null)
+        if (verified === null) return
+        const actual = readGoalSections(verified)
+        if (actual.purpose === sections.purpose && actual.successLine === sections.successLine && actual.notes === sections.notes) {
+          version = written
+        }
+      }, describe).finally(() => { saves.delete(saving) })
+      saves.add(saving)
+      return saving
+    }
     // In the list's order.
     const order = goalOrder(this.tree)
     renderGoalDetail(
@@ -492,7 +540,7 @@ export class GoalsView extends ItemView {
       {
         app: this.app,
         goal,
-        sections: readGoalSections(content),
+        sections,
         parents: goalNoteCandidates(
           goals,
           repository
@@ -501,19 +549,63 @@ export class GoalsView extends ItemView {
         ),
       },
       {
-        rename: (name) =>
-          this.save(() => repository.rename(file, name), (error) =>
+        rename: (name) => {
+          return saveDetail(async () => {
+            if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) throw new Error('Goal changed')
+            pendingPath = repository.planRename(file, name).path
+            await repository.rename(file, name)
+            if (file.path === pendingPath && sameGoal()) {
+              path = file.path
+              this.drawnPath = path
+            }
+          }, (error) =>
             error instanceof GoalNameTakenError
               ? t('goals.screen.nameTaken', 'A note named "{name}" already exists.', { name: error.goalName })
               : null,
-          ),
+          ).finally(() => {
+            pendingPath = undefined
+          })
+        },
         setParent: (path) => {
           const parent = path ? this.app.vault.getAbstractFileByPath(path) : null
-          return this.save(() => repository.setParent(file, parent instanceof TFile ? parent : null))
+          return saveDetail(() => repository.setParent(file, parent instanceof TFile ? parent : null))
         },
-        setDue: (due) => this.save(() => repository.setDue(file, due)),
-        setSection: (key, value) => this.save(() => this.writeSection(file, key, value)),
-        brainstorm: () => void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS }),
+        setDue: (due) => saveDetail(() => repository.setDue(file, due)),
+        setSection: (key, value) => saveDetail(async () => {
+          await this.writeSection(file, key, value)
+          sections[key] = value.trim()
+        }),
+        brainstorm: (button) => {
+          const folder = getGoalFolderPath(this.plugin.settings)
+          const current = () => !this.closed && sameGoal() && (saves.size > 0 || file.stat?.mtime === version)
+            && isGoalFeatureEnabled(this.plugin.settings) && getGoalFolderPath(this.plugin.settings) === folder
+          if (!current()) {
+            notifyPickChanged()
+            this.scheduleRefresh()
+            return
+          }
+          const referencesCurrent = capturePickedReferences(this.app, this.plugin.settings, 'goal', file)
+          void pickAiLaunch(button, this.plugin, 'goal', true, { current }).then(async choice => {
+            if (!choice) return
+            if (saves.size) {
+              this.awaitingDetailSave = true
+              try {
+                await Promise.all(saves)
+              } catch {
+                return // The field already reported the failed save.
+              } finally {
+                this.awaitingDetailSave = false
+                if (this.refreshPending && !this.closed) this.scheduleRefresh()
+              }
+            }
+            if (current() && !saves.size && referencesCurrent()) {
+              void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS, choice: { ...choice, referencesCurrent } })
+            } else if (!this.closed && sameGoal()) {
+              notifyPickChanged()
+              this.scheduleRefresh()
+            }
+          })
+        },
         openNote: () => void this.app.workspace.getLeaf('tab').openFile(file),
         remove: () => void this.deleteGoal(file.path),
         openInTree: () => void openGoalTree(this.plugin, file.path),

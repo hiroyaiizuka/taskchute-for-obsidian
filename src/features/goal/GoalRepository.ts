@@ -194,6 +194,14 @@ export class GoalRepository {
     }
   }
 
+  planRename(goal: TFile, name: string): { base: string; path: string } {
+    const hadPrefix = goalName(goal.basename) !== goal.basename
+    const base = sanitizeGoalFileName(hadPrefix ? goalFileName(name) : name)
+    if (!base) throw new Error('A goal needs a name')
+    const folder = goal.parent?.path ?? this.folder
+    return { base, path: normalizePath(`${folder}/${base}.${goal.extension}`) }
+  }
+
   /**
    * Renames a goal (LEV-504, the goal screen's name field), in the folder it
    * is in: its file name becomes `name`, with the prefix when it had one.
@@ -201,11 +209,7 @@ export class GoalRepository {
    * as its own setting says). Refuses an empty name and one another note has.
    */
   async rename(goal: TFile, name: string): Promise<void> {
-    const hadPrefix = goalName(goal.basename) !== goal.basename
-    const base = sanitizeGoalFileName(hadPrefix ? goalFileName(name) : name)
-    if (!base) throw new Error('A goal needs a name')
-    const folder = goal.parent?.path ?? this.folder
-    const path = normalizePath(`${folder}/${base}.${goal.extension}`)
+    const { base, path } = this.planRename(goal, name)
     if (path === goal.path) return
     const taken = this.app.vault.getAbstractFileByPath(path)
     // Only the case differs: the same note on a file system that ignores case.

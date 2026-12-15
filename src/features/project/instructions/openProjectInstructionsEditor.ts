@@ -1,4 +1,4 @@
-import { Notice, TFile, normalizePath, type App } from 'obsidian'
+import { Notice, TFile, normalizePath, type App, type Scope } from 'obsidian'
 import { t } from '@/i18n'
 import type { TaskChutePluginLike } from '@/types'
 import { resolveTaskProjectFile } from './ProjectInstructionsProvider'
@@ -16,6 +16,10 @@ import type { TreeTaskNode } from '@/features/goal/GoalTreeModel'
 import { PARENT_TASK_KEY, getGoalFolderPath } from '@/features/goal/GoalConfig'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { offersCreateWithAi, projectSessionUnavailableReason } from '@/features/goal/createWithAi'
+import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
+import { pickAiLaunch } from '@/features/goal/ui/AiLaunchPicker'
+import { notifyPickChanged } from '@/features/goal/pickedLaunchSupport'
+import { capturePickedReferences, noteRevision } from '@/features/goal/pickedReferences'
 import { startProjectSession } from '@/features/goal/goalSession'
 import { markProjectInProgress } from '../markProjectInProgress'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
@@ -101,16 +105,18 @@ export async function openProjectInstructionsEditor(
     onSubmit: async (value) => {
       await save(value)
     },
-    // Pro: "Brainstorm with AI" saves, closes, and talks the project through in the goal tree's terminal.
+    // Pro: "Brainstorm with AI" asks which AI, saves, closes, and talks the project through in the goal tree's terminal.
     ...(offersCreateWithAi(plugin)
       ? {
           withAiUnavailableReason: projectSessionUnavailableReason(plugin),
-          onSubmitWithAi: async (value: ProjectEditValue) => {
+          chooseAi: (button: HTMLElement, scope: Scope) => pickAiLaunch(button, plugin, 'project', true, { scope }),
+          onSubmitWithAi: async (value: ProjectEditValue, choice?: AiLaunchChoice) => {
             const saved = await save(value)
             // What was just saved, not the metadata cache, which may not have caught up
             // yet: only the task changes that went through, under the names they were saved as.
             const existingTasks = savedTaskNames(tasks, saved.applied, addableTasks)
             void startProjectBrainstorm(plugin, projectFile, {
+              choice,
               goal: savedGoal(plugin, projectFile, value.goalPath),
               existingTasks,
               instructionsNote: saved.note,
@@ -231,14 +237,44 @@ export interface TaskChangeProgress {
 /**
  * The project's brainstorm, as its row's AI ▾ → "Brainstorm" starts it in the
  * goal tree: a project not started yet is marked in progress once it begins.
+ * The dialog has just saved the notes, so it starts on them as they are.
  */
 async function startProjectBrainstorm(
   plugin: EditorPlugin,
   projectFile: TFile,
-  context: { goal: TFile | null; existingTasks: string[]; instructionsNote: TFile | null },
+  context: { choice?: AiLaunchChoice; goal: TFile | null; existingTasks: string[]; instructionsNote: TFile | null },
 ): Promise<void> {
-  const runId = await startProjectSession(plugin, projectFile, { mode: 'brainstorm', ...context })
+  const runId = await startProjectSession(plugin, projectFile, { mode: 'brainstorm', anyRevision: true, ...context })
   if (runId) await markProjectInProgress(plugin.app, projectFile)
+}
+
+/** Read membership on confirmation, including subtasks hidden by the current tree filter. */
+export function currentProjectTaskNames(plugin: EditorPlugin, path: string): string[] {
+  const tasks = readProjectTasks(plugin.app, plugin.pathManager, path, new Date())
+  return savedTaskNames(tasks, { renamedTasks: [], removedTaskPaths: [], addedTaskPaths: [] }, [])
+}
+
+export async function brainstormProjectFromBoard(
+  plugin: EditorPlugin, project: TFile, anchor: HTMLElement, cardCurrent?: () => boolean,
+): Promise<string | undefined> {
+  const revision = noteRevision(plugin.app, project)
+  const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
+  const goal = savedGoal(plugin, project, undefined)
+  const instructionsNote = store.findNote(project)
+  const linksCurrent = capturePickedReferences(plugin.app, plugin.settings, 'project', project)
+  const current = () => anchor.isConnected && revision.current() && (!cardCurrent || cardCurrent())
+    && !projectSessionUnavailableReason(plugin)
+  const choice = await pickAiLaunch(anchor, plugin, 'project', true, { current })
+  if (!choice) return
+  if (!current() || !linksCurrent()) {
+    notifyPickChanged()
+    return
+  }
+  const runId = await startProjectSession(plugin, project, {
+    mode: 'brainstorm', choice, goal, instructionsNote, goalCurrent: linksCurrent,
+    existingTasks: currentProjectTaskNames(plugin, project.path),
+  })
+  if (runId && revision.current()) return markProjectInProgress(plugin.app, project)
 }
 
 /** The project's goal after saving: the one chosen in the dialog, or the one it already had. */

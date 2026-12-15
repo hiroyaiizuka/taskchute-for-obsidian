@@ -96,11 +96,11 @@ export const en = {
         "Run tasks with the Claude Code, Codex, Cursor, or Antigravity CLI inside the AI run pane (desktop only).",
       enabledAgentsName: "Enabled AI agents",
       enabledAgentsDesc:
-        "Only enabled agents appear in the task modal, goal menus, and default AI choices. Set a CLI path only when auto-detection fails.",
+        "Choose the model and effort for each agent. Only enabled agents appear in task and goal menus. Set a CLI path only when auto-detection fails.",
       detected: "Detected",
       notDetected: "Not detected",
       detecting: "Checking…",
-      pathSettings: "Path settings",
+      pathSettings: "Model and path",
       pathInputLabel: "{agent} CLI path",
       useAgentAria: "Use {agent}",
       minOneAgentWarning: "Keep at least one AI agent enabled.",
@@ -1200,6 +1200,25 @@ export const en = {
   },
   // LEV-420: one note per goal, nested by parent_goal.
   goals: {
+    aiPicker: {
+      taskSettings: "Use task settings",
+      changed: "The selected note or AI changed. Choose again.",
+      effortChanged: "The model’s available effort levels changed. Choose again.",
+      goal: "Ask AI about this goal",
+      project: "Ask AI about this project",
+      task: "Ask AI about this task",
+      advance: "Advance",
+      brainstorm: "Brainstorm",
+      advanceWith: "Advance with {agent}",
+      brainstormWith: "Brainstorm with {agent}",
+      default: "Default",
+      automatic: "Automatic",
+      model: "Default model",
+      effort: "Default effort",
+      hint: "Choose a row to start. Use the button on the right to change effort for this run only.",
+      reload: "Reload Obsidian to start with the selected AI.",
+      effortFor: "Effort for {agent}",
+    },
     // LEV-504: ☰ → 🎯 Goals, the goals themselves.
     screen: {
       title: "Goals",

@@ -94,11 +94,11 @@ export const ja = {
         `AI CLI（${CLAUDE_CODE_NAME} / Codex / Cursor / Antigravity）でタスクを実行し、AI実行ペインに表示します（デスクトップ専用）。`,
       enabledAgentsName: "使う AI",
       enabledAgentsDesc:
-        "オンにした AI だけが、タスク追加や既定の AI などの選択肢に出ます。CLI パスは、うまく見つからないときだけ「パス設定」で指定します。",
+        "オンにした AI だけがタスク追加やゴールの選択肢に出ます。各 AI のモデルと思考量を設定できます。CLI パスは自動検出できないときだけ指定します。",
       detected: "検出済み",
       notDetected: "未検出",
       detecting: "確認中…",
-      pathSettings: "パス設定",
+      pathSettings: "モデル・パス設定",
       pathInputLabel: "{agent} CLI パス",
       useAgentAria: "{agent} を使う",
       minOneAgentWarning: "使う AI は最低 1 つオンのままにします。",
@@ -1195,6 +1195,25 @@ export const ja = {
   },
   // LEV-420: 1 ゴール 1 ノート。parent_goal で親子になる。
   goals: {
+    aiPicker: {
+      taskSettings: "タスクの設定を使用",
+      changed: "選んだノートまたはAIが変わりました。もう一度選んでください。",
+      effortChanged: "モデルで使える思考量が変わりました。もう一度選んでください。",
+      goal: "このゴールを AI に頼む",
+      project: "このプロジェクトを AI に頼む",
+      task: "このタスクを AI に頼む",
+      advance: "進める",
+      brainstorm: "壁打ち",
+      advanceWith: "{agent}で進める",
+      brainstormWith: "{agent}で壁打ちする",
+      default: "既定",
+      automatic: "おまかせ",
+      model: "既定のモデル",
+      effort: "既定の思考量",
+      hint: "行を押すと始まります。右のボタンで、この回だけ思考量を変えられます。",
+      reload: "選択した AI で始めるには Obsidian を再読み込みしてください。",
+      effortFor: "{agent} の思考量",
+    },
     // LEV-504: ☰ → 🎯 ゴールの画面。ゴールそのものを見て直す。
     screen: {
       title: "ゴール",

@@ -59,7 +59,8 @@ import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDel
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { composeAiTaskInitialPromptWithContext } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
-import { resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
+import { AiPickCancelledError, pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice } from '../config/aiLaunchChoice'
+import { DEFAULT_AI_EXEC_MODE, resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
 import { folderKey, resolveTaskFolder, type RunFolder } from './AiFolderConsent'
 import {
   terminalConnectionLostNotice,
@@ -408,6 +409,15 @@ export interface AiRunStartOptions {
   /** PTY size derived from the pane; defaults apply when omitted */
   rows?: number
   cols?: number
+}
+
+// Retained managers can acquire new methods without running the constructor.
+// Key guards by the original frozen request so concurrent picks stay independent.
+const pickedLaunches = new WeakMap<PreparedAiRun, { check: () => void; resumeArgs: string[] }>()
+
+interface InitialPick {
+  check: () => void
+  extraArgs: string[]
 }
 
 export type AiPreparedRunStartOptions = Omit<
@@ -855,6 +865,34 @@ export class AiTaskManager {
     )
   }
 
+  /** A separate entry point so an older runtime cannot silently ignore the choice. */
+  async preparePickedRun(
+    file: TFile,
+    choice: AiLaunchChoice,
+    options?: Pick<AiRunStartOptions, 'mode' | 'allowSkipPermissions'> & {
+      current?: () => boolean
+      dateRevision?: { readonly mtime: number | undefined }
+    },
+  ): Promise<PreparedAiRun> {
+    this.throwIfDisposed()
+    const path = file.path
+    const revision = options?.dateRevision ?? { mtime: file.stat?.mtime }
+    this.assertCanStart(path)
+    const vault = this.deps.app.vault as { getAbstractFileByPath?(path: string): unknown }
+    const check = () => {
+      if (file.path !== path || file.stat?.mtime !== revision.mtime || vault.getAbstractFileByPath?.(path) !== file || (options?.current && !options.current())) {
+        throw new Error('The selected task is no longer available')
+      }
+      if (!supportsPickedEffort(choice, this.getModelCatalog())) throw new Error('Unsupported model effort')
+    }
+    check()
+    const resumeArgs: string[] = []
+    const prepared = await this.prepareRunCore(file, options?.mode, options?.allowSkipPermissions === true, choice, resumeArgs)
+    check()
+    pickedLaunches.set(prepared, { check, resumeArgs })
+    return prepared
+  }
+
   /**
    * Runs of this task prepared until the returned function is called open
    * with the brainstorm request (buildBrainstormBlock). The caller calls it
@@ -963,11 +1001,20 @@ export class AiTaskManager {
     file: TFile,
     requestedMode?: AiRunMode,
     allowSkipPermissions = false,
+    choice?: AiLaunchChoice,
+    resumeArgs?: string[],
   ): Promise<PreparedAiRun> {
     const taskPath = file.path
     const cache = this.deps.app.metadataCache.getFileCache(file) ?? undefined
-    const config = readAiTaskConfig(cache?.frontmatter)
-    if (!config) throw new AiTaskNotConfiguredError(taskPath)
+    const note = readAiTaskConfig(cache?.frontmatter)
+    if (!note) throw new AiTaskNotConfiguredError(taskPath)
+    const config = choice ? pickedTaskConfig(note, choice) : note
+    // Keep the note's own permitted arguments for this conversation. An
+    // alternate host can inherit only its own normal execution mode.
+    if (choice && resumeArgs) {
+      const args = note.host === choice.host ? note.args : getAiAgent(choice.host).execModes[DEFAULT_AI_EXEC_MODE]
+      resumeArgs.push(...resolveAiTaskRunArgs(choice.host, args, { allowSkipPermissions }).args)
+    }
     // The note only asks; see resolveAiTaskRunArgs (LEV-386).
     const runArgs = resolveAiTaskRunArgs(config.host, config.args, {
       allowSkipPermissions,
@@ -983,7 +1030,7 @@ export class AiTaskManager {
       ? await this.deps.recipeContextProvider.getSnapshot(cache?.frontmatter)
       : null
     this.throwIfDisposed()
-    const brainstorm = this.brainstormStarts.has(taskPath)
+    const brainstorm = choice ? choice.mode === 'brainstorm' : this.brainstormStarts.has(taskPath)
     // A brainstorm has a request of its own, so it needs no Prompt section.
     if (extractedPrompt === null && mode !== 'terminal' && recipeSnapshot === null && !brainstorm) {
       throw new AiPromptNotFoundError(taskPath)
@@ -1104,6 +1151,8 @@ export class AiTaskManager {
     } = prepared
     const extraArgs = [...prepared.extraArgs]
 
+    const picked = pickedLaunches.get(prepared)
+    picked?.check()
     this.runSequence += 1
     const record: AiRunRecord = {
       id: `ai-run-${Date.now()}-${this.runSequence}`,
@@ -1148,7 +1197,7 @@ export class AiTaskManager {
       terminalData: terminal ? { chunks: [], totalLength: 0 } : null,
       terminalListeners: new Set(),
       cwd,
-      extraArgs,
+      extraArgs: picked?.resumeArgs ?? extraArgs,
       continuation: null,
       persistQueue: Promise.resolve(),
       consumedTranscriptPaths: new Set(),
@@ -1220,6 +1269,7 @@ export class AiTaskManager {
           prompt,
           undefined,
           0,
+          picked ? { check: picked.check, extraArgs } : undefined,
         )
       }
     } catch (error) {
@@ -1255,6 +1305,7 @@ export class AiTaskManager {
     prompt: string,
     resumeSessionId: string | undefined,
     attempt: 0 | 1,
+    initialPick?: InitialPick,
   ): AiRunProcessHandle {
     let emittedEvent = false
     try {
@@ -1267,7 +1318,7 @@ export class AiTaskManager {
           envPatch: launch.binaryEnvPatch,
           prompt,
           cwd: internal.cwd,
-          extraArgs: [...internal.extraArgs],
+          extraArgs: [...(initialPick?.extraArgs ?? internal.extraArgs)],
           resumeSessionId,
         },
         {
@@ -1287,6 +1338,7 @@ export class AiTaskManager {
                 prompt,
                 resumeSessionId,
                 outcome,
+                initialPick,
               )
               return
             }
@@ -1309,6 +1361,7 @@ export class AiTaskManager {
             prompt,
             resumeSessionId,
             outcome,
+            initialPick,
           ),
         )
         return {
@@ -1326,6 +1379,7 @@ export class AiTaskManager {
     prompt: string,
     resumeSessionId: string | undefined,
     firstFailure: AiRunExitOutcome,
+    initialPick?: InitialPick,
   ): Promise<void> {
     const record = internal.record
     if (
@@ -1350,7 +1404,7 @@ export class AiTaskManager {
       assertAiRunLaunchSize({
         binaryPath: launch.binaryPath,
         binaryArgsPrefix: launch.binaryArgsPrefix,
-        extraArgs: internal.extraArgs,
+        extraArgs: initialPick?.extraArgs ?? internal.extraArgs,
         prompt,
       })
     } catch (error) {
@@ -1381,6 +1435,7 @@ export class AiTaskManager {
     }
 
     try {
+      initialPick?.check()
       internal.handle = this.dispatchHeadlessAttempt(
         internal,
         host,
@@ -1388,6 +1443,7 @@ export class AiTaskManager {
         prompt,
         resumeSessionId,
         1,
+        initialPick,
       )
     } catch (error) {
       this.handleExit(internal, toLaunchFailureOutcome(error))
@@ -1597,11 +1653,20 @@ export class AiTaskManager {
     return this.launchAgentSession(options, [...(options.extraArgs ?? [])], options.prompt)
   }
 
+  /** A retained runtime without this entry point cannot honor a pick. */
+  async startPickedAgentSession(options: AiAgentSessionOptions & { current: () => boolean }): Promise<AiRunRecord> {
+    this.throwIfDisposed()
+    await this.ensureTerminalSupportSettled('terminal')
+    if (!this.deps.terminal || !this.supportsSessionResume()) throw new AiShellUnavailableError()
+    return this.launchAgentSession(options, [...(options.extraArgs ?? [])], options.prompt, options.current)
+  }
+
   /** Starts the agent CLI for a session tied to no task (resumed or new). */
   private async launchAgentSession(
     options: { host: AiTaskHost; cwd: string; name: string; cols?: number; rows?: number; parentRunId?: string },
     extraArgs: string[],
     prompt: string,
+    current?: () => boolean,
   ): Promise<AiRunRecord> {
     const terminal = this.deps.terminal
     if (!terminal) throw new AiShellUnavailableError()
@@ -1618,6 +1683,7 @@ export class AiTaskManager {
         ? options.parentRunId
         : undefined
 
+    if (current && !current()) throw new AiPickCancelledError()
     this.runSequence += 1
     const record: AiRunRecord = {
       id: `ai-run-${Date.now()}-${this.runSequence}`,
@@ -1643,7 +1709,7 @@ export class AiTaskManager {
       terminalData: { chunks: [], totalLength: 0 },
       terminalListeners: new Set(),
       cwd: record.cwd,
-      extraArgs: [...extraArgs],
+      extraArgs: current ? [...getAiAgent(options.host).execModes[DEFAULT_AI_EXEC_MODE]] : [...extraArgs],
       continuation: null,
       persistQueue: Promise.resolve(),
       consumedTranscriptPaths: new Set(),
