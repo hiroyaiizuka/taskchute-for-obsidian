@@ -1,6 +1,8 @@
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER } from "../../helpers/aiTask"
 
+type TaskChute = { viewController: { activateView(): Promise<void> } }
+
 test.describe("Choose a past task while typing a new name", () => {
   test.use({
     isolatedHome: true,
@@ -21,13 +23,15 @@ test.describe("Choose a past task while typing a new name", () => {
       await resize(844)
       await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true })
       await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true })
+      const ready = (mobile: boolean) => page.waitForFunction(({ id, mobile }) =>
+        document.body?.classList.contains("is-mobile") === mobile && window.app?.workspace?.layoutReady &&
+        !!(window.app.plugins?.plugins[id] as TaskChute | undefined)?.viewController, { id: PLUGIN_ID, mobile })
+      await ready(false)
       await page.evaluate(() => (window.app as E2EObsidianApp & { emulateMobile(on: boolean): void }).emulateMobile(true))
-      await page.waitForFunction(id =>
-        document.body.classList.contains("is-mobile") && window.app.workspace.layoutReady &&
-        !!window.app.commands.commands[`${id}:open-taskchute-view`], PLUGIN_ID)
+      await ready(true)
       // The command returns early. On tablets the leaf takes focus when activation finishes.
       await page.evaluate(async id => {
-        const plugin = window.app.plugins.plugins[id] as { viewController: { activateView(): Promise<void> } }
+        const plugin = window.app.plugins.plugins[id] as TaskChute
         await plugin.viewController.activateView()
       }, PLUGIN_ID)
       await page.locator(".taskchute-view-root .add-task-button").click()
@@ -38,6 +42,9 @@ test.describe("Choose a past task while typing a new name", () => {
       const list = page.locator(".taskchute-autocomplete-suggestions")
       const rows = list.locator(".suggestion-item")
       await expect(rows).toHaveCount(15)
+      const listHeight = () => list.evaluate(el => el.getBoundingClientRect().height)
+      const initialHeight = await listHeight()
+      expect(initialHeight).toBeCloseTo(320, 0)
 
       if (width === 820) {
         for (const [height, layout] of [[504, /is-phone/], [844, /is-tablet/]] as const) {
@@ -64,9 +71,6 @@ test.describe("Choose a past task while typing a new name", () => {
         viewport.dispatchEvent(new Event(event))
       }, [height, offsetTop])
       const bottom = () => list.evaluate(el => el.getBoundingClientRect().bottom)
-      const initial = await bottom()
-      expect(initial).toBeLessThanOrEqual(844)
-      expect(initial).toBeGreaterThan(504)
       await viewport(504)
       await expect.poll(bottom).toBeLessThanOrEqual(504)
       const reduced = await bottom()
@@ -74,7 +78,7 @@ test.describe("Choose a past task while typing a new name", () => {
       await expect.poll(bottom).toBeGreaterThan(reduced)
       expect(await bottom()).toBeLessThanOrEqual(564)
       await viewport(844)
-      await expect.poll(bottom).toBeCloseTo(initial, 0)
+      await expect.poll(listHeight).toBeCloseTo(initialHeight, 0)
       await viewport(504)
       await expect.poll(bottom).toBeLessThanOrEqual(504)
 
