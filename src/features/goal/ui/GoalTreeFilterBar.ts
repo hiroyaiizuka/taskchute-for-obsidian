@@ -66,10 +66,15 @@ export function renderFilterControl(parent: HTMLElement, options: FilterControlO
 
 function renderPanel(wrap: HTMLElement, options: FilterControlOptions): void {
   const { filter, onChange } = options
-  const panel = wrap.createDiv({ cls: 'goal-tree-filter__panel', attr: { role: 'dialog' } })
+  // Hidden until it is placed: every chip redraws the panel, and a frame
+  // drawn before the move showed it off the screen's edge on a phone.
+  const panel = wrap.createDiv({ cls: 'goal-tree-filter__panel is-placing', attr: { role: 'dialog' } })
   // Opened under the icon, its right edge on the icon's; on a narrow screen it
   // would run off the left, so it moves right until it is on the screen.
-  wrap.win.requestAnimationFrame(() => keepOnScreen(panel))
+  wrap.win.requestAnimationFrame(() => {
+    keepOnScreen(panel)
+    panel.removeClass('is-placing')
+  })
   // A click inside redraws the panel; it must not reach the document and close it.
   panel.addEventListener('click', (event) => event.stopPropagation())
 
