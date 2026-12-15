@@ -12197,10 +12197,7 @@ button.goals-view__to-tree:hover {
 .tc-pw__goal-value {
   white-space: pre-wrap;
 }
-.tc-pw__goal-value.is-link,
-.tc-pw__material,
-.tc-pw__run,
-.tc-pw__card {
+.tc-pw__goal-value.is-link {
   cursor: pointer;
 }
 .tc-pw__board {
@@ -12237,6 +12234,7 @@ button.goals-view__to-tree:hover {
   gap: 6px;
 }
 .tc-pw__card {
+  cursor: pointer;
   padding: 6px 8px;
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
@@ -12286,6 +12284,7 @@ button.goals-view__to-tree:hover {
 }
 .tc-pw__material,
 .tc-pw__run {
+  cursor: pointer;
   display: flex;
   align-items: center;
   gap: 6px;
