@@ -48,6 +48,7 @@ export class TaskNameAutocomplete {
   private visibleMatches: AutocompleteMatch[] = [];
   private selectedIndex: number = -1;
   private suggestionsElement: HTMLElement | null = null;
+  private modalResizeObserver?: ResizeObserver;
   private debounceTimer: number | null = null;
   private blurTimer: number | null = null;
   private isVisible: boolean = false;
@@ -266,6 +267,13 @@ export class TaskNameAutocomplete {
     this.win.addEventListener('scroll', this.handleWindowScroll, true);
     this.win.visualViewport?.addEventListener('resize', this.positionSuggestions);
     this.win.visualViewport?.addEventListener('scroll', this.positionSuggestions);
+
+    const modal = this.inputElement.closest('.taskchute-name-modal');
+    const Observer = this.doc.defaultView?.ResizeObserver;
+    if (modal && Observer) {
+      this.modalResizeObserver = new Observer(this.positionSuggestions);
+      this.modalResizeObserver.observe(modal);
+    }
   }
 
   private setupFileEventListeners(): void {
@@ -545,6 +553,7 @@ export class TaskNameAutocomplete {
     this.win.removeEventListener('scroll', this.handleWindowScroll, true);
     this.win.visualViewport?.removeEventListener('resize', this.positionSuggestions);
     this.win.visualViewport?.removeEventListener('scroll', this.positionSuggestions);
+    this.modalResizeObserver?.disconnect();
 
     this.fileEventRefs.forEach((ref) => {
       this.plugin.app.vault.offref(ref);
