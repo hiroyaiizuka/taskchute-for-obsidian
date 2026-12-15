@@ -1,5 +1,6 @@
 import {
   disposeAiTaskManagerTracked,
+  reloadRendererOnce,
   retirePreviousReleaseAiTaskRuntime,
 } from '@/features/ai-task/registerProcessCleanup'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
@@ -17,31 +18,60 @@ describe('Live v2 manager compatibility', () => {
     jest.restoreAllMocks()
   })
 
-  test('requests just one reload for an idle v2 manager and rejects its stale preparation', async () => {
-    const prior = loadV2Bundle()
-    const { file, deps, start } = makeRuntime()
-    const app = { ...deps.app, commands: { executeCommandById: jest.fn() } }
-    const previous = new prior.AiTaskManager({ ...deps, app })
-    jest.useFakeTimers()
-    try {
-      prior.lease.retainAiTaskManager(app, previous)
-      const prepared = await previous.prepareRun(file, { mode: 'terminal' })
-      expect(prepared.host).toBe('claude')
-      prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
-      retirePreviousReleaseAiTaskRuntime(app)
-      retirePreviousReleaseAiTaskRuntime(app)
-      jest.runOnlyPendingTimers()
-      expect(app.commands.executeCommandById.mock.calls).toEqual([['app:reload']])
-      expect(previous.isDisposed()).toBe(true)
-      expect(lease.acquireRetainedAiTaskManager(app, deps)).toBeUndefined()
-      await expect(new AiTaskManager(deps).startPreparedRun(prepared))
-        .rejects.toMatchObject({ name: 'AiTaskManagerDisposedError' })
-      expect(start).not.toHaveBeenCalled()
-    } finally {
-      prior.lease.forgetRetainedAiTaskManager(previous)
-      jest.useRealTimers()
-    }
-  })
+  test.each(['startup', 'direct acquisition'])(
+    'retires an empty compatible v2 without reloading and rejects its stale starts (%s)',
+    async (phase) => {
+      const prior = loadV2Bundle()
+      const { file, deps, start, resolve } = makeRuntime()
+      const after = makeRuntime()
+      const app = { ...deps.app, commands: { executeCommandById: jest.fn() } }
+      const broker = { closing: false }
+      const dispatcher = { ...deps.terminal.dispatcher, isPersistent: true, broker, detach: jest.fn(), shutdown: jest.fn() }
+      const previous = new prior.AiTaskManager({ ...deps, app, terminal: { ...deps.terminal, dispatcher } })
+      const dispose = jest.spyOn(previous, 'dispose')
+      const retired = jest.fn(() => reloadRendererOnce(app))
+      const current = new AiTaskManager({ ...after.deps, app })
+      jest.useFakeTimers()
+      try {
+        prior.lease.retainAiTaskManager(app, previous)
+        const prepared = await previous.prepareRun(file, { mode: 'terminal' })
+        expect(prepared.host).toBe('claude')
+        let finish!: (path: string) => void
+        resolve.mockReturnValueOnce(new Promise<string>((done) => { finish = done }))
+        const pending = previous.startRun(file, { mode: 'terminal' })
+        await jest.advanceTimersByTimeAsync(0)
+        expect(resolve).toHaveBeenCalledTimes(2)
+        prior.lease.scheduleAiTaskManagerHotReloadHandoff(previous)
+        if (phase === 'startup') {
+          retirePreviousReleaseAiTaskRuntime(app)
+          retirePreviousReleaseAiTaskRuntime(app)
+        }
+        expect(lease.acquireRetainedAiTaskManager(
+          app, { ...after.deps, app }, undefined, undefined, undefined, retired,
+        )).toBeUndefined()
+        finish('/resolved/old')
+        await expect(pending).rejects.toMatchObject({ name: 'AiTaskManagerDisposedError' })
+        await expect(current.startPreparedRun(prepared)).rejects.toMatchObject({ name: 'AiTaskManagerDisposedError' })
+        lease.retainAiTaskManager(app, current)
+        await current.startRun(file, { mode: 'terminal' })
+        jest.advanceTimersByTime(lease.AI_TASK_RUNTIME_HANDOFF_GRACE_MS + 1)
+        expect(previous.isDisposed()).toBe(true)
+        expect(dispose).not.toHaveBeenCalled()
+        expect(broker.closing).toBe(true)
+        expect(dispatcher.detach).toHaveBeenCalledTimes(1)
+        expect(dispatcher.shutdown).not.toHaveBeenCalled()
+        expect(start).not.toHaveBeenCalled()
+        expect(current.isDisposed()).toBe(false)
+        expect(after.start.mock.calls[0][0]).toMatchObject({ host: 'antigravity', terminalFallbackCommand: 'agy' })
+        expect(app.commands.executeCommandById.mock.calls).toEqual([])
+        expect(retired).not.toHaveBeenCalled()
+      } finally {
+        lease.forgetRetainedAiTaskManager(current)
+        prior.lease.forgetRetainedAiTaskManager(previous)
+        jest.useRealTimers()
+      }
+    },
+  )
 
   test('without licensed acquisition, v2 cannot launch and the original release timer still expires', async () => {
     const prior = loadV2Bundle()
