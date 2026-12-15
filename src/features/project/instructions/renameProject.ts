@@ -43,13 +43,16 @@ export async function renameProject(app: App, file: TFile, target: string): Prom
   if (updateTitle) await updateTitle()
 }
 
+type UpdateTitle = (check?: (frontmatter: Record<string, unknown>) => void) => Promise<void>
+
 /** Keep the title write retryable once the original path no longer exists. */
-export async function moveProjectNote(app: App, file: TFile, target: string): Promise<(() => Promise<void>) | undefined> {
+export async function moveProjectNote(app: App, file: TFile, target: string): Promise<UpdateTitle | undefined> {
   const hasTitle = typeof app.metadataCache.getFileCache(file)?.frontmatter?.title === 'string'
   await app.fileManager.renameFile(file, target)
   if (!hasTitle) return undefined
   const base = target.split('/').pop()!.replace(/\.md$/, '')
-  return () => app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+  return check => app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+    check?.(frontmatter)
     frontmatter.title = base
   })
 }
