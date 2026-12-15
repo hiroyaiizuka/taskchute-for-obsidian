@@ -479,6 +479,33 @@ describe('openProjectInstructionsEditor', () => {
     for (let i = 0; i < 8; i++) await flush()
   }
 
+  test.each(['redirected', 'delayed index'])('the first link write checks the actual project (%s)', async route => {
+    const { v, draft, pick, save } = await openForBrainstorm()
+    save.mockRestore()
+    const project = v.files.get('Projects/講座.md')!
+    const disk: Record<string, unknown> = {}
+    Object.assign(v.app.vault, {
+      createFolder: async () => undefined,
+      create: async (path: string) => {
+        const note = makeFile(path)
+        v.files.set(path, note)
+        return note
+      },
+    })
+    // The cache still shows no link when the frontmatter callback runs.
+    v.app.fileManager.processFrontMatter.mockImplementationOnce(async (_file, edit) => {
+      if (route === 'redirected') disk.ai_instructions = '[[Rooms/B/AGENTS]]'
+      edit(disk)
+      project.stat.mtime++
+    })
+    await pick()
+    expect(v.app.fileManager.processFrontMatter).toHaveBeenCalledTimes(1)
+    expect(disk.ai_instructions).toBe(route === 'redirected' ? '[[Rooms/B/AGENTS]]' : '[[TaskChute/AI/Projects/講座/AGENTS]]')
+    expect(startProjectSession).toHaveBeenCalledTimes(route === 'redirected' ? 0 : 1)
+    expect(draft.isConnected).toBe(route === 'redirected')
+    expect(draft.value).toBe('Keep me')
+  })
+
   test.each(['absent', 'absent index', 'ordinary', 'project version', 'queue', 'process', 'unchanged'])(
     'a draft cannot adopt another instructions note on retry or ordinary save (%s)', async route => {
       const absent = route.startsWith('absent')
@@ -771,7 +798,7 @@ describe('openProjectInstructionsEditor', () => {
     expect(draft.isConnected).toBe(false)
   })
 
-  test.each(['title', 'link', 'corrected', 'delayed index', 'ordinary', 'external edit'])(
+  test.each(['title', 'link', 'corrected', 'delayed index', 'ordinary', 'external edit', 'rename event', 'new link'])(
     'a retry finishes the pending %s write before launching, without a second move', async stage => {
     const note = Object.assign(makeFile('TaskChute/AI/Projects/講座/AGENTS.md'), { stat: { mtime: 1 } })
     const oldLink = '[[TaskChute/AI/Projects/講座/AGENTS]]'
@@ -797,6 +824,16 @@ describe('openProjectInstructionsEditor', () => {
     })
     Object.assign(v.app.vault, { rename: move, process })
     const write = v.app.fileManager.processFrontMatter
+    if (stage === 'rename event') {
+      const rename = v.app.fileManager.renameFile
+      const realRename = rename.getMockImplementation()!
+      rename.mockImplementationOnce(async (file, path) => {
+        const oldName = file.basename
+        await realRename(file, path)
+        // The rename event is delivered while fileManager.renameFile is pending.
+        await new ProjectInstructionsStore(v.app).followProjectRename(file, oldName).catch(() => undefined)
+      })
+    }
     const real = write.getMockImplementation()!
     write.mockImplementation(async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
       await real(file, edit)
@@ -822,6 +859,16 @@ describe('openProjectInstructionsEditor', () => {
     if (stage === 'external edit') {
       body = 'External'
       note.stat.mtime++
+    }
+    if (stage === 'new link') {
+      const disk = { ai_instructions: '[[Rooms/B/AGENTS]]' }
+      write.mockImplementationOnce(async (_file, edit) => { edit(disk) })
+      await pick()
+      expect(disk.ai_instructions).toBe('[[Rooms/B/AGENTS]]')
+      expect(body.trim()).toBe('Keep me')
+      expect(draft.isConnected).toBe(true)
+      expect(startProjectSession).not.toHaveBeenCalled()
+      return
     }
     if (stage === 'ordinary') await saveNormally(modal)
     else await pick()
