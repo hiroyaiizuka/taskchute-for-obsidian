@@ -183,6 +183,32 @@ describe('a released v2 view reading its rollback file', () => {
     } finally { fixture.cleanup() }
   })
 
+  test('a queued stop commits before rollback even if settings outlive the lease', async () => {
+    const fixture = await setup({ oldGroup: group })
+    const { a, app, adapter, original, keep } = fixture
+    let stop!: () => void
+    const stopping = new Promise<void>((resolve) => { stop = resolve })
+    try {
+      fixture.store([keep])
+      pendingV2TimerHandoff(app)?.beginStorageSetup(10_000)
+      const oldView = a.reject().then(async () => {
+        // The old bundle queues both reads after the already accepted stop.
+        await stopping
+        await adapter.read(path)
+        await adapter.read(path)
+        fixture.store([keep])
+        a.release()
+      })
+      await jest.advanceTimersByTimeAsync(500)
+      fixture.store([])
+      stop()
+      await jest.advanceTimersByTimeAsync(10_100)
+      await oldView
+      expect(adapter.read).toBe(original)
+      expect(fixture.data()).toEqual([])
+    } finally { stop(); fixture.cleanup() }
+  })
+
   test('a timer moved off the replaced day is not copied back by its stale row', async () => {
     const fixture = await setup({ configured: true, oldGroup: group })
     const { a, adapter, keep } = fixture
