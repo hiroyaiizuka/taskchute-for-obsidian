@@ -1892,7 +1892,7 @@ export default class TaskCreationController {
           : null
         goalCarriedByProject = goal instanceof TFile && projectGoal?.path === goal.path
         await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-          frontmatter.project = `[[${project.basename}]]`
+          frontmatter.project = `[[${app.metadataCache.fileToLinktext(project, file.path, true)}]]`
           delete frontmatter.project_path
         })
         written.push("project")

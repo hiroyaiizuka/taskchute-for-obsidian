@@ -1,10 +1,12 @@
 import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
 import { Notice, TFile } from 'obsidian'
 import { applyProjectLink } from '@/features/project/projectLink'
+import { rememberTaskProject } from '@/features/project/taskProject'
 import { TaskData, TaskInstance, TaskChutePluginLike, ProjectBoardStatus } from '@/types'
 import ProjectPickerModal from '../modals/ProjectPickerModal'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { ProjectBoardService } from '@/services/projects'
+import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { t, type ScopedTranslator } from '@/i18n'
 
 export interface ProjectControllerHost {
@@ -45,17 +47,11 @@ export default class ProjectController {
         return
       }
 
-      await this.host.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-        applyProjectLink(frontmatter, projectName || null)
-        return frontmatter
-      })
-
-      inst.task.project = projectName || undefined
       const projectFolderPath = this.host.plugin.pathManager.getProjectFolderPath()
-      inst.task.projectPath = projectName && projectFolderPath
-        ? `${projectFolderPath}/${projectName}.md`
-        : undefined
-      inst.task.projectTitle = projectName || undefined
+      const project = projectName && projectFolderPath
+        ? this.host.app.vault.getAbstractFileByPath(`${projectFolderPath}/${projectName}.md`)
+        : null
+      await this.writeProject(inst.task, file, project instanceof TFile ? project : null, projectName)
 
       this.host.renderTaskList()
 
@@ -147,6 +143,26 @@ export default class ProjectController {
     )
   }
 
+  private async writeProject(task: TaskData, file: TFile, project: TFile | null, fallback = ''): Promise<void> {
+    const link = project ? this.host.app.metadataCache.fileToLinktext(project, file.path, true) : fallback
+    let written = task.frontmatter
+    await this.host.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
+      // A picker can stay open while another task replaces the file.
+      if (task.taskId && task.taskId !== extractTaskIdFromFrontmatter(fm)) {
+        throw new Error('The original task is no longer at this path')
+      }
+      applyProjectLink(fm, link || null)
+      written = fm
+    })
+    // Never mutate Obsidian's cached frontmatter object.
+    task.frontmatter = { ...task.frontmatter }
+    applyProjectLink(task.frontmatter, link || null)
+    rememberTaskProject(this.host.app.vault, file, written, project)
+    task.project = link ? `[[${link}]]` : undefined
+    task.projectPath = project?.path
+    task.projectTitle = project?.basename
+  }
+
   async setProjectForTask(task: TaskData, projectPath: string): Promise<void> {
     try {
       if (!task.file || !(task.file instanceof TFile)) {
@@ -154,33 +170,12 @@ export default class ProjectController {
         return
       }
 
-      await this.host.app.fileManager.processFrontMatter(task.file, (frontmatter: Record<string, unknown>) => {
-        if (projectPath) {
-          const projectFile = this.host.app.vault.getAbstractFileByPath(projectPath)
-          applyProjectLink(
-            frontmatter,
-            projectFile instanceof TFile ? projectFile.basename : (projectPath.split('/').pop() ?? projectPath),
-          )
-        } else {
-          applyProjectLink(frontmatter, null)
-        }
-        return frontmatter
-      })
-
-      if (projectPath) {
-        const projectFile = this.host.app.vault.getAbstractFileByPath(projectPath)
-        if (projectFile instanceof TFile) {
-          task.projectPath = projectPath
-          task.projectTitle = projectFile.basename
-        } else {
-          task.projectPath = projectPath
-          task.projectTitle = projectPath.split('/').pop() ?? projectPath
-        }
-      } else {
-        task.projectPath = undefined
-        task.projectTitle = undefined
+      const project = projectPath ? this.host.app.vault.getAbstractFileByPath(projectPath) : null
+      if (projectPath && !(project instanceof TFile)) {
+        new Notice(this.host.tv('project.fileMissingPath', 'Project file not found: {path}', { path: projectPath }))
+        return
       }
-
+      await this.writeProject(task, task.file, project instanceof TFile ? project : null)
       new Notice(this.host.tv('project.settingsSaved', 'Project settings saved'))
     } catch (error) {
       console.error('Failed to set project:', error)

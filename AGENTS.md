@@ -142,6 +142,9 @@ npm run record:video     # Captioned, narrated walkthrough videos (tests/e2e/rec
   `HUSKY=0` disables it temporarily (not recommended).
 - Type checking and the test suite are CI's job (`.github/workflows/test.yml`). Locally,
   `npm run typecheck` and `npm run test:unit` are optional.
+- E2E specs live in `tests/e2e/specs/<screen>/`, one file per use case; folders and
+  naming rules are in `tests/e2e/specs/README.md`. `npm run test:e2e -- specs/<screen>`
+  runs one screen.
 - Jest roots: `tests/`
   - `tests/task-sort/…` – slot persistence & ordering
   - `tests/task-display/…` – display / deletion / `target_date` logic

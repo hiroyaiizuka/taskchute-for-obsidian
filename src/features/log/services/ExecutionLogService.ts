@@ -3,6 +3,7 @@ import { normalizePath, TFile, TFolder } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types';
 import type { TaskInstance } from '@/types';
 import { DeviceIdentityService } from '@/services/DeviceIdentityService';
+import { projectLogFields, refreshTaskProject } from '@/features/project/taskProject';
 import {
   createEmptyTaskLogSnapshot,
   parseTaskLogSnapshot,
@@ -88,14 +89,18 @@ export class ExecutionLogService {
     return 'Untitled task';
   }
 
-  async saveTaskLog(inst: TaskInstance, durationSec: number): Promise<void> {
+  async saveTaskLog(inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean }): Promise<void> {
     if (!inst.startTime || !inst.stopTime) return;
     const deviceId = await this.deviceIdentity.getOrCreateDeviceId();
     const start = new Date(inst.startTime);
     const monthKey = this.getMonthKey(start);
     const dateKey = this.getDateKey(start);
+    const wasLinked = !!inst.task.projectPath;
+    const verified = !options?.preserveProject &&
+      await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, inst.task);
 
     const exec: TaskLogEntry = {
+      ...(verified && (wasLinked || inst.task.projectPath) ? projectLogFields(inst.task) : {}),
       taskTitle: this.resolveTaskTitle(inst),
       taskPath: inst.task.path,
       taskId: inst.task.taskId,

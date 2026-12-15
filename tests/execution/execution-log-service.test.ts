@@ -1,4 +1,6 @@
-import { TFile } from 'obsidian';
+import { TFile, type WorkspaceLeaf } from 'obsidian';
+import { TaskChuteView } from '@/features/core/views/TaskChuteView'
+import { createPluginStub as createVault, seedDeltaFile, seedVaultFile } from './logTestUtils'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService';
 import { DEVICE_ID_STORAGE_KEY } from '@/services/DeviceIdentityService';
 import type { TaskInstance, TaskChutePluginLike } from '@/types';
@@ -168,6 +170,140 @@ function createInstance(overrides: Partial<TaskInstance> = {}): TaskInstance {
 }
 
 describe('ExecutionLogService.saveTaskLog', () => {
+  afterEach(() => { jest.useRealTimers() })
+
+  test('records the project on stop even without a comment', async () => {
+    primeDeviceId('device-alpha')
+    const { plugin, deltaStore, vault } = createPluginStub()
+    const service = new ExecutionLogService(plugin)
+    const inst = createInstance()
+    const file = createTFile(inst.task.path)
+    const project = Object.assign(createTFile('Projects/Atlas.md'), { basename: 'Atlas', extension: 'md' })
+    plugin.pathManager.getProjectFolderPath = () => 'Projects'
+    vault.getAbstractFileByPath.mockImplementation((path) =>
+      path === 'Projects' ? { path, children: [project] } : path === file.path ? file : null)
+    vault.read.mockResolvedValue('---\ntaskId: tc-task-sample\nproject: "[[Atlas]]"\n---\n')
+    Object.assign(plugin.app, { metadataCache: { getFirstLinkpathDest: () => project } })
+    inst.task.file = file
+    inst.task.projectTitle = 'Old'
+    inst.task.projectPath = 'Projects/Old.md'
+    await service.saveTaskLog(inst, 3600)
+    const raw = deltaStore.get('LOGS/inbox/device-alpha/2025-09.jsonl')!
+    expect(JSON.parse(raw).payload).toMatchObject({ project: '[[Atlas]]', project_path: 'Projects/Atlas.md' })
+  })
+
+  test('reopening on a different board day and unlinking clears the original project on the start date', async () => {
+    // Each user action gets a distinct timestamp for the reconciler's ordering.
+    jest.useFakeTimers().setSystemTime(new Date(2025, 8, 25, 0, 30))
+    primeDeviceId('device-alpha')
+    const { plugin, store, abstractStore, deltaStore } = createVault()
+    const inst = createInstance({ date: '2025-09-25', startTime: new Date(2025, 8, 24, 23, 30), stopTime: new Date(2025, 8, 25, 0, 30) })
+    const note = '---\ntaskId: tc-task-sample\ntags: [task]\n'
+    seedVaultFile(store, abstractStore, inst.task.path, note + 'project_path: Projects/Atlas.md\n---\n')
+    seedVaultFile(store, abstractStore, 'Projects/Atlas.md', '# Atlas')
+    seedDeltaFile(abstractStore, deltaStore, 'device-alpha', '2025-09', [])
+    inst.task.file = abstractStore.get(inst.task.path) as TFile
+    Object.assign(plugin.app, { fileManager: {
+      processFrontMatter: async (file: TFile, edit: (fm: Record<string, unknown>) => void) => {
+        const fm = { taskId: inst.task.taskId, project_path: 'Projects/Atlas.md' }
+        edit(fm)
+        if (!fm.project_path) store.set(file.path, note + '---\n')
+      },
+    } })
+    const view = new TaskChuteView({ containerEl: document.createElement('div') } as unknown as WorkspaceLeaf, plugin)
+    view.currentDate = new Date(2025, 8, 25)
+    view.taskInstances = [inst]
+    view.saveRunningTasksState = jest.fn()
+    view.renderTaskList = jest.fn()
+    view.persistSlotAssignment = jest.fn()
+    view.startGlobalTimer = jest.fn()
+    view.restartTimerService = jest.fn()
+    const service = view.executionLogService
+    const readSnapshot = () => JSON.parse(store.get('LOGS/2025-09-tasks.json')!).taskExecutions['2025-09-24']
+    await service.ensureReconciled()
+    await service.saveTaskLog(inst, 3600)
+    await service.ensureReconciled()
+    expect(readSnapshot()[0]).toMatchObject({ project_path: 'Projects/Atlas.md', project: '[[Atlas]]' })
+    jest.setSystemTime(new Date(2025, 8, 25, 0, 35))
+    await view.taskTimeController['transitionToRunningWithStart'](inst, '23:30')
+    await service.ensureReconciled()
+    await view.projectController.setProjectForTask(inst.task, '')
+    expect(inst.task.projectPath).toBeUndefined()
+    expect(store.get(inst.task.path)).toBe(note + '---\n')
+    jest.setSystemTime(new Date(2025, 8, 25, 0, 45))
+    await view.taskTimeController['updateInstanceTimes'](inst, '23:30', '00:45')
+    await service.ensureReconciled()
+    const deltas = deltaStore.get('LOGS/inbox/device-alpha/2025-09.jsonl')!.trim().split('\n').map(line => JSON.parse(line))
+    const [saved] = readSnapshot()
+    expect([saved.project ?? null, saved.project_path ?? null]).toEqual([null, null])
+    expect(saved.stopTime).toBe('00:45:00')
+    expect(deltas.map(d => [d.op, d.dateKey])).toEqual([
+      ['upsert', '2025-09-24'], ['delete', '2025-09-24'], ['upsert', '2025-09-24'],
+    ])
+  })
+
+  test.each(['taskId: other\n', '', 'taskId: tc-task-sample\n'])('a stop only records the project of a verified task (%#)', async (id) => {
+    primeDeviceId('device-alpha')
+    const { plugin, abstractStore, store, deltaStore } = createVault()
+    const inst = createInstance()
+    seedVaultFile(store, abstractStore, inst.task.path, `---\n${id}project_path: Projects/Atlas.md\n---\n`)
+    seedVaultFile(store, abstractStore, 'Projects/Atlas.md', '# Atlas')
+    const service = new ExecutionLogService(plugin)
+    await service.saveTaskLog(inst, 3600)
+    const { payload } = JSON.parse(deltaStore.get('LOGS/inbox/device-alpha/2025-09.jsonl')!)
+    expect(payload.taskId).toBe(inst.task.taskId)
+    if (id.includes('tc-task-sample')) {
+      expect(payload).toMatchObject({ project: '[[Atlas]]', project_path: 'Projects/Atlas.md' })
+    } else {
+      expect(payload).not.toHaveProperty('project')
+      expect(payload).not.toHaveProperty('project_path')
+    }
+  })
+
+  test.each(['unreadable', 'replacement', 'unlink'] as const)('only a verified unlink clears the saved project (%s)', async (scenario) => {
+    jest.useFakeTimers().setSystemTime(new Date(2025, 8, 24, 9))
+    primeDeviceId('device-alpha')
+    const { plugin, abstractStore, store, deltaStore } = createVault()
+    const inst = createInstance()
+    const note = '---\ntaskId: tc-task-sample\ntags: [task]\n'
+    seedVaultFile(store, abstractStore, inst.task.path, note + 'project_path: Projects/Atlas.md\n---\n')
+    seedVaultFile(store, abstractStore, 'Projects/Atlas.md', '# Atlas')
+    seedDeltaFile(abstractStore, deltaStore, 'device-alpha', '2025-09', [])
+    const view = new TaskChuteView({ containerEl: document.createElement('div') } as unknown as WorkspaceLeaf, plugin)
+    const service = view.executionLogService
+    await service.ensureReconciled()
+    await service.saveTaskLog(inst, 3600)
+    await service.ensureReconciled()
+    if (scenario === 'unreadable') {
+      jest.spyOn(plugin.app.vault, 'read').mockImplementation(async file => {
+        if (file.path === inst.task.path) throw new Error('unavailable')
+        return store.get(file.path) ?? ''
+      })
+    } else {
+      store.set(inst.task.path, scenario === 'unlink' ? note + '---\n' : '---\ntaskId: replacement\n---\n')
+    }
+    jest.setSystemTime(new Date(2025, 8, 24, 9, 5))
+    await view.taskCompletionController['saveTaskComment'](inst, { comment: 'Private', energy: 3, focus: 4 })
+    await service.ensureReconciled()
+    const [entry] = JSON.parse(store.get('LOGS/2025-09-tasks.json')!).taskExecutions['2025-09-24']
+    expect(entry).toMatchObject({ taskId: inst.task.taskId, executionComment: 'Private' })
+    expect([entry.project, entry.project_path]).toEqual(scenario === 'unlink' ? [null, null] : ['[[Atlas]]', 'Projects/Atlas.md'])
+    expect(store.get('Projects/Atlas.md')).toBe('# Atlas')
+  })
+
+  test('a time-only correction does not relabel a past execution', async () => {
+    primeDeviceId('device-alpha')
+    const { plugin, deltaStore } = createPluginStub()
+    const service = new ExecutionLogService(plugin)
+    const inst = createInstance()
+    inst.task.projectTitle = 'Current'
+    inst.task.projectPath = 'Projects/Current.md'
+    await service.saveTaskLog(inst, 3600, { preserveProject: true })
+    const record = JSON.parse(deltaStore.get('LOGS/inbox/device-alpha/2025-09.jsonl')!)
+    expect(record.payload).not.toHaveProperty('project')
+    expect(record.payload).not.toHaveProperty('project_path')
+  })
+
   test('writes delta without modifying snapshot directly', async () => {
     primeDeviceId('device-alpha');
     const { plugin, store, deltaStore, vault } = createPluginStub();

@@ -2,6 +2,7 @@ import { App, Modal, Notice, Scope, Setting, TFile } from 'obsidian'
 import { t, type ScopedKey, type ScopedTranslator } from '@/i18n'
 import { createModalFooter } from '../components/modalFooter'
 import { ProjectNoteSyncService } from '@/features/project/services/ProjectNoteSyncService'
+import { projectLogFields, refreshTaskProject } from '@/features/project/taskProject'
 import type { DayComment, TaskInstance, PathManagerLike } from '@/types'
 import { createCommentEditor, createCommentItem } from '@/features/comments/ui/commentDom'
 import type { TaskLogEntry } from '@/types/ExecutionLog'
@@ -13,7 +14,7 @@ export interface TaskCompletionControllerHost {
   getInstanceDisplayTitle: (inst: TaskInstance) => string
   calculateCrossDayDuration: (start?: Date, stop?: Date) => number
   getCurrentDate: () => Date
-  app: Pick<App, 'vault' | 'fileManager'>
+  app: Pick<App, 'vault' | 'fileManager' | 'metadataCache'>
   plugin: {
     pathManager: Pick<PathManagerLike, 'getLogDataPath' | 'ensureFolderExists' | 'getProjectFolderPath' | 'getTaskFolderPath' | 'getReviewDataPath' | 'getLogYearPath' | 'ensureYearFolder' | 'validatePath'>
   }
@@ -223,7 +224,7 @@ export default class TaskCompletionController {
       return fromInstance
     }
     try {
-      const { logFilePath, dateKey } = this.getLogPaths()
+      const { logFilePath, dateKey } = this.getLogPaths(inst.startTime)
       const file = this.host.app.vault.getAbstractFileByPath(logFilePath)
       if (!file || !(file instanceof TFile)) {
         return fromInstance
@@ -241,8 +242,9 @@ export default class TaskCompletionController {
     inst: TaskInstance,
     data: { comment: string; energy: number; focus: number },
   ): Promise<void> {
-    const { dateKey } = this.getLogPaths()
+    const { dateKey } = this.getLogPaths(inst.startTime)
     const previousEntry = await this.getExistingTaskComment(inst)
+    const verified = await refreshTaskProject(this.host, inst.task)
 
     const startTime = this.toTimeString(inst.startTime)
     const stopTime = this.toTimeString(inst.stopTime)
@@ -263,8 +265,7 @@ export default class TaskCompletionController {
       stopTime,
       duration: durationSec,
       isCompleted: inst.state === 'done',
-      project_path: inst.task?.projectPath || null,
-      project: inst.task?.projectTitle ? `[[${inst.task.projectTitle}]]` : null,
+      ...(verified ? projectLogFields(inst.task) : {}),
       timestamp: nowIso,
     }
 
@@ -273,7 +274,7 @@ export default class TaskCompletionController {
     }
 
     if (
-      (inst.task?.projectPath || inst.task?.projectTitle) &&
+      verified && inst.task.projectPath &&
       this.hasCommentChanged(previousEntry, payload)
     ) {
       await this.syncCommentToProject(
@@ -339,8 +340,9 @@ export default class TaskCompletionController {
     }
   }
 
-  private getLogPaths(): { logFilePath: string; logDataPath: string; dateKey: string } {
-    const current = this.host.getCurrentDate()
+  private getLogPaths(start?: Date): { logFilePath: string; logDataPath: string; dateKey: string } {
+    // Use the same day as the stop delta, including timers crossing midnight.
+    const current = start ?? this.host.getCurrentDate()
     const year = current.getFullYear()
     const month = String(current.getMonth() + 1).padStart(2, '0')
     const day = String(current.getDate()).padStart(2, '0')
