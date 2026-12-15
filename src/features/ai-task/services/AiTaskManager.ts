@@ -41,6 +41,7 @@ import { stripAnsiSequences } from './streams/AnsiStripper'
 import { capEventText } from './streams/StreamJsonParser'
 import { BROKER_PROTOCOL_VERSION } from './BrokerProof'
 import { AI_TASK_MANAGER_API_VERSION } from './AiTaskManagerApi'
+import { V2TimerHandoff } from './V2TimerHandoff'
 import type {
   AiDispatcher,
   AiGraceTimer,
@@ -618,6 +619,16 @@ function appendBoundedEvent(buffer: BoundedEventBuffer, event: AiStreamEvent): v
   events.push(event)
 }
 
+// A synchronous launch failure never delivered this segment. Remove the
+// exact event shared by the record and the log continuation, even if a
+// previous successful segment contained the same text.
+function rollbackFollowUp(internal: InternalRun, event = internal.continuation?.events[0]): void {
+  internal.continuation = null
+  if (event?.kind !== 'user-text') return
+  const index = internal.record.events.lastIndexOf(event)
+  if (index >= 0) internal.record.events.splice(index, 1)
+}
+
 function createDefaultTimer(): AiGraceTimer {
   return stableTimeoutSource
 }
@@ -707,6 +718,8 @@ export class AiTaskManager {
   private readonly pendingStarts = new Set<string>()
   private readonly preparedStartReservations =
     new Map<string, AiTaskStartReservation>()
+  /** Installed only when a v2 view still owns a timer start at acquisition. */
+  declare readonly v2TimerHandoff?: V2TimerHandoff
   /**
    * Task paths whose stop request arrived while startRun()/followUp() was
    * still in its async window (before the run registered or dispatched).
@@ -906,6 +919,7 @@ export class AiTaskManager {
     ) {
       this.stopRequestedDuringStart.delete(reservation.taskPath)
     }
+    this.v2TimerHandoff?.release(reservation, this)
   }
 
   /** Spawn a value returned by prepareRun after the caller starts its timer. */
@@ -1253,6 +1267,11 @@ export class AiTaskManager {
     return record
   }
 
+  static captureV2Timers(manager: AiTaskManager): V2TimerHandoff | undefined {
+    const reservations = manager.preparedStartReservations
+    return reservations.size ? new V2TimerHandoff(reservations.values()) : undefined
+  }
+
   /**
    * Only v2 callbacks retain the original receiver. Snapshot the runs at
    * startup, before a pending lookup can finish, and let the current receiver
@@ -1355,6 +1374,9 @@ export class AiTaskManager {
             current.notifyChange(run.record)
           }
         } catch (error) {
+          // v2 already returned the placeholder to followUp. Its synchronous
+          // catch can no longer undo a failed first launch at acquisition.
+          if (attempt === 0 && run.handle === placeholder) rollbackFollowUp(run)
           run.handle = null
           current.handleExit(run, toLaunchFailureOutcome(error))
         }
@@ -1932,13 +1954,7 @@ export class AiTaskManager {
         )
       } catch (error) {
         internal.exited = true
-        internal.continuation = null
-        // Roll back the user-text event so a successful retry does not
-        // render the prompt twice in the pane and the transcript.
-        const userEventIndex = record.events.lastIndexOf(userEvent)
-        if (userEventIndex >= 0) {
-          record.events.splice(userEventIndex, 1)
-        }
+        rollbackFollowUp(internal, userEvent)
         record.status = 'failed'
         record.endedAt = Date.now()
         record.errorMessage = error instanceof Error ? error.message : String(error)

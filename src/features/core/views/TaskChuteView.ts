@@ -2104,6 +2104,8 @@ export class TaskChuteView
   private async reconcileInterruptedAiRunTasks(): Promise<void> {
     const manager = this.plugin.aiTaskManager
     if (!manager) return
+    // A license refresh can attach the manager after the board was restored.
+    this.watchV2TimerRollbacks(this.getCurrentDateString(), this.taskInstances)
     const recoveries: Promise<void>[] = []
     for (const record of manager.getRuns()) {
       if (
@@ -3948,12 +3950,34 @@ export class TaskChuteView
   // Running Task Persistence Methods
   // ===========================================
 
+  private watchV2TimerRollbacks(date: string, instances: TaskInstance[]): void {
+    const manager = this.plugin.aiTaskManager
+    if (!manager?.v2TimerHandoff || this.isClosingOrClosed) return
+    for (const instance of instances) {
+      if (instance.state !== 'running' || !readAiTaskConfig(instance.task.frontmatter)) continue
+      manager.v2TimerHandoff.restored(date, instance, () => {
+        if (this.plugin.aiTaskManager === manager && !this.isClosingOrClosed &&
+            this.getCurrentDateString() === date && this.taskInstances.includes(instance)) {
+          this.idleReconciledAiRunInstances([instance])
+        }
+      })
+    }
+  }
+
+  private rememberV2TimerSave(date: string, instances: TaskInstance[]): void {
+    if (this.isClosingOrClosed) return
+    this.plugin.aiTaskManager?.v2TimerHandoff?.rememberSave(
+      date, instances, (rows) => this.runningTasksService.save(rows, date),
+    )
+  }
+
   async saveRunningTasksState(): Promise<void> {
     try {
       const runningInstances = this.taskInstances.filter(
         (inst) => inst.state === "running",
       )
       const viewDateString = this.getCurrentDateString()
+      this.rememberV2TimerSave(viewDateString, runningInstances)
       await this.runningTasksService.save(runningInstances, viewDateString)
     } catch (e) {
       console.error(
@@ -3989,6 +4013,8 @@ export class TaskChuteView
         findTaskByPath: (path) => this.tasks.find((task) => task.path === path),
         generateInstanceId: (task) => this.generateInstanceId(task, dateKey),
       })
+
+      this.watchV2TimerRollbacks(dateKey, restoredInstances)
 
       const lastRestored =
         restoredInstances.length > 0
@@ -4108,10 +4134,9 @@ export class TaskChuteView
         date: todayKey,
       }
 
-      await this.runningTasksService.save(
-        [...preserved, instanceForSave],
-        todayKey,
-      )
+      const running = [...preserved, instanceForSave]
+      this.rememberV2TimerSave(todayKey, running)
+      await this.runningTasksService.save(running, todayKey)
     } catch (error) {
       console.error(
         "[TaskChuteView] Failed to persist cross-day running task",

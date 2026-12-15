@@ -12,7 +12,7 @@ const entryPoints = [
 ] as const
 const v2Methods = [
   ...entryPoints, 'throwIfDisposed', 'throwIfReleased', 'assertCanStart', 'startPreparedRunCore',
-  'retryHeadlessLaunch', 'dispatchHeadlessAttempt',
+  'retryHeadlessLaunch', 'dispatchHeadlessAttempt', 'releaseTaskStartReservation',
 ]
 
 // Review this transition again if the current contract or manager state changes.
@@ -118,6 +118,13 @@ function guardV2Manager(slot: HandoffSlot) {
       for (const key of entryPoints) {
         entries[key] = { configurable: true, writable: true, value: proto[key].bind(current) }
       }
+      const timers = AiTaskManager.captureV2Timers(manager)
+      if (timers) {
+        entries.v2TimerHandoff = { value: timers }
+        entries.releaseTaskStartReservation = {
+          configurable: true, writable: true, value: proto.releaseTaskStartReservation.bind(current),
+        }
+      }
       Object.defineProperties(manager, entries)
       return work.activate
     },
@@ -185,6 +192,14 @@ export function prepareLiveV2Manager(
         // the license gate never admits a replacement.
         if (!Object.getOwnPropertyDescriptor(manager, 'disposed')?.writable) return { kind: 'legacy' }
         Object.defineProperty(manager, 'throwIfDisposed', { configurable: true, value: rejectOldStart })
+      } else {
+        // A closed v2 view may still finish reading the new board. These
+        // methods do not check disposed and cannot see the successor's runs.
+        const skipRepair = { value: () => Promise.resolve(false) }
+        Object.defineProperties(manager, {
+          coordinateOrphanedTaskStateReconciliation: skipRepair,
+          coordinateInterruptedTaskStateReconciliation: skipRepair,
+        })
       }
       return { kind: 'empty-v2' }
     }
