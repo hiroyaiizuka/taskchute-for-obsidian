@@ -166,7 +166,16 @@ export function prepareLiveV2Manager(
     ) return { kind: 'legacy' }
     // Even a completed run can still own a running TaskChute timer. Storage
     // can omit that record through quota failure or bounded history eviction.
-    if (runs.length === 0) return { kind: 'empty-v2' }
+    if (runs.length === 0) {
+      if (phase === 'startup') {
+        // Block both new and suspended v2 starts immediately. Its original
+        // dispose() still needs to set disposed and shut down the client if
+        // the license gate never admits a replacement.
+        if (!Object.getOwnPropertyDescriptor(manager, 'disposed')?.writable) return { kind: 'legacy' }
+        Object.defineProperty(manager, 'throwIfDisposed', { configurable: true, value: rejectOldStart })
+      }
+      return { kind: 'empty-v2' }
+    }
 
     if (!handoff) {
       handoff = guardV2Manager(slot)

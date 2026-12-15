@@ -663,7 +663,9 @@ export function retireLegacyRetainedAiTaskManager(
     const slot = candidate[AI_TASK_RUNTIME_SLOT_KEY]
     if (!slot || slot.app !== app || slot.manager.isDisposed()) continue
     const adoption = prepareForAdoption(slot, 'startup')
-    if (adoption.kind !== 'reuse' && retireLegacySlot(candidate, slot, adoption.kind)) return true
+    // An empty compatible v2 keeps its original disposal deadline. Only
+    // acquisition can replace its client without shutting down the broker.
+    if (adoption.kind === 'legacy' && retireLegacySlot(candidate, slot, adoption.kind)) return true
   }
   return false
 }
