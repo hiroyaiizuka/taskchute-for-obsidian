@@ -3739,7 +3739,7 @@ export class TaskChuteView
   }
 
   private isPickedTaskCurrent(file: TFile, path: string, taskId: string, choice: AiLaunchChoice): boolean {
-    if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file) return false
+    if (file.path !== path || this.app.vault.getAbstractFileByPath(path) !== file || choice.referencesCurrent?.() === false) return false
     const fm = this.app.metadataCache.getFileCache(file)?.frontmatter
     return extractTaskIdFromFrontmatter(fm) === taskId && !!readAiTaskConfig(fm)
       && this.isAiTaskFeatureEnabled() && getEnabledAiHosts(this.plugin.settings).includes(choice.host)

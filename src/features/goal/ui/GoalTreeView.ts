@@ -7,6 +7,8 @@ import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } fr
 import { revealView } from '@/utils/showLeaf'
 import { formatDate } from '@/utils/date'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
+import { readLinkedGoal } from '../EffectiveGoal'
+import { capturePickedReferences } from '../pickedReferences'
 import { GoalRepository } from '../GoalRepository'
 import { readGoalTreeInputs } from '../GoalTreeData'
 import { planTreeMove, projectTreeId, taskTreeId, type GoalDropPosition, type TreeMovePlan } from '../GoalTreeMove'
@@ -314,9 +316,16 @@ export class GoalTreeView extends ItemView {
   ): void {
     const reason = goalSessionUnavailableReason(this.plugin)
     if (!reason && !shouldOfferProUpgrade(this.plugin)) {
+      const referencesCurrent = capturePickedReferences(this.app, this.plugin.settings, target, file)
       const note = target === 'task' ? readAiTaskConfig(this.app.metadataCache.getFileCache(file)?.frontmatter) : null
       void pickAiLaunch(button, this.plugin, target, false, { taskHost: note?.host, current }).then(choice => {
-        if (choice && current()) run(choice, file)
+        if (!choice || !current()) return
+        if (!referencesCurrent()) {
+          notifyPickChanged()
+          this.scheduleRefresh()
+          return
+        }
+        run({ ...choice, referencesCurrent }, file)
       })
       return
     }
@@ -335,12 +344,18 @@ export class GoalTreeView extends ItemView {
 
   /** "Advance" or "Brainstorm" on a project: what the AI proposes shows up under it once kept. */
   private runProjectSession(project: TreeProjectNode, goalPath: string, choice: AiLaunchChoice, file: TFile): void {
-    const goal = this.app.vault.getAbstractFileByPath(goalPath)
+    const folder = getGoalFolderPath(this.plugin.settings)
+    const goal = folder && readLinkedGoal(this.app, file.path, this.app.metadataCache.getFileCache(file)?.frontmatter, folder)
+    if (!goal || goal.path !== goalPath || this.app.vault.getAbstractFileByPath(goalPath) !== goal) {
+      notifyPickChanged()
+      this.scheduleRefresh()
+      return
+    }
     this.expanded.add(projectTreeId(project.path))
     void startProjectSession(this.plugin, file, {
       mode: choice.mode,
       choice,
-      goal: goal instanceof TFile ? goal : null,
+      goal,
       // Every task of the project, subtasks shown under another task included.
       existingTasks: currentProjectTaskNames(this.plugin, project.path),
     }).then((runId) => {
@@ -373,10 +388,10 @@ export class GoalTreeView extends ItemView {
     }
     const manager = this.plugin.aiTaskManager
     if (!canUsePickedLaunch(manager)) return
-    const available = () => manager === this.plugin.aiTaskManager && isAiTaskFeatureAvailable(this.plugin)
+    const available = () => choice.referencesCurrent?.() !== false && manager === this.plugin.aiTaskManager && isAiTaskFeatureAvailable(this.plugin)
       && getEnabledAiHosts(this.plugin.settings).includes(choice.host) && checkPickedEffort(choice, manager)
     if (file.path !== task.path || this.app.vault.getAbstractFileByPath(task.path) !== file) return
-    if (file.stat?.mtime !== version) {
+    if (file.stat?.mtime !== version || choice.referencesCurrent?.() === false) {
       notifyPickChanged()
       return
     }
@@ -390,13 +405,14 @@ export class GoalTreeView extends ItemView {
       return
     }
     if (!target) {
-      failed()
+      if (choice.referencesCurrent?.() === false) notifyPickChanged()
+      else failed()
       return
     }
     // The list still holds the note as it was; a stale row would be started as a second copy.
     const readyVersion = target.changed ? file.stat?.mtime : version
     if (target.changed) await view.reloadTasksAndRestore?.({ runBoundaryCheck: true })
-    if (file.stat?.mtime !== readyVersion) {
+    if (file.stat?.mtime !== readyVersion || choice.referencesCurrent?.() === false) {
       notifyPickChanged()
       return
     }
@@ -412,6 +428,7 @@ export class GoalTreeView extends ItemView {
     const started = (this.plugin.aiTaskManager?.getRuns() ?? []).some(
       (run) => run.taskPath === task.path && (run.status === 'starting' || run.status === 'running'),
     )
+    if (!started && choice.referencesCurrent?.() === false) notifyPickChanged()
     const project = started && task.projectPath ? findProject(this.tree, task.projectPath) : null
     if (project) await this.markInProgress(project.path, project.status)
   }

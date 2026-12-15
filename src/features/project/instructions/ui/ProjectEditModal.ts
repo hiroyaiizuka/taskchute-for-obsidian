@@ -31,7 +31,7 @@ export interface ProjectEditModalOptions {
    * For Pro: the button on the left, "Create with AI" ('create') or
    * "Brainstorm with AI" ('edit'), calling this instead of onSubmit.
    */
-  chooseAi?: (anchor: HTMLElement, scope: Scope) => Promise<AiLaunchChoice | null>
+  chooseAi?: (anchor: HTMLElement, scope: Scope, goalPath?: string | null) => Promise<AiLaunchChoice | null>
   onSubmitWithAi?: (value: ProjectEditValue, choice?: AiLaunchChoice, signal?: AbortSignal) => Promise<void>
   /** Why that button can't be used here (shown greyed out, with this as its tooltip), or null. */
   withAiUnavailableReason?: string | null
@@ -193,7 +193,7 @@ export class ProjectEditModal extends Modal {
                   void this.submit(withAi)
                   return
                 }
-                void this.options.chooseAi(aiButton, this.scope).then(choice => {
+                void this.options.chooseAi(aiButton, this.scope, this.goalRow ? this.goalRow.value?.id ?? null : undefined).then(choice => {
                   if (!choice || !aiButton.isConnected || this.saving) return
                   const launch = new AbortController()
                   void this.submit(value => withAi(value, choice, launch.signal), launch)
@@ -368,6 +368,10 @@ export class ProjectEditModal extends Modal {
       },
     })
     this.instructionsInput.value = this.options.instructions ?? ''
+  }
+
+  followInstructionLinks(update: (draft: string) => string): void {
+    if (this.instructionsInput) this.instructionsInput.value = update(this.instructionsInput.value)
   }
 
   /** Escape dismisses the innermost picker before the dialog. */

@@ -21,6 +21,8 @@ export interface AiAgentDefaults {
 export interface AiLaunchChoice extends AiAgentDefaults {
   host: AiTaskHost
   mode: 'advance' | 'brainstorm'
+  /** In-memory guard for the linked notes resolved when the picker opened. */
+  referencesCurrent?: () => boolean
 }
 
 export function modelEfforts(host: AiTaskHost, modelId: string, catalog: AiModelCatalog): AiReasoningBudget[] {

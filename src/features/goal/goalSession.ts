@@ -494,6 +494,10 @@ async function startProposalSession(
     new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
     return null
   }
+  if (picked && (picked.goalCurrent?.() === false || picked.choice.referencesCurrent?.() === false)) {
+    notifyPickChanged()
+    return null
+  }
   const { name, prompt } = await build(proposalPath)
   const runId = await runInView(plugin, manager, hostView, name, prompt, picked)
   if (!runId) return null
@@ -573,7 +577,8 @@ async function runInView(
           return false
         }
         if (target.path !== path || target.stat?.mtime !== version || app.vault.getAbstractFileByPath(path) !== target
-          || picked.goalCurrent?.() === false || !isAiTaskFeatureAvailable(plugin) || !getEnabledAiHosts(plugin.settings).includes(choice.host)) {
+          || picked.goalCurrent?.() === false || choice.referencesCurrent?.() === false
+          || !isAiTaskFeatureAvailable(plugin) || !getEnabledAiHosts(plugin.settings).includes(choice.host)) {
           notifyPickChanged()
           return false
         }

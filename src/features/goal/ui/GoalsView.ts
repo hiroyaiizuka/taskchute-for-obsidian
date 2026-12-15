@@ -14,6 +14,7 @@ import { planGoalMove, type GoalDropPosition } from '../GoalTreeMove'
 import { readGoalSections, writeGoalSection, type GoalSectionKey } from '../GoalNoteSections'
 import { goalTemplateHeadings, openCreateGoal, openGoalTree } from '../registerGoalCommands'
 import { aiPickerWithin, deferPickerRedraw, pickAiLaunch } from './AiLaunchPicker'
+import { capturePickedReferences } from '../pickedReferences'
 import { notifyPickChanged } from '../pickedLaunchSupport'
 import { startGoalSession } from '../goalSession'
 import { renderGoalDetail } from './GoalDetailPanel'
@@ -583,6 +584,7 @@ export class GoalsView extends ItemView {
             this.scheduleRefresh()
             return
           }
+          const referencesCurrent = capturePickedReferences(this.app, this.plugin.settings, 'goal', file)
           void pickAiLaunch(button, this.plugin, 'goal', true, { current }).then(async choice => {
             if (!choice) return
             if (saves.size) {
@@ -596,8 +598,9 @@ export class GoalsView extends ItemView {
                 if (this.refreshPending && !this.closed) this.scheduleRefresh()
               }
             }
-            if (current() && !saves.size) void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS, choice })
-            else if (!this.closed && sameGoal()) {
+            if (current() && !saves.size && referencesCurrent()) {
+              void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS, choice: { ...choice, referencesCurrent } })
+            } else if (!this.closed && sameGoal()) {
               notifyPickChanged()
               this.scheduleRefresh()
             }
