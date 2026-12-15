@@ -316,6 +316,9 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
   assignString('recipePath')
   assignString('recipeContentHash', 512)
   assignString('promptInstructionsNote')
+  assignString('projectPath')
+  assignString('promptMemoryNote')
+  assignString('projectName', 1024)
   assignNumber('promptContextChars')
   if (typeof source.promptContextTruncated === 'boolean') {
     record.promptContextTruncated = source.promptContextTruncated

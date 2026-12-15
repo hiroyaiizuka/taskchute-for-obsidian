@@ -366,6 +366,8 @@ export interface AiTaskManagerDeps {
       taskFile: TFile,
       frontmatter: Record<string, unknown> | undefined,
     ): Promise<{ projectName: string; text: string; notePath: string } | null>
+    /** LEV-434: the task's project, for the run's project mark. */
+    describeProject?(taskPath: string): { path: string; name: string } | null
   }
   /**
    * The goal path of the task (LEV-425): its effective goal and the goals
@@ -513,6 +515,9 @@ export interface AiSessionResumeOptions {
    * the time the session starts.
    */
   parentRunId?: string
+  /** LEV-434: the project the conversation belonged to. */
+  projectPath?: string
+  projectName?: string
 }
 
 /**
@@ -532,6 +537,9 @@ export interface AiAgentSessionOptions {
   extraArgs?: readonly string[]
   cols?: number
   rows?: number
+  /** LEV-434: the project the session is started for (a project's +). */
+  projectPath?: string
+  projectName?: string
 }
 
 export interface AiShellSessionOptions {
@@ -544,6 +552,9 @@ export interface AiShellSessionOptions {
   cwd?: string
   /** Owning top-level AI run; its closure also closes this internal shell. */
   parentRunId?: string
+  /** LEV-434: the project the terminal works for (inherited from parentRunId when absent). */
+  projectPath?: string
+  projectName?: string
 }
 
 interface InternalRun {
@@ -1063,6 +1074,26 @@ export class AiTaskManager {
     if (this.isHeldByAnotherNote(owner)) throw new AiRunAlreadyActiveError(taskPath, true)
   }
 
+  /** LEV-434: the project mark of a task run, from the task note's project. */
+  private projectMarkForTask(taskPath: string): Pick<AiRunRecord, 'projectPath' | 'projectName'> {
+    const project = this.deps.projectInstructionsProvider?.describeProject?.(taskPath)
+    return project ? { projectPath: project.path, projectName: project.name } : {}
+  }
+
+  /** LEV-434: a session's own project, else the one of the run it opened beside. */
+  private projectMarkFrom(
+    options: { projectPath?: string; projectName?: string },
+    parentRunId: string | undefined,
+  ): Pick<AiRunRecord, 'projectPath' | 'projectName'> {
+    if (options.projectPath) {
+      return { projectPath: options.projectPath, projectName: options.projectName ?? options.projectPath }
+    }
+    const parent = parentRunId ? this.runs.get(parentRunId)?.record : undefined
+    return parent?.projectPath
+      ? { projectPath: parent.projectPath, projectName: parent.projectName ?? parent.projectPath }
+      : {}
+  }
+
   /** `relative` under the vault folder, in the vault path's own separators. */
   private toAbsoluteVaultPath(relative: string): string | undefined {
     const base = this.getVaultBasePath()
@@ -1248,6 +1279,7 @@ export class AiTaskManager {
       instanceId: options?.instanceId,
       startedAt: Date.now(),
       events: [],
+      ...this.projectMarkForTask(taskPath),
       ...(recipeSnapshot
         ? {
             recipePath: recipeSnapshot.recipePath,
@@ -1592,6 +1624,7 @@ export class AiTaskManager {
       mode: 'terminal',
       startedAt: Date.now(),
       events: [],
+      ...this.projectMarkFrom(options, options.parentRunId),
     }
     // Same contract as startRun: the grid and transcript path are stamped
     // BEFORE the first notifyChange so the pane opens its ONE-SHOT xterm
@@ -1746,7 +1779,16 @@ export class AiTaskManager {
 
   /** Starts the agent CLI for a session tied to no task (resumed or new). */
   private async launchAgentSession(
-    options: { host: AiTaskHost; cwd: string; name: string; cols?: number; rows?: number; parentRunId?: string },
+    options: {
+      host: AiTaskHost
+      cwd: string
+      name: string
+      cols?: number
+      rows?: number
+      parentRunId?: string
+      projectPath?: string
+      projectName?: string
+    },
     extraArgs: string[],
     prompt: string,
     current?: () => boolean,
@@ -1778,6 +1820,7 @@ export class AiTaskManager {
       mode: 'terminal',
       startedAt: Date.now(),
       events: [],
+      ...this.projectMarkFrom(options, parentRunId),
     }
     record.transcriptPath = terminal.makeTempFilePath(`taskchute-${record.id}`)
     record.rows = options.rows ?? DEFAULT_TERMINAL_ROWS

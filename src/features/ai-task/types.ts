@@ -181,8 +181,19 @@ export interface AiRunRecord {
    */
   promptGoalNotes?: string[]
   promptInstructionsNote?: string
+  /** LEV-422: the project memory note that followed the instructions in the first prompt. */
+  promptMemoryNote?: string
   promptContextChars?: number
   promptContextTruncated?: boolean
+  /**
+   * LEV-434: the project this AI works for (vault path of the project note,
+   * and its name as shown). A task run takes its task's project; a session
+   * started from a project's + takes that project; a terminal opened beside
+   * a run, or a resumed conversation, takes the one it came from. Absent:
+   * "No project". The same mark the conversation ledger (LEV-423) keeps.
+   */
+  projectPath?: string
+  projectName?: string
   /** Top-level AI run that owns this panel-local shell session. */
   parentRunId?: string
   /**
