@@ -53,15 +53,16 @@ export async function prepareTaskForAiStart(
   const current = frontmatter()
   if (readAiTaskConfig(current)) return { taskId, changed }
 
+  const version = file.stat?.mtime
   const target = await editService.loadForTypeChange(file, current, taskName)
-  if (!currentTask()) return null
+  if (!currentTask() || file.stat?.mtime !== version) return null
   let indexed: Promise<void> | undefined
   await editService.save(file, target.scheduledTime, {
     ...defaultAiLaunch(plugin.settings),
     prompt: target.prompt.trim().length > 0 ? target.prompt : taskName,
     recipePath: undefined,
   }, () => {
-    if (!currentTask() || readAiTaskConfig(frontmatter())) return false
+    if (!currentTask() || file.stat?.mtime !== version || readAiTaskConfig(frontmatter())) return false
     indexed = waitForIndexed(app, path)
     return true
   })

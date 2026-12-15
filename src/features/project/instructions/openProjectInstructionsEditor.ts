@@ -7,7 +7,7 @@ import { listFilesInFolder } from '@/utils/vaultFiles'
 import { ProjectEditModal, type ProjectEditValue } from './ui/ProjectEditModal'
 import type { LinkCandidate } from '@/ui/task/AiTaskLinkRows'
 import { projectGoalFieldOptions, saveProjectGoal } from './projectGoalField'
-import { ProjectRenameError, planProjectRename, renameProject } from './renameProject'
+import { ProjectRenameError, moveProjectNote, planProjectRename, renameProject } from './renameProject'
 import { applyProjectLink } from '../projectLink'
 import { projectName } from '../projectName'
 import { isAiTaskLicensed } from '@/features/ai-task/availability'
@@ -91,7 +91,12 @@ export async function openProjectInstructionsEditor(
     }
   }
   let projectPath = projectFile.path
-  let pendingRoom: { oldBasename: string; note: TFile | null; instructions: string | null } | null = null
+  let pendingRename: {
+    oldBasename: string
+    note: TFile | null
+    instructions: string | null
+    updateTitle?: () => Promise<void>
+  } | null = null
   // Only a failed final rename can leave this dialog open after tasks were saved.
   const createdTasks = new Map<string, TFile>()
   const savedNames = new Map<string, string>()
@@ -136,6 +141,21 @@ export async function openProjectInstructionsEditor(
       : {}),
   }).openWithFocus()
 
+  async function finishRename(): Promise<void> {
+    const pending = pendingRename
+    if (!pending) return
+    const valid = () => current() && (!pending.note || app.vault.getAbstractFileByPath(pending.note.path) === pending.note)
+    if (!valid()) throw new Error('Project changed')
+    if (pending.updateTitle) {
+      await pending.updateTitle()
+      pending.updateTitle = undefined
+      if (!valid()) throw new Error('Project changed')
+    }
+    await store.followProjectRename(projectFile, pending.oldBasename, pending.note)
+    if (!valid()) throw new Error('Project changed')
+    pendingRename = null
+  }
+
   /**
    * Saves the dialog. Resolves to the project's AGENTS.md (if it has one),
    * whether every task change went through, and the names the renamed tasks
@@ -161,14 +181,8 @@ export async function openProjectInstructionsEditor(
     const taskRenames = planTaskRenames(app, renamedTasks.filter(task => !progress.renamed.has(task.path)))
     let note: TFile | null
     try {
-      const retry = pendingRoom
-      if (retry) {
-        if (!current() || (retry.note && app.vault.getAbstractFileByPath(retry.note.path) !== retry.note)) {
-          throw new Error('Project changed')
-        }
-        await store.followProjectRename(projectFile, retry.oldBasename, retry.note)
-        pendingRoom = null
-      }
+      const retry = pendingRename
+      if (retry) await finishRename()
       if ((forBrainstorm || retry) && !current()) throw new Error('Project changed')
       note = retry && retry.instructions === next ? retry.note
         : next === null ? store.findNote(projectFile) : await store.save(projectFile, next)
@@ -227,15 +241,14 @@ export async function openProjectInstructionsEditor(
       try {
         if (forBrainstorm && !current()) throw new Error('Project changed')
         const oldBasename = projectFile.basename
-        await renameProject(app, projectFile, target)
+        const updateTitle = await moveProjectNote(app, projectFile, target)
         if (projectFile.path !== target || app.vault.getAbstractFileByPath(target) !== projectFile) {
           throw new Error('Project changed')
         }
         projectPath = target
         currentName = title
-        pendingRoom = { oldBasename, note, instructions: next }
-        await store.followProjectRename(projectFile, oldBasename, note)
-        pendingRoom = null
+        pendingRename = { oldBasename, note, instructions: next, updateTitle }
+        await finishRename()
       } catch (error) {
         console.error('[ProjectInstructions] Failed to rename the project', error)
         new Notice(t('projectInstructions.renameFailed', 'Could not rename the project.'))

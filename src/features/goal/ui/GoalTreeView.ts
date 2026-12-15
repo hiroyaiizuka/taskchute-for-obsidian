@@ -36,7 +36,7 @@ import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
 import { isAiTaskFeatureAvailable } from '@/features/ai-task/availability'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import { aiPickerWithin, deferPickerRedraw, pickAiLaunch } from './AiLaunchPicker'
-import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from '../pickedLaunchSupport'
+import { canUsePickedLaunch, checkPickedEffort, notifyPickChanged, notifyPickUnavailable } from '../pickedLaunchSupport'
 import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
 import { prepareTaskForAiStart, type TaskAiStartTarget } from '../taskAiStart'
@@ -286,18 +286,34 @@ export class GoalTreeView extends ItemView {
     void startGoalSession(this.plugin, file, choice.mode, { choice })
   }
 
+  /** Other rows can stay on screen while an open picker defers a tree refresh. */
+  private aiAction(
+    target: 'goal' | 'project' | 'task', path: string, run: (choice: AiLaunchChoice, file: TFile) => void,
+  ): (button: HTMLElement) => void {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    const version = file instanceof TFile ? file.stat?.mtime : undefined
+    const folder = getGoalFolderPath(this.plugin.settings)
+    return button => {
+      if (this.closed || !button.isConnected) return
+      const current = () => !this.closed && button.isConnected && file instanceof TFile && file.path === path && file.stat?.mtime === version
+        && this.app.vault.getAbstractFileByPath(path) === file && isGoalFeatureEnabled(this.plugin.settings)
+        && folder === getGoalFolderPath(this.plugin.settings)
+      if (!(file instanceof TFile) || !current()) {
+        aiPickerWithin(this.contentEl)?.(false)
+        notifyPickChanged()
+        this.refresh()
+        return
+      }
+      this.showAiMenu(button, target, file, current, run)
+    }
+  }
+
   private showAiMenu(
-    button: HTMLElement, target: 'goal' | 'project' | 'task', path: string, run: (choice: AiLaunchChoice, file: TFile) => void,
+    button: HTMLElement, target: 'goal' | 'project' | 'task', file: TFile, current: () => boolean,
+    run: (choice: AiLaunchChoice, file: TFile) => void,
   ): void {
     const reason = goalSessionUnavailableReason(this.plugin)
     if (!reason && !shouldOfferProUpgrade(this.plugin)) {
-      const file = this.app.vault.getAbstractFileByPath(path)
-      if (!(file instanceof TFile)) return
-      const folder = getGoalFolderPath(this.plugin.settings)
-      const version = file.stat?.mtime
-      const current = () => !this.closed && button.isConnected && file.path === path && file.stat?.mtime === version
-        && this.app.vault.getAbstractFileByPath(path) === file && isGoalFeatureEnabled(this.plugin.settings)
-        && folder === getGoalFolderPath(this.plugin.settings)
       const note = target === 'task' ? readAiTaskConfig(this.app.metadataCache.getFileCache(file)?.frontmatter) : null
       void pickAiLaunch(button, this.plugin, target, false, { taskHost: note?.host, current }).then(choice => {
         if (choice && current()) run(choice, file)
@@ -339,6 +355,7 @@ export class GoalTreeView extends ItemView {
   private async startTaskSession(task: TreeTaskInput, choice: AiLaunchChoice, file: TFile): Promise<void> {
     if (offerProForGoalSession(this.plugin)) return
     if (file.path !== task.path || this.app.vault.getAbstractFileByPath(task.path) !== file) return
+    const version = file.stat?.mtime
     if (!task.isAi && (await this.runningTaskPaths()).has(task.path)) {
       new Notice(t('taskChuteView.changeType.runningNotice', 'Stop the task before changing its type.'))
       return
@@ -359,6 +376,10 @@ export class GoalTreeView extends ItemView {
     const available = () => manager === this.plugin.aiTaskManager && isAiTaskFeatureAvailable(this.plugin)
       && getEnabledAiHosts(this.plugin.settings).includes(choice.host) && checkPickedEffort(choice, manager)
     if (file.path !== task.path || this.app.vault.getAbstractFileByPath(task.path) !== file) return
+    if (file.stat?.mtime !== version) {
+      notifyPickChanged()
+      return
+    }
     if (task.taskId && extractTaskIdFromFrontmatter(this.app.metadataCache.getFileCache(file)?.frontmatter) !== task.taskId) return
     let target: TaskAiStartTarget | null
     try {
@@ -373,7 +394,12 @@ export class GoalTreeView extends ItemView {
       return
     }
     // The list still holds the note as it was; a stale row would be started as a second copy.
+    const readyVersion = target.changed ? file.stat?.mtime : version
     if (target.changed) await view.reloadTasksAndRestore?.({ runBoundaryCheck: true })
+    if (file.stat?.mtime !== readyVersion) {
+      notifyPickChanged()
+      return
+    }
     if (!available() || file.path !== task.path || this.app.vault.getAbstractFileByPath(task.path) !== file) return
     try {
       await view.startPickedAiTask(file, task.path, target.taskId, choice)
@@ -630,7 +656,7 @@ export class GoalTreeView extends ItemView {
     // name opens the note.
     this.renderRowActions(row, {
       name: goal.name,
-      onAi: (button) => this.showAiMenu(button, 'goal', goal.path, (choice, file) => this.runGoalSession(file, choice)),
+      onAi: this.aiAction('goal', goal.path, (choice, file) => this.runGoalSession(file, choice)),
       middle: (actions) =>
         this.renderIconButton(actions, {
           cls: 'goal-tree__add-child',
@@ -691,7 +717,7 @@ export class GoalTreeView extends ItemView {
     })
     this.renderRowActions(row, {
       name: project.name,
-      onAi: (button) => this.showAiMenu(button, 'project', project.path, (choice, file) => this.runProjectSession(project, goalPath, choice, file)),
+      onAi: this.aiAction('project', project.path, (choice, file) => this.runProjectSession(project, goalPath, choice, file)),
       middle: (actions) =>
         this.renderIconButton(actions, {
           cls: 'goal-tree__add-task',
@@ -795,7 +821,7 @@ export class GoalTreeView extends ItemView {
     }
     this.renderRowActions(row, {
       name: task.name,
-      onAi: (button) => this.showAiMenu(button, 'task', task.path, (choice, file) => void this.startTaskSession(task, choice, file)),
+      onAi: this.aiAction('task', task.path, (choice, file) => void this.startTaskSession(task, choice, file)),
       // "☀" where goals and projects have "+": one press puts the task on today's list.
       middle: (actions) => {
         if (task.isRoutine) {

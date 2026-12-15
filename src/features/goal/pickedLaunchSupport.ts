@@ -9,6 +9,10 @@ export function checkPickedEffort(choice: AiLaunchChoice, manager: Pick<AiTaskMa
   return false
 }
 
+export function notifyPickChanged(): void {
+  new Notice(t('goals.aiPicker.changed', 'The selected note or AI changed. Choose again.'))
+}
+
 export function notifyPickUnavailable(): void {
   new Notice(t('goals.aiPicker.reload', 'Reload Obsidian to start with the selected AI.'))
 }

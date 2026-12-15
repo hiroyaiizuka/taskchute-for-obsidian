@@ -59,7 +59,7 @@ import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDel
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { composeAiTaskInitialPromptWithContext } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
-import { pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice } from '../config/aiLaunchChoice'
+import { AiPickCancelledError, pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice } from '../config/aiLaunchChoice'
 import { resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
 import { folderKey, resolveTaskFolder, type RunFolder } from './AiFolderConsent'
 import {
@@ -868,10 +868,11 @@ export class AiTaskManager {
   ): Promise<PreparedAiRun> {
     this.throwIfDisposed()
     const path = file.path
+    const version = file.stat?.mtime
     this.assertCanStart(path)
     const vault = this.deps.app.vault as { getAbstractFileByPath?(path: string): unknown }
     const check = () => {
-      if (file.path !== path || vault.getAbstractFileByPath?.(path) !== file || (options?.current && !options.current())) {
+      if (file.path !== path || file.stat?.mtime !== version || vault.getAbstractFileByPath?.(path) !== file || (options?.current && !options.current())) {
         throw new Error('The selected task is no longer available')
       }
       if (!supportsPickedEffort(choice, this.getModelCatalog())) throw new Error('Unsupported model effort')
@@ -1658,7 +1659,7 @@ export class AiTaskManager {
         ? options.parentRunId
         : undefined
 
-    if (current && !current()) throw new Error('The selected session is no longer available')
+    if (current && !current()) throw new AiPickCancelledError()
     this.runSequence += 1
     const record: AiRunRecord = {
       id: `ai-run-${Date.now()}-${this.runSequence}`,

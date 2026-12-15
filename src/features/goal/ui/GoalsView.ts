@@ -44,6 +44,8 @@ export class GoalsView extends ItemView {
   private refreshTimer = 0
   /** A redraw waits while a field is being typed in, and runs when it is left. */
   private refreshPending = false
+  /** Keep a confirmed pick attached to this detail until its own rename completes. */
+  private awaitingRename = false
   private renderToken = 0
   /** The goal shown on the right when the screen was last drawn. */
   private drawnPath: string | null = null
@@ -226,9 +228,13 @@ export class GoalsView extends ItemView {
     if (!force && deferPickerRedraw(root, () => {
       if (this.closed || !root.isConnected) return
       if (root.contains(root.ownerDocument.activeElement) && root.ownerDocument.activeElement?.classList.contains('goals-view__brainstorm')) {
-        this.refresh(true)
+        this.refresh()
       } else this.scheduleRefresh()
     })) return
+    if (!force && this.awaitingRename) {
+      this.refreshPending = true
+      return
+    }
     if (!force && active?.instanceOf(Node) && this.detailEl?.contains(active)
       && !active.classList.contains('goals-view__brainstorm')) {
       this.refreshPending = true
@@ -552,10 +558,14 @@ export class GoalsView extends ItemView {
           void pickAiLaunch(button, this.plugin, 'goal', true, { current }).then(async choice => {
             if (!choice) return
             if (renaming) {
+              this.awaitingRename = true
               try {
                 await renaming
               } catch {
                 return // The field already reported the failed save.
+              } finally {
+                this.awaitingRename = false
+                if (this.refreshPending && !this.closed) this.scheduleRefresh()
               }
             }
             if (current()) void startGoalSession(this.plugin, file, 'brainstorm', { hostView: VIEW_TYPE_GOALS, choice })

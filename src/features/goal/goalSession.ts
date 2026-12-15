@@ -11,7 +11,7 @@ import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPro
 import { getGoalFolderPath, goalName } from './GoalConfig'
 import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
 import { pickedLaunch, type AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
-import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from './pickedLaunchSupport'
+import { canUsePickedLaunch, checkPickedEffort, notifyPickChanged, notifyPickUnavailable } from './pickedLaunchSupport'
 import { defaultAiLaunch } from './defaultAiLaunch'
 import { projectName } from '@/features/project/projectName'
 import { readGoalPathEntries } from './GoalPath'
@@ -483,7 +483,7 @@ async function startProposalSession(
 ): Promise<string | null> {
   if (choice && !canUsePickedLaunch(manager)) return null
   const app = plugin.app
-  const picked = choice && { choice, target, path: target.path }
+  const picked = choice && { choice, target, path: target.path, version: target.stat?.mtime }
   const proposalPath = newProposalPath()
   try {
     await ensureProposalInbox(app.vault.adapter)
@@ -551,7 +551,7 @@ async function runInView(
   viewType: string,
   name: string,
   prompt: string,
-  picked?: { choice: AiLaunchChoice; target: TFile; path: string },
+  picked?: { choice: AiLaunchChoice; target: TFile; path: string; version: number | undefined },
 ): Promise<string | null> {
   const app = plugin.app
   const base = vaultBasePath(app)
@@ -564,15 +564,18 @@ async function runInView(
     let record: { id: string }
     if (picked) {
       if (!canUsePickedLaunch(manager)) return null
-      const { target, path, choice } = picked
+      const { target, path, choice, version } = picked
       const current = () => {
         if (plugin.aiTaskManager !== manager) {
           notifyPickUnavailable()
           return false
         }
-        return target.path === path && app.vault.getAbstractFileByPath(path) === target
-          && isAiTaskFeatureAvailable(plugin) && getEnabledAiHosts(plugin.settings).includes(choice.host)
-          && checkPickedEffort(choice, manager)
+        if (target.path !== path || target.stat?.mtime !== version || app.vault.getAbstractFileByPath(path) !== target
+          || !isAiTaskFeatureAvailable(plugin) || !getEnabledAiHosts(plugin.settings).includes(choice.host)) {
+          notifyPickChanged()
+          return false
+        }
+        return checkPickedEffort(choice, manager)
       }
       if (!current()) return null
       const launch = pickedLaunch(choice)
@@ -584,6 +587,8 @@ async function runInView(
     ;(leaf.view as unknown as Partial<GoalSessionHost>).showAgentRun?.(record.id)
     return record.id
   } catch (error) {
+    // The final guard has already explained why this particular choice expired.
+    if (picked && error instanceof Error && error.name === 'AiPickCancelledError') return null
     console.error('[Goals] Could not start the goal session', error)
     new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
     return null

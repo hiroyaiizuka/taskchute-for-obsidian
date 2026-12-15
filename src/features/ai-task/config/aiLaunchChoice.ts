@@ -8,6 +8,11 @@ import {
   type AiReasoningBudget,
 } from './AiTaskAdvancedOptions'
 
+// A retained runtime and the calling view may come from different bundles.
+export class AiPickCancelledError extends Error {
+  readonly name = 'AiPickCancelledError'
+}
+
 export type AiEffort = 'automatic' | AiReasoningBudget
 export interface AiAgentDefaults {
   modelId: string

@@ -137,14 +137,19 @@ export function pickAiLaunch(
       }
       finish(null, false)
     }
+    const isFront = () => {
+      const modals = doc.querySelectorAll('.modal-container:not([hidden]):not([aria-hidden="true"])')
+      return !modals.length || modals[modals.length - 1] === modal
+    }
     const keydown = (event: KeyboardEvent) => {
-      if (event.target !== doc && event.target !== win && !panel.contains(event.target as Node)) return
       if (event.key === 'Escape') {
+        if (!isFront()) return
         event.preventDefault()
         event.stopImmediatePropagation()
         finish(null)
         return
       }
+      if (event.target !== doc && event.target !== win && !panel.contains(event.target as Node)) return
       if (!['Tab', 'ArrowDown', 'ArrowUp'].includes(event.key)) return
       const items = Array.from(panel.querySelectorAll<HTMLButtonElement>('button:enabled'))
         .filter(item => !item.closest('[hidden]'))
@@ -171,6 +176,7 @@ export function pickAiLaunch(
     active.set(doc, picker)
     if (escapeScope) {
       escapeScope.register([], 'Escape', () => {
+        if (!isFront()) return true
         finish(null)
         return false
       })

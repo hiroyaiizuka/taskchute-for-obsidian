@@ -35,8 +35,10 @@ export const ROOM_CLAUDE_CONTENT = '@AGENTS.md\n'
  * ("<name> の指示", `taskchute_kind: project-instructions`). Such a note keeps
  * working until it is moved into a room (`migrate`).
  */
-/** Rooms being renamed right now, so one rename is not followed twice. */
-const followingRooms = new Set<string>()
+/** The vault event and editor must both wait for the same move and link write. */
+const followingRooms = new WeakMap<TFile, Promise<void>>()
+/** The folder already moved. Only the link to this exact note still needs saving. */
+const pendingLinks = new WeakMap<TFile, { project: TFile; oldBasename: string; path: string }>()
 /**
  * The save or move running for each project. The startup migration and an
  * edit can both reach one project's old note; run one after the other, so
@@ -167,8 +169,24 @@ export class ProjectInstructionsStore {
     // and the project's link to it may not be indexed yet.
     const note = knownNote ?? this.findNote(projectFile)
     if (!note || !this.isRoomNote(note)) return
+    const running = followingRooms.get(note)
+    if (running) return running
+    const work = this.moveAndLinkRoom(projectFile, oldBasename, note)
+    followingRooms.set(note, work)
+    try {
+      await work
+    } finally {
+      followingRooms.delete(note)
+    }
+  }
+
+  private async moveAndLinkRoom(projectFile: TFile, oldBasename: string, note: TFile): Promise<void> {
+    const pending = pendingLinks.get(note)
+    if (pending?.project === projectFile && pending.oldBasename === oldBasename) {
+      return this.linkMovedRoom(projectFile, note, pending.path)
+    }
     const room = note.parent
-    if (!room || followingRooms.has(room.path)) return
+    if (!room) return
     const name = room.path.split('/').pop() ?? ''
     const oldName = roomName(oldBasename)
     if (!isGeneratedName(name, oldName)) return
@@ -177,20 +195,19 @@ export class ProjectInstructionsStore {
       return found !== null && found !== room
     })
     if (target === room.path) return
-    // The rename event and the edit dialog can both get here for one rename.
-    // Obsidian changes room.path in place on rename; forget the path added.
-    const from = room.path
-    followingRooms.add(from)
-    try {
-      // Renamed without Obsidian's "Update links?" question (the person has
-      // just answered it for the project); the one link is rewritten here.
-      await this.app.vault.rename(room, target)
-      await this.app.fileManager.processFrontMatter(projectFile, (frontmatter: Record<string, unknown>) => {
-        frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${target}/${ROOM_INSTRUCTIONS_FILE.replace(/\.md$/, '')}]]`
-      })
-    } finally {
-      followingRooms.delete(from)
-    }
+    // vault.rename does not rewrite the project's link to the room.
+    await this.app.vault.rename(room, target)
+    const path = `${target}/${ROOM_INSTRUCTIONS_FILE}`
+    pendingLinks.set(note, { project: projectFile, oldBasename, path })
+    await this.linkMovedRoom(projectFile, note, path)
+  }
+
+  private async linkMovedRoom(projectFile: TFile, note: TFile, path: string): Promise<void> {
+    if (note.path !== path || this.app.vault.getAbstractFileByPath(path) !== note) throw new Error('Instructions changed')
+    await this.app.fileManager.processFrontMatter(projectFile, (frontmatter: Record<string, unknown>) => {
+      frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${path.replace(/\.md$/, '')}]]`
+    })
+    pendingLinks.delete(note)
   }
 
   /** Whether `file` is an old instructions note (to leave it out of project lists). */
