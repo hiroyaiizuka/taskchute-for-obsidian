@@ -110,6 +110,7 @@ import {
   type AiShellSessionOptions,
 } from '../services/AiTaskManager'
 import { formatAiResultSummary } from '../services/AiResultSummary'
+import { groupSidebarRows } from './SidebarProjectGroups'
 import { runTabLabel, type RunTabFallbackLabels } from './runTabLabel'
 import { AiBinaryNotFoundError } from '../services/BinaryLocator'
 import {
@@ -482,6 +483,9 @@ export const AI_PANE_SIDEBAR_COLLAPSED_STORAGE_KEY =
  * Device-local drag-resized pane height, stored as a share of the view
  * height so it survives leaf splits and window resizes.
  */
+/** LEV-434: the project groups folded in the AI pane's left list. */
+export const AI_PANE_COLLAPSED_GROUPS_STORAGE_KEY = 'taskchute-plus.ai-pane-collapsed-groups'
+
 export const AI_PANE_HEIGHT_RATIO_STORAGE_KEY =
   'taskchute-plus.ai-pane-height-ratio'
 /** Device-local drag-resized sidebar width, in CSS pixels. */
@@ -508,6 +512,8 @@ export class AiRunPaneController {
   private root: HTMLElement | null = null
   private sidebarEl: HTMLElement | null = null
   private sidebarRunsEl: HTMLElement | null = null
+  /** LEV-434: the project groups folded in the left list (kept per device). */
+  private collapsedProjectGroups = new Set<string>()
   private sidebarFilesEl: HTMLElement | null = null
   private sidebarToggleButton: HTMLButtonElement | null = null
   private sidebarToolbarEl: HTMLElement | null = null
@@ -2092,6 +2098,7 @@ export class AiRunPaneController {
     this.disposeTerminalBinding(view)
     this.pendingCloseRunIds.delete(runId)
     this.pendingEventSyncRunIds.delete(runId)
+    window.setTimeout(() => this.regroupSidebarRows(), 0)
     // The view is gone for good: drop the run's record from the manager so a
     // later pane remount does not resurrect the closed run (the manager
     // refuses to release still-active runs, so a rollback of a mid-dispatch
@@ -2313,6 +2320,7 @@ export class AiRunPaneController {
       this.renderAllEvents(view, record)
     }
 
+    this.regroupSidebarRows()
     this.revealPane()
     if (target.selectedRunId === null && !view.tabClosed) {
       this.selectRunInPanel(target, record.id)
@@ -2320,6 +2328,39 @@ export class AiRunPaneController {
       this.refreshContentTab(target)
     }
     this.syncPanelSelectionClasses()
+  }
+
+  /** LEV-434: the left list as a tree — each project's AIs under it, "No project" last. */
+  private regroupSidebarRows(): void {
+    const list = this.sidebarRunsEl
+    if (!list) return
+    if (this.collapsedProjectGroups.size === 0) {
+      const stored = this.host.loadLocalStorage?.(AI_PANE_COLLAPSED_GROUPS_STORAGE_KEY)
+      if (Array.isArray(stored)) {
+        this.collapsedProjectGroups = new Set(stored.filter((v): v is string => typeof v === 'string'))
+      }
+    }
+    const runs = [...this.runViews.entries()].flatMap(([runId, view]) => {
+      if (!view.row || !view.row.isConnected) return []
+      const record = this.host.manager.getRun(runId)
+      return [{ row: view.row, projectPath: record?.projectPath, projectName: record?.projectName }]
+    })
+    groupSidebarRows(
+      list,
+      runs,
+      {
+        noProject: this.host.tv('aiTask.noProject', 'No project'),
+        collapse: this.host.tv('aiTask.collapseGroup', 'Collapse'),
+        expand: this.host.tv('aiTask.expandGroup', 'Expand'),
+      },
+      this.collapsedProjectGroups,
+      (key) => {
+        if (this.collapsedProjectGroups.has(key)) this.collapsedProjectGroups.delete(key)
+        else this.collapsedProjectGroups.add(key)
+        this.host.saveLocalStorage?.(AI_PANE_COLLAPSED_GROUPS_STORAGE_KEY, [...this.collapsedProjectGroups])
+        this.regroupSidebarRows()
+      },
+    )
   }
 
   /** WAI-ARIA vertical tablist keyboard navigation for the task rail. */

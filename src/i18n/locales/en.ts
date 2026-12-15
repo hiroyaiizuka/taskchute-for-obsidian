@@ -411,6 +411,9 @@ export const en = {
         failed: "Failed",
         stopped: "Stopped",
       },
+      noProject: "No project",
+      collapseGroup: "Collapse",
+      expandGroup: "Expand",
       boardView: {
         label: "Board view",
         human: "Human",
