@@ -154,11 +154,3 @@ export function validateMemoryProposal(value: unknown): MemoryProposal {
   }
   return { lines: clean }
 }
-
-export const MEMORY_PROPOSAL_SCHEMA = {
-  type: 'object',
-  properties: {
-    lines: { type: 'array', maxItems: 5, items: { type: 'string', maxLength: 200 } },
-  },
-  required: ['lines'],
-} as const

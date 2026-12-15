@@ -13,7 +13,7 @@ import { renderProUpgradePrompt } from '@/features/license/ui/ProUpgradePrompt'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import type { CenterSlotContext } from './centerSlots'
 import type { NavProjectInput } from './navModel'
-import { runDot } from './navModel'
+import { runDot, runLabel } from './navModel'
 
 /**
  * LEV-424: a project's workspace in the middle of the command center — its
@@ -255,7 +255,7 @@ export async function renderProjectWorkspace(
   for (const run of runs) {
     const row = ai.createDiv({ cls: 'tc-pw__run', attr: { 'data-testid': 'tc-pw-run' } })
     row.createSpan({ cls: `tc-cc__dot is-${runDot(run.status)}` })
-    row.createSpan({ text: run.host === 'shell' ? run.terminalLabel?.trim() || run.taskName : run.taskName })
+    row.createSpan({ text: runLabel(run) })
     row.addEventListener('click', () => ctx.openRun(run.id))
   }
   for (const extra of projectWorkspaceExtras) await extra(ai, ctx, project)

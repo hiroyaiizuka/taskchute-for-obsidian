@@ -1690,6 +1690,7 @@ export class AiTaskManager {
       ...(options.promptInstructionsNote ? { promptInstructionsNote: options.promptInstructionsNote } : {}),
       ...(options.promptMemoryNote ? { promptMemoryNote: options.promptMemoryNote } : {}),
       ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      agentHost: options.host,
     }
     record.transcriptPath = terminal.makeTempFilePath(`taskchute-${record.id}`)
     record.rows = options.rows ?? DEFAULT_TERMINAL_ROWS
