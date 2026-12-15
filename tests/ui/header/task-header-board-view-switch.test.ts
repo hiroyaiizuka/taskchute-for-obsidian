@@ -3,7 +3,7 @@
  *   - rendered in the right header action section ONLY while the AI Task feature is
  *     enabled (host callback); a disabled feature leaves the header exactly
  *     as it was before the control existed
- *   - three segments (human / ai / mixed) with Lucide icons composed in
+ *   - two segments (human / ai; LEV-505 took "mixed" away) with Lucide icons composed in
  *     code and i18n labels; the active segment mirrors
  *     host.getAiTaskBoardView()
  *   - clicking a segment calls host.setAiTaskBoardView and re-syncs the
@@ -44,7 +44,7 @@ function createHost(options: AiHostOptions = {}): {
   state: { view: AiTaskBoardView; enabled: boolean }
 } {
   const state = {
-    view: options.initialView ?? ('mixed'),
+    view: options.initialView ?? ('human'),
     enabled: options.enabled ?? true,
   }
   const setAiTaskBoardView = jest.fn((view: AiTaskBoardView) => {
@@ -98,7 +98,7 @@ beforeEach(() => {
 })
 
 describe('TaskHeaderController board view switch', () => {
-  test('renders three segments in the right action section while the feature is enabled', () => {
+  test('renders two segments in the right action section while the feature is enabled', () => {
     const { host } = createHost()
     const { container } = renderHeader(host)
 
@@ -109,11 +109,10 @@ describe('TaskHeaderController board view switch', () => {
     ).toBe(true)
     expect(container.querySelector('.drawer-toggle')?.parentElement).toBe(container)
     const buttons = segments(container)
-    expect(buttons).toHaveLength(3)
+    expect(buttons).toHaveLength(2)
     expect(buttons.map((button) => button.getAttribute('data-view'))).toEqual([
       'human',
       'ai',
-      'mixed',
     ])
   })
 
@@ -121,18 +120,17 @@ describe('TaskHeaderController board view switch', () => {
     const { host } = createHost()
     const { container } = renderHeader(host)
 
-    const [human, ai, mixed] = segments(container)
+    const [human, ai] = segments(container)
     expect(human.textContent).toContain('Human')
     expect(ai.textContent).toContain('AI')
-    expect(mixed.textContent).toContain('Mixed')
     expect(
-      [human, ai, mixed].map((button) =>
+      [human, ai].map((button) =>
         button
           .querySelector('.ai-board-view-switch__icon')
           ?.getAttribute('data-icon'),
       ),
-    ).toEqual(['user-round', 'bot', 'layers'])
-    for (const button of [human, ai, mixed]) {
+    ).toEqual(['user-round', 'bot'])
+    for (const button of [human, ai]) {
       expect(button.getAttribute('aria-label')).toBeTruthy()
     }
   })
@@ -153,14 +151,13 @@ describe('TaskHeaderController board view switch', () => {
     )
   })
 
-  test('the active segment mirrors host.getAiTaskBoardView (default mixed)', () => {
+  test('the active segment mirrors host.getAiTaskBoardView (default human)', () => {
     const { host } = createHost()
     const { container } = renderHeader(host)
 
-    const [human, ai, mixed] = segments(container)
-    expect(mixed.classList.contains('is-active')).toBe(true)
-    expect(mixed.getAttribute('aria-pressed')).toBe('true')
-    expect(human.classList.contains('is-active')).toBe(false)
+    const [human, ai] = segments(container)
+    expect(human.classList.contains('is-active')).toBe(true)
+    expect(human.getAttribute('aria-pressed')).toBe('true')
     expect(ai.classList.contains('is-active')).toBe(false)
   })
 
@@ -168,14 +165,14 @@ describe('TaskHeaderController board view switch', () => {
     const { host, setAiTaskBoardView } = createHost()
     const { container } = renderHeader(host)
 
-    const [human, , mixed] = segments(container)
-    human.dispatchEvent(new Event('click', { bubbles: true }))
+    const [human, ai] = segments(container)
+    ai.dispatchEvent(new Event('click', { bubbles: true }))
 
-    expect(setAiTaskBoardView).toHaveBeenCalledWith('human')
-    expect(human.classList.contains('is-active')).toBe(true)
-    expect(human.getAttribute('aria-pressed')).toBe('true')
-    expect(mixed.classList.contains('is-active')).toBe(false)
-    expect(mixed.getAttribute('aria-pressed')).toBe('false')
+    expect(setAiTaskBoardView).toHaveBeenCalledWith('ai')
+    expect(ai.classList.contains('is-active')).toBe(true)
+    expect(ai.getAttribute('aria-pressed')).toBe('true')
+    expect(human.classList.contains('is-active')).toBe(false)
+    expect(human.getAttribute('aria-pressed')).toBe('false')
   })
 
   test('a stored non-default view is reflected on first render', () => {
@@ -236,7 +233,7 @@ describe('TaskHeaderController board view switch', () => {
     state.enabled = true
     controller.refreshAiTaskBoardSwitch()
     expect(container.querySelector('.ai-board-view-switch')).not.toBeNull()
-    expect(segments(container)).toHaveLength(3)
+    expect(segments(container)).toHaveLength(2)
     expect(
       container.querySelector('.ai-board-view-switch')?.nextElementSibling,
     ).toBe(container.querySelector('.add-task-button'))
@@ -267,7 +264,7 @@ describe('TaskHeaderController board view switch', () => {
           target.classList.contains('ai-board-view-switch__segment'),
       ).length
 
-    expect(segmentClickRegistrations()).toBe(3)
+    expect(segmentClickRegistrations()).toBe(2)
 
     // Toggle the feature off and on a few times: managed registrations for
     // detached buttons are only released at view unload, so re-registering
@@ -279,8 +276,8 @@ describe('TaskHeaderController board view switch', () => {
       controller.refreshAiTaskBoardSwitch()
     }
 
-    expect(segmentClickRegistrations()).toBe(3)
-    expect(segments(container)).toHaveLength(3)
+    expect(segmentClickRegistrations()).toBe(2)
+    expect(segments(container)).toHaveLength(2)
 
     // The surviving buttons still work, and exactly once per click.
     const [human] = segments(container)

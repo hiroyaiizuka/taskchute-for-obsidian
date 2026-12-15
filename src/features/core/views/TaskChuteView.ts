@@ -9,6 +9,8 @@ import {
   DayState,
   TaskChutePluginLike,
   DeletedInstance,
+  VIEW_TYPE_COMMAND_CENTER,
+  VIEW_TYPE_GOAL_TREE,
 } from "@/types"
 import { TimerService } from "@/services/TimerService"
 import { loadTasksRefactored } from "../helpers"
@@ -110,6 +112,8 @@ import {
 import { readTaskActions } from "@/features/task-actions/TaskActionsConfig"
 import { TaskActionsModal } from "@/features/task-actions/ui/TaskActionsModal"
 import { DayForecastController } from "@/features/estimate/DayForecastController"
+import { renderCommandCenterButton, renderScreenArrow } from "@/features/command-center/ui/CommandCenterButton"
+import { switchScreen } from "@/features/command-center/screenSwitch"
 import { TaskGoalController } from "@/features/goal/ui/TaskGoalController"
 import { shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
 import { ProUpgradeModal } from "@/features/license/ui/ProUpgradeModal"
@@ -679,6 +683,7 @@ export class TaskChuteView
       isAiTaskFeatureEnabled: () => this.isAiTaskFeatureEnabled(),
       getAiTaskBoardView: () => this.getAiTaskBoardView(),
       setAiTaskBoardView: (boardView) => this.setAiTaskBoardView(boardView),
+      renderScreenNav: (section) => this.renderScreenNav(section),
     })
     this.routineController = new RoutineController({
       app: this.app,
@@ -1028,7 +1033,21 @@ export class TaskChuteView
     this.renderTaskList()
   }
 
-  /** Read the stored board view; anything unexpected falls back to 'mixed' */
+  /** LEV-505: [司令塔 (n)] and ↑ in the header, right before ＋. */
+  private renderScreenNav(section: HTMLElement): void {
+    const group = section.createDiv({ cls: 'tc-screen-nav' })
+    renderCommandCenterButton(group, {
+      app: this.app,
+      paths: this.plugin.pathManager,
+      registerEvent: (ref) => this.registerEvent(ref),
+      onClick: () => void switchScreen(this.app, this.leaf, VIEW_TYPE_COMMAND_CENTER),
+    })
+    if (this.plugin.settings.goalFeatureEnabled === true) {
+      renderScreenArrow(group, 'up', () => void switchScreen(this.app, this.leaf, VIEW_TYPE_GOAL_TREE))
+    }
+  }
+
+  /** Read the stored board view; anything unexpected falls back to 'human' */
   private loadAiTaskBoardView(): AiTaskBoardView {
     const app = this.app as unknown as {
       loadLocalStorage?: (key: string) => unknown
@@ -1037,8 +1056,10 @@ export class TaskChuteView
       typeof app.loadLocalStorage === 'function'
         ? app.loadLocalStorage(AI_TASK_BOARD_VIEW_STORAGE_KEY)
         : null
-    const match = AI_TASK_BOARD_VIEWS.find((view) => view === stored)
-    return match ?? 'mixed'
+    // LEV-505: "Mixed" is gone. Whoever had it (or nothing) lands on the
+    // people's side, the list as a person reads their own day.
+    const match = AI_TASK_BOARD_VIEWS.find((view) => view === stored && view !== 'mixed')
+    return match ?? 'human'
   }
 
   private async startAiRun(

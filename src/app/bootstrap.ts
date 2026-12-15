@@ -6,7 +6,9 @@ import { registerProjectInstructionsMigration } from "@/features/project/instruc
 import 'obsidian'
 import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
-import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, type TaskChutePlugin } from "../types"
+import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_COMMAND_CENTER, type TaskChutePlugin } from "../types"
+import { CommandCenterView } from "@/features/command-center/CommandCenterView"
+import { registerCommandCenter } from "@/features/command-center/registerCommandCenter"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
@@ -234,6 +236,11 @@ export async function bootstrapPlugin(
     (leaf) => new GoalsView(leaf, plugin),
   )
 
+  plugin.registerView(
+    VIEW_TYPE_COMMAND_CENTER,
+    (leaf) => new CommandCenterView(leaf, plugin),
+  )
+
   const viewController = new TaskChuteViewController(plugin)
   const commandRegistrar: CommandRegistrar = createCommandRegistrar(
     plugin,
@@ -251,6 +258,7 @@ export async function bootstrapPlugin(
   registerProjectInstructionsCommand(plugin)
   registerProjectInstructionsMigration(plugin)
   registerGoalCommands(plugin)
+  registerCommandCenter(plugin)
 
   // Initialize reminder system (always enabled)
   let reminderManager: ReminderSystemManager | undefined

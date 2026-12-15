@@ -4,7 +4,7 @@ import { ItemView, Menu, Notice, TFile, setIcon, type WorkspaceLeaf } from 'obsi
 import { RecipeService } from '@/features/recipe/services/RecipeService'
 import { markProjectInProgress } from '@/features/project/markProjectInProgress'
 import { t } from '@/i18n'
-import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
+import { VIEW_TYPE_COMMAND_CENTER, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
 import { revealView } from '@/utils/showLeaf'
 import { formatDate } from '@/utils/date'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
@@ -44,6 +44,8 @@ import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
 import { prepareTaskForAiStart, type TaskAiStartTarget } from '../taskAiStart'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
+import { renderCommandCenterButton, renderScreenArrow } from '@/features/command-center/ui/CommandCenterButton'
+import { switchScreen } from '@/features/command-center/screenSwitch'
 import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { createNameModal } from '@/ui/components/NameModal'
@@ -607,6 +609,15 @@ export class GoalTreeView extends ItemView {
         },
       })
     }
+    // LEV-505: [司令塔 (n)] and ↓ (to today), between the filter and "Create goal".
+    const screens = actions.createDiv({ cls: 'tc-screen-nav' })
+    renderCommandCenterButton(screens, {
+      app: this.app,
+      paths: this.plugin.pathManager,
+      registerEvent: (ref) => this.registerEvent(ref),
+      onClick: () => void switchScreen(this.app, this.leaf, VIEW_TYPE_COMMAND_CENTER),
+    })
+    renderScreenArrow(screens, 'down', () => void switchScreen(this.app, this.leaf, VIEW_TYPE_TASKCHUTE))
     const button = actions.createEl('button', {
       cls: 'mod-cta goal-tree-view__create',
       attr: { type: 'button' },

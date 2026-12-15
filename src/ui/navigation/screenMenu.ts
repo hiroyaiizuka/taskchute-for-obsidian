@@ -23,7 +23,7 @@ interface TaskChuteNavigation {
 export function createScreenMenuButton(
   parent: HTMLElement,
   plugin: ScreenMenuPlugin,
-  current: NavigationSection,
+  current: NavigationSection | null,
 ): HTMLButtonElement {
   const label = t('taskChuteView.header.openNavigation', 'Open navigation')
   const button = parent.createEl('button', {
