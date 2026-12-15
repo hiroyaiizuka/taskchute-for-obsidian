@@ -884,7 +884,7 @@ describe('openProjectInstructionsEditor', () => {
     expect(draft.value).toBe('Keep me')
   })
 
-  test.each(['project', 'instructions', 'ordinary project', 'ordinary instructions', 'late', 'room', 'retry', 'body', 'wrong link', 'replacement'])(
+  test.each(['project', 'instructions', 'ordinary project', 'ordinary instructions', 'late', 'room', 'retry', 'ordinary delayed', 'delayed correction', 'body', 'wrong link', 'replacement'])(
     'only the editor’s own link updates may change the project or its draft (%s)', async stage => {
       const path = 'Rooms/Custom/AGENTS.md'
       const room = Object.assign(makeFile(path), { stat: { mtime: 1 } })
@@ -923,10 +923,10 @@ describe('openProjectInstructionsEditor', () => {
       const write = v.app.fileManager.processFrontMatter
       const writeReal = write.getMockImplementation()!
       if (stage === 'late') write.mockImplementationOnce(async (file, edit) => { change(); await writeReal(file, edit) })
-      if (stage === 'retry') {
+      if (stage === 'retry' || stage.includes('delayed')) {
         modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!.value = 'New'
         write.mockImplementationOnce(writeReal).mockRejectedValueOnce(new Error('title locked'))
-        move.mockImplementation(async (file, path) => { await real(file, path); if (file === task) change() })
+        move.mockImplementation(async (file, path) => { await real(file, path); if (file === task && stage === 'retry') change() })
       }
       const ordinary = stage.startsWith('ordinary')
       if (ordinary) await saveNormally(modal)
@@ -936,7 +936,12 @@ describe('openProjectInstructionsEditor', () => {
         expect(draft.value).toContain('[[Script]]')
         draft.value += ' with correction'
       }
-      if (draft.isConnected) await pick()
+      if (stage.includes('delayed')) {
+        expect(draft.isConnected).toBe(true)
+        change()
+        if (stage === 'delayed correction') draft.value += ' with correction'
+      }
+      if (draft.isConnected && !ordinary) await pick()
       if (draft.isConnected) await saveNormally(modal)
       const stale = ['body', 'wrong link', 'replacement'].includes(stage)
       expect(startProjectSession).toHaveBeenCalledTimes(stale || ordinary ? 0 : 1)
@@ -948,7 +953,7 @@ describe('openProjectInstructionsEditor', () => {
       }
       expect(v.fm(task.path)!.title).toBe(task.basename)
       expect(v.fm(project.path)!.title).toBe(project.basename)
-      expect(bodies.get(subject)!.trim()).toBe(original.split('[[' + old).join('[[' + next) + (stage === 'retry' ? ' with correction' : ''))
+      expect(bodies.get(subject)!.trim()).toBe(original.split('[[' + old).join('[[' + next) + (['retry', 'delayed correction'].includes(stage) ? ' with correction' : ''))
     },
   )
 
