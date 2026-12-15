@@ -175,7 +175,13 @@ export async function createLinkedPair(page: Page): Promise<LinkedPair> {
   return { humanPath, aiPath }
 }
 
-export async function openTaskChute(page: Page): Promise<void> {
+export async function openTaskChute(page: Page, board: "ai" | "human" = "ai"): Promise<void> {
+  // LEV-505: the mixed board is gone, so AI tasks live on the AI side. These
+  // specs drive AI tasks, so they open on that side unless told otherwise.
+  await page.evaluate(
+    (view) => (window.app as unknown as { saveLocalStorage(key: string, value: unknown): void }).saveLocalStorage("taskchute-plus.ai-task-board-view", view),
+    board,
+  )
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-taskchute-view`)
   await page.locator(".taskchute-view-root").waitFor()
 }
