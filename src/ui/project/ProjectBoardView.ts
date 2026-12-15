@@ -49,6 +49,13 @@ function normalizeBoardStatus(value: unknown): ProjectBoardStatus | null {
   return null
 }
 
+type BoardCard = ProjectBoardItem & { revision?: number }
+
+// A redraw may reuse these items after the underlying TFile has changed.
+function toCard(item: ProjectBoardItem): BoardCard {
+  return { ...item, revision: item.file?.stat?.mtime }
+}
+
 interface OptimisticProjectState {
   status: ProjectBoardStatus
   order: number
@@ -71,7 +78,7 @@ export class ProjectBoardView extends ItemView {
   private readonly instructionsStore: ProjectInstructionsStore
   private readonly maxCardsPerColumn = 10
 
-  private items: ProjectBoardItem[] = []
+  private items: BoardCard[] = []
   private statusDefs: StatusDefinition[] = []
   private loadError: Error | null = null
   private dragPath: string | null = null
@@ -155,7 +162,7 @@ export class ProjectBoardView extends ItemView {
     this.items = []
 
     try {
-      this.items = this.boardService.loadProjectItems()
+      this.items = this.boardService.loadProjectItems().map(toCard)
     } catch (error) {
       this.loadError = error instanceof Error ? error : new Error(String(error))
       this.items = []
@@ -333,7 +340,7 @@ export class ProjectBoardView extends ItemView {
     setIcon(mark, 'scroll-text')
   }
 
-  private renderBrainstormButton(card: HTMLElement, item: ProjectBoardItem): void {
+  private renderBrainstormButton(card: HTMLElement, item: BoardCard): void {
     const label = t('projectInstructions.brainstorm', 'Brainstorm with AI')
     const reason = projectSessionUnavailableReason(this.plugin)
     const button = card.createSpan({
@@ -344,12 +351,29 @@ export class ProjectBoardView extends ItemView {
     setIcon(button, 'bot')
     const path = item.path
     const file = item.file ?? this.app.vault.getAbstractFileByPath(path)
-    const current = () => file instanceof TFile && file.path === path && this.app.vault.getAbstractFileByPath(path) === file
-    const reloadIfStale = () => {
-      if (!button.isConnected || current()) return
+    const current = () => {
+      if (!(file instanceof TFile) || file.path !== path || file.stat?.mtime !== item.revision
+        || this.app.vault.getAbstractFileByPath(path) !== file) return false
+      // The index can change after the TFile has acquired its new timestamp.
+      const fm = this.app.metadataCache.getFileCache(file)?.frontmatter
+      return !item.frontmatter || (item.frontmatter.title === fm?.title && item.frontmatter.goal === fm?.goal)
+    }
+    const refresh = (status?: string) => {
+      if (!this.containerEl.isConnected || !this.containerEl.classList.contains('project-board-view')) return
+      if (!status && current()) return
       this.optimisticItems.delete(path)
-      this.loadData()
-      this.render()
+      this.reloadItemsPreservingState()
+      const latest = this.items.find(entry => entry.path === path && entry.file === file)
+      const observed = normalizeBoardStatus(status)
+      if (latest?.status === 'todo' && observed && observed !== latest.status) {
+        // A reorder writes the card's column back to the note. Use the status
+        // observed during the write until the metadata cache can supply it.
+        latest.status = observed
+        latest.frontmatter = { ...latest.frontmatter, status: observed }
+        this.renderWhenIndexed(path)
+      } else {
+        this.render()
+      }
     }
     button.addEventListener('click', event => {
       event.preventDefault()
@@ -364,10 +388,10 @@ export class ProjectBoardView extends ItemView {
       if (!button.isConnected) return
       if (!(file instanceof TFile) || !current()) {
         notifyPickChanged()
-        reloadIfStale()
+        refresh()
         return
       }
-      void brainstormProjectFromBoard(this.plugin, file, button).finally(reloadIfStale)
+      void brainstormProjectFromBoard(this.plugin, file, button, current).then(refresh)
     })
     button.addEventListener('keydown', event => {
       if (event.key !== 'Enter' && event.key !== ' ') return
@@ -485,7 +509,7 @@ export class ProjectBoardView extends ItemView {
         throw error
       }
       const filtered = this.items.filter((item) => item.path !== createdItem.path)
-      this.items = [createdItem, ...filtered]
+      this.items = [toCard(createdItem), ...filtered]
       this.render()
       this.scheduleMetadataRefresh(createdItem.path, createdItem.status)
       return createdItem
@@ -625,7 +649,7 @@ export class ProjectBoardView extends ItemView {
         }
 
         return merged
-      })
+      }).map(toCard)
 
       this.loadError = null
       return mutated

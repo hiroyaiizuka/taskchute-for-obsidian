@@ -313,27 +313,40 @@ async function startProjectBrainstorm(
   plugin: EditorPlugin,
   projectFile: TFile,
   context: { choice: AiLaunchChoice; goal: TFile | null; existingTasks: string[]; instructionsNote: TFile | null },
-): Promise<void> {
+): Promise<string | undefined> {
   const path = projectFile.path
+  const version = projectFile.stat?.mtime
   const runId = await startProjectSession(plugin, projectFile, { mode: 'brainstorm', ...context })
-  if (runId && projectFile.path === path && plugin.app.vault.getAbstractFileByPath(path) === projectFile) {
-    await markProjectInProgress(plugin.app, projectFile)
+  if (runId && projectFile.path === path && projectFile.stat?.mtime === version
+    && plugin.app.vault.getAbstractFileByPath(path) === projectFile) {
+    return markProjectInProgress(plugin.app, projectFile)
   }
 }
 
+/** Read membership on confirmation, including subtasks hidden by the current tree filter. */
+export function currentProjectTaskNames(plugin: EditorPlugin, path: string): string[] {
+  const tasks = readProjectTasks(plugin.app, plugin.pathManager, path, new Date())
+  return savedTaskNames(tasks, { renamedTasks: [], removedTaskPaths: [], addedTaskPaths: [] }, [])
+}
+
 export async function brainstormProjectFromBoard(
-  plugin: EditorPlugin, project: TFile, anchor: HTMLElement,
-): Promise<void> {
+  plugin: EditorPlugin, project: TFile, anchor: HTMLElement, cardCurrent?: () => boolean,
+): Promise<string | undefined> {
   const path = project.path
-  const current = () => anchor.isConnected && project.path === path && plugin.app.vault.getAbstractFileByPath(path) === project
+  const version = project.stat?.mtime
+  const current = () => anchor.isConnected && project.path === path && project.stat?.mtime === version
+    && plugin.app.vault.getAbstractFileByPath(path) === project && (!cardCurrent || cardCurrent())
     && !projectSessionUnavailableReason(plugin)
   const choice = await pickAiLaunch(anchor, plugin, 'project', true, { current })
-  if (!choice || !current()) return
-  const tasks = readProjectTasks(plugin.app, plugin.pathManager, project.path, new Date())
-  await startProjectBrainstorm(plugin, project, {
+  if (!choice) return
+  if (!current()) {
+    notifyPickChanged()
+    return
+  }
+  return startProjectBrainstorm(plugin, project, {
     choice,
     goal: savedGoal(plugin, project, undefined),
-    existingTasks: savedTaskNames(tasks, { renamedTasks: [], removedTaskPaths: [], addedTaskPaths: [] }, []),
+    existingTasks: currentProjectTaskNames(plugin, project.path),
     instructionsNote: new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager)).findNote(project),
   })
 }

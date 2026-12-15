@@ -47,7 +47,7 @@ import { createNameModal } from '@/ui/components/NameModal'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
-import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
+import { currentProjectTaskNames, openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { goalStatusLabel } from './GoalFormModal'
 import { confirmAndDeleteGoal, confirmAndTrash } from './deleteGoal'
 import { TaskEditModal } from './TaskEditModal'
@@ -342,7 +342,7 @@ export class GoalTreeView extends ItemView {
       choice,
       goal: goal instanceof TFile ? goal : null,
       // Every task of the project, subtasks shown under another task included.
-      existingTasks: this.lastTasks.filter((task) => task.projectPath === project.path).map((task) => task.name),
+      existingTasks: currentProjectTaskNames(this.plugin, project.path),
     }).then((runId) => {
       if (runId) void this.markInProgress(project.path, project.status)
     })
