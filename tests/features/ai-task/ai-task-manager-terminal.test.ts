@@ -1934,6 +1934,20 @@ describe('Codex full-screen replay', () => {
         : [[120, 27], [120, 28]])
     })
 
+    test('an attach replay of old frames does not use up the retry', async () => {
+      const { run, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      jest.advanceTimersByTime(1000)
+      run.callbacks.onData(cursor + repaint, modes)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+      run.emitData(cursor)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27]])
+      run.emitData(repaint)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+      close()
+    })
+
     test('closing a silent retry restores the latest grid immediately', async () => {
       const { run, manager, id, reopen } = await open()
       run.emitData(partial)

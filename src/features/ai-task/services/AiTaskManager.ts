@@ -2910,7 +2910,9 @@ export class AiTaskManager {
    */
   private handleTerminalData(internal: InternalRun, chunk: string, modes?: string): void {
     if (chunk.length === 0) return
-    internal.redraw?.observe(chunk)
+    // An attach replay repeats frames painted before the redraw. Only live
+    // output shows whether Codex has painted at the requested size.
+    if (modes === undefined) internal.redraw?.observe(chunk)
     const codex = internal.record.host === 'codex'
     const attached = codex && modes !== undefined
     const buffer = attached ? { chunks: [] as string[], totalLength: 0, codexModes: modes }
