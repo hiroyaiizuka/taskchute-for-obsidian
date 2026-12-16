@@ -91,9 +91,14 @@ export default class TaskChutePlusPlugin extends Plugin {
     // Before anything decides whether AI tasks may run (LEV-391).
     if (previousReleaseAiTaskRuntimeRemains(this.app) && !isRendererReloadRequested(this.app)) {
       const generation = this.aiTaskLifecycleGeneration
-      await finishObsidianConfigSaves(this.app, this.manifest.id, () => this.aiTaskLifecycleGeneration === generation)
-      // Switched off during the wait: leave the old runtime to its own timer.
-      if (this.aiTaskLifecycleGeneration !== generation) return
+      // Switched off and on while Obsidian reads main.js, this plugin is loaded twice and the first instance is
+      // never unloaded. The two share no module, so the window tells which one started last.
+      const root = window as { __taskchutePlusLatestStartV1__?: object }
+      root.__taskchutePlusLatestStartV1__ = this
+      const current = (): boolean => this.aiTaskLifecycleGeneration === generation && root.__taskchutePlusLatestStartV1__ === this
+      await finishObsidianConfigSaves(this.app, this.manifest.id, current)
+      // Switched off during the wait: leave the old runtime to its own timer. Loaded again: to that start.
+      if (!current()) return
     }
     retirePreviousReleaseAiTaskRuntime(this.app)
 
