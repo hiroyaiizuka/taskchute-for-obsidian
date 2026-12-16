@@ -1,4 +1,5 @@
 import { Notice } from 'obsidian'
+import { AiRunAlreadyActiveError } from '@/features/ai-task/services/AiTaskManager'
 import { flush, LOGS } from './aiRunTurnsHarness'
 import { Obsidian, TASKS } from './renamedNoteHarness'
 
@@ -86,6 +87,26 @@ describe('a note renamed while its AI runs, and what else changes by then (LEV-5
 
       expect(obsidian.children).toHaveLength(2)
       expect(notices()).not.toContain(REFUSED)
+    })
+
+    test('once it has ended, its conversation does not go on beside the AI of the copy', async () => {
+      obsidian.aiTask('Copy', 'tc-late')
+      obsidian.aiTask('Report', undefined)
+      await obsidian.openView()
+      await obsidian.play(NOTE)
+      obsidian.children[0].say({})
+      obsidian.children[0].exit(0)
+      await flush()
+      const [run] = obsidian.manager.getRuns()
+      if (order === 'the id, then the name') giveId(NOTE, 'tc-late')
+      await obsidian.vault.rename(NOTE, RENAMED)
+      if (order === 'the name, then the id') giveId(RENAMED, 'tc-late')
+      await obsidian.play(COPY)
+      expect(obsidian.children).toHaveLength(2)
+
+      await expect(obsidian.manager.followUp(run.id, 'go on')).rejects.toThrow(AiRunAlreadyActiveError)
+      expect(run).toMatchObject({ taskPath: NOTE, status: 'succeeded' })
+      expect(obsidian.children).toHaveLength(2)
     })
   })
 
