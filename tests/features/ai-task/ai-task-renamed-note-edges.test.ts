@@ -69,6 +69,40 @@ describe('around a note renamed while its AI runs (LEV-572)', () => {
     expect(obsidian.children[0].killed).toEqual([])
   })
 
+  describe.each(['an AI task', 'a human task'])('%s, renamed later in the day or after it', (kind) => {
+    beforeEach(async () => {
+      obsidian = new Obsidian()
+      note = kind === 'an AI task' ? obsidian.aiTask('Report', 'tc-report') : obsidian.humanTask('Report', 'tc-report')
+      obsidian.humanTask('Other', 'tc-other')
+      obsidian.plugin.settings.slotKeys = { 'tc-other': '8:00-12:00' }
+      await obsidian.openView()
+      await obsidian.play(note)
+    })
+
+    test('the timer keeps its part of the day, a task not done yet moves on to this one', async () => {
+      const slots = () => obsidian.views[0].taskInstances.map((inst) => `${inst.task.name} ${inst.slotKey}`).sort()
+      expect(slots()).toEqual(['Other 8:00-12:00', 'Report 8:00-12:00'])
+      obsidian.wait(4 * 60)
+      await obsidian.vault.rename(note, RENAMED)
+
+      expect(slots()).toEqual(['Other 12:00-16:00', 'Renamed 8:00-12:00'])
+      expect(obsidian.states()).toEqual({ Other: 'idle', Renamed: 'running' })
+    })
+
+    test('the timer stays on the day it was started', async () => {
+      const startedOn = obsidian.today
+      obsidian.wait(16 * 60)
+      await obsidian.vault.rename(note, RENAMED)
+      expect(obsidian.today).not.toBe(startedOn)
+      expect(obsidian.states()).toEqual({ Other: 'idle', Renamed: 'running' })
+      expect(obsidian.timers().map(({ date, taskPath }) => ({ date, taskPath }))).toEqual([{ date: startedOn, taskPath: RENAMED }])
+
+      await obsidian.stop(RENAMED)
+      expect(obsidian.log(startedOn)).toEqual([{ taskPath: RENAMED, taskTitle: 'Renamed', durationSec: 16 * 3600 }])
+      expect(obsidian.log()).toEqual([])
+    })
+  })
+
   describe.each<FolderNews>(['folder, notes', 'notes, folder', 'folder', 'notes'])('its folder is renamed, told by: %s', (news) => {
     test.each([false, true])('(views first: %s)', async (viewsFirst) => {
       obsidian = new Obsidian()

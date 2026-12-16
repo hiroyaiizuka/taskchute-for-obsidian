@@ -414,13 +414,13 @@ export class Obsidian {
   }
 
   /** What the day's log says was done. */
-  log(): Array<{ taskPath: string; taskTitle: string; durationSec: number }> {
+  log(day = this.today): Array<{ taskPath: string; taskTitle: string; durationSec: number }> {
     const stored = this.vault.files.get(`${LOG_DATA}/${this.today.slice(0, 7)}-tasks.json`)
     if (!stored) return []
     const { taskExecutions } = JSON.parse(stored.text) as {
       taskExecutions: Record<string, Array<{ taskPath: string; taskTitle: string; durationSec: number }>>
     }
-    return (taskExecutions[this.today] ?? []).map(({ taskPath, taskTitle, durationSec }) => ({ taskPath, taskTitle, durationSec }))
+    return (taskExecutions[day] ?? []).map(({ taskPath, taskTitle, durationSec }) => ({ taskPath, taskTitle, durationSec }))
   }
 
   private createPlugin(): TaskChutePluginLike {
