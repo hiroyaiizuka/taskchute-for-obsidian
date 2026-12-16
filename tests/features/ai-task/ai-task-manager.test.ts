@@ -430,6 +430,7 @@ describe('AiTaskManager.startRun', () => {
     expect(harness.claude.runs).toHaveLength(1)
     expect(harness.claude.last.request).toEqual({
       binaryPath: '/bin/claude',
+      envPatch: { TCO_RUN_ID: record.id },
       prompt: 'Do the thing',
       cwd: '/vault/base',
       extraArgs: ['--model', 'sonnet'],
@@ -1282,6 +1283,7 @@ describe('AiTaskManager.followUp', () => {
     expect(harness.claude.runs).toHaveLength(2)
     expect(harness.claude.last.request).toEqual({
       binaryPath: '/bin/claude',
+      envPatch: { TCO_RUN_ID: record.id },
       prompt: 'continue please',
       cwd: '/vault/base',
       extraArgs: ['--model', 'sonnet'],
