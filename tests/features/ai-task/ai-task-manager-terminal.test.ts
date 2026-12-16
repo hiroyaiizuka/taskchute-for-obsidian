@@ -1959,6 +1959,19 @@ describe('Codex full-screen replay', () => {
       close()
     })
 
+    test('a frame split by the deadline still triggers the retry', async () => {
+      const { run, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      jest.advanceTimersByTime(999)
+      run.emitData(cursor.slice(0, 12))
+      jest.advanceTimersByTime(1)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+      run.emitData(cursor.slice(12))
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27]])
+      close()
+    })
+
     test('closing a silent retry restores the latest grid immediately', async () => {
       const { run, manager, id, reopen } = await open()
       run.emitData(partial)

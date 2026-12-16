@@ -54,8 +54,9 @@ export function requestCodexRedraw(
   let phase: 'first' | 'waiting' | 'retry' | 'done' = 'first'
   let frame = ''
   let timer = clock.setTimeout(() => {
+    // Keep a frame Codex began before the deadline: if it pauses mid-frame,
+    // finishing that frame is what shows it has resumed.
     phase = 'waiting'
-    frame = ''
     resize(...currentGrid())
   }, deadlineMs)
 
