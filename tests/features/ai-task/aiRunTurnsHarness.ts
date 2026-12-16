@@ -13,7 +13,7 @@ import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSession
 import { AiTaskLogWriter } from '@/features/ai-task/services/AiTaskLogWriter'
 import { AiTaskManager, type AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
 import { isOwnedByTaskNote } from '@/features/ai-task/services/taskRunOwner'
-import { TerminalDispatcher } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
+import { TerminalDispatcher, type AiTerminalDispatcher } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import {
   NodeProcessGateway,
   type SpawnProcessRequest,
@@ -161,6 +161,10 @@ export class Device {
   readonly clock: Clock
   /** The task notes, in the order the vault lists them; null until Obsidian has read the note. */
   frontmatter = new Map<string, Record<string, unknown> | null>()
+  /** A whole vault for the manager to run in, instead of the notes above (see renamedNoteHarness). */
+  app?: App
+  /** Keeps terminal AIs over a reload; without it they end with their window. */
+  broker?: AiTerminalDispatcher
 
   constructor(startAt = new Date(2026, 11, 16, 9, 0, 0).getTime()) {
     this.clock = new Clock(startAt)
@@ -254,7 +258,7 @@ export class Window {
       getRetentionDays: () => 0,
     })
     this.deps = {
-      app: {
+      app: device.app ?? {
         vault: {
           cachedRead: async () => '## Prompt\n\nDo the thing\n',
           adapter: { getBasePath: () => '/vault' },
@@ -266,13 +270,13 @@ export class Window {
         },
       },
       isOwnedByTaskNote: (owner, taskPath) =>
-        isOwnedByTaskNote(device.taskNotes(), 'TaskChute/Task', owner, taskPath),
+        isOwnedByTaskNote(device.app ?? device.taskNotes(), 'TaskChute/Task', owner, taskPath),
       dispatchers: mapAiAgents((agent) => agent.createDispatcher(gateway)),
       binaryLocator: { resolve: async (host) => `/bin/${host}` },
       logWriter,
       log: (_level, ...args) => this.warnings.push(args),
       terminal: {
-        dispatcher: new TerminalDispatcher(gateway),
+        dispatcher: device.broker ?? new TerminalDispatcher(gateway),
         isSupported: () => true,
         makeTempFilePath: (prefix) => `/tmp/${prefix}.log`,
         readAndDeleteFile: async () => '',
