@@ -97,7 +97,7 @@ function composeFrontmatter(record: AiRunRecord): string[] {
   const lines: string[] = ['---']
   lines.push(`task_path: ${JSON.stringify(record.taskPath)}`)
   lines.push(`task_name: ${JSON.stringify(record.taskName)}`)
-  // The value the AI reads as TCO_RUN_ID. A follow-up keeps it, a rerun gets a new one.
+  // The id passed to the AI as TCO_RUN_ID when the launch can pass it. A follow-up keeps it, a rerun gets a new one.
   lines.push(`run_id: ${JSON.stringify(record.id)}`)
   lines.push(`host: ${record.host}`)
   lines.push(`status: ${record.status}`)
