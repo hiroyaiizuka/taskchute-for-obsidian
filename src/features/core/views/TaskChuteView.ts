@@ -143,6 +143,15 @@ import type {
 export const AI_TASK_BOARD_VIEW_STORAGE_KEY = 'taskchute-plus.ai-task-board-view'
 
 const AI_TASK_BOARD_VIEWS: readonly AiTaskBoardView[] = ['human', 'ai', 'mixed']
+
+/**
+ * Why a timer stops. 'settling': its AI ended, or was lost sight of (a renamed
+ * note), so an AI still at work under the old name is left alone.
+ */
+type TimerStopCause = 'user' | 'settling'
+
+const isHeldByAnotherNote = (error: unknown): boolean =>
+  error instanceof AiRunAlreadyActiveError && error.byAnotherNote
 const terminalFallbackNotified = new WeakSet<object>()
 /** Automatic starts held for their folder, told once per app session (LEV-390). */
 const folderNotApprovedNotified = new Set<string>()
@@ -674,16 +683,11 @@ export class TaskChuteView
         ...this.taskInstances,
         ...this.linkedAiTaskCandidates,
       ],
-      startLinkedAiTask: (target) => this.startLinkedAiTask(target),
-      stopLinkedAiTask: async (target) => {
-        this.invalidateAiStartAttempt(target)
-        const stopped = await this.taskExecutionService.stopInstance(
-          target,
-          undefined,
-        )
-        if (stopped) this.maybeStopAiRunForInstance(target)
-        return stopped
+      startLinkedAiTask: async (target) => {
+        const started = await this.startLinkedAiTask(target)
+        return started === 'held-by-another-note' ? null : started
       },
+      stopLinkedAiTask: (target) => this.stopLinkedAiTask(target, 'user'),
     })
     this.aiTaskLinkSync = new AiTaskLinkSync({
       getTaskInstances: () => [
@@ -708,6 +712,9 @@ export class TaskChuteView
       getCandidateInstances: () => this.linkedAiTaskCandidates,
       isAiRunActive: (taskPath) =>
         this.plugin.aiTaskManager?.hasTaskRunLifecycle(taskPath) ?? false,
+      // Optional: a manager from before the update lacks it.
+      isHeldByAnotherNote: (taskId, taskPath) =>
+        this.plugin.aiTaskManager?.isHeldByAnotherNote?.({ taskPath, taskId }) ?? false,
       loadCandidate: (file) =>
         loadTaskCandidateForDate(this, file, this.getCurrentDateString()),
       hasExecutionHistory: (taskPath) => this.hasExecutionHistory(taskPath),
@@ -1072,7 +1079,8 @@ export class TaskChuteView
       this.renderTaskList()
       return record
     } catch (error) {
-      if (options.suppressAlreadyActive && error instanceof AiRunAlreadyActiveError) {
+      // A copy of the note holding the taskId is a refusal the user must see.
+      if (options.suppressAlreadyActive && error instanceof AiRunAlreadyActiveError && !isHeldByAnotherNote(error)) {
         return manager.getActiveRunForTask(inst.task.path) ?? null
       }
       this.notifyAiRunError(error)
@@ -1089,7 +1097,7 @@ export class TaskChuteView
   ): Promise<
     | { kind: 'not-needed' }
     | { kind: 'ready'; prepared: PreparedAiRun }
-    | { kind: 'failed' }
+    | { kind: 'failed'; heldByAnotherNote?: boolean }
   > {
     if (!readAiTaskConfig(inst.task.frontmatter)) return { kind: 'not-needed' }
     if (!inst.task.file || !inst.task.path) return { kind: 'not-needed' }
@@ -1162,7 +1170,7 @@ export class TaskChuteView
       return { kind: 'ready', prepared }
     } catch (error) {
       this.notifyAiRunError(error)
-      return { kind: 'failed' }
+      return { kind: 'failed', heldByAnotherNote: isHeldByAnotherNote(error) }
     }
   }
 
@@ -1173,7 +1181,7 @@ export class TaskChuteView
     // A few isolated host tests inject the pre-reservation manager contract.
     // The production manager always exposes this method.
     if (typeof manager.reserveTaskStart !== 'function') return undefined
-    return manager.reserveTaskStart(prepared.taskPath)
+    return manager.reserveTaskStart(prepared.taskPath, prepared.taskId)
   }
 
   private releasePreparedAiRunReservation(
@@ -1328,7 +1336,8 @@ export class TaskChuteView
    * state before it decides whether each candidate still needs a launch.
    *
    * Returned satisfied paths are safe for the scheduler to persist for the day
-   * (newly launched, already running/completed, or intentionally hidden).
+   * (newly launched, already running/completed, intentionally hidden, or
+   * refused, with a notice, for another note with the same taskId).
    * Newly launched runs also carry the exact timer snapshot for visible-view
    * mirroring. Transient failures and candidates that became linked/ineligible
    * are omitted so a later tick may retry or re-evaluate them.
@@ -1405,10 +1414,8 @@ export class TaskChuteView
       }
 
       const startedRun = await this.startAmbientAiInstance(target, manager)
-      if (startedRun) {
-        satisfied.push(path)
-        startedRuns.push(startedRun)
-      }
+      if (startedRun) satisfied.push(path)
+      if (startedRun && startedRun !== 'held-by-another-note') startedRuns.push(startedRun)
     }
     return { satisfiedPaths: satisfied, startedRuns }
   }
@@ -1528,7 +1535,7 @@ export class TaskChuteView
   private async startLinkedAiTask(
     target: TaskInstance,
     choice?: AiLaunchChoice,
-  ): Promise<TaskInstance | null> {
+  ): Promise<TaskInstance | 'held-by-another-note' | null> {
     // The link must never mutate timer state when the AI subsystem is not
     // available. maybeStartAiRunForInstance is intentionally a no-op in that
     // case, so gate before TaskExecutionService changes the target.
@@ -1552,6 +1559,7 @@ export class TaskChuteView
       choice,
       choice ? { current, dateRevision } : undefined,
     )
+    if (preflight.kind === 'failed' && preflight.heldByAnotherNote) return 'held-by-another-note'
     // A picked run must never fall through to the note-based startRun path.
     if (preflight.kind === 'failed' || (choice && preflight.kind !== 'ready')) return null
     if (!current() || (choice && !checkPickedEffort(choice, managerAtDispatch))) return null
@@ -1565,7 +1573,7 @@ export class TaskChuteView
         )
       } catch (error) {
         this.notifyAiRunError(error)
-        return null
+        return isHeldByAnotherNote(error) ? 'held-by-another-note' : null
       }
     }
 
@@ -1730,17 +1738,19 @@ export class TaskChuteView
   private async startAmbientAiInstance(
     inst: TaskInstance,
     manager: AiTaskManager,
-  ): Promise<AmbientAiTaskStartedRun | null> {
+  ): Promise<AmbientAiTaskStartedRun | 'held-by-another-note' | null> {
     const startGeneration = this.beginAiStartAttempt(inst)
     const preflight = await this.prepareAiRunForInstance(inst, manager, 'automatic')
-    if (preflight.kind === 'failed') return null
+    if (preflight.kind === 'failed') {
+      return preflight.heldByAnotherNote ? 'held-by-another-note' : null
+    }
     let reservation: AiTaskStartReservation | undefined
     if (preflight.kind === 'ready') {
       try {
         reservation = this.reservePreparedAiRun(manager, preflight.prepared)
       } catch (error) {
         this.notifyAiRunError(error)
-        return null
+        return isHeldByAnotherNote(error) ? 'held-by-another-note' : null
       }
     }
     const originalWasKnownToView =
@@ -1839,8 +1849,15 @@ export class TaskChuteView
     return `${year}-${month}-${day}`
   }
 
+  private async stopLinkedAiTask(target: TaskInstance, cause: TimerStopCause): Promise<boolean> {
+    this.invalidateAiStartAttempt(target)
+    const stopped = await this.taskExecutionService.stopInstance(target, undefined)
+    if (stopped) this.maybeStopAiRunForInstance(target, cause)
+    return stopped
+  }
+
   /** Play/stop coupling: a human stop also stops the task's active AI run */
-  private maybeStopAiRunForInstance(inst: TaskInstance): void {
+  private maybeStopAiRunForInstance(inst: TaskInstance, cause: TimerStopCause = 'user'): void {
     const manager = this.plugin.aiTaskManager
     if (!manager) return
     const taskPath = inst.task.path
@@ -1858,7 +1875,7 @@ export class TaskChuteView
     // requestStopForTask also queues the stop when the coupled AI start is
     // still in its async window (before the run record registers), so a
     // stop/reset/delete during that window is never silently lost.
-    manager.requestStopForTask(taskPath)
+    manager.requestStopForTask(taskPath, { evenIfRenamed: cause === 'user' })
   }
 
   /**
@@ -2115,7 +2132,7 @@ export class TaskChuteView
     for (const instance of new Set(instances)) {
       if (instance.state !== 'running') continue
       this.invalidateAiStartAttempt(instance)
-      await this.stopInstance(instance)
+      await this.stopInstanceFor('settling', instance)
     }
   }
 
@@ -3969,6 +3986,14 @@ export class TaskChuteView
   }
 
   async stopInstance(inst: TaskInstance, stopTime?: Date): Promise<void> {
+    await this.stopInstanceFor('user', inst, stopTime)
+  }
+
+  private async stopInstanceFor(
+    cause: TimerStopCause,
+    inst: TaskInstance,
+    stopTime?: Date,
+  ): Promise<void> {
     // Invalidate even when TaskExecutionService later reports a no-op: an
     // idle instance can still have an asynchronous AI preflight in progress.
     this.invalidateAiStartAttempt(inst)
@@ -3976,11 +4001,15 @@ export class TaskChuteView
     // Kill the coupled AI run only when the instance actually transitioned
     // running -> done (a no-op stop must not touch the AI run).
     if (stopped) {
-      this.maybeStopAiRunForInstance(inst)
-      await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
+      this.maybeStopAiRunForInstance(inst, cause)
+      await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst, (target) =>
+        this.stopLinkedAiTask(target, cause),
+      )
       // The title-based partner search is scoped to the displayed day.
       if (!inst.date || inst.date === this.getCurrentDateString()) {
-        await this.aiTaskLinkSync.afterStopped(inst)
+        await this.aiTaskLinkSync.afterStopped(inst, (partner) =>
+          this.stopInstanceFor(cause, partner),
+        )
       }
     }
     const viewDate = this.getViewDate()

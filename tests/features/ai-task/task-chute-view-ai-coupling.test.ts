@@ -25,8 +25,13 @@ import {
   type PreparedAiRun,
 } from '@/features/ai-task/services/AiTaskManager'
 import { AiBinaryNotFoundError } from '@/features/ai-task/services/BinaryLocator'
+import { AiTaskAmbientScheduler } from '@/features/ai-task/services/AiTaskAmbientScheduler'
+import { AiTaskAmbientScheduleStateStore } from '@/features/ai-task/services/AiTaskAmbientScheduleStateStore'
+import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
+import { isOwnedByTaskNote } from '@/features/ai-task/services/taskRunOwner'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import type { TaskChutePluginLike, TaskInstance } from '@/types'
+import { Device, TASK_ID, taskFile, type Window } from './aiRunTurnsHarness'
 
 const TASK_PATH = 'TASKS/ai-task.md'
 
@@ -65,12 +70,12 @@ interface ManagerStub {
       () => Promise<void>,
     ]
   >
-  requestStopForTask: jest.Mock<void, [string]>
+  requestStopForTask: jest.Mock<boolean, [string]>
   onChange: jest.Mock<() => void, [(record: AiRunRecord) => void]>
   invalidateBinaryCache: jest.Mock
   dispose: jest.Mock
   prepareRun?: jest.Mock<Promise<PreparedAiRun>, [TFile, { mode?: string }?]>
-  reserveTaskStart?: jest.Mock<AiTaskStartReservation, [string]>
+  reserveTaskStart?: jest.Mock<AiTaskStartReservation, [string, string?]>
   releaseTaskStartReservation?: jest.Mock<void, [AiTaskStartReservation]>
   startPreparedRun?: jest.Mock<
     Promise<AiRunRecord>,
@@ -81,6 +86,7 @@ interface ManagerStub {
 function makePreparedRun(path = TASK_PATH): PreparedAiRun {
   return {
     taskPath: path,
+    taskId: 'tc-task-1',
     taskName: path.split('/').pop()?.replace(/\.md$/u, '') ?? 'ai-task',
     host: 'claude',
     mode: 'headless',
@@ -109,7 +115,7 @@ function createManagerStub(): ManagerStub {
     retryInterruptedTaskStateReconciliation: jest.fn(),
     coordinateInterruptedTaskStateReconciliation: jest.fn(),
     coordinateOrphanedTaskStateReconciliation: jest.fn(),
-    requestStopForTask: jest.fn(),
+    requestStopForTask: jest.fn().mockReturnValue(false),
     onChange: jest.fn().mockImplementation(() => jest.fn()),
     invalidateBinaryCache: jest.fn(),
     dispose: jest.fn(),
@@ -120,6 +126,7 @@ function createManagerStub(): ManagerStub {
   stub.requestStopForTask.mockImplementation((taskPath: string) => {
     const active = stub.getActiveRunForTask(taskPath) as AiRunRecord | undefined
     if (active) stub.stopRun(active.id)
+    return active !== undefined
   })
   stub.claimOrphanedTaskStateReconciliation.mockImplementation(
     (taskPath, owner) => !stub.hasTaskRunLifecycle(taskPath, owner),
@@ -365,6 +372,17 @@ function makeRecord(overrides: Partial<AiRunRecord> = {}): AiRunRecord {
   }
 }
 
+/** A manager kept across a plugin reload throws the error class of the bundle it came from. */
+async function refusalOfTheCopyLoadedBefore(): Promise<Error> {
+  let refusal = new Error()
+  await jest.isolateModulesAsync(async () => {
+    const before = await import('@/features/ai-task/services/AiTaskManager')
+    refusal = new before.AiRunAlreadyActiveError(TASK_PATH, true)
+  })
+  expect(refusal.constructor).not.toBe(AiRunAlreadyActiveError)
+  return refusal
+}
+
 function flushPromises(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0))
 }
@@ -493,7 +511,7 @@ describe('TaskChuteView play button coupling', () => {
 
     await view.startInstance(original)
 
-    expect(manager.reserveTaskStart).toHaveBeenCalledWith(TASK_PATH)
+    expect(manager.reserveTaskStart).toHaveBeenCalledWith(TASK_PATH, 'tc-task-1')
     expect(manager.claimOrphanedTaskStateReconciliation).toHaveBeenCalled()
     expect(runningDelete).not.toHaveBeenCalled()
     expect(rematerialized.state).toBe('running')
@@ -697,6 +715,17 @@ describe('TaskChuteView play button coupling', () => {
     expect(noticeMessages()).toEqual([])
   })
 
+  test('tells the user when another note with the same taskId holds the AI', async () => {
+    const { manager, view } = setUp()
+    manager.startRun.mockRejectedValueOnce(new AiRunAlreadyActiveError(TASK_PATH, true))
+
+    await view.startInstance(makeInstance())
+    await flushPromises()
+
+    expect(manager.startRun).toHaveBeenCalledTimes(1)
+    expect(noticeMessages()).toHaveLength(1)
+  })
+
   test('an AI start failure notifies but does not block the human start', async () => {
     const { manager, view, execution } = setUp()
     manager.startRun.mockRejectedValueOnce(new AiBinaryNotFoundError('claude'))
@@ -869,7 +898,7 @@ describe('TaskChuteView Obsidian-linked AI routine coupling', () => {
 
     await view.startInstance(source)
 
-    expect(manager.reserveTaskStart).toHaveBeenCalledWith(target.task.path)
+    expect(manager.reserveTaskStart).toHaveBeenCalledWith(target.task.path, 'tc-task-1')
     expect(manager.claimOrphanedTaskStateReconciliation).toHaveBeenCalled()
     expect(runningDelete).not.toHaveBeenCalled()
     expect(rematerialized.state).toBe('running')
@@ -1204,9 +1233,9 @@ describe('TaskChuteView Obsidian-linked AI routine coupling', () => {
     expect(execution.stopInstance).toHaveBeenCalledWith(source, undefined)
     expect(execution.stopInstance).toHaveBeenCalledWith(target, undefined)
     expect(target.state).toBe('done')
-    expect(manager.requestStopForTask).toHaveBeenCalledWith(
-      'TASKS/linked-ai.md',
-    )
+    expect(manager.requestStopForTask).toHaveBeenCalledWith('TASKS/linked-ai.md', {
+      evenIfRenamed: true,
+    })
     expect(manager.stopRun).toHaveBeenCalledWith('linked-run')
   })
 
@@ -2182,7 +2211,7 @@ describe('TaskChuteView stop coupling during the AI start window', () => {
 
     await view.stopInstance(inst)
 
-    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH)
+    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH, { evenIfRenamed: true })
   })
 
   test('resetting a running instance also routes through requestStopForTask', async () => {
@@ -2196,7 +2225,7 @@ describe('TaskChuteView stop coupling during the AI start window', () => {
       view as unknown as { resetTaskToIdle(inst: TaskInstance): Promise<void> }
     ).resetTaskToIdle(inst)
 
-    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH)
+    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH, { evenIfRenamed: true })
   })
 })
 
@@ -2470,6 +2499,17 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
     )
   })
 
+  test('a start of the same note that got in first leaves the candidate retryable', async () => {
+    const { manager, view } = setUp()
+    prepareAmbientView(view)
+    manager.prepareRun = jest.fn().mockRejectedValue(new AiRunAlreadyActiveError(TASK_PATH))
+    view.taskInstances = [makeAmbientInstance()]
+
+    const result = await view.runDueAmbientAiTasks([TASK_PATH], dueAt)
+
+    expect(result).toEqual({ satisfiedPaths: [], startedRuns: [] })
+  })
+
   test('rolls back an already-active pending-start race so a failed owner can be retried', async () => {
     const { manager, view } = setUp()
     prepareAmbientView(view)
@@ -2483,6 +2523,100 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
 
     expect(satisfied).toEqual({ satisfiedPaths: [], startedRuns: [] })
     expect(manager.getActiveRunForTask).toHaveBeenCalledWith(TASK_PATH)
+    expect(inst.state).toBe('idle')
+  })
+
+  test.each(['while it prepares', 'just before its timer'])(
+    'the AI of another note with the same taskId, found %s: one notice, no timer, done for the day',
+    async (when) => {
+      const { manager, view, execution } = setUp()
+      prepareAmbientView(view)
+      const refusal = new AiRunAlreadyActiveError(TASK_PATH, true)
+      manager.prepareRun =
+        when === 'while it prepares'
+          ? jest.fn().mockRejectedValue(refusal)
+          : jest.fn().mockResolvedValue(makePreparedRun())
+      manager.reserveTaskStart = jest.fn().mockImplementation(() => {
+        throw refusal
+      })
+      manager.startPreparedRun = jest.fn()
+      const inst = makeAmbientInstance()
+      view.taskInstances = [inst]
+
+      const result = await view.runDueAmbientAiTasks([TASK_PATH], dueAt)
+
+      expect(result).toEqual({ satisfiedPaths: [TASK_PATH], startedRuns: [] })
+      expect((Notice as unknown as jest.Mock).mock.calls).toEqual([
+        ['An AI run is already in progress for this task.'],
+      ])
+      expect(execution.startInstance).not.toHaveBeenCalled()
+      expect(manager.startPreparedRun).not.toHaveBeenCalled()
+      expect(inst.state).toBe('idle')
+    },
+  )
+
+  test.each([
+    ['this copy of the plugin', async () => new AiRunAlreadyActiveError(TASK_PATH, true)],
+    ['the copy loaded before', refusalOfTheCopyLoadedBefore],
+  ])('the checks later that day neither repeat the notice nor start the task: refused by %s', async (_name, refusal) => {
+    const { manager, view, execution } = setUp()
+    prepareAmbientView(view)
+    manager.prepareRun = jest
+      .fn()
+      .mockRejectedValueOnce(await refusal())
+      .mockResolvedValue(makePreparedRun())
+    view.taskInstances = [makeAmbientInstance()]
+    const stored = new Map<string, unknown>()
+    const scheduler = new AiTaskAmbientScheduler({
+      findCandidates: () => [
+        { identity: 'taskId:tc-task-1', path: TASK_PATH, dateKey: '2026-07-15', scheduledTime: '08:00' },
+      ],
+      executeCandidates: async (candidates, now) =>
+        (await view.runDueAmbientAiTasks([TASK_PATH], now)).satisfiedPaths.length > 0
+          ? candidates.map((candidate) => candidate.identity)
+          : [],
+      stateStore: new AiTaskAmbientScheduleStateStore({
+        loadLocalStorage: (key) => stored.get(key),
+        saveLocalStorage: (key, value) => stored.set(key, value),
+      }),
+    })
+
+    for (const minutes of [0, 1, 6, 21, 81]) {
+      await scheduler.checkNow(new Date(dueAt.getTime() + minutes * 60_000))
+    }
+
+    expect(noticeMessages()).toEqual(['An AI run is already in progress for this task.'])
+    expect(manager.prepareRun).toHaveBeenCalledTimes(1)
+    expect(execution.startInstance).not.toHaveBeenCalled()
+  })
+
+  test('the AI of the same note is done for the day without a notice', async () => {
+    const { manager, view, execution } = setUp()
+    prepareAmbientView(view)
+    manager.getActiveRunForTask.mockReturnValue(makeRecord())
+    view.taskInstances = [makeAmbientInstance()]
+
+    const result = await view.runDueAmbientAiTasks([TASK_PATH], dueAt)
+
+    expect(result).toEqual({ satisfiedPaths: [TASK_PATH], startedRuns: [] })
+    expect(Notice).not.toHaveBeenCalled()
+    expect(execution.startInstance).not.toHaveBeenCalled()
+  })
+
+  test.each([
+    ['this copy of the plugin', async () => new AiRunAlreadyActiveError(TASK_PATH, true)],
+    ['the copy loaded before', refusalOfTheCopyLoadedBefore],
+  ])('▶ while the AI of another note with the same taskId runs: a notice, no timer: refused by %s', async (_name, refusal) => {
+    const { manager, view, execution } = setUp()
+    manager.prepareRun = jest.fn().mockRejectedValue(await refusal())
+    const inst = makeInstance()
+
+    await view.startInstance(inst)
+
+    expect((Notice as unknown as jest.Mock).mock.calls).toEqual([
+      ['An AI run is already in progress for this task.'],
+    ])
+    expect(execution.startInstance).not.toHaveBeenCalled()
     expect(inst.state).toBe('idle')
   })
 
@@ -2737,5 +2871,183 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
     expect(view.startGlobalTimer).not.toHaveBeenCalled()
     expect(view.restartTimerService).not.toHaveBeenCalled()
     expect(view.renderTaskList).not.toHaveBeenCalled()
+  })
+})
+
+describe('TaskChuteView with a real AI manager', () => {
+  const ORIGINAL = 'TaskChute/Task/linked-ai.md'
+  const RENAMED = 'TaskChute/Task/renamed-ai.md'
+  const AI_NOTE = { ai_task: true, taskId: TASK_ID }
+  let device: Device
+  let window: Window
+  let view: TaskChuteView
+
+  beforeEach(() => {
+    device = new Device()
+    window = device.openWindow()
+    const plugin = createPluginStub()
+    ;(plugin as { aiTaskManager?: unknown }).aiTaskManager = window.manager
+    view = createView(plugin).view
+    view.reloadTasksAndRestore = jest.fn(async () => undefined)
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  describe('the note of a linked AI routine is renamed while its AI runs', () => {
+    let human: TaskInstance
+    let ai: TaskInstance
+
+    const settle = () =>
+      (
+        view as unknown as { reconcileInterruptedAiRunTasks(): Promise<void> }
+      ).reconcileInterruptedAiRunTasks()
+
+    const rename = () => {
+      device.frontmatter.delete(ORIGINAL)
+      device.frontmatter.set(RENAMED, AI_NOTE)
+      for (const inst of view.taskInstances) {
+        if (inst.task.path !== ORIGINAL) continue
+        inst.task.file = taskFile(RENAMED)
+        inst.task.path = RENAMED
+      }
+    }
+
+    beforeEach(async () => {
+      device.frontmatter.set(ORIGINAL, AI_NOTE)
+      human = makeHumanInstance('CEO review')
+      ai = makeLinkedAiInstance('CEO review')
+      ai.task.file = taskFile(ORIGINAL)
+      ai.task.path = ORIGINAL
+      view.taskInstances = [human, ai]
+      await view.startInstance(human)
+      await flushPromises()
+      expect([human.state, ai.state]).toEqual(['running', 'running'])
+      expect(window.children).toHaveLength(1)
+    })
+
+    test('settling the timers it leaves behind does not stop the AI', async () => {
+      rename()
+
+      await settle()
+
+      expect([human.state, ai.state]).toEqual(['done', 'done'])
+      expect(window.children[0].killed).toEqual([])
+      expect(window.manager.getRuns()).toMatchObject([{ status: 'running' }])
+    })
+
+    test('nor does the human task, when it passes its stop on to a second row', async () => {
+      const { instanceId } = ai
+      ai.instanceId = 'linked-ai-2'
+      const second = { ...ai, task: ai.task, instanceId }
+      view.taskInstances = [human, ai, second]
+      rename()
+
+      await settle()
+
+      expect([human.state, ai.state, second.state]).toEqual(['done', 'done', 'done'])
+      expect(window.children[0].killed).toEqual([])
+    })
+
+    test.each(['the AI task', 'the human task'])('■ on %s stops the AI', async (row) => {
+      rename()
+
+      await view.stopInstance(row === 'the AI task' ? ai : human)
+
+      expect([human.state, ai.state]).toEqual(['done', 'done'])
+      expect(window.children[0].killed).toEqual(['SIGTERM'])
+    })
+
+    test('settling a timer still stops an AI of the note as it is named now', async () => {
+      const stop = jest.spyOn(window.manager, 'requestStopForTask')
+      rename()
+
+      await settle()
+
+      expect(stop.mock.calls).toContainEqual([RENAMED, { evenIfRenamed: false }])
+    })
+  })
+
+  describe('start-ai for a note while the AI of another one with its taskId', () => {
+    const COPY = 'TaskChute/Task/copy.md'
+
+    const startAi = (whileLoading: () => Promise<unknown> = async () => undefined) => {
+      const note = (path: string) =>
+        device.frontmatter.get(path) ? { taskId: TASK_ID, path, name: path, isAiTask: true } : null
+      return new AiRequestHandler({
+        unavailableReason: () => null,
+        getManager: () => window.manager,
+        findTask: () => note(COPY),
+        taskAtPath: note,
+        isRunOfTask: (run, path) => isOwnedByTaskNote(device.taskNotes(), 'TaskChute/Task', run, path),
+        loadRunningTimers: async () => [],
+        startAiTask: async (taskId) => {
+          await whileLoading()
+          return view.startAiTaskForRequest(taskId)
+        },
+        reconcileInterruptedRuns: async () => undefined,
+        stopTaskTimers: async () => 'done',
+        closeRunTabs: () => undefined,
+      }).handle({ requestId: 'req-1', op: 'start-ai', taskId: TASK_ID })
+    }
+    const startOriginal = () => window.manager.startRun(taskFile(ORIGINAL), { mode: 'headless' })
+
+    beforeEach(() => {
+      device.frontmatter.set(COPY, AI_NOTE)
+      device.frontmatter.set(ORIGINAL, AI_NOTE)
+      view.taskInstances = [makeInstance({ ...AI_NOTE }, taskFile(COPY))]
+    })
+
+    test('is being prepared: already_running, with no run to name yet', async () => {
+      let ready: () => void = () => undefined
+      jest.spyOn(window.deps.binaryLocator, 'resolve').mockImplementationOnce(
+        () => new Promise((resolve) => (ready = () => resolve('/bin/claude'))),
+      )
+      const starting = startOriginal()
+
+      const answer = await startAi()
+
+      expect(answer).toMatchObject({ ok: true, reason: 'already_running', task: { path: COPY }, runs: [] })
+      ready()
+      await starting
+      expect(window.children).toHaveLength(1)
+    })
+
+    test('is reserved: already_running', async () => {
+      const prepared = await window.manager.prepareRun(taskFile(ORIGINAL), { mode: 'headless' })
+      window.manager.reserveTaskStart(prepared.taskPath, prepared.taskId)
+
+      expect(await startAi()).toMatchObject({ ok: true, reason: 'already_running', runs: [] })
+    })
+
+    test('gets in while the view loads: already_running, naming its run', async () => {
+      const answer = await startAi(startOriginal)
+
+      expect(answer).toMatchObject({
+        ok: true,
+        reason: 'already_running',
+        runs: [{ taskPath: ORIGINAL, status: 'running' }],
+      })
+      expect(window.children).toHaveLength(1)
+    })
+
+    test('gets in between the check and the reservation: already_running', async () => {
+      const { manager } = window
+      const prepareRun = manager.prepareRun.bind(manager)
+      jest.spyOn(manager, 'prepareRun').mockImplementationOnce(async (file, options) => {
+        const prepared = await prepareRun(file, options)
+        await startOriginal()
+        return prepared
+      })
+
+      expect(await startAi()).toMatchObject({ reason: 'already_running', runs: [{ taskPath: ORIGINAL }] })
+    })
+
+    test('is not at work, and the start fails for another reason: start_failed', async () => {
+      jest.spyOn(window.manager, 'prepareRun').mockRejectedValueOnce(new Error('no prompt'))
+
+      expect(await startAi()).toMatchObject({ ok: false, reason: 'start_failed', runs: [] })
+    })
   })
 })

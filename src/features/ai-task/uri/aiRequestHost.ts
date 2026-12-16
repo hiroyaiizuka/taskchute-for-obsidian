@@ -14,6 +14,7 @@ import {
   type AiTaskAvailabilityHost,
 } from '../availability'
 import { readAiTaskConfig } from '../services/AiTaskFrontmatterReader'
+import { isOwnedByTaskNote } from '../services/taskRunOwner'
 import type { AiRequestHost, AiRequestTaskNote } from './AiRequestHandler'
 import type { AiRequestReason } from './aiRequestProtocol'
 
@@ -54,6 +55,8 @@ export function createAiRequestHost(
       const file = plugin.app.vault.getAbstractFileByPath(path)
       return file instanceof TFile ? describeTaskNote(plugin.app, file) : null
     },
+    isRunOfTask: (run, taskPath) =>
+      isOwnedByTaskNote(plugin.app, plugin.pathManager.getTaskFolderPath(), run, taskPath),
     loadRunningTimers: () => runningTasks.loadAll(),
     startAiTask: async (taskId) => {
       // Always in a view of its own, as Ambient starts are: a start waits on

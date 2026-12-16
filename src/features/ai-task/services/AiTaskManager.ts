@@ -29,7 +29,7 @@
  */
 
 import { advanceCodexModes, codexReplayPrefix, requestCodexRedraw } from './CodexTerminalReplay'
-import type { TFile } from 'obsidian'
+import { TFile } from 'obsidian'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import { joinVaultPath } from '@/utils/vaultPath'
 import type { AiRunMode, AiRunRecord, AiStreamEvent, AiTaskHost } from '../types'
@@ -65,6 +65,7 @@ import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
 import { AiPickCancelledError, pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice } from '../config/aiLaunchChoice'
 import { DEFAULT_AI_EXEC_MODE, resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
 import { folderKey, resolveTaskFolder, type RunFolder } from './AiFolderConsent'
+import type { TaskRunOwner } from './taskRunOwner'
 import {
   terminalConnectionLostNotice,
   terminalFailureNotice,
@@ -146,7 +147,16 @@ const ACTIVE_STATUSES: ReadonlySet<AiRunRecord['status']> = new Set([
 export class AiRunAlreadyActiveError extends Error {
   readonly taskPath: string
 
-  constructor(taskPath: string) {
+  /**
+   * By name: the manager outlives a reload of the plugin, and then throws the
+   * class of the bundle it came from.
+   */
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return value instanceof Error && value.name === 'AiRunAlreadyActiveError'
+  }
+
+  /** `byAnotherNote`: the active AI belongs to a different note with the same taskId. */
+  constructor(taskPath: string, readonly byAnotherNote = false) {
     super(`An AI run is already active for ${taskPath}`)
     this.name = 'AiRunAlreadyActiveError'
     this.taskPath = taskPath
@@ -255,11 +265,14 @@ export interface AiTaskManagerDeps {
     vault: {
       cachedRead(file: TFile): Promise<string>
       adapter?: unknown
+      getAbstractFileByPath?(path: string): unknown
     }
     metadataCache: {
       getFileCache(file: TFile): AiTaskFileCacheLike | null | undefined
     }
   }
+  /** See isOwnedByTaskNote. Without it a renamed note no longer reaches its AI. */
+  isOwnedByTaskNote?(owner: TaskRunOwner, taskPath: string): boolean
   dispatchers: Record<AiTaskHost, AiDispatcher>
   binaryLocator: {
     resolve(
@@ -472,8 +485,7 @@ export interface PreparedAiRun {
  * manager prevents every mounted view from mistaking that timer for an
  * orphan before the prepared process is dispatched.
  */
-export interface AiTaskStartReservation {
-  readonly taskPath: string
+export interface AiTaskStartReservation extends TaskRunOwner {
   readonly reservationId: symbol
 }
 
@@ -715,7 +727,7 @@ export class AiTaskManager {
   /** See AiTaskManagerApi: an older one is not adopted across an update. */
   readonly runtimeApiVersion = AI_TASK_MANAGER_API_VERSION
   private readonly runs = new Map<string, InternalRun>()
-  private readonly pendingStarts = new Set<string>()
+  private readonly pendingStarts = new Map<string, TaskRunOwner>()
   private readonly preparedStartReservations =
     new Map<string, AiTaskStartReservation>()
   /**
@@ -837,8 +849,9 @@ export class AiTaskManager {
   async startRun(file: TFile, options?: AiRunStartOptions): Promise<AiRunRecord> {
     this.throwIfDisposed()
     const taskPath = file.path
-    this.assertCanStart(taskPath)
-    this.pendingStarts.add(taskPath)
+    const taskId = this.readTaskId(file)
+    this.assertCanStart({ taskPath, taskId })
+    this.pendingStarts.set(taskPath, { taskPath, taskId })
     try {
       const prepared = await this.prepareRunCore(
         file,
@@ -862,7 +875,7 @@ export class AiTaskManager {
     options?: Pick<AiRunStartOptions, 'mode' | 'allowSkipPermissions'>,
   ): Promise<PreparedAiRun> {
     this.throwIfDisposed()
-    this.assertCanStart(file.path)
+    this.assertCanStart({ taskPath: file.path, taskId: this.readTaskId(file) })
     return this.prepareRunCore(
       file,
       options?.mode,
@@ -882,7 +895,7 @@ export class AiTaskManager {
     this.throwIfDisposed()
     const path = file.path
     const revision = options?.dateRevision ?? { mtime: file.stat?.mtime }
-    this.assertCanStart(path)
+    this.assertCanStart({ taskPath: path, taskId: this.readTaskId(file) })
     const vault = this.deps.app.vault as { getAbstractFileByPath?(path: string): unknown }
     const check = () => {
       if (file.path !== path || file.stat?.mtime !== revision.mtime || vault.getAbstractFileByPath?.(path) !== file || (options?.current && !options.current())) {
@@ -920,11 +933,12 @@ export class AiTaskManager {
    * persists it. The returned object is an identity token: only that exact
    * token can consume or release the reservation.
    */
-  reserveTaskStart(taskPath: string): AiTaskStartReservation {
+  reserveTaskStart(taskPath: string, taskId?: string): AiTaskStartReservation {
     this.throwIfDisposed()
-    this.assertCanStart(taskPath)
+    this.assertCanStart({ taskPath, taskId })
     const reservation = Object.freeze({
       taskPath,
+      taskId,
       reservationId: Symbol(taskPath),
     })
     this.preparedStartReservations.set(taskPath, reservation)
@@ -957,8 +971,9 @@ export class AiTaskManager {
     // has no remaining I/O before dispatch.
     await Promise.resolve()
     this.throwIfDisposed()
-    this.assertCanStart(prepared.taskPath, reservation)
-    this.pendingStarts.add(prepared.taskPath)
+    const { taskPath, taskId } = prepared
+    this.assertCanStart({ taskPath, taskId }, reservation)
+    this.pendingStarts.set(taskPath, { taskPath, taskId })
     if (reservation) {
       this.preparedStartReservations.delete(prepared.taskPath)
     }
@@ -970,10 +985,39 @@ export class AiTaskManager {
     }
   }
 
+  private readTaskId(file: TFile): string | undefined {
+    return extractTaskIdFromFrontmatter(this.deps.app.metadataCache.getFileCache(file)?.frontmatter)
+  }
+
+  /**
+   * The taskId an owner was made with, or, when its note had none then, the
+   * one that note has now: TaskIdManager may add it after the start.
+   */
+  private ownerTaskId(owner: TaskRunOwner): string | undefined {
+    if (owner.taskId !== undefined) return owner.taskId
+    const file = this.deps.app.vault.getAbstractFileByPath?.(owner.taskPath)
+    return file instanceof TFile ? this.readTaskId(file) : undefined
+  }
+
+  /** Whether the AI of another note with the same taskId is at work or about to be. */
+  isHeldByAnotherNote(owner: TaskRunOwner): boolean {
+    const taskId = this.ownerTaskId(owner)
+    if (taskId === undefined) return false
+    const running = [...this.runs.values()]
+      .map((internal) => internal.record)
+      .filter((record) => ACTIVE_STATUSES.has(record.status))
+    return [
+      ...this.pendingStarts.values(),
+      ...this.preparedStartReservations.values(),
+      ...running,
+    ].some((other) => other.taskPath !== owner.taskPath && this.ownerTaskId(other) === taskId)
+  }
+
   private assertCanStart(
-    taskPath: string,
+    owner: TaskRunOwner,
     reservation?: AiTaskStartReservation,
   ): void {
+    const { taskPath } = owner
     const currentReservation = this.preparedStartReservations.get(taskPath)
     if (
       this.pendingStarts.has(taskPath) ||
@@ -994,6 +1038,7 @@ export class AiTaskManager {
     ) {
       throw new AiRunAlreadyActiveError(taskPath)
     }
+    if (this.isHeldByAnotherNote(owner)) throw new AiRunAlreadyActiveError(taskPath, true)
   }
 
   /** `relative` under the vault folder, in the vault path's own separators. */
@@ -1809,7 +1854,7 @@ export class AiTaskManager {
       // for the dispatcher lookup below.
       throw new AiTerminalFollowUpError(runId)
     }
-    const taskPath = record.taskPath
+    const { taskPath, taskId } = record
     if (
       this.pendingStarts.has(taskPath) ||
       this.preparedStartReservations.has(taskPath) ||
@@ -1819,6 +1864,7 @@ export class AiTaskManager {
     ) {
       throw new AiRunAlreadyActiveError(taskPath)
     }
+    if (this.isHeldByAnotherNote(record)) throw new AiRunAlreadyActiveError(taskPath, true)
     const sessionId = record.sessionId
     if (sessionId === undefined || sessionId.length === 0) {
       throw new AiSessionUnavailableError(runId)
@@ -1828,7 +1874,7 @@ export class AiTaskManager {
       throw new Error('Follow-up prompt is empty')
     }
 
-    this.pendingStarts.add(taskPath)
+    this.pendingStarts.set(taskPath, { taskPath, taskId })
     try {
       // Wait for the previous segment's log persist: the note must be
       // written with its finished frontmatter (and logNotePath recorded)
@@ -2230,21 +2276,34 @@ export class AiTaskManager {
    * Stop whatever is (or is about to be) running for the task: stops the
    * registered active run, and when the only activity is an in-flight
    * startRun()/followUp() (the async window before the run registers), the
-   * stop is queued and executed right after the dispatch lands. No-op when
-   * the task has neither. Preferred entry point for play/stop coupling.
+   * stop is queued and executed right after the dispatch lands. Returns
+   * false, and does nothing, when the task has neither. Preferred entry point
+   * for play/stop coupling.
+   *
+   * `evenIfRenamed` also reaches an AI started before the note got this name.
+   * Only for a stop the user asked for: a renamed note loses its timer, and
+   * clearing that up must not end the AI.
    */
-  requestStopForTask(taskPath: string): void {
-    const activeRun = this.getActiveRunForTask(taskPath)
+  requestStopForTask(taskPath: string, { evenIfRenamed = false } = {}): boolean {
+    const isOwn = (owner: TaskRunOwner) =>
+      owner.taskPath === taskPath ||
+      (evenIfRenamed && this.deps.isOwnedByTaskNote?.(owner, taskPath) === true)
+    const activeRun =
+      this.getActiveRunForTask(taskPath) ??
+      this.getRuns().find(
+        (record) => record.host !== 'shell' && ACTIVE_STATUSES.has(record.status) && isOwn(record),
+      )
     if (activeRun) {
       this.stopRun(activeRun.id)
-      return
+      return true
     }
-    if (
-      this.pendingStarts.has(taskPath) ||
-      this.preparedStartReservations.has(taskPath)
-    ) {
-      this.stopRequestedDuringStart.add(taskPath)
-    }
+    const starting = [
+      ...this.pendingStarts.values(),
+      ...this.preparedStartReservations.values(),
+    ].find(isOwn)
+    // The start looks for the request under the path it began with.
+    if (starting) this.stopRequestedDuringStart.add(starting.taskPath)
+    return starting !== undefined
   }
 
   /**

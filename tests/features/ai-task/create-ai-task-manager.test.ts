@@ -290,6 +290,34 @@ describe('createAiTaskManager gating', () => {
     })
   })
 
+  test('wires the lookup of a renamed task note to the task folder (LEV-562)', () => {
+    jest.isolateModules(() => {
+      jest.doMock('obsidian', () => ({
+        ...jest.requireActual<Record<string, unknown>>('obsidian'),
+        Platform: { isDesktop: true, isMobile: false },
+      }))
+      const mod = require('@/features/ai-task') as FactoryModule
+      const plugin = makePlugin()
+      const note = { path: 'TaskChute/Task/Renamed.md' }
+      Object.assign(plugin.app, {
+        vault: {
+          getAbstractFileByPath: (path: string) =>
+            path === 'TaskChute/Task' ? { path, children: [note] } : path === note.path ? note : null,
+        },
+        metadataCache: { getFileCache: () => ({ frontmatter: { taskId: 'tc-task-1' } }) },
+      })
+      const manager = mod.createAiTaskManager(plugin)
+      const { deps } = manager as unknown as {
+        deps: { isOwnedByTaskNote(owner: { taskPath: string; taskId?: string }, taskPath: string): boolean }
+      }
+      const owner = { taskPath: 'TaskChute/Task/Report.md', taskId: 'tc-task-1' }
+
+      expect(deps.isOwnedByTaskNote(owner, note.path)).toBe(true)
+      expect(deps.isOwnedByTaskNote({ ...owner, taskId: 'tc-task-2' }, note.path)).toBe(false)
+      manager?.dispose()
+    })
+  })
+
   test('returns undefined when the path manager lacks AI log paths', () => {
     jest.isolateModules(() => {
       jest.doMock('obsidian', () => ({

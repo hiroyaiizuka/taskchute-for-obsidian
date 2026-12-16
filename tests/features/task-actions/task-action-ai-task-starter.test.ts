@@ -85,6 +85,19 @@ describe('TaskActionAiTaskStarter', () => {
     expect(host.startAiTask).not.toHaveBeenCalled()
   })
 
+  test('leaves the date alone when another note with the taskId holds the AI', async () => {
+    const candidate = aiInstance('idle')
+    const host = createHost([], [], {
+      findTaskFileByTaskId: jest.fn(() => candidate.task.file as TFile),
+      loadCandidate: jest.fn(async () => candidate),
+      isHeldByAnotherNote: jest.fn(() => true),
+    })
+    await expect(new TaskActionAiTaskStarter(host).start(TASK_ID)).resolves.toBe('already-running')
+    expect(host.isHeldByAnotherNote).toHaveBeenCalledWith(TASK_ID, candidate.task.path)
+    expect(host.moveCandidateToDay).not.toHaveBeenCalled()
+    expect(host.startAiTask).not.toHaveBeenCalled()
+  })
+
   test('does nothing when a row of this view is idle but its AI already runs elsewhere', async () => {
     const host = createHost([aiInstance('idle')], [], { isAiRunActive: jest.fn(() => true) })
     await expect(new TaskActionAiTaskStarter(host).start(TASK_ID)).resolves.toBe('already-running')

@@ -70,6 +70,7 @@ class FakeManager implements AiRequestManager {
   requestStopForTask = jest.fn((taskPath: string) => {
     const active = this.getActiveRunForTask(taskPath)
     if (active) active.status = 'stopping'
+    return active !== undefined || this.pendingStarts.has(taskPath)
   })
 
   getRuns(): AiRunRecord[] {
@@ -117,6 +118,7 @@ function setUp(
     getManager: () => (options.noManager ? undefined : manager),
     findTask: (taskId: string) => TASKS.find((task) => task.taskId === taskId) ?? null,
     taskAtPath: (path: string) => TASKS.find((task) => task.path === path) ?? null,
+    isRunOfTask: (record: AiRunRecord, path: string) => record.taskPath === path,
     loadRunningTimers: async () => [...timers],
     reconcileInterruptedRuns: jest.fn<Promise<void>, []>(async () => {
       for (const path of manager.unreconciled) {
@@ -450,7 +452,7 @@ describe('AiRequestHandler: stop-ai', () => {
     const fixture = setUp()
     fixture.manager.runs.push(run({ id: 'run-1' }))
     const response = await fixture.handle({ op: 'stop-ai', taskId: 'tc-task-ai' })
-    expect(fixture.manager.requestStopForTask).toHaveBeenCalledWith(AI_TASK.path)
+    expect(fixture.manager.requestStopForTask).toHaveBeenCalledWith(AI_TASK.path, { evenIfRenamed: true })
     expect(response).toEqual(
       answer('stop-ai', { ok: true, task: AI_TASK_INFO, runs: [taskRunInfo('run-1', 'stopping')] }),
     )
@@ -462,7 +464,7 @@ describe('AiRequestHandler: stop-ai', () => {
     await expect(fixture.handle({ op: 'stop-ai', taskId: 'tc-task-ai' })).resolves.toEqual(
       answer('stop-ai', { ok: true, task: AI_TASK_INFO }),
     )
-    expect(fixture.manager.requestStopForTask).toHaveBeenCalledWith(AI_TASK.path)
+    expect(fixture.manager.requestStopForTask).toHaveBeenCalledWith(AI_TASK.path, { evenIfRenamed: true })
   })
 
   test('a finished run is already stopped', async () => {

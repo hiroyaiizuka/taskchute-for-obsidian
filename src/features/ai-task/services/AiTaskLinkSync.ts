@@ -88,13 +88,14 @@ export class AiTaskLinkSync {
   }
 
   /** Either side stopped (finished): finish the other. */
-  async afterStopped(inst: TaskInstance): Promise<void> {
+  async afterStopped(
+    inst: TaskInstance,
+    stopPartner = (partner: TaskInstance) => this.host.stopInstance(partner),
+  ): Promise<void> {
     if (this.isSyncing(inst)) return
     const partner = this.partnerOf(inst, 'running')
     if (!partner || partner.state !== 'running') return
-    await this.applyToPartner(inst, partner, () =>
-      this.host.stopInstance(partner),
-    )
+    await this.applyToPartner(inst, partner, () => stopPartner(partner))
   }
 
   /** Either side went back to idle: reset the other as well. */
