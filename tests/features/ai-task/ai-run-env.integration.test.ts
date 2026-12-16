@@ -200,10 +200,10 @@ describePosix('ids read by the processes of AI tasks', () => {
     const second = await manager.startRun(taskFile(), { mode: 'headless' })
     await waitForEnd(second)
 
-    expect(second.id).not.toBe(first.id)
+    expect(new Set([first.id, first.turns?.runId, second.id]).size).toBe(3)
     expect(seen()).toEqual([
       { label: 'start', taskId: 'tc-task-1', runId: first.id, startupFiles: '' },
-      { label: 'resume', taskId: 'tc-task-1', runId: first.id, startupFiles: '' },
+      { label: 'resume', taskId: 'tc-task-1', runId: first.turns?.runId, startupFiles: '' },
       { label: 'start', taskId: 'tc-task-1', runId: second.id, startupFiles: '' },
     ])
   })

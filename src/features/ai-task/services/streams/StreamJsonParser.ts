@@ -278,6 +278,7 @@ export function parseClaudeLine(line: string): AiStreamEvent[] {
         kind: 'init',
         sessionId: capField(asString(payload['session_id'])),
         model: capField(asString(payload['model'])),
+        cliVersion: capField(asString(payload['claude_code_version'])),
       },
     ]
   }

@@ -77,7 +77,6 @@ describe('AiTaskManager.requestBrainstormStart', () => {
       binaryLocator: { resolve: async () => '/bin/agent' },
       logWriter: {
         writeRunLog: async () => 'log.md',
-        upsertRunLog: async () => 'log.md',
         pruneOldLogs: async () => undefined,
       },
     }

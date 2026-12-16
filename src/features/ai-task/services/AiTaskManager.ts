@@ -9,10 +9,9 @@
  * the transcript source and fall back to the ANSI-stripped PTY transcript
  * file; the temp file is consumed (deleted) either way.
  * followUp() resumes a finished run's CLI session with a new prompt and
- * keeps appending to the same record; each follow-up segment is also
- * collected separately and handed to the log writer so the existing note is
- * appended to (already-persisted transcript is never rebuilt from the
- * bounded in-memory buffer, which may have elided it). Log writes are
+ * keeps appending to the same record, as a new turn: it has its own run id and
+ * log note (see aiRunTurns.ts). Events no note has yet are also collected
+ * separately (InternalRun.unlogged) and go into the next note. Log writes are
  * serialized per run (InternalRun.persistQueue) and followUp() waits for the
  * pending persist before mutating the record.
  *
@@ -29,12 +28,30 @@
  */
 
 import { advanceCodexModes, codexReplayPrefix, requestCodexRedraw } from './CodexTerminalReplay'
-import type { TFile } from 'obsidian'
+import { TFile } from 'obsidian'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import { joinVaultPath } from '@/utils/vaultPath'
-import type { AiRunMode, AiRunRecord, AiStreamEvent, AiTaskHost } from '../types'
+import type {
+  AiResultEvent,
+  AiRunMode,
+  AiRunRecord,
+  AiStreamEvent,
+  AiTaskHost,
+  AiTurnCliReport,
+} from '../types'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { buildAiRunEnv } from './AiRunEnv'
+import { followUpCost, reportOfEndedTurn } from './aiRunTurnCost'
+import {
+  entriesForLastEvents,
+  eventOfCurrentTurn,
+  eventsOfEarlierRelease,
+  firstTurn,
+  nextTurn,
+  turnLogRecord,
+  unloggedEventsOfEarlierRelease,
+} from './aiRunTurns'
+import type { FollowUpLogInfo } from './AiTaskLogWriter'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import { getAiAgent } from '../agents'
 import type { AgentSessionHistory } from '../sessions/AgentSessionHistory'
@@ -65,6 +82,7 @@ import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
 import { AiPickCancelledError, pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice } from '../config/aiLaunchChoice'
 import { DEFAULT_AI_EXEC_MODE, resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
 import { folderKey, resolveTaskFolder, type RunFolder } from './AiFolderConsent'
+import type { TaskRunOwner } from './taskRunOwner'
 import {
   terminalConnectionLostNotice,
   terminalFailureNotice,
@@ -146,7 +164,16 @@ const ACTIVE_STATUSES: ReadonlySet<AiRunRecord['status']> = new Set([
 export class AiRunAlreadyActiveError extends Error {
   readonly taskPath: string
 
-  constructor(taskPath: string) {
+  /**
+   * By name: the manager outlives a reload of the plugin, and then throws the
+   * class of the bundle it came from.
+   */
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return value instanceof Error && value.name === 'AiRunAlreadyActiveError'
+  }
+
+  /** `byAnotherNote`: the active AI belongs to a different note with the same taskId. */
+  constructor(taskPath: string, readonly byAnotherNote = false) {
     super(`An AI run is already active for ${taskPath}`)
     this.name = 'AiRunAlreadyActiveError'
     this.taskPath = taskPath
@@ -255,11 +282,14 @@ export interface AiTaskManagerDeps {
     vault: {
       cachedRead(file: TFile): Promise<string>
       adapter?: unknown
+      getAbstractFileByPath?(path: string): unknown
     }
     metadataCache: {
       getFileCache(file: TFile): AiTaskFileCacheLike | null | undefined
     }
   }
+  /** See isOwnedByTaskNote. Without it a renamed note no longer reaches its AI. */
+  isOwnedByTaskNote?(owner: TaskRunOwner, taskPath: string): boolean
   dispatchers: Record<AiTaskHost, AiDispatcher>
   binaryLocator: {
     resolve(
@@ -269,19 +299,10 @@ export interface AiTaskManagerDeps {
     invalidateCache?(host?: AiTaskHost): void
   }
   logWriter: {
-    writeRunLog(record: AiRunRecord): Promise<unknown>
-    /**
-     * Append-or-create path used so follow-ups keep one note per run.
-     * `continuationEvents` carries only the events streamed since the last
-     * persist (user-text included); the writer appends them to the existing
-     * note instead of rebuilding it from the bounded buffer. Optional so
-     * plain create-only writers keep working; when absent the manager falls
-     * back to writeRunLog.
-     */
-    upsertRunLog?(
-      record: AiRunRecord,
-      continuationEvents?: AiStreamEvent[],
-    ): Promise<unknown>
+    /** Creates one note for the turn the record describes (see turnLogRecord). */
+    writeRunLog(record: AiRunRecord, followUp?: FollowUpLogInfo): Promise<unknown>
+    /** The note writeRunLog made for that turn, if any. Absent in earlier releases. */
+    findRunLog?(record: AiRunRecord): Promise<string | null>
     /**
      * Terminal-session note path: creates one note from the ANSI-stripped
      * PTY transcript. Optional; when absent the manager falls back to
@@ -472,8 +493,7 @@ export interface PreparedAiRun {
  * manager prevents every mounted view from mistaking that timer for an
  * orphan before the prepared process is dispatched.
  */
-export interface AiTaskStartReservation {
-  readonly taskPath: string
+export interface AiTaskStartReservation extends TaskRunOwner {
   readonly reservationId: symbol
 }
 
@@ -548,18 +568,21 @@ interface InternalRun {
   /** Extra CLI args captured at start, reused by follow-up dispatches */
   extraArgs: string[]
   /**
-   * Events streamed since the current follow-up started (user-text included).
-   * Null outside a follow-up. Handed to the log writer at exit so it appends
-   * only the continuation instead of rebuilding the note from the bounded
-   * buffer (which may have elided already-persisted events).
+   * Conversation mode: the events no log note has yet. The current turn, and
+   * the turns before it that were cut off or whose note could not be written;
+   * they go into the next note.
    */
-  continuation: BoundedEventBuffer | null
+  unlogged: BoundedEventBuffer
+  /** A restored conversation: a note may hold `unlogged` without us knowing. */
+  mayHaveUnknownNote: boolean
+  /** The CLI's latest result in the current turn. */
+  cliResult?: AiResultEvent
+  /** What it reported in the turn before. */
+  previousCliReport?: AiTurnCliReport
   /**
    * Per-run persistence chain. Every exit appends its log write here, and
-   * followUp() awaits it before mutating the record, so the note is never
-   * composed from transient starting/running state, logNotePath is set
-   * before the next segment persists (no duplicate note), and two upserts
-   * never interleave on the same file.
+   * followUp() awaits it before mutating the record, so what the note holds
+   * is out of `unlogged`, and the note is known, before the next turn starts.
    */
   persistQueue: Promise<void>
   /** Temp transcript paths already claimed for exactly-once consumption. */
@@ -595,9 +618,20 @@ interface BoundedEventBuffer {
   omittedCount: number
 }
 
+function bufferOf(events: readonly AiStreamEvent[]): BoundedEventBuffer {
+  return { events: [...events], omittedCount: 0 }
+}
+
+/** How many entries at the end of the record's events are the unlogged ones. */
+function countUnloggedEvents({ record, unlogged }: InternalRun): number {
+  const { events, omittedCount } = unlogged
+  const total = omittedCount === 0 ? events.length : events.length - 1 + omittedCount
+  return entriesForLastEvents(total, record.omittedEventCount ?? 0, AI_RUN_EVENT_TAIL_LIMIT)
+}
+
 /**
- * Bounded append shared by the record buffer and follow-up continuation
- * segments: the first AI_RUN_EVENT_HEAD_LIMIT events and the last
+ * Bounded append shared by the record buffer and the unlogged events: the
+ * first AI_RUN_EVENT_HEAD_LIMIT events and the last
  * AI_RUN_EVENT_TAIL_LIMIT events are kept verbatim; everything in between is
  * represented by a single elision marker event.
  */
@@ -715,7 +749,7 @@ export class AiTaskManager {
   /** See AiTaskManagerApi: an older one is not adopted across an update. */
   readonly runtimeApiVersion = AI_TASK_MANAGER_API_VERSION
   private readonly runs = new Map<string, InternalRun>()
-  private readonly pendingStarts = new Set<string>()
+  private readonly pendingStarts = new Map<string, TaskRunOwner>()
   private readonly preparedStartReservations =
     new Map<string, AiTaskStartReservation>()
   /**
@@ -837,8 +871,9 @@ export class AiTaskManager {
   async startRun(file: TFile, options?: AiRunStartOptions): Promise<AiRunRecord> {
     this.throwIfDisposed()
     const taskPath = file.path
-    this.assertCanStart(taskPath)
-    this.pendingStarts.add(taskPath)
+    const taskId = this.readTaskId(file)
+    this.assertCanStart({ taskPath, taskId })
+    this.pendingStarts.set(taskPath, { taskPath, taskId })
     try {
       const prepared = await this.prepareRunCore(
         file,
@@ -862,7 +897,7 @@ export class AiTaskManager {
     options?: Pick<AiRunStartOptions, 'mode' | 'allowSkipPermissions'>,
   ): Promise<PreparedAiRun> {
     this.throwIfDisposed()
-    this.assertCanStart(file.path)
+    this.assertCanStart({ taskPath: file.path, taskId: this.readTaskId(file) })
     return this.prepareRunCore(
       file,
       options?.mode,
@@ -882,7 +917,7 @@ export class AiTaskManager {
     this.throwIfDisposed()
     const path = file.path
     const revision = options?.dateRevision ?? { mtime: file.stat?.mtime }
-    this.assertCanStart(path)
+    this.assertCanStart({ taskPath: path, taskId: this.readTaskId(file) })
     const vault = this.deps.app.vault as { getAbstractFileByPath?(path: string): unknown }
     const check = () => {
       if (file.path !== path || file.stat?.mtime !== revision.mtime || vault.getAbstractFileByPath?.(path) !== file || (options?.current && !options.current())) {
@@ -920,11 +955,12 @@ export class AiTaskManager {
    * persists it. The returned object is an identity token: only that exact
    * token can consume or release the reservation.
    */
-  reserveTaskStart(taskPath: string): AiTaskStartReservation {
+  reserveTaskStart(taskPath: string, taskId?: string): AiTaskStartReservation {
     this.throwIfDisposed()
-    this.assertCanStart(taskPath)
+    this.assertCanStart({ taskPath, taskId })
     const reservation = Object.freeze({
       taskPath,
+      taskId,
       reservationId: Symbol(taskPath),
     })
     this.preparedStartReservations.set(taskPath, reservation)
@@ -957,8 +993,9 @@ export class AiTaskManager {
     // has no remaining I/O before dispatch.
     await Promise.resolve()
     this.throwIfDisposed()
-    this.assertCanStart(prepared.taskPath, reservation)
-    this.pendingStarts.add(prepared.taskPath)
+    const { taskPath, taskId } = prepared
+    this.assertCanStart({ taskPath, taskId }, reservation)
+    this.pendingStarts.set(taskPath, { taskPath, taskId })
     if (reservation) {
       this.preparedStartReservations.delete(prepared.taskPath)
     }
@@ -970,10 +1007,39 @@ export class AiTaskManager {
     }
   }
 
+  private readTaskId(file: TFile): string | undefined {
+    return extractTaskIdFromFrontmatter(this.deps.app.metadataCache.getFileCache(file)?.frontmatter)
+  }
+
+  /**
+   * The taskId an owner was made with, or, when its note had none then, the
+   * one that note has now: TaskIdManager may add it after the start.
+   */
+  private ownerTaskId(owner: TaskRunOwner): string | undefined {
+    if (owner.taskId !== undefined) return owner.taskId
+    const file = this.deps.app.vault.getAbstractFileByPath?.(owner.taskPath)
+    return file instanceof TFile ? this.readTaskId(file) : undefined
+  }
+
+  /** Whether the AI of another note with the same taskId is at work or about to be. */
+  isHeldByAnotherNote(owner: TaskRunOwner): boolean {
+    const taskId = this.ownerTaskId(owner)
+    if (taskId === undefined) return false
+    const running = [...this.runs.values()]
+      .map((internal) => internal.record)
+      .filter((record) => ACTIVE_STATUSES.has(record.status))
+    return [
+      ...this.pendingStarts.values(),
+      ...this.preparedStartReservations.values(),
+      ...running,
+    ].some((other) => other.taskPath !== owner.taskPath && this.ownerTaskId(other) === taskId)
+  }
+
   private assertCanStart(
-    taskPath: string,
+    owner: TaskRunOwner,
     reservation?: AiTaskStartReservation,
   ): void {
+    const { taskPath } = owner
     const currentReservation = this.preparedStartReservations.get(taskPath)
     if (
       this.pendingStarts.has(taskPath) ||
@@ -994,6 +1060,7 @@ export class AiTaskManager {
     ) {
       throw new AiRunAlreadyActiveError(taskPath)
     }
+    if (this.isHeldByAnotherNote(owner)) throw new AiRunAlreadyActiveError(taskPath, true)
   }
 
   /** `relative` under the vault folder, in the vault path's own separators. */
@@ -1199,6 +1266,7 @@ export class AiTaskManager {
           }
         : {}),
     }
+    if (mode === 'headless') record.turns = firstTurn(record)
     const terminal = mode === 'terminal' ? this.deps.terminal : undefined
     if (terminal) {
       record.transcriptPath = terminal.makeTempFilePath(`taskchute-${record.id}`)
@@ -1214,7 +1282,8 @@ export class AiTaskManager {
       terminalListeners: new Set(),
       cwd,
       extraArgs: picked?.resumeArgs ?? extraArgs,
-      continuation: null,
+      unlogged: bufferOf([]),
+      mayHaveUnknownNote: false,
       persistQueue: Promise.resolve(),
       consumedTranscriptPaths: new Set(),
       exitPersisted: false,
@@ -1541,7 +1610,8 @@ export class AiTaskManager {
       terminalListeners: new Set(),
       cwd: record.cwd,
       extraArgs: [],
-      continuation: null,
+      unlogged: bufferOf([]),
+      mayHaveUnknownNote: false,
       persistQueue: Promise.resolve(),
       consumedTranscriptPaths: new Set(),
       exitPersisted: false,
@@ -1722,7 +1792,8 @@ export class AiTaskManager {
       terminalListeners: new Set(),
       cwd: record.cwd,
       extraArgs: current ? [...getAiAgent(options.host).execModes[DEFAULT_AI_EXEC_MODE]] : [...extraArgs],
-      continuation: null,
+      unlogged: bufferOf([]),
+      mayHaveUnknownNote: false,
       persistQueue: Promise.resolve(),
       consumedTranscriptPaths: new Set(),
       exitPersisted: false,
@@ -1790,8 +1861,8 @@ export class AiTaskManager {
 
   /**
    * Send a follow-up prompt to a finished run by resuming its CLI session.
-   * The streamed continuation appends to the SAME record (and the same log
-   * note is rewritten at exit). Rejects when the run is unknown, still
+   * The answer goes into the SAME record, as a new turn with a run id and a
+   * log note of its own. Rejects when the run is unknown, still
    * active, has no session id, another run is active for the task, or the
    * run gets released (view closed) during one of the async windows below
    * (see throwIfReleased).
@@ -1809,7 +1880,7 @@ export class AiTaskManager {
       // for the dispatcher lookup below.
       throw new AiTerminalFollowUpError(runId)
     }
-    const taskPath = record.taskPath
+    const { taskPath, taskId } = record
     if (
       this.pendingStarts.has(taskPath) ||
       this.preparedStartReservations.has(taskPath) ||
@@ -1819,6 +1890,7 @@ export class AiTaskManager {
     ) {
       throw new AiRunAlreadyActiveError(taskPath)
     }
+    if (this.isHeldByAnotherNote(record)) throw new AiRunAlreadyActiveError(taskPath, true)
     const sessionId = record.sessionId
     if (sessionId === undefined || sessionId.length === 0) {
       throw new AiSessionUnavailableError(runId)
@@ -1828,12 +1900,12 @@ export class AiTaskManager {
       throw new Error('Follow-up prompt is empty')
     }
 
-    this.pendingStarts.add(taskPath)
+    this.pendingStarts.set(taskPath, { taskPath, taskId })
     try {
-      // Wait for the previous segment's log persist: the note must be
-      // written with its finished frontmatter (and logNotePath recorded)
-      // before this follow-up mutates the record back to starting/running.
+      // Wait for the previous turn's log persist: until then its events are
+      // not known to be in a note.
       await internal.persistQueue
+      await this.adoptUnknownNote(internal)
       this.throwIfDisposed()
       this.throwIfReleased(runId, internal)
       // Resolve the binary BEFORE mutating the record so a missing binary
@@ -1855,10 +1927,13 @@ export class AiTaskManager {
 
       const userEvent: AiStreamEvent = { kind: 'user-text', text: capEventText(text) }
       this.appendEvent(record, userEvent)
-      internal.continuation = { events: [], omittedCount: 0 }
-      appendBoundedEvent(internal.continuation, userEvent)
+      appendBoundedEvent(internal.unlogged, userEvent)
+      const turns = record.turns ?? firstTurn(record)
+      internal.previousCliReport = turns.cli
+      internal.cliResult = undefined
       record.status = 'starting'
       record.resumedAt = Date.now()
+      record.turns = nextTurn(turns, this.createRunId(), record.resumedAt)
       record.endedAt = undefined
       record.exitCode = undefined
       record.errorMessage = undefined
@@ -1881,20 +1956,18 @@ export class AiTaskManager {
         )
       } catch (error) {
         internal.exited = true
-        internal.continuation = null
         // Roll back the user-text event so a successful retry does not
         // render the prompt twice in the pane and the transcript.
-        const userEventIndex = record.events.lastIndexOf(userEvent)
-        if (userEventIndex >= 0) {
-          record.events.splice(userEventIndex, 1)
+        for (const events of [record.events, internal.unlogged.events]) {
+          const userEventIndex = events.lastIndexOf(userEvent)
+          if (userEventIndex >= 0) events.splice(userEventIndex, 1)
         }
         record.status = 'failed'
         record.endedAt = Date.now()
         record.errorMessage = error instanceof Error ? error.message : String(error)
         this.notifyChange(record)
-        // This segment's exit also ends with 'persisted': the existing note
-        // gets its frontmatter refreshed (failed + error, no continuation —
-        // the rolled-back user text is never appended).
+        // This turn's exit also ends with 'persisted': it gets a note that
+        // says it failed and why, without the rolled-back user text.
         this.queueExitPersist(internal)
         throw error
       }
@@ -2230,21 +2303,34 @@ export class AiTaskManager {
    * Stop whatever is (or is about to be) running for the task: stops the
    * registered active run, and when the only activity is an in-flight
    * startRun()/followUp() (the async window before the run registers), the
-   * stop is queued and executed right after the dispatch lands. No-op when
-   * the task has neither. Preferred entry point for play/stop coupling.
+   * stop is queued and executed right after the dispatch lands. Returns
+   * false, and does nothing, when the task has neither. Preferred entry point
+   * for play/stop coupling.
+   *
+   * `evenIfRenamed` also reaches an AI started before the note got this name.
+   * Only for a stop the user asked for: a renamed note loses its timer, and
+   * clearing that up must not end the AI.
    */
-  requestStopForTask(taskPath: string): void {
-    const activeRun = this.getActiveRunForTask(taskPath)
+  requestStopForTask(taskPath: string, { evenIfRenamed = false } = {}): boolean {
+    const isOwn = (owner: TaskRunOwner) =>
+      owner.taskPath === taskPath ||
+      (evenIfRenamed && this.deps.isOwnedByTaskNote?.(owner, taskPath) === true)
+    const activeRun =
+      this.getActiveRunForTask(taskPath) ??
+      this.getRuns().find(
+        (record) => record.host !== 'shell' && ACTIVE_STATUSES.has(record.status) && isOwn(record),
+      )
     if (activeRun) {
       this.stopRun(activeRun.id)
-      return
+      return true
     }
-    if (
-      this.pendingStarts.has(taskPath) ||
-      this.preparedStartReservations.has(taskPath)
-    ) {
-      this.stopRequestedDuringStart.add(taskPath)
-    }
+    const starting = [
+      ...this.pendingStarts.values(),
+      ...this.preparedStartReservations.values(),
+    ].find(isOwn)
+    // The start looks for the request under the path it began with.
+    if (starting) this.stopRequestedDuringStart.add(starting.taskPath)
+    return starting !== undefined
   }
 
   /**
@@ -3015,10 +3101,14 @@ export class AiTaskManager {
       // one, and the next follow-up must chain from it.
       internal.record.sessionId = event.sessionId
     }
-    this.appendEvent(internal.record, event)
-    if (internal.continuation) {
-      appendBoundedEvent(internal.continuation, event)
+    const { turns } = internal.record
+    if (turns && event.kind === 'init' && event.cliVersion !== undefined) {
+      turns.cli = { version: event.cliVersion }
     }
+    if (event.kind === 'result') internal.cliResult = event
+    const kept = eventOfCurrentTurn(internal.record, event)
+    this.appendEvent(internal.record, kept)
+    appendBoundedEvent(internal.unlogged, kept)
     this.notifyChange(internal.record)
   }
 
@@ -3148,12 +3238,12 @@ export class AiTaskManager {
         })
       return
     }
-    // Snapshot the continuation synchronously and chain the write onto the
-    // run's persist queue (see InternalRun.persistQueue for the guarantees).
-    const continuationEvents = internal.continuation?.events
-    internal.continuation = null
+    if (record.turns) {
+      const version = record.turns.cli?.version
+      record.turns.cli = reportOfEndedTurn(version, internal.cliResult, record.exitCode, record.status === 'stopped')
+    }
     internal.persistQueue = internal.persistQueue
-      .then(() => this.persistRunLog(internal, continuationEvents))
+      .then(() => this.persistTurnLog(internal))
       .then(() => this.notifyPersisted(internal))
   }
 
@@ -3364,20 +3454,32 @@ export class AiTaskManager {
     }
   }
 
-  /** Never rejects: both the write and the prune failures are logged. */
-  private async persistRunLog(
-    internal: InternalRun,
-    continuationEvents?: AiStreamEvent[],
-  ): Promise<void> {
-    const record = internal.record
+  /**
+   * One new note for the turn that just ended. Its events leave `unlogged` only
+   * once the note is there. Never rejects: both the write and the prune
+   * failures are logged.
+   */
+  private async persistTurnLog(internal: InternalRun): Promise<void> {
+    const { record } = internal
+    const entry = turnLogRecord(record, internal.unlogged.events)
     try {
-      const writer = this.deps.logWriter
-      const result = writer.upsertRunLog
-        ? await writer.upsertRunLog(record, continuationEvents)
-        : await writer.writeRunLog(record)
-      if (typeof result === 'string' && result.length > 0) {
-        record.logNotePath = result
-      }
+      const path = await this.deps.logWriter.writeRunLog(
+        entry,
+        entry.id === record.id
+          ? undefined
+          : {
+              costUsd: followUpCost(
+                internal.previousCliReport,
+                record.turns?.cli?.version,
+                internal.cliResult,
+              ),
+              // Claude counts the turn alone (seen on 2.1.346). What
+              // antigravity counts in a follow-up is not known.
+              numTurns: record.host === 'claude' ? internal.cliResult?.numTurns : undefined,
+              previousNote: record.turns?.lastNote,
+            },
+      )
+      this.setTurnLogged(internal, entry.id, path)
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to write run log', error)
     }
@@ -3385,6 +3487,33 @@ export class AiTaskManager {
       await this.deps.logWriter.pruneOldLogs()
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to prune old run logs', error)
+    }
+  }
+
+  private setTurnLogged(internal: InternalRun, runId: string, path: unknown): void {
+    internal.unlogged = bufferOf([])
+    const { turns } = internal.record
+    if (turns && typeof path === 'string' && path.length > 0) {
+      turns.lastNote = { path, runId }
+    }
+  }
+
+  /**
+   * A window that went away right after writing a note had no time to save that
+   * it had. Looked for once, before a restored conversation goes on.
+   */
+  private async adoptUnknownNote(internal: InternalRun): Promise<void> {
+    if (!internal.mayHaveUnknownNote) return
+    internal.mayHaveUnknownNote = false
+    const entry = turnLogRecord(internal.record, internal.unlogged.events)
+    // An earlier release used one id for every turn: its note is known, and
+    // does not have the turn that was cut off.
+    if (internal.record.turns?.lastNote?.runId === entry.id) return
+    try {
+      const path = await this.deps.logWriter.findRunLog?.(entry)
+      if (path) this.setTurnLogged(internal, entry.id, path)
+    } catch (error) {
+      this.deps.log?.('warn', '[AiTaskManager] Failed to look for a run log', error)
     }
   }
 
@@ -3482,6 +3611,10 @@ export class AiTaskManager {
       if (!canAttachLiveTerminal) {
         record.terminalSessionId = undefined
       }
+      // The store shortened the events; counting starts anew with what is left.
+      record.omittedEventCount = undefined
+      const unlogged =
+        record.mode === 'headless' ? this.restoreTurns(record, snapshot.unloggedEvents) : []
       const replay = snapshot.terminalReplay ?? ''
       const internal: InternalRun = {
         record,
@@ -3503,7 +3636,8 @@ export class AiTaskManager {
         terminalListeners: new Set(),
         cwd: record.cwd,
         extraArgs: [...snapshot.extraArgs],
-        continuation: null,
+        unlogged: bufferOf(unlogged),
+        mayHaveUnknownNote: unlogged.length > 0,
         persistQueue: Promise.resolve(),
         consumedTranscriptPaths: new Set(),
         // Final records restored into a new manager have no in-flight
@@ -3588,6 +3722,24 @@ export class AiTaskManager {
       }
     }
     if (normalizedActiveState) this.persistSessionStateNow()
+  }
+
+  /**
+   * Give a restored conversation its turns, also one an earlier release saved,
+   * and return its events that no log note has.
+   */
+  private restoreTurns(record: AiRunRecord, unloggedCount: number | undefined): AiStreamEvent[] {
+    if (!record.turns) record.events = eventsOfEarlierRelease(record)
+    const unlogged =
+      unloggedCount === undefined
+        ? unloggedEventsOfEarlierRelease(record)
+        : record.events.slice(Math.max(0, record.events.length - unloggedCount))
+    record.turns ??= firstTurn(record)
+    if (record.logNotePath !== undefined) {
+      record.turns.lastNote ??= { path: record.logNotePath, runId: record.id }
+      record.logNotePath = undefined
+    }
+    return unlogged
   }
 
   /**
@@ -3700,6 +3852,9 @@ export class AiTaskManager {
         record,
         ...(terminalReplay ? { terminalReplay } : {}),
         extraArgs: [...internal.extraArgs],
+        ...(record.mode === 'headless'
+          ? { unloggedEvents: countUnloggedEvents(internal) }
+          : {}),
         ...(internal.needsTaskStateReconciliation
           ? { needsTaskStateReconciliation: true }
           : {}),

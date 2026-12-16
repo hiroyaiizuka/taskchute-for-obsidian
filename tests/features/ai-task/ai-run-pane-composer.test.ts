@@ -307,6 +307,23 @@ describe('AiRunPaneController composer', () => {
     expect(message).toBe('An AI run is already in progress for this task.')
   })
 
+  test('the notice is the same when the manager kept from before the plugin reloaded refuses', async () => {
+    controller.mount(container)
+    manager.emit(createRun())
+    await jest.isolateModulesAsync(async () => {
+      const before = await import('@/features/ai-task/services/AiTaskManager')
+      manager.followUp.mockRejectedValueOnce(new before.AiRunAlreadyActiveError('TASKS/ai-sample.md', true))
+    })
+
+    input().value = 'continue'
+    pressEnter(input())
+    await flushPromises()
+
+    expect((Notice as unknown as jest.Mock).mock.calls).toEqual([
+      ['An AI run is already in progress for this task.'],
+    ])
+  })
+
   test('a follow-up rejected for a missing binary shows the localized binary notice', async () => {
     controller.mount(container)
     manager.emit(createRun())

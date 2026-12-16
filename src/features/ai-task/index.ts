@@ -43,6 +43,7 @@ import { RecipeService } from '../recipe/services/RecipeService'
 import { RecipeContextProvider } from '../recipe/services/RecipeContextProvider'
 import { AiRunSessionStateStore } from './services/AiRunSessionStateStore'
 import { folderConsentNeeded } from './services/AiFolderConsent'
+import { isOwnedByTaskNote } from './services/taskRunOwner'
 import { reloadRendererOnce } from './registerProcessCleanup'
 import {
   acquireRetainedAiTaskManager,
@@ -310,6 +311,8 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
     // Terminal is the default everywhere; resolveRunMode falls back where it cannot run.
     getRunMode: (): AiRunMode =>
       plugin.settings.aiTaskRunMode === 'headless' ? 'headless' : 'terminal',
+    isOwnedByTaskNote: (owner, taskPath) =>
+      isOwnedByTaskNote(plugin.app, plugin.pathManager.getTaskFolderPath(), owner, taskPath),
     // A folder (or trust) this device has not approved never spawns (LEV-390).
     isWorkingFolderAllowed: (run) => folderConsentNeeded(localStorageApp, run) === null,
     sessionState,

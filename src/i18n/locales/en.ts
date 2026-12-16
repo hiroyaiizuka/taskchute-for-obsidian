@@ -423,6 +423,9 @@ export const en = {
         allow: "Allow on this device",
         useAuto: "Run in auto mode this time",
       },
+      log: {
+        previousRun: "Previous run: ",
+      },
       notices: {
         editFailed: "Could not load or save the AI task settings.",
         noPrompt: "No prompt section found. Add a \"## prompt\" heading to the task note.",
