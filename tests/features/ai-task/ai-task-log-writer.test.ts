@@ -190,6 +190,58 @@ describe('AiTaskLogWriter.writeRunLog', () => {
     expect(content).toContain('num_turns: 3')
   })
 
+  // Every key in its order, so a key that moves, goes or joins shows up here.
+  test.each(['headless', 'terminal'] as const)(
+    'adds only run_id to the frontmatter of a %s log',
+    async (mode) => {
+      const harness = createHarness()
+      const record = makeRecord({
+        id: 'ai-run-1765843200000-1',
+        mode,
+        status: 'failed',
+        exitCode: 1,
+        errorMessage: 'It broke',
+        recipePath: 'TaskChute/Recipes/Publish.md',
+        recipeVersion: 2,
+        recipeContentHash: 'abc123',
+        promptGoalNotes: ['Goals/Launch.md'],
+        promptInstructionsNote: 'Projects/Launch/AGENTS.md',
+        promptContextChars: 812,
+        promptContextTruncated: false,
+      })
+
+      if (mode === 'terminal') await harness.writer.writeTerminalRunLog(record, 'output')
+      else await harness.writer.writeRunLog(record)
+
+      expect(harness.created).toHaveLength(1)
+      const lines = harness.created[0].content.split('\n')
+      expect(lines.slice(0, lines.indexOf('---', 1) + 1)).toEqual([
+        '---',
+        'task_path: "TaskChute/Task/My Task.md"',
+        'task_name: "My Task"',
+        'run_id: "ai-run-1765843200000-1"',
+        'host: claude',
+        'status: failed',
+        ...(mode === 'terminal' ? ['mode: terminal'] : []),
+        'recipe_path: "TaskChute/Recipes/Publish.md"',
+        'recipe_version: 2',
+        'recipe_content_hash: "abc123"',
+        'prompt_goal_notes:',
+        '  - "Goals/Launch.md"',
+        'prompt_instructions_note: "Projects/Launch/AGENTS.md"',
+        'prompt_context_chars: 812',
+        'prompt_context_truncated: false',
+        `started_at: "${new Date(START_AT).toISOString()}"`,
+        `ended_at: "${new Date(END_AT).toISOString()}"`,
+        'exit_code: 1',
+        'cost_usd: 0.1234',
+        'num_turns: 3',
+        'error: "It broke"',
+        '---',
+      ])
+    },
+  )
+
   test('adds immutable recipe audit metadata without storing a second raw payload', async () => {
     const harness = createHarness()
 
@@ -433,6 +485,24 @@ describe('AiTaskLogWriter.upsertRunLog', () => {
     expect(content).not.toContain('status: failed')
   })
 
+  test('a follow-up adds run_id to a note from before it existed, and writes it once', async () => {
+    const harness = createHarness()
+    const existing = 'TaskChute/AI/Logs/2026-07/20260712-090507-My-Task.md'
+    harness.setFileContent(existing, EXISTING_NOTE)
+    const record = makeRecord({ logNotePath: existing })
+
+    for (const text of ['second answer', 'third answer']) {
+      await harness.writer.upsertRunLog(record, [{ kind: 'assistant-text', text }])
+    }
+
+    expect(harness.modified.map((write) => write.path)).toEqual([existing, existing])
+    const content = harness.modified.at(-1)!.content
+    expect(content.match(/^run_id: .*$/gm)).toEqual(['run_id: "run-1"'])
+    expect(content.split('\n---\n')[1]).toBe(
+      '\n## Transcript\n\noriginal persisted answer\n\n```text\nsecond answer\n```\n\n```text\nthird answer\n```\n',
+    )
+  })
+
   test('refreshes only the frontmatter when there is no continuation', async () => {
     const harness = createHarness()
     const existing = 'TaskChute/AI/Logs/2026-07/20260712-090507-My-Task.md'
@@ -498,6 +568,8 @@ describe('AiTaskLogWriter.pruneOldLogs', () => {
     await harness.writer.pruneOldLogs()
 
     expect(harness.trashed).toEqual([oldPath])
+    // Age alone decides, so a note without run_id is treated the same.
+    expect(harness.deps.app.vault.read).not.toHaveBeenCalled()
   })
 
   test('skips files without a usable stat time', async () => {

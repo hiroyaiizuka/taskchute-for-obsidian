@@ -32,6 +32,8 @@ import type { TFile } from 'obsidian'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import { joinVaultPath } from '@/utils/vaultPath'
 import type { AiRunMode, AiRunRecord, AiStreamEvent, AiTaskHost } from '../types'
+import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { buildAiRunEnv } from './AiRunEnv'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import { getAiAgent } from '../agents'
 import type { AgentSessionHistory } from '../sessions/AgentSessionHistory'
@@ -431,6 +433,7 @@ export type AiPreparedRunStartOptions = Omit<
  */
 export interface PreparedAiRun {
   readonly taskPath: string
+  readonly taskId?: string
   readonly taskName: string
   readonly host: AiTaskHost
   readonly mode: AiRunMode
@@ -1103,6 +1106,7 @@ export class AiTaskManager {
 
     return Object.freeze({
       taskPath,
+      taskId: extractTaskIdFromFrontmatter(cache?.frontmatter),
       taskName: file.basename,
       host: config.host,
       mode,
@@ -1157,6 +1161,7 @@ export class AiTaskManager {
     const record: AiRunRecord = {
       id: `ai-run-${Date.now()}-${this.runSequence}`,
       taskPath,
+      taskId: prepared.taskId,
       taskName,
       cwd,
       host,
@@ -1219,9 +1224,7 @@ export class AiTaskManager {
             mayReplaceBroker: () => this.isOnlyLiveTerminal(internal),
             binaryPath,
             binaryArgsPrefix: binaryArgsPrefix ? [...binaryArgsPrefix] : undefined,
-            ...(binaryEnvPatch === undefined
-              ? {}
-              : { envPatch: binaryEnvPatch }),
+            envPatch: { ...binaryEnvPatch, ...buildAiRunEnv(record) },
             ...(terminalCommand === host
               ? { terminalCommand: getAiAgent(host).command }
               : {}),
@@ -1315,7 +1318,7 @@ export class AiTaskManager {
           binaryArgsPrefix: launch.binaryArgsPrefix
             ? [...launch.binaryArgsPrefix]
             : undefined,
-          envPatch: launch.binaryEnvPatch,
+          envPatch: { ...launch.binaryEnvPatch, ...buildAiRunEnv(internal.record) },
           prompt,
           cwd: internal.cwd,
           extraArgs: [...(initialPick?.extraArgs ?? internal.extraArgs)],

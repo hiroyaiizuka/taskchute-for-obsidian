@@ -136,6 +136,8 @@ export interface AiRunRecord {
   id: string
   /** Vault path of the task note that started the run ('' for shell sessions) */
   taskPath: string
+  /** The task note's taskId when the run started; unset when it had none. */
+  taskId?: string
   /** Display name of the task (or the localized shell-session label) */
   taskName: string
   /** Resolved absolute workspace root used by the process and Files view. */

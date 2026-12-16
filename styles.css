@@ -562,7 +562,7 @@ body.is-phone {
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--tc-radius-sm);
   box-shadow: var(--tc-shadow-popup);
-  max-height: min(320px, 60vh);
+  max-height: min(320px, 60vh, var(--tc-task-name-space, 100vh));
   overflow-y: auto;
   z-index: var(--tc-z-panel);
 }
@@ -6141,6 +6141,11 @@ body.is-phone .taskchute-modal .modal-button-container {
 .is-mobile .recipe-editor-fields .recipe-list-drag-handle {
   width: 28px;
   height: 36px;
+}
+
+/* Outrank both .taskchute-modal button and Obsidian's body.emulate-mobile button. */
+.recipe-steps-list .recipe-step-drag-handle {
+  touch-action: none;
 }
 
 .recipe-step-drag-handle-icon {

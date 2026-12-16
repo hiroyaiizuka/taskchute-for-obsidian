@@ -1,5 +1,4 @@
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
@@ -59,16 +58,6 @@ function writeClaude(dir: string, lang: "ja" | "en"): string {
     { mode: 0o755 },
   )
   return file
-}
-
-/**
- * Claude Code's folder for this throwaway vault. The name is Claude's lossy
- * encoding of the path (the session reader avoids relying on it); on macOS
- * and Linux temp paths the two agree, and a miss only leaves the folder.
- */
-function removeSessionsOf(vault: string): void {
-  const project = path.join(os.homedir(), ".claude", "projects", vault.replace(/[^a-zA-Z0-9]/g, "-"))
-  if (fs.existsSync(project)) fs.rmSync(project, { recursive: true, force: true })
 }
 
 async function terminalText(page: Page, taskPath: string): Promise<string> {
@@ -155,7 +144,6 @@ for (const lang of ["ja", "en"] as const) {
       const t = TEXT[lang]
       const { page } = obsidian
       const vault = await page.evaluate(() => (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath())
-      removeSessionsOf(vault)
       const today = await todayKey(page)
       const p = (name: string) => `${TASK_FOLDER}/${name}.md`
 
@@ -307,8 +295,6 @@ for (const lang of ["ja", "en"] as const) {
       await recipes.locator(".recipe-goal-input").fill(t.goal)
       await recipes.locator(".recipe-step-input").first().fill(t.steps[0])
       await shot(page, lang, "06-new-recipe", [recipes], 0)
-
-      removeSessionsOf(vault)
     })
   })
 }

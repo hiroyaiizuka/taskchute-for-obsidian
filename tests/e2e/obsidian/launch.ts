@@ -20,6 +20,7 @@ export interface LaunchOptions {
   /**
    * A home folder for Obsidian (and every CLI it spawns) other than the
    * user's, so a test never reads or writes the real ~/.claude and the like.
+   * Without one, or with the user's, the launch is refused (see homeEnv).
    */
   home?: string
   /**
@@ -160,6 +161,24 @@ function samePath(left: string, right: string): boolean {
   return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
+/**
+ * The variables that give Obsidian its home folder. Never the user's own: on
+ * macOS, and on Linux without XDG_RUNTIME_DIR, Obsidian recreates
+ * ~/.obsidian-cli.sock as it starts, which cuts the Obsidian the user has open
+ * off from its CLI. The real home comes from the OS account, as $HOME may point
+ * elsewhere. Asked again as Obsidian starts, in case the folder was swapped.
+ */
+function homeEnv(home: string | undefined): { HOME: string; USERPROFILE: string } {
+  if (!home) throw new Error("Refusing to start Obsidian without a home folder of its own.")
+  const resolved = fs.realpathSync.native(home)
+  const own = fs.statSync(resolved, { bigint: true })
+  const real = fs.statSync(os.userInfo().homedir, { bigint: true })
+  if (own.dev === real.dev && own.ino === real.ino) {
+    throw new Error(`Refusing to start Obsidian with the real home folder (${home}).`)
+  }
+  return { HOME: resolved, USERPROFILE: resolved }
+}
+
 async function connect(port: number): Promise<Browser> {
   const deadline = Date.now() + CONNECT_TIMEOUT_MS
   for (;;) {
@@ -259,9 +278,10 @@ function windowWasClosed(error: unknown): boolean {
 }
 
 async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
+  const home = homeEnv(options.home)
   const { configDir, vaultDir } = prepareDirectories(options.workDir, options.appAsar)
   seedVaultFiles(vaultDir, options.seedVault ?? {})
-  if (options.home) linkUserFonts(options.home)
+  linkUserFonts(home.HOME)
   const port = await freePort()
 
   const child = spawn(
@@ -274,7 +294,7 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
         ...process.env,
         ...localeEnv(process.env),
         LD_LIBRARY_PATH: options.ldLibraryPath,
-        ...(options.home ? { HOME: options.home, USERPROFILE: options.home } : {}),
+        ...homeEnv(options.home),
         ...(options.processPath !== undefined ? { PATH: options.processPath } : {}),
       },
     },
