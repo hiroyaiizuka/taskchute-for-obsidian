@@ -3,7 +3,7 @@ import type { AiGraceTimer } from './dispatchers/Dispatcher'
 /**
  * Fold only discarded output into a bounded DEC mode prefix. Keep an unfinished
  * CSI across the cut, including cuts made by a second buffer in the renderer.
- * This function also runs inside the standalone broker. Keep it self-contained.
+ * The broker runs a plain JavaScript copy (broker-source/CodexModesSource.ts).
  */
 export function advanceCodexModes(prefix: string, discarded: string): string {
   const text = prefix + discarded

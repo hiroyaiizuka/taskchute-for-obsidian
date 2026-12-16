@@ -96,7 +96,7 @@ describe('Codex replay eviction', () => {
   const modes = '\x1b[?1049h\x1b[?1003h'
   const tail = 'x'.repeat(limit)
   const replay =
-    source.slice(source.indexOf('const advanceCodexModes ='), source.indexOf('const frameLimit =')) +
+    source.slice(source.indexOf('function advanceCodexModes('), source.indexOf('const frameLimit =')) +
     source.slice(source.indexOf('function discardReplay('), source.indexOf('function broadcast('))
   test.each([
     ['one oversized chunk', [modes + tail]],

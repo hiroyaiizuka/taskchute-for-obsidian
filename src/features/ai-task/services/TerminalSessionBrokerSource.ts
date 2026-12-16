@@ -1,8 +1,8 @@
-import { advanceCodexModes } from './CodexTerminalReplay'
 import { BROKER_PROOF_PREFIX } from './BrokerProof'
 import { TERMINAL_SESSION_OWNER_WATCHDOG_SOURCE } from './TerminalSessionOwnerWatchdogSource'
 import { TERMINAL_SESSION_GUARD_SOURCE } from './TerminalSessionGuardSource'
 import { TERMINAL_BROKER_PURE_SOURCE } from './broker-source/TerminalBrokerPureSource'
+import { CODEX_MODES_SOURCE } from './broker-source/CodexModesSource'
 import { OWNER_SENTINEL_PROBE_SOURCE } from './broker-source/OwnerSentinelProbeSource'
 import { POSIX_PROCESS_SNAPSHOT_SOURCE } from './broker-source/PosixProcessSnapshotSource'
 import {
@@ -264,7 +264,7 @@ const descriptorPath = process.env.TASKCHUTE_BROKER_DESCRIPTOR;
 const token = process.env.TASKCHUTE_BROKER_TOKEN;
 const idleTtlMs = Number(process.env.TASKCHUTE_BROKER_TTL_MS || 1800000);
 const exitGraceMs = Number(process.env.TASKCHUTE_BROKER_EXIT_GRACE_MS) || 60000;
-const advanceCodexModes = ${advanceCodexModes.toString()};
+${CODEX_MODES_SOURCE}
 const replayLimit = 200 * 1024;
 const frameLimit = 1024 * 1024;
 // Note X (buildTerminalBrokerSource).
