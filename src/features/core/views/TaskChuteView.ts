@@ -1076,7 +1076,8 @@ export class TaskChuteView
       this.renderTaskList()
       return record
     } catch (error) {
-      if (options.suppressAlreadyActive && error instanceof AiRunAlreadyActiveError) {
+      // A copy of the note holding the taskId is a refusal the user must see.
+      if (options.suppressAlreadyActive && error instanceof AiRunAlreadyActiveError && !isHeldByAnotherNote(error)) {
         return manager.getActiveRunForTask(inst.task.path) ?? null
       }
       this.notifyAiRunError(error)

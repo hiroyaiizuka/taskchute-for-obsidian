@@ -715,6 +715,17 @@ describe('TaskChuteView play button coupling', () => {
     expect(noticeMessages()).toEqual([])
   })
 
+  test('tells the user when another note with the same taskId holds the AI', async () => {
+    const { manager, view } = setUp()
+    manager.startRun.mockRejectedValueOnce(new AiRunAlreadyActiveError(TASK_PATH, true))
+
+    await view.startInstance(makeInstance())
+    await flushPromises()
+
+    expect(manager.startRun).toHaveBeenCalledTimes(1)
+    expect(noticeMessages()).toHaveLength(1)
+  })
+
   test('an AI start failure notifies but does not block the human start', async () => {
     const { manager, view, execution } = setUp()
     manager.startRun.mockRejectedValueOnce(new AiBinaryNotFoundError('claude'))
