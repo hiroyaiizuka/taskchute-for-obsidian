@@ -35,6 +35,14 @@ describe('two notes with the same taskId (LEV-562)', () => {
     expect(window.children).toHaveLength(1)
   })
 
+  test('refused when the running note got its taskId after the start', async () => {
+    device.frontmatter.set(ORIGINAL, { ai_task: true })
+    await start(ORIGINAL)
+    device.frontmatter.set(ORIGINAL, { ai_task: true, taskId: TASK_ID })
+
+    await expect(start(OTHER)).rejects.toThrow(AiRunAlreadyActiveError)
+  })
+
   test('prepared at the same time, one gets the reservation', async () => {
     const [first, second] = await Promise.all([prepare(ORIGINAL), prepare(OTHER)])
     reserve(first)

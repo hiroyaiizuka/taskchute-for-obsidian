@@ -22,6 +22,8 @@ export interface TaskActionAiTaskStarterHost {
    * manager is the plugin's, while the instances above are this view's.
    */
   isAiRunActive: (taskPath: string) => boolean
+  /** Whether the AI of another note with this taskId is at work or about to be. */
+  isHeldByAnotherNote?: (taskId: string, taskPath: string) => boolean
   /** Loads the note as a hidden candidate for the day on screen. */
   loadCandidate: (file: TFile) => Promise<TaskInstance | null>
   hasExecutionHistory: (taskPath: string) => Promise<boolean>
@@ -98,7 +100,10 @@ export class TaskActionAiTaskStarter {
 
     const file = selected ? selected.file : this.host.findTaskFileByTaskId(taskId)
     if (!file) throw new TaskActionTargetNotFoundError(taskId)
-    if (this.host.isAiRunActive(file.path)) return 'already-running'
+    // Before the date write below: a refused start must not move the note.
+    if (this.host.isAiRunActive(file.path) || this.host.isHeldByAnotherNote?.(taskId, file.path)) {
+      return 'already-running'
+    }
     // The note must still be the revision the user saw until our own date write.
     const version = selected?.file.stat?.mtime
     const candidate = await this.host.loadCandidate(file)

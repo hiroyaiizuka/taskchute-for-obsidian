@@ -31,8 +31,10 @@ export function reportOfEndedTurn(
   version: string | undefined,
   result: AiResultEvent | undefined,
   exitCode: number | null | undefined,
+  stopped = false,
 ): AiTurnCliReport {
-  const endedAsUsual = exitCode === 0 && result?.subtype === 'success' && !result.isError
+  // A stopped turn can still exit 0 with a success result.
+  const endedAsUsual = !stopped && exitCode === 0 && result?.subtype === 'success' && !result.isError
   return {
     ...(version !== undefined ? { version } : {}),
     ...(endedAsUsual && result.totalCostUsd !== undefined

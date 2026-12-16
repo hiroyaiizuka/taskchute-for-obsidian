@@ -276,6 +276,17 @@ describe('AiTaskLogWriter.writeRunLog', () => {
       await expect(harness.writer.findRunLog(turn)).resolves.toBe(`${base}.md`)
     })
 
+    test('also past a gap left by a note moved or deleted since', async () => {
+      const harness = createHarness()
+      const note = Object.assign(new TFile(), { path: `${base}-2.md` })
+      const other = Object.assign(new TFile(), { path: `${base}-x.md` })
+      harness.setFileContent(note.path, '---\nrun_id: "run-2"\n---\n')
+      harness.setFileContent(other.path, '---\nrun_id: "run-2"\n---\n')
+      harness.setLogsTree({ path: 'TaskChute/AI/Logs/2026-07', children: [other, note] })
+
+      await expect(harness.writer.findRunLog(turn)).resolves.toBe(note.path)
+    })
+
     test('none when no note has the id', async () => {
       const harness = createHarness()
       await expect(harness.writer.findRunLog(turn)).resolves.toBeNull()

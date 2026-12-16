@@ -262,6 +262,7 @@ export class Window {
         vault: {
           cachedRead: async () => '## Prompt\n\nDo the thing\n',
           adapter: { getBasePath: () => '/vault' },
+          getAbstractFileByPath: (path: string) => (device.frontmatter.has(path) ? taskFile(path) : null),
         },
         metadataCache: {
           getFileCache: (file) => ({

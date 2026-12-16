@@ -785,7 +785,7 @@ describe('a conversation: one run id and one log note per turn (LEV-562)', () =>
       isError?: boolean
       subtype?: string
       /** How the turn ends; an ordinary exit when left out. */
-      end?: 'exit 1' | 'stop' | 'kill' | 'reload'
+      end?: 'exit 1' | 'stop' | 'stop, exit 0' | 'kill' | 'reload'
     }
     const OLD = '2.1.276'
     const NEW = '2.1.277'
@@ -802,7 +802,7 @@ describe('a conversation: one run id and one log note per turn (LEV-562)', () =>
           current = current.reload()
           continue
         }
-        if (turn.end === 'stop') current.manager.stopRun(record.id)
+        if (turn.end === 'stop' || turn.end === 'stop, exit 0') current.manager.stopRun(record.id)
         if (turn.end === 'stop' || turn.end === 'kill') current.last.exit(null, 'SIGKILL')
         else current.last.exit(turn.end === 'exit 1' ? 1 : 0)
         await flush()
@@ -851,6 +851,7 @@ describe('a conversation: one run id and one log note per turn (LEV-562)', () =>
       ['the CLI was updated across the change', [{ cost: 7.25, version: OLD }, { cost: 9, version: NEW }], [7.25, null]],
       ['the CLI went back across the change', [{ cost: 7.25, version: NEW }, { cost: 1.75, version: OLD }], [7.25, null]],
       ['the turn before was stopped', [{ cost: 7.25, version: NEW, end: 'stop' }, { cost: 9, version: NEW }], [7.25, null]],
+      ['the turn before was stopped, though it exited 0', [{ cost: 7.25, version: NEW, end: 'stop, exit 0' }, { cost: 9, version: NEW }], [7.25, null]],
       ['the turn before was killed', [{ cost: 7.25, version: NEW, end: 'kill' }, { cost: 9, version: NEW }], [7.25, null]],
       ['the turn before exited with an error', [{ cost: 7.25, version: NEW, end: 'exit 1' }, { cost: 9, version: NEW }], [7.25, null]],
       ['the turn before ended on an error, its cost zeroed', [{ cost: 0, version: NEW, isError: true, subtype: 'error_during_execution' }, { cost: 9, version: NEW }], [0, null]],

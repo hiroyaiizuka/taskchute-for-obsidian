@@ -713,6 +713,9 @@ export class TaskChuteView
       getCandidateInstances: () => this.linkedAiTaskCandidates,
       isAiRunActive: (taskPath) =>
         this.plugin.aiTaskManager?.hasTaskRunLifecycle(taskPath) ?? false,
+      // Optional: a manager from before the update lacks it.
+      isHeldByAnotherNote: (taskId, taskPath) =>
+        this.plugin.aiTaskManager?.isHeldByAnotherNote?.({ taskPath, taskId }) ?? false,
       loadCandidate: (file) =>
         loadTaskCandidateForDate(this, file, this.getCurrentDateString()),
       hasExecutionHistory: (taskPath) => this.hasExecutionHistory(taskPath),
@@ -1077,7 +1080,8 @@ export class TaskChuteView
       this.renderTaskList()
       return record
     } catch (error) {
-      if (options.suppressAlreadyActive && error instanceof AiRunAlreadyActiveError) {
+      // A copy of the note holding the taskId is a refusal the user must see.
+      if (options.suppressAlreadyActive && error instanceof AiRunAlreadyActiveError && !isHeldByAnotherNote(error)) {
         return manager.getActiveRunForTask(inst.task.path) ?? null
       }
       this.notifyAiRunError(error)

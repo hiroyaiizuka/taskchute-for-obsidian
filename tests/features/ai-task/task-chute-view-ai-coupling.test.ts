@@ -715,6 +715,17 @@ describe('TaskChuteView play button coupling', () => {
     expect(noticeMessages()).toEqual([])
   })
 
+  test('tells the user when another note with the same taskId holds the AI', async () => {
+    const { manager, view } = setUp()
+    manager.startRun.mockRejectedValueOnce(new AiRunAlreadyActiveError(TASK_PATH, true))
+
+    await view.startInstance(makeInstance())
+    await flushPromises()
+
+    expect(manager.startRun).toHaveBeenCalledTimes(1)
+    expect(noticeMessages()).toHaveLength(1)
+  })
+
   test('an AI start failure notifies but does not block the human start', async () => {
     const { manager, view, execution } = setUp()
     manager.startRun.mockRejectedValueOnce(new AiBinaryNotFoundError('claude'))
@@ -2916,7 +2927,24 @@ describe('TaskChuteView with a real AI manager', () => {
       expect(window.children).toHaveLength(1)
     })
 
+    /** An AI at work keeps the timer it was started from (LEV-572): only another one is left to settle. */
+    const timeItAnew = () => {
+      ai.instanceId = 'linked-ai-2'
+    }
+
+    test('the timers go on with the AI', async () => {
+      const stop = jest.spyOn(window.manager, 'requestStopForTask')
+      rename()
+
+      await settle()
+
+      expect([human.state, ai.state]).toEqual(['running', 'running'])
+      expect(stop).not.toHaveBeenCalled()
+      expect(window.children[0].killed).toEqual([])
+    })
+
     test('settling the timers it leaves behind does not stop the AI', async () => {
+      timeItAnew()
       rename()
 
       await settle()
@@ -2950,6 +2978,7 @@ describe('TaskChuteView with a real AI manager', () => {
 
     test('settling a timer still stops an AI of the note as it is named now', async () => {
       const stop = jest.spyOn(window.manager, 'requestStopForTask')
+      timeItAnew()
       rename()
 
       await settle()
