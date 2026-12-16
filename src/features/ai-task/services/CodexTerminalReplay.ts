@@ -30,7 +30,8 @@ export function advanceCodexModes(prefix: string, discarded: string): string {
 }
 
 export function codexReplayPrefix(prefix: string | undefined, tail: string): string {
-  if (!prefix) return ''
+  // An empty prefix still needs the reset when the tail itself starts Codex.
+  if (prefix === undefined) return ''
   const final = advanceCodexModes(prefix, tail)
   if (!final.includes('\x1b[?1049h') || !final.includes('\x1b[?1003h')) return ''
   // Before the first asynchronous write, a fit may shrink an empty alternate

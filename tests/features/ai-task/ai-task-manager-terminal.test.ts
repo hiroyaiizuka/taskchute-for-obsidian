@@ -1785,6 +1785,17 @@ describe('Codex full-screen replay', () => {
     close()
   })
 
+  test.each([false, true])('resets the alternate buffer when nothing was discarded (broker %s)', async broker => {
+    const { run, listen, reopen } = await open()
+    const paint = '\x1b[1;1HReady'
+    if (broker) run.callbacks.onData(modes + paint, '')
+    else run.emitData(modes + paint)
+    const close = reopen()
+    expect(listen).toHaveBeenLastCalledWith('\x1b[?47h\x1b[?47l' + modes + paint)
+    expect(run.resize.mock.calls).toEqual([[120, 27]])
+    close()
+  })
+
   test('restores the real grid on unmount or when Codex returns to the shell', async () => {
     const { run, listen, reopen } = await open()
     run.emitData(modes + 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT))

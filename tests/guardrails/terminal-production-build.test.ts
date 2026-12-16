@@ -62,7 +62,7 @@ test('a Codex replay fitted before parsing cannot scroll old screen fragments in
     const modes = '\x1b[?1049h\x1b[?1003h\x1b[?1006h'
     const paint = '\x1b[1;3r\x1b[3;1H\r\n\r\n\r\n\x1b[r' +
       Array.from({ length: 44 }, (_, i) => '\x1b[' + (i + 1) + ';1H' + 'A'.repeat(110)).join('')
-    for (const split of [3, 12, 19, modes.length]) {
+    for (const split of [0, 3, 12, 19, modes.length]) {
       const terminal = new Terminal({ cols: 120, rows: 45 })
       try {
         const tail = modes.slice(split) + paint

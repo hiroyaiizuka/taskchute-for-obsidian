@@ -2918,6 +2918,8 @@ export class AiTaskManager {
     const buffer = attached ? { chunks: [] as string[], totalLength: 0, codexModes: modes }
       : internal.terminalData ?? { chunks: [], totalLength: 0 }
     internal.terminalData = buffer
+    // From an empty buffer every mode change is seen, so none can be missed.
+    if (codex && buffer.codexModes === undefined && buffer.totalLength === 0) buffer.codexModes = ''
 
     // Oversized single chunk: keep only its tail.
     const trimmed =
