@@ -559,6 +559,8 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor", "scr
     const { page, vaultDir } = obsidian
     const log = testInfo.outputPath("starts.jsonl")
     const fake = (name: string) => writeNodeCli(testInfo.outputPath("bin"), name, [
+      // Opening the picker runs `agy models` to list the models; that starts no AI.
+      `if (JSON.stringify(process.argv.slice(2)) === '["models"]') process.exit()`,
       `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify([${JSON.stringify(name)}, ...process.argv.slice(2)]) + "\\n")`,
       "setInterval(() => {}, 1000)",
     ].join("\n"))
