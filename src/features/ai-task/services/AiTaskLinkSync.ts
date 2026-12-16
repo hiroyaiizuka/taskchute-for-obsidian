@@ -44,8 +44,8 @@ type InstanceState = TaskInstance['state']
 export class AiTaskLinkSync {
   private readonly syncing = new Set<string>()
 
-  /** Human timers renamed before their AI was at work, and the note of that AI. */
-  private readonly renamedEarly = new Map<string, TFile>()
+  /** Renamed human timers, and the note of their AI: it may not be at work yet. */
+  private readonly renamedTimers = new Map<string, TFile>()
 
   constructor(private readonly host: AiTaskLinkSyncHost) {}
 
@@ -95,21 +95,22 @@ export class AiTaskLinkSync {
   /** Before a human task at work gets a title its linked AI does not know. */
   rememberPair(inst: TaskInstance): void {
     const partner = inst.state === 'running' ? this.partnerOf(inst) : undefined
-    if (!partner?.task.file || this.linkRun(inst, partner.task.file)) return
-    // Its AI may still be getting ready: afterStarted links the two.
-    if (!this.renamedEarly.has(inst.instanceId)) this.renamedEarly.set(inst.instanceId, partner.task.file)
+    if (!partner?.task.file) return
+    this.renamedTimers.set(inst.instanceId, partner.task.file)
+    this.linkRun(inst)
   }
 
-  private linkRun(human: TaskInstance, aiNote: TFile): boolean {
+  private linkRun(human: TaskInstance): void {
+    const aiNote = this.renamedTimers.get(human.instanceId)
+    if (!aiNote) return
     const manager = this.host.getAiManager?.()
     const run = manager?.getRuns().find((run) => run.endedAt === undefined && run.taskPath === aiNote.path)
     if (run) manager?.linkTimer?.(run.id, human.instanceId)
-    return run !== undefined
   }
 
   /** A side that ends, or starts anew, is no longer in the pair its rename kept. */
   forgetPair(...sides: Array<TaskInstance | undefined>): void {
-    for (const side of sides) if (side) this.renamedEarly.delete(side.instanceId)
+    for (const side of sides) if (side) this.renamedTimers.delete(side.instanceId)
     for (const run of this.renamedPairs()) {
       if (sides.some((side) => side && isSideOf(run, side))) this.host.getAiManager?.()?.linkTimer?.(run.id, undefined)
     }
@@ -121,8 +122,7 @@ export class AiTaskLinkSync {
 
   /** The AI side started: start its human task too. The human side has started its AI by now. */
   async afterStarted(inst: TaskInstance): Promise<void> {
-    const aiNote = this.renamedEarly.get(inst.instanceId)
-    if (aiNote) this.linkRun(inst, aiNote)
+    this.linkRun(inst)
     if (!isAiTask(inst) || this.isSyncing(inst)) return
     const partner = this.partnerOf(inst, 'idle')
     if (!partner || partner.state === 'running') return
