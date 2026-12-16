@@ -127,14 +127,22 @@ function createHarness(
 
 /** The run id and the result a log note says it is about, plus its body. */
 function readLog(note: string) {
-  const [, frontmatter = '', body = ''] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(note) ?? []
+  const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/.exec(note)
+  if (!match) throw new Error(`No frontmatter in the log note:\n${note}`)
+  const [, frontmatter, body] = match
   const valuesOf = (key: string) =>
     frontmatter
       .split('\n')
       .filter((line) => line.startsWith(`${key}: `))
       .map((line) => line.slice(key.length + 2))
   return {
-    runIds: valuesOf('run_id').map((value) => JSON.parse(value) as unknown),
+    runIds: valuesOf('run_id').map((value) => {
+      try {
+        return JSON.parse(value) as unknown
+      } catch {
+        return `unparsed: ${value}`
+      }
+    }),
     status: valuesOf('status'),
     body,
   }
