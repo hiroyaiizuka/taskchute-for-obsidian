@@ -25,6 +25,7 @@ type TerminalDataListener = (chunk: string) => void
 
 class FakeTerminalAdapter implements TerminalViewAdapterLike {
   opened: { container: HTMLElement; cols: number; rows: number } | null = null
+  openedAsCodex: boolean | undefined
   openedWithTerminalChrome = false
   openedWithComposerHidden = false
   written: string[] = []
@@ -34,8 +35,9 @@ class FakeTerminalAdapter implements TerminalViewAdapterLike {
   snapshot = 'fake terminal snapshot'
   private readonly dataListeners = new Set<(data: string) => void>()
 
-  open(container: HTMLElement, cols: number, rows: number): void {
+  open(container: HTMLElement, cols: number, rows: number, isCodex?: boolean): void {
     this.opened = { container, cols, rows }
+    this.openedAsCodex = isCodex
     const pane = container.closest('.ai-run-pane')
     this.openedWithTerminalChrome =
       pane?.parentElement?.classList.contains('ai-pane-container--terminal') ??
@@ -236,6 +238,19 @@ describe('AiRunPaneController terminal mode', () => {
     expect(adapter.openedWithTerminalChrome).toBe(true)
     expect(adapter.openedWithComposerHidden).toBe(true)
     expect(adapter.focus).toHaveBeenCalled()
+  })
+
+  test.each([
+    { host: 'codex', isCodex: true },
+    { host: 'claude', isCodex: false },
+    { host: 'shell', isCodex: false },
+  ] as const)('only a Codex task opens its terminal as Codex: $host', ({ host: runHost, isCodex }) => {
+    controller.mount(container)
+    const run = createRun({ host: runHost })
+    manager.emit(run)
+    controller.openRun(run.id)
+
+    expect(adapters.map((adapter) => adapter.openedAsCodex)).toEqual([isCodex])
   })
 
   test('adapter creation is lazy: unselected terminal runs get no adapter until their tab is shown', () => {
