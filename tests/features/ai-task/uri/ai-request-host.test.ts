@@ -1,4 +1,5 @@
 import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
+import type { AiRunRecord } from '@/features/ai-task/types'
 import { getToday } from '@/utils/date'
 import type { TaskChutePluginLike } from '@/types'
 import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
@@ -16,7 +17,7 @@ function fakeView(runningPaths: string[] = [], date = getToday()) {
   }
 }
 
-function setUp(views: ReturnType<typeof fakeView>[]) {
+function setUp(views: ReturnType<typeof fakeView>[], app: Record<string, unknown> = {}) {
   const background = fakeView()
   const close = jest.fn()
   const viewController = {
@@ -24,13 +25,28 @@ function setUp(views: ReturnType<typeof fakeView>[]) {
     createBackgroundView: jest.fn(async () => ({ view: background as unknown as TaskChuteView, close })),
   } as unknown as Pick<TaskChuteViewController, 'getViews' | 'createBackgroundView'>
   const plugin = {
-    app: { workspace: { getLeavesOfType: () => [] }, vault: {}, metadataCache: {} },
+    app: { workspace: { getLeavesOfType: () => [] }, vault: {}, metadataCache: {}, ...app },
     pathManager: { getTaskFolderPath: () => 'TaskChute/Tasks' },
   } as unknown as TaskChutePluginLike
   return { host: createAiRequestHost(plugin, viewController), background, close, viewController }
 }
 
 describe('createAiRequestHost (LEV-459)', () => {
+  test('a run stays the task’s own after its note is renamed (LEV-562)', () => {
+    const note = { path: 'TaskChute/Tasks/Renamed.md' }
+    const { host } = setUp([], {
+      vault: {
+        getAbstractFileByPath: (path: string) =>
+          path === 'TaskChute/Tasks' ? { path, children: [note] } : path === note.path ? note : null,
+      },
+      metadataCache: { getFileCache: () => ({ frontmatter: { taskId: 'tc-task-ai' } }) },
+    })
+    const run = { taskPath: TASK_PATH, taskId: 'tc-task-ai' } as AiRunRecord
+
+    expect(host.isRunOfTask(run, note.path)).toBe(true)
+    expect(host.isRunOfTask(run, 'TaskChute/Tasks/Another.md')).toBe(false)
+  })
+
   test('start-ai never borrows a view the person is looking at', async () => {
     const open = fakeView()
     const { host, background, close } = setUp([open])

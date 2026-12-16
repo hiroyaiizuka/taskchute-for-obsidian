@@ -1,0 +1,41 @@
+import type { App } from 'obsidian'
+import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { listFilesInFolder } from '@/utils/vaultFiles'
+import type { AiRunRecord, AiRunStatus } from '../types'
+
+/** The note a start, a reservation or a run was made from, as it was then. */
+export interface TaskRunOwner {
+  readonly taskPath: string
+  readonly taskId?: string
+}
+
+const ACTIVE_STATUSES: ReadonlySet<AiRunStatus> = new Set(['starting', 'running', 'stopping'])
+
+/**
+ * Whether the note at `taskPath` is the one `owner` was made from, renamed
+ * since or not. A copy of a note has the same taskId, so the taskId counts
+ * only once the old path is empty and no third note has it.
+ */
+export function isOwnedByTaskNote(
+  app: Pick<App, 'vault' | 'metadataCache'>,
+  taskFolderPath: string | undefined,
+  owner: TaskRunOwner,
+  taskPath: string,
+): boolean {
+  if (owner.taskPath === taskPath) return true
+  const { taskId } = owner
+  if (taskId === undefined || app.vault.getAbstractFileByPath(owner.taskPath)) return false
+  const notes = listFilesInFolder(app, taskFolderPath, { markdownOnly: true }).filter(
+    (file) => extractTaskIdFromFrontmatter(app.metadataCache.getFileCache(file)?.frontmatter) === taskId,
+  )
+  return notes.length === 1 && notes[0].path === taskPath
+}
+
+/** The AI at work for the task, whichever note with its taskId started it. */
+export function findActiveRunByTaskId(
+  runs: readonly AiRunRecord[],
+  taskId: string | null | undefined,
+): AiRunRecord | undefined {
+  if (!taskId) return undefined
+  return runs.find((run) => run.taskId === taskId && ACTIVE_STATUSES.has(run.status))
+}

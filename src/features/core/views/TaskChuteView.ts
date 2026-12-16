@@ -143,6 +143,9 @@ import type {
 export const AI_TASK_BOARD_VIEW_STORAGE_KEY = 'taskchute-plus.ai-task-board-view'
 
 const AI_TASK_BOARD_VIEWS: readonly AiTaskBoardView[] = ['human', 'ai', 'mixed']
+
+const isHeldByAnotherNote = (error: unknown): boolean =>
+  error instanceof AiRunAlreadyActiveError && error.byAnotherNote
 const terminalFallbackNotified = new WeakSet<object>()
 /** Automatic starts held for their folder, told once per app session (LEV-390). */
 const folderNotApprovedNotified = new Set<string>()
@@ -1089,7 +1092,7 @@ export class TaskChuteView
   ): Promise<
     | { kind: 'not-needed' }
     | { kind: 'ready'; prepared: PreparedAiRun }
-    | { kind: 'failed' }
+    | { kind: 'failed'; heldByAnotherNote?: boolean }
   > {
     if (!readAiTaskConfig(inst.task.frontmatter)) return { kind: 'not-needed' }
     if (!inst.task.file || !inst.task.path) return { kind: 'not-needed' }
@@ -1162,7 +1165,7 @@ export class TaskChuteView
       return { kind: 'ready', prepared }
     } catch (error) {
       this.notifyAiRunError(error)
-      return { kind: 'failed' }
+      return { kind: 'failed', heldByAnotherNote: isHeldByAnotherNote(error) }
     }
   }
 
@@ -1173,7 +1176,7 @@ export class TaskChuteView
     // A few isolated host tests inject the pre-reservation manager contract.
     // The production manager always exposes this method.
     if (typeof manager.reserveTaskStart !== 'function') return undefined
-    return manager.reserveTaskStart(prepared.taskPath)
+    return manager.reserveTaskStart(prepared.taskPath, prepared.taskId)
   }
 
   private releasePreparedAiRunReservation(
@@ -1328,7 +1331,8 @@ export class TaskChuteView
    * state before it decides whether each candidate still needs a launch.
    *
    * Returned satisfied paths are safe for the scheduler to persist for the day
-   * (newly launched, already running/completed, or intentionally hidden).
+   * (newly launched, already running/completed, intentionally hidden, or
+   * refused, with a notice, for another note with the same taskId).
    * Newly launched runs also carry the exact timer snapshot for visible-view
    * mirroring. Transient failures and candidates that became linked/ineligible
    * are omitted so a later tick may retry or re-evaluate them.
@@ -1405,10 +1409,8 @@ export class TaskChuteView
       }
 
       const startedRun = await this.startAmbientAiInstance(target, manager)
-      if (startedRun) {
-        satisfied.push(path)
-        startedRuns.push(startedRun)
-      }
+      if (startedRun) satisfied.push(path)
+      if (startedRun && startedRun !== 'held-by-another-note') startedRuns.push(startedRun)
     }
     return { satisfiedPaths: satisfied, startedRuns }
   }
@@ -1730,17 +1732,19 @@ export class TaskChuteView
   private async startAmbientAiInstance(
     inst: TaskInstance,
     manager: AiTaskManager,
-  ): Promise<AmbientAiTaskStartedRun | null> {
+  ): Promise<AmbientAiTaskStartedRun | 'held-by-another-note' | null> {
     const startGeneration = this.beginAiStartAttempt(inst)
     const preflight = await this.prepareAiRunForInstance(inst, manager, 'automatic')
-    if (preflight.kind === 'failed') return null
+    if (preflight.kind === 'failed') {
+      return preflight.heldByAnotherNote ? 'held-by-another-note' : null
+    }
     let reservation: AiTaskStartReservation | undefined
     if (preflight.kind === 'ready') {
       try {
         reservation = this.reservePreparedAiRun(manager, preflight.prepared)
       } catch (error) {
         this.notifyAiRunError(error)
-        return null
+        return isHeldByAnotherNote(error) ? 'held-by-another-note' : null
       }
     }
     const originalWasKnownToView =

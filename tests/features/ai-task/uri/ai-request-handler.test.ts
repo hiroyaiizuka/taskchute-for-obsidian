@@ -70,6 +70,7 @@ class FakeManager implements AiRequestManager {
   requestStopForTask = jest.fn((taskPath: string) => {
     const active = this.getActiveRunForTask(taskPath)
     if (active) active.status = 'stopping'
+    return active !== undefined || this.pendingStarts.has(taskPath)
   })
 
   getRuns(): AiRunRecord[] {
@@ -117,6 +118,7 @@ function setUp(
     getManager: () => (options.noManager ? undefined : manager),
     findTask: (taskId: string) => TASKS.find((task) => task.taskId === taskId) ?? null,
     taskAtPath: (path: string) => TASKS.find((task) => task.path === path) ?? null,
+    isRunOfTask: (record: AiRunRecord, path: string) => record.taskPath === path,
     loadRunningTimers: async () => [...timers],
     reconcileInterruptedRuns: jest.fn<Promise<void>, []>(async () => {
       for (const path of manager.unreconciled) {

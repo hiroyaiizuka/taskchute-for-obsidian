@@ -1,4 +1,5 @@
 import { AiRunAlreadyActiveError, type AiTaskStartReservation } from '@/features/ai-task/services/AiTaskManager'
+import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import { Device, flush, TASK_ID, taskFile, type Window } from './aiRunTurnsHarness'
 
 const ORIGINAL = 'TaskChute/Task/Report.md'
@@ -129,5 +130,104 @@ describe('two notes with the same taskId (LEV-562)', () => {
     await flush()
 
     await expect(start(OTHER)).resolves.toMatchObject({ taskPath: OTHER })
+  })
+
+  describe('the note is renamed while its AI is at work', () => {
+    const RENAMED = 'TaskChute/Task/Renamed.md'
+    const rename = () => {
+      device.frontmatter.delete(ORIGINAL)
+      device.frontmatter.set(RENAMED, { ai_task: true, taskId: TASK_ID })
+    }
+
+    beforeEach(() => {
+      device.frontmatter.delete(OTHER)
+    })
+
+    test('a stop under the new name stops the run', async () => {
+      const record = await start(ORIGINAL)
+      rename()
+
+      expect(window.manager.requestStopForTask(RENAMED)).toBe(true)
+      expect(record.status).toBe('stopping')
+    })
+
+    test('a stop under the new name reaches a start still on its way', async () => {
+      const starting = start(ORIGINAL)
+      rename()
+
+      expect(window.manager.requestStopForTask(RENAMED)).toBe(true)
+      expect((await starting).status).toBe('stopping')
+    })
+
+    test('a stop under the new name reaches a reserved start', async () => {
+      const prepared = await prepare(ORIGINAL)
+      const reservation = reserve(prepared)
+      rename()
+
+      expect(window.manager.requestStopForTask(RENAMED)).toBe(true)
+      const record = await window.manager.startPreparedRun(prepared, {}, reservation)
+      expect(record.status).toBe('stopping')
+    })
+
+    test('a stop under the new name reaches a follow-up still on its way', async () => {
+      const record = await window.firstTurn({}, ORIGINAL)
+      const following = window.manager.followUp(record.id, 'go on')
+      rename()
+
+      expect(window.manager.requestStopForTask(RENAMED)).toBe(true)
+      await following
+      expect(record.status).toBe('stopping')
+    })
+
+    test('left alone when a third note has the taskId too', async () => {
+      const record = await start(ORIGINAL)
+      rename()
+      device.frontmatter.set(OTHER, { ai_task: true, taskId: TASK_ID })
+
+      expect(window.manager.requestStopForTask(RENAMED)).toBe(false)
+      expect(window.manager.requestStopForTask(OTHER)).toBe(false)
+      expect(record.status).toBe('running')
+    })
+
+    test('left alone when another task is stopped', async () => {
+      const record = await start(ORIGINAL)
+      rename()
+      device.frontmatter.set(OTHER, { ai_task: true, taskId: 'tc-task-2' })
+
+      expect(window.manager.requestStopForTask(OTHER)).toBe(false)
+      expect(record.status).toBe('running')
+    })
+  })
+
+  test('a stop of the copy leaves the AI of the original alone', async () => {
+    const record = await start(ORIGINAL)
+
+    expect(window.manager.requestStopForTask(OTHER)).toBe(false)
+    expect(record.status).toBe('running')
+  })
+
+  test('a stop of the copy leaves the AI alone also when the original lost its taskId', async () => {
+    const record = await start(ORIGINAL)
+    device.frontmatter.set(ORIGINAL, { ai_task: true })
+
+    expect(window.manager.requestStopForTask(OTHER)).toBe(false)
+    expect(record.status).toBe('running')
+  })
+
+  test('a start prepared earlier, or with a picked AI, is refused as well', async () => {
+    const prepared = await prepare(OTHER)
+    await start(ORIGINAL)
+
+    await expect(window.manager.startPreparedRun(prepared)).rejects.toMatchObject({ byAnotherNote: true })
+    await expect(
+      window.manager.preparePickedRun(taskFile(OTHER), { host: 'claude', mode: 'advance' } as AiLaunchChoice),
+    ).rejects.toMatchObject({ byAnotherNote: true })
+  })
+
+  test('a refusal says whether another note is the cause', async () => {
+    await start(ORIGINAL)
+
+    await expect(prepare(OTHER)).rejects.toMatchObject({ byAnotherNote: true })
+    await expect(prepare(ORIGINAL)).rejects.toMatchObject({ byAnotherNote: false })
   })
 })

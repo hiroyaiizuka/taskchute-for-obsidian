@@ -1,4 +1,5 @@
 import type { AiRunRecord } from '../types'
+import { findActiveRunByTaskId } from '../services/taskRunOwner'
 import {
   AI_REQUEST_SCHEMA_VERSION,
   type AiRequest,
@@ -21,7 +22,8 @@ export interface AiRequestManager {
   /** Also true while a start is still on its way (no run record yet). */
   hasTaskRunLifecycle(taskPath: string): boolean
   stopRun(runId: string): void
-  requestStopForTask(taskPath: string): void
+  /** False when the task had nothing to stop. */
+  requestStopForTask(taskPath: string): boolean
 }
 
 export interface AiRequestTaskNote extends AiRequestTaskInfo {
@@ -50,6 +52,8 @@ export interface AiRequestHost {
   getManager(): AiRequestManager | undefined
   findTask(taskId: string): AiRequestTaskNote | null
   taskAtPath(path: string): AiRequestTaskNote | null
+  /** Whether the note's AI made the run, also when the note was renamed since. */
+  isRunOfTask(run: AiRunRecord, taskPath: string): boolean
   loadRunningTimers(): Promise<AiRequestRunningTimer[]>
   /** ▶ on the AI task, as today's run. */
   startAiTask(taskId: string): Promise<AiRequestStartOutcome>
@@ -136,12 +140,18 @@ export class AiRequestHandler {
     const resolved = this.resolveAiTask(taskId)
     if ('failure' in resolved) return resolved.failure
     const { task } = resolved
-    const alreadyRunning = (): Outcome => ({
-      ok: true,
-      reason: 'already_running',
-      task: taskInfo(task),
-      runs: this.activeRunsOf(task.path, manager).map((run) => this.runInfo(run)),
-    })
+    // Of this note, or of another one with its taskId: the task has one AI.
+    const activeRun = () =>
+      manager.getActiveRunForTask(task.path) ?? findActiveRunByTaskId(manager.getRuns(), taskId)
+    const alreadyRunning = (): Outcome => {
+      const active = activeRun()
+      return {
+        ok: true,
+        reason: 'already_running',
+        task: taskInfo(task),
+        runs: active ? [this.runInfo(active)] : [],
+      }
+    }
     // A run interrupted by a restart holds the task until TaskChute settles
     // it, which no view may have done yet.
     if (manager.hasTaskRunLifecycle(task.path) && !manager.getActiveRunForTask(task.path)) {
@@ -149,6 +159,7 @@ export class AiRequestHandler {
     }
     if (
       manager.hasTaskRunLifecycle(task.path) ||
+      activeRun() ||
       (await this.timersOf(task.path)).length > 0
     ) {
       return alreadyRunning()
@@ -225,13 +236,13 @@ export class AiRequestHandler {
     const resolved = this.resolveAiTask(target.taskId)
     if ('failure' in resolved) return resolved.failure
     const { task } = resolved
-    const active = manager.getActiveRunForTask(task.path)
-    if (!active && !manager.hasTaskRunLifecycle(task.path)) {
+    const active = this.activeRunsOf(task.path, manager)
+    // Also stops a start still on its way, as soon as it lands.
+    const found = manager.requestStopForTask(task.path)
+    if (!found && active.length === 0 && !manager.hasTaskRunLifecycle(task.path)) {
       return { ok: true, reason: 'not_running', task: taskInfo(task), runs: [] }
     }
-    // Also stops a start still on its way, as soon as it lands.
-    manager.requestStopForTask(task.path)
-    const runs = active ? [this.runInfo(manager.getRun(active.id) ?? active)] : []
+    const runs = active.map((run) => this.runInfo(manager.getRun(run.id) ?? run))
     return { ok: true, task: taskInfo(task), runs }
   }
 
@@ -255,7 +266,7 @@ export class AiRequestHandler {
       if ('failure' in resolved) return resolved.failure
       task = resolved.task
       const path = task.path
-      targets = tabsOf(runs, (run) => isTaskRun(run) && run.taskPath === path).filter(isClosable)
+      targets = tabsOf(runs, (run) => isTaskRun(run) && this.host.isRunOfTask(run, path)).filter(isClosable)
     } else {
       // Goal and project sessions are not AI tasks: only 'all' takes them.
       targets = (scope === 'all' ? runs : tabsOf(runs, isTaskRun)).filter(isClosable)
@@ -283,7 +294,7 @@ export class AiRequestHandler {
     const resolved = this.resolveAiTask(taskId)
     if ('failure' in resolved) return resolved.failure
     const { task } = resolved
-    const runs = tabsOf(manager.getRuns(), (run) => isTaskRun(run) && run.taskPath === task.path)
+    const runs = tabsOf(manager.getRuns(), (run) => isTaskRun(run) && this.host.isRunOfTask(run, task.path))
     const timers = await this.timersOf(task.path)
     return {
       ok: true,
@@ -303,8 +314,12 @@ export class AiRequestHandler {
   }
 
   private activeRunsOf(taskPath: string, manager: AiRequestManager): AiRunRecord[] {
-    const active = manager.getActiveRunForTask(taskPath)
-    return active ? [active] : []
+    return manager
+      .getRuns()
+      .filter(
+        (run) =>
+          isTaskRun(run) && ACTIVE_STATUSES.has(run.status) && this.host.isRunOfTask(run, taskPath),
+      )
   }
 
   /** The run this start made, still going or (a quick one) already over. */
@@ -348,7 +363,7 @@ export class AiRequestHandler {
       runId: run.id,
       kind: taskRun ? 'task' : 'session',
       status: run.status,
-      taskId: taskRun ? (this.host.taskAtPath(run.taskPath)?.taskId ?? null) : null,
+      taskId: taskRun ? (run.taskId ?? this.host.taskAtPath(run.taskPath)?.taskId ?? null) : null,
       taskPath: taskRun ? run.taskPath : null,
       name: run.taskName,
       host: run.host,

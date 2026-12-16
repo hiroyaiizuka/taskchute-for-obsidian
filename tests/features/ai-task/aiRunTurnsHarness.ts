@@ -7,11 +7,12 @@
  * hand), the vault (a map of notes) and the clock.
  */
 
-import { TFile } from 'obsidian'
+import { TFile, type App } from 'obsidian'
 import { mapAiAgents } from '@/features/ai-task/agents'
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AiTaskLogWriter } from '@/features/ai-task/services/AiTaskLogWriter'
 import { AiTaskManager, type AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
+import { isOwnedByTaskNote } from '@/features/ai-task/services/taskRunOwner'
 import { TerminalDispatcher } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import {
   NodeProcessGateway,
@@ -158,10 +159,27 @@ export class Device {
   readonly notes = new Notes()
   readonly stored = new Map<string, unknown>()
   readonly clock: Clock
-  readonly frontmatter = new Map<string, Record<string, unknown>>()
+  /** The task notes, in the order the vault lists them. */
+  frontmatter = new Map<string, Record<string, unknown>>()
 
   constructor(startAt = new Date(2026, 11, 16, 9, 0, 0).getTime()) {
     this.clock = new Clock(startAt)
+  }
+
+  /** The vault as the lookup of a task note sees it. */
+  taskNotes(): App {
+    const children = [...this.frontmatter.keys()].map(taskFile)
+    return {
+      vault: {
+        getAbstractFileByPath: (path: string) =>
+          path === 'TaskChute/Task'
+            ? { path, children }
+            : (children.find((file) => file.path === path) ?? null),
+      },
+      metadataCache: {
+        getFileCache: (file: TFile) => ({ frontmatter: this.frontmatter.get(file.path) }),
+      },
+    } as unknown as App
   }
 
   storage() {
@@ -244,6 +262,8 @@ export class Window {
           }),
         },
       },
+      isOwnedByTaskNote: (owner, taskPath) =>
+        isOwnedByTaskNote(device.taskNotes(), 'TaskChute/Task', owner, taskPath),
       dispatchers: mapAiAgents((agent) => agent.createDispatcher(gateway)),
       binaryLocator: { resolve: async (host) => `/bin/${host}` },
       logWriter,
