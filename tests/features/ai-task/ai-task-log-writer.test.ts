@@ -192,11 +192,12 @@ describe('AiTaskLogWriter.writeRunLog', () => {
 
   // Every key in its order, so a key that moves, goes or joins shows up here.
   test.each(['headless', 'terminal'] as const)(
-    'adds only run_id to the frontmatter of a %s log',
+    'the frontmatter of a %s log',
     async (mode) => {
       const harness = createHarness()
       const record = makeRecord({
-        id: 'ai-run-1765843200000-1',
+        id: 'ai-run-1765843200000-1-0a1b2c3d',
+        taskId: 'tc-task-1',
         mode,
         status: 'failed',
         exitCode: 1,
@@ -219,7 +220,8 @@ describe('AiTaskLogWriter.writeRunLog', () => {
         '---',
         'task_path: "TaskChute/Task/My Task.md"',
         'task_name: "My Task"',
-        'run_id: "ai-run-1765843200000-1"',
+        'task_id: "tc-task-1"',
+        'run_id: "ai-run-1765843200000-1-0a1b2c3d"',
         'host: claude',
         'status: failed',
         ...(mode === 'terminal' ? ['mode: terminal'] : []),
@@ -241,6 +243,17 @@ describe('AiTaskLogWriter.writeRunLog', () => {
       ])
     },
   )
+
+  test('leaves task_id out for a note without a taskId, and keeps an odd one on its line', async () => {
+    const { writer, created } = createHarness()
+
+    await writer.writeRunLog(makeRecord())
+    await writer.writeRunLog(makeRecord({ taskId: 'a "b": #c\nrun_id: x' }))
+
+    const taskIdLines = created.map(({ content }) => content.match(/^task_id:.*$/gm))
+    expect(taskIdLines).toEqual([null, ['task_id: "a \\"b\\": #c\\nrun_id: x"']])
+    expect(created[1].content.match(/^run_id:/gm)).toHaveLength(1)
+  })
 
   test('adds immutable recipe audit metadata without storing a second raw payload', async () => {
     const harness = createHarness()

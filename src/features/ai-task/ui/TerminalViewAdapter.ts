@@ -1,10 +1,10 @@
 /**
  * AI Task - xterm.js terminal view adapter
  *
- * The ONLY module that touches @xterm/xterm. Everything else (the run pane
- * controller, the view) programs against TerminalViewAdapterLike, and Jest
- * tests always substitute a fake adapter — a real xterm instance is never
- * created in jsdom.
+ * The ONLY module that touches @xterm/xterm, with its helper CodexWheelScroll.
+ * Everything else (the run pane controller, the view) programs against
+ * TerminalViewAdapterLike, and Jest tests substitute a fake adapter unless
+ * they check what xterm itself sends.
  *
  * The xterm stylesheet is imported as text (esbuild `.css` text loader) and
  * injected once per document through a created <style> element with
@@ -25,6 +25,7 @@ import {
 } from '@xterm/xterm'
 import { Platform } from 'obsidian'
 
+import { attachCodexWheelScroll } from './CodexWheelScroll'
 import {
   findTerminalFileLinks,
   type TerminalFileLinkMatch,
@@ -102,8 +103,11 @@ export function resolveWindowsClipboardKey(
 
 /** Thin view-layer contract implemented by the xterm adapter (mocked in tests) */
 export interface TerminalViewAdapterLike {
-  /** Create and attach the terminal with an initial cols x rows grid */
-  open(container: HTMLElement, cols: number, rows: number): void
+  /**
+   * Create and attach the terminal with an initial cols x rows grid. With
+   * isCodex, the wheel scrolls Codex's full-screen view by the distance moved.
+   */
+  open(container: HTMLElement, cols: number, rows: number, isCodex?: boolean): void
   /** Fit the xterm viewport to its current container when supported */
   fit?(): void
   /** Write raw PTY output (ANSI included) into the terminal */
@@ -512,7 +516,7 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
 
   constructor(private readonly options: TerminalViewAdapterOptions) {}
 
-  open(container: HTMLElement, cols: number, rows: number): void {
+  open(container: HTMLElement, cols: number, rows: number, isCodex = false): void {
     if (this.terminal || this.disposed) return
     // The xterm css ships vendored in styles.css, which Obsidian loads into
     // every window (pop-outs included), so there is nothing to inject here.
@@ -553,6 +557,7 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
         this.handleWindowsClipboardKey(terminal, event),
       )
     }
+    if (isCodex) attachCodexWheelScroll(terminal)
     const fitAddon = new FitAddon()
     terminal.loadAddon(fitAddon)
     terminal.onData((data) => {
