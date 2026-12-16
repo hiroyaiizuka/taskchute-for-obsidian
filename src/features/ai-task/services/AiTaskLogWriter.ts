@@ -97,11 +97,13 @@ function findLastResultEvent(events: AiStreamEvent[]): AiResultEvent | undefined
 export interface FollowUpLogInfo {
   /** Left out when it cannot be told for sure. */
   costUsd?: number
+  /** As the CLI reports it, for a CLI known to count the turn alone. */
+  numTurns?: number
   /** The conversation's latest note, linked while it is still there. */
   previousNote?: { path: string; runId: string }
 }
 
-function composeFrontmatter(record: AiRunRecord, costUsd?: number): string[] {
+function composeFrontmatter(record: AiRunRecord, followUp?: FollowUpLogInfo): string[] {
   const lines: string[] = ['---']
   lines.push(`task_path: ${JSON.stringify(record.taskPath)}`)
   lines.push(`task_name: ${JSON.stringify(record.taskName)}`)
@@ -146,12 +148,13 @@ function composeFrontmatter(record: AiRunRecord, costUsd?: number): string[] {
     lines.push(`exit_code: ${record.exitCode}`)
   }
   const result = findLastResultEvent(record.events)
-  const cost = costUsd ?? result?.totalCostUsd
+  const cost = followUp?.costUsd ?? result?.totalCostUsd
+  const numTurns = followUp?.numTurns ?? result?.numTurns
   if (cost !== undefined) {
     lines.push(`cost_usd: ${cost}`)
   }
-  if (result?.numTurns !== undefined) {
-    lines.push(`num_turns: ${result.numTurns}`)
+  if (numTurns !== undefined) {
+    lines.push(`num_turns: ${numTurns}`)
   }
   if (record.errorMessage !== undefined && record.errorMessage.length > 0) {
     lines.push(`error: ${JSON.stringify(record.errorMessage)}`)
@@ -251,11 +254,11 @@ function composeStderrSection(events: AiStreamEvent[]): string[] {
 
 function composeRunLogContent(
   record: AiRunRecord,
-  costUsd: number | undefined,
+  followUp: FollowUpLogInfo | undefined,
   previousNoteName: string | null,
 ): string {
   const lines = [
-    ...composeFrontmatter(record, costUsd),
+    ...composeFrontmatter(record, followUp),
     '',
     ...(previousNoteName === null
       ? []
@@ -401,7 +404,7 @@ export class AiTaskLogWriter {
     const path = this.resolveCollisionFreePath(monthPath, baseName)
     await this.deps.app.vault.create(
       path,
-      composeRunLogContent(record, followUp?.costUsd, previousNoteName),
+      composeRunLogContent(record, followUp, previousNoteName),
     )
     return path
   }

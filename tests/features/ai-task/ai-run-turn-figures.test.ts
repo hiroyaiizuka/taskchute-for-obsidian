@@ -79,6 +79,44 @@ describe('the cost and the count of turns in the pane (LEV-562)', () => {
     expect(pane.querySelectorAll('.ai-run-pane__event--result')[1].classList).toContain('is-error')
   })
 
+  // Whether the real CLI reports these with is_error false is not known.
+  test.each(['error_max_turns', 'error_max_budget_usd', 'error_during_execution'])(
+    'a follow-up cut short without an error still says so (%s)',
+    async (subtype) => {
+      const record = await window.firstTurn({ cost: 7.25, turns: 1 })
+      await window.nextTurn(record, 'two', { text: 'so far', cost: 9, turns: 5, subtype })
+      await window.nextTurn(record, 'three', { cost: 9.5, turns: 1 })
+
+      expect(shown(window)).toEqual([FIRST, subtype, ''])
+      expect(shown(window.reload())).toEqual([FIRST, subtype, ''])
+    },
+  )
+
+  test('a first turn cut short keeps its figures', async () => {
+    await window.firstTurn({ cost: 2, turns: 5, subtype: 'error_max_turns' })
+
+    expect(shown(window)).toEqual(['error_max_turns (cost $2, 5 turns)'])
+    expect(shown(window.reload())).toEqual(['error_max_turns (cost $2, 5 turns)'])
+  })
+
+  test('codex, which reports no figures, has no row in any turn', async () => {
+    device.frontmatter.set('TaskChute/Task/Report.md', { ai_task: true, ai_task_host: 'codex', taskId: TASK_ID })
+    const answer = async () => {
+      window.last.line({ type: 'thread.started', thread_id: 'sess-1' })
+      window.last.line({ type: 'turn.completed' })
+      window.last.exit(0)
+      await nextFrame()
+    }
+    const record = await window.start()
+    expect(record.host).toBe('codex')
+    await answer()
+    await window.followUp(record, 'two')
+    await answer()
+
+    expect(shown(window)).toEqual(['', ''])
+    expect(shown(window.reload())).toEqual(['', ''])
+  })
+
   test('a CLI that reports no cost keeps its count in every turn', async () => {
     device.frontmatter.set('TaskChute/Task/Report.md', { ai_task: true, ai_task_host: 'antigravity', taskId: TASK_ID })
     const answer = async () => {
@@ -119,12 +157,12 @@ describe('the cost and the count of turns in the pane (LEV-562)', () => {
 
   // Until 3.1.7 every result kept its figures, and no turns were saved.
   describe('a conversation saved by an earlier release', () => {
-    const result = (cost: number): AiStreamEvent => ({ kind: 'result', subtype: 'success', isError: false, totalCostUsd: cost, numTurns: 1 })
+    const result = (cost: number, subtype = 'success'): AiStreamEvent => ({ kind: 'result', subtype, isError: false, totalCostUsd: cost, numTurns: 1 })
     const user = (text: string): AiStreamEvent => ({ kind: 'user-text', text })
     const gap: AiStreamEvent = { kind: 'elision', omittedCount: 100 }
     const answer: AiStreamEvent = { kind: 'assistant-text', text: 'an answer' }
 
-    async function savedByEarlierRelease(events: AiStreamEvent[], resumed = true) {
+    async function savedByEarlierRelease(events: AiStreamEvent[], resumed = true, host = 'claude') {
       const record = await window.firstTurn({ cost: 7.25, turns: 1 })
       window.manager.prepareForRendererReload()
       const run = (device.stored.get(STATE_KEY) as { runs: Record<string, unknown>[] }).runs[0]
@@ -133,6 +171,7 @@ describe('the cost and the count of turns in the pane (LEV-562)', () => {
       delete saved.turns
       saved.logNotePath = device.notes.all()[0].path
       saved.events = events
+      saved.host = host
       if (resumed) saved.resumedAt = device.clock.time
       return record
     }
@@ -152,6 +191,22 @@ describe('the cost and the count of turns in the pane (LEV-562)', () => {
       expect(shown(next)).toEqual([...rows, ''])
       next = next.reload().reload()
       expect(shown(next)).toEqual([...rows, ''])
+    })
+
+    test('still says that a follow-up was cut short', async () => {
+      await savedByEarlierRelease([answer, result(7.25), user('two'), result(9, 'error_max_turns')])
+
+      expect(shown(device.openWindow())).toEqual([FIRST, 'error_max_turns'])
+    })
+
+    test('keeps the counts of a CLI that reports no cost', async () => {
+      const counted = (numTurns: number): AiStreamEvent => ({ kind: 'result', subtype: 'success', isError: false, numTurns })
+      await savedByEarlierRelease([answer, counted(2), user('two'), answer, counted(3)], true, 'antigravity')
+      const next = device.openWindow()
+
+      expect(next.manager.getRuns().map((run) => run.host)).toEqual(['antigravity'])
+      expect(shown(next)).toEqual(['success (2 turns)', 'success (3 turns)'])
+      expect(shown(next.reload())).toEqual(['success (2 turns)', 'success (3 turns)'])
     })
 
     test('loses nothing when it had no follow-up, also with a gap', async () => {

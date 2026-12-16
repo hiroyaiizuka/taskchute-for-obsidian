@@ -888,11 +888,89 @@ describe('a conversation: one run id and one log note per turn (LEV-562)', () =>
       expect(notes().map((note) => note.fields.cost_usd)).toEqual([7.25, 1.75])
     })
 
-    test('num_turns is written for the first turn alone', async () => {
-      await costsOf([{ cost: 1, version: NEW, turns: 3 }, { cost: 2, version: NEW, turns: 5 }])
+    // One conversation with the real CLI (2.1.346): what it reported, and what
+    // each turn cost by its own token usage. The third turn was stopped.
+    test('the notes of a conversation the real CLI had', async () => {
+      const version = '2.1.346'
+      const record = await window.firstTurn({ cost: 0.00065099, turns: 1, version })
+      await window.nextTurn(record, 'two', { cost: 0.00077649, turns: 1, version })
+      await window.followUp(record, 'three')
+      window.last.say({ cost: null, version })
+      window.manager.stopRun(record.id)
+      window.last.exit(143)
+      await flush()
+      await window.nextTurn(record, 'four', { cost: 0.0008407, turns: 1, version })
+      await window.nextTurn(record, 'five', { cost: 0.00107134, turns: 2, version })
+      await window.nextTurn(record, 'six', { cost: 0.0011462, turns: 1, version })
 
-      expect(notes().map((note) => note.fields.num_turns)).toEqual([3, undefined])
+      const written = notes().map(({ content }) => content.match(/^(cost_usd|num_turns): .*$/gm))
+      expect(written).toEqual([
+        ['cost_usd: 0.00065099', 'num_turns: 1'],
+        ['cost_usd: 0.0001255', 'num_turns: 1'],
+        null,
+        ['num_turns: 1'],
+        ['cost_usd: 0.00023064', 'num_turns: 2'],
+        ['cost_usd: 0.00007486', 'num_turns: 1'],
+      ])
     })
+  })
+
+  describe('the count of turns the CLI reports', () => {
+    const counts = () => notes().map((note) => note.fields.num_turns)
+
+    test('is written as it is, also when the cost cannot be told', async () => {
+      const record = await window.firstTurn({ cost: 1, turns: 3 })
+      await window.nextTurn(record, 'two', { cost: 2, turns: 5 })
+      await window.nextTurn(record, 'three', { cost: 3, turns: 4, version: null })
+      await window.nextTurn(record, 'four', { turns: 2 })
+
+      expect(counts()).toEqual([3, 5, 4, 2])
+      expect(notes().map((note) => note.fields.cost_usd)).toEqual([1, 1, undefined, undefined])
+    })
+
+    test('is left out of a turn without a result, whose note also has a turn that could not be saved', async () => {
+      const record = await window.firstTurn({ cost: 1, turns: 3 })
+      await window.followUp(record, 'two')
+      device.notes.failNext()
+      await window.finish({ text: 'answer two', cost: 2, turns: 5 })
+      await window.nextTurn(record, 'three', { cost: null })
+      await window.nextTurn(record, 'four', { cost: 3, turns: 2 })
+
+      expect(device.notes.countOf('answer two')).toEqual([0, 1, 0])
+      expect(counts()).toEqual([3, undefined, 2])
+    })
+
+    test('is left out of a turn without a result, whose note also has a turn cut off by a reload', async () => {
+      const record = await window.firstTurn({ cost: 1, turns: 3 })
+      await window.followUp(record, 'two')
+      window.last.say({ text: 'answer two', cost: 2, turns: 5 })
+      const next = window.reload()
+      await next.nextTurn(record, 'three', { cost: null })
+
+      expect(device.notes.countOf('answer two')).toEqual([0, 1])
+      expect(counts()).toEqual([3, undefined])
+    })
+
+    // What antigravity counts in a follow-up is not known.
+    test('is left out of a follow-up of another CLI', async () => {
+      device.frontmatter.set('TaskChute/Task/Report.md', { ai_task: true, ai_task_host: 'antigravity', taskId: TASK_ID })
+      const answer = async () => {
+        window.last.line({ event: 'init', conversation_id: 'sess-1' })
+        window.last.line({ event: 'result', result: { status: 'SUCCESS', num_turns: 3 } })
+        window.last.exit(0)
+        await flush()
+      }
+      const record = await window.start()
+      await answer()
+      await window.followUp(record, 'two')
+      await answer()
+
+      expect(notes().map((note) => note.fields.host)).toEqual(['antigravity', 'antigravity'])
+      expect(counts()).toEqual([3, undefined])
+    })
+  })
+
+  describe('the figures in the transcript', () => {
 
     test('the transcript of a follow-up does not show the CLI’s running total', async () => {
       const record = await window.firstTurn({ cost: 7.25, turns: 3 })

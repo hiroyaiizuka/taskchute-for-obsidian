@@ -3504,7 +3504,10 @@ export class AiRunPaneController {
         // `turn.completed` was a bare protocol word between every exchange.
         const hasFigures =
           event.totalCostUsd !== undefined || event.numTurns !== undefined
-        return hasFigures ? summary : ''
+        // Should Claude report `error_max_turns` or the like without is_error:
+        // a follow-up has no figures, and nothing else says it was cut short.
+        const wasCutShort = event.subtype?.startsWith('error_') === true
+        return hasFigures || wasCutShort ? summary : ''
       }
       case 'stderr':
         return event.text

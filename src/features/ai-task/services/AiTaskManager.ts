@@ -3461,6 +3461,9 @@ export class AiTaskManager {
                 record.turns?.cli?.version,
                 internal.cliResult,
               ),
+              // Claude counts the turn alone (seen on 2.1.346). What
+              // antigravity counts in a follow-up is not known.
+              numTurns: record.host === 'claude' ? internal.cliResult?.numTurns : undefined,
               previousNote: record.turns?.lastNote,
             },
       )
