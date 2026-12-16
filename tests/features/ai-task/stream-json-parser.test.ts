@@ -37,6 +37,18 @@ describe('parseClaudeLine', () => {
     ])
   })
 
+  test('reads the version of the CLI from an init line', () => {
+    const line = JSON.stringify({
+      type: 'system',
+      subtype: 'init',
+      session_id: 'sess-123',
+      claude_code_version: '2.1.348',
+    })
+    expect(parseClaudeLine(line)).toEqual([
+      { kind: 'init', sessionId: 'sess-123', cliVersion: '2.1.348' },
+    ])
+  })
+
   test('reduces system events with other subtypes to a short marker', () => {
     const line = JSON.stringify({
       type: 'system',

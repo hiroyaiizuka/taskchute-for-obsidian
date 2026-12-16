@@ -1,4 +1,5 @@
 import type { AiRunRecord } from '../types'
+import { currentRunId, currentTurnStartedAt, hadRunId } from '../services/aiRunTurns'
 import { findActiveRunByTaskId } from '../services/taskRunOwner'
 import {
   AI_REQUEST_SCHEMA_VERSION,
@@ -149,7 +150,7 @@ export class AiRequestHandler {
         ok: true,
         reason: 'already_running',
         task: taskInfo(task),
-        runs: active ? [this.runInfo(active)] : [],
+        runs: active ? [this.runInfo(active, manager)] : [],
       }
     }
     // A run interrupted by a restart holds the task until TaskChute settles
@@ -171,7 +172,7 @@ export class AiRequestHandler {
         return {
           ok: true,
           task: taskInfo(task),
-          runs: this.startedRunsOf(task.path, runIdsBefore, manager).map((run) => this.runInfo(run)),
+          runs: this.startedRunsOf(task.path, runIdsBefore, manager).map((run) => this.runInfo(run, manager)),
         }
       case 'already-running':
         return alreadyRunning()
@@ -214,7 +215,7 @@ export class AiRequestHandler {
     }
     const after = await this.timersOf(task.path)
     const stopped = before.filter((timer) => !after.some((left) => sameTimer(left, timer)))
-    const runs = runsBefore.map((run) => manager.getRun(run.id) ?? run).map((run) => this.runInfo(run))
+    const runs = runsBefore.map((run) => manager.getRun(run.id) ?? run).map((run) => this.runInfo(run, manager))
     const timers = stopped.map((timer) => this.timerInfo(timer))
     if (after.length > 0) {
       return { ...failure('stop_failed', 'The timer is still running.', task), runs, timers }
@@ -224,13 +225,17 @@ export class AiRequestHandler {
 
   private stopAi(target: AiRequestTarget, manager: AiRequestManager): Outcome {
     if ('runId' in target) {
-      const run = manager.getRun(target.runId)
+      const run = findRun(manager, target.runId)
       if (!run) return failure('run_not_found', `No run has runId ${target.runId}.`)
+      if (hadRunId(run, target.runId)) {
+        // That turn is over. What runs now is a later one, not asked about.
+        return { ok: true, reason: 'not_running', runs: [] }
+      }
       if (!ACTIVE_STATUSES.has(run.status)) {
-        return { ok: true, reason: 'not_running', runs: [this.runInfo(run)] }
+        return { ok: true, reason: 'not_running', runs: [this.runInfo(run, manager)] }
       }
       manager.stopRun(run.id)
-      return { ok: true, runs: [this.runInfo(manager.getRun(run.id) ?? run)] }
+      return { ok: true, runs: [this.runInfo(manager.getRun(run.id) ?? run, manager)] }
     }
 
     const resolved = this.resolveAiTask(target.taskId)
@@ -242,7 +247,7 @@ export class AiRequestHandler {
     if (!found && active.length === 0 && !manager.hasTaskRunLifecycle(task.path)) {
       return { ok: true, reason: 'not_running', task: taskInfo(task), runs: [] }
     }
-    const runs = active.map((run) => this.runInfo(manager.getRun(run.id) ?? run))
+    const runs = active.map((run) => this.runInfo(manager.getRun(run.id) ?? run, manager))
     return { ok: true, task: taskInfo(task), runs }
   }
 
@@ -255,10 +260,10 @@ export class AiRequestHandler {
     let targets: AiRunRecord[]
     let task: AiRequestTaskNote | undefined
     if (target && 'runId' in target) {
-      const run = manager.getRun(target.runId)
+      const run = findRun(manager, target.runId)
       if (!run) return failure('run_not_found', `No run has runId ${target.runId}.`)
       if (ACTIVE_STATUSES.has(run.status)) {
-        return { ...failure('run_active', 'The run has not finished.'), runs: [this.runInfo(run)] }
+        return { ...failure('run_active', 'The run has not finished.'), runs: [this.runInfo(run, manager)] }
       }
       targets = [run]
     } else if (target) {
@@ -277,7 +282,7 @@ export class AiRequestHandler {
     // log closes once that is done, and says tabOpen until then.
     const closed = targets.map((run) => {
       const left = manager.getRun(run.id)
-      return { ...this.runInfo(left ?? run), tabOpen: left !== undefined && left.viewClosed !== true }
+      return { ...this.runInfo(left ?? run, manager), tabOpen: left !== undefined && left.viewClosed !== true }
     })
     return { ok: true, ...(task ? { task: taskInfo(task) } : {}), runs: closed }
   }
@@ -287,7 +292,7 @@ export class AiRequestHandler {
       const timers = await this.loadAiTimers()
       return {
         ok: true,
-        runs: manager.getRuns().map((run) => this.runInfo(run)),
+        runs: manager.getRuns().map((run) => this.runInfo(run, manager)),
         timers: timers.map((timer) => this.timerInfo(timer)),
       }
     }
@@ -299,7 +304,7 @@ export class AiRequestHandler {
     return {
       ok: true,
       task: taskInfo(task),
-      runs: runs.map((run) => this.runInfo(run)),
+      runs: runs.map((run) => this.runInfo(run, manager)),
       timers: timers.map((timer) => this.timerInfo(timer)),
     }
   }
@@ -357,10 +362,11 @@ export class AiRequestHandler {
     return [...byPath.values()]
   }
 
-  private runInfo(run: AiRunRecord): AiRequestRunInfo {
+  private runInfo(run: AiRunRecord, manager: AiRequestManager): AiRequestRunInfo {
     const taskRun = isTaskRun(run)
+    const parent = run.parentRunId === undefined ? undefined : manager.getRun(run.parentRunId)
     return {
-      runId: run.id,
+      runId: currentRunId(run),
       kind: taskRun ? 'task' : 'session',
       status: run.status,
       taskId: taskRun ? (run.taskId ?? this.host.taskAtPath(run.taskPath)?.taskId ?? null) : null,
@@ -368,9 +374,9 @@ export class AiRequestHandler {
       name: run.taskName,
       host: run.host,
       mode: run.mode,
-      startedAt: new Date(run.startedAt).toISOString(),
+      startedAt: new Date(currentTurnStartedAt(run)).toISOString(),
       endedAt: run.endedAt === undefined ? null : new Date(run.endedAt).toISOString(),
-      parentRunId: run.parentRunId ?? null,
+      parentRunId: parent ? currentRunId(parent) : (run.parentRunId ?? null),
       tabOpen: run.viewClosed !== true,
     }
   }
@@ -392,6 +398,12 @@ function failure(reason: AiRequestReason, message: string, task?: AiRequestTaskN
 
 function taskInfo(task: AiRequestTaskNote): AiRequestTaskInfo {
   return { taskId: task.taskId, path: task.path, name: task.name }
+}
+
+/** The conversation (or terminal) a turn's run id belongs to, also an earlier turn's. */
+function findRun(manager: AiRequestManager, runId: string): AiRunRecord | undefined {
+  const runs = manager.getRuns()
+  return runs.find((run) => currentRunId(run) === runId) ?? runs.find((run) => hadRunId(run, runId))
 }
 
 /** An AI task's own run; goal and project sessions and terminals are not. */

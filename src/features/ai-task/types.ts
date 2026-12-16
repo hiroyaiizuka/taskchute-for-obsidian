@@ -51,6 +51,8 @@ export interface AiInitEvent {
   kind: 'init'
   sessionId?: string
   model?: string
+  /** Version of the CLI, where it says so; decides how its cost is read. */
+  cliVersion?: string
 }
 
 /** Plain assistant text output */
@@ -130,10 +132,36 @@ export interface AiTaskConfig {
   cwd?: string
 }
 
-/** In-memory record of one AI run (also the source for the run log note) */
+/** What the CLI reported in a turn that the cost of the next one depends on. */
+export interface AiTurnCliReport {
+  version?: string
+  /** Only when the turn ended as usual. */
+  totalCostUsd?: number
+}
+
+/** Where a conversation is at: its current (or latest) turn (LEV-562). */
+export interface AiRunTurns {
+  /** The turn's own run id: in its log note, TCO_RUN_ID and obsidian:// answers. */
+  runId: string
+  /** Epoch milliseconds */
+  startedAt: number
+  /** Run ids of the turns before it, the latest first. */
+  earlierRunIds: string[]
+  /** The latest log note written for the conversation, and the run id in it. */
+  lastNote?: { path: string; runId: string }
+  /** What the CLI reported in this turn; the total once it has ended. */
+  cli?: AiTurnCliReport
+}
+
+/**
+ * In-memory record of one AI run (also the source for the run log note). In
+ * conversation mode it is the whole conversation, see `turns`.
+ */
 export interface AiRunRecord {
-  /** Unique run identifier */
+  /** Identifies the run in this app; the first turn's run id. */
   id: string
+  /** Conversation mode only; see services/aiRunTurns.ts to read it. */
+  turns?: AiRunTurns
   /** Vault path of the task note that started the run ('' for shell sessions) */
   taskPath: string
   /** The task note's taskId when the run started; unset when it had none. */
@@ -197,7 +225,11 @@ export interface AiRunRecord {
    * this identifies the live PTY wrapper rather than an AI provider thread.
    */
   terminalSessionId?: string
-  /** Vault path of the persisted run log note (rewritten on follow-ups) */
+  /**
+   * Vault path of the persisted run log note. A conversation's notes are in
+   * `turns.lastNote`: a release before LEV-562 would add follow-ups to the
+   * note named here.
+   */
   logNotePath?: string
   /** Bounded event buffer (head + tail with omission marker) */
   events: AiStreamEvent[]

@@ -4,16 +4,16 @@
  * Persists one markdown note per AI run under
  * `<base>/TaskChute/AI/Logs/YYYY-MM/YYYYMMDD-HHmmss-<sanitized name>.md`,
  * and prunes notes older than the retention window. Folders are created
- * lazily on the first write (never in ensureRequiredFolders). The note is
- * created with vault.create at the first run end; follow-up run ends go
- * through upsertRunLog, which refreshes the frontmatter and APPENDS the
- * continuation events to the existing note (the already-persisted transcript
- * is never rebuilt from the bounded in-memory buffer, which may have elided
- * it). Pruning always goes through fileManager.trashFile (never
- * vault.delete).
+ * lazily on the first write (never in ensureRequiredFolders). Every turn of a
+ * conversation gets a note of its own, created with vault.create when the turn
+ * ends and never changed after (LEV-562). upsertRunLog, which appends to a
+ * note, is left for the manager of an earlier release: one that was running
+ * during an update keeps running, on this writer, until Obsidian reloads.
+ * Pruning always goes through fileManager.trashFile (never vault.delete).
  */
 
 import { TFile } from 'obsidian'
+import { t } from '@/i18n'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import type { AiResultEvent, AiRunRecord, AiStreamEvent } from '../types'
 import { formatAiResultSummary } from './AiResultSummary'
@@ -93,14 +93,22 @@ function findLastResultEvent(events: AiStreamEvent[]): AiResultEvent | undefined
   return undefined
 }
 
-function composeFrontmatter(record: AiRunRecord): string[] {
+/** What the note of a follow-up says besides the turn itself. */
+export interface FollowUpLogInfo {
+  /** Left out when it cannot be told for sure. */
+  costUsd?: number
+  /** The conversation's latest note, linked while it is still there. */
+  previousNote?: { path: string; runId: string }
+}
+
+function composeFrontmatter(record: AiRunRecord, costUsd?: number): string[] {
   const lines: string[] = ['---']
   lines.push(`task_path: ${JSON.stringify(record.taskPath)}`)
   lines.push(`task_name: ${JSON.stringify(record.taskName)}`)
   if (record.taskId !== undefined) {
     lines.push(`task_id: ${JSON.stringify(record.taskId)}`)
   }
-  // The id passed to the AI as TCO_RUN_ID when the launch can pass it. A follow-up keeps it, a rerun gets a new one.
+  // The id passed to the AI as TCO_RUN_ID when the launch can pass it. A follow-up and a rerun each get a new one.
   lines.push(`run_id: ${JSON.stringify(record.id)}`)
   lines.push(`host: ${record.host}`)
   lines.push(`status: ${record.status}`)
@@ -138,8 +146,9 @@ function composeFrontmatter(record: AiRunRecord): string[] {
     lines.push(`exit_code: ${record.exitCode}`)
   }
   const result = findLastResultEvent(record.events)
-  if (result?.totalCostUsd !== undefined) {
-    lines.push(`cost_usd: ${result.totalCostUsd}`)
+  const cost = costUsd ?? result?.totalCostUsd
+  if (cost !== undefined) {
+    lines.push(`cost_usd: ${cost}`)
   }
   if (result?.numTurns !== undefined) {
     lines.push(`num_turns: ${result.numTurns}`)
@@ -240,10 +249,22 @@ function composeStderrSection(events: AiStreamEvent[]): string[] {
   return lines
 }
 
-function composeRunLogContent(record: AiRunRecord): string {
+function composeRunLogContent(
+  record: AiRunRecord,
+  costUsd: number | undefined,
+  previousNoteName: string | null,
+): string {
   const lines = [
-    ...composeFrontmatter(record),
+    ...composeFrontmatter(record, costUsd),
     '',
+    ...(previousNoteName === null
+      ? []
+      : [
+          t('taskChuteView.aiTask.log.previousRun', 'Previous run: {note}', {
+            note: `[[${previousNoteName}]]`,
+          }),
+          '',
+        ]),
     ...composeTranscript(record.events),
     ...composeStderrSection(record.events),
   ]
@@ -306,6 +327,13 @@ function extractNoteBody(content: string): string {
   return content
 }
 
+/** The run_id in a note's frontmatter; undefined when it has none. */
+function readRunId(content: string): string | undefined {
+  const frontmatter = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)?.[1]
+  const value = frontmatter?.match(/^run_id:[ \t]*(.+?)[ \t\r]*$/m)?.[1]
+  return value?.replace(/^(["'])(.*)\1$/, '$2')
+}
+
 /**
  * Refreshed frontmatter + preserved body + appended continuation transcript
  * (and its stderr tail, if any).
@@ -335,10 +363,10 @@ export class AiTaskLogWriter {
   constructor(private readonly deps: AiTaskLogWriterDeps) {}
 
   /**
+   * For the manager of an earlier release only (see the top of this file).
    * Append to the run's existing log note (refreshing its frontmatter from
    * the record), or create it when the run has none yet (or the recorded
-   * note has been deleted). Follow-ups call this at every run end so one
-   * note carries the whole conversation; only `continuationEvents` (the
+   * note has been deleted). Only `continuationEvents` (the
    * events streamed since the last persist) are appended — the persisted
    * transcript body is preserved verbatim, never rebuilt from the bounded
    * in-memory buffer. Returns the vault path of the note.
@@ -363,20 +391,57 @@ export class AiTaskLogWriter {
   }
 
   /**
-   * Compose and create the run log note from the full in-memory record.
-   * Called at the first run end (and as the upsert fallback when the
-   * recorded note has been deleted). Returns the vault path of the note.
+   * Compose and create the log note of one turn (its id, start and events are
+   * the record's). Returns the vault path of the note.
    */
-  async writeRunLog(record: AiRunRecord): Promise<string> {
-    const monthPath = this.deps.pathManager.getAiLogsMonthPath(
-      formatYearMonth(record.startedAt),
-    )
+  async writeRunLog(record: AiRunRecord, followUp?: FollowUpLogInfo): Promise<string> {
+    const previousNoteName = await this.nameOfNote(followUp?.previousNote)
+    const { monthPath, baseName } = this.locateRunLog(record)
     await this.ensureLogFolders(monthPath)
 
-    const baseName = `${formatFileTimestamp(record.startedAt)}-${sanitizeTaskName(record.taskName)}`
     const path = this.resolveCollisionFreePath(monthPath, baseName)
-    await this.deps.app.vault.create(path, composeRunLogContent(record))
+    await this.deps.app.vault.create(
+      path,
+      composeRunLogContent(record, followUp?.costUsd, previousNoteName),
+    )
     return path
+  }
+
+  /**
+   * The note writeRunLog made for this turn, if there is one. Tells whether a
+   * write that a reload cut off from its answer had gone through.
+   */
+  async findRunLog(record: AiRunRecord): Promise<string | null> {
+    const { monthPath, baseName } = this.locateRunLog(record)
+    for (let suffix = 1; ; suffix += 1) {
+      const path = `${monthPath}/${baseName}${suffix === 1 ? '' : `-${suffix}`}.md`
+      const note = this.deps.app.vault.getAbstractFileByPath(path)
+      if (!(note instanceof TFile)) return null
+      if (readRunId(await this.deps.app.vault.read(note)) === record.id) return path
+    }
+  }
+
+  /** Null when the note is gone or another run's note took its place. */
+  private async nameOfNote(note: FollowUpLogInfo['previousNote']): Promise<string | null> {
+    if (!note) return null
+    const file = this.deps.app.vault.getAbstractFileByPath(note.path)
+    if (!(file instanceof TFile)) return null
+    try {
+      const runId = readRunId(await this.deps.app.vault.read(file))
+      // The first releases wrote notes without a run_id.
+      if (runId !== undefined && runId !== note.runId) return null
+    } catch (error) {
+      this.deps.log?.('warn', '[AiTaskLogWriter] Failed to read the previous run log', error)
+      return null
+    }
+    return note.path.replace(/^.*\//, '').replace(/\.md$/, '')
+  }
+
+  private locateRunLog(record: AiRunRecord): { monthPath: string; baseName: string } {
+    return {
+      monthPath: this.deps.pathManager.getAiLogsMonthPath(formatYearMonth(record.startedAt)),
+      baseName: `${formatFileTimestamp(record.startedAt)}-${sanitizeTaskName(record.taskName)}`,
+    }
   }
 
   /**
@@ -387,12 +452,9 @@ export class AiTaskLogWriter {
    * path of the note.
    */
   async writeTerminalRunLog(record: AiRunRecord, transcript: string): Promise<string> {
-    const monthPath = this.deps.pathManager.getAiLogsMonthPath(
-      formatYearMonth(record.startedAt),
-    )
+    const { monthPath, baseName } = this.locateRunLog(record)
     await this.ensureLogFolders(monthPath)
 
-    const baseName = `${formatFileTimestamp(record.startedAt)}-${sanitizeTaskName(record.taskName)}`
     const path = this.resolveCollisionFreePath(monthPath, baseName)
     await this.deps.app.vault.create(path, composeTerminalRunLogContent(record, transcript))
     return path

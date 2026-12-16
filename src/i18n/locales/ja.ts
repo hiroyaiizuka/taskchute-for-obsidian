@@ -417,6 +417,9 @@ export const ja = {
         allow: "このパソコンで許可する",
         useAuto: "今回はオートモードで動かす",
       },
+      log: {
+        previousRun: "前の回：{note}",
+      },
       notices: {
         editFailed: "AIタスクの設定を読み込みまたは保存できませんでした。",
         noPrompt: "プロンプトセクションが見つかりません。タスクノートに「## Prompt」見出しを追加してください。",

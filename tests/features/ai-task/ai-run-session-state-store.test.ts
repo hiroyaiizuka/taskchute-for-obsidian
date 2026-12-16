@@ -625,6 +625,99 @@ describe('AiRunSessionStateStore', () => {
     })
   })
 
+  describe('the turns of a conversation (LEV-562)', () => {
+    const turns = {
+      runId: 'run-3',
+      startedAt: 3_000,
+      earlierRunIds: ['run-2', 'run-1'],
+      lastNote: { path: 'TaskChute/AI/Logs/2026-12/2.md', runId: 'run-2' },
+      cli: { version: '2.1.348', totalCostUsd: 1.25 },
+    }
+    const conversation = (record: object = {}, overrides: object = {}) =>
+      createSnapshot({
+        terminalReplay: undefined,
+        record: { ...createSnapshot().record, mode: 'headless', taskId: 'tc-1', turns, ...record },
+        ...overrides,
+      })
+    function saveAndLoad(snapshots: AiRunSessionSnapshot[]): AiRunSessionSnapshot[] {
+      let saved: unknown = null
+      const store = new AiRunSessionStateStore({
+        loadLocalStorage: () => saved,
+        saveLocalStorage: (_key, value) => {
+          saved = JSON.parse(JSON.stringify(value))
+        },
+      })
+      store.saveNow(snapshots)
+      return store.load()
+    }
+
+    test('come back as they were saved', () => {
+      const [restored] = saveAndLoad([conversation({}, { unloggedEvents: 0 })])
+
+      expect(restored.record.turns).toEqual(turns)
+      expect(restored.unloggedEvents).toBe(0)
+    })
+
+    test('are for conversations only, and only when whole', () => {
+      const restored = saveAndLoad([
+        conversation({ id: 'terminal', mode: 'terminal' }),
+        conversation({ id: 'no-run-id', turns: { ...turns, runId: ' ' } }),
+        conversation({ id: 'no-start', turns: { ...turns, startedAt: 'yesterday' } }),
+        conversation({ id: 'list', turns: [turns] }),
+      ])
+
+      expect(restored.map((snapshot) => snapshot.record.turns)).toEqual(Array(4).fill(undefined))
+    })
+
+    test('drop what is not theirs', () => {
+      const [restored] = saveAndLoad([
+        conversation({
+          turns: {
+            ...turns,
+            earlierRunIds: ['run-2', 7, null],
+            lastNote: { path: 'note.md' },
+            cli: { version: 2, totalCostUsd: 'much' },
+          },
+        }),
+      ])
+
+      expect(restored.record.turns).toEqual({ runId: 'run-3', startedAt: 3_000, earlierRunIds: ['run-2'] })
+    })
+
+    test('no more than 50 earlier run ids are kept', () => {
+      const ids = Array.from({ length: 60 }, (_, index) => `run-${60 - index}`)
+      const [restored] = saveAndLoad([conversation({ turns: { ...turns, earlierRunIds: ids } })])
+
+      expect(restored.record.turns?.earlierRunIds).toEqual(ids.slice(0, 50))
+    })
+
+    // Without its run id, the AI that is told to report by it is not found.
+    test('keep their run id, start and task when everything else has to go', () => {
+      const bulk = 'x'.repeat(8 * 1024)
+      const snapshots = Array.from({ length: 120 }, (_, index) =>
+        conversation(
+          {
+            id: `run-${index}`,
+            errorMessage: bulk,
+            cwd: bulk,
+            recipePath: bulk,
+            recipeName: bulk,
+            sessionId: bulk,
+            turns: { ...turns, earlierRunIds: Array(50).fill('y'.repeat(512)), lastNote: { path: bulk, runId: 'run-2' } },
+            events: [{ kind: 'raw', text: bulk }],
+          },
+          { needsTaskStateReconciliation: true, unloggedEvents: 1 },
+        ),
+      )
+      const [restored] = saveAndLoad(snapshots)
+
+      expect(restored.record.events).toEqual([])
+      expect(restored.record.cwd).toBeUndefined()
+      expect(restored.record.taskId).toBe('tc-1')
+      expect(restored.record.turns).toEqual({ runId: 'run-3', startedAt: 3_000, earlierRunIds: [] })
+    })
+  })
+
   test('contains local-storage read/write exceptions', () => {
     const log = jest.fn()
     const store = new AiRunSessionStateStore(
