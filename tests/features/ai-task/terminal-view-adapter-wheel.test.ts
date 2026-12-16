@@ -11,7 +11,6 @@ jest.mock('@xterm/xterm', () =>
   jest.requireActual<object>(path.resolve(__dirname, '../../../node_modules/@xterm/xterm/lib/xterm.js')),
 )
 
-const ROW_HEIGHT = 14
 const CELL_WIDTH = 7
 const ROWS = 28
 const COLS = 100
@@ -28,9 +27,13 @@ interface OpenedTerminal {
 
 describe('wheel reports sent by a terminal', () => {
   const disposers: Array<() => void> = []
+  let rowHeight: number
+  let hidden: boolean
 
   beforeEach(() => {
     jest.useFakeTimers()
+    rowHeight = 14
+    hidden = false
     // jsdom has no layout. Give xterm the measurements a browser would.
     window.matchMedia = () =>
       ({ addListener: () => undefined, removeListener: () => undefined }) as unknown as MediaQueryList
@@ -38,9 +41,9 @@ describe('wheel reports sent by a terminal', () => {
     jest.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
       return (this.textContent?.length ?? 0) * CELL_WIDTH
     })
-    jest.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(ROW_HEIGHT)
+    jest.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(() => rowHeight)
     jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() =>
-      ({ left: 0, top: 0, width: COLS * CELL_WIDTH, height: ROWS * ROW_HEIGHT }) as DOMRect,
+      ({ left: 0, top: 0, width: COLS * CELL_WIDTH, height: hidden ? 0 : ROWS * rowHeight }) as DOMRect,
     )
   })
 
@@ -90,15 +93,57 @@ describe('wheel reports sent by a terminal', () => {
     }
   })
 
-  test('one huge event sends 32 reports and leaves nothing for later events', () => {
+  test('a taller row takes more movement', () => {
+    rowHeight = 20
     const terminal = open(true, CODEX_MODES)
-    terminal.wheel({ deltaY: 14 * 500 + 13 })
-    expect(terminal.sent()).toBe(DOWN.repeat(32))
+    terminal.wheel({ deltaY: -100, clientY: 25 })
+    expect(terminal.sent()).toBe(UP.repeat(5))
+  })
 
-    terminal.wheel({ deltaY: 13 })
-    expect(terminal.sent()).toBe(DOWN.repeat(32))
-    terminal.wheel({ deltaY: 1 })
-    expect(terminal.sent()).toBe(DOWN.repeat(33))
+  test.each([
+    { name: 'up', direction: -1, report: UP },
+    { name: 'down', direction: 1, report: DOWN },
+  ])('one huge event $name sends 32 reports and leaves nothing for later events', ({ direction, report }) => {
+    const terminal = open(true, CODEX_MODES)
+    terminal.wheel({ deltaY: direction * (14 * 500 + 13) })
+    expect(terminal.sent()).toBe(report.repeat(32))
+
+    terminal.wheel({ deltaY: direction * 13 })
+    expect(terminal.sent()).toBe(report.repeat(32))
+    terminal.wheel({ deltaY: direction })
+    expect(terminal.sent()).toBe(report.repeat(33))
+  })
+
+  test('a Codex task without a height keeps one report per event', () => {
+    for (const isCodex of [true, false]) {
+      const terminal = open(isCodex, CODEX_MODES)
+      hidden = true
+      terminal.wheel({ deltaY: -100 })
+      expect(terminal.sent()).toBe(UP)
+      hidden = false
+    }
+  })
+
+  test('an event without movement or height does not stop later scrolling', () => {
+    const terminal = open(true, CODEX_MODES)
+    hidden = true
+    terminal.wheel({ deltaY: 0 })
+    hidden = false
+    terminal.wheel({ deltaY: -42 })
+    expect(terminal.sent()).toBe(UP.repeat(3))
+  })
+
+  // xterm stops wheel events at the terminal today, so a capturing listener is the only way to see this.
+  test('the event made to get a report from xterm does not bubble', () => {
+    const terminal = open(true, CODEX_MODES)
+    const seen: Array<{ deltaY: number; bubbles: boolean }> = []
+    const listener = ({ deltaY, bubbles }: WheelEvent): void => {
+      seen.push({ deltaY, bubbles })
+    }
+    document.body.addEventListener('wheel', listener, true)
+    disposers.push(() => document.body.removeEventListener('wheel', listener, true))
+    terminal.wheel({ deltaY: -100 })
+    expect(seen).toEqual([{ deltaY: -100, bubbles: true }, { deltaY: -1, bubbles: false }])
   })
 
   test('a part of a row carries over, but not into the opposite direction', () => {

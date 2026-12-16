@@ -253,7 +253,7 @@ describe('AiRunPaneController terminal mode', () => {
     expect(adapters.map((adapter) => adapter.openedAsCodex)).toEqual([isCodex])
   })
 
-  test('adapter creation is lazy:unselected terminal runs get no adapter until their tab is shown', () => {
+  test('adapter creation is lazy: unselected terminal runs get no adapter until their tab is shown', () => {
     controller.mount(container)
     manager.emit(createRun({ id: 'run-a', taskName: 'Task A' }))
     manager.emit(createRun({ id: 'run-b', taskName: 'Task B' }))
