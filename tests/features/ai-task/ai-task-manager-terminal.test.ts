@@ -1,4 +1,5 @@
 import { TFile } from 'obsidian'
+import { advanceCodexModes } from '@/features/ai-task/services/CodexTerminalReplay'
 import {
   AiPromptNotFoundError,
   AiShellUnavailableError,
@@ -1750,5 +1751,268 @@ describe('AiTaskManager carried fixes: stopped-run buffers + releaseRun', () => 
 
     expect(harness.manager.getRun(record.id)?.status).toBe('succeeded')
     expect(harness.writeTerminalRunLog).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('Codex full-screen replay', () => {
+  const modes = '\x1b[?1049h\x1b[?1007l\x1b[?1003h\x1b[?1006h'
+  async function open(host = 'codex') {
+    const { manager, terminal } = createTerminalHarness({ frontmatter: { ai_task: true, ai_task_host: host } })
+    const { id } = await manager.startRun(makeTaskFile())
+    const run = terminal.last
+    manager.resizeTerminal(id, 120, 28)
+    run.resize.mockClear()
+    const listen = jest.fn()
+    const reopen = () => manager.onTerminalData(id, listen)
+    return { run, manager, id, listen, reopen }
+  }
+
+  test.each([[68, 28], [120, 45], [120, 28]])('waits for the 27-row frame before fitting %ix%i', async (cols, rows) => {
+    const { run, manager, id, listen, reopen } = await open()
+    run.emitData(modes.slice(0, -2))
+    run.emitData(modes.slice(-2) + 'A'.repeat(TERMINAL_DATA_BUFFER_LIMIT - 2))
+    const close = reopen()
+    expect(listen.mock.calls[0][0]).toContain(modes)
+    manager.resizeTerminal(id, 96, 32)
+    manager.resizeTerminal(id, cols, rows)
+    run.emitData('\x1b[?2026h\x1b[1;1H\x1b[J\x1b[28;1H\x1b[?2026l')
+    run.emitData('\x1b[?2026h\x1b[1;1H\x1b[J\x1b[2')
+    run.emitData('7;1H\x1b[?20')
+    expect(run.resize.mock.calls).toEqual([[120, 27]])
+    run.emitData('26l')
+    expect(run.resize.mock.calls).toEqual([[120, 27], [cols, rows]])
+    expect(run.write).not.toHaveBeenCalled()
+    close()
+  })
+
+  test.each([false, true])('resets the alternate buffer when nothing was discarded (broker %s)', async broker => {
+    const { run, listen, reopen } = await open()
+    const paint = '\x1b[1;1HReady'
+    if (broker) run.callbacks.onData(modes + paint, '')
+    else run.emitData(modes + paint)
+    const close = reopen()
+    expect(listen).toHaveBeenLastCalledWith('\x1b[?47h\x1b[?47l' + modes + paint)
+    expect(run.resize.mock.calls).toEqual([[120, 27]])
+    close()
+  })
+
+  test('a scroll region or colour starting with 1; is not a top-row paint', async () => {
+    const { run, reopen } = await open()
+    run.emitData(modes + 'A'.repeat(TERMINAL_DATA_BUFFER_LIMIT))
+    const close = reopen()
+    run.emitData('\x1b[?2026h\x1b[1;3r\x1b[1;32m\x1b[4;1H\x1b[J\x1b[27;1H\x1b[?2026l')
+    expect(run.resize.mock.calls).toEqual([[120, 27]])
+    run.emitData('\x1b[?2026h\x1b[1;1H\x1b[J\x1b[27;1H\x1b[?2026l')
+    expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+    close()
+  })
+
+  test('restores the real grid on unmount or when Codex returns to the shell', async () => {
+    const { run, listen, reopen } = await open()
+    run.emitData(modes + 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT))
+    reopen()()
+    expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+    const close = reopen()
+    run.emitData('\x1b[?1003l\x1b[?1006l\x1b[?1049l$ ')
+    expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+    close()
+    listen.mockClear()
+    run.resize.mockClear()
+    reopen()()
+    expect(listen.mock.calls[0][0]).not.toContain('?1003h')
+    expect(run.resize).not.toHaveBeenCalled()
+  })
+
+  test.each(['codex', 'claude'])('does not infer modes for %s from an incomplete replay or another host', async host => {
+    const { run, listen, reopen } = await open(host)
+    if (host === 'claude') run.emitData(modes)
+    const tail = 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT)
+    run.emitData(tail)
+    reopen()()
+    expect(listen).toHaveBeenCalledWith(tail)
+    expect(run.resize).not.toHaveBeenCalled()
+  })
+
+  test.each([true, false])('honors broker state whether the pane subscribes first or last (%s)', async (first) => {
+    const { run, reopen, listen } = await open()
+    const close = first ? reopen() : undefined
+    run.callbacks.onData('partial reply', modes)
+    const lateClose = first ? undefined : reopen()
+    expect(listen.mock.calls[0][0]).toContain(modes + 'partial reply')
+    expect(run.resize.mock.calls).toEqual([[120, 27]])
+    run.emitData('\x1b[?2026h\x1b[4;1H\x1b[J\x1b[1;16H\x1b[27;1H\x1b[?2026l')
+    expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+    close?.()
+    lateClose?.()
+  })
+
+  test('a stalled redraw releases the latest size, once, even after a late frame', async () => {
+    const { run, manager, id, reopen } = await open()
+    jest.useFakeTimers()
+    try {
+      run.emitData(modes + 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT))
+      const close = reopen()
+      manager.resizeTerminal(id, 68, 45)
+      jest.advanceTimersByTime(999)
+      expect(run.resize.mock.calls).toEqual([[120, 27]])
+      jest.advanceTimersByTime(1)
+      run.emitData('\x1b[?2026h\x1b[1;1H\x1b[J\x1b[27;1H\x1b[?2026l')
+      close()
+      expect(run.resize.mock.calls).toEqual([[120, 27], [68, 45]])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test.each([
+    [['\x1b[?1049;1003h'], '\x1b[?1049h\x1b[?1003h'],
+    [['\x1b', '[?', '1049;10', '03', 'h'], '\x1b[?1049h\x1b[?1003h'],
+    [['\x1b[?1049;1003h', '\x1b[?1003l'], '\x1b[?1049h'],
+    [['\x1b[?1049;1003h', '\x1b[?1049l'], ''],
+    [['\x1b[?1049;1003h', '\x1b', 'c'], ''],
+  ] as const)('tracks discarded Codex mode changes across %j', (chunks, expected) => {
+    expect(chunks.reduce(advanceCodexModes, '')).toBe(expected)
+  })
+
+  describe('Codex delayed past the resize deadline', () => {
+    const cursor = '\x1b[?2026h\x1b[25;8H\x1b[?25h\x1b[?2026l'
+    const repaint = '\x1b[?2026h\x1b[1;1H\x1b[J\x1b[27;1H\x1b[?2026l'
+    const title = '\x1b]0;⠇ Generating\x07'
+    const partial = modes + 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT)
+
+    beforeEach(() => { jest.useFakeTimers() })
+    afterEach(() => { jest.useRealTimers() })
+
+    test.each([1750, 5000])('retries after a %i ms pause, ignoring title updates and waiting for paint', async ms => {
+      const { run, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      for (let elapsed = 0; elapsed < ms; elapsed += 250) {
+        jest.advanceTimersByTime(250)
+        run.emitData(title)
+      }
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+      run.emitData(cursor.slice(0, -1))
+      expect(run.resize).toHaveBeenCalledTimes(2)
+      run.emitData(cursor.slice(-1))
+      run.emitData(cursor)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27]])
+      run.emitData(repaint)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+      close()
+      expect(run.resize).toHaveBeenCalledTimes(4)
+    })
+
+    test.each([300, 1300])('retries if a resize at %i ms is reversed before Codex resumes', async ms => {
+      const { run, manager, id, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      jest.advanceTimersByTime(ms)
+      manager.resizeTerminal(id, 120, 35)
+      jest.advanceTimersByTime(1800 - ms)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 35)
+      manager.resizeTerminal(id, 120, 28)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+      run.emitData(title.repeat(100) + cursor.slice(0, 7))
+      run.emitData(cursor.slice(7))
+      expect(run.resize).toHaveBeenLastCalledWith(120, 27)
+      run.emitData(repaint)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+      close()
+    })
+
+    test.each(['silent', 'unrecognized'])('bounds the retry even if the CLI is %s', async kind => {
+      const { run, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      jest.advanceTimersByTime(1000)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+      const other = '\x1b[?2026h\x1b[2J\x1b[Hheading\x1b[?2026l'
+      run.emitData(kind === 'silent' ? cursor : other)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 27)
+      for (let n = 0; n < 10; n++) {
+        if (kind === 'unrecognized') run.emitData(other)
+        jest.advanceTimersByTime(100)
+      }
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27], [120, 28]])
+      run.emitData(cursor)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27], [120, 28]])
+      close()
+    })
+
+    test.each(['close', 'quit', 'resize'])('cancels a pending retry on %s', async action => {
+      const { run, reopen, manager, id } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      jest.advanceTimersByTime(5000)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+      if (action === 'close') close()
+      if (action === 'quit') run.emitData('\x1b[?1049l')
+      if (action === 'resize') manager.resizeTerminal(id, 68, 45)
+      run.emitData(cursor)
+      close()
+      expect(run.resize.mock.calls).toEqual(action === 'resize'
+        ? [[120, 27], [120, 28], [68, 45]]
+        : [[120, 27], [120, 28]])
+    })
+
+    test('an attach replay of old frames does not use up the retry', async () => {
+      const { run, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      jest.advanceTimersByTime(1000)
+      run.callbacks.onData(cursor + repaint, modes)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+      run.emitData(cursor)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27]])
+      run.emitData(repaint)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+      close()
+    })
+
+    test('a frame split by the deadline still triggers the retry', async () => {
+      const { run, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      jest.advanceTimersByTime(999)
+      run.emitData(cursor.slice(0, 12))
+      jest.advanceTimersByTime(1)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+      run.emitData(cursor.slice(12))
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27]])
+      close()
+    })
+
+    test('a reattach resends the real grid unless a redraw size is in use', async () => {
+      const { run, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      run.callbacks.onAttached?.(4242)
+      expect(run.resize.mock.calls).toEqual([[120, 27]])
+      jest.advanceTimersByTime(1000)
+      run.callbacks.onAttached?.(4242)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 28]])
+      close()
+    })
+
+    test('closing a silent retry restores the latest grid immediately', async () => {
+      const { run, manager, id, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      jest.advanceTimersByTime(5000)
+      run.emitData(cursor)
+      manager.resizeTerminal(id, 68, 45)
+      close()
+      jest.advanceTimersByTime(2000)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27], [68, 45]])
+    })
+  })
+
+  test('renderer teardown restores the PTY before the broker detaches', async () => {
+    const { run, manager, reopen } = await open()
+    run.emitData(modes + 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT))
+    reopen()
+    manager.prepareForRendererReload()
+    expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
   })
 })

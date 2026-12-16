@@ -66,6 +66,17 @@ const relayedCallbacks = expect.objectContaining({
 }) as unknown
 
 describe('BrokerTerminalDispatcher', () => {
+  test('opts only Codex into broker replay mode tracking', () => {
+    const broker = makeBroker()
+    const dispatcher = new BrokerTerminalDispatcher(makeGateway(), broker as unknown as TerminalSessionBrokerClient)
+    for (const host of ['codex', 'claude', undefined] as const) {
+      dispatcher.start({
+        host, binaryPath: '/bin/cli', prompt: '', cols: 120, rows: 28, transcriptPath: '/tmp/run.log',
+      }, { onData: jest.fn(), onExit: jest.fn() })
+    }
+    expect(broker.start.mock.calls.map(([, spawn]) => spawn.codexReplay)).toEqual([true, undefined, undefined])
+  })
+
   test('starts the existing PTY wrapper in the broker and returns IPC controls', () => {
     const gateway = makeGateway()
     const broker = makeBroker()

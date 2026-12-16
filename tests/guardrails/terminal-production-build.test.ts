@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { advanceCodexModes, codexReplayPrefix } from '@/features/ai-task/services/CodexTerminalReplay'
 
 const ROOT = path.resolve(__dirname, '../..')
 
@@ -43,6 +44,43 @@ test('the production terminal answers Codex mode queries and parses the next wri
       expect(terminal.buffer.active.getLine(0)?.translateToString(true)).toBe('Ready')
     } finally {
       terminal.dispose()
+    }
+  } finally {
+    jest.useRealTimers()
+    canvas.mockRestore()
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test('a Codex replay fitted before parsing cannot scroll old screen fragments into history', () => {
+  mkdirSync(SCRATCH, { recursive: true })
+  const dir = mkdtempSync(path.join(SCRATCH, 'taskchute-xterm-'))
+  const canvas = jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  jest.useFakeTimers()
+  try {
+    const { Terminal } = buildTerminal(dir)
+    const modes = '\x1b[?1049h\x1b[?1003h\x1b[?1006h'
+    const paint = '\x1b[1;3r\x1b[3;1H\r\n\r\n\r\n\x1b[r' +
+      Array.from({ length: 44 }, (_, i) => '\x1b[' + (i + 1) + ';1H' + 'A'.repeat(110)).join('')
+    for (const split of [0, 3, 12, 19, modes.length]) {
+      const terminal = new Terminal({ cols: 120, rows: 45 })
+      try {
+        const tail = modes.slice(split) + paint
+        const prefix = advanceCodexModes('', modes.slice(0, split))
+        terminal.write(codexReplayPrefix(prefix, tail) + tail)
+        terminal.resize(120, 54)
+        terminal.resize(120, 45)
+        jest.runAllTimers()
+        expect(terminal.buffer.active.baseY).toBe(0)
+        for (const [cols, rows] of [[68, 45], [68, 28]]) {
+          terminal.resize(cols, rows)
+          expect(terminal.buffer.active.type).toBe('alternate')
+          expect(terminal.modes.mouseTrackingMode).toBe('any')
+          expect(terminal.buffer.active.baseY).toBe(0)
+        }
+      } finally {
+        terminal.dispose()
+      }
     }
   } finally {
     jest.useRealTimers()
