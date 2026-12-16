@@ -414,7 +414,8 @@ export class TaskNameAutocomplete {
 
   private positionSuggestions = () => {
     const list = this.suggestionsElement;
-    if (!list) return;
+    const lastRow = list?.lastElementChild;
+    if (!list || !lastRow) return;
 
     const rect = this.inputElement.getBoundingClientRect();
     const viewport = this.win.visualViewport;
@@ -426,7 +427,7 @@ export class TaskNameAutocomplete {
     const above = aboveEnd - top;
 
     list.style.width = `${rect.width}px`;
-    const rowHeight = list.lastElementChild!.getBoundingClientRect().height;
+    const rowHeight = lastRow.getBoundingClientRect().height;
     const borders = list.offsetHeight - list.clientHeight;
     const placeAbove = below < rowHeight + borders && above > below;
     const available = Math.max(0, placeAbove ? above : below);
