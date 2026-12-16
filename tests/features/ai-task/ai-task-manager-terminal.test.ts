@@ -1840,6 +1840,82 @@ describe('Codex full-screen replay', () => {
     }
   })
 
+  describe('Codex delayed past the resize deadline', () => {
+    const cursor = '\x1b[?2026h\x1b[25;8H\x1b[?25h\x1b[?2026l'
+    const repaint = '\x1b[?2026h\x1b[1;1H\x1b[J\x1b[27;1H\x1b[?2026l'
+    const title = '\x1b]0;⠇ Generating\x07'
+    const partial = modes + 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT)
+
+    beforeEach(() => { jest.useFakeTimers() })
+    afterEach(() => { jest.useRealTimers() })
+
+    test.each([1750, 5000])('retries after a %i ms pause, ignoring title updates and waiting for paint', async ms => {
+      const { run, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      for (let elapsed = 0; elapsed < ms; elapsed += 250) {
+        jest.advanceTimersByTime(250)
+        run.emitData(title)
+      }
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+      run.emitData(cursor.slice(0, -1))
+      expect(run.resize).toHaveBeenCalledTimes(2)
+      run.emitData(cursor.slice(-1))
+      run.emitData(cursor)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27]])
+      run.emitData(repaint)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+      close()
+      expect(run.resize).toHaveBeenCalledTimes(4)
+    })
+
+    test.each(['silent', 'unrecognized'])('bounds the retry even if the CLI is %s', async kind => {
+      const { run, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      jest.advanceTimersByTime(1000)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+      const other = '\x1b[?2026h\x1b[2J\x1b[Hheading\x1b[?2026l'
+      run.emitData(kind === 'silent' ? cursor : other)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 27)
+      for (let n = 0; n < 10; n++) {
+        if (kind === 'unrecognized') run.emitData(other)
+        jest.advanceTimersByTime(100)
+      }
+      run.emitData(cursor)
+      close()
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27], [120, 28]])
+    })
+
+    test.each(['close', 'quit', 'resize'])('cancels a pending retry on %s', async action => {
+      const { run, reopen, manager, id } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      jest.advanceTimersByTime(5000)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+      if (action === 'close') close()
+      if (action === 'quit') run.emitData('\x1b[?1049l')
+      if (action === 'resize') manager.resizeTerminal(id, 68, 45)
+      run.emitData(cursor)
+      close()
+      expect(run.resize.mock.calls).toEqual(action === 'resize'
+        ? [[120, 27], [120, 28], [68, 45]]
+        : [[120, 27], [120, 28]])
+    })
+
+    test('closing a silent retry restores the latest grid immediately', async () => {
+      const { run, manager, id, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      jest.advanceTimersByTime(5000)
+      run.emitData(cursor)
+      manager.resizeTerminal(id, 68, 45)
+      close()
+      jest.advanceTimersByTime(2000)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27], [68, 45]])
+    })
+  })
+
   test('renderer teardown restores the PTY before the broker detaches', async () => {
     const { run, manager, reopen } = await open()
     run.emitData(modes + 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT))

@@ -2289,6 +2289,7 @@ export class AiTaskManager {
     // just before the dispatcher returns a terminal handle. Preserve that
     // exact first fit on the record so startPreparedRunCore spawns the PTY
     // with it; once a handle exists, resize the live PTY as usual.
+    if (internal.redraw?.waitingForFrame) internal.redraw.finish()
     if (!internal.redraw) internal.terminalHandle?.resize?.(cols, rows)
     this.scheduleSessionStatePersist()
   }
@@ -2893,9 +2894,10 @@ export class AiTaskManager {
       cols,
       rows,
       (width, height) => terminalHandle.resize?.(width, height),
-      () => {
+      () => (record.cols ?? cols) === cols && (record.rows ?? rows) === rows,
+      (restore) => {
         internal.redraw = undefined
-        terminalHandle.resize?.(record.cols ?? cols, record.rows ?? rows)
+        if (restore) terminalHandle.resize?.(record.cols ?? cols, record.rows ?? rows)
       },
     )
   }

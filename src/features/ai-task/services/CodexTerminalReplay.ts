@@ -45,28 +45,36 @@ export function requestCodexRedraw(
   cols: number,
   rows: number,
   resize: (cols: number, rows: number) => void,
-  restore: () => void,
+  sameGrid: () => boolean,
+  complete: (restore: boolean) => void,
 ) {
   const temporary = rows > 1 ? rows - 1 : rows + 1
-  // A stalled or older CLI must not strand the PTY at the temporary height.
-  // Allow a second for a busy local process, never use this as the frame clock.
-  const timer = clock.setTimeout(finish, 1000)
-  let pending = true
+  const deadlineMs = 1000
+  let phase: 'first' | 'waiting' | 'retry' | 'done' = 'first'
   let frame = ''
+  let timer = clock.setTimeout(() => {
+    // While suspended, Codex can miss both size changes and see its old
+    // grid on resume. A genuinely different final size already forces paint.
+    if (!sameGrid()) return finish()
+    phase = 'waiting'
+    frame = ''
+    resize(cols, rows)
+  }, deadlineMs)
+
   function finish(): void {
-    if (!pending) return
-    pending = false
+    if (phase === 'done') return
+    const restore = phase !== 'waiting'
+    phase = 'done'
     clock.clearTimeout(timer)
-    restore()
+    complete(restore)
   }
   resize(cols, temporary)
   return {
     finish,
+    get waitingForFrame() { return phase === 'waiting' },
     observe(chunk: string) {
       frame = (frame + chunk).slice(-256 * 1024)
       if (frame.includes('\x1b[?1049l')) return finish()
-      // A synchronized cursor update alone is not a full repaint. Require
-      // clear-from-home, the temporary last row and the end of that frame.
       const start = '\x1b[?2026h'
       const end = '\x1b[?2026l'
       let index: number
@@ -75,6 +83,16 @@ export function requestCodexRedraw(
         frame = frame.slice(index + end.length)
         const begin = paint.lastIndexOf(start)
         if (begin < 0) continue
+        if (phase === 'waiting') {
+          // A complete synchronized update (even cursor-only) shows the UI
+          // loop is running again. Title updates do not. Discard old frames
+          // so only a subsequent repaint can acknowledge this single retry.
+          phase = 'retry'
+          frame = ''
+          timer = clock.setTimeout(finish, deadlineMs)
+          resize(cols, temporary)
+          return
+        }
         // Shrinking while scrolled back can clear from row 4, scroll a
         // region, then draw from row 1. Require both clear and top-row data.
         const body = paint.slice(begin)

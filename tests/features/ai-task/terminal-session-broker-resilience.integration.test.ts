@@ -2241,8 +2241,14 @@ describePosix('TerminalSessionBroker resilience', () => {
       },
       onUnavailable: () => replayed.reject(new Error('Broker session was lost')),
     }
-    secondClient.attach(sessionId, secondCallbacks)
-    await withTimeout(replayed.promise)
+    try {
+      secondClient.attach(sessionId, secondCallbacks)
+      await withTimeout(replayed.promise)
+      secondClient.write(sessionId, 'exit\n')
+      await withTimeout(exited.promise)
+    } finally {
+      await secondClient.shutdown()
+    }
 
     expect(modes).toBe(codexReplay ? '\x1b[?1049h\x1b[?1003h' : undefined)
     expect(replay).toContain('TAIL-MARKER')
@@ -2250,10 +2256,6 @@ describePosix('TerminalSessionBroker resilience', () => {
     expect(replay).toContain('\u0001')
     expect(replay).not.toContain('HEAD-MARKER')
     expect(JSON.stringify(replay).length).toBeLessThanOrEqual(700 * 1024)
-
-    secondClient.write(sessionId, 'exit\n')
-    await withTimeout(exited.promise)
-    await secondClient.shutdown()
   })
 
   // The stderr cap itself is covered by
