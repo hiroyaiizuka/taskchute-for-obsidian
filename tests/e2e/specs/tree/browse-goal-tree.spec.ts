@@ -559,7 +559,10 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor", "scr
     const { page, vaultDir } = obsidian
     const log = testInfo.outputPath("starts.jsonl")
     const fake = (name: string) => writeNodeCli(testInfo.outputPath("bin"), name, [
-      `require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify([${JSON.stringify(name)}, ...process.argv.slice(2)]) + "\\n")`,
+      // Opening the picker runs `agy models` to list the models; that starts no AI.
+      `const call = JSON.stringify([${JSON.stringify(name)}, ...process.argv.slice(2)])`,
+      `if (call === '["agy","models"]') process.exit()`,
+      `require("node:fs").appendFileSync(${JSON.stringify(log)}, call + "\\n")`,
       "setInterval(() => {}, 1000)",
     ].join("\n"))
     await enableAiTasks(page, fake("claude"))
@@ -627,6 +630,8 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor", "scr
     expect(fs.existsSync(log)).toBe(false)
     await panel.locator('[data-ai-start="antigravity"]').click()
     await expect.poll(() => fs.existsSync(log), { timeout: 20000 }).toBe(true)
+    // Only waiting can show that no second start follows the first one.
+    await page.waitForTimeout(3_000)
     const lines = fs.readFileSync(log, "utf8").trim().split("\n")
     expect(lines).toHaveLength(1)
     const argv = JSON.parse(lines[0]) as string[]
