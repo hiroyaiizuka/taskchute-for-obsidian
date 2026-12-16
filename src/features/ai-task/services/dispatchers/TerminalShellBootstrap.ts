@@ -80,8 +80,10 @@ export const POSIX_TERMINAL_BOOTSTRAP = [
   '  [ -n "$_taskchute_stty" ] && stty "$_taskchute_stty" 2>/dev/null',
   `  printf '${TERMINAL_RESET.replace('\x18', '\\030').replaceAll('\x1b', '\\033')}'`,
   // Its screen went away with the reset, so say it when a signal (128 + 1..64)
-  // ended the CLI. Not for a closed terminal (129) or Ctrl+C (130).
-  '  if [ "$_taskchute_status" -gt 130 ] && [ "$_taskchute_status" -le 192 ]; then',
+  // ended the CLI. Not for a closed terminal (129), Ctrl+C (130), or a CLI that
+  // Ctrl+Z only suspended: 145-150 are the job control signals on macOS and Linux.
+  '  if [ "$_taskchute_status" -gt 130 ] && [ "$_taskchute_status" -le 192 ] &&',
+  '    { [ "$_taskchute_status" -lt 145 ] || [ "$_taskchute_status" -gt 150 ]; }; then',
   '    printf "TaskChute AI CLI ended unexpectedly (exit code %s)\\n" "$_taskchute_status" >&2',
   '  fi',
   'fi',

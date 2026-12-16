@@ -24,7 +24,8 @@ const CLI = String.raw`
 const how = process.argv[2]
 const on = '\x1b[?2004h\x1b[?1004h\x1b[?25l\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[1;1H\x1b[J'
 const off = '\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1049l\x1b[?2004l\x1b[?1004l\x1b[?25h'
-process.stdin.setRawMode(true)
+// Cooked for Ctrl+Z, so that the terminal itself turns the key into the signal.
+process.stdin.setRawMode(how !== 'Ctrl+Z')
 process.stdin.once('data', () => {
   if (how === 'clean' || how === 'clean, then 3') {
     process.stdin.setRawMode(false)
@@ -78,7 +79,7 @@ describePty('the shell after an AI CLI', () => {
     try {
       await until(() => output.includes('CONVERSATION'))
       if (resizeTo) await until(() => gateway.resizePty(transcriptPath, ...resizeTo))
-      child.stdin.write('x')
+      child.stdin.write(ending === 'Ctrl+Z' ? '\x1a' : 'x')
       await until(() => output.lastIndexOf('PROMPT> ') > output.indexOf('CONVERSATION'))
       // The marker is split so that only its output matches, never the typed text.
       child.stdin.write('stty -a; echo DO""NE\r')
@@ -101,8 +102,8 @@ describePty('the shell after an AI CLI', () => {
   }
 
   // 134 is SIGABRT, as a status: the real one leaves a crash report on macOS.
-  const KILLED = ['SIGKILL', 'SIGTERM', '134']
-  const QUIET = ['SIGHUP', 'SIGINT', '1', '126', '127', '255']
+  const KILLED = ['SIGKILL', 'SIGTERM', '134', '144', '151', '192']
+  const QUIET = ['SIGHUP', 'SIGINT', '1', '126', '127', '145', '150', '193', '255']
 
   test.each([...SHELLS, 'fish'].flatMap((shell) => [...KILLED, ...QUIET].map((ending) => [shell, ending] as const)))(
     '%s is usable after the CLI ended with %s',
@@ -119,13 +120,27 @@ describePty('the shell after an AI CLI', () => {
       const { _core: core } = terminal as unknown as { _core: { coreService: { decPrivateModes: { cursorStyle: string } } } }
       expect(core.coreService.decPrivateModes.cursorStyle).toBe('bar')
 
-      const said = { SIGKILL: 137, SIGTERM: 143, '134': 134 }[ending]
+      const said = KILLED.includes(ending) && ({ SIGKILL: 137, SIGTERM: 143 }[ending] ?? ending)
       expect(screen.filter((row) => row.includes('ended unexpectedly'))).toEqual(
         said ? [`TaskChute AI CLI ended unexpectedly (exit code ${said})`] : [],
       )
     },
     60_000,
   )
+
+  // zsh is left out: it ends the whole terminal on Ctrl+Z, as it did before.
+  test.each(SHELLS.filter((shell) => shell !== '/bin/zsh'))('%s does not call a CLI suspended with Ctrl+Z ended', async (shell) => {
+    const { screen } = await run(shell, 'Ctrl+Z')
+
+    expect(screen.filter((row) => row.includes('ended unexpectedly'))).toEqual([])
+  }, 60_000)
+
+  test('the exit codes without the line are the job control signals on this system', () => {
+    const { SIGSTOP, SIGTSTP, SIGCONT, SIGCHLD, SIGTTIN, SIGTTOU } = os.constants.signals
+    const codes = [SIGSTOP, SIGTSTP, SIGCONT, SIGCHLD, SIGTTIN, SIGTTOU].map((signal) => 128 + signal)
+
+    expect(codes.sort((a, b) => a - b)).toEqual([145, 146, 147, 148, 149, 150])
+  })
 
   test.each([...SHELLS, 'fish'])('%s gets exactly the bytes it got before when the CLI exits cleanly', async (shell) => {
     const { output, screen } = await run(shell, 'clean')
