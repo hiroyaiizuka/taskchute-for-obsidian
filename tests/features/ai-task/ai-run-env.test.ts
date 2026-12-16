@@ -30,6 +30,7 @@ const STALE = {
   win32: { tco_task_id: 'stale-task', Tco_Run_Id: 'stale-run' },
 }
 const LOGS = 'TaskChute/AI/Logs'
+const RUN_ID = /^ai-run-\d+-\d+-[0-9a-f]{8}$/
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 /**
@@ -125,7 +126,7 @@ function createHarness(
   return { manager: new AiTaskManager(deps), children, logs: () => [...notes.values()].map(readLog) }
 }
 
-/** The run id and the result a log note says it is about, plus its body. */
+/** The ids and the result a log note says it is about, plus its body. */
 function readLog(note: string) {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/.exec(note)
   if (!match) throw new Error(`No frontmatter in the log note:\n${note}`)
@@ -143,6 +144,7 @@ function readLog(note: string) {
         return `unparsed: ${value}`
       }
     }),
+    taskIds: valuesOf('task_id'),
     status: valuesOf('status'),
     body,
   }
@@ -171,6 +173,16 @@ describe('task and run identity in the environment of an AI process', () => {
     process.env = savedEnv
   })
 
+  test('the random part of a run id has eight digits however small the number', async () => {
+    const random = jest.spyOn(crypto, 'getRandomValues').mockImplementation((array) => array)
+    const { manager } = createHarness(WITH_ID)
+
+    const record = await manager.startRun(makeTaskFile(), { mode: 'headless' })
+    random.mockRestore()
+
+    expect(record.id).toMatch(/-1-00000000$/)
+  })
+
   describe.each<AiRunMode>(['terminal', 'headless'])('%s mode', (mode) => {
     test('a task run gets its own ids in place of inherited ones', async () => {
       const { manager, children } = createHarness(WITH_ID)
@@ -178,7 +190,7 @@ describe('task and run identity in the environment of an AI process', () => {
       const record = await manager.startRun(makeTaskFile(), { mode })
 
       expect(record.mode).toBe(mode)
-      expect(record.id).toMatch(/^ai-run-\d+-1$/)
+      expect(record.id).toMatch(RUN_ID)
       expect(children.map((child) => child.identity)).toEqual([
         { TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: record.id },
       ])
@@ -215,17 +227,31 @@ describe('task and run identity in the environment of an AI process', () => {
       const [first, second] = children.map((child) => child.identity.TCO_RUN_ID)
       expect(second).not.toBe(first)
       expect(logs()).toMatchObject([
-        { runIds: [first], status: ['succeeded'] },
-        { runIds: [second], status: ['failed'] },
+        { runIds: [first], taskIds: ['"tc-task-1"'], status: ['succeeded'] },
+        { runIds: [second], taskIds: ['"tc-task-1"'], status: ['failed'] },
       ])
     })
 
     test('a note without a taskId gives the run id alone, never the inherited task id', async () => {
-      const { manager, children } = createHarness(WITHOUT_ID)
+      const { manager, children, logs } = createHarness(WITHOUT_ID)
 
       const record = await manager.startRun(makeTaskFile(), { mode })
+      children[0].exit(0)
+      await flush()
 
       expect(children.map((child) => child.identity)).toEqual([{ TCO_RUN_ID: record.id }])
+      expect(logs()).toMatchObject([{ runIds: [record.id], taskIds: [] }])
+    })
+
+    test('two windows that start a run at the same moment give it different ids', async () => {
+      const now = jest.spyOn(Date, 'now').mockReturnValue(1_797_379_200_000)
+      const start = async () =>
+        (await createHarness(WITH_ID).manager.startRun(makeTaskFile(), { mode })).id
+      const ids = [await start(), await start()]
+      now.mockRestore()
+
+      for (const id of ids) expect(id).toMatch(/^ai-run-1797379200000-1-[0-9a-f]{8}$/)
+      expect(ids[1]).not.toBe(ids[0])
     })
   })
 
@@ -260,7 +286,7 @@ describe('task and run identity in the environment of an AI process', () => {
 
     expect(children[1].identity.TCO_RUN_ID).toBe(record.id)
     expect(logs()).toEqual([
-      { runIds: [record.id], status: ['failed'], body: expect.stringContaining('> user: continue') },
+      { runIds: [record.id], taskIds: ['"tc-task-1"'], status: ['failed'], body: expect.stringContaining('> user: continue') },
     ])
   })
 
@@ -339,6 +365,7 @@ describe('task and run identity in the environment of an AI process', () => {
 
     await open(manager, task.id)
 
+    for (const run of manager.getRuns()) expect(run.id).toMatch(RUN_ID)
     expect(children.map((child) => child.identity)).toEqual([
       { TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: task.id },
       {},

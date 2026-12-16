@@ -1136,6 +1136,16 @@ export class AiTaskManager {
     })
   }
 
+  /**
+   * The time and the count repeat across windows and devices that write to one
+   * vault; the random part keeps the ids, and the logs found by them, apart.
+   */
+  private createRunId(): string {
+    this.runSequence += 1
+    const [random] = crypto.getRandomValues(new Uint32Array(1))
+    return `ai-run-${Date.now()}-${this.runSequence}-${random.toString(16).padStart(8, '0')}`
+  }
+
   private startPreparedRunCore(
     prepared: PreparedAiRun,
     options?: AiPreparedRunStartOptions,
@@ -1159,9 +1169,8 @@ export class AiTaskManager {
 
     const picked = pickedLaunches.get(prepared)
     picked?.check()
-    this.runSequence += 1
     const record: AiRunRecord = {
-      id: `ai-run-${Date.now()}-${this.runSequence}`,
+      id: this.createRunId(),
       taskPath,
       taskId: prepared.taskId,
       taskName,
@@ -1503,9 +1512,8 @@ export class AiTaskManager {
     const shellPath = terminal.getShellPath()
     const name = options.name?.trim()
 
-    this.runSequence += 1
     const record: AiRunRecord = {
-      id: `ai-run-${Date.now()}-${this.runSequence}`,
+      id: this.createRunId(),
       taskPath: '',
       taskName: name !== undefined && name.length > 0 ? name : DEFAULT_SHELL_SESSION_NAME,
       cwd: options.cwd ?? this.getVaultBasePath(),
@@ -1689,9 +1697,8 @@ export class AiTaskManager {
         : undefined
 
     if (current && !current()) throw new AiPickCancelledError()
-    this.runSequence += 1
     const record: AiRunRecord = {
-      id: `ai-run-${Date.now()}-${this.runSequence}`,
+      id: this.createRunId(),
       taskPath: '',
       taskName: options.name,
       cwd: options.cwd,
