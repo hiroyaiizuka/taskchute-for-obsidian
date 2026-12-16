@@ -147,7 +147,7 @@ describe('two notes with the same taskId (LEV-562)', () => {
       const record = await start(ORIGINAL)
       rename()
 
-      expect(window.manager.requestStopForTask(RENAMED)).toBe(true)
+      expect(window.manager.requestStopForTask(RENAMED, { evenIfRenamed: true })).toBe(true)
       expect(record.status).toBe('stopping')
     })
 
@@ -155,7 +155,7 @@ describe('two notes with the same taskId (LEV-562)', () => {
       const starting = start(ORIGINAL)
       rename()
 
-      expect(window.manager.requestStopForTask(RENAMED)).toBe(true)
+      expect(window.manager.requestStopForTask(RENAMED, { evenIfRenamed: true })).toBe(true)
       expect((await starting).status).toBe('stopping')
     })
 
@@ -164,7 +164,7 @@ describe('two notes with the same taskId (LEV-562)', () => {
       const reservation = reserve(prepared)
       rename()
 
-      expect(window.manager.requestStopForTask(RENAMED)).toBe(true)
+      expect(window.manager.requestStopForTask(RENAMED, { evenIfRenamed: true })).toBe(true)
       const record = await window.manager.startPreparedRun(prepared, {}, reservation)
       expect(record.status).toBe('stopping')
     })
@@ -174,8 +174,43 @@ describe('two notes with the same taskId (LEV-562)', () => {
       const following = window.manager.followUp(record.id, 'go on')
       rename()
 
-      expect(window.manager.requestStopForTask(RENAMED)).toBe(true)
+      expect(window.manager.requestStopForTask(RENAMED, { evenIfRenamed: true })).toBe(true)
       await following
+      expect(record.status).toBe('stopping')
+    })
+
+    test('a stop that does not ask for the renamed note leaves its AI alone', async () => {
+      const record = await start(ORIGINAL)
+      rename()
+
+      expect(window.manager.requestStopForTask(RENAMED)).toBe(false)
+      expect(record.status).toBe('running')
+    })
+
+    test('a stop that does not ask for the renamed note leaves its start on its way alone', async () => {
+      const starting = start(ORIGINAL)
+      rename()
+
+      expect(window.manager.requestStopForTask(RENAMED)).toBe(false)
+      expect((await starting).status).toBe('running')
+    })
+
+    test('a stop of the copy leaves the AI alone until the renamed note is read', async () => {
+      device.frontmatter.set(OTHER, { ai_task: true, taskId: TASK_ID })
+      const record = await start(ORIGINAL)
+      rename()
+      device.frontmatter.set(RENAMED, null)
+
+      expect(window.manager.requestStopForTask(OTHER, { evenIfRenamed: true })).toBe(false)
+      expect(record.status).toBe('running')
+    })
+
+    test('a note without a taskId does not stand in the way of the renamed one', async () => {
+      const record = await start(ORIGINAL)
+      rename()
+      device.frontmatter.set(OTHER, { ai_task: true })
+
+      expect(window.manager.requestStopForTask(RENAMED, { evenIfRenamed: true })).toBe(true)
       expect(record.status).toBe('stopping')
     })
 
@@ -184,8 +219,8 @@ describe('two notes with the same taskId (LEV-562)', () => {
       rename()
       device.frontmatter.set(OTHER, { ai_task: true, taskId: TASK_ID })
 
-      expect(window.manager.requestStopForTask(RENAMED)).toBe(false)
-      expect(window.manager.requestStopForTask(OTHER)).toBe(false)
+      expect(window.manager.requestStopForTask(RENAMED, { evenIfRenamed: true })).toBe(false)
+      expect(window.manager.requestStopForTask(OTHER, { evenIfRenamed: true })).toBe(false)
       expect(record.status).toBe('running')
     })
 
@@ -194,7 +229,7 @@ describe('two notes with the same taskId (LEV-562)', () => {
       rename()
       device.frontmatter.set(OTHER, { ai_task: true, taskId: 'tc-task-2' })
 
-      expect(window.manager.requestStopForTask(OTHER)).toBe(false)
+      expect(window.manager.requestStopForTask(OTHER, { evenIfRenamed: true })).toBe(false)
       expect(record.status).toBe('running')
     })
   })
@@ -202,7 +237,7 @@ describe('two notes with the same taskId (LEV-562)', () => {
   test('a stop of the copy leaves the AI of the original alone', async () => {
     const record = await start(ORIGINAL)
 
-    expect(window.manager.requestStopForTask(OTHER)).toBe(false)
+    expect(window.manager.requestStopForTask(OTHER, { evenIfRenamed: true })).toBe(false)
     expect(record.status).toBe('running')
   })
 
@@ -210,7 +245,7 @@ describe('two notes with the same taskId (LEV-562)', () => {
     const record = await start(ORIGINAL)
     device.frontmatter.set(ORIGINAL, { ai_task: true })
 
-    expect(window.manager.requestStopForTask(OTHER)).toBe(false)
+    expect(window.manager.requestStopForTask(OTHER, { evenIfRenamed: true })).toBe(false)
     expect(record.status).toBe('running')
   })
 

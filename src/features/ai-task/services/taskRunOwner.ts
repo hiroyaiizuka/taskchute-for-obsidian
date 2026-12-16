@@ -14,7 +14,8 @@ const ACTIVE_STATUSES: ReadonlySet<AiRunStatus> = new Set(['starting', 'running'
 /**
  * Whether the note at `taskPath` is the one `owner` was made from, renamed
  * since or not. A copy of a note has the same taskId, so the taskId counts
- * only once the old path is empty and no third note has it.
+ * only once the old path is empty and no third note has it. A note Obsidian
+ * has not read yet may be that third note.
  */
 export function isOwnedByTaskNote(
   app: Pick<App, 'vault' | 'metadataCache'>,
@@ -25,10 +26,13 @@ export function isOwnedByTaskNote(
   if (owner.taskPath === taskPath) return true
   const { taskId } = owner
   if (taskId === undefined || app.vault.getAbstractFileByPath(owner.taskPath)) return false
-  const notes = listFilesInFolder(app, taskFolderPath, { markdownOnly: true }).filter(
-    (file) => extractTaskIdFromFrontmatter(app.metadataCache.getFileCache(file)?.frontmatter) === taskId,
-  )
-  return notes.length === 1 && notes[0].path === taskPath
+  const notes = listFilesInFolder(app, taskFolderPath, { markdownOnly: true }).map((file) => ({
+    path: file.path,
+    cache: app.metadataCache.getFileCache(file),
+  }))
+  if (notes.some(({ cache }) => !cache)) return false
+  const owners = notes.filter(({ cache }) => extractTaskIdFromFrontmatter(cache?.frontmatter) === taskId)
+  return owners.length === 1 && owners[0].path === taskPath
 }
 
 /** The AI at work for the task, whichever note with its taskId started it. */

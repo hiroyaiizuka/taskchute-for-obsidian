@@ -48,7 +48,7 @@ describe('a request by taskId', () => {
       reconcileInterruptedRuns: async () => undefined,
       stopTaskTimers: async (taskPath) => {
         timers = []
-        window.manager.requestStopForTask(taskPath)
+        window.manager.requestStopForTask(taskPath, { evenIfRenamed: true })
         return 'done'
       },
       closeRunTabs: (ids) => ids.forEach((id) => window.manager.releaseRun(id)),
@@ -109,9 +109,35 @@ describe('a request by taskId', () => {
     const record = await start()
     rename()
 
+    const stopRun = jest.spyOn(window.manager, 'stopRun')
+
     expect(await ask('ai-status')).toMatchObject({ runs: runIds(record, 'running') })
     expect(await ask('stop-ai')).toMatchObject({ ok: true, runs: runIds(record, 'stopping') })
-    expect(record.status).toBe('stopping')
+    expect(window.last.killed).toEqual(['SIGTERM'])
+    expect(stopRun).toHaveBeenCalledTimes(1)
+  })
+
+  test('stop-ai stops the run of the renamed note also in a manager kept from 3.1.6', async () => {
+    const record = await start()
+    rename()
+    const { manager } = window
+    jest.spyOn(manager, 'requestStopForTask').mockImplementation(((taskPath: string) => {
+      const active = manager.getActiveRunForTask(taskPath)
+      if (active) manager.stopRun(active.id)
+    }) as unknown as typeof manager.requestStopForTask)
+
+    expect(await ask('stop-ai')).toMatchObject({ ok: true, runs: runIds(record, 'stopping') })
+    expect(window.last.killed).toEqual(['SIGTERM'])
+  })
+
+  test('the copy does not answer for the run until the renamed note is read', async () => {
+    const record = await start()
+    rename()
+    device.frontmatter.set(RENAMED, null)
+    device.frontmatter.set(COPY, AI_NOTE)
+
+    expect(await ask('stop-ai')).toMatchObject({ reason: 'not_running', task: { path: COPY }, runs: [] })
+    expect(record.status).toBe('running')
   })
 
   test('stop-ai stops a start still on its way when the note is renamed', async () => {
