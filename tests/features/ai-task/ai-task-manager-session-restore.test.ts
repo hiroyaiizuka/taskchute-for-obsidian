@@ -83,6 +83,24 @@ function makeTaskFile(): TFile {
 }
 
 describe('AiTaskManager persisted session restore', () => {
+  test.each(['codex', 'claude', 'shell'] as const)('restores the real grid before reopening a %s pane only for Codex', host => {
+    const snapshot = restoredSnapshot()
+    snapshot.record = { ...snapshot.record, host, terminalSessionId: 'restored-run', cols: 120, rows: 28 }
+    const deps = createDeps([snapshot])
+    const resize = jest.fn()
+    const attach = jest.fn((sessionId: string) => ({ sessionId, resize, write: jest.fn(), stop: jest.fn() }))
+    deps.terminal = {
+      dispatcher: { isPersistent: true, start: jest.fn(), attach },
+      isSupported: () => true,
+      makeTempFilePath: jest.fn(),
+      readAndDeleteFile: jest.fn(),
+    }
+    const manager = new AiTaskManager(deps)
+    expect(attach).toHaveBeenCalledTimes(1)
+    expect(resize.mock.calls).toEqual(host === 'codex' ? [[120, 28]] : [])
+    manager.prepareForRendererReload()
+  })
+
   test('reattaches a broker session with the same run id and restores input only from broker-confirmed metadata', () => {
     const captured: { callbacks?: TerminalRunCallbacks } = {}
     const write = jest.fn()

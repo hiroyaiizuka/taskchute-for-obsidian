@@ -76,6 +76,7 @@ export class BrokerTerminalDispatcher implements AiTerminalDispatcher {
     })
 
     const spawn = {
+      ...(request.host === 'codex' ? { codexReplay: true } : {}),
       command: ptyCommand.command,
       args: ptyCommand.args,
       cwd: request.cwd,
@@ -229,7 +230,7 @@ function withOnExit(
   onExit: (outcome: AiRunExitOutcome) => void,
 ): TerminalRunCallbacks {
   return {
-    onData: (bytes) => callbacks.onData(bytes),
+    onData: (...args) => callbacks.onData(...args),
     onExit,
     ...(callbacks.onAttached
       ? { onAttached: (pid?: number, transcriptPath?: string) => callbacks.onAttached?.(pid, transcriptPath) }

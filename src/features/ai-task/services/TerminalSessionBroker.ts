@@ -157,7 +157,7 @@ type BrokerClientMessage =
       token: string
       op: 'spawn'
       sessionId: string
-      spawn: SpawnProcessRequest
+      spawn: SpawnProcessRequest & { codexReplay?: boolean }
       transcriptPath: string
       initialInput?: string
     }
@@ -195,6 +195,7 @@ type BrokerServerMessage =
       sessionId: string
       status: 'running' | 'completed'
       replay: string
+      codexModes?: string
       pid?: number
       transcriptPath?: string
       outcome?: AiRunExitOutcome
@@ -216,7 +217,7 @@ type BrokerServerMessage =
   | { type: 'shutdown-ack' }
 
 export interface TerminalBrokerSessionCallbacks {
-  onData(data: string): void
+  onData(data: string, codexModes?: string): void
   onExit(outcome: AiRunExitOutcome): void
   onAttached?(pid?: number, transcriptPath?: string): void
   /**
@@ -935,7 +936,7 @@ export class TerminalSessionBrokerClient {
 
   start(
     sessionId: string,
-    spawn: SpawnProcessRequest,
+    spawn: SpawnProcessRequest & { codexReplay?: boolean },
     transcriptPath: string,
     initialInput: string | undefined,
     callbacks: TerminalBrokerSessionCallbacks,
@@ -1815,7 +1816,10 @@ export class TerminalSessionBrokerClient {
         if (record.inputLost) this.notifyInputDropped(sessionId, callbacks)
         record.inputDropNotified = false
         callbacks.onAttached?.(message.pid, message.transcriptPath)
-        if (message.replay.length > 0) callbacks.onData(message.replay)
+        if (message.replay.length > 0) {
+          if (typeof message.codexModes === 'string') callbacks.onData(message.replay, message.codexModes)
+          else callbacks.onData(message.replay)
+        }
         if (message.status === 'completed') {
           this.callbacks.delete(sessionId)
           this.forgetSession(sessionId)
