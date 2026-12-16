@@ -45,20 +45,17 @@ export function requestCodexRedraw(
   cols: number,
   rows: number,
   resize: (cols: number, rows: number) => void,
-  sameGrid: () => boolean,
-  complete: (restore: boolean) => void,
+  currentGrid: () => [number, number],
+  complete: () => void,
 ) {
   const temporary = rows > 1 ? rows - 1 : rows + 1
   const deadlineMs = 1000
   let phase: 'first' | 'waiting' | 'retry' | 'done' = 'first'
   let frame = ''
   let timer = clock.setTimeout(() => {
-    // While suspended, Codex can miss both size changes and see its old
-    // grid on resume. A genuinely different final size already forces paint.
-    if (!sameGrid()) return finish()
     phase = 'waiting'
     frame = ''
-    resize(cols, rows)
+    resize(...currentGrid())
   }, deadlineMs)
 
   function finish(): void {
@@ -66,7 +63,8 @@ export function requestCodexRedraw(
     const restore = phase !== 'waiting'
     phase = 'done'
     clock.clearTimeout(timer)
-    complete(restore)
+    complete()
+    if (restore) resize(...currentGrid())
   }
   resize(cols, temporary)
   return {
@@ -84,6 +82,10 @@ export function requestCodexRedraw(
         const begin = paint.lastIndexOf(start)
         if (begin < 0) continue
         if (phase === 'waiting') {
+          // A paused Codex may miss a resize and its reversal. Only the
+          // grid at resume tells us whether the size still forces a paint.
+          const [width, height] = currentGrid()
+          if (width !== cols || height !== rows) return finish()
           // A complete synchronized update (even cursor-only) shows the UI
           // loop is running again. Title updates do not. Discard old frames
           // so only a subsequent repaint can acknowledge this single retry.
@@ -103,6 +105,7 @@ export function requestCodexRedraw(
         }
         if (lastRow === temporary) return finish()
       }
+      if (!frame.includes(start)) frame = frame.slice(-start.length)
     },
   }
 }

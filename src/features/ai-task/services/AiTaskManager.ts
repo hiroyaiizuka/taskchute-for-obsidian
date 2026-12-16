@@ -2289,8 +2289,9 @@ export class AiTaskManager {
     // just before the dispatcher returns a terminal handle. Preserve that
     // exact first fit on the record so startPreparedRunCore spawns the PTY
     // with it; once a handle exists, resize the live PTY as usual.
-    if (internal.redraw?.waitingForFrame) internal.redraw.finish()
-    if (!internal.redraw) internal.terminalHandle?.resize?.(cols, rows)
+    if (!internal.redraw || internal.redraw.waitingForFrame) {
+      internal.terminalHandle?.resize?.(cols, rows)
+    }
     this.scheduleSessionStatePersist()
   }
 
@@ -2894,11 +2895,8 @@ export class AiTaskManager {
       cols,
       rows,
       (width, height) => terminalHandle.resize?.(width, height),
-      () => (record.cols ?? cols) === cols && (record.rows ?? rows) === rows,
-      (restore) => {
-        internal.redraw = undefined
-        if (restore) terminalHandle.resize?.(record.cols ?? cols, record.rows ?? rows)
-      },
+      () => [record.cols ?? cols, record.rows ?? rows],
+      () => { internal.redraw = undefined },
     )
   }
 
@@ -3535,6 +3533,11 @@ export class AiTaskManager {
           if (!internal.exited) {
             internal.terminalHandle = terminalHandle
             internal.handle = terminalHandle
+            // Renderer teardown may disconnect before the broker receives
+            // the final resize that undoes a temporary Codex redraw size.
+            if (record.host === 'codex' && record.cols && record.rows) {
+              terminalHandle.resize?.(record.cols, record.rows)
+            }
           }
         } catch (error) {
           this.deps.log?.(
