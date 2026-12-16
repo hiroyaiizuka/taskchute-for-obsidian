@@ -4,6 +4,7 @@ import {
   AiRunSessionStateStore,
   type AiRunSessionStorageBridge,
 } from '@/features/ai-task/services/AiRunSessionStateStore'
+import { AiTaskLogWriter } from '@/features/ai-task/services/AiTaskLogWriter'
 import { AiTaskManager, type AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
 import { TerminalDispatcher } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import {
@@ -28,11 +29,13 @@ const STALE = {
   darwin: { TCO_TASK_ID: 'stale-task', TCO_RUN_ID: 'stale-run' },
   win32: { tco_task_id: 'stale-task', Tco_Run_Id: 'stale-run' },
 }
+const LOGS = 'TaskChute/AI/Logs'
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 /**
- * The manager, the dispatchers and the gateway's environment are the real
- * ones; only the spawn itself is recorded instead of made.
+ * The manager, the dispatchers, the gateway's environment and the log writer
+ * are the real ones; only the spawn itself is recorded instead of made, and
+ * the vault is a map of the log notes written.
  */
 function createHarness(
   frontmatter: Record<string, unknown>,
@@ -78,6 +81,27 @@ function createHarness(
     }
   })
 
+  const notes = new Map<string, string>()
+  const write = async (path: string, content: string) => notes.set(path, content)
+  const logWriter = new AiTaskLogWriter({
+    app: {
+      vault: {
+        create: write,
+        modify: (file, content) => write(file.path, content),
+        read: async (file) => notes.get(file.path) ?? '',
+        getAbstractFileByPath: (path) =>
+          notes.has(path) ? Object.assign(new TFile(), { path }) : null,
+      },
+      fileManager: { trashFile: async () => undefined },
+    },
+    pathManager: {
+      getAiLogsPath: () => LOGS,
+      getAiLogsMonthPath: (month) => `${LOGS}/${month}`,
+      ensureFolderExists: async () => undefined,
+    },
+    getRetentionDays: () => 30,
+  })
+
   const deps: AiTaskManagerDeps = {
     app: {
       vault: {
@@ -88,10 +112,7 @@ function createHarness(
     },
     dispatchers: mapAiAgents((agent) => agent.createDispatcher(gateway)),
     binaryLocator: { resolve: async (host) => `/bin/${host}` },
-    logWriter: {
-      writeRunLog: async () => undefined,
-      pruneOldLogs: async () => undefined,
-    },
+    logWriter,
     terminal: {
       dispatcher: new TerminalDispatcher(gateway),
       isSupported: () => true,
@@ -101,7 +122,22 @@ function createHarness(
     },
     ...(storage ? { sessionState: new AiRunSessionStateStore(storage) } : {}),
   }
-  return { manager: new AiTaskManager(deps), children }
+  return { manager: new AiTaskManager(deps), children, logs: () => [...notes.values()].map(readLog) }
+}
+
+/** The run id and the result a log note says it is about, plus its body. */
+function readLog(note: string) {
+  const [, frontmatter = '', body = ''] = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(note) ?? []
+  const valuesOf = (key: string) =>
+    frontmatter
+      .split('\n')
+      .filter((line) => line.startsWith(`${key}: `))
+      .map((line) => line.slice(key.length + 2))
+  return {
+    runIds: valuesOf('run_id').map((value) => JSON.parse(value) as unknown),
+    status: valuesOf('status'),
+    body,
+  }
 }
 
 function makeTaskFile(): TFile {
@@ -155,6 +191,27 @@ describe('task and run identity in the environment of an AI process', () => {
       ])
     })
 
+    test('the log note of each run names the run id its AI was given', async () => {
+      const { manager, children, logs } = createHarness(WITH_ID)
+
+      await manager.startRun(makeTaskFile(), { mode })
+      await flush()
+      // No note while the AI is at work.
+      expect(logs()).toEqual([])
+      children[0].exit(0)
+      await flush()
+      await manager.startRun(makeTaskFile(), { mode })
+      children[1].exit(1)
+      await flush()
+
+      const [first, second] = children.map((child) => child.identity.TCO_RUN_ID)
+      expect(second).not.toBe(first)
+      expect(logs()).toMatchObject([
+        { runIds: [first], status: ['succeeded'] },
+        { runIds: [second], status: ['failed'] },
+      ])
+    })
+
     test('a note without a taskId gives the run id alone, never the inherited task id', async () => {
       const { manager, children } = createHarness(WITHOUT_ID)
 
@@ -175,6 +232,28 @@ describe('task and run identity in the environment of an AI process', () => {
 
     expect(children).toHaveLength(2)
     expect(children[1].identity).toEqual({ TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: record.id })
+  })
+
+  // Known limit: run_id alone does not tell the follow-up from the first answer.
+  test('a follow-up keeps the run id in the log note while its result replaces the first one', async () => {
+    const { manager, children, logs } = createHarness(WITH_ID)
+    const record = await manager.startRun(makeTaskFile(), { mode: 'headless' })
+    children[0].stdout(INIT_LINE)
+    children[0].exit(0)
+    await flush()
+    expect(logs()).toMatchObject([{ runIds: [record.id], status: ['succeeded'] }])
+
+    await manager.followUp(record.id, 'continue')
+    await flush()
+    // Unchanged until the follow-up ends.
+    expect(logs()).toMatchObject([{ runIds: [record.id], status: ['succeeded'] }])
+    children[1].exit(1)
+    await flush()
+
+    expect(children[1].identity.TCO_RUN_ID).toBe(record.id)
+    expect(logs()).toEqual([
+      { runIds: [record.id], status: ['failed'], body: expect.stringContaining('> user: continue') },
+    ])
   })
 
   test('a follow-up after a reload still has the ids of its run', async () => {
@@ -246,8 +325,8 @@ describe('task and run identity in the environment of an AI process', () => {
       (manager) =>
         manager.startPickedAgentSession({ ...session, prompt: 'Hi', current: () => true }),
     ],
-  ])('%s opened beside a task run has neither, inherited or not', async (_name, open) => {
-    const { manager, children } = createHarness(WITH_ID)
+  ])('%s opened beside a task run has neither, inherited or not, and leaves no log', async (_name, open) => {
+    const { manager, children, logs } = createHarness(WITH_ID)
     const task = await manager.startRun(makeTaskFile(), { mode: 'terminal' })
 
     await open(manager, task.id)
@@ -256,5 +335,8 @@ describe('task and run identity in the environment of an AI process', () => {
       { TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: task.id },
       {},
     ])
+    children[1].exit(0)
+    await flush()
+    expect(logs()).toEqual([])
   })
 })
