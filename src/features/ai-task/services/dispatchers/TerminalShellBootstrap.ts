@@ -12,11 +12,13 @@ export const TERMINAL_ARGV_BOOTSTRAP_ARG_ZERO = 'taskchute-ai'
  *   normal screen; the full screen has a saved cursor of its own. (Not ESC 7:
  *   the log note would show the 7.)
  * - ?1049l is also what makes a reopened terminal forget Codex's modes
- *   (advanceCodexModes). ?1003l ends every kind of mouse report.
+ *   (advanceCodexModes), and what ends a redraw still waiting for Codex. That
+ *   one looks for this exact command (requestCodexRedraw), so send it alone.
+ * - ?1003l ends every kind of mouse report.
  * - CSI ! p (soft reset) covers the rest without moving the cursor: colours,
  *   hidden cursor, scroll region, paste, focus, synchronized output, keys.
  */
-export const TERMINAL_RESET = '\x18\x1b[s\x1b[?1003;1006;1049l\x1b[!p'
+export const TERMINAL_RESET = '\x18\x1b[s\x1b[?1003;1006l\x1b[?1049l\x1b[!p'
 
 /**
  * Fixed POSIX bootstrap for shell-backed AI terminals.

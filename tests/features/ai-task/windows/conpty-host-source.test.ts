@@ -116,7 +116,7 @@ describe('ConPTY host environment', () => {
       /if \(!GetExitCodeProcess\(console\.Process, out cliExitCode\) \|\| cliExitCode != 0\)\s*\{\s*ResetScreen\(console\);\s*\}\s*try\s*\{\s*if \(console\.Spawn\(thenShell\)\)/,
     )
     expect(source).toContain(
-      String.raw`private const string ScreenReset = "\u0018\u001b[s\u001b[?1003;1006;1049l\u001b[!p";`,
+      String.raw`private const string ScreenReset = "\u0018\u001b[s\u001b[?1003;1006l\u001b[?1049l\u001b[!p";`,
     )
 
     const reset = source.slice(source.indexOf('private static void ResetScreen('), source.indexOf('private static int Probe('))

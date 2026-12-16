@@ -1,5 +1,6 @@
 import { TFile } from 'obsidian'
 import { advanceCodexModes } from '@/features/ai-task/services/CodexTerminalReplay'
+import { TERMINAL_RESET } from '@/features/ai-task/services/dispatchers/TerminalShellBootstrap'
 import {
   AiPromptNotFoundError,
   AiShellUnavailableError,
@@ -1954,6 +1955,37 @@ describe('Codex full-screen replay', () => {
       expect(run.resize.mock.calls).toEqual(action === 'resize'
         ? [[120, 27], [120, 28], [68, 45]]
         : [[120, 27], [120, 28]])
+    })
+
+    // The shell that is left runs other programs. A redraw still waiting for
+    // Codex would take their first frame for Codex and resize them (LEV-566).
+    test.each([
+      ['in the first second', 300, false],
+      ['while the redraw waits for it', 5000, false],
+      ['during the retry', 5000, true],
+    ])('a Codex that dies %s leaves no redraw to the next CLI', async (_label, ms, retrying) => {
+      const { run, manager, id, reopen } = await open()
+      run.emitData(partial)
+      const timers = jest.getTimerCount()
+      const close = reopen()
+      jest.advanceTimersByTime(ms)
+      if (retrying) run.emitData(cursor)
+      manager.resizeTerminal(id, 120, 35)
+      const cut = TERMINAL_RESET.indexOf('1049') + 2
+      run.emitData('\x1b[?2026hhalf a frame' + TERMINAL_RESET.slice(0, cut))
+      run.emitData(TERMINAL_RESET.slice(cut) + 'PROMPT> ')
+      expect(run.resize).toHaveBeenLastCalledWith(120, 35)
+      expect(jest.getTimerCount()).toBe(timers)
+
+      manager.resizeTerminal(id, 120, 28)
+      run.resize.mockClear()
+      for (let n = 0; n < 5; n++) {
+        run.emitData('\x1b[?2026h\x1b[2J\x1b[Hanother CLI\x1b[?2026l')
+        jest.advanceTimersByTime(1000)
+      }
+      expect(run.resize.mock.calls).toEqual([])
+      close()
+      expect(run.resize.mock.calls).toEqual([])
     })
 
     test('an attach replay of old frames does not use up the retry', async () => {
