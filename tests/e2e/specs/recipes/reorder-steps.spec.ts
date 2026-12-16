@@ -56,7 +56,7 @@ test.describe("Reorder the steps of an existing recipe", () => {
         return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
       })
       // The phone modal slides into place. Wait for the row to settle before measuring either end.
-      await elements.nth(from - 1).click({ trial: true })
+      await elements.nth(from - 1).click({ trial: true, scroll: "none" })
       const { x, y } = await center(from)
       const end = await center(to)
       await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] })
