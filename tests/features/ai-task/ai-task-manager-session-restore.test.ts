@@ -184,6 +184,24 @@ describe('AiTaskManager persisted session restore', () => {
     ])
   })
 
+  // Turns are of conversations: each has a run id and a log note of its own.
+  test.each([
+    ['running', 'interrupted'],
+    ['succeeded', 'succeeded'],
+  ] as const)('a terminal saved as %s is restored without turns', (saved, status) => {
+    const { record } = restoredSnapshot()
+    const manager = new AiTaskManager(
+      createDeps([
+        restoredSnapshot({ record: { ...record, status: saved } }),
+        restoredSnapshot({ record: { ...record, id: 'conversation', mode: 'headless', status: saved } }),
+      ]),
+    )
+
+    expect(manager.getRun('restored-run')).toMatchObject({ mode: 'terminal', status })
+    expect(manager.getRun('restored-run')).not.toHaveProperty('turns')
+    expect(manager.getRun('conversation')?.turns?.runId).toBe('conversation')
+  })
+
   test('falls back to interrupted replay when the persisted broker session is missing', () => {
     const captured: { callbacks?: TerminalRunCallbacks } = {}
     const snapshot = restoredSnapshot({

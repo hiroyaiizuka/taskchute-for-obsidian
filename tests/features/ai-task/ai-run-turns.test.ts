@@ -654,6 +654,23 @@ describe('a conversation: one run id and one log note per turn (LEV-562)', () =>
       }
     })
 
+    test('a long follow-up cut off by the update, its start not saved, still goes into the next note', async () => {
+      const record = await window.start()
+      sayLines(window.last, 'one', 100)
+      await window.finish()
+      await window.followUp(record, 'two')
+      sayLines(window.last, 'two', 900)
+      asEarlierRelease(notes()[0].path)
+      expect(storedRun().record.events.map((event) => event.kind)).not.toContain('user-text')
+      const next = device.openWindow()
+      await next.nextTurn(record, 'three', { text: 'answer three' })
+
+      expect(device.notes.countOf('<one 100>')).toEqual([1, 0])
+      for (const text of ['events omitted', '<two 900>', 'answer three']) {
+        expect(device.notes.countOf(text)).toEqual([0, 1])
+      }
+    })
+
     test('one without a note goes into the next note whole', async () => {
       const record = await window.start()
       device.notes.failNext()
@@ -686,6 +703,18 @@ describe('a conversation: one run id and one log note per turn (LEV-562)', () =>
 
     expect(notes()[1].body).toContain(`前の回：[[${nameOf(0)}]]`)
     expect(notes()[2].body).toContain(`Previous run: [[${nameOf(1)}]]`)
+  })
+
+  // `$$`, `$&` and `$'` mean something else to String.replace.
+  describe.each(['en', 'ja'] as const)('the link to the note of a task with a $ in its name (%s)', (language) => {
+    test.each(['A $$ B', 'A $& B', "A $' B", 'Cost $100'])('%s', async (name) => {
+      setObsidianLanguage(language)
+      const record = await window.firstTurn({}, `TaskChute/Task/${name}.md`)
+      await window.nextTurn(record, 'two')
+
+      expect(nameOf(0)).toContain(name.replace(/ /g, '-'))
+      expect(links()).toEqual([null, nameOf(0)])
+    })
   })
 
   describe('the link when the note before is not where it was', () => {
@@ -771,6 +800,15 @@ describe('a conversation: one run id and one log note per turn (LEV-562)', () =>
           { cost: 9.5, version: '2.2.0' },
         ]),
       ).toEqual([7.25, 1.75, 0.5])
+    })
+
+    test('a turn that reports two results has the cost of the later one', async () => {
+      const record = await window.start()
+      window.last.say({ text: 'so far', cost: 6 })
+      await window.finish({ text: 'answer one', cost: 7.25 })
+      await window.nextTurn(record, 'two', { cost: 9 })
+
+      expect(notes().map((note) => note.fields.cost_usd)).toEqual([7.25, 1.75])
     })
 
     test('the parts are not written with the noise of binary fractions', async () => {

@@ -424,7 +424,7 @@ export const en = {
         useAuto: "Run in auto mode this time",
       },
       log: {
-        previousRun: "Previous run: {note}",
+        previousRun: "Previous run: ",
       },
       notices: {
         editFailed: "Could not load or save the AI task settings.",

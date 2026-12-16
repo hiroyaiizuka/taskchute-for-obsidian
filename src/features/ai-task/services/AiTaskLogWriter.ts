@@ -260,9 +260,8 @@ function composeRunLogContent(
     ...(previousNoteName === null
       ? []
       : [
-          t('taskChuteView.aiTask.log.previousRun', 'Previous run: {note}', {
-            note: `[[${previousNoteName}]]`,
-          }),
+          // Joined here, not by `{note}`: a `$` in the name is special to t().
+          `${t('taskChuteView.aiTask.log.previousRun', 'Previous run: ')}[[${previousNoteName}]]`,
           '',
         ]),
     ...composeTranscript(record.events),

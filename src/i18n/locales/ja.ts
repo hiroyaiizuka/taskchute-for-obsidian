@@ -418,7 +418,7 @@ export const ja = {
         useAuto: "今回はオートモードで動かす",
       },
       log: {
-        previousRun: "前の回：{note}",
+        previousRun: "前の回：",
       },
       notices: {
         editFailed: "AIタスクの設定を読み込みまたは保存できませんでした。",
