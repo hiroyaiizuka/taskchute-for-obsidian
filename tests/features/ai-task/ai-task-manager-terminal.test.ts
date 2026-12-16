@@ -248,6 +248,7 @@ describe('AiTaskManager terminal mode routing', () => {
       sessionId: record.id,
       binaryPath: '/bin/claude',
       binaryArgsPrefix: undefined,
+      envPatch: { TCO_RUN_ID: record.id },
       terminalFallbackCommand: 'claude',
       prompt: 'Do the thing',
       cwd: '/vault/base',
