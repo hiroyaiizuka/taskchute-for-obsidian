@@ -3228,7 +3228,7 @@ export class AiTaskManager {
     }
     if (record.turns) {
       const version = record.turns.cli?.version
-      record.turns.cli = reportOfEndedTurn(version, internal.cliResult, record.exitCode)
+      record.turns.cli = reportOfEndedTurn(version, internal.cliResult, record.exitCode, record.status === 'stopped')
     }
     internal.persistQueue = internal.persistQueue
       .then(() => this.persistTurnLog(internal))
