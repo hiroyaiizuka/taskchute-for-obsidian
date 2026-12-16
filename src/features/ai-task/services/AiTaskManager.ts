@@ -1000,7 +1000,7 @@ export class AiTaskManager {
   }
 
   /** Whether the AI of another note with the same taskId is at work or about to be. */
-  private isHeldByAnotherNote(owner: TaskRunOwner): boolean {
+  isHeldByAnotherNote(owner: TaskRunOwner): boolean {
     const taskId = this.ownerTaskId(owner)
     if (taskId === undefined) return false
     const running = [...this.runs.values()]
