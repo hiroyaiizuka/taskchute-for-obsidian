@@ -19,7 +19,7 @@ calculations belong in unit tests.
 | `recipes/` | The recipes screen |
 | `settings/` | The settings tab |
 | `app/` | Things that cross screens: loading the plugin, CSS scope, the ribbon |
-| `real-ai/` | Runs the real Claude Code. Skipped unless `TASKCHUTE_E2E_REAL_CLAUDE=1`; run before a release |
+| `real-ai/` | Runs the real Claude Code. Skipped unless `TASKCHUTE_E2E_REAL_CLAUDE=1`. Every test has an empty home folder, so the CLI does not find your sign-in there |
 | `upgrade/` | Updating the plugin from an older release with terminals running |
 | `docs/` | Screenshots for the documentation. Not a test; skipped unless its env vars are set |
 
