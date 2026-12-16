@@ -190,8 +190,67 @@ describe('one note of a linked pair is renamed while its AI runs (LEV-572)', () 
     })
   })
 
+  const remembered = () => obsidian.manager.getRuns().map((run) => run.linkedInstanceId)
+
+  test.each(['nothing', 'the human task'] as const)(
+    'a second row of the AI is the AI of the pair as well (%s renamed)',
+    async (renamed) => {
+      await begin('human')
+      await renames[renamed]()
+      const second = await obsidian.duplicate(ai)
+      await obsidian.views[0].startInstance(second)
+      await obsidian.views[0].stopInstance(second)
+      await flush()
+
+      expect(states()).toMatchObject({ human: 'done' })
+      expect(remembered()).toEqual([undefined])
+      expect(obsidian.children[0].killed).toEqual(['SIGTERM'])
+    },
+  )
+
+  test('the AI at work is remembered, not an earlier one of the same note', async () => {
+    await begin('human')
+    await obsidian.reset(human)
+    obsidian.children[0].exit(null, 'SIGTERM')
+    await flush()
+    await obsidian.play(human)
+    await renames['the human task']()
+
+    expect(remembered()).toEqual([undefined, expect.stringContaining('Write.md')])
+  })
+
+  test('a human task that is not timed is not remembered', async () => {
+    obsidian = new Obsidian()
+    ai = obsidian.linkedRoutine('Review', 'tc-review', 'Write')
+    await obsidian.openView()
+    await obsidian.play(ai)
+    human = obsidian.humanTask('Write', 'tc-write')
+    await obsidian.views[0].reloadTasksAndRestore()
+    await renames['the human task']()
+
+    expect(states()).toEqual({ human: 'idle', ai: 'running' })
+    expect(remembered()).toEqual([undefined])
+  })
+
   describe('once the pair is over', () => {
-    const remembered = () => obsidian.manager.getRuns().map((run) => run.linkedInstanceId)
+    test('what was left of it does not count for another row of the AI', async () => {
+      await begin('ai')
+      await renames['the human task']()
+      const [run] = obsidian.manager.getRuns()
+      const left = run.linkedInstanceId
+      await aiExits()
+      const second = await obsidian.duplicate(ai)
+      obsidian.manager.linkTimer(run.id, left)
+      const other = obsidian.humanTask('Other', 'tc-other')
+      obsidian.vault.note(other, { ...obsidian.vault.frontmatter(other), title: 'Write' })
+      await obsidian.views[0].reloadTasksAndRestore()
+      const row = obsidian.views[0].taskInstances.find((inst) => inst.instanceId === second.instanceId)
+      if (!row) throw new Error('No second row')
+      await obsidian.views[0].startInstance(row)
+      await flush()
+
+      expect(obsidian.row(other).state).toBe('running')
+    })
 
     test.each(ends.slice(0, 7))('%s: nothing of it is remembered', async (_name, end) => {
       await begin('ai')
@@ -224,8 +283,18 @@ describe('one note of a linked pair is renamed while its AI runs (LEV-572)', () 
     })
   })
 
+  test('the pair is still known when Obsidian goes down right after the rename', async () => {
+    await begin('human', 'terminal')
+    await renames['the human task']()
+    await obsidian.reload({ crash: true })
+    await obsidian.stop(human)
+
+    expect(states()).toEqual({ human: 'done', ai: 'done' })
+  })
+
   test('only a pair at work is remembered, and only when the human side is renamed', async () => {
     await begin('ai')
+    await rename(obsidian.humanTask('Elsewhere', 'tc-elsewhere'), 'Elsewhere 2')
     await renames['the AI']()
     expect(obsidian.manager.getRuns().map((run) => run.linkedInstanceId)).toEqual([undefined])
     await aiExits()

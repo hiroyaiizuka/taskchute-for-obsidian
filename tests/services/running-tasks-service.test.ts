@@ -1243,6 +1243,64 @@ describe('RunningTasksService.restoreForDate - taskId fallback', () => {
     expect(instances[0].task.taskId).toBe('tc-task-stable-id')
   })
 
+  // Each row is [instanceId, note, taskId, state].
+  type Row = [string, string, string, TaskInstance['state']?]
+  it.each<{ name: string; timer: [string, string, string]; rows: Row[]; after: string[] }>([
+    {
+      name: 'the second row of a note, not its first',
+      timer: ['second', 'report', 'T'],
+      rows: [['first', 'report', 'T'], ['second', 'report', 'T']],
+      after: ['first idle', 'second running'],
+    },
+    {
+      name: 'the row with its id, not a copy with the same taskId, when its note has moved',
+      timer: ['own', 'report', 'T'],
+      rows: [['copy', 'copied', 'T'], ['own', 'renamed', 'T']],
+      after: ['copy idle', 'own running'],
+    },
+    {
+      name: 'its own note, not a new note that took the old name and so the id',
+      timer: ['report_base', 'renamed', 'T'],
+      rows: [['report_base', 'report', 'N'], ['renamed_base', 'renamed', 'T']],
+      after: ['report_base2 idle', 'report_base running'],
+    },
+    {
+      name: 'the note with its taskId, not a new note with its id, when its note has moved again',
+      timer: ['report_base', 'renamed', 'T'],
+      rows: [['report_base', 'report', 'N'], ['again_base', 'again', 'T']],
+      after: ['report_base2 idle', 'report_base running'],
+    },
+    {
+      name: 'its own note, and a done row keeps the id its log entry has',
+      timer: ['report_base', 'renamed', 'T'],
+      rows: [['report_base', 'report', 'N', 'done'], ['renamed_base', 'renamed', 'T']],
+      after: ['report_base done', 'report_base running'],
+    },
+  ])('a timer goes to $name', async ({ timer: [instanceId, note, taskId], rows, after }) => {
+    const service = new RunningTasksService({} as TaskChutePluginLike)
+    jest.spyOn(service, 'loadForDate').mockResolvedValue([createRecord({ instanceId, taskPath: `TASKS/${note}.md`, taskId })])
+    const instances = rows.map(([id, file, rowTaskId, state = 'idle']): TaskInstance => ({
+      task: createTaskData({ path: `TASKS/${file}.md`, taskId: rowTaskId }),
+      instanceId: id,
+      state,
+      slotKey: 'none',
+      date: dateString,
+      createdMillis: 0,
+    }))
+
+    await service.restoreForDate({
+      dateString,
+      instances,
+      deletedPaths: [],
+      hiddenRoutines: [],
+      deletedInstances: [],
+      findTaskByPath: () => undefined,
+      generateInstanceId: () => 'generated-instance',
+    })
+
+    expect(instances.map((inst) => `${inst.instanceId} ${inst.state}`)).toEqual(after)
+  })
+
   afterEach(() => {
     jest.restoreAllMocks()
   })

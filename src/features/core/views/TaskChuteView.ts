@@ -5050,8 +5050,6 @@ export class TaskChuteView
     file: TAbstractFile,
     oldPath: string,
   ): Promise<void> {
-    // Before any reload looks for the AI of a timer by the note's new name.
-    this.plugin.aiTaskManager?.followRename?.(oldPath, file.path)
     if (!(file instanceof TFile)) {
       // Obsidian may name the folder only: take the timers under it along.
       const running = this.taskInstances.filter((inst) => inst.state === 'running').map((inst) => inst.task.path)

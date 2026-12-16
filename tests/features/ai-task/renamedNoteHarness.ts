@@ -325,12 +325,12 @@ export class Obsidian {
   }
 
   /** The window goes away and comes back, with one view on today unless told otherwise. */
-  async reload({ loseAiRuns = false, view = true } = {}): Promise<void> {
+  async reload({ loseAiRuns = false, view = true, crash = false } = {}): Promise<void> {
     this.closeViews()
     this.vault.silence()
-    const next = this.window.reload()
+    if (!crash) this.window.manager.prepareForRendererReload()
     if (loseAiRuns) this.device.stored.clear()
-    this.window = loseAiRuns ? this.device.openWindow() : next
+    this.window = this.device.openWindow()
     this.plugin = this.createPlugin()
     if (view) await this.openView()
   }
@@ -340,7 +340,6 @@ export class Obsidian {
     const { manager } = this
     this.vault.silence('manager')
     Object.assign(manager, {
-      followRename: undefined,
       linkTimer: undefined,
       hasTaskRunLifecycle: (taskPath: string) => manager.getActiveRunForTask(taskPath) !== undefined,
     })

@@ -829,9 +829,10 @@ export class AiTaskManager {
   /**
    * An AI starting or at work goes with its note, or the note's folder. A run
    * that has ended keeps the name it ran under, and a follow-up of it takes the
-   * new one. The views call this too: whoever hears of the rename first does it.
+   * new one. A view hears of the same rename, and looks for the AI of a timer
+   * only after every listener has run.
    */
-  followRename(from: string, to: string): void {
+  private followRename(from: string, to: string): void {
     const moved = (path: string) =>
       path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path
     for (const owners of [this.pendingStarts, this.preparedStartReservations] as Map<string, TaskRunOwner>[]) {

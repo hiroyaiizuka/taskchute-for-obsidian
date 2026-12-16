@@ -90,10 +90,9 @@ export class AiTaskLinkSync {
 
   /** Before a human task at work gets a title its linked AI does not know. */
   rememberPair(inst: TaskInstance): void {
-    const partner = inst.state === 'running' && !isAiTask(inst) ? this.partnerOf(inst) : undefined
-    if (partner?.state !== 'running') return
+    const partner = inst.state === 'running' ? this.partnerOf(inst) : undefined
     const manager = this.host.getAiManager?.()
-    const run = manager?.getRuns().find((run) => run.endedAt === undefined && run.taskPath === partner.task.path)
+    const run = manager?.getRuns().find((run) => run.endedAt === undefined && run.taskPath === partner?.task.path)
     if (run) manager?.linkTimer?.(run.id, inst.instanceId)
   }
 

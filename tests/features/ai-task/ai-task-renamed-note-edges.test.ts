@@ -47,6 +47,17 @@ describe('around a note renamed while its AI runs (LEV-572)', () => {
     expect(obsidian.states()).toEqual({ Renamed: 'done' })
   })
 
+  test('with no view open, its folder renamed', async () => {
+    obsidian = new Obsidian()
+    note = obsidian.aiTask('Week/Report', 'tc-report')
+    await obsidian.openView()
+    await obsidian.play(note)
+    obsidian.closeViews()
+    await obsidian.vault.renameFolder(FOLDER, `${TASKS}/Old week`, 'folder')
+
+    expect(obsidian.ais()).toEqual([['Old week/Report', 'running']])
+  })
+
   test('with a view on another day', async () => {
     await begin()
     obsidian.closeViews()
@@ -80,6 +91,19 @@ describe('around a note renamed while its AI runs (LEV-572)', () => {
         { taskPath: `${TASKS}/Old week/Report.md`, taskTitle: 'Report', durationSec: 600 },
       ])
     })
+  })
+
+  test('a note named like the folder stays where it is', async () => {
+    obsidian = new Obsidian()
+    const alike = obsidian.aiTask('Week', 'tc-week')
+    obsidian.aiTask('Old week', 'tc-old-week')
+    obsidian.aiTask('Week/Report', 'tc-report')
+    await obsidian.openView()
+    await obsidian.play(alike)
+    await obsidian.vault.renameFolder(FOLDER, `${TASKS}/Old week`, 'folder, notes')
+
+    expect(obsidian.states()).toEqual({ Week: 'running', 'Old week': 'idle', 'Old week/Report': 'idle' })
+    expect(obsidian.timers().map((timer) => timer.taskPath)).toEqual([alike])
   })
 
   test('a linked pair goes along with its folder', async () => {
@@ -161,6 +185,15 @@ describe('around a note renamed while its AI runs (LEV-572)', () => {
         expect(obsidian.timers().map((timer) => timer.taskPath)).toEqual([RENAMED])
         expect(obsidian.children.map((child) => child.killed)).toEqual([[], ['SIGTERM']])
       })
+    })
+
+    test('it does not get the timer while Obsidian has not read the renamed note', async () => {
+      await begin()
+      await obsidian.vault.rename(note, RENAMED)
+      obsidian.vault.unread.add(RENAMED)
+      await takeOldName('ai')
+
+      expect(obsidian.states()).toEqual({ Renamed: 'running', Report: 'idle' })
     })
 
     test('the timers and the AIs keep to their notes when Obsidian reloads', async () => {
@@ -253,6 +286,76 @@ describe('around a note renamed while its AI runs (LEV-572)', () => {
     })
   })
 
+  describe('whose timer it is', () => {
+    const asks = (path: string, timerStartedAt = Date.now()) =>
+      obsidian.manager.hasTaskRunLifecycle(path, { instanceId: obsidian.manager.getRuns()[0].instanceId, timerStartedAt })
+
+    test('an AI at work is another note\'s only once its own note is gone', async () => {
+      await begin()
+      expect(asks(RENAMED)).toBe(false)
+      obsidian.vault.renameOutside(note, RENAMED)
+      expect(asks(RENAMED)).toBe(true)
+    })
+
+    test('an AI that has ended answers for its own timer, not for a later one or another one', async () => {
+      await begin()
+      const startedAt = obsidian.rows()[0].since
+      obsidian.children[0].exit(0)
+      await flush()
+      await obsidian.vault.rename(note, RENAMED)
+      obsidian.wait(1)
+
+      expect(asks(RENAMED, startedAt)).toBe(true)
+      expect(asks(RENAMED)).toBe(false)
+      expect(obsidian.manager.hasTaskRunLifecycle(RENAMED, { instanceId: 'another', timerStartedAt: startedAt })).toBe(false)
+    })
+  })
+
+  describe('renamed while the AI manager is still getting the AI ready', () => {
+    const file = (path: string) => obsidian.vault.note(path, obsidian.vault.frontmatter(path))
+    const start = (path: string) => obsidian.manager.startRun(file(path), { mode: 'headless' })
+
+    beforeEach(() => {
+      obsidian = new Obsidian()
+      note = obsidian.aiTask('Report', 'tc-report')
+    })
+
+    test.each(['before', 'after'] as const)('a stop asked for %s the rename reaches it, and nothing stays behind', async (when) => {
+      const starting = start(note)
+      if (when === 'before') expect(obsidian.manager.requestStopForTask(note)).toBe(true)
+      const renaming = obsidian.vault.rename(note, RENAMED)
+      if (when === 'after') expect(obsidian.manager.requestStopForTask(RENAMED)).toBe(true)
+      await starting
+      await renaming
+      expect(obsidian.ais()).toEqual([['Renamed', 'stopping']])
+      obsidian.children[0].exit(null, 'SIGTERM')
+
+      await start(RENAMED)
+      obsidian.aiTask('Report', 'tc-new')
+      await start(note)
+      expect(obsidian.ais().slice(1)).toEqual([['Renamed', 'running'], ['Report', 'running']])
+    })
+
+    test('the same for a follow-up', async () => {
+      const run = await start(note)
+      obsidian.children[0].say({})
+      obsidian.children[0].exit(0)
+      await flush()
+      const following = obsidian.manager.followUp(run.id, 'go on')
+      obsidian.manager.requestStopForTask(note)
+      const renaming = obsidian.vault.rename(note, RENAMED)
+      await following
+      await renaming
+      expect(obsidian.children[1].killed).toEqual(['SIGTERM'])
+      obsidian.children[1].exit(null, 'SIGTERM')
+      await flush()
+
+      await obsidian.manager.followUp(run.id, 'once more')
+      expect(obsidian.children[2].killed).toEqual([])
+      expect(obsidian.ais()).toEqual([['Renamed', 'running']])
+    })
+  })
+
   describe('an AI that is really gone', () => {
     const renames: Array<[string, () => Promise<string>]> = [
       ['not renamed', async () => note],
@@ -300,6 +403,15 @@ describe('around a note renamed while its AI runs (LEV-572)', () => {
   })
 
   describe('after Obsidian reloads', () => {
+    test('also when it went down right after the rename', async () => {
+      await begin('terminal')
+      await obsidian.vault.rename(note, RENAMED)
+      await obsidian.reload({ crash: true })
+
+      expect(obsidian.states()).toEqual({ Renamed: 'running' })
+      expect(obsidian.ais()).toEqual([['Renamed', 'running']])
+    })
+
     test('a terminal AI renamed before it goes on with its timer', async () => {
       await begin('terminal')
       await obsidian.vault.rename(note, RENAMED)
@@ -351,6 +463,47 @@ describe('around a note renamed while its AI runs (LEV-572)', () => {
     expect(added).toHaveLength(1)
     expect(after[added[0]]).toContain(`task_path: "${RENAMED}"`)
     expect(before[first]).toContain(`task_path: "${note}"`)
+  })
+
+  test('follow-ups and renames in turn', async () => {
+    await begin()
+    const { manager } = obsidian
+    const [run] = manager.getRuns()
+    const names = [RENAMED, `${TASKS}/Second.md`, `${TASKS}/Third.md`]
+    const finish = async (child: number) => {
+      obsidian.children[child].say({})
+      obsidian.children[child].exit(0)
+      await flush()
+    }
+    await finish(0)
+    await obsidian.vault.rename(note, names[0])
+    await manager.followUp(run.id, 'go on')
+    await obsidian.vault.rename(names[0], names[1])
+    expect(run.taskPath).toBe(names[1])
+    await finish(1)
+    await obsidian.vault.rename(names[1], names[2])
+    await manager.followUp(run.id, 'go on')
+    expect(run.taskPath).toBe(names[2])
+  })
+
+  test('a follow-up while the timer of the cut-off turn is cleared leaves the old name free', async () => {
+    await begin()
+    obsidian.children[0].say({})
+    await obsidian.reload({ view: false })
+    const { manager } = obsidian
+    const [run] = manager.getRuns()
+    let letGo: () => void = () => undefined
+    const clearing = manager.coordinateInterruptedTaskStateReconciliation(
+      run.id, { instanceId: run.instanceId }, () => new Promise<void>((resolve) => (letGo = resolve)),
+    )
+    await obsidian.vault.rename(note, RENAMED)
+    await manager.followUp(run.id, 'go on')
+    letGo()
+    await clearing
+    obsidian.aiTask('Report', 'tc-new')
+
+    await manager.startRun(obsidian.vault.note(note, obsidian.vault.frontmatter(note)), { mode: 'headless' })
+    expect(obsidian.ais()).toEqual([['Renamed', 'running'], ['Report', 'running']])
   })
 
   test('a manager kept from before the update behaves as it did', async () => {
