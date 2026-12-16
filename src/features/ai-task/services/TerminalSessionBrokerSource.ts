@@ -221,6 +221,13 @@ let cachedBrokerSource: string | undefined
  * the broker then sends sizes to the guard as RESIZE lines on the guard's
  * control pipe, and the guard frames both onto the host's stdio 3.
  *
+ * Note AB: The PTY wrapper writes <transcript>.tty a moment after the spawn,
+ * and the pane often sends its measured size before that. The size stays
+ * pending and the sidecar is read again until it is there, so only the newest
+ * size reaches the terminal (LEV-575). Each request restarts the bounded
+ * wait. A root that exited has no terminal left: its tty name may already
+ * belong to another one.
+ *
  * LEV-379: ps and lsof answer in seconds on a busy Mac, longer right after
  * wake, and the broker serves every terminal from one event loop. So when a
  * session ends or is force-stopped, the evidence a decision about its
@@ -274,6 +281,8 @@ const stuckMsRaw = Number(process.env.TASKCHUTE_BROKER_STUCK_MS);
 const stuckClientMs = Number.isFinite(stuckMsRaw) && stuckMsRaw > 0 ? stuckMsRaw : 5000;
 // Test hook: lets tests observe resize batching without a real terminal.
 const sttyPath = process.env.TASKCHUTE_BROKER_STTY || '/bin/stty';
+const ttyPollMs = 20;
+const ttyPollLimit = 500;
 // Test hook: a ps as slow as a busy Mac's.
 const psPath = process.env.TASKCHUTE_BROKER_TEST_PS || '/bin/ps';
 const posixPs = process.platform === 'darwin' || process.platform === 'linux';
@@ -1841,6 +1850,8 @@ function spawnSession(message, socket) {
     resizeInFlight: false,
     appliedResize: null,
     ttyPath: null,
+    ttyPollTimer: null,
+    ttyPollsLeft: 0,
     ownerPidFile,
     ownerPidOffset: 0,
     ownerPidRemainder: '',
@@ -1948,12 +1959,24 @@ function pumpResize(session) {
     } catch (_) {}
     return;
   }
+  // Note AB (buildTerminalBrokerSource).
+  if (session.rootExited) return;
   if (!session.ttyPath) {
     try {
       const tty = fs.readFileSync(session.transcriptPath + '.tty', 'utf8').trim();
-      if (!/^\/dev\/(?:ttys?\d+|pts\/\d+)$/.test(tty)) return;
-      session.ttyPath = tty;
-    } catch (_) { return; }
+      if (/^\/dev\/(?:ttys?\d+|pts\/\d+)$/.test(tty)) session.ttyPath = tty;
+    } catch (_) {}
+  }
+  if (!session.ttyPath) {
+    session.pendingResize = next;
+    if (session.ttyPollTimer || session.ttyPollsLeft <= 0) return;
+    session.ttyPollsLeft -= 1;
+    session.ttyPollTimer = global.setTimeout(() => {
+      session.ttyPollTimer = null;
+      pumpResize(session);
+    }, ttyPollMs);
+    session.ttyPollTimer.unref();
+    return;
   }
   const flag = process.platform === 'darwin' ? '-f' : '-F';
   session.resizeInFlight = true;
@@ -1971,6 +1994,7 @@ function resizeSession(message) {
   const rows = Math.max(1, Math.min(999, Math.floor(Number(message.rows))));
   if (!Number.isFinite(cols) || !Number.isFinite(rows)) return;
   session.pendingResize = { cols: cols, rows: rows };
+  session.ttyPollsLeft = ttyPollLimit;
   pumpResize(session);
 }
 function terminateUnavailableSession(id, socket) {

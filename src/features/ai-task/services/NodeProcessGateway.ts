@@ -1817,8 +1817,10 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
       }
     }
     const sttyPreamble = `stty rows ${rows} cols ${cols} 2>/dev/null`
+    // The sidecar comes last: whoever resizes through it must not be undone
+    // by this first stty (LEV-575).
     const ptyPreamble =
-      `tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; ${sttyPreamble}`
+      `${sttyPreamble}; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null`
     const ptySupervisor = PTY_SUPERVISOR
     const brokerWatchdog =
       'if [ "${TASKCHUTE_BROKER_WATCH_FD:-}" = "3" ]; then ' +
