@@ -415,12 +415,25 @@ export class AiTaskLogWriter {
    */
   async findRunLog(record: AiRunRecord): Promise<string | null> {
     const { monthPath, baseName } = this.locateRunLog(record)
+    const checked = new Set<string>()
     for (let suffix = 1; ; suffix += 1) {
       const path = `${monthPath}/${baseName}${suffix === 1 ? '' : `-${suffix}`}.md`
       const note = this.deps.app.vault.getAbstractFileByPath(path)
-      if (!(note instanceof TFile)) return null
+      if (!(note instanceof TFile)) break
+      checked.add(path)
       if (readRunId(await this.deps.app.vault.read(note)) === record.id) return path
     }
+    // A note moved or deleted since leaves a gap that hides the later suffixes.
+    const sameName = (path: string) => {
+      const name = path.slice(monthPath.length + 1)
+      if (!name.startsWith(baseName) || !name.endsWith('.md')) return false
+      return /^(?:-\d+)?$/.test(name.slice(baseName.length, -'.md'.length))
+    }
+    for (const note of listFilesInFolder(this.deps.app, monthPath, { markdownOnly: true })) {
+      if (checked.has(note.path) || !sameName(note.path)) continue
+      if (readRunId(await this.deps.app.vault.read(note)) === record.id) return note.path
+    }
+    return null
   }
 
   /** Null when the note is gone or another run's note took its place. */
