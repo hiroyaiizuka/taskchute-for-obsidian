@@ -14,9 +14,12 @@ import { syncAiTaskManagerToLicense } from "./features/ai-task/licenseGate"
 import { notifyAiTaskSettingsChanged } from "./features/ai-task/notifyAiTaskSettingsChanged"
 import {
   getSharedAiTaskManagersPendingDisposal,
+  isRendererReloadRequested,
+  previousReleaseAiTaskRuntimeRemains,
   registerAiTaskAppShutdownCleanup,
   retirePreviousReleaseAiTaskRuntime,
 } from "./features/ai-task/registerProcessCleanup"
+import { finishObsidianConfigSaves } from "./features/ai-task/finishObsidianConfigSaves"
 import { createAiTaskAmbientScheduler } from "./features/ai-task/AiTaskAmbientRuntime"
 import type { AiTaskAmbientScheduler } from "./features/ai-task/services/AiTaskAmbientScheduler"
 import {
@@ -86,6 +89,17 @@ export default class TaskChutePlusPlugin extends Plugin {
     this.aiTaskLifecycleGeneration += 1
     this.aiTaskLifecycleActive = true
     // Before anything decides whether AI tasks may run (LEV-391).
+    if (previousReleaseAiTaskRuntimeRemains(this.app) && !isRendererReloadRequested(this.app)) {
+      const generation = this.aiTaskLifecycleGeneration
+      // Switched off and on while Obsidian reads main.js, this plugin is loaded twice and the first instance is
+      // never unloaded. The two share no module, so the window tells which one started last.
+      const root = window as { __taskchutePlusLatestStartV1__?: object }
+      root.__taskchutePlusLatestStartV1__ = this
+      const current = (): boolean => this.aiTaskLifecycleGeneration === generation && root.__taskchutePlusLatestStartV1__ === this
+      await finishObsidianConfigSaves(this.app, this.manifest.id, current)
+      // Switched off during the wait: leave the old runtime to its own timer. Loaded again: to that start.
+      if (!current()) return
+    }
     retirePreviousReleaseAiTaskRuntime(this.app)
 
     this.settings = await prepareSettings(this)

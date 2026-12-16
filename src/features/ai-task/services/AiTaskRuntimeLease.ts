@@ -623,6 +623,29 @@ function retireLegacySlot(
   fenceLegacyManager(slot.manager)
 }
 
+function isLegacySlot(slot: AnyAiTaskRuntimeSlot | undefined, app: object): slot is AnyAiTaskRuntimeSlot {
+  return slot?.app === app && !slot.manager.isDisposed() && !isAdoptable(slot.manager)
+}
+
+export function hasLegacyRetainedAiTaskManager(app: object): boolean {
+  return [runtimeWindow(), legacyFocusedRuntimeWindow()].some((win) => isLegacySlot(win?.[AI_TASK_RUNTIME_SLOT_KEY], app))
+}
+
+/** Give a retained runtime this bundle cannot adopt its full grace again, counted from now. */
+export function restartLegacyReleaseTimer(app: object): void {
+  for (const win of [runtimeWindow(), legacyFocusedRuntimeWindow()]) {
+    const slot = win?.[AI_TASK_RUNTIME_SLOT_KEY]
+    if (!win || !isLegacySlot(slot, app) || slot.releaseTimer === null) continue
+    win.clearTimeout(slot.releaseTimer)
+    const releaseTimer = win.setTimeout(() => {
+      if (slot.releaseTimer !== releaseTimer) return
+      slot.manager.dispose()
+      clearSlot(win, slot)
+    }, AI_TASK_RUNTIME_HANDOFF_GRACE_MS)
+    slot.releaseTimer = releaseTimer
+  }
+}
+
 /**
  * Run on every plugin start, before and regardless of whether AI tasks can
  * start (an unlicensed vault never reaches acquireRetainedAiTaskManager).
@@ -639,14 +662,7 @@ export function retireLegacyRetainedAiTaskManager(
   for (const candidate of [win, legacyFocusedWindow]) {
     if (!candidate) continue
     const slot = candidate[AI_TASK_RUNTIME_SLOT_KEY]
-    if (
-      !slot ||
-      slot.app !== app ||
-      slot.manager.isDisposed() ||
-      isAdoptable(slot.manager)
-    ) {
-      continue
-    }
+    if (!isLegacySlot(slot, app)) continue
     retireLegacySlot(candidate, slot)
     return true
   }
