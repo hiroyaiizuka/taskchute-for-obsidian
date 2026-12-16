@@ -29,7 +29,7 @@
  */
 
 import { advanceCodexModes, codexReplayPrefix, requestCodexRedraw } from './CodexTerminalReplay'
-import type { TFile } from 'obsidian'
+import { TFile } from 'obsidian'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import { joinVaultPath } from '@/utils/vaultPath'
 import type { AiRunMode, AiRunRecord, AiStreamEvent, AiTaskHost } from '../types'
@@ -265,6 +265,7 @@ export interface AiTaskManagerDeps {
     vault: {
       cachedRead(file: TFile): Promise<string>
       adapter?: unknown
+      getAbstractFileByPath?(path: string): unknown
     }
     metadataCache: {
       getFileCache(file: TFile): AiTaskFileCacheLike | null | undefined
@@ -988,8 +989,19 @@ export class AiTaskManager {
     return extractTaskIdFromFrontmatter(this.deps.app.metadataCache.getFileCache(file)?.frontmatter)
   }
 
+  /**
+   * The taskId an owner was made with, or, when its note had none then, the
+   * one that note has now: TaskIdManager may add it after the start.
+   */
+  private ownerTaskId(owner: TaskRunOwner): string | undefined {
+    if (owner.taskId !== undefined) return owner.taskId
+    const file = this.deps.app.vault.getAbstractFileByPath?.(owner.taskPath)
+    return file instanceof TFile ? this.readTaskId(file) : undefined
+  }
+
   /** Whether the AI of another note with the same taskId is at work or about to be. */
-  private isHeldByAnotherNote({ taskPath, taskId }: TaskRunOwner): boolean {
+  private isHeldByAnotherNote(owner: TaskRunOwner): boolean {
+    const taskId = this.ownerTaskId(owner)
     if (taskId === undefined) return false
     const running = [...this.runs.values()]
       .map((internal) => internal.record)
@@ -998,7 +1010,7 @@ export class AiTaskManager {
       ...this.pendingStarts.values(),
       ...this.preparedStartReservations.values(),
       ...running,
-    ].some((owner) => owner.taskId === taskId && owner.taskPath !== taskPath)
+    ].some((other) => other.taskPath !== owner.taskPath && this.ownerTaskId(other) === taskId)
   }
 
   private assertCanStart(
