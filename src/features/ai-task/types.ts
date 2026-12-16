@@ -200,6 +200,8 @@ export interface AiRunRecord {
    * the same task note is represented by duplicated rows.
    */
   instanceId?: string
+  /** Timer of the linked human task once its note was renamed (its title no longer finds it), until either ends. */
+  linkedInstanceId?: string
   /**
    * Absolute temp-file path of the PTY session transcript while a terminal
    * run is active; the file is consumed (read + deleted) at run end.

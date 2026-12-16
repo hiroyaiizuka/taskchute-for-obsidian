@@ -522,19 +522,17 @@ export class RunningTasksService {
       if (isHiddenRecord(record)) continue
       if (isDeletedRecord(record)) continue
 
-      let runningInstance = instances.find((inst) => inst.instanceId === record.instanceId)
-      // Fallback: match by path (more specific than taskId)
-      if (!runningInstance && record.taskPath) {
-        runningInstance = instances.find(
-          (inst) => inst.task.path === record.taskPath && inst.state === 'idle',
+      // An id is made from the note's path, so a new note under a timer's old
+      // name has the id of that timer: the timer's own note comes first.
+      const sameId = instances.filter((inst) => inst.instanceId === record.instanceId)
+      const runningInstance =
+        sameId.find((inst) => inst.task.path === record.taskPath) ??
+        instances.find((inst) => inst.task.path === record.taskPath && inst.state === 'idle') ??
+        sameId.find((inst) => !record.taskId || !inst.task.taskId || inst.task.taskId === record.taskId) ??
+        // Fallback: match by taskId (stable across file renames)
+        instances.find(
+          (inst) => record.taskId && inst.task.taskId === record.taskId && inst.state === 'idle',
         )
-      }
-      // Fallback: match by taskId (stable across file renames)
-      if (!runningInstance && record.taskId) {
-        runningInstance = instances.find(
-          (inst) => inst.task.taskId === record.taskId && inst.state === 'idle',
-        )
-      }
 
       if (runningInstance) {
         runningInstance.task = await this.refreshRunningTask(runningInstance.task, record, runningInstance.isDuplicate)
@@ -588,6 +586,11 @@ export class RunningTasksService {
       }
       instances.push(recreated)
       restoredInstances.push(recreated)
+    }
+
+    for (const inst of instances) {
+      if (inst.state !== 'idle') continue
+      while (restoredInstances.some(({ instanceId }) => instanceId === inst.instanceId)) inst.instanceId += '2'
     }
 
     if (didMigrateSlotKeys) {

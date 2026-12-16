@@ -1,5 +1,7 @@
 import type { TaskInstance } from '@/types'
 import { resolveTaskDisplayTitle } from '@/utils/taskDisplayTitle'
+import type { AiRunRecord } from '../types'
+import type { AiTaskManager } from './AiTaskManager'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import {
   matchesObsidianTaskTitle,
@@ -15,6 +17,8 @@ export interface AiTaskLinkSyncHost {
   deleteInstance: (inst: TaskInstance) => Promise<void>
   /** Moves without its own notice or reload; resolves whether it moved. */
   moveToDate: (inst: TaskInstance, dateStr: string) => Promise<boolean>
+  /** A manager kept from before an update has no linkTimer. */
+  getAiManager?: () => (Pick<AiTaskManager, 'getRuns'> & Partial<Pick<AiTaskManager, 'linkTimer'>>) | undefined
 }
 
 type InstanceState = TaskInstance['state']
@@ -24,7 +28,8 @@ type InstanceState = TaskInstance['state']
  *
  * An AI routine is linked to a human task by its `obsidian_sync` title
  * match. The pair is one-to-one, so the partner is found again from that
- * match every time instead of being stored. Whatever happens to one side —
+ * match every time instead of being stored, except while a pair whose human
+ * task was renamed is at work (linkedInstanceId). Whatever happens to one side —
  * start, stop, reset to idle, delete, move to another date — is applied to
  * the other.
  *
@@ -45,10 +50,16 @@ export class AiTaskLinkSync {
     inst: TaskInstance,
     preferredState: InstanceState = inst.state,
   ): TaskInstance | undefined {
-    const instances = this.host.getTaskInstances()
+    const pairs = this.renamedPairs()
+    const pairOf = (side: TaskInstance) =>
+      pairs.find((run) => isSideOf(run, side) || (run.endedAt === undefined && run.taskPath === side.task?.path))
+    const renamed = pairOf(inst)
+    const instances = this.host.getTaskInstances().filter((candidate) => pairOf(candidate) === renamed)
     const aiLink = isAiTask(inst) ? readLinkedRoutineConfig(inst) : null
     let candidates: TaskInstance[]
-    if (aiLink) {
+    if (renamed) {
+      candidates = instances.filter((candidate) => isAiTask(candidate) !== isAiTask(inst))
+    } else if (aiLink) {
       candidates = instances.filter((candidate) => {
         if (candidate === inst || isAiTask(candidate)) return false
         const title = resolveTitle(candidate)
@@ -73,6 +84,26 @@ export class AiTaskLinkSync {
     )
   }
 
+  private renamedPairs(): AiRunRecord[] {
+    return (this.host.getAiManager?.()?.getRuns?.() ?? []).filter((run) => run.linkedInstanceId)
+  }
+
+  /** Before a human task at work gets a title its linked AI does not know. */
+  rememberPair(inst: TaskInstance): void {
+    const partner = inst.state === 'running' && !isAiTask(inst) ? this.partnerOf(inst) : undefined
+    if (partner?.state !== 'running') return
+    const manager = this.host.getAiManager?.()
+    const run = manager?.getRuns().find((run) => run.endedAt === undefined && run.taskPath === partner.task.path)
+    if (run) manager?.linkTimer?.(run.id, inst.instanceId)
+  }
+
+  /** A side that ends, or starts anew, is no longer in the pair its rename kept. */
+  forgetPair(...sides: Array<TaskInstance | undefined>): void {
+    for (const run of this.renamedPairs()) {
+      if (sides.some((side) => side && isSideOf(run, side))) this.host.getAiManager?.()?.linkTimer?.(run.id, undefined)
+    }
+  }
+
   isSyncing(inst: TaskInstance): boolean {
     return this.syncing.has(inst.instanceId)
   }
@@ -94,6 +125,7 @@ export class AiTaskLinkSync {
   ): Promise<void> {
     if (this.isSyncing(inst)) return
     const partner = this.partnerOf(inst, 'running')
+    this.forgetPair(inst, partner)
     if (!partner || partner.state !== 'running') return
     await this.applyToPartner(inst, partner, () => stopPartner(partner))
   }
@@ -105,6 +137,7 @@ export class AiTaskLinkSync {
   ): Promise<void> {
     if (this.isSyncing(inst)) return
     const partner = this.partnerOf(inst, previousState)
+    this.forgetPair(inst, partner)
     if (!partner || partner.state === 'idle') return
     await this.applyToPartner(inst, partner, () =>
       this.host.resetToIdle(partner),
@@ -119,6 +152,7 @@ export class AiTaskLinkSync {
     inst: TaskInstance,
     partner: TaskInstance | undefined,
   ): Promise<void> {
+    this.forgetPair(inst, partner)
     if (!partner || this.isSyncing(inst)) return
     await this.applyToPartner(inst, partner, () =>
       this.host.deleteInstance(partner),
@@ -155,6 +189,10 @@ export class AiTaskLinkSync {
       for (const id of ids) this.syncing.delete(id)
     }
   }
+}
+
+function isSideOf(run: AiRunRecord, { instanceId }: TaskInstance): boolean {
+  return instanceId === run.linkedInstanceId || instanceId === run.instanceId
 }
 
 function isAiTask(inst: TaskInstance): boolean {

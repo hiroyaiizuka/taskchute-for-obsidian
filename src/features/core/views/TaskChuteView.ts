@@ -700,6 +700,7 @@ export class TaskChuteView
       deleteInstance: (inst) => this.deleteTask(inst),
       moveToDate: (inst, dateStr) =>
         this.taskScheduleController.moveTaskToDate(inst, dateStr, { quiet: true }),
+      getAiManager: () => this.plugin.aiTaskManager,
     })
     this.aiTaskStarter = new TaskActionAiTaskStarter({
       findTaskFileByTaskId: (taskId) =>
@@ -1239,6 +1240,7 @@ export class TaskChuteView
   }
 
   private beginAiStartAttempt(inst: TaskInstance): number {
+    this.aiTaskLinkSync?.forgetPair(inst)
     const generation = (this.aiStartGenerations.get(inst) ?? 0) + 1
     this.aiStartGenerations.set(inst, generation)
     return generation
@@ -5048,7 +5050,15 @@ export class TaskChuteView
     file: TAbstractFile,
     oldPath: string,
   ): Promise<void> {
+    // Before any reload looks for the AI of a timer by the note's new name.
+    this.plugin.aiTaskManager?.followRename?.(oldPath, file.path)
     if (!(file instanceof TFile)) {
+      // Obsidian may name the folder only: take the timers under it along.
+      const running = this.taskInstances.filter((inst) => inst.state === 'running').map((inst) => inst.task.path)
+      await Promise.all(running.filter((path) => path.startsWith(`${oldPath}/`)).map(async (path) => {
+        const note = this.app.vault.getAbstractFileByPath(file.path + path.slice(oldPath.length))
+        if (note) await this.handleFileRename(note, path)
+      }))
       return
     }
     if (file.extension !== 'md') {
@@ -5068,6 +5078,8 @@ export class TaskChuteView
       const displayTitle = frontmatterTitle.length > 0 ? frontmatterTitle : file.basename
 
       // Update in-memory task references
+      this.taskInstances.filter((inst) => inst.task?.path === oldPathNormalized)
+        .forEach((inst) => this.aiTaskLinkSync.rememberPair(inst))
       this.tasks.forEach((task) => {
         if (task.path !== oldPathNormalized) return
         task.path = newPathNormalized
