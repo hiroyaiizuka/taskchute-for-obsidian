@@ -520,6 +520,26 @@ describe('around a note renamed while its AI runs (LEV-572)', () => {
     expect(run.taskPath).toBe(names[2])
   })
 
+  test('a follow-up after it ended and was renamed twice is of the last name', async () => {
+    await begin()
+    const { manager } = obsidian
+    const [run] = manager.getRuns()
+    obsidian.children[0].say({})
+    obsidian.children[0].exit(0)
+    await flush()
+    const last = `${TASKS}/Second.md`
+    await obsidian.vault.rename(note, RENAMED)
+    await obsidian.vault.rename(RENAMED, last)
+
+    await manager.followUp(run.id, 'go on')
+    await flush()
+
+    expect(obsidian.ais()).toEqual([['Second', 'running']])
+    expect(obsidian.rows().map((row) => row.path)).toEqual([last])
+    await obsidian.stop(last)
+    expect(obsidian.children[1].killed).toEqual(['SIGTERM'])
+  })
+
   test('a follow-up while the timer of the cut-off turn is cleared leaves the old name free', async () => {
     await begin()
     obsidian.children[0].say({})

@@ -42,6 +42,16 @@ export function taskFromRunningRecord(record: RunningTaskRecord): TaskData {
 }
 
 /**
+ * An id is made from the note's path. A note renamed at work keeps its id, so a
+ * new note under the old name would share it: with a row here that is at work or
+ * done, or with a timer, which may be of another day.
+ */
+export function giveFreeIds(idle: TaskInstance[], rows: TaskInstance[], timers: RunningTaskRecord[]): void {
+  const taken = new Set([...rows.filter((row) => row.state !== 'idle'), ...timers].map((owner) => owner.instanceId))
+  for (const inst of idle) while (taken.has(inst.instanceId)) inst.instanceId += '2'
+}
+
+/**
  * Every mounted TaskChute view owns a RunningTasksService instance, but they
  * share one vault file. Serialize read-modify-write mutations by adapter/path
  * so recovery in two leaves cannot overwrite each other's result.
@@ -423,7 +433,7 @@ export class RunningTasksService {
       findTaskByPath,
       generateInstanceId,
     } = options
-    const records = await this.loadForDate(dateString)
+    const [records, timers] = await Promise.all([this.loadForDate(dateString), this.loadAll()])
     const restoredInstances: TaskInstance[] = []
     let didMigrateSlotKeys = false
     const hiddenEntries = hiddenRoutines ?? []
@@ -588,10 +598,7 @@ export class RunningTasksService {
       restoredInstances.push(recreated)
     }
 
-    for (const inst of instances) {
-      if (inst.state !== 'idle') continue
-      while (instances.some((other) => other.state !== 'idle' && other.instanceId === inst.instanceId)) inst.instanceId += '2'
-    }
+    giveFreeIds(instances.filter((inst) => inst.state === 'idle'), instances, timers)
 
     if (didMigrateSlotKeys) {
       await this.persistRecordsForDate(dateString)

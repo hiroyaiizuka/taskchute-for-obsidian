@@ -12,7 +12,7 @@ import {
 } from "@/types"
 import { TimerService } from "@/services/TimerService"
 import { loadTasksRefactored } from "../helpers"
-import { RunningTasksService, taskFromRunningRecord } from "@/features/core/services/RunningTasksService"
+import { giveFreeIds, RunningTasksService, taskFromRunningRecord } from "@/features/core/services/RunningTasksService"
 import { refreshTaskProject } from "@/features/project/taskProject"
 import { ExecutionLogService } from "@/features/log/services/ExecutionLogService"
 import DayStateStoreService from "@/services/DayStateStoreService"
@@ -3867,6 +3867,7 @@ export class TaskChuteView
     if (!(file instanceof TFile)) return undefined
     const dateKey = this.getCurrentDateString()
     const id = candidate.task.taskId ?? extractTaskIdFromFrontmatter(candidate.task.frontmatter)
+    const timers = await this.runningTasksService.loadAll()
     const written = await this.writeTaskDate(file, id, dateKey, current)
     if (current && !current()) return written
     candidate.task.frontmatter = { ...candidate.task.frontmatter, target_date: dateKey }
@@ -3874,6 +3875,7 @@ export class TaskChuteView
       (inst) => inst !== candidate,
     )
     if (!this.tasks.includes(candidate.task)) this.tasks.push(candidate.task)
+    giveFreeIds([candidate], this.taskInstances, timers)
     this.taskInstances.push(candidate)
     this.renderTaskList()
     return written

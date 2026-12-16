@@ -54,11 +54,13 @@ export class AiTaskLinkSync {
     inst: TaskInstance,
     preferredState: InstanceState = inst.state,
   ): TaskInstance | undefined {
-    const pairs = this.renamedPairs()
+    const rows = this.host.getTaskInstances()
+    // A pair of another day keeps its AI at work there, and says nothing about the rows here.
+    const pairs = this.renamedPairs().filter((run) => rows.some((row) => row.instanceId === run.linkedInstanceId))
     const pairOf = (side: TaskInstance) =>
       pairs.find((run) => isSideOf(run, side) || (run.endedAt === undefined && run.taskPath === side.task?.path))
     const renamed = pairOf(inst)
-    const instances = this.host.getTaskInstances().filter((candidate) => pairOf(candidate) === renamed)
+    const instances = rows.filter((candidate) => pairOf(candidate) === renamed)
     const aiLink = isAiTask(inst) ? readLinkedRoutineConfig(inst) : null
     let candidates: TaskInstance[]
     if (renamed) {
