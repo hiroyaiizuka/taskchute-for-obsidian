@@ -143,6 +143,7 @@ describe('starting an E2E Obsidian is refused', () => {
   test('with the real home folder while $HOME points elsewhere', async () => {
     process.env.HOME = ownHome
     process.env.USERPROFILE = ownHome
+    jest.mocked(os.homedir).mockReturnValue(ownHome)
     await expect(launch(realHome)).rejects.toThrow('with the real home folder')
     expect(spawn).not.toHaveBeenCalled()
   })
