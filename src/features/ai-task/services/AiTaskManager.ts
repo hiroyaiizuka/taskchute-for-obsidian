@@ -44,6 +44,8 @@ import { buildAiRunEnv } from './AiRunEnv'
 import { followUpCost, reportOfEndedTurn } from './aiRunTurnCost'
 import {
   entriesForLastEvents,
+  eventOfCurrentTurn,
+  eventsOfEarlierRelease,
   firstTurn,
   nextTurn,
   turnLogRecord,
@@ -3092,8 +3094,9 @@ export class AiTaskManager {
       turns.cli = { version: event.cliVersion }
     }
     if (event.kind === 'result') internal.cliResult = event
-    this.appendEvent(internal.record, event)
-    appendBoundedEvent(internal.unlogged, event)
+    const kept = eventOfCurrentTurn(internal.record, event)
+    this.appendEvent(internal.record, kept)
+    appendBoundedEvent(internal.unlogged, kept)
     this.notifyChange(internal.record)
   }
 
@@ -3711,6 +3714,7 @@ export class AiTaskManager {
    * and return its events that no log note has.
    */
   private restoreTurns(record: AiRunRecord, unloggedCount: number | undefined): AiStreamEvent[] {
+    if (!record.turns) record.events = eventsOfEarlierRelease(record)
     const unlogged =
       unloggedCount === undefined
         ? unloggedEventsOfEarlierRelease(record)

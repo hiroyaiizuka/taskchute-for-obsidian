@@ -226,7 +226,7 @@ describe('a conversation: one run id and one log note per turn (LEV-562)', () =>
       expect(notes().map((note) => note.fields.status)).toEqual(['stopped', 'succeeded'])
     })
 
-    test('a follow-up whose launch fails leaves a failed note and can be sent again', async () => {
+    test('a follow-up whose launch throws takes its prompt back, leaves a failed note and can be sent again', async () => {
       const record = await window.firstTurn()
       const [{ path, content }] = notes()
       failNextLaunch()
@@ -240,6 +240,24 @@ describe('a conversation: one run id and one log note per turn (LEV-562)', () =>
       expect(notes()[1].fields.error).toBe('cannot start')
       expect(new Set(notes().map((note) => note.fields.run_id)).size).toBe(3)
       expect(device.notes.countOf('> user: two')).toEqual([0, 0, 1])
+    })
+
+    // A missing CLI or folder is heard of only after followUp has returned, so
+    // the composer is empty by then: taking the prompt back would lose it.
+    test('a follow-up whose launch fails later keeps its prompt, also once it is sent again', async () => {
+      const record = await window.firstTurn()
+      await window.followUp(record, 'two')
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        window.last.onLaunchError({ code: 'ENOENT', message: 'spawn ENOENT' })
+        window.last.exit(null)
+        await flush()
+      }
+      expect(record.status).toBe('failed')
+      await window.nextTurn(record, 'two', { text: 'answer two' })
+
+      expect(record.events.filter((event) => event.kind === 'user-text')).toHaveLength(2)
+      expect(notes().map((note) => note.fields.status)).toEqual(['succeeded', 'failed', 'succeeded'])
+      expect(device.notes.countOf('> user: two')).toEqual([0, 1, 1])
     })
   })
 
@@ -367,7 +385,7 @@ describe('a conversation: one run id and one log note per turn (LEV-562)', () =>
       expect(notes()[0].fields.status).toBe('failed')
     })
 
-    test('then a launch that fails, then the same prompt again: every word is in one note', async () => {
+    test('then a launch that throws, then the same prompt again: every word is in one note', async () => {
       const record = await window.firstTurn({ text: 'answer one' })
       await window.followUp(record, 'two')
       device.notes.failNext(2)
@@ -386,7 +404,7 @@ describe('a conversation: one run id and one log note per turn (LEV-562)', () =>
       expect(links()).toEqual([null, nameOf(0)])
     })
 
-    test('and the note of a launch that fails after it takes over its words', async () => {
+    test('and the note of a launch that throws after it takes over its words', async () => {
       const record = await window.firstTurn({ text: 'answer one' })
       await window.followUp(record, 'two')
       device.notes.failNext()
@@ -540,7 +558,7 @@ describe('a conversation: one run id and one log note per turn (LEV-562)', () =>
       expect(body).not.toContain('events omitted')
     })
 
-    test('a prompt taken back after a failed launch does not shift the start', async () => {
+    test('a prompt taken back after a launch that threw does not shift the start', async () => {
       const record = await window.start()
       sayLines(window.last, 'one', 2_500)
       await window.finish()

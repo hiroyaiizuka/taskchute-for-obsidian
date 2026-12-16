@@ -38,6 +38,41 @@ export function nextTurn(turns: AiRunTurns, runId: string, startedAt: number): A
   }
 }
 
+function reportsCost(event: AiStreamEvent): boolean {
+  return event.kind === 'result' && event.totalCostUsd !== undefined
+}
+
+function withoutFigures(event: AiStreamEvent): AiStreamEvent {
+  return event.kind === 'result'
+    ? { ...event, totalCostUsd: undefined, numTurns: undefined }
+    : event
+}
+
+/**
+ * An event of the current turn as the conversation keeps it. A CLI that
+ * reports a cost reports the whole conversation's with a follow-up, which
+ * under an answer reads as the price of that answer: the turn's own cost is in
+ * its log note. A count from a CLI without costs stays.
+ */
+export function eventOfCurrentTurn(record: AiRunRecord, event: AiStreamEvent): AiStreamEvent {
+  return currentRunId(record) !== record.id && reportsCost(event) ? withoutFigures(event) : event
+}
+
+/**
+ * The same for a conversation saved before LEV-562, whose follow-ups kept
+ * their figures. After a gap the result of the first turn cannot be told from
+ * one of a follow-up that starts in the gap, so it loses its figures as well,
+ * unless the conversation never had a follow-up.
+ */
+export function eventsOfEarlierRelease(record: AiRunRecord): AiStreamEvent[] {
+  let mayBeFollowUp = false
+  return record.events.map((event) => {
+    mayBeFollowUp ||=
+      event.kind === 'user-text' || (event.kind === 'elision' && record.resumedAt !== undefined)
+    return mayBeFollowUp && reportsCost(event) ? withoutFigures(event) : event
+  })
+}
+
 /**
  * What the log note of the current turn is written from. `events` also holds
  * the turns before it that no note has, so a follow-up's results carry no cost
@@ -53,11 +88,7 @@ export function turnLogRecord(record: AiRunRecord, events: readonly AiStreamEven
   if (turn.id === record.id) return turn
   return {
     ...turn,
-    events: events.map((event) =>
-      event.kind === 'result'
-        ? { ...event, totalCostUsd: undefined, numTurns: undefined }
-        : event,
-    ),
+    events: events.map(withoutFigures),
     // What the first prompt carried is said by the note of the first turn.
     promptGoalNotes: undefined,
     promptInstructionsNote: undefined,
