@@ -211,6 +211,7 @@ describe('the AI of a renamed note goes on after its row went back to idle or wa
     obsidian = new Obsidian()
     obsidian.keepOlderManager()
     obsidian.aiTask('A', 'tc-a')
+    const said = jest.spyOn(console, 'error')
     await obsidian.openView()
     const id = idOf(A)
     await obsidian.play(A)
@@ -220,6 +221,7 @@ describe('the AI of a renamed note goes on after its row went back to idle or wa
     await reload()
     expect(obsidian.states()).toEqual({ A: 'done' })
     expect(idOf(A)).toBe(id)
+    expect(said).not.toHaveBeenCalled()
   })
 
   test('without an AI manager the list is read as before', async () => {
