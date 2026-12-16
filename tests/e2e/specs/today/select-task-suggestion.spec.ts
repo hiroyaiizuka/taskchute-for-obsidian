@@ -44,7 +44,9 @@ test.describe("Choose a past task while typing a new name", () => {
       await expect(rows).toHaveCount(15)
       const listHeight = () => list.evaluate(el => el.getBoundingClientRect().height)
       const initialHeight = await listHeight()
-      expect(initialHeight).toBeCloseTo(320, 0)
+      // Capped at 320px by CSS; allow subpixel rounding but catch a list that shrank.
+      expect(initialHeight).toBeGreaterThan(318)
+      expect(initialHeight).toBeLessThanOrEqual(320)
 
       if (width === 820) {
         for (const [height, layout] of [[504, /is-phone/], [844, /is-tablet/]] as const) {
