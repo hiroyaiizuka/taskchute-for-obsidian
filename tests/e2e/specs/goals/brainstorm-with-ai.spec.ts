@@ -270,8 +270,9 @@ test("without Pro, AI ▾ is still there and its items open the Pro dialog", asy
 
 // With the real Claude Code: talk it through in the terminal, the AI hands
 // back a proposal, and TaskChute writes what was agreed into the goal note
-// and opens it in a tab. Skipped where `claude` is not installed.
+// and opens it in a tab. Run with TASKCHUTE_E2E_REAL_CLAUDE=1.
 test("with the real Claude Code, the agreed decisions land in the goal note", async ({ obsidian }) => {
+  test.skip(process.env.TASKCHUTE_E2E_REAL_CLAUDE !== "1", "set TASKCHUTE_E2E_REAL_CLAUDE=1 to run against the real CLI")
   test.setTimeout(300_000)
   let claude = ""
   try {

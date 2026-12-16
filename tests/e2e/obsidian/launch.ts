@@ -148,7 +148,7 @@ function killGroup(child: ChildProcess): void {
   }
 }
 
-// macOS reports /private/tmp for /tmp, and macOS and Windows paths differ in case.
+// macOS reports /private/tmp for /tmp, and Windows paths differ in case.
 function samePath(left: string, right: string): boolean {
   const real = (p: string) => {
     try {
@@ -158,22 +158,25 @@ function samePath(left: string, right: string): boolean {
     }
   }
   const [a, b] = [real(left), real(right)]
-  return process.platform === "linux" ? a === b : a.toLowerCase() === b.toLowerCase()
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
 /**
  * The variables that give Obsidian its home folder. Never the user's own: on
  * macOS, and on Linux without XDG_RUNTIME_DIR, Obsidian recreates
  * ~/.obsidian-cli.sock as it starts, which cuts the Obsidian the user has open
- * off from its CLI. The real home is read from the OS account, since $HOME may
- * have been pointed elsewhere.
+ * off from its CLI. The real home comes from the OS account, as $HOME may point
+ * elsewhere. Obsidian gets the resolved path, so a link changed later is moot.
  */
 function homeEnv(home: string | undefined): { HOME: string; USERPROFILE: string } {
   if (!home) throw new Error("Refusing to start Obsidian without a home folder of its own.")
-  if (samePath(home, os.userInfo().homedir)) {
+  const resolved = fs.realpathSync.native(home)
+  const own = fs.statSync(resolved, { bigint: true })
+  const real = fs.statSync(os.userInfo().homedir, { bigint: true })
+  if (own.dev === real.dev && own.ino === real.ino) {
     throw new Error(`Refusing to start Obsidian with the real home folder (${home}).`)
   }
-  return { HOME: home, USERPROFILE: home }
+  return { HOME: resolved, USERPROFILE: resolved }
 }
 
 async function connect(port: number): Promise<Browser> {

@@ -31,7 +31,7 @@ let ownHome: string
 let spawn: jest.SpyInstance
 
 beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-own-home-'))
+  root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-own-home-')))
   realHome = path.join(root, 'RealHome')
   ownHome = path.join(root, 'own-home')
   const pluginDir = path.join(root, 'plugin')
@@ -42,6 +42,7 @@ beforeEach(() => {
   process.env.USERPROFILE = realHome
   process.env.TASKCHUTE_E2E_PLUGIN_DIR = pluginDir
   process.env.TASKCHUTE_E2E_OBSIDIAN = path.join(root, 'obsidian')
+  process.env.TASKCHUTE_E2E_APP_ASAR = ''
   jest.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: realHome })
   spawn = jest.spyOn(childProcess, 'spawn').mockImplementation(() => {
     throw new Error(SPAWN_STOPPED)
@@ -53,6 +54,11 @@ afterEach(() => {
   process.env = { ...originalEnv }
   fs.rmSync(root, { recursive: true, force: true })
 })
+
+/** A link to a folder. A junction needs no special rights on Windows; elsewhere the type is ignored. */
+function linkFolder(target: string, link: string): void {
+  fs.symlinkSync(target, link, 'junction')
+}
 
 function launch(home?: string): Promise<unknown> {
   return launchObsidian({
@@ -90,14 +96,27 @@ describe('the home folder an E2E Obsidian starts with', () => {
   test.each([
     ['E2E', e2eTest],
     ['recording', recordingTest],
-  ])('is a fresh one for an %s test that asks for nothing', async (_suite, suite) => {
-    await expect(runWithDefaults(suite)).rejects.toThrow(SPAWN_STOPPED)
+  ])('is an empty one of its own for an %s test that asks for nothing', async (_suite, suite) => {
     const fresh = path.join(root, 'output', 'home')
+    fs.mkdirSync(fresh, { recursive: true })
+    fs.writeFileSync(path.join(fresh, 'left-by-an-earlier-run'), '')
+    await expect(runWithDefaults(suite)).rejects.toThrow(SPAWN_STOPPED)
     expect(spawnedHomes()).toEqual([{ HOME: fresh, USERPROFILE: fresh }])
+    expect(fs.readdirSync(fresh)).toEqual([])
   })
 
   test('is the one the launcher was given', async () => {
     await expect(launch(ownHome)).rejects.toThrow(SPAWN_STOPPED)
+    expect(spawnedHomes()).toEqual([{ HOME: ownHome, USERPROFILE: ownHome }])
+  })
+
+  test('is the one that was checked, even when its link changes right after', async () => {
+    const link = path.join(root, 'link')
+    linkFolder(ownHome, link)
+    const launching = launch(link)
+    fs.unlinkSync(link)
+    linkFolder(realHome, link)
+    await expect(launching).rejects.toThrow(SPAWN_STOPPED)
     expect(spawnedHomes()).toEqual([{ HOME: ownHome, USERPROFILE: ownHome }])
   })
 })
@@ -110,8 +129,18 @@ describe('starting an E2E Obsidian is refused', () => {
       'through a symbolic link',
       () => {
         const link = path.join(root, 'link')
-        fs.symlinkSync(realHome, link, 'dir')
+        linkFolder(realHome, link)
         return link
+      },
+    ],
+    [
+      'as the parent of a linked folder',
+      () => {
+        const inner = path.join(ownHome, 'inner')
+        fs.mkdirSync(path.join(realHome, 'sub'))
+        linkFolder(path.join(realHome, 'sub'), inner)
+        // Windows drops `inner/..` before it looks at the link, so this names ownHome there.
+        return process.platform === 'win32' ? realHome : `${inner}/..`
       },
     ],
   ])('with the real home folder %s', async (_how, home) => {
@@ -131,15 +160,20 @@ describe('starting an E2E Obsidian is refused', () => {
     expect(spawn).not.toHaveBeenCalled()
   })
 
+  test('with a home folder that does not exist', async () => {
+    await expect(launch(path.join(root, 'missing'))).rejects.toThrow('ENOENT')
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
   test('on the second try too', async () => {
     const link = path.join(root, 'link')
-    fs.symlinkSync(ownHome, link, 'dir')
+    linkFolder(ownHome, link)
     spawn.mockImplementationOnce(() => {
       fs.unlinkSync(link)
-      fs.symlinkSync(realHome, link, 'dir')
+      linkFolder(realHome, link)
       throw new Error('Target page, context or browser has been closed')
     })
     await expect(launch(link)).rejects.toThrow('with the real home folder')
-    expect(spawnedHomes()).toEqual([{ HOME: link, USERPROFILE: link }])
+    expect(spawnedHomes()).toEqual([{ HOME: ownHome, USERPROFILE: ownHome }])
   })
 })
