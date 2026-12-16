@@ -1,4 +1,4 @@
-import { execFileSync } from 'child_process'
+import { execFileSync, spawn, spawnSync } from 'child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { delimiter, join } from 'path'
@@ -25,13 +25,41 @@ import { deferred, isAlive, sleep, waitUntil, waitUntilAllGone, withTimeout } fr
  * of the pane.
  */
 
-let dirs: string[] = []
+let cleanups: Array<() => unknown> = []
 let sequence = 0
+
+/** Undone after the test, passed or failed, newest first: the broker needs its fake ps to end. */
+function cleanUp(undo: () => unknown): void {
+  cleanups.push(undo)
+}
 
 function tempDir(): string {
   const dir = mkdtempSync(join(tmpdir(), 'taskchute-early-resize-'))
-  dirs.push(dir)
+  cleanUp(() => rmSync(dir, { recursive: true, force: true }))
   return dir
+}
+
+/** A client whose broker, and every terminal in it, is gone after the test. */
+function brokerClient(options: ConstructorParameters<typeof TerminalSessionBrokerClient>[0]) {
+  const client = new TerminalSessionBrokerClient(options)
+  cleanUp(() => client.shutdown())
+  return client
+}
+
+/** A running process that stands for the shell that owns the terminal. */
+function ownerProcess() {
+  const child = spawn('/bin/sleep', ['60'], { stdio: 'ignore' })
+  const gone = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+  const end = async (): Promise<void> => {
+    child.kill('SIGKILL')
+    await withTimeout(gone)
+  }
+  cleanUp(end)
+  return { pid: child.pid, end }
+}
+
+function endedPid(): number {
+  return spawnSync('/usr/bin/true').pid
 }
 
 function writeScript(dir: string, name: string, body: string): string {
@@ -44,10 +72,19 @@ function readLines(path: string): string[] {
   return existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean) : []
 }
 
-afterEach(() => {
-  for (const dir of dirs) rmSync(dir, { recursive: true, force: true })
-  dirs = []
-})
+afterEach(async () => {
+  const undone = cleanups.reverse()
+  cleanups = []
+  const errors: unknown[] = []
+  for (const undo of undone) {
+    try {
+      await undo()
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  if (errors.length > 0) throw errors[0]
+}, 60_000)
 
 describePosix('a size that arrives before the terminal is ready', () => {
   jest.setTimeout(60_000)
@@ -78,7 +115,7 @@ describePosix('a size that arrives before the terminal is ready', () => {
       ? writeScript(dir, 'ps', `sleep ${String(options.psSeconds)}\nexec /bin/ps "$@"`)
       : undefined
     const identity = `early-resize-${process.pid}-${Date.now()}-${(sequence += 1)}`
-    const client = new TerminalSessionBrokerClient({
+    const client = brokerClient({
       identity,
       getEnv: () => ({
         ...process.env,
@@ -121,7 +158,11 @@ describePosix('a size that arrives before the terminal is ready', () => {
       resize: (cols: number, rows: number) => client.resize(sessionId, cols, rows),
       exit: () => client.write(sessionId, 'exit\n'),
       stop: () => client.stop(sessionId, false),
-      writeSidecar: (text = '/dev/ttys001\n') => writeFileSync(`${transcriptPath}.tty`, text),
+      writeSidecar: (text = '/dev/ttys001\n', ownerPid: number | undefined = process.pid) => {
+        writeFileSync(`${transcriptPath}.tty.pid`, `${String(ownerPid)}\n`)
+        writeFileSync(`${transcriptPath}.tty`, text)
+      },
+      writeSidecarOfAnOlderPlugin: () => writeFileSync(`${transcriptPath}.tty`, '/dev/ttys001\n'),
       applied: () => readLines(sttyLog),
       reads: () => readLines(readLog).length,
     }
@@ -147,7 +188,6 @@ describePosix('a size that arrives before the terminal is ready', () => {
     session.writeSidecar()
 
     expect(await appliedUpTo(session, '82x39')).toEqual(['82x39'])
-    await session.client.shutdown()
   })
 
   // requestCodexRedraw makes the terminal one row shorter for up to a second
@@ -161,6 +201,7 @@ describePosix('a size that arrives before the terminal is ready', () => {
     const redrawn = deferred<void>()
     let grid: [number, number] = [82, 39]
     const redraw = requestCodexRedraw(stableTimeoutSource, 82, 39, session.resize, () => grid, redrawn.resolve)
+    cleanUp(() => redraw.finish())
     grid = [pane[0], pane[1]]
     await sleep(readyMs)
     session.writeSidecar()
@@ -168,7 +209,6 @@ describePosix('a size that arrives before the terminal is ready', () => {
     expect(await appliedUpTo(session, `${pane[0]}x${pane[1]}`)).toEqual(expected)
     redraw.finish()
     await withTimeout(redrawn.promise)
-    await session.client.shutdown()
   })
 
   test('a size that arrives while stty runs is applied after it', async () => {
@@ -180,7 +220,6 @@ describePosix('a size that arrives before the terminal is ready', () => {
     session.resize(82, 39)
 
     expect(await appliedUpTo(session, '82x39')).toEqual(['82x38', '82x39'])
-    await session.client.shutdown()
   })
 
   test('the wait ends by itself, and the next size starts a new one', async () => {
@@ -199,7 +238,6 @@ describePosix('a size that arrives before the terminal is ready', () => {
     session.writeSidecar()
 
     expect(await appliedUpTo(session, '82x39')).toEqual(['82x39'])
-    await session.client.shutdown()
   })
 
   test.each(['exit', 'stop'] as const)('nothing keeps waiting after %s, and the broker can end', async (how) => {
@@ -231,7 +269,59 @@ describePosix('a size that arrives before the terminal is ready', () => {
 
     await withTimeout(session.exited)
     expect(session.applied()).toEqual([])
-    await session.client.shutdown()
+  })
+
+  // The system gives a freed tty name to the next terminal, also one outside
+  // the plugin. The guard can need a while to notice that the terminal ended.
+  test('a size that waited is not given to a terminal that ended meanwhile', async () => {
+    const session = await openSession()
+    session.resize(82, 39)
+    await waitUntil(() => session.reads() > 3, 'the broker is waiting for the terminal')
+    session.writeSidecar('/dev/ttys001\n', endedPid())
+    await sleep(300)
+
+    expect(isAlive(session.guardPid)).toBe(true)
+    expect(session.applied()).toEqual([])
+  })
+
+  test('a terminal that was resized before is left alone once it ended', async () => {
+    const owner = ownerProcess()
+    const session = await openSession()
+    session.writeSidecar('/dev/ttys001\n', owner.pid)
+    session.resize(82, 39)
+    expect(await appliedUpTo(session, '82x39')).toEqual(['82x39'])
+
+    await owner.end()
+    session.resize(90, 30)
+    await sleep(300)
+
+    expect(isAlive(session.guardPid)).toBe(true)
+    expect(session.applied()).toEqual(['82x39'])
+  })
+
+  test('a size waits past the sidecar that an earlier terminal left', async () => {
+    const session = await openSession()
+    session.writeSidecar('/dev/ttys002\n', endedPid())
+    session.resize(82, 39)
+    await sleep(300)
+    expect(session.applied()).toEqual([])
+
+    session.writeSidecar()
+
+    expect(await appliedUpTo(session, '82x39')).toEqual(['82x39'])
+  })
+
+  test('without an owner (an older plugin), a size is applied on arrival but not later', async () => {
+    const session = await openSession()
+    session.resize(82, 39)
+    await waitUntil(() => session.reads() > 3, 'the broker is waiting for the terminal')
+    session.writeSidecarOfAnOlderPlugin()
+    await sleep(300)
+    expect(session.applied()).toEqual([])
+
+    session.resize(90, 30)
+
+    expect(await appliedUpTo(session, '90x30')).toEqual(['90x30'])
   })
 
   test('a controlPipe session (Windows) gets every size at once and in order', async () => {
@@ -245,7 +335,7 @@ describePosix('a size that arrives before the terminal is ready', () => {
       "    if (b[0] === 2) console.log('SIZE:' + p.readUInt16BE(0) + 'x' + p.readUInt16BE(2));",
       '    b = b.subarray(5 + p.length); } });',
     ].join('\n')
-    const client = new TerminalSessionBrokerClient({ identity: `early-resize-win-${process.pid}-${Date.now()}` })
+    const client = brokerClient({ identity: `early-resize-win-${process.pid}-${Date.now()}` })
     const typed = deferred<void>()
     let output = ''
     client.start(
@@ -281,7 +371,6 @@ describePosix('a size that arrives before the terminal is ready', () => {
       'SIZE:70x25',
       'KEY:typed',
     ])
-    await client.shutdown()
   })
 })
 
@@ -295,7 +384,7 @@ describeWithBinaries(['/usr/bin/script', '/bin/stty'], 'a real terminal that is 
 
   async function run(route: 'broker' | 'direct', when: 'at once' | 'ready', sttySeconds: number) {
     const gateway = new NodeProcessGateway()
-    const client = new TerminalSessionBrokerClient({
+    const client = brokerClient({
       identity: `early-resize-pty-${process.pid}-${Date.now()}-${(sequence += 1)}`,
     })
     const dispatcher =
@@ -324,6 +413,11 @@ describeWithBinaries(['/usr/bin/script', '/bin/stty'], 'a real terminal that is 
         onExit: () => exited.resolve(),
       },
     )
+    const end = async (): Promise<void> => {
+      handle.stop()
+      await withTimeout(exited.promise)
+    }
+    cleanUp(end)
     const sidecar = (): string => readLines(`${transcriptPath}.tty`)[0] ?? ''
     if (when === 'ready') {
       const deadline = Date.now() + 10_000
@@ -335,10 +429,17 @@ describeWithBinaries(['/usr/bin/script', '/bin/stty'], 'a real terminal that is 
     const size = execFileSync('/bin/stty', [process.platform === 'darwin' ? '-f' : '-F', sidecar(), 'size'], {
       encoding: 'utf8',
     }).trim()
-    handle.stop()
-    await withTimeout(exited.promise)
-    if (route === 'broker') await client.shutdown()
-    return { size, seen: output.match(/SIZE:\d+x\d+/gu) ?? [] }
+    const ownerPid = Number(readLines(`${transcriptPath}.tty.pid`)[0])
+    const ownerTty = execFileSync('/bin/ps', ['-o', 'tty=', '-p', String(ownerPid)], { encoding: 'utf8' }).trim()
+    const tty = sidecar()
+    await end()
+    return {
+      size,
+      seen: output.match(/SIZE:\d+x\d+/gu) ?? [],
+      tty,
+      ownerTty: `/dev/${ownerTty}`,
+      ownerOutlivedIt: isAlive(ownerPid),
+    }
   }
 
   test('through the broker, the CLI ends at the pane size and never sees the sizes in between', async () => {
@@ -360,5 +461,12 @@ describeWithBinaries(['/usr/bin/script', '/bin/stty'], 'a real terminal that is 
 
     expect(size).toBe('39 82')
     expect(seen.at(-1)).toBe('SIZE:82x39')
+  })
+
+  test.each(['broker', 'direct'] as const)('the owner of the tty lives as long as the terminal (%s)', async (route) => {
+    const { tty, ownerTty, ownerOutlivedIt } = await run(route, 'ready', 0)
+
+    expect(ownerTty).toBe(tty)
+    expect(ownerOutlivedIt).toBe(false)
   })
 })

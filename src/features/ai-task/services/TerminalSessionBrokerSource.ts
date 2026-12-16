@@ -225,8 +225,10 @@ let cachedBrokerSource: string | undefined
  * and the pane often sends its measured size before that. The size stays
  * pending and the sidecar is read again until it is there, so only the newest
  * size reaches the terminal (LEV-575). Each request restarts the bounded
- * wait. A root that exited has no terminal left: its tty name may already
- * belong to another one.
+ * wait. The system gives a freed tty name to the next terminal, maybe one
+ * outside the plugin, so stty only runs while the shell that owns the tty
+ * does: <transcript>.tty.pid, written before the sidecar. An older plugin
+ * writes no pid; its size is then applied on arrival or not at all, as before.
  *
  * LEV-379: ps and lsof answer in seconds on a busy Mac, longer right after
  * wake, and the broker serves every terminal from one event loop. So when a
@@ -1850,6 +1852,7 @@ function spawnSession(message, socket) {
     resizeInFlight: false,
     appliedResize: null,
     ttyPath: null,
+    ttyOwnerPid: 0,
     ttyPollTimer: null,
     ttyPollsLeft: 0,
     ownerPidFile,
@@ -1940,7 +1943,7 @@ function attachSession(id, socket) {
   }
   if (!sendRaw(socket, frame)) markPressured(session, socket);
 }
-function pumpResize(session) {
+function pumpResize(session, waited) {
   if (session.resizeInFlight || !session.pendingResize || session.completed) return;
   const next = session.pendingResize;
   session.pendingResize = null;
@@ -1965,7 +1968,11 @@ function pumpResize(session) {
     try {
       const tty = fs.readFileSync(session.transcriptPath + '.tty', 'utf8').trim();
       if (/^\/dev\/(?:ttys?\d+|pts\/\d+)$/.test(tty)) session.ttyPath = tty;
+      session.ttyOwnerPid = Number(fs.readFileSync(session.transcriptPath + '.tty.pid', 'utf8'));
     } catch (_) {}
+  }
+  if (session.ttyOwnerPid > 1) {
+    try { process.kill(session.ttyOwnerPid, 0); } catch (_) { session.ttyPath = null; }
   }
   if (!session.ttyPath) {
     session.pendingResize = next;
@@ -1973,11 +1980,12 @@ function pumpResize(session) {
     session.ttyPollsLeft -= 1;
     session.ttyPollTimer = global.setTimeout(() => {
       session.ttyPollTimer = null;
-      pumpResize(session);
+      pumpResize(session, true);
     }, ttyPollMs);
     session.ttyPollTimer.unref();
     return;
   }
+  if (waited && !(session.ttyOwnerPid > 1)) return;
   const flag = process.platform === 'darwin' ? '-f' : '-F';
   session.resizeInFlight = true;
   cp.execFile(sttyPath, [flag, session.ttyPath, 'rows', String(next.rows), 'cols', String(next.cols)], error => {
