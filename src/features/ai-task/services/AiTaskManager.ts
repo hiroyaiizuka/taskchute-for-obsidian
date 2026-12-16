@@ -3045,6 +3045,12 @@ export class AiTaskManager {
     if (internal.record.status === 'starting') {
       internal.record.status = 'running'
     }
+    // A reconnect attaches without resending the last size. If the resize
+    // that ended a Codex redraw was lost with the broker, send it again.
+    const { record, terminalHandle, redraw } = internal
+    if (record.host === 'codex' && terminalHandle && record.cols && record.rows && (!redraw || redraw.waitingForFrame)) {
+      terminalHandle.resize?.(record.cols, record.rows)
+    }
     this.notifyChange(internal.record)
   }
 

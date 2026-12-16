@@ -1972,6 +1972,18 @@ describe('Codex full-screen replay', () => {
       close()
     })
 
+    test('a reattach resends the real grid unless a redraw size is in use', async () => {
+      const { run, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      run.callbacks.onAttached?.(4242)
+      expect(run.resize.mock.calls).toEqual([[120, 27]])
+      jest.advanceTimersByTime(1000)
+      run.callbacks.onAttached?.(4242)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 28]])
+      close()
+    })
+
     test('closing a silent retry restores the latest grid immediately', async () => {
       const { run, manager, id, reopen } = await open()
       run.emitData(partial)
