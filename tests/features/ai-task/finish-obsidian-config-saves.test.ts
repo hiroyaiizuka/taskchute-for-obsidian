@@ -8,6 +8,7 @@ import {
   AI_TASK_RUNTIME_HANDOFF_GRACE_MS,
   forgetRetainedAiTaskManager,
   retainAiTaskManager,
+  scheduleAiTaskManagerHotReloadHandoff,
 } from '@/features/ai-task/services/AiTaskRuntimeLease'
 import TaskChutePlusPlugin from '@/main'
 
@@ -37,7 +38,8 @@ const WRITE_MS = 20
 /**
  * Obsidian 1.13.7 as it was measured: one queue for every file operation,
  * a write that empties the file first, a failed write that nobody hears of,
- * vault settings saved as two files one after the other.
+ * vault settings saved as two files one after the other. Asked again, the
+ * vault starts its second over; the other two keep the time of the first.
  */
 class FakeObsidian {
   readonly events: string[] = []
@@ -51,6 +53,9 @@ class FakeObsidian {
   filesAtReload?: Record<string, string>
   writeFails = false
   writeHangs = false
+  writeMs = WRITE_MS
+  /** How long a read of the plugin list takes. */
+  listReadMs = 0
   private last: Promise<unknown> = Promise.resolve()
 
   readonly plugins = {
@@ -64,13 +69,17 @@ class FakeObsidian {
     configDir: '.obsidian',
     adapter: {
       exists: (path: string) => this.queue(async () => this.files.has(path)),
-      read: (path: string) => this.queue(async () => this.files.get(path) ?? ''),
+      read: (path: string) => this.queue(async () => {
+        const content = this.files.get(path) ?? ''
+        if (path === LIST && this.listReadMs) await new Promise((resolve) => setTimeout(resolve, this.listReadMs))
+        return content
+      }),
     },
     requestSaveConfig: this.debounce(async (): Promise<void> => {
       await this.vault.adapter.exists('.obsidian')
       await this.write(APP, '{"vimMode":true}')
       await this.write(LOOKS, '{"theme":"moonstone"}')
-    }, 1000),
+    }, 1000, true),
   }
   readonly workspace = {
     on: () => ({}),
@@ -95,12 +104,12 @@ class FakeObsidian {
       this.events.push(`write ${path}`)
       this.files.set(path, '')
       if (this.writeHangs) await new Promise(() => undefined)
-      await new Promise((resolve) => setTimeout(resolve, WRITE_MS))
+      await new Promise((resolve) => setTimeout(resolve, this.writeMs))
       if (!this.writeFails) this.files.set(path, content)
     })
   }
 
-  private debounce(save: () => Promise<void>, ms: number) {
+  private debounce(save: () => Promise<void>, ms: number, startsOver = false) {
     let timer: ReturnType<typeof setTimeout> | undefined
     const take = () => {
       clearTimeout(timer)
@@ -108,7 +117,10 @@ class FakeObsidian {
       timer = undefined
       return booked
     }
-    return Object.assign(() => { timer ??= setTimeout(() => { take(); void save() }, ms) }, {
+    return Object.assign(() => {
+      if (startsOver) take()
+      timer ??= setTimeout(() => { take(); void save() }, ms)
+    }, {
       run: () => (take() ? save() : undefined),
       cancel: () => void take(),
     })
@@ -187,6 +199,51 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     })
   })
 
+  // A slow disk: the first round writes four files and lasts 1.3 s. A change
+  // made meanwhile is written by Obsidian's own timer, behind the last read.
+  test.each<[string, number, (obsidian: FakeObsidian) => void]>([
+    ['the plugin list', 250, ({ plugins }) => {
+      plugins.enabledPlugins.delete('added')
+      plugins.requestSaveConfig()
+    }],
+    ['core-plugins.json', 750, ({ internalPlugins }) => internalPlugins.requestSaveConfig()],
+    ['app.json', 250, ({ vault }) => vault.requestSaveConfig()],
+  ])('waits for a save of %s that begins behind the last read', async (_, ms, change) => {
+    const obsidian = new FakeObsidian()
+    obsidian.writeMs = 300
+    obsidian.listReadMs = 100
+    obsidian.plugins.requestSaveConfig()
+    obsidian.internalPlugins.requestSaveConfig()
+    obsidian.vault.requestSaveConfig()
+    update(obsidian)
+    await jest.advanceTimersByTimeAsync(ms)
+
+    change(obsidian)
+    await jest.advanceTimersByTimeAsync(CONFIG_SAVE_WAIT_LIMIT_MS - ms - 1)
+
+    expect(obsidian.events.slice(-2)).toEqual(['detach', 'app:reload'])
+    expect(obsidian.filesAtReload).toEqual({
+      [LIST]: JSON.stringify([...obsidian.plugins.enabledPlugins]),
+      [CORE]: '{"graph":false}',
+      [APP]: '{"vimMode":true}',
+      [LOOKS]: '{"theme":"moonstone"}',
+    })
+    expect(warn).not.toHaveBeenCalled()
+  })
+
+  test('writes out a change that is still booked when the first round ends', async () => {
+    const obsidian = new FakeObsidian()
+    obsidian.internalPlugins.requestSaveConfig()
+    update(obsidian)
+    await jest.advanceTimersByTimeAsync(WRITE_MS / 2)
+
+    obsidian.plugins.requestSaveConfig()
+    await jest.advanceTimersByTimeAsync(500)
+
+    expect(obsidian.events).toEqual([`write ${CORE}`, `write ${LIST}`, 'detach', 'app:reload'])
+    expect(obsidian.filesAtReload?.[LIST]).toBe(`["${ID}","other","added"]`)
+  })
+
   test('writes nothing when no save is booked', async () => {
     const obsidian = new FakeObsidian()
     update(obsidian)
@@ -217,6 +274,24 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     await jest.advanceTimersByTimeAsync(WRITE_MS + 1)
 
     expect(obsidian.events).toEqual([`write ${LIST}`, 'detach', 'app:reload'])
+    expect(warn).toHaveBeenCalledTimes(1)
+  })
+
+  test('waits for the other saves, with a warning, when one is rejected', async () => {
+    const obsidian = new FakeObsidian()
+    let booked = true
+    obsidian.plugins.requestSaveConfig.run = () => {
+      if (!booked) return undefined
+      booked = false
+      return Promise.reject(new Error('refused'))
+    }
+    obsidian.vault.requestSaveConfig()
+
+    update(obsidian)
+    await jest.advanceTimersByTimeAsync(500)
+
+    expect(obsidian.events).toEqual([`write ${APP}`, `write ${LOOKS}`, 'detach', 'app:reload'])
+    expect(obsidian.filesAtReload?.[LOOKS]).toBe('{"theme":"moonstone"}')
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
@@ -276,6 +351,36 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     expect(obsidian.filesAtReload?.[LIST]).toBe(`["${ID}","other"]`)
   })
 
+  test('waits for the list save of the switch-off when it is already under way', async () => {
+    const obsidian = new FakeObsidian()
+    obsidian.plugins.enabledPlugins.delete(ID)
+    obsidian.plugins.requestSaveConfig()
+    await jest.advanceTimersByTimeAsync(1_000 + WRITE_MS / 2)
+    expect(obsidian.files.get(LIST)).toBe('')
+
+    update(obsidian)
+    await jest.advanceTimersByTimeAsync(500)
+
+    expect(obsidian.events).toEqual([`write ${LIST}`, 'detach', 'app:reload'])
+    expect(obsidian.filesAtReload?.[LIST]).toBe('["other","added"]')
+  })
+
+  test('drops a list save booked during the wait while the list lacks this plugin', async () => {
+    const obsidian = new FakeObsidian()
+    obsidian.writeMs = 300
+    obsidian.plugins.enabledPlugins.delete(ID)
+    obsidian.internalPlugins.requestSaveConfig()
+    obsidian.vault.requestSaveConfig()
+    update(obsidian)
+    await jest.advanceTimersByTimeAsync(250)
+
+    obsidian.plugins.requestSaveConfig()
+    await jest.advanceTimersByTimeAsync(CONFIG_SAVE_WAIT_LIMIT_MS - 251)
+
+    expect(obsidian.events).toEqual([`write ${CORE}`, `write ${APP}`, `write ${LOOKS}`, 'detach', 'app:reload'])
+    expect(obsidian.filesAtReload?.[LIST]).toBe(`["${ID}","other"]`)
+  })
+
   test('does not detach, reload or start when the plugin is switched off during the wait', async () => {
     const obsidian = new FakeObsidian()
     obsidian.plugins.requestSaveConfig()
@@ -301,5 +406,81 @@ describe('finishing Obsidian settings saves before the reload of an update', () 
     expect(obsidian.events).toEqual(['detach'])
     await jest.advanceTimersByTimeAsync(1)
     expect(obsidian.events).toEqual(['detach', 'app:reload'])
+  })
+
+  describe('with an AI that the release before would end 10 s after it was switched off', () => {
+    /** Switches the release before off, with an AI running: its 10 s count from here. */
+    function switchOff(obsidian: FakeObsidian): void {
+      let disposed = false
+      const manager = {
+        runtimeApiVersion: AI_TASK_MANAGER_API_VERSION - 1,
+        terminalBrokerProtocol: 2,
+        isDisposed: () => disposed,
+        dispose: () => {
+          disposed = true
+          obsidian.events.push('AI ended')
+        },
+        prepareForRendererReload: () => obsidian.events.push('detach'),
+      } as unknown as AiTaskManager
+      retainAiTaskManager(obsidian, manager)
+      scheduleAiTaskManagerHotReloadHandoff(manager)
+      retained.push(manager)
+    }
+    function start(obsidian: FakeObsidian): TaskChutePlusPlugin {
+      const plugin = new TaskChutePlusPlugin(obsidian as unknown as App, { id: ID } as PluginManifest)
+      void plugin.onload()
+      return plugin
+    }
+
+    test.each([
+      ['8 s later, with saves of 2.5 s', 8_000, 1_250],
+      ['50 ms before that', AI_TASK_RUNTIME_HANDOFF_GRACE_MS - 50, 400],
+    ])('detaches the AI and does not end it when this one starts %s', async (_, ms, writeMs) => {
+      const obsidian = new FakeObsidian()
+      obsidian.writeMs = writeMs
+      switchOff(obsidian)
+      await jest.advanceTimersByTimeAsync(ms)
+      obsidian.vault.requestSaveConfig()
+
+      start(obsidian)
+      await jest.advanceTimersByTimeAsync(20_000)
+
+      expect(obsidian.events).toEqual([`write ${APP}`, `write ${LOOKS}`, 'detach', 'app:reload'])
+    })
+
+    test('ends the AI 10 s after a start that was switched off during the wait', async () => {
+      const obsidian = new FakeObsidian()
+      obsidian.plugins.requestSaveConfig()
+      switchOff(obsidian)
+      const plugin = start(obsidian)
+      await jest.advanceTimersByTimeAsync(WRITE_MS / 2)
+      plugin.onunload()
+      await jest.advanceTimersByTimeAsync(AI_TASK_RUNTIME_HANDOFF_GRACE_MS - WRITE_MS / 2 - 1)
+      expect(obsidian.events).toEqual([`write ${LIST}`])
+
+      await jest.advanceTimersByTimeAsync(1)
+
+      expect(obsidian.events).toEqual([`write ${LIST}`, 'AI ended'])
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
+    test('leaves one timer for the AI however often this one is switched on and off', async () => {
+      const obsidian = new FakeObsidian()
+      switchOff(obsidian)
+      for (let turn = 0; turn < 3; turn += 1) {
+        obsidian.plugins.requestSaveConfig()
+        const plugin = start(obsidian)
+        await jest.advanceTimersByTimeAsync(WRITE_MS / 2)
+        plugin.onunload()
+      }
+      // Past the limits of the three waits that were given up.
+      await jest.advanceTimersByTimeAsync(CONFIG_SAVE_WAIT_LIMIT_MS)
+      expect(jest.getTimerCount()).toBe(1)
+
+      await jest.advanceTimersByTimeAsync(AI_TASK_RUNTIME_HANDOFF_GRACE_MS)
+
+      expect(obsidian.events.filter((event) => !event.startsWith('write'))).toEqual(['AI ended'])
+      expect(jest.getTimerCount()).toBe(0)
+    })
   })
 })
