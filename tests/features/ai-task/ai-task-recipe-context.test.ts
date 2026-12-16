@@ -73,7 +73,6 @@ describe('AiTaskManager Recipe v2 integration', () => {
       binaryLocator: { resolve: async () => '/bin/claude' },
       logWriter: {
         writeRunLog: async () => 'log.md',
-        upsertRunLog: async () => 'log.md',
         pruneOldLogs: async () => undefined,
       },
       recipeContextProvider: {

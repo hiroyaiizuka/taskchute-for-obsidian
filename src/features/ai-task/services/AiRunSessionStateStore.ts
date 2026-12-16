@@ -7,7 +7,15 @@
  * this store owns bounded serializable UI/replay state, never the process.
  */
 
-import { AI_TASK_HOSTS, type AiRunHost, type AiRunRecord, type AiRunStatus, type AiStreamEvent } from '../types'
+import {
+  AI_TASK_HOSTS,
+  type AiRunHost,
+  type AiRunRecord,
+  type AiRunStatus,
+  type AiRunTurns,
+  type AiStreamEvent,
+} from '../types'
+import { EARLIER_RUN_ID_LIMIT, entriesForLastEvents } from './aiRunTurns'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 
 export const AI_RUN_SESSION_STATE_STORAGE_KEY =
@@ -16,6 +24,8 @@ export const AI_RUN_SESSION_STATE_VERSION = 1 as const
 export const AI_RUN_SESSION_MAX_RUNS = 12
 export const AI_RUN_SESSION_REPLAY_LIMIT = 128 * 1024
 export const AI_RUN_SESSION_EVENT_LIMIT = 400
+const EVENT_HEAD_LIMIT = 50
+const EVENT_TAIL_LIMIT = AI_RUN_SESSION_EVENT_LIMIT - EVENT_HEAD_LIMIT - 1
 export const AI_RUN_SESSION_EVENT_TEXT_LIMIT = 4 * 1024
 export const AI_RUN_SESSION_SERIALIZED_LIMIT = 2_500_000
 /** Shell tab names are short display strings (see ShellTitleTracker). */
@@ -34,6 +44,11 @@ export interface AiRunSessionSnapshot {
   record: AiRunRecord
   terminalReplay?: string
   extraArgs: string[]
+  /**
+   * How many events at the end of `record.events` no log note has yet. Not in
+   * what a release before LEV-562 saved.
+   */
+  unloggedEvents?: number
   /** Survives repeated reloads until TaskChute running state is reconciled. */
   needsTaskStateReconciliation?: boolean
 }
@@ -188,12 +203,12 @@ function normalizeEvents(value: unknown): AiStreamEvent[] {
   const candidates = source.length <= AI_RUN_SESSION_EVENT_LIMIT
     ? source
     : [
-        ...source.slice(0, 50),
+        ...source.slice(0, EVENT_HEAD_LIMIT),
         {
           kind: 'elision',
           omittedCount: source.length - (AI_RUN_SESSION_EVENT_LIMIT - 1),
         },
-        ...source.slice(-(AI_RUN_SESSION_EVENT_LIMIT - 51)),
+        ...source.slice(-EVENT_TAIL_LIMIT),
       ]
   const normalized: AiStreamEvent[] = []
   for (const candidate of candidates) {
@@ -201,6 +216,51 @@ function normalizeEvents(value: unknown): AiStreamEvent[] {
     if (event) normalized.push(event)
   }
   return normalized
+}
+
+/** The count once normalizeEvents has shortened a list of `length` events. */
+function normalizeUnloggedEvents(value: unknown, length: number): number | undefined {
+  const count = finiteInteger(value)
+  if (count === undefined || count < 0) return undefined
+  return entriesForLastEvents(
+    count,
+    length > AI_RUN_SESSION_EVENT_LIMIT ? length - (AI_RUN_SESSION_EVENT_LIMIT - 1) : 0,
+    EVENT_TAIL_LIMIT,
+  )
+}
+
+function normalizeTurns(value: unknown): AiRunTurns | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const source = value as Record<string, unknown>
+  const runId = boundedString(source.runId, 512)?.trim()
+  const startedAt = finiteNumber(source.startedAt)
+  if (!runId || startedAt === undefined) return undefined
+  const earlierRunIds = (Array.isArray(source.earlierRunIds) ? source.earlierRunIds : [])
+    .slice(0, EARLIER_RUN_ID_LIMIT)
+    .map((id) => boundedString(id, 512))
+    .filter((id): id is string => id !== undefined)
+  const note = (source.lastNote ?? {}) as Record<string, unknown>
+  const notePath = boundedString(note.path, 8 * 1024)
+  const noteRunId = boundedString(note.runId, 512)
+  const cli = (source.cli ?? {}) as Record<string, unknown>
+  const version = boundedString(cli.version, 512)
+  const totalCostUsd = finiteNumber(cli.totalCostUsd)
+  return {
+    runId,
+    startedAt,
+    earlierRunIds,
+    ...(notePath !== undefined && noteRunId !== undefined
+      ? { lastNote: { path: notePath, runId: noteRunId } }
+      : {}),
+    ...(version !== undefined || totalCostUsd !== undefined
+      ? {
+          cli: {
+            ...(version !== undefined ? { version } : {}),
+            ...(totalCostUsd !== undefined ? { totalCostUsd } : {}),
+          },
+        }
+      : {}),
+  }
 }
 
 function normalizeRecord(value: unknown): AiRunRecord | null {
@@ -249,6 +309,8 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     }
   }
 
+  const turns = mode === 'headless' ? normalizeTurns(source.turns) : undefined
+  if (turns) record.turns = turns
   assignString('taskId')
   assignString('cwd')
   assignString('recipePath')
@@ -304,6 +366,11 @@ function normalizeSnapshot(value: unknown): AiRunSessionSnapshot | null {
   // A stopped run is gone once its view closes, unless terminals opened
   // beside it keep it (viewClosed).
   if (!record || (record.status === 'stopped' && !record.viewClosed)) return null
+  const { events } = source.record as { events?: unknown }
+  const unloggedEvents = normalizeUnloggedEvents(
+    source.unloggedEvents,
+    Array.isArray(events) ? events.length : 0,
+  )
   const terminalReplay = boundedString(
     source.terminalReplay,
     AI_RUN_SESSION_REPLAY_LIMIT,
@@ -320,6 +387,7 @@ function normalizeSnapshot(value: unknown): AiRunSessionSnapshot | null {
       ? { terminalReplay }
       : {}),
     extraArgs,
+    ...(unloggedEvents !== undefined ? { unloggedEvents } : {}),
     ...(source.needsTaskStateReconciliation === true
       ? { needsTaskStateReconciliation: true }
       : {}),
@@ -421,12 +489,22 @@ function fitStateToSerializedLimit(
       snapshot.record = {
         id: record.id,
         taskPath: record.taskPath,
+        ...(record.taskId !== undefined ? { taskId: record.taskId } : {}),
         taskName: record.taskName,
         host: record.host,
         status: record.status,
         mode: record.mode,
         startedAt: record.startedAt,
         ...(record.instanceId ? { instanceId: record.instanceId } : {}),
+        ...(record.turns
+          ? {
+              turns: {
+                runId: record.turns.runId,
+                startedAt: record.turns.startedAt,
+                earlierRunIds: [],
+              },
+            }
+          : {}),
         events: [],
       }
     }

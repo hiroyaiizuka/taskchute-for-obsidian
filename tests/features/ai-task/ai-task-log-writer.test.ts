@@ -255,6 +255,59 @@ describe('AiTaskLogWriter.writeRunLog', () => {
     expect(created[1].content.match(/^run_id:/gm)).toHaveLength(1)
   })
 
+  describe('finding the note of a run', () => {
+    const turn = makeRecord({ id: 'run-2' })
+    const base = 'TaskChute/AI/Logs/2026-07/20260712-090507-My-Task'
+
+    test('by its run id, past notes of the same name from others', async () => {
+      const harness = createHarness()
+      harness.setFileContent(`${base}.md`, '---\nrun_id: "run-1"\n---\n\nrun_id: "run-2"\n')
+      harness.setFileContent(`${base}-2.md`, '---\nhost: claude\n---\n\nrun_id: "run-2"\n')
+      const path = await harness.writer.writeRunLog(turn)
+
+      expect(path).toBe(`${base}-3.md`)
+      await expect(harness.writer.findRunLog(turn)).resolves.toBe(path)
+    })
+
+    test('also when its lines or quotes were changed', async () => {
+      const harness = createHarness()
+      harness.setFileContent(`${base}.md`, "---\r\nhost: claude\r\nrun_id: 'run-2'\r\n---\r\n")
+
+      await expect(harness.writer.findRunLog(turn)).resolves.toBe(`${base}.md`)
+    })
+
+    test('also past a gap left by a note moved or deleted since', async () => {
+      const harness = createHarness()
+      const note = Object.assign(new TFile(), { path: `${base}-2.md` })
+      const other = Object.assign(new TFile(), { path: `${base}-x.md` })
+      harness.setFileContent(note.path, '---\nrun_id: "run-2"\n---\n')
+      harness.setFileContent(other.path, '---\nrun_id: "run-2"\n---\n')
+      harness.setLogsTree({ path: 'TaskChute/AI/Logs/2026-07', children: [other, note] })
+
+      await expect(harness.writer.findRunLog(turn)).resolves.toBe(note.path)
+    })
+
+    test('none when no note has the id', async () => {
+      const harness = createHarness()
+      await expect(harness.writer.findRunLog(turn)).resolves.toBeNull()
+      harness.setFileContent(`${base}.md`, '---\nrun_id: "run-1"\n---\n')
+      await expect(harness.writer.findRunLog(turn)).resolves.toBeNull()
+    })
+  })
+
+  test('a note before that cannot be read is not linked, and the note is still written', async () => {
+    const harness = createHarness()
+    harness.addExistingPath('before.md')
+    harness.deps.app.vault.read = async () => {
+      throw new Error('not readable')
+    }
+
+    await harness.writer.writeRunLog(makeRecord(), { previousNote: { path: 'before.md', runId: 'run-0' } })
+
+    expect(harness.created).toHaveLength(1)
+    expect(harness.created[0].content).not.toContain('before')
+  })
+
   test('adds immutable recipe audit metadata without storing a second raw payload', async () => {
     const harness = createHarness()
 

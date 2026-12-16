@@ -19,6 +19,7 @@ import type {
   AiRunExitOutcome,
   AiRunRequest,
 } from '@/features/ai-task/services/dispatchers/Dispatcher'
+import type { FollowUpLogInfo } from '@/features/ai-task/services/AiTaskLogWriter'
 import type { AiRunRecord, AiStreamEvent } from '@/features/ai-task/types'
 import type { AiBinaryResolution } from '@/features/ai-task/services/BinaryLocator'
 
@@ -111,8 +112,6 @@ interface HarnessOptions {
     options?: { forceRefresh?: boolean },
   ) => Promise<AiBinaryResolution>
   cachedRead?: () => Promise<string>
-  /** When true, the log writer also exposes the upsert path used for rewrites */
-  withUpsert?: boolean
   /** Exercise the production root-window timer instead of the recording fake. */
   useDefaultTimer?: boolean
   isWorkingFolderAllowed?: AiTaskManagerDeps['isWorkingFolderAllowed']
@@ -124,9 +123,8 @@ function createHarness(options: HarnessOptions = {}) {
   const cursor = new FakeDispatcher()
   const antigravity = new FakeDispatcher()
   const timer = createFiringTimer()
-  const writeRunLog = jest.fn(async () => 'log-path.md')
-  const upsertRunLog = jest.fn<Promise<string>, [AiRunRecord, AiStreamEvent[]?]>(
-    async () => 'upsert-log-path.md',
+  const writeRunLog = jest.fn<Promise<string>, [AiRunRecord, FollowUpLogInfo?]>(
+    async () => 'log-path.md',
   )
   const pruneOldLogs = jest.fn(async () => undefined)
   const resolve = jest.fn(
@@ -155,9 +153,7 @@ function createHarness(options: HarnessOptions = {}) {
     },
     dispatchers: { claude, codex, cursor, antigravity },
     binaryLocator: { resolve, invalidateCache },
-    logWriter: options.withUpsert
-      ? { writeRunLog, upsertRunLog, pruneOldLogs }
-      : { writeRunLog, pruneOldLogs },
+    logWriter: { writeRunLog, pruneOldLogs },
   }
   if (!options.useDefaultTimer) deps.timer = timer
   if (options.isWorkingFolderAllowed) deps.isWorkingFolderAllowed = options.isWorkingFolderAllowed
@@ -170,7 +166,6 @@ function createHarness(options: HarnessOptions = {}) {
     antigravity,
     timer,
     writeRunLog,
-    upsertRunLog,
     pruneOldLogs,
     resolve,
     invalidateCache,
@@ -946,6 +941,7 @@ describe('AiTaskManager events and exit mapping', () => {
         taskName: 'Original Name',
         taskPath: 'TaskChute/Task/Original Name.md',
       }),
+      undefined,
     )
     expect(record.taskName).toBe('Original Name')
   })
@@ -1050,7 +1046,10 @@ describe('AiTaskManager events and exit mapping', () => {
     await flushPromises()
 
     expect(harness.writeRunLog).toHaveBeenCalledTimes(1)
-    expect(harness.writeRunLog).toHaveBeenCalledWith(record)
+    expect(harness.writeRunLog).toHaveBeenCalledWith(
+      expect.objectContaining({ id: record.id, status: 'succeeded' }),
+      undefined,
+    )
     expect(harness.pruneOldLogs).toHaveBeenCalledTimes(1)
   })
 
@@ -1283,7 +1282,7 @@ describe('AiTaskManager.followUp', () => {
     expect(harness.claude.runs).toHaveLength(2)
     expect(harness.claude.last.request).toEqual({
       binaryPath: '/bin/claude',
-      envPatch: { TCO_RUN_ID: record.id },
+      envPatch: { TCO_RUN_ID: record.turns?.runId },
       prompt: 'continue please',
       cwd: '/vault/base',
       extraArgs: ['--model', 'sonnet'],
@@ -1345,67 +1344,37 @@ describe('AiTaskManager.followUp', () => {
     expect(record.endedAt).toBeDefined()
   })
 
-  test('rewrites the same log note via the upsert path', async () => {
-    const harness = createHarness({ withUpsert: true })
-    const record = await startFinishedRun(harness)
-
-    expect(harness.upsertRunLog).toHaveBeenCalledTimes(1)
-    // The initial run end persists the full record; there is no continuation.
-    expect(harness.upsertRunLog.mock.calls[0][1]).toBeUndefined()
-    expect(harness.writeRunLog).not.toHaveBeenCalled()
-    expect(record.logNotePath).toBe('upsert-log-path.md')
-
-    await harness.manager.followUp(record.id, 'continue')
-    harness.claude.last.exit({ status: 'succeeded', exitCode: 0, signal: null })
-    await flushPromises()
-
-    expect(harness.upsertRunLog).toHaveBeenCalledTimes(2)
-    expect(harness.upsertRunLog).toHaveBeenLastCalledWith(record, [
-      { kind: 'user-text', text: 'continue' },
-    ])
-    // The record still points at the original note before the second upsert
-    // resolves a path, so the writer can modify it in place.
-    expect(record.logNotePath).toBe('upsert-log-path.md')
-  })
-
-  test('passes only the post-follow-up events to the upsert path (no re-elided history)', async () => {
-    const harness = createHarness({ withUpsert: true })
-    const record = await startFinishedRun(harness)
-
-    await harness.manager.followUp(record.id, 'continue')
-    harness.claude.last.emit({ kind: 'assistant-text', text: 'more output' })
-    harness.claude.last.emit({ kind: 'stderr', text: 'warn: minor' })
-    harness.claude.last.exit({ status: 'succeeded', exitCode: 0, signal: null })
-    await flushPromises()
-
-    const [, continuation] = harness.upsertRunLog.mock.calls[1]
-    expect(continuation).toEqual([
-      { kind: 'user-text', text: 'continue' },
-      { kind: 'assistant-text', text: 'more output' },
-      { kind: 'stderr', text: 'warn: minor' },
-    ])
-  })
-
-  test('a second follow-up passes only its own continuation segment', async () => {
-    const harness = createHarness({ withUpsert: true })
+  test('each follow-up is written as a log of its own, with its events alone', async () => {
+    const harness = createHarness()
     const record = await startFinishedRun(harness)
 
     await harness.manager.followUp(record.id, 'first')
     harness.claude.last.emit({ kind: 'assistant-text', text: 'answer one' })
-    harness.claude.last.emit({ kind: 'init', sessionId: 'sess-2' })
+    harness.claude.last.emit({ kind: 'stderr', text: 'warn: minor' })
     harness.claude.last.exit({ status: 'succeeded', exitCode: 0, signal: null })
     await flushPromises()
-
     await harness.manager.followUp(record.id, 'second')
     harness.claude.last.emit({ kind: 'assistant-text', text: 'answer two' })
     harness.claude.last.exit({ status: 'succeeded', exitCode: 0, signal: null })
     await flushPromises()
 
-    const [, continuation] = harness.upsertRunLog.mock.calls[2]
-    expect(continuation).toEqual([
+    const logs = harness.writeRunLog.mock.calls.map(([log]) => log)
+    expect(logs).toHaveLength(3)
+    expect(logs[0].id).toBe(record.id)
+    expect(logs.map((log) => log.id)).toEqual(
+      harness.claude.runs.map((run) => run.request.envPatch?.TCO_RUN_ID),
+    )
+    expect(logs[1].events).toEqual([
+      { kind: 'user-text', text: 'first' },
+      { kind: 'assistant-text', text: 'answer one' },
+      { kind: 'stderr', text: 'warn: minor' },
+    ])
+    expect(logs[2].events).toEqual([
       { kind: 'user-text', text: 'second' },
       { kind: 'assistant-text', text: 'answer two' },
     ])
+    // A release before LEV-562 would add its follow-ups to a note named here.
+    expect(record.logNotePath).toBeUndefined()
   })
 
   test('removes the user-text event when the resume dispatch fails, so a retry does not duplicate it', async () => {
@@ -1745,48 +1714,36 @@ describe('AiTaskManager.requestStopForTask', () => {
 })
 
 describe('AiTaskManager log persistence serialization', () => {
-  test('followUp waits for the pending persist, so the note gets the finished status and no duplicate is created', async () => {
-    const harness = createHarness({ withUpsert: true })
-    const statusesAtWrite: string[] = []
-    let releaseUpsert!: () => void
-    harness.upsertRunLog.mockImplementationOnce(async (rec) => {
+  test('followUp waits for the pending log, so the turn is in its own note alone', async () => {
+    const harness = createHarness()
+    let releaseWrite!: () => void
+    harness.writeRunLog.mockImplementationOnce(async () => {
       await new Promise<void>((resolve) => {
-        releaseUpsert = resolve
+        releaseWrite = resolve
       })
-      // Sampled after the async gap, like composeFrontmatter inside the real
-      // writer: a follow-up dispatched meanwhile would leak transient
-      // starting/running frontmatter into the persisted note.
-      statusesAtWrite.push(rec.status)
       return 'first-note.md'
     })
-
     const record = await harness.manager.startRun(makeTaskFile())
     harness.claude.last.emit({ kind: 'init', sessionId: 'sess-1' })
     harness.claude.last.exit({ status: 'succeeded', exitCode: 0, signal: null })
     await flushPromises()
-    // First persist still pending.
-    expect(record.logNotePath).toBeUndefined()
 
     const followUpPromise = harness.manager.followUp(record.id, 'continue')
     await flushPromises()
-    // The resume must not dispatch while the persist is in flight.
+    // The resume must not dispatch while the log is being written.
     expect(harness.claude.runs).toHaveLength(1)
     expect(record.status).toBe('succeeded')
 
-    releaseUpsert()
+    releaseWrite()
     await followUpPromise
-
-    expect(statusesAtWrite).toEqual(['succeeded'])
-    expect(record.logNotePath).toBe('first-note.md')
-    expect(harness.claude.runs).toHaveLength(2)
     expect(harness.claude.last.request).toMatchObject({ resumeSessionId: 'sess-1' })
-
     harness.claude.last.exit({ status: 'succeeded', exitCode: 0, signal: null })
     await flushPromises()
 
-    // Both persists went through the upsert path against the same record;
-    // the fallback create path was never used, so no duplicate note.
-    expect(harness.upsertRunLog).toHaveBeenCalledTimes(2)
-    expect(harness.writeRunLog).not.toHaveBeenCalled()
+    expect(harness.writeRunLog).toHaveBeenCalledTimes(2)
+    expect(harness.writeRunLog).toHaveBeenLastCalledWith(
+      expect.objectContaining({ events: [{ kind: 'user-text', text: 'continue' }] }),
+      expect.objectContaining({ previousNote: { path: 'first-note.md', runId: record.id } }),
+    )
   })
 })

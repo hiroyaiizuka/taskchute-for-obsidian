@@ -255,42 +255,28 @@ describe('task and run identity in the environment of an AI process', () => {
     })
   })
 
-  test('a follow-up keeps the ids of the run it continues', async () => {
-    const { manager, children } = createHarness(WITH_ID)
-    const record = await manager.startRun(makeTaskFile(), { mode: 'headless' })
-    children[0].stdout(INIT_LINE)
-    children[0].exit(0)
-    await flush()
-
-    await manager.followUp(record.id, 'continue')
-
-    expect(children).toHaveLength(2)
-    expect(children[1].identity).toEqual({ TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: record.id })
-  })
-
-  // Known limit: run_id alone does not tell the follow-up from the first answer.
-  test('a follow-up keeps the run id in the log note while its result replaces the first one', async () => {
+  test('a follow-up gets a run id of its own for the same task, which its log note names', async () => {
     const { manager, children, logs } = createHarness(WITH_ID)
     const record = await manager.startRun(makeTaskFile(), { mode: 'headless' })
     children[0].stdout(INIT_LINE)
     children[0].exit(0)
     await flush()
-    expect(logs()).toMatchObject([{ runIds: [record.id], status: ['succeeded'] }])
 
     await manager.followUp(record.id, 'continue')
-    await flush()
-    // Unchanged until the follow-up ends.
-    expect(logs()).toMatchObject([{ runIds: [record.id], status: ['succeeded'] }])
     children[1].exit(1)
     await flush()
 
-    expect(children[1].identity.TCO_RUN_ID).toBe(record.id)
-    expect(logs()).toEqual([
-      { runIds: [record.id], taskIds: ['"tc-task-1"'], status: ['failed'], body: expect.stringContaining('> user: continue') },
+    const [first, second] = children.map((child) => child.identity)
+    expect(first).toEqual({ TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: record.id })
+    expect(second).toEqual({ TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: expect.stringMatching(RUN_ID) })
+    expect(second.TCO_RUN_ID).not.toBe(record.id)
+    expect(logs()).toMatchObject([
+      { runIds: [record.id], taskIds: ['"tc-task-1"'], status: ['succeeded'] },
+      { runIds: [second.TCO_RUN_ID], taskIds: ['"tc-task-1"'], status: ['failed'] },
     ])
   })
 
-  test('a follow-up after a reload still has the ids of its run', async () => {
+  test('a follow-up after a reload is for the same task, with a run id of its own', async () => {
     const stored = new Map<string, unknown>()
     const storage: AiRunSessionStorageBridge = {
       loadLocalStorage: (key) => stored.get(key),
@@ -308,8 +294,9 @@ describe('task and run identity in the environment of an AI process', () => {
     await after.manager.followUp(record.id, 'continue')
 
     expect(after.children.map((child) => child.identity)).toEqual([
-      { TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: record.id },
+      { TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: expect.stringMatching(RUN_ID) },
     ])
+    expect(after.children[0].identity.TCO_RUN_ID).not.toBe(record.id)
   })
 
   test('the automatic retry of a failed launch keeps the ids', async () => {
