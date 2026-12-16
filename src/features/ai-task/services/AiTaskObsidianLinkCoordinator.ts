@@ -112,7 +112,10 @@ export class AiTaskObsidianLinkCoordinator {
     }
   }
 
-  async handleSourceStopped(source: TaskInstance): Promise<void> {
+  async handleSourceStopped(
+    source: TaskInstance,
+    stopTarget = (target: TaskInstance) => this.host.stopLinkedAiTask(target),
+  ): Promise<void> {
     if (readAiTaskConfig(source.task.frontmatter)) return
 
     // Invalidate an in-flight start before inspecting ownership. Its async
@@ -169,7 +172,7 @@ export class AiTaskObsidianLinkCoordinator {
     }
 
     if (target?.state === 'running') {
-      const stopped = await this.host.stopLinkedAiTask(target)
+      const stopped = await stopTarget(target)
       if (stopped) {
         removeRuntimeOwnership(target, source.instanceId)
       }

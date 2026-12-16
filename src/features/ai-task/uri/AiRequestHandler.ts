@@ -24,7 +24,7 @@ export interface AiRequestManager {
   hasTaskRunLifecycle(taskPath: string): boolean
   stopRun(runId: string): void
   /** False when the task had nothing to stop. */
-  requestStopForTask(taskPath: string): boolean
+  requestStopForTask(taskPath: string, options?: { evenIfRenamed?: boolean }): boolean
 }
 
 export interface AiRequestTaskNote extends AiRequestTaskInfo {
@@ -243,7 +243,11 @@ export class AiRequestHandler {
     const { task } = resolved
     const active = this.activeRunsOf(task.path, manager)
     // Also stops a start still on its way, as soon as it lands.
-    const found = manager.requestStopForTask(task.path)
+    const found = manager.requestStopForTask(task.path, { evenIfRenamed: true })
+    // A manager kept from an earlier version does not know the renamed note.
+    for (const run of active) {
+      if (manager.getRun(run.id)?.status !== 'stopping') manager.stopRun(run.id)
+    }
     if (!found && active.length === 0 && !manager.hasTaskRunLifecycle(task.path)) {
       return { ok: true, reason: 'not_running', task: taskInfo(task), runs: [] }
     }

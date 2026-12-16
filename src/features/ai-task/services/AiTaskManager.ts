@@ -162,6 +162,14 @@ const ACTIVE_STATUSES: ReadonlySet<AiRunRecord['status']> = new Set([
 export class AiRunAlreadyActiveError extends Error {
   readonly taskPath: string
 
+  /**
+   * By name: the manager outlives a reload of the plugin, and then throws the
+   * class of the bundle it came from.
+   */
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return value instanceof Error && value.name === 'AiRunAlreadyActiveError'
+  }
+
   /** `byAnotherNote`: the active AI belongs to a different note with the same taskId. */
   constructor(taskPath: string, readonly byAnotherNote = false) {
     super(`An AI run is already active for ${taskPath}`)
@@ -2282,12 +2290,17 @@ export class AiTaskManager {
    * registered active run, and when the only activity is an in-flight
    * startRun()/followUp() (the async window before the run registers), the
    * stop is queued and executed right after the dispatch lands. Returns
-   * false, and does nothing, when the task has neither. A note renamed since
-   * still stops its own AI. Preferred entry point for play/stop coupling.
+   * false, and does nothing, when the task has neither. Preferred entry point
+   * for play/stop coupling.
+   *
+   * `evenIfRenamed` also reaches an AI started before the note got this name.
+   * Only for a stop the user asked for: a renamed note loses its timer, and
+   * clearing that up must not end the AI.
    */
-  requestStopForTask(taskPath: string): boolean {
+  requestStopForTask(taskPath: string, { evenIfRenamed = false } = {}): boolean {
     const isOwn = (owner: TaskRunOwner) =>
-      owner.taskPath === taskPath || this.deps.isOwnedByTaskNote?.(owner, taskPath) === true
+      owner.taskPath === taskPath ||
+      (evenIfRenamed && this.deps.isOwnedByTaskNote?.(owner, taskPath) === true)
     const activeRun =
       this.getActiveRunForTask(taskPath) ??
       this.getRuns().find(

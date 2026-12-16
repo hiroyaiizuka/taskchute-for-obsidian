@@ -452,7 +452,7 @@ describe('AiRequestHandler: stop-ai', () => {
     const fixture = setUp()
     fixture.manager.runs.push(run({ id: 'run-1' }))
     const response = await fixture.handle({ op: 'stop-ai', taskId: 'tc-task-ai' })
-    expect(fixture.manager.requestStopForTask).toHaveBeenCalledWith(AI_TASK.path)
+    expect(fixture.manager.requestStopForTask).toHaveBeenCalledWith(AI_TASK.path, { evenIfRenamed: true })
     expect(response).toEqual(
       answer('stop-ai', { ok: true, task: AI_TASK_INFO, runs: [taskRunInfo('run-1', 'stopping')] }),
     )
@@ -464,7 +464,7 @@ describe('AiRequestHandler: stop-ai', () => {
     await expect(fixture.handle({ op: 'stop-ai', taskId: 'tc-task-ai' })).resolves.toEqual(
       answer('stop-ai', { ok: true, task: AI_TASK_INFO }),
     )
-    expect(fixture.manager.requestStopForTask).toHaveBeenCalledWith(AI_TASK.path)
+    expect(fixture.manager.requestStopForTask).toHaveBeenCalledWith(AI_TASK.path, { evenIfRenamed: true })
   })
 
   test('a finished run is already stopped', async () => {

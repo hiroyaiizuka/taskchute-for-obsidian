@@ -159,8 +159,8 @@ export class Device {
   readonly notes = new Notes()
   readonly stored = new Map<string, unknown>()
   readonly clock: Clock
-  /** The task notes, in the order the vault lists them. */
-  frontmatter = new Map<string, Record<string, unknown>>()
+  /** The task notes, in the order the vault lists them; null until Obsidian has read the note. */
+  frontmatter = new Map<string, Record<string, unknown> | null>()
 
   constructor(startAt = new Date(2026, 11, 16, 9, 0, 0).getTime()) {
     this.clock = new Clock(startAt)
@@ -177,7 +177,10 @@ export class Device {
             : (children.find((file) => file.path === path) ?? null),
       },
       metadataCache: {
-        getFileCache: (file: TFile) => ({ frontmatter: this.frontmatter.get(file.path) }),
+        getFileCache: (file: TFile) => {
+          const frontmatter = this.frontmatter.get(file.path)
+          return frontmatter === null ? null : { frontmatter }
+        },
       },
     } as unknown as App
   }

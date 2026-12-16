@@ -36,8 +36,12 @@ export interface TaskActionAiTaskStarterHost {
    * Starts the AI task the way an `obsidian_sync` link does: in place when it
    * is a visible, not-started row, otherwise as a duplicate on the day.
    * Resolves with the row that runs, or null when it did not start.
+   * 'held-by-another-note': the AI of another note with its taskId got there first.
    */
-  startAiTask: (target: TaskInstance, choice?: AiLaunchChoice) => Promise<TaskInstance | null>
+  startAiTask: (
+    target: TaskInstance,
+    choice?: AiLaunchChoice,
+  ) => Promise<TaskInstance | 'held-by-another-note' | null>
 }
 
 /** What start() did. 'not-started': refused or failed, and the start said why. */
@@ -127,7 +131,8 @@ export class TaskActionAiTaskStarter {
   }
 }
 
-function outcomeOf(started: TaskInstance | null): AiTaskStartOutcome {
+function outcomeOf(started: TaskInstance | 'held-by-another-note' | null): AiTaskStartOutcome {
+  if (started === 'held-by-another-note') return 'already-running'
   return started ? 'started' : 'not-started'
 }
 
