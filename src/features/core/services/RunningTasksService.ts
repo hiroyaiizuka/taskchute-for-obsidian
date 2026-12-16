@@ -42,16 +42,6 @@ export function taskFromRunningRecord(record: RunningTaskRecord): TaskData {
 }
 
 /**
- * An id is made from the note's path. A note renamed at work keeps its id, so a
- * new note under the old name would share it: with a row here that is at work or
- * done, or with a timer, which may be of another day.
- */
-export function giveFreeIds(idle: TaskInstance[], rows: TaskInstance[], timers: RunningTaskRecord[]): void {
-  const taken = new Set([...rows.filter((row) => row.state !== 'idle'), ...timers].map((owner) => owner.instanceId))
-  for (const inst of idle) while (taken.has(inst.instanceId)) inst.instanceId += '2'
-}
-
-/**
  * Every mounted TaskChute view owns a RunningTasksService instance, but they
  * share one vault file. Serialize read-modify-write mutations by adapter/path
  * so recovery in two leaves cannot overwrite each other's result.
@@ -415,6 +405,21 @@ export class RunningTasksService {
     }
   }
 
+  /**
+   * An id is made from the note's path. A note renamed at work keeps its id, so a
+   * new note under the old name would share it: with a row here that is at work or
+   * done, with a timer, which may be of another day, or with the AI of that note.
+   */
+  giveFreeIds(idle: TaskInstance[], rows: TaskInstance[], timers: RunningTaskRecord[]): void {
+    const taken = new Set([...rows.filter((row) => row.state !== 'idle'), ...timers].map((owner) => owner.instanceId))
+    const { aiTaskManager } = this.plugin
+    for (const inst of idle) {
+      while (taken.has(inst.instanceId) || aiTaskManager?.hasRunOfOtherNote?.(inst.instanceId, inst.task.path)) {
+        inst.instanceId += '2'
+      }
+    }
+  }
+
   async restoreForDate(options: {
     dateString: string
     instances: TaskInstance[]
@@ -598,7 +603,7 @@ export class RunningTasksService {
       restoredInstances.push(recreated)
     }
 
-    giveFreeIds(instances.filter((inst) => inst.state === 'idle'), instances, timers)
+    this.giveFreeIds(instances.filter((inst) => inst.state === 'idle'), instances, timers)
 
     if (didMigrateSlotKeys) {
       await this.persistRecordsForDate(dateString)

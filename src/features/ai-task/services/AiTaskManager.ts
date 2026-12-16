@@ -858,6 +858,12 @@ export class AiTaskManager {
     }
   }
 
+  /** Whether this id is the one of an AI whose note, wherever it is now, is not at this path. */
+  hasRunOfOtherNote(instanceId: string, taskPath: string): boolean {
+    return [...this.runs.values()].some(({ record, movedTo }) =>
+      record.instanceId === instanceId && (movedTo ?? record.taskPath) !== taskPath)
+  }
+
   /** Remember, or forget, the human task's timer a run is linked to (see linkedInstanceId). */
   linkTimer(runId: string, instanceId: string | undefined): void {
     const internal = this.runs.get(runId)

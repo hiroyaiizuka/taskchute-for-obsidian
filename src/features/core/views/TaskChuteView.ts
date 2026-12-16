@@ -12,7 +12,7 @@ import {
 } from "@/types"
 import { TimerService } from "@/services/TimerService"
 import { loadTasksRefactored } from "../helpers"
-import { giveFreeIds, RunningTasksService, taskFromRunningRecord } from "@/features/core/services/RunningTasksService"
+import { RunningTasksService, taskFromRunningRecord } from "@/features/core/services/RunningTasksService"
 import { refreshTaskProject } from "@/features/project/taskProject"
 import { ExecutionLogService } from "@/features/log/services/ExecutionLogService"
 import DayStateStoreService from "@/services/DayStateStoreService"
@@ -3875,7 +3875,7 @@ export class TaskChuteView
       (inst) => inst !== candidate,
     )
     if (!this.tasks.includes(candidate.task)) this.tasks.push(candidate.task)
-    giveFreeIds([candidate], this.taskInstances, timers)
+    this.runningTasksService.giveFreeIds([candidate], this.taskInstances, timers)
     this.taskInstances.push(candidate)
     this.renderTaskList()
     return written

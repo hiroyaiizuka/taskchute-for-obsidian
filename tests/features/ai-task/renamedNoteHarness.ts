@@ -341,6 +341,7 @@ export class Obsidian {
     this.vault.silence('manager')
     Object.assign(manager, {
       linkTimer: undefined,
+      hasRunOfOtherNote: undefined,
       hasTaskRunLifecycle: (taskPath: string) => manager.getActiveRunForTask(taskPath) !== undefined,
     })
   }
