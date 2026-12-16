@@ -590,7 +590,7 @@ export class RunningTasksService {
 
     for (const inst of instances) {
       if (inst.state !== 'idle') continue
-      while (restoredInstances.some(({ instanceId }) => instanceId === inst.instanceId)) inst.instanceId += '2'
+      while (instances.some((other) => other.state !== 'idle' && other.instanceId === inst.instanceId)) inst.instanceId += '2'
     }
 
     if (didMigrateSlotKeys) {
