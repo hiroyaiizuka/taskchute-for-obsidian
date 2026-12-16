@@ -3,6 +3,22 @@ export const TERMINAL_ARGV_BOOTSTRAP_MARKER =
 export const TERMINAL_ARGV_BOOTSTRAP_ARG_ZERO = 'taskchute-ai'
 
 /**
+ * Undoes the screen modes a CLI leaves on when it dies without cleaning up
+ * (LEV-566). Sent after any exit code but 0; a CLI may also have cleaned up and
+ * then failed, so on the normal screen it must leave the text and cursor alone.
+ *
+ * - CAN drops a control sequence that was cut off halfway.
+ * - CSI s saves the cursor, so the restore in ?1049l does not move it on the
+ *   normal screen; the full screen has a saved cursor of its own. (Not ESC 7:
+ *   the log note would show the 7.)
+ * - ?1049l is also what makes a reopened terminal forget Codex's modes
+ *   (advanceCodexModes). ?1003l ends every kind of mouse report.
+ * - CSI ! p (soft reset) covers the rest without moving the cursor: colours,
+ *   hidden cursor, scroll region, paste, focus, synchronized output, keys.
+ */
+export const TERMINAL_RESET = '\x18\x1b[s\x1b[?1003;1006;1049l\x1b[!p'
+
+/**
  * Fixed POSIX bootstrap for shell-backed AI terminals.
  *
  * User-controlled argv is passed after the `-c` program as positional
@@ -50,11 +66,24 @@ export const POSIX_TERMINAL_BOOTSTRAP = [
   // for the external CLI, so the CLI still receives SIGINT while the parent
   // survives long enough to replace itself with the normal interactive shell.
   "trap ':' INT",
+  '_taskchute_stty=$(stty -g 2>/dev/null)',
   'if [ "$_taskchute_mode" = resolved ]; then',
   '  "$_taskchute_executable" "$@"',
   'else',
   '  shift "$_taskchute_prefix_count"',
   '  "$_taskchute_executable" "$@"',
+  'fi',
+  '_taskchute_status=$?',
+  'if [ "$_taskchute_status" -ne 0 ]; then',
+  // The input settings stay raw too, which takes Ctrl+C from the programs the
+  // shell starts. `stty -g` does not hold the window size.
+  '  [ -n "$_taskchute_stty" ] && stty "$_taskchute_stty" 2>/dev/null',
+  `  printf '${TERMINAL_RESET.replace('\x18', '\\030').replaceAll('\x1b', '\\033')}'`,
+  // Its screen went away with the reset, so say it when a signal (128 + 1..64)
+  // ended the CLI. Not for a closed terminal (129) or Ctrl+C (130).
+  '  if [ "$_taskchute_status" -gt 130 ] && [ "$_taskchute_status" -le 192 ]; then',
+  '    printf "TaskChute AI CLI ended unexpectedly (exit code %s)\\n" "$_taskchute_status" >&2',
+  '  fi',
   'fi',
   'trap - INT',
   // Keep the PTY alive after Claude/Codex exits. The replacement shell reads
