@@ -213,6 +213,7 @@ describe('AiTaskLogWriter.writeRunLog', () => {
       if (mode === 'terminal') await harness.writer.writeTerminalRunLog(record, 'output')
       else await harness.writer.writeRunLog(record)
 
+      expect(harness.created).toHaveLength(1)
       const lines = harness.created[0].content.split('\n')
       expect(lines.slice(0, lines.indexOf('---', 1) + 1)).toEqual([
         '---',
@@ -494,7 +495,8 @@ describe('AiTaskLogWriter.upsertRunLog', () => {
       await harness.writer.upsertRunLog(record, [{ kind: 'assistant-text', text }])
     }
 
-    const content = harness.modified[1].content
+    expect(harness.modified.map((write) => write.path)).toEqual([existing, existing])
+    const content = harness.modified.at(-1)!.content
     expect(content.match(/^run_id: .*$/gm)).toEqual(['run_id: "run-1"'])
     expect(content.split('\n---\n')[1]).toBe(
       '\n## Transcript\n\noriginal persisted answer\n\n```text\nsecond answer\n```\n\n```text\nthird answer\n```\n',
