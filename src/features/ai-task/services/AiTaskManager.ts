@@ -28,6 +28,7 @@
  * file is consumed before the closing 'persisted' notification.
  */
 
+import { advanceCodexModes, codexReplayPrefix, requestCodexRedraw } from './CodexTerminalReplay'
 import type { TFile } from 'obsidian'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import { joinVaultPath } from '@/utils/vaultPath'
@@ -536,7 +537,8 @@ interface InternalRun {
    * TERMINAL_DATA_BUFFER_LIMIT, and the buffer is replayed to late
    * subscribers so a re-rendered pane can restore the screen.
    */
-  terminalData: { chunks: string[]; totalLength: number } | null
+  terminalData: { chunks: string[]; totalLength: number; codexModes?: string } | null
+  redraw?: ReturnType<typeof requestCodexRedraw>
   terminalListeners: Set<AiTerminalDataListener>
   /** Working directory captured at start, reused by follow-up dispatches */
   cwd?: string
@@ -1235,7 +1237,7 @@ export class AiTaskManager {
             transcriptPath: record.transcriptPath ?? '',
           },
           {
-            onData: (chunk) => this.handleTerminalData(internal, chunk),
+            onData: (chunk, modes) => this.handleTerminalData(internal, chunk, modes),
             onExit: (outcome) => this.handleExit(internal, outcome),
             onAttached: (pid, transcriptPath) =>
               this.handleTerminalAttached(internal, pid, transcriptPath),
@@ -1554,7 +1556,7 @@ export class AiTaskManager {
           transcriptPath: record.transcriptPath ?? '',
         },
         {
-          onData: (chunk) => this.handleTerminalData(internal, chunk),
+          onData: (chunk, modes) => this.handleTerminalData(internal, chunk, modes),
           onExit: (outcome) => this.handleExit(internal, outcome),
           onAttached: (pid, transcriptPath) =>
             this.handleTerminalAttached(internal, pid, transcriptPath),
@@ -1743,7 +1745,7 @@ export class AiTaskManager {
           transcriptPath: record.transcriptPath,
         },
         {
-          onData: (chunk) => this.handleTerminalData(internal, chunk),
+          onData: (chunk, modes) => this.handleTerminalData(internal, chunk, modes),
           onExit: (outcome) => this.handleExit(internal, outcome),
           onAttached: (pid, transcriptPath) =>
             this.handleTerminalAttached(internal, pid, transcriptPath),
@@ -2249,13 +2251,17 @@ export class AiTaskManager {
     const buffered = internal.terminalData
     if (buffered && buffered.totalLength > 0) {
       try {
-        listener(buffered.chunks.join(''))
+        const tail = buffered.chunks.join('')
+        const prefix = codexReplayPrefix(buffered.codexModes, tail)
+        listener(prefix + tail)
+        if (prefix) this.redrawCodex(internal)
       } catch (error) {
         this.deps.log?.('warn', '[AiTaskManager] Terminal replay listener failed', error)
       }
     }
     return () => {
       internal.terminalListeners.delete(listener)
+      if (!internal.terminalListeners.size) internal.redraw?.finish()
     }
   }
 
@@ -2283,7 +2289,7 @@ export class AiTaskManager {
     // just before the dispatcher returns a terminal handle. Preserve that
     // exact first fit on the record so startPreparedRunCore spawns the PTY
     // with it; once a handle exists, resize the live PTY as usual.
-    internal.terminalHandle?.resize?.(cols, rows)
+    if (!internal.redraw) internal.terminalHandle?.resize?.(cols, rows)
     this.scheduleSessionStatePersist()
   }
 
@@ -2686,6 +2692,7 @@ export class AiTaskManager {
     const persistentTerminal =
       this.deps.terminal?.dispatcher.isPersistent === true
     for (const internal of this.runs.values()) {
+      internal.redraw?.finish()
       internal.terminalListeners.clear()
       if (internal.exited || !internal.handle) continue
       if (internal.record.mode === 'terminal' && persistentTerminal) continue
@@ -2729,6 +2736,7 @@ export class AiTaskManager {
 
     const activeHandles: AiRunProcessHandle[] = []
     for (const internal of this.runs.values()) {
+      internal.redraw?.finish()
       internal.terminalListeners.clear()
       if (internal.exited || !internal.handle) continue
       activeHandles.push(internal.handle)
@@ -2875,14 +2883,35 @@ export class AiTaskManager {
     return tracked
   }
 
+  private redrawCodex(internal: InternalRun): void {
+    const { record, terminalHandle } = internal
+    if (record.host !== 'codex' || internal.exited || internal.redraw || !terminalHandle?.resize) return
+    const cols = record.cols ?? DEFAULT_TERMINAL_COLS
+    const rows = record.rows ?? DEFAULT_TERMINAL_ROWS
+    internal.redraw = requestCodexRedraw(
+      this.timer,
+      cols,
+      rows,
+      (width, height) => terminalHandle.resize?.(width, height),
+      () => {
+        internal.redraw = undefined
+        terminalHandle.resize?.(record.cols ?? cols, record.rows ?? rows)
+      },
+    )
+  }
+
   /**
    * Buffer a raw terminal chunk (bounded ring, whole-chunk eviction) and fan
    * it out to subscribers. Terminal output deliberately bypasses
    * record.events and onChange: the pane consumes it via onTerminalData.
    */
-  private handleTerminalData(internal: InternalRun, chunk: string): void {
+  private handleTerminalData(internal: InternalRun, chunk: string, modes?: string): void {
     if (chunk.length === 0) return
-    const buffer = internal.terminalData ?? { chunks: [], totalLength: 0 }
+    internal.redraw?.observe(chunk)
+    const codex = internal.record.host === 'codex'
+    const attached = codex && modes !== undefined
+    const buffer = attached ? { chunks: [] as string[], totalLength: 0, codexModes: modes }
+      : internal.terminalData ?? { chunks: [], totalLength: 0 }
     internal.terminalData = buffer
 
     // Oversized single chunk: keep only its tail.
@@ -2895,6 +2924,10 @@ export class AiTaskManager {
     while (buffer.totalLength > TERMINAL_DATA_BUFFER_LIMIT && buffer.chunks.length > 1) {
       const evicted = buffer.chunks.shift()
       buffer.totalLength -= evicted?.length ?? 0
+      if (codex && evicted) buffer.codexModes = advanceCodexModes(buffer.codexModes ?? '', evicted)
+    }
+    if (codex && trimmed.length < chunk.length) {
+      buffer.codexModes = advanceCodexModes(buffer.codexModes ?? '', chunk.slice(0, -trimmed.length))
     }
     // Output-only churn (TUI spinners emit chunks continuously) uses the lazy
     // idle tier; status-driven saves keep the prompt default, and saveNow on
@@ -2902,13 +2935,15 @@ export class AiTaskManager {
     this.scheduleSessionStatePersist(AI_RUN_SESSION_SAVE_IDLE_DELAY_MS)
     this.trackShellTitle(internal, chunk)
 
+    const prefix = attached ? codexReplayPrefix(modes, chunk) : ''
     for (const listener of Array.from(internal.terminalListeners)) {
       try {
-        listener(chunk)
+        listener(prefix + chunk)
       } catch (error) {
         this.deps.log?.('warn', '[AiTaskManager] Terminal data listener failed', error)
       }
     }
+    if (prefix && internal.terminalListeners.size) this.redrawCodex(internal)
   }
 
   /** Feed a shell session's output to its title parser; relabel the tab on change. */
@@ -3020,6 +3055,7 @@ export class AiTaskManager {
 
   private handleExit(internal: InternalRun, outcome: AiRunExitOutcome): void {
     if (internal.exited) return
+    internal.redraw?.finish()
     internal.exited = true
     internal.exitPersisted = false
 
@@ -3472,7 +3508,7 @@ export class AiTaskManager {
           const terminalHandle = dispatcher.attach!(
             record.terminalSessionId ?? '',
             {
-              onData: (chunk) => this.handleTerminalData(internal, chunk),
+              onData: (chunk, modes) => this.handleTerminalData(internal, chunk, modes),
               onExit: (outcome) => this.handleExit(internal, outcome),
               onAttached: (pid, transcriptPath) => {
                 reattached = true
@@ -3570,6 +3606,7 @@ export class AiTaskManager {
     }
     internal.exited = true
     internal.handle = null
+    internal.redraw?.finish()
     internal.terminalHandle = null
     if (
       fallbackReplay !== undefined &&

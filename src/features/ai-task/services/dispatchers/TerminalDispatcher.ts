@@ -88,7 +88,7 @@ export interface TerminalRunRequest {
 
 export interface TerminalRunCallbacks {
   /** Raw utf8 output chunks (stdout and stderr merged by the PTY) */
-  onData(bytes: string): void
+  onData(bytes: string, codexModes?: string): void
   onExit(outcome: AiRunExitOutcome): void
   /**
    * Persistent broker confirmed the live child identity and the trusted temp

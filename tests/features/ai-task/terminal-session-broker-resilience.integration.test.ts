@@ -2189,7 +2189,7 @@ describePosix('TerminalSessionBroker resilience', () => {
     }
   })
 
-  test('reattach replay heavy in control chars is trimmed to fit the client frame limit', async () => {
+  test.each([false, true])('trims control-heavy reattach frames and preserves only requested Codex modes (%s)', async (codexReplay) => {
     const unique = `trim-${process.pid}-${Date.now()}-${Math.random()}`
     const identity = `broker-resilience-${unique}`
     const sessionId = `session-trim-${process.pid}-${Date.now()}`
@@ -2200,12 +2200,13 @@ describePosix('TerminalSessionBroker resilience', () => {
     firstClient.start(
       sessionId,
       {
+        codexReplay,
         command: '/bin/sh',
         args: [
           '-c',
           // 190KB of \x01 stays under the raw 200KB replay cap but serializes
           // to ~1.1MB of \u0001 escapes, beyond the client's 1MB frame limit.
-          'printf "HEAD-MARKER"; dd if=/dev/zero bs=1024 count=190 2>/dev/null | tr "\\000" "\\001"; printf "TAIL-MARKER\\nREADY\\n"; while IFS= read -r line; do [ "$line" = exit ] && exit 0; done',
+          'printf "\\033[?1049h\\033[?1003hHEAD-MARKER"; dd if=/dev/zero bs=1024 count=190 2>/dev/null | tr "\\000" "\\001"; printf "TAIL-MARKER\\nREADY\\n"; while IFS= read -r line; do [ "$line" = exit ] && exit 0; done',
         ],
         env: { ...process.env },
         stdinMode: 'pipe',
@@ -2225,10 +2226,12 @@ describePosix('TerminalSessionBroker resilience', () => {
 
     const replayed = deferred<void>()
     const exited = deferred<void>()
+    let modes: string | undefined
     let replay = ''
     const secondClient = new TerminalSessionBrokerClient({ identity })
     const secondCallbacks: TerminalBrokerSessionCallbacks = {
-      onData: (data) => {
+      onData: (data, prefix) => {
+        modes = prefix
         if (!replay.includes('READY')) replay += data
         if (replay.includes('READY')) replayed.resolve()
       },
@@ -2241,6 +2244,7 @@ describePosix('TerminalSessionBroker resilience', () => {
     secondClient.attach(sessionId, secondCallbacks)
     await withTimeout(replayed.promise)
 
+    expect(modes).toBe(codexReplay ? '\x1b[?1049h\x1b[?1003h' : undefined)
     expect(replay).toContain('TAIL-MARKER')
     expect(replay).toContain('READY')
     expect(replay).toContain('\u0001')

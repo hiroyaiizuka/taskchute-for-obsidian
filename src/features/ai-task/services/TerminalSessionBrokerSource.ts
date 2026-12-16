@@ -1,3 +1,4 @@
+import { advanceCodexModes } from './CodexTerminalReplay'
 import { BROKER_PROOF_PREFIX } from './BrokerProof'
 import { TERMINAL_SESSION_OWNER_WATCHDOG_SOURCE } from './TerminalSessionOwnerWatchdogSource'
 import { TERMINAL_SESSION_GUARD_SOURCE } from './TerminalSessionGuardSource'
@@ -263,6 +264,7 @@ const descriptorPath = process.env.TASKCHUTE_BROKER_DESCRIPTOR;
 const token = process.env.TASKCHUTE_BROKER_TOKEN;
 const idleTtlMs = Number(process.env.TASKCHUTE_BROKER_TTL_MS || 1800000);
 const exitGraceMs = Number(process.env.TASKCHUTE_BROKER_EXIT_GRACE_MS) || 60000;
+const advanceCodexModes = ${advanceCodexModes.toString()};
 const replayLimit = 200 * 1024;
 const frameLimit = 1024 * 1024;
 // Note X (buildTerminalBrokerSource).
@@ -580,9 +582,13 @@ function releasePressure(session, socket) {
     }
   }
 }
+function discardReplay(session, data) {
+  if (session.codexModes !== undefined) session.codexModes = advanceCodexModes(session.codexModes, data);
+}
 function appendReplay(session, data) {
   if (!data) return;
   if (data.length >= replayLimit) {
+    if (session.codexModes !== undefined) discardReplay(session, materializeReplay(session) + data.slice(0, -replayLimit));
     session.replayChunks = [
       JSON.parse(JSON.stringify(data.slice(data.length - replayLimit))),
     ];
@@ -595,10 +601,13 @@ function appendReplay(session, data) {
     session.replayChunks.length > 1 &&
     session.replayLength - session.replayChunks[0].length >= replayLimit
   ) {
-    session.replayLength -= session.replayChunks.shift().length;
+    const evicted = session.replayChunks.shift();
+    discardReplay(session, evicted);
+    session.replayLength -= evicted.length;
   }
   if (session.replayLength > replayLimit) {
     const drop = session.replayLength - replayLimit;
+    discardReplay(session, session.replayChunks[0].slice(0, drop));
     session.replayChunks[0] = JSON.parse(
       JSON.stringify(session.replayChunks[0].slice(drop)),
     );
@@ -1807,6 +1816,7 @@ function spawnSession(message, socket) {
     spawnLease: leaseKey(rendererLeaseOf(message)),
     child,
     clients: new Set([socket]),
+    codexModes: message.spawn.codexReplay === true ? '' : undefined,
     replayChunks: [],
     replayLength: 0,
     stderrPending: '',
@@ -1898,6 +1908,7 @@ function attachSession(id, socket) {
     sessionId: id,
     status: session.completed ? 'completed' : 'running',
     replay: materializeReplay(session),
+    codexModes: session.codexModes,
     pid: session.child && session.child.pid,
     transcriptPath: session.transcriptPath,
     outcome: session.outcome || undefined,
@@ -1910,6 +1921,9 @@ function attachSession(id, socket) {
     // Note M (buildTerminalBrokerSource).
     const drop = optimistic ? Math.ceil(excess / 6) : excess;
     optimistic = false;
+    if (payload.codexModes !== undefined) {
+      payload.codexModes = advanceCodexModes(payload.codexModes, payload.replay.slice(0, drop));
+    }
     payload.replay = payload.replay.slice(Math.min(drop, payload.replay.length));
     frame = JSON.stringify(payload);
   }

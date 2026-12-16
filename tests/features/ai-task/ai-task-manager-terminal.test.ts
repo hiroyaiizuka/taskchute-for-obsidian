@@ -1751,3 +1751,100 @@ describe('AiTaskManager carried fixes: stopped-run buffers + releaseRun', () => 
     expect(harness.writeTerminalRunLog).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('Codex full-screen replay', () => {
+  const modes = '\x1b[?1049h\x1b[?1007l\x1b[?1003h\x1b[?1006h'
+  async function open(host = 'codex') {
+    const { manager, terminal } = createTerminalHarness({ frontmatter: { ai_task: true, ai_task_host: host } })
+    const { id } = await manager.startRun(makeTaskFile())
+    const run = terminal.last
+    manager.resizeTerminal(id, 120, 28)
+    run.resize.mockClear()
+    const listen = jest.fn()
+    const reopen = () => manager.onTerminalData(id, listen)
+    return { run, manager, id, listen, reopen }
+  }
+
+  test.each([[68, 28], [120, 45], [120, 28]])('waits for the 27-row frame before fitting %ix%i', async (cols, rows) => {
+    const { run, manager, id, listen, reopen } = await open()
+    run.emitData(modes.slice(0, -2))
+    run.emitData(modes.slice(-2) + 'A'.repeat(TERMINAL_DATA_BUFFER_LIMIT - 2))
+    const close = reopen()
+    expect(listen.mock.calls[0][0]).toContain(modes)
+    manager.resizeTerminal(id, 96, 32)
+    manager.resizeTerminal(id, cols, rows)
+    run.emitData('\x1b[?2026h\x1b[1;1H\x1b[J\x1b[28;1H\x1b[?2026l')
+    run.emitData('\x1b[?2026h\x1b[1;1H\x1b[J\x1b[2')
+    run.emitData('7;1H\x1b[?20')
+    expect(run.resize.mock.calls).toEqual([[120, 27]])
+    run.emitData('26l')
+    expect(run.resize.mock.calls).toEqual([[120, 27], [cols, rows]])
+    expect(run.write).not.toHaveBeenCalled()
+    close()
+  })
+
+  test('restores the real grid on unmount or when Codex returns to the shell', async () => {
+    const { run, listen, reopen } = await open()
+    run.emitData(modes + 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT))
+    reopen()()
+    expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+    const close = reopen()
+    run.emitData('\x1b[?1003l\x1b[?1006l\x1b[?1049l$ ')
+    expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+    close()
+    listen.mockClear()
+    run.resize.mockClear()
+    reopen()()
+    expect(listen.mock.calls[0][0]).not.toContain('?1003h')
+    expect(run.resize).not.toHaveBeenCalled()
+  })
+
+  test.each(['codex', 'claude'])('does not infer modes for %s from an incomplete replay or another host', async host => {
+    const { run, listen, reopen } = await open(host)
+    if (host === 'claude') run.emitData(modes)
+    const tail = 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT)
+    run.emitData(tail)
+    reopen()()
+    expect(listen).toHaveBeenCalledWith(tail)
+    expect(run.resize).not.toHaveBeenCalled()
+  })
+
+  test.each([true, false])('honors broker state whether the pane subscribes first or last (%s)', async (first) => {
+    const { run, reopen, listen } = await open()
+    const close = first ? reopen() : undefined
+    run.callbacks.onData('partial reply', modes)
+    const lateClose = first ? undefined : reopen()
+    expect(listen.mock.calls[0][0]).toContain(modes + 'partial reply')
+    expect(run.resize.mock.calls).toEqual([[120, 27]])
+    run.emitData('\x1b[?2026h\x1b[4;1H\x1b[J\x1b[1;16H\x1b[27;1H\x1b[?2026l')
+    expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+    close?.()
+    lateClose?.()
+  })
+
+  test('a stalled redraw releases the latest size, once, even after a late frame', async () => {
+    const { run, manager, id, reopen } = await open()
+    jest.useFakeTimers()
+    try {
+      run.emitData(modes + 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT))
+      const close = reopen()
+      manager.resizeTerminal(id, 68, 45)
+      jest.advanceTimersByTime(999)
+      expect(run.resize.mock.calls).toEqual([[120, 27]])
+      jest.advanceTimersByTime(1)
+      run.emitData('\x1b[?2026h\x1b[1;1H\x1b[J\x1b[27;1H\x1b[?2026l')
+      close()
+      expect(run.resize.mock.calls).toEqual([[120, 27], [68, 45]])
+    } finally {
+      jest.useRealTimers()
+    }
+  })
+
+  test('renderer teardown restores the PTY before the broker detaches', async () => {
+    const { run, manager, reopen } = await open()
+    run.emitData(modes + 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT))
+    reopen()
+    manager.prepareForRendererReload()
+    expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+  })
+})
