@@ -44,6 +44,8 @@ beforeEach(() => {
   process.env.TASKCHUTE_E2E_OBSIDIAN = path.join(root, 'obsidian')
   process.env.TASKCHUTE_E2E_APP_ASAR = ''
   jest.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: realHome })
+  // Where the launcher looks for the user's fonts on Linux; none here.
+  jest.spyOn(os, 'homedir').mockReturnValue(realHome)
   spawn = jest.spyOn(childProcess, 'spawn').mockImplementation(() => {
     throw new Error(SPAWN_STOPPED)
   })
@@ -109,16 +111,6 @@ describe('the home folder an E2E Obsidian starts with', () => {
     await expect(launch(ownHome)).rejects.toThrow(SPAWN_STOPPED)
     expect(spawnedHomes()).toEqual([{ HOME: ownHome, USERPROFILE: ownHome }])
   })
-
-  test('is the one that was checked, even when its link changes right after', async () => {
-    const link = path.join(root, 'link')
-    linkFolder(ownHome, link)
-    const launching = launch(link)
-    fs.unlinkSync(link)
-    linkFolder(realHome, link)
-    await expect(launching).rejects.toThrow(SPAWN_STOPPED)
-    expect(spawnedHomes()).toEqual([{ HOME: ownHome, USERPROFILE: ownHome }])
-  })
 })
 
 describe('starting an E2E Obsidian is refused', () => {
@@ -152,6 +144,32 @@ describe('starting an E2E Obsidian is refused', () => {
     process.env.HOME = ownHome
     process.env.USERPROFILE = ownHome
     await expect(launch(realHome)).rejects.toThrow('with the real home folder')
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  test('with the real home folder when the OS account names it through a link', async () => {
+    const link = path.join(root, 'link')
+    linkFolder(realHome, link)
+    jest.mocked(os.userInfo).mockReturnValue({ ...os.userInfo(), homedir: link })
+    await expect(launch(realHome)).rejects.toThrow('with the real home folder')
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  test('when the link it was given changes to the real home folder during the launch', async () => {
+    const link = path.join(root, 'link')
+    linkFolder(ownHome, link)
+    const launching = launch(link)
+    fs.unlinkSync(link)
+    linkFolder(realHome, link)
+    await expect(launching).rejects.toThrow('with the real home folder')
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  test('when the folder itself is replaced with a link to the real home folder during the launch', async () => {
+    const launching = launch(ownHome)
+    fs.rmdirSync(ownHome)
+    linkFolder(realHome, ownHome)
+    await expect(launching).rejects.toThrow('with the real home folder')
     expect(spawn).not.toHaveBeenCalled()
   })
 

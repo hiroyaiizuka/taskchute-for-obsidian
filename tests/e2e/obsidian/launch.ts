@@ -166,7 +166,7 @@ function samePath(left: string, right: string): boolean {
  * macOS, and on Linux without XDG_RUNTIME_DIR, Obsidian recreates
  * ~/.obsidian-cli.sock as it starts, which cuts the Obsidian the user has open
  * off from its CLI. The real home comes from the OS account, as $HOME may point
- * elsewhere. Obsidian gets the resolved path, so a link changed later is moot.
+ * elsewhere. Asked again as Obsidian starts, in case the folder was swapped.
  */
 function homeEnv(home: string | undefined): { HOME: string; USERPROFILE: string } {
   if (!home) throw new Error("Refusing to start Obsidian without a home folder of its own.")
@@ -294,7 +294,7 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
         ...process.env,
         ...localeEnv(process.env),
         LD_LIBRARY_PATH: options.ldLibraryPath,
-        ...home,
+        ...homeEnv(options.home),
         ...(options.processPath !== undefined ? { PATH: options.processPath } : {}),
       },
     },
