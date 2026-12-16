@@ -174,6 +174,12 @@ describePosix('a size that arrives before the terminal is ready', () => {
     return session.applied()
   }
 
+  /** The broker did not take the sidecar that is there: it reads it again and again. */
+  async function keepsLooking(session: { reads(): number }): Promise<void> {
+    const before = session.reads()
+    await waitUntil(() => session.reads() > before + 3, 'the broker waits for a living terminal')
+  }
+
   test('is applied once the terminal is ready, and only the newest one is', async () => {
     const session = await openSession()
     session.resize(70, 25)
@@ -278,7 +284,7 @@ describePosix('a size that arrives before the terminal is ready', () => {
     session.resize(82, 39)
     await waitUntil(() => session.reads() > 3, 'the broker is waiting for the terminal')
     session.writeSidecar('/dev/ttys001\n', endedPid())
-    await sleep(300)
+    await keepsLooking(session)
 
     expect(isAlive(session.guardPid)).toBe(true)
     expect(session.applied()).toEqual([])
@@ -293,7 +299,7 @@ describePosix('a size that arrives before the terminal is ready', () => {
 
     await owner.end()
     session.resize(90, 30)
-    await sleep(300)
+    await keepsLooking(session)
 
     expect(isAlive(session.guardPid)).toBe(true)
     expect(session.applied()).toEqual(['82x39'])
@@ -303,7 +309,7 @@ describePosix('a size that arrives before the terminal is ready', () => {
     const session = await openSession()
     session.writeSidecar('/dev/ttys002\n', endedPid())
     session.resize(82, 39)
-    await sleep(300)
+    await keepsLooking(session)
     expect(session.applied()).toEqual([])
 
     session.writeSidecar()
