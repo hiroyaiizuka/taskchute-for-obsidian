@@ -2204,9 +2204,9 @@ describePosix('TerminalSessionBroker resilience', () => {
         command: '/bin/sh',
         args: [
           '-c',
-          // 190KB of \x01 stays under the raw 200KB replay cap but serializes
-          // to ~1.1MB of \u0001 escapes, beyond the client's 1MB frame limit.
-          'printf "\\033[?1049h\\033[?1003hHEAD-MARKER"; dd if=/dev/zero bs=1024 count=190 2>/dev/null | tr "\\000" "\\001"; printf "TAIL-MARKER\\nREADY\\n"; while IFS= read -r line; do [ "$line" = exit ] && exit 0; done',
+          // The 200 KiB replay cap drops 1049h. The serialized frame budget
+          // then drops 1003h, since each remaining control byte costs 6 bytes.
+          'printf "\\033[?1049hHEAD-MARKER"; dd if=/dev/zero bs=1024 count=50 2>/dev/null; printf "\\033[?1003h"; dd if=/dev/zero bs=1024 count=190 2>/dev/null | tr "\\000" "\\001"; printf "TAIL-MARKER\\nREADY\\n"; while IFS= read -r line; do [ "$line" = exit ] && exit 0; done',
         ],
         env: { ...process.env },
         stdinMode: 'pipe',

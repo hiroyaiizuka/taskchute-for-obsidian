@@ -88,6 +88,28 @@ describe('broker pure fragment composition', () => {
   })
 })
 
+// A real pipe cannot guarantee either the read boundaries or a single read
+// larger than the replay limit. Exercise the shipped functions at each cut.
+describe('Codex replay eviction', () => {
+  const source = buildTerminalBrokerSource()
+  const limit = 200 * 1024
+  const modes = '\x1b[?1049h\x1b[?1003h'
+  const tail = 'x'.repeat(limit)
+  const replay =
+    source.slice(source.indexOf('const advanceCodexModes ='), source.indexOf('const frameLimit =')) +
+    source.slice(source.indexOf('function discardReplay('), source.indexOf('function broadcast('))
+  test.each([
+    ['one oversized chunk', [modes + tail]],
+    ['a whole chunk', [modes, tail.slice(1), 'x']],
+    ['part of the first chunk', [modes + 'x', tail.slice(1)]],
+  ] as const)('retains modes when dropping %s', (_, chunks) => {
+    const session = { replayChunks: [], replayLength: 0, codexModes: '' }
+    runInContext(replay + 'for (const chunk of chunks) appendReplay(session, chunk)', createContext({ session, chunks }))
+    expect(session.codexModes).toBe(modes)
+    expect(session.replayChunks.join('')).toBe(tail)
+  })
+})
+
 describe('stderr bounding', () => {
   // The read size is exactly what differed between runners: macOS delivered
   // small chunks and stayed under the cap by luck, Linux delivered ~24KB at a

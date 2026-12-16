@@ -71,6 +71,7 @@ test('a Codex replay fitted before parsing cannot scroll old screen fragments in
         terminal.resize(120, 54)
         terminal.resize(120, 45)
         jest.runAllTimers()
+        expect(terminal.buffer.active.baseY).toBe(0)
         for (const [cols, rows] of [[68, 45], [68, 28]]) {
           terminal.resize(cols, rows)
           expect(terminal.buffer.active.type).toBe('alternate')

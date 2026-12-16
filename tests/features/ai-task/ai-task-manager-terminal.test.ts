@@ -1,4 +1,5 @@
 import { TFile } from 'obsidian'
+import { advanceCodexModes } from '@/features/ai-task/services/CodexTerminalReplay'
 import {
   AiPromptNotFoundError,
   AiShellUnavailableError,
@@ -1840,6 +1841,16 @@ describe('Codex full-screen replay', () => {
     }
   })
 
+  test.each([
+    [['\x1b[?1049;1003h'], '\x1b[?1049h\x1b[?1003h'],
+    [['\x1b', '[?', '1049;10', '03', 'h'], '\x1b[?1049h\x1b[?1003h'],
+    [['\x1b[?1049;1003h', '\x1b[?1003l'], '\x1b[?1049h'],
+    [['\x1b[?1049;1003h', '\x1b[?1049l'], ''],
+    [['\x1b[?1049;1003h', '\x1b', 'c'], ''],
+  ] as const)('tracks discarded Codex mode changes across %j', (chunks, expected) => {
+    expect(chunks.reduce(advanceCodexModes, '')).toBe(expected)
+  })
+
   describe('Codex delayed past the resize deadline', () => {
     const cursor = '\x1b[?2026h\x1b[25;8H\x1b[?25h\x1b[?2026l'
     const repaint = '\x1b[?2026h\x1b[1;1H\x1b[J\x1b[27;1H\x1b[?2026l'
@@ -1869,6 +1880,24 @@ describe('Codex full-screen replay', () => {
       expect(run.resize).toHaveBeenCalledTimes(4)
     })
 
+    test.each([300, 1300])('retries if a resize at %i ms is reversed before Codex resumes', async ms => {
+      const { run, manager, id, reopen } = await open()
+      run.emitData(partial)
+      const close = reopen()
+      jest.advanceTimersByTime(ms)
+      manager.resizeTerminal(id, 120, 35)
+      jest.advanceTimersByTime(1800 - ms)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 35)
+      manager.resizeTerminal(id, 120, 28)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+      run.emitData(title.repeat(100) + cursor.slice(0, 7))
+      run.emitData(cursor.slice(7))
+      expect(run.resize).toHaveBeenLastCalledWith(120, 27)
+      run.emitData(repaint)
+      expect(run.resize).toHaveBeenLastCalledWith(120, 28)
+      close()
+    })
+
     test.each(['silent', 'unrecognized'])('bounds the retry even if the CLI is %s', async kind => {
       const { run, reopen } = await open()
       run.emitData(partial)
@@ -1882,9 +1911,10 @@ describe('Codex full-screen replay', () => {
         if (kind === 'unrecognized') run.emitData(other)
         jest.advanceTimersByTime(100)
       }
-      run.emitData(cursor)
-      close()
       expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27], [120, 28]])
+      run.emitData(cursor)
+      expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28], [120, 27], [120, 28]])
+      close()
     })
 
     test.each(['close', 'quit', 'resize'])('cancels a pending retry on %s', async action => {
