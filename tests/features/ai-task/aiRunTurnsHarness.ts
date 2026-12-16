@@ -7,7 +7,7 @@
  * hand), the vault (a map of notes) and the clock.
  */
 
-import { TFile, type App } from 'obsidian'
+import { TFile, TFolder, type App } from 'obsidian'
 import { mapAiAgents } from '@/features/ai-task/agents'
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AiTaskLogWriter } from '@/features/ai-task/services/AiTaskLogWriter'
@@ -109,6 +109,14 @@ export class Notes {
       left -= 1
       throw new Error('disk full')
     }
+  }
+
+  /** What the vault has at the path: a note, or the folder of some. */
+  at(path: string): TFile | TFolder | null {
+    if (this.files.has(path)) return Object.assign(new TFile(), { path, extension: 'md' })
+    const inside = [...this.files.keys()].filter((name) => name.startsWith(`${path}/`))
+    if (inside.length === 0) return null
+    return Object.assign(new TFolder(), { path, children: inside.map((name) => this.at(name)) })
   }
 
   all(): Note[] {
@@ -245,8 +253,7 @@ export class Window {
           create: notes.create,
           modify: async (file, content) => notes.files.set(file.path, content),
           read: async (file) => notes.files.get(file.path) ?? '',
-          getAbstractFileByPath: (path) =>
-            notes.files.has(path) ? Object.assign(new TFile(), { path }) : null,
+          getAbstractFileByPath: (path) => notes.at(path),
         },
         fileManager: { trashFile: async () => undefined },
       },

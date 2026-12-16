@@ -283,6 +283,80 @@ describe('one note of a linked pair is renamed while its AI runs (LEV-572)', () 
     })
   })
 
+  describe('renamed while the AI is still getting ready', () => {
+    /** ▶ on the human task; the AI gets no further than reading its prompt until it may. */
+    const beginSlowly = async () => {
+      obsidian = new Obsidian()
+      human = obsidian.humanTask('Write', 'tc-write')
+      ai = obsidian.linkedRoutine('Review', 'tc-review', 'Write')
+      await obsidian.openView()
+      const { vault } = obsidian.vault.app
+      const read = vault.cachedRead.bind(vault)
+      let goOn: () => void = () => undefined
+      const held = new Promise<void>((resolve) => (goOn = resolve))
+      jest.spyOn(vault, 'cachedRead').mockImplementation(async (file) => {
+        await held
+        return read(file)
+      })
+      const starting = obsidian.views[0].startInstance(obsidian.row(human))
+      await flush()
+      expect(states().human).toBe('running')
+      expect(obsidian.children).toHaveLength(0)
+      return { goOn, started: () => starting.then(flush) }
+    }
+
+    describe.each(['the AI', 'the human task', 'both', 'the human task twice', 'the human task and back'] as const)(
+      '%s renamed',
+      (renamed) => {
+        test.each(ends.slice(0, 7))('%s: both sides go the same way', async (_name, end, expected, killed) => {
+          const slow = await beginSlowly()
+          slow.goOn()
+          await renames[renamed]()
+          await slow.started()
+          expect(states()).toEqual({ human: 'running', ai: 'running' })
+          expect(obsidian.children[0].killed).toEqual([])
+
+          await end()
+
+          expect(states()).toEqual(expected)
+          expect(obsidian.children[0].killed).toEqual(killed)
+          expect(remembered().filter(Boolean)).toEqual([])
+        })
+      },
+    )
+
+    test('a human task stopped before its AI is ready is not paired with a later AI', async () => {
+      const slow = await beginSlowly()
+      await renames['the human task']()
+      await obsidian.stop(human)
+      slow.goOn()
+      await slow.started()
+      expect(obsidian.children).toHaveLength(0)
+      await obsidian.reset(human)
+      await obsidian.play(ai)
+      await obsidian.play(human)
+      expect(states()).toEqual({ human: 'running', ai: 'running' })
+
+      await obsidian.stop(human)
+
+      expect(states()).toEqual({ human: 'done', ai: 'running' })
+      expect(obsidian.children.map((child) => child.killed)).toEqual([[]])
+    })
+  })
+
+  test('a start that is refused does not part the pair at work', async () => {
+    await begin('human')
+    await renames['the human task']()
+    const copy = obsidian.linkedRoutine('Review copy', 'tc-review', 'Nothing')
+    await obsidian.views[0].reloadTasksAndRestore()
+    await obsidian.play(copy)
+    expect(obsidian.row(copy).state).toBe('idle')
+    expect(remembered()).toEqual([expect.stringContaining('Write.md')])
+    await obsidian.stop(human)
+
+    expect(states()).toEqual({ human: 'done', ai: 'done' })
+  })
+
   test('the pair is still known when Obsidian goes down right after the rename', async () => {
     await begin('human', 'terminal')
     await renames['the human task']()

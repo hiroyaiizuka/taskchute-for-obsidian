@@ -345,6 +345,10 @@ export class Obsidian {
     })
   }
 
+  get notes() {
+    return this.device.notes
+  }
+
   /** The log notes of the AI runs, by path. */
   aiLogs(): Record<string, string> {
     return Object.fromEntries(this.device.notes.files)
