@@ -3100,6 +3100,7 @@ export class AiRunPaneController {
         view.terminalHost ?? view.body,
         record?.cols ?? DEFAULT_TERMINAL_COLS,
         record?.rows ?? DEFAULT_TERMINAL_ROWS,
+        record?.host === 'codex',
       )
       // Subscribe AFTER open: the manager replays its buffered output
       // synchronously on subscribe, restoring the screen of a run that
