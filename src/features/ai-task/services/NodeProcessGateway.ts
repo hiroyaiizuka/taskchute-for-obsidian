@@ -21,6 +21,7 @@ import {
 import { Platform } from 'obsidian'
 
 import { stableTimeoutSource } from '@/utils/stableTimer'
+import { RUN_ID_ENV, TASK_ID_ENV } from './AiRunEnv'
 import { parseDescendantSnapshot } from './process/parseDescendantSnapshot'
 import { isPtyPlatformSupported } from './ptyPlatform'
 import { encodeConPtyInputFrame } from './windows/ConPtyControlFrames'
@@ -1349,6 +1350,10 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
     const env: Record<string, string | undefined> = { ...process.env }
     delete env['CLAUDECODE']
     delete env['CLAUDE_CODE_ENTRYPOINT']
+    // In any case: Windows reads tco_run_id as TCO_RUN_ID.
+    for (const key of Object.keys(env)) {
+      if ([TASK_ID_ENV, RUN_ID_ENV].includes(key.toUpperCase())) delete env[key]
+    }
     env['NO_COLOR'] = '1'
     const isWindows = this.getPlatform() === 'win32'
     const pathKey = isWindows
