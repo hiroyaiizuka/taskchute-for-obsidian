@@ -100,7 +100,8 @@ export function requestCodexRedraw(
         // Shrinking while scrolled back can clear from row 4, scroll a
         // region, then draw from row 1. Require both clear and top-row data.
         const body = paint.slice(begin)
-        if (!body.includes('\x1b[J') || !body.includes('\x1b[1;')) continue
+        // eslint-disable-next-line no-control-regex -- a cursor move to row 1, not 1;3r or 1;32m
+        if (!body.includes('\x1b[J') || !/\x1b\[1;\d+H/.test(body)) continue
         let lastRow = 0
         for (const cursor of body.matchAll(/\[(\d+);\d+H/g)) {
           lastRow = Math.max(lastRow, Number(cursor[1]))

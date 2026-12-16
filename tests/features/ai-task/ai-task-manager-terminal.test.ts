@@ -1796,6 +1796,17 @@ describe('Codex full-screen replay', () => {
     close()
   })
 
+  test('a scroll region or colour starting with 1; is not a top-row paint', async () => {
+    const { run, reopen } = await open()
+    run.emitData(modes + 'A'.repeat(TERMINAL_DATA_BUFFER_LIMIT))
+    const close = reopen()
+    run.emitData('\x1b[?2026h\x1b[1;3r\x1b[1;32m\x1b[4;1H\x1b[J\x1b[27;1H\x1b[?2026l')
+    expect(run.resize.mock.calls).toEqual([[120, 27]])
+    run.emitData('\x1b[?2026h\x1b[1;1H\x1b[J\x1b[27;1H\x1b[?2026l')
+    expect(run.resize.mock.calls).toEqual([[120, 27], [120, 28]])
+    close()
+  })
+
   test('restores the real grid on unmount or when Codex returns to the shell', async () => {
     const { run, listen, reopen } = await open()
     run.emitData(modes + 'X'.repeat(TERMINAL_DATA_BUFFER_LIMIT))
