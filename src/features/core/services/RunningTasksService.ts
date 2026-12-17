@@ -409,11 +409,13 @@ export class RunningTasksService {
    * An id is made from the note's path. A note renamed at work keeps its id, so a
    * new note under the old name would share it: with a row here that is at work or
    * done, with a timer, which may be of another day, or with the AI of that note.
+   * A duplicate keeps the id the day's state knows it by, which is never shared.
    */
   giveFreeIds(idle: TaskInstance[], rows: TaskInstance[], timers: RunningTaskRecord[]): void {
     const taken = new Set([...rows.filter((row) => row.state !== 'idle'), ...timers].map((owner) => owner.instanceId))
     const { aiTaskManager } = this.plugin
     for (const inst of idle) {
+      if (inst.isDuplicate) continue
       while (taken.has(inst.instanceId) || aiTaskManager?.hasRunOfOtherNote?.(inst.instanceId, inst.task.path)) {
         inst.instanceId += '2'
       }
@@ -438,7 +440,9 @@ export class RunningTasksService {
       findTaskByPath,
       generateInstanceId,
     } = options
-    const [records, timers] = await Promise.all([this.loadForDate(dateString), this.loadAll()])
+    const [records, all] = await Promise.all([this.loadForDate(dateString), this.loadAll()])
+    // Today's are the ones read first: a timer only the second read saw would cost its own row the id.
+    const timers = [...records, ...all.filter((record) => record.date !== dateString)]
     const restoredInstances: TaskInstance[] = []
     let didMigrateSlotKeys = false
     const hiddenEntries = hiddenRoutines ?? []
