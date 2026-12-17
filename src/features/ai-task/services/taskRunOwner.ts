@@ -3,9 +3,9 @@ import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import type { AiRunRecord, AiRunStatus } from '../types'
 
-/** The note a start, a reservation or a run was made from, as it was then. */
+/** The note a start, a reservation or a run was made from; its path follows a rename until the AI ends. */
 export interface TaskRunOwner {
-  readonly taskPath: string
+  taskPath: string
   readonly taskId?: string
 }
 

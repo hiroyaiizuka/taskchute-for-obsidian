@@ -405,6 +405,23 @@ export class RunningTasksService {
     }
   }
 
+  /**
+   * An id is made from the note's path. A note renamed at work keeps its id, so a
+   * new note under the old name would share it: with a row here that is at work or
+   * done, with a timer, which may be of another day, or with the AI of that note.
+   * A duplicate keeps the id the day's state knows it by, which is never shared.
+   */
+  giveFreeIds(idle: TaskInstance[], rows: TaskInstance[], timers: RunningTaskRecord[]): void {
+    const taken = new Set([...rows.filter((row) => row.state !== 'idle'), ...timers].map((owner) => owner.instanceId))
+    const { aiTaskManager } = this.plugin
+    for (const inst of idle) {
+      if (inst.isDuplicate) continue
+      while (taken.has(inst.instanceId) || aiTaskManager?.hasRunOfOtherNote?.(inst.instanceId, inst.task.path)) {
+        inst.instanceId += '2'
+      }
+    }
+  }
+
   async restoreForDate(options: {
     dateString: string
     instances: TaskInstance[]
@@ -423,7 +440,9 @@ export class RunningTasksService {
       findTaskByPath,
       generateInstanceId,
     } = options
-    const records = await this.loadForDate(dateString)
+    const [records, all] = await Promise.all([this.loadForDate(dateString), this.loadAll()])
+    // Today's are the ones read first: a timer only the second read saw would cost its own row the id.
+    const timers = [...records, ...all.filter((record) => record.date !== dateString)]
     const restoredInstances: TaskInstance[] = []
     let didMigrateSlotKeys = false
     const hiddenEntries = hiddenRoutines ?? []
@@ -522,19 +541,17 @@ export class RunningTasksService {
       if (isHiddenRecord(record)) continue
       if (isDeletedRecord(record)) continue
 
-      let runningInstance = instances.find((inst) => inst.instanceId === record.instanceId)
-      // Fallback: match by path (more specific than taskId)
-      if (!runningInstance && record.taskPath) {
-        runningInstance = instances.find(
-          (inst) => inst.task.path === record.taskPath && inst.state === 'idle',
+      // An id is made from the note's path, so a new note under a timer's old
+      // name has the id of that timer: the timer's own note comes first.
+      const sameId = instances.filter((inst) => inst.instanceId === record.instanceId)
+      const runningInstance =
+        sameId.find((inst) => inst.task.path === record.taskPath) ??
+        instances.find((inst) => inst.task.path === record.taskPath && inst.state === 'idle') ??
+        sameId.find((inst) => !record.taskId || !inst.task.taskId || inst.task.taskId === record.taskId) ??
+        // Fallback: match by taskId (stable across file renames)
+        instances.find(
+          (inst) => record.taskId && inst.task.taskId === record.taskId && inst.state === 'idle',
         )
-      }
-      // Fallback: match by taskId (stable across file renames)
-      if (!runningInstance && record.taskId) {
-        runningInstance = instances.find(
-          (inst) => inst.task.taskId === record.taskId && inst.state === 'idle',
-        )
-      }
 
       if (runningInstance) {
         runningInstance.task = await this.refreshRunningTask(runningInstance.task, record, runningInstance.isDuplicate)
@@ -589,6 +606,8 @@ export class RunningTasksService {
       instances.push(recreated)
       restoredInstances.push(recreated)
     }
+
+    this.giveFreeIds(instances.filter((inst) => inst.state === 'idle'), instances, timers)
 
     if (didMigrateSlotKeys) {
       await this.persistRecordsForDate(dateString)

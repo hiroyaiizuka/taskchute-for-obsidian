@@ -572,6 +572,30 @@ describe('AiRunSessionStateStore', () => {
     expect(state.runs[0]?.record.events).toHaveLength(100)
   })
 
+  test('the timer linked to a run comes back, also when everything else has to go', () => {
+    let saved: unknown = null
+    const store = new AiRunSessionStateStore({
+      loadLocalStorage: () => saved,
+      saveLocalStorage: (_key, value) => {
+        saved = JSON.parse(JSON.stringify(value))
+      },
+    })
+    const bulk = 'x'.repeat(8 * 1024)
+    const run = (id: string, errorMessage?: string) =>
+      createSnapshot({
+        needsTaskStateReconciliation: true,
+        record: { ...createSnapshot().record, id, linkedInstanceId: 'human-timer', cwd: errorMessage, recipePath: errorMessage, sessionId: errorMessage, errorMessage },
+      })
+
+    store.saveNow([run('run-1')])
+    expect(store.load()[0].record.linkedInstanceId).toBe('human-timer')
+
+    store.saveNow(Array.from({ length: 120 }, (_, index) => run(`run-${index}`, bulk)))
+    const [restored] = store.load()
+    expect(restored.record.cwd).toBeUndefined()
+    expect(restored.record.linkedInstanceId).toBe('human-timer')
+  })
+
   test('capacity pressure sheds critical output but preserves every recovery marker', () => {
     const denseEvents = Array.from({ length: AI_RUN_SESSION_EVENT_LIMIT }, () => ({
       kind: 'raw' as const,

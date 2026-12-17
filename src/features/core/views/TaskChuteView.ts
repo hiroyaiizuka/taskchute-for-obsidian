@@ -700,6 +700,7 @@ export class TaskChuteView
       deleteInstance: (inst) => this.deleteTask(inst),
       moveToDate: (inst, dateStr) =>
         this.taskScheduleController.moveTaskToDate(inst, dateStr, { quiet: true }),
+      getAiManager: () => this.plugin.aiTaskManager,
     })
     this.aiTaskStarter = new TaskActionAiTaskStarter({
       findTaskFileByTaskId: (taskId) =>
@@ -1243,6 +1244,7 @@ export class TaskChuteView
   }
 
   private beginAiStartAttempt(inst: TaskInstance): number {
+    this.aiTaskLinkSync?.forgetPair(inst)
     const generation = (this.aiStartGenerations.get(inst) ?? 0) + 1
     this.aiStartGenerations.set(inst, generation)
     return generation
@@ -3865,6 +3867,7 @@ export class TaskChuteView
     if (!(file instanceof TFile)) return undefined
     const dateKey = this.getCurrentDateString()
     const id = candidate.task.taskId ?? extractTaskIdFromFrontmatter(candidate.task.frontmatter)
+    const timers = await this.runningTasksService.loadAll()
     const written = await this.writeTaskDate(file, id, dateKey, current)
     if (current && !current()) return written
     candidate.task.frontmatter = { ...candidate.task.frontmatter, target_date: dateKey }
@@ -3872,6 +3875,7 @@ export class TaskChuteView
       (inst) => inst !== candidate,
     )
     if (!this.tasks.includes(candidate.task)) this.tasks.push(candidate.task)
+    this.runningTasksService.giveFreeIds([candidate], this.taskInstances, timers)
     this.taskInstances.push(candidate)
     this.renderTaskList()
     return written
@@ -5053,6 +5057,12 @@ export class TaskChuteView
     oldPath: string,
   ): Promise<void> {
     if (!(file instanceof TFile)) {
+      // Obsidian may name the folder only: take the timers under it along.
+      const running = this.taskInstances.filter((inst) => inst.state === 'running').map((inst) => inst.task.path)
+      await Promise.all(running.filter((path) => path.startsWith(`${oldPath}/`)).map(async (path) => {
+        const note = this.app.vault.getAbstractFileByPath(file.path + path.slice(oldPath.length))
+        if (note) await this.handleFileRename(note, path)
+      }))
       return
     }
     if (file.extension !== 'md') {
@@ -5072,6 +5082,8 @@ export class TaskChuteView
       const displayTitle = frontmatterTitle.length > 0 ? frontmatterTitle : file.basename
 
       // Update in-memory task references
+      this.taskInstances.filter((inst) => inst.task?.path === oldPathNormalized)
+        .forEach((inst) => this.aiTaskLinkSync.rememberPair(inst))
       this.tasks.forEach((task) => {
         if (task.path !== oldPathNormalized) return
         task.path = newPathNormalized
