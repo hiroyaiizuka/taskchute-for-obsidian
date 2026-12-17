@@ -213,6 +213,28 @@ describe('a new note takes the name a note at work had', () => {
     })
   })
 
+  /** A sync may take a note away for a while. */
+  test.each(['human', 'ai'] as const)('%s: the note at work is not there, and the new one is deleted: the timer stays', async (kind) => {
+    obsidian = new Obsidian()
+    create(kind, 'tc-a')
+    await obsidian.openView()
+    await obsidian.play(A)
+    await obsidian.vault.rename(A, B)
+    const [timer] = timerOf(B)
+    const away = obsidian.vault.files.get(B)!
+    obsidian.vault.files.delete(B)
+    create(kind, 'tc-new')
+    await reload()
+    expect(obsidian.states()).toEqual({ A: 'idle' })
+
+    await obsidian.delete(A)
+    obsidian.vault.files.set(B, away)
+    await reload()
+
+    expect(obsidian.states()).toEqual({ B: 'running' })
+    expect(timerOf(B)).toEqual([timer])
+  })
+
   test.each([
     ['is broken', (text: string) => `${text.slice(0, 20)}`],
     ['is no list', () => '{}'],
