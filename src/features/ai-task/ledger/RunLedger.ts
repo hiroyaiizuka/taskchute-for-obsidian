@@ -337,6 +337,8 @@ export class RunLedger {
 
   private closeIfSettled(): void {
     if (!this.switchedOff || this.dirty) return
+    // Not readable, or a later version's: what ends from now on has no file to go to.
+    if (!this.isOpen && this.trouble === 'unwritable') return this.close()
     if (this.runs.some((run) => this.isAtWork(run) || run.log === 'saving')) return
     if (!this.isOpen && this.runs.length > 0) return
     if (this.runs.some((run) => run.endedAt === null)) this.rest()
