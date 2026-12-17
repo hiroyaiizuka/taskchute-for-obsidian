@@ -1,0 +1,72 @@
+name: LEV-563 run ledger measurements
+on:
+  push:
+    branches: [ci/lev-563-run-ledger]
+permissions:
+  contents: read
+jobs:
+  obsidian:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        condition: [two-bodies, visible, minimized, hidden]
+        run: [1, 2, 3]
+        exclude:
+          - { condition: two-bodies, run: 2 }
+          - { condition: two-bodies, run: 3 }
+          - { condition: visible, run: 2 }
+          - { condition: visible, run: 3 }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Measure in real Obsidian
+        env:
+          TZ: Asia/Tokyo
+          CONDITION: ${{ matrix.condition }}
+          MINUTES: "15"
+          OUT: ${{ github.workspace }}/out
+        run: bash .github/lev-563-ci/run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev-563-${{ matrix.condition }}-${{ matrix.run }}
+          path: |
+            out
+            e2e-results/output/**/error-context.md
+            e2e-results/output/**/attachments/**
+          if-no-files-found: error
+          retention-days: 30
+
+  jest-home-guard:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - run: npm ci --no-fund --no-audit --ignore-scripts
+      - name: The guard
+        run: npx jest tests/guardrails/jest-own-home.test.ts --verbose
+      - name: Every unit test behind it
+        if: matrix.os == 'ubuntu-latest'
+        run: npm run test:unit
