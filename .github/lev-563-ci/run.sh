@@ -30,7 +30,7 @@ build_at() {
   ln -s "$PWD/node_modules" "$2/node_modules"
   (cd "$2" && npm run build)
 }
-if [[ $SCENE == compare ]]; then
+if [[ $SCENE == compare || $SCENE == soonbase ]]; then
   build_at 3320bf61 /tmp/lev563-base
   export BASE_PLUGIN=/tmp/lev563-base
 fi

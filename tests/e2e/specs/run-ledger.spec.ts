@@ -7,7 +7,7 @@ import fs from "node:fs"
 import net from "node:net"
 import path from "node:path"
 import { type Browser, type Page, chromium, expect, test } from "@playwright/test"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, writeNodeCli } from "../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, writeNodeCli } from "../helpers/aiTask"
 import { REPO_ROOT } from "../obsidian/paths"
 
 const OUT = process.env.OUT ?? "."
@@ -96,6 +96,7 @@ class Desk {
       `const run = process.env.TCO_RUN_ID`,
       `fs.writeFileSync(__dirname + "/pid-" + run, String(process.pid))`,
       `console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "s", model: "fake" }))`,
+      `if (fs.existsSync(__dirname + "/talks")) setInterval(() => console.log(JSON.stringify({ type: "system", subtype: "status" })), 200)`,
       `setInterval(() => {`,
       `  if (!fs.existsSync(__dirname + "/finish-" + run)) return`,
       `  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", session_id: "s" }))`,
@@ -265,6 +266,20 @@ class Body {
   status = (runId: string) =>
     this.page.evaluate(([plugin, id]) => (window.app.plugins.plugins as Plugins)[plugin].aiTaskManager?.getRun(id)?.status, [PLUGIN_ID, runId] as const)
 
+  /** What the session store holds: read before AI tasks go on, it is what the disk kept. */
+  stored = (runId: string) =>
+    this.page.evaluate((id) => {
+      const app = window.app as unknown as { loadLocalStorage(key: string): unknown }
+      const state = app.loadLocalStorage("taskchute-plus.ai-run-session-state.v1") as { runs?: Array<{ record: { id: string; status: string } }> } | null
+      return { isThere: state !== null, runs: state?.runs?.length ?? 0, status: state?.runs?.find(({ record }) => record.id === id)?.record.status ?? null }
+    }, runId)
+
+  hasTab = async (runId: string) => {
+    await openTaskChute(this.page)
+    await sleep(1_500)
+    return (await this.page.locator(`.ai-run-pane__tab[data-run-id="${runId}"]`).count()) > 0
+  }
+
   rendererPid = () => this.page.evaluate(() => (window as unknown as { process: { pid: number } }).process.pid)
 
   switchOff = () =>
@@ -389,36 +404,97 @@ test("crash", async ({}, info) => {
   expect(watcher.counts.reads).toBeGreaterThan(10_000)
 })
 
-// How soon after its start a crash loses a terminal: the session store reaches the disk late.
-test("soon", async ({}, info) => {
-  test.setTimeout(24 * 90_000)
-  desk = new Desk(info.outputPath("desk"))
-  const lost: number[] = []
-  for (let round = 0; round < 24; round += 1) {
-    const seconds = Math.floor(round / 2)
+// How soon after its start a crash loses a terminal, and what the session store had kept of it.
+async function crashSoon(scene: string, plugin: string, waits: number[], info: { outputPath(name: string): string }) {
+  desk = new Desk(info.outputPath("desk"), plugin)
+  const rounds: Array<{
+    round: number
+    seconds: number
+    kept: { isThere: boolean; runs: number; status: string | null }
+    reattached: string | null
+    hasTab: boolean
+    aliveThen: boolean
+    aliveAfterAMinute: boolean | null
+    ledger: string | null
+  }> = []
+  for (const [round, seconds] of waits.entries()) {
     let body = await desk.open()
     await body.enable()
     const id = await body.start("terminal", round % 4)
-    await until("it is in the ledger", () => desk.run(id)?.status === "running")
+    await until("it runs", async () => (await body.status(id)) === "running")
+    // The store writes a moment after a change.
+    await until("the window stored it", async () => (await body.stored(id)).status)
     await sleep(seconds * 1_000)
     body.kill()
     body = await desk.open()
+    const kept = await body.stored(id)
     await body.enable()
     await sleep(2_000)
-    const managerSays = (await body.status(id)) ?? null
-    const aliveThen = isAlive(desk.pid(id)!)
-    report("soon", { round, seconds, managerSays, aliveThen, ledger: desk.run(id) })
-    if (managerSays === null) lost.push(seconds)
-    if (round === 0) {
-      await sleep(65_000)
-      report("soon", { aliveAfterAMinute: isAlive(desk.pid(id)!), ledger: desk.run(id) })
+    const reattached = (await body.status(id)) ?? null
+    const result = { round, seconds, kept, reattached, hasTab: await body.hasTab(id), aliveThen: isAlive(desk.pid(id)!), ledger: desk.run(id)?.status ?? null }
+    let aliveAfterAMinute: boolean | null = null
+    if (reattached === null && rounds.filter((one) => one.aliveAfterAMinute !== null).length < 5) {
+      await sleep(60_000)
+      aliveAfterAMinute = isAlive(desk.pid(id)!)
     }
-    if (managerSays === "running") await body.finishTerminal(id)
+    rounds.push({ ...result, aliveAfterAMinute })
+    report(scene, rounds.at(-1))
+    if (reattached === "running") await body.finishTerminal(id)
     desk.finish(id)
     await sleep(500)
     body.kill()
   }
-  report("soon-summary", { lostAfterSeconds: lost })
+  const soonRounds = rounds.filter(({ seconds }) => seconds <= 4)
+  const count = (of: typeof rounds) => ({
+    rounds: of.length,
+    kept: of.filter(({ kept }) => kept.status !== null).length,
+    reattached: of.filter(({ reattached }) => reattached === "running").length,
+    hasTab: of.filter(({ hasTab }) => hasTab).length,
+    alive: of.filter(({ aliveThen }) => aliveThen).length,
+    aliveAfterAMinute: of.filter(({ aliveAfterAMinute }) => aliveAfterAMinute).length,
+    saidEndedWhileAlive: of.filter(({ aliveThen, ledger }) => aliveThen && ledger !== null && ledger !== "running").length,
+  })
+  report(`${scene}-summary`, { upTo4s: count(soonRounds), later: count(rounds.filter(({ seconds }) => seconds > 4)) })
+}
+
+test("soon", async ({}, info) => {
+  test.setTimeout(3_600_000)
+  await crashSoon("soon", REPO_ROOT, Array.from({ length: 24 }, (_, i) => Math.floor(i / 2)), info)
+})
+
+test("soonbase", async ({}, info) => {
+  test.setTimeout(3_600_000)
+  expect(BASE_PLUGIN).not.toBe("")
+  await crashSoon("soonbase", BASE_PLUGIN, [0, 0, 0, 0, 0, 10, 10, 10, 10, 10], info)
+})
+
+// Whether the AI of a conversation outlives a crash, by whether it goes on writing.
+test("talks", async ({}, info) => {
+  test.setTimeout(3_600_000)
+  desk = new Desk(info.outputPath("desk"))
+  for (let round = 0; round < 10; round += 1) {
+    const talks = round % 2 === 0
+    if (talks) fs.writeFileSync(path.join(desk.bin, "talks"), "")
+    else fs.rmSync(path.join(desk.bin, "talks"), { force: true })
+    let body = await desk.open()
+    await body.enable()
+    const id = await body.start("headless", round % 4)
+    await until("it is in the ledger", () => desk.run(id)?.status === "running")
+    await sleep(10_000)
+    const pid = desk.pid(id)!
+    const aliveBefore = isAlive(pid)
+    body.kill()
+    const killed = Date.now()
+    while (isAlive(pid) && Date.now() - killed < 60_000) await sleep(10)
+    const goneAfterMs = isAlive(pid) ? null : Date.now() - killed
+    body = await desk.open()
+    await body.enable()
+    await until("it is settled", () => desk.run(id)?.endedAt)
+    report("talks", { round, talks, aliveBefore, goneAfterMs, ledger: desk.run(id) })
+    desk.finish(id)
+    await sleep(200)
+    body.kill()
+  }
 })
 
 test("ends", async ({}, info) => {
