@@ -10,6 +10,7 @@ import { Notice } from 'obsidian'
 import { RunLedger } from '@/features/ai-task/ledger/RunLedger'
 import { createRunLedger } from '@/features/ai-task/ledger/createRunLedger'
 import type { LedgerRun } from '@/features/ai-task/ledger/runLedgerFormat'
+import { AiRunAlreadyActiveError } from '@/features/ai-task/services/AiTaskManager'
 import type {
   AiTerminalDispatcher,
   TerminalRunCallbacks,
@@ -19,15 +20,22 @@ import { Device, flush, taskFile, TASK_ID, type Window } from '@tests/features/a
 const SECRET_TASK = 'Secret-Task-Name'
 const NOTE = `TaskChute/Task/${SECRET_TASK}.md`
 
-/** A broker whose terminals are driven by hand. */
+/**
+ * A broker whose terminals are driven by hand. Like the real one's client, it
+ * names the terminals again until it was told they ended, and none once a
+ * shutdown left no broker to ask.
+ */
 class FakeBroker implements AiTerminalDispatcher {
   readonly isPersistent = true
   readonly terminals = new Map<string, TerminalRunCallbacks>()
   /** What the ledger said when each AI was started. */
   readonly ledgerAtStart: string[] = []
   acknowledges = true
+  /** The only ones it names, as the others are of another window. */
+  names: string[] | undefined
   fails = false
   shutdowns = 0
+  private gone = false
 
   constructor(private readonly readLedger: () => string) {}
 
@@ -49,7 +57,8 @@ class FakeBroker implements AiTerminalDispatcher {
     this.shutdowns += 1
     await Promise.resolve()
     if (this.fails) throw new Error('timed out')
-    if (this.acknowledges) onSessionsEnded?.([...this.terminals.keys()])
+    if (this.acknowledges && !this.gone) onSessionsEnded?.(this.names ?? [...this.terminals.keys()])
+    this.gone = true
   }
 
   get only(): TerminalRunCallbacks {
@@ -159,6 +168,24 @@ describe('the run ledger of a manager (LEV-563)', () => {
       expect(runs()[0]).toMatchObject({ status: outcome.status, log: 'saving' })
       await flush()
       expect(runs()[0]).toMatchObject({ status: outcome.status, log: 'saved' })
+    })
+
+    test('a prepared start is checked after the wait: the task may run by then, also under a new name', async () => {
+      const { manager } = window
+      const file = taskFile(NOTE)
+      device.frontmatter.set(NOTE, { ai_task: true })
+      const prepared = await manager.prepareRun(file, { mode: 'headless' })
+      let opened: () => void = () => undefined
+      const ready = jest.spyOn(RunLedger.prototype, 'ready')
+        .mockReturnValueOnce(new Promise((resolve) => (opened = resolve)))
+      const waiting = manager.startPreparedRun(prepared)
+      ready.mockResolvedValue()
+      file.path = 'TaskChute/Task/Renamed.md'
+      device.frontmatter = new Map([[file.path, { ai_task: true }]])
+      await window.start(file.path)
+      opened()
+      await expect(waiting).rejects.toThrow(AiRunAlreadyActiveError)
+      expect(window.children).toHaveLength(1)
     })
 
     test('a terminal the broker lost was interrupted', async () => {
@@ -327,6 +354,16 @@ describe('the run ledger of a manager (LEV-563)', () => {
       expect(isLocked()).toBe(false)
     })
 
+    test('a terminal its broker does not name is not said to have ended', async () => {
+      for (const task of ['Task', 'Other']) device.frontmatter.set(`TaskChute/Task/${task}.md`, { ai_task: true })
+      const named = await window.manager.startRun(taskFile('TaskChute/Task/Task.md'), { mode: 'terminal' })
+      await window.manager.startRun(taskFile('TaskChute/Task/Other.md'), { mode: 'terminal' })
+      broker.names = [named.terminalSessionId ?? '']
+      window.manager.dispose()
+      await flush()
+      expect(runs().map((run) => run.status)).toEqual(['interrupted', 'running'])
+    })
+
     test.each([
       ['the shutdown still succeeds', false],
       ['the shutdown fails', true],
@@ -362,6 +399,59 @@ describe('the run ledger of a manager (LEV-563)', () => {
       window.last.exit(null, 'SIGTERM')
       expect(runs()[0]).toMatchObject({ status: 'interrupted', endedAt: iso(Date.now()), log: 'none' })
       expect(device.notes.all()).toEqual([])
+    })
+
+    describe('while the CLI is looked for again, as it could not be started', () => {
+      const failToStart = () => {
+        window.last.onLaunchError({ code: 'ENOENT', message: 'spawn claude ENOENT' })
+        window.last.exit(null)
+      }
+
+      test.each([
+        ['after that', false], ['after the user stopped it', true],
+      ])('off %s: no AI runs, so it was cut off and the lock is given back', async (_name, stopped) => {
+        const record = await window.start(NOTE)
+        let found: (path: string) => void = () => undefined
+        window.deps.binaryLocator.resolve = () => new Promise((resolve) => (found = resolve))
+        failToStart()
+        await flush()
+        expect(runs()[0].status).toBe('starting')
+        if (stopped) window.manager.stopRun(record.id)
+        device.clock.advance(5_000)
+        window.manager.dispose()
+        expect(runs()).toMatchObject([{ status: 'interrupted', endedAt: iso(Date.now()), log: 'none' }])
+        await flush()
+        expect(isLocked()).toBe(false)
+        const written = text()
+        found('/bin/claude')
+        await flush()
+        expect(window.children).toHaveLength(1)
+        expect(text()).toBe(written)
+      })
+
+      test('off once it was found and started: it has ended when it is seen to end', async () => {
+        await window.start(NOTE)
+        failToStart()
+        await flush()
+        expect(window.children).toHaveLength(2)
+        window.manager.dispose()
+        await flush()
+        expect(runs()[0].endedAt).toBeNull()
+        window.last.exit(null, 'SIGTERM')
+        expect(runs()[0]).toMatchObject({ status: 'interrupted', log: 'none' })
+      })
+
+      test('off before it was known that it did not start', async () => {
+        await window.start(NOTE)
+        window.manager.dispose()
+        await flush()
+        expect(runs()[0].endedAt).toBeNull()
+        failToStart()
+        await flush()
+        expect(runs()).toMatchObject([{ status: 'interrupted', log: 'none' }])
+        expect(isLocked()).toBe(false)
+        expect(window.children).toHaveLength(1)
+      })
     })
 
     test('a log being saved still says how that went', async () => {

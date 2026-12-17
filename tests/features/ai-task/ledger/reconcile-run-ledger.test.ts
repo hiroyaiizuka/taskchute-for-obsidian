@@ -62,6 +62,12 @@ describe('settling what an earlier window left (LEV-563)', () => {
     expect(reads).toEqual([other.name, moved.name])
   })
 
+  test('gives the end in the form of the ledger, whatever form the note has it in', async () => {
+    const note = logNote(START - 3_600_000, { run_id: 'run-1', status: 'succeeded', ended_at: '2026-12-18T09:30:00+09:00' })
+    const found = await findLoggedEnds([entry()], [note])
+    expect(found.get('run-1')?.endedAt).toBe('2026-12-18T00:30:00.000Z')
+  })
+
   test('does not open the notes of other days', async () => {
     const read = jest.fn(async () => '---\nrun_id: run-1\n---\n')
     const { name } = logNote(START - 3_600_000 - DAY - 2_000, {})
