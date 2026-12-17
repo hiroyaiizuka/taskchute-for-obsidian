@@ -163,6 +163,8 @@ describePosix('one writer among several processes (LEV-563)', () => {
       }
       await settle()
       for (let i = 0; i < 12; i += 1) {
+        // Touches within one millisecond look like none; the real ones are 30 s apart.
+        await sleep(2)
         await holder.tell({ do: 'touch' })
         await waiting.tell({ do: 'look' })
         if ((await waiting.tell({ do: 'acquire' })).held) taken += 1
