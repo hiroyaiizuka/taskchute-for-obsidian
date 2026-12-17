@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [soon, soonbase, talks]
+        scene: [crash, soon, soonbase, late]
         run: [1]
     steps:
       - uses: actions/checkout@v7

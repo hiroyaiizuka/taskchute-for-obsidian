@@ -23,6 +23,10 @@ if grep -Ev '^(\.github/|tests/e2e/specs/(two-bodies|hidden-window|run-ledger)\.
 fi
 
 npm ci --no-fund --no-audit --ignore-scripts
+# Reads a copy of Obsidian's localStorage files; never part of the plugin.
+export LEVEL_DIR=/tmp/lev563-level
+mkdir -p "$LEVEL_DIR"
+npm i --prefix "$LEVEL_DIR" --no-fund --no-audit --ignore-scripts classic-level@3.0.0
 
 # The plugin this is built on, and the last release, to compare with and update from.
 build_at() {
