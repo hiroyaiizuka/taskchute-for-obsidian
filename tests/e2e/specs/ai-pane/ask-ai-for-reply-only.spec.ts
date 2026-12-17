@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import { expect, test } from "../fixtures"
-import { PLUGIN_ID, enableAiTasks } from "../helpers/aiTask"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
 
 // LEV-508 Step A, with the real Claude Code: TaskChute talks to it in
 // stream-json both ways. Reply-only runs have no tools, so the AI can only

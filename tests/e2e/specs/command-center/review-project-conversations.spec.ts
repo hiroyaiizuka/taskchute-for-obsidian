@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
-import { expect, test } from "../fixtures"
-import { PLUGIN_ID, enableAiTasks } from "../helpers/aiTask"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
 
 // LEV-423 + LEV-422 with the real Claude Code: an AI started from a project's
 // + in the command center leaves a thread note; when it ends, its

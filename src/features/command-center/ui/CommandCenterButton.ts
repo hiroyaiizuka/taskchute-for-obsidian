@@ -30,7 +30,7 @@ export function renderCommandCenterButton(parent: HTMLElement, options: CommandC
   const refresh = () => {
     const n = inbox.needsYouCount()
     badge.setText(String(n))
-    badge.toggleClass('is-hidden', n === 0)
+    badge.classList.toggle('is-hidden', n === 0)
     button.setAttribute('aria-label', n > 0 ? `${label} (${n})` : label)
   }
   refresh()

@@ -119,6 +119,7 @@ describePosix('ids read by the processes of AI tasks', () => {
       app: {
         vault: {
           adapter: { getBasePath: () => join(root, 'vault') },
+          getAbstractFileByPath: () => null,
           cachedRead: async () => '## Prompt\n\nDo the thing\n',
         },
         metadataCache: { getFileCache: () => ({ frontmatter }) },

@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
-import { expect, test } from "../fixtures"
-import { enableAiTasks, todayKey } from "../helpers/aiTask"
+import { expect, test } from "../../fixtures"
+import { enableAiTasks, todayKey } from "../../helpers/aiTask"
 
 // LEV-502 with the real Claude Code: the manager bot's morning patrol leaves
 // cards and next moves in TaskChute/AI/Items; a card's answer goes back to

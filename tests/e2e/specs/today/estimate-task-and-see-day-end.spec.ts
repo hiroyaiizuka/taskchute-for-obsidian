@@ -1,8 +1,8 @@
 import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
-import { expect, test } from "../fixtures"
-import { TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../helpers/aiTask"
+import { expect, test } from "../../fixtures"
+import { TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
 
 // LEV-500: an estimate typed on a row moves today's end time, and the part
 // past the desired end time is shown above the list.

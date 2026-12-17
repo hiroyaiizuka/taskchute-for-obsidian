@@ -224,7 +224,9 @@ function goalHost() {
   const note = (basename: string) => Object.assign(new TFile(), { path: 'Goals/' + basename + '.md', basename, extension: 'md' })
   const file = note('Draft')
   const folder = Object.assign(new TFolder(), { path: 'Goals', children: [file] })
-  let changed!: (file: TFile) => void
+  // Every screen part listens (the tree and its command-center badge), so keep them all.
+  const listeners: ((file: TFile) => void)[] = []
+  const changed = (target: TFile) => { for (const listener of [...listeners]) listener(target) }
   const app = {
     vault: {
       getAbstractFileByPath: (path: string) => path === 'Goals' ? folder : folder.children.find(child => child.path === path) ?? null,
@@ -233,7 +235,7 @@ function goalHost() {
     },
     metadataCache: {
       getFileCache: () => ({ frontmatter: {} }),
-      on: (_event: string, callback: typeof changed) => { changed = callback },
+      on: (_event: string, callback: (file: TFile) => void) => { listeners.push(callback) },
     },
     workspace: { onLayoutReady: jest.fn(), on: jest.fn() },
   }

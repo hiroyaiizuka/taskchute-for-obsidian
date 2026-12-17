@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
-import { expect, test } from "../fixtures"
-import { openTaskChute, todayKey } from "../helpers/aiTask"
+import { expect, test } from "../../fixtures"
+import { openTaskChute, todayKey } from "../../helpers/aiTask"
 
 // LEV-505: [司令塔 (n)] in today's header opens the command center; its badge
 // counts the items waiting in TaskChute/AI/Items/; ↓ goes back to today.

@@ -10,6 +10,7 @@ calculations belong in unit tests.
 | --- | --- |
 | `today/` | The today list (TaskChute view) |
 | `ai-pane/` | The AI run pane, its terminals and session history |
+| `command-center/` | The command center: bots, the project workspace and its past conversations |
 | `goals/` | The goals screen |
 | `tree/` | The goal tree |
 | `projects/` | The project board and project notes |
