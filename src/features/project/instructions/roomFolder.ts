@@ -1,4 +1,4 @@
-import { TFile, getFrontMatterInfo, parseYaml, type App } from 'obsidian'
+import { TFile, getFrontMatterInfo, normalizePath, parseYaml, type App } from 'obsidian'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { readProjectInstructionsLink } from './ProjectInstructionsConfig'
 import { entryIn, findOnDisk, foldPath, parentPath } from './roomFiles'
@@ -7,18 +7,46 @@ import { entryIn, findOnDisk, foldPath, parentPath } from './roomFiles'
 
 export const ROOM_INSTRUCTIONS_FILE = 'AGENTS.md'
 
+const FOLDED_INSTRUCTIONS_STEM = foldPath(ROOM_INSTRUCTIONS_FILE).replace(/\.md$/i, '')
+
 type FolderApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
 
-/** Project notes linked here: the metadata cache may be behind, so their link is read from disk. */
-const linkedHere = new Set<TFile>()
+/** Project notes linked here (mapped to the folded target link path): the metadata cache may be behind. */
+const linkedHere = new Map<TFile, string>()
 
-export function rememberLinked(project: TFile): void {
-  linkedHere.add(project)
+export function rememberLinked(project: TFile, targetPath: string): void {
+  linkedHere.set(project, foldPath(linkPathOf(targetPath)))
 }
 
-/** A path as a link holds it, without `.md`. */
+export function wasLinkedHere(project: TFile, targetPath?: string): boolean {
+  const remembered = linkedHere.get(project)
+  if (remembered === undefined) return false
+  return targetPath === undefined ? true : remembered === foldPath(linkPathOf(targetPath))
+}
+
+/** A path as a link holds it, normalized without leading/trailing slashes or `.md`. */
 export function linkPathOf(path: string): string {
-  return path.replace(/\.md$/i, '')
+  const trimmed = path.trim()
+  if (!trimmed) return ''
+  return normalizePath(trimmed).replace(/^\/+/, '').replace(/\/+$/, '').replace(/\.md$/i, '')
+}
+
+/** Parses YAML frontmatter defensively; returns `null` for malformed or non-object YAML. */
+export function parseFrontmatterRecord(content: string): {
+  exists: boolean
+  contentStart: number
+  frontmatter: Record<string, unknown> | null
+} {
+  const { exists, frontmatter, contentStart } = getFrontMatterInfo(content)
+  if (!exists || frontmatter.trim() === '') return { exists, contentStart, frontmatter: {} }
+  try {
+    const parsed: unknown = parseYaml(frontmatter)
+    if (parsed === null || parsed === undefined) return { exists, contentStart, frontmatter: {} }
+    if (typeof parsed !== 'object' || Array.isArray(parsed)) return { exists, contentStart, frontmatter: null }
+    return { exists, contentStart, frontmatter: parsed as Record<string, unknown> }
+  } catch {
+    return { exists, contentStart, frontmatter: null }
+  }
 }
 
 /** Whether `path` is the AGENTS.md of a folder under `root` (not one in the root itself). */
@@ -29,8 +57,8 @@ export function isRoomPath(root: string, path: string): boolean {
 }
 
 export async function readLinkOnDisk(app: FolderApp, file: TFile): Promise<string | null> {
-  const { frontmatter } = getFrontMatterInfo(await app.vault.read(file))
-  return readProjectInstructionsLink(parseYaml(frontmatter) as Record<string, unknown> | null)
+  const { frontmatter } = parseFrontmatterRecord(await app.vault.read(file))
+  return readProjectInstructionsLink(frontmatter)
 }
 
 /**
@@ -44,9 +72,15 @@ export async function readLinkOnDisk(app: FolderApp, file: TFile): Promise<strin
 export async function pickRoomFolder(
   app: FolderApp,
   project: TFile,
-  { root, name, link, blank }: { root: string; name: string; link: string | null; blank: boolean },
+  {
+    root,
+    name,
+    link,
+    blank,
+    projectsFolder,
+  }: { root: string; name: string; link: string | null; blank: boolean; projectsFolder?: string | null },
 ): Promise<string> {
-  const claims = await otherClaims(app, project, root)
+  const claims = await otherClaims(app, project, root, projectsFolder)
 
   const left = link ? parentPath(link) : ''
   if (isRoomPath(root, `${left}/${ROOM_INSTRUCTIONS_FILE}`) && (await folderState(app, claims, left, blank)) === 'usable') {
@@ -58,29 +92,60 @@ export async function pickRoomFolder(
   }
 }
 
+function claimTargetsFolder(claim: string, inside: string): boolean {
+  if (!claim) return false
+  if (claim.startsWith(inside)) return true
+  const dir = parentPath(claim.slice(1))
+  return dir.length > 0 && inside.endsWith(`/${dir}/`)
+}
+
+function claimMayTargetExistingFolder(claim: string, inside: string): boolean {
+  return !claim || claim === `/${FOLDED_INSTRUCTIONS_STEM}` || claimTargetsFolder(claim, inside)
+}
+
+/** Whether any claim in `claims` targets or may target the existing `folder`. */
+export function isFolderClaimed(claims: readonly string[], folder: string): boolean {
+  const inside = foldPath(`/${folder}/`)
+  return claims.some((claim) => claimMayTargetExistingFolder(claim, inside))
+}
+
 export async function folderState(
   app: FolderApp, claims: readonly string[], folder: string, blank: boolean,
 ): Promise<'missing' | 'usable' | 'taken'> {
   const inside = foldPath(`/${folder}/`)
-  if (claims.some((claim) => claim.startsWith(inside))) return 'taken'
+  if (claims.some((claim) => claimTargetsFolder(claim, inside))) return 'taken'
   const entry = await findOnDisk(app, folder)
   if (!entry) return 'missing'
-  // A short link that leads nowhere ("[[AGENTS]]") may have meant this folder.
-  if (!entry.folder || claims.some((claim) => `${inside}agents`.endsWith(claim))) return 'taken'
+  // An unreadable note ('') or a short link that leads nowhere ("[[AGENTS]]") may have meant this folder.
+  if (!entry.folder || claims.some((claim) => claimMayTargetExistingFolder(claim, inside))) return 'taken'
   const agents = await entryIn(app, entry.path, ROOM_INSTRUCTIONS_FILE)
   if (!agents) return 'usable'
   if (agents.folder) return 'taken'
   return blank && (await app.vault.adapter.read(agents.path)).trim() ? 'taken' : 'usable'
 }
 
+function normalizeScanFolder(folder: string | null | undefined): string | null {
+  const trimmed = folder?.trim()
+  if (!trimmed) return null
+  const normalized = normalizePath(trimmed).replace(/\/+$/, '')
+  return normalized || '/'
+}
+
 /**
  * Where the other notes' instructions links point, as folded `/path`s: to the
- * file, or as written when it is gone. Uses Obsidian's link index, sibling
- * project notes and recently linked notes (avoiding full-vault enumeration).
+ * file, or as written when it is gone. Uses Obsidian's link index, configured
+ * project notes (or siblings, non-recursively at vault root) and recently
+ * linked notes (avoiding full-vault enumeration).
  * A note that cannot be read may point anywhere, which '' stands for.
  */
-export async function otherClaims(app: FolderApp, project: TFile, root: string): Promise<string[]> {
-  const foldedRoot = `${foldPath(root)}/`
+export async function otherClaims(
+  app: FolderApp,
+  project: TFile,
+  root: string,
+  projectsFolder?: string | null,
+): Promise<string[]> {
+  const cleanRoot = normalizePath(root).replace(/^\/+|\/+$/g, '')
+  const foldedRoot = cleanRoot ? `${foldPath(cleanRoot)}/` : ''
   const candidates = new Set<TFile>()
   const addByPath = (path: string) => {
     if (path === project.path) return
@@ -88,7 +153,7 @@ export async function otherClaims(app: FolderApp, project: TFile, root: string):
     if (file instanceof TFile) candidates.add(file)
   }
 
-  for (const file of linkedHere) {
+  for (const file of linkedHere.keys()) {
     if (app.vault.getAbstractFileByPath(file.path) !== file) {
       linkedHere.delete(file)
       continue
@@ -96,11 +161,21 @@ export async function otherClaims(app: FolderApp, project: TFile, root: string):
     if (file !== project) candidates.add(file)
   }
 
-  if (project.parent) {
-    for (const file of listFilesInFolder(app, project.parent.path, { markdownOnly: true })) {
+  const scanFolder = (folder: string) => {
+    const recursive = folder !== '/'
+    for (const file of listFilesInFolder(app, folder, { markdownOnly: true, recursive })) {
       if (file !== project) candidates.add(file)
     }
   }
+  const configuredProjects = normalizeScanFolder(projectsFolder)
+  if (configuredProjects) scanFolder(configuredProjects)
+  const parentFolder = project.parent ? (normalizeScanFolder(project.parent.path) ?? '/') : null
+  const parentCovered =
+    parentFolder !== null &&
+    configuredProjects !== null &&
+    (parentFolder === configuredProjects ||
+      (configuredProjects !== '/' && parentFolder.startsWith(`${configuredProjects}/`)))
+  if (parentFolder && !parentCovered) scanFolder(parentFolder)
 
   for (const [sourcePath, targets] of Object.entries(app.metadataCache.resolvedLinks ?? {})) {
     if (sourcePath === project.path) continue
@@ -111,7 +186,11 @@ export async function otherClaims(app: FolderApp, project: TFile, root: string):
     if (sourcePath === project.path) continue
     const relevant = Object.keys(targets).some((link) => {
       const folded = foldPath(linkPathOf(link))
-      return folded.startsWith(foldedRoot) || !folded.includes('/')
+      if (!folded) return false
+      if (!folded.includes('/') || (foldedRoot && folded.startsWith(foldedRoot))) return true
+      const dir = parentPath(folded)
+      const parentDir = parentPath(dir)
+      return !parentDir || `/${foldedRoot}`.endsWith(`/${parentDir}/`)
     })
     if (relevant) addByPath(sourcePath)
   }
@@ -133,7 +212,9 @@ export async function otherClaims(app: FolderApp, project: TFile, root: string):
     }
     if (!link) continue
     const dest = app.metadataCache.getFirstLinkpathDest(link, file.path)
-    claims.push(foldPath(`/${dest?.path ?? linkPathOf(link)}`))
+    const normalized = linkPathOf(dest?.path ?? link)
+    if (!normalized) continue
+    claims.push(foldPath(`/${normalized}`))
   }
   return claims
 }

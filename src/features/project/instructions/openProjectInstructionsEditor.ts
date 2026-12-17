@@ -6,6 +6,7 @@ import {
   InstructionsChangedError,
   ProjectInstructionsStore,
   aiRoomsRoot,
+  projectsFolderOf,
   type UnlinkedRoomInstructions,
 } from './ProjectInstructionsStore'
 import { parentPath } from './roomFiles'
@@ -50,7 +51,7 @@ export function resolveProjectForInstructions(
   const folder = plugin.pathManager.getProjectFolderPath()?.trim()
   if (!folder) return null
   const root = normalizePath(folder)
-  const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
+  const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
   if (store.isRoomNote(file)) {
     // A room's AGENTS.md: edit the project whose link points at it.
     return (
@@ -86,7 +87,7 @@ export async function openProjectInstructionsEditor(
   options: { projectName?: string; onSaved?: () => void } = {},
 ): Promise<void> {
   const app: App = plugin.app
-  const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
+  const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
   // Without Pro there is no field, so the AGENTS.md is neither shown nor written.
   let instructions: string | undefined
   let instructionsHint: string | undefined
@@ -99,10 +100,16 @@ export async function openProjectInstructionsEditor(
         unlinked = await store.findUnlinkedRoomInstructions(projectFile)
         if (unlinked) {
           instructions = unlinked.text
-          instructionsHint = t(
-            'projectInstructions.existingFolderHint',
-            'Found in a folder with the same name. Saving links it to this project.',
-          )
+          instructionsHint = unlinked.fromBrokenLink
+            ? t(
+                'projectInstructions.existingLinkedFolderHint',
+                'Found in {path}. Saving links it to this project.',
+                { path: unlinked.folder },
+              )
+            : t(
+                'projectInstructions.existingFolderHint',
+                'Found in a folder with the same name. Saving links it to this project.',
+              )
         }
       }
     } catch (error) {
@@ -299,7 +306,7 @@ export async function brainstormProjectFromBoard(
   plugin: EditorPlugin, project: TFile, anchor: HTMLElement, cardCurrent?: () => boolean,
 ): Promise<string | undefined> {
   const revision = noteRevision(plugin.app, project)
-  const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
+  const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
   const goal = savedGoal(plugin, project, undefined)
   const instructionsNote = store.findNote(project)
   const linksCurrent = capturePickedReferences(plugin.app, plugin.settings, 'project', project)

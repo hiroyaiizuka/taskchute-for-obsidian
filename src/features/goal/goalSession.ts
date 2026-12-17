@@ -18,7 +18,7 @@ import { projectName } from '@/features/project/projectName'
 import { readGoalPathEntries } from './GoalPath'
 import { fillPrompt, goalSessionPrompts } from './goalSessionPrompts'
 import { stripFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
-import { ProjectInstructionsStore, aiRoomsRoot, type PickedProject } from '@/features/project/instructions/ProjectInstructionsStore'
+import { ProjectInstructionsStore, aiRoomsRoot, projectsFolderOf, type PickedProject } from '@/features/project/instructions/ProjectInstructionsStore'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { goalTemplateHeadings } from './registerGoalCommands'
 import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type AiProposalUpdate } from './proposal/AiProposal'
@@ -441,7 +441,7 @@ export async function startProjectSession(
   // The session's tab shows the name people see; the prompt keeps the note name, which the proposal's target must match.
   const shown = projectName(project.basename, app.metadataCache.getFileCache(project)?.frontmatter, plugin.settings.projectTitlePrefix ?? '')
   return startProposalSession(plugin, manager, project, 'project', VIEW_TYPE_GOAL_TREE, async (proposalPath, picked) => {
-    const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
+    const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
     const room = await store.ensureRoom(project, options.instructionsNote, picked)
     if (room.changed) {
       notifyPickChanged()
@@ -560,7 +560,7 @@ async function startProposalSession(
   const runId = await runInView(plugin, manager, hostView, built.name, built.prompt, picked)
   if (!runId) return null
 
-  const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
+  const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
   const revisions = proposalRevisions()
   // One proposal at a time: a revised one waits until the last one is written.
   let queue: Promise<unknown> = Promise.resolve()

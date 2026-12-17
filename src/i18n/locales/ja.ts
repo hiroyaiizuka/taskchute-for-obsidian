@@ -1464,6 +1464,7 @@ export const ja = {
     roomMade: "プロジェクトの AI フォルダーを用意しました: {path}",
     roomFailed: "プロジェクトの AI フォルダーを用意できませんでしたが、このまま始めます。",
     existingFolderHint: "同じ名前のフォルダーにあった指示です。保存するとこのプロジェクトに結び付きます。",
+    existingLinkedFolderHint: "{path} にあった指示です。保存するとこのプロジェクトに結び付きます。",
     changedExternally: "AGENTS.md がこの画面の外で変更されたため、上書きせずに保存を止めました。編集画面を開き直してください。",
   },
   // LEV-432: AI の入口に出す「Pro へのアップグレードが必要です」。

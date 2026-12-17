@@ -231,14 +231,17 @@ describe('edit dialog: existing unlinked room AGENTS.md protection', () => {
     expect(vault.text(`${room('Site 2')}/AGENTS.md`)).toBe('Ours.\n')
   })
 
-  test('broken own link pointing to a room folder whose AGENTS.md has text shows and links it', async () => {
+  test('broken own link pointing to a room folder whose AGENTS.md has text shows folder path hint and links it', async () => {
     const { vault, open } = setup({
       [SITE]: `---\nstatus: todo\nai_instructions: "[[${room('Custom')}/Deleted]]"\n---\nBody\n`,
       [`${room('Custom')}/AGENTS.md`]: 'Custom rules.\n',
     })
     await open()
     expect(document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!.value).toBe('Custom rules.')
-    expect(document.querySelector('.project-instructions-hint')).not.toBeNull()
+    const hint = document.querySelector<HTMLElement>('.project-instructions-hint')!
+    expect(hint).not.toBeNull()
+    expect(hint.textContent).toContain(room('Custom'))
+    expect(hint.textContent).not.toMatch(/same name/i)
 
     document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
     await flush()
@@ -246,6 +249,18 @@ describe('edit dialog: existing unlinked room AGENTS.md protection', () => {
     expect(vault.link(SITE)).toBe(`[[${room('Custom')}/AGENTS]]`)
     expect(vault.paths(room('Custom'))).toEqual(all('Custom'))
     expect(vault.text(`${room('Custom')}/AGENTS.md`)).toBe('Custom rules.\n')
+  })
+
+  test('broken own link hint in Japanese names the folder path rather than same name', async () => {
+    useLocale('ja')
+    const { open } = setup({
+      [SITE]: `---\nstatus: todo\nai_instructions: "[[${room('Custom')}/Deleted]]"\n---\nBody\n`,
+      [`${room('Custom')}/AGENTS.md`]: 'Custom rules.\n',
+    })
+    await open()
+    const hint = document.querySelector<HTMLElement>('.project-instructions-hint')!
+    expect(hint.textContent).toContain(room('Custom'))
+    expect(hint.textContent).not.toContain('同じ名前')
   })
 
   test('same-name folder with empty AGENTS.md shows no hint and does not link on empty Save', async () => {
@@ -290,5 +305,108 @@ describe('edit dialog: existing unlinked room AGENTS.md protection', () => {
     expect(vault.text(`${room()}/MEMORY.md`)).toBe('')
     expect(vault.link(SITE)).toBe(`[[${room()}/AGENTS]]`)
     expect(notices()).toContainEqual(expect.stringContaining(room()))
+  })
+
+  test('saving multi-line CRLF AGENTS.md without editing preserves bytes and writes AGENTS.md zero times', async () => {
+    const raw = '---\r\ntags: [ai]\r\n---\r\n\r\nRule 1.  \r\nRule 2.  \r\n'
+    const { vault, open } = setup({ [`${room()}/AGENTS.md`]: raw })
+    await open()
+    const input = document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!
+    // HTML <textarea> normalizes CRLF to LF; saving unchanged must not treat this as an edit.
+    expect(input.value).toBe('Rule 1.  \nRule 2.')
+    document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+    await flush()
+
+    expect(document.querySelector('.project-edit-modal')).toBeNull()
+    expect(vault.link(SITE)).toBe(`[[${room()}/AGENTS]]`)
+    expect(vault.paths(room())).toEqual(all())
+    expect(vault.text(`${room()}/AGENTS.md`)).toBe(raw)
+    expect(vault.writes).not.toContain(`${room()}/AGENTS.md`)
+  })
+
+  test('Brainstorm with AI on multi-line CRLF AGENTS.md without editing preserves bytes without rewriting', async () => {
+    const raw = '---\r\ntags: [ai]\r\n---\r\n\r\nLine A.\r\nLine B.\r\n'
+    const { vault, open } = setup({ [`${room()}/AGENTS.md`]: raw })
+    await open()
+    document.querySelector<HTMLButtonElement>('.project-edit-ai')!.click()
+    await flush()
+    document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!.click()
+    await flush()
+
+    expect(document.querySelector('.project-edit-modal')).toBeNull()
+    expect(vault.link(SITE)).toBe(`[[${room()}/AGENTS]]`)
+    expect(vault.text(`${room()}/AGENTS.md`)).toBe(raw)
+    expect(vault.writes).not.toContain(`${room()}/AGENTS.md`)
+  })
+
+  test('saving multi-line CRLF AGENTS.md without editing succeeds even before Obsidian lists the TFile', async () => {
+    const raw = '---\r\ntags: [ai]\r\n---\r\n\r\nRule 1.  \r\nRule 2.  \r\n'
+    const { vault, open } = setup({})
+    // External sync wrote AGENTS.md to disk, but vault has not listed the TFile yet.
+    vault.write(`${room()}/AGENTS.md`, raw)
+    expect(vault.app.vault.getAbstractFileByPath(`${room()}/AGENTS.md`)).toBeNull()
+
+    await open()
+    expect(document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!.value).toBe('Rule 1.  \nRule 2.')
+    document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+    await flush()
+
+    expect(document.querySelector('.project-edit-modal')).toBeNull()
+    expect(vault.link(SITE)).toBe(`[[${room()}/AGENTS]]`)
+    expect(vault.text(`${room()}/AGENTS.md`)).toBe(raw)
+    expect(vault.writes).not.toContain(`${room()}/AGENTS.md`)
+    expect(notices()).not.toContainEqual(expect.stringMatching(/could not save/i))
+  })
+
+  test('re-saving in Edit dialog after adopting unlinked non-empty AGENTS.md and a failed rename succeeds while cache lags', async () => {
+    const { vault, open } = setup({ [`${room()}/AGENTS.md`]: 'Existing rule.\n' })
+    const origRename = vault.app.fileManager.renameFile
+    let failRename = true
+    vault.app.fileManager.renameFile = jest.fn(async (entry, to) => {
+      if (failRename) throw new Error('disk busy')
+      return origRename(entry, to)
+    })
+
+    await open()
+    const titleInput = document.querySelector<HTMLInputElement>('.project-edit-title')!
+    titleInput.value = 'Renamed Site'
+    document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+    await flush()
+
+    // First save adopted and linked the room, then failed on rename, leaving the modal open with lagging cache.
+    expect(document.querySelector('.project-edit-modal')).not.toBeNull()
+    expect(vault.link(SITE)).toBe(`[[${room()}/AGENTS]]`)
+    expect(vault.app.metadataCache.getFileCache(vault.file(SITE))?.frontmatter?.ai_instructions).toBeUndefined()
+
+    // User edits instructions and retries Save before metadataCache catches up.
+    failRename = false
+    const instructionsInput = document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!
+    instructionsInput.value = 'Refined rule.'
+    document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+    await flush()
+
+    expect(document.querySelector('.project-edit-modal')).toBeNull()
+    expect(vault.text(`${room('Renamed Site')}/AGENTS.md`)).toBe('Refined rule.\n')
+    expect(notices()).not.toContainEqual(expect.stringMatching(/could not save/i))
+  })
+
+  test('subfolder projects: Edit dialog does not show TeamA room (bare-path link) for TeamB and saves into " 2"', async () => {
+    const { vault, open } = setup({
+      'Projects/TeamA/Site.md': `---\nai_instructions: ${room()}/AGENTS\n---\n`,
+      'Projects/TeamB/Site.md': NOTE,
+      [`${room()}/AGENTS.md`]: 'TeamA rules.\n',
+    })
+    await open('Projects/TeamB/Site.md')
+    const input = document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!
+    expect(input.value).toBe('')
+    expect(document.querySelector('.project-instructions-hint')).toBeNull()
+
+    input.value = 'TeamB rules.'
+    document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+    await flush()
+
+    expect(vault.link('Projects/TeamB/Site.md')).toBe(`[[${room('Site 2')}/AGENTS]]`)
+    expect(vault.text(`${room()}/AGENTS.md`)).toBe('TeamA rules.\n')
+    expect(vault.text(`${room('Site 2')}/AGENTS.md`)).toBe('TeamB rules.\n')
   })
 })

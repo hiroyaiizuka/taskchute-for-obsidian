@@ -9,6 +9,7 @@ import { startCreatedProjectSession } from '@/features/goal/createWithAi'
 import { brainstormProjectFromBoard } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { ProjectInstructionsStore } from '@/features/project/instructions/ProjectInstructionsStore'
 import { ProjectInstructionsProvider } from '@/features/project/instructions/ProjectInstructionsProvider'
+import { readLinkOnDisk } from '@/features/project/instructions/roomFolder'
 import { initializeLocaleManager } from '@/i18n'
 import * as picker from '@/features/goal/ui/AiLaunchPicker'
 import { capturePickedReferences } from '@/features/goal/pickedReferences'
@@ -276,6 +277,10 @@ describe('which folder', () => {
     ['its AGENTS.md, in other letters', `${ROOT}/SITE/AGENTS`],
     ['a note in it that is gone', `${room()}/Rules`],
     ['a short link that leads nowhere', 'AGENTS'],
+    ['a shortest-path broken link to AGENTS.md', 'Site/AGENTS'],
+    ['a partial-path broken link to AGENTS.md', 'AI/Projects/Site/AGENTS'],
+    ['a leading-slash broken link to AGENTS.md', `/${room()}/AGENTS`],
+    ['a shortest-path broken link to another note', 'Site/Rules'],
   ])('a folder another note points into is not used: %s', async (_case, link) => {
     const { vault, run } = setup({
       'Elsewhere/Site.md': `---\nai_instructions: "[[${link}]]"\n---\n`,
@@ -286,10 +291,68 @@ describe('which folder', () => {
     expect(vault.link(SITE)).toBe(`[[${room('Site 2')}/AGENTS]]`)
   })
 
-  test('a name another project still links to is not taken, even with the folder gone', async () => {
-    const { vault, run } = setup({ 'Elsewhere/Site.md': `---\nai_instructions: "[[${room()}/AGENTS]]"\n---\n` })
+  test('a leading-slash broken link in a sibling note also protects the folder', async () => {
+    const { vault, run } = setup({
+      'Projects/Other.md': `---\nai_instructions: "[[/${room()}/AGENTS]]"\n---\n`,
+      [`${room()}/MEMORY.md`]: 'theirs\n',
+    })
+    expect(await run()).toBe('run-1')
+    expect(vault.paths(room())).toEqual([`${room()}/MEMORY.md`])
+    expect(vault.link(SITE)).toBe(`[[${room('Site 2')}/AGENTS]]`)
+  })
+
+  test.each([
+    ['full path', `${room()}/AGENTS`],
+    ['shortest path', 'Site/AGENTS'],
+    ['partial path', 'AI/Projects/Site/AGENTS'],
+    ['leading slash', `/${room()}/AGENTS`],
+    ['shortest non-AGENTS path', 'Site/Rules'],
+  ])('a name another project still links to is not taken, even with the folder gone (%s)', async (_case, link) => {
+    const { vault, run } = setup({ 'Elsewhere/Site.md': `---\nai_instructions: "[[${link}]]"\n---\n` })
     await run()
     expect(vault.link(SITE)).toBe(`[[${room('Site 2')}/AGENTS]]`)
+  })
+
+  test('subfolder projects: a bare-path link in Projects/TeamA protects Site from Projects/TeamB', async () => {
+    const { vault, run } = setup({
+      'Projects/TeamA/Site.md': `---\nai_instructions: ${room()}/AGENTS\n---\n`,
+      'Projects/TeamB/Site.md': NOTE,
+      [`${room()}/AGENTS.md`]: 'TeamA rules.\n',
+    })
+    expect(await run('Projects/TeamB/Site.md')).toBe('run-1')
+    expect(vault.link('Projects/TeamB/Site.md')).toBe(`[[${room('Site 2')}/AGENTS]]`)
+    expect(vault.text(`${room()}/AGENTS.md`)).toBe('TeamA rules.\n')
+  })
+
+  test('subfolder projects: an unindexed link in Projects/TeamA protects Site from Projects/TeamB', async () => {
+    const { vault, run } = setup({
+      'Projects/TeamB/Site.md': NOTE,
+      [`${room()}/AGENTS.md`]: 'TeamA rules.\n',
+    })
+    // TeamA note was synced to disk and listed, but metadataCache/resolvedLinks have not caught up.
+    vault.write('Projects/TeamA/Site.md', `---\nai_instructions: "[[${room()}/AGENTS]]"\n---\n`)
+    vault.sync()
+
+    expect(await run('Projects/TeamB/Site.md')).toBe('run-1')
+    expect(vault.link('Projects/TeamB/Site.md')).toBe(`[[${room('Site 2')}/AGENTS]]`)
+    expect(vault.text(`${room()}/AGENTS.md`)).toBe('TeamA rules.\n')
+  })
+
+  test('a project note at vault root scans root siblings non-recursively without enumerating nested vault folders', async () => {
+    const vault = laggingVault({
+      'Site.md': NOTE,
+      'Sibling.md': `---\nai_instructions: ${room()}/AGENTS\n---\n`,
+      [`${room()}/AGENTS.md`]: 'Sibling rules.\n',
+    })
+    // Uncached notes in nested folders must not be read from disk when project is at vault root.
+    vault.write('Deep/Sub/Unrelated.md', '---\ntitle: Deep\n---\n')
+    vault.sync()
+    const readSpy = jest.spyOn(vault.app.vault, 'read')
+
+    const store = new ProjectInstructionsStore(vault.app, ROOT, '/')
+    const ensured = await store.ensureRoom(vault.file('Site.md'))
+    expect(ensured.instructions).toBe(`${room('Site 2')}/AGENTS.md`)
+    expect(readSpy.mock.calls.map(([file]) => file.path)).not.toContain('Deep/Sub/Unrelated.md')
   })
 
   test('numbers: a folder with text under " 2" is stepped past, a gap is filled', async () => {
@@ -546,6 +609,119 @@ describe('saveNow and migrateNow edge regressions', () => {
     const store = new ProjectInstructionsStore(vault.app, ROOT)
     await expect(store.save(vault.file(SITE), 'Rule.')).rejects.toThrow(/Obsidian does not list it yet/)
     expect(vault.paths(ROOT).some((p) => p.startsWith(room('Site 2')))).toBe(false)
+  })
+
+  test('saveNow: consecutive saves (v1 -> v2) succeed before metadataCache catches up', async () => {
+    const vault = laggingVault({ [SITE]: NOTE })
+    const store = new ProjectInstructionsStore(vault.app, ROOT, 'Projects')
+    const project = vault.file(SITE)
+    const first = await store.save(project, 'v1')
+    expect(first?.path).toBe(`${room()}/AGENTS.md`)
+    expect(store.findNote(project)).toBeNull()
+
+    const second = await store.save(project, 'v2')
+    expect(second?.path).toBe(`${room()}/AGENTS.md`)
+    expect(vault.text(`${room()}/AGENTS.md`)).toBe('v2\n')
+    expect(vault.paths(ROOT).some((p) => p.startsWith(room('Site 2')))).toBe(false)
+  })
+
+  test('saveNow: saving v1 then clearing with empty string succeeds before metadataCache catches up', async () => {
+    const vault = laggingVault({ [SITE]: NOTE })
+    const store = new ProjectInstructionsStore(vault.app, ROOT, 'Projects')
+    const project = vault.file(SITE)
+    await store.save(project, 'v1')
+    expect(store.findNote(project)).toBeNull()
+
+    const cleared = await store.save(project, '')
+    expect(cleared?.path).toBe(`${room()}/AGENTS.md`)
+    expect(vault.text(`${room()}/AGENTS.md`)).toBe('')
+  })
+
+  test('saveNow: saving a proposal right after ensureRoom linked an unlinked non-empty AGENTS.md succeeds while cache lags', async () => {
+    const vault = laggingVault({
+      [SITE]: NOTE,
+      [`${room()}/AGENTS.md`]: 'Pre-existing rule.\n',
+    })
+    const store = new ProjectInstructionsStore(vault.app, ROOT, 'Projects')
+    const project = vault.file(SITE)
+    const ensured = await store.ensureRoom(project)
+    expect(ensured.instructions).toBe(`${room()}/AGENTS.md`)
+    expect(store.findNote(project)).toBeNull()
+
+    const updated = await store.save(project, 'Proposal rule.')
+    expect(updated?.path).toBe(`${room()}/AGENTS.md`)
+    expect(vault.text(`${room()}/AGENTS.md`)).toBe('Proposal rule.\n')
+  })
+
+  test('linkedPath: resolves an unlisted same-folder short link so ensureRoom does not overwrite it', async () => {
+    const vault = laggingVault({ [SITE]: NOTE })
+    // External sync wrote both the project link and its sibling instructions note; neither is indexed or listed yet.
+    vault.write('Projects/My rules.md', 'Mine.\n')
+    vault.write(SITE, '---\nstatus: todo\nai_instructions: "[[My rules]]"\n---\nBody\n')
+    const store = new ProjectInstructionsStore(vault.app, ROOT, 'Projects')
+    const ensured = await store.ensureRoom(vault.file(SITE))
+    expect(ensured.instructions).toBe('Projects/My rules.md')
+    expect(vault.link(SITE)).toBe('[[My rules]]')
+    expect(vault.paths(ROOT)).toEqual([])
+  })
+
+  test('ensureRoom: migrates a legacy note when only the project note is unindexed', async () => {
+    const vault = laggingVault({
+      [SITE]: NOTE,
+      'Projects/Site の指示.md': '---\ntaskchute_kind: project-instructions\nproject: "[[Site]]"\n---\n\nLegacy rule.\n',
+    })
+    // Project note received the link on disk, but metadataCache has not re-indexed it yet.
+    vault.write(SITE, '---\nstatus: todo\nai_instructions: "[[Site の指示]]"\n---\nBody\n')
+    vault.sync()
+    const store = new ProjectInstructionsStore(vault.app, ROOT, 'Projects')
+    expect(store.findNote(vault.file(SITE))).toBeNull()
+
+    const ensured = await store.ensureRoom(vault.file(SITE))
+    expect(ensured.instructions).toBe(`${room()}/AGENTS.md`)
+    expect(vault.text(`${room()}/AGENTS.md`)).toBe('Legacy rule.\n')
+    expect(vault.trashed).toEqual(['Projects/Site の指示.md'])
+  })
+
+  test.each([
+    ['no frontmatter', 'Just plain body.\n'],
+    ['malformed YAML', '---\n: [broken: yaml\n---\nBody\n'],
+    ['array YAML', '---\n- item1\n- item2\n---\nBody\n'],
+    ['scalar YAML', '---\njust a scalar\n---\nBody\n'],
+  ])('readLinkOnDisk returns null without throwing for %s', async (_label, content) => {
+    const vault = laggingVault({})
+    vault.write(SITE, content)
+    vault.sync()
+    await expect(readLinkOnDisk(vault.app, vault.file(SITE))).resolves.toBeNull()
+  })
+
+  test('ensureRoom with picked project does not throw inside withoutLink when frontmatter is non-object YAML', async () => {
+    const vault = laggingVault({ [SITE]: NOTE })
+    // Simulate a project note whose raw content has broken YAML (e.g., mid-edit) while processFrontMatter succeeds.
+    vault.write(SITE, '---\n- stray-list\n---\nBody\n')
+    vault.sync()
+    const project = vault.file(SITE)
+    const origProcess = vault.app.fileManager.processFrontMatter
+    vault.app.fileManager.processFrontMatter = async (file, edit) => {
+      const fm: Record<string, unknown> = {}
+      edit(fm)
+      vault.write(file.path, `---\nai_instructions: "${String(fm.ai_instructions)}"\n---\nBody\n`)
+      vault.sync()
+    }
+    try {
+      const store = new ProjectInstructionsStore(vault.app, ROOT, 'Projects')
+      const wrote = jest.fn()
+      const ensured = await store.ensureRoom(project, null, {
+        revision: { path: project.path, version: project.stat.mtime, wrote },
+        current: () => true,
+        adopt: () => undefined,
+      })
+      expect(ensured.failed).toBe(false)
+      expect(ensured.instructions).toBe(`${room()}/AGENTS.md`)
+      // Because before-YAML could not be parsed as an object, withoutLink treats it conservatively and does not mark wrote.
+      expect(wrote).not.toHaveBeenCalled()
+    } finally {
+      vault.app.fileManager.processFrontMatter = origProcess
+    }
   })
 
   test('migrateNow: if trashing the old note fails after the project changed concurrently, rethrows the original error and unlinks only matching link', async () => {

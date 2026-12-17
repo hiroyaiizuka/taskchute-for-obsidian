@@ -1,4 +1,4 @@
-import { TFile, getFrontMatterInfo, normalizePath, parseYaml, type App } from 'obsidian'
+import { TFile, normalizePath, type App } from 'obsidian'
 import {
   PROJECT_INSTRUCTIONS_LINK_KEY,
   isProjectInstructionsFrontmatter,
@@ -8,11 +8,21 @@ import {
   stripFrontmatter,
 } from './ProjectInstructionsConfig'
 import { ensureFolderOnDisk, entryIn, findOnDisk, foldPath, parentPath, takeBack, type MadeFiles } from './roomFiles'
-import { ROOM_INSTRUCTIONS_FILE, isRoomPath, linkPathOf, pickRoomFolder, readLinkOnDisk, rememberLinked } from './roomFolder'
+import {
+  ROOM_INSTRUCTIONS_FILE,
+  isRoomPath,
+  linkPathOf,
+  parseFrontmatterRecord,
+  pickRoomFolder,
+  readLinkOnDisk,
+  rememberLinked,
+  wasLinkedHere,
+} from './roomFolder'
 import {
   InstructionsChangedError,
   assertUnlinkedRoomUnchanged,
   findUnlinkedRoomInstructions,
+  normalizeLineEndings,
   type UnlinkedRoomInstructions,
 } from './roomAdoption'
 
@@ -82,12 +92,16 @@ export interface ProjectRoom {
 
 export class ProjectInstructionsStore {
   private readonly roomsRoot: string
+  private readonly projectsFolder: string | null
 
   constructor(
     private readonly app: StoreApp,
     roomsRoot: string = DEFAULT_AI_ROOMS_ROOT,
+    projectsFolder?: string | null,
   ) {
     this.roomsRoot = normalizePath(roomsRoot)
+    const trimmed = projectsFolder?.trim()
+    this.projectsFolder = trimmed ? normalizePath(trimmed) : null
   }
 
   /** The note holding the project's instructions, or null when it has none (yet). */
@@ -133,6 +147,7 @@ export class ProjectInstructionsStore {
       root: this.roomsRoot,
       name: roomName(projectFile.basename),
       link,
+      projectsFolder: this.projectsFolder,
     })
   }
 
@@ -157,7 +172,7 @@ export class ProjectInstructionsStore {
   ): Promise<TFile | null> {
     const { path, link } = await this.linkedPath(projectFile)
     if (path) throw new InstructionsChangedError(`Project already links to instructions: ${path}`)
-    await assertUnlinkedRoomUnchanged(this.app, projectFile, this.roomsRoot, candidate)
+    await assertUnlinkedRoomUnchanged(this.app, projectFile, this.roomsRoot, candidate, this.projectsFolder)
     const { vault } = this.app
     const made: MadeFiles = new Map()
     let wrote: { file: TFile; next: string } | null = null
@@ -165,8 +180,8 @@ export class ProjectInstructionsStore {
       const { errors } = await this.fillRoom(candidate.folder, '', made)
       if (errors.length > 0) throw errors[0]
       const agents = vault.getAbstractFileByPath(candidate.agentsPath)
-      const body = text.trim()
-      if (body !== candidate.text) {
+      const body = normalizeLineEndings(text).trim()
+      if (body !== normalizeLineEndings(candidate.text).trim()) {
         if (!(agents instanceof TFile)) throw new Error(`Obsidian does not list it yet: ${candidate.agentsPath}`)
         let nextContent = ''
         await vault.process(agents, (content) => {
@@ -196,34 +211,47 @@ export class ProjectInstructionsStore {
    * Saves `text` as the project's instructions. Empty text with no room yet
    * makes nothing; empty text with a room empties AGENTS.md (the room and the
    * link stay, so the next save writes to the same place). An old
-   * instructions note is moved into a room first. `onMade` is called when the
-   * save made or linked a room.
+   * instructions note is moved into a room first.
    */
-  save(projectFile: TFile, text: string, onMade?: () => void): Promise<TFile | null> {
-    return inQueue(() => this.saveNow(projectFile, text, onMade))
+  save(projectFile: TFile, text: string): Promise<TFile | null> {
+    return inQueue(() => this.saveNow(projectFile, text))
   }
 
-  private async saveNow(projectFile: TFile, text: string, onMade?: () => void): Promise<TFile | null> {
+  private async saveNow(projectFile: TFile, text: string): Promise<TFile | null> {
     const { vault } = this.app
     const body = text.trim()
     let note = this.findNote(projectFile)
-    if (note && this.isLegacyNote(note)) note = await this.migrateNow(projectFile)
+    let linked: { path: string | null; link: string | null } | null = null
+    let selfLinked = false
+    if (!note && wasLinkedHere(projectFile)) {
+      linked = await this.linkedPath(projectFile)
+      if (linked.path && wasLinkedHere(projectFile, linked.path)) {
+        selfLinked = true
+        const found = vault.getAbstractFileByPath(linked.path)
+        if (found instanceof TFile) note = found
+      }
+    }
+    if (note && this.isLegacyNote(note)) note = await this.migrateNow(projectFile, undefined, note)
     if (note) {
       await vault.process(note, (content) => replaceBody(content, body))
       return note
     }
+    if (selfLinked && linked?.path) {
+      const current = await vault.adapter.read(linked.path)
+      if (stripFrontmatter(normalizeLineEndings(current)).trim() === normalizeLineEndings(body)) return null
+      throw new Error(`Obsidian does not list it yet: ${linked.path}`)
+    }
     if (!body) return null
-    const { path, link } = await this.linkedPath(projectFile)
+    const { path, link } = linked ?? (await this.linkedPath(projectFile))
     if (path) {
       // Linked, but Obsidian had not caught up (a sync that has just run), so
       // `text` was written without seeing this file: only a blank one is filled.
-      const linked = vault.getAbstractFileByPath(path)
-      if (!(linked instanceof TFile)) throw new Error(`Obsidian does not list it yet: ${path}`)
-      await vault.process(linked, (content) => fillBlank(content, `${body}\n`))
-      return linked
+      const dest = vault.getAbstractFileByPath(path)
+      if (!(dest instanceof TFile)) throw new Error(`Obsidian does not list it yet: ${path}`)
+      await vault.process(dest, (content) => fillBlank(content, `${body}\n`))
+      return dest
     }
     const { agents } = await this.createRoom(projectFile, link, `${body}\n`)
-    onMade?.()
     return agents
   }
 
@@ -237,9 +265,9 @@ export class ProjectInstructionsStore {
     return inQueue(() => this.migrateNow(projectFile))
   }
 
-  private async migrateNow(projectFile: TFile, picked?: PickedProject): Promise<TFile | null> {
+  private async migrateNow(projectFile: TFile, picked?: PickedProject, knownOld?: TFile | null): Promise<TFile | null> {
     const { vault, fileManager } = this.app
-    const old = this.findNote(projectFile)
+    const old = knownOld ?? this.findNote(projectFile)
     if (!old || !this.isLegacyNote(old)) return old
     const content = await vault.read(old)
     const room = await this.createRoom(projectFile, null, legacyToAgents(content), picked)
@@ -276,11 +304,12 @@ export class ProjectInstructionsStore {
     const { adapter } = this.app.vault
     try {
       let { path, link } = await this.linkedPath(projectFile, note)
-      const legacy = note !== null && this.isLegacyNote(note)
+      const resolved = note ?? (path ? this.vaultFile(path) : null)
+      const legacy = resolved !== null && this.isLegacyNote(resolved)
       if (path && !legacy && !isRoomPath(this.roomsRoot, path)) return { ...room, instructions: path, ...(await this.besideNote(path)) }
       if (picked && !(await this.unchanged(picked))) return { ...room, changed: true }
       if (legacy) {
-        path = (await this.migrateNow(projectFile, picked))?.path ?? null
+        path = (await this.migrateNow(projectFile, picked, resolved))?.path ?? null
         room.made = path && parentPath(path)
         link = null
       }
@@ -368,12 +397,23 @@ export class ProjectInstructionsStore {
     return isRoomPath(this.roomsRoot, file.path)
   }
 
+  private vaultFile(path: string): TFile | null {
+    const found = this.app.vault.getAbstractFileByPath(path)
+    return found instanceof TFile ? found : null
+  }
+
   private isLegacyNote(file: TFile): boolean {
     return isProjectInstructionsFrontmatter(this.app.metadataCache.getFileCache(file)?.frontmatter)
   }
 
   private pickRoom(projectFile: TFile, link: string | null, blank: boolean): Promise<string> {
-    return pickRoomFolder(this.app, projectFile, { root: this.roomsRoot, name: roomName(projectFile.basename), link, blank })
+    return pickRoomFolder(this.app, projectFile, {
+      root: this.roomsRoot,
+      name: roomName(projectFile.basename),
+      link,
+      blank,
+      projectsFolder: this.projectsFolder,
+    })
   }
 
   /**
@@ -452,9 +492,14 @@ export class ProjectInstructionsStore {
     const written = await readLinkOnDisk(this.app, projectFile)
     if (!written) return { path: null, link: null }
     const link = linkPathOf(written)
+    if (!link) return { path: null, link: null }
     const dest = this.app.metadataCache.getFirstLinkpathDest(written, projectFile.path)
     if (dest) return { path: dest.path, link }
-    const entry = await findOnDisk(this.app, `${link}.md`)
+    let entry = await findOnDisk(this.app, `${link}.md`)
+    if ((!entry || entry.folder) && !link.includes('/')) {
+      const folder = parentPath(projectFile.path)
+      if (folder) entry = await findOnDisk(this.app, `${folder}/${link}.md`)
+    }
     return { path: entry && !entry.folder ? entry.path : null, link }
   }
 
@@ -476,10 +521,12 @@ export class ProjectInstructionsStore {
     const before = picked ? await vault.read(projectFile).catch(() => null) : null
     const unchanged = !picked || (await this.unchanged(picked))
     if (onlyUnchanged && !unchanged) throw new PickChangedError()
-    rememberLinked(projectFile)
     await fileManager.processFrontMatter(projectFile, (frontmatter: Record<string, unknown>) => {
       const path = edit(readProjectInstructionsLink(frontmatter))
-      if (path !== null) frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${linkPathOf(path)}]]`
+      if (path !== null) {
+        rememberLinked(projectFile, path)
+        frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${linkPathOf(path)}]]`
+      }
     })
     if (!picked || !unchanged || before === null) return
     const version = projectFile.stat.mtime
@@ -497,8 +544,9 @@ export class ProjectInstructionsStore {
 
 /** Everything in a note but its instructions link, for comparing. */
 function withoutLink(content: string): string {
-  const { exists, frontmatter, contentStart } = getFrontMatterInfo(content)
-  const rest = { ...(parseYaml(frontmatter) as Record<string, unknown> | null) }
+  const { exists, contentStart, frontmatter } = parseFrontmatterRecord(content)
+  if (!frontmatter) return JSON.stringify([null, content])
+  const rest = { ...frontmatter }
   delete rest[PROJECT_INSTRUCTIONS_LINK_KEY]
   return JSON.stringify([rest, exists ? content.slice(contentStart) : content])
 }
@@ -540,6 +588,13 @@ export function replaceBody(content: string, body: string): string {
 /** The rooms root of this vault, from the PathService when it has one. */
 export function aiRoomsRoot(pathManager: { getAiProjectsPath?: () => string } | null | undefined): string {
   return pathManager?.getAiProjectsPath?.() ?? DEFAULT_AI_ROOMS_ROOT
+}
+
+/** The configured projects folder of this vault, or null when unset. */
+export function projectsFolderOf(
+  pathManager: { getProjectFolderPath?: () => string | null } | null | undefined,
+): string | null {
+  return pathManager?.getProjectFolderPath?.() ?? null
 }
 
 /** The generated name, or it with " 2", " 3", … added when it was taken. */

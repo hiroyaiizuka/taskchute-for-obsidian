@@ -2,7 +2,7 @@ import { Notice } from 'obsidian'
 import { t } from '@/i18n'
 import type { TaskChutePluginLike } from '@/types'
 import { listFilesInFolder } from '@/utils/vaultFiles'
-import { ProjectInstructionsStore, aiRoomsRoot } from './ProjectInstructionsStore'
+import { ProjectInstructionsStore, aiRoomsRoot, projectsFolderOf } from './ProjectInstructionsStore'
 
 type MigrationPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager'>
 
@@ -21,7 +21,7 @@ export async function migrateProjectInstructions(plugin: MigrationPlugin): Promi
   const result: MigrationResult = { moved: [], failed: [] }
   const folder = plugin.pathManager.getProjectFolderPath()
   if (!folder) return result
-  const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
+  const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
   for (const project of listFilesInFolder(plugin.app, folder, { markdownOnly: true })) {
     if (store.isInstructionsNote(project) || !store.needsMigration(project)) continue
     try {

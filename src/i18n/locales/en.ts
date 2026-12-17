@@ -1469,6 +1469,7 @@ export const en = {
     roomMade: "Prepared the project AI folder: {path}",
     roomFailed: "Could not prepare the project AI folder. Starting the session anyway.",
     existingFolderHint: "Found in a folder with the same name. Saving links it to this project.",
+    existingLinkedFolderHint: "Found in {path}. Saving links it to this project.",
     changedExternally: "AGENTS.md was changed outside this dialog. Reopen to see the latest text without overwriting it.",
   },
   // LEV-432: the "upgrade to Pro" prompt at AI entry points.
