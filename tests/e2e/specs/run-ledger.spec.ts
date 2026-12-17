@@ -58,6 +58,7 @@ interface Manager {
   startRun(file: unknown, options: { mode: string }): Promise<{ id: string }>
   getRun(id: string): { status: string } | undefined
   stopRun(id: string): void
+  sendTerminalInput(id: string, data: string): void
   disposeAndWait(): Promise<void>
 }
 type Plugins = Record<string, { aiTaskManager?: Manager; settings: Record<string, unknown> }>
@@ -146,6 +147,7 @@ class Desk {
 
   async clear(): Promise<void> {
     for (const body of this.bodies) body.kill()
+    if (!fs.existsSync(this.bin)) return
     for (const name of fs.readdirSync(this.bin).filter((file) => file.startsWith("pid-"))) {
       const pid = this.pid(name.slice(4))
       if (pid !== null && isAlive(pid)) process.kill(pid, "SIGKILL")
@@ -240,6 +242,15 @@ class Body {
     )
     await until(`the ${mode} AI runs`, () => this.desk.pid(id))
     return id
+  }
+
+  /** The login shell a terminal run lives in outlasts its CLI. */
+  async finishTerminal(runId: string): Promise<void> {
+    const pid = this.desk.pid(runId)!
+    this.desk.finish(runId)
+    await until("the CLI is gone", () => !isAlive(pid))
+    await this.page.evaluate(
+      ([plugin, id]) => (window.app.plugins.plugins as Plugins)[plugin].aiTaskManager!.sendTerminalInput(id, "exit\r"), [PLUGIN_ID, runId] as const)
   }
 
   status = (runId: string) =>
@@ -352,8 +363,12 @@ test("crash", async ({}, info) => {
     report("crash", result)
     if (c.status !== "interrupted" || c.log !== "none" || c.endedAt! < lastAlive) wrong.push(result)
     if (t.status === "running" ? !isAlive(pid) : managerSays === "running") wrong.push(result)
-    desk.finish(terminal)
-    if (t.status === "running") await until("the terminal ends", () => desk.run(terminal)?.log === "saved")
+    if (t.status === "running") {
+      await body.finishTerminal(terminal)
+      await until("the terminal ends", () => desk.run(terminal)?.log === "saved")
+    }
+    // The AI a conversation left behind.
+    for (const run of [conversation, terminal]) desk.finish(run)
     body.kill()
   }
   watcher.stop()
@@ -361,6 +376,38 @@ test("crash", async ({}, info) => {
   expect(wrong).toEqual([])
   expect(watcher.counts).toMatchObject({ ...NEVER, endedWhileAlive: 0 })
   expect(watcher.counts.reads).toBeGreaterThan(10_000)
+})
+
+// How soon after its start a crash loses a terminal: the session store reaches the disk late.
+test("soon", async ({}, info) => {
+  test.setTimeout(24 * 90_000)
+  desk = new Desk(info.outputPath("desk"))
+  const lost: number[] = []
+  for (let round = 0; round < 24; round += 1) {
+    const seconds = Math.floor(round / 2)
+    let body = await desk.open()
+    await body.enable()
+    const id = await body.start("terminal", round % 4)
+    await until("it is in the ledger", () => desk.run(id)?.status === "running")
+    await sleep(seconds * 1_000)
+    body.kill()
+    body = await desk.open()
+    await body.enable()
+    await sleep(2_000)
+    const managerSays = (await body.status(id)) ?? null
+    const aliveThen = isAlive(desk.pid(id)!)
+    report("soon", { round, seconds, managerSays, aliveThen, ledger: desk.run(id) })
+    if (managerSays === null) lost.push(seconds)
+    if (round === 0) {
+      await sleep(65_000)
+      report("soon", { aliveAfterAMinute: isAlive(desk.pid(id)!), ledger: desk.run(id) })
+    }
+    if (managerSays === "running") await body.finishTerminal(id)
+    desk.finish(id)
+    await sleep(500)
+    body.kill()
+  }
+  report("soon-summary", { lostAfterSeconds: lost })
 })
 
 test("ends", async ({}, info) => {
@@ -383,6 +430,7 @@ test("ends", async ({}, info) => {
       const id = await body.start(mode, round % 4)
       await until("it runs", () => desk.run(id)?.status === "running")
       if (how === "stopped") await body.page.evaluate(([plugin, run]) => (window.app.plugins.plugins as Plugins)[plugin].aiTaskManager!.stopRun(run), [PLUGIN_ID, id] as const)
+      else if (mode === "terminal") await body.finishTerminal(id)
       else desk.finish(id)
       await until("its log is settled", () => desk.run(id)?.log && desk.run(id)?.log !== "saving")
       const said = watcher.said.get(id)
@@ -536,7 +584,7 @@ test("reload", async ({}, info) => {
     const [c, t] = [desk.run(conversation)!, desk.run(terminal)!]
     report("reload", { round, conversation: watcher.said.get(conversation), terminal: t, managerSays: await body.status(terminal) })
     if (t.status !== "running" || c.log === "saving") wrong.push({ c, t })
-    desk.finish(terminal)
+    await body.finishTerminal(terminal)
     await until("the terminal ends", () => desk.run(terminal)?.log === "saved")
     if (desk.run(terminal)!.status !== "succeeded") wrong.push(desk.run(terminal))
   }
@@ -658,6 +706,10 @@ test("hidden", async ({}, info) => {
   await body.enable()
   await body.start("terminal", 0)
   await body.page.evaluate(() => {
+    // Asked in the window: attaching to it again makes it visible.
+    const w = window as unknown as { seen: string[]; require(id: "timers"): { setInterval(callback: () => void, ms: number): unknown } }
+    w.seen = []
+    w.require("timers").setInterval(() => w.seen.push(document.visibilityState), 10_000)
     window.setTimeout(() => (window as unknown as { electronWindow: { hide(): void } }).electronWindow.hide(), 3_000)
   })
   await body.letGo()
@@ -665,10 +717,12 @@ test("hidden", async ({}, info) => {
   await sleep(minutes * 60_000)
   watcher.stop()
   await body.attach()
-  const visibility = await body.page.evaluate(() => document.visibilityState)
+  const seen = await body.page.evaluate(() => (window as unknown as { seen: string[] }).seen)
+  const visibleFor = seen.filter((state) => state !== "hidden").length
   const gaps = watcher.updates.slice(2).map((one, i) => Date.parse(one.updatedAt) - Date.parse(watcher.updates[i + 1].updatedAt))
-  report("hidden-summary", { minutes, visibility, gapMs: summary(gaps), counts: watcher.counts })
-  expect(visibility).toBe("hidden")
+  report("hidden-summary", { minutes, looked: seen.length, visibleFor, gapMs: summary(gaps), counts: watcher.counts })
+  expect(seen.length).toBeGreaterThan(minutes * 5)
+  expect(visibleFor).toBe(0)
   expect(gaps.length).toBeGreaterThan(minutes)
   expect(Math.max(...gaps)).toBeLessThan(60_000)
 })
