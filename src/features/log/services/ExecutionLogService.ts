@@ -18,6 +18,13 @@ import {
 } from './ExecutionLogDeltaWriter';
 import { RecordsRebuilder, type RecordsRebuildStats } from './RecordsRebuilder';
 import { LogReconciler } from './LogReconciler';
+import {
+  buildExecutionEntryKey,
+  parseDeltaFilePath,
+  resolveEffectiveRenameTargetsForMonth,
+  type DeltaFileSource,
+  type MonthSnapshotSource,
+} from './ExecutionLogRenameResolver';
 import { LOG_INBOX_FOLDER, LOG_INBOX_LEGACY_FOLDER } from '../constants';
 import { isMissingPathError } from '@/utils/missingPath';
 
@@ -177,74 +184,88 @@ export class ExecutionLogService {
       return;
     }
 
+    const snapshotsByMonth = new Map<string, MonthSnapshotSource>();
     const files = this.collectLogFiles();
-    let appended = 0;
-    const renamedKeys = new Set<string>();
-    const appendRename = async (dateKey: string, entry: TaskLogEntry): Promise<void> => {
-      if (!dateKey || typeof dateKey !== 'string') {
-        return;
-      }
-      if (!entry || typeof entry !== 'object') {
-        return;
-      }
-      if (entry.taskPath !== normalizedOld) {
-        return;
-      }
-      if (entry.taskPath === normalizedNew) {
-        return;
-      }
-      const key = this.buildRenameKey(dateKey, entry);
-      if (renamedKeys.has(key)) {
-        return;
-      }
-      const monthKey = dateKey.slice(0, 7);
-      const updatedEntry: TaskLogEntry = {
-        ...entry,
-        taskPath: normalizedNew,
-      };
-      await this.appendDeltaRecord({
-        monthKey,
-        dateKey,
-        entry: updatedEntry,
-        operation: 'upsert',
-      });
-      renamedKeys.add(key);
-      appended += 1;
-    };
     for (const file of files) {
       try {
         const raw = await this.plugin.app.vault.read(file);
         const snapshot = raw ? parseTaskLogSnapshot(raw) : createEmptyTaskLogSnapshot();
-
-        for (const [dateKey, entries] of Object.entries(snapshot.taskExecutions)) {
-          if (!Array.isArray(entries) || entries.length === 0) {
-            continue;
+        let hasMetaInRaw = false;
+        if (raw) {
+          try {
+            const rawParsed = JSON.parse(raw) as { meta?: unknown };
+            hasMetaInRaw = rawParsed.meta !== undefined && rawParsed.meta !== null;
+          } catch {
+            hasMetaInRaw = false;
           }
-          for (const entry of entries) {
-            await appendRename(dateKey, entry);
-          }
+        }
+        const monthKey = (file.path.split('/').pop() ?? '').replace(/-tasks\.json$/, '');
+        if (monthKey) {
+          snapshotsByMonth.set(monthKey, { monthKey, snapshot, hasMetaInRaw });
         }
       } catch (error) {
         console.warn('[ExecutionLogService] Failed to rename task path in log', file.path, error);
       }
     }
 
+    const deltasByMonth = new Map<string, DeltaFileSource[]>();
     const deltaFiles = await this.collectDeltaFiles();
     for (const deltaPath of deltaFiles) {
+      const { monthKey, deviceId, isArchived } = parseDeltaFilePath(deltaPath);
+      if (!monthKey) {
+        continue;
+      }
       const records = await this.readDeltaRecords(deltaPath);
-      for (const record of records) {
-        const op = record.op ?? 'upsert';
-        if (op !== 'upsert') {
+      const list = deltasByMonth.get(monthKey);
+      const source: DeltaFileSource = {
+        filePath: deltaPath,
+        monthKey,
+        deviceId,
+        isArchived,
+        records,
+      };
+      if (list) {
+        list.push(source);
+      } else {
+        deltasByMonth.set(monthKey, [source]);
+      }
+    }
+
+    const allMonths = new Set<string>([
+      ...snapshotsByMonth.keys(),
+      ...deltasByMonth.keys(),
+    ]);
+
+    let appended = 0;
+    const renamedKeys = new Set<string>();
+    for (const monthKey of allMonths) {
+      const targets = resolveEffectiveRenameTargetsForMonth(
+        snapshotsByMonth.get(monthKey),
+        deltasByMonth.get(monthKey) ?? [],
+        normalizedOld,
+      );
+      for (const target of targets) {
+        const key = this.buildRenameKey(target.dateKey, target.entry);
+        if (renamedKeys.has(key)) {
           continue;
         }
-        if (!record.dateKey || typeof record.dateKey !== 'string') {
-          continue;
-        }
-        const payload = record.payload;
-        if (!payload || typeof payload !== 'object') {
-          continue;
-        }
-        await appendRename(record.dateKey, payload as TaskLogEntry);
+        const targetMonthKey = target.dateKey.slice(0, 7);
+        const updatedEntry: TaskLogEntry = {
+          ...target.entry,
+          taskPath: normalizedNew,
+        };
+        delete updatedEntry.entryId;
+        delete updatedEntry.deviceId;
+        delete updatedEntry.recordedAt;
+
+        await this.appendDeltaRecord({
+          monthKey: targetMonthKey,
+          dateKey: target.dateKey,
+          entry: updatedEntry,
+          operation: 'upsert',
+        });
+        renamedKeys.add(key);
+        appended += 1;
       }
     }
 
@@ -377,7 +398,7 @@ export class ExecutionLogService {
         for (const child of deviceFolder.children) {
           if (!(child instanceof TFile)) continue;
           if (!child.path.endsWith('.jsonl')) continue;
-          files.add(child.path);
+          files.add(normalizePath(child.path));
         }
       }
     }
@@ -396,7 +417,7 @@ export class ExecutionLogService {
               const innerFiles = inner.files ?? [];
               for (const filePath of innerFiles) {
                 if (filePath.endsWith('.jsonl')) {
-                  files.add(filePath);
+                  files.add(normalizePath(filePath));
                 }
               }
             } catch (error) {
@@ -445,22 +466,7 @@ export class ExecutionLogService {
   }
 
   private buildRenameKey(dateKey: string, entry: TaskLogEntry): string {
-    const instanceId = typeof entry.instanceId === 'string' ? entry.instanceId : '';
-    if (instanceId) {
-      return `${dateKey}::instance::${instanceId}`;
-    }
-    const taskId = typeof entry.taskId === 'string' ? entry.taskId : '';
-    const startTime = typeof entry.startTime === 'string' ? entry.startTime : '';
-    const stopTime = typeof entry.stopTime === 'string' ? entry.stopTime : '';
-    const recordedAt = typeof entry.recordedAt === 'string' ? entry.recordedAt : '';
-    if (taskId && (startTime || stopTime || recordedAt)) {
-      return `${dateKey}::task::${taskId}::${startTime}::${stopTime}::${recordedAt}`;
-    }
-    const title = typeof entry.taskTitle === 'string' ? entry.taskTitle : '';
-    if (title) {
-      return `${dateKey}::title::${title}`;
-    }
-    return `${dateKey}::payload::${JSON.stringify(entry)}`;
+    return buildExecutionEntryKey(dateKey, entry);
   }
 
   private async appendDeltaRecord(payload: {
@@ -504,14 +510,14 @@ export class ExecutionLogService {
   async ensureReconciled(): Promise<void> {
     if (!this.reconcilePromise) {
       this.enqueueReconcile();
-      if (!this.reconcilePromise) {
-        return;
-      }
     }
-    try {
-      await this.reconcilePromise;
-    } catch {
-      // already logged in enqueueReconcile
+    while (this.reconcilePromise) {
+      try {
+        await this.reconcilePromise;
+      } catch {
+        // already logged in enqueueReconcile
+        break;
+      }
     }
   }
 }
