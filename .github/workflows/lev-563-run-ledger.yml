@@ -11,21 +11,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [soon, crash, ends, reload, two, compare, hidden]
+        scene: [crash, ends, unwritable, late, saving, reload, two, off, update, logs, compare, hidden]
         run: [1, 2, 3]
         exclude:
-          - { scene: soon, run: 2 }
-          - { scene: soon, run: 3 }
-          - { scene: hidden, run: 2 }
-          - { scene: hidden, run: 3 }
           - { scene: crash, run: 2 }
           - { scene: crash, run: 3 }
           - { scene: ends, run: 2 }
           - { scene: ends, run: 3 }
+          - { scene: unwritable, run: 2 }
+          - { scene: unwritable, run: 3 }
+          - { scene: late, run: 2 }
+          - { scene: late, run: 3 }
+          - { scene: saving, run: 2 }
+          - { scene: saving, run: 3 }
           - { scene: reload, run: 2 }
           - { scene: reload, run: 3 }
           - { scene: two, run: 2 }
           - { scene: two, run: 3 }
+          - { scene: off, run: 2 }
+          - { scene: off, run: 3 }
+          - { scene: update, run: 2 }
+          - { scene: update, run: 3 }
+          - { scene: logs, run: 2 }
+          - { scene: logs, run: 3 }
           - { scene: compare, run: 2 }
           - { scene: compare, run: 3 }
     steps:
@@ -45,8 +53,8 @@ jobs:
         env:
           TZ: Asia/Tokyo
           SCENE: ${{ matrix.scene }}
-          ROUNDS: "2"
-          MINUTES: "3"
+          ROUNDS: "20"
+          MINUTES: "15"
           OUT: ${{ github.workspace }}/out
         run: bash .github/lev-563-ci/run.sh
       - uses: actions/upload-artifact@v7

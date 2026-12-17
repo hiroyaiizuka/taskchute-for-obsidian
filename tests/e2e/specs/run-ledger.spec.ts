@@ -231,7 +231,16 @@ class Body {
 
   enable = () => enableAiTasks(this.page, this.desk.cli, "headless")
 
+  /** A big vault is still being indexed when its layout is ready. */
+  async knowsTask(task: number): Promise<void> {
+    await this.page.waitForFunction((file) => {
+      const { metadataCache } = window.app as unknown as { metadataCache: { getCache(path: string): { frontmatter?: { ai_task?: unknown } } | null } }
+      return metadataCache.getCache(file)?.frontmatter?.ai_task === true
+    }, `${TASK_FOLDER}/SecretTask${task}.md`, { timeout: 60_000 })
+  }
+
   async start(mode: "headless" | "terminal", task: number): Promise<string> {
+    await this.knowsTask(task)
     const id = await this.page.evaluate(
       async ([plugin, file, runMode]) => {
         const { aiTaskManager } = (window.app.plugins.plugins as Plugins)[plugin]
@@ -345,6 +354,8 @@ test("crash", async ({}, info) => {
     const conversation = await body.start("headless", 0)
     const terminal = await body.start("terminal", 1)
     await until("both are in the ledger", () => desk.run(terminal)?.status === "running" && desk.run(conversation)?.status === "running")
+    // The session store takes up to 5 s to reach the disk (scene "soon").
+    await sleep(10_000)
     const lastAlive = desk.read()!.updatedAt
     body.kill()
     // Killed again somewhere in the restore.
@@ -783,6 +794,7 @@ test("compare", async ({}, info) => {
       await body.enable()
       const enableMs = performance.now() - enabled
       await sleep(1_500)
+      await body.knowsTask(0)
       const started = Date.now()
       const id = await body.start("headless", 0)
       const startMs = fs.statSync(path.join(desk.bin, `pid-${id}`)).mtimeMs - started
