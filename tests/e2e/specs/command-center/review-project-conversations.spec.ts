@@ -47,6 +47,7 @@ function threadNotes(vaultDir: string): { file: string; text: string }[] {
 test("a project's AI leaves a thread with a summary, listed in the workspace", async ({ obsidian }) => {
   test.setTimeout(300_000)
   const claude = findClaude()
+  test.skip(process.env.TASKCHUTE_E2E_REAL_CLAUDE !== "1", "set TASKCHUTE_E2E_REAL_CLAUDE=1 to run against the real CLI")
   test.skip(!claude, "Claude Code is not installed")
   const { page, vaultDir } = obsidian
   await enableAiTasks(page, claude, "terminal")

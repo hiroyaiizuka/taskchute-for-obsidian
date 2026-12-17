@@ -21,6 +21,7 @@ function findClaude(): string {
 test("reply-only Claude Code answers in JSON and cannot write", async ({ obsidian }) => {
   test.setTimeout(180_000)
   const claude = findClaude()
+  test.skip(process.env.TASKCHUTE_E2E_REAL_CLAUDE !== "1", "set TASKCHUTE_E2E_REAL_CLAUDE=1 to run against the real CLI")
   test.skip(!claude, "Claude Code is not installed")
   const { page, vaultDir } = obsidian
   await enableAiTasks(page, claude)

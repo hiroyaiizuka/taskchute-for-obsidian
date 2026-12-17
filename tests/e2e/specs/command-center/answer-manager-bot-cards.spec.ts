@@ -40,6 +40,7 @@ async function createNote(page: Page, file: string, data: string): Promise<void>
 test("the manager's patrol leaves cards and next moves; answers reach it; a move becomes a task", async ({ obsidian }) => {
   test.setTimeout(420_000)
   const claude = findClaude()
+  test.skip(process.env.TASKCHUTE_E2E_REAL_CLAUDE !== "1", "set TASKCHUTE_E2E_REAL_CLAUDE=1 to run against the real CLI")
   test.skip(!claude, "Claude Code is not installed")
   const { page, vaultDir } = obsidian
   await enableAiTasks(page, claude)
