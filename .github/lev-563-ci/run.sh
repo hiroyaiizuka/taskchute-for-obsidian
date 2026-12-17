@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Linux ]] || exit 1
+[[ $SCENE =~ ^[a-z]+$ ]] || exit 1
 mkdir -p "$OUT"
 real_home=$HOME
 HOME=$(mktemp -d /tmp/lev563-home.XXXXXX)
@@ -16,24 +17,26 @@ REAL_HOME=$real_home node -e '
 # Only CI test files may differ from the commit under review.
 head=$(cat .github/lev-563-ci/head.txt)
 changed=$(git diff --name-only "$head" HEAD)
-if grep -Ev '^(\.github/|tests/e2e/specs/(two-bodies|hidden-window)\.spec\.ts$)' <<<"$changed"; then
+if grep -Ev '^(\.github/|tests/e2e/specs/(two-bodies|hidden-window|run-ledger)\.spec\.ts$)' <<<"$changed"; then
   echo "The branch changes more than its own test files" >&2
   exit 1
 fi
 
 npm ci --no-fund --no-audit --ignore-scripts
-npm run build
-cp .github/lev-563-ci/two-bodies.spec.ts .github/lev-563-ci/hidden-window.spec.ts tests/e2e/specs/
-# The stock launcher passes this flag only on macOS. Include Linux before the first spawn.
-sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
 
-case "$CONDITION" in
-  two-bodies)
-    xvfb-run -a npm run test:e2e -- two-bodies.spec.ts --repeat-each=3 --reporter=list 2>&1 | tee "$OUT/two-bodies.log"
-    ;;
-  visible | hidden | minimized)
-    xvfb-run -a npm run test:e2e -- hidden-window.spec.ts --reporter=list 2>&1 | tee "$OUT/hidden-window.log"
-    ;;
-  *) exit 1 ;;
-esac
+# The plugin this is built on, and the last release, to compare with and update from.
+build_at() {
+  git worktree add --detach "$2" "$1"
+  ln -s "$PWD/node_modules" "$2/node_modules"
+  (cd "$2" && npm run build)
+}
+if [[ $SCENE == compare ]]; then
+  build_at 3320bf61 /tmp/lev563-base
+  export BASE_PLUGIN=/tmp/lev563-base
+fi
+if [[ $SCENE == update ]]; then
+  build_at 3.1.8 /tmp/lev563-old
+  export OLD_PLUGIN=/tmp/lev563-old
+fi
+
+xvfb-run -a npm run test:e2e -- run-ledger.spec.ts -g " $SCENE( |\$)" --reporter=list 2>&1 | tee "$OUT/$SCENE.log"

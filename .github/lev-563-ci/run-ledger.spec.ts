@@ -1,0 +1,749 @@
+// LEV-563, CI only: the run ledger written by real Obsidian, read from outside.
+// Each scene repeats a number of rounds fixed before the first run, writes what
+// it counted to OUT, and then asserts on the counts.
+import { type ChildProcess, spawn } from "node:child_process"
+import crypto from "node:crypto"
+import fs from "node:fs"
+import net from "node:net"
+import path from "node:path"
+import { type Browser, type Page, chromium, expect, test } from "@playwright/test"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, writeNodeCli } from "../helpers/aiTask"
+import { REPO_ROOT } from "../obsidian/paths"
+
+const OUT = process.env.OUT ?? "."
+const ROUNDS = Number(process.env.ROUNDS ?? 20)
+const BASE_PLUGIN = process.env.BASE_PLUGIN ?? ""
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+const report = (scene: string, data: unknown) => {
+  fs.mkdirSync(OUT, { recursive: true })
+  fs.appendFileSync(path.join(OUT, `${scene}.jsonl`), `${JSON.stringify(data)}\n`)
+  console.log(scene, JSON.stringify(data).slice(0, 1500))
+}
+const until = async <T>(what: string, read: () => T | Promise<T>, ms = 40_000): Promise<NonNullable<T>> => {
+  const deadline = Date.now() + ms
+  for (;;) {
+    const value = await read()
+    if (value) return value
+    if (Date.now() > deadline) throw new Error(`timed out: ${what}`)
+    await sleep(20)
+  }
+}
+const isAlive = (pid: number) => {
+  try {
+    process.kill(pid, 0)
+    return fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1][0] !== "Z"
+  } catch {
+    return false
+  }
+}
+const summary = (values: number[]) => {
+  const sorted = [...values].sort((a, b) => a - b)
+  const at = (q: number) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))]
+  return { count: sorted.length, min: sorted[0], median: at(0.5), p90: at(0.9), max: sorted.at(-1) }
+}
+
+interface Run {
+  runId: string
+  mode: string
+  status: string
+  startedAt: string | null
+  endedAt: string | null
+  log: string | null
+}
+interface Ledger {
+  updatedAt: string
+  runs: Run[]
+}
+interface Manager {
+  startRun(file: unknown, options: { mode: string }): Promise<{ id: string }>
+  getRun(id: string): { status: string } | undefined
+  stopRun(id: string): void
+  disposeAndWait(): Promise<void>
+}
+type Plugins = Record<string, { aiTaskManager?: Manager; settings: Record<string, unknown> }>
+
+/** A vault, a home and the AIs of one test; outlives every Obsidian opened on it. */
+class Desk {
+  readonly home: string
+  readonly vault: string
+  readonly bin: string
+  readonly cli: string
+  readonly bodies: Body[] = []
+
+  constructor(readonly dir: string, plugin = REPO_ROOT, logNotes: string[] = []) {
+    this.home = path.join(dir, "home")
+    this.vault = path.join(dir, "vault")
+    this.bin = path.join(dir, "bin")
+    for (const made of [this.home, this.vault, this.bin]) fs.mkdirSync(made, { recursive: true })
+    this.install(plugin)
+    fs.writeFileSync(path.join(this.vault, ".obsidian", "community-plugins.json"), JSON.stringify([PLUGIN_ID]))
+    fs.writeFileSync(path.join(this.vault, ".obsidian", "app.json"), JSON.stringify({ nativeMenus: false }))
+    fs.mkdirSync(path.join(this.vault, TASK_FOLDER), { recursive: true })
+    for (let i = 0; i < 4; i += 1) {
+      fs.writeFileSync(
+        path.join(this.vault, TASK_FOLDER, `SecretTask${i}.md`),
+        `---\ntags:\n  - task\ntaskId: tc-e2e-${i}\nai_task: true\nai_task_host: claude\n---\n\n## Prompt\n\nsecret words\n`,
+      )
+    }
+    const logs = path.join(this.vault, "TaskChute", "AI", "Logs", "2026-12")
+    if (logNotes.length > 0) fs.mkdirSync(logs, { recursive: true })
+    logNotes.forEach((name, i) =>
+      fs.writeFileSync(path.join(logs, name), `---\nrun_id: "seeded-${i}"\nstatus: succeeded\n---\n\n${"line\n".repeat(200)}`))
+    // Works until a file says otherwise; its name carries the run it belongs to.
+    this.cli = writeNodeCli(this.bin, "claude", [
+      `const fs = require("node:fs")`,
+      `const run = process.env.TCO_RUN_ID`,
+      `fs.writeFileSync(__dirname + "/pid-" + run, String(process.pid))`,
+      `console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "s", model: "fake" }))`,
+      `setInterval(() => {`,
+      `  if (!fs.existsSync(__dirname + "/finish-" + run)) return`,
+      `  console.log(JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "done", session_id: "s" }))`,
+      `  process.exit(0)`,
+      `}, 20)`,
+    ].join("\n"))
+  }
+
+  install(plugin: string): void {
+    const target = path.join(this.vault, ".obsidian", "plugins", PLUGIN_ID)
+    fs.mkdirSync(target, { recursive: true })
+    for (const file of ["main.js", "manifest.json", "styles.css"]) fs.copyFileSync(path.join(plugin, file), path.join(target, file))
+  }
+
+  get files() {
+    const mark = crypto.createHash("sha256").update(fs.realpathSync.native(this.vault).normalize("NFC"), "utf8").digest("hex").slice(0, 24)
+    const folder = path.join(this.home, ".taskchute", "runtime")
+    return { folder, ledger: path.join(folder, `${mark}.json`), lock: path.join(folder, `${mark}.lock`) }
+  }
+
+  read(): Ledger | null {
+    try {
+      return JSON.parse(fs.readFileSync(this.files.ledger, "utf8")) as Ledger
+    } catch (error) {
+      if ((error as { code?: string }).code === "ENOENT") return null
+      throw error
+    }
+  }
+
+  run(id: string): Run | undefined {
+    return this.read()?.runs.find((run) => run.runId === id)
+  }
+
+  pid(runId: string): number | null {
+    const file = path.join(this.bin, `pid-${runId}`)
+    return fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) || null : null
+  }
+
+  finish(runId: string): void {
+    fs.writeFileSync(path.join(this.bin, `finish-${runId}`), "")
+  }
+
+  async open(config = "config"): Promise<Body> {
+    const body = new Body(this, config)
+    this.bodies.push(body)
+    await body.open()
+    return body
+  }
+
+  async clear(): Promise<void> {
+    for (const body of this.bodies) body.kill()
+    for (const name of fs.readdirSync(this.bin).filter((file) => file.startsWith("pid-"))) {
+      const pid = this.pid(name.slice(4))
+      if (pid !== null && isAlive(pid)) process.kill(pid, "SIGKILL")
+    }
+  }
+}
+
+/** One Obsidian process. */
+class Body {
+  page!: Page
+  private browser?: Browser
+  private child?: ChildProcess
+  readonly vaultId: string
+
+  constructor(private readonly desk: Desk, private readonly config: string) {
+    this.vaultId = crypto.createHash("sha256").update(config).digest("hex").slice(0, 16)
+  }
+
+  async open(): Promise<void> {
+    const configDir = path.join(this.desk.dir, this.config)
+    if (!fs.existsSync(configDir)) {
+      fs.mkdirSync(configDir, { recursive: true })
+      fs.writeFileSync(
+        path.join(configDir, "obsidian.json"),
+        JSON.stringify({ updateDisabled: true, vaults: { [this.vaultId]: { path: this.desk.vault, ts: Date.now(), open: true } } }),
+      )
+      const asar = process.env.TASKCHUTE_E2E_APP_ASAR
+      if (asar) fs.copyFileSync(asar, path.join(configDir, path.basename(asar)))
+    }
+    const port = await new Promise<number>((resolve, reject) => {
+      const server = net.createServer()
+      server.once("error", reject)
+      server.listen(0, "127.0.0.1", () => {
+        const { port: free } = server.address() as net.AddressInfo
+        server.close(() => resolve(free))
+      })
+    })
+    this.port = port
+    this.child = spawn(
+      process.env.TASKCHUTE_E2E_OBSIDIAN as string,
+      ["--use-mock-keychain", "--no-sandbox", `--user-data-dir=${configDir}`, `--remote-debugging-port=${port}`],
+      {
+        detached: true,
+        stdio: "ignore",
+        env: { ...process.env, LD_LIBRARY_PATH: process.env.TASKCHUTE_E2E_LD_LIBRARY_PATH ?? "", HOME: this.desk.home, USERPROFILE: this.desk.home },
+      },
+    )
+    await this.attach()
+    const trusted = await this.page.evaluate((id) => {
+      const key = `enable-plugin-${id}`
+      const before = localStorage.getItem(key) === "true"
+      localStorage.setItem(key, "true")
+      localStorage.setItem("language", "en")
+      return before
+    }, this.vaultId)
+    if (!trusted) await this.page.reload()
+    await this.loaded()
+  }
+
+  port = 0
+
+  async attach(): Promise<void> {
+    this.page = await until("the vault window", async () => {
+      this.browser ??= await chromium.connectOverCDP(`http://127.0.0.1:${this.port}`).catch(() => undefined)
+      for (const page of this.browser?.contexts().flatMap((context) => context.pages()) ?? []) {
+        if (await page.evaluate(() => window.app?.workspace?.layoutReady === true).catch(() => false)) return page
+      }
+      return null
+    }, 60_000)
+  }
+
+  async letGo(): Promise<void> {
+    await this.browser?.close()
+    this.browser = undefined
+  }
+
+  async loaded(): Promise<void> {
+    await this.page.waitForFunction(
+      (id) => window.app?.workspace?.layoutReady === true && !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
+  }
+
+  enable = () => enableAiTasks(this.page, this.desk.cli, "headless")
+
+  async start(mode: "headless" | "terminal", task: number): Promise<string> {
+    const id = await this.page.evaluate(
+      async ([plugin, file, runMode]) => {
+        const { aiTaskManager } = (window.app.plugins.plugins as Plugins)[plugin]
+        const vault = window.app.vault as unknown as { getAbstractFileByPath(path: string): unknown }
+        return (await aiTaskManager!.startRun(vault.getAbstractFileByPath(file), { mode: runMode })).id
+      },
+      [PLUGIN_ID, `${TASK_FOLDER}/SecretTask${task}.md`, mode] as const,
+    )
+    await until(`the ${mode} AI runs`, () => this.desk.pid(id))
+    return id
+  }
+
+  status = (runId: string) =>
+    this.page.evaluate(([plugin, id]) => (window.app.plugins.plugins as Plugins)[plugin].aiTaskManager?.getRun(id)?.status, [PLUGIN_ID, runId] as const)
+
+  rendererPid = () => this.page.evaluate(() => (window as unknown as { process: { pid: number } }).process.pid)
+
+  switchOff = () =>
+    this.page.evaluate(async (plugin) => {
+      const { aiTaskManager } = (window.app.plugins.plugins as Plugins)[plugin]
+      const began = performance.now()
+      await aiTaskManager?.disposeAndWait()
+      return performance.now() - began
+    }, PLUGIN_ID)
+
+  kill(): void {
+    try {
+      if (this.child?.pid !== undefined) process.kill(-this.child.pid, "SIGKILL")
+    } catch {
+      // Already gone.
+    }
+    this.child = undefined
+  }
+}
+
+/** Reads the ledger all the time, as another program might, and counts what must never be seen. */
+class Watcher {
+  readonly counts = { reads: 0, broken: 0, emptied: 0, endedWhileAlive: 0, back: 0, stoppedSaving: 0, leaked: 0 }
+  readonly said = new Map<string, string[]>()
+  readonly updates: Array<{ seen: number; updatedAt: string }> = []
+  readonly aliveAtEnd: Array<{ runId: string; mode: string; status: string }> = []
+  private known = 0
+  private readonly timer: NodeJS.Timeout
+
+  constructor(private readonly desk: Desk) {
+    this.timer = setInterval(() => this.look(), 3)
+  }
+
+  private look(): void {
+    let text: string
+    try {
+      text = fs.readFileSync(this.desk.files.ledger, "utf8")
+    } catch {
+      return
+    }
+    this.counts.reads += 1
+    let ledger: Ledger
+    try {
+      ledger = JSON.parse(text) as Ledger
+    } catch {
+      this.counts.broken += 1
+      return
+    }
+    if (ledger.runs.length < this.known) this.counts.emptied += 1
+    this.known = ledger.runs.length
+    if (/SecretTask|secret words/.test(text) || text.includes(this.desk.vault)) this.counts.leaked += 1
+    if (this.updates.at(-1)?.updatedAt !== ledger.updatedAt) this.updates.push({ seen: Date.now(), updatedAt: ledger.updatedAt })
+    for (const run of ledger.runs) {
+      const value = `${run.status}/${run.log}`
+      const before = this.said.get(run.runId) ?? []
+      if (before.at(-1) === value) continue
+      if (before.length > 0 && !before.at(-1)!.endsWith("/null") && run.endedAt === null) this.counts.back += 1
+      if (value === "stopped/saving") this.counts.stoppedSaving += 1
+      if (run.endedAt !== null && (before.at(-1) ?? "/null").endsWith("/null")) {
+        const pid = this.desk.pid(run.runId)
+        if (pid !== null && isAlive(pid)) {
+          this.counts.endedWhileAlive += 1
+          this.aliveAtEnd.push({ runId: run.runId, mode: run.mode, status: value })
+        }
+      }
+      this.said.set(run.runId, [...before, value])
+    }
+  }
+
+  stop(): void {
+    clearInterval(this.timer)
+  }
+}
+
+const NEVER = { broken: 0, emptied: 0, back: 0, leaked: 0 }
+let desk: Desk
+test.afterEach(() => desk?.clear())
+
+test("crash", async ({}, info) => {
+  test.setTimeout(ROUNDS * 120_000)
+  desk = new Desk(info.outputPath("desk"))
+  const watcher = new Watcher(desk)
+  const wrong: unknown[] = []
+  for (let round = 0; round < ROUNDS; round += 1) {
+    let body = await desk.open()
+    await body.enable()
+    const conversation = await body.start("headless", 0)
+    const terminal = await body.start("terminal", 1)
+    await until("both are in the ledger", () => desk.run(terminal)?.status === "running" && desk.run(conversation)?.status === "running")
+    const lastAlive = desk.read()!.updatedAt
+    body.kill()
+    // Killed again somewhere in the restore.
+    body = await desk.open()
+    void body.enable().catch(() => undefined)
+    await sleep(round * 15)
+    body.kill()
+    body = await desk.open()
+    await body.enable()
+    await until("the conversation is settled", () => desk.run(conversation)?.endedAt)
+    await sleep(1_500)
+    const pid = desk.pid(terminal)!
+    const managerSays = await body.status(terminal)
+    const [c, t] = [desk.run(conversation)!, desk.run(terminal)!]
+    const result = { round, lastAlive, conversation: c, terminal: t, terminalAlive: isAlive(pid), managerSays }
+    report("crash", result)
+    if (c.status !== "interrupted" || c.log !== "none" || c.endedAt! < lastAlive) wrong.push(result)
+    if (t.status === "running" ? !isAlive(pid) : managerSays === "running") wrong.push(result)
+    desk.finish(terminal)
+    if (t.status === "running") await until("the terminal ends", () => desk.run(terminal)?.log === "saved")
+    body.kill()
+  }
+  watcher.stop()
+  report("crash-summary", { rounds: ROUNDS, wrong: wrong.length, counts: watcher.counts, aliveAtEnd: watcher.aliveAtEnd })
+  expect(wrong).toEqual([])
+  expect(watcher.counts).toMatchObject({ ...NEVER, endedWhileAlive: 0 })
+  expect(watcher.counts.reads).toBeGreaterThan(10_000)
+})
+
+test("ends", async ({}, info) => {
+  test.setTimeout(ROUNDS * 60_000)
+  desk = new Desk(info.outputPath("desk"))
+  const watcher = new Watcher(desk)
+  const body = await desk.open()
+  await body.enable()
+  await body.page.evaluate(() => {
+    const vault = window.app.vault as unknown as { create(path: string, data: string): Promise<unknown> }
+    const create = vault.create.bind(vault)
+    vault.create = (file, data) =>
+      (window as unknown as { failLogs?: boolean }).failLogs && file.includes("AI/Logs") ? Promise.reject(new Error("no space")) : create(file, data)
+  })
+  const wrong: unknown[] = []
+  for (let round = 0; round < ROUNDS; round += 1) {
+    for (const [how, expected] of [["finishes", "succeeded/saved"], ["stopped", "stopped/saved"], ["unsaved", "succeeded/failed"]] as const) {
+      const mode = round % 2 === 0 ? "headless" : "terminal"
+      await body.page.evaluate((fail) => Object.assign(window, { failLogs: fail }), how === "unsaved")
+      const id = await body.start(mode, round % 4)
+      await until("it runs", () => desk.run(id)?.status === "running")
+      if (how === "stopped") await body.page.evaluate(([plugin, run]) => (window.app.plugins.plugins as Plugins)[plugin].aiTaskManager!.stopRun(run), [PLUGIN_ID, id] as const)
+      else desk.finish(id)
+      await until("its log is settled", () => desk.run(id)?.log && desk.run(id)?.log !== "saving")
+      const said = watcher.said.get(id)
+      const { status, log, endedAt } = desk.run(id)!
+      report("ends", { round, mode, how, said, endedAt })
+      if (`${status}/${log}` !== expected || endedAt === null) wrong.push({ mode, how, said })
+    }
+  }
+  // Nothing is running: the file is left alone.
+  const { mtimeMs } = fs.statSync(desk.files.ledger)
+  await sleep(65_000)
+  const idleWrites = fs.statSync(desk.files.ledger).mtimeMs === mtimeMs ? 0 : 1
+  watcher.stop()
+  report("ends-summary", { rounds: ROUNDS * 3, wrong: wrong.length, idleWrites, counts: watcher.counts })
+  expect(wrong).toEqual([])
+  expect(idleWrites).toBe(0)
+  expect(watcher.counts).toMatchObject({ ...NEVER, endedWhileAlive: 0 })
+})
+
+test("unwritable", async ({}, info) => {
+  test.setTimeout(ROUNDS * 90_000)
+  desk = new Desk(info.outputPath("desk"))
+  const body = await desk.open()
+  await body.enable()
+  const wrong: unknown[] = []
+  const took: number[] = []
+  for (let round = 0; round < ROUNDS; round += 1) {
+    await until("the ledger is open", () => fs.existsSync(desk.files.lock))
+    fs.chmodSync(desk.files.folder, 0o500)
+    const id = await body.start("headless", round % 4)
+    const told = await until("the user is told", async () =>
+      (await body.page.locator(".notice").allTextContents()).filter((text) => text.includes("could not be written")).length)
+    const missing = desk.run(id) === undefined
+    fs.chmodSync(desk.files.folder, 0o700)
+    const began = Date.now()
+    await until("it is written after all", () => desk.run(id)?.status === "running")
+    took.push(Date.now() - began)
+    desk.finish(id)
+    await until("the log is saved", () => desk.run(id)?.log === "saved")
+    report("unwritable", { round, told, missing, caughtUpMs: took.at(-1) })
+    if (told !== 1 || !missing) wrong.push({ round, told, missing })
+    await body.page.reload()
+    await body.loaded()
+    await body.enable()
+  }
+  report("unwritable-summary", { rounds: ROUNDS, wrong: wrong.length, caughtUpMs: summary(took) })
+  expect(wrong).toEqual([])
+  expect(Math.max(...took)).toBeLessThan(31_000)
+})
+
+test("late", async ({}, info) => {
+  test.setTimeout(ROUNDS * 60_000)
+  desk = new Desk(info.outputPath("desk"), REPO_ROOT, noteNames(1, 1))
+  const body = await desk.open()
+  await body.enable()
+  const watcher = new Watcher(desk)
+  const wrong: unknown[] = []
+  const took: number[] = []
+  for (let round = 0; round < ROUNDS; round += 1) {
+    const before = await body.start("headless", 0)
+    await until("it is in the ledger", () => desk.run(before)?.status === "running")
+    await body.page.reload()
+    await body.loaded()
+    await body.page.evaluate(() => {
+      const vault = window.app.vault as unknown as { read(file: { path: string }): Promise<string> }
+      const read = vault.read.bind(vault)
+      vault.read = async (file) => {
+        if (file.path.includes("AI/Logs")) await new Promise((resolve) => window.setTimeout(resolve, 6_000))
+        return read(file)
+      }
+    })
+    await body.enable()
+    const began = Date.now()
+    const id = await body.start("headless", 1)
+    took.push(Date.now() - began)
+    const early = desk.run(id) === undefined
+    const told = (await body.page.locator(".notice").allTextContents()).filter((text) => text.includes("was not ready yet")).length
+    await until("the ledger is open", () => desk.run(id))
+    await sleep(500)
+    const result = { round, startMs: took.at(-1), early, told, before: desk.run(before), id: watcher.said.get(id) }
+    report("late", result)
+    if (!early || told !== 1 || result.before?.status !== "interrupted" || result.id?.join() !== "running/null") wrong.push(result)
+    desk.finish(id)
+    await until("its log is settled", () => desk.run(id)?.log === "saved")
+  }
+  watcher.stop()
+  report("late-summary", { rounds: ROUNDS, wrong: wrong.length, startMs: summary(took), counts: watcher.counts })
+  expect(wrong).toEqual([])
+  expect(watcher.counts).toMatchObject({ ...NEVER, endedWhileAlive: 0 })
+})
+
+test("saving", async ({}, info) => {
+  test.setTimeout(ROUNDS * 60_000)
+  desk = new Desk(info.outputPath("desk"))
+  const watcher = new Watcher(desk)
+  const wrong: unknown[] = []
+  for (let round = 0; round < ROUNDS; round += 1) {
+    const isWritten = round % 2 === 1
+    let body = await desk.open()
+    await body.enable()
+    await body.page.evaluate((written) => {
+      const vault = window.app.vault as unknown as { create(path: string, data: string): Promise<unknown> }
+      const create = vault.create.bind(vault)
+      vault.create = async (file, data) => {
+        if (!file.includes("AI/Logs")) return create(file, data)
+        if (written) await create(file, data)
+        return new Promise(() => undefined)
+      }
+    }, isWritten)
+    const id = await body.start("headless", round % 4)
+    desk.finish(id)
+    const before = await until("the log is being saved", () => (desk.run(id)?.log === "saving" ? desk.run(id) : null))
+    await sleep(700)
+    body.kill()
+    body = await desk.open()
+    await body.enable()
+    await until("the log is settled", () => desk.run(id)?.log !== "saving")
+    const after = desk.run(id)!
+    report("saving", { round, isWritten, before, after })
+    if (after.log !== (isWritten ? "saved" : "failed") || after.status !== before.status || after.endedAt !== before.endedAt) wrong.push(after)
+    body.kill()
+  }
+  watcher.stop()
+  report("saving-summary", { rounds: ROUNDS, wrong: wrong.length, counts: watcher.counts })
+  expect(wrong).toEqual([])
+  expect(watcher.counts).toMatchObject(NEVER)
+})
+
+test("reload", async ({}, info) => {
+  test.setTimeout(ROUNDS * 60_000)
+  desk = new Desk(info.outputPath("desk"))
+  const watcher = new Watcher(desk)
+  const body = await desk.open()
+  await body.enable()
+  const wrong: unknown[] = []
+  const took: number[] = []
+  let pidKept = 0
+  for (let round = 0; round < ROUNDS; round += 1) {
+    const conversation = await body.start("headless", 0)
+    const terminal = await body.start("terminal", 1)
+    await until("both are in the ledger", () => desk.run(terminal)?.status === "running" && desk.run(conversation)?.status === "running")
+    const pid = await body.rendererPid()
+    await body.page.reload()
+    await body.loaded()
+    pidKept += (await body.rendererPid()) === pid ? 1 : 0
+    const began = Date.now()
+    await body.enable()
+    await until("the conversation is settled", () => desk.run(conversation)?.endedAt)
+    took.push(Date.now() - began)
+    await sleep(500)
+    const [c, t] = [desk.run(conversation)!, desk.run(terminal)!]
+    report("reload", { round, conversation: watcher.said.get(conversation), terminal: t, managerSays: await body.status(terminal) })
+    if (t.status !== "running" || c.log === "saving") wrong.push({ c, t })
+    desk.finish(terminal)
+    await until("the terminal ends", () => desk.run(terminal)?.log === "saved")
+    if (desk.run(terminal)!.status !== "succeeded") wrong.push(desk.run(terminal))
+  }
+  watcher.stop()
+  report("reload-summary", { rounds: ROUNDS, wrong: wrong.length, pidKept, settledAfterMs: summary(took), counts: watcher.counts })
+  expect(wrong).toEqual([])
+  expect(watcher.counts).toMatchObject({ ...NEVER, endedWhileAlive: 0, stoppedSaving: 0 })
+})
+
+test("two", async ({}, info) => {
+  test.setTimeout(ROUNDS * 150_000)
+  const wrong: unknown[] = []
+  const took: number[] = []
+  const firstWait: number[] = []
+  for (let round = 0; round < ROUNDS; round += 1) {
+    desk = new Desk(info.outputPath(`desk-${round}`))
+    const watcher = new Watcher(desk)
+    const first = await desk.open("config-1")
+    await first.enable()
+    const a = await first.start("headless", 0)
+    const second = await desk.open("config-2")
+    await second.enable()
+    const began = Date.now()
+    const b = await second.start("headless", 1)
+    firstWait.push(Date.now() - began)
+    const notice = await second.page.locator(".notice").allTextContents()
+    await sleep(1_000)
+    const whileBoth = desk.read()!.runs.map((run) => run.runId)
+    const writer = JSON.parse(fs.readFileSync(desk.files.lock, "utf8").trim()) as { pid: number }
+    const isFirst = writer.pid === (await first.rendererPid())
+    // One that is closing, seen from the one that stays.
+    first.kill()
+    const gone = Date.now()
+    await until("the second one writes", () => desk.run(b))
+    took.push(Date.now() - gone)
+    const after = desk.read()!.runs
+    const result = { round, whileBoth: whileBoth.length, isFirst, notice, after, counts: watcher.counts }
+    report("two", result)
+    const said = after.map((run) => `${run.runId === a ? "a" : "b"} ${run.status}`).join()
+    if (!isFirst || whileBoth.join() !== a || said !== "a interrupted,b running") wrong.push(result)
+    if (watcher.counts.broken + watcher.counts.emptied + watcher.counts.back > 0) wrong.push(result)
+    watcher.stop()
+    await desk.clear()
+  }
+  report("two-summary", { rounds: ROUNDS, wrong: wrong.length, takenOverAfterMs: summary(took), startInSecondMs: summary(firstWait) })
+  expect(wrong).toEqual([])
+  expect(Math.max(...took)).toBeLessThan(33_000)
+})
+
+test("off", async ({}, info) => {
+  test.setTimeout(ROUNDS * 90_000)
+  desk = new Desk(info.outputPath("desk"))
+  const watcher = new Watcher(desk)
+  const body = await desk.open()
+  const wrong: unknown[] = []
+  for (let round = 0; round < ROUNDS; round += 1) {
+    await body.enable()
+    const conversation = await body.start("headless", 0)
+    const terminal = await body.start("terminal", 1)
+    await until("both are in the ledger", () => desk.run(terminal)?.status === "running")
+    const ms = await body.page.evaluate(async (id) => {
+      // The setting, as the settings tab changes it.
+      const plugin = (window.app.plugins.plugins as Plugins)[id] as unknown as {
+        aiTaskManager: Manager
+        licenseManager: { isActive: () => boolean; state: unknown; listeners: Set<(state: unknown) => void> }
+      }
+      const manager = plugin.aiTaskManager
+      const began = performance.now()
+      plugin.licenseManager.isActive = () => false
+      plugin.licenseManager.state = { status: "inactive" }
+      for (const listener of plugin.licenseManager.listeners) listener({ status: "inactive" })
+      await manager.disposeAndWait().catch(() => undefined)
+      return performance.now() - began
+    }, PLUGIN_ID)
+    await sleep(700)
+    const result = { round, ms, conversation: desk.run(conversation), terminal: desk.run(terminal), locked: fs.existsSync(desk.files.lock) }
+    report("off", result)
+    for (const run of [result.conversation, result.terminal]) if (run?.status !== "interrupted" || run.log !== "none") wrong.push(result)
+    if (result.locked) wrong.push(result)
+  }
+  watcher.stop()
+  report("off-summary", { rounds: ROUNDS, wrong: wrong.length, counts: watcher.counts })
+  expect(wrong).toEqual([])
+  expect(watcher.counts).toMatchObject({ ...NEVER, endedWhileAlive: 0 })
+})
+
+test("update", async ({}, info) => {
+  test.setTimeout(600_000)
+  desk = new Desk(info.outputPath("desk"), process.env.OLD_PLUGIN)
+  let body = await desk.open()
+  await body.enable()
+  const id = await body.start("headless", 0)
+  desk.install(REPO_ROOT)
+  await body.page.evaluate(async (plugin) => {
+    const plugins = window.app.plugins as unknown as { disablePlugin(id: string): Promise<void>; enablePlugin(id: string): Promise<void> }
+    await plugins.disablePlugin(plugin)
+    await plugins.enablePlugin(plugin)
+  }, PLUGIN_ID)
+  await body.loaded()
+  await body.enable()
+  const stillThere = await body.status(id)
+  desk.finish(id)
+  await sleep(35_000)
+  const afterUpdate = fs.existsSync(desk.files.folder)
+  body.kill()
+  body = await desk.open()
+  await body.enable()
+  await until("the ledger is made", () => desk.read())
+  report("update-summary", { adopted: stillThere, ledgerBesideTheOldManager: afterUpdate, afterRestart: desk.read() })
+  expect(stillThere).toBe("running")
+  expect(afterUpdate).toBe(false)
+})
+
+test("hidden", async ({}, info) => {
+  const minutes = Number(process.env.MINUTES ?? 15)
+  test.setTimeout((minutes + 5) * 60_000)
+  desk = new Desk(info.outputPath("desk"))
+  const body = await desk.open()
+  await body.enable()
+  await body.start("terminal", 0)
+  await body.page.evaluate(() => {
+    window.setTimeout(() => (window as unknown as { electronWindow: { hide(): void } }).electronWindow.hide(), 3_000)
+  })
+  await body.letGo()
+  const watcher = new Watcher(desk)
+  await sleep(minutes * 60_000)
+  watcher.stop()
+  await body.attach()
+  const visibility = await body.page.evaluate(() => document.visibilityState)
+  const gaps = watcher.updates.slice(2).map((one, i) => Date.parse(one.updatedAt) - Date.parse(watcher.updates[i + 1].updatedAt))
+  report("hidden-summary", { minutes, visibility, gapMs: summary(gaps), counts: watcher.counts })
+  expect(visibility).toBe("hidden")
+  expect(gaps.length).toBeGreaterThan(minutes)
+  expect(Math.max(...gaps)).toBeLessThan(60_000)
+})
+
+const two = (n: number) => String(n).padStart(2, "0")
+/** Names of log notes: all started today (every one is opened), or over the last 30 days. */
+const noteNames = (count: number, days: number) =>
+  Array.from({ length: count }, (_, i) => {
+    const d = new Date(Date.now() - (days * 86_400_000 * i) / count)
+    return `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}-seeded-${i}.md`
+  })
+
+for (const [count, days] of [[0, 1], [2_000, 30], [2_000, 1], [10_000, 30], [10_000, 1]]) {
+  test(`logs ${count} over ${days}`, async ({}, info) => {
+    test.setTimeout(1_200_000)
+    desk = new Desk(info.outputPath("desk"), REPO_ROOT, noteNames(count, days))
+    const body = await desk.open()
+    await body.enable()
+    const took: number[] = []
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const id = await body.start("headless", round % 4)
+      await until("it is in the ledger", () => desk.run(id)?.status === "running")
+      // Without its own note every candidate is read, the longest search there is.
+      const text = fs.readFileSync(desk.files.ledger, "utf8")
+      await body.page.reload()
+      await body.loaded()
+      fs.writeFileSync(desk.files.ledger, text.replace(id, `lost-${round}`))
+      const began = Date.now()
+      await body.enable()
+      await until("it is settled", () => desk.run(`lost-${round}`)?.endedAt)
+      took.push(Date.now() - began)
+    }
+    report("logs-summary", { notes: count, days, openMs: summary(took) })
+  })
+}
+
+test("compare", async ({}, info) => {
+  test.setTimeout(ROUNDS * 2 * 90_000)
+  const results: Record<string, Record<string, number[]>> = {}
+  for (const notes of [0, 2_000]) {
+    for (let round = 0; round < ROUNDS * 2; round += 1) {
+      // base, new, new, base, ... so that a slow spell of the machine hits both.
+      const isNew = round % 4 === 1 || round % 4 === 2
+      desk = new Desk(info.outputPath(`desk-${notes}-${round}`), isNew ? REPO_ROOT : BASE_PLUGIN, noteNames(notes, 30))
+      const body = await desk.open()
+      const at = performance.now()
+      await body.page.reload()
+      await body.loaded()
+      const loadMs = performance.now() - at
+      await body.page.evaluate(() => {
+        const w = window as unknown as { longest: number }
+        w.longest = 0
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) w.longest = Math.max(w.longest, entry.duration)
+        }).observe({ type: "longtask" })
+      })
+      const enabled = performance.now()
+      await body.enable()
+      const enableMs = performance.now() - enabled
+      await sleep(1_500)
+      const started = Date.now()
+      const id = await body.start("headless", 0)
+      const startMs = fs.statSync(path.join(desk.bin, `pid-${id}`)).mtimeMs - started
+      await sleep(1_000)
+      const longestMs = await body.page.evaluate(() => (window as unknown as { longest: number }).longest)
+      const offMs = await body.switchOff()
+      for (const [name, value] of Object.entries({ loadMs, enableMs, startMs, longestMs, offMs })) {
+        ;((results[`${name} ${notes} notes`] ??= {})[isNew ? "new" : "base"] ??= []).push(value)
+      }
+      body.kill()
+      await desk.clear()
+      fs.rmSync(desk.dir, { recursive: true, force: true })
+    }
+  }
+  for (const [name, { base, new: now }] of Object.entries(results)) {
+    report("compare-summary", { name, base: summary(base), new: summary(now), medianDiff: summary(now).median! - summary(base).median! })
+  }
+})
