@@ -58,7 +58,7 @@ export interface RunLedgerDeps {
 }
 
 const OWNER_KEY = '__taskchutePlusRunLedgerV1__'
-type OwnerWindow = Window & { [OWNER_KEY]?: Pick<RunLedger, 'retire'> }
+type OwnerWindow = Window & { [OWNER_KEY]?: Pick<RunLedger, 'retire' | 'sawAnother'> }
 
 export class RunLedger {
   /** What the file says once it is open; until then, the runs of this window. */
@@ -68,7 +68,8 @@ export class RunLedger {
   private readonly lost = new Set<string>()
   private readonly left = new Set<string>()
   private leftAt: string | null = null
-  private sawAnother = false
+  /** Another Obsidian held the lock since this window opened the vault, AI tasks off and on again included. */
+  sawAnother = false
   /**
    * Terminals of another Obsidian this one took over from. Their broker keeps
    * the AIs going while that one is away, so only it can say how they end.
@@ -92,7 +93,9 @@ export class RunLedger {
 
   constructor(private readonly deps: RunLedgerDeps) {
     const owner = window as OwnerWindow
-    this.predecessor = owner[OWNER_KEY]?.retire() ?? Promise.resolve()
+    const previous = owner[OWNER_KEY]
+    this.sawAnother = previous?.sawAnother ?? false
+    this.predecessor = previous?.retire() ?? Promise.resolve()
     owner[OWNER_KEY] = this
   }
 
@@ -173,7 +176,7 @@ export class RunLedger {
     if (this.closed) return
     this.closed = true
     const owner = window as OwnerWindow
-    if (owner[OWNER_KEY] === this) delete owner[OWNER_KEY]
+    if (owner[OWNER_KEY] === this) owner[OWNER_KEY] = { sawAnother: this.sawAnother, retire: () => Promise.resolve() }
     this.rest()
   }
 
@@ -300,6 +303,7 @@ export class RunLedger {
         this.deps.log?.('warn', '[RunLedger] Could not touch the lock', error)
       }
     } else {
+      if (this.isOpen) this.sawAnother = true
       this.isOpen = false
       lock.look()
     }
@@ -310,6 +314,7 @@ export class RunLedger {
 
   private write(): void {
     if (!this.deps.lock.isHeld()) {
+      this.sawAnother = true
       this.isOpen = false
       return
     }
@@ -332,6 +337,8 @@ export class RunLedger {
 
   private closeIfSettled(): void {
     if (!this.switchedOff || this.dirty) return
+    // Not readable, or a later version's: what ends from now on has no file to go to.
+    if (!this.isOpen && this.trouble === 'unwritable') return this.close()
     if (this.runs.some((run) => this.isAtWork(run) || run.log === 'saving')) return
     if (!this.isOpen && this.runs.length > 0) return
     if (this.runs.some((run) => run.endedAt === null)) this.rest()

@@ -137,6 +137,17 @@ describe('RunLedger (LEV-563)', () => {
       expect(disk.runs[1]).toEqual(entry({ runId: 'gone', status: 'interrupted', endedAt: at(-60_000), log: 'saved' }))
     })
 
+    test('one that waits long for the vault to be listed is not taken for another', async () => {
+      const disk = new MemoryDisk()
+      disk.put([entry()])
+      const { ledger, listVault } = makeLedger({ disk, listed: false })
+      ledger.begin([])
+      await beats(2)
+      listVault()
+      await settle()
+      expect(disk.runs.map((r) => `${r.status} ${r.log}`)).toEqual(['interrupted none'])
+    })
+
     const whileItReadsTheNotes = async (happens: (made: Harness) => void) => {
       const disk = new MemoryDisk()
       disk.put([entry()])
@@ -471,6 +482,23 @@ describe('RunLedger (LEV-563)', () => {
       expect(disk.runs).toEqual([entry({ startedAt: at(0), status: 'interrupted', endedAt: at(0), log: 'none' })])
     })
 
+    test.each([
+      ['cannot be read', (disk: MemoryDisk) => {
+        disk.unreadable = true
+      }],
+      ['was written by a later version', (disk: MemoryDisk) => {
+        disk.text = JSON.stringify({ schemaVersion: 2, updatedAt: at(0), runs: [] })
+      }],
+    ])('one that never opened, as the file %s, keeps neither lock nor timer', async (_name, spoil) => {
+      const disk = new MemoryDisk()
+      spoil(disk)
+      const { ledger, lock } = await opened({ disk })
+      ledger.observe(run())
+      ledger.switchOff()
+      expect(lock.holder).toBeNull()
+      expect(jest.getTimerCount()).toBe(0)
+    })
+
     test('a log that never comes back holds the new one up no longer than an AI waits', async () => {
       const disk = new MemoryDisk()
       const lock = { holder: null as string | null, touches: 0, looks: 0 }
@@ -575,6 +603,36 @@ describe('RunLedger (LEV-563)', () => {
       await beats(1)
       expect(lock.holder).toBe('owner')
       expect(said(owner)).toEqual([`run-1: ${expected}`, 'of the other: running null'])
+    })
+
+    test.each(['writing for it', 'waiting for it'])('off and on again while %s: the terminal of the other stays running', async (state) => {
+      const disk = new MemoryDisk()
+      disk.put([left[0]])
+      const lock: Harness['lock'] = { holder: 'other', touches: 0, looks: 0 }
+      const off = await opened({ disk, lock })
+      lock.holder = null
+      if (state === 'writing for it') await beats(1)
+      off.ledger.switchOff()
+      const on = await opened({ disk, lock })
+      expect(lock.holder).toBe('this window')
+      expect(said(on)).toEqual(['terminal: running null'])
+    })
+
+    test.each([
+      ['looks again', async () => beats(1)],
+      ['writes next', async ({ ledger }: Harness) => {
+        ledger.observe(run({ status: 'stopping' }))
+        await beats(1)
+      }],
+    ])('its lock taken while it stood still and free again when it %s: the terminal of the other stays running', async (_name, next) => {
+      const made = await opened()
+      made.ledger.observe(run())
+      made.lock.holder = 'other'
+      made.disk.put([...made.disk.runs, entry({ runId: 'theirs' })])
+      made.lock.holder = null
+      await next(made)
+      expect(made.lock.holder).toBe('this window')
+      expect(said(made)).toContain('theirs: running null')
     })
 
     test('what the file says of an end stands, whatever its owner knows; only the log is its to say', async () => {
