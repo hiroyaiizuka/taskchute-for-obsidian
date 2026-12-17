@@ -1122,7 +1122,7 @@ for (const scene of ["tworeload", "tworeopen"]) {
       }
       // The second one looks every 30 s: at another moment of the absence every round,
       // and a reload is short enough to miss it, so it starts just before a look.
-      const wait = scene === "tworeload" ? 28_300 + (round / ROUNDS) * 1_900 : (round / ROUNDS) * 30_000
+      const wait = scene === "tworeload" ? 29_700 + (round / ROUNDS) * 250 : (round / ROUNDS) * 30_000
       await sleep(Math.max(0, looksFrom + wait - Date.now()))
       if (scene === "tworeload") {
         await first.page.reload()

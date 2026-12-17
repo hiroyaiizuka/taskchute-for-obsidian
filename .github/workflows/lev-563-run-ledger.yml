@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [tworeopen]
+        scene: [tworeload]
         run: [1]
     steps:
       - uses: actions/checkout@v7
