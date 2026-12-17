@@ -58,7 +58,8 @@ export async function findLoggedEnds(
     const endedAt = readLogField(content, 'ended_at')
     found.set(runId, {
       ...(isEndedStatus(status) ? { status } : {}),
-      ...(isLedgerTime(endedAt) ? { endedAt } : {}),
+      // Rewritten: the user may have put the note's time in another form.
+      ...(isLedgerTime(endedAt) ? { endedAt: ledgerTime(Date.parse(endedAt)) } : {}),
     })
   }
   return found

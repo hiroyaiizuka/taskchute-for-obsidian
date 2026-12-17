@@ -39,7 +39,7 @@ export interface Harness {
   ledger: RunLedger
   disk: MemoryDisk
   told: LedgerTrouble[]
-  lock: { holder: string | null; touches: number; looks: number }
+  lock: { holder: string | null; touches: number; looks: number; stuck?: boolean }
   listVault(): void
 }
 
@@ -85,6 +85,7 @@ export function makeLedger(
         lock.touches += 1
       },
       release: () => {
+        if (lock.stuck) throw new Error('EPERM')
         if (lock.holder === name) lock.holder = null
       },
     },

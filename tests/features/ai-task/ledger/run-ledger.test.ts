@@ -5,6 +5,11 @@ const DAY = 24 * 60 * 60 * 1000
 const settle = () => jest.advanceTimersByTimeAsync(0)
 const beats = (count: number) => jest.advanceTimersByTimeAsync(count * BEAT_MS)
 
+/** The next ledger is of another window, or of another test. */
+function forgetLedgerOfWindow(): void {
+  delete (window as unknown as Record<string, unknown>)['__taskchutePlusRunLedgerV1__']
+}
+
 async function opened(options: Parameters<typeof makeLedger>[0] = {}): Promise<Harness> {
   const made = makeLedger(options)
   made.ledger.begin([])
@@ -16,7 +21,7 @@ describe('RunLedger (LEV-563)', () => {
   beforeEach(() => jest.useFakeTimers({ now: START }))
   afterEach(() => {
     jest.useRealTimers()
-    delete (window as unknown as Record<string, unknown>)['__taskchutePlusRunLedgerV1__']
+    forgetLedgerOfWindow()
   })
 
   describe('while an AI runs', () => {
@@ -132,6 +137,36 @@ describe('RunLedger (LEV-563)', () => {
       expect(disk.runs[1]).toEqual(entry({ runId: 'gone', status: 'interrupted', endedAt: at(-60_000), log: 'saved' }))
     })
 
+    const whileItReadsTheNotes = async (happens: (made: Harness) => void) => {
+      const disk = new MemoryDisk()
+      disk.put([entry()])
+      let readNote: (text: string) => void = () => undefined
+      const note = { ...logNote(START - 3_600_000, {}), read: () => new Promise<string>((resolve) => (readNote = resolve)) }
+      const made = await opened({ disk, logs: [note] })
+      happens(made)
+      readNote('')
+      await settle()
+      expect(disk.history).toEqual([])
+      return made
+    }
+
+    test('one that lost the lock while it read the notes forgets what it made of them', async () => {
+      const { disk, lock } = await whileItReadsTheNotes((made) => {
+        made.lock.holder = 'other'
+      })
+      await beats(1)
+      lock.holder = null
+      await beats(1)
+      expect(disk.runs).toEqual([entry()])
+    })
+
+    test('one that was closed meanwhile writes nothing, even if it could not give the lock back', async () => {
+      await whileItReadsTheNotes(({ ledger, lock }) => {
+        lock.stuck = true
+        ledger.close()
+      })
+    })
+
     test.each(Array.from({ length: 60 }, (_, i) => i))(
       'an end that comes before it is open is never undone (#%i)',
       async (i) => {
@@ -224,6 +259,14 @@ describe('RunLedger (LEV-563)', () => {
       expect(lock.holder).toBe(off ? null : 'this window')
     })
 
+    test('a file that cannot be written is no news while there is no AI to record', async () => {
+      const disk = new MemoryDisk()
+      disk.full = true
+      const { told } = await opened({ disk })
+      await beats(3)
+      expect(told).toEqual([])
+    })
+
     test('a file that cannot be read is not written over', async () => {
       const disk = new MemoryDisk()
       disk.put([entry()])
@@ -270,7 +313,7 @@ describe('RunLedger (LEV-563)', () => {
       disk.put([entry({ runId: 'theirs' })])
       lock.holder = null
       await beats(1)
-      expect(disk.runs.map((r) => `${r.runId} ${r.status}`)).toEqual(['theirs interrupted', 'run-1 running'])
+      expect(disk.runs.map((r) => `${r.runId} ${r.status}`)).toEqual(['theirs running', 'run-1 running'])
     })
 
     test('a writer whose lock was taken writes no more, and comes back when it can', async () => {
@@ -288,6 +331,21 @@ describe('RunLedger (LEV-563)', () => {
   })
 
   describe('AI tasks are switched off', () => {
+    test.each([false, true])('one timer and no writes while no AI runs, no timer once off (an AI ran until then: %s)', async (ran) => {
+      const { ledger, disk } = await opened()
+      const writes = disk.history.length
+      await beats(20)
+      expect(disk.history).toHaveLength(writes)
+      expect(jest.getTimerCount()).toBe(1)
+      if (ran) ledger.observe(run({ mode: 'headless' }))
+      ledger.switchOff()
+      if (ran) ledger.observe(run({ mode: 'headless', status: 'stopped', endedAt: Date.now() }))
+      expect(jest.getTimerCount()).toBe(0)
+      const last = disk.history.length
+      await beats(20)
+      expect(disk.history).toHaveLength(last)
+    })
+
     test('a conversation is cut off when its end is seen, and the ledger closes', async () => {
       const { ledger, disk, lock } = await opened()
       ledger.observe(run({ mode: 'headless' }))
@@ -311,6 +369,25 @@ describe('RunLedger (LEV-563)', () => {
       ledger.stopWatchingTerminals()
       expect(disk.runs[0]).toMatchObject({ status: 'interrupted', endedAt: at(90_000), log: 'none' })
       expect(lock.holder).toBeNull()
+    })
+
+    test.each(['from the start', 'since the AI ran'])('another Obsidian holds the lock (%s): the end is written once it is gone', async (since) => {
+      const lock: Harness['lock'] = { holder: since === 'from the start' ? 'other' : null, touches: 0, looks: 0 }
+      const { ledger, disk } = await opened({ lock })
+      ledger.observe(run({ mode: 'headless' }))
+      lock.holder = 'other'
+      const writes = disk.history.length
+      ledger.switchOff()
+      ledger.observe(run({ mode: 'headless', status: 'stopped', endedAt: START + 7 }))
+      await beats(20)
+      expect(disk.history).toHaveLength(writes)
+      expect(lock.holder).toBe('other')
+      expect(jest.getTimerCount()).toBe(1)
+      lock.holder = null
+      await beats(1)
+      expect(disk.runs).toEqual([entry({ mode: 'headless', startedAt: at(0), status: 'interrupted', endedAt: at(7), log: 'none' })])
+      expect(lock.holder).toBeNull()
+      expect(jest.getTimerCount()).toBe(0)
     })
 
     test('a terminal no one can speak for stays running and gives the lock back', async () => {
@@ -408,6 +485,123 @@ describe('RunLedger (LEV-563)', () => {
       await settle()
       expect(disk.runs[0]).toMatchObject({ status: 'failed', log: 'failed' })
       expect(next.told).toEqual(['late'])
+    })
+  })
+
+  describe('the lock is taken over from another Obsidian', () => {
+    const left = [
+      entry({ runId: 'terminal' }),
+      entry({ runId: 'starting', status: 'starting' }),
+      entry({ runId: 'chat', mode: 'headless' }),
+      entry({ runId: 'saved', status: 'succeeded', endedAt: at(-90_000), log: 'saving' }),
+      entry({ runId: 'mine' }),
+      entry({ runId: 'mine, cut off' }),
+    ]
+    const logs = () => ['saved', 'terminal'].map((run_id) => logNote(START - 3_600_000, { run_id, status: 'succeeded' }))
+    const next = async (holder: string | null): Promise<Harness> => {
+      const disk = new MemoryDisk()
+      disk.put(left)
+      const made = makeLedger({ disk, lock: { holder, touches: 0, looks: 0 }, logs: holder ? logs() : [] })
+      made.ledger.begin([run({ runId: 'mine' }), run({ runId: 'mine, cut off' })])
+      made.ledger.observe(run({ runId: 'mine', startedAt: START - 3_600_000 }))
+      await settle()
+      return made
+    }
+    const said = ({ disk }: Harness) => disk.runs.map((one) => `${one.runId}: ${one.status} ${one.log}`)
+
+    test('a terminal it left stays as it is, since it may be back; the rest is settled', async () => {
+      const made = await next('other')
+      made.lock.holder = null
+      await beats(1)
+      const taken = [
+        'terminal: running null', 'starting: starting null', 'chat: interrupted none',
+        'saved: succeeded saved', 'mine: running null', 'mine, cut off: interrupted none',
+      ]
+      expect(said(made)).toEqual(taken)
+      await beats(10)
+      expect(said(made)).toEqual(taken)
+      expect(made.disk.updatedAt).toBe(at(11 * BEAT_MS))
+    })
+
+    test('the notes are not searched for a terminal that is left as it is', async () => {
+      const disk = new MemoryDisk()
+      disk.put([left[0]])
+      const read = jest.fn(async () => '')
+      const { lock } = await opened({ disk, lock: { holder: 'other', touches: 0, looks: 0 }, logs: [{ ...logs()[0], read }] })
+      lock.holder = null
+      await beats(1)
+      expect(lock.holder).toBe('this window')
+      expect(read).not.toHaveBeenCalled()
+    })
+
+    test('one that saw no other settles every one of them', async () => {
+      expect(said(await next(null))).toEqual([
+        'terminal: interrupted none', 'starting: interrupted none', 'chat: interrupted none',
+        'saved: succeeded failed', 'mine: running null', 'mine, cut off: interrupted none',
+      ])
+    })
+
+    test('switched off, it keeps neither lock nor timer for the AI of another', async () => {
+      const made = await next('other')
+      made.lock.holder = null
+      await beats(1)
+      made.ledger.switchOff()
+      made.ledger.ended(['mine'])
+      expect(made.lock.holder).toBeNull()
+      expect(jest.getTimerCount()).toBe(0)
+      expect(said(made).slice(0, 2)).toEqual(['terminal: running null', 'starting: starting null'])
+    })
+
+    test.each([
+      ['still runs', {}, 'running null'],
+      ['ended meanwhile', { status: 'succeeded', endedAt: START + 5 }, 'succeeded saved'],
+    ] as const)('its owner writes again, and says what it knows: the AI %s', async (_name, change, expected) => {
+      const disk = new MemoryDisk()
+      const lock: Harness['lock'] = { holder: null, touches: 0, looks: 0 }
+      const owner = await opened({ disk, lock, name: 'owner' })
+      owner.ledger.observe(run())
+      forgetLedgerOfWindow()
+      const other = await opened({ disk, lock, name: 'other' })
+      other.ledger.observe(run({ runId: 'of the other' }))
+      lock.holder = 'other'
+      await beats(1)
+      if ('status' in change) {
+        owner.ledger.observe(run(change))
+        owner.ledger.logged('run-1', true)
+      }
+      await beats(3)
+      expect(said(owner)).toEqual(['run-1: running null', 'of the other: running null'])
+      other.ledger.close()
+      await beats(1)
+      expect(lock.holder).toBe('owner')
+      expect(said(owner)).toEqual([`run-1: ${expected}`, 'of the other: running null'])
+    })
+
+    test('what the file says of an end stands, whatever its owner knows; only the log is its to say', async () => {
+      const { ledger, disk, lock } = await opened()
+      for (const runId of ['runs', 'saving']) ledger.observe(run({ runId }))
+      ledger.observe(run({ runId: 'saving', status: 'failed', endedAt: START + 5 }))
+      lock.holder = 'other'
+      ledger.logged('saving', true)
+      const [runs, saving] = disk.runs
+      disk.put([{ ...runs, status: 'interrupted', endedAt: at(9), log: 'none' }, { ...saving, endedAt: at(7) }])
+      lock.holder = null
+      await beats(1)
+      expect(disk.runs.map((one) => `${one.status} ${one.endedAt} ${one.log}`))
+        .toEqual([`interrupted ${at(9)} none`, `failed ${at(7)} saved`])
+    })
+
+    test('taken back, then over again: what its owner wrote in between stands', async () => {
+      const made = await next('other')
+      made.lock.holder = null
+      await beats(1)
+      made.lock.holder = 'other'
+      await beats(1)
+      const runs = made.disk.runs
+      made.disk.put([{ ...runs[0], status: 'failed', endedAt: at(50_000), log: 'saving' }, { ...runs[1], status: 'running' }])
+      made.lock.holder = null
+      await beats(1)
+      expect(said(made).slice(0, 2)).toEqual(['terminal: failed saved', 'starting: running null'])
     })
   })
 

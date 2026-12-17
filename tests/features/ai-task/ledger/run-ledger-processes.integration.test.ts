@@ -18,6 +18,8 @@ const DAY = 24 * 60 * 60 * 1000
 /** 30 s of the ledger in 100 ms. */
 const SPEED = 300
 const BEAT = BEAT_MS / SPEED
+/** Raise it to look for a race: each of these takes about a second. */
+const ABSENCE_ROUNDS = 6
 const rounds = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 
 describePosix('one writer among several processes (LEV-563)', () => {
@@ -54,8 +56,8 @@ describePosix('one writer among several processes (LEV-563)', () => {
   class Obsidian {
     readonly child: ChildProcess
 
-    constructor(vault: Vault) {
-      this.child = fork(bundle, [vault.root, vault.root, String(SPEED)])
+    constructor(vault: Vault, vaultPath = vault.root) {
+      this.child = fork(bundle, [vault.root, vaultPath, String(SPEED)])
       children.push(this.child)
     }
 
@@ -188,7 +190,7 @@ describePosix('one writer among several processes (LEV-563)', () => {
       // The beat it was stopped in may have been written before it stood still.
       writesAfter += Math.max(0, after.writes - writes - 1)
       expect(after.held).toBe(false)
-      expect(vault.says()).toEqual(['first interrupted', 'second running'])
+      expect(vault.says()).toEqual(['first running', 'second running'])
       await Promise.all([holder.kill(), next.kill()])
     })
     expect(writesAfter).toBe(0)
@@ -199,7 +201,7 @@ describePosix('one writer among several processes (LEV-563)', () => {
       const [before, next] = [vault.open(), vault.open()]
       await before.tell({ do: 'open' })
       await before.tell({ do: 'start', runId: 'old' })
-      await next.tell({ do: 'open' })
+      await next.tell({ do: 'open', mine: 'old' })
       await next.tell({ do: 'start', runId: 'meanwhile' })
       await sleep((round % 4) * BEAT)
       expect(vault.says()).toEqual(['old running'])
@@ -211,6 +213,67 @@ describePosix('one writer among several processes (LEV-563)', () => {
       expect(Date.now() - gone).toBeLessThan(BEAT + 1_000)
       await next.kill()
     })
+  })
+
+  /** How the Obsidian that runs the AI goes away, and who runs it after that. */
+  const ABSENCES: [string, (owner: Obsidian, again: Obsidian, other: Obsidian) => Promise<Obsidian>][] = [
+    ['is loaded again', async (owner, again) => {
+      await owner.tell({ do: 'close' })
+      await sleep(4_000 / SPEED)
+      return again
+    }],
+    ['is opened again 40 s after it was closed', async (owner, again) => {
+      await owner.tell({ do: 'close' })
+      await sleep(40_000 / SPEED)
+      return again
+    }],
+    ['is opened again after a crash', async (owner, again) => {
+      await owner.kill()
+      await sleep(40_000 / SPEED)
+      return again
+    }],
+    ['stands still until its lock is taken', async (owner, _again, other) => {
+      owner.stop()
+      while (!(await other.tell({ do: 'state' })).held) await sleep(BEAT / 4)
+      owner.resume()
+      return owner
+    }],
+  ]
+  test.each(
+    ABSENCES.flatMap(([name, leave]) =>
+      ['the same path', 'a link'].flatMap((by) =>
+        ['before', 'just now'].map((since) => [name, by, since, leave] as const))),
+  )('an AI goes on while its Obsidian %s, next to one that has the vault open by %s since %s', async (_name, by, since, leave) => {
+    let ended = 0
+    let takenOver = 0
+    let wrongInTheEnd = 0
+    await inParallel(ABSENCE_ROUNDS, async (vault, round) => {
+      const link = `${vault.root}-link`
+      roots.push(link)
+      fs.symlinkSync(vault.root, link)
+      const [owner, again] = [vault.open(), vault.open()]
+      const other = new Obsidian(vault, by === 'a link' ? link : vault.root)
+      for (const one of [owner, again, other]) await one.tell({ do: 'state' })
+      await owner.tell({ do: 'open' })
+      await owner.tell({ do: 'start', runId: 'ai' })
+      await other.tell({ do: 'open' })
+      // The other one looks at the lock at another moment of the absence every round.
+      await sleep((since === 'before' ? 3 * BEAT : 0) + (round / ABSENCE_ROUNDS) * BEAT)
+      const now = await leave(owner, again, other)
+      if (now === again) await again.tell({ do: 'open', mine: 'ai', back: true })
+      await sleep(3 * BEAT)
+      if (!vault.says().includes('ai running')) ended += 1
+      if ((await other.tell({ do: 'state' })).held) takenOver += 1
+      const ends = round % 2 === 1
+      if (ends) await now.tell({ do: 'end', runId: 'ai' })
+      await other.tell({ do: 'close' })
+      const deadline = Date.now() + 3 * BEAT + 2_000
+      while (!(await now.tell({ do: 'state' })).held && Date.now() < deadline) await sleep(BEAT / 4)
+      if (vault.says().join() !== (ends ? 'ai succeeded' : 'ai running')) wrongInTheEnd += 1
+      await Promise.all([owner.child.exitCode === null && !owner.child.killed ? owner.kill() : undefined, again.kill(), other.kill()])
+    })
+    expect({ ended, wrongInTheEnd }).toEqual({ ended: 0, wrongInTheEnd: 0 })
+    if (_name !== 'is loaded again') expect(takenOver).toBeGreaterThan(0)
   })
 
   test('a lock whose process id now belongs to another program is taken after the looks', async () => {

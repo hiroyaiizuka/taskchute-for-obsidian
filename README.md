@@ -121,7 +121,7 @@ The plugin makes network requests for exactly one purpose: verifying a Pro licen
 
 ### What is written outside the vault
 
-While AI tasks are enabled, the plugin keeps a small run ledger in `~/.taskchute/runtime/`, so that other programs on this computer can tell which AI runs are at work and how the recent ones ended. It is outside the vault so that it is never synced to another computer, and only your user account can read it. It is never sent anywhere.
+While AI tasks are enabled, the plugin keeps a small run ledger in `~/.taskchute/runtime/`, so that other programs on this computer can tell which AI runs are at work and how the recent ones ended. It is outside the vault so that it is never synced to another computer. On macOS and Linux only your user account can read it; on Windows it has the permissions of your user folder, which we have not checked. It is never sent anywhere.
 
 - **The files** — three per vault, named after a hash of the vault's path: `<hash>.json` is the ledger, `<hash>.json.tmp` is the ledger while it is being written, and `<hash>.lock` says which Obsidian writes it when the vault is open in two.
 - **What is in the ledger** — for each AI run: its random run id, the task's id, the mode (conversation or terminal), the status, when it started and ended, and whether its log note was saved. Runs that ended more than 7 days ago are removed. The lock holds a random id and a process id.

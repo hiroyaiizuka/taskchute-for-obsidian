@@ -13,7 +13,9 @@ export type Order =
   | { do: 'lock' }
   | { do: 'acquireAt'; time: number }
   | { do: 'acquire' | 'look' | 'touch' | 'release' }
-  | { do: 'open' | 'close' | 'switchOff' | 'state' }
+  /** `mine`: a terminal this Obsidian had before; one that came back is attached as it opens. */
+  | { do: 'open'; mine?: string; back?: boolean }
+  | { do: 'close' | 'switchOff' | 'state' }
   | { do: 'start' | 'end'; runId: string }
   | { do: 'clock'; offset: number }
   | { do: 'pauseBeforeUnlink'; reached: string; go: string }
@@ -62,7 +64,7 @@ const orders: { [K in Order['do']]: (order: Extract<Order, { do: K }>) => unknow
   look: () => lock.look(),
   touch: () => lock.touch(),
   release: () => lock.release(),
-  open: () => {
+  open: ({ mine, back }) => {
     lock = newLock()
     const store = createLedgerStore(files)
     const ms = (time: number): number => time / Number(speed)
@@ -85,7 +87,9 @@ const orders: { [K in Order['do']]: (order: Extract<Order, { do: K }>) => unknow
       listLogFiles: () => [],
       notify: (trouble) => told.push(trouble),
     })
-    ledger.begin([])
+    const before = mine === undefined ? [] : [{ runId: mine, mode: 'terminal', status: 'running', startedAt: Date.now() } as const]
+    ledger.begin(before)
+    if (back) ledger.observe(before[0])
     return new Promise((resolve) => setImmediate(resolve))
   },
   close: () => ledger?.close(),
