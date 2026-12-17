@@ -90,7 +90,7 @@ describePosix('a size that arrives before the terminal is ready', () => {
   jest.setTimeout(60_000)
 
   /** A live session whose sidecar the test writes, and a stty that only notes the sizes it is given. */
-  async function openSession(options: { sttySeconds?: number; psSeconds?: number } = {}) {
+  async function openSession(options: { sttySeconds?: number; psSeconds?: number; endsOnceSeen?: number } = {}) {
     const dir = tempDir()
     const sttyLog = join(dir, 'stty.log')
     const readLog = join(dir, 'reads.log')
@@ -103,6 +103,16 @@ describePosix('a size that arrives before the terminal is ready', () => {
         'fs.readFileSync = function (path) {',
         `  if (String(path).endsWith('.tty')) fs.appendFileSync(${JSON.stringify(readLog)}, 'read\\n')`,
         '  return read.apply(this, arguments)',
+        '}',
+        // The owner ends right after the broker saw it alive.
+        'const kill = process.kill.bind(process)',
+        'process.kill = (pid, signal) => {',
+        '  const seen = kill(pid, signal)',
+        `  if (pid === ${String(options.endsOnceSeen ?? -1)} && signal === 0) {`,
+        "    kill(pid, 'SIGKILL')",
+        '    try { for (;;) { kill(pid, 0); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5) } } catch {}',
+        '  }',
+        '  return seen',
         '}',
       ].join('\n'),
     )
@@ -303,6 +313,18 @@ describePosix('a size that arrives before the terminal is ready', () => {
 
     expect(isAlive(session.guardPid)).toBe(true)
     expect(session.applied()).toEqual(['82x39'])
+  })
+
+  test('a terminal that ends between the last look and stty is left alone', async () => {
+    const owner = ownerProcess()
+    const session = await openSession({ endsOnceSeen: owner.pid })
+    session.writeSidecar('/dev/ttys001\n', owner.pid)
+    session.resize(82, 39)
+    await waitUntil(() => !isAlive(owner.pid), 'the owner ended')
+    session.resize(90, 30)
+    await keepsLooking(session)
+
+    expect(session.applied()).toEqual([])
   })
 
   test('a size waits past the sidecar that an earlier terminal left', async () => {

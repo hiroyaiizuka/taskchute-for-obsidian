@@ -227,7 +227,8 @@ let cachedBrokerSource: string | undefined
  * size reaches the terminal (LEV-575). Each request restarts the bounded
  * wait. The system gives a freed tty name to the next terminal, maybe one
  * outside the plugin, so stty only runs while the shell that owns the tty
- * does: <transcript>.tty.pid, written before the sidecar. An older plugin
+ * does: <transcript>.tty.pid, written before the sidecar. The shell that
+ * starts stty looks once more, as a start takes milliseconds. An older plugin
  * writes no pid; its size is then applied on arrival or not at all, as before.
  *
  * LEV-379: ps and lsof answer in seconds on a busy Mac, longer right after
@@ -1988,7 +1989,8 @@ function pumpResize(session, waited) {
   if (waited && !(session.ttyOwnerPid > 1)) return;
   const flag = process.platform === 'darwin' ? '-f' : '-F';
   session.resizeInFlight = true;
-  cp.execFile(sttyPath, [flag, session.ttyPath, 'rows', String(next.rows), 'cols', String(next.cols)], error => {
+  cp.execFile('/bin/sh', ['-c', 'kill -0 "$0" && exec "$@"', String(session.ttyOwnerPid || 0),
+    sttyPath, flag, session.ttyPath, 'rows', String(next.rows), 'cols', String(next.cols)], error => {
     session.resizeInFlight = false;
     if (!error) session.appliedResize = next;
     // Sizes queued while stty ran collapse into one trailing application.
