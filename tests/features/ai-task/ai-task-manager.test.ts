@@ -811,6 +811,99 @@ describe('AiTaskManager.startRun', () => {
     await expect(harness.manager.startRun(makeTaskFile())).resolves.toBeDefined()
   })
 
+  test('matches a naturally finished run to a shared timer started during the run, but not stopped/interrupted or mismatched taskId', async () => {
+    const harness = createHarness({
+      frontmatter: { ai_task: true, ai_task_host: 'claude', taskId: 'tc-a' },
+    })
+    const record = await harness.manager.startRun(makeTaskFile(), {
+      instanceId: 'instance-1',
+    })
+    harness.claude.last.exit({ status: 'succeeded', exitCode: 0, signal: null })
+    const endedAt = record.endedAt
+    if (endedAt === undefined) throw new Error('endedAt was not recorded')
+
+    expect(
+      harness.manager.hasTaskRunLifecycle(record.taskPath, {
+        instanceId: 'sibling-instance',
+        timerStartedAt: record.startedAt,
+        taskId: 'tc-a',
+      }),
+    ).toBe(true)
+    expect(
+      harness.manager.hasTaskRunLifecycle(record.taskPath, {
+        instanceId: 'sibling-instance',
+        timerStartedAt: endedAt,
+        taskId: 'tc-a',
+      }),
+    ).toBe(true)
+    expect(
+      harness.manager.hasTaskRunLifecycle(record.taskPath, {
+        instanceId: 'sibling-instance',
+        timerStartedAt: record.startedAt,
+        taskId: 'tc-other',
+      }),
+    ).toBe(false)
+    expect(
+      harness.manager.hasTaskRunLifecycle(record.taskPath, {
+        instanceId: 'sibling-instance',
+        timerStartedAt: endedAt + 1,
+        taskId: 'tc-a',
+      }),
+    ).toBe(false)
+
+    const stoppedHarness = createHarness({
+      frontmatter: { ai_task: true, ai_task_host: 'claude', taskId: 'tc-b' },
+    })
+    const stoppedRecord = await stoppedHarness.manager.startRun(makeTaskFile(), {
+      instanceId: 'instance-1',
+    })
+    stoppedHarness.claude.last.exit({ status: 'stopped', exitCode: null, signal: 'SIGTERM' })
+    expect(
+      stoppedHarness.manager.hasTaskRunLifecycle(stoppedRecord.taskPath, {
+        instanceId: 'sibling-instance',
+        timerStartedAt: stoppedRecord.startedAt,
+        taskId: 'tc-b',
+      }),
+    ).toBe(false)
+  })
+
+  test('coordinates distinct orphan instances of the same task path independently while blocking fresh starts until all finish', async () => {
+    const harness = createHarness()
+    const taskPath = 'TaskChute/Task/My Task.md'
+    let finishFirst: () => void = () => undefined
+    let finishSecond: () => void = () => undefined
+    const repairFirst = jest.fn(() => new Promise<void>((resolve) => (finishFirst = resolve)))
+    const repairSecond = jest.fn(() => new Promise<void>((resolve) => (finishSecond = resolve)))
+
+    const first = harness.manager.coordinateOrphanedTaskStateReconciliation(
+      taskPath,
+      { instanceId: 'orphan-1', timerStartedAt: 1_000 },
+      repairFirst,
+    )
+    const second = harness.manager.coordinateOrphanedTaskStateReconciliation(
+      taskPath,
+      { instanceId: 'orphan-2', timerStartedAt: 2_000 },
+      repairSecond,
+    )
+    await Promise.resolve()
+
+    expect(repairFirst).toHaveBeenCalledTimes(1)
+    expect(repairSecond).toHaveBeenCalledTimes(1)
+    await expect(harness.manager.startRun(makeTaskFile())).rejects.toBeInstanceOf(
+      AiRunAlreadyActiveError,
+    )
+
+    finishFirst()
+    await expect(first).resolves.toBe(true)
+    await expect(harness.manager.startRun(makeTaskFile())).rejects.toBeInstanceOf(
+      AiRunAlreadyActiveError,
+    )
+
+    finishSecond()
+    await expect(second).resolves.toBe(true)
+    await expect(harness.manager.startRun(makeTaskFile())).resolves.toBeDefined()
+  })
+
   test('allows parallel runs for different tasks', async () => {
     const harness = createHarness()
 

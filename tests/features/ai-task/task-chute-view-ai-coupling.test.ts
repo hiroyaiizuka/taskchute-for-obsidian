@@ -1590,7 +1590,7 @@ describe('interrupted AI run timer reconciliation', () => {
     expect(inst.startTime).toBeUndefined()
     expect(view.currentInstance).toBeNull()
     expect(cleanup.runningTasksDelete).toHaveBeenCalledWith(
-      { taskPath: TASK_PATH },
+      { instanceId: inst.instanceId },
       expect.any(Function),
     )
     expect(cleanup.removeTaskLogForInstanceOnDate).not.toHaveBeenCalled()
