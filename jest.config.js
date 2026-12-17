@@ -22,6 +22,10 @@ module.exports = {
   },
   // The agent logos are imported straight from this package's .svg files.
   transformIgnorePatterns: ['/node_modules/(?!@lobehub/icons-static-svg/)'],
+  // Together these keep every test out of the real home folder.
+  globalSetup: '<rootDir>/tests/setup/temporary-home.ts',
+  globalTeardown: '<rootDir>/tests/setup/temporary-home-teardown.ts',
+  setupFiles: ['<rootDir>/tests/setup/refuse-real-home.ts'],
   setupFilesAfterEnv: [
     '<rootDir>/tests/setup/web-platform-globals.ts',
     '<rootDir>/tests/setup/obsidian-dom-globals.ts',
