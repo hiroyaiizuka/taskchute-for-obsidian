@@ -363,6 +363,8 @@ class Body {
   async close(): Promise<void> {
     const child = this.child!
     const gone = new Promise((resolve) => child.once("exit", resolve))
+    // Obsidian asks for a moment to save; Playwright's own answer throws when that is over.
+    this.page.on("dialog", (dialog) => void dialog.accept().catch(() => undefined))
     await this.page.evaluate(() => window.setTimeout(() => window.close(), 0))
     await Promise.race([gone, sleep(15_000).then(() => Promise.reject(new Error("Obsidian did not close")))])
     this.browser = undefined
