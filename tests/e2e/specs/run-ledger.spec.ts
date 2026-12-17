@@ -1166,3 +1166,64 @@ for (const scene of ["tworeload", "tworeopen"]) {
     expect(takenOver).toBeGreaterThan(0)
   })
 }
+
+// The second Obsidian switches AI tasks off and on again just after the first one closed,
+// while the terminal AI of the first goes on in the broker. "twooffold" is the plugin before the fix.
+for (const scene of ["twooff", "twooffold"]) {
+  test(scene, async ({}, info) => {
+    test.setTimeout(ROUNDS * 240_000)
+    const plugin = scene === "twooffold" ? (process.env.PREV_PLUGIN as string) : REPO_ROOT
+    const wrong: unknown[] = []
+    const offMs: number[] = []
+    for (let round = 0; round < ROUNDS; round += 1) {
+      desk = new Desk(info.outputPath(`desk-${round}`), plugin)
+      const watcher = new Watcher(desk)
+      const holder = () => {
+        const claims = fs.existsSync(desk.files.lock) ? fs.readFileSync(desk.files.lock, "utf8").trim().split("\n") : []
+        return claims.length > 0 ? (JSON.parse(claims.at(-1)!) as { pid: number }).pid : null
+      }
+      const first = await desk.open("config-1")
+      await first.enable()
+      const ai = await first.start("terminal", 0)
+      await until("it is in the ledger", () => desk.run(ai)?.status === "running")
+      const second = await desk.open("config-2")
+      await second.enable()
+      const secondPid = await second.rendererPid()
+      await sleep(1_500)
+      const firstHeld = holder() === (await first.rendererPid())
+      await first.close()
+      // Every other round the second one writes for the first one before it goes off.
+      const writing = round % 2 === 0
+      if (writing) await until("the second one writes", () => holder() === secondPid, 40_000)
+      const ms = await second.page.evaluate(async (id) => {
+        const plugin = (window.app.plugins.plugins as Plugins)[id] as unknown as {
+          aiTaskManager: Manager
+          licenseManager: { isActive: () => boolean; state: unknown; listeners: Set<(state: unknown) => void> }
+        }
+        const manager = plugin.aiTaskManager
+        const began = performance.now()
+        plugin.licenseManager.isActive = () => false
+        plugin.licenseManager.state = { status: "inactive" }
+        for (const listener of plugin.licenseManager.listeners) listener({ status: "inactive" })
+        await manager.disposeAndWait().catch(() => undefined)
+        return performance.now() - began
+      }, PLUGIN_ID)
+      offMs.push(ms)
+      const aliveWhenOff = isAlive(desk.pid(ai)!)
+      await second.enable()
+      const writes = await until("the second one writes again", () => holder() === secondPid, 40_000).then(() => true, () => false)
+      await sleep(1_000)
+      const after = desk.run(ai)
+      const aliveAfter = isAlive(desk.pid(ai)!)
+      const result = { round, writing, firstHeld, ms, aliveWhenOff, writes, after, aliveAfter, counts: watcher.counts }
+      report(scene, result)
+      if (!firstHeld || !writes || !aliveAfter || `${after?.status} ${after?.log}` !== "running null") wrong.push(result)
+      const { broken, emptied, back, leaked, endedWhileAlive } = watcher.counts
+      if (broken + emptied + back + leaked + endedWhileAlive > 0) wrong.push(result)
+      watcher.stop()
+      await desk.clear()
+    }
+    report(`${scene}-summary`, { rounds: ROUNDS, wrong: wrong.length, offMs: summary(offMs) })
+    if (scene === "twooff") expect(wrong).toEqual([])
+  })
+}
