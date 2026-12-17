@@ -359,6 +359,16 @@ class Body {
     }))
   }
 
+  /** As the user closes it, not a crash. */
+  async close(): Promise<void> {
+    const child = this.child!
+    const gone = new Promise((resolve) => child.once("exit", resolve))
+    await this.page.evaluate(() => window.setTimeout(() => window.close(), 0))
+    await Promise.race([gone, sleep(15_000).then(() => Promise.reject(new Error("Obsidian did not close")))])
+    this.browser = undefined
+    this.child = undefined
+  }
+
   kill(): void {
     try {
       if (this.child?.pid !== undefined) process.kill(-this.child.pid, "SIGKILL")
@@ -1084,3 +1094,73 @@ test("compare", async ({}, info) => {
     expect(ours.length).toBeGreaterThanOrEqual(ROUNDS * 0.9)
   }
 })
+
+// The terminal AI of the first Obsidian, which goes away for a moment while a second one has the vault open.
+for (const scene of ["tworeload", "tworeopen"]) {
+  test(scene, async ({}, info) => {
+    test.setTimeout(ROUNDS * 240_000)
+    const wrong: unknown[] = []
+    const back: number[] = []
+    let takenOver = 0
+    for (let round = 0; round < ROUNDS; round += 1) {
+      desk = new Desk(info.outputPath(`desk-${round}`))
+      const watcher = new Watcher(desk)
+      const first = await desk.open("config-1")
+      await first.enable()
+      const ai = await first.start("terminal", 0)
+      await until("it is in the ledger", () => desk.run(ai)?.status === "running")
+      await sleep(1_500)
+      const second = await desk.open("config-2")
+      await second.enable()
+      const looksFrom = Date.now()
+      const secondPid = await second.rendererPid()
+      const holder = () => {
+        const claims = fs.existsSync(desk.files.lock) ? fs.readFileSync(desk.files.lock, "utf8").trim().split("\n") : []
+        return claims.length > 0 ? (JSON.parse(claims.at(-1)!) as { pid: number }).pid : null
+      }
+      // The second one looks every 30 s: at another moment of the absence every round,
+      // and a reload is short enough to miss it, so it starts just before a look.
+      const wait = scene === "tworeload" ? 28_300 + (round / ROUNDS) * 1_900 : (round / ROUNDS) * 30_000
+      await sleep(Math.max(0, looksFrom + wait - Date.now()))
+      if (scene === "tworeload") {
+        await first.page.reload()
+        await first.loaded()
+      } else {
+        await first.close()
+        await sleep(40_000)
+        await first.open()
+      }
+      await first.enable()
+      const managerSays = await first.status(ai)
+      await sleep(35_000)
+      const taken = holder() === secondPid
+      takenOver += taken ? 1 : 0
+      const away = desk.run(ai)
+      const aliveThen = isAlive(desk.pid(ai)!)
+      // In every other round the AI ends while the second one is still the writer.
+      const ends = round % 2 === 1
+      if (ends) {
+        await first.finishTerminal(ai)
+        await until("the first one saw it end", async () => (await first.status(ai)) === "succeeded")
+        await sleep(1_000)
+      }
+      second.kill()
+      const gone = Date.now()
+      await until("the first one writes again", async () => holder() === (await first.rendererPid()))
+      await sleep(500)
+      if (taken) back.push(Date.now() - gone)
+      const after = desk.run(ai)
+      const result = { round, taken, ends, managerSays, away, aliveThen, after, aliveAfter: isAlive(desk.pid(ai)!), counts: watcher.counts }
+      report(scene, result)
+      const expected = ends ? "succeeded saved" : "running null"
+      if (!aliveThen || away?.status !== "running" || `${after?.status} ${after?.log}` !== expected) wrong.push(result)
+      const { broken, emptied, back: undone, leaked, endedWhileAlive } = watcher.counts
+      if (broken + emptied + undone + leaked + endedWhileAlive > 0) wrong.push(result)
+      watcher.stop()
+      await desk.clear()
+    }
+    report(`${scene}-summary`, { rounds: ROUNDS, wrong: wrong.length, takenOver, writesAgainAfterMs: summary(back) })
+    expect(wrong).toEqual([])
+    expect(takenOver).toBeGreaterThan(0)
+  })
+}
