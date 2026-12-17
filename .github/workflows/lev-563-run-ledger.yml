@@ -30,7 +30,7 @@ jobs:
         env:
           TZ: Asia/Tokyo
           SCENE: ${{ matrix.scene }}
-          ROUNDS: "2"
+          ROUNDS: "20"
           MINUTES: "15"
           OUT: ${{ github.workspace }}/out
         run: bash .github/lev-563-ci/run.sh
