@@ -15,6 +15,7 @@ import type { App } from 'obsidian'
 import type { PathManagerLike, PluginLogFn, TaskChutePluginLike, TaskChuteSettings } from '@/types'
 import { evaluateAiTaskAvailability } from './availability'
 import type { AiRunMode, AiTaskHost } from './types'
+import { createRunLedger } from './ledger/createRunLedger'
 import { AiTaskLogWriter } from './services/AiTaskLogWriter'
 import {
   AiTaskManager,
@@ -69,7 +70,7 @@ export interface AiTaskPluginLike {
 
 const DEFAULT_LOG_RETENTION_DAYS = 30
 
-function getVaultBrokerIdentity(app: App): string | undefined {
+function getVaultBasePath(app: App): string | undefined {
   const adapter = app.vault.adapter as unknown as
     | { getBasePath?: () => unknown }
     | undefined
@@ -77,7 +78,7 @@ function getVaultBrokerIdentity(app: App): string | undefined {
   if (typeof basePath !== 'string' || basePath.trim().length === 0) {
     return undefined
   }
-  return `taskchute-plus:${basePath}`
+  return basePath
 }
 
 /**
@@ -169,7 +170,8 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
           },
         }
       : undefined
-  const brokerIdentity = getVaultBrokerIdentity(plugin.app)
+  const vaultPath = getVaultBasePath(plugin.app)
+  const brokerIdentity = vaultPath === undefined ? undefined : `taskchute-plus:${vaultPath}`
   // Reserve before constructing the client. AiTaskManager's constructor can
   // synchronously restore terminal sessions; no temporary random owner may
   // ever reach the broker before the runtime slot is retained.
@@ -316,6 +318,14 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
     // A folder (or trust) this device has not approved never spawns (LEV-390).
     isWorkingFolderAllowed: (run) => folderConsentNeeded(localStorageApp, run) === null,
     sessionState,
+    createRunLedger: () =>
+      createRunLedger({
+        app: plugin.app,
+        home: gateway.getHomeDirectory(),
+        vaultPath,
+        listLogFiles: () => logWriter.listLogFiles(),
+        log,
+      }),
     log,
   }
 

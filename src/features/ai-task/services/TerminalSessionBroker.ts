@@ -1292,10 +1292,15 @@ export class TerminalSessionBrokerClient {
     )
   }
 
-  shutdown(): Promise<void> {
+  /**
+   * `onSessionsEnded` gets this client's sessions on the broker once that
+   * broker acknowledged the shutdown, which it does when all their processes
+   * are gone. Settling alone does not say so: the broker may have died first.
+   */
+  shutdown(onSessionsEnded?: (sessionIds: string[]) => void): Promise<void> {
     if (this.shutdownCompletion) return this.shutdownCompletion
     this.closing = true
-    const attempt = this.performShutdown()
+    const attempt = this.performShutdown(onSessionsEnded)
     this.shutdownCompletion = attempt
     void attempt.catch(() => {
       // A timeout/authentication failure is truthful but not terminal: app
@@ -1305,7 +1310,9 @@ export class TerminalSessionBrokerClient {
     return attempt
   }
 
-  private async performShutdown(): Promise<void> {
+  private async performShutdown(
+    onSessionsEnded?: (sessionIds: string[]) => void,
+  ): Promise<void> {
     // A spawn request can be between spawnBroker() and descriptor discovery.
     // Wait for that generation before deciding there is nothing to stop;
     // send() re-checks closing afterwards and never emits the spawn frame.
@@ -1330,12 +1337,16 @@ export class TerminalSessionBrokerClient {
     const childPids = Array.from(this.sessionRecords.values())
       .map((record) => record.pid)
       .filter((pid): pid is number => pid !== undefined)
+    const sessionIds = Array.from(this.sessionRecords)
+      .filter(([, { descriptor }]) => descriptor && descriptorsEqual(descriptor, target))
+      .map(([sessionId]) => sessionId)
     const timeoutMs =
       this.options.shutdownTimeoutMs ?? BROKER_SHUTDOWN_TIMEOUT_MS
     let requestError: unknown
     try {
       try {
         await this.requestAuthenticatedBrokerShutdown(target, timeoutMs)
+        onSessionsEnded?.(sessionIds)
       } catch (error) {
         requestError = error
       }
