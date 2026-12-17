@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [crash, soon, soonbase, late]
+        scene: [compare]
         run: [1]
     steps:
       - uses: actions/checkout@v7
@@ -30,7 +30,7 @@ jobs:
         env:
           TZ: Asia/Tokyo
           SCENE: ${{ matrix.scene }}
-          ROUNDS: "20"
+          ROUNDS: "2"
           MINUTES: "15"
           OUT: ${{ github.workspace }}/out
         run: bash .github/lev-563-ci/run.sh

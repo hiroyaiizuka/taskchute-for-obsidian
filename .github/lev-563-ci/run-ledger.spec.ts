@@ -959,46 +959,128 @@ for (const [count, days] of [[0, 1], [2_000, 30], [2_000, 1], [10_000, 30], [10_
   })
 }
 
+interface LongTask {
+  start: number
+  duration: number
+}
+type Watched = { tasks: LongTask[]; since: number; hadApp: boolean }
+
+/** Long tasks of the window, watched from before the plugin is loaded. */
+const watchLongTasks = () => {
+  const w = window as unknown as { watched: Watched; app?: unknown }
+  w.watched = { tasks: [], since: performance.now(), hadApp: w.app !== undefined }
+  new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) w.watched.tasks.push({ start: entry.startTime, duration: entry.duration })
+  }).observe({ type: "longtask", buffered: true })
+}
+
+/** Holds the window for 80 ms on purpose; says when, and whether the watch counted it. */
+async function holdOnPurpose(page: Page): Promise<{ from: number; to: number; counted: boolean }> {
+  return page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        window.setTimeout(() => {
+          const from = performance.now()
+          while (performance.now() - from < 80);
+          const to = performance.now()
+          window.setTimeout(() => {
+            const { tasks } = (window as unknown as { watched: Watched }).watched
+            resolve({ from, to, counted: tasks.some(({ start, duration }) => start <= from + 1 && start + duration >= to - 1 && duration >= 79) })
+          }, 300)
+        }, 0)
+      }),
+  )
+}
+
 test("compare", async ({}, info) => {
-  test.setTimeout(ROUNDS * 2 * 90_000)
-  const results: Record<string, Record<string, number[]>> = {}
-  for (const notes of [0, 2_000]) {
+  test.setTimeout(6_000_000)
+  const now = (page: Page) => page.evaluate(() => performance.now())
+  const results: Record<string, Record<"base" | "new", number[]>> = {}
+  const discarded = { base: 0, new: 0 }
+  const scenes = [
+    { name: "0 notes", notes: 0, days: 30, isLeft: false },
+    { name: "2000 notes", notes: 2_000, days: 30, isLeft: false },
+    // The most the ledger has to do on opening: every note is read for a run left unsettled.
+    { name: "2000 notes of today, a run left", notes: 2_000, days: 1, isLeft: true },
+  ]
+  for (const [index, scene] of scenes.entries()) {
     for (let round = 0; round < ROUNDS * 2; round += 1) {
       // base, new, new, base, ... so that a slow spell of the machine hits both.
-      const isNew = round % 4 === 1 || round % 4 === 2
-      desk = new Desk(info.outputPath(`desk-${notes}-${round}`), isNew ? REPO_ROOT : BASE_PLUGIN, noteNames(notes, 30))
+      const version = round % 4 === 1 || round % 4 === 2 ? "new" : "base"
+      desk = new Desk(info.outputPath(`desk-${index}-${round}`), version === "new" ? REPO_ROOT : BASE_PLUGIN, noteNames(scene.notes, scene.days))
       const body = await desk.open()
-      const at = performance.now()
-      await body.page.reload()
+      const { page } = body
+      if (scene.isLeft) {
+        const at = new Date().toISOString()
+        fs.mkdirSync(desk.files.folder, { recursive: true })
+        const left = { runId: "left", taskId: null, mode: "terminal", status: "running", startedAt: at, endedAt: null, log: null }
+        fs.writeFileSync(desk.files.ledger, JSON.stringify({ schemaVersion: 1, updatedAt: at, runs: [left] }))
+      }
+      await page.addInitScript(watchLongTasks)
+      const began = performance.now()
+      await page.reload()
       await body.loaded()
-      const loadMs = performance.now() - at
-      await body.page.evaluate(() => {
-        const w = window as unknown as { longest: number }
-        w.longest = 0
-        new PerformanceObserver((list) => {
-          for (const entry of list.getEntries()) w.longest = Math.max(w.longest, entry.duration)
-        }).observe({ type: "longtask" })
-      })
+      const loadMs = performance.now() - began
+      await body.knowsTask(0)
+      const marks = [0, await now(page)]
+      const before = await holdOnPurpose(page)
+
+      marks.push(await now(page))
       const enabled = performance.now()
       await body.enable()
       const enableMs = performance.now() - enabled
-      await sleep(1_500)
-      await body.knowsTask(0)
+      await sleep(2_500)
+
+      marks.push(await now(page))
       const started = Date.now()
       const id = await body.start("headless", 0)
       const startMs = fs.statSync(path.join(desk.bin, `pid-${id}`)).mtimeMs - started
       await sleep(1_000)
-      const longestMs = await body.page.evaluate(() => (window as unknown as { longest: number }).longest)
+
+      marks.push(await now(page))
       const offMs = await body.switchOff()
-      for (const [name, value] of Object.entries({ loadMs, enableMs, startMs, longestMs, offMs })) {
-        ;((results[`${name} ${notes} notes`] ??= {})[isNew ? "new" : "base"] ??= []).push(value)
+      marks.push(await now(page))
+      const after = await holdOnPurpose(page)
+
+      const { tasks, since, hadApp } = await page.evaluate(() => (window as unknown as { watched: Watched }).watched)
+      const longest = (from: number, to: number) =>
+        Math.max(0, ...tasks.filter(({ start, duration }) => start < to && start + duration > from).map(({ duration }) => duration))
+      const isWatched = before.counted && after.counted && !hadApp
+      const said = scene.isLeft && version === "new" ? desk.run("left")?.status : undefined
+      const measured = {
+        loadMs,
+        enableMs,
+        startMs,
+        offMs,
+        longestLoad: longest(marks[0], marks[1]),
+        longestEnable: longest(marks[2], marks[3]),
+        longestStart: longest(marks[3], marks[4]),
+        longestOff: longest(marks[4], marks[5]),
       }
+      report("compare", { scene: scene.name, round, version, isWatched, before, after, since, hadApp, said, marks, tasks, ...measured })
+      if (scene.isLeft && version === "new") expect(said).toBe("interrupted")
+      if (isWatched) {
+        for (const [name, value] of Object.entries(measured)) {
+          ;(results[`${scene.name}: ${name}`] ??= { base: [], new: [] })[version].push(value)
+        }
+      } else discarded[version] += 1
       body.kill()
       await desk.clear()
       fs.rmSync(desk.dir, { recursive: true, force: true })
     }
   }
-  for (const [name, { base, new: now }] of Object.entries(results)) {
-    report("compare-summary", { name, base: summary(base), new: summary(now), medianDiff: summary(now).median! - summary(base).median! })
+  report("compare-summary", { discarded })
+  for (const [name, { base, new: ours }] of Object.entries(results)) {
+    report("compare-summary", {
+      name,
+      base: summary(base),
+      new: summary(ours),
+      medianDiff: summary(ours).median! - summary(base).median!,
+      maxDiff: summary(ours).max! - summary(base).max!,
+    })
+  }
+  for (const { base, new: ours } of Object.values(results)) {
+    expect(base.length).toBeGreaterThanOrEqual(ROUNDS * 0.9)
+    expect(ours.length).toBeGreaterThanOrEqual(ROUNDS * 0.9)
   }
 })
