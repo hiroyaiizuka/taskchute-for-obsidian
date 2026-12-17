@@ -2,7 +2,13 @@ import { Notice, TFile, normalizePath, type App, type Scope } from 'obsidian'
 import { t } from '@/i18n'
 import type { TaskChutePluginLike } from '@/types'
 import { resolveTaskProjectFile } from './ProjectInstructionsProvider'
-import { ProjectInstructionsStore, aiRoomsRoot } from './ProjectInstructionsStore'
+import {
+  InstructionsChangedError,
+  ProjectInstructionsStore,
+  aiRoomsRoot,
+  type UnlinkedRoomInstructions,
+} from './ProjectInstructionsStore'
+import { parentPath } from './roomFiles'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { ProjectEditModal, type ProjectEditValue } from './ui/ProjectEditModal'
 import type { LinkCandidate } from '@/ui/task/AiTaskLinkRows'
@@ -83,10 +89,22 @@ export async function openProjectInstructionsEditor(
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
   // Without Pro there is no field, so the AGENTS.md is neither shown nor written.
   let instructions: string | undefined
+  let instructionsHint: string | undefined
+  let unlinked: UnlinkedRoomInstructions | null = null
   if (isAiTaskLicensed(plugin)) {
     instructions = ''
     try {
       instructions = await store.read(projectFile)
+      if (!instructions && !store.findNote(projectFile)) {
+        unlinked = await store.findUnlinkedRoomInstructions(projectFile)
+        if (unlinked) {
+          instructions = unlinked.text
+          instructionsHint = t(
+            'projectInstructions.existingFolderHint',
+            'Found in a folder with the same name. Saving links it to this project.',
+          )
+        }
+      }
     } catch (error) {
       console.error('[ProjectInstructions] Failed to read project instructions', error)
     }
@@ -99,6 +117,7 @@ export async function openProjectInstructionsEditor(
     mode: 'edit',
     projectName: currentName,
     instructions,
+    instructionsHint,
     tasks,
     addableTasks,
     ...projectGoalFieldOptions(app, plugin.settings, projectFile),
@@ -148,11 +167,30 @@ export async function openProjectInstructionsEditor(
       throw error
     }
     const taskRenames = planTaskRenames(app, renamedTasks)
+    const hadNote = store.findNote(projectFile) !== null
     let note: TFile | null
+    let madeFolder: string | null = null
     try {
-      note = next === null ? store.findNote(projectFile) : await store.save(projectFile, next)
+      if (unlinked && next !== null) {
+        const adopted = unlinked
+        note = await store.adoptRoomFromEditor(projectFile, adopted, next)
+        madeFolder = adopted.folder
+        unlinked = null
+      } else {
+        note = next === null ? store.findNote(projectFile) : await store.save(projectFile, next)
+        if (!hadNote && note && store.isRoomNote(note)) madeFolder = parentPath(note.path)
+      }
       await saveProjectGoal(app, plugin.settings, projectFile, goalPath)
     } catch (error) {
+      if (error instanceof InstructionsChangedError) {
+        new Notice(
+          t(
+            'projectInstructions.changedExternally',
+            'AGENTS.md was changed outside this dialog. Reopen to see the latest text without overwriting it.',
+          ),
+        )
+        throw error
+      }
       console.error('[ProjectInstructions] Failed to save project instructions', error)
       new Notice(t('projectInstructions.saveFailed', 'Could not save the AI instructions.'))
       throw error
@@ -201,6 +239,9 @@ export async function openProjectInstructionsEditor(
     }
     if (tasksFailed) {
       new Notice(t('projectInstructions.tasksFailed', 'Saved the project, but could not change all of its tasks.'))
+    } else if (madeFolder) {
+      const shownFolder = note && store.isRoomNote(note) ? parentPath(note.path) : madeFolder
+      new Notice(t('projectInstructions.roomMade', 'Prepared the project AI folder: {path}', { path: shownFolder }))
     } else {
       new Notice(t('projectInstructions.saved', 'Saved.'), 1500)
     }
@@ -271,7 +312,7 @@ export async function brainstormProjectFromBoard(
     return
   }
   const runId = await startProjectSession(plugin, project, {
-    mode: 'brainstorm', choice, goal, instructionsNote, goalCurrent: linksCurrent,
+    mode: 'brainstorm', choice, goal, instructionsNote, goalCurrent: linksCurrent, revision,
     existingTasks: currentProjectTaskNames(plugin, project.path),
   })
   if (runId && revision.current()) return markProjectInProgress(plugin.app, project)

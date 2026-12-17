@@ -1466,6 +1466,10 @@ export const en = {
     migrated: "Moved the AI instructions of {count} project(s) into their AI rooms (AGENTS.md).",
     migrateFailed: "Could not move the AI instructions of {names} into an AI room. The old instructions notes still work; saving the instructions from the project's edit dialog moves them.",
     cardHasMark: "Has AI instructions",
+    roomMade: "Prepared the project AI folder: {path}",
+    roomFailed: "Could not prepare the project AI folder. Starting the session anyway.",
+    existingFolderHint: "Found in a folder with the same name. Saving links it to this project.",
+    changedExternally: "AGENTS.md was changed outside this dialog. Reopen to see the latest text without overwriting it.",
   },
   // LEV-432: the "upgrade to Pro" prompt at AI entry points.
   proUpgrade: {

@@ -15,6 +15,8 @@ export interface ProjectEditModalOptions {
   projectName?: string
   /** 'edit' mode: its AGENTS.md as written. Left out, there is no instructions field (not Pro). */
   instructions?: string
+  /** One-line note shown near the instructions field (e.g. loaded from an unlinked same-name folder). */
+  instructionsHint?: string
   /** 'edit' mode: the project's tasks with their subtasks, each renamable and removable. */
   tasks?: readonly ProjectEditTask[]
   /** 'edit' mode: the tasks outside the project, found by name to add to it. */
@@ -355,6 +357,12 @@ export class ProjectEditModal extends Modal {
       cls: 'form-label',
       text: t('projectInstructions.heading', 'AI instructions'),
     })
+    if (this.options.instructionsHint) {
+      group.createEl('p', {
+        cls: 'project-instructions-hint',
+        text: this.options.instructionsHint,
+      })
+    }
     this.instructionsInput = group.createEl('textarea', {
       cls: 'form-input project-instructions-input',
       attr: {
