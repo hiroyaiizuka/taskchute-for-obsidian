@@ -68,6 +68,12 @@ export class RunLedger {
   private readonly lost = new Set<string>()
   private readonly left = new Set<string>()
   private leftAt: string | null = null
+  private sawAnother = false
+  /**
+   * Terminals of another Obsidian this one took over from. Their broker keeps
+   * the AIs going while that one is away, so only it can say how they end.
+   */
+  private readonly anothers = new Set<string>()
   private lastUpdatedAt: string | null = null
   private isOpen = false
   private closed = false
@@ -201,7 +207,7 @@ export class RunLedger {
 
   /** As far as anyone will still hear of it (stopWatchingTerminals). */
   private isAtWork(run: LedgerRun): boolean {
-    return run.endedAt === null && !(this.terminalsUnwatched && run.mode === 'terminal')
+    return run.endedAt === null && !this.anothers.has(run.runId) && !(this.terminalsUnwatched && run.mode === 'terminal')
   }
 
   private open(): Promise<void> {
@@ -222,6 +228,7 @@ export class RunLedger {
     if (this.closed) return
     if (!this.deps.lock.acquire()) {
       this.trouble = 'held'
+      this.sawAnother = true
       return
     }
     const reading = this.deps.store.read()
@@ -231,7 +238,7 @@ export class RunLedger {
     }
     const { runs, updatedAt } =
       reading.kind === 'content' ? reading.content : { runs: [], updatedAt: ledgerTime(Date.now()) }
-    const unsettled = runs.filter((run) => isUnsettled(run) && !this.knows(run.runId))
+    const unsettled = runs.filter((run) => isUnsettled(run) && !this.knows(run.runId) && !this.isAnothers(run))
     const logged =
       unsettled.length === 0
         ? new Map<string, never>()
@@ -241,10 +248,14 @@ export class RunLedger {
     // From here on nothing waits, so what happened meanwhile is all in this.runs.
     this.leftAt = updatedAt
     for (const run of runs) this.left.add(run.runId)
-    const own = new Map(this.runs.map((run) => [run.runId, run]))
+    const own = new Map(this.runs.filter((run) => this.knows(run.runId)).map((run) => [run.runId, run]))
     this.runs = [
       ...runs.map((run) => {
         const mine = own.get(run.runId)
+        if (!mine && this.isAnothers(run)) {
+          this.anothers.add(run.runId)
+          return run
+        }
         if (!mine) return settleLeftRun(run, updatedAt, logged.get(run.runId), this.before.get(run.runId))
         if (run.endedAt === null) return this.withUnseenEnd(mine)
         return run.log === 'saving' && mine.log !== null ? { ...run, log: mine.log } : run
@@ -258,7 +269,11 @@ export class RunLedger {
   }
 
   private knows(runId: string): boolean {
-    return this.runs.some((run) => run.runId === runId)
+    return !this.anothers.has(runId) && this.runs.some((run) => run.runId === runId)
+  }
+
+  private isAnothers(run: LedgerRun): boolean {
+    return this.sawAnother && run.mode === 'terminal' && run.endedAt === null && !this.before.has(run.runId)
   }
 
   private withUnseenEnd(run: LedgerRun): LedgerRun {

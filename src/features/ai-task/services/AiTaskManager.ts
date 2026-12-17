@@ -563,6 +563,8 @@ interface InternalRun {
   /** Set alongside handle for terminal runs; carries the write() capability */
   terminalHandle: TerminalRunHandle | null
   exited: boolean
+  /** The CLI could not be started, and is looked for again: no process runs. */
+  relaunching?: boolean
   /**
    * Bounded ring buffer of raw terminal output (terminal runs only): whole
    * chunks are evicted from the front once the total exceeds
@@ -1543,6 +1545,7 @@ export class AiTaskManager {
     ) {
       return
     }
+    internal.relaunching = true
     record.status = 'starting'
     record.pid = undefined
     record.errorMessage = undefined
@@ -1590,6 +1593,7 @@ export class AiTaskManager {
 
     try {
       initialPick?.check()
+      internal.relaunching = false
       internal.handle = this.dispatchHeadlessAttempt(
         internal,
         host,
@@ -2999,6 +3003,8 @@ export class AiTaskManager {
     if (this.disposed) return
     this.disposed = true
     this.ledger?.switchOff()
+    const unstarted = [...this.runs.values()].filter((internal) => internal.relaunching && !internal.exited)
+    this.ledger?.ended(unstarted.map(({ record }) => currentRunId(record)))
     if (this.renameRef) this.deps.app.vault.offref?.(this.renameRef)
     this.preparedStartReservations.clear()
     this.stopRequestedDuringStart.clear()
