@@ -24,16 +24,29 @@ import type { AiRunRecord } from '@/features/ai-task/types'
 class LeasedBroker {
   activeGeneration = 0
   received: string[] = []
+
+  /** A spawn or attach under an older generation than the current lease is refused. */
+  claim(generation: number): boolean {
+    if (generation < this.activeGeneration) return false
+    this.activeGeneration = generation
+    return true
+  }
 }
 
-/** One plugin instance's broker client. */
+/**
+ * One plugin instance's broker client. Like the real one, it is made under the
+ * generation its plugin instance reserved, and claims that generation with its
+ * first spawn unless a handoff has moved it to a newer lease by then.
+ */
 class LeasedTerminalDispatcher implements AiTerminalDispatcher {
   readonly isPersistent = true
   rotations = 0
   readonly callbacks: TerminalRunCallbacks[] = []
-  private generation = 0
 
-  constructor(private readonly broker: LeasedBroker) {}
+  constructor(
+    private readonly broker: LeasedBroker,
+    private generation: number,
+  ) {}
 
   start(request: { sessionId?: string }, callbacks: TerminalRunCallbacks): TerminalRunHandle {
     this.callbacks.push(callbacks)
@@ -45,17 +58,18 @@ class LeasedTerminalDispatcher implements AiTerminalDispatcher {
     return this.handle(sessionId)
   }
 
-  async setRendererLeaseToken(_token: string, _ownerId?: string, generation = this.generation + 1): Promise<void> {
+  async setRendererLeaseToken(_token: string, _ownerId?: string, generation = this.generation): Promise<void> {
     this.rotations += 1
     this.generation = generation
     this.broker.activeGeneration = Math.max(this.broker.activeGeneration, generation)
   }
 
   private handle(sessionId: string): TerminalRunHandle {
+    const claimed = this.broker.claim(this.generation)
     return {
       sessionId,
       write: (data) => {
-        if (this.generation === this.broker.activeGeneration) this.broker.received.push(data)
+        if (claimed && this.generation === this.broker.activeGeneration) this.broker.received.push(data)
       },
       stop: () => undefined,
     }
@@ -147,8 +161,9 @@ class Renderer {
   manager!: AiTaskManager
 
   async load(snapshots: AiRunSessionSnapshot[] = []): Promise<AiTaskManager> {
-    this.manager = new AiTaskManager(makeDeps(this.nextDispatcher(), snapshots))
-    retainAiTaskManager(this.app, this.manager, this.win, createAiTaskTerminalRendererLeaseIdentity())
+    const lease = createAiTaskTerminalRendererLeaseIdentity()
+    this.manager = new AiTaskManager(makeDeps(this.nextDispatcher(lease.generation), snapshots))
+    retainAiTaskManager(this.app, this.manager, this.win, lease)
     await flushPromises()
     return this.manager
   }
@@ -156,7 +171,8 @@ class Renderer {
   /** Disable and enable the plugin: the next instance adopts the live runtime. */
   async reloadPlugin(): Promise<void> {
     scheduleAiTaskManagerHotReloadHandoff(this.manager, this.win)
-    const adopted = acquireRetainedAiTaskManager(this.app, makeDeps(this.nextDispatcher()), this.win)
+    const lease = createAiTaskTerminalRendererLeaseIdentity()
+    const adopted = acquireRetainedAiTaskManager(this.app, makeDeps(this.nextDispatcher(lease.generation)), this.win)
     expect(adopted).toBe(this.manager)
     await flushPromises()
   }
@@ -165,8 +181,8 @@ class Renderer {
     this.manager.dispose()
   }
 
-  private nextDispatcher(): LeasedTerminalDispatcher {
-    const dispatcher = new LeasedTerminalDispatcher(this.broker)
+  private nextDispatcher(generation: number): LeasedTerminalDispatcher {
+    const dispatcher = new LeasedTerminalDispatcher(this.broker, generation)
     this.dispatchers.push(dispatcher)
     return dispatcher
   }
@@ -211,6 +227,31 @@ describe('a live terminal across repeated plugin reloads', () => {
 
     expect(record.status).toBe('running')
     expect(renderer.broker.received).toEqual(['after reload 1\r', 'after reload 2\r', 'after reload 3\r'])
+    renderer.dispose()
+  })
+
+  test('a terminal opened after a reload takes input after each later reload, and so does the one opened before it', async () => {
+    const renderer = new Renderer()
+    const manager = await renderer.load()
+    const before = manager.startShellSession({})
+
+    await renderer.reloadPlugin()
+    const after = manager.startShellSession({})
+    for (const reload of [1, 2, 3]) {
+      if (reload > 1) await renderer.reloadPlugin()
+      manager.sendTerminalInput(before.id, `before, after reload ${reload}\r`)
+      manager.sendTerminalInput(after.id, `after, after reload ${reload}\r`)
+    }
+
+    expect([before.status, after.status]).toEqual(['running', 'running'])
+    expect(renderer.broker.received).toEqual([
+      'before, after reload 1\r',
+      'after, after reload 1\r',
+      'before, after reload 2\r',
+      'after, after reload 2\r',
+      'before, after reload 3\r',
+      'after, after reload 3\r',
+    ])
     renderer.dispose()
   })
 
