@@ -36,6 +36,16 @@ function stateWith(dateKey: string, comment: string): string {
 
 const emptyLog = () => JSON.stringify({ taskExecutions: {}, dailySummary: {}, meta: { revision: 0, processedCursor: {} } })
 
+function logWith(dateKey: string, title: string): string {
+  return JSON.stringify({
+    taskExecutions: { [dateKey]: [{ instanceId: "i-1", taskTitle: title, startTime: "09:00", stopTime: "10:00" }] },
+    dailySummary: {},
+    meta: { revision: 0, processedCursor: {} },
+  })
+}
+
+const readIfThere = (file: string) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "")
+
 function backupFiles(vaultDir: string, monthKey: string): string[] {
   const dir = backupsDir(vaultDir, monthKey)
   return fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []
@@ -160,7 +170,7 @@ test.describe("Keep a backup to restore a broken day state file", () => {
     // Both within the retention, so the pruning leaves them alone.
     await putOldSet(page, vaultDir, monthKey, 2 * 60 * 60 * 1000, { tasks: emptyLog(), state: stateWith(today, "Written before it broke") })
     // A backup taken while the file was broken: the newest one in the list.
-    await putOldSet(page, vaultDir, monthKey, 60 * 1000, { tasks: emptyLog(), state: BROKEN })
+    await putOldSet(page, vaultDir, monthKey, 60 * 1000, { tasks: logWith(today, "From the broken backup"), state: BROKEN })
     await writeOutside(page, statePath(vaultDir, monthKey), `TaskChute/Logs/${monthKey}-state.json`, BROKEN)
     await openTaskChute(page)
 
@@ -169,7 +179,7 @@ test.describe("Keep a backup to restore a broken day state file", () => {
     // The dialog stays open, and neither file is touched.
     await page.waitForTimeout(2_000)
     await expect(page.locator(".backup-entry")).toHaveCount(2)
-    expect(fs.existsSync(tasksPath(vaultDir, monthKey)) ? "execution log restored" : "no execution log").toBe("no execution log")
+    expect(readIfThere(tasksPath(vaultDir, monthKey))).not.toContain("From the broken backup")
     expect(fs.readFileSync(statePath(vaultDir, monthKey), "utf8")).toBe(BROKEN)
     takeExpectedErrors(obsidian.errors, /Failed to parse day state file|Skipped saving the day state|Failed to restore/)
   })
