@@ -441,14 +441,14 @@ export class DayStatePersistenceService {
   }
 
   /**
-   * A month this handle read unreadable (or empty), when the save began or
-   * since, is written again only once the file is empty or gone, so the write
-   * cannot replace days the plugin never read. Otherwise the write is skipped
-   * until `mergeExternalChange` or a full reload brings the view's day caches
-   * back in line with the file. A save that began unreadable stays checked
-   * when a merge frees the month while the save reads the file.
+   * A month this handle read unreadable (or empty) is written again only once
+   * the file is empty or gone, so the write cannot replace days the plugin
+   * never read. Otherwise the write is skipped until `mergeExternalChange` or
+   * a full reload brings the view's day caches back in line with the file.
+   * A day the caller built while the month was unreadable (`saveDay`) stays
+   * checked even when a merge frees the month while the save reads the file.
    */
-  private async assertWritable(monthKey: string, unreadableAtStart: boolean): Promise<void> {
+  private async assertWritable(monthKey: string, unreadableAtStart = false): Promise<void> {
     if (!unreadableAtStart && !this.unreadableMonths.has(monthKey)) return;
     const read = await this.readMonthFile(monthKey);
     if (read.kind === 'empty' || read.kind === 'missing') {
@@ -598,7 +598,7 @@ export class DayStatePersistenceService {
     month: MonthlyDayStateFile,
     dateKey: string,
     state: DayState,
-    unreadableAtStart: boolean,
+    unreadableAtStart = false,
   ): Promise<void> {
     await this.assertWritable(monthKey, unreadableAtStart);
     month.days[dateKey] = cloneDayState(state);
@@ -612,13 +612,12 @@ export class DayStatePersistenceService {
   ): Promise<DayState> {
     const monthKey = this.getMonthKey(date);
     const dateKey = this.getDateKey(date);
-    const unreadableAtStart = this.unreadableMonths.has(monthKey);
     const month = await this.loadMonth(monthKey);
     const current = month.days[dateKey] ?? createEmptyDayState();
     const working = cloneDayState(current);
     const result = (mutator(working) as DayState) || working;
     if (!this.areDayStatesEqual(current, result)) {
-      await this.writeDay(monthKey, month, dateKey, result, unreadableAtStart);
+      await this.writeDay(monthKey, month, dateKey, result);
     }
     return cloneDayState(month.days[dateKey]);
   }
@@ -957,7 +956,6 @@ export class DayStatePersistenceService {
     localDayStates: Map<string, DayState>,
   ): Promise<void> {
     if (localDayStates.size === 0) return;
-    const unreadableAtStart = this.unreadableMonths.has(monthKey);
 
     // Clear cache to force a fresh read from disk
     this.cache.delete(monthKey);
@@ -1071,7 +1069,7 @@ export class DayStatePersistenceService {
     }
 
     mergedMonthly.metadata.lastUpdated = new Date().toISOString();
-    await this.assertWritable(monthKey, unreadableAtStart);
+    await this.assertWritable(monthKey);
     await this.writeMonth(monthKey, mergedMonthly);
   }
 
