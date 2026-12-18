@@ -4,9 +4,9 @@ const RETRY_FOR_MS = 2_000
 const RETRY_EVERY_MS = 25
 
 /**
- * A JSON file the plugin writes through Obsidian, read from outside Obsidian.
- * Obsidian rewrites a file in place, so a read can land mid-write and see it
- * empty or cut short; that is read again until it parses (LEV-550).
+ * A JSON file another process writes in place (the plugin through Obsidian, a
+ * fake CLI through writeFileSync), read from a spec. A read can land mid-write
+ * and see it empty or cut short; that is read again until it parses (LEV-550).
  */
 export async function readJsonFile<T = unknown>(file: string): Promise<T> {
   const deadline = Date.now() + RETRY_FOR_MS

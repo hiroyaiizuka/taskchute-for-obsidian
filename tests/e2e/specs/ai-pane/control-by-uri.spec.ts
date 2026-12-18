@@ -4,6 +4,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey, writeFakeClaude } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 
 // LEV-459: obsidian://taskchute lets another program start, stop and close an
 // AI task and read its state. Each request is answered with a JSON file under
@@ -138,7 +139,7 @@ async function request(page: Page, vaultDir: string, params: Record<string, stri
 async function timerPaths(page: Page, vaultDir: string): Promise<string[]> {
   const file = path.join(vaultDir, await logFolder(page), "running-task.json")
   if (!fs.existsSync(file)) return []
-  const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
+  const parsed = await readJsonFile(file)
   return (Array.isArray(parsed) ? parsed : [])
     .map((entry) => (entry as { taskPath?: unknown }).taskPath)
     .filter((p): p is string => typeof p === "string")
