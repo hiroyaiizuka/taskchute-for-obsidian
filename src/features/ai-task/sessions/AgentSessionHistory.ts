@@ -100,8 +100,10 @@ export class AgentSessionHistory {
   private readonly texts = new Map<string, ConversationText>()
   private readonly extracting = new Map<string, Promise<ConversationText | null>>()
   private textsLoaded: Promise<void> | null = null
-  /** Bumps on every refresh, so a background pass over an old listing stops. */
+  /** Bumps when a refresh starts, so a background pass over an old listing stops. */
   private generation = 0
+  /** The generation of the refresh whose listing is shown; an older one finishing later is dropped. */
+  private shownGeneration = 0
 
   constructor(
     private readonly fs: SessionFileSystem,
@@ -113,26 +115,29 @@ export class AgentSessionHistory {
 
   /** Lists the session files again and orders them by their last message. */
   async refresh(): Promise<void> {
+    this.generation += 1
+    const generation = this.generation
     const lists = await Promise.all(
       Array.from(this.sources.values()).map((source) =>
         source.listFiles(this.fs).catch(() => [] as AgentSessionFile[]),
       ),
     )
     const files = lists.flat()
+    const times = await mapLimited(files, MESSAGE_TIME_READS, (file) => this.lastMessageAt(file))
+    if (generation < this.shownGeneration) return
+    this.shownGeneration = generation
+    this.sessions = files
+      .map((file, index) => ({ file, updatedAt: times[index] ?? file.mtimeMs }))
+      .sort((left, right) => right.updatedAt - left.updatedAt)
     const paths = new Set(files.map((file) => file.path))
     for (const cache of [this.summaries, this.messageTimes]) {
       for (const path of Array.from(cache.keys())) {
         if (!paths.has(path)) cache.delete(path)
       }
     }
-    const times = await mapLimited(files, MESSAGE_TIME_READS, (file) => this.lastMessageAt(file))
-    this.sessions = files
-      .map((file, index) => ({ file, updatedAt: times[index] ?? file.mtimeMs }))
-      .sort((left, right) => right.updatedAt - left.updatedAt)
     this.folderExists.clear()
     const existing = new Set(files.map((file) => sessionArchiveKey(file.host, file.id)))
     this.archive.prune(existing)
-    this.generation += 1
     await this.loadTexts()
     const gone = Array.from(this.texts.keys()).filter((path) => !paths.has(path))
     for (const path of gone) this.texts.delete(path)
