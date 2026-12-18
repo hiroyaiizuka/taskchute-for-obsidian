@@ -2042,6 +2042,7 @@ export class TaskChuteView
   private async resetInterruptedAiRunTimers(
     instances: readonly TaskInstance[],
     taskPath: string,
+    scope: 'taskPath' | 'instance' = 'taskPath',
   ): Promise<void> {
     const uniqueInstances = [...new Set(instances)]
     if (uniqueInstances.length === 0) return
@@ -2066,8 +2067,14 @@ export class TaskChuteView
       // when a durable running record still exists. If another view already
       // completed the task and removed that record, this stale view is merely
       // idled and can never erase the legitimate completion log.
+      const deleteTarget =
+        scope === 'instance' &&
+        uniqueInstances.length === 1 &&
+        uniqueInstances[0].instanceId
+          ? { instanceId: uniqueInstances[0].instanceId, taskPath, legacyPathFallback: true }
+          : { taskPath }
       await this.runningTasksService.deleteByInstanceOrPathStrict(
-        { taskPath },
+        deleteTarget,
         async () => {
           for (const { instance, startTime } of snapshots) {
             const startedAt =
@@ -2236,38 +2243,49 @@ export class TaskChuteView
 
     const recoveries: Promise<void>[] = []
     for (const [taskPath, instances] of instancesByPath) {
-      const representative = instances[0]
-      if (!representative) continue
-      const owner = {
-        instanceId: representative.instanceId,
-        timerStartedAt: representative.startTime?.getTime(),
-      }
-      const linked = this.isLinkedAiRunTarget(instances)
-      recoveries.push(manager
-        .coordinateOrphanedTaskStateReconciliation(
-          taskPath,
-          owner,
-          () => linked
-            ? this.completeLinkedAiRunTimers(instances)
-            : this.resetInterruptedAiRunTimers(instances, taskPath),
-        )
-        .then((reconciled) => {
-          if (!reconciled || this.plugin.aiTaskManager !== manager) return
-          const leftovers = this.taskInstances.filter(
-            (instance) =>
-              instance.state === 'running' &&
-              instance.task?.path === taskPath &&
-              readAiTaskConfig(instance.task?.frontmatter) !== null,
-          )
-          if (linked) this.finishReconciledLinkedAiRunInstances(leftovers)
-          else this.idleReconciledAiRunInstances(leftovers)
-        })
-        .catch((error: unknown) => {
-          console.error(
-            '[TaskChuteView] Failed to reconcile orphaned AI task timer',
-            error,
-          )
-        }))
+      recoveries.push((async () => {
+        // Reconcile each running instance of a task note independently so a
+        // sibling/cross-day timer is judged on its own ownership window, and
+        // serialize within one path so a manager kept from before an update
+        // still runs every instance's repair.
+        for (const instance of instances) {
+          if (instance.state !== 'running' || this.plugin.aiTaskManager !== manager) {
+            continue
+          }
+          const owner = {
+            instanceId: instance.instanceId,
+            timerStartedAt: instance.startTime?.getTime(),
+            ...(instance.task?.taskId ? { taskId: instance.task.taskId } : {}),
+          }
+          const linked = this.isLinkedAiRunTarget([instance])
+          try {
+            const reconciled = await manager.coordinateOrphanedTaskStateReconciliation(
+              taskPath,
+              owner,
+              () => linked
+                ? this.completeLinkedAiRunTimers([instance])
+                : this.resetInterruptedAiRunTimers([instance], taskPath, 'instance'),
+            )
+            if (!reconciled || this.plugin.aiTaskManager !== manager) continue
+            const leftovers = this.taskInstances.filter(
+              (candidate) =>
+                candidate.state === 'running' &&
+                candidate.task?.path === taskPath &&
+                (instance.instanceId
+                  ? candidate.instanceId === instance.instanceId
+                  : candidate === instance) &&
+                readAiTaskConfig(candidate.task?.frontmatter) !== null,
+            )
+            if (linked) this.finishReconciledLinkedAiRunInstances(leftovers)
+            else this.idleReconciledAiRunInstances(leftovers)
+          } catch (error: unknown) {
+            console.error(
+              '[TaskChuteView] Failed to reconcile orphaned AI task timer',
+              error,
+            )
+          }
+        }
+      })())
     }
     await Promise.all(recoveries)
   }
@@ -2519,9 +2537,10 @@ export class TaskChuteView
   private async completeLinkedAiRunOnExit(record: AiRunRecord): Promise<void> {
     const target = this.findRunningInstanceForAiRun(record)
     if (!target || !this.aiTaskLinkSync.partnerOf(target)) return
-    // Every mounted leaf hears the same exit; the first that sees the timer
-    // finishes it.
-    const exitKey = `${record.id}:${record.endedAt ?? ''}`
+    // Every mounted leaf hears the same exit; the first that sees each timer
+    // finishes it (two leaves on the same day share instanceId; two leaves on
+    // different days own distinct linked pairs).
+    const exitKey = `${record.id}:${record.endedAt ?? ''}:${target.instanceId}`
     if (claimedLinkedAiRunExits.has(exitKey)) return
     claimedLinkedAiRunExits.add(exitKey)
     await this.completeLinkedAiRunTimers([target])

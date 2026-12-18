@@ -683,6 +683,42 @@ describe('RunningTasksService.restoreForDate', () => {
     expect(adapter.write).toHaveBeenCalledTimes(2)
   })
 
+  it('with legacyPathFallback, deletes an older record of the path that has no instanceId', async () => {
+    const legacy = createRecord({ instanceId: 'x', taskPath: 'TASKS/report.md' })
+    delete (legacy as { instanceId?: string }).instanceId
+    let content = JSON.stringify([
+      legacy,
+      createRecord({ instanceId: 'sibling', taskPath: 'TASKS/report.md' }),
+      createRecord({ instanceId: 'other', taskPath: 'TASKS/other.md' }),
+    ])
+    const adapter = {
+      exists: jest.fn(async () => true),
+      read: jest.fn(async () => content),
+      write: jest.fn(async (_path: string, next: string) => {
+        content = next
+      }),
+    }
+    const plugin = {
+      app: { vault: { adapter } },
+      pathManager: { getLogDataPath: () => 'LOGS' },
+    } as unknown as TaskChutePluginLike
+    const service = new RunningTasksService(plugin)
+
+    // The generated id on screen matches nothing: without the fallback, nothing goes.
+    await expect(
+      service.deleteByInstanceOrPathStrict({ instanceId: 'generated', taskPath: 'TASKS/report.md' }),
+    ).resolves.toBe(0)
+    const removed = await service.deleteByInstanceOrPathStrict({
+      instanceId: 'generated',
+      taskPath: 'TASKS/report.md',
+      legacyPathFallback: true,
+    })
+
+    expect(removed).toBe(1)
+    const remaining = JSON.parse(content) as RunningTaskRecord[]
+    expect(remaining.map((record) => record.instanceId)).toEqual(['sibling', 'other'])
+  })
+
   it('finds an off-screen running timer by instanceId across board dates', async () => {
     const previousDay = createRecord({
       date: '2026-07-18',
