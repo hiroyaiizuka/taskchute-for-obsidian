@@ -1386,9 +1386,7 @@ export class AiTaskManager {
           },
         )
         record.terminalSessionId = terminalHandle.sessionId
-        internal.terminalHandle = terminalHandle
-        internal.terminalDispatcher = terminal.dispatcher
-        internal.handle = terminalHandle
+        internal.handle = this.bindTerminal(internal, terminalHandle, terminal.dispatcher)
       } else {
         internal.handle = this.dispatchHeadlessAttempt(
           internal,
@@ -1706,9 +1704,7 @@ export class AiTaskManager {
         },
       )
       record.terminalSessionId = terminalHandle.sessionId
-      internal.terminalHandle = terminalHandle
-      internal.terminalDispatcher = terminal.dispatcher
-      internal.handle = terminalHandle
+      internal.handle = this.bindTerminal(internal, terminalHandle, terminal.dispatcher)
     } catch (error) {
       internal.exited = true
       record.status = 'failed'
@@ -1892,9 +1888,7 @@ export class AiTaskManager {
         },
       )
       record.terminalSessionId = terminalHandle.sessionId
-      internal.terminalHandle = terminalHandle
-      internal.terminalDispatcher = terminal.dispatcher
-      internal.handle = terminalHandle
+      internal.handle = this.bindTerminal(internal, terminalHandle, terminal.dispatcher)
     } catch (error) {
       internal.exited = true
       record.status = 'failed'
@@ -3277,6 +3271,21 @@ export class AiTaskManager {
   }
 
   /**
+   * Every way a run gets a terminal goes through here, so no run loses track
+   * of the dispatcher its handle writes through. The caller assigns the result
+   * to run.handle, where the assignment keeps it narrowed to non-null.
+   */
+  private bindTerminal(
+    internal: InternalRun,
+    terminalHandle: TerminalRunHandle,
+    dispatcher: AiTerminalDispatcher,
+  ): TerminalRunHandle {
+    internal.terminalHandle = terminalHandle
+    internal.terminalDispatcher = dispatcher
+    return terminalHandle
+  }
+
+  /**
    * The persistent terminal broker reports the wrapper PID asynchronously
    * after spawn/reattach. Keep it on the same run record so TaskChute remains
    * coupled to the exact live process across renderer replacement.
@@ -3849,9 +3858,7 @@ export class AiTaskManager {
             },
           )
           if (!internal.exited) {
-            internal.terminalHandle = terminalHandle
-            internal.terminalDispatcher = dispatcher
-            internal.handle = terminalHandle
+            internal.handle = this.bindTerminal(internal, terminalHandle, dispatcher)
             // Renderer teardown may disconnect before the broker receives
             // the final resize that undoes a temporary Codex redraw size.
             if (record.host === 'codex' && record.cols && record.rows) {
