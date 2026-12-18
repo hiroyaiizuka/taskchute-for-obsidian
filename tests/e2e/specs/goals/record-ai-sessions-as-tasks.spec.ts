@@ -324,6 +324,32 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     })
   }
 
+  test("The task ends with the AI while TaskChute shows another day", async ({ obsidian, home }, testInfo) => {
+    test.setTimeout(180_000)
+    const { page, vaultDir } = obsidian
+    const fake = fakeClaude(testInfo, home!)
+    quietShell(home!)
+    await setUp(page, fake.cli)
+    await fromTreeRow(page, "goal", "brainstorm")
+    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+    const [run] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
+    expect(run?.taskPath ?? "", "the conversation runs as an AI task").not.toBe("")
+    await openTaskChute(page)
+    await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("running")
+
+    // Tomorrow in front: no TaskChute view shows the running row.
+    const arrows = page.locator(".taskchute-view-root .date-nav-arrow")
+    await arrows.last().click()
+    await expect(taskRow(page, run.taskPath)).toHaveCount(0)
+    expect(await endCli(page, fake, run.id)).toMatchObject({ status: "running" })
+    await expect.poll(() => completedTaskPaths(vaultDir), { timeout: 20_000 }).toContain(run.taskPath)
+    expect(await readRunningTaskPaths(vaultDir)).toEqual([])
+
+    await arrows.first().click()
+    await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("done")
+    await page.screenshot({ path: testInfo.outputPath("task-list-ended-while-another-day-shown.png") })
+  })
+
   test("Reopening the conversation from the history runs the same task again under a new run id", async ({ obsidian, home }, testInfo) => {
     test.setTimeout(180_000)
     const { page, vaultDir } = obsidian
