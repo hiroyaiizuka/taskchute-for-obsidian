@@ -20,15 +20,15 @@ const ALLOWED_RAW_JSON_READS: Record<string, { reads: number; why: string }> = {
   },
   'specs/ai-pane/keep-terminal-across-reload.spec.ts': {
     reads: 1,
-    why: 'the broker descriptor is read inside page.evaluate, where readJsonFile cannot run, and any error reads as null',
+    why: 'the broker descriptor is read inside page.evaluate, where readJsonFile cannot run; it is written once, before a terminal runs on that broker',
   },
   'specs/ai-pane/open-terminal.spec.ts': {
     reads: 1,
-    why: 'the broker descriptor is written by one writeFileSync outside Obsidian, before the run it reads after is running',
+    why: 'the broker descriptor is written once, by one writeFileSync outside Obsidian, and is read after a terminal runs on that broker',
   },
   'specs/upgrade/hand-over-terminals-on-update.spec.ts': {
     reads: 1,
-    why: 'the broker descriptor is written by one writeFileSync outside Obsidian, and any error reads as null',
+    why: 'the broker descriptor is written once, by one writeFileSync outside Obsidian, and is read after a terminal runs on that broker',
   },
 }
 
