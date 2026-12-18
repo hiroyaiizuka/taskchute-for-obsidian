@@ -5,14 +5,14 @@ import path from 'node:path'
 import { assertIsolatedHome } from '@tests/setup/isolated-home'
 
 const JEST_CONFIG = path.resolve(__dirname, '../../jest.config.js')
+const GUARDED = ['ZDOTDIR', 'HISTFILE', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']
 const itOnPosix = process.platform === 'win32' ? it.skip : it
 
 let scratch: string | undefined
 
 afterEach(() => {
   jest.restoreAllMocks()
-  delete process.env.ZDOTDIR
-  delete process.env.HISTFILE
+  for (const name of GUARDED) delete process.env[name]
   if (scratch) fs.rmSync(scratch, { recursive: true, force: true })
   scratch = undefined
 })
@@ -22,8 +22,7 @@ itOnPosix('an interactive login shell started from a test gets the temp HOME jes
   expect(path.dirname(home)).toBe(os.tmpdir())
   expect(path.basename(home)).toMatch(/^taskchute-jest-home-/)
   expect(process.env.USERPROFILE).toBe(home)
-  expect(process.env.ZDOTDIR).toBeUndefined()
-  expect(process.env.HISTFILE).toBeUndefined()
+  for (const name of GUARDED) expect(process.env[name]).toBeUndefined()
 
   const shell = childProcess.spawnSync(process.env.SHELL || '/bin/sh', ['-i', '-l', '-c', 'echo $HOME'], {
     encoding: 'utf8',
@@ -42,8 +41,8 @@ it('jest.config.js moves HOME into a temp folder it removes on exit, and runs th
     [
       '-e',
       `const config = require(process.argv[1])
-       const { HOME, USERPROFILE, ZDOTDIR, HISTFILE } = process.env
-       process.stdout.write(JSON.stringify({ HOME, USERPROFILE, ZDOTDIR, HISTFILE, setupFiles: config.setupFiles }))`,
+       const { HOME, USERPROFILE, ZDOTDIR, HISTFILE, XDG_DATA_HOME, XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_CACHE_HOME } = process.env
+       process.stdout.write(JSON.stringify({ HOME, USERPROFILE, ZDOTDIR, HISTFILE, XDG_DATA_HOME, XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_CACHE_HOME, setupFiles: config.setupFiles }))`,
       JEST_CONFIG,
     ],
     {
@@ -55,6 +54,10 @@ it('jest.config.js moves HOME into a temp folder it removes on exit, and runs th
         TMP: scratch,
         ZDOTDIR: path.join(scratch, 'zdotdir'),
         HISTFILE: path.join(scratch, 'history'),
+        XDG_DATA_HOME: path.join(scratch, 'data'),
+        XDG_CONFIG_HOME: path.join(scratch, 'config'),
+        XDG_STATE_HOME: path.join(scratch, 'state'),
+        XDG_CACHE_HOME: path.join(scratch, 'cache'),
       },
     },
   )
@@ -75,7 +78,7 @@ it('stops the run when HOME is the real home folder, written another way', () =>
   expect(() => assertIsolatedHome()).toThrow('Jest is running with the real home folder')
 })
 
-it.each(['ZDOTDIR', 'HISTFILE'])('stops the run when %s is still set', (name) => {
+it.each(GUARDED)('stops the run when %s is still set', (name) => {
   process.env[name] = path.join(os.homedir(), name)
 
   expect(() => assertIsolatedHome()).toThrow(`Jest is running with ${name} set`)

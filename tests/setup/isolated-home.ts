@@ -6,8 +6,8 @@ import os from 'node:os'
 
 const HOW_TO_FIX =
   'Run Jest through jest.config.js, which moves HOME and USERPROFILE to a temp folder ' +
-  'and unsets ZDOTDIR and HISTFILE, or do the same by hand, e.g. ' +
-  'env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" npm run test:unit'
+  'and unsets ZDOTDIR, HISTFILE and XDG_*_HOME, or do the same by hand, e.g. ' +
+  'env -u ZDOTDIR -u HISTFILE -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME HOME="$(mktemp -d)" npm run test:unit'
 
 /** Device and inode, so a trailing slash or a symlink still names the same folder. */
 function folderIdentity(folder: string): string | undefined {
@@ -29,7 +29,7 @@ function accountHome(): string | undefined {
 }
 
 export function assertIsolatedHome(): void {
-  for (const name of ['ZDOTDIR', 'HISTFILE']) {
+  for (const name of ['ZDOTDIR', 'HISTFILE', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) {
     if (process.env[name] !== undefined) {
       throw new Error(`Jest is running with ${name} set, so the shells it starts can write the real history. ${HOW_TO_FIX}`)
     }

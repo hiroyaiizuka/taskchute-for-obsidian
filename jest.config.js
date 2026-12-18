@@ -10,6 +10,9 @@ process.env.HOME = home
 process.env.USERPROFILE = home
 delete process.env.ZDOTDIR
 delete process.env.HISTFILE
+// Shells keep history and config under these too (fish: $XDG_DATA_HOME/fish);
+// unset, they fall back to folders under the temp HOME.
+for (const name of ['XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) delete process.env[name]
 process.on('exit', () => {
   try {
     fs.rmSync(home, { recursive: true, force: true })
