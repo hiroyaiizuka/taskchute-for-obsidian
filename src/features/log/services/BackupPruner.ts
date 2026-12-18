@@ -210,8 +210,9 @@ export class BackupPruner {
 
 /**
  * The days of a day-state file's `days` that hold anything (0 when it has
- * none), or null when it is blank or does not parse. A date opened in the
- * view is saved as a day holding nothing, so it does not count.
+ * none), or null when it is blank or does not parse. A date only read for
+ * display, as the Log does, is saved into the month as a day holding nothing,
+ * so it does not count.
  */
 function countDays(raw: string): number | null {
   if (!raw.trim()) return null
