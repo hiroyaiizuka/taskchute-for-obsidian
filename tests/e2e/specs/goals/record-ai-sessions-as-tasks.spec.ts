@@ -1,0 +1,317 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import {
+  PLUGIN_ID,
+  TASK_FOLDER,
+  completedTaskPaths,
+  enableAiTasks,
+  openTaskChute,
+  readRunningTaskPaths,
+  rowState,
+  taskRow,
+  todayKey,
+  writeNodeCli,
+} from "../../helpers/aiTask"
+import { createNotes } from "../../helpers/vault"
+
+// LEV-607: a conversation with AI started from a goal or a project is a task
+// of the day. It runs while the AI runs, ends when the AI ends, and leaves a
+// run log with its run id. Reopening the conversation runs the same task again.
+
+const GOALS = "Goals"
+const PROJECTS = "Projects"
+const GOAL = "Launch the course"
+const PROJECT = "Site"
+const GOAL_PATH = `${GOALS}/${GOAL}.md`
+const PROJECT_PATH = `${PROJECTS}/${PROJECT}.md`
+
+interface Start {
+  argv: string[]
+  taskId: string | null
+  runId: string | null
+  cwd: string
+}
+
+/**
+ * A stand-in Claude Code. Each start records its arguments and the ids
+ * TaskChute hands it, and writes its conversation where Claude Code keeps
+ * them, so the session history lists it. It ends when `stop` appears.
+ */
+function fakeClaude(testInfo: { outputPath(name: string): string }, home: string) {
+  const dir = testInfo.outputPath("fake")
+  const starts = path.join(dir, "starts.jsonl")
+  const stop = path.join(dir, "stop")
+  const cli = writeNodeCli(dir, "claude", [
+    `const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto")`,
+    `const argv = process.argv.slice(2)`,
+    `fs.appendFileSync(${JSON.stringify(starts)}, JSON.stringify({ argv, taskId: process.env.TCO_TASK_ID ?? null, runId: process.env.TCO_RUN_ID ?? null, cwd: process.cwd() }) + "\\n")`,
+    `if (!argv.includes("--resume")) {`,
+    `  const file = path.join(${JSON.stringify(home)}, ".claude", "projects", "e2e", crypto.randomUUID() + ".jsonl")`,
+    `  fs.mkdirSync(path.dirname(file), { recursive: true })`,
+    `  const line = (value) => JSON.stringify(value) + "\\n"`,
+    `  fs.writeFileSync(file, line({ type: "user", cwd: process.cwd(), message: { role: "user", content: argv[argv.length - 1] } }) + line({ type: "ai-title", aiTitle: "Fake conversation" }))`,
+    `}`,
+    `console.log("fake claude ready")`,
+    `const timer = setInterval(() => {`,
+    `  if (!fs.existsSync(${JSON.stringify(stop)})) return`,
+    `  fs.rmSync(${JSON.stringify(stop)}, { force: true })`,
+    `  clearInterval(timer)`,
+    `  process.exit(0)`,
+    `}, 200)`,
+  ].join("\n"))
+  const read = (): Start[] =>
+    fs.existsSync(starts)
+      ? fs.readFileSync(starts, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Start)
+      : []
+  return { cli, starts: read, end: () => fs.writeFileSync(stop, "") }
+}
+
+interface SessionRun {
+  id: string
+  taskPath: string
+  taskId: string | null
+  taskName: string
+  status: string
+  host: string
+}
+
+async function runs(page: Page): Promise<SessionRun[]> {
+  return page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as {
+      aiTaskManager?: { getRuns(): Array<SessionRun & { taskId?: string }> }
+    }
+    return (plugin.aiTaskManager?.getRuns() ?? []).map((run) => ({
+      id: run.id,
+      taskPath: run.taskPath,
+      taskId: run.taskId ?? null,
+      taskName: run.taskName,
+      status: run.status,
+      host: run.host,
+    }))
+  }, PLUGIN_ID)
+}
+
+/** The run log notes under TaskChute/AI/Logs: their task path, run id and status. */
+function runLogs(vaultDir: string): Array<{ taskPath: string; runId: string; status: string }> {
+  const root = path.join(vaultDir, "TaskChute", "AI", "Logs")
+  if (!fs.existsSync(root)) return []
+  const logs: Array<{ taskPath: string; runId: string; status: string }> = []
+  for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue
+    const text = fs.readFileSync(path.join(entry.parentPath, entry.name), "utf8")
+    const field = (key: string) => text.match(new RegExp(`^${key}: "?(.*?)"?$`, "m"))?.[1] ?? ""
+    logs.push({ taskPath: field("task_path"), runId: field("run_id"), status: field("status") })
+  }
+  return logs
+}
+
+async function setUp(page: Page, cli: string): Promise<void> {
+  await enableAiTasks(page, cli, "terminal")
+  await page.evaluate(
+    ([id, goals, projects]) => {
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+      plugin.settings.goalFeatureEnabled = true
+      plugin.settings.goalsFolder = goals
+      plugin.settings.projectsFolder = projects
+      plugin.settings.goalTreeFilter = { states: ["todo", "in-progress", "done"], due: [], kind: [] }
+    },
+    [PLUGIN_ID, GOALS, PROJECTS] as const,
+  )
+  await createNotes(page, {
+    [GOAL_PATH]: "---\nstatus: in-progress\n---\n\n## Success line\n\n30 sign-ups\n",
+    [PROJECT_PATH]: `---\nstatus: in-progress\ngoal: "[[${GOAL}]]"\n---\n`,
+  })
+}
+
+async function openFromMenu(page: Page, section: "tree" | "goals" | "projects"): Promise<void> {
+  await openTaskChute(page)
+  const view = page.locator(".taskchute-view-root")
+  await view.locator(".drawer-toggle").click()
+  await view.locator(`.navigation-nav-item[data-section="${section}"]`).click()
+}
+
+/** The picker's start button, Brainstorm chosen first when the picker offers modes. */
+async function startFromPicker(page: Page, mode: "advance" | "brainstorm" | null): Promise<void> {
+  const panel = page.locator(".ai-launch-picker")
+  await expect(panel).toBeVisible()
+  if (mode) await panel.locator(`[data-mode="${mode}"]`).click()
+  await panel.locator('[data-ai-start="claude"]').click()
+}
+
+async function fromTreeRow(page: Page, row: "goal" | "project", mode: "advance" | "brainstorm"): Promise<void> {
+  await openFromMenu(page, "tree")
+  const target =
+    row === "goal"
+      ? page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
+      : page.locator(".goal-tree__row--project")
+  await target.hover()
+  await target.locator(".goal-tree__ai").click()
+  await startFromPicker(page, mode)
+}
+
+interface Entry {
+  title: string
+  link: "goal" | "project"
+  linkTo: string
+  start(page: Page): Promise<void>
+}
+
+const ENTRIES: Entry[] = [
+  { title: "Brainstorm on a goal in the tree", link: "goal", linkTo: GOAL, start: (page) => fromTreeRow(page, "goal", "brainstorm") },
+  { title: "Advance on a goal in the tree", link: "goal", linkTo: GOAL, start: (page) => fromTreeRow(page, "goal", "advance") },
+  {
+    title: "Brainstorm on the goals screen",
+    link: "goal",
+    linkTo: GOAL,
+    start: async (page) => {
+      await openFromMenu(page, "goals")
+      await page.locator(".workspace-leaf.mod-active .goals-view .goals-view__brainstorm").click()
+      await startFromPicker(page, null)
+    },
+  },
+  {
+    title: "Create with AI for a new goal",
+    link: "goal",
+    linkTo: "Grow the list",
+    start: async (page) => {
+      await openFromMenu(page, "tree")
+      await page.locator(".goal-tree-view__create").click()
+      const modal = page.locator(".modal")
+      await modal.locator(".goal-form-name").fill("Grow the list")
+      await modal.locator(".goal-form-create-ai").click()
+    },
+  },
+  { title: "Brainstorm on a project in the tree", link: "project", linkTo: PROJECT, start: (page) => fromTreeRow(page, "project", "brainstorm") },
+  { title: "Advance on a project in the tree", link: "project", linkTo: PROJECT, start: (page) => fromTreeRow(page, "project", "advance") },
+  {
+    title: "AI on a project card of the board",
+    link: "project",
+    linkTo: PROJECT,
+    start: async (page) => {
+      await openFromMenu(page, "projects")
+      await page.locator(".project-board-card", { hasText: PROJECT }).locator(".project-board-card__ai").click()
+      await startFromPicker(page, null)
+    },
+  },
+  {
+    title: "Brainstorm with AI in the project instructions",
+    link: "project",
+    linkTo: PROJECT,
+    start: async (page) => {
+      await openFromMenu(page, "projects")
+      await page.locator(".project-board-card", { hasText: PROJECT }).locator(".project-board-card__menu").click()
+      await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
+      await page.locator(".project-instructions-input").fill("Check the outline")
+      await page.locator(".project-edit-ai").click()
+      await startFromPicker(page, null)
+    },
+  },
+  {
+    title: "Create with AI for a new project",
+    link: "project",
+    linkTo: "Shop",
+    start: async (page) => {
+      await openFromMenu(page, "projects")
+      await page.locator(".project-board-view__create").click()
+      const modal = page.locator(".modal")
+      await modal.locator(".project-edit-title").fill("Shop")
+      await modal.locator(".project-edit-ai").click()
+      const panel = page.locator(".ai-launch-picker")
+      if (await panel.isVisible().catch(() => false)) await startFromPicker(page, null)
+    },
+  },
+]
+
+const shot = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-")
+
+/** The day's list in front, as the person sees it, saved under the test's output. */
+async function shootTaskList(page: Page, testInfo: { outputPath(name: string): string }, name: string): Promise<void> {
+  await openTaskChute(page)
+  await page.waitForTimeout(1_500)
+  await page.screenshot({ path: testInfo.outputPath(`task-list-${name}.png`) })
+}
+
+test.describe("A conversation with AI about a goal or a project is a task of the day", () => {
+  for (const entry of ENTRIES) {
+    test(`${entry.title} runs as a task until the AI ends, and leaves its run log`, async ({ obsidian, home }, testInfo) => {
+      test.setTimeout(180_000)
+      const { page, vaultDir } = obsidian
+      const fake = fakeClaude(testInfo, home!)
+      await setUp(page, fake.cli)
+      await openTaskChute(page)
+      await shootTaskList(page, testInfo, `${shot(entry.title)}-0-before-start`)
+
+      await entry.start(page)
+      await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+      await shootTaskList(page, testInfo, `${shot(entry.title)}-1-while-ai-runs`)
+
+      const [run] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
+      expect(run, "the conversation runs as an AI task").toBeDefined()
+      expect(run.status).toBe("running")
+      expect(run.taskPath.startsWith(`${TASK_FOLDER}/`)).toBe(true)
+      expect(path.posix.basename(run.taskPath, ".md")).toBe(run.taskName)
+      const [started] = fake.starts()
+      expect(started).toMatchObject({ taskId: run.taskId, runId: run.id, cwd: vaultDir })
+      expect(started.argv[started.argv.length - 1]).toContain(`proposal-${run.taskId}-`)
+
+      const note = fs.readFileSync(path.join(vaultDir, run.taskPath), "utf8")
+      expect(note).toContain(`target_date: "${await todayKey(page)}"`)
+      expect(note).toContain("ai_task: true")
+      expect(note).toContain(`taskId: ${run.taskId}`)
+      expect(note).toContain(`${entry.link}: "[[${entry.linkTo}]]"`)
+      expect(note).not.toContain(vaultDir)
+      await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("running")
+      expect(await readRunningTaskPaths(vaultDir)).toEqual([run.taskPath])
+
+      fake.end()
+      await expect.poll(async () => (await runs(page)).find((candidate) => candidate.id === run.id)?.status, { timeout: 30_000 }).toBe("succeeded")
+      await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("done")
+      await shootTaskList(page, testInfo, `${shot(entry.title)}-2-after-ai-ends`)
+      expect(await readRunningTaskPaths(vaultDir)).toEqual([])
+      expect(await completedTaskPaths(vaultDir)).toContain(run.taskPath)
+      await expect.poll(() => runLogs(vaultDir), { timeout: 20_000 }).toEqual([{ taskPath: run.taskPath, runId: run.id, status: "succeeded" }])
+    })
+  }
+
+  test("Reopening the conversation from the history runs the same task again under a new run id", async ({ obsidian, home }, testInfo) => {
+    test.setTimeout(180_000)
+    const { page, vaultDir } = obsidian
+    const fake = fakeClaude(testInfo, home!)
+    await setUp(page, fake.cli)
+    await fromTreeRow(page, "goal", "brainstorm")
+    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+    const [first] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
+    expect(first?.taskPath ?? "", "the first conversation runs as an AI task").not.toBe("")
+    fake.end()
+    await expect.poll(async () => (await runs(page)).find((candidate) => candidate.id === first.id)?.status, { timeout: 30_000 }).toBe("succeeded")
+    await expect.poll(() => rowState(taskRow(page, first.taskPath)), { timeout: 20_000 }).toBe("done")
+
+    await openTaskChute(page)
+    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+    const row = page.locator(".ai-session-history__row", { hasText: "Fake conversation" })
+    await expect(row).toHaveCount(1)
+    await row.locator(".ai-session-history__resume").click()
+    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(2)
+    await shootTaskList(page, testInfo, "reopen-1-while-ai-runs")
+
+    const reopened = fake.starts()[1]
+    expect(reopened.argv[0]).toBe("--resume")
+    expect(reopened.taskId).toBe(first.taskId)
+    expect(reopened.runId).not.toBe(first.id)
+    const second = (await runs(page)).find((candidate) => candidate.id === reopened.runId)
+    expect(second).toMatchObject({ taskPath: first.taskPath, taskId: first.taskId, status: "running" })
+    const running = page.locator(`.taskchute-view-root .task-item[data-task-path="${first.taskPath}"] .play-stop-button.stop`)
+    await expect(running).toHaveCount(1, { timeout: 20_000 })
+    expect(fs.readdirSync(path.join(vaultDir, TASK_FOLDER)).filter((name) => name.endsWith(".md"))).toEqual([path.posix.basename(first.taskPath)])
+
+    fake.end()
+    await expect.poll(async () => (await runs(page)).find((candidate) => candidate.id === reopened.runId)?.status, { timeout: 30_000 }).toBe("succeeded")
+    await expect(running).toHaveCount(0, { timeout: 20_000 })
+    await shootTaskList(page, testInfo, "reopen-2-after-ai-ends")
+    await expect
+      .poll(() => runLogs(vaultDir).map((log) => [log.taskPath, log.runId, log.status]).sort(), { timeout: 20_000 })
+      .toEqual([[first.taskPath, first.id, "succeeded"], [first.taskPath, reopened.runId, "succeeded"]].sort())
+  })
+})
