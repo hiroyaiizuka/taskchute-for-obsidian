@@ -15,9 +15,9 @@ interface VaultPruneState {
   /** The pruning in progress, or the last one. It never rejects. */
   pruning: Promise<void>
   /**
-   * The days each backup file holds, or null when it does not parse; an
-   * execution-log half holds none. Backups are written once under their own
-   * timestamp.
+   * The days each backup file holds anything for, or null when it does not
+   * parse; an execution-log half holds none. Backups are written once under
+   * their own timestamp.
    */
   days: Map<string, number | null>
 }
@@ -125,8 +125,9 @@ export class BackupPruner {
    * newer sets hold only those, and that one is what can put the rest back.
    * The newest set stays even when it looks unreadable, since a read that
    * came back blank once is not read again. In a month whose days only grow,
-   * all three are the same set. When a backup cannot be read at all, the
-   * month keeps everything this time.
+   * all three are the same set. A set whose read fails stays this time too:
+   * the set holding the most days is then either that one or the one kept
+   * from those read, so the others can go.
    */
   private async keepsRestorableSets(children: TAbstractFile[], cutoff: number): Promise<(path: string) => boolean> {
     const files = new Map(children.filter((child): child is TFile => child instanceof TFile).map((file) => [file.path, file]))
@@ -139,22 +140,25 @@ export class BackupPruner {
       const paths = new Set(kept.flatMap((set) => (set ? [set.state.path, tasksBackupPathFor(set.state.path)] : [])))
       return (path: string) => paths.has(path)
     }
-    try {
-      let restorable: BackupSet | undefined
-      let fullest: { set: BackupSet; days: number } | undefined
-      for (const set of sets) {
-        // Past the newest restorable set, a set within the retention stays anyway.
-        if (restorable && !(await this.shouldDeleteFile(set.state, cutoff))) continue
-        const days = await this.restorableDays(set)
-        if (days === null) continue
-        restorable ??= set
-        if (!fullest || days > fullest.days) fullest = { set, days }
+    const unread: BackupSet[] = []
+    let restorable: BackupSet | undefined
+    let fullest: { set: BackupSet; days: number } | undefined
+    for (const set of sets) {
+      // Past the newest restorable set, a set within the retention stays anyway.
+      if (restorable && !(await this.shouldDeleteFile(set.state, cutoff))) continue
+      let days: number | null
+      try {
+        days = await this.restorableDays(set)
+      } catch (error) {
+        console.warn('[BackupPruner] Failed to read a backup; keeping it this time', set.state.path, error)
+        unread.push(set)
+        continue
       }
-      return keep(sets[0], restorable, fullest?.set)
-    } catch (error) {
-      console.warn('[BackupPruner] Failed to read a backup; keeping the month as it is', error)
-      return () => true
+      if (days === null) continue
+      restorable ??= set
+      if (!fullest || days > fullest.days) fullest = { set, days }
     }
+    return keep(sets[0], restorable, fullest?.set, ...unread)
   }
 
   /** The days a set restores, or null when either half cannot be read. */
@@ -204,7 +208,11 @@ export class BackupPruner {
   }
 }
 
-/** The keys of a day-state file's `days` (0 when it has none), or null when it is blank or does not parse. */
+/**
+ * The days of a day-state file's `days` that hold anything (0 when it has
+ * none), or null when it is blank or does not parse. A date opened in the
+ * view is saved as a day holding nothing, so it does not count.
+ */
 function countDays(raw: string): number | null {
   if (!raw.trim()) return null
   let parsed: unknown
@@ -214,5 +222,12 @@ function countDays(raw: string): number | null {
     return null
   }
   const days = (parsed as { days?: unknown } | null)?.days
-  return days !== null && typeof days === 'object' ? Object.keys(days).length : 0
+  return days !== null && typeof days === 'object' ? Object.values(days).filter(holdsAnything).length : 0
+}
+
+/** Whether a value holds anything but empty lists and empty records, at any depth. */
+function holdsAnything(value: unknown): boolean {
+  if (value === null) return false
+  if (typeof value !== 'object') return true
+  return Object.values(value).some(holdsAnything)
 }
