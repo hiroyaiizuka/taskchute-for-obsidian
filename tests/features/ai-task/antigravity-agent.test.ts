@@ -689,8 +689,8 @@ describe('Antigravity CLI (agy) agent', () => {
         title: 'Repo summary',
         firstText: 'Summarize this repository',
         lastText: 'Here is the summary.',
-        updatedAt: Date.parse('2026-12-01T12:00:00Z'),
       })
+      expect(await antigravitySessions.lastMessageAt(fs, files[0])).toBe(Date.parse('2026-12-01T12:00:00Z'))
 
       const fullText = await antigravitySessions.conversationText?.(fs, files[0])
       expect(fullText).toContain('Summarize this repository')

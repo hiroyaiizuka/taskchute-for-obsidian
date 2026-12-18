@@ -1,11 +1,15 @@
 /**
  * AI Task - the session history list
  *
- * Lists the past sessions of every agent that ran in the vault's folder,
- * newest first, a page at a time. Each refresh lists the CLIs' session files
- * (cheap: names, sizes, times); a file is only read when its page is asked
- * for, and its summary is reused until the file changes. Sessions whose
- * folder is gone are left out, and so are archived ones unless asked for.
+ * Lists the past sessions of every agent that ran in the vault's folder, the
+ * one talked in last first, a page at a time. A session file also changes
+ * when nobody talks (the CLI writes other lines to it), so the order and the
+ * time shown are when the user or the agent last said something, read from
+ * the end of each file on refresh and reused until the file changes; a file
+ * that does not say is placed by its time. The rest of a file is only read
+ * when its page is asked for, and its summary is reused until the file
+ * changes. Sessions whose folder is gone are left out, and so are archived
+ * ones unless asked for.
  *
  * Search covers the whole conversation. Each session's messages are extracted
  * once and kept (SessionTextStore, on this device) until its file changes;
@@ -33,6 +37,8 @@ export interface AgentSessionPageRequest {
 
 export interface AgentSessionListItem extends AgentSessionSummary {
   archived: boolean
+  /** When the user or the agent last said something (the file's time when that is unknown). */
+  updatedAt: number
   /** Where the search words occur in the conversation, when searching. */
   matchText?: string
 }
@@ -51,6 +57,28 @@ export interface AgentSessionPage {
 }
 
 export const SESSION_PAGE_SIZE = 50
+/** Session files read at once for their last message's time. */
+const MESSAGE_TIME_READS = 8
+
+interface ListedSession {
+  file: AgentSessionFile
+  updatedAt: number
+}
+
+/** `map` over `items`, at most `limit` at a time, results in order. */
+async function mapLimited<T, R>(items: readonly T[], limit: number, map: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  const work = async () => {
+    while (next < items.length) {
+      const index = next
+      next += 1
+      results[index] = await map(items[index])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, work))
+  return results
+}
 
 /** Folder paths compared the way the OS does: `\\` as `/`, case-blind on Windows drives. */
 function normalizeFolder(path: string): string {
@@ -65,14 +93,17 @@ export function isInsideFolder(cwd: string, folder: string): boolean {
 }
 
 export class AgentSessionHistory {
-  private files: AgentSessionFile[] = []
+  private sessions: ListedSession[] = []
+  private readonly messageTimes = new Map<string, { size: number; mtimeMs: number; revision?: string; at: number | null }>()
   private readonly summaries = new Map<string, { size: number; mtimeMs: number; revision?: string; summary: AgentSessionSummary | null }>()
   private readonly folderExists = new Map<string, boolean>()
   private readonly texts = new Map<string, ConversationText>()
   private readonly extracting = new Map<string, Promise<ConversationText | null>>()
   private textsLoaded: Promise<void> | null = null
-  /** Bumps on every refresh, so a background pass over an old listing stops. */
+  /** Bumps when a refresh starts, so a background pass that began before it stops. */
   private generation = 0
+  /** The generation of the refresh whose listing is shown; an older one finishing later is dropped. */
+  private shownGeneration = 0
 
   constructor(
     private readonly fs: SessionFileSystem,
@@ -82,22 +113,31 @@ export class AgentSessionHistory {
     private readonly textStore: SessionTextStore = new MemorySessionTextStore(),
   ) {}
 
-  /** Lists the session files again (names, sizes and times only). */
+  /** Lists the session files again and orders them by their last message. */
   async refresh(): Promise<void> {
+    this.generation += 1
+    const generation = this.generation
     const lists = await Promise.all(
       Array.from(this.sources.values()).map((source) =>
         source.listFiles(this.fs).catch(() => [] as AgentSessionFile[]),
       ),
     )
-    this.files = lists.flat().sort((left, right) => right.mtimeMs - left.mtimeMs)
-    this.folderExists.clear()
-    const existing = new Set(this.files.map((file) => sessionArchiveKey(file.host, file.id)))
-    this.archive.prune(existing)
-    this.generation += 1
-    const paths = new Set(this.files.map((file) => file.path))
-    for (const path of Array.from(this.summaries.keys())) {
-      if (!paths.has(path)) this.summaries.delete(path)
+    const files = lists.flat()
+    const times = await mapLimited(files, MESSAGE_TIME_READS, (file) => this.lastMessageAt(file))
+    if (generation < this.shownGeneration) return
+    this.shownGeneration = generation
+    this.sessions = files
+      .map((file, index) => ({ file, updatedAt: times[index] ?? file.mtimeMs }))
+      .sort((left, right) => right.updatedAt - left.updatedAt)
+    const paths = new Set(files.map((file) => file.path))
+    for (const cache of [this.summaries, this.messageTimes]) {
+      for (const path of Array.from(cache.keys())) {
+        if (!paths.has(path)) cache.delete(path)
+      }
     }
+    this.folderExists.clear()
+    const existing = new Set(files.map((file) => sessionArchiveKey(file.host, file.id)))
+    this.archive.prune(existing)
     await this.loadTexts()
     const gone = Array.from(this.texts.keys()).filter((path) => !paths.has(path))
     for (const path of gone) this.texts.delete(path)
@@ -106,13 +146,14 @@ export class AgentSessionHistory {
 
   /**
    * Extracts the conversations of the folder's sessions that are not kept
-   * yet (or changed), newest first, in the background. Stops when the list
-   * is refreshed again.
+   * yet (or changed), newest first, in the background. Stops when a refresh
+   * starts or another listing is shown, whichever comes first.
    */
   async prepareSearch(folder: string): Promise<void> {
     const generation = this.generation
-    for (const file of [...this.files]) {
-      if (generation !== this.generation) return
+    const listing = this.sessions
+    for (const { file } of listing) {
+      if (generation !== this.generation || listing !== this.sessions) return
       const summary = await this.summarize(file)
       if (!summary || !isInsideFolder(summary.cwd, folder)) continue
       await this.conversation(file)
@@ -125,8 +166,8 @@ export class AgentSessionHistory {
     const words = searchWords(request.query ?? '')
     const limit = request.limit ?? SESSION_PAGE_SIZE
     const items: AgentSessionListItem[] = []
-    for (let index = request.cursor ?? 0; index < this.files.length; index += 1) {
-      const file = this.files[index]
+    for (let index = request.cursor ?? 0; index < this.sessions.length; index += 1) {
+      const { file, updatedAt } = this.sessions[index]
       const archived = this.archive.has(sessionArchiveKey(file.host, file.id))
       if (archived !== (request.archived ?? false)) continue
       const summary = await this.summarize(file)
@@ -138,9 +179,9 @@ export class AgentSessionHistory {
         matchText = match.snippet
       }
       if (!(await this.exists(summary.cwd))) continue
-      items.push({ ...summary, archived, ...(matchText ? { matchText } : {}) })
+      items.push({ ...summary, archived, updatedAt, ...(matchText ? { matchText } : {}) })
       if (items.length >= limit) {
-        return { items, nextCursor: index + 1 < this.files.length ? index + 1 : null }
+        return { items, nextCursor: index + 1 < this.sessions.length ? index + 1 : null }
       }
     }
     return { items, nextCursor: null }
@@ -164,6 +205,25 @@ export class AgentSessionHistory {
     const file = await this.fs.stat(session.path)
     const folder = await this.fs.stat(session.cwd)
     return file !== null && !file.isDirectory && folder !== null && folder.isDirectory
+  }
+
+  /** When the session's last message was said, read once per change of the file; null when it does not say. */
+  private async lastMessageAt(file: AgentSessionFile): Promise<number | null> {
+    const cached = this.messageTimes.get(file.path)
+    if (cached && cached.size === file.size && cached.mtimeMs === file.mtimeMs && cached.revision === file.revision) {
+      return cached.at
+    }
+    let at: number | null = null
+    try {
+      at = (await this.sources.get(file.host)?.lastMessageAt(this.fs, file)) ?? null
+    } catch {
+      // Unreadable this time (a lock on Windows, too many open files): placed
+      // by the file's time, and read again next refresh rather than kept, as
+      // an idle session's file may never change again.
+      return null
+    }
+    this.messageTimes.set(file.path, { size: file.size, mtimeMs: file.mtimeMs, revision: file.revision, at })
+    return at
   }
 
   private async summarize(file: AgentSessionFile): Promise<AgentSessionSummary | null> {
