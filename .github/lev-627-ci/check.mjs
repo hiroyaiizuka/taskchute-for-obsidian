@@ -1,0 +1,35 @@
+// Compares each test's result in a Playwright list log with what the version should give.
+import fs from "node:fs"
+
+const [logPath, version] = process.argv.slice(2)
+const W = "a task note written into the vault folder from outside Obsidian appears in the open list, and is still there after reopening it"
+const S = "a task note made through the vault, as a sync makes it, appears in the open list"
+const E = "a task note's name and time edited outside Obsidian change its row in the open list"
+const R = "a task note removed outside Obsidian leaves the open list"
+const expected = {
+  // 6a905f75: release/3.1.9, before LEV-627
+  before: { [W]: "failed", [S]: "failed", [E]: "failed", [R]: "failed" },
+  after: { [W]: "passed", [S]: "passed", [E]: "passed", [R]: "passed" },
+}[version]
+if (!expected) throw new Error(`unknown version ${version}`)
+
+const actual = {}
+for (const line of fs.readFileSync(logPath, "utf8").split("\n")) {
+  const match = /^\s+([✓✘-])\s+\d+ .* › ([^›]+?) \(\d+(?:\.\d+)?m?s\)\s*$/u.exec(line)
+  if (!match) continue
+  const title = match[2].trim()
+  if (title in actual) throw new Error(`ran twice: ${title}`)
+  actual[title] = match[1] === "✓" ? "passed" : match[1] === "✘" ? "failed" : "skipped"
+}
+let ok = true
+for (const [title, result] of Object.entries(expected)) {
+  const got = actual[title] ?? "missing"
+  console.log(`${got === result ? "ok  " : "BAD "} ${version}: expected ${result}, got ${got}: ${title}`)
+  if (got !== result) ok = false
+}
+const extra = Object.keys(actual).filter((title) => !(title in expected))
+if (extra.length > 0) {
+  console.log(`BAD  unexpected tests: ${extra.join(" | ")}`)
+  ok = false
+}
+process.exit(ok ? 0 : 1)
