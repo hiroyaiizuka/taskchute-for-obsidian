@@ -8,6 +8,15 @@ const JEST_CONFIG = path.resolve(__dirname, '../../jest.config.js')
 const GUARDED = ['ZDOTDIR', 'HISTFILE', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']
 const itOnPosix = process.platform === 'win32' ? it.skip : it
 
+// `-i -l -c 'echo $HOME'` is read the same way only by these; tcsh, csh, nu and
+// the like take other flags or spell the variable differently.
+const POSIX_STYLE_SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'mksh', 'fish'])
+
+function posixShell(): string {
+  const shell = process.env.SHELL
+  return shell && POSIX_STYLE_SHELLS.has(path.basename(shell)) ? shell : '/bin/sh'
+}
+
 let scratch: string | undefined
 
 afterEach(() => {
@@ -24,7 +33,7 @@ itOnPosix('an interactive login shell started from a test gets the temp HOME jes
   expect(process.env.USERPROFILE).toBe(home)
   for (const name of GUARDED) expect(process.env[name]).toBeUndefined()
 
-  const shell = childProcess.spawnSync(process.env.SHELL || '/bin/sh', ['-i', '-l', '-c', 'echo $HOME'], {
+  const shell = childProcess.spawnSync(posixShell(), ['-i', '-l', '-c', 'echo $HOME'], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 20_000,
