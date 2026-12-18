@@ -1,4 +1,4 @@
-import { TFile } from 'obsidian'
+import { Notice, TFile } from 'obsidian'
 ;
 import type { TaskChutePluginLike } from '../types';
 import { DayState, MonthlyDayStateFile, HiddenRoutine } from '../types';
@@ -16,6 +16,8 @@ import {
   isLegacyDeletionEntry,
 } from './dayState/conflictResolver';
 import { mergeDayComments, normalizeDayComments } from './dayState/comments';
+import { DayStateUnreadableError } from './dayState/DayStateUnreadableError';
+import { t } from '../i18n';
 import {
   type BackupClaim,
   claimBackup,
@@ -74,11 +76,23 @@ function parseIsoTimestamp(value?: string): number | undefined {
   return parsed;
 }
 
+type MonthFileRead =
+  | { kind: 'missing' }
+  | { kind: 'empty' }
+  | { kind: 'unreadable'; error: unknown }
+  | { kind: 'parsed'; month: MonthlyDayStateFile };
+
 export class DayStatePersistenceService {
   private plugin: TaskChutePluginLike;
   private cache: Map<string, MonthlyDayStateFile> = new Map();
   /** Content hashes of recent local writes, keyed by file path */
   private recentLocalWriteHashes: Map<string, { hashes: Map<string, number>; timestamp: number }> = new Map();
+  /**
+   * Months whose file could not be read (or read empty) since the view last
+   * reloaded them, mapped to whether a skipped write was already reported.
+   * The view's day caches for these months may come from that empty read.
+   */
+  private unreadableMonths: Map<string, boolean> = new Map();
 
   constructor(plugin: TaskChutePluginLike) {
     this.plugin = plugin;
@@ -362,38 +376,76 @@ export class DayStatePersistenceService {
     return day;
   }
 
+  private async readMonthFile(monthKey: string): Promise<MonthFileRead> {
+    const existing = this.plugin.app.vault.getAbstractFileByPath(this.getStatePath(monthKey));
+    if (!existing || !(existing instanceof TFile)) {
+      return { kind: 'missing' };
+    }
+    try {
+      const raw = await this.plugin.app.vault.read(existing);
+      if (!raw.trim()) {
+        return { kind: 'empty' };
+      }
+      return { kind: 'parsed', month: this.normalizeMonthlyState(JSON.parse(raw)) };
+    } catch (error) {
+      return { kind: 'unreadable', error };
+    }
+  }
+
   private async loadMonth(monthKey: string): Promise<MonthlyDayStateFile> {
     if (this.cache.has(monthKey)) {
       return this.cache.get(monthKey)!;
     }
 
-    const path = this.getStatePath(monthKey);
-    const existing = this.plugin.app.vault.getAbstractFileByPath(path);
-
-    let monthly: MonthlyDayStateFile;
-
-    if (existing && existing instanceof TFile) {
-      try {
-        const raw = await this.plugin.app.vault.read(existing);
-        const parsed: unknown = raw ? JSON.parse(raw) : {};
-        monthly = this.normalizeMonthlyState(parsed);
-      } catch (error) {
-        console.error('[TaskChute] Failed to parse day state file:', error);
-        monthly = this.normalizeMonthlyState({});
+    const read = await this.readMonthFile(monthKey);
+    if (read.kind === 'unreadable' || read.kind === 'empty') {
+      if (read.kind === 'unreadable') {
+        console.error('[TaskChute] Failed to parse day state file:', read.error);
       }
-    } else {
-      monthly = this.normalizeMonthlyState({});
+      if (!this.unreadableMonths.has(monthKey)) {
+        this.unreadableMonths.set(monthKey, false);
+      }
+      return this.normalizeMonthlyState({});
     }
 
+    const monthly = read.kind === 'parsed' ? read.month : this.normalizeMonthlyState({});
     this.ensureMetadata(monthly);
     this.cache.set(monthKey, monthly);
     return monthly;
+  }
+
+  /**
+   * A month read unreadable (or empty) is written again only once the file is
+   * empty or gone, so the write cannot replace days the plugin never read.
+   * Otherwise the write is skipped until `mergeExternalChange` or a full
+   * reload brings the view's day caches back in line with the file.
+   */
+  private async assertWritable(monthKey: string): Promise<void> {
+    if (!this.unreadableMonths.has(monthKey)) return;
+    const read = await this.readMonthFile(monthKey);
+    if (read.kind === 'empty' || read.kind === 'missing') {
+      this.unreadableMonths.delete(monthKey);
+      return;
+    }
+    this.reportSkippedWrite(monthKey);
+    throw new DayStateUnreadableError(monthKey);
+  }
+
+  private reportSkippedWrite(monthKey: string): void {
+    if (this.unreadableMonths.get(monthKey)) return;
+    this.unreadableMonths.set(monthKey, true);
+    const path = this.getStatePath(monthKey);
+    console.error(
+      `[TaskChute] Skipped saving the day state for ${monthKey}: ${path} could not be read. It is read again once the file changes.`,
+    );
+    new Notice(t('dayState.unreadableSkipWrite', 'Could not read the {month} log file ({path}), so this change was not saved.', { month: monthKey, path }));
   }
 
   private async writeMonth(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
     const path = this.getStatePath(monthKey);
     const file = this.plugin.app.vault.getAbstractFileByPath(path);
     const payload = JSON.stringify(month, null, 2);
+    await this.assertWritable(monthKey);
     if (file && file instanceof TFile) {
       await this.backUpBeforeWrite(monthKey, file);
     }
@@ -453,6 +505,7 @@ export class DayStatePersistenceService {
     const month = this.normalizeMonthlyState(parsed);
     this.ensureMetadata(month);
     month.metadata.lastUpdated = new Date().toISOString();
+    this.unreadableMonths.delete(monthKey);
     await this.writeMonth(monthKey, month);
   }
 
@@ -658,6 +711,7 @@ export class DayStatePersistenceService {
 
   clearCache(): void {
     this.cache.clear();
+    this.unreadableMonths.clear();
   }
 
   clearCacheForDate(dateKey: string): void {
@@ -679,33 +733,26 @@ export class DayStatePersistenceService {
   }> {
     const localCached = this.cache.get(monthKey);
 
-    // Read remote state from file
-    const path = this.getStatePath(monthKey);
-    const existing = this.plugin.app.vault.getAbstractFileByPath(path);
-
-    if (!existing || !(existing instanceof TFile)) {
-      // File doesn't exist - nothing to merge
+    const read = await this.readMonthFile(monthKey);
+    if (read.kind === 'missing') {
       return {
         merged: localCached ?? null,
         affectedDateKeys: [],
       };
     }
-
-    let remoteState: MonthlyDayStateFile;
-    try {
-      const raw = await this.plugin.app.vault.read(existing);
-      const parsed: unknown = raw ? JSON.parse(raw) : {};
-      remoteState = this.normalizeMonthlyState(parsed);
-    } catch (error) {
-      console.error('[DayStatePersistenceService] Failed to parse remote state for merge:', error);
+    if (read.kind === 'unreadable') {
+      console.error('[DayStatePersistenceService] Failed to parse remote state for merge:', read.error);
       return {
         merged: localCached ?? null,
         affectedDateKeys: [],
       };
     }
+    const remoteState = read.kind === 'parsed' ? read.month : this.normalizeMonthlyState({});
 
-    // If no local cache, just use remote
-    if (!localCached) {
+    // A month read unreadable left the view's day caches built from nothing:
+    // take the file as it is and have the view reload every day in it.
+    const wasUnreadable = this.unreadableMonths.delete(monthKey);
+    if (!localCached || wasUnreadable) {
       this.cache.set(monthKey, remoteState);
       return {
         merged: remoteState,
