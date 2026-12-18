@@ -4,6 +4,7 @@ import { BackupRestoreService } from '@/features/log/services/BackupRestoreServi
 import { LogSnapshotWriter } from '@/features/log/services/LogSnapshotWriter'
 import { BackupPruner } from '@/features/log/services/BackupPruner'
 import { LogReconciler } from '@/features/log/services/LogReconciler'
+import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import { parseBackupTimestamp, stateBackupPathFor } from '@/features/log/services/MonthBackupSet'
 import type { TaskChutePluginLike } from '@/types'
 
@@ -966,5 +967,70 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
     context.vault.read.mockClear()
     await new LogReconciler(context.plugin).reconcilePendingDeltas()
     expect(backupReads(context)).toEqual([])
+  })
+
+  /** Holds every read of the backups whose path passes `holds` until the returned release is called. */
+  function holdBackupReads(context: ReturnType<typeof createPlugin>, holds: (path: string) => boolean) {
+    let release!: () => void
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const read = context.vault.read.getMockImplementation()!
+    context.vault.read.mockImplementation(async (file: TFile) => {
+      if (holds(file.path)) await held
+      return read(file)
+    })
+    return release
+  }
+
+  test('a view opening does not wait for the pruning to read the backups', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    putSet(context, 5 * DAY, monthOf(DATES))
+    const kept = putSet(context, 4 * DAY, monthOf(DATES))
+    const release = holdBackupReads(context, (path) => path.includes('/backups/'))
+
+    let reconciled = false
+    void new ExecutionLogService(context.plugin).ensureReconciled().then(() => {
+      reconciled = true
+    })
+    await jest.advanceTimersByTimeAsync(1000)
+
+    expect(reconciled).toBe(true)
+    expect(setsLeft(context)).toHaveLength(2)
+    release()
+    await new BackupPruner(context.plugin).pruneIfDue()
+    expect(setsLeft(context)).toEqual([kept])
+  })
+
+  test('a set backed up while the pruning runs stays, being within the retention', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    putSet(context, 5 * DAY, monthOf(DATES))
+    const kept = putSet(context, 4 * DAY, monthOf(DATES))
+    const release = holdBackupReads(context, (path) => path.includes('/backups/'))
+    const pruning = new BackupPruner(context.plugin).pruneIfDue()
+
+    const during = putSet(context, 0, monthOf(DATES))
+    release()
+    await pruning
+
+    expect(setsLeft(context)).toEqual([kept, during])
+  })
+
+  test('a set restored while the pruning runs is put back, and the set and the backup the restore took stay', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    context.files.set(TASKS, tasksFile('current'))
+    context.files.set(STATE, monthOf(DATES.slice(2)))
+    const older = putSet(context, 5 * DAY, monthOf(DATES))
+    const kept = putSet(context, 4 * DAY, monthOf(DATES))
+    const release = holdBackupReads(context, (path) => path.startsWith(`${FOLDER}/${older}`))
+    const pruning = new BackupPruner(context.plugin).pruneIfDue()
+
+    const month = await restoredMonth(context, `${FOLDER}/${kept}.json`)
+    release()
+    await pruning
+
+    expect(month).toEqual({ '2026-10-06': ['c6'], '2026-10-07': ['c7'], '2026-10-08': ['c8'] })
+    // The restore backs up the month as it was first.
+    expect(setsLeft(context)).toEqual([kept, stampAt(NOW)])
   })
 })
