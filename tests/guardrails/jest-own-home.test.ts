@@ -28,6 +28,10 @@ itOnPosix('an interactive login shell started from a test gets the temp HOME jes
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 20_000,
+    // An interactive shell ignores SIGTERM, and one tied to the terminal can
+    // stop to wait for it; its own session and SIGKILL keep the timeout real.
+    detached: true,
+    killSignal: 'SIGKILL',
   })
 
   expect(shell.error).toBeUndefined()
