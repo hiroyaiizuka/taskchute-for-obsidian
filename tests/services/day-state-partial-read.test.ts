@@ -1240,17 +1240,17 @@ describe('a view that reloads the month while a save of it is still being writte
   })
 })
 
-describe('a save made while a backup of the month is being restored', () => {
-  const restoredFile = () =>
-    JSON.stringify(
-      {
-        days: { '2026-10-01': { ...otherDay(), comments: [{ id: 'c-r', at: 900, text: 'restored comment', updatedAt: 900 }] } },
-        metadata: { version: '1.0', lastUpdated: '2026-09-30T00:00:00.000Z' },
-      },
-      null,
-      2,
-    )
+const restoredFile = () =>
+  JSON.stringify(
+    {
+      days: { '2026-10-01': { ...otherDay(), comments: [{ id: 'c-r', at: 900, text: 'restored comment', updatedAt: 900 }] } },
+      metadata: { version: '1.0', lastUpdated: '2026-09-30T00:00:00.000Z' },
+    },
+    null,
+    2,
+  )
 
+describe('a save made while a backup of the month is being restored', () => {
   it.each(writeOrders)('is refused when the view read the month empty, and the restored month stays (%s)', async (order) => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, '')
@@ -1320,6 +1320,73 @@ describe('a load waiting for a write of the month', () => {
       saving: 'Error: disk full',
       loaded: ['kept comment'],
       file: true,
+    })
+  })
+
+  it.each(writeOrders)('hands every load that waited the month the write landed, so each save keeps its day (%s)', async (order) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    await a.files.loadDay(october(2))
+    const writes = holdEveryWrite(vault, store)
+
+    const first = outcome(a.files.saveDay(october(2), dayWith('on the 2nd')))
+    const writeHeld = await writes.held()
+    b.days.clear()
+    const waiting = [
+      outcome(a.files.saveDay(october(3), dayWith('on the 3rd'))),
+      outcome(b.files.saveDay(october(5), dayWith('on the 5th'))),
+    ]
+    const results = await writes.endAll(order, Promise.all([first, ...waiting]))
+
+    expect({ writeHeld, results, file: daysOnDisk(store) }).toEqual({
+      writeHeld: true,
+      results: ['saved', 'saved', 'saved'],
+      file: {
+        '2026-10-01': otherDayOnDisk,
+        '2026-10-02': ['on the 2nd'],
+        '2026-10-03': ['on the 3rd'],
+        '2026-10-05': ['on the 5th'],
+      },
+    })
+  })
+
+  it('waits as well for a restore queued behind a write that then fails, and saves beside the restored month', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    await a.files.loadDay(october(2))
+    const failing = holdOnce()
+    vault.modify.mockImplementationOnce(async () => {
+      await failing.wait()
+      throw new Error('disk full')
+    })
+
+    const saving = outcome(a.files.saveDay(october(2), dayWith('not written')))
+    const failingHeld = await untilHeld(failing)
+    const restore = holdOnce()
+    vault.modify.mockImplementationOnce(async (file: TFile, content: string) => {
+      await restore.wait()
+      store.set(file.path, content)
+    })
+    b.days.clear()
+    const waiting = outcome(b.files.saveDay(october(5), dayWith('from b')))
+    const restoring = outcome(service.restoreMonth('2026-10', restoredFile()))
+    failing.release()
+    const restoreHeld = await untilHeld(restore)
+    await flush()
+    restore.release()
+    const results = await Promise.all([saving, restoring, waiting])
+
+    expect({ failingHeld, restoreHeld, results: results.map(String), file: daysOnDisk(store) }).toEqual({
+      failingHeld: true,
+      restoreHeld: true,
+      results: ['Error: disk full', 'saved', 'saved'],
+      file: { '2026-10-01': ['deleted i-a', 'restored comment'], '2026-10-05': ['from b'] },
     })
   })
 })
