@@ -48,7 +48,10 @@ grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
 
 status=0
 spec=specs/today/drag-task-while-list-redraws.spec.ts
-xvfb-run -a npm run test:e2e -- "$spec" --reporter=list 2>&1 | tee "$OUT/drag-task-while-list-redraws.log" || status=$?
+# Closing the view mid-drag, checked in real Obsidian only on this branch.
+probe=specs/today/close-view-while-dragging.spec.ts
+cp .github/lev-634-ci/close-view-while-dragging.spec.ts "tests/e2e/$probe"
+xvfb-run -a npm run test:e2e -- "$spec" "$probe" --reporter=list 2>&1 | tee "$OUT/drag-task-while-list-redraws.log" || status=$?
 # Each version must pass and fail exactly the tests it should.
 node .github/lev-634-ci/check.mjs "$OUT/drag-task-while-list-redraws.log" "$VERSION" | tee "$OUT/check.txt"
 if [[ $VERSION != after ]]; then

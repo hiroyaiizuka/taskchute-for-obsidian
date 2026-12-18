@@ -3,10 +3,11 @@ import fs from "node:fs"
 
 const [logPath, version] = process.argv.slice(2)
 const H = "a row let go over a slot header after a day state synced mid-drag moves nothing, and the next drag moves its row"
+const C = "closing the view mid-drag leaves no dragged row on the page"
 const expected = {
   // 65237af3: the LEV-627 branch, before LEV-634
-  before: { [H]: "failed" },
-  after: { [H]: "passed" },
+  before: { [H]: "failed", [C]: "failed" },
+  after: { [H]: "passed", [C]: "passed" },
 }[version]
 if (!expected) throw new Error(`unknown version ${version}`)
 
