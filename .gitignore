@@ -29,5 +29,5 @@ memory:
 # Playwright output from npm run test:e2e
 /e2e-results/
 
-# Recording scenarios are written for one video and not kept.
-tests/e2e/recording/scenarios/*.spec.ts
+# Video recording tools live on the machine that records, not in the repository.
+tests/e2e/recording/
