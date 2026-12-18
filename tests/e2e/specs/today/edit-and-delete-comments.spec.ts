@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../recording/helpers"
 
 test.use({ isolatedHome: true })
@@ -20,10 +21,10 @@ interface StoredComment {
   deletedAt?: number
 }
 
-function readComments(vaultDir: string, dateKey: string): StoredComment[] {
+async function readComments(vaultDir: string, dateKey: string): Promise<StoredComment[]> {
   const file = path.join(vaultDir, "TaskChute", "Logs", `${dateKey.slice(0, 7)}-state.json`)
   if (!fs.existsSync(file)) return []
-  const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { days?: Record<string, { comments?: StoredComment[] }> }
+  const parsed = await readJsonFile<{ days?: Record<string, { comments?: StoredComment[] }> }>(file)
   return (parsed.days?.[dateKey]?.comments ?? []).filter((c) => c.deletedAt === undefined)
 }
 
@@ -118,7 +119,7 @@ test.describe("LEV-415: Leave a comment on the running task", () => {
     await input.press("Enter")
 
     await expect(entryModal(page)).toHaveCount(0)
-    await expect.poll(() => readComments(vaultDir, today).map((c) => c.text)).toEqual(["Outline done"])
+    await expect.poll(async () => (await readComments(vaultDir, today)).map((c) => c.text)).toEqual(["Outline done"])
     // The note stays on screen: the comment did not pull the task list forward.
     await expect(page.locator(".workspace-leaf.mod-active .view-header-title", { hasText: "Meeting" })).toBeVisible()
   })
@@ -140,9 +141,9 @@ test.describe("LEV-415: Leave a comment on the running task", () => {
     await expect(entryModal(page).locator(".modal-title")).toHaveText('Add a comment to "Reply to mail"')
     await entryModal(page).locator("textarea").fill("Two left")
     await entryModal(page).locator("textarea").press("Enter")
-    await expect.poll(() => readComments(vaultDir, today).map((c) => c.text)).toEqual(["Two left"])
+    await expect.poll(async () => (await readComments(vaultDir, today)).map((c) => c.text)).toEqual(["Two left"])
     const instanceId = await taskRow(page, paths[1]).getAttribute("data-instance-id")
-    expect(readComments(vaultDir, today)[0].instanceId).toBe(instanceId)
+    expect((await readComments(vaultDir, today))[0].instanceId).toBe(instanceId)
   })
 })
 
@@ -158,7 +159,7 @@ test.describe("LEV-413: rewriting a comment", () => {
     await win.locator(".taskchute-day-comments-window__input textarea").fill("Thanks to Mr Fujima")
     await win.locator(".taskchute-day-comments-window__input textarea").press("Enter")
     await expect(win.locator(".taskchute-comment-text")).toHaveText(["Thanks to Mr Fujima"])
-    const [before] = readComments(vaultDir, today)
+    const [before] = await readComments(vaultDir, today)
     const time = await win.locator(".taskchute-comment-list time").textContent()
 
     const item = win.locator(".taskchute-comment-list > li").first()
@@ -337,7 +338,7 @@ test.describe("Review 2026-11-17: editing a running task's comments, and asking 
     await input.fill("Opened the minutes")
     await input.press("Enter")
     await expect(under.locator(".taskchute-comment-text")).toHaveText(["Opened the minutes", "Not needed"])
-    await expect.poll(() => readComments(vaultDir, today).map((c) => c.text).sort()).toEqual(["Not needed", "Opened the minutes"])
+    await expect.poll(async () => (await readComments(vaultDir, today)).map((c) => c.text).sort()).toEqual(["Not needed", "Opened the minutes"])
 
     const second = under.locator(".taskchute-comment-list > li").nth(1)
     await second.hover()
@@ -346,7 +347,7 @@ test.describe("Review 2026-11-17: editing a running task's comments, and asking 
     await expect(confirmDialog(page)).toContainText("Not needed")
     await confirmDialog(page).locator(".mod-warning").click()
     await expect(under.locator(".taskchute-comment-text")).toHaveText(["Opened the minutes"])
-    await expect.poll(() => readComments(vaultDir, today).map((c) => c.text)).toEqual(["Opened the minutes"])
+    await expect.poll(async () => (await readComments(vaultDir, today)).map((c) => c.text)).toEqual(["Opened the minutes"])
   })
 
   test("deleting from the day's window and a task's popover asks first; cancel or Esc keeps the comment", async ({ obsidian }) => {
@@ -375,7 +376,7 @@ test.describe("Review 2026-11-17: editing a running task's comments, and asking 
     await win.locator(".taskchute-comment-delete").click()
     await confirmDialog(page).locator(".mod-warning").click()
     await expect(win.locator(".taskchute-comment-text")).toHaveCount(0)
-    await expect.poll(() => readComments(vaultDir, today).map((c) => c.text)).toEqual(["On the task"])
+    await expect.poll(async () => (await readComments(vaultDir, today)).map((c) => c.text)).toEqual(["On the task"])
     await win.locator(".taskchute-day-comments-window__close").click()
 
     const row = taskRow(page, taskPath)
@@ -417,7 +418,7 @@ test.describe("Review 2026-11-17: editing a running task's comments, and asking 
     await input.fill("Outline done")
     await input.press("Enter")
     await expect(recap.locator(".taskchute-comment-text", { hasText: "Outline done" })).toHaveCount(1)
-    await expect.poll(() => readComments(vaultDir, today).map((c) => c.text).sort()).toEqual(["Asked for review", "Outline done"])
+    await expect.poll(async () => (await readComments(vaultDir, today)).map((c) => c.text).sort()).toEqual(["Asked for review", "Outline done"])
 
     const other = recap.locator(".taskchute-comment-list > li", { hasText: "Asked for review" })
     await other.hover()
@@ -425,7 +426,7 @@ test.describe("Review 2026-11-17: editing a running task's comments, and asking 
     await expect(confirmDialog(page)).toContainText("Asked for review")
     await confirmDialog(page).locator(".mod-warning").click()
     await expect(recap.locator(".taskchute-comment-text")).toHaveText(["Outline done"])
-    await expect.poll(() => readComments(vaultDir, today).map((c) => c.text)).toEqual(["Outline done"])
+    await expect.poll(async () => (await readComments(vaultDir, today)).map((c) => c.text)).toEqual(["Outline done"])
   })
 })
 

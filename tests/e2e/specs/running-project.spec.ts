@@ -2,6 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "../fixtures"
 import { openTaskChute, rowState, taskRow, todayKey } from "../helpers/aiTask"
+import { readJsonFile } from "../helpers/readJsonFile"
 
 const sameName = "TaskChute/Task/Project - Atlas.md"
 const atlas = "TaskChute/Project/Project - Atlas.md"
@@ -9,7 +10,7 @@ const log = "TaskChute/Log"
 
 type Entry = { taskPath?: string; project?: string | null; project_path?: string | null; executionComment?: string }
 
-function readLogs(root: string, day: string, task: string) {
+async function readLogs(root: string, day: string, task: string) {
   const month = day.slice(0, 7)
   const inbox = path.join(root, log, "inbox")
   const snapshotPath = path.join(root, log, `${month}-tasks.json`)
@@ -20,9 +21,7 @@ function readLogs(root: string, day: string, task: string) {
       .map((line) => (JSON.parse(line) as { payload: Entry }).payload)
       .filter((entry) => entry.taskPath === task)
   })
-  const snapshot = JSON.parse(fs.readFileSync(snapshotPath, "utf8")) as {
-    taskExecutions: Record<string, Entry[]>
-  }
+  const snapshot = await readJsonFile<{ taskExecutions: Record<string, Entry[]> }>(snapshotPath)
   return { deltas, entries: (snapshot.taskExecutions[day] ?? []).filter((entry) => entry.taskPath === task) }
 }
 
@@ -143,11 +142,10 @@ scenarios.forEach((scenario) => test.describe(scenario, () => {
     await row.locator(".play-stop-button").click()
     await expect.poll(() => rowState(row)).toBe("done")
     const checkLogs = async (commented: boolean) => {
-      // The file can be empty during an in-place snapshot write. Assert
-      // against the same complete read that passed the readiness checks.
-      let logs: ReturnType<typeof readLogs>
-      await expect(() => {
-        logs = readLogs(vaultDir, day, task)
+      // Assert against the same read that passed the readiness checks.
+      let logs: Awaited<ReturnType<typeof readLogs>>
+      await expect(async () => {
+        logs = await readLogs(vaultDir, day, task)
         expect(logs.deltas).toHaveLength(commented ? 2 : 1)
         expect(logs.entries).toHaveLength(1)
         expect(logs.entries[0].executionComment ?? "").toBe(commented ? "Published" : "")

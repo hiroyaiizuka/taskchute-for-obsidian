@@ -45,7 +45,7 @@ test.describe("human task and linked AI routine", () => {
     expect(await rowState(human)).toBe("running")
     await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: aiPath, status: "running" }])
     await expect
-      .poll(() => readRunningTaskPaths(vaultDir).sort())
+      .poll(async () => (await readRunningTaskPaths(vaultDir)).sort())
       .toEqual([aiPath, humanPath].sort())
 
     await human.locator(".play-stop-button").click()
@@ -54,7 +54,7 @@ test.describe("human task and linked AI routine", () => {
     await expect.poll(() => rowState(ai)).toBe("done")
     await expect.poll(() => aiRunLogStatuses(vaultDir)).toEqual({ [aiPath]: "stopped" })
     await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
-    expect(completedTaskPaths(vaultDir).sort()).toEqual([aiPath, humanPath].sort())
+    expect((await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
   })
 
   test("starting the AI routine and closing its run drives the human task", async ({ obsidian }, testInfo) => {
@@ -67,7 +67,7 @@ test.describe("human task and linked AI routine", () => {
     expect(await rowState(ai)).toBe("running")
     await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: aiPath, status: "running" }])
     await expect
-      .poll(() => readRunningTaskPaths(vaultDir).sort())
+      .poll(async () => (await readRunningTaskPaths(vaultDir)).sort())
       .toEqual([aiPath, humanPath].sort())
 
     // × on the run's row in the AI Runs pane asks first (LEV-383); "Close
@@ -83,7 +83,7 @@ test.describe("human task and linked AI routine", () => {
     await expect.poll(() => rowState(human)).toBe("done")
     await expect.poll(() => aiRunLogStatuses(vaultDir)).toEqual({ [aiPath]: "stopped" })
     await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
-    expect(completedTaskPaths(vaultDir).sort()).toEqual([aiPath, humanPath].sort())
+    expect((await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
   })
 
   test("the AI process finishing on its own finishes both tasks", async ({ obsidian }, testInfo) => {
@@ -99,6 +99,6 @@ test.describe("human task and linked AI routine", () => {
     await expect.poll(() => rowState(ai)).toBe("done")
     await expect.poll(() => rowState(human)).toBe("done")
     await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
-    expect(completedTaskPaths(vaultDir).sort()).toEqual([aiPath, humanPath].sort())
+    expect((await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
   })
 })
