@@ -199,7 +199,12 @@ export async function rowState(row: Locator): Promise<RowState | "missing"> {
   return running ? "running" : "idle"
 }
 
-/** The pid of the broker this vault's terminals run in, or null when none runs. */
+/**
+ * The pid of the broker this vault's terminals run in, or null when none runs.
+ * Call it once a terminal of this vault runs: the broker writes its descriptor
+ * once, before it runs a terminal, so only then is the file whole. Read in
+ * page.evaluate, where readJsonFile cannot run, it is read raw.
+ */
 export async function brokerPid(page: Page): Promise<number | null> {
   return page.evaluate(() => {
     const req = (window as unknown as { require: (name: string) => unknown }).require

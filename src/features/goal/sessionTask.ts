@@ -140,7 +140,11 @@ export async function startInView(
   return outcome
 }
 
-/** What failed here has no notice of its own; a start that failed says why itself. */
+/**
+ * Says the session's task did not start, where nothing else did. Not after
+ * 'not-started': a start that refuses mostly says why itself, though one whose
+ * pick no longer holds (the note or the settings changed since) ends quietly.
+ */
 export function notifyNotStarted(): void {
   new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
 }
