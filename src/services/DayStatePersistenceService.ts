@@ -102,6 +102,14 @@ export class DayStatePersistenceService {
    * handle may come from that empty read.
    */
   private unreadableMonths: Map<string, number | null> = new Map();
+  /**
+   * The empty month handed out for a month read unreadable (or empty), shared
+   * by every load until the file reads whole or a save lands, so two saves
+   * made at once both keep their day.
+   */
+  private provisionalMonths: Map<string, MonthlyDayStateFile> = new Map();
+  /** The write of each month now running or waiting, so writes of a month run in order. */
+  private monthWrites: Map<string, Promise<void>> = new Map();
 
   constructor(
     plugin: TaskChutePluginLike,
@@ -431,9 +439,16 @@ export class DayStatePersistenceService {
       if (!this.unreadableMonths.has(monthKey)) {
         this.unreadableMonths.set(monthKey, null);
       }
-      return this.normalizeMonthlyState({});
+      let provisional = this.provisionalMonths.get(monthKey);
+      if (!provisional) {
+        provisional = this.normalizeMonthlyState({});
+        this.ensureMetadata(provisional);
+        this.provisionalMonths.set(monthKey, provisional);
+      }
+      return provisional;
     }
 
+    this.provisionalMonths.delete(monthKey);
     const monthly = read.kind === 'parsed' ? read.month : this.normalizeMonthlyState({});
     this.ensureMetadata(monthly);
     this.cache.set(monthKey, monthly);
@@ -473,7 +488,26 @@ export class DayStatePersistenceService {
     new Notice(t('dayState.unreadableSkipWrite', 'Could not read the {month} log file ({path}), so this change was not saved.', { month: monthKey, path }));
   }
 
-  private async writeMonth(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
+  /**
+   * Writes of one month run one after another, and each turns the month into
+   * text only when its turn comes, so a save started later is never written
+   * over by an earlier one that took longer (a backup, for one).
+   */
+  private writeMonth(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
+    const previous = this.monthWrites.get(monthKey) ?? Promise.resolve();
+    const write = previous.then(() => this.writeMonthNow(monthKey, month));
+    const settled = write.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.monthWrites.set(monthKey, settled);
+    void settled.then(() => {
+      if (this.monthWrites.get(monthKey) === settled) this.monthWrites.delete(monthKey);
+    });
+    return write;
+  }
+
+  private async writeMonthNow(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
     const path = this.getStatePath(monthKey);
     const file = this.plugin.app.vault.getAbstractFileByPath(path);
     const payload = JSON.stringify(month, null, 2);
@@ -498,6 +532,7 @@ export class DayStatePersistenceService {
       }
       throw error;
     }
+    this.provisionalMonths.delete(monthKey);
     this.cache.set(monthKey, month);
   }
 
@@ -754,6 +789,7 @@ export class DayStatePersistenceService {
   clearCache(): void {
     this.cache.clear();
     this.unreadableMonths.clear();
+    this.provisionalMonths.clear();
   }
 
   clearCacheForDate(dateKey: string): void {
@@ -800,6 +836,7 @@ export class DayStatePersistenceService {
     // only once the write-back below ends, so a save from such a day made
     // meanwhile is still checked.
     const wasUnreadable = this.unreadableMonths.has(monthKey);
+    this.provisionalMonths.delete(monthKey);
     if (!localCached) {
       this.cache.set(monthKey, remoteState);
       this.unreadableMonths.delete(monthKey);
@@ -1088,6 +1125,10 @@ export class DayStatePersistenceService {
    * @returns true if this was our own write and should be ignored
    */
   consumeLocalStateWrite(path: string, content?: string, maxRecordedAt?: number): boolean {
+    // A month read unreadable since is merged even on its own write, so the
+    // merge clears the mark and the view reloads the month's days.
+    const monthKey = this.getMonthKeyFromPath(path);
+    if (monthKey && this.unreadableMonths.has(monthKey)) return false;
     const now = Date.now();
     const recorded = this.recentLocalWriteHashes.get(path);
     if (!recorded) {
