@@ -579,7 +579,7 @@ describe('which backups the pruning keeps', () => {
     expect(backupReads(context)).toBe(0)
   })
 
-  test('reads from the newest set down to the first that can be read, then stops; each file once for the whole vault', async () => {
+  test('reads the sets past the retention and, within it, down to the first that can be read; each file once for the whole vault', async () => {
     const context = createPlugin({ backupRetentionDays: 1 })
     const months = Array.from({ length: 24 }, (_, i) => `${2024 + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, '0')}`)
     for (const month of months) {
@@ -598,9 +598,11 @@ describe('which backups the pruning keeps', () => {
 
     // Each view of the vault reconciles through a reconciler of its own.
     await new LogReconciler(context.plugin).reconcilePendingDeltas()
-    // Both halves of the kept set: 24 months and the current month, then the
-    // broken month's three day states and its fourth set.
-    expect(backupReads(context)).toBe(2 * 24 + 2 + (3 + 2))
+    // Both halves of every set past the retention, to find the one with the
+    // most days: twelve in each of 24 months, and twelve in the current month
+    // with its newest set inside the retention. The broken month's three
+    // newest day states, then both halves of its other nine sets.
+    expect(backupReads(context)).toBe(2 * 12 * 24 + 2 * (12 + 1) + (3 + 2 * 9))
     expect(Array.from(context.files.keys()).filter((p) => p.includes('/backups/')).length).toBe(2 * (24 + 1 + 1))
 
     jest.advanceTimersByTime(HOUR)
@@ -816,13 +818,37 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
     putSet(context, 6 * DAY, monthOf(DATES.slice(0, 2)))
     const fullest = putSet(context, 5 * DAY, monthOf(DATES))
     putSet(context, 4 * DAY, monthOf(DATES.slice(2)))
-    putSet(context, 3 * DAY, monthOf(DATES))
+    putSet(context, 3 * DAY, monthOf(DATES.slice(1)))
     putSet(context, 2 * DAY, '{}')
     const newest = putSet(context, HOUR, monthOf(DATES.slice(2)))
 
     await new BackupPruner(context.plugin).prune()
 
     expect(setsLeft(context)).toEqual([fullest, newest].sort())
+  })
+
+  test('a month no longer written, past the retention, keeps both its newest set and the one with the most days', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    putSet(context, 6 * DAY, monthOf(DATES.slice(1)))
+    const fullest = putSet(context, 5 * DAY, monthOf(DATES))
+    putSet(context, 4 * DAY, monthOf(DATES.slice(2)))
+    const newest = putSet(context, 3 * DAY, monthOf(DATES.slice(1)))
+
+    await new BackupPruner(context.plugin).prune()
+
+    expect(setsLeft(context)).toEqual([fullest, newest])
+  })
+
+  test('of two sets with the most days, the newer one is kept', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    putSet(context, 4 * DAY, monthOf(DATES))
+    const newer = putSet(context, 3 * DAY, monthOf(DATES))
+    putSet(context, 2 * DAY, monthOf(DATES.slice(2)))
+    const newest = putSet(context, HOUR, monthOf(DATES.slice(2)))
+
+    await new BackupPruner(context.plugin).prune()
+
+    expect(setsLeft(context)).toEqual([newer, newest].sort())
   })
 
   test('once a set with as many days comes in again (sync or a restore), the set from before goes by age', async () => {

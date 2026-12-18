@@ -1,7 +1,7 @@
 import { normalizePath, TFile, TFolder, type TAbstractFile } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { LOG_BACKUP_FOLDER, LOG_BACKUP_LEGACY_FOLDER } from '../constants'
-import { isStateBackupPath, isWholeJson, parseBackupTimestamp, tasksBackupPathFor } from './MonthBackupSet'
+import { isStateBackupPath, parseBackupTimestamp, tasksBackupPathFor } from './MonthBackupSet'
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000
@@ -12,8 +12,18 @@ const PRUNE_INTERVAL_MS = 60 * 60 * 1000
  */
 interface VaultPruneState {
   lastPrunedAt: number
-  /** Whether each backup file parses. Backups are written once under their own timestamp. */
-  readable: Map<string, boolean>
+  /**
+   * The days each backup file holds, or null when it does not parse; an
+   * execution-log half holds none. Backups are written once under their own
+   * timestamp.
+   */
+  days: Map<string, number | null>
+}
+
+interface BackupSet {
+  state: TFile
+  time: number
+  tasks: TFile | undefined
 }
 
 const vaultStates = new WeakMap<object, VaultPruneState>()
@@ -24,7 +34,7 @@ export class BackupPruner {
   private get vault(): VaultPruneState {
     let state = vaultStates.get(this.plugin.app)
     if (!state) {
-      state = { lastPrunedAt: 0, readable: new Map() }
+      state = { lastPrunedAt: 0, days: new Map() }
       vaultStates.set(this.plugin.app, state)
     }
     return state
@@ -90,49 +100,66 @@ export class BackupPruner {
       }
       if (child instanceof TFile && child.extension === 'json') {
         if (!(await this.shouldDeleteFile(child, cutoff))) continue
-        keeps ??= this.keepsLastRestorableSet(children)
+        keeps ??= this.keepsRestorableSets(children, cutoff)
         if ((await keeps)(child.path)) continue
         await this.deleteEntry(child)
-        this.vault.readable.delete(child.path)
+        this.vault.days.delete(child.path)
       }
     }
   }
 
   /**
-   * Keeps the newest set of a month whose halves can all be read, however old
-   * it is: while the day state file is broken (or arrives broken by sync
-   * after this runs), it is the one backup that can still put it back. With
-   * no such set, the newest set is kept. When a backup cannot be read at all,
-   * the month keeps everything this time.
+   * Keeps two sets of a month whose halves can all be read, however old: the
+   * newest, which can still put the day state file back while it is broken
+   * (or arrives broken by sync after this runs), and the one holding the most
+   * days. Once the file was emptied, deleted or cut down and then saved with
+   * fewer days, the newer sets hold only those, and that one is what can put
+   * the rest back. In a month whose days only grow, both are the same set.
+   * With no such set, the newest set is kept. When a backup cannot be read at
+   * all, the month keeps everything this time.
    */
-  private async keepsLastRestorableSet(children: TAbstractFile[]): Promise<(path: string) => boolean> {
+  private async keepsRestorableSets(children: TAbstractFile[], cutoff: number): Promise<(path: string) => boolean> {
     const files = new Map(children.filter((child): child is TFile => child instanceof TFile).map((file) => [file.path, file]))
     const sets = [...files.values()]
       .filter((file) => isStateBackupPath(file.path))
       .map((state) => ({ state, time: parseBackupTimestamp(state.name), tasks: files.get(tasksBackupPathFor(state.path)) }))
-      .filter((set): set is { state: TFile; time: number; tasks: TFile | undefined } => set.time !== null)
+      .filter((set): set is BackupSet => set.time !== null)
       .sort((a, b) => b.time - a.time)
-    const keep = (set: { state: TFile }) => {
-      const kept = new Set([set.state.path, tasksBackupPathFor(set.state.path)])
-      return (path: string) => kept.has(path)
+    const keep = (...kept: Array<BackupSet | undefined>) => {
+      const paths = new Set(kept.flatMap((set) => (set ? [set.state.path, tasksBackupPathFor(set.state.path)] : [])))
+      return (path: string) => paths.has(path)
     }
     try {
+      let restorable: BackupSet | undefined
+      let fullest: { set: BackupSet; days: number } | undefined
       for (const set of sets) {
-        if ((await this.isReadable(set.state)) && (!set.tasks || (await this.isReadable(set.tasks)))) return keep(set)
+        // Past the newest restorable set, a set within the retention stays anyway.
+        if (restorable && !(await this.shouldDeleteFile(set.state, cutoff))) continue
+        const days = await this.restorableDays(set)
+        if (days === null) continue
+        restorable ??= set
+        if (!fullest || days > fullest.days) fullest = { set, days }
       }
-      return sets.length > 0 ? keep(sets[0]) : () => false
+      return restorable ? keep(restorable, fullest?.set) : keep(sets[0])
     } catch (error) {
       console.warn('[BackupPruner] Failed to read a backup; keeping the month as it is', error)
       return () => true
     }
   }
 
-  private async isReadable(file: TFile): Promise<boolean> {
-    const known = this.vault.readable.get(file.path)
+  /** The days a set restores, or null when either half cannot be read. */
+  private async restorableDays(set: BackupSet): Promise<number | null> {
+    const days = await this.daysIn(set.state)
+    if (days === null || (set.tasks && (await this.daysIn(set.tasks)) === null)) return null
+    return days
+  }
+
+  private async daysIn(file: TFile): Promise<number | null> {
+    const known = this.vault.days.get(file.path)
     if (known !== undefined) return known
-    const readable = isWholeJson(await this.plugin.app.vault.read(file))
-    this.vault.readable.set(file.path, readable)
-    return readable
+    const days = countDays(await this.plugin.app.vault.read(file))
+    this.vault.days.set(file.path, days)
+    return days
   }
 
   private async deleteEntry(entry: TFolder | TFile): Promise<void> {
@@ -165,4 +192,17 @@ export class BackupPruner {
     }
     return mtime < cutoff
   }
+}
+
+/** The keys of a day-state file's `days` (0 when it has none), or null when it is blank or does not parse. */
+function countDays(raw: string): number | null {
+  if (!raw.trim()) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  const days = (parsed as { days?: unknown } | null)?.days
+  return days !== null && typeof days === 'object' ? Object.keys(days).length : 0
 }
