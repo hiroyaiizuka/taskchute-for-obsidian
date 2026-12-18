@@ -217,7 +217,10 @@ export class AgentSessionHistory {
     try {
       at = (await this.sources.get(file.host)?.lastMessageAt(this.fs, file)) ?? null
     } catch {
-      // Unreadable: placed by the file's time, like a file that does not say.
+      // Unreadable this time (a lock on Windows, too many open files): placed
+      // by the file's time, and read again next refresh rather than kept, as
+      // an idle session's file may never change again.
+      return null
     }
     this.messageTimes.set(file.path, { size: file.size, mtimeMs: file.mtimeMs, revision: file.revision, at })
     return at

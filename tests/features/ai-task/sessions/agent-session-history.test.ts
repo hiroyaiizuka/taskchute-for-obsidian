@@ -411,6 +411,23 @@ describe('AgentSessionHistory order: the session talked in last comes first', ()
     expect(listed(await history.page({ folder: VAULT }))).toEqual([['C', NOW - DAY], ['A', NOW - 3 * DAY]])
   })
 
+  test('a read that fails once is tried again on the next refresh, not kept as no time', async () => {
+    const { history, readRange } = setup({
+      ...talked('a', 'A', NOW - DAY, NOW - 3 * MINUTE),
+      ...talked('b', 'Locked once', NOW - 2 * DAY, NOW - 2 * MINUTE),
+    })
+    const read = readRange.getMockImplementation()!
+    let locked = true
+    readRange.mockImplementation(async (path, position, length) => {
+      if (locked && path === claudePath('b')) throw new Error('EBUSY')
+      return read(path, position, length)
+    })
+    await history.refresh()
+    locked = false
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))).toEqual([['A', NOW - DAY], ['Locked once', NOW - 2 * DAY]])
+  })
+
   test('a file that goes and comes back with the same size and time is read again', async () => {
     const { history, remove, append } = setup(talked('a', 'A', NOW - 3 * DAY, NOW - MINUTE))
     await history.refresh()
