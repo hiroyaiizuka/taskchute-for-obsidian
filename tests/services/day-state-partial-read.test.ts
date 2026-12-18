@@ -276,6 +276,23 @@ describe('an empty file seen while merging the change on disk', () => {
     expect(store.get(PATH)).toBe(fullFile())
   })
 
+  it('does not write the cached month over what the writer then puts in the file', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const dayStore = makeDayStore(service)
+    await dayStore.ensure('2026-10-02')
+
+    store.set(PATH, '')
+    await service.mergeExternalChange('2026-10')
+    const written = JSON.stringify({ days: { '2026-10-03': otherDay() }, metadata: { version: '1.0' } })
+    store.set(PATH, written)
+    await dayStore.addCommentTo('2026-10-02', newComment('new comment'))
+    await flush()
+
+    expect(store.get(PATH)).toBe(written)
+  })
+
   it('keeps the other days when the writer fills the file after the merge', async () => {
     const { plugin, store } = createPlugin()
     store.set(PATH, '')
