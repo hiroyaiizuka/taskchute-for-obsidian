@@ -96,8 +96,9 @@ export const POSIX_TERMINAL_BOOTSTRAP = [
   'fi',
   // The session's AI ended, the terminal goes on as a shell: say when, and
   // leave the task's ids behind so a CLI started there later is not its run.
+  // `>|` writes the file made for it even where the rc set noclobber.
   'if [ -n "$_taskchute_exit_file" ]; then',
-  '  printf "%s %s\\n" "$_taskchute_status" "$(date +%s)" > "$_taskchute_exit_file" 2>/dev/null',
+  '  printf "%s %s\\n" "$_taskchute_status" "$(date +%s)" >| "$_taskchute_exit_file" 2>/dev/null',
   `  printf '${CLI_EXIT_MARKER.replace('\x1b', '\\033').replace('\x07', '\\007')}'`,
   '  unset TCO_TASK_ID TCO_RUN_ID',
   'fi',

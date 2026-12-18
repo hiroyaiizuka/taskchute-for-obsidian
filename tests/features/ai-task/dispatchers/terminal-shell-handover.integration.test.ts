@@ -194,6 +194,20 @@ describePty('the shell after an AI CLI', () => {
     expect(screen).toContain('ids[]')
   }, 60_000)
 
+  test.each(SHELLS)('%s says when a session CLI ended even where the rc set noclobber', async (shell) => {
+    for (const name of ['.bash_profile', '.zshrc', '.profile']) fs.appendFileSync(path.join(dir, name), 'set -C\n')
+    const exitFile = path.join(dir, 'taskchute-ai-run-1.cli-exit')
+    fs.writeFileSync(exitFile, '')
+    const { output } = await run(shell, 'clean, then 3', undefined, {
+      env: { TASKCHUTE_AI_CLI_EXIT_FILE: exitFile, TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: 'ai-run-1' },
+      command: 'echo first > "$HOME/kept.txt"; echo second > "$HOME/kept.txt"; echo "kept[$(cat "$HOME/kept.txt")]"',
+    })
+
+    expect(output).toContain('kept[first]')
+    expect(fs.readFileSync(exitFile, 'utf8')).toMatch(/^3 \d+\n$/)
+    expect(output.split(CLI_EXIT_MARKER)).toHaveLength(2)
+  }, 60_000)
+
   test.each(SHELLS)('%s prints no marker and writes no file outside a session', async (shell) => {
     const { output } = await run(shell, 'clean')
 

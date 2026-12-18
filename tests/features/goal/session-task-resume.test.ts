@@ -1,8 +1,11 @@
+import { Notice } from 'obsidian'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
+import * as goalSession from '@/features/goal/goalSession'
 import { startGoalSession } from '@/features/goal/goalSession'
 import { resumeSessionTask } from '@/features/goal/resumeSessionTask'
-import { VAULT, harness } from './sessionTaskHarness'
+import { VIEW_TYPE_GOAL_TREE } from '@/types'
+import { VAULT, frontmatterOf, harness } from './sessionTaskHarness'
 
 jest.mock('obsidian', () => ({
   ...jest.requireActual('obsidian'),
@@ -21,12 +24,12 @@ const item = (overrides: Partial<AgentSessionListItem> = {}): AgentSessionListIt
   title: 'Brainstorm the TaskChute goal', archived: false, updatedAt: 1, ...overrides,
 })
 
-async function startedSession(conversation: () => string | null) {
+async function startedSession(conversation: () => string | null, options: { open?: boolean } = {}) {
   const h = harness({ conversation })
   const firstRun = await startGoalSession(h.plugin as never, h.goal, 'brainstorm', {
     choice: { host: 'codex', modelId: '', effort: 'automatic', mode: 'brainstorm' },
   })
-  h.exit(0, { status: 'succeeded', exitCode: 0, signal: null })
+  if (!options.open) h.exit(0, { status: 'succeeded', exitCode: 0, signal: null })
   const [{ file }] = h.taskNotes()
   return { h, firstRun: h.manager.getRun(firstRun!) as AiRunRecord, file }
 }
@@ -75,6 +78,75 @@ test.each([
   const { h } = await startedSession(conversation)
   try {
     await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeUndefined()
+    expect(h.start).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+/** A session whose conversation names its task, as the first one told it to. */
+async function resumable(options: { open?: boolean } = {}) {
+  let prompt: string | null = null
+  const started = await startedSession(() => prompt, options)
+  prompt = (started.h.start.mock.calls[0][0] as { prompt: string }).prompt
+  return started
+}
+
+test('opening the conversation again while its task runs shows that run', async () => {
+  const { h, firstRun } = await resumable({ open: true })
+  try {
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBe(firstRun.id)
+    expect(h.start).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test('a session of an AI turned off in the settings is resumed as before', async () => {
+  const { h } = await resumable()
+  Object.assign(h.plugin.settings, { aiTaskEnabledHosts: ['claude'] })
+  try {
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeUndefined()
+    expect(h.start).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test('a session whose task note is no AI task any more is resumed as before', async () => {
+  const { h, file } = await resumable()
+  const taskId = String(frontmatterOf(h.files.get(file.path)!.content).taskId)
+  h.files.set(file.path, { file, content: `---\ntaskId: ${taskId}\n---\n` })
+  try {
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeUndefined()
+    expect(h.start).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test('what the reopened run proposes is written to its goal', async () => {
+  const { h } = await resumable()
+  const watch = jest.spyOn(goalSession, 'watchSessionProposals')
+  try {
+    const resumed = await resumeSessionTask(h.plugin as never, item())
+    expect(watch).toHaveBeenCalledTimes(1)
+    const [, , runId, proposalPath, note, kind, hostView] = watch.mock.calls[0]
+    expect({ runId, note: note.path, kind, hostView }).toEqual({ runId: resumed, note: h.goal.path, kind: 'goal', hostView: VIEW_TYPE_GOAL_TREE })
+    expect(proposalPath).toMatch(/proposal-tc-task-.+\.json$/)
+  } finally {
+    watch.mockRestore()
+    h.manager.dispose()
+  }
+})
+
+test('a reopened session no TaskChute view could be made for says it did not start', async () => {
+  const { h } = await resumable()
+  Object.assign(h.plugin.taskChuteViews!, { createBackgroundView: jest.fn(async () => null) })
+  ;(Notice as unknown as jest.Mock).mockClear()
+  try {
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeNull()
+    expect((Notice as unknown as jest.Mock).mock.calls).toEqual([['Could not start working on the goal with AI.']])
     expect(h.start).toHaveBeenCalledTimes(1)
   } finally {
     h.manager.dispose()

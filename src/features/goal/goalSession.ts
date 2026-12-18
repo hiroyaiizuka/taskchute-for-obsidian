@@ -30,9 +30,9 @@ import { generateTaskId } from '@/services/TaskIdManager'
 
 /**
  * Goal sessions: an AI session about one goal or project ("Advance" or
- * "Brainstorm"), in the terminal under the goal tree. Not an AI task: no task
- * note and no timer. The AI writes no note itself; it hands back a proposal
- * file, and the plugin writes it.
+ * "Brainstorm"), in the terminal under the goal tree. It runs as an AI task
+ * of the day where the runtime can (LEV-607, see sessionTask). The AI writes
+ * no note itself; it hands back a proposal file, and the plugin writes it.
  */
 
 export type GoalSessionPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & SessionTaskPlugin & {

@@ -113,6 +113,40 @@ describe('what stays as it was', () => {
     }
   })
 
+  const NOT_STARTED = 'Could not start working on the goal with AI.'
+  /** Its own, not the "Created task" each new note shows. */
+  const notStarted = () => (Notice as unknown as jest.Mock).mock.calls.filter(([message]) => message === NOT_STARTED).length
+
+  test('a session no TaskChute view could be made for says it did not start, and leaves no task', async () => {
+    const h = harness()
+    Object.assign(h.plugin.taskChuteViews!, { createBackgroundView: jest.fn(async () => null) })
+    try {
+      await expect(startGoalSession(h.plugin as never, h.goal, 'brainstorm', { choice: { ...picked, mode: 'brainstorm' } })).resolves.toBeNull()
+      expect(notStarted()).toBe(1)
+      expect(h.taskNotes()).toHaveLength(0)
+    } finally {
+      h.manager.dispose()
+    }
+  })
+
+  test('a session whose note Obsidian never reads says it did not start, and leaves no task', async () => {
+    jest.useFakeTimers()
+    const h = harness()
+    const read = h.plugin.app.metadataCache.getFileCache
+    Object.assign(h.plugin.app.metadataCache, { getFileCache: (file: TFile) => (file.path.startsWith('Tasks/') ? null : read(file)) })
+    try {
+      const started = startGoalSession(h.plugin as never, h.goal, 'brainstorm', { choice: { ...picked, mode: 'brainstorm' } })
+      await jest.advanceTimersByTimeAsync(3_000)
+      await expect(started).resolves.toBeNull()
+      expect(notStarted()).toBe(1)
+      expect(h.startPickedAiTask).not.toHaveBeenCalled()
+      expect(h.taskNotes()).toHaveLength(0)
+    } finally {
+      h.manager.dispose()
+      jest.useRealTimers()
+    }
+  })
+
   test('a session whose start is refused leaves no task behind', async () => {
     const h = harness()
     h.startPickedAiTask.mockImplementation(async () => undefined)
@@ -122,6 +156,8 @@ describe('what stays as it was', () => {
       expect(h.taskNotes()).toHaveLength(0)
       expect(h.trashed).toHaveLength(1)
       expect(h.showAgentRun).not.toHaveBeenCalled()
+      // The start that refused said why.
+      expect(notStarted()).toBe(0)
     } finally {
       h.manager.dispose()
     }
