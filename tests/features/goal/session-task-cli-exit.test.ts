@@ -480,6 +480,16 @@ test('a session whose CLI had ended holds nothing of its task once Obsidian open
   expect(reloaded.hasTaskRunLifecycle(note.path)).toBe(false)
 })
 
+test('a session whose CLI had ended holds nothing of its task after a reload with no terminals to reattach', async () => {
+  const { h, runId, note } = await cliEndedSession({ persistent: true })
+  h.manager.prepareForRendererReload()
+  const reloaded = new AiTaskManager({ ...h.deps, terminal: { ...h.deps.terminal, dispatcher: { start: h.start } } })
+  Object.assign(h.plugin, { aiTaskManager: reloaded })
+  await flush()
+  expect(reloaded.getRun(runId)).toMatchObject({ status: 'interrupted', cliEndedAt: CLI_ENDED })
+  expect(reloaded.hasTaskRunLifecycle(note.path)).toBe(false)
+})
+
 test('tco start-ai starts a session whose CLI had ended again once Obsidian opens again without its shell', async () => {
   const { h, note, ask, startAiTask } = await cliEndedSession({ persistent: true })
   await openAgain(h)
