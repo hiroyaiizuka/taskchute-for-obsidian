@@ -553,6 +553,12 @@ interface InternalRun {
   handle: AiRunProcessHandle | null
   /** Set alongside handle for terminal runs; carries the write() capability */
   terminalHandle: TerminalRunHandle | null
+  /**
+   * The dispatcher terminalHandle came from. Its broker client outlives the
+   * plugin instance that made it, and keeps serving this run after the
+   * runtime is handed to the next instance (setTerminalRendererLeaseToken).
+   */
+  terminalDispatcher?: AiTerminalDispatcher
   exited: boolean
   /**
    * Bounded ring buffer of raw terminal output (terminal runs only): whole
@@ -1381,6 +1387,7 @@ export class AiTaskManager {
         )
         record.terminalSessionId = terminalHandle.sessionId
         internal.terminalHandle = terminalHandle
+        internal.terminalDispatcher = terminal.dispatcher
         internal.handle = terminalHandle
       } else {
         internal.handle = this.dispatchHeadlessAttempt(
@@ -1700,6 +1707,7 @@ export class AiTaskManager {
       )
       record.terminalSessionId = terminalHandle.sessionId
       internal.terminalHandle = terminalHandle
+      internal.terminalDispatcher = terminal.dispatcher
       internal.handle = terminalHandle
     } catch (error) {
       internal.exited = true
@@ -1885,6 +1893,7 @@ export class AiTaskManager {
       )
       record.terminalSessionId = terminalHandle.sessionId
       internal.terminalHandle = terminalHandle
+      internal.terminalDispatcher = terminal.dispatcher
       internal.handle = terminalHandle
     } catch (error) {
       internal.exited = true
@@ -2817,17 +2826,23 @@ export class AiTaskManager {
     rendererLeaseGeneration?: number,
   ): Promise<void> {
     if (this.disposed) return
-    const dispatcher = this.deps.terminal?.dispatcher
-    if (
-      dispatcher?.isPersistent !== true ||
-      typeof dispatcher.setRendererLeaseToken !== 'function'
-    ) {
-      return
+    // The broker takes frames only under the newest lease, so every client a
+    // live run still writes through moves to it, not just this instance's.
+    const dispatchers = new Set<AiTerminalDispatcher>()
+    if (this.deps.terminal) dispatchers.add(this.deps.terminal.dispatcher)
+    for (const run of this.runs.values()) {
+      if (!run.exited && run.terminalDispatcher) dispatchers.add(run.terminalDispatcher)
     }
-    await dispatcher.setRendererLeaseToken(
-      rendererLeaseToken,
-      rendererLeaseOwnerId,
-      rendererLeaseGeneration,
+    await Promise.all(
+      [...dispatchers]
+        .filter((dispatcher) => dispatcher.isPersistent === true)
+        .map(async (dispatcher) => {
+          await dispatcher.setRendererLeaseToken?.(
+            rendererLeaseToken,
+            rendererLeaseOwnerId,
+            rendererLeaseGeneration,
+          )
+        }),
     )
   }
 
@@ -3835,6 +3850,7 @@ export class AiTaskManager {
           )
           if (!internal.exited) {
             internal.terminalHandle = terminalHandle
+            internal.terminalDispatcher = dispatcher
             internal.handle = terminalHandle
             // Renderer teardown may disconnect before the broker receives
             // the final resize that undoes a temporary Codex redraw size.
