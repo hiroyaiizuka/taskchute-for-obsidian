@@ -123,6 +123,67 @@ describe('TaskChuteView redraws on task note changes (LEV-627)', () => {
     }
   })
 
+  test('a property edit and its undo both show, and a body save between them does not redraw', async () => {
+    const path = `${TASKS}/Write report.md`
+    vault.note(path, task({ scheduled_time: '09:00' }))
+    const view = await open()
+    const loads = countLoads(view)
+
+    vault.note(path, task({ scheduled_time: '14:00' }))
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(drawnRows(view)).toEqual([{ path, slot: '12:00-16:00', name: 'Write report' }])
+    expect(loads.count).toBe(1)
+
+    vault.note(path, task({ scheduled_time: '14:00' }), '\nFirst line')
+    await jest.advanceTimersByTimeAsync(SETTLE_MS * 2)
+    expect(loads.count).toBe(1)
+
+    vault.note(path, task({ scheduled_time: '09:00' }), '\nFirst line')
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(drawnRows(view)).toEqual([{ path, slot: '8:00-12:00', name: 'Write report' }])
+    expect(loads.count).toBe(2)
+  })
+
+  test.each([
+    ['renamed in the task folder', `${TASKS}/Write the report.md`],
+    ['moved out of the task folder', 'Elsewhere/Write report.md'],
+  ])('a note %s, edited and put back, shows its properties edited back to how they were', async (_, away) => {
+    const path = `${TASKS}/Write report.md`
+    vault.note(path, task({ scheduled_time: '09:00' }))
+    const view = await open()
+
+    vault.rename(path, away)
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+    vault.note(away, task({ scheduled_time: '14:00' }))
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+    vault.rename(away, path)
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(drawnRows(view)).toEqual([{ path, slot: '12:00-16:00', name: 'Write report' }])
+
+    vault.note(path, task({ scheduled_time: '09:00' }))
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+
+    expect(drawnRows(view)).toEqual([{ path, slot: '8:00-12:00', name: 'Write report' }])
+  })
+
+  test('notes in a folder renamed, edited and renamed back show their properties edited back to how they were', async () => {
+    const path = `${TASKS}/Errands/Buy stamps.md`
+    const away = `${TASKS}/Chores/Buy stamps.md`
+    vault.note(path, task({ scheduled_time: '09:00' }))
+    const view = await open()
+
+    vault.rename(`${TASKS}/Errands`, `${TASKS}/Chores`)
+    vault.note(away, task({ scheduled_time: '14:00' }))
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(drawnRows(view)).toEqual([{ path: away, slot: '12:00-16:00', name: 'Buy stamps' }])
+    vault.rename(`${TASKS}/Chores`, `${TASKS}/Errands`)
+
+    vault.note(path, task({ scheduled_time: '09:00' }))
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+
+    expect(drawnRows(view)).toEqual([{ path, slot: '8:00-12:00', name: 'Buy stamps' }])
+  })
+
   test('a note removed outside the view leaves the list', async () => {
     vault.note(`${TASKS}/Write report.md`, task({ scheduled_time: '09:00' }))
     vault.note(`${TASKS}/Call the bank.md`, task({ scheduled_time: '13:00' }))
