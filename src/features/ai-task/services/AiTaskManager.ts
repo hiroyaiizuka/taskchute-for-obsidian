@@ -2609,8 +2609,13 @@ export class AiTaskManager {
       // (`timerStartedAt > endedAt`), nor a timer that predates the run without
       // owning it. Under another path it is the note renamed since, unless the
       // AI was cut off. A session's run is done with its task once its CLI
-      // ended, though its shell goes on (LEV-607).
-      const endedAt = record.endedAt ?? record[CLI_ENDED_AT]
+      // ended, though its shell goes on, and closing that shell later ends
+      // nothing more (LEV-607).
+      const cliEndedAt = record[CLI_ENDED_AT]
+      const endedAt = cliEndedAt ?? record.endedAt
+      const finished = cliEndedAt === undefined
+        ? record.status === 'succeeded' || record.status === 'failed'
+        : record.status !== 'interrupted'
       if (
         owner?.timerStartedAt !== undefined &&
         endedAt !== undefined &&
@@ -2621,7 +2626,7 @@ export class AiTaskManager {
         }
         if (
           !sameTimer &&
-          (record.status === 'succeeded' || record.status === 'failed') &&
+          finished &&
           owner.timerStartedAt >= record.startedAt &&
           this.isFinishedRunForSharedTimer(
             internal,
