@@ -1376,8 +1376,12 @@ function deriveDisplayTitle(
 const TASK_FILES = { markdownOnly: true }
 
 function getTaskFiles(context: TaskLoaderHost): TFile[] {
-  const folderPath = context.plugin.pathManager.getTaskFolderPath()
-  return listFilesInFolder(context.app, folderPath, TASK_FILES)
+  return listTaskFolderNotes(context.app, context.plugin.pathManager.getTaskFolderPath())
+}
+
+/** The notes the list reads its tasks from. */
+export function listTaskFolderNotes(app: Pick<App, 'vault'>, taskFolderPath: string): TFile[] {
+  return listFilesInFolder(app, taskFolderPath, TASK_FILES)
 }
 
 /** Whether `file` is one of the notes the list reads its tasks from. */
