@@ -1,9 +1,10 @@
-import { TFile } from 'obsidian'
+import { Notice, TFile } from 'obsidian'
 import TaskExecutionService from '@/features/core/services/TaskExecutionService'
 import { HeatmapService } from '@/features/log/services/HeatmapService'
 import type { TaskExecutionHost } from '@/features/core/services/TaskExecutionService'
 import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import { SectionConfigService } from '@/services/SectionConfigService'
+import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 
 describe('TaskExecutionService', () => {
   beforeEach(() => {
@@ -148,6 +149,55 @@ describe('TaskExecutionService', () => {
     expect(host.renderTaskList).toHaveBeenCalled()
     expect(host.stopTimers).toHaveBeenCalled()
     expect(host.restartTimerService).not.toHaveBeenCalled()
+  })
+
+  describe('stopping a task when the task order cannot be saved', () => {
+    const stopWith = async (saveTaskOrdersError: Error) => {
+      jest.useFakeTimers().setSystemTime(new Date('2025-01-02T12:00:00.000Z'))
+      jest.spyOn(console, 'error').mockImplementation(() => undefined)
+      const noticeMock = Notice as unknown as jest.Mock
+      noticeMock.mockClear()
+      const host = createHost({
+        getViewDate: () => new Date('2025-01-02T00:00:00.000Z'),
+        hasRunningInstances: jest.fn().mockReturnValue(false),
+        saveTaskOrders: jest.fn().mockRejectedValue(saveTaskOrdersError),
+      })
+      const instance: TaskInstance = {
+        task: { file: null, frontmatter: {}, path: 'TASKS/sample.md', name: 'Sample' },
+        instanceId: 'inst-1',
+        state: 'running',
+        slotKey: 'none',
+        startTime: new Date('2025-01-02T11:00:00.000Z'),
+      }
+      const stopped = await new TaskExecutionService(host).stopInstance(instance)
+      return {
+        stopped,
+        logSaved: (host.executionLogService.saveTaskLog as jest.Mock).mock.calls.length,
+        rendered: (host.renderTaskList as jest.Mock).mock.calls.length,
+        timersStopped: (host.stopTimers as jest.Mock).mock.calls.length,
+        notices: noticeMock.mock.calls.map((call) => String(call[0])),
+      }
+    }
+
+    it('completes the stop when the day state month could not be read', async () => {
+      expect(await stopWith(new DayStateUnreadableError('2025-01'))).toEqual({
+        stopped: true,
+        logSaved: 1,
+        rendered: 1,
+        timersStopped: 1,
+        notices: ['Completed {name} ({minutes} min)'],
+      })
+    })
+
+    it('reports a failed stop for any other failure', async () => {
+      expect(await stopWith(new Error('disk full'))).toEqual({
+        stopped: true,
+        logSaved: 1,
+        rendered: 0,
+        timersStopped: 0,
+        notices: ['Failed to stop task'],
+      })
+    })
   })
 
   it('moves cross-day non-routine tasks to today immediately', async () => {
