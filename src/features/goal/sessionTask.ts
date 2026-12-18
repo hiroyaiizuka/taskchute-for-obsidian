@@ -131,11 +131,15 @@ export async function startInView(
   } finally {
     session.close()
   }
-  // The views on today read the new timer back in.
+  // The views on today read the new timer back in. What started stays started if one cannot.
   const today = getToday()
   for (const view of views.getViews()) {
-    if (view.getCurrentDateString() !== today) continue
-    await view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+    try {
+      if (view.getCurrentDateString() !== today) continue
+      await view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+    } catch (error) {
+      console.warn('[Goals] A TaskChute view could not read in the task a session started', error)
+    }
   }
   return outcome
 }
