@@ -199,6 +199,36 @@ export async function rowState(row: Locator): Promise<RowState | "missing"> {
   return running ? "running" : "idle"
 }
 
+/** The pid of the broker this vault's terminals run in, or null when none runs. */
+export async function brokerPid(page: Page): Promise<number | null> {
+  return page.evaluate(() => {
+    const req = (window as unknown as { require: (name: string) => unknown }).require
+    const crypto = req("crypto") as typeof import("crypto")
+    const fs = req("fs") as typeof import("fs")
+    const os = req("os") as typeof import("os")
+    const path = req("path") as typeof import("path")
+    const basePath = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
+    const hash = crypto.createHash("sha256").update(`taskchute-plus:${basePath}`).digest("hex").slice(0, 24)
+    try {
+      const descriptor = JSON.parse(
+        fs.readFileSync(path.join(os.tmpdir(), `taskchute-plus-ai-broker-${hash}.json`), "utf8"),
+      ) as { pid: number }
+      return descriptor.pid
+    } catch {
+      return null
+    }
+  })
+}
+
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export interface RunSummary {
   taskPath: string
   status: string
