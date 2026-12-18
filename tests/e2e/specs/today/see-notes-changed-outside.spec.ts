@@ -110,4 +110,86 @@ test.describe("See task notes made, edited or removed outside the open list", ()
     await expect(taskRow(page, removed)).toHaveCount(0)
     await expect(rowName(page, kept)).toHaveText("Write report")
   })
+
+  const ERRANDS = `${TASK_FOLDER}/Errands`
+  const CHORES = `${TASK_FOLDER}/Chores`
+  const moved = (notePath: string) => notePath.replace(`${ERRANDS}/`, `${CHORES}/`)
+
+  async function openWithErrands(page: Page, vaultDir: string): Promise<{ kept: string; inside: string[] }> {
+    await reindexVault(page)
+    const today = await todayKey(page)
+    const kept = `${TASK_FOLDER}/Write report.md`
+    const inside = [`${ERRANDS}/Buy stamps.md`, `${ERRANDS}/Post the parcel.md`]
+    for (const notePath of [kept, ...inside]) {
+      writeNote(vaultDir, notePath, ["tags:", "  - task", `target_date: "${today}"`])
+    }
+    await waitForIndexed(page, [kept, ...inside])
+    await openTaskChute(page)
+    for (const notePath of inside) await expect(taskRow(page, notePath)).toHaveCount(1)
+    return { kept, inside }
+  }
+
+  async function trashInObsidian(page: Page, folder: string): Promise<void> {
+    await page.evaluate(async (target) => {
+      const app = window.app as unknown as {
+        vault: { getAbstractFileByPath(path: string): unknown }
+        fileManager: { trashFile(file: unknown): Promise<void> }
+      }
+      await app.fileManager.trashFile(app.vault.getAbstractFileByPath(target))
+    }, folder)
+  }
+
+  async function renameInObsidian(page: Page, from: string, to: string): Promise<void> {
+    await page.evaluate(async ([source, target]) => {
+      const app = window.app as unknown as {
+        vault: { getAbstractFileByPath(path: string): unknown }
+        fileManager: { renameFile(file: unknown, newPath: string): Promise<void> }
+      }
+      await app.fileManager.renameFile(app.vault.getAbstractFileByPath(source), target)
+    }, [from, to] as const)
+  }
+
+  test("a folder of task notes removed outside Obsidian takes its rows out of the open list", async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    const { kept, inside } = await openWithErrands(page, vaultDir)
+
+    fs.rmSync(path.join(vaultDir, ERRANDS), { recursive: true })
+
+    for (const notePath of inside) await expect(taskRow(page, notePath)).toHaveCount(0)
+    await expect(rowName(page, kept)).toHaveText("Write report")
+  })
+
+  test("a folder of task notes deleted in Obsidian takes its rows out of the open list", async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    const { kept, inside } = await openWithErrands(page, vaultDir)
+
+    await trashInObsidian(page, ERRANDS)
+
+    for (const notePath of inside) await expect(taskRow(page, notePath)).toHaveCount(0)
+    await expect(rowName(page, kept)).toHaveText("Write report")
+  })
+
+  test("a folder of task notes renamed outside Obsidian keeps its rows in the open list, at their new place", async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    const { inside } = await openWithErrands(page, vaultDir)
+
+    fs.renameSync(path.join(vaultDir, ERRANDS), path.join(vaultDir, CHORES))
+
+    for (const notePath of inside) {
+      await expect(taskRow(page, notePath)).toHaveCount(0)
+      await expect(taskRow(page, moved(notePath))).toHaveCount(1)
+    }
+  })
+
+  test("a folder of task notes renamed in Obsidian keeps its rows in the open list, at their new place", async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    const { inside } = await openWithErrands(page, vaultDir)
+
+    await renameInObsidian(page, ERRANDS, CHORES)
+
+    for (const notePath of inside) {
+      await expect(taskRow(page, notePath)).toHaveCount(0)
+      await expect(taskRow(page, moved(notePath))).toHaveCount(1)
+    }
+  })
 })
