@@ -233,9 +233,9 @@ describe('files that can be read save as before', () => {
     expect(noticeMock).not.toHaveBeenCalled()
   })
 
-  it('shows an empty file as an empty month and writes into it', async () => {
+  it.each([['empty', ''], ['whitespace only', '\n  ']])('shows an %s file as an empty month and writes into it', async (_name, empty) => {
     const { plugin, store } = createPlugin()
-    store.set(PATH, '')
+    store.set(PATH, empty)
     const dayStore = makeDayStore(new DayStatePersistenceService(plugin))
 
     const day = await dayStore.ensure('2026-10-02')
@@ -307,22 +307,19 @@ describe('an empty file seen while merging the change on disk', () => {
 })
 
 describe('an empty file read when a day is loaded', () => {
-  it.each([['empty', ''], ['whitespace only', '\n  ']])(
-    'is not written over once the writer fills it (%s)',
-    async (_name, empty) => {
-      const { plugin, store } = createPlugin()
-      store.set(PATH, empty)
-      const service = new DayStatePersistenceService(plugin)
+  it('is not written over once the writer fills it', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, '')
+    const service = new DayStatePersistenceService(plugin)
 
-      await service.loadDay(october(2))
-      store.set(PATH, fullFile())
+    await service.loadDay(october(2))
+    store.set(PATH, fullFile())
 
-      await expect(service.saveDay(october(2), { ...otherDay(), comments: [] })).rejects.toBeInstanceOf(
-        DayStateUnreadableError,
-      )
-      expect(store.get(PATH)).toBe(fullFile())
-    },
-  )
+    await expect(service.saveDay(october(2), { ...otherDay(), comments: [] })).rejects.toBeInstanceOf(
+      DayStateUnreadableError,
+    )
+    expect(store.get(PATH)).toBe(fullFile())
+  })
 
   it('takes a second save into the empty file too', async () => {
     const { plugin, store } = createPlugin()
@@ -509,6 +506,18 @@ describe('a month that could not be read', () => {
 
     const { affectedDateKeys } = await service.mergeExternalChange('2026-10')
     expect(affectedDateKeys).toEqual(['2026-10-01'])
+  })
+
+  it('backs up nothing when a write barrier flush is skipped', async () => {
+    const { plugin, store, backups } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+
+    const local = new Map<string, DayState>([['2026-10-02', { ...otherDay(), deletedInstances: [] }]])
+    await expect(service.mergeAndSaveMonth('2026-10', local)).rejects.toBeInstanceOf(DayStateUnreadableError)
+
+    expect([...backups.values()]).toEqual([])
+    expect(store.get(PATH)).toBe(halfWritten())
   })
 
   it('backs up nothing when the save is skipped, and backs up before a save', async () => {
