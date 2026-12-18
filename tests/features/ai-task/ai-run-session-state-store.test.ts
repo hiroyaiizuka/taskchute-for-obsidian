@@ -215,6 +215,40 @@ describe('AiRunSessionStateStore', () => {
     }
   })
 
+  test('a shell session keeps how its tab is named across a reload (LEV-600)', () => {
+    let state: unknown = null
+    const store = new AiRunSessionStateStore({
+      loadLocalStorage: () => state,
+      saveLocalStorage: (_key: string, value: unknown) => {
+        state = value
+      },
+    })
+    const shell = (id: string, taskName: string, labelSource: unknown) =>
+      createSnapshot({
+        record: {
+          id,
+          taskPath: '',
+          taskName,
+          host: 'shell',
+          status: 'running',
+          mode: 'terminal',
+          startedAt: 1_000,
+          events: [],
+          terminalLabel: 'Codex',
+          labelSource: labelSource as 'name',
+        },
+      })
+    store.saveNow([
+      shell('named', 'Terminal', 'name'),
+      shell('plus', 'プロジェクトの壁打ち：新LP', 'program'),
+      shell('forged', 'プロジェクトの壁打ち：新LP', 'title'),
+    ])
+    const fallback = { terminal: 'Terminal', untitled: 'Untitled run' }
+    const labels = store.load().map((snapshot) => runTabLabel(snapshot.record, fallback))
+
+    expect(labels).toEqual(['Terminal', 'Codex', 'プロジェクトの壁打ち：新LP'])
+  })
+
   test('a stopped run comes back only when it was kept for the terminals beside it (LEV-382)', () => {
     let state: unknown = null
     const store = new AiRunSessionStateStore({

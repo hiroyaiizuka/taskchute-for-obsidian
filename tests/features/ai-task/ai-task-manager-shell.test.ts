@@ -739,6 +739,13 @@ describe('AiTaskManager named sessions keep their own name (LEV-600)', () => {
     }
   }
 
+  test('a conversation titled like a + terminal keeps its title too', async () => {
+    const h = setup()
+    const record = await resumed(h.manager, { host: 'codex', cwd: '/vault/base', name: 'Terminal' })
+    await runAgent(h, AGENTS[1])
+    expect(runTabLabel(record, FALLBACK)).toBe('Terminal')
+  })
+
   for (const terminalName of ['ターミナル', 'Terminal']) {
     for (const agent of AGENTS) {
       test(`a + or split terminal ("${terminalName}") running ${agent.agent} names the program, as before`, async () => {
