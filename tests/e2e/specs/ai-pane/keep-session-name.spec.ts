@@ -9,7 +9,7 @@ import { PLUGIN_ID, enableAiTasks, openTaskChute, writeFakeClaude, writeNodeCli 
 // the agent runs, and after a reload. What the agent calls its terminal is in
 // the tooltip. Before, the row and tab took the agent's name ("Antigravity").
 // The goal and project entry points pass their names through the same
-// startAgentSession call made here; unit tests cover each of them.
+// startAgentSession call made here; unit tests check the name each passes.
 test.use({ isolatedHome: true })
 
 const SESSION_NAME = "プロジェクトの壁打ち：新LP"
@@ -99,10 +99,11 @@ test.describe("Brainstorm a project with AI and find the session by its name", (
       await row.click()
       await expect(tab).toBeVisible()
       await page.locator(".ai-run-pane").screenshot({ path: testInfo.outputPath("session-name-running.png") })
-      await expect(row).toHaveText(SESSION_NAME)
-      await expect(tab).toHaveText(SESSION_NAME)
-      await expect(tab).toHaveAttribute("title", `${SESSION_NAME}\nAntigravity`)
-      await expect(row).toHaveAttribute("title", `${SESSION_NAME}\nAntigravity`)
+      // Soft, so a build without the fix is checked after the reload too.
+      await expect.soft(row).toHaveText(SESSION_NAME)
+      await expect.soft(tab).toHaveText(SESSION_NAME)
+      await expect.soft(tab).toHaveAttribute("title", `${SESSION_NAME}\nAntigravity`)
+      await expect.soft(row).toHaveAttribute("title", `${SESSION_NAME}\nAntigravity`)
 
       await page.reload()
       await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
@@ -110,12 +111,15 @@ test.describe("Brainstorm a project with AI and find the session by its name", (
       await enableAiTasks(page, cli, "terminal")
       await setAgyPath(page, agy)
       await expect.poll(async () => (await runOf(page, runId))?.status, { timeout: 30_000 }).toBe("running")
+      await expect.poll(async () => (await runOf(page, runId))?.terminalLabel, { timeout: 30_000 }).toBe("Antigravity")
       await openTaskChute(page)
       await row.click()
       await expect(tab).toBeVisible()
       await page.locator(".ai-run-pane").screenshot({ path: testInfo.outputPath("session-name-after-reload.png") })
       await expect(row).toHaveText(SESSION_NAME)
       await expect(tab).toHaveText(SESSION_NAME)
+      await expect(tab).toHaveAttribute("title", `${SESSION_NAME}\nAntigravity`)
+      await expect(row).toHaveAttribute("title", `${SESSION_NAME}\nAntigravity`)
     } finally {
       // The broker outlives the Obsidian process group the fixture kills.
       await page
