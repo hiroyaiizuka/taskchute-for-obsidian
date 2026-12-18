@@ -4315,6 +4315,31 @@ describe('TaskChuteView views reading a day state file half written', () => {
     expect(today(files)).toEqual({ comments: ['mine', 'other device today'], deleted: ['i-t'], duplicated: [] });
   });
 
+  test('the merge held back by a write barrier goes into the view own day caches too', async () => {
+    const { files, views: [visible, background] } = openViews(2);
+    const changeOnDisk = listenForStateChanges(visible);
+    await visible.dayStateManager.ensure('2025-01-02');
+    files.set(STATE_PATH, synced);
+    background.dayStateManager.clear();
+    await background.dayStateManager.ensure('2025-01-02');
+    const later = JSON.parse(synced) as { days: Record<string, DayState> };
+    later.days['2025-01-02'].comments!.push({ id: 'c-later', at: 1001, text: 'other device later', updatedAt: 1001 });
+    files.set(STATE_PATH, JSON.stringify(later, null, 2));
+
+    visible.dayStateManager.beginWriteBarrier();
+    await changeOnDisk();
+    await visible.dayStateManager.endWriteBarrier();
+    await (internals(visible).processBarrierPendingExternalChanges as () => Promise<void>).call(visible);
+    await visible.dayStateManager.addCommentTo('2025-01-02', { text: 'mine', at: 2000 });
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(today(files)).toEqual({
+      comments: ['mine', 'other device later', 'other device today'],
+      deleted: ['i-t'],
+      duplicated: [],
+    });
+  });
+
   test('a task reused while the file was half written is reused once the view has merged the change', async () => {
     const { files, views: [visible] } = openViews(1);
     files.set('TASKS/x.md', '');
