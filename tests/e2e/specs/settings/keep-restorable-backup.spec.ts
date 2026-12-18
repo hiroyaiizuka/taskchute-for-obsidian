@@ -351,4 +351,64 @@ test.describe("Keep a backup from before the month file lost its days", () => {
       takeExpectedErrors(obsidian.errors, /Failed to parse day state file|Skipped saving the day state/)
     })
   }
+
+  const shiftKey = (dateKey: string, days: number) => {
+    const date = new Date(`${dateKey}T12:00:00`)
+    date.setDate(date.getDate() + days)
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
+  }
+
+  test("a month file emptied to 0 bytes, two other dates opened in the view, then saved and backed up past the retention, can still be restored from a set from before", async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    await enableDayComments(page)
+    const today = await todayKey(page)
+    const monthKey = today.slice(0, 7)
+    const step = Number(today.slice(8)) >= 3 ? -1 : 1
+    const looked = [shiftKey(today, step), shiftKey(today, 2 * step)]
+    const vaultPath = `TaskChute/Logs/${monthKey}-state.json`
+    const full = monthWith([...looked.map((dateKey): [string, string] => [dateKey, `Before, on ${dateKey}`]), [today, "Before, today"]])
+    await writeOutside(page, statePath(vaultDir, monthKey), vaultPath, full)
+    const before = await putOldSet(page, vaultDir, monthKey, 3 * DAY, { tasks: emptyLog(), state: full })
+
+    await writeOutside(page, statePath(vaultDir, monthKey), vaultPath, "")
+    await openTaskChute(page)
+    // Looking for the lost comments: two dates away and back to today.
+    const arrows = page.locator(".taskchute-view-root .date-nav-arrow")
+    const [away, back] = step < 0 ? [arrows.first(), arrows.last()] : [arrows.last(), arrows.first()]
+    await away.click()
+    await away.click()
+    await back.click()
+    await back.click()
+    await page.locator(".taskchute-day-comments-button").click()
+    const input = page.locator(".taskchute-day-comments-window .taskchute-day-comments-window__input textarea")
+    await input.fill("After it broke")
+    await input.press("Enter")
+    await expect.poll(() => readComments(vaultDir, monthKey, today)).toEqual(["After it broke"])
+    // The dates opened are saved with the month, holding nothing.
+    const saved = fs.readFileSync(statePath(vaultDir, monthKey), "utf8")
+    expect(Object.keys((JSON.parse(saved) as { days: object }).days).sort()).toEqual([...looked, today].sort())
+    for (const dateKey of looked) expect(await readComments(vaultDir, monthKey, dateKey)).toEqual([])
+    // Backups taken after it broke hold the month as saved, now past the retention too.
+    const goneAfter = await putOldSet(page, vaultDir, monthKey, 2 * DAY, { tasks: emptyLog(), state: saved })
+    await putOldSet(page, vaultDir, monthKey, 30 * HOUR, { tasks: emptyLog(), state: saved })
+
+    await page.evaluate(async (id) => {
+      window.app.workspace.detachLeavesOfType("taskchute-view")
+      const plugins = window.app.plugins as unknown as {
+        disablePlugin(id: string): Promise<void>
+        enablePlugin(id: string): Promise<void>
+      }
+      await plugins.disablePlugin(id)
+      await plugins.enablePlugin(id)
+    }, PLUGIN_ID)
+    await openTaskChute(page)
+
+    await expect.poll(() => backupFiles(vaultDir, monthKey).filter((name) => name.startsWith(goneAfter))).toEqual([])
+    expect(backupFiles(vaultDir, monthKey)).toContain(`${before}.state.json`)
+    await restoreEntry(page, entryIndex(vaultDir, monthKey, before))
+    await expect(page.locator(".notice", { hasText: "Log data restored successfully" })).toBeVisible()
+    for (const dateKey of looked) await expect.poll(() => readComments(vaultDir, monthKey, dateKey)).toEqual([`Before, on ${dateKey}`])
+    expect(await readComments(vaultDir, monthKey, today)).toEqual(["Before, today"])
+    takeExpectedErrors(obsidian.errors, /Failed to parse day state file|Skipped saving the day state/)
+  })
 })
