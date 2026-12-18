@@ -438,7 +438,7 @@ export class DayStatePersistenceService {
     const lastShownAt = this.unreadableMonths.get(monthKey) ?? null;
     const now = Date.now();
     if (lastShownAt !== null && now - lastShownAt < SKIPPED_WRITE_NOTICE_INTERVAL_MS) return;
-    this.unreadableMonths.set(monthKey, now);
+    if (this.unreadableMonths.has(monthKey)) this.unreadableMonths.set(monthKey, now);
     const path = this.getStatePath(monthKey);
     if (lastShownAt === null) {
       console.error(
@@ -764,10 +764,10 @@ export class DayStatePersistenceService {
     }
     const remoteState = read.month;
 
-    // A month read unreadable left the view's day caches built from nothing:
-    // take the file as it is and have the view reload every day in it.
+    // A month read unreadable may have left the view's day caches built from
+    // nothing, so the view reloads every day in the file.
     const wasUnreadable = this.unreadableMonths.delete(monthKey);
-    if (!localCached || wasUnreadable) {
+    if (!localCached) {
       this.cache.set(monthKey, remoteState);
       return {
         merged: remoteState,
@@ -902,7 +902,9 @@ export class DayStatePersistenceService {
 
     return {
       merged: mergedMonthly,
-      affectedDateKeys,
+      affectedDateKeys: wasUnreadable
+        ? Array.from(new Set([...affectedDateKeys, ...Object.keys(remoteState.days)]))
+        : affectedDateKeys,
     };
   }
 

@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey, writeNodeCli } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 
 // LEV-425: an AI task linked to a goal — here through its project — starts
 // with the goal path: each goal's purpose and success line, top-down. The run
@@ -136,7 +137,7 @@ test("an AI task with an inherited goal starts with the goal path, and the log r
 
   await taskRow(page, TASK_PATH).locator(".play-stop-button").click()
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 15_000 }).toBe(true)
-  const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
+  const argv = await readJsonFile<string[]>(argvFile)
   const prompt = argv[argv.length - 1]
   expect(prompt.startsWith("# Goal path")).toBe(true)
   expect(prompt).toContain("## 1. Launch the course")
@@ -185,7 +186,7 @@ test("a goal chosen in the add-task dialog opens the new AI task's first prompt"
   const created = `${TASK_FOLDER}/Write the welcome mail.md`
   await taskRow(page, created).locator(".play-stop-button").click()
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 15_000 }).toBe(true)
-  const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
+  const argv = await readJsonFile<string[]>(argvFile)
   const prompt = argv[argv.length - 1]
   expect(prompt.startsWith("# Goal path")).toBe(true)
   expect(prompt).toContain("## 1. Launch the course")
