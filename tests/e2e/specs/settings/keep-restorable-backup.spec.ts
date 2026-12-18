@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, openTaskChute, todayKey } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 
 // LEV-609: the pruning trashes backups older than the retention (1 day). When
 // the day state file breaks while Obsidian is closed, the backups from before
@@ -51,15 +52,11 @@ function backupFiles(vaultDir: string, monthKey: string): string[] {
   return fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []
 }
 
-function readComments(vaultDir: string, monthKey: string, dateKey: string): string[] | null {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(statePath(vaultDir, monthKey), "utf8")) as {
-      days?: Record<string, { comments?: Array<{ text: string }> }>
-    }
-    return (parsed.days?.[dateKey]?.comments ?? []).map((c) => c.text)
-  } catch {
-    return null
-  }
+async function readComments(vaultDir: string, monthKey: string, dateKey: string): Promise<string[] | null> {
+  const parsed = await readJsonFile<{ days?: Record<string, { comments?: Array<{ text: string }> }> }>(
+    statePath(vaultDir, monthKey),
+  ).catch(() => null)
+  return parsed ? (parsed.days?.[dateKey]?.comments ?? []).map((c) => c.text) : null
 }
 
 /**
