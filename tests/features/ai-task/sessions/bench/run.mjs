@@ -15,7 +15,7 @@
 import { build } from 'esbuild'
 import { Buffer } from 'node:buffer'
 import process from 'node:process'
-import { existsSync, mkdirSync, promises as fsp, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, promises as fsp, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -36,6 +36,8 @@ const sampleRoot = resolve(args.sample)
 if (sampleRoot === homedir() || homedir().startsWith(sampleRoot)) throw new Error('--sample must not be (or contain) the real home folder')
 
 const SESSIONS = { claude: 400, codex: 75, cursor: 25 }
+/** Bumped whenever the sessions this script writes change, so an old sample is not timed by mistake. */
+const SAMPLE_VERSION = 2
 const KB = 1024
 const MB = 1024 * KB
 const DAY = 24 * 60 * 60 * 1000
@@ -64,7 +66,6 @@ function shape(rand) {
   const lastMessageAt = NOW - Math.floor(rand() * 30 * DAY) - 60_000
   const kind = rand()
   return {
-    sizeClass: roll < 0.3 ? 'small' : roll < 0.85 ? 'medium' : 'large',
     target,
     lastMessageAt,
     tailNoise: kind < 0.07 ? 300 * KB + rand() * 3.7 * MB : 0,
@@ -86,7 +87,8 @@ function claudeSession(index, rand, s) {
       { ...base, type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: filler(toolOutput) }] } },
       { ...base, type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: `answer ${filler(1500)}` }] } },
     ]
-    bytes += turn.reduce((sum, line) => sum + JSON.stringify(line).length, 0)
+    // Counted without the folder, so the sample is the same wherever it is written.
+    bytes += turn.reduce((sum, line) => sum + JSON.stringify({ ...line, cwd: '' }).length, 0)
     turns.push(turn)
   }
   let time = s.lastMessageAt - turns.length * 4 * 60_000
@@ -144,11 +146,12 @@ function cursorSession(index, rand, s) {
 
 /** Writes the sample once; returns every session with the time it was last talked in. */
 function writeSample() {
-  const rand = random(592)
   const sessions = []
   const make = { claude: claudeSession, codex: codexSession, cursor: cursorSession }
   for (const [host, count] of Object.entries(SESSIONS)) {
     for (let index = 0; index < count; index += 1) {
+      // A seed of its own, so one session's length never shifts the next one's numbers.
+      const rand = random(592_000 + sessions.length)
       const s = shape(rand)
       const session = make[host](index, rand, s)
       // A touched file, or one that kept being written after the last message, changed minutes ago.
@@ -157,6 +160,9 @@ function writeSample() {
     }
   }
   const marker = join(sampleRoot, 'sample.json')
+  if (existsSync(marker) && JSON.parse(readFileSync(marker, 'utf8')).version !== SAMPLE_VERSION) {
+    throw new Error(`${sampleRoot} holds a sample from another version of this script: pass a new --sample folder`)
+  }
   if (!existsSync(marker)) {
     mkdirSync(VAULT, { recursive: true })
     for (const session of sessions) {
@@ -164,7 +170,7 @@ function writeSample() {
       writeFileSync(session.path, session.content)
       utimesSync(session.path, new Date(session.mtime), new Date(session.mtime))
     }
-    writeFileSync(marker, JSON.stringify({ sessions: sessions.length }))
+    writeFileSync(marker, JSON.stringify({ version: SAMPLE_VERSION, sessions: sessions.length }))
   }
   return sessions.map(({ content, ...rest }) => ({ ...rest, bytes: Buffer.byteLength(content) }))
 }
@@ -221,15 +227,22 @@ for (let run = -1; run < runs; run += 1) {
 
 const expected = [...sessions].sort((a, b) => b.lastMessageAt - a.lastMessageAt).slice(0, 50).map((s) => s.title)
 const samePage = (titles) => titles.length === expected.length && titles.every((title, index) => title === expected[index])
-const sizes = { small: 0, medium: 0, large: 0 }
-for (const s of sessions) if (s.host !== 'cursor') sizes[s.sizeClass] += 1
+// Counted from what was written: a file can end up larger than the size it was drawn for.
+const sizes = { under320KB: 0, '320KBto2MB': 0, '2MBto8MB': 0, over8MB: 0 }
+for (const s of sessions) {
+  if (s.host === 'cursor') continue
+  const key = s.bytes < 320 * KB ? 'under320KB' : s.bytes < 2 * MB ? '320KBto2MB' : s.bytes < 8 * MB ? '2MBto8MB' : 'over8MB'
+  sizes[key] += 1
+}
+const writtenAfter = (s) => s.mtime > s.lastMessageAt + 60_000
 await fsp.mkdir(resolve(args.out), { recursive: true })
 const report = {
   sessions: SESSIONS,
   sizeClasses: sizes,
   totalMB: Math.round(sessions.reduce((sum, s) => sum + s.bytes, 0) / MB),
-  tailNoise: sessions.filter((s) => s.tailNoise > 0).length,
-  touched: sessions.filter((s) => s.touched).length,
+  // Only Claude Code sessions are written with non-message lines after the last message.
+  endsInNonMessageLines: sessions.filter((s) => s.host === 'claude' && s.tailNoise > 0).length,
+  onlyTimeChanged: sessions.filter((s) => writtenAfter(s) && !(s.host === 'claude' && s.tailNoise > 0)).length,
   runs,
   ms: Object.fromEntries(Object.entries(times).map(([name, t]) => [name, {
     coldMedian: median(t.cold), coldP90: quantile(t.cold, 0.9), warmMedian: median(t.warm), warmP90: quantile(t.warm, 0.9),
