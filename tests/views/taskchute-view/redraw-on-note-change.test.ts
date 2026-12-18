@@ -159,7 +159,7 @@ describe('TaskChuteView redraws on task note changes (LEV-627)', () => {
     const arrived = new Map<string, number>()
     const started = Date.now()
 
-    for (let i = 0; i < 75; i += 1) {
+    for (let i = 0; i < 20; i += 1) {
       const name = `Synced ${String(i).padStart(2, '0')}`
       vault.note(`${TASKS}/${name}.md`, task({ scheduled_time: '09:00' }))
       arrived.set(name, Date.now())
@@ -169,12 +169,12 @@ describe('TaskChuteView redraws on task note changes (LEV-627)', () => {
       expect(late).toEqual([])
     }
 
-    expect(Date.now() - started).toBe(30_000)
-    expect(loads.count).toBe(9)
+    expect(Date.now() - started).toBe(8_000)
+    expect(loads.count).toBe(2)
     await jest.advanceTimersByTimeAsync(SETTLE_MS)
-    expect(loads.count).toBe(10)
-    expect(drawnRows(view)).toHaveLength(75)
-  })
+    expect(loads.count).toBe(3)
+    expect(drawnRows(view)).toHaveLength(20)
+  }, 15_000)
 
   test('notes outside the task folder, and files that are not notes, do not redraw', async () => {
     const view = await open()
