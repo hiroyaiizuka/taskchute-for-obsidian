@@ -17,6 +17,7 @@ const LOG_DATA = 'TaskChute/Log'
 
 type Listener = (...args: unknown[]) => unknown
 interface Ref {
+  events: Events
   name: string
   listener: Listener
 }
@@ -28,7 +29,7 @@ class Events {
     const set = this.listeners.get(name) ?? new Set<Listener>()
     set.add(listener)
     this.listeners.set(name, set)
-    return { name, listener }
+    return { events: this, name, listener }
   }
 
   offref(ref: Ref): void {
@@ -203,6 +204,9 @@ export async function openView(vault: NoteVault): Promise<TaskChuteView> {
   const view = new TaskChuteView(leaf, plugin)
   // The mocked ItemView's registerDomEvent drops listeners; without it the rows get real ones.
   ;(view as unknown as { registerDomEvent?: unknown }).registerDomEvent = undefined
+  const registered: Ref[] = []
+  registeredEvents.set(view, registered)
+  ;(view as unknown as { registerEvent(ref: Ref): void }).registerEvent = (ref) => void registered.push(ref)
   view.containerEl = document.createElement('div')
   view.app = vault.app
   view.taskList = view.containerEl.createDiv({ cls: 'task-list' })
@@ -213,9 +217,13 @@ export async function openView(vault: NoteVault): Promise<TaskChuteView> {
   return view
 }
 
+/** Events each view handed to `registerEvent`, which Obsidian lets go of when the view closes. */
+const registeredEvents = new WeakMap<TaskChuteView, Ref[]>()
+
 export async function closeView(view: TaskChuteView): Promise<void> {
   // The mocked ItemView sets its own onClose on each view, hiding the view's.
   await TaskChuteView.prototype.onClose.call(view)
+  for (const ref of registeredEvents.get(view)?.splice(0) ?? []) ref.events.offref(ref)
 }
 
 /** What the list shows: each row's note, slot and name, in order. */

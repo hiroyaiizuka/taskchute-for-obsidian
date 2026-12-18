@@ -8,6 +8,8 @@ import type { TaskInstance } from '@/types'
 import { closeView, countLoads, drawnRows, NoteVault, openView, row, TASKS, todayKey } from './noteEventsHarness'
 
 const SETTLE_MS = 500
+/** The longest a change waits to be drawn while others keep arriving. */
+const MOST_WAIT_MS = 3_000
 
 function task(more: Record<string, unknown> = {}): Record<string, unknown> {
   return { tags: ['task'], target_date: todayKey(), ...more }
@@ -15,6 +17,7 @@ function task(more: Record<string, unknown> = {}): Record<string, unknown> {
 
 interface ViewInternals {
   taskCreationController: { createNewTask(name: string, estimatedMinutes: number): Promise<boolean> }
+  taskMutationService: { moveInstanceToSlot(inst: TaskInstance, slot: string): Promise<void> }
   updateTaskReminderTime(inst: TaskInstance, time: string | null): Promise<void>
 }
 
@@ -104,6 +107,22 @@ describe('TaskChuteView redraws on task note changes (LEV-627)', () => {
     expect(row(view, path).task.frontmatter).toEqual(expect.objectContaining({ estimatedMinutes: 45 }))
   })
 
+  test('each later edit of the same note\'s properties shows too', async () => {
+    const path = `${TASKS}/Write report.md`
+    vault.note(path, task({ scheduled_time: '09:00' }))
+    const view = await open()
+
+    for (const [title, time, slot] of [
+      ['Write the report', '14:00', '12:00-16:00'],
+      ['Write the annual report', '14:00', '12:00-16:00'],
+      ['Write the annual report', '09:30', '8:00-12:00'],
+    ]) {
+      vault.note(path, task({ scheduled_time: time, title }))
+      await jest.advanceTimersByTimeAsync(SETTLE_MS)
+      expect(drawnRows(view)).toEqual([{ path, slot, name: title }])
+    }
+  })
+
   test('a note removed outside the view leaves the list', async () => {
     vault.note(`${TASKS}/Write report.md`, task({ scheduled_time: '09:00' }))
     vault.note(`${TASKS}/Call the bank.md`, task({ scheduled_time: '13:00' }))
@@ -134,6 +153,29 @@ describe('TaskChuteView redraws on task note changes (LEV-627)', () => {
     expect(drawnRows(view).find((drawn) => drawn.name === 'Synced 00')?.slot).toBe('12:00-16:00')
   })
 
+  test('notes that keep arriving without a pause are each drawn within 3 seconds', async () => {
+    const view = await open()
+    const loads = countLoads(view)
+    const arrived = new Map<string, number>()
+    const started = Date.now()
+
+    for (let i = 0; i < 75; i += 1) {
+      const name = `Synced ${String(i).padStart(2, '0')}`
+      vault.note(`${TASKS}/${name}.md`, task({ scheduled_time: '09:00' }))
+      arrived.set(name, Date.now())
+      await jest.advanceTimersByTimeAsync(400)
+      const drawn = new Set(drawnRows(view).map((drawn) => drawn.name))
+      const late = [...arrived].filter(([name, at]) => !drawn.has(name) && Date.now() - at > MOST_WAIT_MS)
+      expect(late).toEqual([])
+    }
+
+    expect(Date.now() - started).toBe(30_000)
+    expect(loads.count).toBe(9)
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(loads.count).toBe(10)
+    expect(drawnRows(view)).toHaveLength(75)
+  })
+
   test('notes outside the task folder, and files that are not notes, do not redraw', async () => {
     const view = await open()
     const loads = countLoads(view)
@@ -149,25 +191,36 @@ describe('TaskChuteView redraws on task note changes (LEV-627)', () => {
     expect(loads.count).toBe(0)
   })
 
-  test('typing in the body of a task note does not redraw; its properties do', async () => {
+  test('typing in the body of a task note does not redraw, from the first save after opening on', async () => {
     const path = `${TASKS}/Write report.md`
     vault.note(path, task({ scheduled_time: '09:00' }))
     const view = await open()
     const loads = countLoads(view)
 
-    vault.note(path, task({ scheduled_time: '10:00' }), '\n# Note\n')
-    await jest.advanceTimersByTimeAsync(SETTLE_MS)
-    expect(loads.count).toBe(1)
-
-    for (const body of ['\nFirst line', '\nFirst line\nSecond line', '\nFirst line\nSecond line\nThird']) {
-      vault.note(path, task({ scheduled_time: '10:00' }), body)
+    for (const body of ['\nFirst line', '\nFirst line\nSecond line', '\nFirst line\nSecond line\n#task']) {
+      vault.note(path, task({ scheduled_time: '09:00' }), body)
       await jest.advanceTimersByTimeAsync(SETTLE_MS * 2)
     }
-    expect(loads.count).toBe(1)
+    expect(loads.count).toBe(0)
 
-    vault.note(path, task({ scheduled_time: '10:00' }), '\nFirst line\n#task')
+    vault.note(path, task({ scheduled_time: '10:00' }), '\nFirst line')
     await jest.advanceTimersByTimeAsync(SETTLE_MS)
-    expect(loads.count).toBe(2)
+    expect(loads.count).toBe(1)
+  })
+
+  test('a note in the task folder becomes a row when #task is typed in its body, and leaves when it is taken out', async () => {
+    const path = `${TASKS}/Write report.md`
+    vault.note(path, { target_date: todayKey() }, '\nDraft')
+    const view = await open()
+    expect(drawnRows(view)).toEqual([])
+
+    vault.note(path, { target_date: todayKey() }, '\nDraft #task')
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(drawnRows(view).map((drawn) => drawn.name)).toEqual(['Write report'])
+
+    vault.note(path, { target_date: todayKey() }, '\nDraft')
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(drawnRows(view)).toEqual([])
   })
 
   test('the view\'s own new task redraws once more at most, and that redraw writes no note', async () => {
@@ -294,7 +347,35 @@ describe('TaskChuteView redraws on task note changes (LEV-627)', () => {
     expect(drawnRows(view).map((drawn) => drawn.name)).toEqual(['Call the bank', 'Write report', 'Late arrival'])
   })
 
-  test('a closed view does not redraw', async () => {
+  test('a sync that brings a new note just before an older day state keeps the slot a row was moved to here', async () => {
+    const path = `${TASKS}/Write report.md`
+    vault.note(path, task({ scheduled_time: '09:00' }))
+    vault.note(`${TASKS}/Call the bank.md`, task({ scheduled_time: '09:30' }))
+    const view = await open()
+    await view.saveTaskOrders()
+    const older = [...vault.files].filter(([name]) => name.endsWith('-state.json')).map(([name, { text }]) => [name, text])
+    expect(older).toHaveLength(1)
+    await jest.advanceTimersByTimeAsync(60_000)
+    await internals(view).taskMutationService.moveInstanceToSlot(row(view, path), '16:00-0:00')
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+
+    vault.note(`${TASKS}/Synced.md`, task({ scheduled_time: '13:00' }))
+    await jest.advanceTimersByTimeAsync(100)
+    for (const [name, text] of older) vault.write(name, text)
+    await jest.advanceTimersByTimeAsync(5_000)
+
+    const expected = [
+      { path: `${TASKS}/Call the bank.md`, slot: '8:00-12:00', name: 'Call the bank' },
+      { path: `${TASKS}/Synced.md`, slot: '12:00-16:00', name: 'Synced' },
+      { path, slot: '16:00-0:00', name: 'Write report' },
+    ]
+    expect(drawnRows(view)).toEqual(expected)
+    const reopened = await openView(vault)
+    expect(drawnRows(reopened)).toEqual(expected)
+    await closeView(reopened)
+  })
+
+  test('a closed view does not redraw, and stops listening for note changes', async () => {
     const view = await open()
     const loads = countLoads(view)
 
@@ -302,8 +383,34 @@ describe('TaskChuteView redraws on task note changes (LEV-627)', () => {
     await closeView(view)
     await jest.advanceTimersByTimeAsync(10_000)
     vault.note(`${TASKS}/Later.md`, task({ scheduled_time: '13:00' }))
+    vault.remove(`${TASKS}/Later.md`)
+    expect(jest.getTimerCount()).toBe(0)
     await jest.advanceTimersByTimeAsync(10_000)
 
     expect(loads.count).toBe(0)
+  })
+
+  test('a view closed while a row is dragged leaves nothing waiting to redraw it', async () => {
+    vault.note(`${TASKS}/Write report.md`, task({ scheduled_time: '09:00' }))
+    vault.note(`${TASKS}/Call the bank.md`, task({ scheduled_time: '09:00' }))
+    const view = await open()
+    const loads = countLoads(view)
+    const under = view.taskList.querySelector<HTMLElement>(`[data-task-path="${TASKS}/Call the bank.md"]`)
+    const grip = view.taskList.querySelector<HTMLElement>(`[data-task-path="${TASKS}/Write report.md"] .drag-handle`)
+    if (!under || !grip) throw new Error('rows not drawn')
+    const hitTest = jest.spyOn(document, 'elementFromPoint').mockReturnValue(under)
+    const pointer = (type: string, clientY: number) =>
+      new PointerEvent(type, { bubbles: true, cancelable: true, clientX: 10, clientY, pointerId: 1, isPrimary: true })
+    grip.dispatchEvent(pointer('pointerdown', 5))
+    grip.dispatchEvent(pointer('pointermove', 45))
+    vault.note(`${TASKS}/Late arrival.md`, task({ scheduled_time: '13:00' }))
+
+    await closeView(view)
+    await jest.advanceTimersByTimeAsync(5 * 60_000)
+
+    expect(jest.getTimerCount()).toBe(0)
+    expect(loads.count).toBe(0)
+    grip.dispatchEvent(pointer('pointerup', 45))
+    hitTest.mockRestore()
   })
 })
