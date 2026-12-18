@@ -1,12 +1,14 @@
 import { Notice, TFile } from 'obsidian'
 import DayStatePersistenceService from '@/services/DayStatePersistenceService'
 import DayStateStoreService from '@/services/DayStateStoreService'
+import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { DayState, TaskChutePluginLike } from '@/types'
 
 const PATH = 'LOGS/2026-10-state.json'
 
 function createPlugin() {
   const store = new Map<string, string>()
+  const backups = new Map<string, string>()
   const createFile = (path: string) => {
     const file = new TFile()
     file.path = path
@@ -23,6 +25,11 @@ function createPlugin() {
     modify: jest.fn(async (file: TFile, content: string) => {
       store.set(file.path, content)
     }),
+    adapter: {
+      write: jest.fn(async (path: string, content: string) => {
+        backups.set(path, content)
+      }),
+    },
   }
   const plugin = {
     app: { vault },
@@ -41,7 +48,7 @@ function createPlugin() {
     dayStateService: {} as unknown,
     saveSettings: jest.fn().mockResolvedValue(undefined),
   } as unknown as TaskChutePluginLike
-  return { plugin, store, vault }
+  return { plugin, store, vault, backups }
 }
 
 /** Another day of the month, as another device or tool wrote it. */
@@ -237,5 +244,296 @@ describe('files that can be read save as before', () => {
     await flush()
     expect(savedDays(store)['2026-10-02']?.comments?.map((c) => c.text)).toEqual(['new comment'])
     expect(noticeMock).not.toHaveBeenCalled()
+  })
+})
+
+const october = (day: number) => new Date(2026, 9, day)
+const textsOf = (day?: DayState) => day?.comments?.map((c) => c.text)
+
+const expectOtherDayKept = (store: Map<string, string>) => {
+  const days = savedDays(store)
+  expect(textsOf(days['2026-10-01'])).toEqual(['kept comment'])
+  expect(days['2026-10-01']?.deletedInstances?.map((d) => d.instanceId)).toEqual(['i-a'])
+}
+
+const skippedLogs = () =>
+  (console.error as jest.Mock).mock.calls.filter((args) => String(args[0]).includes('Skipped saving')).length
+
+describe('an empty file seen while merging the change on disk', () => {
+  it('keeps a month that could not be read from being written over', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+    const dayStore = makeDayStore(service)
+    await dayStore.ensure('2026-10-02')
+
+    store.set(PATH, '')
+    await service.mergeExternalChange('2026-10')
+    store.set(PATH, fullFile())
+    await dayStore.addCommentTo('2026-10-02', newComment('new comment'))
+    await flush()
+
+    expect(store.get(PATH)).toBe(fullFile())
+  })
+
+  it('keeps the other days when the writer fills the file after the merge', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, '')
+    const service = new DayStatePersistenceService(plugin)
+
+    await service.mergeExternalChange('2026-10')
+    store.set(PATH, fullFile())
+    await service.saveDay(october(2), { ...otherDay(), comments: [] }).catch(() => undefined)
+
+    expectOtherDayKept(store)
+  })
+})
+
+describe('an empty file read when a day is loaded', () => {
+  it.each([['empty', ''], ['whitespace only', '\n  ']])(
+    'is not written over once the writer fills it (%s)',
+    async (_name, empty) => {
+      const { plugin, store } = createPlugin()
+      store.set(PATH, empty)
+      const service = new DayStatePersistenceService(plugin)
+
+      await service.loadDay(october(2))
+      store.set(PATH, fullFile())
+
+      await expect(service.saveDay(october(2), { ...otherDay(), comments: [] })).rejects.toBeInstanceOf(
+        DayStateUnreadableError,
+      )
+      expect(store.get(PATH)).toBe(fullFile())
+    },
+  )
+
+  it('takes a second save into the empty file too', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, '')
+    const dayStore = makeDayStore(new DayStatePersistenceService(plugin))
+
+    await dayStore.addCommentTo('2026-10-02', newComment('one'))
+    await flush()
+    await dayStore.addCommentTo('2026-10-02', newComment('two'))
+    await flush()
+
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['one', 'two'])
+    expect(noticeMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('saving again after a skipped save', () => {
+  it('skips the same change again instead of reporting it saved', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const dayStore = makeDayStore(new DayStatePersistenceService(plugin))
+    await dayStore.ensure('2026-10-02')
+    store.set(PATH, fullFile())
+
+    dayStore.setDeleted(
+      [{ path: 'TASKS/b.md', instanceId: 'i-b', deletionType: 'temporary', deletedAt: 2000 }],
+      '2026-10-02',
+    )
+    await flush()
+
+    await expect(dayStore.persist('2026-10-02')).rejects.toBeInstanceOf(DayStateUnreadableError)
+    expect(store.get(PATH)).toBe(fullFile())
+  })
+
+  it('does not keep the skipped change for the next load', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+    await service.loadDay(october(2))
+    store.set(PATH, fullFile())
+
+    for (const id of ['i-b', 'i-c']) {
+      const day = await service.loadDay(october(2))
+      day.deletedInstances.push({ path: `TASKS/${id}.md`, instanceId: id, deletionType: 'temporary', deletedAt: 2000 })
+      await service.saveDay(october(2), day).catch(() => undefined)
+    }
+
+    expect((await service.loadDay(october(2))).deletedInstances).toEqual([])
+    expect(store.get(PATH)).toBe(fullFile())
+  })
+})
+
+describe('the notice for a skipped save', () => {
+  const T0 = Date.UTC(2026, 9, 2, 9, 0, 0)
+  let now = T0
+  beforeEach(() => {
+    now = T0
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+  })
+
+  it('shows at most once in 10 seconds while the month stays unreadable, and logs the skip once', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const dayStore = makeDayStore(new DayStatePersistenceService(plugin))
+
+    await dayStore.addCommentTo('2026-10-02', newComment('first'))
+    await flush()
+    now = T0 + 9_999
+    await dayStore.addCommentTo('2026-10-02', newComment('second'))
+    await flush()
+    expect(noticeMock).toHaveBeenCalledTimes(1)
+
+    now = T0 + 10_000
+    await dayStore.addCommentTo('2026-10-02', newComment('third'))
+    await flush()
+    expect(noticeMock).toHaveBeenCalledTimes(2)
+    expect(String(noticeMock.mock.calls[1][0])).toContain(PATH)
+    expect(skippedLogs()).toBe(1)
+    expect(store.get(PATH)).toBe(halfWritten())
+  })
+
+  it('shows and logs again at once when the month becomes unreadable again', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+    const dayStore = makeDayStore(service)
+    await dayStore.addCommentTo('2026-10-02', newComment('first'))
+    await flush()
+
+    store.set(PATH, fullFile())
+    const { affectedDateKeys } = await service.mergeExternalChange('2026-10')
+    for (const key of affectedDateKeys) dayStore.clear(key)
+    store.set(PATH, halfWritten())
+    dayStore.clear('2026-10-02')
+    now = T0 + 1_000
+    await dayStore.addCommentTo('2026-10-02', newComment('second'))
+    await flush()
+
+    expect(noticeMock).toHaveBeenCalledTimes(2)
+    expect(skippedLogs()).toBe(2)
+    expect(store.get(PATH)).toBe(halfWritten())
+  })
+})
+
+describe('what makes a month that could not be read writable again', () => {
+  it('restoring a backup of the month', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+    const dayStore = makeDayStore(service)
+    await dayStore.ensure('2026-10-02')
+
+    await service.restoreMonth('2026-10', fullFile())
+    await dayStore.addCommentTo('2026-10-02', newComment('after restore'))
+    await flush()
+
+    expectOtherDayKept(store)
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['after restore'])
+  })
+
+  it('the file being removed', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const dayStore = makeDayStore(new DayStatePersistenceService(plugin))
+    await dayStore.ensure('2026-10-02')
+
+    store.delete(PATH)
+    await dayStore.addCommentTo('2026-10-02', newComment('new comment'))
+    await flush()
+
+    expect(Object.keys(savedDays(store))).toEqual(['2026-10-02'])
+    expect(noticeMock).not.toHaveBeenCalled()
+  })
+
+  it('not reloading one date', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const dayStore = makeDayStore(new DayStatePersistenceService(plugin))
+    await dayStore.ensure('2026-10-02')
+    await dayStore.ensure('2026-10-03')
+    store.set(PATH, fullFile())
+
+    dayStore.clear('2026-10-02')
+    await dayStore.addCommentTo('2026-10-03', newComment('new comment'))
+    await flush()
+
+    expect(store.get(PATH)).toBe(fullFile())
+  })
+
+  it('not a merge that still cannot read the file', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+    const dayStore = makeDayStore(service)
+    await dayStore.ensure('2026-10-02')
+
+    await service.mergeExternalChange('2026-10')
+    store.set(PATH, fullFile())
+    await dayStore.addCommentTo('2026-10-02', newComment('new comment'))
+    await flush()
+
+    expect(store.get(PATH)).toBe(fullFile())
+  })
+})
+
+describe('a month that could not be read', () => {
+  it('is read from the file again on the next load', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+    await service.loadDay(october(2))
+    store.set(PATH, fullFile())
+
+    expect(textsOf(await service.loadDay(october(1)))).toEqual(['kept comment'])
+  })
+
+  it('hands every day of the file to the view when the merge reads it, even if loaded since', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+    await service.loadDay(october(2))
+    store.set(PATH, fullFile())
+    await service.loadDay(october(3))
+
+    const { affectedDateKeys } = await service.mergeExternalChange('2026-10')
+    expect(affectedDateKeys).toEqual(['2026-10-01'])
+  })
+
+  it('backs up nothing when the save is skipped, and backs up before a save', async () => {
+    const { plugin, store, backups } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+    const dayStore = makeDayStore(service)
+
+    await dayStore.addCommentTo('2026-10-02', newComment('skipped'))
+    await flush()
+    expect([...backups.values()]).toEqual([])
+
+    store.set(PATH, fullFile())
+    await service.mergeExternalChange('2026-10')
+    dayStore.clear()
+    await dayStore.addCommentTo('2026-10-02', newComment('saved'))
+    await flush()
+    expect([...backups.values()]).toEqual([fullFile()])
+  })
+})
+
+describe('a background save that fails', () => {
+  /** What the store leaves behind for a background save whose write rejects with `failure`. */
+  const leftBehind = async (failure: Error) => {
+    const dayStore = makeDayStore(new DayStatePersistenceService(createPlugin().plugin))
+    let left: Promise<unknown> | undefined
+    jest.spyOn(dayStore, 'persist').mockImplementation(() => {
+      const rejected = Promise.reject(failure)
+      return Object.assign(rejected, {
+        catch: (onRejected: (error: unknown) => unknown) => (left = Promise.prototype.catch.call(rejected, onRejected)),
+      })
+    })
+    await dayStore.addCommentTo('2026-10-02', newComment('new comment'))
+    return left!.then(
+      () => 'handled',
+      (error: unknown) => error,
+    )
+  }
+
+  it('handles a skipped save, and leaves any other failure rejected as before', async () => {
+    const failure = new Error('disk full')
+    expect(await leftBehind(new DayStateUnreadableError('2026-10'))).toBe('handled')
+    expect(await leftBehind(failure)).toBe(failure)
   })
 })
