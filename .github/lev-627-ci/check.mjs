@@ -10,12 +10,11 @@ const FR = "a folder of task notes removed outside Obsidian takes its rows out o
 const FD = "a folder of task notes deleted in Obsidian takes its rows out of the open list"
 const FX = "a folder of task notes renamed outside Obsidian keeps its rows in the open list, at their new place"
 const FN = "a folder of task notes renamed in Obsidian keeps its rows in the open list, at their new place"
-// Folder results are not known yet; this run records them.
-const folders = { [FR]: "any", [FD]: "any", [FX]: "any", [FN]: "any" }
 const expected = {
   // 6a905f75: release/3.1.9, before LEV-627
-  before: { [W]: "failed", [S]: "failed", [E]: "failed", [R]: "failed", ...folders },
-  after: { [W]: "passed", [S]: "passed", [E]: "passed", [R]: "passed", ...folders },
+  // A rename made in Obsidian already redrew the list through its rename listener.
+  before: { [W]: "failed", [S]: "failed", [E]: "failed", [R]: "failed", [FR]: "failed", [FD]: "failed", [FX]: "failed", [FN]: "passed" },
+  after: { [W]: "passed", [S]: "passed", [E]: "passed", [R]: "passed", [FR]: "passed", [FD]: "passed", [FX]: "passed", [FN]: "passed" },
 }[version]
 if (!expected) throw new Error(`unknown version ${version}`)
 
@@ -30,9 +29,8 @@ for (const line of fs.readFileSync(logPath, "utf8").split("\n")) {
 let ok = true
 for (const [title, result] of Object.entries(expected)) {
   const got = actual[title] ?? "missing"
-  const fine = got === result || (result === "any" && got !== "missing")
-  console.log(`${fine ? "ok  " : "BAD "} ${version}: expected ${result}, got ${got}: ${title}`)
-  if (!fine) ok = false
+  console.log(`${got === result ? "ok  " : "BAD "} ${version}: expected ${result}, got ${got}: ${title}`)
+  if (got !== result) ok = false
 }
 const extra = Object.keys(actual).filter((title) => !(title in expected))
 if (extra.length > 0) {
