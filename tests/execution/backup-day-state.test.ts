@@ -646,6 +646,24 @@ describe('which backups the pruning keeps', () => {
     expect(backupsIn(context.files)).toEqual([`${FOLDER}/${recent}.json`, `${FOLDER}/${recent}.state.json`])
   })
 
+  test('two views reconciling at the same moment prune once between them', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    const kept = ['2026-07', '2026-08', '2026-09'].map((month) => {
+      putSet(context, 5 * DAY, { tasks: tasksFile('5d'), state: stateFile([]) }, `LOGS/backups/${month}`)
+      return `LOGS/backups/${month}/${putSet(context, 4 * DAY, { tasks: tasksFile('4d'), state: stateFile([]) }, `LOGS/backups/${month}`)}`
+    })
+
+    await Promise.all([new LogReconciler(context.plugin).reconcilePendingDeltas(), new LogReconciler(context.plugin).reconcilePendingDeltas()])
+    await new BackupPruner(context.plugin).pruneIfDue()
+
+    // Both halves of both sets of each month, once.
+    expect(backupReads(context)).toBe(3 * 4)
+    expect(context.plugin.app.fileManager.trashFile).toHaveBeenCalledTimes(3 * 2)
+    expect(Array.from(context.files.keys()).filter((p) => p.includes('/backups/')).sort()).toEqual(
+      kept.flatMap((set) => [`${set}.json`, `${set}.state.json`]),
+    )
+  })
+
   test('a month with no set that can be read keeps its newest set', async () => {
     const context = createPlugin({ backupRetentionDays: 1 })
     putSet(context, 3 * DAY, { tasks: tasksFile('3d'), state: BROKEN })
