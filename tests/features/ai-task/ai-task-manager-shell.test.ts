@@ -746,7 +746,7 @@ describe('AiTaskManager named sessions keep their own name (LEV-600)', () => {
     expect(runTabLabel(record, FALLBACK)).toBe('Terminal')
   })
 
-  for (const terminalName of ['ターミナル', 'Terminal']) {
+  for (const terminalName of ['ターミナル', 'Terminal', 'シェル 2']) {
     for (const agent of AGENTS) {
       test(`a + or split terminal ("${terminalName}") running ${agent.agent} names the program, as before`, async () => {
         const h = setup()

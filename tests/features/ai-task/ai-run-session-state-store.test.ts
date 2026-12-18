@@ -249,6 +249,22 @@ describe('AiRunSessionStateStore', () => {
     expect(labels).toEqual(['Terminal', 'Codex', 'プロジェクトの壁打ち：新LP'])
   })
 
+  test('an AI task run does not keep a mark of how a shell tab is named (LEV-600)', () => {
+    let state: unknown = null
+    const store = new AiRunSessionStateStore({
+      loadLocalStorage: () => state,
+      saveLocalStorage: (_key: string, value: unknown) => {
+        state = value
+      },
+    })
+    const task = createSnapshot()
+    store.saveNow([createSnapshot({ record: { ...task.record, labelSource: 'program' } })])
+
+    const [restored] = store.load()
+    expect(restored?.record.host).toBe(task.record.host)
+    expect(restored?.record).not.toHaveProperty('labelSource')
+  })
+
   test('a stopped run comes back only when it was kept for the terminals beside it (LEV-382)', () => {
     let state: unknown = null
     const store = new AiRunSessionStateStore({
