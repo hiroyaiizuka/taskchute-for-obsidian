@@ -668,14 +668,13 @@ export class AiRunSessionStateStore {
       this.pendingTimer = null
     }
     this.pendingSource = null
-    let state: AiRunSessionState
+    const state = fitStateToSerializedLimit(snapshots)
     try {
-      state = fitStateToSerializedLimit(snapshots)
       this.storage.saveLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY, state)
     } catch (error) {
       this.options.log?.('warn', '[AiRunSessionStateStore] Failed to save state', error)
-      return
     }
+    // Most needed when localStorage is full or unavailable.
     this.saveAttachments(state)
   }
 

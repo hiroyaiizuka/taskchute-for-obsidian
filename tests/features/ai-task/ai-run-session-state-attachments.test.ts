@@ -134,6 +134,25 @@ describe('live terminals kept beside localStorage (LEV-595)', () => {
     expect(disk.store().load().map(({ record }) => record.status)).toEqual(['succeeded'])
   })
 
+  test('the file is written when localStorage refuses to save', () => {
+    let file: string | null = null
+    const store = new AiRunSessionStateStore(
+      {
+        loadLocalStorage: () => undefined,
+        saveLocalStorage: () => {
+          throw new Error('QuotaExceededError')
+        },
+      },
+      {
+        attachments: { read: () => file, write: (text) => (file = text) },
+        log: () => undefined,
+      },
+    )
+    store.saveNow([terminal('full')])
+
+    expect(ids(store.load())).toEqual(['full running full'])
+  })
+
   test('a file that cannot be read or is of another version is not used', () => {
     const disk = new Disk()
     disk.file = '{'
