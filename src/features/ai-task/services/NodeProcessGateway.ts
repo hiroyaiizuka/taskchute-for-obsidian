@@ -48,7 +48,7 @@ declare const process: {
   env: Record<string, string | undefined>
   execPath?: string
   platform?: string
-  kill?(pid: number, signal?: string): boolean
+  kill?(pid: number, signal?: string | number): boolean
   on?(event: 'exit', listener: () => void): void
   removeListener?(event: 'exit', listener: () => void): void
 }
@@ -645,6 +645,11 @@ function getTtySidecarPath(transcriptPath: string): string {
   return `${transcriptPath}.tty`
 }
 
+/** The pid of the shell whose controlling terminal the tty in the sidecar is. */
+function getTtyOwnerPath(transcriptPath: string): string {
+  return `${getTtySidecarPath(transcriptPath)}.pid`
+}
+
 /** What runs in a ConPTY session's foreground, written by the host (ForegroundWatcher). */
 function getForegroundSidecarPath(transcriptPath: string): string {
   return `${transcriptPath}.fg`
@@ -665,6 +670,23 @@ function readTtySidecar(transcriptPath: string): string | null {
     return isTtyDevicePath(ttyPath) ? ttyPath : null
   } catch {
     return null
+  }
+}
+
+/** Whether the terminal ended: its tty name may belong to another one by now. */
+function isTtyOwnerGone(transcriptPath: string): boolean {
+  let pid: number
+  try {
+    pid = Number(loadFsModule().readFileSync(getTtyOwnerPath(transcriptPath), 'utf8'))
+  } catch {
+    return false
+  }
+  if (!(pid > 1)) return false
+  try {
+    process.kill?.(pid, 0)
+    return false
+  } catch {
+    return true
   }
 }
 
@@ -1817,8 +1839,11 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
       }
     }
     const sttyPreamble = `stty rows ${rows} cols ${cols} 2>/dev/null`
+    // The sidecar comes last: whoever resizes through it must not be undone
+    // by this first stty, and needs the owner's pid (LEV-575).
     const ptyPreamble =
-      `tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; ${sttyPreamble}`
+      `echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; ` +
+      `${sttyPreamble}; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null`
     const ptySupervisor = PTY_SUPERVISOR
     const brokerWatchdog =
       'if [ "${TASKCHUTE_BROKER_WATCH_FD:-}" = "3" ]; then ' +
@@ -1912,7 +1937,7 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
     const ttyPath = readTtySidecar(transcriptPath)
     // An early resize is expected to miss the sidecar; TerminalDispatcher
     // retries the latest request.
-    if (ttyPath === null) return false
+    if (ttyPath === null || isTtyOwnerGone(transcriptPath)) return false
     try {
       const childProcess = loadChildProcessModule()
       if (childProcess.execFileSync === undefined) return false
@@ -1994,7 +2019,9 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
       return await readTranscriptTail(path, size)
     } finally {
       const foreground = getForegroundSidecarPath(path)
-      for (const cleanupPath of [path, getTtySidecarPath(path), foreground, `${foreground}.tmp`]) {
+      for (const cleanupPath of [
+        path, getTtySidecarPath(path), getTtyOwnerPath(path), foreground, `${foreground}.tmp`,
+      ]) {
         try {
           await fs.unlink(cleanupPath)
         } catch {
