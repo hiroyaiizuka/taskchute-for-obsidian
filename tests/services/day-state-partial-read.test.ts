@@ -654,3 +654,323 @@ describe('a background save that fails', () => {
     expect(await leftBehind(failure)).toBe(failure)
   })
 })
+
+/** Today as another device wrote it, with a comment and a temporary deletion of its own. */
+const otherDeviceToday = (...more: string[]): DayState => ({
+  hiddenRoutines: [],
+  deletedInstances: [{ path: 'TASKS/t.md', instanceId: 'i-t', deletionType: 'temporary', deletedAt: 1500 }],
+  duplicatedInstances: [],
+  slotOverrides: {},
+  orders: {},
+  comments: ['other device today', ...more].map((text, i) => ({ id: `c-t${i}`, at: 1500 + i, text, updatedAt: 1500 + i })),
+})
+
+/** The file once another device's change has synced in. */
+const syncedFile = (today = otherDeviceToday()) =>
+  JSON.stringify(
+    { days: { '2026-10-01': otherDay(), '2026-10-02': today }, metadata: { version: '1.0', lastUpdated: '2026-10-02T00:00:00.000Z' } },
+    null,
+    2,
+  )
+
+const halfOf = (text: string) => text.slice(0, Math.floor(text.length / 2))
+
+const todayOnDisk = (store: Map<string, string>) => ({
+  comments: textsOf(savedDays(store)['2026-10-02'])?.sort(),
+  deleted: savedDays(store)['2026-10-02']?.deletedInstances?.map((d) => d.instanceId),
+})
+
+/** A TaskChute view: its own handle on the day state files, as the view takes it, and its day caches. */
+const openView = (service: DayStatePersistenceService) => {
+  const files = (service as { forView?: () => DayStatePersistenceService }).forView?.() ?? service
+  const days = makeDayStore(files)
+  return {
+    days,
+    /** What the view does when the file changes on disk: merge, then drop the days the merge names. */
+    merge: async () => {
+      const { affectedDateKeys } = await files.mergeExternalChange('2026-10')
+      for (const key of affectedDateKeys) days.clear(key)
+      return [...affectedDateKeys].sort()
+    },
+  }
+}
+
+/** A view opened in the background (an AI task run, a URI request): it drops every cache, then loads today. */
+const openBackgroundView = async (service: DayStatePersistenceService) => {
+  const view = openView(service)
+  view.days.clear()
+  await view.days.ensure('2026-10-02')
+  return view
+}
+
+const screenOf = (view: ReturnType<typeof openView>) =>
+  view.days.getComments({ dateKey: '2026-10-02' }).map((c) => c.text).sort()
+
+const fileOrToday = (store: Map<string, string>, expected: string) =>
+  store.get(PATH) === expected ? 'unchanged' : todayOnDisk(store)
+
+describe('a view that read the month half written, while another view reloads', () => {
+  const visibleViewAfterTheWriter = async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfOf(syncedFile()))
+    const service = new DayStatePersistenceService(plugin)
+    const visible = openView(service)
+    await visible.days.ensure('2026-10-02')
+    store.set(PATH, syncedFile())
+    return { store, service, visible }
+  }
+
+  it('keeps the day another device wrote when a background view opens before the visible view saves', async () => {
+    const { store, service, visible } = await visibleViewAfterTheWriter()
+
+    await openBackgroundView(service)
+    await visible.days.addCommentTo('2026-10-02', newComment('mine'))
+    await flush()
+
+    expect({ file: fileOrToday(store, syncedFile()), notices: noticeMock.mock.calls.length }).toEqual({
+      file: 'unchanged',
+      notices: 1,
+    })
+  })
+
+  it('reloads that day when the visible view then merges the change, and saves beside what the other device wrote', async () => {
+    const { store, service, visible } = await visibleViewAfterTheWriter()
+    await openBackgroundView(service)
+
+    const affected = await visible.merge()
+    await visible.days.ensure('2026-10-02')
+    const screen = screenOf(visible)
+    await visible.days.addCommentTo('2026-10-02', newComment('mine'))
+    await flush()
+
+    expect({ affected, screen, today: todayOnDisk(store), notices: noticeMock.mock.calls.length }).toEqual({
+      affected: ['2026-10-01', '2026-10-02'],
+      screen: ['other device today'],
+      today: { comments: ['mine', 'other device today'], deleted: ['i-t'] },
+      notices: 0,
+    })
+    expectOtherDayKept(store)
+  })
+
+  it('keeps the day after two background views open', async () => {
+    const { store, service, visible } = await visibleViewAfterTheWriter()
+
+    await openBackgroundView(service)
+    await openBackgroundView(service)
+    await visible.days.addCommentTo('2026-10-02', newComment('mine'))
+    await flush()
+    const fileBeforeMerge = fileOrToday(store, syncedFile())
+
+    expect({ fileBeforeMerge, affected: await visible.merge() }).toEqual({
+      fileBeforeMerge: 'unchanged',
+      affected: ['2026-10-01', '2026-10-02'],
+    })
+  })
+
+  it('refuses the order a stopped task saves, leaving the file as it is', async () => {
+    const { store, service, visible } = await visibleViewAfterTheWriter()
+    await openBackgroundView(service)
+
+    const day = await visible.days.ensure('2026-10-02')
+    day.orders = { 'TASKS/x.md::none': 100 }
+    await expect(visible.days.persist('2026-10-02')).rejects.toBeInstanceOf(DayStateUnreadableError)
+    expect(store.get(PATH)).toBe(syncedFile())
+  })
+
+  it('refuses a save between restoring a backup and reloading the view, and saves beside the restored day after', async () => {
+    const { store, service, visible } = await visibleViewAfterTheWriter()
+
+    await service.restoreMonth('2026-10', syncedFile())
+    await visible.days.addCommentTo('2026-10-02', newComment('before reload'))
+    await flush()
+    const beforeReload = todayOnDisk(store)
+    visible.days.clear()
+    await visible.days.addCommentTo('2026-10-02', newComment('after reload'))
+    await flush()
+
+    expect({ beforeReload, afterReload: todayOnDisk(store), notices: noticeMock.mock.calls.length }).toEqual({
+      beforeReload: { comments: ['other device today'], deleted: ['i-t'] },
+      afterReload: { comments: ['after reload', 'other device today'], deleted: ['i-t'] },
+      notices: 1,
+    })
+    expectOtherDayKept(store)
+  })
+})
+
+describe('two visible views that both read the month half written', () => {
+  it('lets each save only once it has merged the change itself', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfOf(syncedFile()))
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    await a.days.ensure('2026-10-02')
+    await b.days.ensure('2026-10-02')
+    store.set(PATH, syncedFile())
+
+    await a.merge()
+    await a.days.addCommentTo('2026-10-02', newComment('from a'))
+    await flush()
+    await b.days.addCommentTo('2026-10-02', newComment('from b, unsaved'))
+    await flush()
+    const afterBothSaves = todayOnDisk(store)
+
+    const affectedForB = await b.merge()
+    await b.days.ensure('2026-10-02')
+    const screenOfB = screenOf(b)
+    await b.days.addCommentTo('2026-10-02', newComment('from b'))
+    await flush()
+
+    expect({ afterBothSaves, affectedForB, screenOfB, today: todayOnDisk(store), notices: noticeMock.mock.calls.length }).toEqual({
+      afterBothSaves: { comments: ['from a', 'other device today'], deleted: ['i-t'] },
+      affectedForB: ['2026-10-01', '2026-10-02'],
+      screenOfB: ['from a', 'other device today'],
+      today: { comments: ['from a', 'from b', 'other device today'], deleted: ['i-t'] },
+      notices: 1,
+    })
+    expectOtherDayKept(store)
+  })
+})
+
+describe('the notice for a skipped save, per view', () => {
+  const T0 = Date.UTC(2026, 9, 2, 9, 0, 0)
+  let now = T0
+  beforeEach(() => {
+    now = T0
+    jest.spyOn(Date, 'now').mockImplementation(() => now)
+  })
+
+  it('keeps counting the 10 seconds when a background view opens, and starts again when the view itself reloads', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+    const visible = openView(service)
+    await visible.days.addCommentTo('2026-10-02', newComment('first'))
+    await flush()
+
+    now = T0 + 1_000
+    await openBackgroundView(service)
+    now = T0 + 2_000
+    await visible.days.addCommentTo('2026-10-02', newComment('second'))
+    await flush()
+    const afterBackgroundView = noticeMock.mock.calls.length
+
+    now = T0 + 3_000
+    visible.days.clear()
+    await visible.days.addCommentTo('2026-10-02', newComment('third'))
+    await flush()
+
+    expect({ afterBackgroundView, afterReload: noticeMock.mock.calls.length, file: store.get(PATH) === halfWritten() }).toEqual({
+      afterBackgroundView: 1,
+      afterReload: 2,
+      file: true,
+    })
+  })
+})
+
+/** Resolves the held call when `release` is called; `held` tells whether the call has come. */
+const holdOnce = () => {
+  let release: (() => void) | null = null
+  const wait = () =>
+    new Promise<void>((resolve) => {
+      release = resolve
+    })
+  return {
+    wait,
+    held: () => release !== null,
+    release: () => release?.(),
+  }
+}
+
+const untilHeld = async (hold: ReturnType<typeof holdOnce>) => {
+  for (let i = 0; i < 5 && !hold.held(); i += 1) await flush()
+  return hold.held()
+}
+
+describe('a save while the merge writes its result back', () => {
+  /** The visible view read the file half written; another reader cached it once written; then it changed again. */
+  const cachedThenChangedAgain = async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, halfOf(syncedFile()))
+    const service = new DayStatePersistenceService(plugin)
+    const visible = openView(service)
+    await visible.days.ensure('2026-10-02')
+    store.set(PATH, syncedFile())
+    await service.loadDay(october(3))
+    const newer = syncedFile(otherDeviceToday('other device later'))
+    store.set(PATH, newer)
+    return { store, vault, visible, newer }
+  }
+
+  it('is refused until the write-back ends, and the view then shows what the other device wrote', async () => {
+    const { store, vault, visible, newer } = await cachedThenChangedAgain()
+    const hold = holdOnce()
+    vault.modify.mockImplementationOnce(async (file: TFile, content: string) => {
+      await hold.wait()
+      store.set(file.path, content)
+    })
+
+    const merging = visible.merge()
+    const writeBackHeld = await untilHeld(hold)
+    await visible.days.addCommentTo('2026-10-02', newComment('mine'))
+    await flush()
+    const whileHeld = { file: store.get(PATH) === newer, notices: noticeMock.mock.calls.length }
+    hold.release()
+    const affected = await merging
+    await visible.days.ensure('2026-10-02')
+
+    expect({ writeBackHeld, whileHeld, affected, today: todayOnDisk(store), screen: screenOf(visible) }).toEqual({
+      writeBackHeld: true,
+      whileHeld: { file: true, notices: 1 },
+      affected: ['2026-10-01', '2026-10-02'],
+      today: { comments: ['other device later', 'other device today'], deleted: ['i-t'] },
+      screen: ['other device later', 'other device today'],
+    })
+  })
+
+  it('is refused when it began before the merge ended and reads the file after', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, halfOf(syncedFile()))
+    const service = new DayStatePersistenceService(plugin)
+    const visible = openView(service)
+    await visible.days.ensure('2026-10-02')
+    store.set(PATH, syncedFile())
+
+    const hold = holdOnce()
+    vault.read.mockImplementationOnce(async (file: TFile) => {
+      await hold.wait()
+      return store.get(file.path) ?? ''
+    })
+    const saving = visible.days.addCommentTo('2026-10-02', newComment('mine'))
+    const saveReadHeld = await untilHeld(hold)
+    const affected = await visible.merge()
+    hold.release()
+    await saving
+    await flush()
+
+    expect({ saveReadHeld, affected, file: fileOrToday(store, syncedFile()), notices: noticeMock.mock.calls.length }).toEqual({
+      saveReadHeld: true,
+      affected: ['2026-10-01', '2026-10-02'],
+      file: 'unchanged',
+      notices: 1,
+    })
+  })
+
+  it('writes the merged month back even when the file goes half written again after the merge read it, as before', async () => {
+    const { store, vault, visible, newer } = await cachedThenChangedAgain()
+    vault.read.mockImplementationOnce(async () => {
+      store.set(PATH, halfOf(newer))
+      return newer
+    })
+
+    await visible.merge()
+    await visible.days.ensure('2026-10-02')
+
+    expect({ today: todayOnDisk(store), screen: screenOf(visible), notices: noticeMock.mock.calls.length }).toEqual({
+      today: { comments: ['other device later', 'other device today'], deleted: ['i-t'] },
+      screen: ['other device later', 'other device today'],
+      notices: 0,
+    })
+    expectOtherDayKept(store)
+  })
+})
