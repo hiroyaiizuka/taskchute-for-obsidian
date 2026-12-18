@@ -15,6 +15,12 @@
   the terminal broker or anything else that spawns real processes — the two suites are
   kept apart on purpose, because running them together starves the integration suites of
   processes and makes them fail spuriously.
+  Run both with HOME and USERPROFILE pointed at a temp folder and ZDOTDIR and HISTFILE
+  unset, e.g. `env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" npm run test:unit`. Some
+  suites start your real `$SHELL` as an interactive login shell, which writes its history
+  and startup files under HOME. `jest.config.js` now does this itself on every run, and
+  `tests/setup/isolated-home.ts` stops a run that still has the real home; set it by
+  hand when you run Jest from a checkout older than that.
 - After any change to TaskChute Plus, run the on-device E2E pass with the
   `obsidian-e2e-tester` skill (`.claude/skills/obsidian-e2e-tester/`, which runs
   `npm run test:e2e`) and confirm PASS before reporting the work as done.

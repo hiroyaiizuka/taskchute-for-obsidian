@@ -1,3 +1,17 @@
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+
+// Some suites start the developer's $SHELL as an interactive login shell
+// (terminal-dispatcher-real-pty.test.ts), which writes its history and startup
+// files under HOME. The workers, and every shell they start, inherit this env.
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'taskchute-jest-home-'))
+process.env.HOME = home
+process.env.USERPROFILE = home
+delete process.env.ZDOTDIR
+delete process.env.HISTFILE
+process.on('exit', () => fs.rmSync(home, { recursive: true, force: true }))
+
 module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'jsdom',
@@ -22,6 +36,7 @@ module.exports = {
   },
   // The agent logos are imported straight from this package's .svg files.
   transformIgnorePatterns: ['/node_modules/(?!@lobehub/icons-static-svg/)'],
+  setupFiles: ['<rootDir>/tests/setup/isolated-home.ts'],
   setupFilesAfterEnv: [
     '<rootDir>/tests/setup/web-platform-globals.ts',
     '<rootDir>/tests/setup/obsidian-dom-globals.ts',
