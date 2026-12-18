@@ -50,6 +50,8 @@ export interface CreateTaskFileOptions {
   reminderTime?: string
   /** Present only when the add-task modal submitted in AI mode */
   aiTask?: CreateTaskFileAiTaskOptions
+  /** The note `goal` or `project` links to (a goal or project session, LEV-607). */
+  link?: { key: 'goal' | 'project'; note: TFile }
 }
 
 /** Escape a value for a YAML double-quoted scalar */
@@ -175,6 +177,11 @@ export class TaskCreationService {
           `recipe: ${toYamlQuoted(createRecipeReferenceLink(resolvedRecipePath))}`,
         )
       }
+    }
+
+    if (options?.link) {
+      const linktext = this.plugin.app.metadataCache.fileToLinktext(options.link.note, filePath, true)
+      frontmatterLines.push(`${options.link.key}: ${toYamlQuoted(`[[${linktext}]]`)}`)
     }
 
     frontmatterLines.push('---')

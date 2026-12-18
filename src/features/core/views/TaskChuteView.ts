@@ -9,6 +9,7 @@ import {
   DayState,
   TaskChutePluginLike,
   DeletedInstance,
+  VIEW_TYPE_TASKCHUTE,
 } from "@/types"
 import { TimerService } from "@/services/TimerService"
 import { loadTasksRefactored } from "../helpers"
@@ -71,9 +72,11 @@ import { TaskRecipeAssignmentService } from "@/features/recipe/services/TaskReci
 import { RecipeRunPopover } from "@/features/recipe/ui/RecipeRunPopover"
 import { RecipeSelectModal } from "@/features/recipe/modals/RecipeSelectModal"
 import RecipeManagerModal from "@/features/recipe/modals/RecipeManagerModal"
-import type { AiLaunchChoice } from "@/features/ai-task/config/aiLaunchChoice"
+import { isSessionChoice, type AiLaunchChoice } from "@/features/ai-task/config/aiLaunchChoice"
 import { getEnabledAiHosts } from "@/features/ai-task/config/enabledAgents"
 import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from "@/features/goal/pickedLaunchSupport"
+import { resumeSessionTask } from "@/features/goal/resumeSessionTask"
+import { watchSessionTaskEnds } from "@/features/goal/sessionTaskEnd"
 import { evaluateAiTaskAvailability, isAiTaskFeatureAvailable } from "@/features/ai-task/availability"
 import { AiRunPaneController } from "@/features/ai-task/ui/AiRunPaneController"
 import { createTerminalViewAdapter } from "@/features/ai-task/ui/TerminalViewAdapter"
@@ -1107,6 +1110,11 @@ export class TaskChuteView
     // Older injected test doubles intentionally implement only startRun.
     // Production managers always expose prepareRun; keep the legacy fallback
     // so unrelated host tests do not gain a new mock requirement.
+    const session = choice && isSessionChoice(choice) ? choice : undefined
+    if (session && typeof manager.prepareSessionRun !== 'function') {
+      notifyPickUnavailable()
+      return { kind: 'failed' }
+    }
     if (choice && typeof manager.preparePickedRun !== 'function') {
       notifyPickUnavailable()
       return { kind: 'failed' }
@@ -1121,7 +1129,9 @@ export class TaskChuteView
         const options = { mode, allowSkipPermissions }
         if (!choice) return manager.prepareRun(file, options)
         if (!checkPickedEffort(choice, manager)) return null
-        const run = await manager.preparePickedRun(file, choice, { ...options, ...guard })
+        const run = session
+          ? await manager.prepareSessionRun(file, session, guard)
+          : await manager.preparePickedRun(file, choice, { ...options, ...guard })
         if (run?.host === choice.host) return run
         notifyPickUnavailable()
         return null
@@ -1130,7 +1140,7 @@ export class TaskChuteView
       if (!prepared) return { kind: 'failed' }
       // LEV-390: first where it runs. A working folder (or its trust) this
       // device has not approved is asked about on ▶, and held otherwise.
-      const folder = folderConsentNeeded(this.app, {
+      const folder = prepared.session ? null : folderConsentNeeded(this.app, {
         cwd: prepared.cwd,
         cwdIsVault: prepared.cwdIsVault === true,
         trust: prepared.trustFolder === true,
@@ -2481,6 +2491,7 @@ export class TaskChuteView
         }),
       registerManagedDisposer: (cleanup) => this.registerManagedDisposer(cleanup),
       onStopAndCloseTaskRun: (record) => this.handleAiRunStopAndClose(record),
+      resumeSessionTask: (item) => resumeSessionTask(this.plugin, item, VIEW_TYPE_TASKCHUTE),
       stopAiTaskTimersForTerminalRestart: () => this.stopAiTaskTimersForTerminalRestart(),
       confirm: (options) => showConfirmModal(this.app, options),
       onInterruptedTaskRun: () => {
@@ -2509,6 +2520,7 @@ export class TaskChuteView
    */
   private watchLinkedAiRunExits(): void {
     const manager = this.plugin.aiTaskManager
+    watchSessionTaskEnds(this.plugin)
     if (this.linkedAiRunExitWatch?.manager === manager) return
     this.unwatchLinkedAiRunExits()
     if (!manager) return

@@ -7,12 +7,31 @@ import { normalizePath, type DataAdapter } from 'obsidian'
  */
 export const PROPOSAL_INBOX_FOLDER = '.taskchute/inbox'
 
-/** A new inbox file path (vault-relative) for one session. */
-export function newProposalPath(now: number = Date.now(), random: () => number = Math.random): string {
+/**
+ * A new inbox file path (vault-relative) for one session. A session that is
+ * a task names its taskId in it (LEV-607): the conversation is told this
+ * path, so the conversation itself tells which task it belongs to.
+ */
+export function newProposalPath(now: number = Date.now(), random: () => number = Math.random, taskId?: string): string {
   const suffix = Math.floor(random() * 0x100000)
     .toString(16)
     .padStart(5, '0')
-  return normalizePath(`${PROPOSAL_INBOX_FOLDER}/proposal-${now}-${suffix}.json`)
+  const task = taskId ? `${taskId}-` : ''
+  return normalizePath(`${PROPOSAL_INBOX_FOLDER}/proposal-${task}${now}-${suffix}.json`)
+}
+
+const TASK_PROPOSAL_NAME = /proposal-(tc-task-[0-9A-Za-z-]+?)-(\d+)-([0-9a-f]{5})\.json/
+
+/**
+ * The task a session's conversation belongs to, and the inbox file it was
+ * told to write, from the proposal path in its text; null when it names none
+ * (not a session, or one from before LEV-607). The folder it ran in plays no
+ * part: only the file's name is read.
+ */
+export function findSessionProposal(conversation: string): { taskId: string; proposalPath: string } | null {
+  const match = conversation.match(TASK_PROPOSAL_NAME)
+  if (!match) return null
+  return { taskId: match[1], proposalPath: normalizePath(`${PROPOSAL_INBOX_FOLDER}/${match[0]}`) }
 }
 
 type InboxAdapter = Pick<DataAdapter, 'exists' | 'read' | 'remove' | 'mkdir'>

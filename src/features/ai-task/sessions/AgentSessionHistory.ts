@@ -207,6 +207,14 @@ export class AgentSessionHistory {
     return file !== null && !file.isDirectory && folder !== null && folder.isDirectory
   }
 
+  /** A listed session's whole conversation, as search reads it; null when it cannot be read. */
+  async conversationOf(session: Pick<AgentSessionSummary, 'host' | 'id' | 'path'>): Promise<string | null> {
+    const stat = await this.fs.stat(session.path)
+    if (stat === null || stat.isDirectory) return null
+    const file = { host: session.host, id: session.id, path: session.path, size: stat.size, mtimeMs: stat.mtimeMs }
+    return (await this.conversation(file))?.text ?? null
+  }
+
   /** When the session's last message was said, read once per change of the file; null when it does not say. */
   private async lastMessageAt(file: AgentSessionFile): Promise<number | null> {
     const cached = this.messageTimes.get(file.path)

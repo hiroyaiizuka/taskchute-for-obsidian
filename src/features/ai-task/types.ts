@@ -255,6 +255,12 @@ export interface AiRunRecord {
    */
   terminalLabel?: string
   /**
+   * A goal or project session's run (LEV-607): its task ends when its AI
+   * process does (on its own, failing, or stopped with ×). An AI task row's
+   * timer keeps running after its AI exits; this one does not.
+   */
+  endsWithProcess?: true
+  /**
    * The latest thing the user should know about the terminal machinery
    * itself (not the program in it). Shown by the pane beside the terminal,
    * never written into the PTY stream.

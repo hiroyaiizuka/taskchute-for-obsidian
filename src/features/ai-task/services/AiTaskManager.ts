@@ -79,7 +79,9 @@ import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDel
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { composeAiTaskInitialPromptWithContext } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
-import { AiPickCancelledError, pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice } from '../config/aiLaunchChoice'
+import {
+  AiPickCancelledError, pickedLaunch, pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice, type AiSessionLaunchChoice,
+} from '../config/aiLaunchChoice'
 import { DEFAULT_AI_EXEC_MODE, resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
 import { folderKey, resolveTaskFolder, type RunFolder } from './AiFolderConsent'
 import type { TaskRunOwner } from './taskRunOwner'
@@ -475,6 +477,11 @@ export interface PreparedAiRun {
   readonly binaryEnvPatch?: Readonly<Record<string, string | undefined>>
   readonly terminalCommand?: AiTaskHost
   readonly recipeSnapshot: RecipeContextSnapshot | null
+  /**
+   * A goal or project session (LEV-607): the plugin chose its prompt and
+   * folder, so no working-folder consent applies, as for the sessions before.
+   */
+  readonly session?: true
   /** What the first prompt carried besides the task request (LEV-425). */
   readonly promptContext?: {
     readonly goalNotes: readonly string[]
@@ -988,6 +995,70 @@ export class AiTaskManager {
   }
 
   /**
+   * A goal or project session as a run of `file` (LEV-607): the session's own
+   * first message and folder, not ones composed from the note. A runtime
+   * without this method starts sessions that belong to no task.
+   */
+  async prepareSessionRun(
+    file: TFile,
+    choice: AiSessionLaunchChoice,
+    options?: { current?: () => boolean; dateRevision?: { readonly mtime: number | undefined } },
+  ): Promise<PreparedAiRun> {
+    this.throwIfDisposed()
+    const path = file.path
+    const revision = options?.dateRevision ?? { mtime: file.stat?.mtime }
+    this.assertCanStart({ taskPath: path, taskId: this.readTaskId(file) })
+    const { vault } = this.deps.app
+    const check = () => {
+      if (file.path !== path || file.stat?.mtime !== revision.mtime || vault.getAbstractFileByPath?.(path) !== file || (options?.current && !options.current())) {
+        throw new Error('The selected task is no longer available')
+      }
+      if (!supportsPickedEffort(choice, this.getModelCatalog())) throw new Error('Unsupported model effort')
+    }
+    check()
+    const prepared = await this.prepareSessionCore(file, choice)
+    check()
+    // What the run keeps for its session state: no one-off model or effort, as startPickedAgentSession.
+    pickedLaunches.set(prepared, { check, resumeArgs: [...getAiAgent(choice.host).execModes[DEFAULT_AI_EXEC_MODE]] })
+    return prepared
+  }
+
+  private async prepareSessionCore(file: TFile, choice: AiSessionLaunchChoice): Promise<PreparedAiRun> {
+    const { session } = choice
+    const frontmatter = this.deps.app.metadataCache.getFileCache(file)?.frontmatter
+    if (!readAiTaskConfig(frontmatter)) throw new AiTaskNotConfiguredError(file.path)
+    await this.ensureTerminalSupportSettled('terminal')
+    this.throwIfDisposed()
+    if (!this.deps.terminal || !this.supportsSessionResume() || this.resolveRunMode('terminal') !== 'terminal') {
+      throw new AiShellUnavailableError()
+    }
+    // A resumed conversation runs with the CLI's resume arguments alone, as resumeAgentSession.
+    const extraArgs = session.resumeArgs ? [...session.resumeArgs] : pickedLaunch(choice).args
+    const prompt = session.resumeArgs ? '' : session.prompt
+    const binary = normalizeBinaryResolution(await this.deps.binaryLocator.resolve(choice.host))
+    this.throwIfDisposed()
+    assertAiRunLaunchSize({ binaryPath: binary.binaryPath, binaryArgsPrefix: binary.binaryArgsPrefix, extraArgs, prompt })
+    const vaultPath = this.getVaultBasePath()
+    return Object.freeze({
+      get taskPath() { return file.path },
+      taskId: extractTaskIdFromFrontmatter(frontmatter),
+      taskName: file.basename,
+      host: choice.host,
+      mode: 'terminal',
+      prompt,
+      cwd: session.cwd,
+      extraArgs: Object.freeze(extraArgs),
+      cwdIsVault: vaultPath !== undefined && folderKey(session.cwd) === folderKey(vaultPath),
+      binaryPath: binary.binaryPath,
+      binaryArgsPrefix: binary.binaryArgsPrefix ? Object.freeze([...binary.binaryArgsPrefix]) : undefined,
+      binaryEnvPatch: binary.binaryEnvPatch === undefined ? undefined : Object.freeze({ ...binary.binaryEnvPatch }),
+      terminalCommand: binary.terminalCommand,
+      recipeSnapshot: null,
+      session: true,
+    })
+  }
+
+  /**
    * Runs of this task prepared until the returned function is called open
    * with the brainstorm request (buildBrainstormBlock). The caller calls it
    * once its start has settled, whether or not the task started.
@@ -1299,6 +1370,7 @@ export class AiTaskManager {
       instanceId: options?.instanceId,
       startedAt: Date.now(),
       events: [],
+      ...(prepared.session ? { endsWithProcess: true } : {}),
       ...(recipeSnapshot
         ? {
             recipePath: recipeSnapshot.recipePath,
@@ -4088,7 +4160,7 @@ export class AiTaskManager {
    * asked (LEV-390).
    */
   private assertWorkingFolderAllowed(prepared: PreparedAiRun): void {
-    if (this.deps.isWorkingFolderAllowed === undefined) return
+    if (this.deps.isWorkingFolderAllowed === undefined || prepared.session) return
     const run: RunFolder = {
       cwd: prepared.cwd,
       cwdIsVault: prepared.cwdIsVault === true,
