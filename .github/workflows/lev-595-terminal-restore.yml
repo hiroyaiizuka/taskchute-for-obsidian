@@ -10,15 +10,14 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         include:
-          - { scene: soon, plugin: head }
-          - { scene: late, plugin: head }
-          - { scene: late, plugin: base }
-          - { scene: close, plugin: head }
-          - { scene: reload, plugin: head }
-          - { scene: off, plugin: head }
-          - { scene: ended, plugin: head }
+          - { scene: crash, plugin: head, shard: 1/1 }
+          - { scene: full, plugin: head, shard: 1/2 }
+          - { scene: full, plugin: head, shard: 2/2 }
+          - { scene: full, plugin: base, shard: 1/2 }
+          - { scene: full, plugin: base, shard: 2/2 }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -37,12 +36,13 @@ jobs:
           TZ: Asia/Tokyo
           SCENE: ${{ matrix.scene }}
           PLUGIN: ${{ matrix.plugin }}
+          SHARD: ${{ matrix.shard }}
           OUT: ${{ github.workspace }}/out
         run: bash .github/lev-595-ci/run.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: lev-595-${{ matrix.scene }}-${{ matrix.plugin }}
+          name: lev-595-${{ matrix.scene }}-${{ matrix.plugin }}-${{ strategy.job-index }}
           path: out
           if-no-files-found: error
           retention-days: 30
