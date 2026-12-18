@@ -9,7 +9,9 @@ import { resumeSessionTask } from '@/features/goal/resumeSessionTask'
 import { watchSessionTaskEnds } from '@/features/goal/sessionTaskEnd'
 import type { AiSessionLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import type { AiRunRecord } from '@/features/ai-task/types'
-import type { TaskChutePluginLike, TaskInstance } from '@/types'
+import { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
+import { VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike, type TaskInstance } from '@/types'
+import { getToday } from '@/utils/date'
 import { frontmatterOf, harness, type Harness } from './sessionTaskHarness'
 
 jest.mock('obsidian', () => ({
@@ -613,25 +615,31 @@ test('closing the shell afterwards does not make the run the owner of a timer st
   expect(h.manager.hasTaskRunLifecycle(note.path, otherRow)).toBe(false)
 })
 
-test('a conversation cut off while its CLI ran, reopened from the history on a later day, starts again and idles the timer it left on its day', async () => {
-  let conversation: string | null = null
-  session = await runningSession({ persistent: true, conversation: () => conversation })
-  const { h, runId, note, ledger, setLedger } = session
-  conversation = h.start.mock.calls[0][0].prompt
-  const reloaded = await openAgain(h)
-  expect(reloaded.getRun(runId)?.status).toBe('interrupted')
-  jest.setSystemTime(NEXT_DAY)
-  // Today has no row of that day's timer; the ledger still has it.
-  const { view, outcome, launch, heldAtLaunch, resume } = reopeningView(h, reloaded, note, [])
+/** The view keeps its timers in the session's ledger, and a task from another day moves to today. */
+function readsTheLedger(h: Harness, view: TaskChuteView) {
+  const { ledger, setLedger } = session!
   jest.spyOn(view.runningTasksService, 'loadAll').mockImplementation(async () => ledger() as never)
   jest.spyOn(view.runningTasksService, 'deleteByInstanceOrPathStrict').mockImplementation(async (target, before) => {
     await before?.()
     setLedger(ledger().filter((timer) => timer.taskPath !== target.taskPath))
     return 1
   })
-  // The note moves to today as a task from another day does; the write answers with the note's mtime after it.
+  // The write answers with the note's mtime after it.
   jest.spyOn(view as unknown as { writeTaskDate(): Promise<number | undefined> }, 'writeTaskDate')
     .mockImplementation(async () => h.taskNotes()[0].file.stat?.mtime)
+}
+
+test('a conversation cut off while its CLI ran, reopened from the history on a later day, starts again and idles the timer it left on its day', async () => {
+  let conversation: string | null = null
+  session = await runningSession({ persistent: true, conversation: () => conversation })
+  const { h, runId, note, ledger } = session
+  conversation = h.start.mock.calls[0][0].prompt
+  const reloaded = await openAgain(h)
+  expect(reloaded.getRun(runId)?.status).toBe('interrupted')
+  jest.setSystemTime(NEXT_DAY)
+  // Today has no row of that day's timer; the ledger still has it.
+  const { view, outcome, launch, heldAtLaunch, resume } = reopeningView(h, reloaded, note, [])
+  readsTheLedger(h, view)
   ;(Notice as unknown as jest.Mock).mockClear()
 
   const resumed = await resume()
@@ -689,23 +697,171 @@ test('a session whose CLI ended with its timers left running, cut off when Obsid
   expect(outcome()).toEqual({ states: { 'row-1': 'idle', 'row-2': 'idle' }, idled: 2, stopped: [] })
 })
 
-test('closing the shell from the AI pane stops a timer its CLI ending left running at that end, not the task started again', async () => {
+/** A session whose CLI ended while no view could stop its timer, left running; then its task started again on row-2. */
+async function leftOverAndStartedAgain() {
   session = await runningSession()
-  const { h, runId, note, cliExits } = session
+  const { h, cliExits } = session
   Object.assign(h.plugin.taskChuteViews!, { getViews: () => [], createBackgroundView: jest.fn(async () => null) })
   jest.setSystemTime(LATER)
   cliExits(0)
   await flush()
-  const again = await startAgain(h)
+  return { ...session, again: await startAgain(h) }
+}
+
+/** × on the tab of the run whose CLI ended (its shell), in the AI pane of `view`. */
+async function closeShell(view: TaskChuteView, h: Harness, runId: string) {
+  ;(view as unknown as { handleAiRunStopAndClose(record: AiRunRecord): void }).handleAiRunStopAndClose(h.manager.getRun(runId)!)
+  await flush()
+}
+
+test('closing the shell from the AI pane stops a timer its CLI ending left running at that end, not the task started again', async () => {
+  const { h, runId, note, again } = await leftOverAndStartedAgain()
   const { view, outcome } = taskChuteView(h.manager, note, [
     { instanceId: 'row-1', state: 'running', startedAt: STARTED },
     { instanceId: 'row-2', state: 'running', startedAt: LATER },
   ])
   await view.reloadTasksAndRestore()
 
-  ;(view as unknown as { handleAiRunStopAndClose(record: AiRunRecord): void }).handleAiRunStopAndClose(h.manager.getRun(runId)!)
-  await flush()
+  await closeShell(view, h, runId)
 
   expect(outcome()).toEqual({ states: { 'row-1': 'done', 'row-2': 'running' }, idled: 0, stopped: [['row-1', new Date(CLI_ENDED)]] })
   expect(h.manager.getRun(again.id)?.status).toBe('running')
+})
+
+test('closing the shell from a view without the row started again stops the timer left running, not the task started again', async () => {
+  const { h, runId, note, again } = await leftOverAndStartedAgain()
+  const { view, outcome } = taskChuteView(h.manager, note, [{ instanceId: 'row-1', state: 'running', startedAt: STARTED }])
+  await view.reloadTasksAndRestore()
+
+  await closeShell(view, h, runId)
+
+  expect(outcome()).toEqual({ states: { 'row-1': 'done' }, idled: 0, stopped: [['row-1', new Date(CLI_ENDED)]] })
+  expect(h.manager.getRun(again.id)?.status).toBe('running')
+})
+
+test('closing the shell from a view on another day stops the timer left running, not the task started again', async () => {
+  const { h, runId, note, again } = await leftOverAndStartedAgain()
+  const { view, outcome } = taskChuteView(h.manager, note, [])
+  jest.spyOn(view.runningTasksService, 'loadAll').mockResolvedValue([timerOf(note, 'row-1', STARTED), timerOf(note, 'row-2', LATER)] as never)
+  await view.reloadTasksAndRestore()
+
+  await closeShell(view, h, runId)
+
+  expect(outcome()).toEqual({ states: {}, idled: 0, stopped: [['row-1', new Date(CLI_ENDED)]] })
+  expect(h.manager.getRun(again.id)?.status).toBe('running')
+})
+
+test('reopening a conversation on a later day leaves another conversation cut off with it alone: its timer and its hold on its task', async () => {
+  let conversation: string | null = null
+  session = await runningSession({ persistent: true, conversation: () => conversation })
+  const { h, note, ledger, setLedger } = session
+  conversation = h.start.mock.calls[0][0].prompt
+  const otherFile = Object.assign(new TFile(), { path: 'Tasks/Another conversation.md', basename: 'Another conversation', extension: 'md', stat: { mtime: 1 } })
+  h.files.set(otherFile.path, { file: otherFile, content: h.taskNotes()[0].content.replace(note.taskId!, 'tc-task-other') })
+  const [, , , choice] = h.startPickedAiTask.mock.calls[0]
+  const other = await h.manager.startPreparedRun(await h.manager.prepareSessionRun(otherFile, choice), { instanceId: 'row-b' })
+  setLedger([...ledger(), { ...timerOf(note, 'row-b', STARTED), taskPath: otherFile.path }])
+  const reloaded = await openAgain(h)
+  expect(reloaded.getRun(other.id)?.status).toBe('interrupted')
+  expect(reloaded.hasTaskRunLifecycle(otherFile.path)).toBe(true)
+  jest.setSystemTime(NEXT_DAY)
+  const { view, resume } = reopeningView(h, reloaded, note, [])
+  readsTheLedger(h, view)
+
+  const resumed = await resume()
+
+  expect(reloaded.getRun(resumed!)).toMatchObject({ taskPath: note.path, status: 'running' })
+  expect(ledger().map((timer) => [timer.instanceId, timer.taskPath])).toEqual([['row-b', otherFile.path]])
+  expect(reloaded.hasTaskRunLifecycle(otherFile.path)).toBe(true)
+})
+
+/**
+ * The TaskChute tabs as the plugin finds them: first one Obsidian has not
+ * loaded yet (behind another tab since Obsidian opened; its view names the
+ * type and has none of the view's methods), then the `loaded` views.
+ */
+function withTabNotLoaded(h: Harness, loaded: readonly object[] = []) {
+  const tabs = [
+    { view: { getViewType: () => VIEW_TYPE_TASKCHUTE }, isDeferred: true },
+    ...loaded.map((view) => ({ view: { ...view, getViewType: () => VIEW_TYPE_TASKCHUTE }, isDeferred: false })),
+  ]
+  const controller = new TaskChuteViewController({ app: { workspace: { getLeavesOfType: () => tabs } } } as never)
+  Object.assign(h.plugin.taskChuteViews!, { getViews: () => controller.getViews() })
+}
+
+const CREATED = 'Created task "Brainstorm goal - 講座を出す"'
+
+/** A goal session started with nothing running yet. */
+async function newSession(h: Harness) {
+  ;(Notice as unknown as jest.Mock).mockClear()
+  return startGoalSession(h.plugin as never, h.goal, 'brainstorm', { choice: { ...picked, mode: 'brainstorm' } })
+}
+
+test('a new conversation starts its task while a TaskChute tab is not loaded yet', async () => {
+  jest.useFakeTimers({ now: STARTED, doNotFake: [...DATE_ONLY] })
+  const h = harness({ cliExit: true })
+  session = { h } as Session
+  withTabNotLoaded(h)
+
+  const runId = await newSession(h)
+
+  expect(notices()).toEqual([CREATED])
+  expect(h.trashed).toEqual([])
+  expect(h.manager.getRun(runId!)).toMatchObject({ status: 'running', taskPath: h.taskNotes()[0].file.path })
+  expect(h.showAgentRun).toHaveBeenCalledTimes(1)
+})
+
+test('a new conversation started keeps its task when a view on today fails to read the new timer in', async () => {
+  jest.useFakeTimers({ now: STARTED, doNotFake: [...DATE_ONLY] })
+  const h = harness({ cliExit: true })
+  session = { h } as Session
+  const failure = new Error('could not read the tasks')
+  const reloadTasksAndRestore = jest.fn(async () => {
+    throw failure
+  })
+  Object.assign(h.plugin.taskChuteViews!, { getViews: () => [{ getCurrentDateString: getToday, reloadTasksAndRestore }] })
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+  const runId = await newSession(h)
+  const warned = [...warn.mock.calls]
+  warn.mockRestore()
+
+  expect(notices()).toEqual([CREATED])
+  expect(h.trashed).toEqual([])
+  expect(h.manager.getRun(runId!)).toMatchObject({ status: 'running', taskPath: h.taskNotes()[0].file.path })
+  expect(reloadTasksAndRestore).toHaveBeenCalledTimes(1)
+  expect(warned).toEqual([[expect.any(String), failure]])
+})
+
+test('a conversation reopened from the history starts its task again while a TaskChute tab is not loaded yet', async () => {
+  let conversation: string | null = null
+  const { h, runId, note } = await cliEndedSession({ conversation: () => conversation })
+  conversation = h.start.mock.calls[0][0].prompt
+  const { resume } = reopeningView(h, h.manager, note, [{ instanceId: 'row-1', state: 'done', startedAt: STARTED }])
+  withTabNotLoaded(h)
+  ;(Notice as unknown as jest.Mock).mockClear()
+
+  const resumed = await resume()
+
+  expect(notices()).toEqual([])
+  expect(resumed).not.toBe(runId)
+  expect(h.manager.getRun(resumed!)).toMatchObject({ taskPath: note.path, status: 'running' })
+  expect(h.start).toHaveBeenCalledTimes(2)
+})
+
+test('the CLI ending stops its timer at that end while a TaskChute tab is not loaded yet', async () => {
+  session = await runningSession()
+  const { h, ledger, stops, cliExits } = session
+  withTabNotLoaded(h, h.plugin.taskChuteViews!.getViews())
+  const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+
+  jest.setSystemTime(LATER)
+  cliExits(0)
+  await flush()
+  const logged = [...errors.mock.calls]
+  errors.mockRestore()
+
+  expect(logged).toEqual([])
+  expect(stops).toEqual([new Date(CLI_ENDED)])
+  expect(ledger()).toEqual([])
 })
