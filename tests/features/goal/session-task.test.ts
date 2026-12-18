@@ -149,7 +149,7 @@ describe('what stays as it was', () => {
 
   test('a session whose start is refused leaves no task behind', async () => {
     const h = harness()
-    h.startPickedAiTask.mockImplementation(async () => undefined)
+    h.startPickedAiTask.mockImplementation(async () => 'not-started')
     try {
       const runId = await startGoalSession(h.plugin as never, h.goal, 'brainstorm', { choice: { ...picked, mode: 'brainstorm' } })
       expect(runId).toBeNull()

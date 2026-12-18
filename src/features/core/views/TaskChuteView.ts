@@ -3797,12 +3797,12 @@ export class TaskChuteView
   }
 
   /** File-bound entry point. Older views can only resolve the first matching ID. */
-  async startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiLaunchChoice): Promise<void> {
+  async startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiLaunchChoice): Promise<AiTaskStartOutcome> {
     const manager = this.plugin.aiTaskManager
-    if (!canUsePickedLaunch(manager)) return
+    if (!canUsePickedLaunch(manager)) return 'not-started'
     const current = () => this.plugin.aiTaskManager === manager && this.isPickedTaskCurrent(file, path, taskId, choice)
       && checkPickedEffort(choice, manager)
-    await this.aiTaskStarter.start(taskId, choice, { file, path, current })
+    return this.aiTaskStarter.start(taskId, choice, { file, path, current })
   }
 
   /**

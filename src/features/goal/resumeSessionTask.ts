@@ -12,7 +12,7 @@ import { readLinkedGoal } from './EffectiveGoal'
 import { getGoalFolderPath } from './GoalConfig'
 import { watchSessionProposals, type GoalSessionPlugin } from './goalSession'
 import { findSessionProposal } from './proposal/ProposalInbox'
-import { newestRun, runIdsOf, sessionTaskStarter, startInView } from './sessionTask'
+import { newestRun, notifyNotStarted, runIdsOf, sessionTaskStarter, startInView } from './sessionTask'
 import { watchSessionTaskEnds } from './sessionTaskEnd'
 
 interface ResumingManager {
@@ -26,8 +26,8 @@ interface ResumingManager {
  * is a goal or project session: its conversation names the task through the
  * proposal file it was told to write. The same task runs again today with a
  * new run id, and what the AI proposes is written as before. Resolves with
- * the run id; null when it was a session's task but did not start (the start
- * said why); undefined when it is not one, to be resumed as before.
+ * the run id; null when it was a session's task but did not start (a notice
+ * said so, once); undefined when it is not one, to be resumed as before.
  */
 export async function resumeSessionTask(
   plugin: GoalSessionPlugin,
@@ -55,12 +55,16 @@ export async function resumeSessionTask(
   const active = manager.getActiveRunForTask?.(file.path)
   if (active) return active.id
   const before = runIdsOf(starter)
-  await startInView(views, file, found.taskId, {
+  const outcome = await startInView(views, file, found.taskId, {
     host: item.host, modelId: '', effort: 'automatic', mode: 'brainstorm',
     session: { prompt: '', cwd: item.cwd, resumeArgs },
   })
   const runId = newestRun(starter, file.path, before)
-  if (!runId) return null
+  if (!runId) {
+    // A refused start and startInView without a view have said why already.
+    if (outcome === 'already-running' || outcome === 'started') notifyNotStarted()
+    return null
+  }
   watchSessionTaskEnds(plugin)
   const target = sessionTarget(plugin, file, frontmatter)
   if (target) watchSessionProposals(plugin, manager, runId, found.proposalPath, target.note, target.kind, hostView)

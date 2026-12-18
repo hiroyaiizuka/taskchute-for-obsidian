@@ -1785,17 +1785,24 @@ describe('AiRunPaneController split panels', () => {
       expect(tabRunIds()).toEqual(['run-a', 'resumed-1'])
     })
 
-    test('a session task that could not start opens nothing else', async () => {
-      const resumeSessionTask = jest.fn(async () => null)
+    test.each([
+      // Its resume said so already.
+      ['could not start opens nothing else and adds no notice', async () => null, 0],
+      ['failing to start opens nothing else and says it did not start', async () => { throw new Error('vault gone') }, 1],
+    ])('a session task that %s', async (_case, answer, notices) => {
+      const resumeSessionTask = jest.fn(answer)
       controller = new AiRunPaneController({ ...host, resumeSessionTask })
       controller.mount(container)
       manager.emit(createRun({ id: 'run-a', taskName: 'AI Weekly Journal' }))
       showTask('run-a')
+      noticeMock().mockClear()
+      jest.spyOn(console, 'error').mockImplementation(() => undefined)
 
       await resumeFromHistory()
 
       expect(resumeAgentSession).not.toHaveBeenCalled()
       expect(tabRunIds()).toEqual(['run-a'])
+      expect(noticeMock().mock.calls).toEqual(Array.from({ length: notices }, () => ['Could not start working on the goal with AI.']))
     })
 
     test('opens beside the task tab and stays there across task switches', async () => {

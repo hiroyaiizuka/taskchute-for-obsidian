@@ -3,6 +3,7 @@ import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import type { AiSessionLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import type { AiRunRecord } from '@/features/ai-task/types'
+import type { AiTaskStartOutcome } from '@/features/task-actions/TaskActionAiTaskStarter'
 import type { AiRunExitOutcome } from '@/features/ai-task/services/dispatchers/Dispatcher'
 import type { TerminalRunCallbacks, TerminalRunHandle, TerminalRunRequest } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import { getToday } from '@/utils/date'
@@ -104,9 +105,10 @@ export function harness(options: { sessionRuntime?: boolean; views?: boolean; co
   if (options.sessionRuntime === false) {
     Object.defineProperty(manager, 'prepareSessionRun', { value: undefined })
   }
-  const startPickedAiTask = jest.fn(async (file: TFile, _path: string, _taskId: string, choice: AiSessionLaunchChoice) => {
+  const startPickedAiTask = jest.fn(async (file: TFile, _path: string, _taskId: string, choice: AiSessionLaunchChoice): Promise<AiTaskStartOutcome> => {
     const prepared = await manager.prepareSessionRun(file, choice)
     await manager.startPreparedRun(prepared, { instanceId: 'row-1' })
+    return 'started'
   })
   const view = { startPickedAiTask, reloadTasksAndRestore: jest.fn(async () => undefined), getCurrentDateString: getToday }
   const close = jest.fn()

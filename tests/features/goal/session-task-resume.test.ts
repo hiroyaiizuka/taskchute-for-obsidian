@@ -149,13 +149,32 @@ test('what the reopened run proposes is written to its goal', async () => {
   }
 })
 
+const NOT_STARTED = 'Could not start working on the goal with AI.'
+
+test.each([
+  // ▶ or the CLI's end has not caught up with the timer yet.
+  ['TaskChute still counts as running says so once', 'already-running', 1],
+  ['TaskChute refused to start leaves saying why to that start', 'not-started', 0],
+] as const)('a reopened session %s', async (_case, outcome, notices) => {
+  const { h } = await resumable()
+  h.startPickedAiTask.mockImplementation(async () => outcome)
+  ;(Notice as unknown as jest.Mock).mockClear()
+  try {
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeNull()
+    expect((Notice as unknown as jest.Mock).mock.calls.filter(([message]) => message === NOT_STARTED)).toHaveLength(notices)
+    expect(h.start).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
 test('a reopened session no TaskChute view could be made for says it did not start', async () => {
   const { h } = await resumable()
   Object.assign(h.plugin.taskChuteViews!, { createBackgroundView: jest.fn(async () => null) })
   ;(Notice as unknown as jest.Mock).mockClear()
   try {
     await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeNull()
-    expect((Notice as unknown as jest.Mock).mock.calls).toEqual([['Could not start working on the goal with AI.']])
+    expect((Notice as unknown as jest.Mock).mock.calls).toEqual([[NOT_STARTED]])
     expect(h.start).toHaveBeenCalledTimes(1)
   } finally {
     h.manager.dispose()

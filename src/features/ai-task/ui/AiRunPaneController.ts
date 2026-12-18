@@ -140,7 +140,7 @@ import { WorkspaceFileTreeController } from './WorkspaceFileTreeController'
 import { AgentSessionHistoryView } from './AgentSessionHistoryView'
 import { renderAiAgentIcon } from './agentIcons'
 import type { AgentSessionHistory, AgentSessionListItem } from '../sessions/AgentSessionHistory'
-import type { ScopedTranslator } from '@/i18n'
+import { t, type ScopedTranslator } from '@/i18n'
 import type { ConfirmModalOptions } from '@/ui/modals/ConfirmModal'
 import { restartAiTerminals } from './restartAiTerminals'
 
@@ -1035,6 +1035,7 @@ export class AiRunPaneController {
       taskRunId = await this.host.resumeSessionTask?.(item)
     } catch (error) {
       console.error('[AiRunPane] Could not resume the session as its task', error)
+      new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
       taskRunId = null
     }
     if (taskRunId !== undefined) {
