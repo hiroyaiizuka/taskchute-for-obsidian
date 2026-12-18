@@ -112,7 +112,8 @@ export class DayStatePersistenceService {
   /**
    * The empty month handed out for a month read unreadable (or empty), shared
    * by every load until the file reads whole or a save lands, so two saves
-   * made at once both keep their day.
+   * made at once both keep their day. A reload (`clearCache`) keeps it, for
+   * a save may still be checking the file before writing it.
    */
   private provisionalMonths: SharedDayStateFiles['provisionalMonths'];
   /** The write of each month now running or waiting, so writes of a month run in order. */
@@ -442,6 +443,12 @@ export class DayStatePersistenceService {
   private async loadMonth(monthKey: string): Promise<MonthlyDayStateFile> {
     if (this.cache.has(monthKey)) {
       return this.cache.get(monthKey)!;
+    }
+    // The file still holds the month as it was before a write now running,
+    // so a month read now would be written back over that write.
+    while (this.monthWrites.has(monthKey)) {
+      await this.monthWrites.get(monthKey);
+      if (this.cache.has(monthKey)) return this.cache.get(monthKey)!;
     }
 
     const read = await this.readMonthFile(monthKey);
@@ -802,7 +809,6 @@ export class DayStatePersistenceService {
   clearCache(): void {
     this.cache.clear();
     this.unreadableMonths.clear();
-    this.provisionalMonths.clear();
   }
 
   clearCacheForDate(dateKey: string): void {
