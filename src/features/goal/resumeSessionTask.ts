@@ -12,7 +12,7 @@ import { readLinkedGoal } from './EffectiveGoal'
 import { getGoalFolderPath } from './GoalConfig'
 import { watchSessionProposals, type GoalSessionPlugin } from './goalSession'
 import { findSessionProposal } from './proposal/ProposalInbox'
-import { newestRun, sessionTaskStarter, startInView } from './sessionTask'
+import { newestRun, runIdsOf, sessionTaskStarter, startInView } from './sessionTask'
 import { watchSessionTaskEnds } from './sessionTaskEnd'
 
 interface ResumingManager {
@@ -54,12 +54,12 @@ export async function resumeSessionTask(
   // Open already: show that run rather than start a second one.
   const active = manager.getActiveRunForTask?.(file.path)
   if (active) return active.id
-  const startedAt = Date.now()
+  const before = runIdsOf(starter)
   await startInView(views, file, found.taskId, {
     host: item.host, modelId: '', effort: 'automatic', mode: 'brainstorm',
     session: { prompt: '', cwd: item.cwd, resumeArgs },
   })
-  const runId = newestRun(starter, file.path, startedAt)
+  const runId = newestRun(starter, file.path, before)
   if (!runId) return null
   watchSessionTaskEnds(plugin)
   const target = sessionTarget(plugin, file, frontmatter)

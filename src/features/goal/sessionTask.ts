@@ -79,13 +79,13 @@ export async function startSessionTask(
     link: start.link,
     ...(start.taskId ? { taskId: start.taskId } : {}),
   })
-  const startedAt = Date.now()
+  const before = runIdsOf(manager)
   let runId: string | null = null
   try {
     const taskId = await indexedTaskId(app, note)
     if (!taskId) notifyNotStarted()
     else if (start.current()) await startInView(views, note, taskId, choice)
-    runId = newestRun(manager, note.path, startedAt)
+    runId = newestRun(manager, note.path, before)
     if (runId) watchSessionTaskEnds(plugin)
   } finally {
     if (!runId) {
@@ -138,7 +138,13 @@ function notifyNotStarted(): void {
   new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
 }
 
-export function newestRun(manager: SessionTaskManager, taskPath: string, since: number): string | null {
-  const runs = manager.getRuns().filter((run) => run.taskPath === taskPath && run.startedAt >= since)
+/** The ids of the runs there are now, to tell the run a start makes from them. */
+export function runIdsOf(manager: SessionTaskManager): ReadonlySet<string> {
+  return new Set(manager.getRuns().map((run) => run.id))
+}
+
+/** The note's newest run of those not in `before`. A clock tells nothing: two runs may start in one millisecond. */
+export function newestRun(manager: SessionTaskManager, taskPath: string, before: ReadonlySet<string>): string | null {
+  const runs = manager.getRuns().filter((run) => run.taskPath === taskPath && !before.has(run.id))
   return runs.sort((a, b) => b.startedAt - a.startedAt)[0]?.id ?? null
 }
