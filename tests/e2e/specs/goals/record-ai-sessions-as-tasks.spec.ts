@@ -209,6 +209,11 @@ async function startFromPicker(page: Page, mode: "advance" | "brainstorm" | null
 
 async function fromTreeRow(page: Page, row: "goal" | "project", mode: "advance" | "brainstorm"): Promise<void> {
   await openFromMenu(page, "tree")
+  await onTreeRow(page, row, mode)
+}
+
+/** The AI button on a row of the tree in front. */
+async function onTreeRow(page: Page, row: "goal" | "project", mode: "advance" | "brainstorm"): Promise<void> {
   const target =
     row === "goal"
       ? page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
@@ -514,7 +519,63 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await expect(running).toHaveCount(0, { timeout: 20_000 })
     expect(await closeShell(page, reopened.runId!)).toBe("succeeded")
   })
+
+  test("A conversation started from the tree while TaskChute waits unloaded behind it runs as a task and ends with the AI", async ({ obsidian, home }, testInfo) => {
+    test.setTimeout(240_000)
+    const { page, vaultDir } = obsidian
+    const fake = fakeClaude(testInfo, home!)
+    quietShell(home!)
+    await setUp(page, fake.cli)
+    // The tree opens in TaskChute's tab group, in front of it.
+    await openFromMenu(page, "tree")
+    expect(await tabs(page)).toEqual({ sameGroup: true, active: "taskchute-goal-tree", taskChuteNotLoaded: [false] })
+
+    // Obsidian opens again: it leaves the TaskChute tab behind the tree unloaded until it is shown.
+    await openAgain(page, fake.cli)
+    expect(await tabs(page)).toEqual({ sameGroup: true, active: "taskchute-goal-tree", taskChuteNotLoaded: [true] })
+    await page.evaluate(() => {
+      for (const leaf of window.app.workspace.getLeavesOfType("taskchute-goal-tree")) {
+        ;(leaf as { view: { onGoalFeatureSettingsChanged(): void } }).view.onGoalFeatureSettingsChanged()
+      }
+    })
+
+    await onTreeRow(page, "goal", "brainstorm")
+    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+    const [run] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
+    expect(run).toMatchObject({ status: "running", taskId: fake.starts()[0].taskId })
+    expect(fs.existsSync(path.join(vaultDir, run.taskPath)), "the task's note stays").toBe(true)
+    await expect.poll(() => readRunningTaskPaths(vaultDir), { timeout: 20_000 }).toEqual([run.taskPath])
+    await expect(page.locator(".notice", { hasText: "Could not start working on the goal with AI." })).toHaveCount(0)
+
+    expect(await endCli(page, fake, run.id)).toMatchObject({ status: "running" })
+    await expect.poll(() => readRunningTaskPaths(vaultDir), { timeout: 20_000 }).toEqual([])
+    expect(await completedTaskPaths(vaultDir)).toContain(run.taskPath)
+    expect((await tabs(page)).taskChuteNotLoaded, "nothing loaded the TaskChute tab meanwhile").toEqual([true])
+
+    await openTaskChute(page)
+    await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("done")
+    await page.screenshot({ path: testInfo.outputPath("task-list-started-while-taskchute-unloaded.png") })
+    expect(await closeShell(page, run.id)).toBe("succeeded")
+  })
 })
+
+/** Whether the TaskChute and tree tabs share a group, which one is current, and which TaskChute tabs Obsidian has not loaded yet. */
+async function tabs(page: Page): Promise<{ sameGroup: boolean; active: string | null; taskChuteNotLoaded: boolean[] }> {
+  return page.evaluate(() => {
+    type Leaf = { parent?: unknown; isDeferred: boolean; view: { getViewType(): string } }
+    const workspace = window.app.workspace as unknown as {
+      getLeavesOfType(type: string): Leaf[]
+      getMostRecentLeaf(): Leaf | null
+    }
+    const taskChuteTabs = workspace.getLeavesOfType("taskchute-view")
+    const [tree] = workspace.getLeavesOfType("taskchute-goal-tree")
+    return {
+      sameGroup: taskChuteTabs.length > 0 && !!tree && taskChuteTabs[0].parent === tree.parent,
+      active: workspace.getMostRecentLeaf()?.view.getViewType() ?? null,
+      taskChuteNotLoaded: taskChuteTabs.map((leaf) => leaf.isDeferred),
+    }
+  })
+}
 
 /** Moves every running timer to the day before, as if it had started then. Resolves with that day's key. */
 async function moveTimersToTheDayBefore(page: Page): Promise<string> {
