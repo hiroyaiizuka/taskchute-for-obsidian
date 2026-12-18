@@ -2,6 +2,7 @@ import { FileSystemAdapter, TFile, parseYaml } from 'obsidian'
 import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import type { AiSessionLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
+import type { AiRunRecord } from '@/features/ai-task/types'
 import type { AiRunExitOutcome } from '@/features/ai-task/services/dispatchers/Dispatcher'
 import type { TerminalRunCallbacks, TerminalRunHandle, TerminalRunRequest } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import { getToday } from '@/utils/date'
@@ -14,7 +15,7 @@ export function frontmatterOf(content: string): Record<string, unknown> {
   return match ? (parseYaml(match[1]) as Record<string, unknown>) : {}
 }
 
-export function harness(options: { sessionRuntime?: boolean; views?: boolean; conversation?: () => string | null } = {}) {
+export function harness(options: { sessionRuntime?: boolean; views?: boolean; conversation?: () => string | null; cliExit?: boolean; persistent?: boolean } = {}) {
   const files = new Map<string, { file: TFile; content: string }>()
   const add = (path: string, content = '') => {
     const basename = path.split('/').pop()!.replace(/\.md$/, '')
@@ -62,20 +63,44 @@ export function harness(options: { sessionRuntime?: boolean; views?: boolean; co
     },
   }
   const start = jest.fn<TerminalRunHandle, [TerminalRunRequest, TerminalRunCallbacks]>(
-    () => ({ pid: 1, sessionId: 'pty', write: jest.fn(), stop: jest.fn(), forceKill: jest.fn() }),
+    (request) => ({ pid: 1, sessionId: request.sessionId ?? 'pty', write: jest.fn(), stop: jest.fn(), forceKill: jest.fn() }),
   )
   let saved: unknown
   const sessionState = new AiRunSessionStateStore({ loadLocalStorage: () => saved, saveLocalStorage: (_key, next) => { saved = next } })
-  const manager = new AiTaskManager({
+  /** The CLI exit files the bootstrap would write (see cliExit), by path. */
+  const cliExitFiles = new Map<string, string>()
+  const cliExitFile = {
+    path: (runId: string) => `/tmp/taskchute-${runId}.cli-exit`,
+    create: (path: string) => {
+      cliExitFiles.set(path, '')
+      return true
+    },
+    read: async (path: string) => {
+      const text = cliExitFiles.get(path)
+      if (text === undefined) throw new Error(`ENOENT: ${path}`)
+      return text
+    },
+    remove: async (path: string) => {
+      cliExitFiles.delete(path)
+    },
+  }
+  const readAndDeleteFile = jest.fn<Promise<string>, [string]>(async () => '')
+  const writeTerminalRunLog = jest.fn<Promise<string>, [AiRunRecord, string]>(async () => 'AI/Logs/2026-12/run.md')
+  const deps = {
     app, dispatchers: {} as never, sessionState,
-    terminal: { isSupported: () => true, makeTempFilePath: () => '/tmp/log', dispatcher: { start }, readAndDeleteFile: async () => '' },
-    logWriter: { writeRunLog: async () => '', pruneOldLogs: async () => undefined },
+    terminal: {
+      isSupported: () => true, makeTempFilePath: () => '/tmp/log', readAndDeleteFile,
+      dispatcher: options.persistent ? { isPersistent: true, start, attach: jest.fn() } : { start },
+      ...(options.cliExit ? { cliExitFile } : {}),
+    },
+    logWriter: { writeRunLog: async () => '', writeTerminalRunLog, pruneOldLogs: async () => undefined },
     binaryLocator: { resolve: async () => '/bin/agent' },
     sessionHistory: {
       conversationOf: async () => options.conversation?.() ?? null,
       canResume: async () => true,
     } as never,
-  })
+  }
+  const manager = new AiTaskManager(deps)
   if (options.sessionRuntime === false) {
     Object.defineProperty(manager, 'prepareSessionRun', { value: undefined })
   }
@@ -107,7 +132,14 @@ export function harness(options: { sessionRuntime?: boolean; views?: boolean; co
   const exit = (index: number, outcome: AiRunExitOutcome) => {
     start.mock.calls[index][1].onExit(outcome)
   }
-  return { plugin, manager, goal, project, start, startPickedAiTask, showAgentRun, close, trashed, taskNotes, sessionState, files, exit }
+  /** The terminal of the `index`th start prints `chunk`. */
+  const print = (index: number, chunk: string) => {
+    start.mock.calls[index][1].onData(chunk)
+  }
+  return {
+    plugin, manager, goal, project, start, startPickedAiTask, showAgentRun, close, trashed, taskNotes, sessionState, files, exit,
+    print, deps, cliExitFiles, readAndDeleteFile, writeTerminalRunLog,
+  }
 }
 
 export type Harness = ReturnType<typeof harness>

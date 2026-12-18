@@ -84,7 +84,7 @@ import {
 } from '../config/aiLaunchChoice'
 import { DEFAULT_AI_EXEC_MODE, resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
 import { folderKey, resolveTaskFolder, type RunFolder } from './AiFolderConsent'
-import type { TaskRunOwner } from './taskRunOwner'
+import { holdsTask, type TaskRunOwner } from './taskRunOwner'
 import {
   terminalConnectionLostNotice,
   terminalFailureNotice,
@@ -100,6 +100,7 @@ import {
 import type { ShellForegroundProbe } from './terminal-title/ShellForegroundProbe'
 import { ShellForegroundMonitor } from './terminal-title/ShellForegroundMonitor'
 import { ShellTitleTracker } from './terminal-title/ShellTitleTracker'
+import { CLI_ENDED_AT, CLI_EXIT_FILE_ENV, CLI_EXIT_MARKER, parseCliExit } from './cliExit'
 
 /** Events kept verbatim at the start of a run before elision kicks in */
 export const AI_RUN_EVENT_HEAD_LIMIT = 200
@@ -330,6 +331,17 @@ export interface AiTaskManagerDeps {
     makeTempFilePath(prefix: string): string
     /** Gateway helper: consume the transcript file at run end */
     readAndDeleteFile(path: string): Promise<string>
+    /**
+     * The file a goal or project session's bootstrap writes its CLI's end
+     * into (LEV-607, see cliExit). Absent: such a session ends with its shell.
+     */
+    cliExitFile?: {
+      path(runId: string): string
+      /** Makes it empty and owner-only; false when it cannot be made safely. */
+      create(path: string): boolean
+      read(path: string): Promise<string>
+      remove(path: string): Promise<void>
+    }
     /**
      * The user's login shell ($SHELL with a platform fallback). Required
      * only by startShellSession — optional so existing terminal-capability
@@ -600,6 +612,10 @@ interface InternalRun {
   persistQueue: Promise<void>
   /** Temp transcript paths already claimed for exactly-once consumption. */
   consumedTranscriptPaths: Set<string>
+  /** An endsWithProcess run's CLI exit file, until its CLI's end is read (LEV-607). */
+  cliExitFile?: string
+  /** The end of the output seen last, for a marker split across two chunks. */
+  cliMarkerTail?: string
   /**
    * True only after the current exit's log/transcript persist chain completed.
    * A final status is published before persistence starts, so UI reclamation
@@ -1148,7 +1164,7 @@ export class AiTaskManager {
     if (taskId === undefined) return false
     const running = [...this.runs.values()]
       .map((internal) => internal.record)
-      .filter((record) => ACTIVE_STATUSES.has(record.status))
+      .filter(holdsTask)
     return [
       ...this.pendingStarts.values(),
       ...this.preparedStartReservations.values(),
@@ -1420,6 +1436,8 @@ export class AiTaskManager {
 
     try {
       if (terminal) {
+        const cliExitFile = record.endsWithProcess ? this.createCliExitFile(record.id) : undefined
+        if (cliExitFile) internal.cliExitFile = cliExitFile
         const terminalHandle = terminal.dispatcher.start(
           {
             host,
@@ -1427,7 +1445,11 @@ export class AiTaskManager {
             mayReplaceBroker: () => this.isOnlyLiveTerminal(internal),
             binaryPath,
             binaryArgsPrefix: binaryArgsPrefix ? [...binaryArgsPrefix] : undefined,
-            envPatch: { ...binaryEnvPatch, ...buildAiRunEnv(record) },
+            envPatch: {
+              ...binaryEnvPatch,
+              ...buildAiRunEnv(record),
+              ...(cliExitFile ? { [CLI_EXIT_FILE_ENV]: cliExitFile } : {}),
+            },
             ...(terminalCommand === host
               ? { terminalCommand: getAiAgent(host).command }
               : {}),
@@ -2516,7 +2538,7 @@ export class AiTaskManager {
       if (internal.record.host === 'shell') continue
       if (
         internal.record.taskPath === taskPath &&
-        ACTIVE_STATUSES.has(internal.record.status)
+        holdsTask(internal.record)
       ) {
         return internal.record
       }
@@ -2567,7 +2589,7 @@ export class AiTaskManager {
         samePath ||
         renamedOwnedNote ||
         (sameTimer && this.deps.app.vault.getAbstractFileByPath?.(record.taskPath) === null)
-      if (isNote && ACTIVE_STATUSES.has(record.status)) return true
+      if (isNote && holdsTask(record)) return true
       if (samePath && record.status === 'interrupted' && internal.needsTaskStateReconciliation) {
         return true
       }
@@ -3226,6 +3248,52 @@ export class AiTaskManager {
     )
   }
 
+  /** The CLI exit file of a new endsWithProcess run, or undefined (it then ends with its shell). */
+  private createCliExitFile(runId: string): string | undefined {
+    const files = this.deps.terminal?.cliExitFile
+    if (!files) return undefined
+    const path = files.path(runId)
+    return files.create(path) ? path : undefined
+  }
+
+  /** The bootstrap's marker says the CLI ended; the file says when. Replays count too. */
+  private noticeCliExitMarker(internal: InternalRun, chunk: string): void {
+    if (!internal.cliExitFile || internal.record[CLI_ENDED_AT] !== undefined) return
+    const seen = (internal.cliMarkerTail ?? '') + chunk
+    internal.cliMarkerTail = seen.slice(-(CLI_EXIT_MARKER.length - 1))
+    if (seen.includes(CLI_EXIT_MARKER)) void this.readCliExit(internal)
+  }
+
+  /**
+   * Records once when an endsWithProcess run's CLI ended (LEV-607), and
+   * writes its note then, as of that end. The run stays active as a shell.
+   */
+  private async readCliExit(internal: InternalRun): Promise<void> {
+    const path = internal.cliExitFile
+    const files = this.deps.terminal?.cliExitFile
+    if (!path || !files) return
+    let text: string
+    try {
+      text = await files.read(path)
+    } catch {
+      return
+    }
+    const exit = parseCliExit(text)
+    const { record } = internal
+    if (!exit || internal.cliExitFile !== path || internal.exited || this.disposed) return
+    internal.cliExitFile = undefined
+    record[CLI_ENDED_AT] = Math.min(Math.max(exit.endedAt, record.startedAt), Date.now())
+    void files.remove(path)
+    this.persistSessionStateNow()
+    this.notifyChange(record)
+    const cliEnd = {
+      status: exit.exitCode === 0 ? 'succeeded' : 'failed',
+      endedAt: record[CLI_ENDED_AT],
+      exitCode: exit.exitCode,
+    } as const
+    internal.persistQueue = internal.persistQueue.then(() => this.persistTerminalRunLog(internal, cliEnd))
+  }
+
   /**
    * Buffer a raw terminal chunk (bounded ring, whole-chunk eviction) and fan
    * it out to subscribers. Terminal output deliberately bypasses
@@ -3233,6 +3301,7 @@ export class AiTaskManager {
    */
   private handleTerminalData(internal: InternalRun, chunk: string, modes?: string): void {
     if (chunk.length === 0) return
+    this.noticeCliExitMarker(internal, chunk)
     // An attach replay repeats frames painted before the redraw. Only live
     // output shows whether Codex has painted at the requested size.
     if (modes === undefined) internal.redraw?.observe(chunk)
@@ -3387,6 +3456,8 @@ export class AiTaskManager {
     if (internal.record.status === 'starting') {
       internal.record.status = 'running'
     }
+    // The CLI may have ended while no window listened: its file still says so.
+    if (internal.cliExitFile) void this.readCliExit(internal)
     // A reconnect attaches without resending the last size. If the resize
     // that ended a Codex redraw was lost with the broker, send it again.
     const { record, terminalHandle, redraw } = internal
@@ -3468,6 +3539,24 @@ export class AiTaskManager {
       // transcript temp file is consumed before the closing notification.
       internal.persistQueue = internal.persistQueue
         .then(() => this.discardTranscript(internal))
+        .then(() => {
+          this.dropStoppedReplayBuffer(internal)
+          this.notifyPersisted(internal)
+        })
+      return
+    }
+    if (internal.cliExitFile) {
+      const path = internal.cliExitFile
+      internal.cliExitFile = undefined
+      void this.deps.terminal?.cliExitFile?.remove(path)
+    }
+    if (record.mode === 'terminal' && record[CLI_ENDED_AT] !== undefined) {
+      // Its note was written when the CLI ended; the shell after it leaves none.
+      const transcriptPath = record.transcriptPath
+      internal.persistQueue = internal.persistQueue
+        .then(async () => {
+          if (transcriptPath !== undefined) await this.deps.terminal?.readAndDeleteFile(transcriptPath).catch(() => '')
+        })
         .then(() => {
           this.dropStoppedReplayBuffer(internal)
           this.notifyPersisted(internal)
@@ -3635,7 +3724,10 @@ export class AiTaskManager {
    * file is always consumed (deleted) either way; its stripped content is
    * only used when no snapshot was available. Never rejects.
    */
-  private async persistTerminalRunLog(internal: InternalRun): Promise<void> {
+  private async persistTerminalRunLog(
+    internal: InternalRun,
+    cliEnd?: Pick<AiRunRecord, 'status' | 'endedAt' | 'exitCode'>,
+  ): Promise<void> {
     const record = internal.record
     const snapshot = await this.captureTerminalSnapshot(record.id)
     const bufferedReplay = internal.terminalData?.chunks.join('') ?? ''
@@ -3683,9 +3775,10 @@ export class AiTaskManager {
 
     try {
       const writer = this.deps.logWriter
+      const logged = cliEnd ? { ...record, ...cliEnd } : record
       const result = writer.writeTerminalRunLog
-        ? await writer.writeTerminalRunLog(record, transcript)
-        : await writer.writeRunLog(record)
+        ? await writer.writeTerminalRunLog(logged, transcript)
+        : await writer.writeRunLog(logged)
       if (typeof result === 'string' && result.length > 0) {
         record.logNotePath = result
       }
@@ -3895,6 +3988,10 @@ export class AiTaskManager {
           (wasActive || snapshot.needsTaskStateReconciliation === true),
         taskStateReconciliationClaimed: false,
         taskStateReconciliationOperation: null,
+      }
+      // Its CLI may end, or have ended, while it reattaches: the replay or the file says so.
+      if (canAttachLiveTerminal && record.endsWithProcess && record[CLI_ENDED_AT] === undefined) {
+        internal.cliExitFile = this.deps.terminal?.cliExitFile?.path(record.id)
       }
       this.runs.set(record.id, internal)
       this.runSequence += 1

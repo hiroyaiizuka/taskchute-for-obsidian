@@ -10,6 +10,7 @@ import * as os from 'os'
 import * as path from 'path'
 import { Terminal as XtermTerminal } from '@xterm/xterm'
 import { buildTerminalShellLaunch } from '@/features/ai-task/services/dispatchers/TerminalShellBootstrap'
+import { CLI_EXIT_MARKER } from '@/features/ai-task/services/cliExit'
 import { NodeProcessGateway } from '@/features/ai-task/services/NodeProcessGateway'
 
 jest.mock('@xterm/xterm', () =>
@@ -33,7 +34,9 @@ process.stdin.once('data', () => {
   } else if (how.startsWith('SIG')) process.kill(process.pid, how)
   else process.reallyExit(Number(how))
 })
-process.stdout.write(on + 'CONVERSATION')
+// A session's CLI (LEV-607) tells what it was given.
+const given = process.env.TCO_TASK_ID ? '[sees ' + (process.env.TASKCHUTE_AI_CLI_EXIT_FILE ?? 'no file') + ' ' + process.env.TCO_TASK_ID + ']' : ''
+process.stdout.write(on + 'CONVERSATION' + given)
 `
 
 describePty('the shell after an AI CLI', () => {
@@ -52,7 +55,12 @@ describePty('the shell after an AI CLI', () => {
   })
 
   /** Runs the CLI in a terminal, then types one command into the shell that is left. */
-  async function run(shell: string, ending: string, resizeTo?: [number, number]) {
+  async function run(
+    shell: string,
+    ending: string,
+    resizeTo?: [number, number],
+    session: { env?: Record<string, string>; command?: string } = {},
+  ) {
     let launch = buildTerminalShellLaunch(shell, process.execPath, [path.join(dir, 'cli.js')], [ending])
     if (shell === 'fish') {
       // What fish's own line runs: /bin/sh, not interactive, with the same argv.
@@ -65,7 +73,7 @@ describePty('the shell after an AI CLI', () => {
     const child = spawn(command.command, command.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       detached: true,
-      env: { HOME: dir, ZDOTDIR: dir, ENV: path.join(dir, '.profile'), PATH: process.env.PATH, TERM: 'xterm-256color', LANG: 'C', BASH_SILENCE_DEPRECATION_WARNING: '1' },
+      env: { HOME: dir, ZDOTDIR: dir, ENV: path.join(dir, '.profile'), PATH: process.env.PATH, TERM: 'xterm-256color', LANG: 'C', BASH_SILENCE_DEPRECATION_WARNING: '1', ...session.env },
     })
     let output = ''
     child.stdout.setEncoding('utf8').on('data', (text: string) => (output += text))
@@ -82,7 +90,7 @@ describePty('the shell after an AI CLI', () => {
       child.stdin.write(ending === 'Ctrl+Z' ? '\x1a' : 'x')
       await until(() => output.lastIndexOf('PROMPT> ') > output.indexOf('CONVERSATION'))
       // The marker is split so that only its output matches, never the typed text.
-      child.stdin.write('stty -a; echo DO""NE\r')
+      child.stdin.write(`${session.command ?? 'stty -a'}; echo DO""NE\r`)
       await until(() => output.includes('DONE'))
       // Not killed: the shell would still be writing its history file into `dir`.
       child.stdin.write('exit\r')
@@ -164,5 +172,32 @@ describePty('the shell after an AI CLI', () => {
 
     // macOS prints "33 rows; 91 columns", Linux "rows 33; columns 91".
     expect(tty).toMatch(/\b(33 rows; 91 columns|rows 33; columns 91)\b/)
+  }, 60_000)
+
+  test.each([...SHELLS, 'fish'])('%s, after a session CLI, says when it ended and drops the task ids', async (shell) => {
+    const exitFile = path.join(dir, 'taskchute-ai-run-1.cli-exit')
+    fs.writeFileSync(exitFile, '')
+    const before = Math.floor(Date.now() / 1000)
+    const { output, screen } = await run(shell, 'clean, then 3', undefined, {
+      env: { TASKCHUTE_AI_CLI_EXIT_FILE: exitFile, TCO_TASK_ID: 'tc-task-1', TCO_RUN_ID: 'ai-run-1' },
+      command: 'echo "ids[$TCO_TASK_ID$TCO_RUN_ID$TASKCHUTE_AI_CLI_EXIT_FILE]"',
+    })
+    const after = Math.ceil(Date.now() / 1000)
+
+    expect(output).toContain('[sees no file tc-task-1]')
+    const [code, endedAt, ...rest] = fs.readFileSync(exitFile, 'utf8').trim().split(' ')
+    expect([code, rest]).toEqual(['3', []])
+    expect(Number(endedAt)).toBeGreaterThanOrEqual(before)
+    expect(Number(endedAt)).toBeLessThanOrEqual(after)
+    expect(output.split(CLI_EXIT_MARKER)).toHaveLength(2)
+    expect(output.indexOf(CLI_EXIT_MARKER)).toBeGreaterThan(output.indexOf('GOODBYE'))
+    expect(screen).toContain('ids[]')
+  }, 60_000)
+
+  test.each(SHELLS)('%s prints no marker and writes no file outside a session', async (shell) => {
+    const { output } = await run(shell, 'clean')
+
+    expect(output).not.toContain(CLI_EXIT_MARKER)
+    expect(fs.readdirSync(dir).filter((name) => name.endsWith('.cli-exit'))).toEqual([])
   }, 60_000)
 })

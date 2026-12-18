@@ -11,7 +11,7 @@ import { watchSessionTaskEnds } from '@/features/goal/sessionTaskEnd'
 
 const TASK = 'Tasks/プロジェクトの壁打ち：LP を作る.md'
 
-function harness(options: { timerRunning?: boolean; onScreen?: boolean } = {}) {
+function harness(options: { timerRunning?: boolean; onScreen?: boolean; timerStart?: string } = {}) {
   const listeners = new Set<(record: AiRunRecord, change?: string) => void>()
   const runs: AiRunRecord[] = []
   const manager = {
@@ -25,7 +25,7 @@ function harness(options: { timerRunning?: boolean; onScreen?: boolean } = {}) {
     for (const listener of [...listeners]) listener({ ...record }, change)
   }
   let timers = options.timerRunning === false ? [] : [
-    { date: '2026-12-18', taskTitle: 'プロジェクトの壁打ち：LP を作る', taskPath: TASK, startTime: new Date().toISOString(), instanceId: 'row-1' },
+    { date: '2026-12-18', taskTitle: 'プロジェクトの壁打ち：LP を作る', taskPath: TASK, startTime: options.timerStart ?? new Date().toISOString(), instanceId: 'row-1' },
   ]
   const ledger = Object.assign(new TFile(), { path: 'Log/running-task.json' })
   const stopTaskTimersForRequest = jest.fn(async (path: string) => {
@@ -72,7 +72,7 @@ test.each(['succeeded', 'failed', 'stopped'] as const)('a session run that %s en
   h.emit(run(status))
   await flush()
   expect(h.stopTaskTimersForRequest).toHaveBeenCalledTimes(1)
-  expect(h.stopTaskTimersForRequest).toHaveBeenCalledWith(TASK)
+  expect(h.stopTaskTimersForRequest).toHaveBeenCalledWith(TASK, undefined)
 })
 
 test('the view whose row runs stops it; with none on screen, a view of its own does', async () => {
@@ -89,7 +89,7 @@ test('the view whose row runs stops it; with none on screen, a view of its own d
   offScreen.emit(run('succeeded'))
   await flush()
   expect(offScreen.createBackgroundView).toHaveBeenCalledTimes(1)
-  expect(offScreen.background.stopTaskTimersForRequest).toHaveBeenCalledWith(TASK)
+  expect(offScreen.background.stopTaskTimersForRequest).toHaveBeenCalledWith(TASK, undefined)
   expect(offScreen.close).toHaveBeenCalled()
 })
 
@@ -133,4 +133,49 @@ test('watching twice for one runtime ends a task once', async () => {
   h.emit(run('succeeded'), 'persisted')
   await flush()
   expect(h.stopTaskTimersForRequest).toHaveBeenCalledTimes(1)
+})
+
+const STARTED = Date.parse('2026-12-18T09:00:00.000Z')
+const CLI_ENDED = Date.parse('2026-12-18T09:20:00.000Z')
+
+test('the CLI ending (/exit or failing) ends the task at that time, and the shell closing later ends nothing more', async () => {
+  const h = harness({ timerStart: new Date(STARTED).toISOString() })
+  watchSessionTaskEnds(h.plugin as never)
+  h.emit(run('running', { startedAt: STARTED }))
+  h.emit(run('running', { startedAt: STARTED, cliEndedAt: CLI_ENDED }))
+  await flush()
+  expect(h.stopTaskTimersForRequest).toHaveBeenCalledTimes(1)
+  expect(h.stopTaskTimersForRequest).toHaveBeenCalledWith(TASK, new Date('2026-12-18T09:20:00.000Z'))
+
+  h.emit(run('succeeded', { startedAt: STARTED, cliEndedAt: CLI_ENDED }))
+  await flush()
+  expect(h.stopTaskTimersForRequest).toHaveBeenCalledTimes(1)
+})
+
+test('a timer started again after the CLI ended is not stopped by that end', async () => {
+  const h = harness({ timerStart: '2026-12-18T09:30:00.000Z' })
+  watchSessionTaskEnds(h.plugin as never)
+  h.emit(run('running', { startedAt: STARTED }))
+  h.emit(run('running', { startedAt: STARTED, cliEndedAt: CLI_ENDED }))
+  await flush()
+  expect(h.stopTaskTimersForRequest).not.toHaveBeenCalled()
+})
+
+test('a run whose CLI ended before the watch began (read back after a reload) ends its task once', async () => {
+  const h = harness({ timerStart: new Date(STARTED).toISOString() })
+  h.runs.push(run('running', { startedAt: STARTED, cliEndedAt: CLI_ENDED }))
+  watchSessionTaskEnds(h.plugin as never)
+  h.emit(run('running', { startedAt: STARTED, cliEndedAt: CLI_ENDED }))
+  await flush()
+  expect(h.stopTaskTimersForRequest).toHaveBeenCalledTimes(1)
+  expect(h.stopTaskTimersForRequest).toHaveBeenCalledWith(TASK, new Date('2026-12-18T09:20:00.000Z'))
+})
+
+test('an AI task row whose CLI ended keeps its timer', async () => {
+  const h = harness()
+  watchSessionTaskEnds(h.plugin as never)
+  h.emit(run('running', { endsWithProcess: undefined }))
+  h.emit(run('running', { endsWithProcess: undefined, cliEndedAt: CLI_ENDED }))
+  await flush()
+  expect(h.stopTaskTimersForRequest).not.toHaveBeenCalled()
 })

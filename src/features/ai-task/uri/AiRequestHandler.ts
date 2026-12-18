@@ -1,5 +1,6 @@
 import type { AiRunRecord } from '../types'
 import { currentRunId, currentTurnStartedAt, hadRunId } from '../services/aiRunTurns'
+import { CLI_ENDED_AT } from '../services/cliExit'
 import { findActiveRunByTaskId } from '../services/taskRunOwner'
 import {
   AI_REQUEST_SCHEMA_VERSION,
@@ -382,6 +383,7 @@ export class AiRequestHandler {
       endedAt: run.endedAt === undefined ? null : new Date(run.endedAt).toISOString(),
       parentRunId: parent ? currentRunId(parent) : (run.parentRunId ?? null),
       tabOpen: run.viewClosed !== true,
+      [CLI_ENDED_AT]: run[CLI_ENDED_AT] === undefined ? null : new Date(run[CLI_ENDED_AT]).toISOString(),
     }
   }
 

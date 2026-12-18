@@ -174,6 +174,7 @@ function taskRunInfo(runId: string, status: string, extra: Record<string, unknow
     endedAt: null,
     parentRunId: null,
     tabOpen: true,
+    cliEndedAt: null,
     ...extra,
   }
 }
@@ -610,6 +611,7 @@ describe('AiRequestHandler: ai-status', () => {
             endedAt: null,
             parentRunId: null,
             tabOpen: true,
+            cliEndedAt: null,
           },
         ],
         timers: [
