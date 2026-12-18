@@ -445,11 +445,12 @@ export class DayStatePersistenceService {
       return this.cache.get(monthKey)!;
     }
     // The file still holds the month as it was before a write now running,
-    // so a month read now would be written back over that write.
+    // so a month read now would be written back over that write. Every write
+    // queued meanwhile (a restore, for one) ends before the month is taken.
     while (this.monthWrites.has(monthKey)) {
       await this.monthWrites.get(monthKey);
-      if (this.cache.has(monthKey)) return this.cache.get(monthKey)!;
     }
+    if (this.cache.has(monthKey)) return this.cache.get(monthKey)!;
 
     const read = await this.readMonthFile(monthKey);
     if (read.kind === 'unreadable' || read.kind === 'empty') {
