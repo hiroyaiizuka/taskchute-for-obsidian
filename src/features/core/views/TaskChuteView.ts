@@ -3853,7 +3853,7 @@ export class TaskChuteView
     )
     const stop = async (inst: TaskInstance): Promise<void> => {
       // One failing must not leave the note's other timers running.
-      await this.stopInstance(inst, endedAt).catch((error: unknown) => {
+      await this.stopInstanceFor(endedAt === undefined ? 'user' : 'cli-ended', inst, endedAt).catch((error: unknown) => {
         console.error('[TaskChuteView] Failed to stop a timer for an outside request', error)
       })
     }
@@ -4058,8 +4058,13 @@ export class TaskChuteView
     await this.stopInstanceFor('user', inst, stopTime)
   }
 
+  /**
+   * 'cli-ended': the timer of a session whose AI CLI ended then
+   * (LEV-607). That run is over; a run of the note now is the task started
+   * again, and keeps going. Its linked tasks stop as on ■.
+   */
   private async stopInstanceFor(
-    cause: TimerStopCause,
+    cause: TimerStopCause | 'cli-ended',
     inst: TaskInstance,
     stopTime?: Date,
   ): Promise<void> {
@@ -4070,14 +4075,15 @@ export class TaskChuteView
     // Kill the coupled AI run only when the instance actually transitioned
     // running -> done (a no-op stop must not touch the AI run).
     if (stopped) {
-      this.maybeStopAiRunForInstance(inst, cause)
+      const linkedCause = cause === 'cli-ended' ? 'user' : cause
+      if (cause !== 'cli-ended') this.maybeStopAiRunForInstance(inst, cause)
       await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst, (target) =>
-        this.stopLinkedAiTask(target, cause),
+        this.stopLinkedAiTask(target, linkedCause),
       )
       // The title-based partner search is scoped to the displayed day.
       if (!inst.date || inst.date === this.getCurrentDateString()) {
         await this.aiTaskLinkSync.afterStopped(inst, (partner) =>
-          this.stopInstanceFor(cause, partner),
+          this.stopInstanceFor(linkedCause, partner),
         )
       }
     }
