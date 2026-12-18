@@ -21,8 +21,8 @@ if grep -v '^\.github/' <<<"$changed"; then
   exit 1
 fi
 case "$VERSION" in
-  # 90d4de72: the base of this branch (PR #410's head), before LEV-609
-  before) subject=90d4de7235292b082194203e7c3585b00692e452 ;;
+  # 4d43b989: the head of PR #410, which this PR goes into, before LEV-609
+  before) subject=4d43b9898722e5069e954edcdaf7375f13df1abb ;;
   after) subject=$head ;;
   *) exit 1 ;;
 esac
