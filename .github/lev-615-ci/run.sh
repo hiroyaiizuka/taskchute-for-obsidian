@@ -67,6 +67,10 @@ grep -E "^ +$((5 - ${#expected[@]})) passed" "$OUT/per-view.log"
 if [[ $VERSION != after ]]; then
   exit 0
 fi
+# The check of two saves that read a month at once (#418) passes with this fix merged in.
+cp .github/lev-615-ci/same-time-read.spec.ts tests/e2e/specs/
+xvfb-run -a npm run test:e2e -- same-time-read.spec.ts --reporter=list 2>&1 | tee "$OUT/same-time-read.log" || status=$?
+grep -E '^ +2 passed' "$OUT/same-time-read.log"
 # Existing day-state E2E specs must continue passing.
 xvfb-run -a npm run test:e2e -- write-comments.spec.ts edit-and-delete-comments.spec.ts restore-backup.spec.ts \
   move-reset-and-rerun-task.spec.ts --reporter=list 2>&1 | tee "$OUT/existing.log" || status=$?
