@@ -43,6 +43,15 @@ case $SCENE in
     echo "crash spec at $(git rev-parse HEAD) (under review: $head)"
     xvfb-run -a npm run test:e2e -- restore-terminal-after-crash --repeat-each=5 --reporter=list 2>&1 | tee "$log"
     ;;
+  # The new spec against the plugin the PR stacks on, where it should fail.
+  crashbase)
+    [[ $PLUGIN == base ]] || exit 1
+    git worktree add --detach /tmp/lev595-base f5be493c
+    ln -s "$PWD/node_modules" /tmp/lev595-base/node_modules
+    (cd /tmp/lev595-base && npm run build)
+    echo "crash spec at $(git rev-parse HEAD), plugin at f5be493c (under review: $head)"
+    TASKCHUTE_E2E_PLUGIN_DIR=/tmp/lev595-base xvfb-run -a npm run test:e2e -- restore-terminal-after-crash --reporter=list 2>&1 | tee "$log"
+    ;;
   *)
     exit 1
     ;;
