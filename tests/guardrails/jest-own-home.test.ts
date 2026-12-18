@@ -26,26 +26,59 @@ afterEach(() => {
   scratch = undefined
 })
 
-itOnPosix('an interactive login shell started from a test gets the temp HOME jest.config.js made', () => {
+itOnPosix('an interactive login shell started from a test gets the temp HOME jest.config.js made', async () => {
   const home = process.env.HOME ?? ''
   expect(path.dirname(home)).toBe(os.tmpdir())
   expect(path.basename(home)).toMatch(/^taskchute-jest-home-/)
   expect(process.env.USERPROFILE).toBe(home)
   for (const name of GUARDED) expect(process.env[name]).toBeUndefined()
 
-  const shell = childProcess.spawnSync(posixShell(), ['-i', '-l', '-c', 'echo $HOME'], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: 20_000,
-    // An interactive shell ignores SIGTERM, and one tied to the terminal can
-    // stop to wait for it; its own session and SIGKILL keep the timeout real.
-    detached: true,
-    killSignal: 'SIGKILL',
-  })
+  const shell = await runLoginShell(posixShell(), 'echo $HOME', 20_000)
 
   expect(shell.error).toBeUndefined()
+  expect(shell.timedOut).toBe(false)
   expect(shell.stdout.trim().split('\n').pop()).toBe(home)
-})
+}, 30_000)
+
+/**
+ * Runs the shell in its own session, away from the terminal, and SIGKILLs its
+ * whole group on timeout: an interactive shell ignores SIGTERM, and one tied
+ * to the terminal can stop to wait for it. spawnSync can do neither.
+ */
+function runLoginShell(
+  shellPath: string,
+  command: string,
+  timeoutMs: number,
+): Promise<{ stdout: string; error?: Error; timedOut: boolean }> {
+  return new Promise((resolve) => {
+    const child = childProcess.spawn(shellPath, ['-i', '-l', '-c', command], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      detached: true,
+    })
+    let stdout = ''
+    let timedOut = false
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+      stdout += chunk
+    })
+    child.stderr.resume()
+    const timer = setTimeout(() => {
+      timedOut = true
+      try {
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL')
+      } catch {
+        child.kill('SIGKILL')
+      }
+    }, timeoutMs)
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      resolve({ stdout, error, timedOut })
+    })
+    child.on('close', () => {
+      clearTimeout(timer)
+      resolve({ stdout, timedOut })
+    })
+  })
+}
 
 it('jest.config.js moves HOME into a temp folder it removes on exit, and runs the guard first', () => {
   scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jest-own-home-')))
