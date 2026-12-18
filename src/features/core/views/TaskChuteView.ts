@@ -3853,7 +3853,8 @@ export class TaskChuteView
     )
     const stop = async (inst: TaskInstance): Promise<void> => {
       // One failing must not leave the note's other timers running.
-      await this.stopInstanceFor(endedAt === undefined ? 'user' : 'cli-ended', inst, endedAt).catch((error: unknown) => {
+      const stopped = endedAt === undefined ? this.stopInstance(inst) : this.stopInstanceFor('cli-ended', inst, endedAt)
+      await stopped.catch((error: unknown) => {
         console.error('[TaskChuteView] Failed to stop a timer for an outside request', error)
       })
     }
