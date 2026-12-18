@@ -129,6 +129,21 @@ async function restoreEntry(page: Page, index: number) {
   await page.locator(".backup-confirm-button").click()
 }
 
+/** Counts the backup files the plugin reads from here on. */
+async function countBackupReads(page: Page) {
+  await page.evaluate(() => {
+    const vault = window.app.vault as unknown as { read(file: { path: string }): Promise<string> }
+    const read = vault.read.bind(vault)
+    const counter = window as unknown as { backupReads: number }
+    counter.backupReads = 0
+    vault.read = (file) => {
+      if (file.path.includes("/backups/")) counter.backupReads += 1
+      return read(file)
+    }
+  })
+  return () => page.evaluate(() => (window as unknown as { backupReads: number }).backupReads)
+}
+
 /** Only the errors this scenario expects may be logged. */
 function takeExpectedErrors(errors: string[], expected: RegExp) {
   expect(errors.filter((line) => !expected.test(line)), "unexpected console errors").toEqual([])
@@ -192,5 +207,49 @@ test.describe("Keep a backup to restore a broken day state file", () => {
     await reopenTaskChute(page)
 
     await expect.poll(() => backupFiles(vaultDir, monthKey)).toEqual([`${recent}.json`, `${recent}.state.json`])
+  })
+
+  test("a month whose only backup cannot be read keeps it", async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    const today = await todayKey(page)
+    const lone = await putOldSet(page, vaultDir, "2020-01", 3 * DAY, { tasks: emptyLog(), state: BROKEN })
+    // Another stopped month whose older set goes, to tell that the pruning ran.
+    const gone = await putOldSet(page, vaultDir, "2020-02", 4 * DAY, { tasks: emptyLog(), state: stateWith(today, "Older") })
+    await putOldSet(page, vaultDir, "2020-02", 3 * DAY, { tasks: emptyLog(), state: stateWith(today, "Newer") })
+
+    await openTaskChute(page)
+
+    await expect.poll(() => backupFiles(vaultDir, "2020-02").includes(`${gone}.json`)).toBe(false)
+    expect(backupFiles(vaultDir, "2020-01")).toEqual([`${lone}.json`, `${lone}.state.json`])
+  })
+
+  test("a backup whose execution log cannot be read is not kept over an older one that can be restored", async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    const today = await todayKey(page)
+    const whole = await putOldSet(page, vaultDir, "2020-03", 4 * DAY, { tasks: emptyLog(), state: stateWith(today, "Whole") })
+    const halfBroken = await putOldSet(page, vaultDir, "2020-03", 3 * DAY, { tasks: '{"taskExecutions": {', state: stateWith(today, "Log broken") })
+
+    await openTaskChute(page)
+
+    await expect.poll(() => backupFiles(vaultDir, "2020-03").includes(`${halfBroken}.json`)).toBe(false)
+    expect(backupFiles(vaultDir, "2020-03")).toEqual([`${whole}.json`, `${whole}.state.json`])
+  })
+
+  test("opening the view again reads no backups again", async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    const today = await todayKey(page)
+    const months = ["2020-04", "2020-05", "2020-06"]
+    for (const month of months) {
+      await putOldSet(page, vaultDir, month, 4 * DAY, { tasks: emptyLog(), state: stateWith(today, "Older") })
+      await putOldSet(page, vaultDir, month, 3 * DAY, { tasks: emptyLog(), state: stateWith(today, "Kept") })
+    }
+    await openTaskChute(page)
+    for (const month of months) await expect.poll(() => backupFiles(vaultDir, month)).toHaveLength(2)
+
+    const backupReads = await countBackupReads(page)
+    await reopenTaskChute(page)
+    await page.waitForTimeout(3_000)
+
+    expect(await backupReads()).toBe(0)
   })
 })
