@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 import { EditDetector } from '@/features/reminder/services/EditDetector';
 
 describe('EditDetector', () => {
