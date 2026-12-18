@@ -12,8 +12,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { scene: soon, plugin: base }
           - { scene: soon, plugin: head }
+          - { scene: late, plugin: head }
+          - { scene: late, plugin: base }
+          - { scene: close, plugin: head }
+          - { scene: reload, plugin: head }
+          - { scene: off, plugin: head }
+          - { scene: ended, plugin: head }
     steps:
       - uses: actions/checkout@v7
         with:
