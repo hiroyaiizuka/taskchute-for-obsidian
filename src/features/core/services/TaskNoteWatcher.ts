@@ -67,12 +67,25 @@ export class TaskNoteWatcher {
       this.seen.set(file.path, listed)
       this.schedule()
     }))
+    // What was seen at the new path was of the note there before, if any.
+    this.host.registerEvent(vault.on('rename', (file) => this.forget(file)))
   }
 
   stop(): void {
     if (this.pending) this.pending.win.clearTimeout(this.pending.id)
     this.pending = null
     this.deadline = null
+  }
+
+  /** Forgets the renamed note, or every note under the renamed folder. */
+  private forget(renamed: TAbstractFile): void {
+    if (renamed instanceof TFile) {
+      this.seen.delete(renamed.path)
+      return
+    }
+    for (const path of this.seen.keys()) {
+      if (path.startsWith(`${renamed.path}/`)) this.seen.delete(path)
+    }
   }
 
   private isTaskNote(file: TAbstractFile): file is TFile {
