@@ -839,6 +839,34 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
     expect(setsLeft(context)).toEqual([fullest, newest])
   })
 
+  test('the newest set stays when its one read came back blank, though the vault does not read it again', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    const older = putSet(context, 3 * HOUR, monthOf(DATES))
+    putSet(context, 2 * DAY, monthOf(DATES))
+    const newest = putSet(context, HOUR, monthOf(DATES))
+    context.vault.read.mockResolvedValueOnce('')
+    await new BackupPruner(context.plugin).pruneIfDue()
+    expect(setsLeft(context)).toEqual([older, newest])
+
+    jest.advanceTimersByTime(2 * DAY)
+    context.vault.read.mockClear()
+    await new BackupPruner(context.plugin).pruneIfDue()
+
+    expect(backupReads(context)).toEqual([])
+    expect(setsLeft(context)).toEqual([older, newest])
+  })
+
+  test('the newest set stays when its execution-log half cannot be read, next to the newest set that restores', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    context.files.set(STATE, '{"days": {')
+    const whole = putSet(context, 4 * DAY, monthOf(DATES))
+    const newest = putSet(context, 3 * DAY, monthOf(DATES), '{"taskExecutions": {')
+
+    await new BackupPruner(context.plugin).prune()
+
+    expect(setsLeft(context)).toEqual([whole, newest])
+  })
+
   test('of two sets with the most days, the newer one is kept', async () => {
     const context = createPlugin({ backupRetentionDays: 1 })
     putSet(context, 4 * DAY, monthOf(DATES))
