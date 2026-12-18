@@ -903,6 +903,19 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
     expect(setsLeft(context)).toEqual([whole, newest])
   })
 
+  test('a month that lost days and then broke keeps three sets: the newest, the newest that restores, and the fullest', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    putSet(context, 6 * DAY, monthOf(DATES))
+    const fullest = putSet(context, 5 * DAY, monthOf(DATES))
+    putSet(context, 4 * DAY, monthOf(DATES.slice(2)))
+    const restorable = putSet(context, 3 * DAY, monthOf(DATES.slice(1)))
+    const newest = putSet(context, 2 * DAY, '{"days": {')
+
+    await new BackupPruner(context.plugin).prune()
+
+    expect(setsLeft(context)).toEqual([fullest, restorable, newest])
+  })
+
   test('of two sets with the most days, the newer one is kept', async () => {
     const context = createPlugin({ backupRetentionDays: 1 })
     putSet(context, 4 * DAY, monthOf(DATES))
