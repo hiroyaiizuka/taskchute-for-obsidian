@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scene: [twooffback, twooffbackold]
+        scene: [twooff, twoplugin, twopluginold]
         run: [1]
     steps:
       - uses: actions/checkout@v7

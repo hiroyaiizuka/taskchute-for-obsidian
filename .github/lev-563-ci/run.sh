@@ -38,7 +38,7 @@ if [[ $SCENE == compare || $SCENE == soonbase ]]; then
   build_at 3320bf61 /tmp/lev563-base
   export BASE_PLUGIN=/tmp/lev563-base
 fi
-if [[ $SCENE == twooffold || $SCENE == twooffbackold ]]; then
+if [[ $SCENE == twooffold || $SCENE == twopluginold ]]; then
   build_at 6e768f52 /tmp/lev563-prev
   export PREV_PLUGIN=/tmp/lev563-prev
 fi
