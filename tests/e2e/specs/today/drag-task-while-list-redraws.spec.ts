@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-634: a row being dragged when the list is drawn again, here by a day
@@ -58,7 +59,7 @@ test.describe("Drag a task while the list is drawn again", () => {
     await pickUp(page, "Buy stamps", "Write report")
     const grip = await taskRow(page, notePath("Buy stamps")).locator(".drag-handle").elementHandle()
     if (!grip) throw new Error("no grip")
-    const synced = JSON.parse(fs.readFileSync(stateFile, "utf8")) as unknown
+    const synced = await readJsonFile(stateFile)
     fs.writeFileSync(stateFile, `${JSON.stringify(synced, null, 1)}\n`)
     await expect.poll(() => grip.evaluate((el) => el.isConnected), { timeout: 15_000 }).toBe(false)
     const header = await center(page.locator(".taskchute-view-root .time-slot-header").first())
