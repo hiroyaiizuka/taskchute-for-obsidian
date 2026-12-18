@@ -56,12 +56,17 @@ export interface AgentSessionSummary {
   firstText?: string
   /** The last message of the conversation, when the CLI's files hold it. */
   lastText?: string
-  updatedAt: number
 }
 
 /** How one agent's sessions are found, read, and resumed. */
 export interface AgentSessionSource {
   listFiles(fs: SessionFileSystem): Promise<AgentSessionFile[]>
+  /**
+   * When the user or the agent last said something in the session, as the
+   * CLI recorded it; null when the files do not say. The list is ordered by
+   * it and shows it, because a session file also changes when nobody talks.
+   */
+  lastMessageAt(fs: SessionFileSystem, file: AgentSessionFile): Promise<number | null>
   /** null when the file cannot be read as a session (unknown or changed format). */
   summarize(fs: SessionFileSystem, file: AgentSessionFile): Promise<AgentSessionSummary | null>
   /**
