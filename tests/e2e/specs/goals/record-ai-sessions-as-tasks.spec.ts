@@ -208,7 +208,7 @@ const ENTRIES: Entry[] = [
   {
     title: "Create with AI for a new goal",
     link: "goal",
-    linkTo: "Grow the list",
+    linkTo: "Goal - Grow the list",
     start: async (page) => {
       await openFromMenu(page, "tree")
       await page.locator(".goal-tree-view__create").click()
@@ -245,7 +245,7 @@ const ENTRIES: Entry[] = [
   {
     title: "Create with AI for a new project",
     link: "project",
-    linkTo: "Shop",
+    linkTo: "Project - Shop",
     start: async (page) => {
       await openFromMenu(page, "projects")
       await page.locator(".project-board-view__create").click()
