@@ -1,4 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
@@ -39,6 +40,8 @@ export interface LaunchOptions {
 export interface ObsidianSession {
   page: Page
   vaultDir: string
+  /** The temporary directory Obsidian and everything it starts use (see tempDirOf). */
+  tempDir: string
   /** Console errors and uncaught page errors seen since the plugin loaded. */
   errors: string[]
   /** Every console line, for attaching to a failed test. */
@@ -83,11 +86,26 @@ function seedVaultFiles(vaultDir: string, files: Record<string, string | null>):
   }
 }
 
+/**
+ * The temporary directory of one test, emptied when the test starts and kept
+ * across reopen(). The plugin names files there after the vault path, which
+ * is the same on every run of a test, so the shared one would hand a run what
+ * an earlier run left (LEV-595). Kept short on macOS and Linux, where
+ * Chromium may put a socket under it and a socket path has about 100 bytes.
+ */
+function tempDirOf(workDir: string): string {
+  const mark = crypto.createHash("sha256").update(path.resolve(workDir)).digest("hex").slice(0, 12)
+  return path.join(process.platform === "win32" ? os.tmpdir() : "/tmp", `taskchute-e2e-${mark}`)
+}
+
 function prepareDirectories(workDir: string, appAsar: string): { configDir: string; vaultDir: string } {
   const configDir = path.join(workDir, "config")
   const vaultDir = path.join(workDir, "vault")
+  const tempDir = tempDirOf(workDir)
   fs.rmSync(workDir, { recursive: true, force: true })
+  fs.rmSync(tempDir, { recursive: true, force: true })
   fs.mkdirSync(configDir, { recursive: true })
+  fs.mkdirSync(tempDir, { mode: 0o700 })
   fs.cpSync(VAULT_TEMPLATE, vaultDir, { recursive: true })
 
   const pluginDir = path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID)
@@ -287,6 +305,7 @@ async function launchOnce(options: LaunchOptions, again: boolean): Promise<Obsid
     ? { configDir: path.join(options.workDir, "config"), vaultDir: path.join(options.workDir, "vault") }
     : prepareDirectories(options.workDir, options.appAsar)
   if (!again) seedVaultFiles(vaultDir, options.seedVault ?? {})
+  const tempDir = tempDirOf(options.workDir)
   linkUserFonts(home.HOME)
   const port = await freePort()
 
@@ -301,6 +320,9 @@ async function launchOnce(options: LaunchOptions, again: boolean): Promise<Obsid
         ...localeEnv(process.env),
         LD_LIBRARY_PATH: options.ldLibraryPath,
         ...homeEnv(options.home),
+        TMPDIR: tempDir,
+        TEMP: tempDir,
+        TMP: tempDir,
         ...(options.processPath !== undefined ? { PATH: options.processPath } : {}),
       },
     },
@@ -371,7 +393,7 @@ async function launchOnce(options: LaunchOptions, again: boolean): Promise<Obsid
         )
       })
 
-    return { page, vaultDir, errors, consoleLines, close, crash, reopen }
+    return { page, vaultDir, tempDir, errors, consoleLines, close, crash, reopen }
   } catch (error) {
     await close()
     throw error
