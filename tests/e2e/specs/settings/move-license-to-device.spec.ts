@@ -1,12 +1,12 @@
-import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "../../fixtures"
+import { readJsonFile } from "../../helpers/readJsonFile"
 
 const PLUGIN_ID = "taskchute-plus"
 const CODE = "TEST-E2E0-CODE"
 
-const syncedCode = (dataFile: string): string | undefined =>
-  (JSON.parse(fs.readFileSync(dataFile, "utf8")) as { licenseCode?: string }).licenseCode
+const syncedCode = async (dataFile: string): Promise<string | undefined> =>
+  (await readJsonFile<{ licenseCode?: string }>(dataFile)).licenseCode
 
 // LEV-389: the activation code is kept on this device, not in the plugin's
 // data.json, which a vault syncs. A code an older version left in data.json
@@ -28,7 +28,7 @@ test("a license code left in the synced settings moves onto this device", async 
     },
     [PLUGIN_ID, CODE] as const,
   )
-  expect(syncedCode(dataFile)).toBe(CODE)
+  expect(await syncedCode(dataFile)).toBe(CODE)
 
   // Load the plugin again, as an update does.
   await page.evaluate(async (id) => {

@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { TASK_FOLDER, openTaskChute, todayKey } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 
 // A backup is a set: the execution log and the day state taken at one moment
 // (`<stamp>.json` + `<stamp>.state.json`). Restoring one puts both back, so the
@@ -20,12 +21,12 @@ function backupFiles(vaultDir: string, monthKey: string): string[] {
   return fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []
 }
 
-function readDayComments(vaultDir: string, dateKey: string): string[] {
+async function readDayComments(vaultDir: string, dateKey: string): Promise<string[]> {
   const file = path.join(logDir(vaultDir), `${dateKey.slice(0, 7)}-state.json`)
   if (!fs.existsSync(file)) return []
-  const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as {
+  const parsed = await readJsonFile<{
     days?: Record<string, { comments?: Array<{ text: string; deletedAt?: number }> }>
-  }
+  }>(file)
   return (parsed.days?.[dateKey]?.comments ?? []).filter((c) => c.deletedAt === undefined).map((c) => c.text)
 }
 
@@ -169,13 +170,13 @@ test("restoring a backup brings the day's comments back to that moment", async (
   await page.locator(".modal-container .taskchute-confirm-modal .mod-warning").click()
   await expect(dayCommentTexts(page)).toHaveText(["Call the bank"])
   await addDayComment(page, "Book the flight")
-  await expect.poll(() => readDayComments(vaultDir, today).sort()).toEqual(["Book the flight", "Call the bank"])
+  await expect.poll(async () => (await readDayComments(vaultDir, today)).sort()).toEqual(["Book the flight", "Call the bank"])
 
   await restoreNewestBackup(page)
 
   // The open view shows the day as it was when the backup was taken.
   await expectDayComments(page, ["Plan the week"])
-  expect(readDayComments(vaultDir, today)).toEqual(["Plan the week"])
+  expect(await readDayComments(vaultDir, today)).toEqual(["Plan the week"])
   // And it stays that way after a fresh load.
   await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
   await openTaskChute(page)
