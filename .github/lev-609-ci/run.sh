@@ -22,7 +22,9 @@ if grep -v '^\.github/' <<<"$changed"; then
 fi
 case "$VERSION" in
   # 4d43b989: the head of PR #410, which this PR goes into, before LEV-609
-  before) subject=4d43b9898722e5069e954edcdaf7375f13df1abb ;;
+  base) subject=4d43b9898722e5069e954edcdaf7375f13df1abb ;;
+  # dfe3aae1: LEV-609 before the review fixes
+  previous) subject=dfe3aae19e6d3dc5be59d53b9cc2e7eb4875c302 ;;
   after) subject=$head ;;
   *) exit 1 ;;
 esac
@@ -48,12 +50,9 @@ grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
 
 status=0
 xvfb-run -a npm run test:e2e -- specs/settings/keep-restorable-backup.spec.ts --reporter=list 2>&1 | tee "$OUT/keep-restorable-backup.log" || status=$?
-if [[ $VERSION == before ]]; then
-  # Before LEV-609 the two broken-file scenarios fail and the month still in use passes.
-  grep -E "^ +2 failed" "$OUT/keep-restorable-backup.log"
-  grep -E "^ +1 passed" "$OUT/keep-restorable-backup.log"
-  grep -A3 -E "^ +2 failed" "$OUT/keep-restorable-backup.log" | grep -F "broke while Obsidian was closed"
-  grep -A3 -E "^ +2 failed" "$OUT/keep-restorable-backup.log" | grep -F "cannot be read is not restored"
+# Each version must pass and fail exactly the tests it should.
+node .github/lev-609-ci/check.mjs "$OUT/keep-restorable-backup.log" "$VERSION" | tee "$OUT/check.txt"
+if [[ $VERSION != after ]]; then
   exit 0
 fi
 if [[ $status -ne 0 ]]; then
