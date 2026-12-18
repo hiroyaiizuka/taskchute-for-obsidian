@@ -10,7 +10,14 @@ process.env.HOME = home
 process.env.USERPROFILE = home
 delete process.env.ZDOTDIR
 delete process.env.HISTFILE
-process.on('exit', () => fs.rmSync(home, { recursive: true, force: true }))
+process.on('exit', () => {
+  try {
+    fs.rmSync(home, { recursive: true, force: true })
+  } catch (error) {
+    // A small leftover under os.tmpdir() must not fail a run whose tests passed.
+    console.warn(`Could not remove the test HOME ${home}: ${error}`)
+  }
+})
 
 module.exports = {
   preset: 'ts-jest',

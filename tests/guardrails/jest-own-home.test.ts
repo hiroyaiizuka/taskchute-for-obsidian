@@ -1,18 +1,29 @@
 import childProcess from 'node:child_process'
+import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { assertIsolatedHome } from '@tests/setup/isolated-home'
 
+const JEST_CONFIG = path.resolve(__dirname, '../../jest.config.js')
 const itOnPosix = process.platform === 'win32' ? it.skip : it
+
+let scratch: string | undefined
 
 afterEach(() => {
   jest.restoreAllMocks()
+  delete process.env.ZDOTDIR
+  delete process.env.HISTFILE
+  if (scratch) fs.rmSync(scratch, { recursive: true, force: true })
+  scratch = undefined
 })
 
 itOnPosix('an interactive login shell started from a test gets the temp HOME jest.config.js made', () => {
   const home = process.env.HOME ?? ''
   expect(path.dirname(home)).toBe(os.tmpdir())
   expect(path.basename(home)).toMatch(/^taskchute-jest-home-/)
+  expect(process.env.USERPROFILE).toBe(home)
+  expect(process.env.ZDOTDIR).toBeUndefined()
+  expect(process.env.HISTFILE).toBeUndefined()
 
   const shell = childProcess.spawnSync(process.env.SHELL || '/bin/sh', ['-i', '-l', '-c', 'echo $HOME'], {
     encoding: 'utf8',
@@ -24,10 +35,58 @@ itOnPosix('an interactive login shell started from a test gets the temp HOME jes
   expect(shell.stdout.trim().split('\n').pop()).toBe(home)
 })
 
-it('stops the run when HOME is the real home folder', () => {
-  jest.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: os.homedir() })
+it('jest.config.js moves HOME into a temp folder it removes on exit, and runs the guard first', () => {
+  scratch = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'jest-own-home-')))
+  const report = childProcess.execFileSync(
+    process.execPath,
+    [
+      '-e',
+      `const config = require(process.argv[1])
+       const { HOME, USERPROFILE, ZDOTDIR, HISTFILE } = process.env
+       process.stdout.write(JSON.stringify({ HOME, USERPROFILE, ZDOTDIR, HISTFILE, setupFiles: config.setupFiles }))`,
+      JEST_CONFIG,
+    ],
+    {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        TMPDIR: scratch,
+        TEMP: scratch,
+        TMP: scratch,
+        ZDOTDIR: path.join(scratch, 'zdotdir'),
+        HISTFILE: path.join(scratch, 'history'),
+      },
+    },
+  )
+  const seen = JSON.parse(report) as Record<string, unknown>
+
+  expect(seen).toEqual({
+    HOME: expect.stringMatching(/taskchute-jest-home-/),
+    USERPROFILE: seen.HOME,
+    setupFiles: ['<rootDir>/tests/setup/isolated-home.ts'],
+  })
+  expect(path.dirname(String(seen.HOME))).toBe(scratch)
+  expect(fs.readdirSync(scratch)).toEqual([])
+})
+
+it('stops the run when HOME is the real home folder, written another way', () => {
+  jest.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: `${os.homedir()}/` })
 
   expect(() => assertIsolatedHome()).toThrow('Jest is running with the real home folder')
+})
+
+it.each(['ZDOTDIR', 'HISTFILE'])('stops the run when %s is still set', (name) => {
+  process.env[name] = path.join(os.homedir(), name)
+
+  expect(() => assertIsolatedHome()).toThrow(`Jest is running with ${name} set`)
+})
+
+it('lets the run through when the OS cannot say which home is real', () => {
+  jest.spyOn(os, 'userInfo').mockImplementation(() => {
+    throw new Error('uv_os_get_passwd returned ENOENT')
+  })
+
+  expect(() => assertIsolatedHome()).not.toThrow()
 })
 
 it('lets the run through when HOME is not the real home folder', () => {
