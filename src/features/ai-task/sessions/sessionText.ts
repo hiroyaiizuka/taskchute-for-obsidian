@@ -61,7 +61,7 @@ export async function forEachJsonLine(
 }
 
 /** Bytes read first from the end of a file when looking for its newest line; doubles while there are more to read. */
-export const LAST_LINE_CHUNK_BYTES = 64 * 1024
+const LAST_LINE_CHUNK_BYTES = 64 * 1024
 const LAST_LINE_MAX_CHUNK_BYTES = 4 * 1024 * 1024
 
 /**
@@ -101,11 +101,22 @@ export async function lastJsonLine<T>(
       }
     }
     if (start === 0) return undefined
-    // Counted from the end of the read: the cut start may have decoded to replacement characters.
-    end -= encoder.encode(text.slice(cut)).length
+    end -= leastBytes(text.slice(cut))
     length = Math.min(length * 2, LAST_LINE_MAX_CHUNK_BYTES)
   }
   return undefined
+}
+
+/**
+ * The fewest bytes `text` can have been decoded from. A byte that is not
+ * UTF-8 decodes to U+FFFD, which is 3 bytes again, so each U+FFFD counts as
+ * 1. Stepping back by no more than this keeps the line before whole; the
+ * next read may then end a little past it, inside lines already looked at.
+ */
+function leastBytes(text: string): number {
+  let replaced = 0
+  for (let index = text.indexOf('\uFFFD'); index >= 0; index = text.indexOf('\uFFFD', index + 1)) replaced += 1
+  return encoder.encode(text).length - 2 * replaced
 }
 
 /** The time a line's `timestamp` (ISO 8601) names, or undefined when it has none. */

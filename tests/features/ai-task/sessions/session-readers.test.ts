@@ -276,6 +276,58 @@ describe('the newest matching line of a file, read backwards', () => {
     expect(await newestKept(fs, chunkBytes)).toBe(2)
   })
 
+  test.each([16, 32, 64, 80, 100, 4096])('a byte that is not UTF-8 after the newest match does not hide it (%p-byte reads)', async (chunkBytes) => {
+    const encoder = new TextEncoder()
+    const head = encoder.encode(jsonl({ n: 0, keep: true }, { n: 1, keep: true }))
+    const broken = Uint8Array.from([...encoder.encode('{"n":2,"keep":false,"text":"'), 0xff, ...encoder.encode('"}\n')])
+    const tail = encoder.encode(jsonl({ n: 3, keep: false }))
+    const bytes = Uint8Array.from([...head, ...broken, ...tail])
+    const { fs } = memorySessionFs(HOME, { [path]: { content: bytes } })
+    expect(await lastJsonLine(fs, path, bytes.length, () => true, (line) => (line['keep'] === true ? line['n'] : undefined), chunkBytes)).toBe(1)
+  })
+
+  test('agrees with reading the file from the start, for files with multibyte text and stray bytes', async () => {
+    let state = 592
+    const next = (below: number) => {
+      state = (Math.imul(state, 1103515245) + 12345) >>> 0
+      return (state >>> 8) % below
+    }
+    const encoder = new TextEncoder()
+    const pieces = ['a', 'あ', '😀', 'é', ' ', '"', '\\']
+    const picked = (line: Record<string, unknown>) => (line['keep'] === true ? line['n'] : undefined)
+    const misses: string[] = []
+    for (let file = 0; file < 300; file += 1) {
+      const parts: number[] = []
+      for (let n = 0, lines = 1 + next(12); n < lines; n += 1) {
+        const text = Array.from({ length: next(40) }, () => pieces[next(pieces.length)]).join('')
+        const bytes = Array.from(encoder.encode(JSON.stringify({ n, keep: next(3) === 0, text })))
+        // A byte that is not UTF-8: inside the line's text, or anywhere in it.
+        if (next(4) === 0) bytes.splice(next(4) === 0 ? next(bytes.length) : bytes.length - 2, 0, 0x80 + next(0x80))
+        parts.push(...bytes, 0x0a)
+      }
+      if (next(5) === 0) parts.pop()
+      const bytes = Uint8Array.from(parts)
+      const expected = new TextDecoder()
+        .decode(bytes)
+        .split('\n')
+        .map((line) => {
+          try {
+            return picked(JSON.parse(line) as Record<string, unknown>)
+          } catch {
+            return undefined
+          }
+        })
+        .filter((value) => value !== undefined)
+        .at(-1)
+      const { fs } = memorySessionFs(HOME, { [path]: { content: bytes } })
+      for (const chunkBytes of [1, 7, 16, 61, 100, 257]) {
+        const found = await lastJsonLine(fs, path, bytes.length, () => true, picked, chunkBytes)
+        if (found !== expected) misses.push(`file ${file}, ${chunkBytes}-byte reads: ${String(found)} instead of ${String(expected)}`)
+      }
+    }
+    expect(misses).toEqual([])
+  })
+
   test('stops at the newest match without reading the rest of the file', async () => {
     const big = jsonl(...Array.from({ length: 1000 }, (_, n) => ({ n, keep: true, text: 'y'.repeat(100) })))
     const { fs, readRange } = memorySessionFs(HOME, { [path]: { content: big } })

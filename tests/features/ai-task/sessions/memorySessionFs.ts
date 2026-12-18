@@ -6,12 +6,12 @@ export type MemorySqliteFile = Record<string, Record<string, string | Uint8Array
 
 export function memorySessionFs(
   home: string,
-  files: Record<string, { content: string; mtimeMs?: number }>,
+  files: Record<string, { content: string | Uint8Array; mtimeMs?: number }>,
   folders: string[] = [],
   sqlite: Record<string, MemorySqliteFile> = {},
 ) {
   const encoder = new TextEncoder()
-  const bytes = new Map(Object.entries(files).map(([path, file]) => [path, { data: encoder.encode(file.content), mtimeMs: file.mtimeMs ?? 0 }]))
+  const bytes = new Map(Object.entries(files).map(([path, file]) => [path, { data: typeof file.content === 'string' ? encoder.encode(file.content) : file.content, mtimeMs: file.mtimeMs ?? 0 }]))
   const isFolder = (path: string) =>
     folders.includes(path) || Array.from(bytes.keys()).some((file) => file.startsWith(`${path}/`))
   const readRange = jest.fn(async (path: string, position: number, length: number) => {
