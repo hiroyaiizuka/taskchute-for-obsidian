@@ -1089,6 +1089,10 @@ export class DayStatePersistenceService {
    * @returns true if this was our own write and should be ignored
    */
   consumeLocalStateWrite(path: string, content?: string, maxRecordedAt?: number): boolean {
+    // A month read unreadable since is merged even on its own write, so the
+    // merge clears the mark and the view reloads the month's days.
+    const monthKey = this.getMonthKeyFromPath(path);
+    if (monthKey && this.unreadableMonths.has(monthKey)) return false;
     const now = Date.now();
     const recorded = this.recentLocalWriteHashes.get(path);
     if (!recorded) {

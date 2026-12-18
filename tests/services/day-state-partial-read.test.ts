@@ -604,6 +604,24 @@ describe('what makes a month that could not be read writable again', () => {
 })
 
 describe('a month that could not be read', () => {
+  it('is merged on its own write, so the mark does not stay until a reload', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    await service.saveDay(october(2), { ...otherDay(), deletedInstances: [], comments: [{ id: 'c-2', at: 2000, text: 'mine', updatedAt: 2000 }] })
+    const written = store.get(PATH)!
+    store.set(PATH, halfWritten())
+    service.clearCacheForDate('2026-10-02')
+    await service.loadDay(october(2))
+    store.set(PATH, written)
+
+    expect(service.consumeLocalStateWrite(PATH, written)).toBe(false)
+    await service.mergeExternalChange('2026-10')
+    await service.saveDay(october(3), { ...otherDay(), deletedInstances: [], comments: [{ id: 'c-3', at: 2000, text: 'later', updatedAt: 2000 }] })
+    expect(textsOf(savedDays(store)['2026-10-03'])).toEqual(['later'])
+    expectOtherDayKept(store)
+  })
+
   it('is read from the file again on the next load', async () => {
     const { plugin, store } = createPlugin()
     store.set(PATH, halfWritten())
