@@ -1168,11 +1168,13 @@ for (const scene of ["tworeload", "tworeopen"]) {
 }
 
 // The second Obsidian switches AI tasks off and on again just after the first one closed,
-// while the terminal AI of the first goes on in the broker. "twooffold" is the plugin before the fix.
-for (const scene of ["twooff", "twooffold"]) {
+// while the terminal AI of the first goes on in the broker. In "back", the first one is open
+// again by then, as a reader. "old" is the plugin before the fix.
+for (const scene of ["twooff", "twooffold", "twooffback", "twooffbackold"]) {
   test(scene, async ({}, info) => {
     test.setTimeout(ROUNDS * 240_000)
-    const plugin = scene === "twooffold" ? (process.env.PREV_PLUGIN as string) : REPO_ROOT
+    const plugin = scene.endsWith("old") ? (process.env.PREV_PLUGIN as string) : REPO_ROOT
+    const reopened = scene.includes("back")
     const wrong: unknown[] = []
     const offMs: number[] = []
     for (let round = 0; round < ROUNDS; round += 1) {
@@ -1193,8 +1195,13 @@ for (const scene of ["twooff", "twooffold"]) {
       const firstHeld = holder() === (await first.rendererPid())
       await first.close()
       // Every other round the second one writes for the first one before it goes off.
-      const writing = round % 2 === 0
+      const writing = reopened || round % 2 === 0
       if (writing) await until("the second one writes", () => holder() === secondPid, 40_000)
+      if (reopened) {
+        await first.open()
+        await first.enable()
+        await until("the first one is back with its terminal", async () => (await first.status(ai)) === "running")
+      }
       const ms = await second.page.evaluate(async (id) => {
         const plugin = (window.app.plugins.plugins as Plugins)[id] as unknown as {
           aiTaskManager: Manager
@@ -1215,7 +1222,7 @@ for (const scene of ["twooff", "twooffold"]) {
       await sleep(1_000)
       const after = desk.run(ai)
       const aliveAfter = isAlive(desk.pid(ai)!)
-      const result = { round, writing, firstHeld, ms, aliveWhenOff, writes, after, aliveAfter, counts: watcher.counts }
+      const result = { round, reopened, writing, firstHeld, ms, aliveWhenOff, writes, after, aliveAfter, counts: watcher.counts }
       report(scene, result)
       if (!firstHeld || !writes || !aliveAfter || `${after?.status} ${after?.log}` !== "running null") wrong.push(result)
       const { broken, emptied, back, leaked, endedWhileAlive } = watcher.counts
@@ -1224,6 +1231,6 @@ for (const scene of ["twooff", "twooffold"]) {
       await desk.clear()
     }
     report(`${scene}-summary`, { rounds: ROUNDS, wrong: wrong.length, offMs: summary(offMs) })
-    if (scene === "twooff") expect(wrong).toEqual([])
+    if (!scene.endsWith("old")) expect(wrong).toEqual([])
   })
 }
