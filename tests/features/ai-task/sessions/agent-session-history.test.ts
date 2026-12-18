@@ -1,7 +1,11 @@
 import { AgentSessionHistory, isInsideFolder } from '@/features/ai-task/sessions/AgentSessionHistory'
+import { antigravitySessions } from '@/features/ai-task/sessions/antigravitySessions'
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
+import { createCodexSessions } from '@/features/ai-task/sessions/codexSessions'
 import { cursorSessions } from '@/features/ai-task/sessions/cursorSessions'
 import { AI_SESSION_ARCHIVE_STORAGE_KEY, SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
+import { TAIL_BYTES } from '@/features/ai-task/sessions/jsonLines'
+import { MemorySessionTextStore } from '@/features/ai-task/sessions/SessionTextStore'
 import { jsonl, memorySessionFs } from './memorySessionFs'
 
 const HOME = '/home/me'
@@ -26,16 +30,26 @@ function claudeFile(name: string, cwd: string, title: string, mtimeMs: number, e
   }
 }
 
-function setup(files: Record<string, { content: string; mtimeMs?: number }>, folders: string[] = [VAULT, `${VAULT}/sub`]) {
+function setup(
+  files: Record<string, { content: string; mtimeMs?: number }>,
+  folders: string[] = [VAULT, `${VAULT}/sub`],
+  textStore = new MemorySessionTextStore(),
+) {
   const memory = memorySessionFs(HOME, files, folders)
   let stored: unknown = null
   const storage = { loadLocalStorage: jest.fn(() => stored), saveLocalStorage: jest.fn((_key: string, value: unknown) => { stored = value }) }
   const history = new AgentSessionHistory(
     memory.fs,
-    new Map([['claude', claudeSessions], ['cursor', cursorSessions]] as const),
+    new Map([
+      ['claude', claudeSessions],
+      ['codex', createCodexSessions()],
+      ['cursor', cursorSessions],
+      ['antigravity', antigravitySessions],
+    ] as const),
     new SessionArchiveStore(storage),
+    textStore,
   )
-  return { ...memory, history, storage, stored: () => stored }
+  return { ...memory, history, storage, textStore, stored: () => stored }
 }
 
 const titles = (page: { items: Array<{ title: string }> }) => page.items.map((item) => item.title)
@@ -114,13 +128,14 @@ describe('AgentSessionHistory', () => {
     expect(stored()).toEqual({ version: 1, items: { [`claude:${sessionId('b')}`]: expect.any(Number) } })
   })
 
-  test('an unchanged file is read once; a changed one is read again', async () => {
+  test('an unchanged file is not read again', async () => {
     const { history, readRange } = setup(claudeFile('a', VAULT, 'Once', 1))
     await history.refresh()
     await history.page({ folder: VAULT })
+    const reads = readRange.mock.calls.length
     await history.refresh()
     await history.page({ folder: VAULT })
-    expect(readRange).toHaveBeenCalledTimes(1)
+    expect(readRange).toHaveBeenCalledTimes(reads)
     expect(await history.canResume({ path: `${projects}/${sessionId('a')}.jsonl`, cwd: VAULT })).toBe(true)
     expect(await history.canResume({ path: `${projects}/missing.jsonl`, cwd: VAULT })).toBe(false)
     expect(await history.canResume({ path: `${projects}/${sessionId('a')}.jsonl`, cwd: `${VAULT}/gone` })).toBe(false)
@@ -134,5 +149,335 @@ describe('AgentSessionHistory', () => {
     const store = new SessionArchiveStore(storage)
     expect(store.has('codex:x')).toBe(true)
     expect(store.has('bad')).toBe(false)
+  })
+})
+
+// LEV-592: a session file also changes when nobody talks in it, so the list
+// is ordered by, and shows, the time of the last message.
+describe('AgentSessionHistory order: the session talked in last comes first', () => {
+  const NOW = Date.UTC(2026, 11, 18, 12, 0, 0)
+  const MINUTE = 60_000
+  const DAY = 24 * 60 * MINUTE
+  const iso = (ms: number) => new Date(ms).toISOString()
+  const claudePath = (name: string) => `${projects}/${sessionId(name)}.jsonl`
+  const said = (type: 'user' | 'assistant', text: string, time: number) =>
+    type === 'user'
+      ? { type, cwd: VAULT, message: { role: 'user', content: text }, timestamp: iso(time) }
+      : { type, cwd: VAULT, message: { role: 'assistant', content: [{ type: 'text', text }] }, timestamp: iso(time) }
+
+  /** A Claude Code session last talked in at `talkedAt`, whose file was last written at `mtimeMs`. */
+  function talked(name: string, title: string, talkedAt: number, mtimeMs: number, ...after: unknown[]) {
+    return {
+      [claudePath(name)]: {
+        mtimeMs,
+        content: jsonl(
+          { type: 'ai-title', aiTitle: title },
+          said('user', `about ${title}`, talkedAt - MINUTE),
+          said('assistant', `answer on ${title}`, talkedAt),
+          ...after,
+        ),
+      },
+    }
+  }
+
+  const listed = (page: { items: Array<{ title: string; updatedAt: number }> }) =>
+    page.items.map((item) => [item.title, item.updatedAt])
+
+  test('a file written to without a new message keeps its place and its time', async () => {
+    const { history, touch, append } = setup({
+      ...talked('r', 'Daily report', NOW - 3 * DAY, NOW - 33 * MINUTE, { type: 'last-prompt', lastPrompt: 'x' }),
+      ...talked('t', 'Today', NOW - 2 * 60 * MINUTE, NOW - 2 * 60 * MINUTE),
+    })
+    await history.refresh()
+    const expected = [['Today', NOW - 2 * 60 * MINUTE], ['Daily report', NOW - 3 * DAY]]
+    expect(listed(await history.page({ folder: VAULT }))).toEqual(expected)
+
+    touch(claudePath('r'), NOW)
+    append(claudePath('r'), jsonl({ type: 'system', subtype: 'turn_duration', timestamp: iso(NOW) }), NOW)
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))).toEqual(expected)
+  })
+
+  test('talking in an old session again brings it to the top', async () => {
+    const { history, append } = setup({
+      ...talked('o', 'Old', NOW - 10 * DAY, NOW - 10 * DAY),
+      ...talked('m', 'Middle', NOW - DAY, NOW - DAY),
+      // Written a minute ago, last talked in two days ago.
+      ...talked('w', 'Written to', NOW - 2 * DAY, NOW - MINUTE),
+    })
+    await history.refresh()
+    expect(titles(await history.page({ folder: VAULT }))).toEqual(['Middle', 'Written to', 'Old'])
+
+    append(claudePath('o'), jsonl(said('user', 'one more thing', NOW - 6 * MINUTE), said('assistant', 'sure', NOW - 5 * MINUTE)), NOW - 5 * MINUTE)
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))[0]).toEqual(['Old', NOW - 5 * MINUTE])
+    expect(titles(await history.page({ folder: VAULT }))).toEqual(['Old', 'Middle', 'Written to'])
+  })
+
+  test('search results and the archived list are in the same order', async () => {
+    const { history } = setup({
+      // The newer the file, the older the last message.
+      ...talked('a', 'deploy one', NOW - 3 * DAY, NOW - MINUTE),
+      ...talked('b', 'deploy two', NOW - 2 * DAY, NOW - 2 * MINUTE),
+      ...talked('c', 'deploy three', NOW - DAY, NOW - 3 * MINUTE),
+      ...talked('d', 'other', NOW - 4 * DAY, NOW),
+    })
+    await history.refresh()
+    expect(titles(await history.page({ folder: VAULT, query: 'deploy' }))).toEqual(['deploy three', 'deploy two', 'deploy one'])
+
+    for (const name of ['a', 'b', 'c']) history.archiveSession('claude', sessionId(name))
+    expect(titles(await history.page({ folder: VAULT, archived: true }))).toEqual(['deploy three', 'deploy two', 'deploy one'])
+    expect(titles(await history.page({ folder: VAULT, archived: true, query: 'deploy' }))).toEqual(['deploy three', 'deploy two', 'deploy one'])
+  })
+
+  test('a session whose messages carry no time is placed by its file time, and still listed', async () => {
+    const { history } = setup({
+      ...talked('a', 'Talked long ago', NOW - 100 * MINUTE, NOW - 5 * MINUTE),
+      [claudePath('b')]: {
+        mtimeMs: NOW - 50 * MINUTE,
+        content: jsonl({ type: 'ai-title', aiTitle: 'No times' }, { type: 'user', cwd: VAULT, message: { content: 'hi' } }),
+      },
+      ...talked('c', 'Talked recently', NOW - 10 * MINUTE, NOW - 10 * MINUTE),
+    })
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))).toEqual([
+      ['Talked recently', NOW - 10 * MINUTE],
+      ['No times', NOW - 50 * MINUTE],
+      ['Talked long ago', NOW - 100 * MINUTE],
+    ])
+  })
+
+  test('the last message is found even behind more than the 256 KB end the summary reads', async () => {
+    // Lines written after the last message that only mention messages.
+    const progress = (index: number) => ({
+      type: 'progress',
+      data: { message: { type: 'assistant', message: { content: [{ type: 'text', text: `step ${index} ${'x'.repeat(4000)}` }] } } },
+      timestamp: iso(NOW - MINUTE),
+    })
+    const after = Array.from({ length: Math.ceil((TAIL_BYTES * 1.5) / 4000) }, (_, index) => progress(index))
+    const { history } = setup({
+      ...talked('b', 'Buried', NOW - 3 * DAY, NOW - MINUTE, ...after),
+      ...talked('n', 'Newer', NOW - DAY, NOW - DAY),
+    })
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))).toEqual([['Newer', NOW - DAY], ['Buried', NOW - 3 * DAY]])
+  })
+
+  test('Claude Code, Codex and Cursor sessions are ordered together by their last message', async () => {
+    const codexId = '22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const cursorId = 'c4a71e00-0000-4000-8000-000000000001'
+    const codexMessage = (role: string, text: string, time: number) => ({
+      timestamp: iso(time),
+      type: 'response_item',
+      payload: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
+    })
+    const { history } = setup({
+      ...talked('c', 'Claude', NOW - 2 * DAY, NOW - 2 * MINUTE),
+      [`${HOME}/.codex/sessions/2026/12/01/rollout-2026-12-01T00-00-00-${codexId}.jsonl`]: {
+        mtimeMs: NOW - 3 * MINUTE,
+        content: jsonl(
+          { timestamp: iso(NOW - 4 * DAY), type: 'session_meta', payload: { id: codexId, cwd: VAULT } },
+          codexMessage('user', 'Codex', NOW - DAY - MINUTE),
+          codexMessage('assistant', 'done', NOW - DAY),
+          { timestamp: iso(NOW - 3 * MINUTE), type: 'event_msg', payload: { type: 'token_count' } },
+        ),
+      },
+      [`${HOME}/.cursor/chats/w/${cursorId}/meta.json`]: {
+        mtimeMs: NOW - MINUTE,
+        content: JSON.stringify({ schemaVersion: 1, hasConversation: true, cwd: VAULT, updatedAtMs: NOW - 3 * DAY }),
+      },
+    })
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))).toEqual([
+      ['Codex', NOW - DAY],
+      ['Claude', NOW - 2 * DAY],
+      ['Vault', NOW - 3 * DAY],
+    ])
+  })
+
+  /** Lets every read through once `release` is called. */
+  function gate() {
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    return { held, release }
+  }
+
+  test('a refresh that started earlier but finishes later does not put the older list back', async () => {
+    const { history, append, readRange } = setup({
+      ...talked('a', 'A', NOW - 3 * DAY, NOW - 3 * DAY),
+      ...talked('b', 'B', NOW - 2 * DAY, NOW - 2 * DAY),
+    })
+    const read = readRange.getMockImplementation()!
+    const { held, release } = gate()
+    readRange.mockImplementationOnce(async (...args) => {
+      await held
+      return read(...args)
+    })
+    const older = history.refresh()
+    while (readRange.mock.calls.length === 0) await new Promise((resolve) => window.setTimeout(resolve, 0))
+
+    append(claudePath('a'), jsonl(said('user', 'again', NOW - 2 * MINUTE), said('assistant', 'ok', NOW - MINUTE)), NOW - MINUTE)
+    await history.refresh()
+    release()
+    await older
+    expect(listed(await history.page({ folder: VAULT }))).toEqual([['A', NOW - MINUTE], ['B', NOW - 2 * DAY]])
+  })
+
+  test('a refresh stops the search preparation over the previous list as soon as it starts', async () => {
+    const textStore = new MemorySessionTextStore()
+    const { history, fs } = setup(
+      {
+        ...talked('a', 'A', NOW - 3 * DAY, NOW - 3 * DAY),
+        ...talked('b', 'B', NOW - 2 * DAY, NOW - 2 * DAY),
+        ...talked('c', 'C', NOW - DAY, NOW - DAY),
+      },
+      undefined,
+      textStore,
+    )
+    await history.refresh()
+    const listEntries = fs.listEntries
+    const { held, release } = gate()
+    fs.listEntries = async (path) => {
+      await held
+      return listEntries(path)
+    }
+    const preparing = history.prepareSearch(VAULT)
+    const refreshing = history.refresh()
+    await preparing
+    expect(await textStore.loadAll()).toHaveLength(1)
+    release()
+    await refreshing
+  })
+
+  test('a search preparation started while a newer refresh runs stops once that refresh shows its list', async () => {
+    const textStore = new MemorySessionTextStore()
+    const { history, fs, readRange } = setup(
+      {
+        ...talked('a', 'A', NOW - 4 * DAY, NOW - 4 * DAY),
+        ...talked('b', 'B', NOW - 3 * DAY, NOW - 3 * DAY),
+        ...talked('c', 'C', NOW - 2 * DAY, NOW - 2 * DAY),
+        ...talked('d', 'D', NOW - DAY, NOW - DAY),
+      },
+      undefined,
+      textStore,
+    )
+    const read = readRange.getMockImplementation()!
+    const firstReads = gate()
+    readRange.mockImplementationOnce(async (...args) => {
+      await firstReads.held
+      return read(...args)
+    })
+    const first = history.refresh()
+    while (readRange.mock.calls.length === 0) await new Promise((resolve) => window.setTimeout(resolve, 0))
+
+    const listEntries = fs.listEntries
+    const secondListing = gate()
+    fs.listEntries = async (path) => {
+      await secondListing.held
+      return listEntries(path)
+    }
+    const second = history.refresh()
+    firstReads.release()
+    await first
+
+    const put = textStore.put.bind(textStore)
+    const saving = gate()
+    textStore.put = async (entry) => {
+      await saving.held
+      return put(entry)
+    }
+    const preparing = history.prepareSearch(VAULT)
+    secondListing.release()
+    await second
+    saving.release()
+    await preparing
+    expect(await textStore.loadAll()).toHaveLength(1)
+  })
+
+  test('a file that cannot be read leaves the other sessions listed, in order', async () => {
+    const { history, readRange } = setup({
+      ...talked('a', 'A', NOW - 3 * DAY, NOW - MINUTE),
+      ...talked('b', 'Unreadable', NOW - 2 * DAY, NOW - 2 * MINUTE),
+      ...talked('c', 'C', NOW - DAY, NOW - 3 * MINUTE),
+    })
+    const read = readRange.getMockImplementation()!
+    readRange.mockImplementation(async (path, position, length) => {
+      if (path === claudePath('b')) throw new Error('EACCES')
+      return read(path, position, length)
+    })
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))).toEqual([['C', NOW - DAY], ['A', NOW - 3 * DAY]])
+  })
+
+  test('a read that fails once is tried again on the next refresh, not kept as no time', async () => {
+    const { history, readRange } = setup({
+      ...talked('a', 'A', NOW - DAY, NOW - 3 * MINUTE),
+      ...talked('b', 'Locked once', NOW - 2 * DAY, NOW - 2 * MINUTE),
+    })
+    const read = readRange.getMockImplementation()!
+    let locked = true
+    readRange.mockImplementation(async (path, position, length) => {
+      if (locked && path === claudePath('b')) throw new Error('EBUSY')
+      return read(path, position, length)
+    })
+    await history.refresh()
+    locked = false
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))).toEqual([['A', NOW - DAY], ['Locked once', NOW - 2 * DAY]])
+  })
+
+  test('a file that goes and comes back with the same size and time is read again', async () => {
+    const { history, remove, append } = setup(talked('a', 'A', NOW - 3 * DAY, NOW - MINUTE))
+    await history.refresh()
+    remove(claudePath('a'))
+    await history.refresh()
+    const back = talked('a', 'A', NOW - 2 * DAY, NOW - MINUTE)[claudePath('a')]
+    append(claudePath('a'), back.content, back.mtimeMs)
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))).toEqual([['A', NOW - 2 * DAY]])
+  })
+
+  describe('Antigravity, whose time is in its summary database', () => {
+    const agyId = '77777777-7777-4777-8777-777777777777'
+    const database = `${HOME}/.gemini/antigravity-cli/conversation_summaries.db`
+    const transcript = `${HOME}/.gemini/antigravity-cli/brain/${agyId}/.system_generated/logs/transcript.jsonl`
+
+    function withAntigravity(columns: Record<string, string>, more: Record<string, { content: string; mtimeMs?: number }> = {}) {
+      const memory = setup({
+        [database]: { content: 'sqlite', mtimeMs: NOW - DAY },
+        [transcript]: { content: jsonl({ type: 'USER_INPUT', content: '<USER_REQUEST>Summarize</USER_REQUEST>' }), mtimeMs: NOW - 5 * MINUTE },
+        ...more,
+      })
+      memory.fs.readSqliteTable = async (_path, table) =>
+        new Map(columns[table.value] === undefined ? [] : [[agyId, columns[table.value]]])
+      return memory
+    }
+
+    test('a change to the database alone is read again', async () => {
+      const columns: Record<string, string> = {
+        workspace_uris: JSON.stringify([`file://${VAULT}`]),
+        title: 'Agy',
+        last_modified_time: iso(NOW - DAY),
+      }
+      const { history, touch } = withAntigravity(columns)
+      await history.refresh()
+      expect(listed(await history.page({ folder: VAULT }))).toEqual([['Agy', NOW - DAY]])
+
+      columns['last_modified_time'] = iso(NOW - MINUTE)
+      touch(database, NOW)
+      await history.refresh()
+      expect(listed(await history.page({ folder: VAULT }))).toEqual([['Agy', NOW - MINUTE]])
+    })
+
+    test('a session the database gives no time is placed by its transcript\'s time', async () => {
+      const { history } = withAntigravity(
+        { workspace_uris: JSON.stringify([`file://${VAULT}`]), title: 'Agy', last_modified_time: 'not a time' },
+        talked('c', 'Claude', NOW - 10 * MINUTE, NOW - 10 * MINUTE),
+      )
+      await history.refresh()
+      expect(listed(await history.page({ folder: VAULT }))).toEqual([['Agy', NOW - 5 * MINUTE], ['Claude', NOW - 10 * MINUTE]])
+    })
   })
 })
