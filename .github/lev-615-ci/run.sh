@@ -22,7 +22,9 @@ if grep -v '^\.github/' <<<"$changed"; then
 fi
 case "$VERSION" in
   # The head of LEV-604 (PR #410), before this fix
-  before) subject=4d43b9898722e5069e954edcdaf7375f13df1abb ;;
+  before) subject=a25d0d8b2ec1a453d060488989428356e0ac937b ;;
+  # #410's head merged in, before the provisional months and the month writes were shared between views
+  merged) subject=028412875e7559d25482c83593b90d70983f0fb1 ;;
   after) subject=$head ;;
   *) exit 1 ;;
 esac
@@ -49,11 +51,19 @@ grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
 
 status=0
 xvfb-run -a npm run test:e2e -- per-view.spec.ts partial-read.spec.ts --reporter=list 2>&1 | tee "$OUT/per-view.log" || status=$?
-if [[ $VERSION == before ]]; then
-  # Only the background-view scenario may fail on before (4d43b989).
+expect_only_failure() {
   grep -E "^ +1 failed" "$OUT/per-view.log"
-  grep -A2 -E "^ +1 failed" "$OUT/per-view.log" | grep -F "a view opened in the background"
-  grep -E "^ +2 passed" "$OUT/per-view.log"
+  grep -A2 -E "^ +1 failed" "$OUT/per-view.log" | grep -F "$1"
+  grep -E "^ +3 passed" "$OUT/per-view.log"
+}
+if [[ $VERSION == before ]]; then
+  # Only the background-view scenario may fail on before (a25d0d8b).
+  expect_only_failure "a view opened in the background"
+  exit 0
+fi
+if [[ $VERSION == merged ]]; then
+  # Only the two views saving at once may fail on the merge alone (02841287).
+  expect_only_failure "two views saving into an empty month at once"
   exit 0
 fi
 if [[ $status -ne 0 ]]; then

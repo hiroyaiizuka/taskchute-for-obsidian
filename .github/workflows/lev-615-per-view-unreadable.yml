@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [before, after]
+        version: [before, merged, after]
     steps:
       - uses: actions/checkout@v7
         with:
