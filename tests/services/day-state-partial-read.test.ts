@@ -364,6 +364,33 @@ describe('an empty file read when a day is loaded', () => {
     expect(store.get(PATH)).toBe(fullFile())
   })
 
+  it('keeps both days when two saves into a loaded empty file run at once', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, '')
+    const service = new DayStatePersistenceService(plugin)
+    const day = (text: string) => ({ ...otherDay(), deletedInstances: [], comments: [{ id: text, at: 2000, text, updatedAt: 2000 }] })
+    await service.loadDay(october(2))
+
+    await Promise.all([service.saveDay(october(2), day('on the 2nd')), service.saveDay(october(5), day('on the 5th'))])
+
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['on the 2nd'])
+    expect(textsOf(savedDays(store)['2026-10-05'])).toEqual(['on the 5th'])
+    expect(textsOf(await service.loadDay(october(2)))).toEqual(['on the 2nd'])
+    expect(textsOf(await service.loadDay(october(5)))).toEqual(['on the 5th'])
+  })
+
+  it('keeps both days when two saves into the empty file run at once before any load', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, '')
+    const service = new DayStatePersistenceService(plugin)
+    const day = (text: string) => ({ ...otherDay(), deletedInstances: [], comments: [{ id: text, at: 2000, text, updatedAt: 2000 }] })
+
+    await Promise.all([service.saveDay(october(2), day('on the 2nd')), service.saveDay(october(5), day('on the 5th'))])
+
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['on the 2nd'])
+    expect(textsOf(savedDays(store)['2026-10-05'])).toEqual(['on the 5th'])
+  })
+
   it('takes a second save into the empty file too', async () => {
     const { plugin, store } = createPlugin()
     store.set(PATH, '')
@@ -577,6 +604,24 @@ describe('what makes a month that could not be read writable again', () => {
 })
 
 describe('a month that could not be read', () => {
+  it('is merged on its own write, so the mark does not stay until a reload', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    await service.saveDay(october(2), { ...otherDay(), deletedInstances: [], comments: [{ id: 'c-2', at: 2000, text: 'mine', updatedAt: 2000 }] })
+    const written = store.get(PATH)!
+    store.set(PATH, halfWritten())
+    service.clearCacheForDate('2026-10-02')
+    await service.loadDay(october(2))
+    store.set(PATH, written)
+
+    expect(service.consumeLocalStateWrite(PATH, written)).toBe(false)
+    await service.mergeExternalChange('2026-10')
+    await service.saveDay(october(3), { ...otherDay(), deletedInstances: [], comments: [{ id: 'c-3', at: 2000, text: 'later', updatedAt: 2000 }] })
+    expect(textsOf(savedDays(store)['2026-10-03'])).toEqual(['later'])
+    expectOtherDayKept(store)
+  })
+
   it('is read from the file again on the next load', async () => {
     const { plugin, store } = createPlugin()
     store.set(PATH, halfWritten())
@@ -685,6 +730,7 @@ const openView = (service: DayStatePersistenceService) => {
   const files = (service as { forView?: () => DayStatePersistenceService }).forView?.() ?? service
   const days = makeDayStore(files)
   return {
+    files,
     days,
     /** What the view does when the file changes on disk: merge, then drop the days the merge names. */
     merge: async () => {
@@ -972,5 +1018,61 @@ describe('a save while the merge writes its result back', () => {
       notices: 0,
     })
     expectOtherDayKept(store)
+  })
+})
+
+describe('two views saving into one month at once', () => {
+  const dayWith = (text: string): DayState => ({ ...otherDay(), deletedInstances: [], comments: [{ id: text, at: 2000, text, updatedAt: 2000 }] })
+  const savedTexts = (store: Map<string, string>) =>
+    Object.fromEntries(Object.entries(savedDays(store)).map(([key, day]) => [key, textsOf(day)]))
+
+  it('keeps both days when each view saves its own day into the empty file at once', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, '')
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+
+    await Promise.all([a.files.saveDay(october(2), dayWith('from a')), b.files.saveDay(october(5), dayWith('from b'))])
+
+    expect(savedTexts(store)).toEqual({ '2026-10-02': ['from a'], '2026-10-05': ['from b'] })
+  })
+
+  it('keeps the day a view saves while another view is still writing the month', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, JSON.stringify({ days: {}, metadata: { version: '1.0' } }))
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    await a.files.loadDay(october(2))
+    const hold = holdOnce()
+    vault.modify.mockImplementationOnce(async (file: TFile, content: string) => {
+      await hold.wait()
+      store.set(file.path, content)
+    })
+
+    const first = a.files.saveDay(october(2), dayWith('from a'))
+    const writeHeld = await untilHeld(hold)
+    const second = b.files.saveDay(october(5), dayWith('from b'))
+    await flush()
+    hold.release()
+    await Promise.all([first, second])
+
+    expect({ writeHeld, file: savedTexts(store) }).toEqual({
+      writeHeld: true,
+      file: { '2026-10-02': ['from a'], '2026-10-05': ['from b'] },
+    })
+  })
+
+  it('takes a save one view made as the plugin own write in the other view', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+
+    await a.files.saveDay(october(2), dayWith('from a'))
+
+    expect(b.files.consumeLocalStateWrite(PATH, store.get(PATH))).toBe(true)
   })
 })
