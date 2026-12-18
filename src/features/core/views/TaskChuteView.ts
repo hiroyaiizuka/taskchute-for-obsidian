@@ -1993,32 +1993,18 @@ export class TaskChuteView
   /** One AI process is shared by duplicate instances of the same task note. */
   private findRunningInstancesForAiRunRecovery(record: AiRunRecord): TaskInstance[] {
     if (record.host === 'shell') return []
-    const belongsToRestoredGeneration = (instance: TaskInstance): boolean => {
-      if (instance.state !== 'running') return false
-      const startedAt = instance.startTime?.getTime()
-      if (startedAt === undefined || !Number.isFinite(startedAt)) {
-        return (
-          record.instanceId !== undefined &&
-          instance.instanceId === record.instanceId
-        )
-      }
-      // restoreSessionState stamps endedAt when the former live process is
-      // normalized to interrupted. A timer started after that cutoff is a new
-      // generation and must never be cleared by the settled old repair.
-      return record.endedAt === undefined || startedAt <= record.endedAt
-    }
     if (record.taskPath.length > 0) {
       return this.taskInstances.filter(
         (instance) =>
           instance.task?.path === record.taskPath &&
-          belongsToRestoredGeneration(instance),
+          isRestoredAiRunGeneration(record, instance),
       )
     }
     const exact = record.instanceId
       ? this.taskInstances.find(
           (instance) =>
             instance.instanceId === record.instanceId &&
-            belongsToRestoredGeneration(instance),
+            isRestoredAiRunGeneration(record, instance),
         )
       : undefined
     return exact ? [exact] : []
@@ -2202,33 +2188,66 @@ export class TaskChuteView
       // Do not consume the durable marker from a leaf that cannot see the
       // timer (for example, a leaf displaying another date).
       if (targets.length === 0) continue
-      // A run linked to a human task is finished, not reset: both sides of
-      // the pair end as done (#183). Unlinked runs keep going back to idle.
-      const linked = this.isLinkedAiRunTarget(targets)
-      recoveries.push(manager
-        .coordinateInterruptedTaskStateReconciliation(
-          record.id,
-          this.getAiRunRecoveryGeneration(record, targets),
-          () => linked
-            ? this.completeLinkedAiRunTimers(targets)
-            : this.resetInterruptedAiRunTimers(targets, record.taskPath),
-        )
-        .then((reconciled) => {
-          if (!reconciled || this.plugin.aiTaskManager !== manager) return
-          const leftovers = this.findRunningInstancesForAiRunRecovery(record)
-          if (linked) this.finishReconciledLinkedAiRunInstances(leftovers)
-          else this.idleReconciledAiRunInstances(leftovers)
-        })
-        .catch((error: unknown) => {
-          console.error(
-            '[TaskChuteView] Failed to reconcile interrupted AI run task',
-            error,
-          )
-        }))
+      recoveries.push(this.reconcileInterruptedAiRun(manager, record, targets))
     }
     await Promise.all(recoveries)
     if (this.plugin.aiTaskManager === manager) {
       await this.reconcileOrphanedAiRunTasks(manager)
+    }
+  }
+
+  /**
+   * Settles the timers the cut-off runs of this note left, on whatever day
+   * they are, as a reload of that day does. A conversation opened again from
+   * the history starts its task's next run at once (LEV-607), and this view
+   * shows the timers of one day only.
+   */
+  async settleInterruptedAiRunTimers(taskPath: string): Promise<void> {
+    const manager = this.plugin.aiTaskManager
+    if (!manager) return
+    const runs = manager.getRuns().filter(
+      (record) => record.status === 'interrupted' && record.host !== 'shell' && record.taskPath === taskPath,
+    )
+    if (runs.length === 0) return
+    const timers = (await this.runningTasksService.loadAll()).filter((timer) => timer.taskPath === taskPath)
+    for (const record of runs) {
+      const onScreen = this.findRunningInstancesForAiRunRecovery(record)
+      const shown = new Set(onScreen.map((instance) => instance.instanceId))
+      const offScreen = await Promise.all(
+        timers
+          .filter((timer) => timer.instanceId === undefined || !shown.has(timer.instanceId))
+          .map((timer) => this.createRunningInstanceFromRecord(timer)),
+      )
+      const targets = [...onScreen, ...offScreen.filter((instance) => isRestoredAiRunGeneration(record, instance))]
+      if (targets.length > 0) await this.reconcileInterruptedAiRun(manager, record, targets)
+    }
+  }
+
+  private async reconcileInterruptedAiRun(
+    manager: AiTaskManager,
+    record: AiRunRecord,
+    targets: TaskInstance[],
+  ): Promise<void> {
+    // A run linked to a human task is finished, not reset: both sides of
+    // the pair end as done (#183). Unlinked runs keep going back to idle.
+    const linked = this.isLinkedAiRunTarget(targets)
+    try {
+      const reconciled = await manager.coordinateInterruptedTaskStateReconciliation(
+        record.id,
+        this.getAiRunRecoveryGeneration(record, targets),
+        () => linked
+          ? this.completeLinkedAiRunTimers(targets)
+          : this.resetInterruptedAiRunTimers(targets, record.taskPath),
+      )
+      if (!reconciled || this.plugin.aiTaskManager !== manager) return
+      const leftovers = this.findRunningInstancesForAiRunRecovery(record)
+      if (linked) this.finishReconciledLinkedAiRunInstances(leftovers)
+      else this.idleReconciledAiRunInstances(leftovers)
+    } catch (error: unknown) {
+      console.error(
+        '[TaskChuteView] Failed to reconcile interrupted AI run task',
+        error,
+      )
     }
   }
 
@@ -5177,4 +5196,17 @@ export class TaskChuteView
       console.error('[TaskChuteView] handleFileRename failed', error)
     }
   }
+}
+
+/** Whether this running timer is of the run before it was cut off. */
+function isRestoredAiRunGeneration(record: AiRunRecord, instance: TaskInstance): boolean {
+  if (instance.state !== 'running') return false
+  const startedAt = instance.startTime?.getTime()
+  if (startedAt === undefined || !Number.isFinite(startedAt)) {
+    return record.instanceId !== undefined && instance.instanceId === record.instanceId
+  }
+  // restoreSessionState stamps endedAt when the former live process is
+  // normalized to interrupted. A timer started after that cutoff is a new
+  // generation and must never be cleared by the settled old repair.
+  return record.endedAt === undefined || startedAt <= record.endedAt
 }
