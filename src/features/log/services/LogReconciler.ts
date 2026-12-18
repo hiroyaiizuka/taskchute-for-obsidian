@@ -160,7 +160,9 @@ export class LogReconciler {
   }
 
   async reconcilePendingDeltas(): Promise<ReconcileStats> {
-    await this.backupPruner.pruneIfDue()
+    // Not awaited: a view's first load waits for this reconcile, and the
+    // pruning may read many backups.
+    void this.backupPruner.pruneIfDue()
     const sources = await this.collectDeltaSources()
 
     // P2-archived-month対応: アーカイブのみの月も検出

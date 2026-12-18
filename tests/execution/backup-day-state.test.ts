@@ -604,6 +604,7 @@ describe('which backups the pruning keeps', () => {
 
     // Each view of the vault reconciles through a reconciler of its own.
     await new LogReconciler(context.plugin).reconcilePendingDeltas()
+    await new BackupPruner(context.plugin).pruneIfDue()
     // Both halves of every set past the retention, to find the one with the
     // most days: twelve in each of 24 months, and twelve in the current month
     // with its newest set inside the retention. The broken month's three
@@ -615,12 +616,14 @@ describe('which backups the pruning keeps', () => {
     jest.advanceTimersByTime(HOUR)
     context.vault.read.mockClear()
     await new LogReconciler(context.plugin).reconcilePendingDeltas()
+    await new BackupPruner(context.plugin).pruneIfDue()
     expect(backupReads(context)).toBe(0)
 
     putSet(context, 0, { tasks: tasksFile('new'), state: stateFile([]) })
     jest.advanceTimersByTime(DAY)
     context.vault.read.mockClear()
     await new LogReconciler(context.plugin).reconcilePendingDeltas()
+    await new BackupPruner(context.plugin).pruneIfDue()
     expect(backupReads(context)).toBe(2)
   })
 
@@ -629,12 +632,14 @@ describe('which backups the pruning keeps', () => {
     putSet(context, 3 * DAY, { tasks: tasksFile('3d'), state: stateFile([]) })
     const recent = putSet(context, HOUR, { tasks: tasksFile('1h'), state: stateFile([]) })
     await new LogReconciler(context.plugin).reconcilePendingDeltas()
+    await new BackupPruner(context.plugin).pruneIfDue()
     expect(backupsIn(context.files)).toHaveLength(2)
 
     const later = putSet(context, 2 * DAY, { tasks: tasksFile('2d'), state: stateFile([]) })
     jest.advanceTimersByTime(30 * 60 * 1000)
     const another = new LogReconciler(context.plugin)
     await another.reconcilePendingDeltas()
+    await new BackupPruner(context.plugin).pruneIfDue()
     expect(backupsIn(context.files)).toEqual([
       `${FOLDER}/${later}.json`,
       `${FOLDER}/${later}.state.json`,
@@ -644,6 +649,7 @@ describe('which backups the pruning keeps', () => {
 
     jest.advanceTimersByTime(30 * 60 * 1000)
     await another.reconcilePendingDeltas()
+    await new BackupPruner(context.plugin).pruneIfDue()
     expect(backupsIn(context.files)).toEqual([`${FOLDER}/${recent}.json`, `${FOLDER}/${recent}.state.json`])
   })
 
@@ -955,6 +961,7 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
     const newest = putSet(context, HOUR, monthOf(DATES.slice(2)))
 
     await new LogReconciler(context.plugin).reconcilePendingDeltas()
+    await new BackupPruner(context.plugin).pruneIfDue()
 
     const read = backupReads(context).sort()
     expect(read).toEqual(
@@ -966,6 +973,7 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
     jest.advanceTimersByTime(HOUR)
     context.vault.read.mockClear()
     await new LogReconciler(context.plugin).reconcilePendingDeltas()
+    await new BackupPruner(context.plugin).pruneIfDue()
     expect(backupReads(context)).toEqual([])
   })
 

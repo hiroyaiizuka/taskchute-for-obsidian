@@ -12,6 +12,8 @@ const PRUNE_INTERVAL_MS = 60 * 60 * 1000
  */
 interface VaultPruneState {
   lastPrunedAt: number
+  /** The pruning in progress, or the last one. It never rejects. */
+  pruning: Promise<void>
   /**
    * The days each backup file holds, or null when it does not parse; an
    * execution-log half holds none. Backups are written once under their own
@@ -34,18 +36,24 @@ export class BackupPruner {
   private get vault(): VaultPruneState {
     let state = vaultStates.get(this.plugin.app)
     if (!state) {
-      state = { lastPrunedAt: 0, days: new Map() }
+      state = { lastPrunedAt: 0, pruning: Promise.resolve(), days: new Map() }
       vaultStates.set(this.plugin.app, state)
     }
     return state
   }
 
-  /** Prunes at most once an hour for the whole vault. */
-  async pruneIfDue(): Promise<void> {
+  /**
+   * Prunes at most once an hour for the whole vault. Settles with the
+   * vault's pruning in progress, or the last one.
+   */
+  pruneIfDue(): Promise<void> {
+    const vault = this.vault
     const now = Date.now()
-    if (now - this.vault.lastPrunedAt < PRUNE_INTERVAL_MS) return
-    this.vault.lastPrunedAt = now
-    await this.prune()
+    if (now - vault.lastPrunedAt >= PRUNE_INTERVAL_MS) {
+      vault.lastPrunedAt = now
+      vault.pruning = this.prune()
+    }
+    return vault.pruning
   }
 
   async prune(): Promise<void> {
