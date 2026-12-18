@@ -221,6 +221,16 @@ let cachedBrokerSource: string | undefined
  * the broker then sends sizes to the guard as RESIZE lines on the guard's
  * control pipe, and the guard frames both onto the host's stdio 3.
  *
+ * Note AB: The PTY wrapper writes <transcript>.tty a moment after the spawn,
+ * and the pane often sends its measured size before that. The size stays
+ * pending and the sidecar is read again until it is there, so only the newest
+ * size reaches the terminal (LEV-575). Each request restarts the bounded
+ * wait. The system gives a freed tty name to the next terminal, maybe one
+ * outside the plugin, so stty only runs while the shell that owns the tty
+ * does: <transcript>.tty.pid, written before the sidecar. The shell that
+ * starts stty looks once more, as a start takes milliseconds. An older plugin
+ * writes no pid; its size is then applied on arrival or not at all, as before.
+ *
  * LEV-379: ps and lsof answer in seconds on a busy Mac, longer right after
  * wake, and the broker serves every terminal from one event loop. So when a
  * session ends or is force-stopped, the evidence a decision about its
@@ -274,6 +284,8 @@ const stuckMsRaw = Number(process.env.TASKCHUTE_BROKER_STUCK_MS);
 const stuckClientMs = Number.isFinite(stuckMsRaw) && stuckMsRaw > 0 ? stuckMsRaw : 5000;
 // Test hook: lets tests observe resize batching without a real terminal.
 const sttyPath = process.env.TASKCHUTE_BROKER_STTY || '/bin/stty';
+const ttyPollMs = 20;
+const ttyPollLimit = 500;
 // Test hook: a ps as slow as a busy Mac's.
 const psPath = process.env.TASKCHUTE_BROKER_TEST_PS || '/bin/ps';
 const posixPs = process.platform === 'darwin' || process.platform === 'linux';
@@ -1841,6 +1853,9 @@ function spawnSession(message, socket) {
     resizeInFlight: false,
     appliedResize: null,
     ttyPath: null,
+    ttyOwnerPid: 0,
+    ttyPollTimer: null,
+    ttyPollsLeft: 0,
     ownerPidFile,
     ownerPidOffset: 0,
     ownerPidRemainder: '',
@@ -1929,7 +1944,7 @@ function attachSession(id, socket) {
   }
   if (!sendRaw(socket, frame)) markPressured(session, socket);
 }
-function pumpResize(session) {
+function pumpResize(session, waited) {
   if (session.resizeInFlight || !session.pendingResize || session.completed) return;
   const next = session.pendingResize;
   session.pendingResize = null;
@@ -1948,16 +1963,34 @@ function pumpResize(session) {
     } catch (_) {}
     return;
   }
+  // Note AB (buildTerminalBrokerSource).
+  if (session.rootExited) return;
   if (!session.ttyPath) {
     try {
       const tty = fs.readFileSync(session.transcriptPath + '.tty', 'utf8').trim();
-      if (!/^\/dev\/(?:ttys?\d+|pts\/\d+)$/.test(tty)) return;
-      session.ttyPath = tty;
-    } catch (_) { return; }
+      if (/^\/dev\/(?:ttys?\d+|pts\/\d+)$/.test(tty)) session.ttyPath = tty;
+      session.ttyOwnerPid = Number(fs.readFileSync(session.transcriptPath + '.tty.pid', 'utf8'));
+    } catch (_) {}
   }
+  if (session.ttyOwnerPid > 1) {
+    try { process.kill(session.ttyOwnerPid, 0); } catch (_) { session.ttyPath = null; }
+  }
+  if (!session.ttyPath) {
+    session.pendingResize = next;
+    if (session.ttyPollTimer || session.ttyPollsLeft <= 0) return;
+    session.ttyPollsLeft -= 1;
+    session.ttyPollTimer = global.setTimeout(() => {
+      session.ttyPollTimer = null;
+      pumpResize(session, true);
+    }, ttyPollMs);
+    session.ttyPollTimer.unref();
+    return;
+  }
+  if (waited && !(session.ttyOwnerPid > 1)) return;
   const flag = process.platform === 'darwin' ? '-f' : '-F';
   session.resizeInFlight = true;
-  cp.execFile(sttyPath, [flag, session.ttyPath, 'rows', String(next.rows), 'cols', String(next.cols)], error => {
+  cp.execFile('/bin/sh', ['-c', 'kill -0 "$0" && exec "$@"', String(session.ttyOwnerPid || 0),
+    sttyPath, flag, session.ttyPath, 'rows', String(next.rows), 'cols', String(next.cols)], error => {
     session.resizeInFlight = false;
     if (!error) session.appliedResize = next;
     // Sizes queued while stty ran collapse into one trailing application.
@@ -1971,6 +2004,7 @@ function resizeSession(message) {
   const rows = Math.max(1, Math.min(999, Math.floor(Number(message.rows))));
   if (!Number.isFinite(cols) || !Number.isFinite(rows)) return;
   session.pendingResize = { cols: cols, rows: rows };
+  session.ttyPollsLeft = ttyPollLimit;
   pumpResize(session);
 }
 function terminateUnavailableSession(id, socket) {

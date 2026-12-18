@@ -28,7 +28,7 @@
  */
 
 import { advanceCodexModes, codexReplayPrefix, requestCodexRedraw } from './CodexTerminalReplay'
-import { TFile } from 'obsidian'
+import { TFile, type EventRef, type Vault } from 'obsidian'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import { joinVaultPath } from '@/utils/vaultPath'
 import type {
@@ -283,7 +283,7 @@ export interface AiTaskManagerDeps {
       cachedRead(file: TFile): Promise<string>
       adapter?: unknown
       getAbstractFileByPath?(path: string): unknown
-    }
+    } & Partial<Pick<Vault, 'on' | 'offref'>>
     metadataCache: {
       getFileCache(file: TFile): AiTaskFileCacheLike | null | undefined
     }
@@ -593,6 +593,8 @@ interface InternalRun {
    * must consult this flag instead of inferring completion from the status.
    */
   exitPersisted: boolean
+  /** Where the note is now, when it was renamed after the run ended. */
+  movedTo?: string
   /** One-shot reverse timer reconciliation for a restored active task run. */
   needsTaskStateReconciliation: boolean
   /** In-memory claim; the durable marker remains until completion succeeds. */
@@ -764,7 +766,7 @@ export class AiTaskManager {
   /** Cross-view lock for orphaned TaskChute timer repair. */
   private readonly orphanedTaskStateReconciliationClaims = new Set<string>()
   /** Prevent a fresh process start from racing an orphan repair write. */
-  private readonly orphanedTaskPathReconciliationClaims = new Set<string>()
+  private readonly orphanedTaskPathReconciliationClaims = new Map<string, Set<string>>()
   /** Prevent a fresh process start while an interrupted timer is repaired. */
   private readonly interruptedTaskPathReconciliationClaims = new Set<string>()
   /**
@@ -803,6 +805,7 @@ export class AiTaskManager {
   /** Tab names of shell sessions: their programs' titles and foregrounds. */
   private readonly shellTitles = new ShellTitleTracker(() => Date.now())
   private readonly shellForeground: ShellForegroundMonitor
+  private readonly renameRef?: EventRef
 
   constructor(private deps: AiTaskManagerDeps) {
     this.timer = deps.timer ?? createDefaultTimer()
@@ -821,6 +824,51 @@ export class AiTaskManager {
       log: (level, ...args) => this.deps.log?.(level, ...args),
     })
     this.restoreSessionState()
+    this.renameRef = deps.app.vault.on?.('rename', (file, oldPath) => this.followRename(oldPath, file.path))
+  }
+
+  /**
+   * An AI starting or at work goes with its note, or the note's folder. A run
+   * that has ended keeps the name it ran under, and a follow-up of it takes the
+   * new one. A view hears of the same rename, and looks for the AI of a timer
+   * only after every listener has run.
+   */
+  private followRename(from: string, to: string): void {
+    const moved = (path: string) =>
+      path === from ? to : path.startsWith(`${from}/`) ? to + path.slice(from.length) : path
+    for (const owners of [this.pendingStarts, this.preparedStartReservations] as Map<string, TaskRunOwner>[]) {
+      for (const [path, owner] of [...owners]) {
+        owners.delete(path)
+        owner.taskPath = moved(path)
+        owners.set(owner.taskPath, owner)
+      }
+    }
+    for (const path of [...this.stopRequestedDuringStart]) {
+      this.stopRequestedDuringStart.delete(path)
+      this.stopRequestedDuringStart.add(moved(path))
+    }
+    for (const internal of this.runs.values()) {
+      const { record } = internal
+      const path = moved(internal.movedTo ?? record.taskPath)
+      if (!ACTIVE_STATUSES.has(record.status)) internal.movedTo = path
+      else if (path !== record.taskPath) {
+        record.taskPath = path
+        this.persistSessionStateNow()
+      }
+    }
+  }
+
+  /** Whether this id is the one of an AI whose note, wherever it is now, is not at this path. */
+  hasRunOfOtherNote(instanceId: string, taskPath: string): boolean {
+    return [...this.runs.values()].some(({ record, movedTo }) =>
+      record.instanceId === instanceId && (movedTo ?? record.taskPath) !== taskPath)
+  }
+
+  /** Remember, or forget, the human task's timer a run is linked to (see linkedInstanceId). */
+  linkTimer(runId: string, instanceId: string | undefined): void {
+    const internal = this.runs.get(runId)
+    if (internal) internal.record.linkedInstanceId = instanceId
+    this.persistSessionStateNow()
   }
 
   /**
@@ -882,8 +930,8 @@ export class AiTaskManager {
       )
       return this.startPreparedRunCore(prepared, options)
     } finally {
-      this.pendingStarts.delete(taskPath)
-      this.stopRequestedDuringStart.delete(taskPath)
+      this.pendingStarts.delete(file.path)
+      this.stopRequestedDuringStart.delete(file.path)
     }
   }
 
@@ -918,7 +966,7 @@ export class AiTaskManager {
     const path = file.path
     const revision = options?.dateRevision ?? { mtime: file.stat?.mtime }
     this.assertCanStart({ taskPath: path, taskId: this.readTaskId(file) })
-    const vault = this.deps.app.vault as { getAbstractFileByPath?(path: string): unknown }
+    const { vault } = this.deps.app
     const check = () => {
       if (file.path !== path || file.stat?.mtime !== revision.mtime || vault.getAbstractFileByPath?.(path) !== file || (options?.current && !options.current())) {
         throw new Error('The selected task is no longer available')
@@ -958,11 +1006,7 @@ export class AiTaskManager {
   reserveTaskStart(taskPath: string, taskId?: string): AiTaskStartReservation {
     this.throwIfDisposed()
     this.assertCanStart({ taskPath, taskId })
-    const reservation = Object.freeze({
-      taskPath,
-      taskId,
-      reservationId: Symbol(taskPath),
-    })
+    const reservation = { taskPath, taskId, reservationId: Symbol(taskPath) }
     this.preparedStartReservations.set(taskPath, reservation)
     return reservation
   }
@@ -1054,7 +1098,7 @@ export class AiTaskManager {
           currentReservation !== reservation
         )
       ) ||
-      this.orphanedTaskPathReconciliationClaims.has(taskPath) ||
+      (this.orphanedTaskPathReconciliationClaims.get(taskPath)?.size ?? 0) > 0 ||
       this.interruptedTaskPathReconciliationClaims.has(taskPath) ||
       this.getActiveRunForTask(taskPath)
     ) {
@@ -1174,7 +1218,8 @@ export class AiTaskManager {
     })
 
     return Object.freeze({
-      taskPath,
+      // The note may be renamed before the run starts.
+      get taskPath() { return file.path },
       taskId: extractTaskIdFromFrontmatter(cache?.frontmatter),
       taskName: file.basename,
       host: config.host,
@@ -1880,7 +1925,8 @@ export class AiTaskManager {
       // for the dispatcher lookup below.
       throw new AiTerminalFollowUpError(runId)
     }
-    const { taskPath, taskId } = record
+    const owner: TaskRunOwner = { taskPath: internal.movedTo ?? record.taskPath, taskId: record.taskId }
+    const { taskPath } = owner
     if (
       this.pendingStarts.has(taskPath) ||
       this.preparedStartReservations.has(taskPath) ||
@@ -1890,7 +1936,7 @@ export class AiTaskManager {
     ) {
       throw new AiRunAlreadyActiveError(taskPath)
     }
-    if (this.isHeldByAnotherNote(record)) throw new AiRunAlreadyActiveError(taskPath, true)
+    if (this.isHeldByAnotherNote(owner)) throw new AiRunAlreadyActiveError(taskPath, true)
     const sessionId = record.sessionId
     if (sessionId === undefined || sessionId.length === 0) {
       throw new AiSessionUnavailableError(runId)
@@ -1900,7 +1946,7 @@ export class AiTaskManager {
       throw new Error('Follow-up prompt is empty')
     }
 
-    this.pendingStarts.set(taskPath, { taskPath, taskId })
+    this.pendingStarts.set(taskPath, owner)
     try {
       // Wait for the previous turn's log persist: until then its events are
       // not known to be in a note.
@@ -1931,6 +1977,8 @@ export class AiTaskManager {
       const turns = record.turns ?? firstTurn(record)
       internal.previousCliReport = turns.cli
       internal.cliResult = undefined
+      record.taskPath = owner.taskPath
+      internal.movedTo = undefined
       record.status = 'starting'
       record.resumedAt = Date.now()
       record.turns = nextTurn(turns, this.createRunId(), record.resumedAt)
@@ -1979,13 +2027,13 @@ export class AiTaskManager {
       }
       // Honour a stop that was requested while this follow-up was still in
       // its async window (persist + binary resolution above).
-      if (this.stopRequestedDuringStart.has(taskPath)) {
+      if (this.stopRequestedDuringStart.has(owner.taskPath)) {
         this.stopRun(record.id)
       }
       return record
     } finally {
-      this.pendingStarts.delete(taskPath)
-      this.stopRequestedDuringStart.delete(taskPath)
+      this.pendingStarts.delete(owner.taskPath)
+      this.stopRequestedDuringStart.delete(owner.taskPath)
     }
   }
 
@@ -2190,9 +2238,8 @@ export class AiTaskManager {
     }
 
     internal.taskStateReconciliationClaimed = true
-    if (internal.record.taskPath.length > 0) {
-      this.interruptedTaskPathReconciliationClaims.add(internal.record.taskPath)
-    }
+    const { taskPath } = internal.record
+    if (taskPath.length > 0) this.interruptedTaskPathReconciliationClaims.add(taskPath)
     const operation = {
       generation: { ...generation },
       pending: true,
@@ -2203,14 +2250,10 @@ export class AiTaskManager {
       .then(() => {
         this.completeInterruptedTaskStateReconciliation(runId)
         operation.pending = false
-        this.interruptedTaskPathReconciliationClaims.delete(
-          internal.record.taskPath,
-        )
+        this.interruptedTaskPathReconciliationClaims.delete(taskPath)
       })
       .catch((error: unknown) => {
-        this.interruptedTaskPathReconciliationClaims.delete(
-          internal.record.taskPath,
-        )
+        this.interruptedTaskPathReconciliationClaims.delete(taskPath)
         if (internal.taskStateReconciliationOperation === operation) {
           internal.taskStateReconciliationOperation = null
         }
@@ -2307,9 +2350,9 @@ export class AiTaskManager {
    * false, and does nothing, when the task has neither. Preferred entry point
    * for play/stop coupling.
    *
-   * `evenIfRenamed` also reaches an AI started before the note got this name.
-   * Only for a stop the user asked for: a renamed note loses its timer, and
-   * clearing that up must not end the AI.
+   * `evenIfRenamed` also reaches an AI whose note got this name outside
+   * Obsidian. Only for a stop the user asked for: such a note can lose its
+   * timer, and clearing that up must not end the AI.
    */
   requestStopForTask(taskPath: string, { evenIfRenamed = false } = {}): boolean {
     const isOwn = (owner: TaskRunOwner) =>
@@ -2418,7 +2461,7 @@ export class AiTaskManager {
    */
   hasTaskRunLifecycle(
     taskPath: string,
-    owner?: { instanceId?: string; timerStartedAt?: number },
+    owner?: { instanceId?: string; timerStartedAt?: number; taskId?: string },
   ): boolean {
     if (
       this.pendingStarts.has(taskPath) ||
@@ -2426,31 +2469,119 @@ export class AiTaskManager {
     ) {
       return true
     }
+    const currentFile = this.deps.app.vault.getAbstractFileByPath?.(taskPath)
+    const currentTaskId =
+      currentFile instanceof TFile ? this.readTaskId(currentFile) : undefined
     for (const internal of this.runs.values()) {
       const record = internal.record
-      if (record.host === 'shell' || record.taskPath !== taskPath) continue
-      if (ACTIVE_STATUSES.has(record.status)) return true
-      if (
-        record.status === 'interrupted' &&
-        internal.needsTaskStateReconciliation
-      ) {
+      if (record.host === 'shell') continue
+      const samePath = record.taskPath === taskPath
+      const sameTimer = !!owner?.instanceId && record.instanceId === owner.instanceId
+      const renamedOwnedNote =
+        !samePath &&
+        owner?.taskId !== undefined &&
+        record.taskId !== undefined &&
+        owner.taskId === record.taskId &&
+        (currentTaskId === undefined || currentTaskId === record.taskId) &&
+        (
+          internal.movedTo === taskPath ||
+          this.deps.isOwnedByTaskNote?.(record, taskPath) === true
+        )
+      // Renamed outside Obsidian, the note leaves its old path without a word.
+      const isNote =
+        samePath ||
+        renamedOwnedNote ||
+        (sameTimer && this.deps.app.vault.getAbstractFileByPath?.(record.taskPath) === null)
+      if (isNote && ACTIVE_STATUSES.has(record.status)) return true
+      if (samePath && record.status === 'interrupted' && internal.needsTaskStateReconciliation) {
         return true
       }
-      // A headless run may finish before its TaskChute timer is stopped. Its
-      // completed record is still valid ownership evidence for that exact
-      // timer, but an older run of the same task must not mask a newly
-      // orphaned start. `endedAt >= timerStartedAt` separates those cases.
+      // A run may finish before its TaskChute timer is stopped. Its completed
+      // record is still valid ownership evidence for the timer that started it
+      // (`sameTimer`), and for any sibling/cross-day timer of the same task
+      // note that started while that run was in flight (`startedAt <= timerStartedAt <= endedAt`).
+      // An older run of the same task must not mask a newly orphaned start
+      // (`timerStartedAt > endedAt`), nor a timer that predates the run without
+      // owning it. Under another path it is the note renamed since, unless the
+      // AI was cut off.
       if (
-        owner?.instanceId &&
-        record.instanceId === owner.instanceId &&
-        owner.timerStartedAt !== undefined &&
+        owner?.timerStartedAt !== undefined &&
         record.endedAt !== undefined &&
         record.endedAt >= owner.timerStartedAt
       ) {
-        return true
+        if (sameTimer && record.status !== 'interrupted') {
+          return true
+        }
+        if (
+          !sameTimer &&
+          (record.status === 'succeeded' || record.status === 'failed') &&
+          owner.timerStartedAt >= record.startedAt &&
+          this.isFinishedRunForSharedTimer(
+            internal,
+            taskPath,
+            owner.taskId,
+            currentTaskId,
+          )
+        ) {
+          return true
+        }
       }
     }
     return false
+  }
+
+  private isFinishedRunForSharedTimer(
+    internal: InternalRun,
+    taskPath: string,
+    ownerTaskId: string | undefined,
+    currentTaskId: string | undefined,
+  ): boolean {
+    const { record } = internal
+    if (record.taskPath === taskPath) {
+      // If the note moved away in this session, a replacement note at the old
+      // path must not inherit the ended run.
+      if (internal.movedTo !== undefined && internal.movedTo !== taskPath) {
+        return false
+      }
+      if (
+        record.taskId !== undefined &&
+        ownerTaskId !== undefined &&
+        record.taskId !== ownerTaskId
+      ) {
+        return false
+      }
+      if (
+        record.taskId !== undefined &&
+        currentTaskId !== undefined &&
+        record.taskId !== currentTaskId
+      ) {
+        return false
+      }
+      if (
+        ownerTaskId !== undefined &&
+        currentTaskId !== undefined &&
+        ownerTaskId !== currentTaskId
+      ) {
+        return false
+      }
+      return true
+    }
+    // Renamed after the AI ended: require matching taskId and unique ownership
+    // (or in-session rename tracking) so another note cannot adopt this run.
+    if (
+      ownerTaskId === undefined ||
+      record.taskId === undefined ||
+      ownerTaskId !== record.taskId
+    ) {
+      return false
+    }
+    if (currentTaskId !== undefined && currentTaskId !== record.taskId) {
+      return false
+    }
+    return (
+      internal.movedTo === taskPath ||
+      this.deps.isOwnedByTaskNote?.(record, taskPath) === true
+    )
   }
 
   /**
@@ -2460,18 +2591,26 @@ export class AiTaskManager {
    */
   claimOrphanedTaskStateReconciliation(
     taskPath: string,
-    owner?: { instanceId?: string; timerStartedAt?: number },
+    owner?: { instanceId?: string; timerStartedAt?: number; taskId?: string },
   ): boolean {
     if (this.hasTaskRunLifecycle(taskPath, owner)) return false
-    const identity = owner?.instanceId || taskPath
+    const identity = owner?.instanceId
+      ? `${taskPath}\u0000${owner.instanceId}`
+      : taskPath
+    const pathClaims = this.orphanedTaskPathReconciliationClaims.get(taskPath)
     if (
       this.orphanedTaskStateReconciliationClaims.has(identity) ||
-      this.orphanedTaskPathReconciliationClaims.has(taskPath)
+      this.orphanedTaskStateReconciliationClaims.has(taskPath) ||
+      (!owner?.instanceId && (pathClaims?.size ?? 0) > 0)
     ) {
       return false
     }
     this.orphanedTaskStateReconciliationClaims.add(identity)
-    this.orphanedTaskPathReconciliationClaims.add(taskPath)
+    if (pathClaims) {
+      pathClaims.add(identity)
+    } else {
+      this.orphanedTaskPathReconciliationClaims.set(taskPath, new Set([identity]))
+    }
     return true
   }
 
@@ -2480,8 +2619,15 @@ export class AiTaskManager {
     taskPath: string,
     instanceId?: string,
   ): void {
-    this.orphanedTaskStateReconciliationClaims.delete(instanceId || taskPath)
-    this.orphanedTaskPathReconciliationClaims.delete(taskPath)
+    const identity = instanceId ? `${taskPath}\u0000${instanceId}` : taskPath
+    this.orphanedTaskStateReconciliationClaims.delete(identity)
+    const pathClaims = this.orphanedTaskPathReconciliationClaims.get(taskPath)
+    if (pathClaims) {
+      pathClaims.delete(identity)
+      if (pathClaims.size === 0) {
+        this.orphanedTaskPathReconciliationClaims.delete(taskPath)
+      }
+    }
   }
 
   /**
@@ -2491,19 +2637,21 @@ export class AiTaskManager {
    */
   async coordinateOrphanedTaskStateReconciliation(
     taskPath: string,
-    owner: { instanceId?: string; timerStartedAt?: number } | undefined,
+    owner: { instanceId?: string; timerStartedAt?: number; taskId?: string } | undefined,
     repair: () => Promise<void>,
   ): Promise<boolean> {
-    const existing = this.orphanedTaskStateReconciliations.get(taskPath)
+    const reconciliationKey = `${taskPath}\u0000${owner?.instanceId ?? ''}`
+    const ownerKey = `${owner?.instanceId ?? ''}\u0000${owner?.timerStartedAt ?? ''}`
+    const existing = this.orphanedTaskStateReconciliations.get(reconciliationKey)
     if (existing?.pending) {
       await existing.promise
-      return true
+      if (existing.ownerKey === ownerKey) return true
     }
     if (this.hasTaskRunLifecycle(taskPath, owner)) return false
 
-    const ownerKey = `${owner?.instanceId ?? ''}\u0000${owner?.timerStartedAt ?? ''}`
-    if (existing?.ownerKey === ownerKey) {
-      await existing.promise
+    const settled = this.orphanedTaskStateReconciliations.get(reconciliationKey)
+    if (settled && !settled.pending && settled.ownerKey === ownerKey) {
+      await settled.promise
       return true
     }
     if (!this.claimOrphanedTaskStateReconciliation(taskPath, owner)) return false
@@ -2521,13 +2669,13 @@ export class AiTaskManager {
       })
       .catch((error: unknown) => {
         this.releaseOrphanedTaskStateReconciliation(taskPath, owner?.instanceId)
-        if (this.orphanedTaskStateReconciliations.get(taskPath) === operation) {
-          this.orphanedTaskStateReconciliations.delete(taskPath)
+        if (this.orphanedTaskStateReconciliations.get(reconciliationKey) === operation) {
+          this.orphanedTaskStateReconciliations.delete(reconciliationKey)
         }
         throw error
       })
     operation.promise = reconciliation
-    this.orphanedTaskStateReconciliations.set(taskPath, operation)
+    this.orphanedTaskStateReconciliations.set(reconciliationKey, operation)
     await reconciliation
     return true
   }
@@ -2821,6 +2969,7 @@ export class AiTaskManager {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    if (this.renameRef) this.deps.app.vault.offref?.(this.renameRef)
     this.preparedStartReservations.clear()
     this.stopRequestedDuringStart.clear()
     this.shellForeground.dispose()

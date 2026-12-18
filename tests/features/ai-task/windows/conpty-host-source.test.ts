@@ -109,6 +109,28 @@ describe('ConPTY host environment', () => {
     expect(source.indexOf('foreground.Stop();')).toBeGreaterThan(source.indexOf('console.Spawn(thenShell)'))
   })
 
+  test('resets the screen between a CLI that failed and the shell, inside the pseudo console', () => {
+    const source = CONPTY_HOST_CSHARP
+    // Only after a failure: a clean exit hands over exactly as before.
+    expect(source).toMatch(
+      /if \(!GetExitCodeProcess\(console\.Process, out cliExitCode\) \|\| cliExitCode != 0\)\s*\{\s*ResetScreen\(console\);\s*\}\s*try\s*\{\s*if \(console\.Spawn\(thenShell\)\)/,
+    )
+    expect(source).toContain(
+      String.raw`private const string ScreenReset = "\u0018\u001b[s\u001b[?1003;1006l\u001b[?1049l\u001b[!p";`,
+    )
+
+    const reset = source.slice(source.indexOf('private static void ResetScreen('), source.indexOf('private static int Probe('))
+    // The system's own cmd.exe, never one from PATH or the working folder.
+    expect(reset).toContain('Path.Combine(Environment.SystemDirectory, "cmd.exe")')
+    // Spawn() refuses once the terminal was closed, and a reset that hangs is ended.
+    expect(reset).toMatch(
+      /if \(console\.Spawn\(.*\/d \/q \/c.*ScreenReset.*\)\s*&& WaitForSingleObject\(console\.Process, ScreenResetLimitMs\) != WAIT_OBJECT_0\)\s*\{\s*TerminateProcess\(console\.Process, 1\);/,
+    )
+    expect(source).toContain('private const int ScreenResetLimitMs = 3000;')
+    // A reset that cannot start does not keep the shell from starting.
+    expect(reset).toContain('catch (Exception)')
+  })
+
   test('lets Ctrl+C reach the CLI even when the host was started with it ignored', () => {
     const source = CONPTY_HOST_CSHARP
     const restore = source.indexOf('SetConsoleCtrlHandler(IntPtr.Zero, false);')

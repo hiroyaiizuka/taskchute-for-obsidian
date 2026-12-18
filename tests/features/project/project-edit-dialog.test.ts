@@ -71,7 +71,14 @@ function vault(notes: Record<string, Record<string, unknown>>) {
   }
   const app = {
     vault: {
+      adapter: {
+        exists: jest.fn(async () => false),
+        read: jest.fn(async () => ''),
+        stat: jest.fn(async () => null),
+        list: jest.fn(async () => ({ files: [], folders: [] })),
+      },
       getAbstractFileByPath: (path: string) => (path === 'Tasks' ? tasks : files.get(path) ?? null),
+      read: jest.fn(async () => ''),
       cachedRead: jest.fn(async () => ''),
     },
     metadataCache: {

@@ -683,6 +683,42 @@ describe('RunningTasksService.restoreForDate', () => {
     expect(adapter.write).toHaveBeenCalledTimes(2)
   })
 
+  it('with legacyPathFallback, deletes an older record of the path that has no instanceId', async () => {
+    const legacy = createRecord({ instanceId: 'x', taskPath: 'TASKS/report.md' })
+    delete (legacy as { instanceId?: string }).instanceId
+    let content = JSON.stringify([
+      legacy,
+      createRecord({ instanceId: 'sibling', taskPath: 'TASKS/report.md' }),
+      createRecord({ instanceId: 'other', taskPath: 'TASKS/other.md' }),
+    ])
+    const adapter = {
+      exists: jest.fn(async () => true),
+      read: jest.fn(async () => content),
+      write: jest.fn(async (_path: string, next: string) => {
+        content = next
+      }),
+    }
+    const plugin = {
+      app: { vault: { adapter } },
+      pathManager: { getLogDataPath: () => 'LOGS' },
+    } as unknown as TaskChutePluginLike
+    const service = new RunningTasksService(plugin)
+
+    // The generated id on screen matches nothing: without the fallback, nothing goes.
+    await expect(
+      service.deleteByInstanceOrPathStrict({ instanceId: 'generated', taskPath: 'TASKS/report.md' }),
+    ).resolves.toBe(0)
+    const removed = await service.deleteByInstanceOrPathStrict({
+      instanceId: 'generated',
+      taskPath: 'TASKS/report.md',
+      legacyPathFallback: true,
+    })
+
+    expect(removed).toBe(1)
+    const remaining = JSON.parse(content) as RunningTaskRecord[]
+    expect(remaining.map((record) => record.instanceId)).toEqual(['sibling', 'other'])
+  })
+
   it('finds an off-screen running timer by instanceId across board dates', async () => {
     const previousDay = createRecord({
       date: '2026-07-18',
@@ -1241,6 +1277,64 @@ describe('RunningTasksService.restoreForDate - taskId fallback', () => {
     expect(instances[0].startTime).toBeDefined()
     // Instance should be restored via taskId match
     expect(instances[0].task.taskId).toBe('tc-task-stable-id')
+  })
+
+  // Each row is [instanceId, note, taskId, state].
+  type Row = [string, string, string, TaskInstance['state']?]
+  it.each<{ name: string; timer: [string, string, string]; rows: Row[]; after: string[] }>([
+    {
+      name: 'the second row of a note, not its first',
+      timer: ['second', 'report', 'T'],
+      rows: [['first', 'report', 'T'], ['second', 'report', 'T']],
+      after: ['first idle', 'second running'],
+    },
+    {
+      name: 'the row with its id, not a copy with the same taskId, when its note has moved',
+      timer: ['own', 'report', 'T'],
+      rows: [['copy', 'copied', 'T'], ['own', 'renamed', 'T']],
+      after: ['copy idle', 'own running'],
+    },
+    {
+      name: 'its own note, not a new note that took the old name and so the id',
+      timer: ['report_base', 'renamed', 'T'],
+      rows: [['report_base', 'report', 'N'], ['renamed_base', 'renamed', 'T']],
+      after: ['report_base2 idle', 'report_base running'],
+    },
+    {
+      name: 'the note with its taskId, not a new note with its id, when its note has moved again',
+      timer: ['report_base', 'renamed', 'T'],
+      rows: [['report_base', 'report', 'N'], ['again_base', 'again', 'T']],
+      after: ['report_base2 idle', 'report_base running'],
+    },
+    {
+      name: 'its own note, and a done row keeps the id its log entry has',
+      timer: ['report_base', 'renamed', 'T'],
+      rows: [['report_base', 'report', 'N', 'done'], ['renamed_base', 'renamed', 'T']],
+      after: ['report_base done', 'report_base running'],
+    },
+  ])('a timer goes to $name', async ({ timer: [instanceId, note, taskId], rows, after }) => {
+    const service = new RunningTasksService({} as TaskChutePluginLike)
+    jest.spyOn(service, 'loadForDate').mockResolvedValue([createRecord({ instanceId, taskPath: `TASKS/${note}.md`, taskId })])
+    const instances = rows.map(([id, file, rowTaskId, state = 'idle']): TaskInstance => ({
+      task: createTaskData({ path: `TASKS/${file}.md`, taskId: rowTaskId }),
+      instanceId: id,
+      state,
+      slotKey: 'none',
+      date: dateString,
+      createdMillis: 0,
+    }))
+
+    await service.restoreForDate({
+      dateString,
+      instances,
+      deletedPaths: [],
+      hiddenRoutines: [],
+      deletedInstances: [],
+      findTaskByPath: () => undefined,
+      generateInstanceId: () => 'generated-instance',
+    })
+
+    expect(instances.map((inst) => `${inst.instanceId} ${inst.state}`)).toEqual(after)
   })
 
   afterEach(() => {

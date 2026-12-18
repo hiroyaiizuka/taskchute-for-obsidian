@@ -13,6 +13,7 @@
  */
 
 import { gzipBase64 } from '../broker-source/EmbeddedProgramSource'
+import { TERMINAL_RESET } from '../dispatchers/TerminalShellBootstrap'
 import {
   CONPTY_FRAME_INPUT,
   CONPTY_FRAME_RESIZE,
@@ -63,6 +64,8 @@ namespace TaskChute
         private const int ExitQuietMs = 150;
         private const int ExitQuietLimitMs = 1000;
         private const int OutputDrainLimitMs = 3000;
+        private const int ScreenResetLimitMs = 3000;
+        private const string ScreenReset = "${TERMINAL_RESET.replace('\x18', '\\u0018').replaceAll('\x1b', '\\u001b')}";
 
         private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
         private const uint CREATE_SUSPENDED = 0x00000004;
@@ -350,6 +353,11 @@ namespace TaskChute
             bool handoffFailed = false;
             if (!string.IsNullOrEmpty(thenShell))
             {
+                uint cliExitCode;
+                if (!GetExitCodeProcess(console.Process, out cliExitCode) || cliExitCode != 0)
+                {
+                    ResetScreen(console);
+                }
                 try
                 {
                     if (console.Spawn(thenShell))
@@ -381,6 +389,27 @@ namespace TaskChute
             console.ReleaseJob();
             WriteExitSentinel(exitCode);
             return unchecked((int)exitCode);
+        }
+
+        // A CLI that died without cleaning up leaves its full screen and mouse
+        // reports on (LEV-566). The pseudo console keeps those modes too, so a
+        // process inside it has to print the reset: written straight to our
+        // stdout, it would leave the two disagreeing about the screen.
+        private static void ResetScreen(PseudoConsole console)
+        {
+            string cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            try
+            {
+                if (console.Spawn("\"" + cmd + "\" /d /q /c \"<nul set /p \"=" + ScreenReset + "\"\"")
+                    && WaitForSingleObject(console.Process, ScreenResetLimitMs) != WAIT_OBJECT_0)
+                {
+                    TerminateProcess(console.Process, 1);
+                }
+            }
+            catch (Exception)
+            {
+                // The shell still starts, on the screen as the CLI left it.
+            }
         }
 
         private static int Probe(IntPtr control)
