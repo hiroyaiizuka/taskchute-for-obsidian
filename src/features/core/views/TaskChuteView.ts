@@ -88,6 +88,7 @@ import {
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
 import { holdsTask } from "@/features/ai-task/services/taskRunOwner"
+import { CLI_ENDED_AT } from "@/features/ai-task/services/cliExit"
 import {
   isSkipPermissionsAllowedOnThisDevice,
   resolveSkipPermissionsForRun,
@@ -1950,8 +1951,13 @@ export class TaskChuteView
 
   private async stopTaskForAiRunClose(record: AiRunRecord): Promise<void> {
     // A session whose CLI ended is a shell: its task ended then, and a row of
-    // the note running now is the task started again (LEV-607).
-    if (!holdsTask(record)) return
+    // the note started after that is the task started again (LEV-607). A
+    // timer that end did not get to stop stops at it.
+    if (!holdsTask(record)) {
+      const cliEndedAt = record[CLI_ENDED_AT]
+      if (cliEndedAt !== undefined) await this.stopTaskTimersForRequest(record.taskPath, new Date(cliEndedAt))
+      return
+    }
     const visibleTarget = this.findRunningInstanceForAiRun(record)
     if (visibleTarget) {
       await this.stopInstance(visibleTarget)
