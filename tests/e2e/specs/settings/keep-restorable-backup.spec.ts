@@ -226,14 +226,13 @@ test.describe("Keep a backup to restore a broken day state file", () => {
   test("a backup whose execution log cannot be read stays as the newest, next to an older one that can be restored", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
     const today = await todayKey(page)
-    const gone = await putOldSet(page, vaultDir, "2020-03", 5 * DAY, { tasks: emptyLog(), state: stateWith(today, "Oldest") })
+    await putOldSet(page, vaultDir, "2020-03", 5 * DAY, { tasks: emptyLog(), state: stateWith(today, "Oldest") })
     const whole = await putOldSet(page, vaultDir, "2020-03", 4 * DAY, { tasks: emptyLog(), state: stateWith(today, "Whole") })
     const halfBroken = await putOldSet(page, vaultDir, "2020-03", 3 * DAY, { tasks: '{"taskExecutions": {', state: stateWith(today, "Log broken") })
 
     await openTaskChute(page)
 
-    await expect.poll(() => backupFiles(vaultDir, "2020-03").includes(`${gone}.json`)).toBe(false)
-    expect(backupFiles(vaultDir, "2020-03")).toEqual([
+    await expect.poll(() => backupFiles(vaultDir, "2020-03")).toEqual([
       `${whole}.json`,
       `${whole}.state.json`,
       `${halfBroken}.json`,
@@ -343,7 +342,7 @@ test.describe("Keep a backup from before the month file lost its days", () => {
       }, PLUGIN_ID)
       await openTaskChute(page)
 
-      await expect.poll(() => backupFiles(vaultDir, monthKey).includes(`${goneAfter}.state.json`)).toBe(false)
+      await expect.poll(() => backupFiles(vaultDir, monthKey).filter((name) => name.startsWith(goneAfter))).toEqual([])
       expect(backupFiles(vaultDir, monthKey)).toContain(`${before}.state.json`)
       await restoreEntry(page, entryIndex(vaultDir, monthKey, before))
       await expect(page.locator(".notice", { hasText: "Log data restored successfully" })).toBeVisible()
