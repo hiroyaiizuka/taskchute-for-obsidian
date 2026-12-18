@@ -1751,6 +1751,53 @@ describe('AiRunPaneController split panels', () => {
       container.querySelector<HTMLElement>('.ai-run-pane__sidebar-history')?.click()
     }
 
+    // LEV-607: a goal or project session belongs to its task, so it opens as that task runs again.
+    test('a goal or project session opens as a run of its task, as its own task, not a terminal beside another', async () => {
+      const resumeSessionTask = jest.fn(async () => {
+        manager.emit(createRun({ id: 'task-run', taskName: 'プロジェクトの壁打ち：LP', taskPath: 'TASKS/lp.md' }))
+        return 'task-run'
+      })
+      controller = new AiRunPaneController({ ...host, resumeSessionTask })
+      controller.mount(container)
+      manager.emit(createRun({ id: 'run-a', taskName: 'AI Weekly Journal' }))
+      showTask('run-a')
+
+      await resumeFromHistory()
+
+      expect(resumeSessionTask).toHaveBeenCalledWith(SESSION)
+      expect(resumeAgentSession).not.toHaveBeenCalled()
+      expect(tabRunIds()).toEqual(['task-run'])
+      expect(panelTab(panels()[0])?.getAttribute('data-run-id')).toBe('task-run')
+    })
+
+    test.each([
+      ['not a goal or project session', undefined],
+    ])('a conversation that is %s resumes as before', async (_case, answer) => {
+      const resumeSessionTask = jest.fn(async () => answer)
+      controller = new AiRunPaneController({ ...host, resumeSessionTask })
+      controller.mount(container)
+      manager.emit(createRun({ id: 'run-a', taskName: 'AI Weekly Journal' }))
+      showTask('run-a')
+
+      await resumeFromHistory()
+
+      expect(resumeAgentSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-1', parentRunId: 'run-a' }))
+      expect(tabRunIds()).toEqual(['run-a', 'resumed-1'])
+    })
+
+    test('a session task that could not start opens nothing else', async () => {
+      const resumeSessionTask = jest.fn(async () => null)
+      controller = new AiRunPaneController({ ...host, resumeSessionTask })
+      controller.mount(container)
+      manager.emit(createRun({ id: 'run-a', taskName: 'AI Weekly Journal' }))
+      showTask('run-a')
+
+      await resumeFromHistory()
+
+      expect(resumeAgentSession).not.toHaveBeenCalled()
+      expect(tabRunIds()).toEqual(['run-a'])
+    })
+
     test('opens beside the task tab and stays there across task switches', async () => {
       controller.mount(container)
       manager.emit(createRun({ id: 'run-a', taskName: 'AI Weekly Journal' }))

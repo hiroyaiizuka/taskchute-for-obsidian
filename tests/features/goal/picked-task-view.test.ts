@@ -116,3 +116,29 @@ test('a second preparation after permission confirmation retains the pick and ch
   expect(manager.prepareRun).not.toHaveBeenCalled()
   expect(result).toEqual({ kind: 'failed' })
 })
+
+describe('a goal or project session started as this task (LEV-607)', () => {
+  const session = { ...pick, session: { prompt: 'Brainstorm the TaskChute project "LP"', cwd: '/elsewhere' } }
+
+  test('prepares with the session’s own prompt and folder, and starts the timer and the run once', async () => {
+    const prepared = { host: pick.host, cwd: '/elsewhere', cwdIsVault: false, session: true }
+    const prepareSessionRun = jest.fn(async () => prepared)
+    const { view, inst, manager, timer } = setup(jest.fn())
+    Object.assign(manager, { prepareSessionRun })
+    await view.startLinkedAiTask(inst, session)
+    expect(prepareSessionRun).toHaveBeenCalledWith(inst.task.file, session, expect.objectContaining({ current: expect.any(Function) }))
+    expect(manager.preparePickedRun).not.toHaveBeenCalled()
+    // The plugin chose the folder, not a note: no working-folder consent is asked or recorded.
+    expect(view.app.saveLocalStorage).not.toHaveBeenCalled()
+    expect(timer).toHaveBeenCalledTimes(1)
+    expect(manager.startPreparedRun).toHaveBeenCalledWith(prepared, expect.anything(), undefined)
+  })
+
+  test('a runtime without prepareSessionRun starts nothing, not even the note’s own prompt', async () => {
+    const { view, inst, manager, timer } = setup(jest.fn(async () => ({ host: pick.host, cwdIsVault: true })))
+    await expect(view.startLinkedAiTask(inst, session)).resolves.toBeNull()
+    expect(manager.preparePickedRun).not.toHaveBeenCalled()
+    expect(timer).not.toHaveBeenCalled()
+    expect(manager.startPreparedRun).not.toHaveBeenCalled()
+  })
+})
