@@ -2458,7 +2458,7 @@ export class AiTaskManager {
     const activeRun =
       this.getActiveRunForTask(taskPath) ??
       this.getRuns().find(
-        (record) => record.host !== 'shell' && ACTIVE_STATUSES.has(record.status) && isOwn(record),
+        (record) => record.host !== 'shell' && holdsTask(record) && isOwn(record),
       )
     if (activeRun) {
       this.stopRun(activeRun.id)

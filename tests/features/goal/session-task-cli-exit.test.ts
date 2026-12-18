@@ -159,6 +159,18 @@ test('once the CLI ended, the task can start again: ▶, reopening, or tco start
   expect(startAiTask).toHaveBeenCalledWith(note.taskId)
 })
 
+test('stopping the task after its CLI ended (■ on its row, as the end does) leaves the shell running', async () => {
+  session = await runningSession()
+  const { h, runId, note, cliExits } = session
+  cliExits(0)
+  await flush()
+
+  // What TaskChute does when the row's timer stops: the run that holds the task stops with it.
+  expect(h.manager.requestStopForTask(note.path, { evenIfRenamed: true })).toBe(false)
+  expect(h.manager.getRun(runId)?.status).toBe('running')
+  expect(h.start.mock.results[0].value.stop).not.toHaveBeenCalled()
+})
+
 test('the marker counts once, and only after the file says when', async () => {
   session = await runningSession()
   const { h, runId, stops, exitFile } = session
