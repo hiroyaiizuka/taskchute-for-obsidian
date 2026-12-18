@@ -23,6 +23,8 @@ fi
 case "$VERSION" in
   # 6a905f75: release/3.1.9, which the fix branch starts from
   before) subject=6a905f75098f2b743d3647addc13005acc93f9fa ;;
+  # 65237af3: the fix before the watcher forgot renamed paths
+  mid) subject=65237af3cea27aacae7bb76fa7e4bc1ee94ff8b2 ;;
   after) subject=$head ;;
   *) exit 1 ;;
 esac
