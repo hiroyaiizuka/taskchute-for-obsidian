@@ -4,7 +4,7 @@
  *
  * Real: the view with its task loading, day state, timers and drawing. Fake:
  * the vault, a map of files that fires `create` / `modify` / `delete` and the
- * metadata cache's `changed` for every write, whoever made it.
+ * metadata cache's `changed` for every write, whoever made it, and `rename`.
  */
 
 import { getFrontMatterInfo, parseYaml, TFile, TFolder, WorkspaceLeaf, type App } from 'obsidian'
@@ -140,6 +140,21 @@ export class NoteVault {
     this.files.delete(path)
     this.vaultEvents.emit('delete', found.file)
     this.cacheEvents.emit('deleted', found.file, null)
+  }
+
+  /**
+   * Renames a note or a folder of notes. Only what was renamed is named in the
+   * event, as Obsidian may do for a folder, and the metadata cache says nothing.
+   */
+  rename(from: string, to: string): void {
+    const moved = [...this.files].filter(([path]) => path === from || path.startsWith(`${from}/`))
+    if (moved.length === 0) throw new Error(`Nothing at ${from}`)
+    for (const [path, found] of moved) {
+      this.files.delete(path)
+      found.file.path = to + path.slice(from.length)
+      this.files.set(nameFile(found.file).path, found)
+    }
+    this.vaultEvents.emit('rename', this.files.get(to)?.file ?? this.folder(to), from)
   }
 
   frontmatter(path: string): Frontmatter {
