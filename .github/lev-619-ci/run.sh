@@ -23,6 +23,8 @@ fi
 case "$VERSION" in
   # 668bbbea: the head of PR #413, which this PR goes into, before LEV-619
   before) subject=668bbbea91738c620941a68fa8f5ad68f7222c6f ;;
+  # 92ced576: this PR before it counted only the days holding anything
+  prev) subject=92ced576e52b5488beae120818146eb7173b400a ;;
   after) subject=$head ;;
   *) exit 1 ;;
 esac

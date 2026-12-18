@@ -12,10 +12,13 @@ const lost = (how) => `a month file ${how}, saved and backed up past the retenti
 const E = lost("emptied to 0 bytes")
 const D = lost("deleted")
 const O = lost("replaced with {}")
+const Q = "a month file emptied to 0 bytes, two other dates opened in the view, then saved and backed up past the retention, can still be restored from a set from before"
 const expected = {
   // 668bbbea: PR #413's head, before LEV-619
-  before: { [R]: "passed", [N]: "passed", [U]: "passed", [L]: "passed", [H]: "failed", [V]: "passed", [E]: "failed", [D]: "failed", [O]: "failed" },
-  after: { [R]: "passed", [N]: "passed", [U]: "passed", [L]: "passed", [H]: "passed", [V]: "passed", [E]: "passed", [D]: "passed", [O]: "passed" },
+  before: { [R]: "passed", [N]: "passed", [U]: "passed", [L]: "passed", [H]: "failed", [V]: "passed", [E]: "failed", [D]: "failed", [O]: "failed", [Q]: "failed" },
+  // 92ced576: this PR counting every date in the month
+  prev: { [R]: "passed", [N]: "passed", [U]: "passed", [L]: "passed", [H]: "passed", [V]: "passed", [E]: "passed", [D]: "passed", [O]: "passed", [Q]: "failed" },
+  after: { [R]: "passed", [N]: "passed", [U]: "passed", [L]: "passed", [H]: "passed", [V]: "passed", [E]: "passed", [D]: "passed", [O]: "passed", [Q]: "passed" },
 }[version]
 if (!expected) throw new Error(`unknown version ${version}`)
 
