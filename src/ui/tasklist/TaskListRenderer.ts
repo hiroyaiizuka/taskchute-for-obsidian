@@ -184,7 +184,7 @@ export default class TaskListRenderer {
     this.render()
   }
 
-  /** A row is being dragged; drawing the list again now would drop it. */
+  /** A row is being dragged; drawing the list again now would end the drag. */
   get dragging(): boolean {
     return this.isDragging
   }
@@ -195,6 +195,7 @@ export default class TaskListRenderer {
     const scrollLeft = taskList.scrollLeft
 
     this.host.sortTaskInstancesByTimeOrder()
+    this.pointerDrag.cancel()
     taskList.empty()
 
     const timeSlots: Record<string, TaskInstance[]> = {}

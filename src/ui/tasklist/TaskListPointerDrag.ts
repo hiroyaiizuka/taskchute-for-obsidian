@@ -348,7 +348,12 @@ export default class TaskListPointerDrag {
     this.teardown(session)
   }
 
-  private cancel(): void {
+  /**
+   * Ends a drag without dropping it. The list calls this before it is drawn
+   * again: the row being carried and the row under the pointer are about to
+   * be replaced, and the release that follows must not drop onto either.
+   */
+  cancel(): void {
     const session = this.session
     if (!session) return
     this.teardown(session)

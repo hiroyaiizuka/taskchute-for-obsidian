@@ -14,7 +14,7 @@ export interface TaskNoteWatcherHost {
   app: App
   getTaskFolderPath(): string
   registerEvent(ref: EventRef): void
-  /** While true a settled change waits: a redraw would drop the row being dragged. */
+  /** While true a settled change waits: a redraw would end the drag. */
   isDragging(): boolean
   /** A run of changes to task notes has settled. */
   onTaskNotesChanged(): void
