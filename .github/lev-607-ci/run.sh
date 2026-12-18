@@ -22,8 +22,8 @@ fi
 case "$JOB" in
   # release/3.1.9 before LEV-607
   before) subject=4e0339c8fd99bc3e8a6cd586a28e9df8056b4a21 ;;
-  # the branch before the review's fixes
-  previous) subject=9b0c971e67fe061e8795db9c0462522cca326b44 ;;
+  # the branch before these fixes
+  previous) subject=f30d2f29184f684b2bc8b2df03824adbddb3e540 ;;
   after|full) subject=$head ;;
   *) exit 1 ;;
 esac
