@@ -513,3 +513,58 @@ test("terminals opened with no task keep a row of their own once a task starts",
   await expect(sidebarRow("AI Weekly Journal")).toHaveCount(1)
   await expect.poll(() => runStatuses(page, [journalRunId])).toEqual(["running"])
 })
+
+// LEV-592: a session file also changes when nobody talks in it. The list is
+// ordered by, and shows, when the user or the agent last said something.
+test.describe("the session talked in last comes first", () => {
+  test.use({ language: "ja" })
+
+  test("a report written to minutes ago but last talked in days ago stays below", async ({ obsidian, home }, testInfo) => {
+    const { page } = obsidian
+    const vault = await page.evaluate(() => (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath())
+    const now = Date.now()
+    const MINUTE = 60_000
+    const DAY = 24 * 60 * MINUTE
+    const iso = (ms: number) => new Date(ms).toISOString()
+    const claude = (id: string, title: string, talkedAt: number, writtenAt: number, ...after: unknown[]) =>
+      write(
+        path.join(home!, ".claude", "projects", "p", `${id}.jsonl`),
+        jsonl(
+          { type: "ai-title", aiTitle: title },
+          { type: "user", cwd: vault, message: { role: "user", content: `${title}をお願い` }, timestamp: iso(talkedAt - MINUTE) },
+          { type: "assistant", cwd: vault, message: { role: "assistant", content: [{ type: "text", text: "できました。" }] }, timestamp: iso(talkedAt) },
+          ...after,
+        ),
+        writtenAt / 1000,
+      )
+    // Talked in three days ago; the CLI wrote a line to it 33 minutes ago.
+    claude("55555555-5555-4555-8555-555555555555", "日報を書く", now - 3 * DAY, now - 33 * MINUTE, {
+      type: "system",
+      subtype: "turn_duration",
+      timestamp: iso(now - 33 * MINUTE),
+    })
+    claude("66666666-6666-4666-8666-666666666666", "引っ越しの準備", now - 2 * 60 * MINUTE, now - 2 * 60 * MINUTE)
+    const codexId = "01a11df0-5a7f-7a90-a802-5ac63ec161ae"
+    write(path.join(home!, ".codex", "session_index.jsonl"), jsonl({ id: codexId, thread_name: "README の要約" }), now / 1000)
+    write(
+      path.join(home!, ".codex", "sessions", "2026", "10", "09", `rollout-2026-10-09T08-54-13-${codexId}.jsonl`),
+      jsonl(
+        { timestamp: iso(now - 2 * DAY), type: "session_meta", payload: { id: codexId, cwd: vault } },
+        { timestamp: iso(now - DAY), type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "README.md を読んで" }] } },
+        { timestamp: iso(now - 10 * MINUTE), type: "event_msg", payload: { type: "token_count" } },
+      ),
+      (now - 10 * MINUTE) / 1000,
+    )
+    await enableAiTasks(page, writeArgvRecorder(testInfo.outputPath("bin")).bin)
+    await openTaskChute(page)
+    await openHistory(page)
+    await expect(rows(page)).toHaveCount(3)
+
+    await testInfo.attach("session-list", {
+      body: await page.locator(".ai-run-pane__sidebar-history-view").screenshot(),
+      contentType: "image/png",
+    })
+    await expect(rowTitles(page)).toHaveText(["引っ越しの準備", "README の要約", "日報を書く"])
+    await expect(page.locator(".ai-session-history__time")).toHaveText(["2 時間前", "昨日", "3 日前"])
+  })
+})
