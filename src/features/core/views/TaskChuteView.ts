@@ -87,6 +87,7 @@ import {
 } from "@/features/ai-task/services/AiTaskManager"
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
+import { holdsTask } from "@/features/ai-task/services/taskRunOwner"
 import {
   isSkipPermissionsAllowedOnThisDevice,
   resolveSkipPermissionsForRun,
@@ -1948,6 +1949,9 @@ export class TaskChuteView
   }
 
   private async stopTaskForAiRunClose(record: AiRunRecord): Promise<void> {
+    // A session whose CLI ended is a shell: its task ended then, and a row of
+    // the note running now is the task started again (LEV-607).
+    if (!holdsTask(record)) return
     const visibleTarget = this.findRunningInstanceForAiRun(record)
     if (visibleTarget) {
       await this.stopInstance(visibleTarget)
@@ -3793,12 +3797,12 @@ export class TaskChuteView
   }
 
   /** File-bound entry point. Older views can only resolve the first matching ID. */
-  async startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiLaunchChoice): Promise<void> {
+  async startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiLaunchChoice): Promise<AiTaskStartOutcome> {
     const manager = this.plugin.aiTaskManager
-    if (!canUsePickedLaunch(manager)) return
+    if (!canUsePickedLaunch(manager)) return 'not-started'
     const current = () => this.plugin.aiTaskManager === manager && this.isPickedTaskCurrent(file, path, taskId, choice)
       && checkPickedEffort(choice, manager)
-    await this.aiTaskStarter.start(taskId, choice, { file, path, current })
+    return this.aiTaskStarter.start(taskId, choice, { file, path, current })
   }
 
   /**

@@ -11,7 +11,11 @@ import type { AiRunRecord } from '../types'
 /** Names the file for the bootstrap. Read and cleared before the CLI starts, so the CLI never sees it. */
 export const CLI_EXIT_FILE_ENV = 'TASKCHUTE_AI_CLI_EXIT_FILE'
 
-/** The run ledger key holding when the CLI ended (epoch ms). Readers outside the plugin (tco) use it. */
+/**
+ * The AiRunRecord key holding when the CLI ended: epoch ms inside the plugin
+ * (and in the run state it saves). Outside it (tco), ai-status gives the same
+ * time under this key as an ISO 8601 UTC string.
+ */
 export const CLI_ENDED_AT = 'cliEndedAt' satisfies keyof AiRunRecord
 
 /** An OSC the terminal does not draw. */

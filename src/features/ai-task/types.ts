@@ -261,9 +261,10 @@ export interface AiRunRecord {
    */
   endsWithProcess?: true
   /**
-   * When the AI CLI of an endsWithProcess run ended (epoch ms). The terminal
-   * goes on as a shell, so the run stays active, but its task ended then: it
-   * no longer counts as the task's active run. Named by CLI_ENDED_AT.
+   * When the AI CLI of an endsWithProcess run ended (epoch ms; ai-status gives
+   * it as an ISO 8601 UTC string). The terminal goes on as a shell, so the run
+   * stays active, but its task ended then: it no longer counts as the task's
+   * active run. Named by CLI_ENDED_AT.
    */
   cliEndedAt?: number
   /**

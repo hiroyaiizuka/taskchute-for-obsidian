@@ -649,6 +649,14 @@ interface BoundedEventBuffer {
   omittedCount: number
 }
 
+/**
+ * Whether a run cut off now leaves a TaskChute timer of its own to settle. A
+ * session whose CLI ended has none: its task ended then (LEV-607).
+ */
+function leavesTaskTimer(record: AiRunRecord): boolean {
+  return record.host !== 'shell' && record[CLI_ENDED_AT] === undefined
+}
+
 function bufferOf(events: readonly AiStreamEvent[]): BoundedEventBuffer {
   return { events: [...events], omittedCount: 0 }
 }
@@ -2601,8 +2609,13 @@ export class AiTaskManager {
       // (`timerStartedAt > endedAt`), nor a timer that predates the run without
       // owning it. Under another path it is the note renamed since, unless the
       // AI was cut off. A session's run is done with its task once its CLI
-      // ended, though its shell goes on (LEV-607).
-      const endedAt = record.endedAt ?? record[CLI_ENDED_AT]
+      // ended, though its shell goes on, and closing that shell later ends
+      // nothing more (LEV-607).
+      const cliEndedAt = record[CLI_ENDED_AT]
+      const endedAt = cliEndedAt ?? record.endedAt
+      const finished = cliEndedAt === undefined
+        ? record.status === 'succeeded' || record.status === 'failed'
+        : record.status !== 'interrupted'
       if (
         owner?.timerStartedAt !== undefined &&
         endedAt !== undefined &&
@@ -2613,7 +2626,7 @@ export class AiTaskManager {
         }
         if (
           !sameTimer &&
-          (record.status === 'succeeded' || record.status === 'failed') &&
+          finished &&
           owner.timerStartedAt >= record.startedAt &&
           this.isFinishedRunForSharedTimer(
             internal,
@@ -3985,7 +3998,7 @@ export class AiTaskManager {
         // their eventual exit in this manager lifetime.
         exitPersisted: !ACTIVE_STATUSES.has(record.status),
         needsTaskStateReconciliation:
-          record.host !== 'shell' &&
+          leavesTaskTimer(record) &&
           !canAttachLiveTerminal &&
           (wasActive || snapshot.needsTaskStateReconciliation === true),
         taskStateReconciliationClaimed: false,
@@ -4160,7 +4173,7 @@ export class AiTaskManager {
     // Keep a broker-confirmed transcript path until the exit-persist chain
     // consumes it. Restored snapshots never trust/preserve a localStorage
     // path, so an unavailable-before-attach run still has undefined here.
-    internal.needsTaskStateReconciliation = record.host !== 'shell'
+    internal.needsTaskStateReconciliation = leavesTaskTimer(record)
     this.notifyChange(record)
     this.persistSessionStateNow()
     this.queueExitPersist(internal)

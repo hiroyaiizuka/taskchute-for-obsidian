@@ -4,6 +4,7 @@ import { pickedLaunch, type AiSessionLaunchChoice } from '@/features/ai-task/con
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import type { AiTaskStartOutcome } from '@/features/task-actions/TaskActionAiTaskStarter'
 import { t } from '@/i18n'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { getToday } from '@/utils/date'
@@ -12,7 +13,7 @@ import { watchSessionTaskEnds, type SessionTaskEndPlugin } from './sessionTaskEn
 
 /** What a TaskChute view offers for starting a session as its task. */
 interface SessionTaskView {
-  startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiSessionLaunchChoice): Promise<void>
+  startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiSessionLaunchChoice): Promise<AiTaskStartOutcome>
   reloadTasksAndRestore(options?: { runBoundaryCheck?: boolean; queueIfInProgress?: boolean }): Promise<void>
   getCurrentDateString(): string
 }
@@ -79,13 +80,13 @@ export async function startSessionTask(
     link: start.link,
     ...(start.taskId ? { taskId: start.taskId } : {}),
   })
-  const startedAt = Date.now()
+  const before = runIdsOf(manager)
   let runId: string | null = null
   try {
     const taskId = await indexedTaskId(app, note)
     if (!taskId) notifyNotStarted()
     else if (start.current()) await startInView(views, note, taskId, choice)
-    runId = newestRun(manager, note.path, startedAt)
+    runId = newestRun(manager, note.path, before)
     if (runId) watchSessionTaskEnds(plugin)
   } finally {
     if (!runId) {
@@ -107,21 +108,23 @@ async function indexedTaskId(app: App, note: TFile): Promise<string | null> {
   return read()
 }
 
+/** What the start in a view answered; 'no-view' when no view could be made, which this says. */
 export async function startInView(
   views: SessionTaskViews,
   note: TFile,
   taskId: string,
   choice: AiSessionLaunchChoice,
-): Promise<void> {
+): Promise<AiTaskStartOutcome | 'no-view'> {
   const session = await views.createBackgroundView([...SESSION_VIEW_METHODS])
   if (!session) {
     notifyNotStarted()
-    return
+    return 'no-view'
   }
+  let outcome: AiTaskStartOutcome
   try {
     // Its first load may still be on its way; starting before it lands would race the timer restore.
     await session.view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
-    await session.view.startPickedAiTask(note, note.path, taskId, choice)
+    outcome = await session.view.startPickedAiTask(note, note.path, taskId, choice)
   } finally {
     session.close()
   }
@@ -131,14 +134,21 @@ export async function startInView(
     if (view.getCurrentDateString() !== today) continue
     await view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
   }
+  return outcome
 }
 
 /** What failed here has no notice of its own; a start that failed says why itself. */
-function notifyNotStarted(): void {
+export function notifyNotStarted(): void {
   new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
 }
 
-export function newestRun(manager: SessionTaskManager, taskPath: string, since: number): string | null {
-  const runs = manager.getRuns().filter((run) => run.taskPath === taskPath && run.startedAt >= since)
+/** The ids of the runs there are now, to tell the run a start makes from them. */
+export function runIdsOf(manager: SessionTaskManager): ReadonlySet<string> {
+  return new Set(manager.getRuns().map((run) => run.id))
+}
+
+/** The note's newest run of those not in `before`. A clock tells nothing: two runs may start in one millisecond. */
+export function newestRun(manager: SessionTaskManager, taskPath: string, before: ReadonlySet<string>): string | null {
+  const runs = manager.getRuns().filter((run) => run.taskPath === taskPath && !before.has(run.id))
   return runs.sort((a, b) => b.startedAt - a.startedAt)[0]?.id ?? null
 }

@@ -5,9 +5,11 @@ import { expect, test } from "../../fixtures"
 import {
   PLUGIN_ID,
   TASK_FOLDER,
+  brokerPid,
   completedTaskPaths,
   enableAiTasks,
   openTaskChute,
+  processAlive,
   readRunningTaskPaths,
   rowState,
   taskRow,
@@ -148,7 +150,8 @@ function runLogs(vaultDir: string): Array<{ taskPath: string; runId: string; sta
   return logs
 }
 
-async function setUp(page: Page, cli: string): Promise<void> {
+/** AI tasks in terminals, and goals and projects. These live in memory: a window reload needs them again. */
+async function applySettings(page: Page, cli: string): Promise<void> {
   await enableAiTasks(page, cli, "terminal")
   await page.evaluate(
     ([id, goals, projects]) => {
@@ -160,6 +163,10 @@ async function setUp(page: Page, cli: string): Promise<void> {
     },
     [PLUGIN_ID, GOALS, PROJECTS] as const,
   )
+}
+
+async function setUp(page: Page, cli: string): Promise<void> {
+  await applySettings(page, cli)
   await createNotes(page, {
     [GOAL_PATH]: "---\nstatus: in-progress\n---\n\n## Success line\n\n30 sign-ups\n",
     [PROJECT_PATH]: `---\nstatus: in-progress\ngoal: "[[${GOAL}]]"\n---\n`,
@@ -390,5 +397,54 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await expect
       .poll(() => runLogs(vaultDir).map((log) => [log.taskPath, log.runId, log.status]).sort(), { timeout: 20_000 })
       .toEqual([[first.taskPath, first.id, "succeeded"], [first.taskPath, reopened.runId, "succeeded"]].sort())
+  })
+
+  test("Reopening the conversation after Obsidian opened again without its shell runs the task again", async ({ obsidian, home }, testInfo) => {
+    test.setTimeout(240_000)
+    const { page } = obsidian
+    const fake = fakeClaude(testInfo, home!)
+    quietShell(home!)
+    await setUp(page, fake.cli)
+    await fromTreeRow(page, "goal", "brainstorm")
+    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+    const [first] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
+    expect(first?.taskPath ?? "", "the first conversation runs as an AI task").not.toBe("")
+    const ended = await endCli(page, fake, first.id)
+    await expect.poll(() => rowState(taskRow(page, first.taskPath)), { timeout: 20_000 }).toBe("done")
+
+    // Obsidian closes with the shell's tab still open, and its terminals go with it.
+    const broker = await brokerPid(page)
+    expect(broker, "the session's terminal runs in the broker").not.toBeNull()
+    process.kill(broker!, "SIGKILL")
+    await expect.poll(() => processAlive(broker!), { timeout: 30_000 }).toBe(false)
+    await page.reload()
+    await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
+    await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
+    await applySettings(page, fake.cli)
+    await expect
+      .poll(async () => (await runs(page)).find((candidate) => candidate.id === first.id), { timeout: 30_000 })
+      .toMatchObject({ status: "interrupted", cliEndedAt: ended!.cliEndedAt })
+
+    await openTaskChute(page)
+    await expect.poll(() => rowState(taskRow(page, first.taskPath)), { timeout: 20_000 }).toBe("done")
+    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+    const row = page.locator(".ai-session-history__row", { hasText: "Fake conversation" })
+    await expect(row).toHaveCount(1)
+    await row.locator(".ai-session-history__resume").click()
+    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(2)
+    await shootTaskList(page, testInfo, "reopen-after-restart-while-ai-runs")
+
+    const reopened = fake.starts()[1]
+    expect(reopened.argv[0]).toBe("--resume")
+    expect(reopened.taskId).toBe(first.taskId)
+    expect(reopened.runId).not.toBe(first.id)
+    const second = (await runs(page)).find((candidate) => candidate.id === reopened.runId)
+    expect(second).toMatchObject({ taskPath: first.taskPath, taskId: first.taskId, status: "running" })
+    const running = page.locator(`.taskchute-view-root .task-item[data-task-path="${first.taskPath}"] .play-stop-button.stop`)
+    await expect(running).toHaveCount(1, { timeout: 20_000 })
+
+    await endCli(page, fake, reopened.runId!)
+    await expect(running).toHaveCount(0, { timeout: 20_000 })
+    expect(await closeShell(page, reopened.runId!)).toBe("succeeded")
   })
 })
