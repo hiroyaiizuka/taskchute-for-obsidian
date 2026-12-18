@@ -4,6 +4,7 @@ import * as os from 'os'
 import { join } from 'path'
 
 import { createAiTaskManager, type AiTaskPluginLike } from '@/features/ai-task'
+import { AI_RUN_SESSION_STATE_STORAGE_KEY } from '@/features/ai-task/services/AiRunSessionStateStore'
 import type { TaskChuteSettings } from '@/types'
 import { createFakeLicenseManager } from '../license/fakeLicenseManager'
 
@@ -361,7 +362,7 @@ describe('createAiTaskManager and the file of live terminals', () => {
     return join(os.tmpdir(), `taskchute-plus-ai-terminals-${mark}.json`)
   }
 
-  function keepLiveTerminal(appId: string, runId: string): void {
+  function liveTerminal(runId: string): string {
     const record = {
       id: runId,
       taskPath: 'TaskChute/Task/AI.md',
@@ -373,12 +374,19 @@ describe('createAiTaskManager and the file of live terminals', () => {
       terminalSessionId: runId,
       events: [],
     }
-    written.push(fileOf(appId), fileOf('profile-b'))
-    fs.writeFileSync(fileOf(appId), JSON.stringify({ version: 1, runs: [{ record, extraArgs: [] }] }), { mode: 0o600 })
+    return JSON.stringify({ version: 1, runs: [{ record, extraArgs: [] }] })
   }
 
-  /** The status the manager of this profile gives the run, or undefined when it does not know it. */
-  function statusInProfile(appId: string, runId: string): string | undefined {
+  function keepLiveTerminal(appId: string, runId: string): void {
+    fs.writeFileSync(fileOf(appId), liveTerminal(runId), { mode: 0o600 })
+  }
+
+  /**
+   * The status the manager of this profile gives the run, or undefined when it
+   * does not know it. `localStorage` is what the profile's localStorage holds.
+   */
+  function statusInProfile(appId: string, runId: string, localStorage?: string): string | undefined {
+    written.push(fileOf(appId))
     let status: string | undefined
     jest.isolateModules(() => {
       jest.doMock('obsidian', () => ({
@@ -406,7 +414,8 @@ describe('createAiTaskManager and the file of live terminals', () => {
       const app = plugin.app as unknown as Record<string, unknown>
       ;(app.vault as Record<string, unknown>)['adapter'] = { getBasePath: () => vault }
       app['appId'] = appId
-      app['loadLocalStorage'] = () => undefined
+      app['loadLocalStorage'] = (key: string) =>
+        key === AI_RUN_SESSION_STATE_STORAGE_KEY && localStorage ? JSON.parse(localStorage) : undefined
       app['saveLocalStorage'] = () => undefined
       const manager = mod.createAiTaskManager(plugin)
       status = manager?.getRun(runId)?.status
@@ -423,7 +432,9 @@ describe('createAiTaskManager and the file of live terminals', () => {
   })
 
   test('another Obsidian profile on the same vault has a file of its own', () => {
-    keepLiveTerminal('profile-a', 'run-a')
+    // Profile A only has the terminal in localStorage; its manager writes the file.
+    expect(statusInProfile('profile-a', 'run-a', liveTerminal('run-a'))).toBe('running')
+    expect(fs.existsSync(fileOf('profile-a'))).toBe(true)
 
     expect(statusInProfile('profile-b', 'run-a')).toBeUndefined()
   })
