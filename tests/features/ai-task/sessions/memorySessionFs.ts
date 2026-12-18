@@ -48,7 +48,25 @@ export function memorySessionFs(
       return new Map(Object.entries(rows).filter(([key]) => !keys || keys.includes(key)))
     },
   }
-  return { fs, readRange, remove: (path: string) => bytes.delete(path) }
+  return {
+    fs,
+    readRange,
+    remove: (path: string) => bytes.delete(path),
+    /** Adds `content` to the end of a file, as a CLI writing a line does. */
+    append: (path: string, content: string, mtimeMs: number) => {
+      const file = bytes.get(path)
+      const added = encoder.encode(content)
+      const data = new Uint8Array((file?.data.length ?? 0) + added.length)
+      if (file) data.set(file.data)
+      data.set(added, file?.data.length ?? 0)
+      bytes.set(path, { data, mtimeMs })
+    },
+    /** Changes only a file's time. */
+    touch: (path: string, mtimeMs: number) => {
+      const file = bytes.get(path)
+      if (file) file.mtimeMs = mtimeMs
+    },
+  }
 }
 
 export const jsonl = (...lines: unknown[]) => lines.map((line) => JSON.stringify(line)).join('\n') + '\n'

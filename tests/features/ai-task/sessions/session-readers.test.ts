@@ -3,6 +3,7 @@ import { createCodexSessions } from '@/features/ai-task/sessions/codexSessions'
 import { cursorSessions } from '@/features/ai-task/sessions/cursorSessions'
 import { HEAD_BYTES, TAIL_BYTES } from '@/features/ai-task/sessions/jsonLines'
 import { searchWords, matchesAllWords } from '@/features/ai-task/sessions/sessionSearch'
+import { lastJsonLine } from '@/features/ai-task/sessions/sessionText'
 import { jsonl, memorySessionFs } from './memorySessionFs'
 
 const HOME = '/home/me'
@@ -41,7 +42,6 @@ describe('Claude Code sessions', () => {
       title: 'Moving plan',
       firstText: 'Plan the move',
       lastText: 'Here is the plan.',
-      updatedAt: 5,
     })
     expect(claudeSessions.resumeArgs('11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa')).toEqual(['--resume', '11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa'])
   })
@@ -104,7 +104,7 @@ describe('Codex sessions', () => {
     const codex = createCodexSessions()
 
     expect(await readOne(codex, fs)).toEqual({
-      host: 'codex', id, path, cwd: VAULT, title: 'Summarize README', firstText: 'Read README.md', lastText: 'Done.', updatedAt: 9,
+      host: 'codex', id, path, cwd: VAULT, title: 'Summarize README', firstText: 'Read README.md', lastText: 'Done.',
     })
     expect(codex.resumeArgs(id)).toEqual(['resume', id])
   })
@@ -150,7 +150,6 @@ describe('Cursor sessions', () => {
       title: 'README の英訳',
       firstText: 'README を英語に訳して',
       lastText: '英語に訳しました。',
-      updatedAt: 42,
     })
     expect(cursorSessions.resumeArgs('c4a71e00-0000-4000-8000-000000000001')).toEqual(['--resume', 'c4a71e00-0000-4000-8000-000000000001'])
   })
@@ -173,7 +172,7 @@ describe('Cursor sessions', () => {
 
   test('without a readable store the session is named after its folder, with no messages', async () => {
     const meta = { [path]: { content: metaJson } }
-    const expected = { host: 'cursor', id: 'c4a71e00-0000-4000-8000-000000000001', path, cwd: VAULT, title: 'Vault', updatedAt: 42 }
+    const expected = { host: 'cursor', id: 'c4a71e00-0000-4000-8000-000000000001', path, cwd: VAULT, title: 'Vault' }
     // No store.db, a store in a format this plugin does not know, and a runtime with no SQLite reader.
     expect(await readOne(cursorSessions, memorySessionFs(HOME, meta).fs)).toEqual(expected)
     expect(await readOne(cursorSessions, memorySessionFs(HOME, meta, [], { [store]: { meta: { '0': 'not hex' }, blobs: {} } }).fs)).toEqual(expected)
@@ -187,6 +186,107 @@ describe('Cursor sessions', () => {
       const { fs } = memorySessionFs(HOME, { [path]: { content: typeof meta === 'string' ? meta : JSON.stringify(meta) } })
       expect(await readOne(cursorSessions, fs)).toBeNull()
     }
+  })
+})
+
+describe('when a session was last talked in', () => {
+  const iso = (ms: number) => new Date(ms).toISOString()
+
+  test('Claude Code: the newest line with the user\'s or the agent\'s words; tool output, commands and notes do not count', async () => {
+    const path = `${HOME}/.claude/projects/p/11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl`
+    const { fs } = memorySessionFs(HOME, {
+      [path]: {
+        content: jsonl(
+          { type: 'user', cwd: VAULT, message: { content: 'Plan the move' }, timestamp: iso(1000) },
+          { type: 'assistant', cwd: VAULT, message: { content: [{ type: 'text', text: 'Here is the plan.' }] }, timestamp: iso(2000) },
+          { type: 'assistant', cwd: VAULT, message: { content: [{ type: 'tool_use', name: 'Bash' }] }, timestamp: iso(3000) },
+          { type: 'user', cwd: VAULT, message: { content: [{ type: 'tool_result', content: 'ok' }] }, timestamp: iso(4000) },
+          { type: 'user', cwd: VAULT, message: { content: '<command-name>/model</command-name>' }, timestamp: iso(5000) },
+          { type: 'user', cwd: VAULT, isMeta: true, message: { content: 'Caveat' }, timestamp: iso(6000) },
+          { type: 'progress', data: { message: { type: 'assistant', message: { content: [{ type: 'text', text: 'sub' }] } } }, timestamp: iso(7000) },
+          { type: 'system', subtype: 'turn_duration', timestamp: iso(8000) },
+        ),
+      },
+    })
+    const [file] = await claudeSessions.listFiles(fs)
+    expect(await claudeSessions.lastMessageAt(fs, file)).toBe(2000)
+  })
+
+  test('Codex: the newest message line; context the CLI wraps in <tags> does not count', async () => {
+    const id = '22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const path = `${HOME}/.codex/sessions/2026/12/01/rollout-2026-12-01T00-00-00-${id}.jsonl`
+    const message = (role: string, text: string, time: number) => ({
+      timestamp: iso(time),
+      type: 'response_item',
+      payload: { type: 'message', role, content: [{ type: 'input_text', text }] },
+    })
+    const { fs } = memorySessionFs(HOME, {
+      [path]: {
+        content: jsonl(
+          { timestamp: iso(500), type: 'session_meta', payload: { id, cwd: VAULT } },
+          message('user', 'Read README.md', 1000),
+          message('assistant', 'Done.', 2000),
+          message('user', '<environment_context>…', 3000),
+          message('developer', 'rules', 4000),
+          { timestamp: iso(5000), type: 'event_msg', payload: { type: 'token_count' } },
+        ),
+      },
+    })
+    const codex = createCodexSessions()
+    const [file] = await codex.listFiles(fs)
+    expect(await codex.lastMessageAt(fs, file)).toBe(2000)
+  })
+
+  test('Cursor: the chat\'s own time in meta.json; none when it has none', async () => {
+    const path = `${HOME}/.cursor/chats/abc/c4a71e00-0000-4000-8000-000000000001/meta.json`
+    const read = async (meta: unknown) => {
+      const { fs } = memorySessionFs(HOME, { [path]: { mtimeMs: 99, content: JSON.stringify(meta) } })
+      const [file] = await cursorSessions.listFiles(fs)
+      return cursorSessions.lastMessageAt(fs, file)
+    }
+    expect(await read({ schemaVersion: 1, cwd: VAULT, updatedAtMs: 42 })).toBe(42)
+    expect(await read({ schemaVersion: 1, cwd: VAULT })).toBeNull()
+    expect(await read({ schemaVersion: 2, cwd: VAULT, updatedAtMs: 42 })).toBeNull()
+  })
+
+  test('a file with no message time says none', async () => {
+    const path = `${HOME}/.claude/projects/p/11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl`
+    const { fs } = memorySessionFs(HOME, {
+      [path]: { content: jsonl({ type: 'user', cwd: VAULT, message: { content: 'no time' } }, { type: 'user', cwd: VAULT, message: { content: 'bad' }, timestamp: 'soon' }) },
+    })
+    const [file] = await claudeSessions.listFiles(fs)
+    expect(await claudeSessions.lastMessageAt(fs, file)).toBeNull()
+  })
+})
+
+describe('the newest matching line of a file, read backwards', () => {
+  const path = '/f.jsonl'
+  const lines = [
+    { n: 1, keep: true, text: '最初の行です' },
+    { n: 2, keep: true, text: `長い行 ${'あ'.repeat(300)}` },
+    { n: 3, keep: false, text: '日本語の行' },
+    { n: 4, keep: false, text: 'x' },
+  ]
+  const content = jsonl(...lines)
+  const newestKept = (fs: ReturnType<typeof memorySessionFs>['fs'], chunkBytes: number) =>
+    lastJsonLine(fs, path, new TextEncoder().encode(content).length, () => true, (line) => (line['keep'] === true ? line['n'] : undefined), chunkBytes)
+
+  test.each([1, 7, 64, 100, 4096])('finds it whatever the chunk size (%p bytes): lines and characters cut by a read are read whole', async (chunkBytes) => {
+    const { fs } = memorySessionFs(HOME, { [path]: { content } })
+    expect(await newestKept(fs, chunkBytes)).toBe(2)
+  })
+
+  test('stops at the newest match without reading the rest of the file', async () => {
+    const big = jsonl(...Array.from({ length: 1000 }, (_, n) => ({ n, keep: true, text: 'y'.repeat(100) })))
+    const { fs, readRange } = memorySessionFs(HOME, { [path]: { content: big } })
+    expect(await lastJsonLine(fs, path, big.length, () => true, (line) => line['n'], 1024)).toBe(999)
+    expect(readRange).toHaveBeenCalledTimes(1)
+  })
+
+  test('none when no line matches, after reading back to the start', async () => {
+    const { fs, readRange } = memorySessionFs(HOME, { [path]: { content } })
+    expect(await lastJsonLine(fs, path, new TextEncoder().encode(content).length, () => true, () => undefined, 16)).toBeUndefined()
+    expect(readRange.mock.calls.at(-1)?.[1]).toBe(0)
   })
 })
 

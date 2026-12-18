@@ -161,11 +161,11 @@ describe('full-text search in the history', () => {
     expect(first.readRange.mock.calls.length).toBe(readsAfterFirstSearch)
     expect(await store.loadAll()).toEqual([expect.objectContaining({ path: `${projects}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl`, mtimeMs: 1 })])
 
-    // Obsidian restarted: the kept text is used, the file is only summarised.
+    // Obsidian restarted: the kept text is used; the file's end is read for its last message, and it is summarised.
     const second = setup(files, store)
     await second.history.refresh()
     await second.history.page({ folder: VAULT, query: 'permit' })
-    expect(second.readRange.mock.calls.length).toBe(1)
+    expect(second.readRange.mock.calls.length).toBe(2)
 
     // The file changed: extracted again.
     const changed = setup({ [`${projects}/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.jsonl`]: { mtimeMs: 2, content: conversation(VAULT, 'the moving boxes') } }, store)

@@ -60,6 +60,61 @@ export async function forEachJsonLine(
   }
 }
 
+/** Bytes read first from the end of a file when looking for its newest line; doubles while there are more to read. */
+export const LAST_LINE_CHUNK_BYTES = 64 * 1024
+const LAST_LINE_MAX_CHUNK_BYTES = 4 * 1024 * 1024
+
+/**
+ * What `pick` makes of the newest JSON line of the file that `accept` lets
+ * through and `pick` does not turn down, reading backwards from the end as far
+ * as it takes (to the start of the file at most); undefined when no line has it.
+ */
+export async function lastJsonLine<T>(
+  fs: SessionFileSystem,
+  path: string,
+  size: number,
+  accept: (rawLine: string) => boolean,
+  pick: (record: JsonRecord) => T | undefined,
+  chunkBytes = LAST_LINE_CHUNK_BYTES,
+): Promise<T | undefined> {
+  let end = size
+  let length = chunkBytes
+  while (end > 0) {
+    const start = Math.max(0, end - length)
+    const text = await fs.readRange(path, start, end - start)
+    // Unless the read starts the file, its first line may be cut: it is read whole next time.
+    const cut = start > 0 ? text.indexOf('\n') : -1
+    if (start > 0 && cut < 0) {
+      length *= 2
+      continue
+    }
+    const lines = text.slice(cut + 1).split('\n')
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index]
+      if (line.length === 0 || !accept(line)) continue
+      try {
+        const parsed: unknown = JSON.parse(line)
+        const value = isRecord(parsed) ? pick(parsed) : undefined
+        if (value !== undefined) return value
+      } catch {
+        // A line in a format this plugin does not know: skip it.
+      }
+    }
+    if (start === 0) return undefined
+    // Counted from the end of the read: the cut start may have decoded to replacement characters.
+    end -= encoder.encode(text.slice(cut)).length
+    length = Math.min(length * 2, LAST_LINE_MAX_CHUNK_BYTES)
+  }
+  return undefined
+}
+
+/** The time a line's `timestamp` (ISO 8601) names, or undefined when it has none. */
+export function lineTime(line: JsonRecord): number | undefined {
+  const value = line['timestamp']
+  const time = typeof value === 'string' ? Date.parse(value) : Number.NaN
+  return Number.isFinite(time) ? time : undefined
+}
+
 /** Joins the messages of a conversation into one searchable text. */
 export function joinMessages(messages: readonly string[]): string {
   return messages.map((message) => message.trim()).filter((message) => message.length > 0).join('\n')

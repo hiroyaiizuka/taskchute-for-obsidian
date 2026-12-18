@@ -1,7 +1,9 @@
 import { AgentSessionHistory, isInsideFolder } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { claudeSessions } from '@/features/ai-task/sessions/claudeSessions'
+import { createCodexSessions } from '@/features/ai-task/sessions/codexSessions'
 import { cursorSessions } from '@/features/ai-task/sessions/cursorSessions'
 import { AI_SESSION_ARCHIVE_STORAGE_KEY, SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
+import { TAIL_BYTES } from '@/features/ai-task/sessions/jsonLines'
 import { jsonl, memorySessionFs } from './memorySessionFs'
 
 const HOME = '/home/me'
@@ -32,7 +34,7 @@ function setup(files: Record<string, { content: string; mtimeMs?: number }>, fol
   const storage = { loadLocalStorage: jest.fn(() => stored), saveLocalStorage: jest.fn((_key: string, value: unknown) => { stored = value }) }
   const history = new AgentSessionHistory(
     memory.fs,
-    new Map([['claude', claudeSessions], ['cursor', cursorSessions]] as const),
+    new Map([['claude', claudeSessions], ['codex', createCodexSessions()], ['cursor', cursorSessions]] as const),
     new SessionArchiveStore(storage),
   )
   return { ...memory, history, storage, stored: () => stored }
@@ -114,13 +116,14 @@ describe('AgentSessionHistory', () => {
     expect(stored()).toEqual({ version: 1, items: { [`claude:${sessionId('b')}`]: expect.any(Number) } })
   })
 
-  test('an unchanged file is read once; a changed one is read again', async () => {
+  test('an unchanged file is not read again', async () => {
     const { history, readRange } = setup(claudeFile('a', VAULT, 'Once', 1))
     await history.refresh()
     await history.page({ folder: VAULT })
+    const reads = readRange.mock.calls.length
     await history.refresh()
     await history.page({ folder: VAULT })
-    expect(readRange).toHaveBeenCalledTimes(1)
+    expect(readRange).toHaveBeenCalledTimes(reads)
     expect(await history.canResume({ path: `${projects}/${sessionId('a')}.jsonl`, cwd: VAULT })).toBe(true)
     expect(await history.canResume({ path: `${projects}/missing.jsonl`, cwd: VAULT })).toBe(false)
     expect(await history.canResume({ path: `${projects}/${sessionId('a')}.jsonl`, cwd: `${VAULT}/gone` })).toBe(false)
@@ -134,5 +137,149 @@ describe('AgentSessionHistory', () => {
     const store = new SessionArchiveStore(storage)
     expect(store.has('codex:x')).toBe(true)
     expect(store.has('bad')).toBe(false)
+  })
+})
+
+// LEV-592: a session file also changes when nobody talks in it, so the list
+// is ordered by, and shows, the time of the last message.
+describe('AgentSessionHistory order: the session talked in last comes first', () => {
+  const NOW = Date.UTC(2026, 11, 18, 12, 0, 0)
+  const MINUTE = 60_000
+  const DAY = 24 * 60 * MINUTE
+  const iso = (ms: number) => new Date(ms).toISOString()
+  const claudePath = (name: string) => `${projects}/${sessionId(name)}.jsonl`
+  const said = (type: 'user' | 'assistant', text: string, time: number) =>
+    type === 'user'
+      ? { type, cwd: VAULT, message: { role: 'user', content: text }, timestamp: iso(time) }
+      : { type, cwd: VAULT, message: { role: 'assistant', content: [{ type: 'text', text }] }, timestamp: iso(time) }
+
+  /** A Claude Code session last talked in at `talkedAt`, whose file was last written at `mtimeMs`. */
+  function talked(name: string, title: string, talkedAt: number, mtimeMs: number, ...after: unknown[]) {
+    return {
+      [claudePath(name)]: {
+        mtimeMs,
+        content: jsonl(
+          { type: 'ai-title', aiTitle: title },
+          said('user', `about ${title}`, talkedAt - MINUTE),
+          said('assistant', `answer on ${title}`, talkedAt),
+          ...after,
+        ),
+      },
+    }
+  }
+
+  const listed = (page: { items: Array<{ title: string; updatedAt: number }> }) =>
+    page.items.map((item) => [item.title, item.updatedAt])
+
+  test('a file written to without a new message keeps its place and its time', async () => {
+    const { history, touch, append } = setup({
+      ...talked('r', 'Daily report', NOW - 3 * DAY, NOW - 33 * MINUTE, { type: 'last-prompt', lastPrompt: 'x' }),
+      ...talked('t', 'Today', NOW - 2 * 60 * MINUTE, NOW - 2 * 60 * MINUTE),
+    })
+    await history.refresh()
+    const expected = [['Today', NOW - 2 * 60 * MINUTE], ['Daily report', NOW - 3 * DAY]]
+    expect(listed(await history.page({ folder: VAULT }))).toEqual(expected)
+
+    touch(claudePath('r'), NOW)
+    append(claudePath('r'), jsonl({ type: 'system', subtype: 'turn_duration', timestamp: iso(NOW) }), NOW)
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))).toEqual(expected)
+  })
+
+  test('talking in an old session again brings it to the top', async () => {
+    const { history, append } = setup({
+      ...talked('o', 'Old', NOW - 10 * DAY, NOW - 10 * DAY),
+      ...talked('m', 'Middle', NOW - DAY, NOW - DAY),
+      // Written a minute ago, last talked in two days ago.
+      ...talked('w', 'Written to', NOW - 2 * DAY, NOW - MINUTE),
+    })
+    await history.refresh()
+    expect(titles(await history.page({ folder: VAULT }))).toEqual(['Middle', 'Written to', 'Old'])
+
+    append(claudePath('o'), jsonl(said('user', 'one more thing', NOW - 6 * MINUTE), said('assistant', 'sure', NOW - 5 * MINUTE)), NOW - 5 * MINUTE)
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))[0]).toEqual(['Old', NOW - 5 * MINUTE])
+    expect(titles(await history.page({ folder: VAULT }))).toEqual(['Old', 'Middle', 'Written to'])
+  })
+
+  test('search results and the archived list are in the same order', async () => {
+    const { history } = setup({
+      // The newer the file, the older the last message.
+      ...talked('a', 'deploy one', NOW - 3 * DAY, NOW - MINUTE),
+      ...talked('b', 'deploy two', NOW - 2 * DAY, NOW - 2 * MINUTE),
+      ...talked('c', 'deploy three', NOW - DAY, NOW - 3 * MINUTE),
+      ...talked('d', 'other', NOW - 4 * DAY, NOW),
+    })
+    await history.refresh()
+    expect(titles(await history.page({ folder: VAULT, query: 'deploy' }))).toEqual(['deploy three', 'deploy two', 'deploy one'])
+
+    for (const name of ['a', 'b', 'c']) history.archiveSession('claude', sessionId(name))
+    expect(titles(await history.page({ folder: VAULT, archived: true }))).toEqual(['deploy three', 'deploy two', 'deploy one'])
+    expect(titles(await history.page({ folder: VAULT, archived: true, query: 'deploy' }))).toEqual(['deploy three', 'deploy two', 'deploy one'])
+  })
+
+  test('a session whose messages carry no time is placed by its file time, and still listed', async () => {
+    const { history } = setup({
+      ...talked('a', 'Talked long ago', NOW - 100 * MINUTE, NOW - 5 * MINUTE),
+      [claudePath('b')]: {
+        mtimeMs: NOW - 50 * MINUTE,
+        content: jsonl({ type: 'ai-title', aiTitle: 'No times' }, { type: 'user', cwd: VAULT, message: { content: 'hi' } }),
+      },
+      ...talked('c', 'Talked recently', NOW - 10 * MINUTE, NOW - 10 * MINUTE),
+    })
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))).toEqual([
+      ['Talked recently', NOW - 10 * MINUTE],
+      ['No times', NOW - 50 * MINUTE],
+      ['Talked long ago', NOW - 100 * MINUTE],
+    ])
+  })
+
+  test('the last message is found even behind more than the 256 KB end the summary reads', async () => {
+    // Lines written after the last message that only mention messages.
+    const progress = (index: number) => ({
+      type: 'progress',
+      data: { message: { type: 'assistant', message: { content: [{ type: 'text', text: `step ${index} ${'x'.repeat(4000)}` }] } } },
+      timestamp: iso(NOW - MINUTE),
+    })
+    const after = Array.from({ length: Math.ceil((TAIL_BYTES * 1.5) / 4000) }, (_, index) => progress(index))
+    const { history } = setup({
+      ...talked('b', 'Buried', NOW - 3 * DAY, NOW - MINUTE, ...after),
+      ...talked('n', 'Newer', NOW - DAY, NOW - DAY),
+    })
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))).toEqual([['Newer', NOW - DAY], ['Buried', NOW - 3 * DAY]])
+  })
+
+  test('Claude Code, Codex and Cursor sessions are ordered together by their last message', async () => {
+    const codexId = '22222222-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+    const cursorId = 'c4a71e00-0000-4000-8000-000000000001'
+    const codexMessage = (role: string, text: string, time: number) => ({
+      timestamp: iso(time),
+      type: 'response_item',
+      payload: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
+    })
+    const { history } = setup({
+      ...talked('c', 'Claude', NOW - 2 * DAY, NOW - 2 * MINUTE),
+      [`${HOME}/.codex/sessions/2026/12/01/rollout-2026-12-01T00-00-00-${codexId}.jsonl`]: {
+        mtimeMs: NOW - 3 * MINUTE,
+        content: jsonl(
+          { timestamp: iso(NOW - 4 * DAY), type: 'session_meta', payload: { id: codexId, cwd: VAULT } },
+          codexMessage('user', 'Codex', NOW - DAY - MINUTE),
+          codexMessage('assistant', 'done', NOW - DAY),
+          { timestamp: iso(NOW - 3 * MINUTE), type: 'event_msg', payload: { type: 'token_count' } },
+        ),
+      },
+      [`${HOME}/.cursor/chats/w/${cursorId}/meta.json`]: {
+        mtimeMs: NOW - MINUTE,
+        content: JSON.stringify({ schemaVersion: 1, hasConversation: true, cwd: VAULT, updatedAtMs: NOW - 3 * DAY }),
+      },
+    })
+    await history.refresh()
+    expect(listed(await history.page({ folder: VAULT }))).toEqual([
+      ['Codex', NOW - DAY],
+      ['Claude', NOW - 2 * DAY],
+      ['Vault', NOW - 3 * DAY],
+    ])
   })
 })
