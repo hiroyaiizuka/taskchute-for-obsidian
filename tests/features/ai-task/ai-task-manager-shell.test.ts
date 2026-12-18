@@ -34,7 +34,13 @@ import type {
 } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import type { ShellForegroundProbe } from '@/features/ai-task/services/terminal-title/ShellForegroundProbe'
-import type { ShellForegroundSample } from '@/features/ai-task/services/terminal-title/foregroundSnapshot'
+import {
+  programNameFromArgs,
+  type ShellForegroundSample,
+} from '@/features/ai-task/services/terminal-title/foregroundSnapshot'
+import { runTabLabel } from '@/features/ai-task/ui/runTabLabel'
+import type { AiTaskHost } from '@/features/ai-task/types'
+import { ja } from '@/i18n/locales/ja'
 
 function flushPromises(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0))
@@ -477,29 +483,29 @@ describe('AiTaskManager dispose covers shell sessions (zombie guard)', () => {
   })
 })
 
+/** Fires timers by hand; the foreground monitor is the only user here. */
+class ManualTimer implements AiGraceTimer {
+  private nextId = 1
+  readonly pending = new Map<number, () => void>()
+  setTimeout = (handler: () => void): number => {
+    const id = this.nextId++
+    this.pending.set(id, handler)
+    return id
+  }
+  clearTimeout = (id: number): void => {
+    this.pending.delete(id)
+  }
+  async fire(): Promise<void> {
+    const handlers = Array.from(this.pending.values())
+    this.pending.clear()
+    for (const handler of handlers) handler()
+    await flushPromises()
+  }
+}
+
 describe('AiTaskManager shell session tab names (LEV-376)', () => {
   const title = (text: string) => `\u001b]0;${text}\u0007`
   const CLAUDE = { pid: 100, name: 'Claude Code' }
-
-  /** Fires timers by hand; the foreground monitor is the only user here. */
-  class ManualTimer implements AiGraceTimer {
-    private nextId = 1
-    readonly pending = new Map<number, () => void>()
-    setTimeout = (handler: () => void): number => {
-      const id = this.nextId++
-      this.pending.set(id, handler)
-      return id
-    }
-    clearTimeout = (id: number): void => {
-      this.pending.delete(id)
-    }
-    async fire(): Promise<void> {
-      const handlers = Array.from(this.pending.values())
-      this.pending.clear()
-      for (const handler of handlers) handler()
-      await flushPromises()
-    }
-  }
 
   let clock = 1_000_000
   beforeEach(() => {
@@ -627,6 +633,125 @@ describe('AiTaskManager shell session tab names (LEV-376)', () => {
     harness.terminal.last.emitData(title('vim notes.md'))
     expect(record.terminalLabel).toBe('vim notes.md')
   })
+})
+
+/**
+ * A session started with a name of its own (a goal or project session, one
+ * started with AI, a resumed conversation) keeps that name in the AI pane's
+ * row and tab while the agent runs. The agent's title is still tracked, for
+ * the tooltip. + and split terminals keep naming the program (LEV-376).
+ */
+describe('AiTaskManager named sessions keep their own name (LEV-600)', () => {
+  const FALLBACK = { terminal: 'ターミナル', untitled: '無題の実行' }
+  const SESSION_ID = '4b2c1d3e-0a1b-4c2d-8e3f-abc123abc123'
+  const osc = (text: string) => `\u001b]0;${text}\u0007`
+  const named = (template: string, name: string) => template.replace('{name}', name)
+
+  const AGENTS: ReadonlyArray<{
+    host: AiTaskHost
+    agent: string
+    commandLine: string
+    titles: string[]
+    label: string
+  }> = [
+    { host: 'claude', agent: 'Claude Code', commandLine: 'claude --resume x', titles: ['✳ Claude Code', '⠂ 計画の見直し'], label: '計画の見直し' },
+    { host: 'codex', agent: 'Codex', commandLine: 'node /usr/lib/node_modules/@openai/codex/bin/codex.js', titles: [], label: 'Codex' },
+    { host: 'cursor', agent: 'Cursor', commandLine: 'cursor-agent', titles: [], label: 'Cursor' },
+    { host: 'antigravity', agent: 'Antigravity', commandLine: 'agy', titles: [], label: 'Antigravity' },
+  ]
+
+  type Start = (
+    manager: AiTaskManager,
+    options: { host: AiTaskHost; cwd: string; name: string },
+  ) => Promise<AiRunRecord>
+  const picked: Start = (manager, options) =>
+    manager.startPickedAgentSession({ ...options, prompt: 'go', current: () => true })
+  const plain: Start = (manager, options) => manager.startAgentSession({ ...options, prompt: 'go' })
+  const resumed: Start = (manager, options) =>
+    manager.resumeAgentSession({ ...options, sessionId: SESSION_ID })
+
+  const ENTRIES: ReadonlyArray<{ entry: string; name: string; start: Start }> = [
+    { entry: 'advance a goal in the tree', name: named(ja.goals.advance.sessionName, '売上2倍'), start: picked },
+    { entry: 'brainstorm a goal in the tree', name: named(ja.goals.brainstorm.sessionName, '売上2倍'), start: picked },
+    { entry: 'brainstorm a goal on the goals screen', name: named(ja.goals.brainstorm.sessionName, '売上2倍'), start: plain },
+    { entry: 'advance a project in the tree', name: named(ja.goals.projectAdvance.sessionName, '新LP'), start: picked },
+    { entry: 'brainstorm a project in the tree', name: named(ja.goals.projectBrainstorm.sessionName, '新LP'), start: picked },
+    { entry: 'create a project with AI', name: named(ja.goals.projectBrainstorm.sessionName, '新LP'), start: plain },
+    { entry: 'create a goal with AI', name: named(ja.goals.brainstorm.sessionName, '売上2倍'), start: plain },
+    { entry: 'resume a past conversation', name: '週次レビューの続き', start: resumed },
+  ]
+
+  let clock = 1_000_000
+  beforeEach(() => {
+    clock = 1_000_000
+    jest.spyOn(Date, 'now').mockImplementation(() => clock)
+  })
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  function setup() {
+    const timer = new ManualTimer()
+    let answer: ShellForegroundSample | null = { program: null }
+    const probe = jest.fn<ReturnType<ShellForegroundProbe>, Parameters<ShellForegroundProbe>>(
+      async (paths) => new Map(paths.map((path) => [path, answer])),
+    )
+    const harness = createShellHarness({ timer, probeShellForeground: probe })
+    return {
+      ...harness,
+      timer,
+      answer: (next: ShellForegroundSample | null) => {
+        answer = next
+      },
+    }
+  }
+
+  async function runAgent(
+    h: ReturnType<typeof setup>,
+    agent: (typeof AGENTS)[number],
+  ): Promise<void> {
+    clock += 300
+    await h.timer.fire()
+    h.answer({ program: { pid: 100, name: programNameFromArgs(agent.commandLine) ?? '' } })
+    for (const text of agent.titles) {
+      clock += 100
+      h.terminal.last.emitData(`${osc(text)}output`)
+    }
+    clock += 300
+    await h.timer.fire()
+  }
+
+  for (const { entry, name, start } of ENTRIES) {
+    for (const agent of AGENTS) {
+      test(`${entry} with ${agent.agent}: the row and tab say "${name}"`, async () => {
+        const h = setup()
+        const record = await start(h.manager, { host: agent.host, cwd: '/vault/base', name })
+        expect(runTabLabel(record, FALLBACK)).toBe(name)
+
+        await runAgent(h, agent)
+
+        expect(record.terminalLabel).toBe(agent.label)
+        expect(runTabLabel(record, FALLBACK)).toBe(name)
+
+        h.terminal.last.exit({ status: 'succeeded', exitCode: 0, signal: null })
+        expect(runTabLabel(record, FALLBACK)).toBe(name)
+      })
+    }
+  }
+
+  for (const terminalName of ['ターミナル', 'Terminal']) {
+    for (const agent of AGENTS) {
+      test(`a + or split terminal ("${terminalName}") running ${agent.agent} names the program, as before`, async () => {
+        const h = setup()
+        const record = h.manager.startShellSession({ name: terminalName })
+        expect(runTabLabel(record, FALLBACK)).toBe(terminalName)
+
+        await runAgent(h, agent)
+
+        expect(runTabLabel(record, FALLBACK)).toBe(agent.label)
+      })
+    }
+  }
 })
 
 /**

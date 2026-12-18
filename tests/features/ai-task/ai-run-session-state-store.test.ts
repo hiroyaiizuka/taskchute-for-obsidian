@@ -10,6 +10,7 @@ import {
   type AiRunSessionTimer,
 } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AI_TASK_HOSTS } from '@/features/ai-task/types'
+import { runTabLabel } from '@/features/ai-task/ui/runTabLabel'
 
 function createSnapshot(overrides: Partial<AiRunSessionSnapshot> = {}): AiRunSessionSnapshot {
   return {
@@ -162,6 +163,56 @@ describe('AiRunSessionStateStore', () => {
     expect(restoredEnded?.record.status).toBe('succeeded')
     expect(restoredEnded?.record.terminalTitle).toBeUndefined()
     expect(restoredEnded?.record.terminalLabel).toBeUndefined()
+  })
+
+  // LEV-600: what a release before it saved has no mark of how the session
+  // was named, and the agent's name in terminalLabel.
+  describe('a shell session saved by a release before LEV-600', () => {
+    const FALLBACK = { terminal: 'Terminal', untitled: 'Untitled run' }
+
+    function loadSaved(taskName: string, terminalLabel: string) {
+      const store = new AiRunSessionStateStore({
+        loadLocalStorage: () => ({
+          version: 1,
+          runs: [
+            {
+              record: {
+                id: 'shell-1',
+                taskPath: '',
+                taskName,
+                cwd: '/vault',
+                host: 'shell',
+                status: 'running',
+                mode: 'terminal',
+                startedAt: 1_000,
+                events: [],
+                terminalTitle: terminalLabel,
+                terminalLabel,
+              },
+              terminalReplay: '',
+              extraArgs: [],
+            },
+          ],
+        }),
+        saveLocalStorage: () => undefined,
+      })
+      const [restored] = store.load()
+      return restored.record
+    }
+
+    for (const agent of ['Claude Code', 'Codex', 'Cursor', 'Antigravity']) {
+      test(`a named session comes back with its own name, though ${agent} named its terminal`, () => {
+        const record = loadSaved('プロジェクトの壁打ち：新LP', agent)
+        expect(runTabLabel(record, FALLBACK)).toBe('プロジェクトの壁打ち：新LP')
+      })
+    }
+
+    for (const terminalName of ['Terminal', 'ターミナル', '']) {
+      test(`a + terminal named "${terminalName}" comes back naming its program`, () => {
+        const record = loadSaved(terminalName, 'Codex')
+        expect(runTabLabel(record, FALLBACK)).toBe('Codex')
+      })
+    }
   })
 
   test('a stopped run comes back only when it was kept for the terminals beside it (LEV-382)', () => {
