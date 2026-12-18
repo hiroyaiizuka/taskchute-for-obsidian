@@ -6,8 +6,8 @@ import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, writeNodeCli } from "../../helpers/aiTask"
 import { closeMenu } from "../../helpers/menu"
 import { readJsonFile } from "../../helpers/readJsonFile"
-import { printed } from "../../recording/aiTerminal"
-import { createNotes } from "../../recording/helpers"
+import { printed } from "../../helpers/aiTerminal"
+import { createNotes } from "../../helpers/vault"
 
 // LEV-433, plan C: "AI ▾ → Advance with AI / Brainstorm with AI" on a goal's
 // row starts a Claude Code session about it, in a terminal under the goal
