@@ -31,10 +31,12 @@ function setup(initial: Record<string, string>) {
   const vault = laggingVault({ [SITE]: NOTE, ...initial })
   const hooks = { onReveal: () => undefined as void | Promise<void>, onStart: () => undefined as void | Promise<void> }
   const started: string[] = []
-  const start = async (options: { prompt: string; current?: () => boolean }) => {
+  const names: string[] = []
+  const start = async (options: { name: string; prompt: string; current?: () => boolean }) => {
     await hooks.onStart()
     if (options.current && !options.current()) throw Object.assign(new Error('changed'), { name: 'AiPickCancelledError' })
     started.push(options.prompt)
+    names.push(options.name)
     return { id: `run-${started.length}` }
   }
   Object.assign(vault.app, {
@@ -81,7 +83,7 @@ function setup(initial: Record<string, string>) {
       open.mockRestore()
     }
   }
-  return { vault, plugin, hooks, started, run, board }
+  return { vault, plugin, hooks, started, names, run, board }
 }
 
 const room = (name = 'Site') => `${ROOT}/${name}`
@@ -555,6 +557,20 @@ test('the project opened from its dialog keeps starting on it as it is', async (
   expect(id).toBe('run-1')
   expect(vault.paths(room())).toEqual(all())
   expect(started[0]).toContain(`${room()}/MEMORY.md`)
+})
+
+test.each([
+  ['the tree, advance', 'Advance project - Site'],
+  ['the tree, brainstorm', 'Brainstorm project - Site'],
+  ['its card on the board', 'Brainstorm project - Site'],
+  ['"Create with AI"', 'Brainstorm project - Site'],
+])('a project session started from %s is named "%s"', async (entry, name) => {
+  const { vault, plugin, names, run, board } = setup({})
+  if (entry === 'the tree, advance') await run(SITE, 'advance')
+  else if (entry === 'the tree, brainstorm') await run(SITE, 'brainstorm')
+  else if (entry === 'its card on the board') await board()
+  else await startCreatedProjectSession(plugin, vault.file(SITE), { goal: null, template: null })
+  expect(names).toEqual([name])
 })
 
 describe('empty AGENTS.md has no badge and is not sent to ordinary AI tasks', () => {

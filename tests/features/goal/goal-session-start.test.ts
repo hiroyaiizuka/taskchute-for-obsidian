@@ -2,7 +2,7 @@ import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
 import { Notice, TFile } from 'obsidian'
-import { startGoalSession, startProjectSession } from '@/features/goal/goalSession'
+import { startGoalCreateSession, startGoalSession, startProjectSession } from '@/features/goal/goalSession'
 
 jest.mock('obsidian', () => ({
   ...jest.requireActual('obsidian'),
@@ -46,8 +46,9 @@ describe('startGoalSession', () => {
   })
 
   test.each([
-    ['goal', 'advance'], ['goal', 'brainstorm'], ['project', 'advance'], ['project', 'brainstorm'],
-  ] as const)('the %s %s prompt goes to the selected agent once', async (target, mode) => {
+    ['goal', 'advance', 'Advance goal - Draft'], ['goal', 'brainstorm', 'Brainstorm goal - Draft'],
+    ['project', 'advance', 'Advance project - Draft'], ['project', 'brainstorm', 'Brainstorm project - Draft'],
+  ] as const)('the %s %s prompt goes to the selected agent once, named "%s"', async (target, mode, name) => {
     const startAgentSession = jest.fn(async () => ({ id: 'picked' }))
     const host = plugin({ startAgentSession, preparePickedRun: jest.fn(), startPickedAgentSession: startAgentSession })
     const showAgentRun = jest.fn()
@@ -74,13 +75,28 @@ describe('startGoalSession', () => {
     expect(startAgentSession).toHaveBeenCalledTimes(1)
     const intro = mode === 'brainstorm' ? 'Brainstorm' : 'Move'
     expect(startAgentSession).toHaveBeenCalledWith(expect.objectContaining({
-      host: 'antigravity', extraArgs: ['--mode', 'auto', '--model=gemini-4-neon', '--effort', 'low'],
+      host: 'antigravity', extraArgs: ['--mode', 'auto', '--model=gemini-4-neon', '--effort', 'low'], name,
       prompt: expect.stringContaining(`${intro} the TaskChute ${target} "Draft"`),
     }))
     if (target === 'goal') expect(getLeavesOfType).toHaveBeenCalledWith('goal-screen')
     else expect(startAgentSession).toHaveBeenCalledWith(expect.objectContaining({
       prompt: expect.stringContaining('Room/AGENTS.md'),
     }))
+  })
+
+  test('a goal made with AI starts its session under the brainstorm name', async () => {
+    const startAgentSession = jest.fn(async () => ({ id: 'created' }))
+    const host = plugin({ startAgentSession })
+    Object.assign(host.app.workspace, { getLeavesOfType: () => [{ view: {} }] })
+    Object.assign(host.app, { metadataCache: { getFileCache: () => ({ frontmatter: {} }) } })
+    Object.assign(host.app.vault, { cachedRead: async () => '', getAbstractFileByPath: () => goal })
+    Object.assign(host.app.vault.adapter, { exists: async (path: string) => path.endsWith('inbox') })
+    host.register = dispose => dispose()
+
+    await expect(startGoalCreateSession(host, goal)).resolves.toBe('created')
+
+    expect(startAgentSession).toHaveBeenCalledTimes(1)
+    expect(startAgentSession).toHaveBeenCalledWith(expect.objectContaining({ name: 'Brainstorm goal - 講座を出す' }))
   })
 
   test.each(['catalog', 'target'])('a %s change during view activation cancels a stale launch', async change => {
