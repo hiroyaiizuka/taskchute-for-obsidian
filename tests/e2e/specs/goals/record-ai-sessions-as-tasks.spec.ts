@@ -16,6 +16,7 @@ import {
   todayKey,
   writeNodeCli,
 } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-607: a conversation with AI started from a goal or a project is a task
@@ -447,4 +448,88 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await expect(running).toHaveCount(0, { timeout: 20_000 })
     expect(await closeShell(page, reopened.runId!)).toBe("succeeded")
   })
+
+  test("Reopening a conversation left open when Obsidian closed, on a later day than its timer, runs the task again", async ({ obsidian, home }, testInfo) => {
+    test.setTimeout(240_000)
+    const { page, vaultDir } = obsidian
+    const fake = fakeClaude(testInfo, home!)
+    quietShell(home!)
+    await setUp(page, fake.cli)
+    await fromTreeRow(page, "goal", "brainstorm")
+    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+    const [first] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
+    expect(first?.taskPath ?? "", "the first conversation runs as an AI task").not.toBe("")
+    await expect.poll(() => rowState(taskRow(page, first.taskPath)), { timeout: 20_000 }).toBe("running")
+
+    // The conversation began the day before, so its timer is on that day.
+    const dayBefore = await moveTimersToTheDayBefore(page)
+    // Obsidian closes with the conversation open, and its terminals go with it.
+    const broker = await brokerPid(page)
+    expect(broker, "the session's terminal runs in the broker").not.toBeNull()
+    process.kill(broker!, "SIGKILL")
+    await expect.poll(() => processAlive(broker!), { timeout: 30_000 }).toBe(false)
+    await page.reload()
+    await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
+    await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
+    await applySettings(page, fake.cli)
+    await expect
+      .poll(async () => (await runs(page)).find((candidate) => candidate.id === first.id), { timeout: 30_000 })
+      .toMatchObject({ status: "interrupted", cliEndedAt: null })
+
+    await openTaskChute(page)
+    expect(await timerDates(vaultDir), "today's list leaves the day before's timer where it is").toEqual([dayBefore])
+    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+    const row = page.locator(".ai-session-history__row", { hasText: "Fake conversation" })
+    await expect(row).toHaveCount(1)
+    await row.locator(".ai-session-history__resume").click()
+    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(2)
+    await shootTaskList(page, testInfo, "reopen-on-a-later-day")
+
+    const reopened = fake.starts()[1]
+    expect(reopened.argv[0]).toBe("--resume")
+    expect(reopened.taskId).toBe(first.taskId)
+    expect(reopened.runId).not.toBe(first.id)
+    const second = (await runs(page)).find((candidate) => candidate.id === reopened.runId)
+    expect(second).toMatchObject({ taskPath: first.taskPath, taskId: first.taskId, status: "running" })
+    // The day before's timer went back to idle; the one running is today's.
+    const today = await todayKey(page)
+    await expect.poll(() => timerDates(vaultDir), { timeout: 20_000 }).toEqual([today])
+    expect(await completedTaskPaths(vaultDir)).not.toContain(first.taskPath)
+    const running = page.locator(`.taskchute-view-root .task-item[data-task-path="${first.taskPath}"] .play-stop-button.stop`)
+    await expect(running).toHaveCount(1, { timeout: 20_000 })
+
+    await endCli(page, fake, reopened.runId!)
+    await expect(running).toHaveCount(0, { timeout: 20_000 })
+    expect(await closeShell(page, reopened.runId!)).toBe("succeeded")
+  })
 })
+
+/** Moves every running timer to the day before, as if it had started then. Resolves with that day's key. */
+async function moveTimersToTheDayBefore(page: Page): Promise<string> {
+  return page.evaluate(async () => {
+    const file = "TaskChute/Logs/running-task.json"
+    const adapter = window.app.vault.adapter as unknown as {
+      read(path: string): Promise<string>
+      write(path: string, data: string): Promise<void>
+    }
+    const timers = JSON.parse(await adapter.read(file)) as Array<{ startTime: string; date: string }>
+    const dayKey = (at: Date) =>
+      `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}`
+    let moved = ""
+    for (const timer of timers) {
+      const start = new Date(Date.parse(timer.startTime) - 24 * 60 * 60 * 1000)
+      timer.startTime = start.toISOString()
+      timer.date = moved = dayKey(start)
+    }
+    await adapter.write(file, JSON.stringify(timers))
+    return moved
+  })
+}
+
+/** The board dates of the timers in running-task.json. */
+async function timerDates(vaultDir: string): Promise<string[]> {
+  const file = path.join(vaultDir, "TaskChute", "Logs", "running-task.json")
+  if (!fs.existsSync(file)) return []
+  const parsed = await readJsonFile(file)
+  return (Array.isArray(parsed) ? parsed : []).map((entry) => String((entry as { date?: unknown }).date))
+}

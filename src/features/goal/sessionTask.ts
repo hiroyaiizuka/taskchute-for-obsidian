@@ -15,10 +15,11 @@ import { watchSessionTaskEnds, type SessionTaskEndPlugin } from './sessionTaskEn
 interface SessionTaskView {
   startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiSessionLaunchChoice): Promise<AiTaskStartOutcome>
   reloadTasksAndRestore(options?: { runBoundaryCheck?: boolean; queueIfInProgress?: boolean }): Promise<void>
+  settleInterruptedAiRunTimers(taskPath: string): Promise<void>
   getCurrentDateString(): string
 }
 
-const SESSION_VIEW_METHODS = ['startPickedAiTask', 'reloadTasksAndRestore', 'getCurrentDateString'] as const
+const SESSION_VIEW_METHODS = ['startPickedAiTask', 'reloadTasksAndRestore', 'settleInterruptedAiRunTimers', 'getCurrentDateString'] as const
 
 /** The TaskChute views (TaskChuteViewController): the open ones, and one of its own in the background. */
 export interface SessionTaskViews {
@@ -124,6 +125,8 @@ export async function startInView(
   try {
     // Its first load may still be on its way; starting before it lands would race the timer restore.
     await session.view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+    // A conversation opened again: what its run cut off by Obsidian closing left on any day goes first.
+    await session.view.settleInterruptedAiRunTimers(note.path)
     outcome = await session.view.startPickedAiTask(note, note.path, taskId, choice)
   } finally {
     session.close()
@@ -137,7 +140,11 @@ export async function startInView(
   return outcome
 }
 
-/** What failed here has no notice of its own; a start that failed says why itself. */
+/**
+ * Says the session's task did not start, where nothing else did. Not after
+ * 'not-started': a start that refuses mostly says why itself, though one whose
+ * pick no longer holds (the note or the settings changed since) ends quietly.
+ */
 export function notifyNotStarted(): void {
   new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
 }

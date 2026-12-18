@@ -110,7 +110,10 @@ export function harness(options: { sessionRuntime?: boolean; views?: boolean; co
     await manager.startPreparedRun(prepared, { instanceId: 'row-1' })
     return 'started'
   })
-  const view = { startPickedAiTask, reloadTasksAndRestore: jest.fn(async () => undefined), getCurrentDateString: getToday }
+  const view = {
+    startPickedAiTask, reloadTasksAndRestore: jest.fn(async () => undefined),
+    settleInterruptedAiRunTimers: jest.fn(async () => undefined), getCurrentDateString: getToday,
+  }
   const close = jest.fn()
   const plugin = {
     app,

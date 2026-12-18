@@ -61,7 +61,7 @@ export async function resumeSessionTask(
   })
   const runId = newestRun(starter, file.path, before)
   if (!runId) {
-    // A refused start and startInView without a view have said why already.
+    // startInView without a view said so; 'not-started' is left to the start (see notifyNotStarted).
     if (outcome === 'already-running' || outcome === 'started') notifyNotStarted()
     return null
   }
