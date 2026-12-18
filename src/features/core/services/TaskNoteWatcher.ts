@@ -1,8 +1,14 @@
-import { TFile, type App, type EventRef, type TAbstractFile } from 'obsidian'
-import { isTaskFolderNote } from './TaskLoaderService'
+import { TFile, type App, type EventRef, type FrontMatterCache, type TAbstractFile } from 'obsidian'
+import { isTaskFile, isTaskFolderNote, listTaskFolderNotes } from './TaskLoaderService'
 
 /** How long a run of note changes must pause before the list is drawn again. */
 const SETTLE_MS = 500
+/**
+ * The longest a change waits while others keep arriving, as through a long
+ * sync. Longer than a sync's usual burst, so one burst stays one redraw;
+ * short enough that the list is never more than a moment behind.
+ */
+const MOST_WAIT_MS = 3_000
 
 export interface TaskNoteWatcherHost {
   app: App
@@ -15,36 +21,58 @@ export interface TaskNoteWatcherHost {
 }
 
 /**
+ * What the list reads from a note: its properties, and whether its body has
+ * `#task` when the properties alone do not make it a task.
+ */
+function listedPart(frontmatter: FrontMatterCache | undefined, body: string): string {
+  if (isTaskFile('', frontmatter)) return JSON.stringify([frontmatter, true])
+  return JSON.stringify([frontmatter ?? null, body.includes('#task')])
+}
+
+/**
  * Tells the view when task notes change outside it: a note made by hand, by
  * tco or by a sync, a note removed, or its properties edited (LEV-627). A run
- * of changes, such as a sync's, is told once, after it settles. A save that
- * leaves a note's properties and its `#task` as they were, such as typing in
- * its body, is not told: the list shows neither.
+ * of changes, such as a sync's, is told once it settles, or every few seconds
+ * while it goes on. A save that leaves what the list reads from a note as it
+ * was, such as typing in its body, is not told. The exception is the first
+ * such save of a note not known in full when the list opened: one the
+ * metadata cache had not read yet, one moved to its path since, or one that
+ * is a task only by `#task` in its body.
  */
 export class TaskNoteWatcher {
   /** What the list reads from each note, as last seen. */
   private readonly seen = new Map<string, string>()
   private pending: { win: Window; id: number } | null = null
+  /** When the oldest change not yet told must be told by. */
+  private deadline: number | null = null
 
   constructor(private readonly host: TaskNoteWatcherHost) {}
 
   start(): void {
     const { vault, metadataCache } = this.host.app
+    for (const file of listTaskFolderNotes(this.host.app, this.host.getTaskFolderPath())) {
+      const frontmatter = metadataCache.getFileCache(file)?.frontmatter
+      if (isTaskFile('', frontmatter)) this.seen.set(file.path, listedPart(frontmatter, ''))
+    }
     this.host.registerEvent(vault.on('create', (file) => {
       if (this.isTaskNote(file)) this.schedule()
     }))
     this.host.registerEvent(vault.on('delete', (file) => {
-      if (!this.isTaskNote(file)) return
-      this.seen.delete(file.path)
-      this.schedule()
+      if (this.isTaskNote(file)) this.schedule()
     }))
     this.host.registerEvent(metadataCache.on('changed', (file, data, cache) => {
       if (!this.isTaskNote(file)) return
-      const read = JSON.stringify([cache.frontmatter ?? null, data.includes('#task')])
-      if (this.seen.get(file.path) === read) return
-      this.seen.set(file.path, read)
+      const listed = listedPart(cache.frontmatter, data)
+      if (this.seen.get(file.path) === listed) return
+      this.seen.set(file.path, listed)
       this.schedule()
     }))
+  }
+
+  stop(): void {
+    if (this.pending) this.pending.win.clearTimeout(this.pending.id)
+    this.pending = null
+    this.deadline = null
   }
 
   private isTaskNote(file: TAbstractFile): file is TFile {
@@ -52,12 +80,23 @@ export class TaskNoteWatcher {
   }
 
   private schedule(): void {
+    const now = Date.now()
+    this.deadline ??= now + MOST_WAIT_MS
+    this.arm(Math.max(0, Math.min(SETTLE_MS, this.deadline - now)))
+  }
+
+  private arm(delay: number): void {
     if (this.pending) this.pending.win.clearTimeout(this.pending.id)
     const win = activeWindow
     const id = win.setTimeout(() => {
-      if (this.host.isDragging()) this.schedule()
-      else this.host.onTaskNotesChanged()
-    }, SETTLE_MS)
+      this.pending = null
+      if (this.host.isDragging()) {
+        this.arm(SETTLE_MS)
+        return
+      }
+      this.deadline = null
+      this.host.onTaskNotesChanged()
+    }, delay)
     this.pending = { win, id }
   }
 }
