@@ -103,11 +103,13 @@ describe('A row dragged while the list is drawn again (LEV-634)', () => {
     const grip = grab(view, 'Buy stamps', 'Write report', who)
     expect(ghosts()).toBe(1)
     expect(rowEl(view, 'Buy stamps').classList.contains('dragging')).toBe(true)
+    const expected = names(view).filter((name) => name !== 'Buy stamps')
+    expected.splice(expected.indexOf('Write report') + 1, 0, 'Buy stamps')
     grip.dispatchEvent(pointer('pointerup', 45, who))
     jest.restoreAllMocks()
     await jest.advanceTimersByTimeAsync(SETTLE_MS)
     expect(ghosts()).toBe(0)
-    expect(names(view)).toEqual(['Write report', 'Buy stamps', 'Call the bank'])
+    expect(names(view)).toEqual(expected)
   }
 
   const redraws: Array<[string, (view: TaskChuteView) => Promise<void>]> = [
@@ -201,5 +203,32 @@ describe('A row dragged while the list is drawn again (LEV-634)', () => {
       expect(names(view)).toEqual(ORDER)
       await dragBuyStampsBelowWriteReport(view, { pointerId: 12, pointerType: 'touch' })
     })
+  })
+
+  test('a drag begun while a changed task note is read in ends when the list is drawn with that note', async () => {
+    const view = await open()
+    const load = view.loadTasks.bind(view)
+    let finishLoading: () => void = () => undefined
+    view.loadTasks = async (options) => {
+      await new Promise<void>((resolve) => {
+        finishLoading = resolve
+      })
+      await load(options)
+    }
+    vault.note(`${TASKS}/Late arrival.md`, task({ scheduled_time: '13:00' }))
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+    const grip = grab(view, 'Buy stamps', 'Write report')
+
+    finishLoading()
+    await jest.advanceTimersByTimeAsync(100)
+    expect(view.taskList.contains(grip)).toBe(false)
+    release(slotHeader(view))
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+
+    expect(ghosts()).toBe(0)
+    expect(faded(view)).toBe(0)
+    expect(names(view)).toEqual([...ORDER, 'Late arrival'])
+    view.loadTasks = load
+    await dragBuyStampsBelowWriteReport(view)
   })
 })
