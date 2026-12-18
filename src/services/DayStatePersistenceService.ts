@@ -470,6 +470,10 @@ export class DayStatePersistenceService {
     }
 
     this.provisionalMonths.delete(monthKey);
+    // Another load or a write may have cached the month while this read ran; two months would let the later write drop the other's days.
+    if (this.cache.has(monthKey)) {
+      return this.cache.get(monthKey)!;
+    }
     const monthly = read.kind === 'parsed' ? read.month : this.normalizeMonthlyState({});
     this.ensureMetadata(monthly);
     this.cache.set(monthKey, monthly);
