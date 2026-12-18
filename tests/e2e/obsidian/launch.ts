@@ -1,4 +1,5 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import net from "node:net"
 import os from "node:os"
@@ -39,11 +40,17 @@ export interface LaunchOptions {
 export interface ObsidianSession {
   page: Page
   vaultDir: string
+  /** The temporary directory Obsidian and everything it starts use (see tempDirOf). */
+  tempDir: string
   /** Console errors and uncaught page errors seen since the plugin loaded. */
   errors: string[]
   /** Every console line, for attaching to a failed test. */
   consoleLines: string[]
   close(): Promise<void>
+  /** Kills Obsidian as a crash does: the AI runtime is not asked to stop first. */
+  crash(): Promise<void>
+  /** Opens the same vault with the same config dir again, e.g. after crash(). */
+  reopen(): Promise<ObsidianSession>
 }
 
 // Fixed so the trust flag below can be keyed by it.
@@ -79,11 +86,26 @@ function seedVaultFiles(vaultDir: string, files: Record<string, string | null>):
   }
 }
 
+/**
+ * The temporary directory of one test, emptied when the test starts and kept
+ * across reopen(). The plugin names files there after the vault path, which
+ * is the same on every run of a test, so the shared one would hand a run what
+ * an earlier run left (LEV-595). Kept short on macOS and Linux, where
+ * Chromium may put a socket under it and a socket path has about 100 bytes.
+ */
+function tempDirOf(workDir: string): string {
+  const mark = crypto.createHash("sha256").update(path.resolve(workDir)).digest("hex").slice(0, 12)
+  return path.join(process.platform === "win32" ? os.tmpdir() : "/tmp", `taskchute-e2e-${mark}`)
+}
+
 function prepareDirectories(workDir: string, appAsar: string): { configDir: string; vaultDir: string } {
   const configDir = path.join(workDir, "config")
   const vaultDir = path.join(workDir, "vault")
+  const tempDir = tempDirOf(workDir)
   fs.rmSync(workDir, { recursive: true, force: true })
+  fs.rmSync(tempDir, { recursive: true, force: true })
   fs.mkdirSync(configDir, { recursive: true })
+  fs.mkdirSync(tempDir, { mode: 0o700 })
   fs.cpSync(VAULT_TEMPLATE, vaultDir, { recursive: true })
 
   const pluginDir = path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID)
@@ -264,12 +286,12 @@ function localeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * the test failing, so start over once, from fresh directories. Any other
  * error, or the same one twice, still fails the test.
  */
-export async function launchObsidian(options: LaunchOptions): Promise<ObsidianSession> {
+export async function launchObsidian(options: LaunchOptions, again = false): Promise<ObsidianSession> {
   try {
-    return await launchOnce(options)
+    return await launchOnce(options, again)
   } catch (error) {
     if (!windowWasClosed(error)) throw error
-    return launchOnce(options)
+    return launchOnce(options, again)
   }
 }
 
@@ -277,10 +299,13 @@ function windowWasClosed(error: unknown): boolean {
   return error instanceof Error && /has been closed/.test(error.message)
 }
 
-async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
+async function launchOnce(options: LaunchOptions, again: boolean): Promise<ObsidianSession> {
   const home = homeEnv(options.home)
-  const { configDir, vaultDir } = prepareDirectories(options.workDir, options.appAsar)
-  seedVaultFiles(vaultDir, options.seedVault ?? {})
+  const { configDir, vaultDir } = again
+    ? { configDir: path.join(options.workDir, "config"), vaultDir: path.join(options.workDir, "vault") }
+    : prepareDirectories(options.workDir, options.appAsar)
+  if (!again) seedVaultFiles(vaultDir, options.seedVault ?? {})
+  const tempDir = tempDirOf(options.workDir)
   linkUserFonts(home.HOME)
   const port = await freePort()
 
@@ -295,6 +320,9 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
         ...localeEnv(process.env),
         LD_LIBRARY_PATH: options.ldLibraryPath,
         ...homeEnv(options.home),
+        TMPDIR: tempDir,
+        TEMP: tempDir,
+        TMP: tempDir,
         ...(options.processPath !== undefined ? { PATH: options.processPath } : {}),
       },
     },
@@ -311,6 +339,12 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
     killGroup(child)
     process.removeListener("exit", onExit)
   }
+  const crash = async () => {
+    killGroup(child)
+    process.removeListener("exit", onExit)
+    await browser?.close().catch(() => undefined)
+  }
+  const reopen = () => launchObsidian(options, true)
 
   try {
     browser = await connect(port)
@@ -359,7 +393,7 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
         )
       })
 
-    return { page, vaultDir, errors, consoleLines, close }
+    return { page, vaultDir, tempDir, errors, consoleLines, close, crash, reopen }
   } catch (error) {
     await close()
     throw error

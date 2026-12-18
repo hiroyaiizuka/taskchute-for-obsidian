@@ -621,7 +621,7 @@ function isDescriptor(value: unknown): value is BrokerDescriptor {
   )
 }
 
-function isTrustedDescriptorFile(
+export function isTrustedDescriptorFile(
   stats: ReturnType<NodeFsModuleLike['lstatSync']>,
 ): boolean {
   if (!stats.isFile() || stats.isSymbolicLink()) return false

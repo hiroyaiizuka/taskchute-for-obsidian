@@ -1410,6 +1410,9 @@ export class AiTaskManager {
         record.terminalSessionId = terminalHandle.sessionId
         internal.terminalHandle = terminalHandle
         internal.handle = terminalHandle
+        // The session id is the only way back to this terminal after a crash;
+        // a scheduled save could come too late (LEV-595).
+        this.persistSessionStateNow()
       } else {
         internal.handle = this.dispatchHeadlessAttempt(
           internal,
@@ -1731,6 +1734,7 @@ export class AiTaskManager {
       record.terminalSessionId = terminalHandle.sessionId
       internal.terminalHandle = terminalHandle
       internal.handle = terminalHandle
+      this.persistSessionStateNow()
     } catch (error) {
       internal.exited = true
       record.status = 'failed'
@@ -1916,6 +1920,7 @@ export class AiTaskManager {
       record.terminalSessionId = terminalHandle.sessionId
       internal.terminalHandle = terminalHandle
       internal.handle = terminalHandle
+      this.persistSessionStateNow()
     } catch (error) {
       internal.exited = true
       record.status = 'failed'
