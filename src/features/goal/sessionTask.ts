@@ -1,9 +1,10 @@
-import type { App, TFile } from 'obsidian'
+import { Notice, type App, type TFile } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { pickedLaunch, type AiSessionLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import { t } from '@/i18n'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { getToday } from '@/utils/date'
 import { waitForIndexed } from './GoalLinks'
@@ -82,7 +83,8 @@ export async function startSessionTask(
   let runId: string | null = null
   try {
     const taskId = await indexedTaskId(app, note)
-    if (taskId && start.current()) await startInView(views, note, taskId, choice)
+    if (!taskId) notifyNotStarted()
+    else if (start.current()) await startInView(views, note, taskId, choice)
     runId = newestRun(manager, note.path, startedAt)
     if (runId) watchSessionTaskEnds(plugin)
   } finally {
@@ -112,7 +114,10 @@ export async function startInView(
   choice: AiSessionLaunchChoice,
 ): Promise<void> {
   const session = await views.createBackgroundView([...SESSION_VIEW_METHODS])
-  if (!session) return
+  if (!session) {
+    notifyNotStarted()
+    return
+  }
   try {
     // Its first load may still be on its way; starting before it lands would race the timer restore.
     await session.view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
@@ -126,6 +131,11 @@ export async function startInView(
     if (view.getCurrentDateString() !== today) continue
     await view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
   }
+}
+
+/** What failed here has no notice of its own; a start that failed says why itself. */
+function notifyNotStarted(): void {
+  new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
 }
 
 export function newestRun(manager: SessionTaskManager, taskPath: string, since: number): string | null {

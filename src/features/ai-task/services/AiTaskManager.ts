@@ -2600,11 +2600,13 @@ export class AiTaskManager {
       // An older run of the same task must not mask a newly orphaned start
       // (`timerStartedAt > endedAt`), nor a timer that predates the run without
       // owning it. Under another path it is the note renamed since, unless the
-      // AI was cut off.
+      // AI was cut off. A session's run is done with its task once its CLI
+      // ended, though its shell goes on (LEV-607).
+      const endedAt = record.endedAt ?? record[CLI_ENDED_AT]
       if (
         owner?.timerStartedAt !== undefined &&
-        record.endedAt !== undefined &&
-        record.endedAt >= owner.timerStartedAt
+        endedAt !== undefined &&
+        endedAt >= owner.timerStartedAt
       ) {
         if (sameTimer && record.status !== 'interrupted') {
           return true
@@ -3530,6 +3532,11 @@ export class AiTaskManager {
   private queueExitPersist(internal: InternalRun): void {
     const record = internal.record
     internal.exitPersisted = false
+    if (internal.cliExitFile) {
+      const path = internal.cliExitFile
+      internal.cliExitFile = undefined
+      void this.deps.terminal?.cliExitFile?.remove(path)
+    }
     if (this.disposed) {
       this.cleanUpTranscript(internal)
       return
@@ -3544,11 +3551,6 @@ export class AiTaskManager {
           this.notifyPersisted(internal)
         })
       return
-    }
-    if (internal.cliExitFile) {
-      const path = internal.cliExitFile
-      internal.cliExitFile = undefined
-      void this.deps.terminal?.cliExitFile?.remove(path)
     }
     if (record.mode === 'terminal' && record[CLI_ENDED_AT] !== undefined) {
       // Its note was written when the CLI ended; the shell after it leaves none.
@@ -3989,9 +3991,12 @@ export class AiTaskManager {
         taskStateReconciliationClaimed: false,
         taskStateReconciliationOperation: null,
       }
-      // Its CLI may end, or have ended, while it reattaches: the replay or the file says so.
-      if (canAttachLiveTerminal && record.endsWithProcess && record[CLI_ENDED_AT] === undefined) {
-        internal.cliExitFile = this.deps.terminal?.cliExitFile?.path(record.id)
+      // Its CLI may end, or have ended, while it reattaches: the replay or the
+      // file says so. A run that cannot be reattached ended unseen; its file goes.
+      if (record.endsWithProcess && record[CLI_ENDED_AT] === undefined) {
+        const files = this.deps.terminal?.cliExitFile
+        if (canAttachLiveTerminal) internal.cliExitFile = files?.path(record.id)
+        else void files?.remove(files.path(record.id))
       }
       this.runs.set(record.id, internal)
       this.runSequence += 1

@@ -139,9 +139,9 @@ describe('ConPTY host environment', () => {
     // Read and cleared before the CLI starts, so the CLI never sees it.
     const read = source.indexOf('Environment.GetEnvironmentVariable(CliExitFileEnv)')
     expect(read).toBeGreaterThan(0)
-    expect(source.indexOf('Environment.SetEnvironmentVariable(CliExitFileEnv, null);')).toBeLessThan(
-      source.indexOf('ClearHostEnvironment();'),
-    )
+    const cleared = source.indexOf('Environment.SetEnvironmentVariable(CliExitFileEnv, null);')
+    expect(cleared).toBeGreaterThan(read)
+    expect(cleared).toBeLessThan(source.indexOf('ClearHostEnvironment();'))
     // Only a session's, after its CLI, before the shell.
     expect(source).toMatch(
       /WaitForSingleObject\(console\.Process, INFINITE\);[\s\S]*?if \(!string\.IsNullOrEmpty\(thenShell\)\)\s*\{\s*if \(!string\.IsNullOrEmpty\(cliExitFile\)\)\s*\{\s*ReportCliExit\(console, output, cliExitFile\);\s*\}/,
@@ -150,7 +150,8 @@ describe('ConPTY host environment', () => {
     const report = source.slice(source.indexOf('private static void ReportCliExit('), source.indexOf('private static void WriteExitSentinel('))
     expect(report).toContain('File.WriteAllText(path, code.ToString() + " " + seconds.ToString() + "\\n");')
     // The marker comes after the CLI's last output, through the pump, between two of its writes.
-    expect(report).toMatch(/output\.WaitForQuiet\(ExitQuietMs, ExitQuietLimitMs\);\s*output\.Write\(CliExitMarker\);/)
+    // The file is written first: the plugin reads it on the marker.
+    expect(report).toMatch(/File\.WriteAllText\(path, [^\n]*\);\s*(\/\/[^\n]*\s*)*output\.WaitForQuiet\(ExitQuietMs, ExitQuietLimitMs\);\s*output\.Write\(CliExitMarker\);/)
     expect(source).toMatch(/lock \(writeLock\)\s*\{\s*WriteAll\(destination, buffer, read\);/)
     expect(source).toMatch(/public void Write\(string text\)[\s\S]*?lock \(writeLock\)\s*\{\s*WriteAll\(destination, bytes, bytes\.Length\);/)
     // The shell after it is no run of the task.
