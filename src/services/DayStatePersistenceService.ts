@@ -84,15 +84,22 @@ type MonthFileRead =
   | { kind: 'unreadable'; error: unknown }
   | { kind: 'parsed'; month: MonthlyDayStateFile };
 
-/** What every handle on the day state files shares: the months read, and the plugin's own recent writes. */
+/**
+ * What every handle on the day state files shares: the months read, the
+ * empty months handed out for a month read unreadable, the writes of each
+ * month, and the plugin's own recent writes.
+ */
 interface SharedDayStateFiles {
   cache: Map<string, MonthlyDayStateFile>;
   /** Content hashes of recent local writes, keyed by file path */
   recentLocalWriteHashes: Map<string, { hashes: Map<string, number>; timestamp: number }>;
+  provisionalMonths: Map<string, MonthlyDayStateFile>;
+  monthWrites: Map<string, Promise<void>>;
 }
 
 export class DayStatePersistenceService {
   private plugin: TaskChutePluginLike;
+  private readonly shared: SharedDayStateFiles;
   private cache: SharedDayStateFiles['cache'];
   private recentLocalWriteHashes: SharedDayStateFiles['recentLocalWriteHashes'];
   /**
@@ -107,29 +114,35 @@ export class DayStatePersistenceService {
    * by every load until the file reads whole or a save lands, so two saves
    * made at once both keep their day.
    */
-  private provisionalMonths: Map<string, MonthlyDayStateFile> = new Map();
+  private provisionalMonths: SharedDayStateFiles['provisionalMonths'];
   /** The write of each month now running or waiting, so writes of a month run in order. */
-  private monthWrites: Map<string, Promise<void>> = new Map();
+  private monthWrites: SharedDayStateFiles['monthWrites'];
 
   constructor(
     plugin: TaskChutePluginLike,
-    shared: SharedDayStateFiles = { cache: new Map(), recentLocalWriteHashes: new Map() },
+    shared: SharedDayStateFiles = {
+      cache: new Map(),
+      recentLocalWriteHashes: new Map(),
+      provisionalMonths: new Map(),
+      monthWrites: new Map(),
+    },
   ) {
     this.plugin = plugin;
+    this.shared = shared;
     this.cache = shared.cache;
     this.recentLocalWriteHashes = shared.recentLocalWriteHashes;
+    this.provisionalMonths = shared.provisionalMonths;
+    this.monthWrites = shared.monthWrites;
   }
 
   /**
-   * A handle for one view's day caches. It shares the months read and the
-   * writes made, and keeps its own unreadable months, so another view's
+   * A handle for one view's day caches. It shares everything in
+   * `SharedDayStateFiles`, so two views saving into one month at once both
+   * keep their day, and keeps its own unreadable months, so another view's
    * reload or merge never frees a month this view read half written.
    */
   forView(): DayStatePersistenceService {
-    return new DayStatePersistenceService(this.plugin, {
-      cache: this.cache,
-      recentLocalWriteHashes: this.recentLocalWriteHashes,
-    });
+    return new DayStatePersistenceService(this.plugin, this.shared);
   }
 
   private sanitizeOrderEntries(
