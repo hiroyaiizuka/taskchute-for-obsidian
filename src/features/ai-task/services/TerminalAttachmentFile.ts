@@ -5,8 +5,9 @@
  * on the next start, and its AI ran on with no tab to reach it.
  *
  * Internal to the plugin: one file per vault and Obsidian profile, in the
- * temporary directory beside the broker's descriptor, and as short-lived. The
- * same rules as the broker's own files decide whether it can be trusted.
+ * temporary directory beside the broker's descriptor. It goes when no terminal
+ * is live, but switching AI tasks off leaves it until they are next switched
+ * on. The same rules as the broker's own files decide whether it can be trusted.
  */
 
 import { Platform } from 'obsidian'
