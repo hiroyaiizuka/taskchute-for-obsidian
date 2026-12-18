@@ -1,7 +1,3 @@
-/**
- * @jest-environment jsdom
- */
-
 import type { App, TFile } from 'obsidian'
 import ProjectPickerModal from '@/ui/modals/ProjectPickerModal'
 import type { TaskChutePluginLike } from '@/types'
