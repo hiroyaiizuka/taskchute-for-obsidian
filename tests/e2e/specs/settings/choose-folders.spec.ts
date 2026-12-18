@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 
 // LEV-458: a new vault gets plural folders (Tasks, Logs, Reviews); a vault an
 // older version made keeps its singular ones, and nothing is moved.
@@ -28,10 +29,10 @@ async function folders(page: Page): Promise<{ task: string; log: string; review:
 const isDir = (dir: string) => fs.existsSync(dir) && fs.statSync(dir).isDirectory()
 
 /** The folder names the plugin has written to its settings. */
-function rememberedNames(vaultDir: string): Record<string, string> | undefined {
+async function rememberedNames(vaultDir: string): Promise<Record<string, string> | undefined> {
   const file = path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID, "data.json")
   if (!fs.existsSync(file)) return undefined
-  return (JSON.parse(fs.readFileSync(file, "utf8")) as { folderNames?: Record<string, string> }).folderNames
+  return (await readJsonFile<{ folderNames?: Record<string, string> }>(file)).folderNames
 }
 
 test.describe("a new vault", () => {
@@ -95,7 +96,7 @@ test.describe("a vault with both spellings, both holding notes", () => {
   test("uses the plural one and leaves the singular one where it is", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
     expect((await folders(page)).task).toBe("TaskChute/Tasks")
-    await expect.poll(() => rememberedNames(vaultDir)?.task).toBe("Tasks")
+    await expect.poll(async () => (await rememberedNames(vaultDir))?.task).toBe("Tasks")
     expect(fs.existsSync(path.join(vaultDir, "TaskChute", "Task", "Old task.md"))).toBe(true)
   })
 })
@@ -111,7 +112,7 @@ test.describe("a vault with both spellings, only the singular one holding notes"
   test("uses the singular one, where the notes are", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
     expect((await folders(page)).task).toBe("TaskChute/Task")
-    await expect.poll(() => rememberedNames(vaultDir)?.task).toBe("Task")
+    await expect.poll(async () => (await rememberedNames(vaultDir))?.task).toBe("Task")
   })
 })
 
@@ -127,7 +128,7 @@ test.describe("a vault with both spellings and a remembered name", () => {
   test("keeps the remembered one, though the plural one has notes too", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
     expect((await folders(page)).task).toBe("TaskChute/Task")
-    expect(rememberedNames(vaultDir)?.task).toBe("Task")
+    expect((await rememberedNames(vaultDir))?.task).toBe("Task")
   })
 })
 
@@ -143,6 +144,6 @@ test.describe("a vault whose remembered folder is empty while the other holds no
   test("moves to the one with the notes and remembers that instead", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
     expect((await folders(page)).task).toBe("TaskChute/Task")
-    await expect.poll(() => rememberedNames(vaultDir)?.task).toBe("Task")
+    await expect.poll(async () => (await rememberedNames(vaultDir))?.task).toBe("Task")
   })
 })

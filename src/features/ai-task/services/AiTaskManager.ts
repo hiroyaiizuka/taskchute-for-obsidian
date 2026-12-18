@@ -553,6 +553,12 @@ interface InternalRun {
   handle: AiRunProcessHandle | null
   /** Set alongside handle for terminal runs; carries the write() capability */
   terminalHandle: TerminalRunHandle | null
+  /**
+   * The dispatcher terminalHandle came from. Its broker client outlives the
+   * plugin instance that made it, and keeps serving this run after the
+   * runtime is handed to the next instance (setTerminalRendererLeaseToken).
+   */
+  terminalDispatcher?: AiTerminalDispatcher
   exited: boolean
   /**
    * Bounded ring buffer of raw terminal output (terminal runs only): whole
@@ -1380,8 +1386,7 @@ export class AiTaskManager {
           },
         )
         record.terminalSessionId = terminalHandle.sessionId
-        internal.terminalHandle = terminalHandle
-        internal.handle = terminalHandle
+        internal.handle = this.bindTerminal(internal, terminalHandle, terminal.dispatcher)
       } else {
         internal.handle = this.dispatchHeadlessAttempt(
           internal,
@@ -1699,8 +1704,7 @@ export class AiTaskManager {
         },
       )
       record.terminalSessionId = terminalHandle.sessionId
-      internal.terminalHandle = terminalHandle
-      internal.handle = terminalHandle
+      internal.handle = this.bindTerminal(internal, terminalHandle, terminal.dispatcher)
     } catch (error) {
       internal.exited = true
       record.status = 'failed'
@@ -1884,8 +1888,7 @@ export class AiTaskManager {
         },
       )
       record.terminalSessionId = terminalHandle.sessionId
-      internal.terminalHandle = terminalHandle
-      internal.handle = terminalHandle
+      internal.handle = this.bindTerminal(internal, terminalHandle, terminal.dispatcher)
     } catch (error) {
       internal.exited = true
       record.status = 'failed'
@@ -2817,17 +2820,23 @@ export class AiTaskManager {
     rendererLeaseGeneration?: number,
   ): Promise<void> {
     if (this.disposed) return
-    const dispatcher = this.deps.terminal?.dispatcher
-    if (
-      dispatcher?.isPersistent !== true ||
-      typeof dispatcher.setRendererLeaseToken !== 'function'
-    ) {
-      return
+    // The broker takes frames only under the newest lease, so every client a
+    // live run still writes through moves to it, not just this instance's.
+    const dispatchers = new Set<AiTerminalDispatcher>()
+    if (this.deps.terminal) dispatchers.add(this.deps.terminal.dispatcher)
+    for (const run of this.runs.values()) {
+      if (!run.exited && run.terminalDispatcher) dispatchers.add(run.terminalDispatcher)
     }
-    await dispatcher.setRendererLeaseToken(
-      rendererLeaseToken,
-      rendererLeaseOwnerId,
-      rendererLeaseGeneration,
+    await Promise.all(
+      [...dispatchers]
+        .filter((dispatcher) => dispatcher.isPersistent === true)
+        .map(async (dispatcher) => {
+          await dispatcher.setRendererLeaseToken?.(
+            rendererLeaseToken,
+            rendererLeaseOwnerId,
+            rendererLeaseGeneration,
+          )
+        }),
     )
   }
 
@@ -3259,6 +3268,21 @@ export class AiTaskManager {
     this.appendEvent(internal.record, kept)
     appendBoundedEvent(internal.unlogged, kept)
     this.notifyChange(internal.record)
+  }
+
+  /**
+   * Every way a run gets a terminal goes through here, so no run loses track
+   * of the dispatcher its handle writes through. The caller assigns the result
+   * to run.handle, where the assignment keeps it narrowed to non-null.
+   */
+  private bindTerminal(
+    internal: InternalRun,
+    terminalHandle: TerminalRunHandle,
+    dispatcher: AiTerminalDispatcher,
+  ): TerminalRunHandle {
+    internal.terminalHandle = terminalHandle
+    internal.terminalDispatcher = dispatcher
+    return terminalHandle
   }
 
   /**
@@ -3834,8 +3858,7 @@ export class AiTaskManager {
             },
           )
           if (!internal.exited) {
-            internal.terminalHandle = terminalHandle
-            internal.handle = terminalHandle
+            internal.handle = this.bindTerminal(internal, terminalHandle, dispatcher)
             // Renderer teardown may disconnect before the broker receives
             // the final resize that undoes a temporary Codex redraw size.
             if (record.host === 'codex' && record.cols && record.rows) {

@@ -11,9 +11,14 @@ export type BeforeWrite = (operation: 'create' | 'createFolder' | 'link' | 'tras
  *   note's mtime moves with it, but the metadata cache follows only on `index()`;
  * - what another program writes is on disk at once, in the file list only on `sync()`;
  * - a blank file is cached as `{}`, a file not read yet as null;
- * - creating what is already on disk throws.
+ * - creating what is already on disk throws;
+ * - `index()` tells the `changed` listeners about every file it read.
+ *
+ * With `dropOwnWrites`, a note the app writes has no cache at all until
+ * `index()`, as Obsidian returns while it reads the note again. With
+ * `readBack`, each write of the app's is indexed on the next timer turn.
  */
-export function laggingVault(initial: Record<string, string>) {
+export function laggingVault(initial: Record<string, string>, options: { dropOwnWrites?: boolean; readBack?: boolean } = {}) {
   const files = new Map<string, { text: string; mtime: number }>()
   const folders = new Set<string>()
   const listed = new Map<string, TFile | TFolder>()
@@ -23,6 +28,7 @@ export function laggingVault(initial: Record<string, string>) {
   const unresolvedLinks: Record<string, Record<string, number>> = {}
   const trashed: string[] = []
   const writes: string[] = []
+  const changed = new Set<(file: TFile) => void>()
   const hooks: { before: BeforeWrite; afterLink: () => void | Promise<void> } = {
     before: () => undefined,
     afterLink: () => undefined,
@@ -100,11 +106,17 @@ export function laggingVault(initial: Record<string, string>) {
         }
       }
     }
+    for (const path of cache.keys()) {
+      const file = listed.get(path)
+      if (file instanceof TFile) for (const listener of [...changed]) listener(file)
+    }
   }
   const own = (path: string, text: string) => {
     write(path, text)
     list(path)
     Object.assign((listed.get(path) as TFile).stat, { mtime: clock, size: Buffer.byteLength(text) })
+    if (options.dropOwnWrites) cache.delete(path)
+    if (options.readBack) window.setTimeout(index, 0)
   }
   const textOf = (path: string) => {
     const file = files.get(path)
@@ -193,6 +205,13 @@ export function laggingVault(initial: Record<string, string>) {
       resolvedLinks,
       unresolvedLinks,
       getFileCache: (file: TFile) => cache.get(file.path) ?? null,
+      on: (name: string, listener: (file: TFile) => void) => {
+        if (name === 'changed') changed.add(listener)
+        return listener
+      },
+      offref: (ref: (file: TFile) => void) => {
+        changed.delete(ref)
+      },
       getFirstLinkpathDest: (link: string) => {
         const notes = app.vault.getMarkdownFiles()
         return notes.find((note) => note.path === `${link}.md`) ?? notes.find((note) => note.basename === link) ?? null
@@ -232,6 +251,11 @@ export function laggingVault(initial: Record<string, string>) {
     write,
     sync,
     index,
+    /** A `changed` event for `path` without reading anything: one for an earlier write, arriving late. */
+    emitChanged: (path: string) => {
+      const file = listed.get(path)
+      if (file instanceof TFile) for (const listener of [...changed]) listener(file)
+    },
     remove,
     file: (path: string) => listed.get(path) as TFile,
     text: (path: string) => files.get(path)?.text ?? null,
