@@ -109,14 +109,16 @@ export class BackupPruner {
   }
 
   /**
-   * Keeps two sets of a month whose halves can all be read, however old: the
-   * newest, which can still put the day state file back while it is broken
-   * (or arrives broken by sync after this runs), and the one holding the most
-   * days. Once the file was emptied, deleted or cut down and then saved with
-   * fewer days, the newer sets hold only those, and that one is what can put
-   * the rest back. In a month whose days only grow, both are the same set.
-   * With no such set, the newest set is kept. When a backup cannot be read at
-   * all, the month keeps everything this time.
+   * Keeps up to three sets of a month, however old: the newest; the newest
+   * whose halves can all be read, which can still put the day state file
+   * back while it is broken (or arrives broken by sync after this runs); and
+   * of those that can be read, the one holding the most days. Once the file
+   * was emptied, deleted or cut down and then saved with fewer days, the
+   * newer sets hold only those, and that one is what can put the rest back.
+   * The newest set stays even when it looks unreadable, since a read that
+   * came back blank once is not read again. In a month whose days only grow,
+   * all three are the same set. When a backup cannot be read at all, the
+   * month keeps everything this time.
    */
   private async keepsRestorableSets(children: TAbstractFile[], cutoff: number): Promise<(path: string) => boolean> {
     const files = new Map(children.filter((child): child is TFile => child instanceof TFile).map((file) => [file.path, file]))
@@ -140,7 +142,7 @@ export class BackupPruner {
         restorable ??= set
         if (!fullest || days > fullest.days) fullest = { set, days }
       }
-      return restorable ? keep(restorable, fullest?.set) : keep(sets[0])
+      return keep(sets[0], restorable, fullest?.set)
     } catch (error) {
       console.warn('[BackupPruner] Failed to read a backup; keeping the month as it is', error)
       return () => true

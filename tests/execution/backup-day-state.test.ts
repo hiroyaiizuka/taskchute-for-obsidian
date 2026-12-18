@@ -508,16 +508,21 @@ describe('which backups the pruning keeps', () => {
     expect(backupsIn(context.files)).toEqual([`${FOLDER}/${recent}.json`, `${FOLDER}/${recent}.state.json`])
   })
 
-  test('a month no longer written keeps its newest set that can be read, both halves', async () => {
+  test('a month no longer written keeps its newest set that can be read, both halves, and its newest set', async () => {
     const context = createPlugin({ backupRetentionDays: 1 })
     putSet(context, 5 * DAY, { tasks: tasksFile('5d'), state: stateFile([]) })
     const kept = putSet(context, 4 * DAY, { tasks: tasksFile('4d'), state: stateFile([]) })
     putSet(context, 3 * DAY, { tasks: tasksFile('3d'), state: BROKEN })
-    putSet(context, 2 * DAY, { tasks: tasksFile('2d'), state: '  \n' })
+    const newest = putSet(context, 2 * DAY, { tasks: tasksFile('2d'), state: '  \n' })
 
     await new BackupPruner(context.plugin).prune()
 
-    expect(backupsIn(context.files)).toEqual([`${FOLDER}/${kept}.json`, `${FOLDER}/${kept}.state.json`])
+    expect(backupsIn(context.files)).toEqual([
+      `${FOLDER}/${kept}.json`,
+      `${FOLDER}/${kept}.state.json`,
+      `${FOLDER}/${newest}.json`,
+      `${FOLDER}/${newest}.state.json`,
+    ])
   })
 
   test('a kept set with only a day-state half keeps that half', async () => {
@@ -603,7 +608,8 @@ describe('which backups the pruning keeps', () => {
     // with its newest set inside the retention. The broken month's three
     // newest day states, then both halves of its other nine sets.
     expect(backupReads(context)).toBe(2 * 12 * 24 + 2 * (12 + 1) + (3 + 2 * 9))
-    expect(Array.from(context.files.keys()).filter((p) => p.includes('/backups/')).length).toBe(2 * (24 + 1 + 1))
+    // The broken month also keeps its newest set.
+    expect(Array.from(context.files.keys()).filter((p) => p.includes('/backups/')).length).toBe(2 * (24 + 1 + 2))
 
     jest.advanceTimersByTime(HOUR)
     context.vault.read.mockClear()
@@ -660,14 +666,19 @@ describe('which backups the pruning keeps', () => {
     expect(backupsIn(context.files)).toEqual([`${FOLDER}/${last}.json`, `${FOLDER}/${last}.state.json`])
   })
 
-  test('a set whose execution-log half cannot be read is not the kept one: the newest set with both halves readable is', async () => {
+  test('a set whose execution-log half cannot be read is not the kept one that restores: the newest set with both halves readable is', async () => {
     const context = createPlugin({ backupRetentionDays: 1 })
     const whole = putSet(context, 4 * DAY, { tasks: tasksFile('4d'), state: stateFile([]) })
-    putSet(context, 3 * DAY, { tasks: '{"taskExecutions": {', state: stateFile([]) })
+    const newest = putSet(context, 3 * DAY, { tasks: '{"taskExecutions": {', state: stateFile([]) })
 
     await new BackupPruner(context.plugin).prune()
 
-    expect(backupsIn(context.files)).toEqual([`${FOLDER}/${whole}.json`, `${FOLDER}/${whole}.state.json`])
+    expect(backupsIn(context.files)).toEqual([
+      `${FOLDER}/${whole}.json`,
+      `${FOLDER}/${whole}.state.json`,
+      `${FOLDER}/${newest}.json`,
+      `${FOLDER}/${newest}.state.json`,
+    ])
     await new BackupRestoreService(context.plugin).restoreFromBackup('2026-10', `${FOLDER}/${whole}.json`)
     expect(context.files.get(TASKS)).toContain('4d')
   })
