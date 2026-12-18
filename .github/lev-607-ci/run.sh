@@ -23,7 +23,7 @@ case "$JOB" in
   # release/3.1.9 before LEV-607
   before) subject=4e0339c8fd99bc3e8a6cd586a28e9df8056b4a21 ;;
   # the branch before these fixes
-  previous) subject=153bb6a1c8125c3dd54cde0e6066fb8108d2f48d ;;
+  previous) subject=ede78bc03886ba3a81e35ee9f2840e3c64f7bb34 ;;
   after|full) subject=$head ;;
   *) exit 1 ;;
 esac
