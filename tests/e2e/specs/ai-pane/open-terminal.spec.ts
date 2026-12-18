@@ -1,7 +1,6 @@
 import { execFileSync } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
@@ -50,9 +49,9 @@ async function outputOf(page: Page, runId: string): Promise<string> {
   return page.evaluate((run) => window.__lev377Output?.[run] ?? "", runId)
 }
 
-function brokerDescriptorPath(vault: string): string {
+function brokerDescriptorPath(tempDir: string, vault: string): string {
   const hash = crypto.createHash("sha256").update(`taskchute-plus:${vault}`).digest("hex").slice(0, 24)
-  return path.join(os.tmpdir(), `taskchute-plus-ai-broker-${hash}.json`)
+  return path.join(tempDir, `taskchute-plus-ai-broker-${hash}.json`)
 }
 
 test("a + terminal opens and takes input on launchd's minimal PATH, with no AI task run first", async ({ obsidian, home }, testInfo) => {
@@ -97,7 +96,7 @@ test("a + terminal opens and takes input on launchd's minimal PATH, with no AI t
 
     // The broker runs on an absolute Node.js, never the bare name the minimal
     // PATH cannot resolve.
-    const descriptor = JSON.parse(fs.readFileSync(brokerDescriptorPath(vault), "utf8")) as { pid: number }
+    const descriptor = JSON.parse(fs.readFileSync(brokerDescriptorPath(obsidian.tempDir, vault), "utf8")) as { pid: number }
     const brokerCommand = execFileSync("/bin/ps", ["-o", "command=", "-p", String(descriptor.pid)], { encoding: "utf8" })
     expect(brokerCommand.trim().startsWith("/")).toBe(true)
 

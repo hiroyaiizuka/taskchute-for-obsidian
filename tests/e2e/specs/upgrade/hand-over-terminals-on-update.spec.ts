@@ -2,7 +2,6 @@ import { execFileSync } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import net from "node:net"
-import os from "node:os"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
@@ -80,19 +79,14 @@ async function installAndReload(page: Page, vaultDir: string, mainJs: string): P
   await page.waitForFunction((id) => Boolean(window.app.plugins.plugins[id]), PLUGIN_ID)
 }
 
-function descriptorPath(vault: string): string {
+function descriptorPath(tempDir: string, vault: string): string {
   const hash = crypto.createHash("sha256").update(`taskchute-plus:${vault}`).digest("hex").slice(0, 24)
-  return path.join(os.tmpdir(), `taskchute-plus-ai-broker-${hash}.json`)
+  return path.join(tempDir, `taskchute-plus-ai-broker-${hash}.json`)
 }
 
-/** Each test's vault path is the same on every run; drop a descriptor a failed run left. */
-function forgetLeftoverDescriptor(vault: string): void {
-  fs.rmSync(descriptorPath(vault), { force: true })
-}
-
-function readDescriptor(vault: string): Descriptor | null {
+function readDescriptor(tempDir: string, vault: string): Descriptor | null {
   try {
-    return JSON.parse(fs.readFileSync(descriptorPath(vault), "utf8")) as Descriptor
+    return JSON.parse(fs.readFileSync(descriptorPath(tempDir, vault), "utf8")) as Descriptor
   } catch {
     return null
   }
@@ -216,6 +210,7 @@ async function startShell(page: Page, marker: string): Promise<string> {
 async function runOldReleaseWithTerminal(
   page: Page,
   vaultDir: string,
+  tempDir: string,
   home: string,
   claude: string,
 ): Promise<{ vault: string; old: Descriptor }> {
@@ -223,13 +218,12 @@ async function runOldReleaseWithTerminal(
     fs.writeFileSync(path.join(home, rc), "PS1='$ '\n")
   }
   const vault = await page.evaluate(() => (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath())
-  forgetLeftoverDescriptor(vault)
   await installAndReload(page, vaultDir, await releasedMainJs(OLD_RELEASE))
   await enableAiTasks(page, claude, "terminal")
   await openTaskChute(page)
   await startShell(page, "OLD")
 
-  const old = readDescriptor(vault)
+  const old = readDescriptor(tempDir, vault)
   // The released broker writes the descriptor format from before the proof.
   expect(old?.version).toBe(1)
   expect(isAlive(old!.pid)).toBe(true)
@@ -341,7 +335,7 @@ test(`updating from ${OLD_RELEASE} with a live terminal moves to a new broker wi
   skipOnWindows(OLD_RELEASE_HAD_NO_WINDOWS_BROKER)
   const { page, vaultDir } = obsidian
   const claude = writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed")
-  const { vault, old } = await runOldReleaseWithTerminal(page, vaultDir, home!, claude)
+  const { vault, old } = await runOldReleaseWithTerminal(page, vaultDir, obsidian.tempDir, home!, claude)
   let fresh: Descriptor | null = null
   try {
     await updateToThisBuild(page, vaultDir, claude)
@@ -356,7 +350,7 @@ test(`updating from ${OLD_RELEASE} with a live terminal moves to a new broker wi
 
     // A terminal opened after the update runs on a fresh broker that proves itself.
     await startShell(page, "NEW")
-    fresh = readDescriptor(vault)
+    fresh = readDescriptor(obsidian.tempDir, vault)
     expect(fresh?.version).toBe(2)
     expect(fresh?.pid).not.toBe(old.pid)
 
@@ -373,7 +367,7 @@ test(`after updating from ${OLD_RELEASE}, a process that takes the old broker's 
   skipOnWindows(OLD_RELEASE_HAD_NO_WINDOWS_BROKER)
   const { page, vaultDir } = obsidian
   const claude = writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed")
-  const { vault, old } = await runOldReleaseWithTerminal(page, vaultDir, home!, claude)
+  const { vault, old } = await runOldReleaseWithTerminal(page, vaultDir, obsidian.tempDir, home!, claude)
   let impostor: Impostor | null = null
   let fresh: Descriptor | null = null
   try {
@@ -400,7 +394,7 @@ test(`after updating from ${OLD_RELEASE}, a process that takes the old broker's 
 
     // Use the plugin after the takeover: open a terminal and type into it.
     await startShell(page, "AFTER")
-    fresh = readDescriptor(vault)
+    fresh = readDescriptor(obsidian.tempDir, vault)
     expect(fresh?.version).toBe(2)
     expect(fresh?.port).not.toBe(old.port)
     // Give any reconnect loop time to fire.
@@ -421,7 +415,6 @@ test(`an AI task ${OLD_RELEASE} was starting when the update landed never dispat
     fs.writeFileSync(path.join(home!, rc), "PS1='$ '\n")
   }
   const vault = await page.evaluate(() => (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath())
-  forgetLeftoverDescriptor(vault)
   await installAndReload(page, vaultDir, await releasedMainJs(OLD_RELEASE))
   await enableAiTasks(page, claude, "terminal")
   const { aiPath } = await createLinkedPair(page)
@@ -463,7 +456,7 @@ test(`an AI task ${OLD_RELEASE} was starting when the update landed never dispat
     // points at another process's port.
     impostor = await startImpostor()
     fs.writeFileSync(
-      descriptorPath(vault),
+      descriptorPath(obsidian.tempDir, vault),
       JSON.stringify({ version: 1, port: impostor.port, token: "e".repeat(64), pid: process.pid }),
       { mode: 0o600 },
     )
@@ -485,8 +478,8 @@ test(`an AI task ${OLD_RELEASE} was starting when the update landed never dispat
       .toMatch(/^failed: .*disposed/i)
   } finally {
     await impostor?.close()
-    const left = readDescriptor(vault)
-    if (left && left.pid === process.pid) fs.rmSync(descriptorPath(vault), { force: true })
+    const left = readDescriptor(obsidian.tempDir, vault)
+    if (left && left.pid === process.pid) fs.rmSync(descriptorPath(obsidian.tempDir, vault), { force: true })
     await shutDown(page, left && left.pid !== process.pid ? [left.pid] : [])
   }
 })
@@ -495,7 +488,7 @@ test(`a lease activation ${OLD_RELEASE} was retrying when the update landed neve
   skipOnWindows(OLD_RELEASE_HAD_NO_WINDOWS_BROKER)
   const { page, vaultDir } = obsidian
   const claude = writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed")
-  const { vault, old } = await runOldReleaseWithTerminal(page, vaultDir, home!, claude)
+  const { vault, old } = await runOldReleaseWithTerminal(page, vaultDir, obsidian.tempDir, home!, claude)
   let impostor: Impostor | null = null
   let fresh: Descriptor | null = null
   try {
@@ -521,13 +514,13 @@ test(`a lease activation ${OLD_RELEASE} was retrying when the update landed neve
     expect(await page.evaluate(() => window.__lev391Outcome ?? null)).toBeNull()
 
     await updateToThisBuild(page, vaultDir, claude, "stub")
-    fresh = readDescriptor(vault)
+    fresh = readDescriptor(obsidian.tempDir, vault)
 
     // While the old retry loop is still within its window, a descriptor from
     // before the proof points at another process's port.
     impostor = await startImpostor()
     fs.writeFileSync(
-      descriptorPath(vault),
+      descriptorPath(obsidian.tempDir, vault),
       JSON.stringify({ version: 1, port: impostor.port, token: "e".repeat(64), pid: process.pid }),
       { mode: 0o600 },
     )
@@ -538,8 +531,8 @@ test(`a lease activation ${OLD_RELEASE} was retrying when the update landed neve
     expect(impostor.connections()).toBe(0)
   } finally {
     await impostor?.close()
-    const left = readDescriptor(vault)
-    if (left && left.pid === process.pid) fs.rmSync(descriptorPath(vault), { force: true })
+    const left = readDescriptor(obsidian.tempDir, vault)
+    if (left && left.pid === process.pid) fs.rmSync(descriptorPath(obsidian.tempDir, vault), { force: true })
     await shutDown(page, [old.pid, ...(fresh ? [fresh.pid] : []), ...(left && left.pid !== process.pid ? [left.pid] : [])])
   }
 })
@@ -548,7 +541,7 @@ test(`a ${OLD_RELEASE} runtime whose shutdown failed is not retried after the up
   skipOnWindows(OLD_RELEASE_HAD_NO_WINDOWS_BROKER)
   const { page, vaultDir } = obsidian
   const claude = writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed")
-  const { old } = await runOldReleaseWithTerminal(page, vaultDir, home!, claude)
+  const { old } = await runOldReleaseWithTerminal(page, vaultDir, obsidian.tempDir, home!, claude)
   let impostor: Impostor | null = null
   try {
     // A hot reload within the old release first: the terminal's handle keeps
@@ -614,7 +607,7 @@ test(`updating from ${OLD_RELEASE} into a vault where AI tasks do not start stil
   skipOnWindows(OLD_RELEASE_HAD_NO_WINDOWS_BROKER)
   const { page, vaultDir } = obsidian
   const claude = writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed")
-  const { old } = await runOldReleaseWithTerminal(page, vaultDir, home!, claude)
+  const { old } = await runOldReleaseWithTerminal(page, vaultDir, obsidian.tempDir, home!, claude)
   let impostor: Impostor | null = null
   try {
     // The update lands in a plugin without a license, so no AI runtime is
@@ -655,7 +648,7 @@ test(`a ${OLD_RELEASE} runtime whose handoff expired while the plugin was off st
   skipOnWindows(OLD_RELEASE_HAD_NO_WINDOWS_BROKER)
   const { page, vaultDir } = obsidian
   const claude = writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed")
-  const { old } = await runOldReleaseWithTerminal(page, vaultDir, home!, claude)
+  const { old } = await runOldReleaseWithTerminal(page, vaultDir, obsidian.tempDir, home!, claude)
   let impostor: Impostor | null = null
   try {
     // A hot reload within the old release first: the terminal's handle keeps
