@@ -37,7 +37,7 @@ export const en = {
       intervalName: "Backup interval (hours)",
       intervalDesc: "Only create JSON backups if the previous backup is older than this many hours.",
       retentionName: "Backup retention (days)",
-      retentionDesc: "Backups older than this window are deleted automatically during reconciliation.",
+      retentionDesc: "Backups older than this window are deleted automatically during reconciliation, except the newest readable backup of each month, which is kept so the month can still be restored.",
     },
     googleCalendar: {
       enable: "Enable Google Calendar registration",

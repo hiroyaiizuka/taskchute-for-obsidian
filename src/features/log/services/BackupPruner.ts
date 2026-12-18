@@ -1,10 +1,13 @@
-import { normalizePath, TFile, TFolder } from 'obsidian'
+import { normalizePath, TFile, TFolder, type TAbstractFile } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { LOG_BACKUP_FOLDER, LOG_BACKUP_LEGACY_FOLDER } from '../constants'
+import { isReadableDayState, isStateBackupPath, parseBackupTimestamp, tasksBackupPathFor } from './MonthBackupSet'
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000
 
 export class BackupPruner {
+  private readonly readable = new Map<string, boolean>()
+
   constructor(private readonly plugin: TaskChutePluginLike) {}
 
   async prune(): Promise<void> {
@@ -48,6 +51,7 @@ export class BackupPruner {
 
   private async pruneRoot(folder: TFolder, cutoff: number): Promise<void> {
     const children = [...folder.children]
+    let keeps: Promise<(path: string) => boolean> | null = null
     for (const child of children) {
       if (child instanceof TFolder) {
         await this.pruneRoot(child, cutoff)
@@ -57,12 +61,48 @@ export class BackupPruner {
         continue
       }
       if (child instanceof TFile && child.extension === 'json') {
-        const shouldDelete = await this.shouldDeleteFile(child, cutoff)
-        if (shouldDelete) {
-          await this.deleteEntry(child)
-        }
+        if (!(await this.shouldDeleteFile(child, cutoff))) continue
+        keeps ??= this.keepsLastRestorableSet(children)
+        if ((await keeps)(child.path)) continue
+        await this.deleteEntry(child)
+        this.readable.delete(child.path)
       }
     }
+  }
+
+  /**
+   * Keeps the newest set of a month whose day state can be read, however old
+   * it is: while the day state file is broken (or arrives broken by sync
+   * after this runs), it is the one backup that can still put it back. When
+   * a backup cannot be read at all, the month keeps everything this time.
+   */
+  private async keepsLastRestorableSet(children: TAbstractFile[]): Promise<(path: string) => boolean> {
+    const states = children
+      .filter((child): child is TFile => child instanceof TFile && isStateBackupPath(child.path))
+      .map((file) => ({ file, time: parseBackupTimestamp(file.name) }))
+      .filter((entry): entry is { file: TFile; time: number } => entry.time !== null)
+      .sort((a, b) => b.time - a.time)
+    try {
+      for (const { file } of states) {
+        if (await this.isReadable(file)) {
+          const kept = new Set([file.path, tasksBackupPathFor(file.path)])
+          return (path) => kept.has(path)
+        }
+      }
+      return () => false
+    } catch (error) {
+      console.warn('[BackupPruner] Failed to read a backup; keeping the month as it is', error)
+      return () => true
+    }
+  }
+
+  /** Backup files are written once under their own timestamp, so each is read at most once. */
+  private async isReadable(file: TFile): Promise<boolean> {
+    const known = this.readable.get(file.path)
+    if (known !== undefined) return known
+    const readable = isReadableDayState(await this.plugin.app.vault.read(file))
+    this.readable.set(file.path, readable)
+    return readable
   }
 
   private async deleteEntry(entry: TFolder | TFile): Promise<void> {
