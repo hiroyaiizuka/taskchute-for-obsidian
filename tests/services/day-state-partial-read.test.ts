@@ -293,6 +293,49 @@ describe('an empty file seen while merging the change on disk', () => {
     expect(store.get(PATH)).toBe(written)
   })
 
+  it('merges a cached month day by day once the writer fills the file, keeping what only this device has', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const dayStore = makeDayStore(service)
+    await dayStore.addCommentTo('2026-10-02', newComment('local'))
+    await flush()
+
+    store.set(PATH, '')
+    await service.mergeExternalChange('2026-10')
+    const otherDeviceDay = { ...otherDay(), comments: [{ id: 'c-9', at: 1000, text: 'other device', updatedAt: 1000 }] }
+    store.set(
+      PATH,
+      JSON.stringify({ days: { '2026-10-01': otherDay(), '2026-10-02': otherDeviceDay }, metadata: { version: '1.0' } }),
+    )
+    const { affectedDateKeys } = await service.mergeExternalChange('2026-10')
+    for (const key of affectedDateKeys) dayStore.clear(key)
+    await dayStore.ensure('2026-10-02')
+
+    expect(affectedDateKeys.sort()).toEqual(['2026-10-01', '2026-10-02'])
+    expect(textsOf(savedDays(store)['2026-10-02'])?.sort()).toEqual(['local', 'other device'])
+    expect(dayStore.getComments({ dateKey: '2026-10-02' }).map((c) => c.text).sort()).toEqual(['local', 'other device'])
+    expectOtherDayKept(store)
+  })
+
+  it('does not stop the saves of a cached month when the merge reads a half-written file', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const dayStore = makeDayStore(service)
+    await dayStore.ensure('2026-10-02')
+
+    store.set(PATH, halfWritten())
+    await service.mergeExternalChange('2026-10')
+    store.set(PATH, fullFile())
+    await dayStore.addCommentTo('2026-10-02', newComment('new comment'))
+    await flush()
+
+    expectOtherDayKept(store)
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['new comment'])
+    expect(noticeMock).not.toHaveBeenCalled()
+  })
+
   it('keeps the other days when the writer fills the file after the merge', async () => {
     const { plugin, store } = createPlugin()
     store.set(PATH, '')
@@ -422,6 +465,25 @@ describe('the notice for a skipped save', () => {
     expect(skippedLogs()).toBe(2)
     expect(store.get(PATH)).toBe(halfWritten())
   })
+
+  it('keeps counting the 10 seconds when the merge sees the file empty while the month is unreadable', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+    const dayStore = makeDayStore(service)
+    await dayStore.addCommentTo('2026-10-02', newComment('first'))
+    await flush()
+
+    store.set(PATH, '')
+    await service.mergeExternalChange('2026-10')
+    store.set(PATH, halfWritten())
+    now = T0 + 1_000
+    await dayStore.addCommentTo('2026-10-02', newComment('second'))
+    await flush()
+
+    expect(noticeMock).toHaveBeenCalledTimes(1)
+    expect(store.get(PATH)).toBe(halfWritten())
+  })
 })
 
 describe('what makes a month that could not be read writable again', () => {
@@ -467,6 +529,35 @@ describe('what makes a month that could not be read writable again', () => {
     await flush()
 
     expect(store.get(PATH)).toBe(fullFile())
+  })
+
+  it('the merge reading the file while a save is being refused', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+    await service.loadDay(october(2))
+    store.set(PATH, fullFile())
+    await service.loadDay(october(2))
+
+    let releaseRead = () => undefined as void
+    const readHeld = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+    vault.read.mockImplementationOnce(async (file: TFile) => {
+      await readHeld
+      return store.get(file.path) ?? ''
+    })
+    const refused = service.saveDay(october(2), { ...otherDay(), deletedInstances: [] })
+    await flush()
+    await service.mergeExternalChange('2026-10')
+    releaseRead()
+    await expect(refused).rejects.toBeInstanceOf(DayStateUnreadableError)
+
+    const later = { ...otherDay(), deletedInstances: [], comments: [{ id: 'c-3', at: 2000, text: 'later', updatedAt: 2000 }] }
+    await service.saveDay(october(3), later)
+
+    expectOtherDayKept(store)
+    expect(textsOf(savedDays(store)['2026-10-03'])).toEqual(['later'])
   })
 
   it('not a merge that still cannot read the file', async () => {

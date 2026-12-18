@@ -27,8 +27,8 @@ const FOUR = ['AGENTS.md', 'CLAUDE.md', 'MEMORY.md', 'sources']
 const CHOICE = { mode: 'brainstorm', host: 'antigravity', modelId: '', effort: 'automatic' } as const
 const notices = () => (Notice as unknown as jest.Mock).mock.calls.map((call) => String(call[0]))
 
-function setup(initial: Record<string, string>) {
-  const vault = laggingVault({ [SITE]: NOTE, ...initial })
+function setup(initial: Record<string, string>, options: Parameters<typeof laggingVault>[1] = { readBack: true }) {
+  const vault = laggingVault({ [SITE]: NOTE, ...initial }, options)
   const hooks = { onReveal: () => undefined as void | Promise<void>, onStart: () => undefined as void | Promise<void> }
   const started: string[] = []
   const start = async (options: { prompt: string; current?: () => boolean }) => {
@@ -519,6 +519,72 @@ describe('what changed elsewhere still stops a picked start', () => {
     }
     expect(await board()).toBeUndefined()
     expect(vault.text(SITE)).toContain('status: todo')
+  })
+})
+
+describe('LEV-605: Obsidian has no cache for the project note until it reads its link back', () => {
+  const goal = { 'Goals/Ship.md': '---\nstatus: todo\n---\n', [SITE]: '---\nstatus: todo\ngoal: "[[Goals/Ship]]"\n---\nBody\n' }
+  const reading = { dropOwnWrites: true, readBack: true }
+  const choose = expect.stringMatching(/choose again/i)
+
+  test('the tree starts the picked AI once the note is read back', async () => {
+    const { vault, run, started } = setup(goal, reading)
+    expect(await run()).toBe('run-1')
+    expect(started).toHaveLength(1)
+    expect(vault.link(SITE)).toBe(`[[${room()}/AGENTS]]`)
+    expect(notices()).not.toContainEqual(choose)
+  })
+
+  test('the card starts the picked AI once the note is read back', async () => {
+    const { board, started } = setup(goal, reading)
+    expect(await board()).toBe('in-progress')
+    expect(started).toHaveLength(1)
+    expect(notices()).not.toContainEqual(choose)
+  })
+
+  test('a late change event for an earlier write does not end the wait for this one', async () => {
+    const { vault, run, started } = setup(goal, { dropOwnWrites: true })
+    vault.hooks.afterLink = () => {
+      window.setTimeout(() => vault.emitChanged(SITE), 0)
+      window.setTimeout(() => vault.index(), 50)
+    }
+    expect(await run()).toBe('run-1')
+    expect(started).toHaveLength(1)
+    expect(notices()).not.toContainEqual(choose)
+  })
+
+  test('a note that is never read back asks to choose again and starts nothing', async () => {
+    const { run, started } = setup(goal, { dropOwnWrites: true })
+    expect(await run()).toBeNull()
+    expect(started).toEqual([])
+    expect(notices()).toContainEqual(choose)
+  })
+
+  test('a note changed before it is read back asks to choose again and starts nothing', async () => {
+    const { vault, run, started } = setup(goal, reading)
+    vault.hooks.afterLink = () => {
+      vault.write(SITE, `${vault.text(SITE)}changed\n`)
+      vault.sync()
+    }
+    expect(await run()).toBeNull()
+    expect(started).toEqual([])
+    expect(notices()).toContainEqual(choose)
+    expect(vault.text(SITE)).toContain('changed')
+  })
+
+  test('a project whose folder is complete is not written, so the start does not wait for a read', async () => {
+    const { vault, run } = setup({
+      ...goal,
+      [SITE]: `---\nstatus: todo\ngoal: "[[Goals/Ship]]"\nai_instructions: "[[${room()}/AGENTS]]"\n---\nBody\n`,
+      [`${room()}/AGENTS.md`]: 'Rule.\n',
+      [`${room()}/CLAUDE.md`]: '@AGENTS.md\n',
+      [`${room()}/MEMORY.md`]: '',
+      [`${room()}/sources/`]: '',
+    }, { dropOwnWrites: true })
+    const started = Date.now()
+    expect(await run()).toBe('run-1')
+    expect(Date.now() - started).toBeLessThan(1000)
+    expect(vault.writes).toEqual([])
   })
 })
 

@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, todayKey } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 
 // LEV-495: the goal tree's filter, one icon at the top right that lights
 // while the tree is narrowed. It opens a panel with the three parts as chips
@@ -121,9 +122,9 @@ test("opens on what is not done, puts what is not on today there with ☀, and k
 
   // Kept in the plugin's settings (data.json), so it opens the same after a reload.
   await expect
-    .poll(() => {
+    .poll(async () => {
       const file = path.join(obsidian.vaultDir, ".obsidian", "plugins", PLUGIN_ID, "data.json")
-      return (JSON.parse(fs.readFileSync(file, "utf8")) as { goalTreeFilter?: unknown }).goalTreeFilter
+      return (await readJsonFile<{ goalTreeFilter?: unknown }>(file)).goalTreeFilter
     })
     .toEqual({ states: ["todo", "in-progress"], due: ["not-today"], kind: [] })
   await page.evaluate(async (id) => {
