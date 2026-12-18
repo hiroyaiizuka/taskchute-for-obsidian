@@ -19,6 +19,15 @@ jest.mock('obsidian', () => ({
  * was told to write carries the taskId.
  */
 
+// Each run here starts in the same millisecond as the one before, as two can on a fast machine.
+beforeEach(() => {
+  jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-18T09:00:00.000Z'))
+})
+
+afterEach(() => {
+  jest.restoreAllMocks()
+})
+
 const item = (overrides: Partial<AgentSessionListItem> = {}): AgentSessionListItem => ({
   host: 'codex', id: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b', path: '/home/.codex/sessions/rollout.jsonl', cwd: VAULT,
   title: 'Brainstorm the TaskChute goal', archived: false, updatedAt: 1, ...overrides,
