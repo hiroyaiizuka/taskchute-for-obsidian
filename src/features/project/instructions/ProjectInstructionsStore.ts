@@ -529,7 +529,12 @@ export class ProjectInstructionsStore {
         rememberLinked(projectFile, path)
         frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${linkPathOf(path)}]]`
         // Until Obsidian reads the note back it has no cache for it, and the picked start reads the project's goal there next.
-        if (picked) indexed = waitForIndexed(this.app, projectFile.path)
+        if (picked) {
+          const written = linkPathOf(path)
+          // Only the read-back of this write: a `changed` for an earlier one can come first.
+          indexed = waitForIndexed(this.app, projectFile.path, undefined, () =>
+            readProjectInstructionsLink(this.app.metadataCache.getFileCache(projectFile)?.frontmatter) === written)
+        }
       }
     })
     if (picked && unchanged && before !== null) {

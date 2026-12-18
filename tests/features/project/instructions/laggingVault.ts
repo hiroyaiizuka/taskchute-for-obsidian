@@ -251,6 +251,11 @@ export function laggingVault(initial: Record<string, string>, options: { dropOwn
     write,
     sync,
     index,
+    /** A `changed` event for `path` without reading anything: one for an earlier write, arriving late. */
+    emitChanged: (path: string) => {
+      const file = listed.get(path)
+      if (file instanceof TFile) for (const listener of [...changed]) listener(file)
+    },
     remove,
     file: (path: string) => listed.get(path) as TFile,
     text: (path: string) => files.get(path)?.text ?? null,

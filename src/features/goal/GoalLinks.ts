@@ -71,12 +71,15 @@ export function waitForIndexed(
   app: Pick<App, 'metadataCache'>,
   path: string,
   timeoutMs = 3000,
+  /** When given, a `changed` event counts only once this holds: an event for an earlier write can come first. */
+  ready?: () => boolean,
 ): Promise<void> {
   return new Promise((resolve) => {
     const cache = app.metadataCache
     let timer = 0
     const ref = cache.on('changed', (changed) => {
       if (changed.path !== path) return
+      if (ready && !ready()) return
       finish()
     })
     const finish = () => {

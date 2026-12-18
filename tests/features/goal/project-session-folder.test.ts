@@ -542,6 +542,17 @@ describe('LEV-605: Obsidian has no cache for the project note until it reads its
     expect(notices()).not.toContainEqual(choose)
   })
 
+  test('a late change event for an earlier write does not end the wait for this one', async () => {
+    const { vault, run, started } = setup(goal, { dropOwnWrites: true })
+    vault.hooks.afterLink = () => {
+      window.setTimeout(() => vault.emitChanged(SITE), 0)
+      window.setTimeout(() => vault.index(), 50)
+    }
+    expect(await run()).toBe('run-1')
+    expect(started).toHaveLength(1)
+    expect(notices()).not.toContainEqual(choose)
+  })
+
   test('a note that is never read back asks to choose again and starts nothing', async () => {
     const { run, started } = setup(goal, { dropOwnWrites: true })
     expect(await run()).toBeNull()
