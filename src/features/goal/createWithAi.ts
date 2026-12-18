@@ -1,9 +1,7 @@
 import { Platform, TFile, normalizePath, type App } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { isAiTaskLicensed } from '@/features/ai-task/availability'
-import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
 import { t } from '@/i18n'
-import { projectName } from '@/features/project/projectName'
 import { goalSessionUnavailableReason, startProjectSession } from './goalSession'
 import { getGoalFolderPath, isGoalFeatureEnabled } from './GoalConfig'
 
@@ -53,29 +51,20 @@ export async function readAiTemplate(app: Pick<App, 'vault'>, template: TFile | 
 }
 
 /**
- * After a project is made with AI: gives it an AI room with a minimal
- * AGENTS.md (the existing store makes it), then starts the brainstorm that
- * fills the note and the instructions in.
+ * After a project is made with AI: starts the brainstorm session, which ensures
+ * the project's AI room (with an empty AGENTS.md unless an existing folder had
+ * instructions) and fills the note and instructions in.
  */
 export async function startCreatedProjectSession(
   plugin: CreateWithAiPlugin,
   project: TFile,
   options: { goal: TFile | null; template: TFile | null },
 ): Promise<string | null> {
-  const store = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
-  let instructionsNote: TFile | null = null
-  try {
-    instructionsNote = store.findNote(project) ?? (await store.save(project, `# ${projectName(project.basename, plugin.app.metadataCache.getFileCache(project)?.frontmatter, plugin.settings.projectTitlePrefix ?? '')}`))
-  } catch (error) {
-    // The session can still write the instructions through its proposal.
-    console.warn('[Goals] Could not make the AI room', error)
-  }
   return startProjectSession(plugin, project, {
     mode: 'brainstorm',
     goal: options.goal,
     existingTasks: [],
     creating: true,
     templatePath: options.template?.path ?? null,
-    instructionsNote,
   })
 }

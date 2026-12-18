@@ -55,7 +55,10 @@ describe('startGoalSession', () => {
     Object.assign(host.app.workspace, { getLeavesOfType })
     Object.assign(host.app, { metadataCache: { getFileCache: () => ({ frontmatter: {} }) } })
     Object.assign(host.app.vault, { cachedRead: async () => '' })
-    Object.assign(host.app.vault.adapter, { exists: async (path: string) => path.endsWith('inbox') })
+    Object.assign(host.app.vault.adapter, {
+      exists: async (path: string) => path.endsWith('inbox'),
+      list: async () => ({ files: [], folders: [] }),
+    })
     host.register = dispose => dispose()
     const choice = { mode, host: 'antigravity', modelId: 'gemini-4-neon', effort: 'low' } as const
     const note = Object.assign(new TFile(), { path: 'Notes/Draft.md', basename: 'Draft' })
@@ -93,7 +96,10 @@ describe('startGoalSession', () => {
     } })
     Object.assign(host.app, { metadataCache: { getFileCache: () => ({ frontmatter: {} }) } })
     Object.assign(host.app.vault, { cachedRead: async () => '' })
-    Object.assign(host.app.vault.adapter, { exists: async (path: string) => path.endsWith('inbox') })
+    Object.assign(host.app.vault.adapter, {
+      exists: async (path: string) => path.endsWith('inbox'),
+      list: async () => ({ files: [], folders: [] }),
+    })
     host.register = dispose => dispose()
     const choice = { mode: 'advance', host: 'antigravity', modelId: 'gemini-4-neon', effort: 'high' } as const
     Object.assign(host.app.vault, { getAbstractFileByPath: () => current })
@@ -118,7 +124,10 @@ describe('startGoalSession', () => {
     Object.assign(host.app.workspace, { getLeavesOfType: () => [{ view: {} }] })
     Object.assign(host.app, { metadataCache: { getFileCache: () => ({ frontmatter: {} }) } })
     Object.assign(host.app.vault, { getAbstractFileByPath: () => current, cachedRead: async () => '' })
-    Object.assign(host.app.vault.adapter, { exists: async (path: string) => path.endsWith('inbox') })
+    Object.assign(host.app.vault.adapter, {
+      exists: async (path: string) => path.endsWith('inbox'),
+      list: async () => ({ files: [], folders: [] }),
+    })
     host.register = dispose => dispose()
     const start = jest.fn(() => ({ pid: 1, sessionId: 'fake', write: jest.fn(), stop: jest.fn(), forceKill: jest.fn() }))
     const makeTempFilePath = jest.fn(() => '/fake/log')
