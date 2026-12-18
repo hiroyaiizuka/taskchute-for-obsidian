@@ -1,0 +1,205 @@
+/**
+ * A row being dragged when the list is drawn again, as a synced day state, tco,
+ * the slot boundary or a changed task note draw it (LEV-627), ends that drag
+ * without dropping it. Wherever the press is let go afterwards, nothing moves
+ * and the next drag works (LEV-634).
+ *
+ * jsdom has no pointer capture. Once the grip that held the pointer is gone
+ * from the page, the release goes to whatever is under the pointer, so each
+ * release here is sent to that element.
+ */
+import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
+import { closeView, drawnRows, NoteVault, openView, TASKS, todayKey } from './noteEventsHarness'
+
+const SETTLE_MS = 500
+const ORDER = ['Write report', 'Call the bank', 'Buy stamps']
+
+type Pointer = { pointerId: number; pointerType: 'mouse' | 'touch' }
+const MOUSE: Pointer = { pointerId: 1, pointerType: 'mouse' }
+
+function pointer(type: string, clientY: number, { pointerId, pointerType }: Pointer): PointerEvent {
+  return new PointerEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX: 10,
+    clientY,
+    pointerId,
+    pointerType,
+    isPrimary: true,
+  })
+}
+
+const names = (view: TaskChuteView) => drawnRows(view).map((drawn) => drawn.name)
+const ghosts = () => document.querySelectorAll('.task-item-drag-ghost').length
+const faded = (view: TaskChuteView) => view.taskList.querySelectorAll('.task-item.dragging').length
+
+function rowEl(view: TaskChuteView, name: string): HTMLElement {
+  const found = view.taskList.querySelector<HTMLElement>(`[data-task-path="${TASKS}/${name}.md"]`)
+  if (!found) throw new Error(`${name} is not drawn`)
+  return found
+}
+
+function gripOf(view: TaskChuteView, name: string): HTMLElement {
+  const found = rowEl(view, name).querySelector<HTMLElement>('.drag-handle')
+  if (!found) throw new Error(`${name} has no grip`)
+  return found
+}
+
+/** Presses the grip of `name` and moves the pointer over `over`. */
+function grab(view: TaskChuteView, name: string, over: string, who: Pointer = MOUSE): HTMLElement {
+  const grip = gripOf(view, name)
+  jest.spyOn(document, 'elementFromPoint').mockReturnValue(rowEl(view, over))
+  grip.dispatchEvent(pointer('pointerdown', 5, who))
+  grip.dispatchEvent(pointer('pointermove', 45, who))
+  return grip
+}
+
+/** Lets go over `target`, the element under the pointer. */
+function release(target: Element, who: Pointer = MOUSE): void {
+  jest.spyOn(document, 'elementFromPoint').mockReturnValue(target)
+  target.dispatchEvent(pointer('pointerup', 45, who))
+}
+
+function slotHeader(view: TaskChuteView): HTMLElement {
+  const found = view.taskList.querySelector<HTMLElement>('.time-slot-header')
+  if (!found) throw new Error('no slot header')
+  return found
+}
+
+function task(more: Record<string, unknown> = {}): Record<string, unknown> {
+  return { tags: ['task'], target_date: todayKey(), ...more }
+}
+
+describe('A row dragged while the list is drawn again (LEV-634)', () => {
+  let vault: NoteVault
+  let view: TaskChuteView | null
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: new Date(2026, 11, 16, 7, 0, 0) })
+    vault = new NoteVault()
+    view = null
+  })
+
+  afterEach(async () => {
+    jest.restoreAllMocks()
+    document.querySelectorAll('.task-item-drag-ghost').forEach((ghost) => ghost.remove())
+    if (view) await closeView(view)
+    jest.useRealTimers()
+  })
+
+  async function open(): Promise<TaskChuteView> {
+    vault.note(`${TASKS}/Write report.md`, task({ scheduled_time: '09:00' }))
+    vault.note(`${TASKS}/Call the bank.md`, task({ scheduled_time: '09:10' }))
+    vault.note(`${TASKS}/Buy stamps.md`, task({ scheduled_time: '09:20' }))
+    view = await openView(vault)
+    await view.saveTaskOrders()
+    await jest.advanceTimersByTimeAsync(SETTLE_MS * 2)
+    expect(names(view)).toEqual(ORDER)
+    return view
+  }
+
+  /** A full drag of Buy stamps onto the lower half of Write report, by mouse or by finger. */
+  async function dragBuyStampsBelowWriteReport(view: TaskChuteView, who: Pointer = MOUSE): Promise<void> {
+    const grip = grab(view, 'Buy stamps', 'Write report', who)
+    expect(ghosts()).toBe(1)
+    expect(rowEl(view, 'Buy stamps').classList.contains('dragging')).toBe(true)
+    grip.dispatchEvent(pointer('pointerup', 45, who))
+    jest.restoreAllMocks()
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+    expect(ghosts()).toBe(0)
+    expect(names(view)).toEqual(['Write report', 'Buy stamps', 'Call the bank'])
+  }
+
+  const redraws: Array<[string, (view: TaskChuteView) => Promise<void>]> = [
+    [
+      'the list drawn again',
+      async (view) => {
+        view.renderTaskList()
+      },
+    ],
+    [
+      'a day state synced from another device',
+      async () => {
+        const [statePath, state] = [...vault.files].find(([name]) => name.endsWith('-state.json')) ?? []
+        if (!statePath || !state) throw new Error('no day state file')
+        vault.write(statePath, `${JSON.stringify(JSON.parse(state.text), null, 1)}\n`)
+        await jest.advanceTimersByTimeAsync(SETTLE_MS * 4)
+      },
+    ],
+  ]
+
+  describe.each(redraws)('%s mid-drag', (_, redraw) => {
+    test('then let go over a slot header: nothing moves, and the next drag works', async () => {
+      const view = await open()
+      const grip = grab(view, 'Buy stamps', 'Write report')
+
+      await redraw(view)
+      expect(view.taskList.contains(grip)).toBe(false)
+      release(slotHeader(view))
+      await jest.advanceTimersByTimeAsync(SETTLE_MS)
+
+      expect(ghosts()).toBe(0)
+      expect(faded(view)).toBe(0)
+      expect(names(view)).toEqual(ORDER)
+      await dragBuyStampsBelowWriteReport(view)
+    })
+
+    test('then let go over the empty part of the list: nothing moves, and the next drag works', async () => {
+      const view = await open()
+      const grip = grab(view, 'Buy stamps', 'Write report')
+
+      await redraw(view)
+      expect(view.taskList.contains(grip)).toBe(false)
+      release(view.taskList)
+      await jest.advanceTimersByTimeAsync(SETTLE_MS)
+
+      expect(ghosts()).toBe(0)
+      expect(faded(view)).toBe(0)
+      expect(names(view)).toEqual(ORDER)
+      await dragBuyStampsBelowWriteReport(view)
+    })
+
+    test('then let go over another row: the row that was dragged is not dropped there', async () => {
+      const view = await open()
+      const grip = grab(view, 'Buy stamps', 'Write report')
+
+      await redraw(view)
+      expect(view.taskList.contains(grip)).toBe(false)
+      release(rowEl(view, 'Call the bank'))
+      await jest.advanceTimersByTimeAsync(SETTLE_MS)
+
+      expect(ghosts()).toBe(0)
+      expect(names(view)).toEqual(ORDER)
+      await dragBuyStampsBelowWriteReport(view)
+    })
+
+    test('then a later press let go over a row moves nothing', async () => {
+      const view = await open()
+      grab(view, 'Buy stamps', 'Write report')
+
+      await redraw(view)
+      release(slotHeader(view))
+      release(rowEl(view, 'Buy stamps'))
+      await jest.advanceTimersByTimeAsync(SETTLE_MS)
+
+      expect(ghosts()).toBe(0)
+      expect(names(view)).toEqual(ORDER)
+    })
+
+    test('by finger, then lifted over a slot header: nothing moves, and the next drag by finger works', async () => {
+      const view = await open()
+      const finger = { pointerId: 11, pointerType: 'touch' } as const
+      const grip = grab(view, 'Buy stamps', 'Write report', finger)
+
+      await redraw(view)
+      expect(view.taskList.contains(grip)).toBe(false)
+      release(slotHeader(view), finger)
+      await jest.advanceTimersByTimeAsync(SETTLE_MS)
+
+      expect(ghosts()).toBe(0)
+      expect(faded(view)).toBe(0)
+      expect(names(view)).toEqual(ORDER)
+      await dragBuyStampsBelowWriteReport(view, { pointerId: 12, pointerType: 'touch' })
+    })
+  })
+})
