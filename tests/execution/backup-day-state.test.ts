@@ -670,3 +670,218 @@ describe('which backups the pruning keeps', () => {
     expect(context.files.get(TASKS)).toContain('4d')
   })
 })
+
+describe('a month file that loses days keeps the set from before (LEV-619)', () => {
+  const HOUR = 60 * 60 * 1000
+  const DAY = 24 * HOUR
+  const NOW = Date.parse('2026-10-08T03:00:00.000Z')
+  const DATES = ['2026-10-06', '2026-10-07', '2026-10-08']
+  const today = new Date(2026, 9, 8)
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: NOW })
+  })
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  /** A month whose days each hold one comment, `c<day of month>`. */
+  const monthOf = (dates: string[]) =>
+    JSON.stringify({
+      days: Object.fromEntries(
+        dates.map((date) => [
+          date,
+          {
+            hiddenRoutines: [],
+            deletedInstances: [],
+            duplicatedInstances: [],
+            slotOverrides: {},
+            orders: {},
+            comments: [{ id: `c${Number(date.slice(-2))}`, text: date, at: 1000, updatedAt: 1000 }],
+          },
+        ]),
+      ),
+      metadata: { version: '1.0', lastUpdated: '2026-10-08T00:00:00.000Z' },
+    })
+
+  const stampAt = (time: number) => new Date(time).toISOString().replace(/[:.]/g, '-')
+
+  function putSet(context: ReturnType<typeof createPlugin>, age: number, state: string, tasks: string | null = tasksFile('log')) {
+    const time = NOW - age
+    const stamp = stampAt(time)
+    for (const [suffix, content] of [['.json', tasks], ['.state.json', state]] as const) {
+      if (content == null) continue
+      context.files.set(`${FOLDER}/${stamp}${suffix}`, content)
+      context.mtimes.set(`${FOLDER}/${stamp}${suffix}`, time)
+    }
+    return stamp
+  }
+
+  const setsLeft = (context: ReturnType<typeof createPlugin>) =>
+    backupsIn(context.files)
+      .filter((path) => path.endsWith('.state.json'))
+      .map((path) => path.slice(FOLDER.length + 1, -'.state.json'.length))
+
+  const backupReads = (context: ReturnType<typeof createPlugin>) =>
+    context.vault.read.mock.calls.map(([file]) => file.path).filter((path) => path.includes('/backups/'))
+
+  /** Comments of each day after restoring `entryPath` from the restore dialog. */
+  async function restoredMonth(context: ReturnType<typeof createPlugin>, entryPath: string) {
+    await new BackupRestoreService(context.plugin).restoreFromBackup('2026-10', entryPath)
+    context.dayStateService.clearCache()
+    const month: Record<string, string[] | undefined> = {}
+    for (const date of DATES) {
+      const day = await context.dayStateService.loadDay(new Date(`${date}T12:00:00`))
+      month[date] = day.comments?.map((c) => c.id)
+    }
+    return month
+  }
+
+  /**
+   * Three days in use; a comment saved backs the month up as it was. Then
+   * something outside breaks the file, and use goes on past the retention:
+   * every three hours the log is written and today gets a comment.
+   */
+  async function breakThenUse(context: ReturnType<typeof createPlugin>, breakIt: () => void) {
+    const { plugin, files, dayStateService } = context
+    files.set(TASKS, tasksFile('log'))
+    files.set(STATE, monthOf(DATES))
+    const day = await dayStateService.loadDay(today)
+    await dayStateService.saveDay(today, {
+      ...day,
+      comments: [...(day.comments ?? []), { id: 'before', text: 'before it broke', at: 2000, updatedAt: 2000 }],
+    })
+    breakIt()
+    dayStateService.clearCache()
+    const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    for (let hour = 3; hour <= 27; hour += 3) {
+      jest.advanceTimersByTime(3 * HOUR)
+      await new LogSnapshotWriter(plugin).write('2026-10', JSON.parse(tasksFile(`at +${hour}h`)))
+      const now = await dayStateService.loadDay(today)
+      await dayStateService.saveDay(today, {
+        ...now,
+        comments: [...(now.comments ?? []), { id: `after-${hour}`, text: 'after', at: 3000 + hour, updatedAt: 3000 + hour }],
+      })
+    }
+    errors.mockRestore()
+    await new BackupPruner(plugin).prune()
+  }
+
+  /** The restore dialog's entries whose restore brings back all three days as they were. */
+  async function entriesRestoringTheMonth(context: ReturnType<typeof createPlugin>) {
+    const entries = new BackupRestoreService(context.plugin).listBackups().get('2026-10') ?? []
+    const whole: string[] = []
+    for (const entry of entries) {
+      const month = await restoredMonth(context, entry.path).catch(() => null)
+      if (month?.['2026-10-06']?.[0] === 'c6' && month['2026-10-07']?.[0] === 'c7' && month['2026-10-08']?.[0] === 'c8') {
+        whole.push(entry.path)
+      }
+    }
+    return whole
+  }
+
+  test.each([
+    ['emptied to 0 bytes', (files: Map<string, string>) => files.set(STATE, '')],
+    ['deleted', (files: Map<string, string>) => files.delete(STATE)],
+    ['replaced with {}', (files: Map<string, string>) => files.set(STATE, '{}')],
+    ['cut down to today alone', (files: Map<string, string>) => files.set(STATE, monthOf(['2026-10-08']))],
+  ])('a month file %s, then used past the retention, still has a set from before to restore', async (_, breakIt) => {
+    const context = createPlugin({ backupRetentionDays: 1, backupIntervalHours: 2 })
+
+    await breakThenUse(context, () => breakIt(context.files))
+
+    const entries = await entriesRestoringTheMonth(context)
+    expect(entries).toEqual([`${FOLDER}/${stampAt(NOW)}.json`])
+    expect(await restoredMonth(context, entries[0])).toEqual({
+      '2026-10-06': ['c6'],
+      '2026-10-07': ['c7'],
+      '2026-10-08': ['c8'],
+    })
+  })
+
+  test('a month whose days only grow or stay keeps only its newest set past the retention, as before', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    putSet(context, 4 * DAY, monthOf(DATES.slice(0, 1)))
+    putSet(context, 3 * DAY, monthOf(DATES.slice(0, 2)))
+    putSet(context, 2 * DAY, monthOf(DATES))
+    const newest = putSet(context, 30 * HOUR, monthOf(DATES))
+
+    await new BackupPruner(context.plugin).prune()
+
+    expect(setsLeft(context)).toEqual([newest])
+  })
+
+  test('a month that lost days, grew, and lost them again keeps its newest set and one with the most days, no more', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    putSet(context, 6 * DAY, monthOf(DATES.slice(0, 2)))
+    const fullest = putSet(context, 5 * DAY, monthOf(DATES))
+    putSet(context, 4 * DAY, monthOf(DATES.slice(2)))
+    putSet(context, 3 * DAY, monthOf(DATES))
+    putSet(context, 2 * DAY, '{}')
+    const newest = putSet(context, HOUR, monthOf(DATES.slice(2)))
+
+    await new BackupPruner(context.plugin).prune()
+
+    expect(setsLeft(context)).toEqual([fullest, newest].sort())
+  })
+
+  test('once a set with as many days comes in again (sync or a restore), the set from before goes by age', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    putSet(context, 3 * DAY, monthOf(DATES))
+    putSet(context, 2 * DAY, monthOf(DATES.slice(2)))
+    const newest = putSet(context, HOUR, monthOf(DATES))
+
+    await new BackupPruner(context.plugin).prune()
+
+    expect(setsLeft(context)).toEqual([newest])
+  })
+
+  test('the set with the most days whose execution-log half cannot be read is not kept; the fullest one that restores is', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    const whole = putSet(context, 4 * DAY, monthOf(DATES.slice(0, 2)))
+    putSet(context, 3 * DAY, monthOf(DATES), '{"taskExecutions": {')
+    const newest = putSet(context, HOUR, monthOf(DATES.slice(2)))
+
+    await new BackupPruner(context.plugin).prune()
+
+    expect(setsLeft(context)).toEqual([whole, newest].sort())
+  })
+
+  test('a failed read of an older set keeps the month as it is this time', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    const older = putSet(context, 3 * DAY, monthOf(DATES))
+    const newest = putSet(context, 2 * DAY, monthOf(DATES))
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const read = context.vault.read.getMockImplementation()!
+    context.vault.read.mockImplementation(async (file: TFile) => {
+      if (file.path.startsWith(`${FOLDER}/${older}`)) throw new Error('EIO')
+      return read(file)
+    })
+
+    await new BackupPruner(context.plugin).prune()
+
+    expect(setsLeft(context)).toEqual([older, newest])
+    warn.mockRestore()
+  })
+
+  test('reads each set past the retention once for the vault, and no set within it but the newest readable', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    const expired = [4, 3, 2].map((days) => putSet(context, days * DAY, monthOf(DATES)))
+    const within = [20, 10, 5].map((hours) => putSet(context, hours * HOUR, monthOf(DATES.slice(2))))
+    const newest = putSet(context, HOUR, monthOf(DATES.slice(2)))
+
+    await new LogReconciler(context.plugin).reconcilePendingDeltas()
+
+    const read = backupReads(context).sort()
+    expect(read).toEqual(
+      [newest, ...expired].flatMap((stamp) => [`${FOLDER}/${stamp}.json`, `${FOLDER}/${stamp}.state.json`]).sort(),
+    )
+    expect(read.filter((path) => within.some((stamp) => path.includes(stamp)))).toEqual([])
+    expect(setsLeft(context)).toEqual([expired[2], ...within, newest].sort())
+
+    jest.advanceTimersByTime(HOUR)
+    context.vault.read.mockClear()
+    await new LogReconciler(context.plugin).reconcilePendingDeltas()
+    expect(backupReads(context)).toEqual([])
+  })
+})
