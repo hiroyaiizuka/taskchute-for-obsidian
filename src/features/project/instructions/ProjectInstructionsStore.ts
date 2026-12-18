@@ -1,4 +1,5 @@
 import { TFile, normalizePath, type App } from 'obsidian'
+import { waitForIndexed } from '@/features/goal/GoalLinks'
 import {
   PROJECT_INSTRUCTIONS_LINK_KEY,
   isProjectInstructionsFrontmatter,
@@ -521,17 +522,27 @@ export class ProjectInstructionsStore {
     const before = picked ? await vault.read(projectFile).catch(() => null) : null
     const unchanged = !picked || (await this.unchanged(picked))
     if (onlyUnchanged && !unchanged) throw new PickChangedError()
+    let indexed: Promise<void> | undefined
     await fileManager.processFrontMatter(projectFile, (frontmatter: Record<string, unknown>) => {
       const path = edit(readProjectInstructionsLink(frontmatter))
       if (path !== null) {
         rememberLinked(projectFile, path)
         frontmatter[PROJECT_INSTRUCTIONS_LINK_KEY] = `[[${linkPathOf(path)}]]`
+        // Until Obsidian reads the note back it has no cache for it, and the picked start reads the project's goal there next.
+        if (picked) {
+          const written = linkPathOf(path)
+          // Only the read-back of this write: a `changed` for an earlier one can come first.
+          indexed = waitForIndexed(this.app, projectFile.path, undefined, () =>
+            readProjectInstructionsLink(this.app.metadataCache.getFileCache(projectFile)?.frontmatter) === written)
+        }
       }
     })
-    if (!picked || !unchanged || before === null) return
-    const version = projectFile.stat.mtime
-    const after = await vault.read(projectFile).catch(() => null)
-    if (after !== null && withoutLink(before) === withoutLink(after)) picked.revision.wrote(version)
+    if (picked && unchanged && before !== null) {
+      const version = projectFile.stat.mtime
+      const after = await vault.read(projectFile).catch(() => null)
+      if (after !== null && withoutLink(before) === withoutLink(after)) picked.revision.wrote(version)
+    }
+    await indexed
   }
 
   /** Asks the disk too: Obsidian can be behind on another program's write. */
