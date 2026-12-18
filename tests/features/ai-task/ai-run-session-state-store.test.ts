@@ -115,6 +115,27 @@ describe('AiRunSessionStateStore', () => {
     expect(restored).toEqual([snapshot])
   })
 
+  test("a session task's CLI end comes back across a reload; an AI task row carries none (LEV-607)", () => {
+    let state: unknown = null
+    const store = new AiRunSessionStateStore({
+      loadLocalStorage: () => state,
+      saveLocalStorage: (_key: string, value: unknown) => {
+        state = value
+      },
+    })
+    const record = { ...createSnapshot().record, cliEndedAt: 5_000 }
+    store.saveNow([
+      createSnapshot({ record: { ...record, id: 'session', endsWithProcess: true } }),
+      createSnapshot({ record: { ...record, id: 'row' } }),
+      createSnapshot({ record: { ...record, id: 'garbled', endsWithProcess: true, cliEndedAt: 'soon' as never } }),
+    ])
+
+    const [session, row, garbled] = store.load()
+    expect(session?.record).toMatchObject({ endsWithProcess: true, cliEndedAt: 5_000 })
+    expect(row?.record.cliEndedAt).toBeUndefined()
+    expect(garbled?.record.cliEndedAt).toBeUndefined()
+  })
+
   test('a shell session keeps its tab name across a reload; other runs carry none (LEV-376)', () => {
     let state: unknown = null
     const store = new AiRunSessionStateStore({

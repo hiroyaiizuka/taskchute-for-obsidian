@@ -255,11 +255,17 @@ export interface AiRunRecord {
    */
   terminalLabel?: string
   /**
-   * A goal or project session's run (LEV-607): its task ends when its AI
-   * process does (on its own, failing, or stopped with ×). An AI task row's
-   * timer keeps running after its AI exits; this one does not.
+   * A goal or project session's run (LEV-607): its task ends when its AI CLI
+   * does (/exit, failing), or when the run is stopped with ×. An AI task
+   * row's timer keeps running after its AI exits; this one does not.
    */
   endsWithProcess?: true
+  /**
+   * When the AI CLI of an endsWithProcess run ended (epoch ms). The terminal
+   * goes on as a shell, so the run stays active, but its task ended then: it
+   * no longer counts as the task's active run. Named by CLI_ENDED_AT.
+   */
+  cliEndedAt?: number
   /**
    * The latest thing the user should know about the terminal machinery
    * itself (not the program in it). Shown by the pane beside the terminal,

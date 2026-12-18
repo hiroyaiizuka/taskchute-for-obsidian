@@ -3813,14 +3813,18 @@ export class TaskChuteView
   /**
    * `stop-timer` of obsidian://taskchute (LEV-459): ■ on every running timer
    * of the note, the rows this view shows and the timers of another day.
+   * With `endedAt` (a session whose AI CLI ended then, LEV-607), only the
+   * timers started by then, stopped at it.
    */
-  async stopTaskTimersForRequest(taskPath: string): Promise<void> {
+  async stopTaskTimersForRequest(taskPath: string, endedAt?: Date): Promise<void> {
+    const startedBy = (start: number | undefined) =>
+      endedAt === undefined || (start !== undefined && start <= endedAt.getTime())
     const onScreen = this.taskInstances.filter(
-      (inst) => inst.state === 'running' && inst.task?.path === taskPath,
+      (inst) => inst.state === 'running' && inst.task?.path === taskPath && startedBy(inst.startTime?.getTime()),
     )
     const stop = async (inst: TaskInstance): Promise<void> => {
       // One failing must not leave the note's other timers running.
-      await this.stopInstance(inst).catch((error: unknown) => {
+      await this.stopInstance(inst, endedAt).catch((error: unknown) => {
         console.error('[TaskChuteView] Failed to stop a timer for an outside request', error)
       })
     }
@@ -3829,6 +3833,7 @@ export class TaskChuteView
     const offScreen = (await this.runningTasksService.loadAll()).filter(
       (record) =>
         record.taskPath === taskPath &&
+        startedBy(Date.parse(record.startTime)) &&
         !(record.instanceId !== undefined && stoppedIds.has(record.instanceId)),
     )
     for (const record of offScreen) await stop(await this.createRunningInstanceFromRecord(record))

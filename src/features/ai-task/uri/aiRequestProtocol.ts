@@ -15,6 +15,7 @@
  */
 
 import type { AiRunHost, AiRunMode, AiRunStatus } from '../types'
+import { CLI_ENDED_AT } from '../services/cliExit'
 
 export const AI_REQUEST_PROTOCOL_ACTION = 'taskchute'
 
@@ -92,7 +93,7 @@ export interface AiRequestTaskInfo {
 
 export interface AiRequestRunInfo {
   runId: string
-  /** 'task': an AI task's run. 'session': a goal or project session, a resumed session, or a terminal. */
+  /** 'task': an AI task's run, or a goal or project session's (LEV-607). 'session': a resumed session, or a terminal. */
   kind: 'task' | 'session'
   status: AiRunStatus
   taskId: string | null
@@ -106,6 +107,11 @@ export interface AiRequestRunInfo {
   parentRunId: string | null
   /** False once the run's own tab is closed while terminals beside it stay. */
   tabOpen: boolean
+  /**
+   * A goal or project session's run (LEV-607): when its AI CLI ended. Its
+   * task ended then; the run stays running as a shell until that is closed.
+   */
+  [CLI_ENDED_AT]: string | null
 }
 
 export interface AiRequestTimerInfo {
