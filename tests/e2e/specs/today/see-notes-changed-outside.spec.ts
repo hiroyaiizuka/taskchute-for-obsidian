@@ -149,6 +149,30 @@ test.describe("See task notes made, edited or removed outside the open list", ()
     }, [from, to] as const)
   }
 
+  test("a task note renamed in Obsidian, edited, and renamed back shows its name edited back in the open list", async ({ obsidian }) => {
+    const { page, vaultDir } = obsidian
+    await reindexVault(page)
+    const today = await todayKey(page)
+    const notePath = `${TASK_FOLDER}/Write report.md`
+    const away = `${TASK_FOLDER}/Write the report.md`
+    const titled = (title: string) => ["tags:", "  - task", `target_date: "${today}"`, `title: "${title}"`]
+    writeNote(vaultDir, notePath, titled("Quarterly report"))
+    await waitForIndexed(page, [notePath])
+    await openTaskChute(page)
+    await expect(rowName(page, notePath)).toHaveText("Quarterly report")
+
+    await renameInObsidian(page, notePath, away)
+    await expect(rowName(page, away)).toHaveText("Quarterly report")
+    writeNote(vaultDir, away, titled("Annual report"))
+    await expect(rowName(page, away)).toHaveText("Annual report")
+    await renameInObsidian(page, away, notePath)
+    await expect(rowName(page, notePath)).toHaveText("Annual report")
+
+    writeNote(vaultDir, notePath, titled("Quarterly report"))
+
+    await expect(rowName(page, notePath)).toHaveText("Quarterly report")
+  })
+
   test("a folder of task notes removed outside Obsidian takes its rows out of the open list", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
     const { kept, inside } = await openWithErrands(page, vaultDir)

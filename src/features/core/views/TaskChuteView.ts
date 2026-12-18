@@ -953,6 +953,7 @@ export class TaskChuteView
 
   async onClose(): Promise<void> {
     this.isClosingOrClosed = true
+    this.taskListRenderer.cancelDrag()
     this.recipeRunPopover.close()
     this.unmountAiRunPane()
     this.unwatchLinkedAiRunExits()
