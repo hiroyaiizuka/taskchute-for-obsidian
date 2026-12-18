@@ -1,14 +1,42 @@
 import { normalizePath, TFile, TFolder, type TAbstractFile } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
 import { LOG_BACKUP_FOLDER, LOG_BACKUP_LEGACY_FOLDER } from '../constants'
-import { isReadableDayState, isStateBackupPath, parseBackupTimestamp, tasksBackupPathFor } from './MonthBackupSet'
+import { isStateBackupPath, isWholeJson, parseBackupTimestamp, tasksBackupPathFor } from './MonthBackupSet'
 
 const DAY_IN_MS = 24 * 60 * 60 * 1000
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000
+
+/**
+ * Kept per vault, not per pruner: every view reconciles through a pruner of
+ * its own, and each would otherwise prune and read the backups again.
+ */
+interface VaultPruneState {
+  lastPrunedAt: number
+  /** Whether each backup file parses. Backups are written once under their own timestamp. */
+  readable: Map<string, boolean>
+}
+
+const vaultStates = new WeakMap<object, VaultPruneState>()
 
 export class BackupPruner {
-  private readonly readable = new Map<string, boolean>()
-
   constructor(private readonly plugin: TaskChutePluginLike) {}
+
+  private get vault(): VaultPruneState {
+    let state = vaultStates.get(this.plugin.app)
+    if (!state) {
+      state = { lastPrunedAt: 0, readable: new Map() }
+      vaultStates.set(this.plugin.app, state)
+    }
+    return state
+  }
+
+  /** Prunes at most once an hour for the whole vault. */
+  async pruneIfDue(): Promise<void> {
+    const now = Date.now()
+    if (now - this.vault.lastPrunedAt < PRUNE_INTERVAL_MS) return
+    this.vault.lastPrunedAt = now
+    await this.prune()
+  }
 
   async prune(): Promise<void> {
     try {
@@ -65,43 +93,45 @@ export class BackupPruner {
         keeps ??= this.keepsLastRestorableSet(children)
         if ((await keeps)(child.path)) continue
         await this.deleteEntry(child)
-        this.readable.delete(child.path)
+        this.vault.readable.delete(child.path)
       }
     }
   }
 
   /**
-   * Keeps the newest set of a month whose day state can be read, however old
+   * Keeps the newest set of a month whose halves can all be read, however old
    * it is: while the day state file is broken (or arrives broken by sync
-   * after this runs), it is the one backup that can still put it back. When
-   * a backup cannot be read at all, the month keeps everything this time.
+   * after this runs), it is the one backup that can still put it back. With
+   * no such set, the newest set is kept. When a backup cannot be read at all,
+   * the month keeps everything this time.
    */
   private async keepsLastRestorableSet(children: TAbstractFile[]): Promise<(path: string) => boolean> {
-    const states = children
-      .filter((child): child is TFile => child instanceof TFile && isStateBackupPath(child.path))
-      .map((file) => ({ file, time: parseBackupTimestamp(file.name) }))
-      .filter((entry): entry is { file: TFile; time: number } => entry.time !== null)
+    const files = new Map(children.filter((child): child is TFile => child instanceof TFile).map((file) => [file.path, file]))
+    const sets = [...files.values()]
+      .filter((file) => isStateBackupPath(file.path))
+      .map((state) => ({ state, time: parseBackupTimestamp(state.name), tasks: files.get(tasksBackupPathFor(state.path)) }))
+      .filter((set): set is { state: TFile; time: number; tasks: TFile | undefined } => set.time !== null)
       .sort((a, b) => b.time - a.time)
+    const keep = (set: { state: TFile }) => {
+      const kept = new Set([set.state.path, tasksBackupPathFor(set.state.path)])
+      return (path: string) => kept.has(path)
+    }
     try {
-      for (const { file } of states) {
-        if (await this.isReadable(file)) {
-          const kept = new Set([file.path, tasksBackupPathFor(file.path)])
-          return (path) => kept.has(path)
-        }
+      for (const set of sets) {
+        if ((await this.isReadable(set.state)) && (!set.tasks || (await this.isReadable(set.tasks)))) return keep(set)
       }
-      return () => false
+      return sets.length > 0 ? keep(sets[0]) : () => false
     } catch (error) {
       console.warn('[BackupPruner] Failed to read a backup; keeping the month as it is', error)
       return () => true
     }
   }
 
-  /** Backup files are written once under their own timestamp, so each is read at most once. */
   private async isReadable(file: TFile): Promise<boolean> {
-    const known = this.readable.get(file.path)
+    const known = this.vault.readable.get(file.path)
     if (known !== undefined) return known
-    const readable = isReadableDayState(await this.plugin.app.vault.read(file))
-    this.readable.set(file.path, readable)
+    const readable = isWholeJson(await this.plugin.app.vault.read(file))
+    this.vault.readable.set(file.path, readable)
     return readable
   }
 

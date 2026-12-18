@@ -44,8 +44,8 @@ export function isStateBackupPath(path: string): boolean {
   return path.endsWith(STATE_BACKUP_SUFFIX)
 }
 
-/** Whether a day-state backup can be restored: not blank, and parses as JSON. */
-export function isReadableDayState(raw: string | null): raw is string {
+/** Whether a backup half can be restored: not blank, and parses as JSON. */
+export function isWholeJson(raw: string | null): raw is string {
   if (!raw?.trim()) return false
   try {
     JSON.parse(raw)
