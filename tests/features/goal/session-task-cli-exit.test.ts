@@ -210,6 +210,14 @@ async function cliEndedSession(options: Parameters<typeof runningSession>[0] = {
   return session
 }
 
+test('ai-status gives when the CLI ended as an ISO 8601 UTC string, the only form tco reads', async () => {
+  const { runId, ask } = await cliEndedSession()
+  const answer = (await ask({ op: 'ai-status' })) as unknown as { runs: Array<{ runId: string; cliEndedAt: unknown }> }
+  expect(answer.runs.find((run) => run.runId === runId)?.cliEndedAt).toEqual(
+    expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+  )
+})
+
 test('tco stop-ai after the CLI ended leaves the shell: nothing of the task runs', async () => {
   const { h, runId, note, ask } = await cliEndedSession()
   await expect(ask({ op: 'stop-ai' })).resolves.toMatchObject({ ok: true, reason: 'not_running', task: { taskId: note.taskId }, runs: [] })
