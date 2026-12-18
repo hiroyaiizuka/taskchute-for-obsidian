@@ -358,13 +358,15 @@ test.describe("Keep a backup from before the month file lost its days", () => {
     return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`
   }
 
-  test("a month file emptied to 0 bytes, two other dates opened in the view, then saved and backed up past the retention, can still be restored from a set from before", async ({ obsidian }) => {
+  // The Log screen reads a day it shows into the month, as an empty day when
+  // it has nothing. The Today view clears the month as it moves between dates.
+  test("a month file emptied to 0 bytes, two earlier dates looked at in the Log, then saved and backed up past the retention, can still be restored from a set from before", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
     await enableDayComments(page)
     const today = await todayKey(page)
+    test.skip(Number(today.slice(8)) < 3, "needs two earlier dates in this month")
     const monthKey = today.slice(0, 7)
-    const step = Number(today.slice(8)) >= 3 ? -1 : 1
-    const looked = [shiftKey(today, step), shiftKey(today, 2 * step)]
+    const looked = [shiftKey(today, -1), shiftKey(today, -2)]
     const vaultPath = `TaskChute/Logs/${monthKey}-state.json`
     const full = monthWith([...looked.map((dateKey): [string, string] => [dateKey, `Before, on ${dateKey}`]), [today, "Before, today"]])
     await writeOutside(page, statePath(vaultDir, monthKey), vaultPath, full)
@@ -381,15 +383,18 @@ test.describe("Keep a backup from before the month file lost its days", () => {
     }
     await comment("After it broke")
     await expect.poll(() => readComments(vaultDir, monthKey, today)).toEqual(["After it broke"])
-    // Looking for the lost comments: two dates away and back to today.
-    const arrows = page.locator(".taskchute-view-root .date-nav-arrow")
-    const label = page.locator(".taskchute-view-root .date-nav-label")
-    const [away, back] = step < 0 ? [arrows.first(), arrows.last()] : [arrows.last(), arrows.first()]
-    for (const arrow of [away, away, back, back]) {
-      const shown = await label.textContent()
-      await arrow.click()
-      await expect(label).not.toHaveText(shown ?? "")
+    // Looking for the lost comments in the Log.
+    await page.locator(".taskchute-view-root .drawer-toggle").click()
+    await page.locator('.navigation-nav-item[data-section="log"]').click()
+    const log = page.locator(".taskchute-log-modal")
+    for (const dateKey of looked) {
+      await log.locator(`.heatmap-cell[data-date="${dateKey}"]`).click()
+      await expect(log.locator(`.heatmap-cell[data-date="${dateKey}"]`)).toHaveAttribute("data-selected", "true")
+      await expect(log.locator(".heatmap-detail-loading")).toHaveCount(0)
+      await expect(log.locator(".heatmap-detail-header")).toBeVisible()
     }
+    await page.keyboard.press("Escape")
+    await expect(log).toHaveCount(0)
     await comment("Looked for the rest")
     await expect.poll(() => readComments(vaultDir, monthKey, today)).toEqual(["After it broke", "Looked for the rest"])
     // The dates opened are saved with the month, holding nothing.
