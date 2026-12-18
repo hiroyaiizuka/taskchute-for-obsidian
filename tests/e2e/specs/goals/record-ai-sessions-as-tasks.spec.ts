@@ -166,6 +166,24 @@ async function applySettings(page: Page, cli: string): Promise<void> {
   )
 }
 
+/**
+ * Obsidian opens again: the window reloads, after the layout is saved as
+ * closing Obsidian saves it. A reload alone can come before the save that
+ * drops the TaskChute view a session started in, and bring that view back.
+ */
+async function openAgain(page: Page, cli: string): Promise<void> {
+  await page.evaluate(async () => {
+    const save = (window.app.workspace as unknown as { requestSaveLayout: { (): void; run(): Promise<void> | void } })
+      .requestSaveLayout
+    save()
+    await save.run()
+  })
+  await page.reload()
+  await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
+  await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
+  await applySettings(page, cli)
+}
+
 async function setUp(page: Page, cli: string): Promise<void> {
   await applySettings(page, cli)
   await createNotes(page, {
@@ -418,10 +436,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     expect(broker, "the session's terminal runs in the broker").not.toBeNull()
     process.kill(broker!, "SIGKILL")
     await expect.poll(() => processAlive(broker!), { timeout: 30_000 }).toBe(false)
-    await page.reload()
-    await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
-    await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
-    await applySettings(page, fake.cli)
+    await openAgain(page, fake.cli)
     await expect
       .poll(async () => (await runs(page)).find((candidate) => candidate.id === first.id), { timeout: 30_000 })
       .toMatchObject({ status: "interrupted", cliEndedAt: ended!.cliEndedAt })
@@ -468,10 +483,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     expect(broker, "the session's terminal runs in the broker").not.toBeNull()
     process.kill(broker!, "SIGKILL")
     await expect.poll(() => processAlive(broker!), { timeout: 30_000 }).toBe(false)
-    await page.reload()
-    await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
-    await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
-    await applySettings(page, fake.cli)
+    await openAgain(page, fake.cli)
     await expect
       .poll(async () => (await runs(page)).find((candidate) => candidate.id === first.id), { timeout: 30_000 })
       .toMatchObject({ status: "interrupted", cliEndedAt: null })
