@@ -911,6 +911,42 @@ describe('ExecutionLogService.renameTaskPath (LEV-585)', () => {
     expect(finalEntry.taskPath).toBe('TASKS/SpecV2.md');
   });
 
+  test('a copy of the month file in a subfolder does not stand in for the real one', async () => {
+    const { plugin, seedSnapshot, readDelta } = createHarness();
+    seedSnapshot('2025-10', {
+      taskExecutions: {
+        '2025-10-20': [
+          {
+            instanceId: 'inst-sub',
+            taskId: 'tc-sub',
+            taskTitle: 'Memo',
+            taskPath: 'TASKS/Memo.md',
+            recordedAt: '2025-10-20T09:00:00.000Z',
+          },
+        ],
+      },
+      dailySummary: {},
+    });
+    // A stale manual copy, listed after the real file.
+    await plugin.app.vault.create(
+      'LOGS/old/2025-10-tasks.json',
+      JSON.stringify({ taskExecutions: {}, dailySummary: {} }),
+    );
+    const service = new ExecutionLogService(plugin);
+    jest
+      .spyOn(service as unknown as { enqueueReconcile(): void }, 'enqueueReconcile')
+      .mockImplementation(() => {});
+
+    jest.setSystemTime(new Date('2025-10-21T09:00:00.000Z'));
+    await service.renameTaskPath('TASKS/Memo.md', 'TASKS/MemoV2.md');
+
+    const renames = readDelta('device-alpha', '2025-10').filter(
+      (record) => (record.payload as { instanceId?: string }).instanceId === 'inst-sub',
+    );
+    expect(renames).toHaveLength(1);
+    expect((renames[0].payload as { taskPath?: string }).taskPath).toBe('TASKS/MemoV2.md');
+  });
+
   test('delete beats upsert on exact order tie, while newer upsert after delete is renamed', async () => {
     const { plugin, readSnapshot, seedDelta } = createHarness();
     const service = new ExecutionLogService(plugin);

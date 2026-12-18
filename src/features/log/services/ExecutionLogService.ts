@@ -185,6 +185,7 @@ export class ExecutionLogService {
     }
 
     const snapshotsByMonth = new Map<string, MonthSnapshotSource>();
+    const logBase = this.plugin.pathManager.getLogDataPath();
     const files = this.collectLogFiles();
     for (const file of files) {
       try {
@@ -200,7 +201,9 @@ export class ExecutionLogService {
           }
         }
         const monthKey = (file.path.split('/').pop() ?? '').replace(/-tasks\.json$/, '');
-        if (monthKey) {
+        // The reconciler reads only the month's file at the top of the log
+        // folder; a copy in a subfolder must not stand in for it.
+        if (monthKey && normalizePath(file.path) === normalizePath(`${logBase}/${monthKey}-tasks.json`)) {
           snapshotsByMonth.set(monthKey, { monthKey, snapshot, hasMetaInRaw });
         }
       } catch (error) {
