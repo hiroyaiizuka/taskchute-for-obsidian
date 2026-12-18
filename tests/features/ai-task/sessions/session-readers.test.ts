@@ -328,6 +328,15 @@ describe('the newest matching line of a file, read backwards', () => {
     expect(misses).toEqual([])
   })
 
+  test('steps past a last line longer than the cap instead of reading it whole', async () => {
+    const huge = jsonl({ n: 1, keep: true }, { n: 2, keep: true, text: 'z'.repeat(9 * 1024 * 1024) })
+    const size = new TextEncoder().encode(huge).length
+    const { fs, readRange } = memorySessionFs(HOME, { [path]: { content: huge } })
+    expect(await lastJsonLine(fs, path, size, () => true, (line) => line['n'])).toBe(1)
+    const lengths = readRange.mock.calls.map((call) => Number(call[2]))
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(4 * 1024 * 1024)
+  })
+
   test('stops at the newest match without reading the rest of the file', async () => {
     const big = jsonl(...Array.from({ length: 1000 }, (_, n) => ({ n, keep: true, text: 'y'.repeat(100) })))
     const { fs, readRange } = memorySessionFs(HOME, { [path]: { content: big } })

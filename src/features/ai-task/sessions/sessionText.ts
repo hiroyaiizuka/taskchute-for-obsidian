@@ -79,16 +79,30 @@ export async function lastJsonLine<T>(
 ): Promise<T | undefined> {
   let end = size
   let length = chunkBytes
+  // Set while stepping back through one line longer than the cap: the rest
+  // of it, up to the next newline found, is dropped unread.
+  let skipping = false
   while (end > 0) {
     const start = Math.max(0, end - length)
     const text = await fs.readRange(path, start, end - start)
     // Unless the read starts the file, its first line may be cut: it is read whole next time.
     const cut = start > 0 ? text.indexOf('\n') : -1
     if (start > 0 && cut < 0) {
-      length *= 2
+      if (length < LAST_LINE_MAX_CHUNK_BYTES && !skipping) {
+        length = Math.min(length * 2, LAST_LINE_MAX_CHUNK_BYTES)
+      } else {
+        // A line longer than the cap (a large tool output or image): not
+        // worth reading whole, so step back past it.
+        skipping = true
+        end -= leastBytes(text)
+      }
       continue
     }
     const lines = text.slice(cut + 1).split('\n')
+    if (skipping) {
+      lines.pop()
+      skipping = false
+    }
     for (let index = lines.length - 1; index >= 0; index -= 1) {
       const line = lines[index]
       if (line.length === 0 || !accept(line)) continue
