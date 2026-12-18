@@ -1353,6 +1353,30 @@ describe('a load waiting for a write of the month', () => {
     })
   })
 
+  it.each(writeOrders)('waits as well for a restore queued behind a write that lands, and saves beside the restored month (%s)', async (order) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    await a.files.loadDay(october(2))
+    const writes = holdEveryWrite(vault, store)
+
+    const saving = outcome(a.files.saveDay(october(2), dayWith('on the 2nd')))
+    const writeHeld = await writes.held()
+    b.days.clear()
+    const waiting = outcome(b.files.saveDay(october(5), dayWith('from b')))
+    const restoring = outcome(service.restoreMonth('2026-10', restoredFile()))
+    const results = await writes.endAll(order, Promise.all([saving, restoring, waiting]))
+
+    expect({ writeHeld, results, file: daysOnDisk(store), notices: noticeMock.mock.calls.length }).toEqual({
+      writeHeld: true,
+      results: ['saved', 'saved', 'saved'],
+      file: { '2026-10-01': ['deleted i-a', 'restored comment'], '2026-10-05': ['from b'] },
+      notices: 0,
+    })
+  })
+
   it('waits as well for a restore queued behind a write that then fails, and saves beside the restored month', async () => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, fullFile())
