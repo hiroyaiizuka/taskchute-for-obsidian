@@ -100,7 +100,7 @@ export class AgentSessionHistory {
   private readonly texts = new Map<string, ConversationText>()
   private readonly extracting = new Map<string, Promise<ConversationText | null>>()
   private textsLoaded: Promise<void> | null = null
-  /** Bumps when a refresh starts, so a background pass over an old listing stops. */
+  /** Bumps when a refresh starts, so a background pass that began before it stops. */
   private generation = 0
   /** The generation of the refresh whose listing is shown; an older one finishing later is dropped. */
   private shownGeneration = 0
@@ -146,13 +146,14 @@ export class AgentSessionHistory {
 
   /**
    * Extracts the conversations of the folder's sessions that are not kept
-   * yet (or changed), newest first, in the background. Stops when the list
-   * is refreshed again.
+   * yet (or changed), newest first, in the background. Stops when a refresh
+   * starts or another listing is shown, whichever comes first.
    */
   async prepareSearch(folder: string): Promise<void> {
     const generation = this.generation
-    for (const { file } of [...this.sessions]) {
-      if (generation !== this.generation) return
+    const listing = this.sessions
+    for (const { file } of listing) {
+      if (generation !== this.generation || listing !== this.sessions) return
       const summary = await this.summarize(file)
       if (!summary || !isInsideFolder(summary.cwd, folder)) continue
       await this.conversation(file)

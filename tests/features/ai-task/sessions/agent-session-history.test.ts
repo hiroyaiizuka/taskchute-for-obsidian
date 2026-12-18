@@ -351,6 +351,51 @@ describe('AgentSessionHistory order: the session talked in last comes first', ()
     await refreshing
   })
 
+  test('a search preparation started while a newer refresh runs stops once that refresh shows its list', async () => {
+    const textStore = new MemorySessionTextStore()
+    const { history, fs, readRange } = setup(
+      {
+        ...talked('a', 'A', NOW - 4 * DAY, NOW - 4 * DAY),
+        ...talked('b', 'B', NOW - 3 * DAY, NOW - 3 * DAY),
+        ...talked('c', 'C', NOW - 2 * DAY, NOW - 2 * DAY),
+        ...talked('d', 'D', NOW - DAY, NOW - DAY),
+      },
+      undefined,
+      textStore,
+    )
+    const read = readRange.getMockImplementation()!
+    const firstReads = gate()
+    readRange.mockImplementationOnce(async (...args) => {
+      await firstReads.held
+      return read(...args)
+    })
+    const first = history.refresh()
+    while (readRange.mock.calls.length === 0) await new Promise((resolve) => window.setTimeout(resolve, 0))
+
+    const listEntries = fs.listEntries
+    const secondListing = gate()
+    fs.listEntries = async (path) => {
+      await secondListing.held
+      return listEntries(path)
+    }
+    const second = history.refresh()
+    firstReads.release()
+    await first
+
+    const put = textStore.put.bind(textStore)
+    const saving = gate()
+    textStore.put = async (entry) => {
+      await saving.held
+      return put(entry)
+    }
+    const preparing = history.prepareSearch(VAULT)
+    secondListing.release()
+    await second
+    saving.release()
+    await preparing
+    expect(await textStore.loadAll()).toHaveLength(1)
+  })
+
   test('a file that cannot be read leaves the other sessions listed, in order', async () => {
     const { history, readRange } = setup({
       ...talked('a', 'A', NOW - 3 * DAY, NOW - MINUTE),
