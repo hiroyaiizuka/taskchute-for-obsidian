@@ -223,16 +223,22 @@ test.describe("Keep a backup to restore a broken day state file", () => {
     expect(backupFiles(vaultDir, "2020-01")).toEqual([`${lone}.json`, `${lone}.state.json`])
   })
 
-  test("a backup whose execution log cannot be read is not kept over an older one that can be restored", async ({ obsidian }) => {
+  test("a backup whose execution log cannot be read stays as the newest, next to an older one that can be restored", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
     const today = await todayKey(page)
+    const gone = await putOldSet(page, vaultDir, "2020-03", 5 * DAY, { tasks: emptyLog(), state: stateWith(today, "Oldest") })
     const whole = await putOldSet(page, vaultDir, "2020-03", 4 * DAY, { tasks: emptyLog(), state: stateWith(today, "Whole") })
     const halfBroken = await putOldSet(page, vaultDir, "2020-03", 3 * DAY, { tasks: '{"taskExecutions": {', state: stateWith(today, "Log broken") })
 
     await openTaskChute(page)
 
-    await expect.poll(() => backupFiles(vaultDir, "2020-03").includes(`${halfBroken}.json`)).toBe(false)
-    expect(backupFiles(vaultDir, "2020-03")).toEqual([`${whole}.json`, `${whole}.state.json`])
+    await expect.poll(() => backupFiles(vaultDir, "2020-03").includes(`${gone}.json`)).toBe(false)
+    expect(backupFiles(vaultDir, "2020-03")).toEqual([
+      `${whole}.json`,
+      `${whole}.state.json`,
+      `${halfBroken}.json`,
+      `${halfBroken}.state.json`,
+    ])
   })
 
   test("opening the view again reads no backups again", async ({ obsidian }) => {
@@ -252,4 +258,98 @@ test.describe("Keep a backup to restore a broken day state file", () => {
 
     expect(await backupReads()).toBe(0)
   })
+})
+
+// LEV-619: a month file emptied, deleted or replaced with {} is saved again
+// with today alone, and the backups taken after that hold today alone too.
+// Past the retention, the set from before it lost its days still has to be
+// there to put them back.
+test.describe("Keep a backup from before the month file lost its days", () => {
+  const HOUR = 60 * 60 * 1000
+
+  function monthWith(days: Array<[string, string]>): string {
+    return JSON.stringify({
+      days: Object.fromEntries(
+        days.map(([dateKey, comment]) => [
+          dateKey,
+          {
+            hiddenRoutines: [],
+            deletedInstances: [],
+            duplicatedInstances: [],
+            slotOverrides: {},
+            orders: {},
+            comments: [{ id: `c-${dateKey}`, at: 1000, text: comment, updatedAt: 1000 }],
+          },
+        ]),
+      ),
+      metadata: { version: "1.0", lastUpdated: "2026-01-01T00:00:00.000Z" },
+    })
+  }
+
+  /** The restore dialog lists one entry per set, newest first. */
+  function entryIndex(vaultDir: string, monthKey: string, stamp: string): number {
+    const stamps = [...new Set(backupFiles(vaultDir, monthKey).map((name) => name.replace(/(\.state)?\.json$/u, "")))]
+    return stamps.sort().reverse().indexOf(stamp)
+  }
+
+  async function deleteOutside(page: Page, file: string, vaultPath: string) {
+    fs.unlinkSync(file)
+    await page.waitForFunction((p) => {
+      const vault = window.app.vault as unknown as { getAbstractFileByPath(path: string): unknown }
+      return vault.getAbstractFileByPath(p) === null
+    }, vaultPath)
+  }
+
+  const breaks: Array<[string, (page: Page, file: string, vaultPath: string) => Promise<void>]> = [
+    ["emptied to 0 bytes", (page, file, vaultPath) => writeOutside(page, file, vaultPath, "")],
+    ["deleted", deleteOutside],
+    ["replaced with {}", (page, file, vaultPath) => writeOutside(page, file, vaultPath, "{}")],
+  ]
+
+  for (const [how, breakIt] of breaks) {
+    test(`a month file ${how}, saved and backed up past the retention, can still be restored from a set from before`, async ({ obsidian }) => {
+      const { page, vaultDir } = obsidian
+      await enableDayComments(page)
+      const today = await todayKey(page)
+      const monthKey = today.slice(0, 7)
+      const earlier = [`${monthKey}-01`, `${monthKey}-02`, `${monthKey}-03`].filter((dateKey) => dateKey !== today)
+      const vaultPath = `TaskChute/Logs/${monthKey}-state.json`
+      const full = monthWith([...earlier.map((dateKey): [string, string] => [dateKey, `Before, on ${dateKey}`]), [today, "Before, today"]])
+      await writeOutside(page, statePath(vaultDir, monthKey), vaultPath, full)
+      const before = await putOldSet(page, vaultDir, monthKey, 3 * DAY, { tasks: emptyLog(), state: full })
+
+      await breakIt(page, statePath(vaultDir, monthKey), vaultPath)
+      await openTaskChute(page)
+      await page.locator(".taskchute-day-comments-button").click()
+      const input = page.locator(".taskchute-day-comments-window .taskchute-day-comments-window__input textarea")
+      await input.fill("After it broke")
+      await input.press("Enter")
+      await expect.poll(() => readComments(vaultDir, monthKey, today)).toEqual(["After it broke"])
+      expect(await readComments(vaultDir, monthKey, earlier[0])).toEqual([])
+      // Backups taken after it broke, holding today alone, now past the retention too.
+      const todayAlone = monthWith([[today, "After it broke"]])
+      const goneAfter = await putOldSet(page, vaultDir, monthKey, 2 * DAY, { tasks: emptyLog(), state: todayAlone })
+      await putOldSet(page, vaultDir, monthKey, 30 * HOUR, { tasks: emptyLog(), state: todayAlone })
+
+      // Obsidian opened again later: the pruning runs once an hour for the vault.
+      await page.evaluate(async (id) => {
+        window.app.workspace.detachLeavesOfType("taskchute-view")
+        const plugins = window.app.plugins as unknown as {
+          disablePlugin(id: string): Promise<void>
+          enablePlugin(id: string): Promise<void>
+        }
+        await plugins.disablePlugin(id)
+        await plugins.enablePlugin(id)
+      }, PLUGIN_ID)
+      await openTaskChute(page)
+
+      await expect.poll(() => backupFiles(vaultDir, monthKey).includes(`${goneAfter}.state.json`)).toBe(false)
+      expect(backupFiles(vaultDir, monthKey)).toContain(`${before}.state.json`)
+      await restoreEntry(page, entryIndex(vaultDir, monthKey, before))
+      await expect(page.locator(".notice", { hasText: "Log data restored successfully" })).toBeVisible()
+      for (const dateKey of earlier) await expect.poll(() => readComments(vaultDir, monthKey, dateKey)).toEqual([`Before, on ${dateKey}`])
+      expect(await readComments(vaultDir, monthKey, today)).toEqual(["Before, today"])
+      takeExpectedErrors(obsidian.errors, /Failed to parse day state file|Skipped saving the day state/)
+    })
+  }
 })
