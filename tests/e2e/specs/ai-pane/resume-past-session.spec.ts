@@ -560,10 +560,7 @@ test.describe("the session talked in last comes first", () => {
     await openHistory(page)
     await expect(rows(page)).toHaveCount(3)
 
-    await testInfo.attach("session-list", {
-      body: await page.locator(".ai-run-pane__sidebar-history-view").screenshot(),
-      contentType: "image/png",
-    })
+    await page.locator(".ai-run-pane__sidebar-history-view").screenshot({ path: testInfo.outputPath("session-list.png") })
     await expect(rowTitles(page)).toHaveText(["引っ越しの準備", "README の要約", "日報を書く"])
     await expect(page.locator(".ai-session-history__time")).toHaveText(["2 時間前", "昨日", "3 日前"])
   })
