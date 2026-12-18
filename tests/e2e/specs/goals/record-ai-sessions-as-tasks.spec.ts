@@ -17,8 +17,9 @@ import {
 import { createNotes } from "../../helpers/vault"
 
 // LEV-607: a conversation with AI started from a goal or a project is a task
-// of the day. It runs while the AI runs, ends when the AI ends, and leaves a
-// run log with its run id. Reopening the conversation runs the same task again.
+// of the day. It runs while the AI runs, ends when the AI's CLI ends (the
+// terminal goes on as a shell), and leaves a run log with its run id.
+// Reopening the conversation runs the same task again.
 
 const GOALS = "Goals"
 const PROJECTS = "Projects"
@@ -75,13 +76,17 @@ function quietShell(home: string): void {
 
 const LIVE = ["starting", "running", "stopping"]
 
-/**
- * Ends the AI as a person does: the CLI exits, and the login shell the
- * terminal falls back to is closed with `exit`. Resolves with the run's status.
- */
-async function endAi(page: Page, fake: { stop(): void }, runId: string): Promise<string | undefined> {
-  const status = async () => (await runs(page)).find((candidate) => candidate.id === runId)?.status
+/** The AI's CLI exits, as with /exit: its terminal goes on as a login shell. */
+async function endCli(page: Page, fake: { stop(): void }, runId: string): Promise<SessionRun | undefined> {
+  const run = async () => (await runs(page)).find((candidate) => candidate.id === runId)
   fake.stop()
+  await expect.poll(async () => (await run())?.cliEndedAt, { timeout: 40_000 }).toEqual(expect.any(Number))
+  return run()
+}
+
+/** The shell left in the terminal is closed with `exit`. Resolves with the run's status. */
+async function closeShell(page: Page, runId: string): Promise<string | undefined> {
+  const status = async () => (await runs(page)).find((candidate) => candidate.id === runId)?.status
   await expect
     .poll(
       async () => {
@@ -109,12 +114,13 @@ interface SessionRun {
   taskName: string
   status: string
   host: string
+  cliEndedAt: number | null
 }
 
 async function runs(page: Page): Promise<SessionRun[]> {
   return page.evaluate((id) => {
     const plugin = window.app.plugins.plugins[id] as {
-      aiTaskManager?: { getRuns(): Array<SessionRun & { taskId?: string }> }
+      aiTaskManager?: { getRuns(): Array<SessionRun & { taskId?: string; cliEndedAt?: number }> }
     }
     return (plugin.aiTaskManager?.getRuns() ?? []).map((run) => ({
       id: run.id,
@@ -123,6 +129,7 @@ async function runs(page: Page): Promise<SessionRun[]> {
       taskName: run.taskName,
       status: run.status,
       host: run.host,
+      cliEndedAt: run.cliEndedAt ?? null,
     }))
   }, PLUGIN_ID)
 }
@@ -300,12 +307,20 @@ test.describe("A conversation with AI about a goal or a project is a task of the
       await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("running")
       expect(await readRunningTaskPaths(vaultDir)).toEqual([run.taskPath])
 
-      expect(await endAi(page, fake, run.id)).toBe("succeeded")
+      // The CLI ends: the task ends with it, while its terminal goes on as a shell.
+      expect(await endCli(page, fake, run.id)).toMatchObject({ status: "running" })
       await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("done")
       await shootTaskList(page, testInfo, `${shot(entry.title)}-2-after-ai-ends`)
       expect(await readRunningTaskPaths(vaultDir)).toEqual([])
       expect(await completedTaskPaths(vaultDir)).toContain(run.taskPath)
-      await expect.poll(() => runLogs(vaultDir), { timeout: 20_000 }).toEqual([{ taskPath: run.taskPath, runId: run.id, status: "succeeded" }])
+      const logged = [{ taskPath: run.taskPath, runId: run.id, status: "succeeded" }]
+      await expect.poll(() => runLogs(vaultDir), { timeout: 20_000 }).toEqual(logged)
+
+      // Closing that shell later adds nothing.
+      expect(await closeShell(page, run.id)).toBe("succeeded")
+      await page.waitForTimeout(2_000)
+      expect(runLogs(vaultDir)).toEqual(logged)
+      expect(await readRunningTaskPaths(vaultDir)).toEqual([])
     })
   }
 
@@ -319,7 +334,8 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
     const [first] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
     expect(first?.taskPath ?? "", "the first conversation runs as an AI task").not.toBe("")
-    expect(await endAi(page, fake, first.id)).toBe("succeeded")
+    // Its shell stays open: the task ended with the CLI, so it can run again.
+    await endCli(page, fake, first.id)
     await expect.poll(() => rowState(taskRow(page, first.taskPath)), { timeout: 20_000 }).toBe("done")
 
     await openTaskChute(page)
@@ -340,9 +356,11 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await expect(running).toHaveCount(1, { timeout: 20_000 })
     expect(fs.readdirSync(path.join(vaultDir, TASK_FOLDER)).filter((name) => name.endsWith(".md"))).toEqual([path.posix.basename(first.taskPath)])
 
-    expect(await endAi(page, fake, reopened.runId!)).toBe("succeeded")
+    await endCli(page, fake, reopened.runId!)
     await expect(running).toHaveCount(0, { timeout: 20_000 })
     await shootTaskList(page, testInfo, "reopen-2-after-ai-ends")
+    expect(await closeShell(page, first.id)).toBe("succeeded")
+    expect(await closeShell(page, reopened.runId!)).toBe("succeeded")
     await expect
       .poll(() => runLogs(vaultDir).map((log) => [log.taskPath, log.runId, log.status]).sort(), { timeout: 20_000 })
       .toEqual([[first.taskPath, first.id, "succeeded"], [first.taskPath, reopened.runId, "succeeded"]].sort())
