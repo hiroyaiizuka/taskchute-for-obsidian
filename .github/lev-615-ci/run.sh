@@ -20,12 +20,17 @@ if grep -v '^\.github/' <<<"$changed"; then
   echo "The branch changes more than its own test files" >&2
   exit 1
 fi
+background="a view opened in the background keeps the day another device wrote from being replaced"
+at_once="two views saving into an empty month at once both keep their day"
+during_write="a view opened while another view's save is still being written keeps that save"
 case "$VERSION" in
   # The head of LEV-604 (PR #410), before this fix
-  before) subject=a25d0d8b2ec1a453d060488989428356e0ac937b ;;
+  before) subject=a25d0d8b2ec1a453d060488989428356e0ac937b; expected=("$background" "$during_write") ;;
   # #410's head merged in, before the provisional months and the month writes were shared between views
-  merged) subject=028412875e7559d25482c83593b90d70983f0fb1 ;;
-  after) subject=$head ;;
+  merged) subject=028412875e7559d25482c83593b90d70983f0fb1; expected=("$at_once" "$during_write") ;;
+  # Shared between views, before a load waited for the month's running write
+  unfixed) subject=d05422a30cd52fd4d58d1a3f3a7b0e0a602d2d3f; expected=("$during_write") ;;
+  after) subject=$head; expected=() ;;
   *) exit 1 ;;
 esac
 
@@ -51,23 +56,16 @@ grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
 
 status=0
 xvfb-run -a npm run test:e2e -- per-view.spec.ts partial-read.spec.ts --reporter=list 2>&1 | tee "$OUT/per-view.log" || status=$?
-expect_only_failure() {
-  grep -E "^ +1 failed" "$OUT/per-view.log"
-  grep -A2 -E "^ +1 failed" "$OUT/per-view.log" | grep -F "$1"
-  grep -E "^ +3 passed" "$OUT/per-view.log"
-}
-if [[ $VERSION == before ]]; then
-  # Only the background-view scenario may fail on before (a25d0d8b).
-  expect_only_failure "a view opened in the background"
-  exit 0
+# Exactly the scenarios this version still has may fail, and every other one passes.
+failed=$(grep -E '^ +✘ ' "$OUT/per-view.log" | sed -E 's/^.* › //; s/ \([0-9.]+m?s\)$//' | sort -u || true)
+want=$(printf '%s\n' "${expected[@]}" | sed '/^$/d' | sort -u)
+if [[ $failed != "$want" ]]; then
+  printf 'Failed:\n%s\nExpected to fail:\n%s\n' "$failed" "$want" >&2
+  exit 1
 fi
-if [[ $VERSION == merged ]]; then
-  # Only the two views saving at once may fail on the merge alone (02841287).
-  expect_only_failure "two views saving into an empty month at once"
+grep -E "^ +$((5 - ${#expected[@]})) passed" "$OUT/per-view.log"
+if [[ $VERSION != after ]]; then
   exit 0
-fi
-if [[ $status -ne 0 ]]; then
-  exit "$status"
 fi
 # Existing day-state E2E specs must continue passing.
 xvfb-run -a npm run test:e2e -- write-comments.spec.ts edit-and-delete-comments.spec.ts restore-backup.spec.ts \

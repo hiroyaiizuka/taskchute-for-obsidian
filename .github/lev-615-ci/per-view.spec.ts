@@ -203,3 +203,122 @@ test("two views saving into an empty month at once both keep their day", async (
   })
   takeExpectedErrors(obsidian.errors)
 })
+
+/**
+ * The visible view adds a comment to today and its write of the month is held.
+ * A background view opens meanwhile (it drops every cache and loads today) and
+ * adds a comment to another day, and only then does the held write end.
+ * Returns whether the background view read the file while the write was held.
+ */
+async function openViewWhileWriteHeld(page: Page, today: string, otherDay: string, monthKey: string): Promise<boolean> {
+  return page.evaluate(
+    async ([id, day, other, statePathInVault]) => {
+      const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
+      const until = async (done: () => boolean, ms: number) => {
+        const end = performance.now() + ms
+        while (!done() && performance.now() < end) await sleep(10)
+        return done()
+      }
+      type DayStore = {
+        snapshot(key: string): unknown
+        ensure(key: string): Promise<unknown>
+        addCommentTo(key: string, comment: { text: string; at: number }): Promise<unknown>
+      }
+      type View = { dayStateManager: DayStore }
+      type Session = { view: View; close(): void }
+      type VaultFile = { path: string }
+      type Vault = {
+        modify(file: VaultFile, data: string, ...rest: unknown[]): Promise<void>
+        read(file: VaultFile): Promise<string>
+      }
+      const vault = window.app.vault as unknown as Vault
+      const workspace = window.app.workspace as unknown as { getLeavesOfType(type: string): Array<{ view: unknown }> }
+      const visible = workspace.getLeavesOfType("taskchute-view")[0]?.view as View | undefined
+      if (!visible) throw new Error("no visible view")
+      const plugin = window.app.plugins.plugins[id] as {
+        viewController: { createBackgroundView(): Promise<Session | null> }
+      }
+
+      const modify = vault.modify.bind(vault)
+      const read = vault.read.bind(vault)
+      const own = {
+        modify: Object.getOwnPropertyDescriptor(vault, "modify"),
+        read: Object.getOwnPropertyDescriptor(vault, "read"),
+      }
+      const held = { used: false, now: false, readMeanwhile: false }
+      let release: () => void = () => undefined
+      const released = new Promise<void>((resolve) => {
+        release = resolve
+      })
+      vault.modify = async (file, data, ...rest) => {
+        if (file.path === statePathInVault && !held.used) {
+          held.used = true
+          held.now = true
+          await released
+          held.now = false
+        }
+        return modify(file, data, ...rest)
+      }
+      vault.read = async (file) => {
+        if (held.now && file.path === statePathInVault) held.readMeanwhile = true
+        return read(file)
+      }
+      const background: { session?: Session } = {}
+      try {
+        await visible.dayStateManager.ensure(day)
+        const at = Date.now()
+        await visible.dayStateManager.addCommentTo(day, { text: "from the visible view", at })
+        if (!(await until(() => held.now, 5000))) throw new Error("the visible view did not start writing the month")
+        const commenting = plugin.viewController.createBackgroundView().then(async (session) => {
+          if (!session) throw new Error("no background view")
+          background.session = session
+          await until(() => Boolean(session.view.dayStateManager.snapshot(day)), 2000)
+          await session.view.dayStateManager.addCommentTo(other, { text: "from the background view", at })
+        })
+        await until(() => held.readMeanwhile, 3000)
+        // Time for a background view that read the file meanwhile to queue its save.
+        await sleep(500)
+        const readMeanwhile = held.readMeanwhile
+        release()
+        await commenting
+        await sleep(1500)
+        return readMeanwhile
+      } finally {
+        for (const key of ["modify", "read"] as const) {
+          const descriptor = own[key]
+          if (descriptor) Object.defineProperty(vault, key, descriptor)
+          else delete (vault as Partial<Vault>)[key]
+        }
+        release()
+        background.session?.close()
+      }
+    },
+    [PLUGIN_ID, today, otherDay, `TaskChute/Logs/${monthKey}-state.json`] as const,
+  )
+}
+
+test("a view opened while another view's save is still being written keeps that save", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await enableDayComments(page)
+  const today = await todayKey(page)
+  const monthKey = today.slice(0, 7)
+  const otherDay = otherDayOf(today)
+  await writeOutside(
+    page,
+    vaultDir,
+    monthKey,
+    JSON.stringify({ days: { [otherDay]: dayWith("kept comment", "i-a") }, metadata: { version: "1.0" } }, null, 2),
+  )
+  await openTaskChute(page)
+
+  const readMeanwhile = await openViewWhileWriteHeld(page, today, otherDay, monthKey)
+  console.log(`the background view read the file while the write was held: ${readMeanwhile}`)
+
+  const commentsOn = (day: string) =>
+    readDays(statePath(vaultDir, monthKey))?.[day]?.comments?.map((c) => c.text).sort() ?? []
+  await expect.poll(() => ({ today: commentsOn(today), otherDay: commentsOn(otherDay) })).toEqual({
+    today: ["from the visible view"],
+    otherDay: ["from the background view", "kept comment"],
+  })
+  takeExpectedErrors(obsidian.errors)
+})
