@@ -22,6 +22,8 @@ fi
 case "$JOB" in
   # release/3.1.9 before LEV-607
   before) subject=4e0339c8fd99bc3e8a6cd586a28e9df8056b4a21 ;;
+  # the branch before the review's fixes
+  previous) subject=9b0c971e67fe061e8795db9c0462522cca326b44 ;;
   after|full) subject=$head ;;
   *) exit 1 ;;
 esac
@@ -65,6 +67,7 @@ specs=(
   specs/ai-pane/link-ai-and-human-task.spec.ts
   specs/ai-pane/open-terminal.spec.ts
 )
+[[ $JOB == previous ]] && specs=(specs/goals/record-ai-sessions-as-tasks.spec.ts)
 repeat=1
 [[ $JOB == after ]] && repeat=3
 status=0
@@ -72,5 +75,5 @@ xvfb-run -a npm run test:e2e -- "${specs[@]}" --repeat-each="$repeat" --reporter
 summary "$OUT/sessions.log" "$OUT/sessions-summary.txt"
 grep -F "✘" "$OUT/sessions.log" | tee "$OUT/sessions-failed.txt" || true
 collect
-[[ $JOB == before ]] && exit 0
+[[ $JOB == before || $JOB == previous ]] && exit 0
 exit "$status"
