@@ -189,6 +189,11 @@ export default class TaskListRenderer {
     return this.isDragging
   }
 
+  /** Ends a drag in progress without dropping it, as when the view closes under it. */
+  cancelDrag(): void {
+    this.pointerDrag.cancel()
+  }
+
   render(): void {
     const { taskList, taskInstances } = this.host
     const scrollTop = taskList.scrollTop
