@@ -372,18 +372,26 @@ test.describe("Keep a backup from before the month file lost its days", () => {
 
     await writeOutside(page, statePath(vaultDir, monthKey), vaultPath, "")
     await openTaskChute(page)
+    const comment = async (text: string) => {
+      await page.locator(".taskchute-day-comments-button").click()
+      const input = page.locator(".taskchute-day-comments-window .taskchute-day-comments-window__input textarea")
+      await input.fill(text)
+      await input.press("Enter")
+      await page.locator(".taskchute-day-comments-window__close").click()
+    }
+    await comment("After it broke")
+    await expect.poll(() => readComments(vaultDir, monthKey, today)).toEqual(["After it broke"])
     // Looking for the lost comments: two dates away and back to today.
     const arrows = page.locator(".taskchute-view-root .date-nav-arrow")
+    const label = page.locator(".taskchute-view-root .date-nav-label")
     const [away, back] = step < 0 ? [arrows.first(), arrows.last()] : [arrows.last(), arrows.first()]
-    await away.click()
-    await away.click()
-    await back.click()
-    await back.click()
-    await page.locator(".taskchute-day-comments-button").click()
-    const input = page.locator(".taskchute-day-comments-window .taskchute-day-comments-window__input textarea")
-    await input.fill("After it broke")
-    await input.press("Enter")
-    await expect.poll(() => readComments(vaultDir, monthKey, today)).toEqual(["After it broke"])
+    for (const arrow of [away, away, back, back]) {
+      const shown = await label.textContent()
+      await arrow.click()
+      await expect(label).not.toHaveText(shown ?? "")
+    }
+    await comment("Looked for the rest")
+    await expect.poll(() => readComments(vaultDir, monthKey, today)).toEqual(["After it broke", "Looked for the rest"])
     // The dates opened are saved with the month, holding nothing.
     const saved = fs.readFileSync(statePath(vaultDir, monthKey), "utf8")
     expect(Object.keys((JSON.parse(saved) as { days: object }).days).sort()).toEqual([...looked, today].sort())
