@@ -31,7 +31,7 @@ declare global {
   }
 }
 
-/** What to type for marker_(a+b) to come back, both in the pane and in the file. */
+/** What to type for marker_(a+b) to come back, both in the output the manager streams and in the file. */
 type Ask = (marker: string, a: number, b: number, file: string) => string
 
 /** A shell command whose output differs from its echo. */
@@ -132,7 +132,7 @@ async function reloadPlugin(page: Page, cli: string): Promise<void> {
   expect(adopted, "the new plugin instance took over the live AI runtime").toBe(true)
 }
 
-/** Type into the terminal and wait for both the file and the output in the pane. */
+/** Type into the terminal through the manager and wait for both the file and its output stream (not the xterm in the pane). */
 async function expectAnswer(page: Page, runId: string, ask: Ask, marker: string, a: number, b: number, dir: string): Promise<void> {
   const expected = `${marker}_${a + b}`
   const file = path.join(dir, `${marker}.txt`)
@@ -140,21 +140,40 @@ async function expectAnswer(page: Page, runId: string, ask: Ask, marker: string,
   await type(page, runId, ask(marker, a, b, file))
   const observe = async () => ({
     ranInShell: fs.existsSync(file) && fs.readFileSync(file, "utf8").includes(expected),
-    shownInPane: (await output(page)).includes(expected),
+    inManagerOutput: (await output(page)).includes(expected),
   })
   await expect.poll(observe, { timeout: 30_000, message: `${expected} after typing it` }).toEqual({
     ranInShell: true,
-    shownInPane: true,
+    inManagerOutput: true,
   })
 }
 
-/** Check the terminal answers before the first reload and after each of RELOADS. */
+async function startShell(page: Page, name: string): Promise<string> {
+  return page.evaluate(
+    async ([id, title]) => {
+      const manager = (window.app.plugins.plugins[id] as { aiTaskManager: ManagerHandle }).aiTaskManager
+      await manager.settleShellSessionSupport()
+      return manager.startShellSession({ name: title, cols: 100, rows: 30 }).id
+    },
+    [PLUGIN_ID, name] as const,
+  )
+}
+
+/**
+ * Check the terminal answers before the first reload and after each of
+ * RELOADS, and that a + terminal opened after the first reload, which the new
+ * plugin instance starts, answers alongside it after each one from then on.
+ */
 async function expectAnswersAcrossReloads(page: Page, cli: string, runId: string, ask: Ask, dir: string): Promise<void> {
   await expectAnswer(page, runId, ask, "BEFORE", 40, 2, dir)
+  let openedAfterReload: string | undefined
   for (let reload = 1; reload <= RELOADS; reload++) {
     await reloadPlugin(page, cli)
     expect(await runStatus(page, runId), `the terminal is still running after reload ${reload}`).toBe("running")
     await expectAnswer(page, runId, ask, `AFTER${reload}`, 50, reload, dir)
+    openedAfterReload ??= await startShell(page, "Opened after reload 1")
+    expect(await runStatus(page, openedAfterReload), `the terminal opened after reload 1 is running after reload ${reload}`).toBe("running")
+    await expectAnswer(page, openedAfterReload, askShell, `OPENED_AFTER${reload}`, 60, reload, dir)
   }
 }
 
@@ -169,7 +188,7 @@ async function disposeRuntime(page: Page): Promise<void> {
 }
 
 test("a + terminal keeps taking input after the plugin reloads several times in a row", async ({ obsidian, home }, testInfo) => {
-  test.setTimeout(180_000)
+  test.setTimeout(240_000)
   const { page } = obsidian
   if (!windows) {
     for (const rc of [".zshrc", ".bashrc", ".bash_profile", ".zprofile"]) {
@@ -183,11 +202,7 @@ test("a + terminal keeps taking input after the plugin reloads several times in 
   await openTaskChute(page)
 
   try {
-    const runId = await page.evaluate(async (id) => {
-      const manager = (window.app.plugins.plugins[id] as { aiTaskManager: ManagerHandle }).aiTaskManager
-      await manager.settleShellSessionSupport()
-      return manager.startShellSession({ name: "Terminal", cols: 100, rows: 30 }).id
-    }, PLUGIN_ID)
+    const runId = await startShell(page, "Terminal")
     await expectAnswersAcrossReloads(page, cli, runId, askShell, probes)
   } finally {
     await disposeRuntime(page)
@@ -195,7 +210,7 @@ test("a + terminal keeps taking input after the plugin reloads several times in 
 })
 
 test("an AI task in a terminal keeps taking input after the plugin reloads several times in a row", async ({ obsidian, home }, testInfo) => {
-  test.setTimeout(180_000)
+  test.setTimeout(240_000)
   const { page } = obsidian
   if (!windows) {
     for (const rc of [".zshrc", ".bashrc", ".bash_profile", ".zprofile"]) {
