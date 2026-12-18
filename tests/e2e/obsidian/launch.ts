@@ -44,6 +44,10 @@ export interface ObsidianSession {
   /** Every console line, for attaching to a failed test. */
   consoleLines: string[]
   close(): Promise<void>
+  /** Kills Obsidian as a crash does: the AI runtime is not asked to stop first. */
+  crash(): Promise<void>
+  /** Opens the same vault with the same config dir again, e.g. after crash(). */
+  reopen(): Promise<ObsidianSession>
 }
 
 // Fixed so the trust flag below can be keyed by it.
@@ -264,12 +268,12 @@ function localeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
  * the test failing, so start over once, from fresh directories. Any other
  * error, or the same one twice, still fails the test.
  */
-export async function launchObsidian(options: LaunchOptions): Promise<ObsidianSession> {
+export async function launchObsidian(options: LaunchOptions, again = false): Promise<ObsidianSession> {
   try {
-    return await launchOnce(options)
+    return await launchOnce(options, again)
   } catch (error) {
     if (!windowWasClosed(error)) throw error
-    return launchOnce(options)
+    return launchOnce(options, again)
   }
 }
 
@@ -277,10 +281,12 @@ function windowWasClosed(error: unknown): boolean {
   return error instanceof Error && /has been closed/.test(error.message)
 }
 
-async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
+async function launchOnce(options: LaunchOptions, again: boolean): Promise<ObsidianSession> {
   const home = homeEnv(options.home)
-  const { configDir, vaultDir } = prepareDirectories(options.workDir, options.appAsar)
-  seedVaultFiles(vaultDir, options.seedVault ?? {})
+  const { configDir, vaultDir } = again
+    ? { configDir: path.join(options.workDir, "config"), vaultDir: path.join(options.workDir, "vault") }
+    : prepareDirectories(options.workDir, options.appAsar)
+  if (!again) seedVaultFiles(vaultDir, options.seedVault ?? {})
   linkUserFonts(home.HOME)
   const port = await freePort()
 
@@ -311,6 +317,12 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
     killGroup(child)
     process.removeListener("exit", onExit)
   }
+  const crash = async () => {
+    killGroup(child)
+    process.removeListener("exit", onExit)
+    await browser?.close().catch(() => undefined)
+  }
+  const reopen = () => launchObsidian(options, true)
 
   try {
     browser = await connect(port)
@@ -359,7 +371,7 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
         )
       })
 
-    return { page, vaultDir, errors, consoleLines, close }
+    return { page, vaultDir, errors, consoleLines, close, crash, reopen }
   } catch (error) {
     await close()
     throw error
