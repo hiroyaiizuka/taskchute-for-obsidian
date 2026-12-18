@@ -13,7 +13,10 @@ jobs:
       max-parallel: 4
       matrix:
         include:
-          - { scene: crashbase, plugin: base, shard: 1/1 }
+          - { scene: twice, plugin: base, shard: 1/1 }
+          - { scene: twice, plugin: head, shard: 1/1 }
+          - { scene: full, plugin: head, shard: 1/2 }
+          - { scene: full, plugin: head, shard: 2/2 }
     steps:
       - uses: actions/checkout@v7
         with:

@@ -52,6 +52,26 @@ case $SCENE in
     echo "crash spec at $(git rev-parse HEAD), plugin at f5be493c (under review: $head)"
     TASKCHUTE_E2E_PLUGIN_DIR=/tmp/lev595-base xvfb-run -a npm run test:e2e -- restore-terminal-after-crash --reporter=list 2>&1 | tee "$log"
     ;;
+  # Three specs that leave or restore terminals, twice in a row on one
+  # machine. base is 588516e9, before each test had its own temporary
+  # directory; head is the commit under review.
+  twice)
+    dir=$PWD
+    if [[ $PLUGIN == base ]]; then
+      git worktree add --detach /tmp/lev595-before 588516e9
+      ln -s "$PWD/node_modules" /tmp/lev595-before/node_modules
+      dir=/tmp/lev595-before
+    fi
+    echo "twice at $(git -C "$dir" rev-parse HEAD) (under review: $head)"
+    status=0
+    for pass in 1 2; do
+      echo "== pass $pass"
+      (cd "$dir" && xvfb-run -a npm run test:e2e -- open-terminal keep-terminal-across-reload restore-terminal-after-crash --reporter=list) 2>&1 | tee "$OUT/twice-$PLUGIN-pass$pass.log" || status=1
+      echo "== files of live terminals in /tmp after pass $pass"
+      { find /tmp -maxdepth 2 -name 'taskchute-plus-ai-terminals-*.json' -print -exec cat {} \; -exec echo \; 2>/dev/null || true; } | tee "$OUT/twice-$PLUGIN-left$pass.txt"
+    done
+    exit $status
+    ;;
   *)
     exit 1
     ;;
