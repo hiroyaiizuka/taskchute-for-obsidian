@@ -2,7 +2,7 @@
  * A row being dragged when the list is drawn again, as a synced day state, tco,
  * the slot boundary or a changed task note draw it (LEV-627), ends that drag
  * without dropping it. Wherever the press is let go afterwards, nothing moves
- * and the next drag works (LEV-634).
+ * and the next drag works (LEV-634). Closing the view ends it the same way.
  *
  * jsdom has no pointer capture. Once the grip that held the pointer is gone
  * from the page, the release goes to whatever is under the pointer, so each
@@ -188,6 +188,22 @@ describe('A row dragged while the list is drawn again (LEV-634)', () => {
       expect(names(view)).toEqual(ORDER)
     })
 
+    test('pressed but not yet moved, then moved and let go over a slot header: nothing moves, and the next drag works', async () => {
+      const view = await open()
+      jest.spyOn(document, 'elementFromPoint').mockReturnValue(rowEl(view, 'Write report'))
+      gripOf(view, 'Buy stamps').dispatchEvent(pointer('pointerdown', 5, MOUSE))
+
+      await redraw(view)
+      gripOf(view, 'Buy stamps').dispatchEvent(pointer('pointermove', 45, MOUSE))
+      release(slotHeader(view))
+      await jest.advanceTimersByTimeAsync(SETTLE_MS)
+
+      expect(ghosts()).toBe(0)
+      expect(faded(view)).toBe(0)
+      expect(names(view)).toEqual(ORDER)
+      await dragBuyStampsBelowWriteReport(view)
+    })
+
     test('by finger, then lifted over a slot header: nothing moves, and the next drag by finger works', async () => {
       const view = await open()
       const finger = { pointerId: 11, pointerType: 'touch' } as const
@@ -205,8 +221,8 @@ describe('A row dragged while the list is drawn again (LEV-634)', () => {
     })
   })
 
-  test('a drag begun while a changed task note is read in ends when the list is drawn with that note', async () => {
-    const view = await open()
+  /** Starts a drag while a newly arrived note is read in, and lets the read finish under it. */
+  async function dragWhileNoteIsReadIn(view: TaskChuteView): Promise<() => void> {
     const load = view.loadTasks.bind(view)
     let finishLoading: () => void = () => undefined
     view.loadTasks = async (options) => {
@@ -224,11 +240,44 @@ describe('A row dragged while the list is drawn again (LEV-634)', () => {
     expect(view.taskList.contains(grip)).toBe(false)
     release(slotHeader(view))
     await jest.advanceTimersByTimeAsync(SETTLE_MS)
+    return () => {
+      view.loadTasks = load
+    }
+  }
+
+  test('a drag begun while a changed task note is read in ends when the list is drawn with that note', async () => {
+    const view = await open()
+    const restoreLoading = await dragWhileNoteIsReadIn(view)
 
     expect(ghosts()).toBe(0)
     expect(faded(view)).toBe(0)
     expect(names(view)).toEqual([...ORDER, 'Late arrival'])
-    view.loadTasks = load
+    restoreLoading()
     await dragBuyStampsBelowWriteReport(view)
+  })
+
+  test('once a drag begun while a note is read in has ended, the next changed note is drawn without another drag', async () => {
+    const view = await open()
+    const restoreLoading = await dragWhileNoteIsReadIn(view)
+    restoreLoading()
+
+    vault.note(`${TASKS}/Later still.md`, task({ scheduled_time: '14:00' }))
+    await jest.advanceTimersByTimeAsync(SETTLE_MS * 2)
+
+    expect(view.taskListRenderer.dragging).toBe(false)
+    expect(names(view)).toEqual([...ORDER, 'Late arrival', 'Later still'])
+  })
+
+  test('closing the view mid-drag takes the dragged row off the page and ends the drag', async () => {
+    const closed = await open()
+    grab(closed, 'Buy stamps', 'Write report')
+    expect(ghosts()).toBe(1)
+
+    await closeView(closed)
+    view = null
+
+    expect(ghosts()).toBe(0)
+    expect(faded(closed)).toBe(0)
+    expect(closed.taskListRenderer.dragging).toBe(false)
   })
 })
