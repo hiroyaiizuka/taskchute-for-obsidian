@@ -37,7 +37,7 @@ interface Start {
 /**
  * A stand-in Claude Code. Each start records its arguments and the ids
  * TaskChute hands it, and writes its conversation where Claude Code keeps
- * them, so the session history lists it. It ends when `stop` appears.
+ * them, so the session history lists it. It exits when `stop` appears.
  */
 function fakeClaude(testInfo: { outputPath(name: string): string }, home: string) {
   const dir = testInfo.outputPath("fake")
@@ -65,7 +65,41 @@ function fakeClaude(testInfo: { outputPath(name: string): string }, home: string
     fs.existsSync(starts)
       ? fs.readFileSync(starts, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Start)
       : []
-  return { cli, starts: read, end: () => fs.writeFileSync(stop, "") }
+  return { cli, starts: read, stop: () => fs.writeFileSync(stop, "") }
+}
+
+/** A quiet login shell, so `exit` reaches a prompt and not a first-run wizard. */
+function quietShell(home: string): void {
+  for (const rc of [".zshrc", ".bashrc", ".bash_profile"]) fs.writeFileSync(path.join(home, rc), "PS1='e2e$ '\nPROMPT='e2e$ '\n")
+}
+
+const LIVE = ["starting", "running", "stopping"]
+
+/**
+ * Ends the AI as a person does: the CLI exits, and the login shell the
+ * terminal falls back to is closed with `exit`. Resolves with the run's status.
+ */
+async function endAi(page: Page, fake: { stop(): void }, runId: string): Promise<string | undefined> {
+  const status = async () => (await runs(page)).find((candidate) => candidate.id === runId)?.status
+  fake.stop()
+  await expect
+    .poll(
+      async () => {
+        const now = await status()
+        if (now && LIVE.includes(now)) {
+          await page.evaluate(
+            ([id, run]) =>
+              (window.app.plugins.plugins[id] as { aiTaskManager: { sendTerminalInput(runId: string, data: string): void } })
+                .aiTaskManager.sendTerminalInput(run, "exit\r"),
+            [PLUGIN_ID, runId] as const,
+          )
+        }
+        return now
+      },
+      { timeout: 40_000, intervals: [2_000] },
+    )
+    .not.toMatch(/^(starting|running|stopping)$/)
+  return status()
 }
 
 interface SessionRun {
@@ -239,6 +273,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
       test.setTimeout(180_000)
       const { page, vaultDir } = obsidian
       const fake = fakeClaude(testInfo, home!)
+      quietShell(home!)
       await setUp(page, fake.cli)
       await openTaskChute(page)
       await shootTaskList(page, testInfo, `${shot(entry.title)}-0-before-start`)
@@ -259,14 +294,13 @@ test.describe("A conversation with AI about a goal or a project is a task of the
       const note = fs.readFileSync(path.join(vaultDir, run.taskPath), "utf8")
       expect(note).toContain(`target_date: "${await todayKey(page)}"`)
       expect(note).toContain("ai_task: true")
-      expect(note).toContain(`taskId: ${run.taskId}`)
+      expect(note).toContain(`taskId: "${run.taskId}"`)
       expect(note).toContain(`${entry.link}: "[[${entry.linkTo}]]"`)
       expect(note).not.toContain(vaultDir)
       await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("running")
       expect(await readRunningTaskPaths(vaultDir)).toEqual([run.taskPath])
 
-      fake.end()
-      await expect.poll(async () => (await runs(page)).find((candidate) => candidate.id === run.id)?.status, { timeout: 30_000 }).toBe("succeeded")
+      expect(await endAi(page, fake, run.id)).toBe("succeeded")
       await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("done")
       await shootTaskList(page, testInfo, `${shot(entry.title)}-2-after-ai-ends`)
       expect(await readRunningTaskPaths(vaultDir)).toEqual([])
@@ -279,13 +313,13 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     test.setTimeout(180_000)
     const { page, vaultDir } = obsidian
     const fake = fakeClaude(testInfo, home!)
+    quietShell(home!)
     await setUp(page, fake.cli)
     await fromTreeRow(page, "goal", "brainstorm")
     await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
     const [first] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
     expect(first?.taskPath ?? "", "the first conversation runs as an AI task").not.toBe("")
-    fake.end()
-    await expect.poll(async () => (await runs(page)).find((candidate) => candidate.id === first.id)?.status, { timeout: 30_000 }).toBe("succeeded")
+    expect(await endAi(page, fake, first.id)).toBe("succeeded")
     await expect.poll(() => rowState(taskRow(page, first.taskPath)), { timeout: 20_000 }).toBe("done")
 
     await openTaskChute(page)
@@ -306,8 +340,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await expect(running).toHaveCount(1, { timeout: 20_000 })
     expect(fs.readdirSync(path.join(vaultDir, TASK_FOLDER)).filter((name) => name.endsWith(".md"))).toEqual([path.posix.basename(first.taskPath)])
 
-    fake.end()
-    await expect.poll(async () => (await runs(page)).find((candidate) => candidate.id === reopened.runId)?.status, { timeout: 30_000 }).toBe("succeeded")
+    expect(await endAi(page, fake, reopened.runId!)).toBe("succeeded")
     await expect(running).toHaveCount(0, { timeout: 20_000 })
     await shootTaskList(page, testInfo, "reopen-2-after-ai-ends")
     await expect
