@@ -14,7 +14,7 @@ import { LogSnapshotWriter } from './LogSnapshotWriter'
 import { RecordsWriter } from './RecordsWriter'
 import { parseCursorSnapshotRevision, parseTaskLogSnapshot } from '@/utils/executionLogUtils'
 import { MonthSyncCoordinator } from './MonthSyncCoordinator'
-import { isReadableDayState, isStateBackupPath, stateBackupPathFor } from './MonthBackupSet'
+import { isStateBackupPath, isWholeJson, stateBackupPathFor } from './MonthBackupSet'
 import { t } from '@/i18n'
 
 export interface BackupEntry {
@@ -86,7 +86,7 @@ export class BackupRestoreService {
 
   private async readDayStateBackup(path: string): Promise<string> {
     const raw = await this.plugin.app.vault.adapter.read(path)
-    if (!isReadableDayState(raw)) {
+    if (!isWholeJson(raw)) {
       throw new Error(`The day state in ${path} cannot be read`)
     }
     return raw
