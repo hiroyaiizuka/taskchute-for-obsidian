@@ -364,6 +364,33 @@ describe('an empty file read when a day is loaded', () => {
     expect(store.get(PATH)).toBe(fullFile())
   })
 
+  it('keeps both days when two saves into a loaded empty file run at once', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, '')
+    const service = new DayStatePersistenceService(plugin)
+    const day = (text: string) => ({ ...otherDay(), deletedInstances: [], comments: [{ id: text, at: 2000, text, updatedAt: 2000 }] })
+    await service.loadDay(october(2))
+
+    await Promise.all([service.saveDay(october(2), day('on the 2nd')), service.saveDay(october(5), day('on the 5th'))])
+
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['on the 2nd'])
+    expect(textsOf(savedDays(store)['2026-10-05'])).toEqual(['on the 5th'])
+    expect(textsOf(await service.loadDay(october(2)))).toEqual(['on the 2nd'])
+    expect(textsOf(await service.loadDay(october(5)))).toEqual(['on the 5th'])
+  })
+
+  it('keeps both days when two saves into the empty file run at once before any load', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, '')
+    const service = new DayStatePersistenceService(plugin)
+    const day = (text: string) => ({ ...otherDay(), deletedInstances: [], comments: [{ id: text, at: 2000, text, updatedAt: 2000 }] })
+
+    await Promise.all([service.saveDay(october(2), day('on the 2nd')), service.saveDay(october(5), day('on the 5th'))])
+
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['on the 2nd'])
+    expect(textsOf(savedDays(store)['2026-10-05'])).toEqual(['on the 5th'])
+  })
+
   it('takes a second save into the empty file too', async () => {
     const { plugin, store } = createPlugin()
     store.set(PATH, '')
