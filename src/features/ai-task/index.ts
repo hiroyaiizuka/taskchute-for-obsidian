@@ -43,6 +43,7 @@ import { WINDOWS_SHELL_ARGS } from './services/windows/WindowsInteractiveShell'
 import { RecipeService } from '../recipe/services/RecipeService'
 import { RecipeContextProvider } from '../recipe/services/RecipeContextProvider'
 import { AiRunSessionStateStore } from './services/AiRunSessionStateStore'
+import { createTerminalAttachmentFile, type TerminalAttachmentStorage } from './services/TerminalAttachmentFile'
 import { folderConsentNeeded } from './services/AiFolderConsent'
 import { isOwnedByTaskNote } from './services/taskRunOwner'
 import { reloadRendererOnce } from './registerProcessCleanup'
@@ -79,6 +80,26 @@ function getVaultBasePath(app: App): string | undefined {
     return undefined
   }
   return basePath
+}
+
+/**
+ * Live terminals kept beside localStorage (LEV-595), for the vault as this
+ * Obsidian profile has it. `appId` keys the profile's localStorage too; it is
+ * not in Obsidian's API, so without it the file is not used.
+ */
+function openTerminalAttachmentFile(
+  app: App,
+  brokerIdentity: string | undefined,
+  log: (level: 'warn', ...args: unknown[]) => void,
+): TerminalAttachmentStorage | undefined {
+  const { appId } = app as unknown as { appId?: unknown }
+  if (brokerIdentity === undefined || typeof appId !== 'string' || appId.length === 0) return undefined
+  try {
+    return createTerminalAttachmentFile(brokerIdentity, appId)
+  } catch (error) {
+    log('warn', '[AiTask] Live terminals cannot be kept beside localStorage', error)
+    return undefined
+  }
 }
 
 /**
@@ -141,6 +162,8 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
     loadLocalStorage?: (key: string) => unknown
     saveLocalStorage?: (key: string, value: unknown) => void
   }
+  const vaultPath = getVaultBasePath(plugin.app)
+  const brokerIdentity = vaultPath === undefined ? undefined : `taskchute-plus:${vaultPath}`
   const sessionState =
     typeof localStorageApp.loadLocalStorage === 'function' &&
     typeof localStorageApp.saveLocalStorage === 'function'
@@ -151,7 +174,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
               localStorageApp.saveLocalStorage?.(key, value)
             },
           },
-          { log },
+          { attachments: openTerminalAttachmentFile(plugin.app, brokerIdentity, log), log },
         )
       : undefined
   const rendererLeaseGenerationStore =
@@ -170,8 +193,6 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
           },
         }
       : undefined
-  const vaultPath = getVaultBasePath(plugin.app)
-  const brokerIdentity = vaultPath === undefined ? undefined : `taskchute-plus:${vaultPath}`
   // Reserve before constructing the client. AiTaskManager's constructor can
   // synchronously restore terminal sessions; no temporary random owner may
   // ever reach the broker before the runtime slot is retained.

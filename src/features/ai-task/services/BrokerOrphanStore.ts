@@ -119,7 +119,19 @@ function writeOrphans(
     }
     return
   }
-  const data = JSON.stringify(records.slice(0, MAX_RECORDS))
+  writePrivateFile(fs, path, JSON.stringify(records.slice(0, MAX_RECORDS)), 'pending terminations')
+}
+
+/**
+ * Replace the file at `path` with `data`, readable by its owner alone. `what`
+ * names the contents in the error thrown when no temporary file can be made.
+ */
+export function writePrivateFile(
+  fs: Pick<OrphanStoreFs, 'writeFileSync' | 'renameSync' | 'unlinkSync'>,
+  path: string,
+  data: string,
+  what: string,
+): void {
   // The temporary file sits in the shared temporary directory. Create it
   // exclusively ('wx' never follows or truncates an existing entry), under a
   // fresh name on each collision, and rename only the file made here.
@@ -143,5 +155,5 @@ function writeOrphans(
     }
     return
   }
-  throw new Error('Could not create a temporary file for pending terminations')
+  throw new Error(`Could not create a temporary file for ${what}`)
 }

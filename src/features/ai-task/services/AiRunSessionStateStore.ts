@@ -17,6 +17,7 @@ import {
 } from '../types'
 import { EARLIER_RUN_ID_LIMIT, entriesForLastEvents } from './aiRunTurns'
 import { stableTimeoutSource } from '@/utils/stableTimer'
+import type { TerminalAttachmentStorage } from './TerminalAttachmentFile'
 
 export const AI_RUN_SESSION_STATE_STORAGE_KEY =
   'taskchute-plus.ai-run-session-state.v1'
@@ -73,6 +74,8 @@ export interface AiRunSessionTimer {
 export interface AiRunSessionStateStoreOptions {
   timer?: AiRunSessionTimer
   saveDelayMs?: number
+  /** Where the live terminals are written at once, beside localStorage (LEV-595). */
+  attachments?: TerminalAttachmentStorage
   log?(level: 'warn' | 'debug', ...args: unknown[]): void
 }
 
@@ -514,6 +517,58 @@ function fitStateToSerializedLimit(
   return state
 }
 
+/** A terminal the broker still runs, which the next window can attach to. */
+function isLiveAttachment(snapshot: AiRunSessionSnapshot): boolean {
+  return (
+    ACTIVE_STATUSES.has(snapshot.record.status) &&
+    snapshot.record.mode === 'terminal' &&
+    snapshot.record.terminalSessionId !== undefined
+  )
+}
+
+/** The live terminals of `state`, without what only redraws a screen. */
+function attachmentsOf(state: AiRunSessionState): string | null {
+  const runs = state.runs.filter(isLiveAttachment).map((snapshot) => ({
+    ...snapshot,
+    record: { ...snapshot.record, events: [] },
+    terminalReplay: undefined,
+  }))
+  return runs.length === 0 ? null : JSON.stringify({ version: AI_RUN_SESSION_STATE_VERSION, runs })
+}
+
+function parseAttachments(text: string | null): AiRunSessionSnapshot[] {
+  if (text === null) return []
+  const state = JSON.parse(text) as { version?: unknown; runs?: unknown } | null
+  if (state?.version !== AI_RUN_SESSION_STATE_VERSION) return []
+  return normalizeSnapshots(state.runs).filter(isLiveAttachment)
+}
+
+/**
+ * The attachments are written together with localStorage, which reaches the
+ * disk later: a run they name is as they say. A run localStorage already
+ * says ended outlived a failed write of theirs.
+ */
+function withAttachments(
+  stored: AiRunSessionSnapshot[],
+  attachments: AiRunSessionSnapshot[],
+): AiRunSessionSnapshot[] {
+  const fresher = new Map(attachments.map((snapshot) => [snapshot.record.id, snapshot]))
+  const merged = stored.map((snapshot) => {
+    const attachment = fresher.get(snapshot.record.id)
+    if (!attachment || !ACTIVE_STATUSES.has(snapshot.record.status)) return snapshot
+    return {
+      ...attachment,
+      record: { ...attachment.record, events: snapshot.record.events },
+      ...(snapshot.terminalReplay !== undefined ? { terminalReplay: snapshot.terminalReplay } : {}),
+    }
+  })
+  const known = new Set(stored.map((snapshot) => snapshot.record.id))
+  return normalizeSnapshots([
+    ...merged,
+    ...attachments.filter((snapshot) => !known.has(snapshot.record.id)),
+  ])
+}
+
 /**
  * Synchronous local-storage boundary with coalesced writes. Storage failures
  * are contained: the manager keeps its in-memory runs even when persistence
@@ -526,6 +581,8 @@ export class AiRunSessionStateStore {
   private pendingTimer: number | null = null
   /** Absolute deadline of pendingTimer; only meaningful while it is armed. */
   private pendingDeadline = 0
+  /** What the attachments file holds, as far as this store wrote it; unknown at first. */
+  private writtenAttachments: string | null | undefined
 
   constructor(
     private readonly storage: AiRunSessionStorageBridge,
@@ -538,6 +595,18 @@ export class AiRunSessionStateStore {
   }
 
   load(): AiRunSessionSnapshot[] {
+    const stored = this.loadStored()
+    const { attachments } = this.options
+    if (!attachments) return stored
+    try {
+      return withAttachments(stored, parseAttachments(attachments.read()))
+    } catch (error) {
+      this.options.log?.('warn', '[AiRunSessionStateStore] Failed to load live terminals', error)
+      return stored
+    }
+  }
+
+  private loadStored(): AiRunSessionSnapshot[] {
     try {
       const value = this.storage.loadLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY)
       if (!value || typeof value !== 'object' || Array.isArray(value)) return []
@@ -599,13 +668,27 @@ export class AiRunSessionStateStore {
       this.pendingTimer = null
     }
     this.pendingSource = null
+    let state: AiRunSessionState
     try {
-      this.storage.saveLocalStorage(
-        AI_RUN_SESSION_STATE_STORAGE_KEY,
-        fitStateToSerializedLimit(snapshots),
-      )
+      state = fitStateToSerializedLimit(snapshots)
+      this.storage.saveLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY, state)
     } catch (error) {
       this.options.log?.('warn', '[AiRunSessionStateStore] Failed to save state', error)
+      return
+    }
+    this.saveAttachments(state)
+  }
+
+  private saveAttachments(state: AiRunSessionState): void {
+    const { attachments } = this.options
+    if (!attachments) return
+    try {
+      const text = attachmentsOf(state)
+      if (text === this.writtenAttachments) return
+      attachments.write(text)
+      this.writtenAttachments = text
+    } catch (error) {
+      this.options.log?.('warn', '[AiRunSessionStateStore] Failed to save live terminals', error)
     }
   }
 
