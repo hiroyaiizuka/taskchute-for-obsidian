@@ -134,6 +134,22 @@ describe('edit dialog: existing unlinked room AGENTS.md protection', () => {
     expect(vault.text(`${room()}/AGENTS.md`)).toBe('---\ntags: [ai]\n---\n\nUpdated rule.\n')
   })
 
+  test('emptying the found text and saving leaves AGENTS.md as it was and links nothing', async () => {
+    const raw = 'Old rule.\n'
+    const { vault, open } = setup({ [`${room()}/AGENTS.md`]: raw })
+    await open()
+    const input = document.querySelector<HTMLTextAreaElement>('.project-instructions-input')!
+    input.value = ''
+    document.querySelector<HTMLButtonElement>('.modal-button-container .create')!.click()
+    await flush()
+
+    expect(document.querySelector('.project-edit-modal')).toBeNull()
+    expect(vault.text(`${room()}/AGENTS.md`)).toBe(raw)
+    expect(vault.writes).not.toContain(`${room()}/AGENTS.md`)
+    expect(vault.link(SITE)).toBeUndefined()
+    expect(vault.paths(room())).toEqual([`${room()}/AGENTS.md`])
+  })
+
   test('Brainstorm with AI without editing adopts and links the folder without rewriting AGENTS.md', async () => {
     const raw = 'Keep replies short.  \n'
     const { vault, open } = setup({ [`${room()}/AGENTS.md`]: raw })

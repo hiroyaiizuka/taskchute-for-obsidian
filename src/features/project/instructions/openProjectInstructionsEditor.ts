@@ -178,7 +178,11 @@ export async function openProjectInstructionsEditor(
     let note: TFile | null
     let madeFolder: string | null = null
     try {
-      if (unlinked && next !== null) {
+      if (unlinked && next !== null && next.trim() === '') {
+        // Emptied the text found in a same-name folder: the user does not want
+        // it. Leave that AGENTS.md and the folder alone, and link nothing.
+        note = null
+      } else if (unlinked && next !== null) {
         const adopted = unlinked
         note = await store.adoptRoomFromEditor(projectFile, adopted, next)
         madeFolder = adopted.folder
