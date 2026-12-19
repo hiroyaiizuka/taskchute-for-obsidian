@@ -151,7 +151,7 @@ function report(title, sets, extra = '', timeouts = new Map(), covered = null) {
     `- tests: ${result.size} (in scope ${scope}: ${inScope.length}), elements: ${universe}`,
     `- set to nothing (adds no element): ${empty.length}`,
     `- subsumed by one other test: ${subsumed.length}`,
-    ...(timeouts.size
+    ...(covered
       ? [
           `- nothing, but covering no mutant at all (unmeasured, not useless): ${empty.filter(([, r]) => r.covered === 0).length}`,
           `- candidates (nothing or subsumed, covering mutants, none of them timed out): ${[...empty, ...subsumed].filter(([, r]) => r.timeouts === 0 && r.covered > 0).length}`,
