@@ -16,8 +16,8 @@ const Q = "a month file emptied to 0 bytes, two earlier dates looked at in the L
 const expected = {
   // 668bbbea: PR #413's head, before LEV-619
   before: { [R]: "passed", [N]: "passed", [U]: "passed", [L]: "passed", [H]: "failed", [V]: "passed", [E]: "failed", [D]: "failed", [O]: "failed", [Q]: "failed" },
-  // 92ced576: this PR counting every date in the month
-  prev: { [R]: "passed", [N]: "passed", [U]: "passed", [L]: "passed", [H]: "passed", [V]: "passed", [E]: "passed", [D]: "passed", [O]: "passed", [Q]: "failed" },
+  // 80bd12f3: this PR's head in the round before
+  prev: { [R]: "passed", [N]: "passed", [U]: "passed", [L]: "passed", [H]: "passed", [V]: "passed", [E]: "passed", [D]: "passed", [O]: "passed", [Q]: "passed" },
   after: { [R]: "passed", [N]: "passed", [U]: "passed", [L]: "passed", [H]: "passed", [V]: "passed", [E]: "passed", [D]: "passed", [O]: "passed", [Q]: "passed" },
 }[version]
 if (!expected) throw new Error(`unknown version ${version}`)
