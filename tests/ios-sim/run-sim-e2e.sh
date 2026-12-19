@@ -127,7 +127,7 @@ fi
 
 if [[ "$TARGET_DEVICE" == "all" || "$TARGET_DEVICE" == "ipad-mini" ]]; then
   run_device_tests "ipad-mini" "$PAD_UDID" \
-    "-only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletPortrait_CapacitorNone -only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletLandscape_CapacitorNone -only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletLandscape_WkWebViewDefault" \
+    "-only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletPortrait_CapacitorNone -only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletLandscape_CapacitorNone -only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletLandscape_WkWebViewDefault -only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletRotation_LandscapeToPortrait_CapacitorNone" \
     || OVERALL_STATUS=1
 fi
 

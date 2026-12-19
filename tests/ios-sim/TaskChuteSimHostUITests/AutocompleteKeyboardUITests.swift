@@ -311,4 +311,164 @@ final class AutocompleteKeyboardUITests: XCTestCase {
             extraCandidateBarHeight: 0
         )
     }
+
+    func testTabletRotation_LandscapeToPortrait_CapacitorNone() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .pad, "Tablet-only scenario")
+        let extraCandidateBarHeight = 44
+        let name = "tablet-rotate-landscape-to-portrait"
+
+        XCUIDevice.shared.orientation = .landscapeLeft
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+
+        let app = XCUIApplication()
+        app.launchEnvironment["HARNESS_MODE"] = "capacitor_none"
+        app.launchEnvironment["LAYOUT_CLASS"] = "tablet"
+        app.launchEnvironment["EXTRA_CANDIDATE_BAR_HEIGHT"] = String(extraCandidateBarHeight)
+        app.launch()
+
+        let readyMetrics = waitForCondition(app, timeout: 15) { m in
+            (m["ready"] as? Bool) == true && RectMetric(m["inputRect"] as? [String: Any]) != nil
+        }
+        guard let inputRect = RectMetric(readyMetrics["inputRect"] as? [String: Any]) else {
+            XCTFail("[\(name)] Web harness did not become ready: \(readyMetrics)")
+            return
+        }
+
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let inputPoint = origin.withOffset(
+            CGVector(dx: inputRect.left + inputRect.width / 2, dy: inputRect.top + inputRect.height / 2)
+        )
+        inputPoint.tap()
+
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "[\(name)] Real iOS software keyboard must appear")
+        let continueButton = app.buttons["Continue"]
+        if continueButton.waitForExistence(timeout: 1.5) {
+            continueButton.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+
+        app.typeText("Task")
+        var openMetrics = waitForCondition(app, timeout: 4) { m in
+            (m["itemCount"] as? Int) == 15 && (m["isVisible"] as? Bool) == true
+        }
+        if ((openMetrics["inputValue"] as? String) ?? "").isEmpty {
+            inputPoint.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            app.typeText("Task")
+            openMetrics = waitForCondition(app, timeout: 10) { m in
+                (m["itemCount"] as? Int) == 15 && (m["isVisible"] as? Bool) == true
+            }
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        let landscapeOpen = readMetrics(app)
+        let landscapeKbFrame = keyboard.frame
+        let landscapeNative = landscapeOpen["native"] as? [String: Any]
+        let landscapeKbTopY = min(
+            (landscapeNative?["effectiveKeyboardTopY"] as? Double).map { CGFloat($0) }
+                ?? (landscapeKbFrame.origin.y - CGFloat(extraCandidateBarHeight)),
+            landscapeKbFrame.origin.y - CGFloat(extraCandidateBarHeight)
+        )
+        logMetrics(tag: "\(name):landscape-open", metrics: landscapeOpen, kbFrame: landscapeKbFrame, appFrame: app.frame)
+        attachScreenshot(named: "\(name)-1-landscape-open")
+
+        guard let landscapeListRect = RectMetric(landscapeOpen["listRect"] as? [String: Any]) else {
+            XCTFail("[\(name)] Suggestion list not visible in landscape: \(landscapeOpen)")
+            return
+        }
+        XCTAssertLessThanOrEqual(landscapeListRect.bottom, landscapeKbTopY + 2.0)
+
+        // Rotate from landscape to portrait WHILE the suggestion list and keyboard are open.
+        XCUIDevice.shared.orientation = .portrait
+        _ = waitForCondition(app, timeout: 10) { m in
+            let w = (m["innerWidth"] as? Double) ?? 0
+            let h = (m["innerHeight"] as? Double) ?? 0
+            return h > w && (m["isVisible"] as? Bool) == true
+        }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+
+        let portraitOpen = readMetrics(app)
+        let portraitKbFrame = keyboard.frame
+        let portraitNative = portraitOpen["native"] as? [String: Any]
+        let portraitKbTopY = min(
+            (portraitNative?["effectiveKeyboardTopY"] as? Double).map { CGFloat($0) }
+                ?? (portraitKbFrame.origin.y - CGFloat(extraCandidateBarHeight)),
+            portraitKbFrame.origin.y - CGFloat(extraCandidateBarHeight)
+        )
+        logMetrics(tag: "\(name):portrait-open", metrics: portraitOpen, kbFrame: portraitKbFrame, appFrame: app.frame)
+        attachScreenshot(named: "\(name)-2-portrait-open")
+
+        XCTAssertEqual(portraitOpen["isVisible"] as? Bool, true, "[\(name)] List must remain open after rotation")
+        XCTAssertEqual(portraitOpen["itemCount"] as? Int, 15, "[\(name)] Expected 15 suggestions after rotation")
+        guard let rotatedInputRect = RectMetric(portraitOpen["inputRect"] as? [String: Any]),
+              let rotatedListRect = RectMetric(portraitOpen["listRect"] as? [String: Any]) else {
+            XCTFail("[\(name)] Missing rects after rotation: \(portraitOpen)")
+            return
+        }
+        XCTAssertEqual(rotatedListRect.left, rotatedInputRect.left, accuracy: 2.0, "[\(name)] List left must follow rotated input")
+        XCTAssertEqual(rotatedListRect.width, rotatedInputRect.width, accuracy: 2.0, "[\(name)] List width must follow rotated input")
+        XCTAssertEqual(rotatedListRect.top, rotatedInputRect.bottom + 2.0, accuracy: 3.0, "[\(name)] List top must stay anchored below rotated input")
+        XCTAssertLessThanOrEqual(rotatedListRect.bottom, portraitKbTopY + 2.0, "[\(name)] Rotated list must stay above portrait keyboard")
+
+        // Swipe to the 15th item after rotation and select it by real tap.
+        let visibleListTop = max(rotatedListRect.top + 8, 20)
+        let visibleListBottom = min(rotatedListRect.bottom - 8, portraitKbTopY - 12)
+        let swipeX = rotatedListRect.left + rotatedListRect.width / 2
+        if visibleListBottom > visibleListTop + 20 {
+            var prevScrollTop: Double = -1
+            for _ in 0..<12 {
+                let startCoord = origin.withOffset(CGVector(dx: swipeX, dy: visibleListBottom))
+                let endCoord = origin.withOffset(CGVector(dx: swipeX, dy: visibleListTop))
+                startCoord.press(forDuration: 0.04, thenDragTo: endCoord)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+                let cur = readMetrics(app)
+                let curScrollTop = (cur["listScrollTop"] as? Double) ?? 0
+                let scrollHeight = (cur["listScrollHeight"] as? Double) ?? 0
+                let clientHeight = (cur["listClientHeight"] as? Double) ?? 0
+                if scrollHeight > 0 && curScrollTop + clientHeight >= scrollHeight - 2 {
+                    break
+                }
+                if abs(curScrollTop - prevScrollTop) < 1 && prevScrollTop >= 0 {
+                    break
+                }
+                prevScrollTop = curScrollTop
+            }
+        }
+
+        RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        let scrolledMetrics = readMetrics(app)
+        let scrolledKbFrame = keyboard.frame
+        let scrolledNative = scrolledMetrics["native"] as? [String: Any]
+        let scrolledKbTopY = min(
+            (scrolledNative?["effectiveKeyboardTopY"] as? Double).map { CGFloat($0) }
+                ?? (scrolledKbFrame.origin.y - CGFloat(extraCandidateBarHeight)),
+            scrolledKbFrame.origin.y - CGFloat(extraCandidateBarHeight)
+        )
+        logMetrics(tag: "\(name):portrait-scrolled", metrics: scrolledMetrics, kbFrame: scrolledKbFrame, appFrame: app.frame)
+        attachScreenshot(named: "\(name)-3-portrait-scrolled")
+
+        guard let scrolledListRect = RectMetric(scrolledMetrics["listRect"] as? [String: Any]),
+              let lastItemRect = RectMetric(scrolledMetrics["lastItemRect"] as? [String: Any]) else {
+            XCTFail("[\(name)] List disappeared during post-rotation scroll")
+            return
+        }
+        let expectedTaskName = (scrolledMetrics["lastItemText"] as? String) ?? "Task 06 検証"
+        XCTAssertLessThanOrEqual(scrolledListRect.bottom, scrolledKbTopY + 2.0)
+        XCTAssertLessThanOrEqual(lastItemRect.bottom, scrolledKbTopY + 2.0)
+        XCTAssertGreaterThanOrEqual(lastItemRect.top, scrolledListRect.top - 2.0)
+
+        origin.withOffset(
+            CGVector(dx: lastItemRect.left + lastItemRect.width / 2, dy: lastItemRect.top + lastItemRect.height / 2)
+        ).tap()
+
+        let afterTap = waitForCondition(app, timeout: 6) { m in
+            (m["inputValue"] as? String) == expectedTaskName && (m["isVisible"] as? Bool) == false
+        }
+        logMetrics(tag: "\(name):portrait-selected", metrics: afterTap, kbFrame: keyboard.frame, appFrame: app.frame)
+        attachScreenshot(named: "\(name)-4-portrait-selected")
+
+        XCTAssertEqual(afterTap["inputValue"] as? String, expectedTaskName)
+        XCTAssertEqual(afterTap["isVisible"] as? Bool, false)
+    }
 }

@@ -98,6 +98,11 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         loadHarness()
     }
 
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        publishTelemetry()
+    }
+
     private func loadHarness() {
         guard let indexURL = Bundle.main.url(
             forResource: "index",

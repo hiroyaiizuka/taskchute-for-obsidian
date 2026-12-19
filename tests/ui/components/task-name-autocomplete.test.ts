@@ -273,26 +273,131 @@ describe('TaskNameAutocomplete iOS WKWebView & mobile keyboard positioning', () 
     ac.destroy()
   })
 
-  test('keeps suggestions open on blur while touch-scrolling inside the list', () => {
+  test('keeps suggestions open during touch-scroll and closes automatically after touchend if input lost focus (no second blur needed)', () => {
     setViewportMetrics({ innerHeight: 844, vvHeight: 500 })
     const { group, input } = mountInput(createRect(120, 160, 20, 350))
     const ac = new TaskNameAutocomplete(createPluginStub(), input, group, { doc: document, win: window })
     ac.initialize()
 
-    input.dispatchEvent(new Event('focus'))
+    input.focus()
+    const list = document.querySelector<HTMLElement>('.taskchute-autocomplete-suggestions')!
+    expect(ac.isSuggestionsVisible()).toBe(true)
+
+    // Path 1: input blurs while finger is touching the suggestion list
+    list.dispatchEvent(new Event('touchstart'))
+    input.blur()
+    jest.advanceTimersByTime(250)
+    expect(ac.isSuggestionsVisible()).toBe(true)
+
+    // After touchend + 300ms release window, popup closes without any synthetic 2nd blur
+    list.dispatchEvent(new Event('touchend'))
+    jest.advanceTimersByTime(300)
+    expect(ac.isSuggestionsVisible()).toBe(false)
+    ac.destroy()
+  })
+
+  test('closes after touchend release timer when input blurs shortly after swiping (e.g. keyboard Done at 50ms)', () => {
+    setViewportMetrics({ innerHeight: 844, vvHeight: 500 })
+    const { group, input } = mountInput(createRect(120, 160, 20, 350))
+    const ac = new TaskNameAutocomplete(createPluginStub(), input, group, { doc: document, win: window })
+    ac.initialize()
+
+    input.focus()
+    const list = document.querySelector<HTMLElement>('.taskchute-autocomplete-suggestions')!
+    expect(ac.isSuggestionsVisible()).toBe(true)
+
+    // Path 2: touchstart -> touchend (300ms timer), then blur at 50ms (blurTimer fires at 250ms < 300ms)
+    list.dispatchEvent(new Event('touchstart'))
+    list.dispatchEvent(new Event('touchend'))
+    jest.advanceTimersByTime(50)
+    input.blur()
+
+    // At 250ms (blurTimer), still guarded by touchReleaseTimer
+    jest.advanceTimersByTime(200)
+    expect(ac.isSuggestionsVisible()).toBe(true)
+
+    // At 300ms (touchReleaseTimer), rechecks activeElement !== input and closes
+    jest.advanceTimersByTime(60)
+    expect(ac.isSuggestionsVisible()).toBe(false)
+    ac.destroy()
+  })
+
+  test('closes immediately on outside tap or mousedown even while touch guard is active', () => {
+    setViewportMetrics({ innerHeight: 844, vvHeight: 500 })
+    const { modal, group, input } = mountInput(createRect(120, 160, 20, 350))
+    const outsideButton = document.createElement('button')
+    outsideButton.textContent = 'Advanced'
+    modal.appendChild(outsideButton)
+
+    const ac = new TaskNameAutocomplete(createPluginStub(), input, group, { doc: document, win: window })
+    ac.initialize()
+
+    input.focus()
     const list = document.querySelector<HTMLElement>('.taskchute-autocomplete-suggestions')!
     expect(ac.isSuggestionsVisible()).toBe(true)
 
     list.dispatchEvent(new Event('touchstart'))
-    input.dispatchEvent(new Event('blur'))
-    jest.advanceTimersByTime(250)
-    expect(ac.isSuggestionsVisible()).toBe(true)
-
-    list.dispatchEvent(new Event('touchend'))
-    jest.advanceTimersByTime(350)
-    input.dispatchEvent(new Event('blur'))
-    jest.advanceTimersByTime(250)
+    outsideButton.dispatchEvent(new Event('touchstart', { bubbles: true }))
     expect(ac.isSuggestionsVisible()).toBe(false)
+
+    // Re-open and verify mousedown outside also dismisses immediately
+    input.dispatchEvent(new Event('focus'))
+    expect(ac.isSuggestionsVisible()).toBe(true)
+    outsideButton.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
+    expect(ac.isSuggestionsVisible()).toBe(false)
+    ac.destroy()
+  })
+
+  test('resets touch guard when showSuggestions re-renders while touching old list', () => {
+    setViewportMetrics({ innerHeight: 844, vvHeight: 500 })
+    const { group, input } = mountInput(createRect(120, 160, 20, 350))
+    const ac = new TaskNameAutocomplete(createPluginStub(), input, group, { doc: document, win: window })
+    ac.initialize()
+
+    input.focus()
+    const firstList = document.querySelector<HTMLElement>('.taskchute-autocomplete-suggestions')!
+    // Path 3: touching old list when input re-renders suggestions (old list detaches without touchend)
+    firstList.dispatchEvent(new Event('touchstart'))
+    input.value = 'Task 1'
+    input.dispatchEvent(new Event('input'))
+    jest.advanceTimersByTime(120)
+
+    const secondList = document.querySelector<HTMLElement>('.taskchute-autocomplete-suggestions')
+    expect(secondList).not.toBeNull()
+    expect(secondList).not.toBe(firstList)
+
+    // Subsequent blur must NOT be permanently blocked by stale isTouchingSuggestions
+    input.blur()
+    jest.advanceTimersByTime(210)
+    expect(ac.isSuggestionsVisible()).toBe(false)
+    ac.destroy()
+  })
+
+  test('scrolls active item into view on ArrowDown/ArrowUp but not on mouseenter', () => {
+    setViewportMetrics({ innerHeight: 844, vvHeight: 500 })
+    const { group, input } = mountInput(createRect(120, 160, 20, 350))
+    const ac = new TaskNameAutocomplete(createPluginStub(), input, group, { doc: document, win: window })
+    ac.initialize()
+
+    input.focus()
+    const items = Array.from(
+      document.querySelectorAll<HTMLElement>('.taskchute-autocomplete-suggestions .suggestion-item'),
+    )
+    const scrollSpies = items.map((item) => {
+      const spy = jest.fn()
+      item.scrollIntoView = spy
+      return spy
+    })
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    expect(scrollSpies[0]).toHaveBeenCalledWith({ block: 'nearest' })
+
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }))
+    expect(scrollSpies[items.length - 1]).toHaveBeenCalledWith({ block: 'nearest' })
+
+    scrollSpies.forEach((s) => s.mockClear())
+    items[3].dispatchEvent(new MouseEvent('mouseenter'))
+    expect(scrollSpies[3]).not.toHaveBeenCalled()
     ac.destroy()
   })
 

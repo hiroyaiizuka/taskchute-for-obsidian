@@ -155,6 +155,22 @@ export class TaskNameAutocomplete {
     }
   };
 
+  private resolveEventNode(target: EventTarget | null): Node | null {
+    const NodeCtor: typeof Node | undefined =
+      (this.win as Window & { Node?: typeof Node }).Node ??
+      this.doc.defaultView?.Node ??
+      (typeof Node !== 'undefined' ? Node : undefined);
+    return NodeCtor && target instanceof NodeCtor ? target : null;
+  }
+
+  private resetTouchGuard(): void {
+    if (this.touchReleaseTimer !== null) {
+      this.win.clearTimeout(this.touchReleaseTimer);
+      this.touchReleaseTimer = null;
+    }
+    this.isTouchingSuggestions = false;
+  }
+
   private handleWindowScroll = (event: Event) => {
     if (!this.suggestionsElement) {
       return;
@@ -164,12 +180,7 @@ export class TaskNameAutocomplete {
       return;
     }
 
-    const NodeCtor: typeof Node | undefined = (this.win as Window & { Node?: typeof Node }).Node ??
-      this.doc.defaultView?.Node ??
-      (typeof Node !== 'undefined' ? Node : undefined);
-    const target = NodeCtor && event.target instanceof NodeCtor
-      ? (event.target)
-      : null;
+    const target = this.resolveEventNode(event.target);
     if (target && this.suggestionsElement.contains(target)) {
       return;
     }
@@ -179,6 +190,29 @@ export class TaskNameAutocomplete {
       return;
     }
 
+    this.hideSuggestions();
+  };
+
+  private handleDocumentOutsidePress = (event: Event) => {
+    if (!this.isVisible) {
+      return;
+    }
+    if (event.target === this.inputElement || event.target === this.suggestionsElement) {
+      return;
+    }
+    const target = this.resolveEventNode(event.target);
+    if (
+      target &&
+      (this.inputElement.contains(target) ||
+        (this.suggestionsElement && this.suggestionsElement.contains(target)))
+    ) {
+      return;
+    }
+    if (this.blurTimer !== null) {
+      this.win.clearTimeout(this.blurTimer);
+      this.blurTimer = null;
+    }
+    this.resetTouchGuard();
     this.hideSuggestions();
   };
 
@@ -201,6 +235,13 @@ export class TaskNameAutocomplete {
     this.touchReleaseTimer = this.win.setTimeout(() => {
       this.touchReleaseTimer = null;
       this.isTouchingSuggestions = false;
+      if (
+        this.isVisible &&
+        this.doc.activeElement !== this.inputElement &&
+        !(this.suggestionsElement && this.suggestionsElement.contains(this.doc.activeElement))
+      ) {
+        this.hideSuggestions();
+      }
     }, 300);
   };
 
@@ -319,6 +360,11 @@ export class TaskNameAutocomplete {
     this.win.addEventListener('scroll', this.handleWindowScroll, true);
     this.win.visualViewport?.addEventListener('resize', this.positionSuggestions);
     this.win.visualViewport?.addEventListener('scroll', this.positionSuggestions);
+    this.doc.addEventListener('mousedown', this.handleDocumentOutsidePress, true);
+    this.doc.addEventListener('touchstart', this.handleDocumentOutsidePress, {
+      capture: true,
+      passive: true,
+    });
 
     const modal = this.inputElement.closest('.taskchute-name-modal');
     const modalContainer = this.inputElement.closest('.modal-container');
@@ -434,6 +480,7 @@ export class TaskNameAutocomplete {
     this.visibleMatches = matches;
     this.selectedIndex = -1;
 
+    this.resetTouchGuard();
     if (this.suggestionsElement) {
       this.suggestionsElement.remove();
     }
@@ -619,11 +666,7 @@ export class TaskNameAutocomplete {
       this.win.cancelAnimationFrame(this.positionFrameId);
       this.positionFrameId = null;
     }
-    if (this.touchReleaseTimer !== null) {
-      this.win.clearTimeout(this.touchReleaseTimer);
-      this.touchReleaseTimer = null;
-    }
-    this.isTouchingSuggestions = false;
+    this.resetTouchGuard();
     if (this.suggestionsElement) {
       this.suggestionsElement.remove();
       this.suggestionsElement = null;
@@ -635,30 +678,36 @@ export class TaskNameAutocomplete {
 
   private selectNext(): void {
     if (!this.suggestionsElement) return;
-    
+
     const items = this.suggestionsElement.querySelectorAll('.suggestion-item');
     if (items.length === 0) return;
-    
+
     this.selectedIndex = (this.selectedIndex + 1) % items.length;
-    this.updateSelection(items);
+    this.updateSelection(items, true);
   }
 
   private selectPrevious(): void {
     if (!this.suggestionsElement) return;
-    
+
     const items = this.suggestionsElement.querySelectorAll('.suggestion-item');
     if (items.length === 0) return;
-    
+
     this.selectedIndex = this.selectedIndex <= 0 ? items.length - 1 : this.selectedIndex - 1;
-    this.updateSelection(items);
+    this.updateSelection(items, true);
   }
 
-  private updateSelection(items: NodeListOf<Element>): void {
+  private updateSelection(items: NodeListOf<Element>, scrollSelectedIntoView = false): void {
     items.forEach((item, index) => {
       if (index === this.selectedIndex) {
-        item.classList.add('suggestion-item-selected')
+        item.classList.add('suggestion-item-selected');
+        if (
+          scrollSelectedIntoView &&
+          typeof (item as HTMLElement).scrollIntoView === 'function'
+        ) {
+          (item as HTMLElement).scrollIntoView({ block: 'nearest' });
+        }
       } else {
-        item.classList.remove('suggestion-item-selected')
+        item.classList.remove('suggestion-item-selected');
       }
     });
   }
@@ -740,6 +789,8 @@ export class TaskNameAutocomplete {
     this.win.removeEventListener('scroll', this.handleWindowScroll, true);
     this.win.visualViewport?.removeEventListener('resize', this.positionSuggestions);
     this.win.visualViewport?.removeEventListener('scroll', this.positionSuggestions);
+    this.doc.removeEventListener('mousedown', this.handleDocumentOutsidePress, true);
+    this.doc.removeEventListener('touchstart', this.handleDocumentOutsidePress, true);
     this.modalResizeObserver?.disconnect();
     this.viewportMutationObserver?.disconnect();
 

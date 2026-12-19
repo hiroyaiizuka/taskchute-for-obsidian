@@ -9,8 +9,8 @@ const outDir = path.join(__dirname, "TaskChuteSimHost", "WebAssets");
 
 fs.mkdirSync(outDir, { recursive: true });
 
-// Minimal browser shim for `obsidian` APIs imported by TaskNameAutocomplete.ts.
-// TaskNameAutocomplete itself is bundled unmodified from src/ui/components/TaskNameAutocomplete.ts.
+// Minimal browser shim for `obsidian` APIs imported by TaskNameAutocomplete.ts and NameModal.ts.
+// Both TaskNameAutocomplete and createNameModal are bundled unmodified from src/.
 const obsidianShimSource = `
 export class Notice {
   constructor(message) {
@@ -41,6 +41,54 @@ export class TFolder extends TAbstractFile {
   }
 }
 
+export class Modal {
+  constructor(app) {
+    this.app = app;
+    const doc = window.activeDocument || document;
+    this.containerEl = doc.createElement("div");
+    this.containerEl.className = "modal-container";
+    this.modalEl = doc.createElement("div");
+    this.modalEl.className = "modal";
+    const closeBtn = doc.createElement("div");
+    closeBtn.className = "modal-close-button";
+    closeBtn.setAttribute("aria-label", "Close");
+    closeBtn.textContent = "×";
+    closeBtn.addEventListener("click", () => this.close());
+    this.headerEl = doc.createElement("div");
+    this.headerEl.className = "modal-header";
+    this.titleEl = doc.createElement("div");
+    this.titleEl.className = "modal-title";
+    this.headerEl.appendChild(this.titleEl);
+    this.contentEl = doc.createElement("div");
+    this.contentEl.className = "modal-content";
+    this.modalEl.appendChild(closeBtn);
+    this.modalEl.appendChild(this.headerEl);
+    this.modalEl.appendChild(this.contentEl);
+    this.containerEl.appendChild(this.modalEl);
+  }
+
+  setTitle(title) {
+    this.titleEl.textContent = title;
+    return this;
+  }
+
+  open() {
+    const doc = window.activeDocument || document;
+    doc.body.appendChild(this.containerEl);
+    if (typeof this.onOpen === "function") this.onOpen();
+  }
+
+  close() {
+    this.containerEl.remove();
+    if (typeof this.onClose === "function") this.onClose();
+  }
+
+  onOpen() {}
+  onClose() {}
+}
+
+export function setIcon() {}
+
 export function getLanguage() {
   return "ja";
 }
@@ -58,6 +106,7 @@ export const Platform = {
 
 const harnessEntrySource = `
 import { TFile, TFolder } from "obsidian";
+import { createNameModal } from "${path.join(repoRoot, "src/ui/components/NameModal.ts").replace(/\\/g, "/")}";
 import { TaskNameAutocomplete } from "${path.join(repoRoot, "src/ui/components/TaskNameAutocomplete.ts").replace(/\\/g, "/")}";
 
 // Obsidian attaches DOM convenience helpers on Window/Document/HTMLElement.
@@ -67,8 +116,7 @@ function installObsidianDomHelpers(win, doc) {
   if (!doc.win) {
     Object.defineProperty(doc, "win", { value: win, configurable: true });
   }
-  const makeEl = (tag, options) => {
-    const el = doc.createElement(tag);
+  const applyOptions = (el, options) => {
     if (typeof options === "string") {
       el.className = options;
     } else if (options && typeof options === "object") {
@@ -77,6 +125,7 @@ function installObsidianDomHelpers(win, doc) {
         else el.className = options.cls;
       }
       if (options.text !== undefined) el.textContent = options.text;
+      if (options.type !== undefined) el.type = options.type;
       if (options.attr) {
         for (const [k, v] of Object.entries(options.attr)) {
           el.setAttribute(k, String(v));
@@ -85,9 +134,27 @@ function installObsidianDomHelpers(win, doc) {
     }
     return el;
   };
+  const makeEl = (tag, options) => applyOptions(doc.createElement(tag), options);
   win.createEl = makeEl;
   win.createDiv = (options) => makeEl("div", options);
   win.createSpan = (options) => makeEl("span", options);
+  if (!HTMLElement.prototype.createEl) {
+    HTMLElement.prototype.createEl = function (tag, options) {
+      const child = makeEl(tag, options);
+      this.appendChild(child);
+      return child;
+    };
+  }
+  if (!HTMLElement.prototype.createDiv) {
+    HTMLElement.prototype.createDiv = function (options) {
+      return this.createEl("div", options);
+    };
+  }
+  if (!HTMLElement.prototype.createSpan) {
+    HTMLElement.prototype.createSpan = function (options) {
+      return this.createEl("span", options);
+    };
+  }
   if (!HTMLElement.prototype.addClass) {
     HTMLElement.prototype.addClass = function (...classes) {
       this.classList.add(...classes);
@@ -96,6 +163,11 @@ function installObsidianDomHelpers(win, doc) {
   if (!HTMLElement.prototype.removeClass) {
     HTMLElement.prototype.removeClass = function (...classes) {
       this.classList.remove(...classes);
+    };
+  }
+  if (!HTMLElement.prototype.empty) {
+    HTMLElement.prototype.empty = function () {
+      this.textContent = "";
     };
   }
 }
@@ -234,12 +306,36 @@ window.__tcSimSetKeyboardHeight = (px) => {
 };
 
 function boot() {
-  const input = document.getElementById("task-name-input");
-  const inputGroup = document.getElementById("task-name-group");
+  // Build the real NameModal DOM using the production createNameModal() component.
+  const modalHandle = createNameModal({
+    app: pluginStub.app,
+    title: "新しいタスクを追加",
+    label: "タスク名:",
+    placeholder: "タスク名を入力",
+    submitText: "保存",
+    cancelText: "キャンセル",
+    closeLabel: "閉じる",
+  });
+  modalHandle.form.addEventListener("submit", (event) => event.preventDefault());
+
+  const input = modalHandle.input;
+  input.id = "task-name-input";
+  input.setAttribute("autocomplete", "off");
+  input.setAttribute("autocorrect", "off");
+  input.setAttribute("autocapitalize", "off");
+  input.setAttribute("spellcheck", "false");
+  input.blur();
+
+  const advancedToggle = document.createElement("div");
+  advancedToggle.className = "advanced-toggle";
+  advancedToggle.textContent = "▶ 詳細設定";
+  const buttonGroup = modalHandle.form.querySelector(".modal-button-container");
+  modalHandle.form.insertBefore(advancedToggle, buttonGroup);
+
   autocompleteInstance = new TaskNameAutocomplete(
     pluginStub,
     input,
-    inputGroup,
+    modalHandle.inputGroup,
     { doc: document, win: window },
   );
   autocompleteInstance.initialize();
@@ -461,7 +557,7 @@ const indexHtml = `<!DOCTYPE html>
 
     .modal-button-container {
       display: flex;
-      flex-direction: column;
+      flex-direction: column-reverse;
       gap: 10px;
       margin-top: 8px;
     }
@@ -475,7 +571,7 @@ const indexHtml = `<!DOCTYPE html>
       font-weight: 600;
     }
 
-    .modal-button-container button.mod-cta {
+    .modal-button-container button.create {
       background: var(--interactive-accent);
       color: var(--text-on-accent);
     }
@@ -509,36 +605,6 @@ const indexHtml = `<!DOCTYPE html>
 </head>
 <body class="is-mobile is-phone is-ios">
   <div class="obsidian-app-header">TaskChute</div>
-  <div class="modal-container taskchute-name-modal-container">
-    <div class="modal taskchute-modal taskchute-modal--no-close taskchute-name-modal">
-      <div class="modal-close-button" aria-label="閉じる">×</div>
-      <div class="modal-header">
-        <div class="modal-title">新しいタスクを追加</div>
-      </div>
-      <div class="modal-content">
-        <form class="task-form" onsubmit="event.preventDefault()">
-          <div class="form-group" id="task-name-group">
-            <label class="form-label" for="task-name-input">タスク名:</label>
-            <input
-              id="task-name-input"
-              class="form-input"
-              type="text"
-              placeholder="タスク名を入力"
-              autocomplete="off"
-              autocorrect="off"
-              autocapitalize="off"
-              spellcheck="false"
-            />
-          </div>
-          <div class="advanced-toggle">▶ 詳細設定</div>
-          <div class="modal-button-container">
-            <button type="submit" class="mod-cta">保存</button>
-            <button type="button" class="cancel">キャンセル</button>
-          </div>
-        </form>
-      </div>
-    </div>
-  </div>
   <div id="obsidian-mobile-toolbar" aria-hidden="true">
     <span>‹</span><span>›</span><span>🔍</span><span>＋</span><span>[1]</span><span>≡</span>
   </div>
