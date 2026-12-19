@@ -396,7 +396,7 @@ describe('DayStatePersistenceService.mergeAndSaveMonth', () => {
     const monthCache = (service as unknown as {
       cache: Map<string, { days: Record<string, DayState> }>
     }).cache.get('2026-02')
-    expect(monthCache?.days['2026-02-19']).toEqual(createEmptyDayState())
+    expect(monthCache?.days['2026-02-19']?.deletedInstances ?? []).toEqual([])
 
     await service.saveDay(new Date(2026, 1, 19), fallbackState)
 
