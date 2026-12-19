@@ -6,7 +6,6 @@ import os from 'node:os'
 import path from 'node:path'
 import { launchObsidian } from '@tests/e2e/obsidian/launch'
 import { test as e2eTest } from '@tests/e2e/fixtures'
-import { test as recordingTest } from '@tests/e2e/recording/fixtures'
 
 // An E2E Obsidian started with the real home folder recreates
 // ~/.obsidian-cli.sock, and the Obsidian the user has open stops answering its
@@ -95,14 +94,11 @@ async function runWithDefaults(suite: unknown): Promise<void> {
 }
 
 describe('the home folder an E2E Obsidian starts with', () => {
-  test.each([
-    ['E2E', e2eTest],
-    ['recording', recordingTest],
-  ])('is an empty one of its own for an %s test that asks for nothing', async (_suite, suite) => {
+  test('is an empty one of its own for an E2E test that asks for nothing', async () => {
     const fresh = path.join(root, 'output', 'home')
     fs.mkdirSync(fresh, { recursive: true })
     fs.writeFileSync(path.join(fresh, 'left-by-an-earlier-run'), '')
-    await expect(runWithDefaults(suite)).rejects.toThrow(SPAWN_STOPPED)
+    await expect(runWithDefaults(e2eTest)).rejects.toThrow(SPAWN_STOPPED)
     expect(spawnedHomes()).toEqual([{ HOME: fresh, USERPROFILE: fresh }])
     expect(fs.readdirSync(fresh)).toEqual([])
   })

@@ -364,6 +364,33 @@ describe('an empty file read when a day is loaded', () => {
     expect(store.get(PATH)).toBe(fullFile())
   })
 
+  it('keeps both days when two saves into a loaded empty file run at once', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, '')
+    const service = new DayStatePersistenceService(plugin)
+    const day = (text: string) => ({ ...otherDay(), deletedInstances: [], comments: [{ id: text, at: 2000, text, updatedAt: 2000 }] })
+    await service.loadDay(october(2))
+
+    await Promise.all([service.saveDay(october(2), day('on the 2nd')), service.saveDay(october(5), day('on the 5th'))])
+
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['on the 2nd'])
+    expect(textsOf(savedDays(store)['2026-10-05'])).toEqual(['on the 5th'])
+    expect(textsOf(await service.loadDay(october(2)))).toEqual(['on the 2nd'])
+    expect(textsOf(await service.loadDay(october(5)))).toEqual(['on the 5th'])
+  })
+
+  it('keeps both days when two saves into the empty file run at once before any load', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, '')
+    const service = new DayStatePersistenceService(plugin)
+    const day = (text: string) => ({ ...otherDay(), deletedInstances: [], comments: [{ id: text, at: 2000, text, updatedAt: 2000 }] })
+
+    await Promise.all([service.saveDay(october(2), day('on the 2nd')), service.saveDay(october(5), day('on the 5th'))])
+
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['on the 2nd'])
+    expect(textsOf(savedDays(store)['2026-10-05'])).toEqual(['on the 5th'])
+  })
+
   it('takes a second save into the empty file too', async () => {
     const { plugin, store } = createPlugin()
     store.set(PATH, '')
@@ -577,6 +604,24 @@ describe('what makes a month that could not be read writable again', () => {
 })
 
 describe('a month that could not be read', () => {
+  it('is merged on its own write, so the mark does not stay until a reload', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    await service.saveDay(october(2), { ...otherDay(), deletedInstances: [], comments: [{ id: 'c-2', at: 2000, text: 'mine', updatedAt: 2000 }] })
+    const written = store.get(PATH)!
+    store.set(PATH, halfWritten())
+    service.clearCacheForDate('2026-10-02')
+    await service.loadDay(october(2))
+    store.set(PATH, written)
+
+    expect(service.consumeLocalStateWrite(PATH, written)).toBe(false)
+    await service.mergeExternalChange('2026-10')
+    await service.saveDay(october(3), { ...otherDay(), deletedInstances: [], comments: [{ id: 'c-3', at: 2000, text: 'later', updatedAt: 2000 }] })
+    expect(textsOf(savedDays(store)['2026-10-03'])).toEqual(['later'])
+    expectOtherDayKept(store)
+  })
+
   it('is read from the file again on the next load', async () => {
     const { plugin, store } = createPlugin()
     store.set(PATH, halfWritten())
@@ -652,5 +697,143 @@ describe('a background save that fails', () => {
     const failure = new Error('disk full')
     expect(await leftBehind(new DayStateUnreadableError('2026-10'))).toBe('handled')
     expect(await leftBehind(failure)).toBe(failure)
+  })
+})
+
+type Vault = ReturnType<typeof createPlugin>['vault']
+type HeldCall = { kind: 'read' | 'write'; go: () => void; fail: (error: Error) => void }
+
+/** Holds every read and write of the vault until the test lets it go. A held call reads or writes the store only then. */
+const holdVault = (vault: Vault) => {
+  const calls: HeldCall[] = []
+  const hold = <A extends unknown[], R>(kind: HeldCall['kind'], method: jest.Mock<Promise<R>, A>) => {
+    const original = method.getMockImplementation()!
+    method.mockImplementation(
+      (...args: A) =>
+        new Promise<R>((resolve, reject) => {
+          calls.push({ kind, go: () => void original(...args).then(resolve, reject), fail: reject })
+        }),
+    )
+  }
+  hold('read', vault.read)
+  hold('write', vault.modify)
+  hold('write', vault.create)
+  return calls
+}
+
+const settle = async () => {
+  for (let i = 0; i < 6; i += 1) await flush()
+}
+
+type Order = 'the earliest call first' | 'the latest call first'
+const orders: Order[] = ['the earliest call first', 'the latest call first']
+
+/** Each round lets go every call held at that moment, one at a time in the order given, until none is left. */
+const letAllGo = async (calls: HeldCall[], order: Order) => {
+  for (let round = 0; round < 50; round += 1) {
+    await settle()
+    const held = calls.splice(0)
+    if (held.length === 0) return
+    for (const call of order === 'the earliest call first' ? held : held.reverse()) {
+      call.go()
+      await settle()
+    }
+  }
+  throw new Error('calls kept coming')
+}
+
+/** Lets the held reads go until a write is held, and takes that write out of the calls. */
+const letReadsGoUntilWrite = async (calls: HeldCall[]) => {
+  for (let round = 0; round < 20; round += 1) {
+    await settle()
+    const write = calls.findIndex((call) => call.kind === 'write')
+    if (write >= 0) return calls.splice(write, 1)[0]
+    calls.shift()?.go()
+  }
+  throw new Error('no write came')
+}
+
+const dayWith = (text: string): DayState => ({
+  ...otherDay(),
+  deletedInstances: [],
+  comments: [{ id: text, at: 2000, text, updatedAt: 2000 }],
+})
+
+const commentsByDay = (store: Map<string, string>) =>
+  Object.fromEntries(Object.entries(savedDays(store)).map(([dateKey, day]) => [dateKey, textsOf(day)]))
+
+describe('two saves that read the month at the same time', () => {
+  it.each(orders)('keep both days of a month with no file yet (%s)', async (order) => {
+    const { plugin, store, vault } = createPlugin()
+    const service = new DayStatePersistenceService(plugin)
+    const calls = holdVault(vault)
+
+    const saves = Promise.all([service.saveDay(october(2), dayWith('on the 2nd')), service.saveDay(october(5), dayWith('on the 5th'))])
+    await letAllGo(calls, order)
+    await saves
+
+    expect(commentsByDay(store)).toEqual({ '2026-10-02': ['on the 2nd'], '2026-10-05': ['on the 5th'] })
+  })
+
+  it.each(orders)('keep both days and the other days of a file they read whole (%s)', async (order) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const calls = holdVault(vault)
+
+    const saves = Promise.all([service.saveDay(october(2), dayWith('on the 2nd')), service.saveDay(october(5), dayWith('on the 5th'))])
+    await letAllGo(calls, order)
+    await saves
+
+    expectOtherDayKept(store)
+    expect(commentsByDay(store)).toEqual({
+      '2026-10-01': ['kept comment'],
+      '2026-10-02': ['on the 2nd'],
+      '2026-10-05': ['on the 5th'],
+    })
+  })
+
+  it.each(orders)('keep both days when the write they read past fails (%s)', async (order) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    await service.loadDay(october(2))
+    const calls = holdVault(vault)
+
+    const failing = service.saveDay(october(2), dayWith('on the 2nd')).catch((error: Error) => error.message)
+    const write = await letReadsGoUntilWrite(calls)
+    service.clearCache()
+    const saves = Promise.all([service.saveDay(october(5), dayWith('on the 5th')), service.saveDay(october(7), dayWith('on the 7th'))])
+    await settle()
+    expect(calls.map((call) => call.kind)).toEqual(['read', 'read'])
+    write.fail(new Error('disk full'))
+    await letAllGo(calls, order)
+    await saves
+
+    expect(await failing).toBe('disk full')
+    expect(commentsByDay(store)).toEqual({
+      '2026-10-01': ['kept comment'],
+      '2026-10-05': ['on the 5th'],
+      '2026-10-07': ['on the 7th'],
+    })
+  })
+
+  it('refuse the save whose read finds the file half written, even when the other read cached the month first', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const calls = holdVault(vault)
+
+    const loading = service.loadDay(october(2))
+    const saving = service.saveDay(october(5), dayWith('on the 5th'))
+    await settle()
+    calls.shift()!.go()
+    await loading
+    store.set(PATH, halfWritten())
+    const refused = expect(saving).rejects.toBeInstanceOf(DayStateUnreadableError)
+    await letAllGo(calls, 'the earliest call first')
+    await refused
+
+    expect(store.get(PATH)).toBe(halfWritten())
   })
 })

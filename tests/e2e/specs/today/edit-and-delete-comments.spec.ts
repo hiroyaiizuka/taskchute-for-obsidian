@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { readJsonFile } from "../../helpers/readJsonFile"
-import { createNotes } from "../../recording/helpers"
+import { createNotes } from "../../helpers/vault"
 
 test.use({ isolatedHome: true })
 
