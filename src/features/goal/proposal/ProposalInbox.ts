@@ -73,9 +73,27 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
     if (!alive) stop()
   }
   const timer = window.setInterval(() => void check(), options.intervalMs ?? 1500)
+  const paths = activeWatches.get(adapter) ?? new Map<string, number>()
+  activeWatches.set(adapter, paths)
+  paths.set(path, (paths.get(path) ?? 0) + 1)
   const stop = () => {
+    if (stopped) return
     stopped = true
     window.clearInterval(timer)
+    const remaining = (paths.get(path) ?? 1) - 1
+    if (remaining) paths.set(path, remaining)
+    else paths.delete(path)
   }
   return stop
+}
+
+const activeWatches = new WeakMap<object, Map<string, number>>()
+
+export function isProposalWatched(adapter: object, path: string): boolean {
+  return activeWatches.get(adapter)?.has(path) ?? false
+}
+
+export function isProposalPath(path: string): boolean {
+  const prefix = PROPOSAL_INBOX_FOLDER + '/'
+  return path.startsWith(prefix) && /^proposal-(?:tc-task-[0-9A-Za-z-]+-)?\d+-[0-9a-f]{5}\.json$/u.test(path.slice(prefix.length))
 }

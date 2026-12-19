@@ -12,6 +12,7 @@ import { LICENSE_REFRESH_INTERVAL_MS } from "./features/license/config"
 import { checkSeatRegistration } from "./features/license/ui/notifySeatReleased"
 import { syncAiTaskManagerToLicense } from "./features/ai-task/licenseGate"
 import { notifyAiTaskSettingsChanged } from "./features/ai-task/notifyAiTaskSettingsChanged"
+import { watchUnappliedProposals } from "./features/goal/proposal/UnappliedProposalWatcher"
 import {
   getSharedAiTaskManagersPendingDisposal,
   isRendererReloadRequested,
@@ -118,6 +119,7 @@ export default class TaskChutePlusPlugin extends Plugin {
     // If the plugin unloads first, dispose() makes the callback a no-op.
     this.app.workspace.onLayoutReady(() => {
       if (this.aiTaskAmbientScheduler !== ambientScheduler) return
+      if (this.aiTaskLifecycleActive) this.register(watchUnappliedProposals(this))
       void ambientScheduler.start().catch((error) => {
         this._log('warn', '[AiTaskAmbientScheduler] Startup failed', error)
       })
