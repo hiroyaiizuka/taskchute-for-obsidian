@@ -24,9 +24,13 @@ concurrency:
 
 jobs:
   ios-simulator-wkwebview:
-    name: iOS Simulator WKWebView E2E
+    name: iOS Simulator WKWebView E2E (${{ matrix.device }})
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iphone, ipad-mini]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -50,13 +54,14 @@ jobs:
       - name: Run real iOS Simulator WKWebView + Software Keyboard E2E
         env:
           IOS_SIM_OUT_DIR: ${{ github.workspace }}/ios-sim-out
+          IOS_SIM_DEVICE: ${{ matrix.device }}
         run: bash tests/ios-sim/run-sim-e2e.sh
 
       - name: Upload iOS Simulator screenshots and metric logs
         uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: ios-simulator-e2e-artifacts
+          name: ios-simulator-e2e-${{ matrix.device }}
           path: |
             ios-sim-out/screenshots
             ios-sim-out/logs

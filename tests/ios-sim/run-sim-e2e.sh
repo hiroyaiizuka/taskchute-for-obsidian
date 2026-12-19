@@ -69,11 +69,11 @@ configure_soft_keyboard() {
 
 DERIVED_DATA="$OUT_DIR/DerivedData"
 
-echo "=== 4. Building once for iOS Simulator testing ==="
+echo "=== 4. Building once for generic iOS Simulator ==="
 xcodebuild build-for-testing \
   -project "$SCRIPT_DIR/TaskChuteSimHost.xcodeproj" \
   -scheme TaskChuteSimHost \
-  -destination "platform=iOS Simulator,id=$PHONE_UDID" \
+  -destination "generic/platform=iOS Simulator" \
   -derivedDataPath "$DERIVED_DATA" \
   CODE_SIGN_IDENTITY="-" \
   CODE_SIGNING_REQUIRED=NO \
@@ -117,14 +117,19 @@ run_device_tests() {
 }
 
 OVERALL_STATUS=0
+TARGET_DEVICE="${IOS_SIM_DEVICE:-all}"
 
-run_device_tests "iphone" "$PHONE_UDID" \
-  "-only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testPhonePortrait_CapacitorNone -only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testPhonePortrait_WkWebViewDefault" \
-  || OVERALL_STATUS=1
+if [[ "$TARGET_DEVICE" == "all" || "$TARGET_DEVICE" == "iphone" ]]; then
+  run_device_tests "iphone" "$PHONE_UDID" \
+    "-only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testPhonePortrait_CapacitorNone -only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testPhonePortrait_WkWebViewDefault" \
+    || OVERALL_STATUS=1
+fi
 
-run_device_tests "ipad-mini" "$PAD_UDID" \
-  "-only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletPortrait_CapacitorNone -only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletLandscape_CapacitorNone -only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletLandscape_WkWebViewDefault" \
-  || OVERALL_STATUS=1
+if [[ "$TARGET_DEVICE" == "all" || "$TARGET_DEVICE" == "ipad-mini" ]]; then
+  run_device_tests "ipad-mini" "$PAD_UDID" \
+    "-only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletPortrait_CapacitorNone -only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletLandscape_CapacitorNone -only-testing:TaskChuteSimHostUITests/AutocompleteKeyboardUITests/testTabletLandscape_WkWebViewDefault" \
+    || OVERALL_STATUS=1
+fi
 
-echo "=== Completed iOS Simulator E2E (exit=$OVERALL_STATUS) ==="
+echo "=== Completed iOS Simulator E2E (device=$TARGET_DEVICE, exit=$OVERALL_STATUS) ==="
 exit "$OVERALL_STATUS"

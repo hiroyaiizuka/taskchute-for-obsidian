@@ -218,6 +218,8 @@ export default [
       // The shared Modal mock the dialog tests build on; a plain CJS module,
       // so likewise outside the typed lint project.
       "tests/setup/obsidian-modal-mock.js",
+      // Generated iOS Simulator WKWebView harness bundle.
+      "tests/ios-sim/TaskChuteSimHost/WebAssets/**",
     ],
   },
   // Base JS recommended config

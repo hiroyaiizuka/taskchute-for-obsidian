@@ -509,7 +509,7 @@ const indexHtml = `<!DOCTYPE html>
 </head>
 <body class="is-mobile is-phone is-ios">
   <div class="obsidian-app-header">TaskChute</div>
-  <div class="modal-container">
+  <div class="modal-container taskchute-name-modal-container">
     <div class="modal taskchute-modal taskchute-modal--no-close taskchute-name-modal">
       <div class="modal-close-button" aria-label="閉じる">×</div>
       <div class="modal-header">

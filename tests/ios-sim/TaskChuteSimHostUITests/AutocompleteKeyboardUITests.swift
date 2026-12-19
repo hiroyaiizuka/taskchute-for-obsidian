@@ -127,6 +127,14 @@ final class AutocompleteKeyboardUITests: XCTestCase {
             return
         }
 
+        // Dismiss first-time iOS Simulator Slide-to-Type onboarding banner if shown
+        // so the real software keyboard keys are visible and interactive.
+        let continueButton = app.buttons["Continue"]
+        if continueButton.waitForExistence(timeout: 1.5) {
+            continueButton.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+        }
+
         // Wait briefly for keyboard slide-up animation to settle.
         RunLoop.current.run(until: Date().addingTimeInterval(0.7))
         let kbFrame = keyboard.frame
@@ -141,7 +149,10 @@ final class AutocompleteKeyboardUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         let settledOpen = readMetrics(app)
         let latestKbFrame = keyboard.frame
-        let effectiveKbTopY = latestKbFrame.origin.y - CGFloat(extraCandidateBarHeight)
+        let nativeOpen = settledOpen["native"] as? [String: Any]
+        let nativeOpenKbTopY = (nativeOpen?["effectiveKeyboardTopY"] as? Double).map { CGFloat($0) }
+            ?? (latestKbFrame.origin.y - CGFloat(extraCandidateBarHeight))
+        let effectiveKbTopY = min(nativeOpenKbTopY, latestKbFrame.origin.y - CGFloat(extraCandidateBarHeight))
 
         logMetrics(tag: "\(name):open", metrics: settledOpen, kbFrame: latestKbFrame, appFrame: app.frame)
         attachScreenshot(named: "\(name)-1-open")
@@ -158,9 +169,9 @@ final class AutocompleteKeyboardUITests: XCTestCase {
         let visibleListBottom = min(listRect.bottom - 8, effectiveKbTopY - 12)
         let swipeX = listRect.left + listRect.width / 2
 
-        if visibleListBottom > visibleListTop + 24 {
+        if visibleListBottom > visibleListTop + 20 {
             var prevScrollTop: Double = -1
-            for _ in 0..<8 {
+            for _ in 0..<12 {
                 let startCoord = origin.withOffset(CGVector(dx: swipeX, dy: visibleListBottom))
                 let endCoord = origin.withOffset(CGVector(dx: swipeX, dy: visibleListTop))
                 startCoord.press(forDuration: 0.04, thenDragTo: endCoord)
@@ -182,7 +193,10 @@ final class AutocompleteKeyboardUITests: XCTestCase {
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         let scrolledMetrics = readMetrics(app)
         let scrolledKbFrame = keyboard.frame
-        let scrolledKbTopY = scrolledKbFrame.origin.y - CGFloat(extraCandidateBarHeight)
+        let nativeScrolled = scrolledMetrics["native"] as? [String: Any]
+        let nativeScrolledKbTopY = (nativeScrolled?["effectiveKeyboardTopY"] as? Double).map { CGFloat($0) }
+            ?? (scrolledKbFrame.origin.y - CGFloat(extraCandidateBarHeight))
+        let scrolledKbTopY = min(nativeScrolledKbTopY, scrolledKbFrame.origin.y - CGFloat(extraCandidateBarHeight))
         logMetrics(tag: "\(name):scrolled", metrics: scrolledMetrics, kbFrame: scrolledKbFrame, appFrame: app.frame)
         attachScreenshot(named: "\(name)-2-scrolled")
 
