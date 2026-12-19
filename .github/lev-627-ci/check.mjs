@@ -12,7 +12,7 @@ const FX = "a folder of task notes renamed outside Obsidian keeps its rows in th
 const FN = "a folder of task notes renamed in Obsidian keeps its rows in the open list, at their new place"
 const RB = "a task note renamed in Obsidian, edited, and renamed back shows its name edited back in the open list"
 const expected = {
-  // 6a905f75: release/3.1.9, before LEV-627
+  // d7d5667d: main at 3.1.9, before LEV-627
   // A rename made in Obsidian already redrew the list through its rename listener.
   before: { [W]: "failed", [S]: "failed", [E]: "failed", [R]: "failed", [FR]: "failed", [FD]: "failed", [FX]: "failed", [FN]: "passed", [RB]: "failed" },
   // 65237af3: before the watcher forgot renamed paths. RB is recorded, not judged.

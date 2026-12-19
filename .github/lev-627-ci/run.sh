@@ -21,8 +21,8 @@ if grep -v '^\.github/' <<<"$changed"; then
   exit 1
 fi
 case "$VERSION" in
-  # 6a905f75: release/3.1.9, which the fix branch starts from
-  before) subject=6a905f75098f2b743d3647addc13005acc93f9fa ;;
+  # d7d5667d: main at 3.1.9, which the pull request targets
+  before) subject=d7d5667d4c1add243d8ed1067fc0c520849c55ba ;;
   # 65237af3: the fix before the watcher forgot renamed paths
   mid) subject=65237af3cea27aacae7bb76fa7e4bc1ee94ff8b2 ;;
   after) subject=$head ;;
