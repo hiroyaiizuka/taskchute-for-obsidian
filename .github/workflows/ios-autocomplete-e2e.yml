@@ -1,0 +1,111 @@
+name: Mobile Autocomplete E2E
+
+on:
+  pull_request:
+    paths:
+      - 'src/ui/components/TaskNameAutocomplete.ts'
+      - 'src/ui/components/NameModal.ts'
+      - 'src/ui/task/TaskCreationController.ts'
+      - 'styles.css'
+      - 'tests/e2e/specs/today/select-task-suggestion.spec.ts'
+      - 'tests/ios-sim/**'
+      - '.github/workflows/ios-autocomplete-e2e.yml'
+  push:
+    branches:
+      - 'fix/issue-370-ios-autocomplete'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-autocomplete-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ios-simulator-wkwebview:
+    name: iOS Simulator WKWebView E2E
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Show Xcode and Simulator info
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available | head -40
+
+      - name: Run real iOS Simulator WKWebView + Software Keyboard E2E
+        env:
+          IOS_SIM_OUT_DIR: ${{ github.workspace }}/ios-sim-out
+        run: bash tests/ios-sim/run-sim-e2e.sh
+
+      - name: Upload iOS Simulator screenshots and metric logs
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ios-simulator-e2e-artifacts
+          path: |
+            ios-sim-out/screenshots
+            ios-sim-out/logs
+          if-no-files-found: warn
+          retention-days: 14
+
+  linux-obsidian-e2e:
+    name: Linux Obsidian Mobile Autocomplete E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Build plugin
+        run: npm run build
+
+      - name: Install display and Obsidian runtime libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+
+      - name: Run Obsidian mobile autocomplete E2E
+        env:
+          TZ: Asia/Tokyo
+          TASKCHUTE_AUTOCOMPLETE_SHOTS_DIR: ${{ github.workspace }}/obsidian-e2e-shots
+        run: |
+          mkdir -p "$TASKCHUTE_AUTOCOMPLETE_SHOTS_DIR"
+          xvfb-run -a npm run test:e2e -- specs/today/select-task-suggestion.spec.ts --reporter=list
+
+      - name: Upload Linux Obsidian E2E screenshots
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-obsidian-e2e-artifacts
+          path: |
+            obsidian-e2e-shots
+            e2e-results/output/**/error-context.md
+            e2e-results/output/**/attachments/**
+          if-no-files-found: warn
+          retention-days: 14
