@@ -53,9 +53,14 @@ For each view the report gives
   cover, greedy approximation); tests outside it are removal candidates *as a group*.
 
 **Mutation is the deciding view.** A test is a removal candidate when, in the mutation
-view, it is *nothing* or *subsumed*. Coverage alone is not enough: the code under
-`services/broker-source/` runs as an embedded program, so its tests show *nothing* in the
-coverage view while still checking real behaviour.
+view, it is *nothing* or *subsumed* and covers no timed-out mutant (`mut_timeouts_covered`
+is 0 in `tests.csv`): a timed-out mutant names no killing test, so a test that detects a
+bug only by hanging would otherwise look useless.
+
+Neither view measures embedded programs: the code under `services/broker-source/` (and
+the other `*Source.ts` files) is one big template string, so it is neither instrumented
+for coverage nor mutated beyond a handful of mutants. Its tests show *nothing* in both
+views while still checking real behaviour; never treat them as candidates.
 
 Before removing, read the candidate and its subsuming test side by side. Keep a test that
 documents a spec or a past bug (a regression test) even if it is subsumed. Removing tests
