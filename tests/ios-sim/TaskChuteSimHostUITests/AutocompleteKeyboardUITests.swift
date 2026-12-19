@@ -140,11 +140,20 @@ final class AutocompleteKeyboardUITests: XCTestCase {
         let kbFrame = keyboard.frame
         XCTAssertGreaterThan(kbFrame.height, 140, "[\(name)] Keyboard height must reflect a real iOS keyboard: \(kbFrame)")
 
-        // Type via the real iOS software keyboard.
+        // Type via the real iOS software keyboard. On a cold-booted iPad simulator,
+        // the first typing burst can occasionally be absorbed by keyboard init, so
+        // retry typing once if the input is still empty.
         app.typeText("Task")
-
-        let openMetrics = waitForCondition(app, timeout: 10) { m in
+        var openMetrics = waitForCondition(app, timeout: 4) { m in
             (m["itemCount"] as? Int) == 15 && (m["isVisible"] as? Bool) == true
+        }
+        if ((openMetrics["inputValue"] as? String) ?? "").isEmpty {
+            inputPoint.tap()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.4))
+            app.typeText("Task")
+            openMetrics = waitForCondition(app, timeout: 10) { m in
+                (m["itemCount"] as? Int) == 15 && (m["isVisible"] as? Bool) == true
+            }
         }
         RunLoop.current.run(until: Date().addingTimeInterval(0.4))
         let settledOpen = readMetrics(app)
