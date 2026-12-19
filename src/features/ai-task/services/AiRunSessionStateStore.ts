@@ -341,6 +341,9 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
   }
   assignString('logNotePath')
   assignString('errorMessage', 8 * 1024)
+  if (record.host === 'shell' && (source.labelSource === 'name' || source.labelSource === 'program')) {
+    record.labelSource = source.labelSource
+  }
   // What a shell session's tab says about the program running in it; an
   // ended session runs nothing, so only a live one keeps it.
   if (record.host === 'shell' && ACTIVE_STATUSES.has(record.status)) {
