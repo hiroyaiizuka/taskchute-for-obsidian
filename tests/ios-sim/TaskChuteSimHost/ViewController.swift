@@ -194,27 +194,31 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         publishTelemetry()
     }
 
+    private func r2(_ value: CGFloat) -> Double {
+        Double((value * 100).rounded() / 100)
+    }
+
     private func publishTelemetry() {
         var combined = lastJsMetrics
         let wf = webView.convert(webView.bounds, to: nil)
         let extra = lastKeyboardOverlap > 0 ? extraCandidateBarHeight : 0
-        combined["native"] = [
-            "harnessMode": harnessMode,
-            "layoutClass": layoutClass,
-            "viewWidth": round(view.bounds.width * 100) / 100,
-            "viewHeight": round(view.bounds.height * 100) / 100,
-            "webViewOriginX": round(wf.origin.x * 100) / 100,
-            "webViewOriginY": round(wf.origin.y * 100) / 100,
-            "scrollViewOffsetY": round(webView.scrollView.contentOffset.y * 100) / 100,
-            "scrollViewInsetBottom": round(webView.scrollView.contentInset.bottom * 100) / 100,
-            "scrollViewAdjustedInsetBottom": round(webView.scrollView.adjustedContentInset.bottom * 100) / 100,
-            "safeAreaTop": round(view.safeAreaInsets.top * 100) / 100,
-            "safeAreaBottom": round(view.safeAreaInsets.bottom * 100) / 100,
-            "keyboardMinY": round(lastKeyboardFrameInWindow.minY * 100) / 100,
-            "keyboardOverlap": round(lastKeyboardOverlap * 100) / 100,
-            "extraCandidateBarHeight": round(extra * 100) / 100,
-            "effectiveKeyboardTopY": round((view.bounds.height - lastKeyboardOverlap - extra) * 100) / 100,
-        ]
+        var native: [String: Any] = [:]
+        native["harnessMode"] = harnessMode
+        native["layoutClass"] = layoutClass
+        native["viewWidth"] = r2(view.bounds.width)
+        native["viewHeight"] = r2(view.bounds.height)
+        native["webViewOriginX"] = r2(wf.origin.x)
+        native["webViewOriginY"] = r2(wf.origin.y)
+        native["scrollViewOffsetY"] = r2(webView.scrollView.contentOffset.y)
+        native["scrollViewInsetBottom"] = r2(webView.scrollView.contentInset.bottom)
+        native["scrollViewAdjustedInsetBottom"] = r2(webView.scrollView.adjustedContentInset.bottom)
+        native["safeAreaTop"] = r2(view.safeAreaInsets.top)
+        native["safeAreaBottom"] = r2(view.safeAreaInsets.bottom)
+        native["keyboardMinY"] = r2(lastKeyboardFrameInWindow.minY)
+        native["keyboardOverlap"] = r2(lastKeyboardOverlap)
+        native["extraCandidateBarHeight"] = r2(extra)
+        native["effectiveKeyboardTopY"] = r2(view.bounds.height - lastKeyboardOverlap - extra)
+        combined["native"] = native
         if let data = try? JSONSerialization.data(withJSONObject: combined, options: []),
            let json = String(data: data, encoding: .utf8) {
             telemetryView.accessibilityValue = json

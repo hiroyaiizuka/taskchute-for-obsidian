@@ -67,6 +67,18 @@ configure_soft_keyboard() {
   xcrun simctl spawn "$udid" defaults write com.apple.Preferences UIKeyboardDidShowInternationalInfoIntroduction -bool true || true
 }
 
+DERIVED_DATA="$OUT_DIR/DerivedData"
+
+echo "=== 4. Building once for iOS Simulator testing ==="
+xcodebuild build-for-testing \
+  -project "$SCRIPT_DIR/TaskChuteSimHost.xcodeproj" \
+  -scheme TaskChuteSimHost \
+  -destination "platform=iOS Simulator,id=$PHONE_UDID" \
+  -derivedDataPath "$DERIVED_DATA" \
+  CODE_SIGN_IDENTITY="-" \
+  CODE_SIGNING_REQUIRED=NO \
+  2>&1 | tee "$OUT_DIR/logs/build.log"
+
 run_device_tests() {
   local label="$1"
   local udid="$2"
@@ -80,14 +92,13 @@ run_device_tests() {
   echo "=== Running XCUITest on $label ($udid) ==="
   set +e
   # shellcheck disable=SC2086
-  xcodebuild test \
+  xcodebuild test-without-building \
     -project "$SCRIPT_DIR/TaskChuteSimHost.xcodeproj" \
     -scheme TaskChuteSimHost \
     -destination "platform=iOS Simulator,id=$udid" \
+    -derivedDataPath "$DERIVED_DATA" \
     -resultBundlePath "$result_bundle" \
     $only_testing_flags \
-    CODE_SIGN_IDENTITY="-" \
-    CODE_SIGNING_REQUIRED=NO \
     2>&1 | tee "$log_file"
   local status=${PIPESTATUS[0]}
   set -e
