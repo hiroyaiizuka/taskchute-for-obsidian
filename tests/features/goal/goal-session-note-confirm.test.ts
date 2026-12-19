@@ -54,9 +54,9 @@ describe.each(['ja', 'en'] as const)('prompt wording only (%s)', (locale) => {
     if (kind === 'goal') {
       expect(prompt).toMatch(/`update\.purpose`.*`update\.successLine`.*`log`/)
     } else {
-      expect(prompt).toMatch(/`update\.content`.*frontmatter/)
-      expect(prompt).toContain('`update.instructions`')
-      expect(prompt).toContain('AGENTS.md')
+      expect(prompt).toMatch(locale === 'ja'
+        ? /`update\.content`.*AGENTS\.md.*`update\.instructions`.*どちらも frontmatter を除いた本文全体/
+        : /`update\.content`.*`update\.instructions`.*AGENTS\.md.*For both fields, include only the full body without frontmatter/)
     }
   })
 
@@ -120,16 +120,26 @@ describe('runtime proposal handling with in-memory note storage', () => {
     expect(s.saveInstructions).not.toHaveBeenCalled()
   })
 
+  async function expectNoWrites(s: ReturnType<typeof session>, text: string) {
+    expect(await s.receive(text)).toBeNull()
+    expect(s.processNote).not.toHaveBeenCalled()
+    expect(s.saveInstructions).not.toHaveBeenCalled()
+  }
+
+  test('frontmatter in update.instructions rejects the entire proposal, including valid project content', async () => {
+    const s = session('project')
+    const invalid = s.json({
+      content: '## 方針\n\n新しい方針',
+      instructions: '---\ntype: project-instructions\n---\n\n質問は一つずつ',
+    })
+    expect(parseAiProposal(invalid)).toEqual({ ok: false, errors: ['update.instructions cannot start with "---"'] })
+    await expectNoWrites(s, invalid)
+  })
+
   describe.each([
     { kind: 'goal', wrong: 'content', unknown: 'notes' },
     { kind: 'project', wrong: 'purpose', unknown: 'memory' },
   ] as const)('$kind', ({ kind, wrong, unknown }) => {
-    async function expectNoWrites(s: ReturnType<typeof session>, text: string) {
-      expect(await s.receive(text)).toBeNull()
-      expect(s.processNote).not.toHaveBeenCalled()
-      expect(s.saveInstructions).not.toHaveBeenCalled()
-    }
-
     test('no approval (empty proposal without update) writes nothing', async () => {
       const s = session(kind)
       await expectNoWrites(s, s.json())

@@ -25,7 +25,7 @@ const EN = {
     goalLimits:
       '- For the goal’s notes section or tables, MEMORY.md or other notes, do not offer to update them. Show only a suggestion for manual editing. Do not add keys to the JSON or claim you updated them.',
     projectUpdate:
-      '- For this project, use `update.content` for the full note body (keep its headings, omit frontmatter) and `update.instructions` for the full AI instructions (AGENTS.md). Omit unchanged fields.',
+      '- Use `update.content` for the project note (keep its headings) and `update.instructions` for the AI instructions (AGENTS.md). For both fields, include only the full body without frontmatter. Omit unchanged fields.',
     projectLimits:
       '- For project memory, the linked goal or other notes, do not offer to update them. Show only a suggestion for manual editing. Do not add keys to the JSON or claim you updated them.',
     proposal:
@@ -109,7 +109,7 @@ const JA: GoalSessionPrompts = {
     goalLimits:
       '- ゴールのメモ欄や表、MEMORY.md やほかのノートは、書き換えるか聞かず、手動で反映できるよう案だけを見せる。JSON にキーを足さず、更新したと言わない',
     projectUpdate:
-      '- このプロジェクトのノート本文は `update.content` に（見出しを保ち、frontmatter を除いた全文）、AI への指示（AGENTS.md）は `update.instructions` に全文を入れる。変えない項目は入れない',
+      '- プロジェクトのノートは見出しを保って `update.content` に、AI への指示（AGENTS.md）は `update.instructions` に入れる。どちらも frontmatter を除いた本文全体を入れる。変えない項目は入れない',
     projectLimits:
       '- プロジェクトのメモリ、つないだゴールやほかのノートは、書き換えるか聞かず、手動で反映できるよう案だけを見せる。JSON にキーを足さず、更新したと言わない',
     proposal:
