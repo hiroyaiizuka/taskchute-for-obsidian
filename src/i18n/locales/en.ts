@@ -37,7 +37,7 @@ export const en = {
       intervalName: "Backup interval (hours)",
       intervalDesc: "Only create JSON backups if the previous backup is older than this many hours.",
       retentionName: "Backup retention (days)",
-      retentionDesc: "Backups older than this window are deleted automatically during reconciliation.",
+      retentionDesc: "Backups older than this window are deleted automatically during reconciliation, except the newest readable backup of each month, which is kept so the month can still be restored.",
     },
     googleCalendar: {
       enable: "Enable Google Calendar registration",
@@ -931,6 +931,7 @@ export const en = {
       cancel: "Cancel",
       restoreVersion: "Restore this version",
       selectVersion: "Select the version you want to restore.",
+      restoreFailed: "Could not restore this backup. Try an older one.",
       emptyMessage: "No backups found.",
       emptyHint: "Backups are created automatically at the interval specified in settings.",
       confirmTitle: "Confirm restore",

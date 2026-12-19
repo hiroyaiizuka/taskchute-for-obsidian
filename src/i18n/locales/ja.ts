@@ -37,7 +37,7 @@ export const ja = {
       intervalName: "バックアップ間隔（時間）",
       intervalDesc: "前回のバックアップから指定時間が経過した場合のみ JSON バックアップを作成します。",
       retentionName: "保持期間（日）",
-      retentionDesc: "この日数より古いバックアップは再計算時に自動削除されます。",
+      retentionDesc: "この日数より古いバックアップは再計算時に自動削除されます。ただし、各月で読める一番新しいバックアップは、その月を戻せるように残します。",
     },
     googleCalendar: {
       enable: "Googleカレンダーへの登録を有効にする",
@@ -926,6 +926,7 @@ export const ja = {
       cancel: "キャンセル",
       restoreVersion: "このバージョンを復元",
       selectVersion: "復元するバージョンを選択してください。",
+      restoreFailed: "このバックアップは復元できませんでした。もっと前のものを試してください。",
       emptyMessage: "バックアップが見つかりませんでした。",
       emptyHint: "バックアップは設定で指定した間隔で自動的に作成されます。",
       confirmTitle: "復元の確認",
