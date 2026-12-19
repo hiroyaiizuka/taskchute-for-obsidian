@@ -1150,6 +1150,62 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
     warn.mockRestore()
   })
 
+  test.each([
+    [
+      'older than the set that fails, so read after it',
+      (context: ReturnType<typeof createPlugin>) => {
+        const fullest = putSet(context, 4 * DAY, monthOf(DATES))
+        putSet(context, 3 * DAY, monthOf(DATES.slice(2)))
+        const newest = putSet(context, 2 * DAY, monthOf(DATES.slice(2)))
+        return { fullest, newest, failing: newest, blank: `${fullest}.state.json` }
+      },
+    ],
+    [
+      'newer than the set that fails, so read before it',
+      (context: ReturnType<typeof createPlugin>) => {
+        const failing = putSet(context, 5 * DAY, monthOf(DATES.slice(1)))
+        const fullest = putSet(context, 4 * DAY, monthOf(DATES))
+        const newest = putSet(context, 2 * DAY, monthOf(DATES.slice(2)))
+        return { fullest, newest, failing, blank: `${fullest}.state.json` }
+      },
+    ],
+    [
+      'its execution-log half read back blank',
+      (context: ReturnType<typeof createPlugin>) => {
+        const fullest = putSet(context, 4 * DAY, monthOf(DATES))
+        putSet(context, 3 * DAY, monthOf(DATES.slice(2)))
+        const newest = putSet(context, 2 * DAY, monthOf(DATES.slice(2)))
+        return { fullest, newest, failing: newest, blank: `${fullest}.json` }
+      },
+    ],
+  ])('the set from before, read back blank in a pruning where another read fails, stays and is read again next time (%s)', async (_, putSets) => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    const { fullest, newest, failing, blank } = putSets(context)
+    let firstPruning = true
+    const read = context.vault.read.getMockImplementation()!
+    context.vault.read.mockImplementation(async (file: TFile) => {
+      if (firstPruning && file.path === `${FOLDER}/${failing}.state.json`) throw new Error('EIO')
+      if (firstPruning && file.path === `${FOLDER}/${blank}`) return ''
+      return read(file)
+    })
+    const pruner = new BackupPruner(context.plugin)
+
+    await pruner.prune()
+    expect(setsLeft(context)).toContain(fullest)
+
+    firstPruning = false
+    jest.advanceTimersByTime(HOUR)
+    await pruner.prune()
+    expect(setsLeft(context)).toEqual([fullest, newest])
+    expect(await restoredMonth(context, `${FOLDER}/${fullest}.json`)).toEqual({
+      '2026-10-06': ['c6'],
+      '2026-10-07': ['c7'],
+      '2026-10-08': ['c8'],
+    })
+    warn.mockRestore()
+  })
+
   test('reads each set past the retention once for the vault, and no set within it but the newest readable', async () => {
     const context = createPlugin({ backupRetentionDays: 1 })
     const expired = [4, 3, 2].map((days) => putSet(context, days * DAY, monthOf(DATES)))
