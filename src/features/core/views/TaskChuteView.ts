@@ -801,10 +801,9 @@ export class TaskChuteView
       handleDrop: (event, taskItem, inst, payload) =>
         view.handleDrop(event, taskItem, inst, payload),
       handleSlotDrop: (event, slot, payload) => view.handleSlotDrop(event, slot, payload),
-      startInstance: (inst) => (view.reopenSessionTask(inst) ? undefined : view.startInstance(inst)),
+      startInstance: (inst) => view.startInstance(inst),
       stopInstance: (inst) => view.stopInstance(inst),
       duplicateAndStartInstance: (inst) => {
-        if (view.reopenSessionTask(inst)) return
         void view.duplicateAndStartInstance(inst)
       },
       showTaskCompletionModal: (inst) =>
@@ -3222,21 +3221,28 @@ export class TaskChuteView
   // ===========================================
 
   /**
-   * ▶ or ☑️ on a goal or project session's task (LEV-607) reopens its last
-   * conversation, which starts the task's timer itself; its note holds only
-   * the session's name, so it never runs as an ordinary AI task. True when
-   * the row is one.
+   * Starting a goal or project session's task (LEV-607), from its row, its
+   * menu or anywhere else, reopens its last conversation, which starts the
+   * task's timer itself, and shows it in the pane; its note holds only the
+   * session's name, so it never runs as an ordinary AI task. True when the
+   * task is one.
    */
-  reopenSessionTask(inst: TaskInstance): boolean {
+  private reopenSessionTask(inst: TaskInstance): boolean {
     const file = inst.task.file
     if (!(file instanceof TFile) || !isSessionTaskNote(inst.task.frontmatter)) return false
-    void resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE).catch((error: unknown) => {
-      console.error('[TaskChuteView] Could not reopen the session of the task', error)
-    })
+    void resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE)
+      .then((runId) => {
+        if (runId) this.aiRunPaneController?.openRun(runId)
+      })
+      .catch((error: unknown) => {
+        console.error('[TaskChuteView] Could not reopen the session of the task', error)
+      })
     return true
   }
 
   private async duplicateAndStartInstance(inst: TaskInstance): Promise<void> {
+    // ☑️ on a session's task reopens its conversation, which makes the row it needs.
+    if (this.reopenSessionTask(inst)) return
     const newInst = await this.duplicateInstance(inst, true)
     if (!newInst) return
     this.renderTaskList()
@@ -3802,6 +3808,7 @@ export class TaskChuteView
   // ===========================================
 
   async startInstance(inst: TaskInstance): Promise<void> {
+    if (this.reopenSessionTask(inst)) return
     // A start mirrored from a linked AI routine (AiTaskLinkSync) is not the
     // user's own start, so it does not run the task's actions (LEV-338).
     const isMirroredStart = this.aiTaskLinkSync.isSyncing(inst)
