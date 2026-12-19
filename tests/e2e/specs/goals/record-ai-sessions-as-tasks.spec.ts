@@ -548,8 +548,8 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await expect(page.locator(".notice", { hasText: "Could not start working on the goal with AI." })).toHaveCount(0)
 
     expect(await endCli(page, fake, run.id)).toMatchObject({ status: "running" })
-    await expect.poll(() => readRunningTaskPaths(vaultDir), { timeout: 20_000 }).toEqual([])
-    expect(await completedTaskPaths(vaultDir)).toContain(run.taskPath)
+    await expect.poll(() => completedTaskPaths(vaultDir), { timeout: 20_000 }).toContain(run.taskPath)
+    expect(await readRunningTaskPaths(vaultDir)).toEqual([])
     // The stop ran in a TaskChute view of its own, in the background, which closes once the stop is done.
     await expect
       .poll(async () => (await tabs(page)).taskChuteNotLoaded, { message: "nothing loaded the TaskChute tab meanwhile", timeout: 10_000 })
