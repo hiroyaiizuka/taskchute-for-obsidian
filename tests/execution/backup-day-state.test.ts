@@ -807,9 +807,16 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
    * Three days in use; a comment saved backs the month up as it was. Then
    * something outside breaks the file, and use goes on past the retention:
    * every three hours the log is written and today gets a comment. Dates in
-   * `lookAt` are opened once, three hours in, as when looking for what went.
+   * `lookAt` are opened once, as when looking for what went: in the Log
+   * three hours in, or in the Today view, which clears the month as it moves,
+   * before anything is saved.
    */
-  async function breakThenUse(context: ReturnType<typeof createPlugin>, breakIt: () => void, lookAt: string[] = []) {
+  async function breakThenUse(
+    context: ReturnType<typeof createPlugin>,
+    breakIt: () => void,
+    lookAt: string[] = [],
+    lookIn: 'log' | 'today' = 'log',
+  ) {
     const { plugin, files, dayStateService } = context
     files.set(TASKS, tasksFile('log'))
     files.set(STATE, monthOf(DATES))
@@ -821,6 +828,12 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
     breakIt()
     dayStateService.clearCache()
     const errors = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+    if (lookIn === 'today') {
+      for (const date of [...lookAt, '2026-10-08']) {
+        dayStateService.clearCacheForDate(date)
+        await dayStateService.loadDay(new Date(`${date}T12:00:00`))
+      }
+    }
     for (let hour = 3; hour <= 27; hour += 3) {
       jest.advanceTimersByTime(3 * HOUR)
       await new LogSnapshotWriter(plugin).write('2026-10', JSON.parse(tasksFile(`at +${hour}h`)))
@@ -829,7 +842,7 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
         ...now,
         comments: [...(now.comments ?? []), { id: `after-${hour}`, text: 'after', at: 3000 + hour, updatedAt: 3000 + hour }],
       })
-      if (hour === 3) {
+      if (hour === 3 && lookIn === 'log') {
         for (const date of lookAt) await dayStateService.loadDay(new Date(`${date}T12:00:00`))
       }
     }
@@ -889,6 +902,22 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
     })
   })
 
+  test('a month file emptied to 0 bytes, its earlier dates moved to in the Today view, then used past the retention, still has a set from before to restore', async () => {
+    const context = createPlugin({ backupRetentionDays: 1, backupIntervalHours: 2 })
+
+    await breakThenUse(context, () => context.files.set(STATE, ''), DATES.slice(0, 2), 'today')
+
+    // While the month cannot be read, the dates moved to are kept with it as empty days.
+    expect(Object.keys(JSON.parse(context.files.get(STATE)!).days).sort()).toEqual(DATES)
+    const entries = await entriesRestoringTheMonth(context)
+    expect(entries).toEqual([`${FOLDER}/${stampAt(NOW)}.json`])
+    expect(await restoredMonth(context, entries[0])).toEqual({
+      '2026-10-06': ['c6'],
+      '2026-10-07': ['c7'],
+      '2026-10-08': ['c8'],
+    })
+  })
+
   /** A day as the view saves one it only opened: every field there, none holding anything. */
   const EMPTY_DAY = {
     hiddenRoutines: [],
@@ -916,6 +945,7 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
     ['recipeProgress', { 'i-1::RECIPES/r.md': { recipePath: 'RECIPES/r.md', checkedStepIds: ['s1'], updatedAt: 1 } }],
     ['comments', [{ id: 'c1', text: 'a comment', at: 1, updatedAt: 1 }]],
     ['a field added later', { anything: 'set' }],
+    ['0, false and an empty string in a field added later', { count: 0, done: false, note: '' }],
   ])('a day holding only %s counts toward the days a set holds; an empty day does not', async (field, value) => {
     const context = createPlugin({ backupRetentionDays: 1 })
     const fullest = putSet(context, 3 * DAY, monthOfDays(Object.fromEntries(DATES.map((date) => [date, { ...EMPTY_DAY, [field]: value }]))))
@@ -1100,6 +1130,23 @@ describe('a month file that loses days keeps the set from before (LEV-619)', () 
       '2026-10-07': ['c7'],
       '2026-10-08': ['c8'],
     })
+    warn.mockRestore()
+  })
+
+  test('sets that fail to read all stay, and none of them stands for the newest set that restores', async () => {
+    const context = createPlugin({ backupRetentionDays: 1 })
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined)
+    putSet(context, 6 * DAY, monthOf(DATES.slice(2)))
+    const fullest = putSet(context, 5 * DAY, monthOf(DATES))
+    const olderFailing = putSet(context, 4 * DAY, monthOf(DATES.slice(2)))
+    const restorable = putSet(context, 3 * DAY, monthOf(DATES.slice(1)))
+    const newestFailing = putSet(context, 2 * DAY, monthOf(DATES.slice(2)))
+    failReadsOf(context, olderFailing)
+    failReadsOf(context, newestFailing)
+
+    await new BackupPruner(context.plugin).prune()
+
+    expect(setsLeft(context)).toEqual([fullest, olderFailing, restorable, newestFailing])
     warn.mockRestore()
   })
 
