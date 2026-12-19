@@ -12,20 +12,14 @@
       <stop offset="0%" stop-color="#14532d"/>
       <stop offset="100%" stop-color="#166534"/>
     </linearGradient>
-    <marker id="arrowRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/>
-    </marker>
-    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-      <path d="M 0 1 L 10 5 L 0 9 z" fill="#4ade80"/>
-    </marker>
   </defs>
 
   <!-- Canvas background -->
   <rect width="1160" height="660" rx="16" fill="url(#bg)"/>
 
   <!-- Title -->
-  <text x="580" y="42" text-anchor="middle" fill="#f8fafc" font-size="22" font-weight="700">なぜ PR #380 は実機 iOS で効かず、今回の修正で根本解決するのか</text>
-  <text x="580" y="66" text-anchor="middle" fill="#94a3b8" font-size="13">iOS Simulator (iOS 26.2 WKWebView + 実ソフトキーボード) の実測値にもとづく仕組み比較</text>
+  <text x="580" y="42" text-anchor="middle" fill="#f8fafc" font-size="21" font-weight="700">なぜ PR #380 では解消できず、今回の修正で末尾まで選べるようになるのか</text>
+  <text x="580" y="66" text-anchor="middle" fill="#94a3b8" font-size="13">iOS 26.2 Simulator（WKWebView＋実ソフトキーボード）での実測値にもとづく仕組み比較</text>
 
   <!-- LEFT PANEL: BEFORE (PR #380) -->
   <rect x="28" y="88" width="538" height="544" rx="14" fill="#1b2230" stroke="#7f1d1d" stroke-width="2"/>
@@ -34,127 +28,136 @@
   <text x="48" y="116" fill="#fef2f2" font-size="16" font-weight="700">✕ 前回（PR #380 / v3.1.8）：キーボード裏へ潜り込む</text>
 
   <!-- Left Phone/Tablet Wireframe -->
-  <rect x="52" y="152" width="210" height="360" rx="16" fill="#0d1117" stroke="#475569" stroke-width="2"/>
-  <text x="157" y="172" text-anchor="middle" fill="#94a3b8" font-size="11">画面 (744pt / iPad mini 横など)</text>
+  <rect x="46" y="150" width="222" height="366" rx="16" fill="#0d1117" stroke="#475569" stroke-width="2"/>
+  <text x="157" y="169" text-anchor="middle" fill="#94a3b8" font-size="10.5">画面 (744pt / iPad mini 横など)</text>
 
   <!-- Centered modal (BAD) -->
-  <rect x="66" y="192" width="182" height="142" rx="8" fill="#262b33" stroke="#64748b" stroke-width="1.5"/>
-  <text x="157" y="210" text-anchor="middle" fill="#cbd5e1" font-size="11" font-weight="600">新規タスクモーダル（中央寄せ）</text>
+  <rect x="58" y="182" width="198" height="122" rx="8" fill="#262b33" stroke="#64748b" stroke-width="1.5"/>
+  <text x="157" y="199" text-anchor="middle" fill="#cbd5e1" font-size="10.5" font-weight="600">新規タスクモーダル（中央寄せ）</text>
   <!-- Input box -->
-  <rect x="76" y="220" width="162" height="24" rx="4" fill="#111827" stroke="#60a5fa" stroke-width="1.5"/>
-  <text x="84" y="236" fill="#e2e8f0" font-size="11">Task|</text>
+  <rect x="68" y="208" width="178" height="24" rx="4" fill="#111827" stroke="#60a5fa" stroke-width="1.5"/>
+  <text x="76" y="224" fill="#e2e8f0" font-size="11">Task|</text>
 
-  <!-- Dropdown overflowing BEHIND keyboard -->
-  <rect x="76" y="246" width="162" height="182" rx="4" fill="#1e293b" stroke="#f87171" stroke-width="2" stroke-dasharray="5,3"/>
-  <text x="84" y="264" fill="#e2e8f0" font-size="10">Task 20 検証</text>
-  <line x1="78" y1="270" x2="236" y2="270" stroke="#334155"/>
-  <text x="84" y="284" fill="#e2e8f0" font-size="10">Task 19 検証</text>
-  <line x1="78" y1="290" x2="236" y2="290" stroke="#334155"/>
-  <text x="84" y="304" fill="#94a3b8" font-size="10">Task 18 検証（見切れ）</text>
-  <text x="157" y="408" text-anchor="middle" fill="#fca5a5" font-size="10" font-weight="700">Task 06 検証（末尾が裏に隠れる）</text>
+  <!-- Visible top portion of dropdown (above candidate bar) -->
+  <rect x="68" y="235" width="178" height="72" rx="4" fill="#1e293b" stroke="#f87171" stroke-width="1.8"/>
+  <text x="76" y="252" fill="#e2e8f0" font-size="10">Task 20 検証</text>
+  <line x1="70" y1="258" x2="244" y2="258" stroke="#334155"/>
+  <text x="76" y="273" fill="#e2e8f0" font-size="10">Task 19 検証</text>
+  <line x1="70" y1="279" x2="244" y2="279" stroke="#334155"/>
+  <text x="76" y="295" fill="#94a3b8" font-size="10">Task 18 検証（途中で見切れ）</text>
 
-  <!-- Candidate bar + Real iOS Keyboard (covering bottom!) -->
-  <rect x="54" y="314" width="206" height="26" fill="#334155" fill-opacity="0.92" stroke="#fbbf24" stroke-width="1.5"/>
-  <text x="157" y="331" text-anchor="middle" fill="#fef3c7" font-size="10" font-weight="600">日本語変換候補バー (272pt〜)</text>
-  <rect x="54" y="340" width="206" height="170" rx="0" fill="#1f2937" fill-opacity="0.94" stroke="#64748b" stroke-width="1"/>
-  <text x="157" y="400" text-anchor="middle" fill="#e2e8f0" font-size="13" font-weight="700">実 iOS キーボード</text>
-  <text x="157" y="420" text-anchor="middle" fill="#94a3b8" font-size="10">(316pt〜744pt)</text>
-  <rect x="86" y="468" width="142" height="26" rx="6" fill="#374151" stroke="#f87171" stroke-width="1.5"/>
-  <text x="157" y="485" text-anchor="middle" fill="#fecaca" font-size="10">末尾タップ → スペースキー誤爆！</text>
+  <!-- Candidate bar + Real iOS Keyboard -->
+  <rect x="48" y="307" width="218" height="26" fill="#334155" stroke="#fbbf24" stroke-width="1.5"/>
+  <text x="157" y="324" text-anchor="middle" fill="#fef3c7" font-size="10" font-weight="600">日本語変換候補バー (272pt〜)</text>
+
+  <rect x="48" y="333" width="218" height="181" fill="#1f2937" stroke="#64748b" stroke-width="1"/>
+
+  <!-- Hidden dropdown tail clearly separated ABOVE keyboard title -->
+  <rect x="68" y="342" width="178" height="52" rx="4" fill="#2b1920" fill-opacity="0.92" stroke="#f87171" stroke-width="1.8" stroke-dasharray="5,3"/>
+  <text x="157" y="362" text-anchor="middle" fill="#fca5a5" font-size="10" font-weight="700">Task 06 検証（末尾）</text>
+  <text x="157" y="381" text-anchor="middle" fill="#fecaca" font-size="9.5">キーボード裏に隠れてタップ不可</text>
+
+  <!-- Real iOS keyboard label placed cleanly BELOW the dashed tail box -->
+  <text x="157" y="422" text-anchor="middle" fill="#e2e8f0" font-size="13" font-weight="700">実 iOS キーボード</text>
+  <text x="157" y="440" text-anchor="middle" fill="#94a3b8" font-size="10">(316pt〜744pt)</text>
+
+  <!-- Wide red callout box so text never overflows -->
+  <rect x="58" y="466" width="198" height="28" rx="6" fill="#374151" stroke="#f87171" stroke-width="1.5"/>
+  <text x="157" y="484" text-anchor="middle" fill="#fecaca" font-size="10" font-weight="600">末尾タップ → スペースキー誤爆</text>
 
   <!-- Right-side explanations inside LEFT panel -->
-  <g transform="translate(278, 152)">
-    <rect x="0" y="0" width="270" height="84" rx="8" fill="#2a1920" stroke="#991b1b" stroke-width="1.2"/>
+  <g transform="translate(282, 150)">
+    <rect x="0" y="0" width="268" height="86" rx="8" fill="#2a1920" stroke="#991b1b" stroke-width="1.2"/>
     <text x="12" y="21" fill="#fca5a5" font-size="12" font-weight="700">原因① offsetTop の二重加算バグ</text>
     <text x="12" y="40" fill="#e2e8f0" font-size="11">iOS WKWebView は scrollY=175 のとき</text>
     <text x="12" y="56" fill="#e2e8f0" font-size="11">offsetTop=175・pageTop=175 を返す。</text>
-    <text x="12" y="72" fill="#f87171" font-size="11" font-weight="600">175 + 316 = 491pt（175pt 裏へ突出）</text>
+    <text x="12" y="73" fill="#f87171" font-size="11" font-weight="600">175 + 316 = 491pt（175pt 裏へ突出）</text>
 
-    <rect x="0" y="96" width="270" height="76" rx="8" fill="#2a1920" stroke="#991b1b" stroke-width="1.2"/>
+    <rect x="0" y="96" width="268" height="76" rx="8" fill="#2a1920" stroke="#991b1b" stroke-width="1.2"/>
     <text x="12" y="117" fill="#fca5a5" font-size="12" font-weight="700">原因② --keyboard-height 未参照</text>
     <text x="12" y="136" fill="#e2e8f0" font-size="11">Capacitor (KeyboardResize.None) や</text>
     <text x="12" y="152" fill="#e2e8f0" font-size="11">変換候補バー分の高さを見落とす。</text>
 
-    <rect x="0" y="184" width="270" height="76" rx="8" fill="#2a1920" stroke="#991b1b" stroke-width="1.2"/>
-    <text x="12" y="205" fill="#fca5a5" font-size="12" font-weight="700">原因③ タブレット/内側画面で中央寄せ</text>
-    <text x="12" y="224" fill="#e2e8f0" font-size="11">.is-tablet でモーダルが画面中央に落ち、</text>
-    <text x="12" y="240" fill="#e2e8f0" font-size="11">入力欄のすぐ下がキーボードになる。</text>
+    <rect x="0" y="182" width="268" height="76" rx="8" fill="#2a1920" stroke="#991b1b" stroke-width="1.2"/>
+    <text x="12" y="203" fill="#fca5a5" font-size="12" font-weight="700">原因③ タブレット/内側画面で中央寄せ</text>
+    <text x="12" y="222" fill="#e2e8f0" font-size="11">.is-tablet でモーダルが画面中央に落ち、</text>
+    <text x="12" y="238" fill="#e2e8f0" font-size="11">入力欄のすぐ下がキーボードになる。</text>
 
-    <rect x="0" y="272" width="270" height="88" rx="8" fill="#2a1920" stroke="#991b1b" stroke-width="1.2"/>
-    <text x="12" y="293" fill="#fca5a5" font-size="12" font-weight="700">原因④ タッチスクロール阻害・連鎖</text>
-    <text x="12" y="312" fill="#e2e8f0" font-size="11">overscroll-behavior 未設定 &amp; blur で</text>
-    <text x="12" y="328" fill="#e2e8f0" font-size="11">スワイプが不安定。箱が320pxのままだと</text>
-    <text x="12" y="344" fill="#e2e8f0" font-size="11">候補が少ない時にスクロールすら不可。</text>
+    <rect x="0" y="268" width="268" height="98" rx="8" fill="#2a1920" stroke="#991b1b" stroke-width="1.2"/>
+    <text x="12" y="289" fill="#fca5a5" font-size="12" font-weight="700">原因④ タッチスクロール阻害・連鎖</text>
+    <text x="12" y="308" fill="#e2e8f0" font-size="11">overscroll-behavior 未設定 &amp; blur で</text>
+    <text x="12" y="324" fill="#e2e8f0" font-size="11">スワイプが不安定。枠が 320px のままだと</text>
+    <text x="12" y="340" fill="#e2e8f0" font-size="11">候補が少ない時にスクロールもできない。</text>
   </g>
 
-  <rect x="52" y="530" width="496" height="84" rx="8" fill="#141923" stroke="#7f1d1d" stroke-width="1"/>
-  <text x="68" y="553" fill="#fca5a5" font-size="12" font-weight="700">実測（修正前 / iPad mini 横・Capacitor None モード）</text>
-  <text x="68" y="574" fill="#cbd5e1" font-size="11.5">• 実際のキーボード上端: 316pt（変換候補バー込み 272pt）</text>
-  <text x="68" y="593" fill="#f87171" font-size="11.5">• 候補リスト下端: 491pt ／ 15件目下端: 706.5pt → 選択不可（スペース誤入力）</text>
+  <rect x="46" y="530" width="504" height="84" rx="8" fill="#141923" stroke="#7f1d1d" stroke-width="1"/>
+  <text x="62" y="553" fill="#fca5a5" font-size="12" font-weight="700">実測（修正前 / iPad mini 横・Capacitor None モード）</text>
+  <text x="62" y="574" fill="#cbd5e1" font-size="11.5">• 実際のキーボード上端: 316pt（変換候補バー込み 272pt）</text>
+  <text x="62" y="593" fill="#f87171" font-size="11.5">• 候補リスト下端: 491pt ／ 15件目下端: 706.5pt → 選択不可（スペース誤入力）</text>
 
   <!-- RIGHT PANEL: AFTER (THIS FIX) -->
   <rect x="594" y="88" width="538" height="544" rx="14" fill="#1b2230" stroke="#166534" stroke-width="2"/>
   <rect x="594" y="88" width="538" height="44" rx="14" fill="url(#goodHeader)"/>
   <rect x="594" y="114" width="538" height="18" fill="url(#goodHeader)"/>
-  <text x="614" y="116" fill="#f0fdf4" font-size="16" font-weight="700">✓ 今回の修正：実キーボード上で必ず収まり選択可能</text>
+  <text x="614" y="116" fill="#f0fdf4" font-size="16" font-weight="700">✓ 今回の修正：キーボード上で収まり末尾まで選択可能</text>
 
   <!-- Right Phone/Tablet Wireframe -->
-  <rect x="618" y="152" width="210" height="360" rx="16" fill="#0d1117" stroke="#475569" stroke-width="2"/>
-  <text x="723" y="172" text-anchor="middle" fill="#94a3b8" font-size="11">画面 (744pt / 外側・内側すべて)</text>
+  <rect x="612" y="150" width="222" height="366" rx="16" fill="#0d1117" stroke="#475569" stroke-width="2"/>
+  <text x="723" y="169" text-anchor="middle" fill="#94a3b8" font-size="10.5">画面 (744pt / 外側・内側すべて)</text>
 
   <!-- Top-aligned modal (GOOD) -->
-  <rect x="632" y="180" width="182" height="126" rx="8" fill="#262b33" stroke="#4ade80" stroke-width="1.5"/>
-  <text x="723" y="196" text-anchor="middle" fill="#bbf7d0" font-size="11" font-weight="600">モーダル上寄せ固定 (.is-mobile)</text>
+  <rect x="624" y="177" width="198" height="122" rx="8" fill="#262b33" stroke="#4ade80" stroke-width="1.5"/>
+  <text x="723" y="193" text-anchor="middle" fill="#bbf7d0" font-size="10.5" font-weight="600">モーダル上寄せ固定 (.is-mobile)</text>
   <!-- Input box near top -->
-  <rect x="642" y="204" width="162" height="24" rx="4" fill="#111827" stroke="#4ade80" stroke-width="1.5"/>
-  <text x="650" y="220" fill="#e2e8f0" font-size="11">Task|</text>
+  <rect x="634" y="201" width="178" height="24" rx="4" fill="#111827" stroke="#4ade80" stroke-width="1.5"/>
+  <text x="642" y="217" fill="#e2e8f0" font-size="11">Task|</text>
 
   <!-- Dropdown cleanly clamped ABOVE candidate bar + keyboard -->
-  <rect x="642" y="230" width="162" height="80" rx="4" fill="#1e293b" stroke="#4ade80" stroke-width="2"/>
-  <text x="650" y="247" fill="#94a3b8" font-size="10">Task 08 検証</text>
-  <line x1="644" y1="254" x2="802" y2="254" stroke="#334155"/>
-  <text x="650" y="271" fill="#e2e8f0" font-size="10">Task 07 検証</text>
-  <line x1="644" y1="278" x2="802" y2="278" stroke="#334155"/>
-  <rect x="644" y="280" width="158" height="28" rx="3" fill="#14532d"/>
-  <text x="650" y="298" fill="#bbf7d0" font-size="10.5" font-weight="700">Task 06 検証 ← タップ可能!</text>
+  <rect x="634" y="227" width="178" height="75" rx="4" fill="#1e293b" stroke="#4ade80" stroke-width="2"/>
+  <text x="642" y="243" fill="#94a3b8" font-size="10">Task 08 検証</text>
+  <line x1="636" y1="249" x2="810" y2="249" stroke="#334155"/>
+  <text x="642" y="264" fill="#e2e8f0" font-size="10">Task 07 検証</text>
+  <line x1="636" y1="270" x2="810" y2="270" stroke="#334155"/>
+  <rect x="636" y="272" width="174" height="28" rx="3" fill="#14532d"/>
+  <text x="642" y="290" fill="#bbf7d0" font-size="10.5" font-weight="700">Task 06 検証 ← タップ可能</text>
 
   <!-- Clear gap line -->
-  <line x1="624" y1="312" x2="822" y2="312" stroke="#4ade80" stroke-width="1.5" stroke-dasharray="4,2"/>
+  <line x1="620" y1="305" x2="826" y2="305" stroke="#4ade80" stroke-width="1.5" stroke-dasharray="4,2"/>
 
   <!-- Candidate bar + Real iOS Keyboard -->
-  <rect x="620" y="314" width="206" height="26" fill="#334155" fill-opacity="0.96" stroke="#64748b" stroke-width="1"/>
-  <text x="723" y="331" text-anchor="middle" fill="#cbd5e1" font-size="10">日本語変換候補バー (272pt〜)</text>
-  <rect x="620" y="340" width="206" height="170" rx="0" fill="#1f2937" stroke="#64748b" stroke-width="1"/>
-  <text x="723" y="420" text-anchor="middle" fill="#e2e8f0" font-size="13" font-weight="700">実 iOS キーボード</text>
-  <text x="723" y="440" text-anchor="middle" fill="#86efac" font-size="10.5">重なり 0px</text>
+  <rect x="614" y="307" width="218" height="26" fill="#334155" stroke="#64748b" stroke-width="1"/>
+  <text x="723" y="324" text-anchor="middle" fill="#cbd5e1" font-size="10">日本語変換候補バー (272pt〜)</text>
+  <rect x="614" y="333" width="218" height="181" fill="#1f2937" stroke="#64748b" stroke-width="1"/>
+  <text x="723" y="416" text-anchor="middle" fill="#e2e8f0" font-size="13" font-weight="700">実 iOS キーボード</text>
+  <text x="723" y="438" text-anchor="middle" fill="#86efac" font-size="11">候補リストとの重なりなし</text>
 
   <!-- Right-side explanations inside RIGHT panel -->
-  <g transform="translate(844, 152)">
-    <rect x="0" y="0" width="270" height="84" rx="8" fill="#12261e" stroke="#166534" stroke-width="1.2"/>
-    <text x="12" y="21" fill="#86efac" font-size="12" font-weight="700">対策① 正確な可視下端を安全側で算出</text>
+  <g transform="translate(848, 150)">
+    <rect x="0" y="0" width="268" height="86" rx="8" fill="#12261e" stroke="#166534" stroke-width="1.2"/>
+    <text x="12" y="21" fill="#86efac" font-size="12" font-weight="700">対策① 可視下端を安全側で算出</text>
     <text x="12" y="40" fill="#e2e8f0" font-size="11">scrollY&gt;0 時は pageTop - scrollY で</text>
     <text x="12" y="56" fill="#e2e8f0" font-size="11">二重加算を解消。さらに min(vvBottom,</text>
-    <text x="12" y="72" fill="#4ade80" font-size="11" font-weight="600">fullHeight - --keyboard-height) を採用</text>
+    <text x="12" y="73" fill="#4ade80" font-size="11" font-weight="600">fullHeight - --keyboard-height) を採用</text>
 
-    <rect x="0" y="96" width="270" height="76" rx="8" fill="#12261e" stroke="#166534" stroke-width="1.2"/>
+    <rect x="0" y="96" width="268" height="76" rx="8" fill="#12261e" stroke="#166534" stroke-width="1.2"/>
     <text x="12" y="117" fill="#86efac" font-size="12" font-weight="700">対策② モバイル全画面で上寄せ固定</text>
     <text x="12" y="136" fill="#e2e8f0" font-size="11">body.is-mobile (.is-phone/.is-tablet)</text>
     <text x="12" y="152" fill="#e2e8f0" font-size="11">で常に上寄せし、入力欄の下を広く確保。</text>
 
-    <rect x="0" y="184" width="270" height="76" rx="8" fill="#12261e" stroke="#166534" stroke-width="1.2"/>
-    <text x="12" y="205" fill="#86efac" font-size="12" font-weight="700">対策③ fixed 座標 + WebKit ズレ補正</text>
-    <text x="12" y="224" fill="#e2e8f0" font-size="11">position: fixed + 実描画 rect 差分で</text>
-    <text x="12" y="240" fill="#e2e8f0" font-size="11">WKWebView パン時も 0px 誤差で追従。</text>
+    <rect x="0" y="182" width="268" height="76" rx="8" fill="#12261e" stroke="#166534" stroke-width="1.2"/>
+    <text x="12" y="203" fill="#86efac" font-size="12" font-weight="700">対策③ fixed 座標 + WebKit ズレ補正</text>
+    <text x="12" y="222" fill="#e2e8f0" font-size="11">position: fixed + 実描画 rect 差分で</text>
+    <text x="12" y="238" fill="#e2e8f0" font-size="11">画面回転やパン時も入力欄直下に追従。</text>
 
-    <rect x="0" y="272" width="270" height="88" rx="8" fill="#12261e" stroke="#166534" stroke-width="1.2"/>
-    <text x="12" y="293" fill="#86efac" font-size="12" font-weight="700">対策④ スムーズなタッチスクロール</text>
-    <text x="12" y="312" fill="#e2e8f0" font-size="11">overscroll-behavior: contain / pan-y</text>
-    <text x="12" y="328" fill="#e2e8f0" font-size="11">+ タッチ中 blur 抑止 + MutationObserver</text>
-    <text x="12" y="344" fill="#e2e8f0" font-size="11">で末尾15件目まで確実にスクロール選択。</text>
+    <rect x="0" y="268" width="268" height="98" rx="8" fill="#12261e" stroke="#166534" stroke-width="1.2"/>
+    <text x="12" y="289" fill="#86efac" font-size="12" font-weight="700">対策④ スクロール保護と確実な閉鎖</text>
+    <text x="12" y="308" fill="#e2e8f0" font-size="11">overscroll-behavior: contain / pan-y</text>
+    <text x="12" y="324" fill="#e2e8f0" font-size="11">+ スワイプ中の誤閉鎖防止＆外部タップ</text>
+    <text x="12" y="340" fill="#e2e8f0" font-size="11">即閉鎖で 15 件目まで快適に選択可能。</text>
   </g>
 
-  <rect x="618" y="530" width="496" height="84" rx="8" fill="#141923" stroke="#166534" stroke-width="1"/>
-  <text x="634" y="553" fill="#86efac" font-size="12" font-weight="700">修正後の動作保証（iPhone / iPad mini 縦・横すべて）</text>
-  <text x="634" y="574" fill="#cbd5e1" font-size="11.5">• 候補リスト下端 ≦ 実キーボード上端（4px 安全余白つき）</text>
-  <text x="634" y="593" fill="#4ade80" font-size="11.5">• 15件目までタッチスクロールし、可視領域内タップで入力欄へ確実反映</text>
+  <rect x="612" y="530" width="504" height="84" rx="8" fill="#141923" stroke="#166534" stroke-width="1"/>
+  <text x="628" y="553" fill="#86efac" font-size="12" font-weight="700">実測（修正後 / iPhone・iPad mini 縦・横・画面回転）</text>
+  <text x="628" y="574" fill="#cbd5e1" font-size="11.5">• 候補リスト下端 ≦ 実キーボード上端（4px の安全余白を確保）</text>
+  <text x="628" y="593" fill="#4ade80" font-size="11.5">• 15件目までタッチスクロールし、可視領域内タップで入力欄へ反映</text>
 </svg>
