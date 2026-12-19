@@ -37,6 +37,10 @@ function loadCoverage(dir) {
 // so tests are matched across reports by file and name.
 function loadMutation(files) {
   const sets = new Map();
+  // Timed-out mutants name no killing test, so they are left out of the sets.
+  // A test that covers one may detect it only by hanging: count them per test,
+  // so such tests are shown as unsure rather than as candidates.
+  const timeouts = new Map();
   let total = 0;
   let killed = 0;
   for (const file of files) {
@@ -52,13 +56,19 @@ function loadMutation(files) {
     for (const [src, f] of Object.entries(report.files)) {
       for (const m of f.mutants) {
         total++;
+        if (m.status === 'Timeout') {
+          for (const id of m.coveredBy ?? []) {
+            const n = names.get(id);
+            if (n) timeouts.set(n, (timeouts.get(n) ?? 0) + 1);
+          }
+        }
         if (m.status !== 'Killed' || !m.killedBy?.length) continue;
         killed++;
         for (const id of m.killedBy) sets.get(names.get(id))?.add(`${src}#${m.id}`);
       }
     }
   }
-  return { sets, total, killed };
+  return { sets, total, killed, timeouts };
 }
 
 function analyse(sets) {
@@ -107,8 +117,9 @@ function analyse(sets) {
   return { result, universe: posting.size };
 }
 
-function report(title, sets, extra = '') {
+function report(title, sets, extra = '', timeouts = new Map()) {
   const { result, universe } = analyse(sets);
+  for (const [t, r] of result) r.timeouts = timeouts.get(t) ?? 0;
   const inScope = [...result].filter(([t]) => t.startsWith(scope));
   const empty = inScope.filter(([, r]) => r.size === 0);
   const subsumed = inScope.filter(([, r]) => r.size > 0 && r.subsumedBy);
@@ -131,6 +142,9 @@ function report(title, sets, extra = '') {
     `- tests: ${result.size} (in scope ${scope}: ${inScope.length}), elements: ${universe}`,
     `- set to nothing (adds no element): ${empty.length}`,
     `- subsumed by one other test: ${subsumed.length}`,
+    ...(timeouts.size
+      ? [`- of those (nothing + subsumed), covering no timed-out mutant: ${[...empty, ...subsumed].filter(([, r]) => r.timeouts === 0).length}`]
+      : []),
     `- greedy cover keeps ${cover} tests; out of cover (in scope): ${outOfCover.length}`,
     '',
     '| file | tests | nothing | subsumed | out of cover |',
@@ -153,8 +167,8 @@ if (cov) {
 }
 const mut = opts('--mutation');
 if (mut.length) {
-  const { sets, total, killed } = loadMutation(mut);
-  const r = report('Mutation (mutants killed)', sets, `- mutants: ${total}, killed: ${killed}`);
+  const { sets, total, killed, timeouts } = loadMutation(mut);
+  const r = report('Mutation (mutants killed)', sets, `- mutants: ${total}, killed: ${killed}`, timeouts);
   out.push(r.text);
   for (const [t, v] of r.result) csvRows.set(t, { ...(csvRows.get(t) ?? {}), mut: v });
 }
@@ -163,12 +177,12 @@ console.log(out.join('\n'));
 const csv = opt('--csv');
 if (csv) {
   const q = (s) => `"${String(s ?? '').replaceAll('"', '""')}"`;
-  const head = 'file,test,cov_size,cov_unique,cov_subsumed_by,cov_in_cover,mut_size,mut_unique,mut_subsumed_by,mut_in_cover';
+  const head = 'file,test,cov_size,cov_unique,cov_subsumed_by,cov_in_cover,mut_size,mut_unique,mut_subsumed_by,mut_in_cover,mut_timeouts_covered';
   const rows = [...csvRows]
     .filter(([t]) => t.startsWith(scope))
     .map(([t, { cov: c, mut: m }]) => {
       const [file, ...rest] = t.split(' :: ');
-      return [q(file), q(rest.join(' :: ')), c?.size, c?.unique, q(c?.subsumedBy), c?.inCover, m?.size, m?.unique, q(m?.subsumedBy), m?.inCover].join(',');
+      return [q(file), q(rest.join(' :: ')), c?.size, c?.unique, q(c?.subsumedBy), c?.inCover, m?.size, m?.unique, q(m?.subsumedBy), m?.inCover, m?.timeouts].join(',');
     });
   fs.writeFileSync(csv, [head, ...rows].join('\n') + '\n');
 }
