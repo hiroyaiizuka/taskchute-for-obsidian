@@ -346,6 +346,9 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     record.endsWithProcess = true
     assignNumber(CLI_ENDED_AT)
   }
+  if (record.host === 'shell' && (source.labelSource === 'name' || source.labelSource === 'program')) {
+    record.labelSource = source.labelSource
+  }
   // What a shell session's tab says about the program running in it; an
   // ended session runs nothing, so only a live one keeps it.
   if (record.host === 'shell' && ACTIVE_STATUSES.has(record.status)) {

@@ -1589,4 +1589,8 @@ export const en = {
       saved: 'Saved.',
     },
   },
+  dayState: {
+    unreadableSkipWrite:
+      'Could not read the {month} log file ({path}), so this change was not saved. It will be read again automatically once it can be read. Please repeat your last action.',
+  },
 };

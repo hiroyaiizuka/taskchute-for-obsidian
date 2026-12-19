@@ -110,7 +110,7 @@ import {
   type AiShellSessionOptions,
 } from '../services/AiTaskManager'
 import { formatAiResultSummary } from '../services/AiResultSummary'
-import { runTabLabel, type RunTabFallbackLabels } from './runTabLabel'
+import { runTabLabel, runTabTooltip, type RunTabFallbackLabels } from './runTabLabel'
 import { AiBinaryNotFoundError } from '../services/BinaryLocator'
 import {
   formatWorkspacePathForTerminal,
@@ -293,8 +293,8 @@ interface RunView {
   terminal: TerminalBinding | null
   renderedEventCount: number
   lastStatus: AiRunStatus
-  /** Name the row and tab show (runTabLabel); a shell's changes while it runs. */
-  lastLabel: string
+  /** Tooltip of the row and tab (runTabTooltip), whose first line is their name. */
+  lastTooltip: string
   lastOmittedCount: number
   /** Rendered elision marker element (post-overflow in-place updates) */
   elisionEl: HTMLElement | null
@@ -1929,14 +1929,14 @@ export class AiRunPaneController {
       this.updateComposerState()
       return
     }
-    const label = runTabLabel(record, this.runTabFallbackLabels())
-    if (existing.lastStatus !== record.status || existing.lastLabel !== label) {
+    const tooltip = runTabTooltip(record, this.runTabFallbackLabels())
+    if (existing.lastStatus !== record.status || existing.lastTooltip !== tooltip) {
       if (existing.lastStatus !== record.status) {
         existing.lastStatus = record.status
         // A resumed run's next exit starts a fresh persist chain.
         if (ACTIVE_STATUSES.has(record.status)) existing.exitPersisted = false
       }
-      existing.lastLabel = label
+      existing.lastTooltip = tooltip
       this.refreshRunRow(existing, record)
       this.refreshTabsShowingRun(record.id)
     }
@@ -2300,7 +2300,7 @@ export class AiRunPaneController {
       terminal: null,
       renderedEventCount: 0,
       lastStatus: record.status,
-      lastLabel: runTabLabel(record, this.runTabFallbackLabels()),
+      lastTooltip: runTabTooltip(record, this.runTabFallbackLabels()),
       lastOmittedCount: record.omittedEventCount ?? 0,
       elisionEl: null,
       elisionIndex: -1,
@@ -2506,11 +2506,11 @@ export class AiRunPaneController {
       })
       renderAiAgentIcon(iconEl, iconHost, 14)
     }
-    const name = runTabLabel(record, this.runTabFallbackLabels())
+    const labels = this.runTabFallbackLabels()
     row.createSpan({
       cls: 'ai-run-pane__run-name',
-      text: name,
-      attr: { title: name },
+      text: runTabLabel(record, labels),
+      attr: { title: runTabTooltip(record, labels) },
     })
     this.appendRowCloseControl(row, view, record)
   }
@@ -2681,11 +2681,11 @@ export class AiRunPaneController {
         })
         renderAiAgentIcon(iconEl, iconHost, 14)
       }
-      const label = runTabLabel(record, this.runTabFallbackLabels())
+      const labels = this.runTabFallbackLabels()
       tab.createSpan({
         cls: 'ai-run-pane__tab-label',
-        text: label,
-        attr: { title: label },
+        text: runTabLabel(record, labels),
+        attr: { title: runTabTooltip(record, labels) },
       })
       this.appendCloseControl(
         tab,

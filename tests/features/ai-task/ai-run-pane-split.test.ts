@@ -384,6 +384,20 @@ describe('AiRunPaneController split panels', () => {
       expect(panelTab(allPanels[0])?.getAttribute('data-run-id')).toBe('run-a')
     })
 
+    test('a split terminal names the program it runs, as before (LEV-376, LEV-600)', () => {
+      controller.mount(container)
+      manager.emit(createRun({ id: 'run-a' }))
+      splitButton()?.click()
+
+      const shell = manager.getRun('shell-1')!
+      shell.terminalLabel = 'Codex'
+      manager.emit(shell)
+
+      const label = panelTab(panels()[1])?.querySelector('.ai-run-pane__tab-label')
+      expect(label?.textContent).toBe('Codex')
+      expect(label?.getAttribute('title')).toBe('Codex')
+    })
+
     test('split shell stays in the panel tabs and does not add a vertical tab', () => {
       controller.mount(container)
       manager.emit(createRun({ id: 'run-a' }))
@@ -1839,6 +1853,22 @@ describe('AiRunPaneController split panels', () => {
         expect.objectContaining({ parentRunId: 'run-a' }),
       )
       expect(tabRunIds()).toEqual(['run-a', 'shell-1', 'resumed-1'])
+    })
+
+    test("keeps the conversation's title as its tab name while the agent runs (LEV-600)", async () => {
+      controller.mount(container)
+      manager.emit(createRun({ id: 'run-a', taskName: 'AI Weekly Journal' }))
+      await resumeFromHistory()
+      const label = () =>
+        container.querySelector('.ai-run-pane__tab[data-run-id="resumed-1"] .ai-run-pane__tab-label')
+      expect(label()?.textContent).toBe('weekly-journal')
+
+      const resumed = manager.getRun('resumed-1')!
+      resumed.terminalLabel = 'Claude Code'
+      manager.emit(resumed)
+
+      expect(label()?.textContent).toBe('weekly-journal')
+      expect(label()?.getAttribute('title')).toBe('weekly-journal\nClaude Code')
     })
 
     test('stays open when the task it joined is closed, as a + terminal does', async () => {

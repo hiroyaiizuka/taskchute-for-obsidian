@@ -2,6 +2,7 @@ import { Notice, App, TFile } from 'obsidian'
 import { HeatmapService } from '@/features/log/services/HeatmapService'
 import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
+import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { ScopedTranslator } from '@/i18n'
 
 export interface CrossDayStartPayload {
@@ -246,7 +247,12 @@ export class TaskExecutionService {
       }
 
       this.host.sortTaskInstancesByTimeOrder()
-      await this.host.saveTaskOrders()
+      try {
+        await this.host.saveTaskOrders()
+      } catch (error) {
+        // The task is stopped and logged; the skipped day state save is reported where it was skipped.
+        if (!(error instanceof DayStateUnreadableError)) throw error
+      }
       this.host.renderTaskList()
 
       const viewDate = this.host.getViewDate()
