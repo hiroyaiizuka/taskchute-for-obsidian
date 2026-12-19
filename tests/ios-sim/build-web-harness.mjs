@@ -297,7 +297,14 @@ window.__tcSimSetLayout = (layoutClass) => {
   if (toolbar) {
     toolbar.style.display = layoutClass === "tablet" ? "flex" : "none";
   }
-  postMetrics();
+  // Wait two frames after layout class + safe-area-inset-top apply before marking ready
+  // so XCUITest always reads the settled input coordinates.
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      ready = true;
+      postMetrics();
+    });
+  });
 };
 window.__tcSimSetKeyboardHeight = (px) => {
   const value = Math.max(0, Math.round(px)) + "px";
@@ -340,7 +347,8 @@ function boot() {
   );
   autocompleteInstance.initialize();
 
-  ready = true;
+  // Leave ready = false until native webView(_:didFinish:) invokes __tcSimSetLayout
+  // so safe-area-inset-top and phone/tablet classes have settled before XCUITest taps.
   postMetrics();
 
   let scheduled = 0;

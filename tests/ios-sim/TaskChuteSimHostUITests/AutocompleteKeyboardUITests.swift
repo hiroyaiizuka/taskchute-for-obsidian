@@ -111,16 +111,25 @@ final class AutocompleteKeyboardUITests: XCTestCase {
             return
         }
 
-        // Tap the real <input> inside WKWebView using its measured screen coordinates.
+        // Tap the real <input> inside WKWebView using its settled screen coordinates.
         let origin = app.coordinate(withNormalizedOffset: .zero)
-        let inputPoint = origin.withOffset(
+        var inputPoint = origin.withOffset(
             CGVector(dx: inputRect.left + inputRect.width / 2, dy: inputRect.top + inputRect.height / 2)
         )
         inputPoint.tap()
 
-        // Verify the REAL iOS software keyboard appears (not hardware keyboard / not mocked).
+        // Verify the REAL iOS software keyboard appears (retry tap once with fresh rect if safe-area settled late).
         let keyboard = app.keyboards.firstMatch
-        let kbAppeared = keyboard.waitForExistence(timeout: 10)
+        var kbAppeared = keyboard.waitForExistence(timeout: 5)
+        if !kbAppeared {
+            if let freshRect = RectMetric(readMetrics(app)["inputRect"] as? [String: Any]) {
+                inputPoint = origin.withOffset(
+                    CGVector(dx: freshRect.left + freshRect.width / 2, dy: freshRect.top + freshRect.height / 2)
+                )
+            }
+            inputPoint.tap()
+            kbAppeared = keyboard.waitForExistence(timeout: 8)
+        }
         XCTAssertTrue(kbAppeared, "[\(name)] Real iOS software keyboard must appear")
         if !kbAppeared {
             attachScreenshot(named: "\(name)-no-keyboard")
@@ -335,13 +344,27 @@ final class AutocompleteKeyboardUITests: XCTestCase {
         }
 
         let origin = app.coordinate(withNormalizedOffset: .zero)
-        let inputPoint = origin.withOffset(
+        var inputPoint = origin.withOffset(
             CGVector(dx: inputRect.left + inputRect.width / 2, dy: inputRect.top + inputRect.height / 2)
         )
         inputPoint.tap()
 
         let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "[\(name)] Real iOS software keyboard must appear")
+        var kbAppeared = keyboard.waitForExistence(timeout: 5)
+        if !kbAppeared {
+            if let freshRect = RectMetric(readMetrics(app)["inputRect"] as? [String: Any]) {
+                inputPoint = origin.withOffset(
+                    CGVector(dx: freshRect.left + freshRect.width / 2, dy: freshRect.top + freshRect.height / 2)
+                )
+            }
+            inputPoint.tap()
+            kbAppeared = keyboard.waitForExistence(timeout: 8)
+        }
+        XCTAssertTrue(kbAppeared, "[\(name)] Real iOS software keyboard must appear")
+        if !kbAppeared {
+            attachScreenshot(named: "\(name)-no-keyboard")
+            return
+        }
         let continueButton = app.buttons["Continue"]
         if continueButton.waitForExistence(timeout: 1.5) {
             continueButton.tap()

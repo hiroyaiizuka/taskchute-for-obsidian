@@ -116,7 +116,10 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         let escapedLayout = layoutClass == "tablet" ? "tablet" : "phone"
-        webView.evaluateJavaScript("window.__tcSimSetLayout('\(escapedLayout)');", completionHandler: nil)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.view.layoutIfNeeded()
+            self?.webView.evaluateJavaScript("window.__tcSimSetLayout('\(escapedLayout)');", completionHandler: nil)
+        }
     }
 
     func userContentController(
