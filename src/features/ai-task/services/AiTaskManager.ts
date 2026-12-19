@@ -40,9 +40,13 @@ import type {
   AiTurnCliReport,
 } from '../types'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import type { RunLedger } from '../ledger/RunLedger'
+import type { RunState } from '../ledger/runLedgerFormat'
 import { buildAiRunEnv } from './AiRunEnv'
 import { followUpCost, reportOfEndedTurn } from './aiRunTurnCost'
 import {
+  currentRunId,
+  currentTurnStartedAt,
   entriesForLastEvents,
   eventOfCurrentTurn,
   eventsOfEarlierRelease,
@@ -386,6 +390,11 @@ export interface AiTaskManagerDeps {
       frontmatter: Record<string, unknown> | undefined,
     ): Promise<RecipeContextSnapshot | null>
   }
+  /**
+   * The run ledger other programs read (LEV-563). Called once, by the
+   * constructor: a manager adopted from an earlier release never makes one.
+   */
+  createRunLedger?(): RunLedger | undefined
   /** Timer override for tests; production uses root-renderer stable timers */
   timer?: AiGraceTimer
   log?(level: 'warn' | 'error' | 'debug', ...args: unknown[]): void
@@ -560,6 +569,8 @@ interface InternalRun {
    */
   terminalDispatcher?: AiTerminalDispatcher
   exited: boolean
+  /** The CLI could not be started, and is looked for again: no process runs. */
+  relaunching?: boolean
   /**
    * Bounded ring buffer of raw terminal output (terminal runs only): whole
    * chunks are evicted from the front once the total exceeds
@@ -744,6 +755,18 @@ function toLaunchFailureOutcome(error: unknown): AiRunExitOutcome {
   }
 }
 
+function ledgerStateOf(record: AiRunRecord): RunState {
+  const { taskId, mode, status, endedAt } = record
+  return {
+    runId: currentRunId(record),
+    taskId,
+    mode,
+    status,
+    startedAt: currentTurnStartedAt(record),
+    endedAt,
+  }
+}
+
 function isStoppingRun(record: AiRunRecord): boolean {
   return record.status === 'stopping'
 }
@@ -812,9 +835,11 @@ export class AiTaskManager {
   private readonly shellTitles = new ShellTitleTracker(() => Date.now())
   private readonly shellForeground: ShellForegroundMonitor
   private readonly renameRef?: EventRef
+  private readonly ledger?: RunLedger
 
   constructor(private deps: AiTaskManagerDeps) {
     this.timer = deps.timer ?? createDefaultTimer()
+    this.ledger = deps.createRunLedger?.()
     this.shellForeground = new ShellForegroundMonitor({
       getProbe: () => this.deps.terminal?.probeShellForeground,
       timer: this.timer,
@@ -934,6 +959,10 @@ export class AiTaskManager {
         options?.mode,
         options?.allowSkipPermissions === true,
       )
+      if (this.ledger) {
+        await this.ledger.ready()
+        this.throwIfDisposed()
+      }
       return this.startPreparedRunCore(prepared, options)
     } finally {
       this.pendingStarts.delete(file.path)
@@ -1039,9 +1068,8 @@ export class AiTaskManager {
     options?: AiPreparedRunStartOptions,
     reservation?: AiTaskStartReservation,
   ): Promise<AiRunRecord> {
-    // Preserve the asynchronous public boundary even though a prepared run
-    // has no remaining I/O before dispatch.
-    await Promise.resolve()
+    // Asynchronous for every caller, also without a ledger to wait for.
+    await this.ledger?.ready()
     this.throwIfDisposed()
     const { taskPath, taskId } = prepared
     this.assertCanStart({ taskPath, taskId }, reservation)
@@ -1522,6 +1550,7 @@ export class AiTaskManager {
     ) {
       return
     }
+    internal.relaunching = true
     record.status = 'starting'
     record.pid = undefined
     record.errorMessage = undefined
@@ -1569,6 +1598,7 @@ export class AiTaskManager {
 
     try {
       initialPick?.check()
+      internal.relaunching = false
       internal.handle = this.dispatchHeadlessAttempt(
         internal,
         host,
@@ -1957,6 +1987,7 @@ export class AiTaskManager {
       // not known to be in a note.
       await internal.persistQueue
       await this.adoptUnknownNote(internal)
+      if (this.ledger) await this.ledger.ready()
       this.throwIfDisposed()
       this.throwIfReleased(runId, internal)
       // Resolve the binary BEFORE mutating the record so a missing binary
@@ -2860,6 +2891,7 @@ export class AiTaskManager {
       return this.nonPersistentTransitionCleanup
     }
 
+    this.ledger?.close()
     this.persistSessionStateNow()
     const persistentTerminal =
       this.deps.terminal?.dispatcher.isPersistent === true
@@ -2945,6 +2977,7 @@ export class AiTaskManager {
 
   prepareForRendererReload(): void {
     if (this.disposed) return
+    this.ledger?.close()
     this.persistSessionStateNow()
     const persistentTerminal =
       this.deps.terminal?.dispatcher.isPersistent === true
@@ -2980,6 +3013,9 @@ export class AiTaskManager {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
+    this.ledger?.switchOff()
+    const unstarted = [...this.runs.values()].filter((internal) => internal.relaunching && !internal.exited)
+    this.ledger?.ended(unstarted.map(({ record }) => currentRunId(record)))
     if (this.renameRef) this.deps.app.vault.offref?.(this.renameRef)
     this.preparedStartReservations.clear()
     this.stopRequestedDuringStart.clear()
@@ -3035,7 +3071,7 @@ export class AiTaskManager {
     let terminalShutdownCompletion = Promise.resolve()
     try {
       terminalShutdownCompletion = Promise.resolve(
-        this.deps.terminal?.dispatcher.shutdown?.(),
+        this.deps.terminal?.dispatcher.shutdown?.(this.onSessionsEnded),
       ).catch((error: unknown) => {
         this.disposeError =
           error instanceof Error ? error : new Error(String(error))
@@ -3066,7 +3102,9 @@ export class AiTaskManager {
     // passive rejection observer so a truthful broker-shutdown failure does
     // not become an unhandled rejection; disposeAndWait() still awaits the
     // original promise and receives the same failure after force-kill cleanup.
-    void this.disposeCompletion.catch(() => undefined)
+    void this.disposeCompletion.catch(() => undefined).then(() => {
+      if (this.deps.terminal?.dispatcher.isPersistent) this.ledger?.stopWatchingTerminals()
+    })
 
     this.listeners.clear()
     this.terminalSnapshotProviders.length = 0
@@ -3108,12 +3146,23 @@ export class AiTaskManager {
     await (this.disposeCompletion ?? Promise.resolve())
   }
 
+  /**
+   * The broker confirmed that these sessions' processes are gone. The only
+   * sign of it: after dispose() no terminal reports its exit, and shutdown()
+   * also settles when the broker had died and left them running.
+   */
+  private readonly onSessionsEnded = (sessionIds: readonly string[]): void => {
+    const ended = [...this.runs.values()].filter(({ record }) =>
+      sessionIds.includes(record.terminalSessionId ?? ''))
+    this.ledger?.ended(ended.map(({ record }) => currentRunId(record)))
+  }
+
   private retryTerminalShutdown(): Promise<void> {
     if (this.disposeShutdownRetry) return this.disposeShutdownRetry
     let retry: Promise<void>
     try {
       retry = Promise.resolve(
-        this.deps.terminal?.dispatcher.shutdown?.(),
+        this.deps.terminal?.dispatcher.shutdown?.(this.onSessionsEnded),
       )
     } catch (error) {
       retry = Promise.reject(
@@ -3619,8 +3668,10 @@ export class AiTaskManager {
       if (typeof result === 'string' && result.length > 0) {
         record.logNotePath = result
       }
+      this.ledger?.logged(record.id, true)
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to write run log', error)
+      this.ledger?.logged(record.id, false)
     }
     try {
       await this.deps.logWriter.pruneOldLogs()
@@ -3655,8 +3706,10 @@ export class AiTaskManager {
             },
       )
       this.setTurnLogged(internal, entry.id, path)
+      this.ledger?.logged(entry.id, true)
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to write run log', error)
+      this.ledger?.logged(entry.id, false)
     }
     try {
       await this.deps.logWriter.pruneOldLogs()
@@ -3724,6 +3777,7 @@ export class AiTaskManager {
     record: AiRunRecord,
     changeType: AiRunChangeType = 'update',
   ): void {
+    this.recordInLedger(record)
     if (!this.disposed) {
       this.scheduleSessionStatePersist()
       this.syncShellForegroundTracking(record)
@@ -3737,6 +3791,11 @@ export class AiTaskManager {
     }
   }
 
+  /** Every change of a run's status passes here. A plain terminal is no run of a task. */
+  private recordInLedger(record: AiRunRecord, lost = false): void {
+    if (this.ledger && record.host !== 'shell') this.ledger.observe(ledgerStateOf(record), lost)
+  }
+
   /**
    * Restore serializable run state. Broker-backed terminal sessions rebuild
    * their input/resize handle; every other formerly-active process is safely
@@ -3744,14 +3803,15 @@ export class AiTaskManager {
    */
   private restoreSessionState(): void {
     const state = this.deps.sessionState
-    if (!state) return
-    let snapshots: AiRunSessionSnapshot[]
+    let snapshots: AiRunSessionSnapshot[] = []
     try {
-      snapshots = state.load()
+      snapshots = state?.load() ?? []
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to restore run state', error)
-      return
     }
+    // Before the loop below says that what was cut off was interrupted, now.
+    this.ledger?.begin(snapshots.map(({ record }) => ledgerStateOf(record)))
+    if (snapshots.length === 0) return
 
     let normalizedActiveState = false
     for (const snapshot of snapshots) {
@@ -3833,6 +3893,7 @@ export class AiTaskManager {
         // run restored at startup: show it on the run, but pop no Notice for
         // something the user did not just do.
         let reattached = false
+        this.recordInLedger(record)
         try {
           const terminalHandle = dispatcher.attach!(
             record.terminalSessionId ?? '',
@@ -3989,6 +4050,7 @@ export class AiTaskManager {
     // consumes it. Restored snapshots never trust/preserve a localStorage
     // path, so an unavailable-before-attach run still has undefined here.
     internal.needsTaskStateReconciliation = record.host !== 'shell'
+    this.recordInLedger(record, notice.quiet)
     this.notifyChange(record)
     this.persistSessionStateNow()
     this.queueExitPersist(internal)

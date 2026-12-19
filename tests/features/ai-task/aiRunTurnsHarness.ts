@@ -13,6 +13,7 @@ import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSession
 import { AiTaskLogWriter } from '@/features/ai-task/services/AiTaskLogWriter'
 import { AiTaskManager, type AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
 import { isOwnedByTaskNote } from '@/features/ai-task/services/taskRunOwner'
+import type { RunLedger } from '@/features/ai-task/ledger/RunLedger'
 import { TerminalDispatcher, type AiTerminalDispatcher } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import {
   NodeProcessGateway,
@@ -173,6 +174,8 @@ export class Device {
   app?: App
   /** Keeps terminal AIs over a reload; without it they end with their window. */
   broker?: AiTerminalDispatcher
+  /** Keeps a run ledger, as createAiTaskManager does (see ledger/). */
+  createRunLedger?: (logWriter: AiTaskLogWriter) => RunLedger | undefined
 
   constructor(startAt = new Date(2026, 11, 16, 9, 0, 0).getTime()) {
     this.clock = new Clock(startAt)
@@ -291,6 +294,7 @@ export class Window {
         getShellPath: () => '/bin/zsh',
       },
       sessionState: new AiRunSessionStateStore(device.storage()),
+      createRunLedger: () => device.createRunLedger?.(logWriter),
     }
     this.manager = new AiTaskManager(this.deps)
   }

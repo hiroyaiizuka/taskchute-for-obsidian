@@ -1,0 +1,503 @@
+/**
+ * The run ledger as a program outside Obsidian sees it, driven through the
+ * manager. Real: the manager, the log writer, the session store, the ledger
+ * file and its lock, in a temporary home. Fake: the spawn, the vault, the broker.
+ */
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import { Notice } from 'obsidian'
+import { RunLedger } from '@/features/ai-task/ledger/RunLedger'
+import { createRunLedger } from '@/features/ai-task/ledger/createRunLedger'
+import type { LedgerRun } from '@/features/ai-task/ledger/runLedgerFormat'
+import { AiRunAlreadyActiveError } from '@/features/ai-task/services/AiTaskManager'
+import type {
+  AiTerminalDispatcher,
+  TerminalRunCallbacks,
+} from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
+import { Device, flush, taskFile, TASK_ID, type Window } from '@tests/features/ai-task/aiRunTurnsHarness'
+
+const SECRET_TASK = 'Secret-Task-Name'
+const NOTE = `TaskChute/Task/${SECRET_TASK}.md`
+
+/**
+ * A broker whose terminals are driven by hand. Like the real one's client, it
+ * names the terminals again until it was told they ended, and none once a
+ * shutdown left no broker to ask.
+ */
+class FakeBroker implements AiTerminalDispatcher {
+  readonly isPersistent = true
+  readonly terminals = new Map<string, TerminalRunCallbacks>()
+  /** What the ledger said when each AI was started. */
+  readonly ledgerAtStart: string[] = []
+  acknowledges = true
+  /** The only ones it names, as the others are of another window. */
+  names: string[] | undefined
+  fails = false
+  shutdowns = 0
+  private gone = false
+
+  constructor(private readonly readLedger: () => string) {}
+
+  start(request: { sessionId?: string }, callbacks: TerminalRunCallbacks) {
+    this.ledgerAtStart.push(this.readLedger())
+    const sessionId = request.sessionId ?? ''
+    this.terminals.set(sessionId, callbacks)
+    return { sessionId, write: jest.fn(), resize: jest.fn(), stop: jest.fn(), forceKill: jest.fn() }
+  }
+
+  attach = (sessionId: string, callbacks: TerminalRunCallbacks) => {
+    this.terminals.set(sessionId, callbacks)
+    return { sessionId, write: jest.fn(), resize: jest.fn(), stop: jest.fn(), forceKill: jest.fn() }
+  }
+
+  detach = (): void => undefined
+
+  shutdown = async (onSessionsEnded?: (sessionIds: string[]) => void): Promise<void> => {
+    this.shutdowns += 1
+    await Promise.resolve()
+    if (this.fails) throw new Error('timed out')
+    if (this.acknowledges && !this.gone) onSessionsEnded?.(this.names ?? [...this.terminals.keys()])
+    this.gone = true
+  }
+
+  get only(): TerminalRunCallbacks {
+    return [...this.terminals.values()][0]
+  }
+}
+
+describe('the run ledger of a manager (LEV-563)', () => {
+  let home: string
+  let folder: string
+  let vault: string
+  let device: Device
+  let broker: FakeBroker
+  let window: Window
+  let history: string[]
+  const notices = Notice as unknown as jest.Mock
+
+  const files = () => fs.readdirSync(folder)
+  const isLocked = () => files().some((name) => name.endsWith('.lock'))
+  const file = () => path.join(folder, files().find((name) => name.endsWith('.json')) ?? 'none')
+  const text = () => fs.readFileSync(file(), 'utf8')
+  const runs = () => (JSON.parse(text()) as { runs: LedgerRun[] }).runs
+  const ids = () => runs().map((run) => run.runId)
+  const said = (runId: string) =>
+    history
+      .flatMap((written) => (JSON.parse(written) as { runs: LedgerRun[] }).runs)
+      .filter((run) => run.runId === runId)
+      .map((run) => `${run.status}/${run.log}`)
+      .filter((value, index, all) => value !== all[index - 1])
+
+  const open = async (): Promise<Window> => {
+    const opened = device.openWindow()
+    await flush()
+    return opened
+  }
+  const startTerminal = () => window.manager.startRun(taskFile(NOTE), { mode: 'terminal' })
+  const iso = (ms: number) => new Date(ms).toISOString()
+
+  beforeEach(async () => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'lev563-home-'))
+    folder = path.join(home, '.taskchute', 'runtime')
+    vault = fs.mkdtempSync(path.join(os.tmpdir(), 'lev563-secret-vault-'))
+    notices.mockClear()
+    history = []
+    const rename = fs.renameSync
+    jest.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (String(to).startsWith(folder)) history.push(fs.readFileSync(from, 'utf8'))
+      rename(from, to)
+    })
+    device = new Device()
+    broker = new FakeBroker(text)
+    device.broker = broker
+    device.createRunLedger = (logWriter) =>
+      createRunLedger({
+        app: { workspace: { onLayoutReady: (ready: () => void) => ready() } } as never,
+        home,
+        vaultPath: vault,
+        listLogFiles: () => logWriter.listLogFiles(),
+      })
+    window = await open()
+  })
+
+  afterEach(async () => {
+    broker.acknowledges = true
+    broker.fails = false
+    window.manager.prepareForRendererReload()
+    jest.restoreAllMocks()
+    for (const made of [home, vault]) fs.rmSync(made, { recursive: true, force: true })
+  })
+
+  test('an empty ledger is there from the start, readable by this user only', () => {
+    expect(runs()).toEqual([])
+    const [ledger, lock] = files().sort()
+    expect(ledger).toMatch(/^[0-9a-f]{24}\.json$/)
+    expect(lock).toBe(ledger.replace('.json', '.lock'))
+    if (process.platform !== 'win32') {
+      expect(files().map((name) => fs.statSync(path.join(folder, name)).mode & 0o777)).toEqual([0o600, 0o600])
+      expect(fs.statSync(folder).mode & 0o777).toBe(0o700)
+    }
+  })
+
+  describe('a run says how it goes', () => {
+    test.each([
+      ['succeeds', {}, 0, 'succeeded'],
+      ['fails', { isError: true, subtype: 'error_during_execution' }, 1, 'failed'],
+    ] as const)('a conversation that %s', async (_name, answer, code, status) => {
+      const record = await window.start(NOTE)
+      const startedAt = Date.now()
+      await window.finish(answer, code)
+      expect(said(record.id)).toEqual(['starting/null', 'running/null', `${status}/saving`, `${status}/saved`])
+      expect(runs()).toEqual([{
+        runId: record.id, taskId: TASK_ID, mode: 'headless', status,
+        startedAt: iso(startedAt), endedAt: iso(startedAt + 60_000), log: 'saved',
+      }])
+    })
+
+    test.each([
+      ['succeeds', { status: 'succeeded' }], ['fails', { status: 'failed' }], ['was stopped', { status: 'stopped' }],
+    ] as const)('a terminal that %s', async (_name, outcome) => {
+      const record = await startTerminal()
+      expect(runs()[0]).toMatchObject({ runId: record.id, mode: 'terminal', status: 'running', log: null })
+      if (outcome.status === 'stopped') {
+        window.manager.stopRun(record.id)
+        expect(runs()[0].status).toBe('stopping')
+      }
+      broker.only.onExit({ ...outcome, exitCode: 0 } as never)
+      expect(runs()[0]).toMatchObject({ status: outcome.status, log: 'saving' })
+      await flush()
+      expect(runs()[0]).toMatchObject({ status: outcome.status, log: 'saved' })
+    })
+
+    test('a prepared start is checked after the wait: the task may run by then, also under a new name', async () => {
+      const { manager } = window
+      const file = taskFile(NOTE)
+      device.frontmatter.set(NOTE, { ai_task: true })
+      const prepared = await manager.prepareRun(file, { mode: 'headless' })
+      let opened: () => void = () => undefined
+      const ready = jest.spyOn(RunLedger.prototype, 'ready')
+        .mockReturnValueOnce(new Promise((resolve) => (opened = resolve)))
+      const waiting = manager.startPreparedRun(prepared)
+      ready.mockResolvedValue()
+      file.path = 'TaskChute/Task/Renamed.md'
+      device.frontmatter = new Map([[file.path, { ai_task: true }]])
+      await window.start(file.path)
+      opened()
+      await expect(waiting).rejects.toThrow(AiRunAlreadyActiveError)
+      expect(window.children).toHaveLength(1)
+    })
+
+    test('a terminal the broker lost was interrupted', async () => {
+      await startTerminal()
+      broker.only.onUnavailable?.()
+      await flush()
+      expect(runs()[0]).toMatchObject({ status: 'interrupted', log: 'saved' })
+    })
+
+    test('a log that could not be written', async () => {
+      await window.start(NOTE)
+      device.notes.failNext()
+      await window.finish()
+      await window.manager.startRun(taskFile('TaskChute/Task/Other.md'), { mode: 'terminal' })
+      device.notes.failNext()
+      broker.only.onExit({ status: 'succeeded', exitCode: 0 } as never)
+      await flush()
+      expect(runs().map((run) => `${run.mode} ${run.status} ${run.log}`))
+        .toEqual(['headless succeeded failed', 'terminal succeeded failed'])
+    })
+
+    test.each(['a start', 'a prepared start', 'a follow-up'])('%s waits for the ledger', async (what) => {
+      const first = what === 'a follow-up' ? await window.firstTurn({}, NOTE) : undefined
+      const children = window.children.length
+      let opened: () => void = () => undefined
+      const ready = jest.spyOn(RunLedger.prototype, 'ready').mockReturnValue(new Promise((resolve) => (opened = resolve)))
+      const { manager } = window
+      const started = first
+        ? manager.followUp(first.id, 'and then?')
+        : what === 'a start'
+          ? window.start(NOTE)
+          : manager.startPreparedRun(await manager.prepareRun(taskFile(NOTE), { mode: 'headless' }))
+      await flush()
+      expect(window.children).toHaveLength(children)
+      opened()
+      await started
+      expect(window.children).toHaveLength(children + 1)
+      ready.mockRestore()
+    })
+
+    test('it is in the ledger before its AI is started', async () => {
+      const record = await startTerminal()
+      expect(broker.ledgerAtStart).toHaveLength(1)
+      expect((JSON.parse(broker.ledgerAtStart[0]) as { runs: LedgerRun[] }).runs)
+        .toMatchObject([{ runId: record.id, endedAt: null }])
+    })
+
+    test('each turn of a conversation is a run of its own', async () => {
+      const record = await window.firstTurn({}, NOTE)
+      const second = await window.followUp(record, 'and then?')
+      expect(runs().map((run) => `${run.runId} ${run.status}`))
+        .toEqual([`${record.id} succeeded`, `${second.runId} running`])
+      expect(runs()[1].startedAt).toBe(iso(Date.now()))
+      await window.finish()
+      expect(runs().map((run) => run.log)).toEqual(['saved', 'saved'])
+    })
+
+    test('a plain terminal is no run of a task', () => {
+      window.manager.startShellSession()
+      expect(broker.terminals.size).toBe(1)
+      expect(runs()).toEqual([])
+    })
+  })
+
+  test('names no task, no vault and nothing that was asked', async () => {
+    const record = await window.firstTurn({ text: 'secret answer' }, NOTE)
+    await window.nextTurn(record, 'secret question', {})
+    await window.manager.startRun(taskFile('TaskChute/Task/Other.md'), { mode: 'terminal' })
+    const keys = new Set(runs().flatMap((run) => Object.keys(run)))
+    expect([...keys].sort()).toEqual(['endedAt', 'log', 'mode', 'runId', 'startedAt', 'status', 'taskId'])
+    for (const written of history) {
+      for (const secret of [SECRET_TASK, 'Other', 'secret', vault, path.basename(vault), 'Do the thing', 'TaskChute']) {
+        expect(written).not.toContain(secret)
+      }
+    }
+  })
+
+  test('AIs run when the ledger cannot be written, and it is said once', async () => {
+    const rename = jest.spyOn(fs, 'renameSync').mockImplementation(() => {
+      throw new Error('EACCES')
+    })
+    await window.firstTurn({}, NOTE)
+    await startTerminal()
+    expect(broker.terminals.size).toBe(1)
+    expect(notices).toHaveBeenCalledTimes(1)
+    expect(String(notices.mock.calls[0][0])).toMatch(/could not be written|書けませんでした/)
+    rename.mockRestore()
+  })
+
+  describe('the next window', () => {
+    test('uses what was stored before the restore changed it', async () => {
+      const record = await window.start(NOTE)
+      window.manager.prepareForRendererReload()
+      const stored = device.storedRecord() as { status: string; endedAt?: number }
+      const endedAt = Date.now() + 1_000
+      Object.assign(stored, { status: 'succeeded', endedAt })
+      device.clock.advance(60_000)
+      window = await open()
+      expect(runs()).toMatchObject([{ runId: record.id, status: 'succeeded', endedAt: iso(endedAt), log: 'failed' }])
+    })
+
+    test('says a conversation cut off by the reload was interrupted, when last seen', async () => {
+      const record = await window.start(NOTE)
+      const lastWrite = (JSON.parse(text()) as { updatedAt: string }).updatedAt
+      window.manager.prepareForRendererReload()
+      device.clock.advance(60_000)
+      window = await open()
+      expect(runs()).toMatchObject([{ runId: record.id, status: 'interrupted', endedAt: lastWrite, log: 'none' }])
+    })
+
+    test('hears nothing of the conversations the closing window stops', async () => {
+      const record = await window.start(NOTE)
+      const before = text()
+      const stopped = window.manager.stopNonPersistentRunsForRendererTransitionAndWait()
+      window.last.exit(null, 'SIGTERM')
+      await stopped
+      expect(text()).toBe(before)
+      expect(said(record.id).at(-1)).toBe('running/null')
+    })
+
+    test('takes the word of a log note the closing window still wrote', async () => {
+      const record = await window.start(NOTE)
+      window.manager.prepareForRendererReload()
+      device.clock.advance(2_000)
+      window.last.exit(null, 'SIGTERM')
+      await flush()
+      expect(said(record.id).at(-1)).toBe('running/null')
+      const [{ fields }] = device.notes.all()
+      window = await open()
+      expect(runs()).toMatchObject([{ runId: record.id, status: fields.status, endedAt: fields.ended_at, log: 'saved' }])
+    })
+
+    test('keeps a terminal that comes back running, until it ends', async () => {
+      const record = await startTerminal()
+      window.manager.prepareForRendererReload()
+      device.clock.advance(60_000)
+      window = await open()
+      broker.only.onAttached?.(1)
+      expect(said(record.id).slice(-1)).toEqual(['running/null'])
+      broker.only.onExit({ status: 'succeeded', exitCode: 0 } as never)
+      await flush()
+      expect(runs()).toMatchObject([{ runId: record.id, status: 'succeeded', log: 'saved' }])
+    })
+
+    test('a terminal that did not come back ended when its window was last alive', async () => {
+      const record = await startTerminal()
+      const lastWrite = (JSON.parse(text()) as { updatedAt: string }).updatedAt
+      window.manager.prepareForRendererReload()
+      device.clock.advance(60_000)
+      broker.attach = () => {
+        throw new Error('gone')
+      }
+      window = await open()
+      expect(runs()).toMatchObject([{ runId: record.id, status: 'interrupted', endedAt: lastWrite, log: 'saved' }])
+      expect(said(record.id)).not.toContain('running/saved')
+    })
+  })
+
+  describe('AI tasks go off', () => {
+    test('a terminal its broker names was cut off', async () => {
+      await startTerminal()
+      window.manager.dispose()
+      expect(runs()[0].status).toBe('running')
+      await flush()
+      expect(runs()[0]).toMatchObject({ status: 'interrupted', log: 'none' })
+      expect(isLocked()).toBe(false)
+    })
+
+    test('a terminal its broker does not name is not said to have ended', async () => {
+      for (const task of ['Task', 'Other']) device.frontmatter.set(`TaskChute/Task/${task}.md`, { ai_task: true })
+      const named = await window.manager.startRun(taskFile('TaskChute/Task/Task.md'), { mode: 'terminal' })
+      await window.manager.startRun(taskFile('TaskChute/Task/Other.md'), { mode: 'terminal' })
+      broker.names = [named.terminalSessionId ?? '']
+      window.manager.dispose()
+      await flush()
+      expect(runs().map((run) => run.status)).toEqual(['interrupted', 'running'])
+    })
+
+    test.each([
+      ['the shutdown still succeeds', false],
+      ['the shutdown fails', true],
+    ])('a terminal whose broker had died stays running, and the lock is given back (%s)', async (_name, fails) => {
+      await startTerminal()
+      broker.acknowledges = false
+      broker.fails = fails
+      await window.manager.disposeAndWait().catch(() => undefined)
+      await flush()
+      expect(runs()[0].status).toBe('running')
+      expect(isLocked()).toBe(false)
+    })
+
+    test('a shutdown that failed is heard when it is repeated, though the lock was given back', async () => {
+      await startTerminal()
+      broker.fails = true
+      await window.manager.disposeAndWait().catch(() => undefined)
+      await flush()
+      expect(runs()[0].status).toBe('running')
+      broker.fails = false
+      await window.manager.disposeAndWait()
+      await flush()
+      expect(runs()[0]).toMatchObject({ status: 'interrupted', log: 'none' })
+      expect(isLocked()).toBe(false)
+    })
+
+    test('a conversation is cut off when its process is seen to end, after the terminals are done', async () => {
+      await window.start(NOTE)
+      window.manager.dispose()
+      await flush()
+      expect(runs()[0].endedAt).toBeNull()
+      device.clock.advance(5_000)
+      window.last.exit(null, 'SIGTERM')
+      expect(runs()[0]).toMatchObject({ status: 'interrupted', endedAt: iso(Date.now()), log: 'none' })
+      expect(device.notes.all()).toEqual([])
+    })
+
+    describe('while the CLI is looked for again, as it could not be started', () => {
+      const failToStart = () => {
+        window.last.onLaunchError({ code: 'ENOENT', message: 'spawn claude ENOENT' })
+        window.last.exit(null)
+      }
+
+      test.each([
+        ['after that', false], ['after the user stopped it', true],
+      ])('off %s: no AI runs, so it was cut off and the lock is given back', async (_name, stopped) => {
+        const record = await window.start(NOTE)
+        let found: (path: string) => void = () => undefined
+        window.deps.binaryLocator.resolve = () => new Promise((resolve) => (found = resolve))
+        failToStart()
+        await flush()
+        expect(runs()[0].status).toBe('starting')
+        if (stopped) window.manager.stopRun(record.id)
+        device.clock.advance(5_000)
+        window.manager.dispose()
+        expect(runs()).toMatchObject([{ status: 'interrupted', endedAt: iso(Date.now()), log: 'none' }])
+        await flush()
+        expect(isLocked()).toBe(false)
+        const written = text()
+        found('/bin/claude')
+        await flush()
+        expect(window.children).toHaveLength(1)
+        expect(text()).toBe(written)
+      })
+
+      test('off once it was found and started: it has ended when it is seen to end', async () => {
+        await window.start(NOTE)
+        failToStart()
+        await flush()
+        expect(window.children).toHaveLength(2)
+        window.manager.dispose()
+        await flush()
+        expect(runs()[0].endedAt).toBeNull()
+        window.last.exit(null, 'SIGTERM')
+        expect(runs()[0]).toMatchObject({ status: 'interrupted', log: 'none' })
+      })
+
+      test('off before it was known that it did not start', async () => {
+        await window.start(NOTE)
+        window.manager.dispose()
+        await flush()
+        expect(runs()[0].endedAt).toBeNull()
+        failToStart()
+        await flush()
+        expect(runs()).toMatchObject([{ status: 'interrupted', log: 'none' }])
+        expect(isLocked()).toBe(false)
+        expect(window.children).toHaveLength(1)
+      })
+    })
+
+    test('a log being saved still says how that went', async () => {
+      let write: () => void = () => undefined
+      device.notes.beforeCreate = () => new Promise((resolve) => (write = resolve))
+      await window.start(NOTE)
+      window.last.say({})
+      window.last.exit(0)
+      await flush()
+      window.manager.dispose()
+      await flush()
+      expect(runs()[0]).toMatchObject({ status: 'succeeded', log: 'saving' })
+      write()
+      await flush()
+      expect(runs()[0]).toMatchObject({ status: 'succeeded', log: 'saved' })
+      expect(isLocked()).toBe(false)
+    })
+
+    test('on again before the AI is gone: only the new manager writes', async () => {
+      const record = await window.start(NOTE)
+      const old = window
+      old.manager.dispose()
+      window = await open()
+      expect(said(record.id).at(-1)).toBe('running/null')
+      const writes = history.length
+      old.last.exit(null, 'SIGTERM')
+      await flush()
+      expect(history).toHaveLength(writes + 1)
+      expect(runs()).toMatchObject([{ runId: record.id, status: 'interrupted', log: 'none' }])
+    })
+  })
+
+  test('a manager that is adopted makes no second ledger, and an earlier one none at all', async () => {
+    const createLedger = jest.fn()
+    window.manager.rebindRuntimeDependencies({ ...window.deps, createRunLedger: createLedger })
+    await window.firstTurn({}, NOTE)
+    expect(createLedger).not.toHaveBeenCalled()
+    expect(ids()).toHaveLength(1)
+
+    const before = history.length
+    device.createRunLedger = undefined
+    const earlier = await open()
+    earlier.manager.rebindRuntimeDependencies({ ...earlier.deps, createRunLedger: createLedger })
+    await earlier.firstTurn({}, 'TaskChute/Task/Other.md')
+    expect(createLedger).not.toHaveBeenCalled()
+    expect(history).toHaveLength(before)
+    earlier.manager.prepareForRendererReload()
+  })
+})
