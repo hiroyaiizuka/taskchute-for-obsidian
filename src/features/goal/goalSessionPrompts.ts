@@ -17,17 +17,17 @@ const EN = {
       '- Read the goal note (success line, due date, status, body), the path from its parents, its child goals and the projects and tasks linked to it, and {then}. If the success line is vague, agree on it with me first.',
     ask: '- Ask me questions, checks and anything you are unsure about here in this terminal.',
     confirmNotes:
-      '- When we reach a conclusion, make or revise a table, or agree on a change of direction, take the initiative. For each note worth updating, show its name, section and text before and after, then ask “Would you like me to update the note as well?”',
+      '- When we reach a conclusion, make or revise a table, or agree on a change of direction, take the initiative. For each note worth updating, show its name, section and text before and after. Ask “Would you like me to update the note as well?” only for changes the proposal JSON supports.',
     approvedNotes:
       '- Include only changes I explicitly approve for the note in the proposal JSON. Even with partial approval, omit rejected or unanswered changes. Preserve all other text in any field you replace.',
     goalUpdate:
       '- For this goal, put the purpose in `update.purpose`, the success line in `update.successLine` and approved findings or decisions in `log`, with the date, one per line. Omit unchanged fields.',
     goalLimits:
-      '- For edits to the goal’s notes section or tables, MEMORY.md or other notes, show a suggestion for manual editing only. Do not add keys to the JSON or claim you updated them.',
+      '- For the goal’s notes section or tables, MEMORY.md or other notes, do not offer to update them. Show only a suggestion for manual editing. Do not add keys to the JSON or claim you updated them.',
     projectUpdate:
       '- For this project, use `update.content` for the full note body (keep its headings, omit frontmatter) and `update.instructions` for the full AI instructions (AGENTS.md). Omit unchanged fields.',
     projectLimits:
-      '- For project memory, the linked goal or other notes, show a suggestion for manual editing only. Do not add keys to the JSON or claim you updated them.',
+      '- For project memory, the linked goal or other notes, do not offer to update them. Show only a suggestion for manual editing. Do not add keys to the JSON or claim you updated them.',
     proposal:
       '- When I say OK, write it to {proposalPath} as JSON in the form below. TaskChute writes it at once: new tasks and child goals appear in the tree, and a note whose text it writes opens in a tab. If I want changes, write the file again: the text is written again, and only tasks, child goals and log lines not made yet are added (ones already made stay).',
     projectProposal:
@@ -101,17 +101,17 @@ const JA: GoalSessionPrompts = {
       '- ゴールのノート（達成ライン・期限・状態・本文）、親から続く道筋、子ゴール、つながったプロジェクトとタスクを読み、{then}。達成ラインがあいまいなら、まず私とすり合わせる',
     ask: '- 質問・確認・迷ったときの相談は、このターミナルで私に聞く',
     confirmNotes:
-      '- 会話で結論が出たときや、表の作成・修正、方針の変更があったときは、頼まれなくても反映先のノートごとに、ノート名・該当箇所・変更前と変更後の文面を示し、「ノートも書き換えますか？」と聞く',
+      '- 会話で結論が出たときや、表の作成・修正、方針の変更があったときは、頼まれなくても反映先のノートごとに、ノート名・該当箇所・変更前と変更後の文面を示す。案の JSON で反映できる変更に限り、「ノートも書き換えますか？」と聞く',
     approvedNotes:
       '- ノートについて私が明示的に OK した変更だけを案の JSON に入れる。一部だけ OK のときも、拒否・未回答の変更は入れない。書き換える項目のほかの文は元のまま残す',
     goalUpdate:
       '- このゴールの目的は `update.purpose`、達成ラインは `update.successLine` に入れる。わかったこと・決めたことのうち記録してよいものは日付つきで 1 行ずつ `log` に入れる。変えない項目は入れない',
     goalLimits:
-      '- ゴールのメモ欄や表の書き換え、MEMORY.md やほかのノートの変更は手動で反映できるよう案だけを見せる。JSON にキーを足さず、更新したと言わない',
+      '- ゴールのメモ欄や表、MEMORY.md やほかのノートは、書き換えるか聞かず、手動で反映できるよう案だけを見せる。JSON にキーを足さず、更新したと言わない',
     projectUpdate:
       '- このプロジェクトのノート本文は `update.content` に（見出しを保ち、frontmatter を除いた全文）、AI への指示（AGENTS.md）は `update.instructions` に全文を入れる。変えない項目は入れない',
     projectLimits:
-      '- プロジェクトのメモリ、つないだゴールやほかのノートの変更は手動で反映できるよう案だけを見せる。JSON にキーを足さず、更新したと言わない',
+      '- プロジェクトのメモリ、つないだゴールやほかのノートは、書き換えるか聞かず、手動で反映できるよう案だけを見せる。JSON にキーを足さず、更新したと言わない',
     proposal:
       '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。TaskChute がすぐ書く。新しいタスクと子ゴールはツリーに並び、中身を書いたノートはタブで開く。直したいと言われたら、同じファイルに書き直す。中身は書き直され、タスク・子ゴール・記録はまだ作っていないものだけが足される（作ったものは残る）',
     projectProposal:

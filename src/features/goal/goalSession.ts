@@ -333,12 +333,6 @@ function projectHead(input: ProjectBrainstormPromptInput, intro: string): string
 export function projectAdvancePrompt(input: ProjectAdvancePromptInput): string {
   const { session, projectAdvance: p } = goalSessionPrompts()
   const v = projectVars(input)
-  const example: Pick<AiProposal, 'version' | 'target' | 'update' | 'tasks'> = {
-    version: AI_PROPOSAL_VERSION,
-    target: { kind: 'project', name: input.projectName },
-    update: { content: '…', instructions: '…' },
-    tasks: [{ name: '…', date: null, memo: null }],
-  }
   return compose(input.goalPath, [
     ...projectHead(input, p.intro),
     '',
@@ -356,7 +350,7 @@ export function projectAdvancePrompt(input: ProjectAdvancePromptInput): string {
     session.ask,
     ...existingTaskLines(input.existingTasks),
     '',
-    ...proposalForm(JSON.stringify(example, null, 2)),
+    ...proposalForm(proposalExample('project', input.projectName, { content: '…', instructions: '…' })),
   ])
 }
 

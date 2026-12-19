@@ -32,17 +32,23 @@ describe.each(['ja', 'en'] as const)('prompt wording only (%s)', (locale) => {
   ] as const)('$kind $build requests per-note approval and limits the proposal', ({ kind, build }) => {
     const prompt = kind === 'goal' ? build(goal) : build(project)
     if (locale === 'ja') {
-      expect(prompt).toMatch(/結論.*表.*方針.*頼まれなくても.*ノートごとに.*箇所.*変更前.*変更後.*「ノートも書き換えますか？」/)
+      expect(prompt).toMatch(/結論.*表.*方針.*頼まれなくても.*ノートごとに.*箇所.*変更前.*変更後/)
+      expect(prompt).toContain('案の JSON で反映できる変更に限り、「ノートも書き換えますか？」と聞く')
       expect(prompt).toMatch(/明示的に OK した変更だけ.*案の JSON.*一部.*拒否.*未回答.*入れない/)
+      expect(prompt).toContain('書き換える項目のほかの文は元のまま残す')
+      expect(prompt).toContain('変えない項目は入れない')
       expect(prompt).toContain('ノートやほかのファイルは自分で作らない・書き換えない・消さない。書いてよいのは案のファイルだけ')
       expect(prompt).toMatch(kind === 'goal' ? /メモ欄や表.*MEMORY\.md/ : /プロジェクトのメモリ.*つないだゴール/)
-      expect(prompt).toMatch(/ほかのノート.*手動.*キーを足さず.*更新したと言わない/)
+      expect(prompt).toMatch(/ほかのノート.*書き換えるか聞かず.*手動.*キーを足さず.*更新したと言わない/)
     } else {
-      expect(prompt).toMatch(/conclusion.*table.*change of direction.*take the initiative.*each note.*section.*before and after.*Would you like me to update the note as well\?/)
+      expect(prompt).toMatch(/conclusion.*table.*change of direction.*take the initiative.*each note.*section.*before and after/)
+      expect(prompt).toContain('Ask “Would you like me to update the note as well?” only for changes the proposal JSON supports.')
       expect(prompt).toMatch(/only changes I explicitly approve.*proposal JSON.*partial approval.*rejected or unanswered/)
+      expect(prompt).toContain('Preserve all other text in any field you replace')
+      expect(prompt).toContain('Omit unchanged fields')
       expect(prompt).toContain('Do not make, rewrite or delete notes or other files yourself. The proposal file is the only file you write.')
       expect(prompt).toMatch(kind === 'goal' ? /notes section or tables.*MEMORY\.md/ : /project memory.*linked goal/)
-      expect(prompt).toMatch(/other notes.*manual.*do not add keys.*claim.*updated/i)
+      expect(prompt).toMatch(/other notes.*do not offer to update.*manual.*do not add keys.*claim.*updated/i)
     }
     expect(prompt).toContain('MEMORY.md')
     if (kind === 'goal') {
@@ -54,15 +60,16 @@ describe.each(['ja', 'en'] as const)('prompt wording only (%s)', (locale) => {
     }
   })
 
-  test('project advance shows a parseable v1 example with both optional updates', () => {
-    const json = /```json\n([\s\S]*?)\n```/.exec(projectAdvancePrompt(project))?.[1]
-    expect(parseAiProposal(json)).toMatchObject({
+  test('project advance shows the date format and both optional updates in its v1 example', () => {
+    const json = /```json\n([\s\S]*?)\n```/.exec(projectAdvancePrompt(project))?.[1] ?? ''
+    expect(json).toMatch(/"date":\s*"YYYY-MM-DD"/)
+    expect(parseAiProposal(json.replace('YYYY-MM-DD', '2026-12-20'))).toMatchObject({
       ok: true,
       proposal: {
         version: 1,
         target: { kind: 'project', name: project.projectName },
         update: { content: '…', instructions: '…' },
-        tasks: [{ name: '…' }],
+        tasks: [{ name: '…', date: '2026-12-20' }],
       },
     })
   })
