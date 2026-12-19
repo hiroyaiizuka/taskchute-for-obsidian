@@ -584,9 +584,11 @@ export function watchSessionProposals(
 ): void {
   const app = plugin.app
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
-  const revisions = proposalRevisions()
-  // One proposal at a time: a revised one waits until the last one is written.
-  let queue: Promise<unknown> = Promise.resolve()
+  // Shared by every watcher of this proposal file, as when its conversation is
+  // reopened from the history: what an earlier run wrote is not written again,
+  // and one proposal at a time is written, a revised one after the last.
+  const shared = proposalStateFor(app, proposalPath)
+  const revisions = shared.revisions
   const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
@@ -594,7 +596,7 @@ export function watchSessionProposals(
     onProposal: (text) => {
       // What this proposal kept, for `remember` once it is written.
       const pending: { kept: AiProposal | null } = { kept: null }
-      queue = queue.then(() =>
+      shared.queue = shared.queue.then(() =>
         receiveProposal(
           {
             app,
@@ -621,6 +623,28 @@ export function watchSessionProposals(
   })
   // An old plugin instance must not keep watching (and writing notes) after unload.
   plugin.register?.(stopWatch)
+}
+
+interface ProposalFileState {
+  revisions: ReturnType<typeof proposalRevisions>
+  queue: Promise<unknown>
+}
+
+const proposalStates = new WeakMap<object, Map<string, ProposalFileState>>()
+
+/** What has been written from a proposal file, and its write queue, per vault. */
+function proposalStateFor(app: App, proposalPath: string): ProposalFileState {
+  let byPath = proposalStates.get(app)
+  if (!byPath) {
+    byPath = new Map()
+    proposalStates.set(app, byPath)
+  }
+  let state = byPath.get(proposalPath)
+  if (!state) {
+    state = { revisions: proposalRevisions(), queue: Promise.resolve() }
+    byPath.set(proposalPath, state)
+  }
+  return state
 }
 
 /** Whether the session is still going; true when the manager cannot tell (the watch then ends with the plugin). */
