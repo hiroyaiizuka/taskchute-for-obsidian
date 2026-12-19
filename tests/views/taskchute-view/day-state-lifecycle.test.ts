@@ -9,6 +9,8 @@ import {
 } from '@/types';
 import { WorkspaceLeaf, TFile } from 'obsidian';
 import DayStateStoreService from '@/services/DayStateStoreService';
+import DayStatePersistenceService from '@/services/DayStatePersistenceService';
+import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError';
 import RoutineManagerModal from '@/features/routine/modals/RoutineManagerModal';
 import { ReviewService } from '@/features/review/services/ReviewService';
 import { LogView } from '@/features/log/views/LogView';
@@ -4207,3 +4209,149 @@ describe('restoreDeletedTask - hiddenRoutines restoration', () => {
     expect(setHidden).not.toHaveBeenCalled()
   })
 })
+
+describe('TaskChuteView views reading a day state file half written', () => {
+  const STATE_PATH = 'LOGS/2025-01-state.json'
+  const dayWith = (text: string, instanceId: string): DayState =>
+    createDayState({
+      deletedInstances: [{ path: `TASKS/${instanceId}.md`, instanceId, deletionType: 'temporary', deletedAt: 1000 }],
+      comments: [{ id: `c-${instanceId}`, at: 1000, text, updatedAt: 1000 }],
+    })
+  const synced = JSON.stringify(
+    { days: { '2025-01-01': dayWith('kept', 'i-a'), '2025-01-02': dayWith('other device today', 'i-t') }, metadata: { version: '1.0' } },
+    null,
+    2,
+  )
+  const half = synced.slice(0, Math.floor(synced.length / 2))
+
+  const fileAt = (path: string) => {
+    const file = new TFile();
+    file.path = path;
+    file.basename = path.replace(/^.*\//, '').replace(/\.md$/, '');
+    Object.setPrototypeOf(file, TFile.prototype);
+    return file;
+  };
+
+  /** Views of one plugin over one vault, whose day state service is the real one. */
+  const openViews = (count: number) => {
+    const { plugin } = createPluginStub();
+    const files = new Map<string, string>([[STATE_PATH, half]]);
+    const vault = plugin.app.vault as unknown as Record<string, jest.Mock>;
+    vault.getAbstractFileByPath.mockImplementation((path: string) => (files.has(path) ? fileAt(path) : null));
+    vault.read.mockImplementation(async (file: TFile) => files.get(file.path) ?? '');
+    vault.modify.mockImplementation(async (file: TFile, content: string) => {
+      files.set(file.path, content);
+    });
+    (plugin as unknown as { dayStateService: unknown }).dayStateService = new DayStatePersistenceService(plugin);
+    const views = Array.from({ length: count }, () => {
+      const view = new TaskChuteView({ containerEl: document.createElement('div') } as unknown as WorkspaceLeaf, plugin);
+      view.containerEl = document.createElement('div');
+      view.app = plugin.app;
+      (view as Mutable<TaskChuteView>)['registerEvent'] = jest.fn();
+      (view as Mutable<TaskChuteView>)['registerDomEvent'] = jest.fn();
+      return view;
+    });
+    return { files, views };
+  };
+
+  /** Hands the view's own listener a change to the state file, as Obsidian does once a writer finishes. */
+  const listenForStateChanges = (view: TaskChuteView) => {
+    let onModify: ((file: TFile) => void) | null = null;
+    (view.app.vault.on as jest.Mock).mockImplementation((event: string, callback: (file: TFile) => void) => {
+      if (event === 'modify') onModify = callback;
+      return { detach: jest.fn() };
+    });
+    (internals(view).setupEventListeners as () => void)();
+    jest.spyOn(view, 'reloadTasksAndRestore').mockResolvedValue(undefined);
+    return async () => {
+      onModify?.(fileAt(STATE_PATH));
+      await jest.advanceTimersByTimeAsync(500);
+    };
+  };
+
+  const today = (files: Map<string, string>) => {
+    const day = (JSON.parse(files.get(STATE_PATH)!) as { days: Record<string, DayState> }).days['2025-01-02'];
+    return {
+      comments: (day.comments ?? []).map((c) => c.text).sort(),
+      deleted: day.deletedInstances.map((d) => d.instanceId),
+      duplicated: day.duplicatedInstances.map((d) => d.originalPath),
+    };
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.clearAllMocks();
+  });
+
+  test('a view opened in the background leaves the other view refusing a save over the day another device wrote', async () => {
+    const { files, views: [visible, background] } = openViews(2);
+    await visible.dayStateManager.ensure('2025-01-02');
+    files.set(STATE_PATH, synced);
+
+    background.dayStateManager.clear();
+    await background.dayStateManager.ensure('2025-01-02');
+    await visible.dayStateManager.addCommentTo('2025-01-02', { text: 'mine', at: 2000 });
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(files.get(STATE_PATH)).toBe(synced);
+  });
+
+  test('the view merges the change into its own day caches, then saves beside what the other device wrote', async () => {
+    const { files, views: [visible, background] } = openViews(2);
+    const changeOnDisk = listenForStateChanges(visible);
+    await visible.dayStateManager.ensure('2025-01-02');
+    files.set(STATE_PATH, synced);
+    background.dayStateManager.clear();
+    await background.dayStateManager.ensure('2025-01-02');
+
+    await changeOnDisk();
+    await visible.dayStateManager.addCommentTo('2025-01-02', { text: 'mine', at: 2000 });
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(today(files)).toEqual({ comments: ['mine', 'other device today'], deleted: ['i-t'], duplicated: [] });
+  });
+
+  test('the merge held back by a write barrier goes into the view own day caches too', async () => {
+    const { files, views: [visible, background] } = openViews(2);
+    const changeOnDisk = listenForStateChanges(visible);
+    await visible.dayStateManager.ensure('2025-01-02');
+    files.set(STATE_PATH, synced);
+    background.dayStateManager.clear();
+    await background.dayStateManager.ensure('2025-01-02');
+    const later = JSON.parse(synced) as { days: Record<string, DayState> };
+    later.days['2025-01-02'].comments!.push({ id: 'c-later', at: 1001, text: 'other device later', updatedAt: 1001 });
+    files.set(STATE_PATH, JSON.stringify(later, null, 2));
+
+    visible.dayStateManager.beginWriteBarrier();
+    await changeOnDisk();
+    await visible.dayStateManager.endWriteBarrier();
+    await (internals(visible).processBarrierPendingExternalChanges as () => Promise<void>).call(visible);
+    await visible.dayStateManager.addCommentTo('2025-01-02', { text: 'mine', at: 2000 });
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(today(files)).toEqual({
+      comments: ['mine', 'other device later', 'other device today'],
+      deleted: ['i-t'],
+      duplicated: [],
+    });
+  });
+
+  test('a task reused while the file was half written is reused once the view has merged the change', async () => {
+    const { files, views: [visible] } = openViews(1);
+    files.set('TASKS/x.md', '');
+    const changeOnDisk = listenForStateChanges(visible);
+
+    await expect(visible.taskReuseService.reuseTaskAtDate('TASKS/x.md', '2025-01-02')).rejects.toBeInstanceOf(
+      DayStateUnreadableError,
+    );
+    files.set(STATE_PATH, synced);
+    await changeOnDisk();
+    await visible.taskReuseService.reuseTaskAtDate('TASKS/x.md', '2025-01-02');
+
+    expect(today(files)).toEqual({ comments: ['other device today'], deleted: ['i-t'], duplicated: ['TASKS/x.md'] });
+  });
+});
