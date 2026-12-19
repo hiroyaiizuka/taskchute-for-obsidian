@@ -9,8 +9,8 @@ const L = "a month whose only backup cannot be read keeps it"
 const H = "a backup whose execution log cannot be read is not kept over an older one that can be restored"
 const V = "opening the view again reads no backups again"
 const expected = {
-  // 4d43b989: PR #410's head, before LEV-609
-  base: { [R]: "failed", [N]: "failed", [U]: "passed", [L]: "failed", [H]: "failed", [V]: "failed" },
+  // d7d5667d: main at 3.1.9, before LEV-609
+  before: { [R]: "failed", [N]: "failed", [U]: "passed", [L]: "failed", [H]: "failed", [V]: "failed" },
   // dfe3aae1: LEV-609 before the review fixes
   previous: { [R]: "passed", [N]: "passed", [U]: "passed", [L]: "failed", [H]: "failed", [V]: "failed" },
   after: { [R]: "passed", [N]: "passed", [U]: "passed", [L]: "passed", [H]: "passed", [V]: "passed" },

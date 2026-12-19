@@ -21,8 +21,8 @@ if grep -v '^\.github/' <<<"$changed"; then
   exit 1
 fi
 case "$VERSION" in
-  # 4d43b989: the head of PR #410, which this PR goes into, before LEV-609
-  base) subject=4d43b9898722e5069e954edcdaf7375f13df1abb ;;
+  # d7d5667d: main at 3.1.9, which the pull request targets
+  before) subject=d7d5667d4c1add243d8ed1067fc0c520849c55ba ;;
   # dfe3aae1: LEV-609 before the review fixes
   previous) subject=dfe3aae19e6d3dc5be59d53b9cc2e7eb4875c302 ;;
   after) subject=$head ;;
@@ -52,6 +52,12 @@ status=0
 xvfb-run -a npm run test:e2e -- specs/settings/keep-restorable-backup.spec.ts --reporter=list 2>&1 | tee "$OUT/keep-restorable-backup.log" || status=$?
 # Each version must pass and fail exactly the tests it should.
 node .github/lev-609-ci/check.mjs "$OUT/keep-restorable-backup.log" "$VERSION" | tee "$OUT/check.txt"
+# Pictures for the pull request, before and after the fix.
+if [[ $VERSION != previous ]]; then
+  cp .github/lev-609-ci/shots.spec.ts tests/e2e/specs/settings/lev609-shots.spec.ts
+  LEV609_SHOTS_DIR="$OUT/shots" xvfb-run -a npm run test:e2e -- specs/settings/lev609-shots.spec.ts --reporter=list 2>&1 | tee "$OUT/shots.log" || true
+  rm tests/e2e/specs/settings/lev609-shots.spec.ts
+fi
 if [[ $VERSION != after ]]; then
   exit 0
 fi
