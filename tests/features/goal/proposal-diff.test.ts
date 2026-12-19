@@ -14,6 +14,26 @@ test('line diff keeps context, removes before adding and handles empty notes', (
   expect(computeLineDiff('', '')).toEqual([])
 })
 
+test('mixed CRLF and LF do not turn unchanged lines into edits', () => {
+  expect(computeLineDiff('A\r\nB\nC\r\n', 'A\nD\r\nC\n')).toEqual([
+    { kind: 'same', text: 'A' }, { kind: 'remove', text: 'B' }, { kind: 'add', text: 'D' },
+    { kind: 'same', text: 'C' }, { kind: 'same', text: '' },
+  ])
+})
+
+test('a middle larger than one million LCS cells preserves both versions and the common ends', () => {
+  const old = Array.from({ length: 1000 }, (_, i) => 'old ' + i)
+  const next = Array.from({ length: 1000 }, (_, i) => 'new ' + i)
+  const note = (lines: string[]) => ['start', ...lines, 'end'].join('\n')
+  const diff = computeLineDiff(note(old), note(next))
+  expect(diff).toEqual([
+    { kind: 'same', text: 'start' },
+    ...old.map(text => ({ kind: 'remove', text })),
+    ...next.map(text => ({ kind: 'add', text })),
+    { kind: 'same', text: 'end' },
+  ])
+})
+
 test('preview renders note text literally, with accessible insert and delete elements', () => {
   const el = document.createElement('div')
   const labels = { empty: 'Empty', unchanged: 'No changes' }
@@ -33,6 +53,12 @@ test('body and section previews respect YAML, indentation and section boundaries
   expect(extractNoteBody('  indented\n')).toBe('  indented')
   expect(extractGoalSection(raw, ['目的', 'purpose'])).toBe('Learn\n### How\nTry')
   expect(extractGoalSection(raw, ['missing'])).toBe('')
+})
+
+test('fenced headings neither start nor end the selected goal section', () => {
+  const body = 'Learn\n```md\n# Notes\n```\nTry'
+  const raw = '```md\n# Purpose\nExample\n```\n## Purpose\n' + body + '\n## Notes\nKeep'
+  expect(extractGoalSection(raw, ['Purpose'])).toBe(body)
 })
 
 test('snapshot checks raw text, including frontmatter, and distinguishes absent from unreadable', async () => {

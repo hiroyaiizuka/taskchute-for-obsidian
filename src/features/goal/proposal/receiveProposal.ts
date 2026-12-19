@@ -1,7 +1,7 @@
 import { Notice, type App, type TFile } from 'obsidian'
 import { t } from '@/i18n'
 import { formatDate } from '@/utils/date'
-import { parseAiProposal, type AiProposal } from './AiProposal'
+import { AI_PROPOSAL_UPDATE_KEYS, parseAiProposal, type AiProposal } from './AiProposal'
 import { applyAiProposal, type AiProposalApplierDeps, type AiProposalApplyResult } from './AiProposalApplier'
 import { ProjectUpdateConfirmModal, type ProjectUpdateApproval, type ProjectUpdateConfirmRequest } from './ProjectUpdateConfirmModal'
 import { captureFileSnapshot, extractNoteBody, StaleTargetError, verifyFileSnapshot, type FileSnapshot } from './proposalDiff'
@@ -16,8 +16,8 @@ export interface ReceiveProposalDeps {
   saveInstructions?: (project: TFile, text: string, expected: FileSnapshot) => Promise<TFile | null | void>
   readInstructions?: (project: TFile) => Promise<{ path: string | null; raw: string | null }>
   confirmProjectUpdate?: (request: ProjectUpdateConfirmRequest) => Promise<ProjectUpdateApproval>
-  /** Only for callers that already confirmed the selected fields in their own preview. */
-  skipProjectUpdateConfirm?: boolean
+  /** Snapshots from an external preview. Only the fields included here were approved. */
+  approvedProjectUpdates?: { content?: FileSnapshot; instructions?: FileSnapshot }
   isActive?: () => boolean
   registerCleanup?: (cleanup: () => void) => () => void
   /** What of the proposal to write (proposalRevisions().keepNew: what an earlier one did not make). */
@@ -26,7 +26,6 @@ export interface ReceiveProposalDeps {
 }
 
 async function confirmChanges(deps: ReceiveProposalDeps, request: ProjectUpdateConfirmRequest): Promise<ProjectUpdateApproval> {
-  if (deps.skipProjectUpdateConfirm === true) return { content: !!request.content, instructions: !!request.instructions }
   let modal: ProjectUpdateConfirmModal | undefined
   let unregister: (() => void) | undefined
   try {
@@ -65,40 +64,53 @@ async function projectChanges(
 ): Promise<AiProposalApplyResult | null> {
   const { content, instructions } = kept.update ?? {}
   const { vault } = deps.app
-  const project = await captureFileSnapshot(vault, target)
-  const rules = instructions ? await instructionsSnapshot(deps, target) : null
+  const approved = deps.approvedProjectUpdates
+  // Never replace a preview snapshot with a newer read after approval, even after creating tasks.
+  const project = approved ? approved.content : await captureFileSnapshot(vault, target)
+  let rules = approved?.instructions
+  if (!approved && instructions) rules = await instructionsSnapshot(deps, target)
+  const projectPath = project?.path ?? target.path
   const assertCurrent = () => {
-    if (deps.isActive?.() === false || target.path !== project.path || vault.getAbstractFileByPath(project.path) !== target) {
-      throw new StaleTargetError(project.path)
+    if (deps.isActive?.() === false || target.path !== projectPath || vault.getAbstractFileByPath(projectPath) !== target) {
+      throw new StaleTargetError(projectPath)
     }
   }
-  assertCurrent()
-  const request: ProjectUpdateConfirmRequest = {}
-  if (content) request.content = { path: project.path, before: extractNoteBody(project.raw ?? ''), after: content }
-  if (instructions && rules) {
-    request.instructions = { path: rules.path, before: rules.raw === null ? null : extractNoteBody(rules.raw), after: instructions }
-  }
-  const approval = await confirmChanges(deps, request)
-  const body = approval.content === true ? content : undefined
-  const text = approval.instructions === true ? instructions : undefined
+  let body = project ? content : undefined
+  let text = rules ? instructions : undefined
   if (!body && !text) return null
+  if (!approved) {
+    assertCurrent()
+    const request: ProjectUpdateConfirmRequest = {}
+    if (body && project) request.content = { path: project.path, before: extractNoteBody(project.raw ?? ''), after: body }
+    if (text && rules) {
+      request.instructions = { path: rules.path, before: rules.raw === null ? null : extractNoteBody(rules.raw), after: text }
+    }
+    const approval = await confirmChanges(deps, request)
+    if (approval.content !== true) body = undefined
+    if (approval.instructions !== true) text = undefined
+    if (!body && !text) return null
+  }
   assertCurrent()
   const verifyRules = async () => {
     const current = await instructionsSnapshot(deps, target)
     if (current.path !== rules?.path || current.raw !== rules.raw) throw new StaleTargetError(current.path)
     assertCurrent()
   }
-  if (text) await verifyRules()
-  await verifyFileSnapshot(vault, project)
+  if (text && rules) {
+    await verifyRules()
+    // An external caller's link resolver must not substitute a cached file for the current one.
+    if (approved) await verifyFileSnapshot(vault, rules)
+  }
+  if (project) await verifyFileSnapshot(vault, project)
   assertCurrent()
   return applyAiProposal({
     ...applier,
     checkProjectContent: raw => {
       assertCurrent()
-      if (raw !== project.raw) throw new StaleTargetError(project.path)
+      if (!project || raw !== project.raw) throw new StaleTargetError(projectPath)
     },
     saveInstructions: async (file, value) => {
-      if (!rules || !deps.saveInstructions) throw new StaleTargetError(project.path)
+      if (!rules || !deps.saveInstructions) throw new StaleTargetError(projectPath)
       await verifyRules()
       assertCurrent()
       return deps.saveInstructions(file, value, rules)
@@ -134,14 +146,14 @@ export async function receiveProposal(
     return null
   }
   const kept = deps.keep ? deps.keep(proposal) : proposal
-  const updates = Object.keys(kept.update ?? {}).length
-  if (kept.tasks.length + kept.goals.length + kept.log.length + updates === 0) return null
+  const hasUpdates = AI_PROPOSAL_UPDATE_KEYS[kind].some(key => typeof kept.update?.[key] === 'string')
+  if (!hasUpdates && kept.tasks.length + kept.goals.length + kept.log.length === 0) return null
 
   const applier = {
     app: deps.app, createTask: deps.createTask, goalFolder: deps.goalFolder, headings: deps.headings,
     today: () => formatDate(new Date()),
   }
-  const review = kind === 'project' && updates > 0
+  const review = kind === 'project' && hasUpdates
   const result = await applyAiProposal(applier, review ? { ...kept, update: undefined } : kept, target)
   if (review && deps.isActive?.() !== false) {
     try {
@@ -152,7 +164,7 @@ export async function receiveProposal(
         result.failed.push(...changes.failed)
       }
     } catch {
-      if (deps.isActive?.() !== false) notify(t('goals.proposalConfirm.stale',
+      if (deps.isActive?.() !== false) notify(t('goals.proposalConfirm.changed',
         'The note changed or could not be read. Review the latest version and try again.'))
     }
   }

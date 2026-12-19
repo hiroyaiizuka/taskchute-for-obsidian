@@ -1283,7 +1283,7 @@ export const en = {
       save: "Save selected changes",
       empty: "Empty",
       unchanged: "No changes",
-      stale: "The note changed or could not be read. Review the latest version and try again.",
+      changed: "The note changed or could not be read. Review the latest version and try again.",
       failed: "Could not save all selected changes. Check the project and its instructions.",
     },
     proposal: {

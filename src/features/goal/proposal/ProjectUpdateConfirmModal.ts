@@ -30,6 +30,10 @@ export class ProjectUpdateConfirmModal extends Modal {
   }
 
   onOpen(): void {
+    if (!this.request.content && !this.request.instructions) {
+      this.close()
+      return
+    }
     this.modalEl.addClass('taskchute-modal', 'taskchute-proposal-confirm')
     this.setTitle(t('goals.proposalConfirm.title', 'Review project changes'))
     const root = this.contentEl
