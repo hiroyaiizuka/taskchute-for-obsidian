@@ -75,7 +75,8 @@ import RecipeManagerModal from "@/features/recipe/modals/RecipeManagerModal"
 import { isSessionChoice, type AiLaunchChoice } from "@/features/ai-task/config/aiLaunchChoice"
 import { getEnabledAiHosts } from "@/features/ai-task/config/enabledAgents"
 import { canUsePickedLaunch, checkPickedEffort, notifyPickUnavailable } from "@/features/goal/pickedLaunchSupport"
-import { resumeSessionTask } from "@/features/goal/resumeSessionTask"
+import { resumeSessionOfTask, resumeSessionTask } from "@/features/goal/resumeSessionTask"
+import { isSessionTaskNote } from "@/features/goal/sessionTaskNote"
 import { watchSessionTaskEnds } from "@/features/goal/sessionTaskEnd"
 import { evaluateAiTaskAvailability, isAiTaskFeatureAvailable } from "@/features/ai-task/availability"
 import { AiRunPaneController } from "@/features/ai-task/ui/AiRunPaneController"
@@ -800,9 +801,10 @@ export class TaskChuteView
       handleDrop: (event, taskItem, inst, payload) =>
         view.handleDrop(event, taskItem, inst, payload),
       handleSlotDrop: (event, slot, payload) => view.handleSlotDrop(event, slot, payload),
-      startInstance: (inst) => view.startInstance(inst),
+      startInstance: (inst) => (view.reopenSessionTask(inst) ? undefined : view.startInstance(inst)),
       stopInstance: (inst) => view.stopInstance(inst),
       duplicateAndStartInstance: (inst) => {
+        if (view.reopenSessionTask(inst)) return
         void view.duplicateAndStartInstance(inst)
       },
       showTaskCompletionModal: (inst) =>
@@ -3218,6 +3220,21 @@ export class TaskChuteView
   // ===========================================
   // Missing Method Placeholders
   // ===========================================
+
+  /**
+   * ▶ or ☑️ on a goal or project session's task (LEV-607) reopens its last
+   * conversation, which starts the task's timer itself; its note holds only
+   * the session's name, so it never runs as an ordinary AI task. True when
+   * the row is one.
+   */
+  reopenSessionTask(inst: TaskInstance): boolean {
+    const file = inst.task.file
+    if (!(file instanceof TFile) || !isSessionTaskNote(inst.task.frontmatter)) return false
+    void resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE).catch((error: unknown) => {
+      console.error('[TaskChuteView] Could not reopen the session of the task', error)
+    })
+    return true
+  }
 
   private async duplicateAndStartInstance(inst: TaskInstance): Promise<void> {
     const newInst = await this.duplicateInstance(inst, true)

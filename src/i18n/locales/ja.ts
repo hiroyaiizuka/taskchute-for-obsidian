@@ -1230,6 +1230,10 @@ export const ja = {
       noParent: "なし（最上位）",
       nameTaken: "「{name}」という名前のノートがもうあります。",
     },
+    // ゴールやプロジェクトの会話のタスクを行から始め直したとき（LEV-607）。
+    session: {
+      noConversation: "このタスクの会話がこの端末に見つからないため、再開できませんでした。",
+    },
     // ゴールの「AI ▾ → 壁打ちする」と、ゴールの木の AI で共通のもの。
     brainstorm: {
       desktopOnly: "AI はデスクトップ版でだけ動きます",

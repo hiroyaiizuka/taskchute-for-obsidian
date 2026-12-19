@@ -233,6 +233,25 @@ export class AgentSessionHistory {
     }
   }
 
+  /**
+   * The newest session in `folder` that was started with a message holding
+   * `needle`; null when there is none. Lists the sessions again first, and
+   * reads only the conversations that mention it somewhere.
+   */
+  async findStartedWith(folder: string, needle: string): Promise<AgentSessionListItem | null> {
+    await this.refresh()
+    for (const { file, updatedAt } of this.sessions) {
+      const summary = await this.summarize(file)
+      if (!summary || !isInsideFolder(summary.cwd, folder)) continue
+      const text = await this.conversation(file)
+      if (!text?.text.includes(needle)) continue
+      if (!(await this.firstMessageOf(file))?.includes(needle)) continue
+      const archived = this.archive.has(sessionArchiveKey(file.host, file.id))
+      return { ...summary, archived, updatedAt }
+    }
+    return null
+  }
+
   /** When the session's last message was said, read once per change of the file; null when it does not say. */
   private async lastMessageAt(file: AgentSessionFile): Promise<number | null> {
     const cached = this.messageTimes.get(file.path)

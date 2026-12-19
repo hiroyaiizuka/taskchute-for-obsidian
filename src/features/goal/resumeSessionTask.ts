@@ -1,4 +1,4 @@
-import type { TFile } from 'obsidian'
+import { Notice, type TFile } from 'obsidian'
 import { VIEW_TYPE_GOAL_TREE } from '@/types'
 import { getAiAgent } from '@/features/ai-task/agents'
 import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
@@ -6,6 +6,8 @@ import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterR
 import type { AgentSessionHistory, AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import { isAgentSessionId } from '@/features/ai-task/sessions/AgentSessionTypes'
 import type { AiRunRecord } from '@/features/ai-task/types'
+import { t } from '@/i18n'
+import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { resolveTaskProjectFile } from '@/features/project/instructions/ProjectInstructionsProvider'
 import { findTaskFileByTaskId } from '@/features/task-actions/createTaskActionRunner'
 import { readLinkedGoal } from './EffectiveGoal'
@@ -16,7 +18,9 @@ import { newestRun, notifyNotStarted, runIdsOf, sessionTaskStarter, startInView 
 import { watchSessionTaskEnds } from './sessionTaskEnd'
 
 interface ResumingManager {
-  getSessionHistory?(): { history: Pick<AgentSessionHistory, 'firstMessageOf'> } | undefined
+  getSessionHistory?():
+    | { history: Pick<AgentSessionHistory, 'firstMessageOf'> & Partial<Pick<AgentSessionHistory, 'findStartedWith'>>; folder?: string }
+    | undefined
   getActiveRunForTask?(taskPath: string): AiRunRecord | undefined
   getRun(runId: string): AiRunRecord | undefined
 }
@@ -84,4 +88,30 @@ function sessionTarget(
   const folder = getGoalFolderPath(plugin.settings)
   const goal = folder ? readLinkedGoal(plugin.app, task.path, frontmatter, folder) : null
   return goal ? { kind: 'goal', note: goal } : null
+}
+
+/**
+ * ▶ or ☑️ on a goal or project session's task (LEV-607): its last
+ * conversation opened again as the task's next run, as from the history.
+ * Its note holds only the session's name, so it is never started as an
+ * ordinary AI task. Says so when no conversation of it is left on this
+ * device. Resolves with the run id, or null when it did not start.
+ */
+export async function resumeSessionOfTask(
+  plugin: GoalSessionPlugin,
+  task: TFile,
+  hostView: string = VIEW_TYPE_GOAL_TREE,
+): Promise<string | null> {
+  const manager = plugin.aiTaskManager as (ResumingManager & object) | undefined
+  const session = manager?.getSessionHistory?.()
+  const taskId = extractTaskIdFromFrontmatter(plugin.app.metadataCache.getFileCache(task)?.frontmatter)
+  const item =
+    taskId && session?.folder && typeof session.history.findStartedWith === 'function'
+      ? await session.history.findStartedWith(session.folder, `proposal-${taskId}-`)
+      : null
+  if (!item) {
+    new Notice(t('goals.session.noConversation', 'The conversation of this task is not on this device, so it could not be opened again.'))
+    return null
+  }
+  return (await resumeSessionTask(plugin, item, hostView)) ?? null
 }

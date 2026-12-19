@@ -16,7 +16,7 @@ export function frontmatterOf(content: string): Record<string, unknown> {
   return match ? (parseYaml(match[1]) as Record<string, unknown>) : {}
 }
 
-export function harness(options: { sessionRuntime?: boolean; views?: boolean; conversation?: () => string | null; cliExit?: boolean; persistent?: boolean } = {}) {
+export function harness(options: { sessionRuntime?: boolean; views?: boolean; conversation?: () => string | null; findStartedWith?: (needle: string) => unknown; cliExit?: boolean; persistent?: boolean } = {}) {
   const files = new Map<string, { file: TFile; content: string }>()
   const add = (path: string, content = '') => {
     const basename = path.split('/').pop()!.replace(/\.md$/, '')
@@ -98,6 +98,7 @@ export function harness(options: { sessionRuntime?: boolean; views?: boolean; co
     binaryLocator: { resolve: async () => '/bin/agent' },
     sessionHistory: {
       firstMessageOf: async () => options.conversation?.() ?? null,
+      findStartedWith: async (_folder: string, needle: string) => options.findStartedWith?.(needle) ?? null,
       canResume: async () => true,
     } as never,
   }

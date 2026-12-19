@@ -218,6 +218,18 @@ describe('the message a session was started with (LEV-607)', () => {
     expect(first).not.toContain('tc-task-xyz')
   })
 
+  test("finds the newest session in the folder started with it, not one that only mentions it", async () => {
+    const started = `${projects}/dddddddd-dddd-4ddd-8ddd-dddddddddddd.jsonl`
+    const mentions = `${projects}/eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee.jsonl`
+    const { history } = setup({
+      [started]: { content: jsonl(user(VAULT, 'Write to proposal-tc-task-abc-1-00001.json'), assistant(VAULT, text('OK.'))), mtimeMs: 1 },
+      [mentions]: { content: jsonl(user(VAULT, 'Hello'), assistant(VAULT, text('proposal-tc-task-abc-1-00001.json'))), mtimeMs: 2 },
+    })
+    const found = await history.findStartedWith(VAULT, 'proposal-tc-task-abc-')
+    expect(found).toMatchObject({ id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', archived: false })
+    expect(await history.findStartedWith(VAULT, 'proposal-tc-task-zzz-')).toBeNull()
+  })
+
   test('an ordinary conversation that came across a proposal name later starts with something else', async () => {
     const path = `${projects}/cccccccc-cccc-4ccc-8ccc-cccccccccccc.jsonl`
     const { history } = setup({

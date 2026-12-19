@@ -3,7 +3,8 @@ import type { AiRunRecord } from '@/features/ai-task/types'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import * as goalSession from '@/features/goal/goalSession'
 import { startGoalSession } from '@/features/goal/goalSession'
-import { resumeSessionTask } from '@/features/goal/resumeSessionTask'
+import { resumeSessionOfTask, resumeSessionTask } from '@/features/goal/resumeSessionTask'
+import { isSessionTaskNote } from '@/features/goal/sessionTaskNote'
 import { VIEW_TYPE_GOAL_TREE } from '@/types'
 import { VAULT, frontmatterOf, harness } from './sessionTaskHarness'
 
@@ -33,8 +34,11 @@ const item = (overrides: Partial<AgentSessionListItem> = {}): AgentSessionListIt
   title: 'Brainstorm the TaskChute goal', archived: false, updatedAt: 1, ...overrides,
 })
 
-async function startedSession(conversation: () => string | null, options: { open?: boolean } = {}) {
-  const h = harness({ conversation })
+async function startedSession(
+  conversation: () => string | null,
+  options: { open?: boolean; findStartedWith?: (needle: string) => unknown } = {},
+) {
+  const h = harness({ conversation, findStartedWith: options.findStartedWith })
   const firstRun = await startGoalSession(h.plugin as never, h.goal, 'brainstorm', {
     choice: { host: 'codex', modelId: '', effort: 'automatic', mode: 'brainstorm' },
   })
@@ -179,4 +183,39 @@ test('a reopened session no TaskChute view could be made for says it did not sta
   } finally {
     h.manager.dispose()
   }
+})
+
+describe('▶ or ☑️ on the row of a session\'s task (LEV-607)', () => {
+  test('its note is marked as a session\'s task', async () => {
+    const { h, file } = await startedSession(() => null)
+    expect(isSessionTaskNote(h.plugin.app.metadataCache.getFileCache(file)?.frontmatter)).toBe(true)
+  })
+
+  test('reopens its last conversation, found by the proposal file its first message names', async () => {
+    let prompt: string | null = null
+    const needles: string[] = []
+    const { h, firstRun, file } = await startedSession(() => prompt, {
+      findStartedWith: (needle) => {
+        needles.push(needle)
+        return item()
+      },
+    })
+    prompt = (h.start.mock.calls[0][0] as { prompt: string }).prompt
+    const resumed = await resumeSessionOfTask(h.plugin as never, file)
+
+    expect(needles).toEqual([`proposal-${firstRun.taskId}-`])
+    expect(resumed).toEqual(expect.any(String))
+    expect(h.taskNotes()).toHaveLength(1)
+    const request = h.start.mock.calls[1][0] as { prompt: string; extraArgs: string[] }
+    expect(request).toMatchObject({ prompt: '', extraArgs: ['resume', '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'] })
+  })
+
+  test('with no conversation of it on this device, says so and starts nothing', async () => {
+    const { h, file } = await startedSession(() => null, { findStartedWith: () => null })
+    const notice = Notice as unknown as jest.Mock
+
+    expect(await resumeSessionOfTask(h.plugin as never, file)).toBeNull()
+    expect(h.start).toHaveBeenCalledTimes(1)
+    expect(notice.mock.calls.at(-1)?.[0]).toContain('not on this device')
+  })
 })

@@ -1235,6 +1235,10 @@ export const en = {
       noParent: "None (top level)",
       nameTaken: "A note named \"{name}\" already exists.",
     },
+    // A goal or project session's task started again from its row (LEV-607).
+    session: {
+      noConversation: "The conversation of this task is not on this device, so it could not be opened again.",
+    },
     // A goal's "AI ▾ → Brainstorm", and what every goal tree AI session shares.
     brainstorm: {
       desktopOnly: "AI runs only in the desktop app",
