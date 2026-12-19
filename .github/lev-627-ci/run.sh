@@ -52,6 +52,12 @@ status=0
 xvfb-run -a npm run test:e2e -- specs/today/see-notes-changed-outside.spec.ts --reporter=list 2>&1 | tee "$OUT/see-notes-changed-outside.log" || status=$?
 # Each version must pass and fail exactly the tests it should.
 node .github/lev-627-ci/check.mjs "$OUT/see-notes-changed-outside.log" "$VERSION" | tee "$OUT/check.txt"
+# Pictures for the pull request, before and after the fix.
+if [[ $VERSION != mid ]]; then
+  cp .github/lev-627-ci/shots.spec.ts tests/e2e/specs/today/lev627-shots.spec.ts
+  LEV627_SHOTS_DIR="$OUT/shots" xvfb-run -a npm run test:e2e -- specs/today/lev627-shots.spec.ts --reporter=list 2>&1 | tee "$OUT/shots.log" || true
+  rm tests/e2e/specs/today/lev627-shots.spec.ts
+fi
 if [[ $VERSION != after ]]; then
   exit 0
 fi
