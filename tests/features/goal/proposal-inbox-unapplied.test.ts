@@ -101,7 +101,7 @@ test('reload takes over an unread proposal without applying it', async () => {
   expect(adapter.exists).not.toHaveBeenCalled()
   ready[1]()
   await tick(0)
-  expect(plugin._notify).toHaveBeenCalledWith(expect.stringContaining('unapplied AI proposal for “Launch”'))
+  expect(plugin._notify).toHaveBeenCalledWith(expect.stringContaining('AI proposal for “Launch” may still be pending'), 15_000)
   current.unload()
   await tick(60_000)
   expect(adapter.list).toHaveBeenCalledTimes(1)
@@ -119,7 +119,7 @@ test('restart finds a project proposal written while stopped', async () => {
   watchUnappliedProposals(plugin)
   await tick(0)
   expect(plugin.app.vault.getAbstractFileByPath).toHaveBeenCalledWith('Projects')
-  expect(plugin._notify).toHaveBeenCalledWith(expect.stringContaining('unapplied AI proposal'))
+  expect(plugin._notify).toHaveBeenCalledWith(expect.stringContaining('already applied it manually'), 15_000)
 })
 
 test('a proposal can arrive minutes after reload, even if the folder did not exist', async () => {
@@ -243,18 +243,21 @@ test.each([
   watchUnappliedProposals(plugin)
   await tick()
   expect(plugin._notify).toHaveBeenCalledTimes(count)
-  if (count) expect(plugin._notify).toHaveBeenCalledWith(expect.stringContaining('Could not determine'))
+  if (count) expect(plugin._notify).toHaveBeenCalledWith(expect.stringContaining('Could not determine'), 15_000)
   expect(mutate).not.toHaveBeenCalled()
   expect(adapter.remove).not.toHaveBeenCalled()
 })
 
-test.each(['old', 'newer note', 'unconfigured', 'wrong folder', 'duplicate', 'stat failure', 'missing stat'])(
+test.each(['old', 'future', 'newer note', 'unconfigured', 'wrong folder', 'duplicate', 'stat failure', 'missing stat'])(
   'uncertain when %s', async reason => {
     const { files, plugin, adapter, notes, now } = fixture()
     files.set(path, text)
     if (reason === 'old') {
       notes[0].stat.mtime = now - 90_000_000
       adapter.stat.mockResolvedValue({ type: 'file', mtime: now - 86_400_001, ctime: now, size: 1 })
+    }
+    if (reason === 'future') {
+      adapter.stat.mockResolvedValue({ type: 'file', mtime: now + 60_000, ctime: now, size: 1 })
     }
     if (reason === 'newer note') notes[0].stat.mtime = now + 1
     if (reason === 'unconfigured') plugin.settings.goalsFolder = ''
@@ -264,6 +267,6 @@ test.each(['old', 'newer note', 'unconfigured', 'wrong folder', 'duplicate', 'st
     if (reason === 'missing stat') adapter.stat.mockResolvedValue(null)
     watchUnappliedProposals(plugin)
     await tick()
-    expect(plugin._notify).toHaveBeenCalledWith(expect.stringContaining('Could not determine'))
+    expect(plugin._notify).toHaveBeenCalledWith(expect.stringContaining('Could not determine'), 15_000)
   },
 )

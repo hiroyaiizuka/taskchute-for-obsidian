@@ -39,4 +39,31 @@ done
 sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
 grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
 cp .github/lev-647-ci/inbox.spec.ts tests/e2e/specs/goals/lev647.spec.ts
-xvfb-run -a npm run test:e2e -- specs/goals/lev647.spec.ts --reporter=list 2>&1 | tee "$OUT/e2e.log"
+status=0
+xvfb-run -a npm run test:e2e -- specs/goals/lev647.spec.ts --reporter=list 2>&1 | tee "$OUT/e2e.log" || status=$?
+if [[ $VERSION == after ]]; then
+  cd "$OUT"
+  font=$(fc-match -f '%{file}' 'Noto Sans CJK JP')
+  test -f "$font"
+  frames=(disabled enabled arrived late second-tick)
+  labels=("1   プラグインを停止" "2   再読込が完了   /   受信箱に未反映の候補なし" "3   合成の AI 案が受信箱に到着" "4   再読込から約 30 秒後   /   宛先とパスを通知" "5   次の確認時   /   同じ案の再通知なし")
+  repeats=(9 12 14 55 11)
+  mkdir "$HOME/frames"
+  cd "$HOME/frames"
+  n=0
+  for i in 0 1 2 3 4; do
+    ffmpeg -loglevel error -y -i "$OUT/after-${frames[$i]}.png" -vf "pad=iw:ih+60:0:0:color=0x192D44,drawtext=fontfile=$font:text='${labels[$i]}':x=26:y=h-42:fontsize=23:fontcolor=white" -frames:v 1 "step$i.png"
+    if [[ $i == 3 ]]; then
+      for k in {0..9}; do
+        ffmpeg -loglevel error -y -i "$OUT/after-poll$k.png" -vf "pad=iw:ih+60:0:0:color=0x192D44,drawtext=fontfile=$font:text='${labels[$i]}':x=26:y=h-42:fontsize=23:fontcolor=white" -frames:v 1 "$(printf 'gif-%03d.png' "$n")"
+        n=$((n+1))
+      done
+    fi
+    for ((j=0; j<repeats[i]; j++)); do
+      ln "step$i.png" "$(printf 'gif-%03d.png' "$n")"
+      n=$((n+1))
+    done
+  done
+  ffmpeg -loglevel error -y -framerate 10 -i gif-%03d.png -filter_complex 'split[a][b];[a]palettegen[p];[b][p]paletteuse=dither=bayer' -loop 0 "$OUT/after-delayed.gif"
+fi
+exit "$status"

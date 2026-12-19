@@ -18,10 +18,12 @@ interface ProposalHost {
   }
   settings: Parameters<typeof getGoalFolderPath>[0]
   pathManager: Parameters<typeof projectsFolderOf>[0]
-  _notify(message: string): void
+  _notify(message: string, timeout: number): void
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000
+// Allow time to read the guidance and the wrapped vault-relative path.
+const NOTICE_MS = 15_000
 
 function hasUnchangedTarget(plugin: ProposalHost, target: AiProposal['target'], mtime: number): boolean {
   const age = Date.now() - mtime
@@ -82,7 +84,7 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
     const stillPresent = await adapter.exists(path)
     if (!stillPresent || skip()) return
     const key = unapplied ? 'goals.proposal.unapplied' : 'goals.proposal.uncertain'
-    plugin._notify(t(key, undefined, { name: proposal.target.name, path }))
+    plugin._notify(t(key, undefined, { name: proposal.target.name, path }), NOTICE_MS)
     notified.set(path, text)
   }
 
