@@ -53,14 +53,17 @@ jobs:
           echo "Changed files:"
           echo "$changed_files"
 
-          if grep -Eq '^(src/ui/components/TaskNameAutocomplete\.ts|src/ui/components/NameModal\.ts|src/ui/task/TaskCreationController\.ts|tests/ios-sim/|\.github/workflows/ios-autocomplete-e2e\.yml)' <<<"$changed_files"; then
+          if grep -E '^(src/ui/components/TaskNameAutocomplete\.ts|src/ui/components/NameModal\.ts|src/ui/task/TaskCreationController\.ts|tests/ios-sim/|\.github/workflows/ios-autocomplete-e2e\.yml)' <<<"$changed_files" >/dev/null; then
             echo "Matched core autocomplete/modal/iOS harness files -> run_ios=true"
             echo "run_ios=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          if grep -Fxq 'styles.css' <<<"$changed_files"; then
-            if git diff -U0 "$BASE_SHA" HEAD -- styles.css | grep -E '^[+-]' | grep -Ev '^(\+\+\+|---)' | grep -Eq 'taskchute-autocomplete-suggestions|taskchute-name-modal|--tc-task-name-space'; then
+          if grep -Fx 'styles.css' <<<"$changed_files" >/dev/null; then
+            # Use wide context (-U30) so edits to property lines inside matching
+            # selector blocks are caught, and avoid grep -q so large diffs never
+            # trigger SIGPIPE (exit 141) under `set -euo pipefail`.
+            if git diff -U30 "$BASE_SHA" HEAD -- styles.css | grep -E 'taskchute-autocomplete-suggestions|taskchute-name-modal|--tc-task-name-space' >/dev/null; then
               echo "Matched autocomplete/name-modal CSS rules in styles.css -> run_ios=true"
               echo "run_ios=true" >> "$GITHUB_OUTPUT"
               exit 0
