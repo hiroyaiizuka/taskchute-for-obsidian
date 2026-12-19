@@ -127,7 +127,9 @@ export class BackupPruner {
    * came back blank once is not read again. In a month whose days only grow,
    * all three are the same set. A set whose read fails stays this time too:
    * the set holding the most days is then either that one or the one kept
-   * from those read, so the others can go.
+   * from those read, so the others can go. That holds only while the sets
+   * read back as they are, so beside a failure no set is taken as
+   * unrestorable either.
    */
   private async keepsRestorableSets(children: TAbstractFile[], cutoff: number): Promise<(path: string) => boolean> {
     const files = new Map(children.filter((child): child is TFile => child instanceof TFile).map((file) => [file.path, file]))
@@ -141,6 +143,7 @@ export class BackupPruner {
       return (path: string) => paths.has(path)
     }
     const unread: BackupSet[] = []
+    const unrestorable: BackupSet[] = []
     let restorable: BackupSet | undefined
     let fullest: { set: BackupSet; days: number } | undefined
     for (const set of sets) {
@@ -154,11 +157,22 @@ export class BackupPruner {
         unread.push(set)
         continue
       }
-      if (days === null) continue
+      if (days === null) {
+        unrestorable.push(set)
+        continue
+      }
       restorable ??= set
       if (!fullest || days > fullest.days) fullest = { set, days }
     }
-    return keep(sets[0], restorable, fullest?.set, ...unread)
+    if (unread.length === 0) return keep(sets[0], restorable, fullest?.set)
+    // A read that fails and one that comes back blank can share a cause, a
+    // sync still writing or a failing disk, so a set read as unrestorable
+    // beside a failure stays too, and is read again next time.
+    for (const set of unrestorable) {
+      this.vault.days.delete(set.state.path)
+      if (set.tasks) this.vault.days.delete(set.tasks.path)
+    }
+    return keep(sets[0], restorable, fullest?.set, ...unread, ...unrestorable)
   }
 
   /** The days a set restores, or null when either half cannot be read. */

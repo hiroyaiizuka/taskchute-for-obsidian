@@ -359,7 +359,7 @@ test.describe("Keep a backup from before the month file lost its days", () => {
   }
 
   // The Log screen reads a day it shows into the month, as an empty day when
-  // it has nothing. The Today view clears the month as it moves between dates.
+  // it has nothing, and the next save writes it there.
   test("a month file emptied to 0 bytes, two earlier dates looked at in the Log, then saved and backed up past the retention, can still be restored from a set from before", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
     await enableDayComments(page)
