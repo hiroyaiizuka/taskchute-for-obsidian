@@ -49,8 +49,13 @@ export class TaskNameAutocomplete {
   private selectedIndex: number = -1;
   private suggestionsElement: HTMLElement | null = null;
   private modalResizeObserver?: ResizeObserver;
+  private viewportMutationObserver?: MutationObserver;
   private debounceTimer: number | null = null;
   private blurTimer: number | null = null;
+  private touchReleaseTimer: number | null = null;
+  private settleTimers: number[] = [];
+  private positionFrameId: number | null = null;
+  private isTouchingSuggestions: boolean = false;
   private isVisible: boolean = false;
   private suppressNextShow: boolean = false;
   private fileEventRefs: EventRef[] = [];
@@ -97,6 +102,10 @@ export class TaskNameAutocomplete {
     this.blurTimer = this.win.setTimeout(() => {
       this.blurTimer = null;
 
+      if (this.isTouchingSuggestions) {
+        return;
+      }
+
       if (
         this.suggestionsElement &&
         this.suggestionsElement.contains(this.doc.activeElement)
@@ -139,24 +148,39 @@ export class TaskNameAutocomplete {
   };
 
   private handleWindowResize = () => {
-    if (this.doc.body.classList.contains('is-mobile')) {
+    if (this.doc.body?.classList.contains('is-mobile')) {
       this.positionSuggestions();
     } else {
       this.hideSuggestions();
     }
   };
 
+  private resolveEventNode(target: EventTarget | null): Node | null {
+    const NodeCtor: typeof Node | undefined =
+      (this.win as Window & { Node?: typeof Node }).Node ??
+      this.doc.defaultView?.Node ??
+      (typeof Node !== 'undefined' ? Node : undefined);
+    return NodeCtor && target instanceof NodeCtor ? target : null;
+  }
+
+  private resetTouchGuard(): void {
+    if (this.touchReleaseTimer !== null) {
+      this.win.clearTimeout(this.touchReleaseTimer);
+      this.touchReleaseTimer = null;
+    }
+    this.isTouchingSuggestions = false;
+  }
+
   private handleWindowScroll = (event: Event) => {
     if (!this.suggestionsElement) {
       return;
     }
 
-    const NodeCtor: typeof Node | undefined = (this.win as Window & { Node?: typeof Node }).Node ??
-      this.doc.defaultView?.Node ??
-      (typeof Node !== 'undefined' ? Node : undefined);
-    const target = NodeCtor && event.target instanceof NodeCtor
-      ? (event.target)
-      : null;
+    if (event.target === this.suggestionsElement) {
+      return;
+    }
+
+    const target = this.resolveEventNode(event.target);
     if (target && this.suggestionsElement.contains(target)) {
       return;
     }
@@ -167,6 +191,75 @@ export class TaskNameAutocomplete {
     }
 
     this.hideSuggestions();
+  };
+
+  private handleDocumentOutsidePress = (event: Event) => {
+    if (!this.isVisible) {
+      return;
+    }
+    if (event.target === this.inputElement || event.target === this.suggestionsElement) {
+      return;
+    }
+    const target = this.resolveEventNode(event.target);
+    if (
+      target &&
+      (this.inputElement.contains(target) ||
+        (this.suggestionsElement && this.suggestionsElement.contains(target)))
+    ) {
+      return;
+    }
+    if (this.blurTimer !== null) {
+      this.win.clearTimeout(this.blurTimer);
+      this.blurTimer = null;
+    }
+    this.resetTouchGuard();
+    this.hideSuggestions();
+  };
+
+  private handleSuggestionsTouchStart = () => {
+    this.isTouchingSuggestions = true;
+    if (this.touchReleaseTimer !== null) {
+      this.win.clearTimeout(this.touchReleaseTimer);
+      this.touchReleaseTimer = null;
+    }
+    if (this.blurTimer !== null) {
+      this.win.clearTimeout(this.blurTimer);
+      this.blurTimer = null;
+    }
+  };
+
+  private handleSuggestionsTouchEnd = () => {
+    if (this.touchReleaseTimer !== null) {
+      this.win.clearTimeout(this.touchReleaseTimer);
+    }
+    this.touchReleaseTimer = this.win.setTimeout(() => {
+      this.touchReleaseTimer = null;
+      this.isTouchingSuggestions = false;
+      if (
+        this.isVisible &&
+        this.doc.activeElement !== this.inputElement &&
+        !(this.suggestionsElement && this.suggestionsElement.contains(this.doc.activeElement))
+      ) {
+        this.hideSuggestions();
+      }
+    }, 300);
+  };
+
+  private schedulePositionSuggestions = () => {
+    if (!this.suggestionsElement) {
+      return;
+    }
+    if (typeof this.win.requestAnimationFrame === 'function') {
+      if (this.positionFrameId !== null) {
+        return;
+      }
+      this.positionFrameId = this.win.requestAnimationFrame(() => {
+        this.positionFrameId = null;
+        this.positionSuggestions();
+      });
+    } else {
+      this.positionSuggestions();
+    }
   };
 
   constructor(
@@ -267,12 +360,39 @@ export class TaskNameAutocomplete {
     this.win.addEventListener('scroll', this.handleWindowScroll, true);
     this.win.visualViewport?.addEventListener('resize', this.positionSuggestions);
     this.win.visualViewport?.addEventListener('scroll', this.positionSuggestions);
+    this.doc.addEventListener('mousedown', this.handleDocumentOutsidePress, true);
+    this.doc.addEventListener('touchstart', this.handleDocumentOutsidePress, {
+      capture: true,
+      passive: true,
+    });
 
     const modal = this.inputElement.closest('.taskchute-name-modal');
-    const Observer = this.doc.defaultView?.ResizeObserver;
-    if (modal && Observer) {
-      this.modalResizeObserver = new Observer(this.positionSuggestions);
-      this.modalResizeObserver.observe(modal);
+    const modalContainer = this.inputElement.closest('.modal-container');
+    const ResizeObs = this.doc.defaultView?.ResizeObserver;
+    if (ResizeObs && (modal || modalContainer)) {
+      this.modalResizeObserver = new ResizeObs(this.positionSuggestions);
+      if (modal) this.modalResizeObserver.observe(modal);
+      if (modalContainer && modalContainer !== modal) {
+        this.modalResizeObserver.observe(modalContainer);
+      }
+    }
+
+    // Observe style/class changes on body and documentElement so Capacitor /
+    // Obsidian updates to `--keyboard-height` or mobile layout classes re-clamp
+    // the dropdown even when visualViewport does not emit a resize event.
+    const MutationObs = this.doc.defaultView?.MutationObserver;
+    if (MutationObs) {
+      this.viewportMutationObserver = new MutationObs(this.schedulePositionSuggestions);
+      const observeOpts: MutationObserverInit = {
+        attributes: true,
+        attributeFilter: ['style', 'class'],
+      };
+      if (this.doc.body) {
+        this.viewportMutationObserver.observe(this.doc.body, observeOpts);
+      }
+      if (this.doc.documentElement) {
+        this.viewportMutationObserver.observe(this.doc.documentElement, observeOpts);
+      }
     }
   }
 
@@ -360,11 +480,15 @@ export class TaskNameAutocomplete {
     this.visibleMatches = matches;
     this.selectedIndex = -1;
 
+    this.resetTouchGuard();
     if (this.suggestionsElement) {
       this.suggestionsElement.remove();
     }
     this.suggestionsElement = this.doc.win.createDiv();
     this.suggestionsElement.className = 'taskchute-autocomplete-suggestions';
+    this.suggestionsElement.addEventListener('touchstart', this.handleSuggestionsTouchStart, { passive: true });
+    this.suggestionsElement.addEventListener('touchend', this.handleSuggestionsTouchEnd, { passive: true });
+    this.suggestionsElement.addEventListener('touchcancel', this.handleSuggestionsTouchEnd, { passive: true });
 
     matches.forEach((match, index) => {
       const item = this.doc.win.createDiv();
@@ -410,6 +534,84 @@ export class TaskNameAutocomplete {
     body.appendChild(this.suggestionsElement);
     this.positionSuggestions();
     this.isVisible = true;
+
+    // On iOS, keyboard slide-up and modal open animations settle over ~300ms
+    // and may update layout/insets without emitting a trailing resize event.
+    this.clearSettleTimers();
+    if (body?.classList.contains('is-mobile')) {
+      for (const delay of [120, 350]) {
+        const timer = this.win.setTimeout(() => {
+          this.positionSuggestions();
+        }, delay);
+        this.settleTimers.push(timer);
+      }
+    }
+  }
+
+  private clearSettleTimers(): void {
+    for (const timer of this.settleTimers) {
+      this.win.clearTimeout(timer);
+    }
+    this.settleTimers = [];
+  }
+
+  private getCssPixelProperty(el: Element | null | undefined, property: string): number {
+    if (!el) return 0;
+    const view = this.doc.defaultView ?? this.win;
+    if (typeof view.getComputedStyle !== 'function') return 0;
+    const raw = view.getComputedStyle(el).getPropertyValue(property).trim();
+    if (!raw) return 0;
+    const parsed = Number.parseFloat(raw);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  private getVisibleViewportBounds(): { top: number; bottom: number } {
+    const viewport = this.win.visualViewport;
+    const innerHeight = this.win.innerHeight || 0;
+    const clientHeight = this.doc.documentElement?.clientHeight || 0;
+    const fullHeight = Math.max(innerHeight, clientHeight);
+    const baseHeight = innerHeight > 0 && clientHeight > 0
+      ? Math.min(innerHeight, clientHeight)
+      : fullHeight;
+
+    // On iOS WKWebView, when WebKit pans UIScrollView (`window.scrollY > 0`) to
+    // keep a focused input above the software keyboard, `getBoundingClientRect()`
+    // is ALREADY shifted by `-scrollY`, yet WebKit ALSO reports
+    // `visualViewport.offsetTop === scrollY` (with `pageTop === scrollY`).
+    // Adding `offsetTop + height` double-counts `scrollY` and places the bottom
+    // deep behind the keyboard. In standard W3C Visual Viewport,
+    // `pageTop === scrollY + offsetTop`, so `pageTop - scrollY === offsetTop`;
+    // in iOS WebKit, `pageTop === scrollY`, so `pageTop - scrollY === 0`.
+    let vvTop = 0;
+    if (viewport) {
+      if (this.win.scrollY > 0 && typeof viewport.pageTop === 'number') {
+        vvTop = Math.max(0, viewport.pageTop - this.win.scrollY);
+      } else {
+        vvTop = Math.max(0, viewport.offsetTop || 0);
+      }
+    }
+    const vvBottom = viewport ? vvTop + viewport.height : baseHeight;
+
+    // Obsidian Mobile (Capacitor KeyboardResize.None) exposes `--keyboard-height`
+    // on body / :root even when `visualViewport.height` does not shrink or omits
+    // the IME candidate bar. Reference `fullHeight` (not `innerHeight`, which
+    // shrinks by `scrollY` on iOS WebKit) so the keyboard top matches UIKit.
+    const keyboardHeight = Math.max(
+      this.getCssPixelProperty(this.doc.body, '--keyboard-height'),
+      this.getCssPixelProperty(this.doc.documentElement, '--keyboard-height'),
+    );
+    const kbBottom = keyboardHeight > 0 && fullHeight > 0
+      ? Math.max(0, fullHeight - keyboardHeight)
+      : Number.POSITIVE_INFINITY;
+
+    const safeTop = Math.max(
+      this.getCssPixelProperty(this.doc.body, '--safe-area-inset-top'),
+      this.getCssPixelProperty(this.doc.documentElement, '--safe-area-inset-top'),
+    );
+    const top = Math.max(vvTop, safeTop);
+    const bottom = Math.min(vvBottom, kbBottom);
+
+    return { top, bottom: Math.max(top, bottom) };
   }
 
   private positionSuggestions = () => {
@@ -418,26 +620,53 @@ export class TaskNameAutocomplete {
     if (!list || !lastRow) return;
 
     const rect = this.inputElement.getBoundingClientRect();
-    const viewport = this.win.visualViewport;
-    const top = viewport?.offsetTop ?? 0;
-    const bottom = top + (viewport?.height ?? this.win.innerHeight);
-    const belowStart = Math.max(top, rect.bottom + 2);
-    const aboveEnd = Math.min(bottom, rect.top - 2);
-    const below = bottom - belowStart;
-    const above = aboveEnd - top;
+    const isMobile = this.doc.body?.classList.contains('is-mobile') ?? false;
+    const { top: visibleTop, bottom: visibleBottom } = this.getVisibleViewportBounds();
+    const edgeMargin = isMobile ? 4 : 0;
+    const topBound = visibleTop + edgeMargin;
+    const bottomBound = Math.max(topBound, visibleBottom - edgeMargin);
+
+    const belowStart = Math.max(topBound, rect.bottom + 2);
+    const aboveEnd = Math.min(bottomBound, rect.top - 2);
+    const below = Math.max(0, bottomBound - belowStart);
+    const above = Math.max(0, aboveEnd - topBound);
 
     list.style.width = `${rect.width}px`;
     const rowHeight = lastRow.getBoundingClientRect().height;
-    const borders = list.offsetHeight - list.clientHeight;
+    const borders = Math.max(0, list.offsetHeight - list.clientHeight);
     const placeAbove = below < rowHeight + borders && above > below;
     const available = Math.max(0, placeAbove ? above : below);
+
     list.style.setProperty('--tc-task-name-space', `${available}px`);
-    list.style.left = `${this.win.scrollX + rect.left}px`;
-    list.style.top = `${this.win.scrollY + (placeAbove ? aboveEnd : belowStart)}px`;
-    list.style.transform = placeAbove ? 'translateY(-100%)' : '';
+    list.classList.toggle('taskchute-autocomplete-suggestions--above', placeAbove);
+
+    const targetLeft = rect.left;
+    const targetY = placeAbove ? aboveEnd : belowStart;
+    list.style.left = `${targetLeft}px`;
+    list.style.top = `${targetY}px`;
+
+    // Compensate for any containing-block or iOS WKWebView UIScrollView pan
+    // offset between CSS `position: fixed` coordinates and `getBoundingClientRect()`.
+    const placed = list.getBoundingClientRect();
+    if (placed.width > 0 || placed.height > 0) {
+      const driftX = placed.left - targetLeft;
+      const driftY = placeAbove ? placed.bottom - targetY : placed.top - targetY;
+      if (Math.abs(driftX) > 0.5) {
+        list.style.left = `${targetLeft - driftX}px`;
+      }
+      if (Math.abs(driftY) > 0.5) {
+        list.style.top = `${targetY - driftY}px`;
+      }
+    }
   };
 
   private hideSuggestions(): void {
+    this.clearSettleTimers();
+    if (this.positionFrameId !== null && typeof this.win.cancelAnimationFrame === 'function') {
+      this.win.cancelAnimationFrame(this.positionFrameId);
+      this.positionFrameId = null;
+    }
+    this.resetTouchGuard();
     if (this.suggestionsElement) {
       this.suggestionsElement.remove();
       this.suggestionsElement = null;
@@ -449,30 +678,36 @@ export class TaskNameAutocomplete {
 
   private selectNext(): void {
     if (!this.suggestionsElement) return;
-    
+
     const items = this.suggestionsElement.querySelectorAll('.suggestion-item');
     if (items.length === 0) return;
-    
+
     this.selectedIndex = (this.selectedIndex + 1) % items.length;
-    this.updateSelection(items);
+    this.updateSelection(items, true);
   }
 
   private selectPrevious(): void {
     if (!this.suggestionsElement) return;
-    
+
     const items = this.suggestionsElement.querySelectorAll('.suggestion-item');
     if (items.length === 0) return;
-    
+
     this.selectedIndex = this.selectedIndex <= 0 ? items.length - 1 : this.selectedIndex - 1;
-    this.updateSelection(items);
+    this.updateSelection(items, true);
   }
 
-  private updateSelection(items: NodeListOf<Element>): void {
+  private updateSelection(items: NodeListOf<Element>, scrollSelectedIntoView = false): void {
     items.forEach((item, index) => {
       if (index === this.selectedIndex) {
-        item.classList.add('suggestion-item-selected')
+        item.classList.add('suggestion-item-selected');
+        if (
+          scrollSelectedIntoView &&
+          typeof (item as HTMLElement).scrollIntoView === 'function'
+        ) {
+          (item as HTMLElement).scrollIntoView({ block: 'nearest' });
+        }
       } else {
-        item.classList.remove('suggestion-item-selected')
+        item.classList.remove('suggestion-item-selected');
       }
     });
   }
@@ -554,7 +789,10 @@ export class TaskNameAutocomplete {
     this.win.removeEventListener('scroll', this.handleWindowScroll, true);
     this.win.visualViewport?.removeEventListener('resize', this.positionSuggestions);
     this.win.visualViewport?.removeEventListener('scroll', this.positionSuggestions);
+    this.doc.removeEventListener('mousedown', this.handleDocumentOutsidePress, true);
+    this.doc.removeEventListener('touchstart', this.handleDocumentOutsidePress, true);
     this.modalResizeObserver?.disconnect();
+    this.viewportMutationObserver?.disconnect();
 
     this.fileEventRefs.forEach((ref) => {
       this.plugin.app.vault.offref(ref);
