@@ -5,8 +5,9 @@ import { expect, test } from "../fixtures"
 import { PLUGIN_ID, openTaskChute, todayKey } from "../helpers/aiTask"
 
 // LEV-631: a write of the month that is still running when the month is read
-// again (a task rename, or a save whose read returns after the cache dropped)
-// keeps every change that was reported saved.
+// again (a task rename, a save whose read returns after the cache dropped, or a
+// write barrier flush beside a save of another view) keeps every change that
+// was reported saved.
 
 const logsDir = (vaultDir: string) => path.join(vaultDir, "TaskChute", "Logs")
 const statePath = (vaultDir: string, monthKey: string) => path.join(logsDir(vaultDir), `${monthKey}-state.json`)
@@ -236,6 +237,73 @@ async function saveTwoDaysAcrossCacheDrop(page: Page, monthKey: string) {
   )
 }
 
+/**
+ * Holds the first write of the month (a save of the 2nd from one view), then
+ * starts a write barrier flush of the 5th from a second view and a save of the
+ * 7th from a third, and only then lets the write end.
+ */
+async function flushBesideSaveWhileWriteHeld(page: Page, monthKey: string) {
+  return page.evaluate(
+    async ([id, month, state]) => {
+      const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
+      const until = async (done: () => boolean, ms: number) => {
+        const end = performance.now() + ms
+        while (!done() && performance.now() < end) await sleep(10)
+        return done()
+      }
+      type DayState = Record<string, unknown>
+      type VaultFile = { path: string }
+      type Vault = { modify(file: VaultFile, data: string, ...rest: unknown[]): Promise<void> }
+      type Files = {
+        saveDay(date: Date, state: DayState): Promise<void>
+        mergeAndSaveMonth(monthKey: string, days: Map<string, DayState>): Promise<void>
+        forView(): Files
+      }
+      const plugin = window.app.plugins.plugins[id] as { dayStateService: Files }
+      const vault = window.app.vault as unknown as Vault
+      const modify = vault.modify.bind(vault)
+      const own = Object.getOwnPropertyDescriptor(vault, "modify")
+      let writeHeld = false
+      let releaseWrite: () => void = () => undefined
+      const writeReleased = new Promise<void>((resolve) => {
+        releaseWrite = resolve
+      })
+      vault.modify = async (file, data, ...rest) => {
+        if (file.path === state && !writeHeld) {
+          writeHeld = true
+          await writeReleased
+        }
+        return modify(file, data, ...rest)
+      }
+      const [year, monthNumber] = month.split("-").map(Number)
+      const day = (text: string): DayState => ({
+        hiddenRoutines: [],
+        deletedInstances: [],
+        duplicatedInstances: [],
+        slotOverrides: {},
+        orders: {},
+        comments: [{ id: text, at: 2000, text, updatedAt: 2000 }],
+      })
+      const [a, b, c] = [plugin.dayStateService.forView(), plugin.dayStateService.forView(), plugin.dayStateService.forView()]
+      try {
+        const first = a.saveDay(new Date(year, monthNumber - 1, 2), day("on the 2nd"))
+        if (!(await until(() => writeHeld, 5000))) throw new Error("the first save did not start writing the month")
+        const flushing = b.mergeAndSaveMonth(month, new Map([[`${month}-05`, day("on the 5th")]]))
+        const second = c.saveDay(new Date(year, monthNumber - 1, 7), day("on the 7th"))
+        await sleep(500)
+        releaseWrite()
+        await Promise.all([first, flushing, second])
+        await sleep(500)
+      } finally {
+        if (own) Object.defineProperty(vault, "modify", own)
+        else delete (vault as Partial<Vault>).modify
+        releaseWrite()
+      }
+    },
+    [PLUGIN_ID, monthKey, inVault(monthKey)] as const,
+  )
+}
+
 test("renaming a task file while a save of its month is being written keeps the save and the rename", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   await enableDayComments(page)
@@ -288,5 +356,30 @@ test("two saves whose reads straddle a cache drop both keep their day", async ({
       fifth: commentsOn(file, `${monthKey}-05`),
     }))
     .toEqual({ first: ["kept comment"], second: ["on the 2nd"], fifth: ["on the 5th"] })
+  expect(obsidian.errors, "unexpected console errors").toEqual([])
+})
+
+test("a write barrier flush and a save of another view that both wait for a write keep every day", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const monthKey = monthAhead(await todayKey(page), 4)
+  await writeOutside(
+    page,
+    vaultDir,
+    inVault(monthKey),
+    JSON.stringify({ days: { [`${monthKey}-01`]: dayWith("kept comment") }, metadata: { version: "1.0" } }, null, 2),
+  )
+  await openTaskChute(page)
+
+  await flushBesideSaveWhileWriteHeld(page, monthKey)
+
+  const file = statePath(vaultDir, monthKey)
+  await expect
+    .poll(() => ({
+      first: commentsOn(file, `${monthKey}-01`),
+      second: commentsOn(file, `${monthKey}-02`),
+      fifth: commentsOn(file, `${monthKey}-05`),
+      seventh: commentsOn(file, `${monthKey}-07`),
+    }))
+    .toEqual({ first: ["kept comment"], second: ["on the 2nd"], fifth: ["on the 5th"], seventh: ["on the 7th"] })
   expect(obsidian.errors, "unexpected console errors").toEqual([])
 })

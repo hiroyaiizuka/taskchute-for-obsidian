@@ -22,9 +22,10 @@ if grep -v '^\.github/' <<<"$changed"; then
 fi
 rename="renaming a task file while a save of its month is being written keeps the save and the rename"
 straddle="two saves whose reads straddle a cache drop both keep their day"
+flush="a write barrier flush and a save of another view that both wait for a write keep every day"
 case "$VERSION" in
   # The head of PR #416 with #418 merged in, before this fix
-  before) subject=62ea9fe61057ea984f444754f05867e9aca670bc; expected=("$rename" "$straddle") ;;
+  before) subject=62ea9fe61057ea984f444754f05867e9aca670bc; expected=("$rename" "$straddle" "$flush") ;;
   after) subject=$head; expected=() ;;
   *) exit 1 ;;
 esac
@@ -58,7 +59,7 @@ if [[ $failed != "$want" ]]; then
   printf 'Failed:\n%s\nExpected to fail:\n%s\n' "$failed" "$want" >&2
   exit 1
 fi
-grep -E "^ +$((2 - ${#expected[@]})) passed" "$OUT/reread-after-write.log" || [[ ${#expected[@]} == 2 ]]
+grep -E "^ +$((3 - ${#expected[@]})) passed" "$OUT/reread-after-write.log" || [[ ${#expected[@]} == 3 ]]
 if [[ $VERSION != after ]]; then
   exit 0
 fi
