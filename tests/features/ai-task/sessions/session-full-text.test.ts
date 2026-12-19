@@ -205,3 +205,24 @@ describe('full-text search in the history', () => {
     expect(await store.loadAll()).toEqual([])
   })
 })
+
+describe('the message a session was started with (LEV-607)', () => {
+  test('is the first message, whole; a name said later in the conversation is not in it', async () => {
+    const path = `${projects}/bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb.jsonl`
+    const started = `Brainstorm the goal.\n${'context '.repeat(80)}\nWrite to .taskchute/inbox/proposal-tc-task-abc-1-00001.json`
+    const { history } = setup({
+      [path]: { content: jsonl(user(VAULT, started), assistant(VAULT, text('OK.')), user(VAULT, 'and proposal-tc-task-xyz-2-00002.json?')) },
+    })
+    const first = await history.firstMessageOf({ host: 'claude', id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', path })
+    expect(first).toBe(started)
+    expect(first).not.toContain('tc-task-xyz')
+  })
+
+  test('an ordinary conversation that came across a proposal name later starts with something else', async () => {
+    const path = `${projects}/cccccccc-cccc-4ccc-8ccc-cccccccccccc.jsonl`
+    const { history } = setup({
+      [path]: { content: jsonl(user(VAULT, 'Hello'), assistant(VAULT, text('It is proposal-tc-task-abc-1-00001.json.'))) },
+    })
+    expect(await history.firstMessageOf({ host: 'claude', id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', path })).toBe('Hello')
+  })
+})

@@ -215,6 +215,24 @@ export class AgentSessionHistory {
     return (await this.conversation(file))?.text ?? null
   }
 
+  /**
+   * The message a listed session was started with, whole; null when it
+   * cannot be read. Read afresh: it is asked for only when a session is
+   * opened again.
+   */
+  async firstMessageOf(session: Pick<AgentSessionSummary, 'host' | 'id' | 'path'>): Promise<string | null> {
+    const source = this.sources.get(session.host)
+    if (!source?.conversationMessages) return null
+    const stat = await this.fs.stat(session.path)
+    if (stat === null || stat.isDirectory) return null
+    const file = { host: session.host, id: session.id, path: session.path, size: stat.size, mtimeMs: stat.mtimeMs }
+    try {
+      return (await source.conversationMessages(this.fs, file))?.[0] ?? null
+    } catch {
+      return null
+    }
+  }
+
   /** When the session's last message was said, read once per change of the file; null when it does not say. */
   private async lastMessageAt(file: AgentSessionFile): Promise<number | null> {
     const cached = this.messageTimes.get(file.path)

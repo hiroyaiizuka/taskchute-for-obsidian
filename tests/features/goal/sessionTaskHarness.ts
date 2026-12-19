@@ -97,7 +97,7 @@ export function harness(options: { sessionRuntime?: boolean; views?: boolean; co
     logWriter: { writeRunLog: async () => '', writeTerminalRunLog, pruneOldLogs: async () => undefined },
     binaryLocator: { resolve: async () => '/bin/agent' },
     sessionHistory: {
-      conversationOf: async () => options.conversation?.() ?? null,
+      firstMessageOf: async () => options.conversation?.() ?? null,
       canResume: async () => true,
     } as never,
   }

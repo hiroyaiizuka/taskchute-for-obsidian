@@ -16,15 +16,17 @@ import { newestRun, notifyNotStarted, runIdsOf, sessionTaskStarter, startInView 
 import { watchSessionTaskEnds } from './sessionTaskEnd'
 
 interface ResumingManager {
-  getSessionHistory?(): { history: Pick<AgentSessionHistory, 'conversationOf'> } | undefined
+  getSessionHistory?(): { history: Pick<AgentSessionHistory, 'firstMessageOf'> } | undefined
   getActiveRunForTask?(taskPath: string): AiRunRecord | undefined
   getRun(runId: string): AiRunRecord | undefined
 }
 
 /**
  * Opens a past conversation again as its task's next run (LEV-607), when it
- * is a goal or project session: its conversation names the task through the
- * proposal file it was told to write. The same task runs again today with a
+ * is a goal or project session: the message it was started with names the
+ * task through the proposal file it was told to write. Only that message
+ * counts, so a conversation that came across the name later (reading a log,
+ * listing the inbox) is resumed as itself. The same task runs again today with a
  * new run id, and what the AI proposes is written as before. Resolves with
  * the run id; null when it was a session's task but did not start (a notice
  * said so, once); undefined when it is not one, to be resumed as before.
@@ -43,8 +45,8 @@ export async function resumeSessionTask(
   const history = manager.getSessionHistory?.()?.history
   // An AI turned off in the settings resumes as before, as a terminal of its own.
   if (!resumeArgs || !getEnabledAiHosts(plugin.settings).includes(item.host)) return undefined
-  if (typeof history?.conversationOf !== 'function') return undefined
-  const found = findSessionProposal((await history.conversationOf(item)) ?? '')
+  if (typeof history?.firstMessageOf !== 'function') return undefined
+  const found = findSessionProposal((await history.firstMessageOf(item)) ?? '')
   if (!found) return undefined
   const { app } = plugin
   const file = findTaskFileByTaskId(app, plugin.pathManager.getTaskFolderPath(), found.taskId)
