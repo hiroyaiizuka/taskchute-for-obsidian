@@ -26,6 +26,7 @@ import { checkSeatRegistration } from "@/features/license/ui/notifySeatReleased"
 import { getCurrentLocale, t, type ScopedKey, type Variables } from "@/i18n"
 import { TASKCHUTE_NAME } from "@/constants"
 import TaskReloadCoordinator from "@/features/core/services/TaskReloadCoordinator"
+import { TaskNoteWatcher } from "@/features/core/services/TaskNoteWatcher"
 import type {
   DayStateCacheClearMode,
   TaskReloadCoordinatorHost,
@@ -4569,6 +4570,21 @@ export class TaskChuteView
     const stateRenameRef = this.app.vault.on("rename", handleStateFileRename)
     this.registerManagedEvent(stateDeleteRef)
     this.registerManagedEvent(stateRenameRef)
+
+    const noteWatcher = new TaskNoteWatcher({
+      app: this.app,
+      getTaskFolderPath: () => this.plugin.pathManager.getTaskFolderPath(),
+      registerEvent: (ref) => this.registerManagedEvent(ref),
+      isDragging: () => this.taskListRenderer.dragging,
+      onTaskNotesChanged: () => {
+        if (this.isClosingOrClosed) return
+        // Notes say nothing about the day state, and clearing it here would drop
+        // what this device holds before a synced state file is merged into it.
+        void this.reloadTasksAndRestore({ runBoundaryCheck: true, clearDayStateCache: 'none' })
+      },
+    })
+    noteWatcher.start()
+    this.registerManagedDisposer(() => noteWatcher.stop())
   }
 
   // ===========================================
