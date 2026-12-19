@@ -931,6 +931,7 @@ export const en = {
       cancel: "Cancel",
       restoreVersion: "Restore this version",
       selectVersion: "Select the version you want to restore.",
+      restoreFailed: "Could not restore this backup. Try an older one.",
       emptyMessage: "No backups found.",
       emptyHint: "Backups are created automatically at the interval specified in settings.",
       confirmTitle: "Confirm restore",

@@ -926,6 +926,7 @@ export const ja = {
       cancel: "キャンセル",
       restoreVersion: "このバージョンを復元",
       selectVersion: "復元するバージョンを選択してください。",
+      restoreFailed: "このバックアップは復元できませんでした。もっと前のものを試してください。",
       emptyMessage: "バックアップが見つかりませんでした。",
       emptyHint: "バックアップは設定で指定した間隔で自動的に作成されます。",
       confirmTitle: "復元の確認",
