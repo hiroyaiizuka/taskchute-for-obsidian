@@ -60,6 +60,86 @@ export async function forEachJsonLine(
   }
 }
 
+/** Bytes read first from the end of a file when looking for its newest line; doubles while there are more to read. */
+const LAST_LINE_CHUNK_BYTES = 64 * 1024
+const LAST_LINE_MAX_CHUNK_BYTES = 4 * 1024 * 1024
+
+/**
+ * What `pick` makes of the newest JSON line of the file that `accept` lets
+ * through and `pick` does not turn down, reading backwards from the end as far
+ * as it takes (to the start of the file at most); undefined when no line has it.
+ */
+export async function lastJsonLine<T>(
+  fs: SessionFileSystem,
+  path: string,
+  size: number,
+  accept: (rawLine: string) => boolean,
+  pick: (record: JsonRecord) => T | undefined,
+  chunkBytes = LAST_LINE_CHUNK_BYTES,
+): Promise<T | undefined> {
+  let end = size
+  let length = chunkBytes
+  // Set while stepping back through one line longer than the cap: the rest
+  // of it, up to the next newline found, is dropped unread.
+  let skipping = false
+  while (end > 0) {
+    const start = Math.max(0, end - length)
+    const text = await fs.readRange(path, start, end - start)
+    // Unless the read starts the file, its first line may be cut: it is read whole next time.
+    const cut = start > 0 ? text.indexOf('\n') : -1
+    if (start > 0 && cut < 0) {
+      if (length < LAST_LINE_MAX_CHUNK_BYTES && !skipping) {
+        length = Math.min(length * 2, LAST_LINE_MAX_CHUNK_BYTES)
+      } else {
+        // A line longer than the cap (a large tool output or image): not
+        // worth reading whole, so step back past it.
+        skipping = true
+        end -= leastBytes(text)
+      }
+      continue
+    }
+    const lines = text.slice(cut + 1).split('\n')
+    if (skipping) {
+      lines.pop()
+      skipping = false
+    }
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index]
+      if (line.length === 0 || !accept(line)) continue
+      try {
+        const parsed: unknown = JSON.parse(line)
+        const value = isRecord(parsed) ? pick(parsed) : undefined
+        if (value !== undefined) return value
+      } catch {
+        // A line in a format this plugin does not know: skip it.
+      }
+    }
+    if (start === 0) return undefined
+    end -= leastBytes(text.slice(cut))
+    length = Math.min(length * 2, LAST_LINE_MAX_CHUNK_BYTES)
+  }
+  return undefined
+}
+
+/**
+ * The fewest bytes `text` can have been decoded from. A byte that is not
+ * UTF-8 decodes to U+FFFD, which is 3 bytes again, so each U+FFFD counts as
+ * 1. Stepping back by no more than this keeps the line before whole; the
+ * next read may then end a little past it, inside lines already looked at.
+ */
+function leastBytes(text: string): number {
+  let replaced = 0
+  for (let index = text.indexOf('\uFFFD'); index >= 0; index = text.indexOf('\uFFFD', index + 1)) replaced += 1
+  return encoder.encode(text).length - 2 * replaced
+}
+
+/** The time a line's `timestamp` (ISO 8601) names, or undefined when it has none. */
+export function lineTime(line: JsonRecord): number | undefined {
+  const value = line['timestamp']
+  const time = typeof value === 'string' ? Date.parse(value) : Number.NaN
+  return Number.isFinite(time) ? time : undefined
+}
+
 /** Joins the messages of a conversation into one searchable text. */
 export function joinMessages(messages: readonly string[]): string {
   return messages.map((message) => message.trim()).filter((message) => message.length > 0).join('\n')

@@ -1,4 +1,4 @@
-import type { App, TFile } from 'obsidian'
+import { TFile, type App } from 'obsidian'
 import type { TaskChuteSettings } from '@/types'
 import { resolveTaskProjectFile } from '@/features/project/instructions/ProjectInstructionsProvider'
 import { ProjectInstructionsStore } from '@/features/project/instructions/ProjectInstructionsStore'
@@ -8,13 +8,32 @@ import { getGoalFolderPath } from './GoalConfig'
 import { collectGoalChain } from './GoalPath'
 import { GoalRepository } from './GoalRepository'
 
-export function noteRevision(app: App, file: TFile) {
+export interface NoteRevision {
+  readonly file: TFile
+  readonly path: string
+  readonly version: number | undefined
+  current(): boolean
+  wrote(version: number): void
+}
+
+export function noteRevision(app: App, file: TFile): NoteRevision {
   const { path } = file
-  const version = file.stat?.mtime
+  let version = file.stat?.mtime
   return {
-    file, path,
+    file,
+    path,
+    get version() {
+      return version
+    },
     current: () => file.path === path && file.stat?.mtime === version && app.vault.getAbstractFileByPath(path) === file,
+    wrote(next: number) {
+      version = next
+    },
   }
+}
+
+export type PickedReferences = (() => boolean) & {
+  adopt(path: string | null, version?: number): void
 }
 
 /**
@@ -26,7 +45,7 @@ export function noteRevision(app: App, file: TFile) {
 export function capturePickedReferences(
   app: App, settings: Pick<TaskChuteSettings, 'goalsFolder'>, kind: 'task' | 'project' | 'goal', file: TFile,
   enabledRecipeFolder?: () => string | undefined,
-): () => boolean {
+): PickedReferences {
   const folder = getGoalFolderPath(settings)
   const goals = new GoalRepository(app, folder ?? file.parent?.path ?? '')
   const store = new ProjectInstructionsStore(app)
@@ -51,10 +70,49 @@ export function capturePickedReferences(
     return [project, project && store.findNote(project), linkedRecipe(), ...chain]
   }
   const original = resolve()
-  const revisions = original.flatMap(note => note && note !== file ? [noteRevision(app, note)] : [])
-  return () => {
-    if (getGoalFolderPath(settings) !== folder || !revisions.every(note => note.current())) return false
-    const latest = resolve()
-    return latest.length === original.length && latest.every((note, index) => note === original[index])
+  const originalInstructions = original[1]
+  const instructionsRevision = originalInstructions && originalInstructions !== file ? noteRevision(app, originalInstructions) : null
+  const otherRevisions = original.flatMap((note, index) => (index !== 1 && note && note !== file ? [noteRevision(app, note)] : []))
+  let adopted: { path: string; version: number | undefined; file: TFile | null } | null = null
+
+  const versionMatches = (mtime: number | undefined, expected: number | undefined): boolean =>
+    expected === undefined || (mtime !== undefined && Math.abs(mtime - expected) <= 1)
+
+  const adoptedCurrent = (latestInstructions: TFile | null): boolean => {
+    if (!adopted) {
+      return (!instructionsRevision || instructionsRevision.current()) && latestInstructions === originalInstructions
+    }
+    const currentFile = app.vault.getAbstractFileByPath(adopted.path)
+    if (adopted.file) {
+      if (currentFile !== adopted.file || adopted.file.path !== adopted.path) return false
+      if (!versionMatches(adopted.file.stat?.mtime, adopted.version)) return false
+    } else if (currentFile instanceof TFile) {
+      if (!versionMatches(currentFile.stat?.mtime, adopted.version)) return false
+    } else if (currentFile !== null) {
+      return false
+    }
+    return latestInstructions === null || latestInstructions === originalInstructions || latestInstructions.path === adopted.path
   }
+
+  const check = (): boolean => {
+    if (getGoalFolderPath(settings) !== folder || !otherRevisions.every(note => note.current())) return false
+    const latest = resolve()
+    if (latest.length !== original.length) return false
+    for (let index = 0; index < original.length; index += 1) {
+      if (index === 1) continue
+      if (latest[index] !== original[index]) return false
+    }
+    return adoptedCurrent(latest[1])
+  }
+
+  return Object.assign(check, {
+    adopt(path: string | null, version?: number) {
+      if (path === null) {
+        adopted = null
+        return
+      }
+      const listed = app.vault.getAbstractFileByPath(path)
+      adopted = { path, version, file: listed instanceof TFile ? listed : null }
+    },
+  })
 }

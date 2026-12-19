@@ -200,6 +200,8 @@ export interface AiRunRecord {
    * the same task note is represented by duplicated rows.
    */
   instanceId?: string
+  /** Timer of the linked human task once its note was renamed (its title no longer finds it), until either ends. */
+  linkedInstanceId?: string
   /**
    * Absolute temp-file path of the PTY session transcript while a terminal
    * run is active; the file is consumed (read + deleted) at run end.
@@ -252,6 +254,14 @@ export interface AiRunRecord {
    * shows the session's own name. See ShellTitleTracker.
    */
   terminalLabel?: string
+  /**
+   * Shell sessions only: what the tab calls the session while a program runs.
+   * 'name': its own name (a goal or project session, a resumed
+   * conversation); terminalLabel goes to the tooltip. 'program':
+   * terminalLabel (+ and split). Absent from what a release before LEV-600
+   * made: see runTabLabel.
+   */
+  labelSource?: 'name' | 'program'
   /**
    * The latest thing the user should know about the terminal machinery
    * itself (not the program in it). Shown by the pane beside the terminal,

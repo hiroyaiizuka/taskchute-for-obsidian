@@ -10,6 +10,7 @@ import {
   type AiRunSessionTimer,
 } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AI_TASK_HOSTS } from '@/features/ai-task/types'
+import { runTabLabel } from '@/features/ai-task/ui/runTabLabel'
 
 function createSnapshot(overrides: Partial<AiRunSessionSnapshot> = {}): AiRunSessionSnapshot {
   return {
@@ -162,6 +163,106 @@ describe('AiRunSessionStateStore', () => {
     expect(restoredEnded?.record.status).toBe('succeeded')
     expect(restoredEnded?.record.terminalTitle).toBeUndefined()
     expect(restoredEnded?.record.terminalLabel).toBeUndefined()
+  })
+
+  // LEV-600: what a release before it saved has no mark of how the session
+  // was named, and the agent's name in terminalLabel.
+  describe('a shell session saved by a release before LEV-600', () => {
+    const FALLBACK = { terminal: 'Terminal', untitled: 'Untitled run' }
+
+    function loadSaved(taskName: string, terminalLabel: string) {
+      const store = new AiRunSessionStateStore({
+        loadLocalStorage: () => ({
+          version: 1,
+          runs: [
+            {
+              record: {
+                id: 'shell-1',
+                taskPath: '',
+                taskName,
+                cwd: '/vault',
+                host: 'shell',
+                status: 'running',
+                mode: 'terminal',
+                startedAt: 1_000,
+                events: [],
+                terminalTitle: terminalLabel,
+                terminalLabel,
+              },
+              terminalReplay: '',
+              extraArgs: [],
+            },
+          ],
+        }),
+        saveLocalStorage: () => undefined,
+      })
+      const [restored] = store.load()
+      return restored.record
+    }
+
+    for (const agent of ['Claude Code', 'Codex', 'Cursor', 'Antigravity']) {
+      test(`a named session comes back with its own name, though ${agent} named its terminal`, () => {
+        const record = loadSaved('プロジェクトの壁打ち：新LP', agent)
+        expect(runTabLabel(record, FALLBACK)).toBe('プロジェクトの壁打ち：新LP')
+      })
+    }
+
+    for (const terminalName of ['Terminal', 'ターミナル', '']) {
+      test(`a + terminal named "${terminalName}" comes back naming its program`, () => {
+        const record = loadSaved(terminalName, 'Codex')
+        expect(runTabLabel(record, FALLBACK)).toBe('Codex')
+      })
+    }
+  })
+
+  test('a shell session keeps how its tab is named across a reload (LEV-600)', () => {
+    let state: unknown = null
+    const store = new AiRunSessionStateStore({
+      loadLocalStorage: () => state,
+      saveLocalStorage: (_key: string, value: unknown) => {
+        state = value
+      },
+    })
+    const shell = (id: string, taskName: string, labelSource: unknown) =>
+      createSnapshot({
+        record: {
+          id,
+          taskPath: '',
+          taskName,
+          host: 'shell',
+          status: 'running',
+          mode: 'terminal',
+          startedAt: 1_000,
+          events: [],
+          terminalLabel: 'Codex',
+          labelSource: labelSource as 'name',
+        },
+      })
+    store.saveNow([
+      shell('named', 'Terminal', 'name'),
+      shell('plus', 'プロジェクトの壁打ち：新LP', 'program'),
+      shell('forged', 'プロジェクトの壁打ち：新LP', 'title'),
+    ])
+    const fallback = { terminal: 'Terminal', untitled: 'Untitled run' }
+    const labels = store.load().map((snapshot) => runTabLabel(snapshot.record, fallback))
+
+    expect(labels).toEqual(['Terminal', 'Codex', 'プロジェクトの壁打ち：新LP'])
+  })
+
+  test('an AI task run does not keep a mark of how a shell tab is named (LEV-600)', () => {
+    let state: unknown = null
+    const store = new AiRunSessionStateStore({
+      loadLocalStorage: () => state,
+      saveLocalStorage: (_key: string, value: unknown) => {
+        state = value
+      },
+    })
+    const task = createSnapshot()
+    store.saveNow([createSnapshot({ record: { ...task.record, labelSource: 'program' } })])
+
+    const [restored] = store.load()
+    expect(restored?.record.host).toBe(task.record.host)
+    expect(restored?.record).not.toHaveProperty('labelSource')
   })
 
   test('a stopped run comes back only when it was kept for the terminals beside it (LEV-382)', () => {
@@ -570,6 +671,30 @@ describe('AiRunSessionStateStore', () => {
     // Fitting stopped at history eviction: critical bulk stays untouched.
     expect(state.runs[0]?.terminalReplay).toHaveLength(AI_RUN_SESSION_REPLAY_LIMIT)
     expect(state.runs[0]?.record.events).toHaveLength(100)
+  })
+
+  test('the timer linked to a run comes back, also when everything else has to go', () => {
+    let saved: unknown = null
+    const store = new AiRunSessionStateStore({
+      loadLocalStorage: () => saved,
+      saveLocalStorage: (_key, value) => {
+        saved = JSON.parse(JSON.stringify(value))
+      },
+    })
+    const bulk = 'x'.repeat(8 * 1024)
+    const run = (id: string, errorMessage?: string) =>
+      createSnapshot({
+        needsTaskStateReconciliation: true,
+        record: { ...createSnapshot().record, id, linkedInstanceId: 'human-timer', cwd: errorMessage, recipePath: errorMessage, sessionId: errorMessage, errorMessage },
+      })
+
+    store.saveNow([run('run-1')])
+    expect(store.load()[0].record.linkedInstanceId).toBe('human-timer')
+
+    store.saveNow(Array.from({ length: 120 }, (_, index) => run(`run-${index}`, bulk)))
+    const [restored] = store.load()
+    expect(restored.record.cwd).toBeUndefined()
+    expect(restored.record.linkedInstanceId).toBe('human-timer')
   })
 
   test('capacity pressure sheds critical output but preserves every recovery marker', () => {

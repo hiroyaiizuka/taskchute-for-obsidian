@@ -330,6 +330,7 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
   assignString('parentRunId', 512)
   if (source.viewClosed === true) record.viewClosed = true
   assignString('instanceId', 512)
+  assignString('linkedInstanceId', 512)
   assignString('sessionId', 2 * 1024)
   const terminalSessionId = boundedString(source.terminalSessionId, 256)
   if (
@@ -340,6 +341,9 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
   }
   assignString('logNotePath')
   assignString('errorMessage', 8 * 1024)
+  if (record.host === 'shell' && (source.labelSource === 'name' || source.labelSource === 'program')) {
+    record.labelSource = source.labelSource
+  }
   // What a shell session's tab says about the program running in it; an
   // ended session runs nothing, so only a live one keeps it.
   if (record.host === 'shell' && ACTIVE_STATUSES.has(record.status)) {
@@ -496,6 +500,7 @@ function fitStateToSerializedLimit(
         mode: record.mode,
         startedAt: record.startedAt,
         ...(record.instanceId ? { instanceId: record.instanceId } : {}),
+        ...(record.linkedInstanceId ? { linkedInstanceId: record.linkedInstanceId } : {}),
         ...(record.turns
           ? {
               turns: {

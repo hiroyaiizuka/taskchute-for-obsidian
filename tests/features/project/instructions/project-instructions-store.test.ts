@@ -51,9 +51,36 @@ function createVault(initial: Record<string, string>) {
       folders.set(folder.path, folder)
     }
   }
+  const parentOf = (p: string) => (p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '')
   const byFile = (file: TFile) => [...notes.values()].find((note) => note.file === file)!
+  const formatFrontmatter = (fm: Record<string, unknown>, content: string) => {
+    const body = content.replace(/^---\n[\s\S]*?\n---\n?/, '')
+    const lines = Object.entries(fm).map(([k, v]) => `${k}: ${JSON.stringify(v)}`)
+    return lines.length > 0 ? `---\n${lines.join('\n')}\n---\n${body}` : body
+  }
   const app = {
     vault: {
+      adapter: {
+        exists: async (path: string) => notes.has(path) || folders.has(path),
+        read: async (path: string) => {
+          const note = notes.get(path)
+          if (!note) throw new Error(`ENOENT: ${path}`)
+          return note.content
+        },
+        stat: async (path: string) => {
+          const note = notes.get(path)
+          if (note) return { type: 'file', mtime: 0, ctime: 0, size: note.content.length }
+          return folders.has(path) ? { type: 'folder', mtime: 0, ctime: 0, size: 0 } : null
+        },
+        list: async (path: string) => {
+          const folder = path === '/' ? '' : path
+          if (folder && !folders.has(folder)) throw new Error(`ENOENT: ${path}`)
+          return {
+            files: [...notes.keys()].filter((p) => parentOf(p) === folder),
+            folders: [...folders.keys()].filter((p) => parentOf(p) === folder),
+          }
+        },
+      },
       getAbstractFileByPath: (path: string) => notes.get(path)?.file ?? folders.get(path) ?? null,
       cachedRead: async (file: TFile) => byFile(file).content,
       read: async (file: TFile) => byFile(file).content,
@@ -71,6 +98,8 @@ function createVault(initial: Record<string, string>) {
       },
     },
     metadataCache: {
+      resolvedLinks: {},
+      unresolvedLinks: {},
       getFileCache: (file: TFile) => {
         const note = byFile(file)
         const body = note.content.replace(/^---\n[\s\S]*?\n---\n?/, '').trim()
@@ -86,11 +115,16 @@ function createVault(initial: Record<string, string>) {
     },
     fileManager: {
       processFrontMatter: async (file: TFile, fn: (fm: Record<string, unknown>) => void) => {
-        fn(byFile(file).frontmatter)
+        const note = byFile(file)
+        fn(note.frontmatter)
+        note.content = formatFrontmatter(note.frontmatter, note.content)
       },
-      trashFile: async (file: TFile) => {
+      trashFile: async (file: TFile | TFolder) => {
         trashed.push(file.path)
         notes.delete(file.path)
+        folders.delete(file.path)
+        for (const key of [...notes.keys()]) if (key.startsWith(`${file.path}/`)) notes.delete(key)
+        for (const key of [...folders.keys()]) if (key.startsWith(`${file.path}/`)) folders.delete(key)
       },
       renameFile: async (file: TFile | TFolder, newPath: string) => move(file, newPath, true),
     },

@@ -528,6 +528,95 @@ describe('AiRunPaneController NOW PLAYING layout', () => {
       expect(label()?.textContent).toBe('Terminal')
     })
 
+    // LEV-600: what the session was started as stays its name; the agent's
+    // own title goes to the tooltip. A release before LEV-600 saved no mark of
+    // that, so these records carry none.
+    describe('a session started with a name of its own', () => {
+      const rowName = (runId: string) =>
+        container.querySelector(`.ai-run-pane__run[data-run-id="${runId}"] .ai-run-pane__run-name`)
+      const tabLabel = (runId: string) =>
+        container.querySelector(`.ai-run-pane__tab[data-run-id="${runId}"] .ai-run-pane__tab-label`)
+
+      const AGENT_TITLES = ['計画の見直し', 'Codex', 'Cursor', 'Antigravity']
+
+      for (const agentTitle of AGENT_TITLES) {
+        test(`keeps its name in the row and tab while ${agentTitle} runs, and shows the title on hover`, () => {
+          controller.mount(container)
+          const session = createRun({
+            id: 'session-1',
+            host: 'shell',
+            taskPath: '',
+            taskName: 'プロジェクトの壁打ち：新LP',
+          })
+          manager.emit(session)
+          expect(rowName('session-1')?.textContent).toBe('プロジェクトの壁打ち：新LP')
+          expect(tabLabel('session-1')?.textContent).toBe('プロジェクトの壁打ち：新LP')
+
+          session.terminalLabel = agentTitle
+          manager.emit(session)
+          expect(rowName('session-1')?.textContent).toBe('プロジェクトの壁打ち：新LP')
+          expect(tabLabel('session-1')?.textContent).toBe('プロジェクトの壁打ち：新LP')
+          expect(rowName('session-1')?.getAttribute('title')).toBe(`プロジェクトの壁打ち：新LP\n${agentTitle}`)
+          expect(tabLabel('session-1')?.getAttribute('title')).toBe(`プロジェクトの壁打ち：新LP\n${agentTitle}`)
+
+          delete session.terminalLabel
+          session.status = 'succeeded'
+          manager.emit(session)
+          expect(rowName('session-1')?.textContent).toBe('プロジェクトの壁打ち：新LP')
+          expect(rowName('session-1')?.getAttribute('title')).toBe('プロジェクトの壁打ち：新LP')
+        })
+      }
+
+      test('the tooltip follows a new title from the agent', () => {
+        controller.mount(container)
+        const session = createRun({
+          id: 'session-1',
+          host: 'shell',
+          taskPath: '',
+          taskName: 'ゴールを壁打ち：売上2倍',
+          terminalLabel: 'Claude Code',
+        })
+        manager.emit(session)
+        expect(tabLabel('session-1')?.getAttribute('title')).toBe('ゴールを壁打ち：売上2倍\nClaude Code')
+
+        session.terminalLabel = '計画の見直し'
+        manager.emit(session)
+        expect(tabLabel('session-1')?.textContent).toBe('ゴールを壁打ち：売上2倍')
+        expect(tabLabel('session-1')?.getAttribute('title')).toBe('ゴールを壁打ち：売上2倍\n計画の見直し')
+        expect(rowName('session-1')?.getAttribute('title')).toBe('ゴールを壁打ち：売上2倍\n計画の見直し')
+      })
+
+      for (const terminalName of ['Terminal', 'ターミナル']) {
+        test(`a + terminal named "${terminalName}" still names the program it runs`, () => {
+          controller.mount(container)
+          const shell = createRun({ id: 'shell-1', host: 'shell', taskPath: '', taskName: terminalName })
+          manager.emit(shell)
+          shell.terminalLabel = 'Antigravity'
+          manager.emit(shell)
+          expect(tabLabel('shell-1')?.textContent).toBe('Antigravity')
+          expect(tabLabel('shell-1')?.getAttribute('title')).toBe('Antigravity')
+        })
+      }
+
+      test('a shell with no name names the program it runs, and says "Terminal" otherwise', () => {
+        controller.mount(container)
+        const shell = createRun({ id: 'shell-1', host: 'shell', taskPath: '', taskName: '  ' })
+        manager.emit(shell)
+        expect(tabLabel('shell-1')?.textContent).toBe('Terminal')
+        shell.terminalLabel = 'Codex'
+        manager.emit(shell)
+        expect(tabLabel('shell-1')?.textContent).toBe('Codex')
+      })
+
+      test('an AI task run keeps its task name', () => {
+        controller.mount(container)
+        manager.emit(createRun({ id: 'run-a', taskName: 'AI デイリーレビュー', terminalLabel: 'Claude Code' }))
+        expect(rowName('run-a')?.textContent).toBe('AI デイリーレビュー')
+        expect(tabLabel('run-a')?.textContent).toBe('AI デイリーレビュー')
+        expect(tabLabel('run-a')?.getAttribute('title')).toBe('AI デイリーレビュー')
+      })
+    })
+
     test('sidebar and content live inside a layout row that collapse hides', () => {
       controller.mount(container)
       manager.emit(createRun())

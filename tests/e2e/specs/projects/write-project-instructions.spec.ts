@@ -13,6 +13,7 @@ import {
   todayKey,
   writeNodeCli,
 } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 
 // LEV-419: a project's AI instructions, written in the project board's edit
 // dialog, open the first prompt of that project's AI tasks.
@@ -145,7 +146,7 @@ test("instructions written for a project open the first prompt of its AI tasks",
   // Starting the project's AI task sends the instructions first.
   await row.locator(".play-stop-button").click()
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 15_000 }).toBe(true)
-  const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
+  const argv = await readJsonFile<string[]>(argvFile)
   const prompt = argv[argv.length - 1]
   expect(prompt.startsWith("# Project instructions")).toBe(true)
   expect(prompt).toContain(`${INSTRUCTIONS} Ask first.`)

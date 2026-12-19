@@ -1590,7 +1590,7 @@ describe('interrupted AI run timer reconciliation', () => {
     expect(inst.startTime).toBeUndefined()
     expect(view.currentInstance).toBeNull()
     expect(cleanup.runningTasksDelete).toHaveBeenCalledWith(
-      { taskPath: TASK_PATH },
+      { instanceId: inst.instanceId, taskPath: inst.task.path, legacyPathFallback: true },
       expect.any(Function),
     )
     expect(cleanup.removeTaskLogForInstanceOnDate).not.toHaveBeenCalled()
@@ -2927,7 +2927,24 @@ describe('TaskChuteView with a real AI manager', () => {
       expect(window.children).toHaveLength(1)
     })
 
+    /** An AI at work keeps the timer it was started from (LEV-572): only another one is left to settle. */
+    const timeItAnew = () => {
+      ai.instanceId = 'linked-ai-2'
+    }
+
+    test('the timers go on with the AI', async () => {
+      const stop = jest.spyOn(window.manager, 'requestStopForTask')
+      rename()
+
+      await settle()
+
+      expect([human.state, ai.state]).toEqual(['running', 'running'])
+      expect(stop).not.toHaveBeenCalled()
+      expect(window.children[0].killed).toEqual([])
+    })
+
     test('settling the timers it leaves behind does not stop the AI', async () => {
+      timeItAnew()
       rename()
 
       await settle()
@@ -2961,6 +2978,7 @@ describe('TaskChuteView with a real AI manager', () => {
 
     test('settling a timer still stops an AI of the note as it is named now', async () => {
       const stop = jest.spyOn(window.manager, 'requestStopForTask')
+      timeItAnew()
       rename()
 
       await settle()

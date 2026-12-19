@@ -10243,6 +10243,12 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   font-weight: var(--font-semibold);
 }
 
+.project-instructions-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
 .project-instructions-input {
   width: 100%;
   min-height: 9em;

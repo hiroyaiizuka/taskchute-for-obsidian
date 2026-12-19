@@ -3,17 +3,18 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 
 // #181: comments written while working — the day's comments behind a button
 // at the bottom right of the task list (LEV-346), and a running task's
 // comments under its row.
 
-function readDayComments(vaultDir: string, dateKey: string): Array<{ text: string; instanceId?: string }> {
+async function readDayComments(vaultDir: string, dateKey: string): Promise<Array<{ text: string; instanceId?: string }>> {
   const file = path.join(vaultDir, "TaskChute", "Logs", `${dateKey.slice(0, 7)}-state.json`)
   if (!fs.existsSync(file)) return []
-  const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as {
+  const parsed = await readJsonFile<{
     days?: Record<string, { comments?: Array<{ text: string; instanceId?: string; deletedAt?: number }> }>
-  }
+  }>(file)
   return (parsed.days?.[dateKey]?.comments ?? []).filter((c) => c.deletedAt === undefined)
 }
 
@@ -76,7 +77,7 @@ test("a comment on the day is kept in the day state, with no count on the button
   await dayInput(page).press("Enter")
 
   await expect(dayWindow(page).locator(".taskchute-comment-text")).toHaveText(["Finish the draft before lunch"])
-  await expect.poll(() => readDayComments(vaultDir, today).map((c) => c.text)).toEqual(["Finish the draft before lunch"])
+  await expect.poll(async () => (await readDayComments(vaultDir, today)).map((c) => c.text)).toEqual(["Finish the draft before lunch"])
   await expect(dayInput(page)).toBeFocused()
 
   await page.keyboard.press("Escape")

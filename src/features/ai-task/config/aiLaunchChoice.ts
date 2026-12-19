@@ -18,11 +18,15 @@ export interface AiAgentDefaults {
   modelId: string
   effort: AiEffort
 }
+export type PickedReferencesCheck = (() => boolean) & {
+  adopt?: (path: string | null, version?: number) => void
+}
+
 export interface AiLaunchChoice extends AiAgentDefaults {
   host: AiTaskHost
   mode: 'advance' | 'brainstorm'
   /** In-memory guard for the linked notes resolved when the picker opened. */
-  referencesCurrent?: () => boolean
+  referencesCurrent?: PickedReferencesCheck
 }
 
 export function modelEfforts(host: AiTaskHost, modelId: string, catalog: AiModelCatalog): AiReasoningBudget[] {

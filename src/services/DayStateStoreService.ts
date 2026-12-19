@@ -1,6 +1,7 @@
 import { DayComment, DayState, DeletedInstance, HiddenRoutine, DayStateServiceAPI, RecipeProgressEntry } from '../types';
 import { generateCommentId, visibleComments } from './dayState/comments';
 import { renamePathsInDayState } from './dayState/pathRename';
+import { DayStateUnreadableError } from './dayState/DayStateUnreadableError';
 import { getEffectiveDeletedAt, isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry } from './dayState/conflictResolver';
 
 export interface DayStateStoreServiceOptions {
@@ -442,7 +443,10 @@ export class DayStateStoreService {
   }
 
   private persistAsync(dateKey?: string): void {
-    void this.persist(dateKey);
+    void this.persist(dateKey).catch((error: unknown) => {
+      // The persistence layer has already reported the skipped write.
+      if (!(error instanceof DayStateUnreadableError)) throw error;
+    });
   }
 
   private clearPendingForDateKey(dateKey: string): void {

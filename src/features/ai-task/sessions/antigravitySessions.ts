@@ -201,10 +201,8 @@ async function summaryDbFingerprint(fs: SessionFileSystem, dbPath: string): Prom
   return [stat.size, stat.mtimeMs, wal?.size ?? -1, wal?.mtimeMs ?? -1].join(':')
 }
 
-function parseModifiedTime(raw: string | undefined, fallbackMs: number): number {
-  if (!raw || raw.trim().length === 0) return fallbackMs
-  const parsed = Date.parse(raw)
-  return Number.isFinite(parsed) ? parsed : fallbackMs
+function summaryDbPath(home: string): string {
+  return joinSessionPath(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db')
 }
 
 export const antigravitySessions: AgentSessionSource = {
@@ -213,7 +211,7 @@ export const antigravitySessions: AgentSessionSource = {
     if (!home) return []
     const brainRoot = joinSessionPath(home, '.gemini', 'antigravity-cli', 'brain')
     // Titles and folders come from the summary database, which changes without the transcript.
-    const revision = await summaryDbFingerprint(fs, joinSessionPath(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db'))
+    const revision = await summaryDbFingerprint(fs, summaryDbPath(home))
     const files: AgentSessionFile[] = []
     for (const entry of await fs.listEntries(brainRoot)) {
       if (!entry.isDirectory || !isAgentSessionId(entry.name)) continue
@@ -235,23 +233,25 @@ export const antigravitySessions: AgentSessionSource = {
     return files
   },
 
+  async lastMessageAt(fs, file): Promise<number | null> {
+    // The transcript's lines carry no time: the summary database's is the conversation's.
+    const home = fs.homeDirectory()
+    if (!home) return null
+    const raw = (await getSummaryTables(fs, summaryDbPath(home))).modifiedTimes.get(file.id)
+    const time = raw ? Date.parse(raw) : Number.NaN
+    return Number.isFinite(time) ? time : null
+  },
+
   async summarize(fs, file): Promise<AgentSessionSummary | null> {
     const home = fs.homeDirectory()
     if (!home) return null
-    const dbPath = joinSessionPath(
-      home,
-      '.gemini',
-      'antigravity-cli',
-      'conversation_summaries.db',
-    )
-    const tables = await getSummaryTables(fs, dbPath)
+    const tables = await getSummaryTables(fs, summaryDbPath(home))
     const rawWorkspaces = tables.workspaces.get(file.id)
     const cwd = parseAntigravityWorkspaceUri(rawWorkspaces)
     if (!cwd) return null
 
     const dbTitle = tables.titles.get(file.id)
     const dbPreview = tables.previews.get(file.id)
-    const dbModified = tables.modifiedTimes.get(file.id)
 
     let firstText: string | undefined
     let lastText: string | undefined
@@ -269,7 +269,6 @@ export const antigravitySessions: AgentSessionSource = {
       firstText: firstText ?? (dbPreview?.trim() || undefined),
       lastText,
       fallbackTitle: folderName(cwd),
-      updatedAt: parseModifiedTime(dbModified, file.mtimeMs),
     })
   },
 

@@ -7,13 +7,13 @@
  * hand), the vault (a map of notes) and the clock.
  */
 
-import { TFile, type App } from 'obsidian'
+import { TFile, TFolder, type App } from 'obsidian'
 import { mapAiAgents } from '@/features/ai-task/agents'
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AiTaskLogWriter } from '@/features/ai-task/services/AiTaskLogWriter'
 import { AiTaskManager, type AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
 import { isOwnedByTaskNote } from '@/features/ai-task/services/taskRunOwner'
-import { TerminalDispatcher } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
+import { TerminalDispatcher, type AiTerminalDispatcher } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import {
   NodeProcessGateway,
   type SpawnProcessRequest,
@@ -111,6 +111,14 @@ export class Notes {
     }
   }
 
+  /** What the vault has at the path: a note, or the folder of some. */
+  at(path: string): TFile | TFolder | null {
+    if (this.files.has(path)) return Object.assign(new TFile(), { path, extension: 'md' })
+    const inside = [...this.files.keys()].filter((name) => name.startsWith(`${path}/`))
+    if (inside.length === 0) return null
+    return Object.assign(new TFolder(), { path, children: inside.map((name) => this.at(name)) })
+  }
+
   all(): Note[] {
     return [...this.files].map(([path, content]) => readNote(path, content))
   }
@@ -161,6 +169,10 @@ export class Device {
   readonly clock: Clock
   /** The task notes, in the order the vault lists them; null until Obsidian has read the note. */
   frontmatter = new Map<string, Record<string, unknown> | null>()
+  /** A whole vault for the manager to run in, instead of the notes above (see renamedNoteHarness). */
+  app?: App
+  /** Keeps terminal AIs over a reload; without it they end with their window. */
+  broker?: AiTerminalDispatcher
 
   constructor(startAt = new Date(2026, 11, 16, 9, 0, 0).getTime()) {
     this.clock = new Clock(startAt)
@@ -241,8 +253,7 @@ export class Window {
           create: notes.create,
           modify: async (file, content) => notes.files.set(file.path, content),
           read: async (file) => notes.files.get(file.path) ?? '',
-          getAbstractFileByPath: (path) =>
-            notes.files.has(path) ? Object.assign(new TFile(), { path }) : null,
+          getAbstractFileByPath: (path) => notes.at(path),
         },
         fileManager: { trashFile: async () => undefined },
       },
@@ -254,7 +265,7 @@ export class Window {
       getRetentionDays: () => 0,
     })
     this.deps = {
-      app: {
+      app: device.app ?? {
         vault: {
           cachedRead: async () => '## Prompt\n\nDo the thing\n',
           adapter: { getBasePath: () => '/vault' },
@@ -267,13 +278,13 @@ export class Window {
         },
       },
       isOwnedByTaskNote: (owner, taskPath) =>
-        isOwnedByTaskNote(device.taskNotes(), 'TaskChute/Task', owner, taskPath),
+        isOwnedByTaskNote(device.app ?? device.taskNotes(), 'TaskChute/Task', owner, taskPath),
       dispatchers: mapAiAgents((agent) => agent.createDispatcher(gateway)),
       binaryLocator: { resolve: async (host) => `/bin/${host}` },
       logWriter,
       log: (_level, ...args) => this.warnings.push(args),
       terminal: {
-        dispatcher: new TerminalDispatcher(gateway),
+        dispatcher: device.broker ?? new TerminalDispatcher(gateway),
         isSupported: () => true,
         makeTempFilePath: (prefix) => `/tmp/${prefix}.log`,
         readAndDeleteFile: async () => '',

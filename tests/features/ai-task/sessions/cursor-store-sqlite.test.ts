@@ -109,7 +109,6 @@ describe('Cursor store.db (real SQLite)', () => {
       path: path.join(chatDir, 'meta.json'),
       cwd: '/work/project',
       title: 'project',
-      updatedAt: 42,
     })
   })
 
