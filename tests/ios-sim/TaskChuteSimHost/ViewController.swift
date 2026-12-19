@@ -219,8 +219,9 @@ final class ViewController: UIViewController, WKNavigationDelegate, WKScriptMess
         native["extraCandidateBarHeight"] = r2(extra)
         native["effectiveKeyboardTopY"] = r2(view.bounds.height - lastKeyboardOverlap - extra)
         combined["native"] = native
-        if let data = try? JSONSerialization.data(withJSONObject: combined, options: []),
-           let json = String(data: data, encoding: .utf8) {
+        if let data = try? JSONSerialization.data(withJSONObject: combined, options: [.sortedKeys]),
+           let json = String(data: data, encoding: .utf8),
+           telemetryView.accessibilityValue != json {
             telemetryView.accessibilityValue = json
         }
     }

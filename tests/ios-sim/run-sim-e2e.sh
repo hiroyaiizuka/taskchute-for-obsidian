@@ -98,6 +98,10 @@ run_device_tests() {
     -destination "platform=iOS Simulator,id=$udid" \
     -derivedDataPath "$DERIVED_DATA" \
     -resultBundlePath "$result_bundle" \
+    -parallel-testing-enabled NO \
+    -test-timeouts-enabled YES \
+    -default-test-execution-time-allowance 90 \
+    -maximum-test-execution-time-allowance 120 \
     $only_testing_flags \
     2>&1 | tee "$log_file"
   local status=${PIPESTATUS[0]}

@@ -247,15 +247,26 @@ function boot() {
   ready = true;
   postMetrics();
 
-  input.addEventListener("input", () => setTimeout(postMetrics, 140));
-  input.addEventListener("focus", () => setTimeout(postMetrics, 100));
-  input.addEventListener("blur", () => setTimeout(postMetrics, 250));
+  let scheduled = 0;
+  const scheduleMetrics = (delay = 50) => {
+    if (scheduled) clearTimeout(scheduled);
+    scheduled = setTimeout(() => {
+      scheduled = 0;
+      postMetrics();
+    }, delay);
+  };
+
+  input.addEventListener("input", () => scheduleMetrics(150));
+  input.addEventListener("focus", () => scheduleMetrics(120));
+  input.addEventListener("blur", () => scheduleMetrics(250));
   input.addEventListener("autocomplete-selected", () => postMetrics());
-  window.addEventListener("resize", postMetrics);
-  window.addEventListener("scroll", postMetrics, true);
-  window.visualViewport?.addEventListener("resize", postMetrics);
-  window.visualViewport?.addEventListener("scroll", postMetrics);
-  setInterval(postMetrics, 200);
+  window.addEventListener("resize", () => scheduleMetrics(60));
+  window.addEventListener("scroll", () => scheduleMetrics(60), true);
+  window.visualViewport?.addEventListener("resize", () => scheduleMetrics(60));
+  window.visualViewport?.addEventListener("scroll", () => scheduleMetrics(60));
+
+  const mo = new MutationObserver(() => scheduleMetrics(60));
+  mo.observe(document.body, { childList: true, attributes: true, attributeFilter: ["style", "class"] });
 }
 
 if (document.readyState === "loading") {
