@@ -41,6 +41,8 @@ function loadMutation(files) {
   // A test that covers one may detect it only by hanging: count them per test,
   // so such tests are shown as unsure rather than as candidates.
   const timeouts = new Map();
+  // Mutants each test runs through: a test covering none is unmeasured, not useless.
+  const covered = new Map();
   let total = 0;
   let killed = 0;
   for (const file of files) {
@@ -56,6 +58,10 @@ function loadMutation(files) {
     for (const [src, f] of Object.entries(report.files)) {
       for (const m of f.mutants) {
         total++;
+        for (const id of m.coveredBy ?? []) {
+          const n = names.get(id);
+          if (n) covered.set(n, (covered.get(n) ?? 0) + 1);
+        }
         if (m.status === 'Timeout') {
           for (const id of m.coveredBy ?? []) {
             const n = names.get(id);
@@ -68,7 +74,7 @@ function loadMutation(files) {
       }
     }
   }
-  return { sets, total, killed, timeouts };
+  return { sets, total, killed, timeouts, covered };
 }
 
 function analyse(sets) {
@@ -117,9 +123,12 @@ function analyse(sets) {
   return { result, universe: posting.size };
 }
 
-function report(title, sets, extra = '', timeouts = new Map()) {
+function report(title, sets, extra = '', timeouts = new Map(), covered = null) {
   const { result, universe } = analyse(sets);
-  for (const [t, r] of result) r.timeouts = timeouts.get(t) ?? 0;
+  for (const [t, r] of result) {
+    r.timeouts = timeouts.get(t) ?? 0;
+    r.covered = covered ? covered.get(t) ?? 0 : null;
+  }
   const inScope = [...result].filter(([t]) => t.startsWith(scope));
   const empty = inScope.filter(([, r]) => r.size === 0);
   const subsumed = inScope.filter(([, r]) => r.size > 0 && r.subsumedBy);
@@ -143,7 +152,10 @@ function report(title, sets, extra = '', timeouts = new Map()) {
     `- set to nothing (adds no element): ${empty.length}`,
     `- subsumed by one other test: ${subsumed.length}`,
     ...(timeouts.size
-      ? [`- of those (nothing + subsumed), covering no timed-out mutant: ${[...empty, ...subsumed].filter(([, r]) => r.timeouts === 0).length}`]
+      ? [
+          `- nothing, but covering no mutant at all (unmeasured, not useless): ${empty.filter(([, r]) => r.covered === 0).length}`,
+          `- candidates (nothing or subsumed, covering mutants, none of them timed out): ${[...empty, ...subsumed].filter(([, r]) => r.timeouts === 0 && r.covered > 0).length}`,
+        ]
       : []),
     `- greedy cover keeps ${cover} tests; out of cover (in scope): ${outOfCover.length}`,
     '',
@@ -167,8 +179,8 @@ if (cov) {
 }
 const mut = opts('--mutation');
 if (mut.length) {
-  const { sets, total, killed, timeouts } = loadMutation(mut);
-  const r = report('Mutation (mutants killed)', sets, `- mutants: ${total}, killed: ${killed}`, timeouts);
+  const { sets, total, killed, timeouts, covered } = loadMutation(mut);
+  const r = report('Mutation (mutants killed)', sets, `- mutants: ${total}, killed: ${killed}`, timeouts, covered);
   out.push(r.text);
   for (const [t, v] of r.result) csvRows.set(t, { ...(csvRows.get(t) ?? {}), mut: v });
 }
@@ -177,12 +189,12 @@ console.log(out.join('\n'));
 const csv = opt('--csv');
 if (csv) {
   const q = (s) => `"${String(s ?? '').replaceAll('"', '""')}"`;
-  const head = 'file,test,cov_size,cov_unique,cov_subsumed_by,cov_in_cover,mut_size,mut_unique,mut_subsumed_by,mut_in_cover,mut_timeouts_covered';
+  const head = 'file,test,cov_size,cov_unique,cov_subsumed_by,cov_in_cover,mut_size,mut_unique,mut_subsumed_by,mut_in_cover,mut_timeouts_covered,mut_mutants_covered';
   const rows = [...csvRows]
     .filter(([t]) => t.startsWith(scope))
     .map(([t, { cov: c, mut: m }]) => {
       const [file, ...rest] = t.split(' :: ');
-      return [q(file), q(rest.join(' :: ')), c?.size, c?.unique, q(c?.subsumedBy), c?.inCover, m?.size, m?.unique, q(m?.subsumedBy), m?.inCover, m?.timeouts].join(',');
+      return [q(file), q(rest.join(' :: ')), c?.size, c?.unique, q(c?.subsumedBy), c?.inCover, m?.size, m?.unique, q(m?.subsumedBy), m?.inCover, m?.timeouts, m?.covered].join(',');
     });
   fs.writeFileSync(csv, [head, ...rows].join('\n') + '\n');
 }

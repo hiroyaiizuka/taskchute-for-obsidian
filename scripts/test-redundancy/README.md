@@ -54,7 +54,8 @@ For each view the report gives
 
 **Mutation is the deciding view.** A test is a removal candidate when, in the mutation
 view, it is *nothing* or *subsumed* and covers no timed-out mutant (`mut_timeouts_covered`
-is 0 in `tests.csv`): a timed-out mutant names no killing test, so a test that detects a
+is 0 in `tests.csv`) and runs through at least one mutant (`mut_mutants_covered` > 0;
+a test that runs through none is unmeasured, not useless): a timed-out mutant names no killing test, so a test that detects a
 bug only by hanging would otherwise look useless.
 
 Neither view measures embedded programs: the code under `services/broker-source/` (and
