@@ -69,6 +69,11 @@ always goes through review: list the candidates and the reason in the PR.
 
 ## Notes
 
+- Many timed-out mutants usually mean the machine was overloaded. To retest only them,
+  drop the `Timeout` mutants from the shard's `stryker-incremental.json` and run the
+  shard again with fewer workers and a longer timeout
+  (`--concurrency 4 --timeout-ms 10000`); everything else is reused.
+
 - Code that kills process groups (in ai-task: `services/NodeProcessGateway.ts`,
   `services/TerminalSessionBroker.ts`) can, once mutated, kill Stryker itself; the
   report is written only at the end, so the whole run is lost. Take such files out with

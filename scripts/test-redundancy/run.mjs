@@ -2,7 +2,7 @@
 // Periodic review of redundant unit tests. See scripts/test-redundancy/README.md.
 //
 //   node scripts/test-redundancy/run.mjs coverage [--target src/features/ai-task]
-//   node scripts/test-redundancy/run.mjs mutation [--target ...] [--shard 1/2] [--concurrency N]
+//   node scripts/test-redundancy/run.mjs mutation [--target ...] [--shard 1/2] [--concurrency N] [--timeout-ms N]
 //                                           [--isolate a.ts,b.ts [--isolated]]
 //   node scripts/test-redundancy/run.mjs report   [--target ...]
 //
@@ -111,6 +111,8 @@ if (mode === 'mutation') {
   const args = ['run', 'scripts/test-redundancy/stryker.config.mjs'];
   const c = opt('--concurrency');
   if (c) args.push('--concurrency', c);
+  const t = opt('--timeout-ms');
+  if (t) args.push('--timeoutMS', t);
   run(bin('stryker'), args);
 }
 
