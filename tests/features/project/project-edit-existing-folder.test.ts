@@ -174,6 +174,26 @@ describe('edit dialog: existing unlinked room AGENTS.md protection', () => {
     )
   })
 
+  test('Brainstorm with AI from the dialog starts the session under the project brainstorm name', async () => {
+    useLocale('ja')
+    const { vault, plugin, open } = setup({})
+    const actual = jest.requireActual<typeof import('@/features/goal/goalSession')>('@/features/goal/goalSession')
+    ;(startProjectSession as jest.Mock).mockImplementationOnce(actual.startProjectSession)
+    const names: string[] = []
+    plugin.aiTaskManager.startPickedAgentSession.mockImplementation(async (options: { name: string }) => {
+      names.push(options.name)
+      return { id: 'run-1' }
+    })
+    Object.assign(vault.app, { workspace: { getLeavesOfType: () => [{ view: {} }] } })
+    await open()
+    document.querySelector<HTMLButtonElement>('.project-edit-ai')!.click()
+    await flush()
+    document.querySelector<HTMLButtonElement>('[data-ai-start="antigravity"]')!.click()
+    await flush()
+
+    expect(names).toEqual(['プロジェクトの壁打ち：Site'])
+  })
+
   test('Cancel makes no link and creates no files', async () => {
     const { vault, open } = setup({ [`${room()}/AGENTS.md`]: 'Keep replies short.\n' })
     await open()

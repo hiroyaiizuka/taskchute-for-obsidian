@@ -268,6 +268,14 @@ export interface AiRunRecord {
    */
   cliEndedAt?: number
   /**
+   * Shell sessions only: what the tab calls the session while a program runs.
+   * 'name': its own name (a goal or project session, a resumed
+   * conversation); terminalLabel goes to the tooltip. 'program':
+   * terminalLabel (+ and split). Absent from what a release before LEV-600
+   * made: see runTabLabel.
+   */
+  labelSource?: 'name' | 'program'
+  /**
    * The latest thing the user should know about the terminal machinery
    * itself (not the program in it). Shown by the pane beside the terminal,
    * never written into the PTY stream.
