@@ -53,7 +53,8 @@ const testFiles = walk(
   ['e2e', 'guardrails'],
 );
 const listFile = path.join(outDir, 'tests.txt');
-fs.writeFileSync(listFile, testFiles.join('\n') + '\n');
+// `report` may run while a mutation stage is using this list, so leave it alone.
+if (mode !== 'report') fs.writeFileSync(listFile, testFiles.join('\n') + '\n');
 
 // Tests that check how the plugin strips Claude Code's own markers from child
 // processes fail when this itself runs inside Claude Code, so drop them here.
