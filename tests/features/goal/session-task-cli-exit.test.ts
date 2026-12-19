@@ -31,10 +31,11 @@ const DATE_ONLY = [
   'requestIdleCallback', 'cancelIdleCallback', 'setImmediate', 'clearImmediate', 'setInterval', 'clearInterval',
   'setTimeout', 'clearTimeout',
 ] as const
-const STARTED = Date.parse('2026-12-18T09:00:00.000Z')
-const CLI_ENDED = Date.parse('2026-12-18T09:20:00.000Z')
-const LATER = Date.parse('2026-12-18T09:30:00.000Z')
-const NEXT_DAY = Date.parse('2026-12-19T08:00:00.000Z')
+// Local times, so the day of each is 2026-12-18 (and 12-19) in any time zone.
+const STARTED = new Date(2026, 11, 18, 9, 0).getTime()
+const CLI_ENDED = new Date(2026, 11, 18, 9, 20).getTime()
+const LATER = new Date(2026, 11, 18, 9, 30).getTime()
+const NEXT_DAY = new Date(2026, 11, 19, 8, 0).getTime()
 const LEDGER = 'Log/running-task.json'
 const picked = { host: 'claude', modelId: '', effort: 'automatic' } as const
 
@@ -139,7 +140,7 @@ test('the CLI ending stops the task at its end, writes the note as of then, and 
   expect(h.sessionState.load().find((item) => item.record.id === runId)?.record.cliEndedAt).toBe(CLI_ENDED)
   await expect(ask({ op: 'ai-status' })).resolves.toMatchObject({
     ok: true,
-    runs: [{ runId, kind: 'task', status: 'running', taskId: note.taskId, endedAt: null, cliEndedAt: '2026-12-18T09:20:00.000Z' }],
+    runs: [{ runId, kind: 'task', status: 'running', taskId: note.taskId, endedAt: null, cliEndedAt: new Date(CLI_ENDED).toISOString() }],
     timers: [],
   })
 })
