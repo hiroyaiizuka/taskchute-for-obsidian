@@ -457,3 +457,45 @@ describe('TaskChuteViewController background activation', () => {
     expect(plugin.app.workspace.getLeavesOfType).not.toHaveBeenCalled()
   })
 })
+
+describe('TaskChuteViewController with a TaskChute tab Obsidian has not loaded yet', () => {
+  // A tab behind another one when Obsidian opened stays unloaded until it is
+  // shown: its view names the type and has none of the view's methods.
+  const notLoadedTab = () => ({ view: { getViewType: () => VIEW_TYPE_TASKCHUTE }, isDeferred: true })
+
+  test('getViews lists only the views that are loaded', () => {
+    const loaded = { getViewType: () => VIEW_TYPE_TASKCHUTE, getCurrentDateString: () => '2026-12-18' }
+    const plugin = createPlugin({
+      activeLeaf: null,
+      taskChuteLeaves: [notLoadedTab(), { view: loaded }, notLoadedTab()] as MockLeaf[],
+    })
+
+    expect(new TaskChuteViewController(plugin).getViews()).toEqual([loaded])
+  })
+
+  test('getOrCreateView loads the first TaskChute tab instead of closing every TaskChute tab', async () => {
+    const loaded = { getViewType: () => VIEW_TYPE_TASKCHUTE, openSessionHistory: jest.fn() }
+    const tab = {
+      ...notLoadedTab(),
+      loadIfDeferred: jest.fn(async () => {
+        Object.assign(tab, { view: loaded, isDeferred: false })
+      }),
+    }
+    const detachLeavesOfType = jest.fn()
+    const plugin = {
+      app: {
+        workspace: {
+          getMostRecentLeaf: jest.fn(() => null),
+          getLeavesOfType: jest.fn(() => [tab]),
+          detachLeavesOfType,
+        },
+      },
+    } as unknown as TaskChutePluginLike
+
+    const view = await new TaskChuteViewController(plugin).getOrCreateView(['openSessionHistory'])
+
+    expect(view).toBe(loaded)
+    expect(tab.loadIfDeferred).toHaveBeenCalledTimes(1)
+    expect(detachLeavesOfType).not.toHaveBeenCalled()
+  })
+})

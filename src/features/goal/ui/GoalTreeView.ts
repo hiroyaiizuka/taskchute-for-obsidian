@@ -5,6 +5,7 @@ import { RecipeService } from '@/features/recipe/services/RecipeService'
 import { markProjectInProgress } from '@/features/project/markProjectInProgress'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
+import { resumeSessionTask } from '../resumeSessionTask'
 import { revealView } from '@/utils/showLeaf'
 import { formatDate } from '@/utils/date'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
@@ -279,6 +280,7 @@ export class GoalTreeView extends ItemView {
       loadLocalStorage: (key) => app.loadLocalStorage?.(key) ?? null,
       // Sessions the pane opens itself (history, +, split) come back after a restart too.
       onRunShown: (runId) => this.rememberRun(runId),
+      resumeSessionTask: (item) => resumeSessionTask(this.plugin, item, VIEW_TYPE_GOAL_TREE),
     })
     this.aiPane.mount(this.aiPaneEl)
     return this.aiPane

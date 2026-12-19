@@ -223,6 +223,33 @@ function createTerminalHarness(options: HarnessOptions = {}) {
   }
 }
 
+describe('AiTaskManager terminal mode: an AI task row after its CLI (LEV-607)', () => {
+  test('gets no CLI exit file, and a marker in its output ends nothing', async () => {
+    const harness = createTerminalHarness()
+    const create = jest.fn(() => true)
+    const read = jest.fn(async () => '0 1797584400\n')
+    harness.deps.terminal!.cliExitFile = {
+      path: (runId) => `/tmp/taskchute-${runId}.cli-exit`,
+      create,
+      read,
+      remove: jest.fn(async () => undefined),
+    }
+
+    const record = await harness.manager.startRun(makeTaskFile(), { mode: 'terminal' })
+    harness.terminal.last.emitData('\x1b]6973;taskchute-cli-exit\x07')
+    await flushPromises()
+
+    expect(harness.terminal.last.request.envPatch).toEqual({ TCO_RUN_ID: record.id })
+    expect(create).not.toHaveBeenCalled()
+    expect(read).not.toHaveBeenCalled()
+    expect(harness.manager.getRun(record.id)).toMatchObject({ status: 'running' })
+    expect(harness.manager.getRun(record.id)?.cliEndedAt).toBeUndefined()
+    expect(harness.manager.getActiveRunForTask(record.taskPath)?.id).toBe(record.id)
+    expect(harness.writeTerminalRunLog).not.toHaveBeenCalled()
+    harness.manager.dispose()
+  })
+})
+
 describe('AiTaskManager terminal mode routing', () => {
   test('uses the terminal dispatcher and marks the record as a terminal run', async () => {
     const harness = createTerminalHarness({

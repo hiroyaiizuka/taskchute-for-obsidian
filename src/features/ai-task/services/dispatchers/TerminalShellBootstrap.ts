@@ -1,3 +1,5 @@
+import { CLI_EXIT_FILE_ENV, CLI_EXIT_MARKER } from '../cliExit'
+
 export const TERMINAL_ARGV_BOOTSTRAP_MARKER =
   'TASKCHUTE_AI_ARGV_BOOTSTRAP_V1'
 export const TERMINAL_ARGV_BOOTSTRAP_ARG_ZERO = 'taskchute-ai'
@@ -36,6 +38,9 @@ export const POSIX_TERMINAL_BOOTSTRAP = [
   '_taskchute_fallback=$4',
   '_taskchute_prefix_count=$5',
   'shift 5',
+  // A goal or project session's (LEV-607): kept here, out of the CLI's sight.
+  `_taskchute_exit_file=\${${CLI_EXIT_FILE_ENV}-}`,
+  `unset ${CLI_EXIT_FILE_ENV}`,
   '_taskchute_mode=',
   '_taskchute_candidate=',
   'if [ -n "$_taskchute_command" ]; then',
@@ -88,6 +93,14 @@ export const POSIX_TERMINAL_BOOTSTRAP = [
   '    { [ "$_taskchute_status" -lt 145 ] || [ "$_taskchute_status" -gt 150 ]; }; then',
   '    printf "TaskChute AI CLI ended unexpectedly (exit code %s)\\n" "$_taskchute_status" >&2',
   '  fi',
+  'fi',
+  // The session's AI ended, the terminal goes on as a shell: say when, and
+  // leave the task's ids behind so a CLI started there later is not its run.
+  // `>|` writes the file made for it even where the rc set noclobber.
+  'if [ -n "$_taskchute_exit_file" ]; then',
+  '  printf "%s %s\\n" "$_taskchute_status" "$(date +%s)" >| "$_taskchute_exit_file" 2>/dev/null',
+  `  printf '${CLI_EXIT_MARKER.replace('\x1b', '\\033').replace('\x07', '\\007')}'`,
+  '  unset TCO_TASK_ID TCO_RUN_ID',
   'fi',
   'trap - INT',
   // Keep the PTY alive after Claude/Codex exits. The replacement shell reads
