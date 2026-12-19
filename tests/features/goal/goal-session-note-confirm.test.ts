@@ -86,7 +86,8 @@ describe('runtime proposal handling with in-memory note storage', () => {
       return note
     })
     const deps = {
-      app: { vault: { process: processNote } } as unknown as App,
+      app: { vault: { process: processNote, read: async () => note, getAbstractFileByPath: () => file } } as unknown as App,
+      confirmProjectUpdate: async () => ({ content: true, instructions: false }),
       createTask: jest.fn(),
       goalFolder: 'Goals',
       headings: { purpose: 'Purpose', successLine: 'Success line', notes: 'Notes' },

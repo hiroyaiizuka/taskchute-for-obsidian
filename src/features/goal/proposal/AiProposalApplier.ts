@@ -21,6 +21,8 @@ export interface AiProposalApplierDeps {
   today: () => string
   /** Saves a project's AI instructions (ProjectInstructionsStore.save), for `update.instructions`. */
   saveInstructions?: (project: TFile, text: string) => Promise<TFile | null | void>
+  /** Runs inside vault.process, against the exact text about to be replaced. */
+  checkProjectContent?: (current: string) => void
 }
 
 export interface AiProposalApplyResult {
@@ -128,11 +130,14 @@ export async function applyAiProposal(
     const { content, instructions } = update
     if (content) {
       await write(1, async () => {
-        await app.vault.process(target, (note) => replaceBody(note, content))
+        await app.vault.process(target, (note) => {
+          deps.checkProjectContent?.(note)
+          return replaceBody(note, content)
+        })
         return target
       })
     }
-    if (instructions) {
+    if (instructions && !(deps.checkProjectContent && result.failed.length)) {
       const save = deps.saveInstructions
       await write(1, async () => {
         if (!save) throw new Error('No place to save the AI instructions')
