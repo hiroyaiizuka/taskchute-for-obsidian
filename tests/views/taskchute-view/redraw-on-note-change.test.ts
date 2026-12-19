@@ -184,6 +184,16 @@ describe('TaskChuteView redraws on task note changes (LEV-627)', () => {
     expect(drawnRows(view)).toEqual([{ path, slot: '8:00-12:00', name: 'Buy stamps' }])
   })
 
+  test('notes in a folder renamed outside the view show at their new paths, with nothing else changed', async () => {
+    vault.note(`${TASKS}/Errands/Buy stamps.md`, task({ scheduled_time: '09:00' }))
+    const view = await open()
+
+    vault.rename(`${TASKS}/Errands`, `${TASKS}/Chores`)
+    await jest.advanceTimersByTimeAsync(SETTLE_MS)
+
+    expect(drawnRows(view).map((drawn) => drawn.path)).toEqual([`${TASKS}/Chores/Buy stamps.md`])
+  })
+
   test('a note removed outside the view leaves the list', async () => {
     vault.note(`${TASKS}/Write report.md`, task({ scheduled_time: '09:00' }))
     vault.note(`${TASKS}/Call the bank.md`, task({ scheduled_time: '13:00' }))

@@ -58,7 +58,7 @@ export class TaskNoteWatcher {
       if (this.isTaskNote(file)) this.schedule()
     }))
     this.host.registerEvent(vault.on('delete', (file) => {
-      if (this.isTaskNote(file)) this.schedule()
+      if (this.isTaskNote(file) || this.isTaskFolder(file)) this.schedule()
     }))
     this.host.registerEvent(metadataCache.on('changed', (file, data, cache) => {
       if (!this.isTaskNote(file)) return
@@ -68,7 +68,11 @@ export class TaskNoteWatcher {
       this.schedule()
     }))
     // What was seen at the new path was of the note there before, if any.
-    this.host.registerEvent(vault.on('rename', (file) => this.forget(file)))
+    // A folder's event may be the only one for the notes in it, so it redraws.
+    this.host.registerEvent(vault.on('rename', (file, oldPath) => {
+      this.forget(file)
+      if (this.isTaskFolder(file) || (!(file instanceof TFile) && this.isUnderTaskFolder(oldPath))) this.schedule()
+    }))
   }
 
   stop(): void {
@@ -90,6 +94,16 @@ export class TaskNoteWatcher {
 
   private isTaskNote(file: TAbstractFile): file is TFile {
     return file instanceof TFile && isTaskFolderNote(file, this.host.getTaskFolderPath())
+  }
+
+  /** A folder inside the task folder, whose notes go or move with it. */
+  private isTaskFolder(file: TAbstractFile): boolean {
+    return !(file instanceof TFile) && this.isUnderTaskFolder(file.path)
+  }
+
+  private isUnderTaskFolder(path: string): boolean {
+    const base = this.host.getTaskFolderPath().replace(/\/+$/, '')
+    return base.length > 0 && path.startsWith(`${base}/`)
   }
 
   private schedule(): void {
