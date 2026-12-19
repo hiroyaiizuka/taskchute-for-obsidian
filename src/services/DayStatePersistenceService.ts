@@ -95,6 +95,7 @@ interface SharedDayStateFiles {
   recentLocalWriteHashes: Map<string, { hashes: Map<string, number>; timestamp: number }>;
   provisionalMonths: Map<string, MonthlyDayStateFile>;
   monthWrites: Map<string, Promise<void>>;
+  monthWritesQueued: Map<string, number>;
 }
 
 export class DayStatePersistenceService {
@@ -118,6 +119,11 @@ export class DayStatePersistenceService {
   private provisionalMonths: SharedDayStateFiles['provisionalMonths'];
   /** The write of each month now running or waiting, so writes of a month run in order. */
   private monthWrites: SharedDayStateFiles['monthWrites'];
+  /**
+   * How many writes of each month have been queued, so a read can tell that
+   * a write began during it, even one that has already landed.
+   */
+  private monthWritesQueued: SharedDayStateFiles['monthWritesQueued'];
 
   constructor(
     plugin: TaskChutePluginLike,
@@ -126,6 +132,7 @@ export class DayStatePersistenceService {
       recentLocalWriteHashes: new Map(),
       provisionalMonths: new Map(),
       monthWrites: new Map(),
+      monthWritesQueued: new Map(),
     },
   ) {
     this.plugin = plugin;
@@ -134,6 +141,7 @@ export class DayStatePersistenceService {
     this.recentLocalWriteHashes = shared.recentLocalWriteHashes;
     this.provisionalMonths = shared.provisionalMonths;
     this.monthWrites = shared.monthWrites;
+    this.monthWritesQueued = shared.monthWritesQueued;
   }
 
   /**
@@ -443,12 +451,14 @@ export class DayStatePersistenceService {
   /** Reads the file once no write of the month is running or queued, reading again when one begins during the read. */
   private async readMonthFileAfterWrites(monthKey: string): Promise<MonthFileRead> {
     let read: MonthFileRead;
+    let queued: number | undefined;
     do {
       while (this.monthWrites.has(monthKey)) {
         await this.monthWrites.get(monthKey);
       }
+      queued = this.monthWritesQueued.get(monthKey);
       read = await this.readMonthFile(monthKey);
-    } while (this.monthWrites.has(monthKey));
+    } while (this.monthWritesQueued.get(monthKey) !== queued);
     return read;
   }
 
@@ -459,15 +469,18 @@ export class DayStatePersistenceService {
     // The file still holds the month as it was before a write now running,
     // so a month read now would be written back over that write. Every write
     // queued meanwhile (a restore, for one) ends before the month is taken,
-    // and a write that begins while the file is read sends the load back to wait.
+    // and a write that begins while the file is read, even one that lands
+    // before the read returns, sends the load back to wait.
     let read: MonthFileRead;
+    let queued: number | undefined;
     do {
       while (this.monthWrites.has(monthKey)) {
         await this.monthWrites.get(monthKey);
       }
       if (this.cache.has(monthKey)) return this.cache.get(monthKey)!;
+      queued = this.monthWritesQueued.get(monthKey);
       read = await this.readMonthFile(monthKey);
-    } while (this.monthWrites.has(monthKey));
+    } while (this.monthWritesQueued.get(monthKey) !== queued);
     if (read.kind === 'unreadable' || read.kind === 'empty') {
       if (read.kind === 'unreadable') {
         console.error('[TaskChute] Failed to parse day state file:', read.error);
@@ -534,6 +547,7 @@ export class DayStatePersistenceService {
    * over by an earlier one that took longer (a backup, for one).
    */
   private writeMonth(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
+    this.monthWritesQueued.set(monthKey, (this.monthWritesQueued.get(monthKey) ?? 0) + 1);
     const previous = this.monthWrites.get(monthKey) ?? Promise.resolve();
     const write = previous.then(() => this.writeMonthNow(monthKey, month));
     const settled = write.then(
@@ -1021,14 +1035,18 @@ export class DayStatePersistenceService {
 
     // Clear cache to force a fresh read from disk
     this.cache.delete(monthKey);
-    const diskMonth = await this.loadMonth(monthKey);
+    const month = await this.loadMonth(monthKey);
+    // Checked before the month is changed, so a skipped flush leaves it as it was.
+    await this.assertWritable(monthKey);
 
-    const mergedMonthly = cloneMonthlyState(diskMonth);
+    // The days are merged into the month every load hands out, not into a copy,
+    // so a save that took the month meanwhile writes them too, and this write
+    // takes that save's day.
     const sectionConfig = new SectionConfigService(this.plugin.settings.customSections);
-    const remoteMonthUpdatedAt = parseIsoTimestamp(diskMonth.metadata?.lastUpdated);
+    const remoteMonthUpdatedAt = parseIsoTimestamp(month.metadata?.lastUpdated);
 
     for (const [dateKey, localDay] of localDayStates) {
-      const diskDay = diskMonth.days[dateKey] ?? createEmptyDayState();
+      const diskDay = month.days[dateKey] ?? createEmptyDayState();
 
       // Merge deletedInstances
       const deletedResult = mergeDeletedInstances(
@@ -1127,19 +1145,18 @@ export class DayStatePersistenceService {
       if (commentsResult.merged.length > 0) {
         mergedDay.comments = commentsResult.merged;
       }
-      mergedMonthly.days[dateKey] = mergedDay;
+      month.days[dateKey] = mergedDay;
     }
 
-    mergedMonthly.metadata.lastUpdated = new Date().toISOString();
-    await this.assertWritable(monthKey);
-    // A save made while the merged month is written adds its day to that month.
-    // If the write fails, the month is dropped rather than kept unwritten: the
-    // next load waits for any save queued behind and reads what it wrote.
-    this.cache.set(monthKey, mergedMonthly);
+    month.metadata.lastUpdated = new Date().toISOString();
     try {
-      await this.writeMonth(monthKey, mergedMonthly);
+      await this.writeMonth(monthKey, month);
     } catch (error) {
-      if (this.cache.get(monthKey) === mergedMonthly) this.cache.delete(monthKey);
+      // A month left holding the merged days unwritten would make the save that
+      // tries them again look done already. The next load waits for any save
+      // queued behind and reads what it wrote.
+      if (this.cache.get(monthKey) === month) this.cache.delete(monthKey);
+      if (this.provisionalMonths.get(monthKey) === month) this.provisionalMonths.delete(monthKey);
       throw error;
     }
   }
