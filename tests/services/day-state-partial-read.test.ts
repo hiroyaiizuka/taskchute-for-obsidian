@@ -2012,6 +2012,33 @@ describe('a read that returns the file as it was before a write that began and l
       renamed: ['TASKS/z.md'],
     })
   })
+  it.each(['the cache drops', 'the cache stays'])(
+    'reads again for a load, so a save after the load keeps the day that write saved (%s)',
+    async (cache) => {
+      const { plugin, store, vault } = createPlugin()
+      store.set(PATH, fullFile())
+      const service = new DayStatePersistenceService(plugin)
+      const calls = holdVault(vault)
+
+      const loading = service.loadDay(october(5))
+      await settle()
+      const loadRead = calls.splice(0)[0]
+      const first = outcome(service.saveDay(october(2), dayWith('on the 2nd')))
+      ;(await letReadsGoUntilWrite(calls)).go()
+      await settle()
+      if (cache === 'the cache drops') service.clearCache()
+      loadRead.goAsBegun()
+      await letAllGo(calls, 'the earliest call first')
+      await loading
+      const second = outcome(service.saveDay(october(5), dayWith('on the 5th')))
+      await letAllGo(calls, 'the earliest call first')
+
+      expect({ saves: await Promise.all([first, second]), file: commentsByDay(store) }).toEqual({
+        saves: ['saved', 'saved'],
+        file: { '2026-10-01': ['kept comment'], '2026-10-02': ['on the 2nd'], '2026-10-05': ['on the 5th'] },
+      })
+    },
+  )
 })
 
 describe('a write barrier flush and a save of another view that both wait for a write of the month (LEV-631)', () => {
@@ -2114,6 +2141,19 @@ describe('a write barrier flush and a save of another view that both wait for a 
     expect({ results: (await Promise.all([flushing, again])).map(String), file: commentsByDay(store) }).toEqual({
       results: ['Error: disk full', 'saved'],
       file: { '2026-10-05': ['on the 5th'] },
+    })
+  })
+  it('leave no day of a refused flush in the month the next load hands out', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+
+    const refused = await outcome(service.mergeAndSaveMonth('2026-10', new Map([['2026-10-05', dayWith('on the 5th')]])))
+
+    expect({ refused, loaded: textsOf(await service.loadDay(october(5))), file: store.get(PATH) }).toEqual({
+      refused: 'refused',
+      loaded: undefined,
+      file: halfWritten(),
     })
   })
 })
