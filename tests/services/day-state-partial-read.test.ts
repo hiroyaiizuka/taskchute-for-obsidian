@@ -1866,13 +1866,95 @@ describe('renaming a task file (LEV-631)', () => {
     }).toEqual({ backups: [fullFile()], backupPaths: [true], renamed: ['TASKS/z.md'] })
   })
 
-  it('leaves a file it cannot read as it is', async () => {
+  it('leaves a file it cannot read as it is, and logs it', async () => {
     const { plugin, store } = createPlugin()
     store.set(PATH, halfWritten())
     const service = new DayStatePersistenceService(plugin)
+    const warn = jest.spyOn(console, 'warn')
 
     await service.renameTaskPath('TASKS/a.md', 'TASKS/z.md')
 
     expect(store.get(PATH)).toBe(halfWritten())
+    expect(warn).toHaveBeenCalledWith('[DayStatePersistenceService] Failed to rename task path', PATH, expect.anything())
+  })
+
+  it('keeps the rename when a view saves from the cache while the rename is written', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    await service.loadDay(october(2))
+    const calls = holdVault(vault)
+
+    const renaming = outcome(service.renameTaskPath('TASKS/a.md', 'TASKS/z.md'))
+    const write = await letReadsGoUntilWrite(calls)
+    const saving = outcome(service.saveDay(october(2), dayWith('on the 2nd')))
+    await settle()
+    calls.unshift(write)
+    await letAllGo(calls, 'the earliest call first')
+
+    expect({
+      results: await Promise.all([renaming, saving]),
+      file: commentsByDay(store),
+      renamed: deletedPathsOn(store, '2026-10-01'),
+    }).toEqual({
+      results: ['saved', 'saved'],
+      file: { '2026-10-01': ['kept comment'], '2026-10-02': ['on the 2nd'] },
+      renamed: ['TASKS/z.md'],
+    })
+  })
+
+  it.each(orders)('reads the file again when a save of the month begins during its read, and keeps both (%s)', async (order) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    await service.loadDay(october(2))
+    const calls = holdVault(vault)
+
+    const renaming = outcome(service.renameTaskPath('TASKS/a.md', 'TASKS/z.md'))
+    await settle()
+    const renameRead = calls.splice(0)[0]
+    const saving = outcome(service.saveDay(october(2), dayWith('on the 2nd')))
+    const write = await letReadsGoUntilWrite(calls)
+    renameRead.go()
+    await settle()
+    calls.unshift(write)
+    await letAllGo(calls, order)
+
+    expect({
+      results: await Promise.all([renaming, saving]),
+      file: commentsByDay(store),
+      renamed: deletedPathsOn(store, '2026-10-01'),
+    }).toEqual({
+      results: ['saved', 'saved'],
+      file: { '2026-10-01': ['kept comment'], '2026-10-02': ['on the 2nd'] },
+      renamed: ['TASKS/z.md'],
+    })
+  })
+})
+
+describe('a merge whose read returns while a restore of the month is being written (LEV-631)', () => {
+  it('reads the file again, so a save after it keeps the restore', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const calls = holdVault(vault)
+
+    const merging = service.mergeExternalChange('2026-10')
+    await settle()
+    const mergeRead = calls.splice(0)[0]
+    const restoring = outcome(service.restoreMonth('2026-10', restoredFile()))
+    const write = await letReadsGoUntilWrite(calls)
+    mergeRead.go()
+    await settle()
+    const saving = outcome(service.saveDay(october(5), dayWith('on the 5th')))
+    await settle()
+    calls.unshift(write)
+    await letAllGo(calls, 'the earliest call first')
+    await merging
+
+    expect({ results: await Promise.all([restoring, saving]), file: daysOnDisk(store) }).toEqual({
+      results: ['saved', 'saved'],
+      file: { '2026-10-01': ['deleted i-a', 'restored comment'], '2026-10-05': ['on the 5th'] },
+    })
   })
 })
