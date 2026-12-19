@@ -123,6 +123,13 @@ async function openRestore(page: Page) {
   await restoreModal(page).waitFor()
 }
 
+/** Drops the errors a broken day state file is expected to log; any other still fails the run. */
+function dropExpectedErrors(errors: string[]) {
+  const expected = /Failed to parse day state file|Skipped saving the day state|\[BackupRestoreModal\] Failed to restore/
+  const rest = errors.filter((line) => !expected.test(line))
+  errors.splice(0, errors.length, ...rest)
+}
+
 function note(name: string, lines: string[]) {
   fs.appendFileSync(path.join(OUT, `${VERSION}-notes.txt`), [`## ${name}`, ...lines, ""].join("\n"))
 }
@@ -152,7 +159,10 @@ test("pictures of the restore list after a day state file broke while Obsidian w
   await shoot(restoreModal(page), "2-restore-list")
   const entries = restoreModal(page).locator(".backup-entry")
   note("restore list", [`backups on disk: ${backupFiles(vaultDir, monthKey).join(", ") || "none"}`, `entries: ${await entries.count()}`])
-  if ((await entries.count()) === 0) return
+  if ((await entries.count()) === 0) {
+    dropExpectedErrors(obsidian.errors)
+    return
+  }
 
   await entries.first().click()
   await restoreModal(page).locator(".backup-restore-button").click()
@@ -166,6 +176,7 @@ test("pictures of the restore list after a day state file broke while Obsidian w
   await page.locator(".taskchute-day-comments-button").click()
   await page.locator(".taskchute-day-comments-window").waitFor({ timeout: 10_000 }).catch(() => undefined)
   await shoot(view(page), "5-restored-comments")
+  dropExpectedErrors(obsidian.errors)
 })
 
 test("pictures of choosing a backup whose day state cannot be read", async ({ obsidian }) => {
@@ -205,4 +216,5 @@ test("pictures of choosing a backup whose day state cannot be read", async ({ ob
   await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
   await openTaskChute(page)
   await shoot(view(page), "8-picked-broken-reopened")
+  dropExpectedErrors(obsidian.errors)
 })
