@@ -232,6 +232,16 @@ npm run test:e2e         # Playwright against a real Obsidian desktop app (tests
 - Ship features requiring cloud services without clear disclosure and explicit opt-in.
 - Store or transmit vault contents unless essential and consented.
 
+## Scope of support
+
+- Files the plugin itself breaks are bugs, and get fixed.
+- Notes and data files (`*-state.json`, `*-tasks.json`, backups and the like) that the
+  user edits by hand, or that something outside the plugin breaks (a sync tool's
+  half-written or conflicting copy, an edit in another app, a crash mid-write), are out
+  of scope. The plugin need not repair, restore or work around them, beyond not
+  overwriting what it cannot read.
+- Review findings that only happen with such files are resolved as out of scope.
+
 ## Domain notes
 
 ### Routine logic
