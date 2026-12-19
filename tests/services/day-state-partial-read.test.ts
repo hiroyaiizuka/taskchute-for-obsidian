@@ -1878,7 +1878,7 @@ describe('renaming a task file (LEV-631)', () => {
     expect(warn).toHaveBeenCalledWith('[DayStatePersistenceService] Failed to rename task path', PATH, expect.anything())
   })
 
-  it('keeps the rename when a view saves from the cache while the rename is written', async () => {
+  it.each(orders)('keeps the rename when a view saves from the cache while the rename is written (%s)', async (order) => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, fullFile())
     const service = new DayStatePersistenceService(plugin)
@@ -1890,7 +1890,7 @@ describe('renaming a task file (LEV-631)', () => {
     const saving = outcome(service.saveDay(october(2), dayWith('on the 2nd')))
     await settle()
     calls.unshift(write)
-    await letAllGo(calls, 'the earliest call first')
+    await letAllGo(calls, order)
 
     expect({
       results: await Promise.all([renaming, saving]),
@@ -1955,6 +1955,189 @@ describe('a merge whose read returns while a restore of the month is being writt
     expect({ results: await Promise.all([restoring, saving]), file: daysOnDisk(store) }).toEqual({
       results: ['saved', 'saved'],
       file: { '2026-10-01': ['deleted i-a', 'restored comment'], '2026-10-05': ['on the 5th'] },
+    })
+  })
+})
+
+describe('a read that returns the file as it was before a write that began and landed during the read (LEV-631)', () => {
+  it('reads again for a merge, so a save after the merge keeps the day that write saved, even once the cache drops', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    await service.loadDay(october(2))
+    const calls = holdVault(vault)
+
+    const merging = service.mergeExternalChange('2026-10')
+    await settle()
+    const mergeRead = calls.splice(0)[0]
+    const first = outcome(service.saveDay(october(2), dayWith('on the 2nd')))
+    ;(await letReadsGoUntilWrite(calls)).go()
+    await settle()
+    service.clearCache()
+    mergeRead.goAsBegun()
+    await letAllGo(calls, 'the earliest call first')
+    await merging
+    const second = outcome(service.saveDay(october(5), dayWith('on the 5th')))
+    await letAllGo(calls, 'the earliest call first')
+
+    expect({ saves: await Promise.all([first, second]), file: commentsByDay(store) }).toEqual({
+      saves: ['saved', 'saved'],
+      file: { '2026-10-01': ['kept comment'], '2026-10-02': ['on the 2nd'], '2026-10-05': ['on the 5th'] },
+    })
+  })
+
+  it('reads again for a rename, so the rename keeps the day that write saved', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    await service.loadDay(october(2))
+    const calls = holdVault(vault)
+
+    const renaming = outcome(service.renameTaskPath('TASKS/a.md', 'TASKS/z.md'))
+    await settle()
+    const renameRead = calls.splice(0)[0]
+    const saving = outcome(service.saveDay(october(2), dayWith('on the 2nd')))
+    ;(await letReadsGoUntilWrite(calls)).go()
+    await settle()
+    renameRead.goAsBegun()
+    await letAllGo(calls, 'the earliest call first')
+
+    expect({
+      results: await Promise.all([renaming, saving]),
+      file: commentsByDay(store),
+      renamed: deletedPathsOn(store, '2026-10-01'),
+    }).toEqual({
+      results: ['saved', 'saved'],
+      file: { '2026-10-01': ['kept comment'], '2026-10-02': ['on the 2nd'] },
+      renamed: ['TASKS/z.md'],
+    })
+  })
+})
+
+describe('a write barrier flush and a save of another view that both wait for a write of the month (LEV-631)', () => {
+  it.each(orders)('keep every day when the month is cached (%s)', async (order) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const [a, b, c] = [service.forView(), service.forView(), service.forView()]
+    await a.loadDay(october(2))
+    const calls = holdVault(vault)
+
+    const first = outcome(a.saveDay(october(2), dayWith('on the 2nd')))
+    const write = await letReadsGoUntilWrite(calls)
+    const flushing = outcome(b.mergeAndSaveMonth('2026-10', new Map([['2026-10-05', dayWith('on the 5th')]])))
+    const second = outcome(c.saveDay(october(7), dayWith('on the 7th')))
+    await settle()
+    calls.unshift(write)
+    await letAllGo(calls, order)
+
+    expect({ results: await Promise.all([first, flushing, second]), file: commentsByDay(store) }).toEqual({
+      results: ['saved', 'saved', 'saved'],
+      file: {
+        '2026-10-01': ['kept comment'],
+        '2026-10-02': ['on the 2nd'],
+        '2026-10-05': ['on the 5th'],
+        '2026-10-07': ['on the 7th'],
+      },
+    })
+  })
+
+  it('keep every day when three views save through their day stores', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const [a, b, c] = [makeDayStore(service.forView()), makeDayStore(service.forView()), makeDayStore(service.forView())]
+    await a.ensure('2026-10-02')
+    await b.ensure('2026-10-05')
+    await c.ensure('2026-10-07')
+    const calls = holdVault(vault)
+
+    a.addComment(newComment('on the 2nd'), '2026-10-02')
+    const write = await letReadsGoUntilWrite(calls)
+    b.beginWriteBarrier()
+    b.addComment(newComment('on the 5th'), '2026-10-05')
+    const ending = outcome(b.endWriteBarrier())
+    await settle()
+    c.addComment(newComment('on the 7th'), '2026-10-07')
+    await settle()
+    calls.unshift(write)
+    await letAllGo(calls, 'the earliest call first')
+
+    expect({ ending: await ending, file: commentsByDay(store) }).toEqual({
+      ending: 'saved',
+      file: {
+        '2026-10-01': ['kept comment'],
+        '2026-10-02': ['on the 2nd'],
+        '2026-10-05': ['on the 5th'],
+        '2026-10-07': ['on the 7th'],
+      },
+    })
+  })
+
+  it('keep both days when the file is empty and the flush checks it while the other view saves', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, '')
+    const service = new DayStatePersistenceService(plugin)
+    const [a, b] = [service.forView(), service.forView()]
+    const calls = holdVault(vault)
+
+    const flushing = outcome(b.mergeAndSaveMonth('2026-10', new Map([['2026-10-05', dayWith('on the 5th')]])))
+    await settle()
+    calls.shift()!.go()
+    await settle()
+    const flushCheck = calls.splice(0)[0]
+    const saving = outcome(a.saveDay(october(2), dayWith('on the 2nd')))
+    const write = await letReadsGoUntilWrite(calls)
+    flushCheck.go()
+    await settle()
+    calls.unshift(write)
+    await letAllGo(calls, 'the earliest call first')
+
+    expect({ results: await Promise.all([flushing, saving]), file: commentsByDay(store) }).toEqual({
+      results: ['saved', 'saved'],
+      file: { '2026-10-02': ['on the 2nd'], '2026-10-05': ['on the 5th'] },
+    })
+  })
+
+  it('leave no month holding the flushed day when the flush into an empty file fails, so saving that day again writes it', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, '')
+    const service = new DayStatePersistenceService(plugin)
+    const calls = holdVault(vault)
+
+    const flushing = outcome(service.mergeAndSaveMonth('2026-10', new Map([['2026-10-05', dayWith('on the 5th')]])))
+    ;(await letReadsGoUntilWrite(calls)).fail(new Error('disk full'))
+    await letAllGo(calls, 'the earliest call first')
+    const again = outcome(service.saveDay(october(5), dayWith('on the 5th')))
+    await letAllGo(calls, 'the earliest call first')
+
+    expect({ results: (await Promise.all([flushing, again])).map(String), file: commentsByDay(store) }).toEqual({
+      results: ['Error: disk full', 'saved'],
+      file: { '2026-10-05': ['on the 5th'] },
+    })
+  })
+})
+
+describe('a merge that begins while a restore of the cached month is being written (LEV-631)', () => {
+  it('takes the cached month only once the restore lands, so the file holds the restore alone', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    await service.loadDay(october(2))
+    const calls = holdVault(vault)
+
+    const restoring = outcome(service.restoreMonth('2026-10', restoredFile()))
+    const write = await letReadsGoUntilWrite(calls)
+    const merging = service.mergeExternalChange('2026-10')
+    await settle()
+    calls.unshift(write)
+    await letAllGo(calls, 'the earliest call first')
+    await merging
+
+    expect({ restoring: await restoring, file: daysOnDisk(store), writes: vault.modify.mock.calls.length }).toEqual({
+      restoring: 'saved',
+      file: { '2026-10-01': ['deleted i-a', 'restored comment'] },
+      writes: 1,
     })
   })
 })
