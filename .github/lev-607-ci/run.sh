@@ -76,4 +76,9 @@ summary "$OUT/sessions.log" "$OUT/sessions-summary.txt"
 grep -F "✘" "$OUT/sessions.log" | tee "$OUT/sessions-failed.txt" || true
 collect
 [[ $JOB == before || $JOB == previous ]] && exit 0
+# The tree start with TaskChute unloaded behind it, ten times more: it once raced the background view's close.
+if [[ $JOB == after ]]; then
+  xvfb-run -a npm run test:e2e -- specs/goals/record-ai-sessions-as-tasks.spec.ts -g "waits unloaded behind it" --repeat-each=10 --reporter=list 2>&1 | tee "$OUT/unloaded-repeat.log" || status=$?
+  summary "$OUT/unloaded-repeat.log" "$OUT/unloaded-repeat-summary.txt"
+fi
 exit "$status"
