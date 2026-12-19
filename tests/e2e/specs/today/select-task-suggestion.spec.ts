@@ -120,12 +120,21 @@ test.describe("Choose a past task while typing a new name", () => {
       await expect.poll(bottom).toBeLessThanOrEqual(380)
 
       // Touch-scrolling inside the suggestion list keeps it open and reaches the 15th item.
-      await list.evaluate(el => {
-        el.dispatchEvent(new Event("touchstart"))
-        el.scrollTop = el.scrollHeight
-        el.dispatchEvent(new Event("scroll"))
-        el.dispatchEvent(new Event("touchend"))
+      const listBox = await list.boundingBox()
+      const swipeX = listBox!.x + listBox!.width / 2
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchStart",
+        touchPoints: [{ x: swipeX, y: listBox!.y + listBox!.height - 12 }],
       })
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: [{ x: swipeX, y: listBox!.y + 12 }],
+      })
+      await cdp.send("Input.dispatchTouchEvent", {
+        type: "touchEnd",
+        touchPoints: [],
+      })
+      await list.evaluate(el => { el.scrollTop = el.scrollHeight })
       await expect(list).toBeVisible()
       await saveShot(page, `obsidian-${width}px-visual-viewport-scrolled.png`)
 

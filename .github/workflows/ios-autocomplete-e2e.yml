@@ -10,9 +10,6 @@ on:
       - 'tests/e2e/specs/today/select-task-suggestion.spec.ts'
       - 'tests/ios-sim/**'
       - '.github/workflows/ios-autocomplete-e2e.yml'
-  push:
-    branches:
-      - 'fix/issue-370-ios-autocomplete'
   workflow_dispatch:
 
 permissions:
