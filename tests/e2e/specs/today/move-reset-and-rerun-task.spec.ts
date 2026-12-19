@@ -13,6 +13,7 @@ import {
   todayKey,
   writeFakeClaude,
 } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 
 // A task's own instance for the day gets the same id on every load
 // (`path_date_base`). These walk the flows that key something by that id
@@ -70,12 +71,12 @@ async function settingsItem(page: Page, taskPath: string, label: string) {
   await page.locator(".task-settings-tooltip .tooltip-item", { hasText: label }).click()
 }
 
-function readLogEntries(vaultDir: string, dateKey: string, taskPath: string) {
+async function readLogEntries(vaultDir: string, dateKey: string, taskPath: string) {
   const file = path.join(vaultDir, "TaskChute", "Logs", `${dateKey.slice(0, 7)}-tasks.json`)
   if (!fs.existsSync(file)) return []
-  const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as {
+  const parsed = await readJsonFile<{
     taskExecutions?: Record<string, Array<{ taskPath?: string; instanceId?: string; startTime?: string }>>
-  }
+  }>(file)
   return (parsed.taskExecutions?.[dateKey] ?? []).filter((entry) => entry.taskPath === taskPath)
 }
 
@@ -93,11 +94,11 @@ test("done, reset, then run again the same day leaves one entry in the log", asy
   await expect.poll(() => rowState(row())).toBe("running")
   await row().locator(".play-stop-button").click()
   await expect.poll(() => rowState(row())).toBe("done")
-  await expect.poll(() => readLogEntries(vaultDir, today, taskPath).length, { timeout: 20_000 }).toBe(1)
+  await expect.poll(async () => (await readLogEntries(vaultDir, today, taskPath)).length, { timeout: 20_000 }).toBe(1)
 
   await settingsItem(page, taskPath, "Reset to not started")
   await expect.poll(() => rowState(row())).toBe("idle")
-  await expect.poll(() => readLogEntries(vaultDir, today, taskPath).length, { timeout: 20_000 }).toBe(0)
+  await expect.poll(async () => (await readLogEntries(vaultDir, today, taskPath)).length, { timeout: 20_000 }).toBe(0)
   await reopenView(page)
 
   await row().locator(".play-stop-button").click()
@@ -105,12 +106,12 @@ test("done, reset, then run again the same day leaves one entry in the log", asy
   await row().locator(".play-stop-button").click()
   await expect.poll(() => rowState(row())).toBe("done")
 
-  await expect.poll(() => readLogEntries(vaultDir, today, taskPath).length, { timeout: 20_000 }).toBe(1)
+  await expect.poll(async () => (await readLogEntries(vaultDir, today, taskPath)).length, { timeout: 20_000 }).toBe(1)
   // Still one entry after the view loads the log again.
   await reopenView(page)
   await expect(rowsOf(page, taskPath)).toHaveCount(1)
   expect(await rowState(row())).toBe("done")
-  expect(readLogEntries(vaultDir, today, taskPath)).toHaveLength(1)
+  expect(await readLogEntries(vaultDir, today, taskPath)).toHaveLength(1)
 })
 
 test("a routine deleted for today stays deleted after a reload, and comes back as one row when added again", async ({ obsidian }) => {

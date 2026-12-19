@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey, writeNodeCli } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 
 // LEV-430: a task with a goal is asked to end its final report with how far
 // the work moved toward the goal's success line — through the recipe's
@@ -118,7 +119,7 @@ test("with a recipe, the contract carries the goal as its objective and asks for
   await setUp(page, true, "Write the headline.")
   await taskRow(page, TASK_PATH).locator(".play-stop-button").click()
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 15_000 }).toBe(true)
-  const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
+  const argv = await readJsonFile<string[]>(argvFile)
   const prompt = argv[argv.length - 1]
   expect(prompt).toContain("# TaskChute execution contract")
   expect(prompt).toContain("6. The objective is the goal this task serves")

@@ -1467,6 +1467,11 @@ export const ja = {
     migrated: "{count} 件のプロジェクトの AI への指示を、AI の部屋（AGENTS.md）に移しました。",
     migrateFailed: "{names} の AI への指示は AI の部屋に移せませんでした。古い指示ノートはそのまま使えます。プロジェクトの編集画面で指示を保存すると、移ります。",
     cardHasMark: "AI への指示あり",
+    roomMade: "プロジェクトの AI フォルダーを用意しました: {path}",
+    roomFailed: "プロジェクトの AI フォルダーを用意できませんでしたが、このまま始めます。",
+    existingFolderHint: "同じ名前のフォルダーにあった指示です。保存するとこのプロジェクトに結び付きます。",
+    existingLinkedFolderHint: "{path} にあった指示です。保存するとこのプロジェクトに結び付きます。",
+    changedExternally: "AGENTS.md がこの画面の外で変更されたため、上書きせずに保存を止めました。編集画面を開き直してください。",
   },
   // LEV-432: AI の入口に出す「Pro へのアップグレードが必要です」。
   proUpgrade: {
@@ -1584,5 +1589,9 @@ export const ja = {
       legacyTargetDateRemoved: '古いtarget_dateを自動削除しました',
       saved: '保存しました',
     },
+  },
+  dayState: {
+    unreadableSkipWrite:
+      '{month} の記録ファイル（{path}）を読み込めなかったため、保存しませんでした。読み込めるようになると自動で読み直します。直前の操作をもう一度行ってください。',
   },
 };

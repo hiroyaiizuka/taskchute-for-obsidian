@@ -5,8 +5,9 @@ import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, writeNodeCli } from "../../helpers/aiTask"
 import { closeMenu } from "../../helpers/menu"
-import { printed } from "../../recording/aiTerminal"
-import { createNotes } from "../../recording/helpers"
+import { readJsonFile } from "../../helpers/readJsonFile"
+import { printed } from "../../helpers/aiTerminal"
+import { createNotes } from "../../helpers/vault"
 
 // LEV-433, plan C: "AI ▾ → Advance with AI / Brainstorm with AI" on a goal's
 // row starts a Claude Code session about it, in a terminal under the goal
@@ -168,7 +169,7 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
 
   // Manual mode (every write asks); the AI hands back a proposal file, like every other session.
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
-  const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
+  const argv = await readJsonFile<string[]>(argvFile)
   // The same default mode as a task the AI runs.
   expect(argv.slice(0, 2)).toEqual(["--permission-mode", "auto"])
   const prompt = argv[argv.length - 1]
@@ -201,7 +202,7 @@ test("the goal screen's Brainstorm with AI opens the session in a terminal under
   await expect(screen.locator(".ai-run-pane:not(.is-hidden)")).toBeVisible()
   await expect(page.locator(".goal-tree-view")).toHaveCount(0)
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
-  const prompt = (JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]).slice(-1)[0]
+  const prompt = (await readJsonFile<string[]>(argvFile)).slice(-1)[0]
   expect(prompt).toContain(`Brainstorm the TaskChute goal "${GOAL}" with me.`)
   expect(prompt).toContain(`Note: ${path.join(vaultDir, GOAL_PATH)}`)
 })
@@ -230,7 +231,7 @@ test("the goal picker defaults to Advance: advancing starts a session with the g
 
   // The goal note and its goal path go in; the result goes back into the goal note.
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
-  const argv = JSON.parse(fs.readFileSync(argvFile, "utf8")) as string[]
+  const argv = await readJsonFile<string[]>(argvFile)
   // The same default mode as a task the AI runs.
   expect(argv.slice(0, 2)).toEqual(["--permission-mode", "auto"])
   const prompt = argv[argv.length - 1]

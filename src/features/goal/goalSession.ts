@@ -10,13 +10,15 @@ import { joinVaultPath } from '@/utils/vaultPath'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 import { getGoalFolderPath, goalName } from './GoalConfig'
 import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
-import { pickedLaunch, type AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
+import { pickedLaunch, type AiLaunchChoice, type PickedReferencesCheck } from '@/features/ai-task/config/aiLaunchChoice'
 import { canUsePickedLaunch, checkPickedEffort, notifyPickChanged, notifyPickUnavailable } from './pickedLaunchSupport'
+import { noteRevision, type NoteRevision } from './pickedReferences'
 import { defaultAiLaunch } from './defaultAiLaunch'
 import { projectName } from '@/features/project/projectName'
 import { readGoalPathEntries } from './GoalPath'
 import { fillPrompt, goalSessionPrompts } from './goalSessionPrompts'
-import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
+import { stripFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
+import { ProjectInstructionsStore, aiRoomsRoot, projectsFolderOf, type PickedProject } from '@/features/project/instructions/ProjectInstructionsStore'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { goalTemplateHeadings } from './registerGoalCommands'
 import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type AiProposalUpdate } from './proposal/AiProposal'
@@ -238,6 +240,10 @@ export interface ProjectAdvancePromptInput {
   projectNotePath: string
   /** The note with the project's AI instructions, when it has one. */
   instructionsPath?: string | null
+  /** The project's memory note (MEMORY.md), when it exists. */
+  memoryPath?: string | null
+  /** The project's sources folder (sources/), when it exists. */
+  sourcesPath?: string | null
   /** The goal the project is linked to, when it is. */
   goalName?: string | null
   /** The project's open tasks as they are now (names), so the AI does not repeat them. */
@@ -251,6 +257,8 @@ export interface ProjectAdvancePromptInput {
 export interface ProjectBrainstormPromptInput extends ProjectAdvancePromptInput {
   /** The project was made just now ("Create with AI"). */
   creating?: boolean
+  /** True when creating and AGENTS.md already has instructions. */
+  hasInstructions?: boolean
   /** The template its note was made from (absolute when known). */
   templatePath?: string | null
 }
@@ -291,13 +299,15 @@ function projectVars(input: ProjectBrainstormPromptInput): Record<string, string
     name: input.projectName,
     path: input.projectNotePath,
     instructions: input.instructionsPath ?? '',
+    memory: input.memoryPath ?? '',
+    sources: input.sourcesPath ?? '',
     goal: input.goalName ?? '',
     proposalPath: input.proposalPath,
     template: input.templatePath ?? '',
   }
 }
 
-/** The project note, its instructions and goal: what both project sessions open with. */
+/** The project note, its instructions, memory, sources and goal: what both project sessions open with. */
 function projectHead(input: ProjectBrainstormPromptInput, intro: string): string[] {
   const p = goalSessionPrompts().projectAdvance
   const v = projectVars(input)
@@ -305,6 +315,8 @@ function projectHead(input: ProjectBrainstormPromptInput, intro: string): string
     fillPrompt(intro, v),
     fillPrompt(p.note, v),
     ...(input.instructionsPath ? [fillPrompt(p.instructions, v)] : []),
+    ...(input.memoryPath ? [fillPrompt(p.memory, v)] : []),
+    ...(input.sourcesPath ? [fillPrompt(p.sources, v)] : []),
     ...(input.goalName ? [fillPrompt(p.goal, v)] : []),
   ]
 }
@@ -322,6 +334,8 @@ export function projectAdvancePrompt(input: ProjectAdvancePromptInput): string {
     ...projectHead(input, p.intro),
     '',
     p.read,
+    ...(input.memoryPath ? [p.readMemory] : []),
+    ...(input.sourcesPath ? [p.readSources] : []),
     p.split,
     p.dates,
     fillPrompt(p.proposal, v),
@@ -339,14 +353,16 @@ export function projectAdvancePrompt(input: ProjectAdvancePromptInput): string {
  * and the next tasks as one proposal.
  */
 export function projectBrainstormPrompt(input: ProjectBrainstormPromptInput): string {
-  const { session, projectBrainstorm: b } = goalSessionPrompts()
+  const { session, projectAdvance: p, projectBrainstorm: b } = goalSessionPrompts()
   const v = projectVars(input)
   return compose(input.goalPath, [
     ...projectHead(input, b.intro),
-    ...(input.creating ? [b.created] : []),
+    ...(input.creating ? [input.hasInstructions ? b.createdNoteOnly : b.created] : []),
     ...(input.templatePath ? [fillPrompt(b.template, v)] : []),
     '',
     b.read,
+    ...(input.memoryPath ? [p.readMemory] : []),
+    ...(input.sourcesPath ? [p.readSources] : []),
     b.questions,
     b.content,
     b.tasks,
@@ -405,7 +421,9 @@ export async function startProjectSession(
     mode: GoalSessionMode
     choice?: AiLaunchChoice
     goal: TFile | null
-    goalCurrent?: () => boolean
+    goalCurrent?: PickedReferencesCheck
+    /** Revision captured when the AI was picked (shared with the caller, e.g. project board). */
+    revision?: NoteRevision
     /** Start on the project as it is by then, not only as it was when asked: the "Edit" dialog, which has just saved it. */
     anyRevision?: boolean
     existingTasks: readonly string[]
@@ -422,17 +440,38 @@ export async function startProjectSession(
   const base = vaultBasePath(app)
   // The session's tab shows the name people see; the prompt keeps the note name, which the proposal's target must match.
   const shown = projectName(project.basename, app.metadataCache.getFileCache(project)?.frontmatter, plugin.settings.projectTitlePrefix ?? '')
-  return startProposalSession(plugin, manager, project, 'project', VIEW_TYPE_GOAL_TREE, async (proposalPath) => {
-    const note = options.instructionsNote ?? new ProjectInstructionsStore(app).findNote(project)
+  return startProposalSession(plugin, manager, project, 'project', VIEW_TYPE_GOAL_TREE, async (proposalPath, picked) => {
+    const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
+    const room = await store.ensureRoom(project, options.instructionsNote, picked)
+    if (room.changed) {
+      notifyPickChanged()
+      return null
+    }
+    if (room.failed) {
+      new Notice(t('projectInstructions.roomFailed', 'Could not prepare the project AI folder. Starting the session anyway.'))
+    } else if (room.made) {
+      new Notice(t('projectInstructions.roomMade', 'Prepared the project AI folder: {path}', { path: room.made }))
+    }
+    let hasInstructions = false
+    if (options.creating && room.instructions) {
+      try {
+        hasInstructions = stripFrontmatter(await app.vault.adapter.read(room.instructions)).trim().length > 0
+      } catch {
+        hasInstructions = false
+      }
+    }
     const input: ProjectBrainstormPromptInput = {
       projectName: project.basename,
       projectNotePath: absolute(base, project.path),
-      instructionsPath: note ? absolute(base, note.path) : null,
+      instructionsPath: room.instructions ? absolute(base, room.instructions) : null,
+      memoryPath: room.memory ? absolute(base, room.memory) : null,
+      sourcesPath: room.sources ? absolute(base, room.sources) : null,
       goalName: options.goal?.basename ?? null,
       existingTasks: options.existingTasks,
       goalPath: options.goal ? await goalPathBlockFor(app, options.goal, getGoalFolderPath(plugin.settings), base) : null,
       proposalPath: absolute(base, proposalPath),
       creating: options.creating,
+      hasInstructions,
       templatePath: options.templatePath ? absolute(base, options.templatePath) : null,
     }
     return options.mode === 'advance'
@@ -444,7 +483,7 @@ export async function startProjectSession(
           name: t('goals.projectBrainstorm.sessionName', 'Brainstorm project - {name}', { name: shown }),
           prompt: projectBrainstormPrompt(input),
         }
-  }, options.choice, options.goalCurrent, options.anyRevision)
+  }, options.choice, options.goalCurrent, options.anyRevision, options.revision)
 }
 
 /** Starts the session a goal made with AI begins with, in the goal tree's terminal. */
@@ -481,14 +520,29 @@ async function startProposalSession(
   target: TFile,
   kind: AiProposalTargetKind,
   hostView: string,
-  build: (proposalPath: string) => Promise<{ name: string; prompt: string }>,
+  build: (proposalPath: string, picked?: PickedProject) => Promise<{ name: string; prompt: string } | null>,
   choice?: AiLaunchChoice,
-  goalCurrent?: () => boolean,
+  goalCurrent?: PickedReferencesCheck,
   anyRevision = false,
+  existingRevision?: NoteRevision,
 ): Promise<string | null> {
   if (choice && !canUsePickedLaunch(manager)) return null
   const app = plugin.app
-  const picked = choice && { choice, goalCurrent, anyRevision, target, path: target.path, version: target.stat?.mtime }
+  const revision = existingRevision ?? noteRevision(app, target)
+  const picked = choice && { choice, goalCurrent, anyRevision, revision }
+  const pickedProject: PickedProject | undefined = picked && !anyRevision
+    ? {
+        revision,
+        current: () =>
+          revision.current() &&
+          picked.goalCurrent?.() !== false &&
+          picked.choice.referencesCurrent?.() !== false,
+        adopt: (path, version) => {
+          picked.goalCurrent?.adopt?.(path, version)
+          picked.choice.referencesCurrent?.adopt?.(path, version)
+        },
+      }
+    : undefined
   const proposalPath = newProposalPath()
   try {
     await ensureProposalInbox(app.vault.adapter)
@@ -497,15 +551,16 @@ async function startProposalSession(
     new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
     return null
   }
-  if (picked && (picked.goalCurrent?.() === false || picked.choice.referencesCurrent?.() === false)) {
+  if (picked && ((!picked.anyRevision && !picked.revision.current()) || picked.goalCurrent?.() === false || picked.choice.referencesCurrent?.() === false)) {
     notifyPickChanged()
     return null
   }
-  const { name, prompt } = await build(proposalPath)
-  const runId = await runInView(plugin, manager, hostView, name, prompt, picked)
+  const built = await build(proposalPath, pickedProject)
+  if (!built) return null
+  const runId = await runInView(plugin, manager, hostView, built.name, built.prompt, picked)
   if (!runId) return null
 
-  const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager))
+  const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
   const revisions = proposalRevisions()
   // One proposal at a time: a revised one waits until the last one is written.
   let queue: Promise<unknown> = Promise.resolve()
@@ -560,7 +615,7 @@ async function runInView(
   viewType: string,
   name: string,
   prompt: string,
-  picked?: { choice: AiLaunchChoice; target: TFile; path: string; version: number | undefined; anyRevision: boolean; goalCurrent?: () => boolean },
+  picked?: { choice: AiLaunchChoice; revision: NoteRevision; anyRevision: boolean; goalCurrent?: PickedReferencesCheck },
 ): Promise<string | null> {
   const app = plugin.app
   const base = vaultBasePath(app)
@@ -573,14 +628,13 @@ async function runInView(
     let record: { id: string }
     if (picked) {
       if (!canUsePickedLaunch(manager)) return null
-      const { target, path, choice, version } = picked
+      const { choice, revision } = picked
       const current = () => {
         if (plugin.aiTaskManager !== manager) {
           notifyPickUnavailable()
           return false
         }
-        const held = target.path === path && target.stat?.mtime === version && app.vault.getAbstractFileByPath(path) === target
-        if ((!picked.anyRevision && !held)
+        if ((!picked.anyRevision && !revision.current())
           || picked.goalCurrent?.() === false || choice.referencesCurrent?.() === false
           || !isAiTaskFeatureAvailable(plugin) || !getEnabledAiHosts(plugin.settings).includes(choice.host)) {
           notifyPickChanged()

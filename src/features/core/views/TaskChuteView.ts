@@ -2071,7 +2071,7 @@ export class TaskChuteView
         scope === 'instance' &&
         uniqueInstances.length === 1 &&
         uniqueInstances[0].instanceId
-          ? { instanceId: uniqueInstances[0].instanceId }
+          ? { instanceId: uniqueInstances[0].instanceId, taskPath, legacyPathFallback: true }
           : { taskPath }
       await this.runningTasksService.deleteByInstanceOrPathStrict(
         deleteTarget,
