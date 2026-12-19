@@ -112,7 +112,7 @@ function goalPrompt(input: GoalPromptInput, mode: GoalSessionMode): string {
   const v = { name: input.goalName, path: input.goalNotePath, proposalPath: input.proposalPath }
   const steps =
     mode === 'advance'
-      ? [prompts.advance.split, prompts.advance.tasks, prompts.advance.log, prompts.advance.done]
+      ? [prompts.advance.split, prompts.advance.tasks, prompts.advance.done]
       : [prompts.brainstorm.questions, prompts.brainstorm.children, prompts.brainstorm.write, prompts.brainstorm.today]
   return compose(input.goalPath, [
     fillPrompt(own.intro, v),
@@ -120,7 +120,10 @@ function goalPrompt(input: GoalPromptInput, mode: GoalSessionMode): string {
     '',
     fillPrompt(session.readGoal, { then: own.readThen }),
     ...steps,
+    session.confirmNotes,
+    session.approvedNotes,
     session.goalUpdate,
+    session.goalLimits,
     fillPrompt(session.proposal, v),
     session.keepFiles,
     session.ask,
@@ -338,12 +341,16 @@ export function projectAdvancePrompt(input: ProjectAdvancePromptInput): string {
     ...(input.sourcesPath ? [p.readSources] : []),
     p.split,
     p.dates,
-    fillPrompt(p.proposal, v),
+    session.confirmNotes,
+    session.approvedNotes,
+    session.projectUpdate,
+    session.projectLimits,
+    fillPrompt(session.projectProposal, v),
     session.keepFiles,
     session.ask,
     ...existingTaskLines(input.existingTasks),
     '',
-    ...proposalForm(proposalExample('project', input.projectName)),
+    ...proposalForm(proposalExample('project', input.projectName, { content: '…', instructions: '…' })),
   ])
 }
 
@@ -364,8 +371,11 @@ export function projectBrainstormPrompt(input: ProjectBrainstormPromptInput): st
     ...(input.memoryPath ? [p.readMemory] : []),
     ...(input.sourcesPath ? [p.readSources] : []),
     b.questions,
-    b.content,
     b.tasks,
+    session.confirmNotes,
+    session.approvedNotes,
+    session.projectUpdate,
+    session.projectLimits,
     fillPrompt(session.projectProposal, v),
     session.keepFiles,
     session.ask,
