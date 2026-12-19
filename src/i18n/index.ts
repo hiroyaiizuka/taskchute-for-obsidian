@@ -111,6 +111,13 @@ export function t(key: TranslationKey, fallback?: string, vars?: Variables): str
   return localeManager.translate(key, fallback, vars)
 }
 
+/** One message in every language the plugin speaks. */
+export function translationsOf(key: TranslationKey): string[] {
+  return Object.values(DICTIONARIES)
+    .map((tree) => resolveKeyPath(tree, key))
+    .filter((message): message is string => typeof message === "string")
+}
+
 export function getCurrentLocale(): LocaleKey {
   return localeManager.getLocale()
 }

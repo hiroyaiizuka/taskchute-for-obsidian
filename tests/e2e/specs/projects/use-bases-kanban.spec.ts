@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, openTaskChute } from "../../helpers/aiTask"
 import { hasBasesKanban, obsidianAppVersion } from "../../obsidian/version"
-import { createNotes } from "../../recording/helpers"
+import { createNotes } from "../../helpers/vault"
 
 // LEV-317: "Projects" can open as an Obsidian Bases kanban (1.14+) instead of
 // TaskChute's own board. The suite runs on 1.13.7 by default; run it with
