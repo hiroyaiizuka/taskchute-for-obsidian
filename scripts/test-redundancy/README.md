@@ -63,6 +63,11 @@ always goes through review: list the candidates and the reason in the PR.
 
 ## Notes
 
+- Code that kills process groups (in ai-task: `services/NodeProcessGateway.ts`,
+  `services/TerminalSessionBroker.ts`) can, once mutated, kill Stryker itself; the
+  report is written only at the end, so the whole run is lost. Take such files out with
+  `--isolate a.ts,b.ts` and run them last with `--isolate a.ts,b.ts --isolated`.
+
 - Run it outside an AI agent's terminal if you can. `run.mjs` strips `CLAUDE*`
   variables, because some dispatcher tests check that those are removed from child
   processes.

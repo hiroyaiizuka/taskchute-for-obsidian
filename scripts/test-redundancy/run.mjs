@@ -3,6 +3,7 @@
 //
 //   node scripts/test-redundancy/run.mjs coverage [--target src/features/ai-task]
 //   node scripts/test-redundancy/run.mjs mutation [--target ...] [--shard 1/2] [--concurrency N]
+//                                           [--isolate a.ts,b.ts [--isolated]]
 //   node scripts/test-redundancy/run.mjs report   [--target ...]
 //
 // Everything goes to tmp/test-redundancy/<area>/ (gitignored):
@@ -88,11 +89,24 @@ if (mode === 'mutation') {
     lightest.size += s.size;
     lightest.files.push(s.f);
   }
-  const shardDir = path.join(outDir, `shard-${i}-of-${n}`);
+  // Code that kills process groups can, once mutated, kill Stryker itself and
+  // lose the whole run. --isolate takes those files out of the shard;
+  // --isolated runs only them, in a folder of their own, to be done last.
+  // Applied after the split, so the shards stay the same either way.
+  const risky = (opt('--isolate', '') || '').split(',').filter(Boolean);
+  let files = bins[i - 1].files;
+  let dirName = `shard-${i}-of-${n}`;
+  if (rest.includes('--isolated')) {
+    files = sources.map((s) => s.f).filter((f) => risky.includes(f));
+    dirName = 'isolated';
+  } else {
+    files = files.filter((f) => !risky.includes(f));
+  }
+  const shardDir = path.join(outDir, dirName);
   fs.mkdirSync(shardDir, { recursive: true });
   env.REDUNDANCY_SHARD_OUT = shardDir;
-  env.REDUNDANCY_MUTATE = JSON.stringify(bins[i - 1].files);
-  console.log(`shard ${i}/${n}: ${bins[i - 1].files.length} of ${sources.length} files in ${target}, ${testFiles.length} test files`);
+  env.REDUNDANCY_MUTATE = JSON.stringify(files);
+  console.log(`${dirName}: ${files.length} of ${sources.length} files in ${target}, ${testFiles.length} test files`);
   const args = ['run', 'scripts/test-redundancy/stryker.config.mjs'];
   const c = opt('--concurrency');
   if (c) args.push('--concurrency', c);
@@ -102,7 +116,7 @@ if (mode === 'mutation') {
 // Merge whatever results are in the area folder.
 const analyse = ['scripts/test-redundancy/analyze.mjs', '--scope', 'tests/', '--csv', path.join(outDir, 'tests.csv')];
 if (fs.existsSync(path.join(outDir, 'per-test'))) analyse.push('--coverage', path.join(outDir, 'per-test'));
-const shards = fs.readdirSync(outDir).filter((d) => /^shard-\d+-of-\d+$/.test(d)).sort();
+const shards = fs.readdirSync(outDir).filter((d) => /^(shard-\d+-of-\d+|isolated)$/.test(d)).sort();
 for (const d of shards) {
   const f = path.join(outDir, d, 'mutation.json');
   if (fs.existsSync(f)) analyse.push('--mutation', f);
