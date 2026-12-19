@@ -1269,6 +1269,8 @@ export const ja = {
     },
     // AI が出した案（作るタスクの一覧）を確かめて、ノートにする画面。
     proposal: {
+      unapplied: "「{name}」宛ての未反映の AI 案が残っています。自動反映はしていません。\n{path}",
+      uncertain: "「{name}」宛ての AI 案が未反映かどうか確認できません。ノートと案を見比べてください。\n{path}",
       done: "{count} 件を反映しました。",
       partly: "{count} 件を反映しました。反映できなかったもの：{names}",
       invalid: "AI の案の形が正しくないので作りませんでした：{errors}",

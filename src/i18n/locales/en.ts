@@ -1274,6 +1274,8 @@ export const en = {
     },
     // The screen that checks the AI's proposal (the tasks to make) and makes the notes.
     proposal: {
+      unapplied: "An unapplied AI proposal for “{name}” remains in the inbox. It was not applied automatically.\n{path}",
+      uncertain: "Could not determine whether the AI proposal for “{name}” was applied. Please check the note and proposal.\n{path}",
       done: "Applied {count}.",
       partly: "Applied {count}. Could not apply: {names}",
       invalid: "The AI's proposal was not in the right shape, so nothing was made: {errors}",
