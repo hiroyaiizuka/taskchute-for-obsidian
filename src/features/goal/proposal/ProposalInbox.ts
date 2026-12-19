@@ -34,6 +34,41 @@ export function findSessionProposal(conversation: string): { taskId: string; pro
   return { taskId: match[1], proposalPath: normalizePath(`${PROPOSAL_INBOX_FOLDER}/${match[0]}`) }
 }
 
+/**
+ * Beside a session's proposal file, what has been written from it (LEV-607).
+ * Kept in a file, not only in memory, so a conversation reopened after
+ * Obsidian restarts does not write again what its earlier run wrote. Not a
+ * proposal file: the watch never reads it as one.
+ */
+export function writtenRecordPath(proposalPath: string): string {
+  return proposalPath.replace(/\.json$/u, '.written.json')
+}
+
+type RecordAdapter = Pick<DataAdapter, 'exists' | 'read'> & Partial<Pick<DataAdapter, 'write'>>
+
+/** What the record beside `proposalPath` holds; empty when there is none or it cannot be read. */
+export async function readWrittenRecord(adapter: RecordAdapter, proposalPath: string): Promise<string[]> {
+  const path = writtenRecordPath(proposalPath)
+  try {
+    if (!(await adapter.exists(path))) return []
+    const parsed: unknown = JSON.parse(await adapter.read(path))
+    return Array.isArray(parsed) ? parsed.filter((key): key is string => typeof key === 'string') : []
+  } catch (error) {
+    console.warn('[Goals] Could not read what the proposal already wrote', path, error)
+    return []
+  }
+}
+
+export async function saveWrittenRecord(adapter: RecordAdapter, proposalPath: string, keys: readonly string[]): Promise<void> {
+  if (typeof adapter.write !== 'function') return
+  const path = writtenRecordPath(proposalPath)
+  try {
+    await adapter.write(path, JSON.stringify(keys))
+  } catch (error) {
+    console.warn('[Goals] Could not record what the proposal wrote', path, error)
+  }
+}
+
 type InboxAdapter = Pick<DataAdapter, 'exists' | 'read' | 'remove' | 'mkdir'>
 
 export async function ensureProposalInbox(adapter: InboxAdapter): Promise<void> {

@@ -23,7 +23,7 @@ import { TaskCreationService } from '@/features/core/services/TaskCreationServic
 import { goalTemplateHeadings } from './registerGoalCommands'
 import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type AiProposalUpdate } from './proposal/AiProposal'
 import { openWrittenNotes, proposalRevisions } from './proposal/openWrittenNotes'
-import { ensureProposalInbox, newProposalPath, watchProposal } from './proposal/ProposalInbox'
+import { ensureProposalInbox, newProposalPath, readWrittenRecord, saveWrittenRecord, watchProposal } from './proposal/ProposalInbox'
 import { receiveProposal } from './proposal/receiveProposal'
 import { sessionTaskStarter, startSessionTask, type SessionTaskPlugin, type SessionTaskStart } from './sessionTask'
 import { generateTaskId } from '@/services/TaskIdManager'
@@ -588,7 +588,6 @@ export function watchSessionProposals(
   // reopened from the history: what an earlier run wrote is not written again,
   // and one proposal at a time is written, a revised one after the last.
   const shared = proposalStateFor(app, proposalPath)
-  const revisions = shared.revisions
   const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
@@ -604,7 +603,7 @@ export function watchSessionProposals(
             goalFolder: getGoalFolderPath(plugin.settings) ?? '',
             headings: goalTemplateHeadings(),
             saveInstructions: (project, instructions) => store.save(project, instructions),
-            keep: (proposal) => (pending.kept = revisions.keepNew(proposal)),
+            keep: (proposal) => (pending.kept = shared.revisions.keepNew(proposal)),
           },
           text,
           target,
@@ -612,7 +611,8 @@ export function watchSessionProposals(
         )
           .then(async (result) => {
             if (!result || !pending.kept) return
-            revisions.remember(pending.kept, result)
+            shared.revisions.remember(pending.kept, result)
+            await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
             if (result.written.length === 0) return
             const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
             await openWrittenNotes(app.workspace, result.written, host)
@@ -632,7 +632,11 @@ interface ProposalFileState {
 
 const proposalStates = new WeakMap<object, Map<string, ProposalFileState>>()
 
-/** What has been written from a proposal file, and its write queue, per vault. */
+/**
+ * What has been written from a proposal file, and its write queue, per vault.
+ * The first write waits for the record an earlier Obsidian left beside the
+ * file (writtenRecordPath), so a reopened conversation adds only what is new.
+ */
 function proposalStateFor(app: App, proposalPath: string): ProposalFileState {
   let byPath = proposalStates.get(app)
   if (!byPath) {
@@ -641,7 +645,11 @@ function proposalStateFor(app: App, proposalPath: string): ProposalFileState {
   }
   let state = byPath.get(proposalPath)
   if (!state) {
-    state = { revisions: proposalRevisions(), queue: Promise.resolve() }
+    const created: ProposalFileState = { revisions: proposalRevisions(), queue: Promise.resolve() }
+    created.queue = readWrittenRecord(app.vault.adapter, proposalPath).then((keys) => {
+      if (keys.length > 0) created.revisions = proposalRevisions(keys)
+    })
+    state = created
     byPath.set(proposalPath, state)
   }
   return state
