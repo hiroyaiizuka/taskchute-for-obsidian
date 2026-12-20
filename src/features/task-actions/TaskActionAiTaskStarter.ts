@@ -46,7 +46,7 @@ export interface TaskActionAiTaskStarterHost {
   ) => Promise<TaskInstance | 'held-by-another-note' | null>
 }
 
-/** What start() did. 'not-started': refused or failed, and the start said why. */
+/** What start() did. 'not-started': refused or failed; a pick no longer current ends without a notice. */
 export type AiTaskStartOutcome = 'started' | 'already-running' | 'not-started'
 
 export class TaskActionTargetNotFoundError extends Error {

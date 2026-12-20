@@ -21,7 +21,7 @@ import { isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletio
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { normalizeRecipeReference } from '@/features/recipe/services/RecipeService'
 import { t } from '@/i18n'
-import { listFilesInFolder } from '@/utils/vaultFiles'
+import { isFileInFolder, listFilesInFolder } from '@/utils/vaultFiles'
 import { resolveTaskDisplayTitle } from '@/utils/taskDisplayTitle'
 import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import { readObsidianTaskLinkConfig } from '@/features/ai-task/services/ObsidianTaskLinkConfig'
@@ -1373,9 +1373,20 @@ function deriveDisplayTitle(
     ?? 'Untitled task'
 }
 
+const TASK_FILES = { markdownOnly: true }
+
 function getTaskFiles(context: TaskLoaderHost): TFile[] {
-  const folderPath = context.plugin.pathManager.getTaskFolderPath()
-  return listFilesInFolder(context.app, folderPath, { markdownOnly: true })
+  return listTaskFolderNotes(context.app, context.plugin.pathManager.getTaskFolderPath())
+}
+
+/** The notes the list reads its tasks from. */
+export function listTaskFolderNotes(app: Pick<App, 'vault'>, taskFolderPath: string): TFile[] {
+  return listFilesInFolder(app, taskFolderPath, TASK_FILES)
+}
+
+/** Whether `file` is one of the notes the list reads its tasks from. */
+export function isTaskFolderNote(file: TFile, taskFolderPath: string): boolean {
+  return isFileInFolder(file, taskFolderPath, TASK_FILES)
 }
 
 function toStringField(value: unknown): string | undefined {

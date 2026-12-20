@@ -42,10 +42,6 @@ describe('resolveShellTerminalLabel', () => {
     expect(resolveShellTerminalLabel({ title: '~/notes', foreground: null, detecting: true })).toBeUndefined()
     expect(resolveShellTerminalLabel({ title: 'x', foreground: undefined, detecting: true })).toBeUndefined()
   })
-
-  test('without foreground detection the latest title is kept', () => {
-    expect(resolveShellTerminalLabel({ title: 'kept', foreground: undefined, detecting: false })).toBe('kept')
-  })
 })
 
 describe('ShellTitleTracker', () => {

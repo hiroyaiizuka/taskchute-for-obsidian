@@ -105,6 +105,16 @@ function matchesOptions(file: TFile, folderPath: string, options: ListFilesInFol
   return true
 }
 
+/** Whether a recursive `listFilesInFolder` of `folderPath` with these options would list `file`. */
+export function isFileInFolder(
+  file: TFile,
+  folderPath: string | null | undefined,
+  options: Omit<ListFilesInFolderOptions, 'recursive'> = {},
+): boolean {
+  const normalizedFolderPath = normalizeFolderPath(folderPath)
+  return normalizedFolderPath !== null && matchesOptions(file, normalizedFolderPath, options)
+}
+
 export function listFilesInFolder(
   app: AppLike,
   folderPath: string | null | undefined,

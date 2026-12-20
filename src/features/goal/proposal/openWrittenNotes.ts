@@ -57,11 +57,14 @@ export function updateKey(field: AiProposalUpdateKey, value: string): string {
 }
 
 /** Remember only successful writes. A revised field has a different key. */
-export function proposalRevisions(): {
+export function proposalRevisions(seed: Iterable<string> = []): {
+  merge: (keys: Iterable<string>) => void
   keepNew: (proposal: AiProposal) => AiProposal
   remember: (kept: AiProposal, result: AiProposalApplyResult) => void
+  /** What has been written so far, to keep across a restart and pass back as `seed`. */
+  written: () => string[]
 } {
-  const written = new Set<string>()
+  const written = new Set<string>(seed)
   const taskKey = (task: AiProposalTask) => `task:${task.name.trim().toLowerCase()}`
   const goalKey = (goal: AiProposalGoal) => `goal:${goal.name.trim().toLowerCase()}`
   // The line as it is written into the note, so a change only in line breaks is the same line.
@@ -76,6 +79,7 @@ export function proposalRevisions(): {
     return update
   }
   return {
+    merge: keys => { for (const key of keys) written.add(key) },
     keepNew: (proposal) => ({
       ...proposal,
       update: newUpdates(proposal),
@@ -96,5 +100,6 @@ export function proposalRevisions(): {
         if (value) written.add(updateKey(field, value))
       }
     },
+    written: () => [...written],
   }
 }

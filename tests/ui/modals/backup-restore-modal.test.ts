@@ -390,6 +390,25 @@ describe('BackupRestoreModal', () => {
     })
   })
 
+  describe('a restore that fails', () => {
+    test('says so in the dialog and leaves it open', async () => {
+      ;(callbacks.onRestore as jest.Mock).mockRejectedValueOnce(new Error('The day state in x cannot be read'))
+      jest.spyOn(console, 'error').mockImplementation(() => undefined)
+      modal.open()
+
+      ;(document.querySelector('.backup-entry') as HTMLElement)?.click()
+      ;(document.querySelector('.backup-restore-button') as HTMLButtonElement)?.click()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      ;(document.querySelector('.backup-confirm-modal .backup-confirm-button') as HTMLButtonElement)?.click()
+      await new Promise((resolve) => setTimeout(resolve, 10))
+
+      const message = document.querySelector('.backup-restore-message')
+      expect(message?.classList.contains('is-visible')).toBe(true)
+      expect(message?.textContent).toContain('Could not restore this backup')
+      expect(document.querySelector('.backup-restore-modal')).not.toBeNull()
+    })
+  })
+
   describe('cancel button', () => {
     test('clicking cancel button closes modal without restore', () => {
       modal.open()

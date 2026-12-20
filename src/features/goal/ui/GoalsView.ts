@@ -3,6 +3,7 @@ import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { ItemView, Menu, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOALS, type TaskChutePluginLike } from '@/types'
+import { resumeSessionTask } from '../resumeSessionTask'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
 import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
@@ -656,6 +657,7 @@ export class GoalsView extends ItemView {
       loadLocalStorage: (key) => app.loadLocalStorage?.(key) ?? null,
       // Sessions the pane opens itself (history, +, split) come back too.
       onRunShown: (runId) => this.rememberedRuns.remember(runId),
+      resumeSessionTask: (item) => resumeSessionTask(this.plugin, item, VIEW_TYPE_GOALS),
     })
     this.aiPane.mount(this.aiPaneEl)
     return this.aiPane

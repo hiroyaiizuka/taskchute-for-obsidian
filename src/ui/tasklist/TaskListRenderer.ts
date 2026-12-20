@@ -184,6 +184,11 @@ export default class TaskListRenderer {
     this.render()
   }
 
+  /** A row is being dragged; drawing the list again now would drop it. */
+  get dragging(): boolean {
+    return this.isDragging
+  }
+
   render(): void {
     const { taskList, taskInstances } = this.host
     const scrollTop = taskList.scrollTop

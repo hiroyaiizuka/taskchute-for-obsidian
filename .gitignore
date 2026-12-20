@@ -31,3 +31,10 @@ memory:
 
 # Video recording tools live on the machine that records, not in the repository.
 tests/e2e/recording/
+
+# Generated iOS Simulator WKWebView harness artifacts
+tests/ios-sim/TaskChuteSimHost/WebAssets/
+tests/ios-sim/TaskChuteSimHost.xcodeproj/
+
+# Stryker sandbox (npm run test:redundancy:mutation)
+.stryker-tmp/

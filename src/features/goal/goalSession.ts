@@ -22,18 +22,21 @@ import { ProjectInstructionsStore, aiRoomsRoot, projectsFolderOf, type PickedPro
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { goalTemplateHeadings } from './registerGoalCommands'
 import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type AiProposalUpdate } from './proposal/AiProposal'
-import { openWrittenNotes, proposalRevisions } from './proposal/openWrittenNotes'
-import { ensureProposalInbox, newProposalPath, watchProposal } from './proposal/ProposalInbox'
+import { openWrittenNotes } from './proposal/openWrittenNotes'
+import { proposalStateFor } from './proposal/proposalState'
+import { ensureProposalInbox, newProposalPath, readWrittenRecord, saveWrittenRecord, watchProposal } from './proposal/ProposalInbox'
 import { receiveProposal } from './proposal/receiveProposal'
+import { sessionTaskStarter, startSessionTask, type SessionTaskPlugin, type SessionTaskStart } from './sessionTask'
+import { generateTaskId } from '@/services/TaskIdManager'
 
 /**
  * Goal sessions: an AI session about one goal or project ("Advance" or
- * "Brainstorm"), in the terminal under the goal tree. Not an AI task: no task
- * note and no timer. The AI writes no note itself; it hands back a proposal
- * file, and the plugin writes it.
+ * "Brainstorm"), in the terminal under the goal tree. It runs as an AI task
+ * of the day where the runtime can (LEV-607, see sessionTask). The AI writes
+ * no note itself; it hands back a proposal file, and the plugin writes it.
  */
 
-type GoalSessionPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & {
+export type GoalSessionPlugin = Pick<TaskChutePluginLike, 'app' | 'settings' | 'manifest' | 'pathManager'> & SessionTaskPlugin & {
   licenseManager?: { isActive: () => boolean }
   aiTaskManager?: unknown
   /** Plugin.register: runs the callback when the plugin unloads. */
@@ -48,7 +51,7 @@ interface SessionStarter {
     prompt: string
     extraArgs?: readonly string[]
   }): Promise<{ id: string }>
-  getRun?(runId: string): { status: string } | undefined
+  getRun?(runId: string): { status: string; cliEndedAt?: number } | undefined
 }
 
 function sessionStarter(manager: unknown): SessionStarter | null {
@@ -553,7 +556,9 @@ async function startProposalSession(
         },
       }
     : undefined
-  const proposalPath = newProposalPath()
+  // A session that will be a task names it in its proposal path, which tells a resumed conversation its task.
+  const taskId = sessionTaskStarter(plugin, manager) ? generateTaskId() : undefined
+  const proposalPath = newProposalPath(Date.now(), Math.random, taskId)
   try {
     await ensureProposalInbox(app.vault.adapter)
   } catch (error) {
@@ -567,68 +572,122 @@ async function startProposalSession(
   }
   const built = await build(proposalPath, pickedProject)
   if (!built) return null
-  const runId = await runInView(plugin, manager, hostView, built.name, built.prompt, picked)
+  const runId = await runInView(plugin, manager, hostView, built.name, built.prompt, { key: kind, note: target, taskId }, picked)
   if (!runId) return null
+  watchSessionProposals(plugin, manager, runId, proposalPath, target, kind, hostView)
+  return runId
+}
 
+/**
+ * Writes each proposal the session `runId` hands back at `proposalPath`, at
+ * once (the person said OK in the terminal): new tasks and child goals show
+ * in the goal tree, and the notes whose text was written open in tabs beside
+ * `hostView`. Watches until the session ends, or the plugin unloads.
+ */
+export function watchSessionProposals(
+  plugin: GoalSessionPlugin,
+  manager: Pick<SessionStarter, 'getRun'>,
+  runId: string,
+  proposalPath: string,
+  target: TFile,
+  kind: AiProposalTargetKind,
+  hostView: string,
+  previous?: string,
+  previousMtime?: number,
+): void {
+  const app = plugin.app
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
-  const revisions = proposalRevisions()
-  // One proposal at a time: a revised one waits until the last one is written.
-  let queue: Promise<unknown> = Promise.resolve()
+  // Shared by every watcher of this proposal file, as when its conversation is
+  // reopened from the history: what an earlier run wrote is not written again,
+  // and one proposal at a time is written, a revised one after the last.
+  const shared = proposalStateFor(app, proposalPath)
+  // A resumed CLI can start before the previous run's final poll.
+  shared.stopWatch?.()
+  let loaded = true
+  let ended = false
+  const cleanups = new Set<() => void>()
+  const active = () => loaded && plugin.aiTaskManager === manager
+  const refresh = async () => shared.revisions.merge(await readWrittenRecord(app.vault.adapter, proposalPath))
   const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
+    previous,
+    previousMtime,
+    // Leave the proposal available for retry if its record cannot be read.
+    beforeTake: refresh,
     isAlive: () => isRunAlive(manager, runId),
-    onProposal: (text) => {
-      // What this proposal kept, for `remember` once it is written.
+    onStop: () => {
+      shared.stopWatch = undefined
+      ended = true
+      for (const cleanup of cleanups) cleanup()
+      cleanups.clear()
+    },
+    canRetryTasks: text => shared.failedTaskProposal === text,
+    onProposal: (text, consume, retryTasks) => {
+      shared.failedTaskProposal = undefined
+      let cancelled = false
+      let deferred = false
       const pending: { kept: AiProposal | null } = { kept: null }
-      queue = queue.then(() =>
-        receiveProposal(
+      shared.queue = shared.queue.then(async () => {
+        const result = await receiveProposal(
           {
             app,
-            createTask: (taskName, date) => new TaskCreationService(plugin).createTaskFile(taskName, date),
+            createTask: (taskName, date, options) => new TaskCreationService(plugin).createTaskFile(taskName, date, undefined, options),
             goalFolder: getGoalFolderPath(plugin.settings) ?? '',
             headings: goalTemplateHeadings(),
             readInstructions: project => store.readProposalTarget(project),
-            saveInstructions: (project, instructions, snapshot) => store.saveApproved(project, instructions, snapshot, isActive),
-            isActive,
+            saveInstructions: (project, text, expected) => store.saveApproved(project, text, expected, active),
+            isActive: active,
+            proposalCurrent: async () => await app.vault.adapter.read(proposalPath) === text,
+            onProjectCancel: () => { cancelled = true },
             registerCleanup: cleanup => {
-              cleanups.add(cleanup)
+              if (ended) cleanup()
+              else cleanups.add(cleanup)
               return () => cleanups.delete(cleanup)
             },
-            keep: (proposal) => (pending.kept = revisions.keepNew(proposal)),
+            keep: proposal => {
+              const kept = shared.revisions.keepNew(proposal)
+              // Rewriting the same file retries task creation only. Never reopen a partial approval.
+              if (retryTasks) {
+                deferred = !!(kept.goals.length || kept.log.length || Object.keys(kept.update ?? {}).length)
+                pending.kept = { ...kept, goals: [], log: [], update: undefined }
+              } else pending.kept = kept
+              return pending.kept
+            },
           },
           text,
           target,
           kind,
         )
-          .then(async (result) => {
-            if (!result || !pending.kept) return
-            revisions.remember(pending.kept, result)
-            if (result.written.length === 0) return
-            const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
-            await openWrittenNotes(app.workspace, result.written, host)
-          })
-          .catch((error) => console.error('[Goals] Could not make the proposed notes', error)),
-      )
+        if (result && pending.kept) {
+          if (result.failed.some(item => item.kind === 'task')) shared.failedTaskProposal = text
+          shared.revisions.remember(pending.kept, result)
+          await refresh()
+          await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
+        }
+        if (!active() || !pending.kept) return
+        // Only an explicit rejection can discard replacements that were never saved.
+        const expectedUpdates = Object.keys(pending.kept.update ?? {}).length
+        if (!deferred && !result?.failed.length && (cancelled || (result?.updated ?? 0) === expectedUpdates)) await consume()
+        if (!result || result.written.length === 0) return
+        const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
+        await openWrittenNotes(app.workspace, result.written, host)
+      }).catch((error) => console.error('[Goals] Could not make the proposed notes', error))
     },
   })
-  let active = true
-  const cleanups = new Set<() => void>()
-  const isActive = () => active && plugin.aiTaskManager === manager
+  shared.stopWatch = stopWatch
   plugin.register?.(() => {
-    active = false
-    for (const cleanup of cleanups) cleanup()
-    cleanups.clear()
+    loaded = false
+    stopWatch()
   })
-  // An old plugin instance must not keep watching (and writing notes) after unload.
-  plugin.register?.(stopWatch)
-  return runId
 }
 
 /** Whether the session is still going; true when the manager cannot tell (the watch then ends with the plugin). */
-function isRunAlive(manager: SessionStarter, runId: string): boolean {
+function isRunAlive(manager: Pick<SessionStarter, 'getRun'>, runId: string): boolean {
   if (typeof manager.getRun !== 'function') return true
-  const status = manager.getRun(runId)?.status
+  const run = manager.getRun(runId)
+  if (run?.cliEndedAt != null) return false
+  const status = run?.status
   return status === 'starting' || status === 'running' || status === 'stopping'
 }
 
@@ -639,6 +698,7 @@ async function runInView(
   viewType: string,
   name: string,
   prompt: string,
+  link: SessionTaskStart['link'] & { taskId?: string },
   picked?: { choice: AiLaunchChoice; revision: NoteRevision; anyRevision: boolean; goalCurrent?: PickedReferencesCheck },
 ): Promise<string | null> {
   const app = plugin.app
@@ -650,24 +710,27 @@ async function runInView(
   try {
     const session = { cwd: base ?? '', name, prompt }
     let record: { id: string }
-    if (picked) {
-      if (!canUsePickedLaunch(manager)) return null
-      const { choice, revision } = picked
-      const current = () => {
-        if (plugin.aiTaskManager !== manager) {
-          notifyPickUnavailable()
-          return false
-        }
-        if ((!picked.anyRevision && !revision.current())
-          || picked.goalCurrent?.() === false || choice.referencesCurrent?.() === false
-          || !isAiTaskFeatureAvailable(plugin) || !getEnabledAiHosts(plugin.settings).includes(choice.host)) {
-          notifyPickChanged()
-          return false
-        }
-        return checkPickedEffort(choice, manager)
+    const asTask = sessionTaskStarter(plugin, manager)
+    if (asTask) {
+      let current = () => plugin.aiTaskManager === manager
+      if (picked) {
+        if (!canUsePickedLaunch(manager)) return null
+        current = pickCurrent(plugin, manager, picked)
       }
       if (!current()) return null
-      const launch = pickedLaunch(choice)
+      const launch = defaultAiLaunch(plugin.settings)
+      const choice = picked?.choice ?? { host: launch.host, modelId: '', effort: 'automatic', mode: 'brainstorm' }
+      const runId = await startSessionTask(plugin, asTask, {
+        name, link: { key: link.key, note: link.note }, taskId: link.taskId, current,
+        choice: { ...choice, session: { prompt, cwd: session.cwd } },
+      })
+      if (!runId) return null
+      record = { id: runId }
+    } else if (picked) {
+      if (!canUsePickedLaunch(manager)) return null
+      const current = pickCurrent(plugin, manager, picked)
+      if (!current()) return null
+      const launch = pickedLaunch(picked.choice)
       record = await manager.startPickedAgentSession({ ...session, host: launch.host, extraArgs: launch.args, current })
     } else {
       const launch = defaultAiLaunch(plugin.settings)
@@ -681,5 +744,27 @@ async function runInView(
     console.error('[Goals] Could not start the goal session', error)
     new Notice(t('goals.brainstorm.failed', 'Could not start working on the goal with AI.'))
     return null
+  }
+}
+
+/** Whether the pick still holds: the notes, the AI and its effort, told to the person when not. */
+function pickCurrent(
+  plugin: GoalSessionPlugin,
+  manager: Parameters<typeof checkPickedEffort>[1],
+  picked: { choice: AiLaunchChoice; revision: NoteRevision; anyRevision: boolean; goalCurrent?: PickedReferencesCheck },
+): () => boolean {
+  const { choice, revision } = picked
+  return () => {
+    if (plugin.aiTaskManager !== manager) {
+      notifyPickUnavailable()
+      return false
+    }
+    if ((!picked.anyRevision && !revision.current())
+      || picked.goalCurrent?.() === false || choice.referencesCurrent?.() === false
+      || !isAiTaskFeatureAvailable(plugin) || !getEnabledAiHosts(plugin.settings).includes(choice.host)) {
+      notifyPickChanged()
+      return false
+    }
+    return checkPickedEffort(choice, manager)
   }
 }
