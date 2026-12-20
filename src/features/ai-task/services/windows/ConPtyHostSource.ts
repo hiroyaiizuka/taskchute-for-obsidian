@@ -14,6 +14,7 @@
 
 import { gzipBase64 } from '../broker-source/EmbeddedProgramSource'
 import { TERMINAL_RESET } from '../dispatchers/TerminalShellBootstrap'
+import { CLI_EXIT_FILE_ENV, CLI_EXIT_MARKER } from '../cliExit'
 import {
   CONPTY_FRAME_INPUT,
   CONPTY_FRAME_RESIZE,
@@ -66,6 +67,8 @@ namespace TaskChute
         private const int OutputDrainLimitMs = 3000;
         private const int ScreenResetLimitMs = 3000;
         private const string ScreenReset = "${TERMINAL_RESET.replace('\x18', '\\u0018').replaceAll('\x1b', '\\u001b')}";
+        private const string CliExitFileEnv = "${CLI_EXIT_FILE_ENV}";
+        private const string CliExitMarker = "${CLI_EXIT_MARKER.replace('\x1b', '\\u001b').replace('\x07', '\\u0007')}";
 
         private const uint EXTENDED_STARTUPINFO_PRESENT = 0x00080000;
         private const uint CREATE_SUSPENDED = 0x00000004;
@@ -280,6 +283,9 @@ namespace TaskChute
             string rows = TakeEnvironment("ROWS");
             string transcriptPath = TakeEnvironment("TRANSCRIPT");
             string thenShell = TakeEnvironment("THEN_SHELL");
+            // A goal or project session's (LEV-607), kept out of the CLI's sight.
+            string cliExitFile = Environment.GetEnvironmentVariable(CliExitFileEnv);
+            Environment.SetEnvironmentVariable(CliExitFileEnv, null);
             ClearHostEnvironment();
             try
             {
@@ -306,7 +312,8 @@ namespace TaskChute
                     ParseDimension(cols, 80),
                     ParseDimension(rows, 24),
                     transcriptPath,
-                    thenShell);
+                    thenShell,
+                    cliExitFile);
             }
             catch (Exception error)
             {
@@ -314,7 +321,7 @@ namespace TaskChute
             }
         }
 
-        private static int RunSession(IntPtr control, string commandLine, short cols, short rows, string transcriptPath, string thenShell)
+        private static int RunSession(IntPtr control, string commandLine, short cols, short rows, string transcriptPath, string thenShell, string cliExitFile)
         {
             // Ctrl+C in the terminal must reach the CLI (and the shell after
             // it). A process started in a new process group ignores Ctrl+C and
@@ -353,6 +360,10 @@ namespace TaskChute
             bool handoffFailed = false;
             if (!string.IsNullOrEmpty(thenShell))
             {
+                if (!string.IsNullOrEmpty(cliExitFile))
+                {
+                    ReportCliExit(console, output, cliExitFile);
+                }
                 uint cliExitCode;
                 if (!GetExitCodeProcess(console.Process, out cliExitCode) || cliExitCode != 0)
                 {
@@ -662,6 +673,7 @@ namespace TaskChute
             private readonly Action<byte[], int> observer;
             private FileStream transcript;
             private long lastOutputTicks = DateTime.UtcNow.Ticks;
+            private readonly object writeLock = new object();
             public readonly ManualResetEvent Finished = new ManualResetEvent(false);
 
             public OutputPump(IntPtr source, IntPtr destination, FileStream transcript, Action<byte[], int> observer)
@@ -687,7 +699,10 @@ namespace TaskChute
                         Interlocked.Exchange(ref lastOutputTicks, DateTime.UtcNow.Ticks);
                         if (destination != IntPtr.Zero)
                         {
-                            WriteAll(destination, buffer, read);
+                            lock (writeLock)
+                            {
+                                WriteAll(destination, buffer, read);
+                            }
                         }
                         FileStream file = transcript;
                         if (file != null)
@@ -731,6 +746,20 @@ namespace TaskChute
             public void DetachTranscript()
             {
                 transcript = null;
+            }
+
+            // Between two pieces of the console's output, never inside one.
+            public void Write(string text)
+            {
+                if (destination == IntPtr.Zero)
+                {
+                    return;
+                }
+                byte[] bytes = Encoding.UTF8.GetBytes(text);
+                lock (writeLock)
+                {
+                    WriteAll(destination, bytes, bytes.Length);
+                }
             }
         }
 
@@ -1219,6 +1248,31 @@ namespace TaskChute
         {
             byte[] bytes = new UTF8Encoding(false).GetBytes(text);
             WriteAll(handle, bytes, bytes.Length);
+        }
+
+        // The session's AI ended and the shell takes over: say when, as the
+        // POSIX bootstrap does, and leave the task's ids out of the shell.
+        private static void ReportCliExit(PseudoConsole console, OutputPump output, string path)
+        {
+            uint code;
+            if (!GetExitCodeProcess(console.Process, out code))
+            {
+                return;
+            }
+            try
+            {
+                long seconds = (long)(DateTime.UtcNow - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+                File.WriteAllText(path, code.ToString() + " " + seconds.ToString() + "\n");
+                // After the CLI's last output has come through.
+                output.WaitForQuiet(ExitQuietMs, ExitQuietLimitMs);
+                output.Write(CliExitMarker);
+            }
+            catch (Exception)
+            {
+                // The session then ends with its shell, as before.
+            }
+            Environment.SetEnvironmentVariable("TCO_TASK_ID", null);
+            Environment.SetEnvironmentVariable("TCO_RUN_ID", null);
         }
 
         private static void WriteExitSentinel(uint exitCode)

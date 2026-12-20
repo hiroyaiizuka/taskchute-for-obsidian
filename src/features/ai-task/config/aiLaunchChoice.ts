@@ -29,6 +29,26 @@ export interface AiLaunchChoice extends AiAgentDefaults {
   referencesCurrent?: PickedReferencesCheck
 }
 
+/**
+ * A goal or project session started as an AI task (LEV-607): the plugin, not
+ * the task note, chose its first message and the folder it runs in.
+ */
+export interface AiSessionStart {
+  /** The first message; empty when it resumes a conversation. */
+  readonly prompt: string
+  readonly cwd: string
+  /** The CLI's arguments that resume a past conversation, used in place of the launch arguments. */
+  readonly resumeArgs?: readonly string[]
+}
+
+export interface AiSessionLaunchChoice extends AiLaunchChoice {
+  readonly session: AiSessionStart
+}
+
+export function isSessionChoice(choice: AiLaunchChoice): choice is AiSessionLaunchChoice {
+  return (choice as Partial<AiSessionLaunchChoice>).session !== undefined
+}
+
 export function modelEfforts(host: AiTaskHost, modelId: string, catalog: AiModelCatalog): AiReasoningBudget[] {
   const listed = catalog.find(host, modelId)
   const levels = listed?.reasoningLevels

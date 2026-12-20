@@ -124,6 +124,7 @@ function createPluginStub() {
       },
       metadataCache: {
         getFileCache: jest.fn(() => null),
+        on: jest.fn(() => ({ detach: jest.fn() })),
       },
       workspace: {
         openLinkText: jest.fn(),
@@ -3154,23 +3155,23 @@ describe('TaskChuteView state file modify listener', () => {
       .mockResolvedValue(undefined);
     const clearSpy = jest.spyOn(view.dayStateManager, 'clear');
 
-    let deleteHandler: ((file: TFile) => void) | null = null;
+    const deleteHandlers: Array<(file: TFile) => void> = [];
     (view.app.vault.on as jest.Mock).mockImplementation((event: string, callback: (file: TFile) => void) => {
       if (event === 'delete') {
-        deleteHandler = callback;
+        deleteHandlers.push(callback);
       }
       return { detach: jest.fn() };
     });
 
     (internals(view).setupEventListeners as () => void)();
-    expect(deleteHandler).not.toBeNull();
+    expect(deleteHandlers.length).toBeGreaterThan(0);
 
     view.dayStateManager.beginWriteBarrier();
 
     const file = new TFile();
     file.path = 'LOGS/2025-01-state.json';
     Object.setPrototypeOf(file, TFile.prototype);
-    (deleteHandler as ((file: TFile) => void) | null)?.(file);
+    deleteHandlers.forEach((handler) => handler(file));
 
     expect(clearSpy).not.toHaveBeenCalled();
     expect(reloadSpy).not.toHaveBeenCalled();
@@ -3192,21 +3193,21 @@ describe('TaskChuteView state file modify listener', () => {
       .mockResolvedValue(undefined);
     const clearSpy = jest.spyOn(view.dayStateManager, 'clear');
 
-    let deleteHandler: ((file: TFile) => void) | null = null;
+    const deleteHandlers: Array<(file: TFile) => void> = [];
     (view.app.vault.on as jest.Mock).mockImplementation((event: string, callback: (file: TFile) => void) => {
       if (event === 'delete') {
-        deleteHandler = callback;
+        deleteHandlers.push(callback);
       }
       return { detach: jest.fn() };
     });
 
     (internals(view).setupEventListeners as () => void)();
-    expect(deleteHandler).not.toBeNull();
+    expect(deleteHandlers.length).toBeGreaterThan(0);
 
     const file = new TFile();
     file.path = 'LOGS-backup/2025-01-state.json';
     Object.setPrototypeOf(file, TFile.prototype);
-    (deleteHandler as ((file: TFile) => void) | null)?.(file);
+    deleteHandlers.forEach((handler) => handler(file));
 
     expect(clearSpy).not.toHaveBeenCalled();
     expect(reloadSpy).not.toHaveBeenCalled();
