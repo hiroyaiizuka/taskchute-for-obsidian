@@ -1,17 +1,21 @@
 import type { Page } from "@playwright/test"
 
 /**
- * The [major, minor] of the Obsidian app running in the page. The user agent
+ * The version of the Obsidian app running in the page. The user agent
  * names the installer's version instead, which on macOS and Windows is not
  * the app the suite puts in front of it (see ensureAppAsar).
  */
-export async function obsidianAppVersion(page: Page): Promise<[number, number]> {
-  const raw = await page.evaluate(() => {
+export async function obsidianVersionString(page: Page): Promise<string> {
+  return page.evaluate(() => {
     const electron = (window as unknown as {
       require(id: "electron"): { ipcRenderer: { sendSync(channel: "version"): string } }
     }).require("electron")
-    return electron.ipcRenderer.sendSync("version").match(/^(\d+)\.(\d+)/)?.slice(1) ?? ["0", "0"]
+    return electron.ipcRenderer.sendSync("version")
   })
+}
+
+export async function obsidianAppVersion(page: Page): Promise<[number, number]> {
+  const raw = (await obsidianVersionString(page)).match(/^(\d+)\.(\d+)/)?.slice(1) ?? ["0", "0"]
   return [Number(raw[0]), Number(raw[1])]
 }
 

@@ -2,8 +2,8 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../fixtures"
-import { pluginArtifactsDir, PLUGIN_ID } from "../obsidian/paths"
-import { obsidianAppVersion } from "../obsidian/version"
+import { OBSIDIAN_VERSION, pluginArtifactsDir, PLUGIN_ID } from "../obsidian/paths"
+import { obsidianVersionString } from "../obsidian/version"
 import { openTaskChute } from "./aiTask"
 
 export async function proof(page: Page, step: string, state: object = {}) {
@@ -17,7 +17,8 @@ export async function proof(page: Page, step: string, state: object = {}) {
 }
 
 export async function doctor(page: Page, vaultDir: string) {
-  const version = await obsidianAppVersion(page)
+  const version = await obsidianVersionString(page)
+  expect(version).toBe(OBSIDIAN_VERSION)
   const plugin = path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID)
   for (const name of ["main.js", "manifest.json", "styles.css"]) {
     expect(fs.readFileSync(path.join(plugin, name)).equals(fs.readFileSync(path.join(pluginArtifactsDir(), name))), name).toBe(true)

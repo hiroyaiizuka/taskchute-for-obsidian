@@ -67,7 +67,7 @@ jobs:
           git -C product rev-parse HEAD HEAD:src
           cd harness
           cp --parents -R .agents/skills/proposal-inbox scripts/verification \
-            tests/features/goal/proposal.model.cjs tests/e2e/helpers/proposalProof.ts \
+            tests/features/goal/proposal.model.cjs tests/e2e/helpers/proposalProof.ts tests/e2e/obsidian/version.ts \
             tests/e2e/specs/goals/receive-proposal.spec.ts tests/e2e/specs/today/time-new-task.spec.ts ../product/
       - id: deps
         run: npm ci
