@@ -58,6 +58,7 @@ export function updateKey(field: AiProposalUpdateKey, value: string): string {
 
 /** Remember only successful writes. A revised field has a different key. */
 export function proposalRevisions(seed: Iterable<string> = []): {
+  merge: (keys: Iterable<string>) => void
   keepNew: (proposal: AiProposal) => AiProposal
   remember: (kept: AiProposal, result: AiProposalApplyResult) => void
   /** What has been written so far, to keep across a restart and pass back as `seed`. */
@@ -78,6 +79,7 @@ export function proposalRevisions(seed: Iterable<string> = []): {
     return update
   }
   return {
+    merge: keys => { for (const key of keys) written.add(key) },
     keepNew: (proposal) => ({
       ...proposal,
       update: newUpdates(proposal),

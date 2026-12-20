@@ -15,6 +15,8 @@ export interface ReceiveProposalDeps {
   headings: AiProposalApplierDeps['headings']
   saveInstructions?: (project: TFile, text: string, expected: FileSnapshot) => Promise<TFile | null | void>
   readInstructions?: (project: TFile) => Promise<{ path: string | null; raw: string | null }>
+  onProjectCancel?: () => void
+  proposalCurrent?: () => Promise<boolean>
   confirmProjectUpdate?: (request: ProjectUpdateConfirmRequest) => Promise<ProjectUpdateApproval>
   /** Snapshots from an external preview. Only the fields included here were approved. */
   approvedProjectUpdates?: { content?: FileSnapshot; instructions?: FileSnapshot }
@@ -25,15 +27,15 @@ export interface ReceiveProposalDeps {
   notify?: (message: string) => void
 }
 
-async function confirmChanges(deps: ReceiveProposalDeps, request: ProjectUpdateConfirmRequest): Promise<ProjectUpdateApproval> {
+async function confirmChanges(deps: ReceiveProposalDeps, request: ProjectUpdateConfirmRequest): Promise<ProjectUpdateApproval | null> {
   let modal: ProjectUpdateConfirmModal | undefined
   let unregister: (() => void) | undefined
   try {
-    return await new Promise<ProjectUpdateApproval>((resolve, reject) => {
+    return await new Promise<ProjectUpdateApproval | null>((resolve, reject) => {
       let closed = false
       unregister = deps.registerCleanup?.(() => {
         closed = true
-        resolve({ content: false, instructions: false })
+        resolve(null)
         modal?.close()
       })
       if (closed) return
@@ -86,9 +88,14 @@ async function projectChanges(
       request.instructions = { path: rules.path, before: rules.raw === null ? null : extractNoteBody(rules.raw), after: text }
     }
     const approval = await confirmChanges(deps, request)
+    if (!approval) return null
     if (approval.content !== true) body = undefined
     if (approval.instructions !== true) text = undefined
-    if (!body && !text) return null
+    if (!body && !text) {
+      deps.onProjectCancel?.()
+      return null
+    }
+    if (deps.proposalCurrent && !await deps.proposalCurrent()) throw new StaleTargetError(projectPath)
   }
   assertCurrent()
   const verifyRules = async () => {

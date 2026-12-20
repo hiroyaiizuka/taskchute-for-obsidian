@@ -36,7 +36,7 @@ describe('watchProposal', () => {
     const adapter = fakeAdapter()
     let alive = true
     const seen: string[] = []
-    watchProposal({ adapter, path: 'p.json', isAlive: () => alive, onProposal: (text) => seen.push(text), intervalMs: 100 })
+    watchProposal({ adapter, path: 'p.json', isAlive: () => alive, onProposal: (text, consume) => { seen.push(text); void consume() }, intervalMs: 100 })
 
     jest.advanceTimersByTime(100)
     await flush()
@@ -65,7 +65,7 @@ describe('watchProposal', () => {
     const adapter = fakeAdapter()
     let alive = true
     const seen: string[] = []
-    watchProposal({ adapter, path: 'p.json', isAlive: () => alive, onProposal: (text) => seen.push(text), intervalMs: 100 })
+    watchProposal({ adapter, path: 'p.json', isAlive: () => alive, onProposal: (text, consume) => { seen.push(text); void consume() }, intervalMs: 100 })
 
     adapter.files.set('p.json', '{"version": 1, "tas')
     jest.advanceTimersByTime(100)
@@ -90,7 +90,7 @@ describe('watchProposal', () => {
   test('stops looking once the returned stop is called', async () => {
     const adapter = fakeAdapter()
     const seen: string[] = []
-    const stop = watchProposal({ adapter, path: 'p.json', isAlive: () => true, onProposal: (text) => seen.push(text), intervalMs: 100 })
+    const stop = watchProposal({ adapter, path: 'p.json', isAlive: () => true, onProposal: (text, consume) => { seen.push(text); void consume() }, intervalMs: 100 })
     stop()
     adapter.files.set('p.json', '{}')
     jest.advanceTimersByTime(500)
@@ -104,7 +104,7 @@ describe('watchProposal', () => {
     let finishRead: (text: string) => void = () => undefined
     adapter.read.mockImplementationOnce(() => new Promise<string>((resolve) => (finishRead = resolve)))
     const seen: string[] = []
-    const stop = watchProposal({ adapter, path: 'p.json', isAlive: () => true, onProposal: (text) => seen.push(text), intervalMs: 100 })
+    const stop = watchProposal({ adapter, path: 'p.json', isAlive: () => true, onProposal: (text, consume) => { seen.push(text); void consume() }, intervalMs: 100 })
 
     jest.advanceTimersByTime(100)
     await flush()

@@ -1287,6 +1287,7 @@ export const ja = {
       failed: "選択した変更をすべて保存できませんでした。プロジェクトと AI への指示を確認してください。",
     },
     proposal: {
+      unreadable: "案、反映記録、または宛先を読み取れません。変更はありません。",
       done: "{count} 件を反映しました。",
       partly: "{count} 件を反映しました。反映できなかったもの：{names}",
       invalid: "AI の案の形が正しくないので作りませんでした：{errors}",

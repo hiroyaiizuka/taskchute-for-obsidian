@@ -22,7 +22,8 @@ import { ProjectInstructionsStore, aiRoomsRoot, projectsFolderOf, type PickedPro
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { goalTemplateHeadings } from './registerGoalCommands'
 import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type AiProposalUpdate } from './proposal/AiProposal'
-import { openWrittenNotes, proposalRevisions } from './proposal/openWrittenNotes'
+import { openWrittenNotes } from './proposal/openWrittenNotes'
+import { proposalStateFor } from './proposal/proposalState'
 import { ensureProposalInbox, newProposalPath, readWrittenRecord, saveWrittenRecord, watchProposal } from './proposal/ProposalInbox'
 import { receiveProposal } from './proposal/receiveProposal'
 import { sessionTaskStarter, startSessionTask, type SessionTaskPlugin, type SessionTaskStart } from './sessionTask'
@@ -50,7 +51,7 @@ interface SessionStarter {
     prompt: string
     extraArgs?: readonly string[]
   }): Promise<{ id: string }>
-  getRun?(runId: string): { status: string } | undefined
+  getRun?(runId: string): { status: string; cliEndedAt?: number } | undefined
 }
 
 function sessionStarter(manager: unknown): SessionStarter | null {
@@ -591,6 +592,7 @@ export function watchSessionProposals(
   target: TFile,
   kind: AiProposalTargetKind,
   hostView: string,
+  previous?: string,
 ): void {
   const app = plugin.app
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
@@ -598,25 +600,44 @@ export function watchSessionProposals(
   // reopened from the history: what an earlier run wrote is not written again,
   // and one proposal at a time is written, a revised one after the last.
   const shared = proposalStateFor(app, proposalPath)
+  // A resumed CLI can start before the previous run's final poll.
+  shared.stopWatch?.()
+  let loaded = true
+  let ended = false
+  const cleanups = new Set<() => void>()
+  const active = () => loaded && plugin.aiTaskManager === manager
+  const refresh = async () => shared.revisions.merge(await readWrittenRecord(app.vault.adapter, proposalPath))
   const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
+    previous,
+    // Leave the proposal available for retry if its record cannot be read.
+    beforeTake: refresh,
     isAlive: () => isRunAlive(manager, runId),
-    onProposal: (text) => {
-      // What this proposal kept, for `remember` once it is written.
+    onStop: () => {
+      shared.stopWatch = undefined
+      ended = true
+      for (const cleanup of cleanups) cleanup()
+      cleanups.clear()
+    },
+    onProposal: (text, consume) => {
+      let cancelled = false
       const pending: { kept: AiProposal | null } = { kept: null }
-      shared.queue = shared.queue.then(() =>
-        receiveProposal(
+      shared.queue = shared.queue.then(async () => {
+        const result = await receiveProposal(
           {
             app,
             createTask: (taskName, date) => new TaskCreationService(plugin).createTaskFile(taskName, date),
             goalFolder: getGoalFolderPath(plugin.settings) ?? '',
             headings: goalTemplateHeadings(),
             readInstructions: project => store.readProposalTarget(project),
-            saveInstructions: (project, instructions, snapshot) => store.saveApproved(project, instructions, snapshot, isActive),
-            isActive,
+            saveInstructions: (project, text, expected) => store.saveApproved(project, text, expected, active),
+            isActive: active,
+            proposalCurrent: async () => await app.vault.adapter.read(proposalPath) === text,
+            onProjectCancel: () => { cancelled = true },
             registerCleanup: cleanup => {
-              cleanups.add(cleanup)
+              if (ended) cleanup()
+              else cleanups.add(cleanup)
               return () => cleanups.delete(cleanup)
             },
             keep: (proposal) => (pending.kept = shared.revisions.keepNew(proposal)),
@@ -625,64 +646,34 @@ export function watchSessionProposals(
           target,
           kind,
         )
-          .then(async (result) => {
-            if (!result || !pending.kept) return
-            shared.revisions.remember(pending.kept, result)
-            await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
-            if (result.written.length === 0) return
-            const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
-            await openWrittenNotes(app.workspace, result.written, host)
-          })
-          .catch((error) => console.error('[Goals] Could not make the proposed notes', error)),
-      )
+        if (result && pending.kept) {
+          shared.revisions.remember(pending.kept, result)
+          await refresh()
+          await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
+        }
+        if (!active()) return
+        // Only an explicit rejection can discard replacements that were never saved.
+        const expectedUpdates = Object.keys(pending.kept?.update ?? {}).length
+        if (!result?.failed.length && (cancelled || (result?.updated ?? 0) === expectedUpdates)) await consume()
+        if (!result || result.written.length === 0) return
+        const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
+        await openWrittenNotes(app.workspace, result.written, host)
+      }).catch((error) => console.error('[Goals] Could not make the proposed notes', error))
     },
   })
-  let active = true
-  const cleanups = new Set<() => void>()
-  const isActive = () => active && plugin.aiTaskManager === manager
+  shared.stopWatch = stopWatch
   plugin.register?.(() => {
-    active = false
-    for (const cleanup of cleanups) cleanup()
-    cleanups.clear()
+    loaded = false
+    stopWatch()
   })
-  // An old plugin instance must not keep watching (and writing notes) after unload.
-  plugin.register?.(stopWatch)
-}
-
-interface ProposalFileState {
-  revisions: ReturnType<typeof proposalRevisions>
-  queue: Promise<unknown>
-}
-
-const proposalStates = new WeakMap<object, Map<string, ProposalFileState>>()
-
-/**
- * What has been written from a proposal file, and its write queue, per vault.
- * The first write waits for the record an earlier Obsidian left beside the
- * file (writtenRecordPath), so a reopened conversation adds only what is new.
- */
-function proposalStateFor(app: App, proposalPath: string): ProposalFileState {
-  let byPath = proposalStates.get(app)
-  if (!byPath) {
-    byPath = new Map()
-    proposalStates.set(app, byPath)
-  }
-  let state = byPath.get(proposalPath)
-  if (!state) {
-    const created: ProposalFileState = { revisions: proposalRevisions(), queue: Promise.resolve() }
-    created.queue = readWrittenRecord(app.vault.adapter, proposalPath).then((keys) => {
-      if (keys.length > 0) created.revisions = proposalRevisions(keys)
-    })
-    state = created
-    byPath.set(proposalPath, state)
-  }
-  return state
 }
 
 /** Whether the session is still going; true when the manager cannot tell (the watch then ends with the plugin). */
 function isRunAlive(manager: Pick<SessionStarter, 'getRun'>, runId: string): boolean {
   if (typeof manager.getRun !== 'function') return true
-  const status = manager.getRun(runId)?.status
+  const run = manager.getRun(runId)
+  if (run?.cliEndedAt != null) return false
+  const status = run?.status
   return status === 'starting' || status === 'running' || status === 'stopping'
 }
 

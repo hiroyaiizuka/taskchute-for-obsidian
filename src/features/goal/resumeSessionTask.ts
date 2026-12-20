@@ -60,6 +60,15 @@ export async function resumeSessionTask(
   // Open already: show that run rather than start a second one.
   const active = manager.getActiveRunForTask?.(file.path)
   if (active) return active.id
+  // Leave an earlier, unfinished proposal alone when reopening the conversation.
+  const { adapter } = app.vault
+  let previous: string | undefined
+  try {
+    if (await adapter.exists(found.proposalPath)) previous = await adapter.read(found.proposalPath)
+  } catch {
+    new Notice(t('goals.proposal.unreadable'))
+    return null
+  }
   const before = runIdsOf(starter)
   const outcome = await startInView(views, file, found.taskId, {
     host: item.host, modelId: '', effort: 'automatic', mode: 'brainstorm',
@@ -73,7 +82,7 @@ export async function resumeSessionTask(
   }
   watchSessionTaskEnds(plugin)
   const target = sessionTarget(plugin, file, frontmatter)
-  if (target) watchSessionProposals(plugin, manager, runId, found.proposalPath, target.note, target.kind, hostView)
+  if (target) watchSessionProposals(plugin, manager, runId, found.proposalPath, target.note, target.kind, hostView, previous)
   return runId
 }
 

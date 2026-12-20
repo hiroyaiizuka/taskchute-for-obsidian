@@ -1292,6 +1292,7 @@ export const en = {
       failed: "Could not save all selected changes. Check the project and its instructions.",
     },
     proposal: {
+      unreadable: "Could not read the proposal, application record, or destination. No changes were made.",
       done: "Applied {count}.",
       partly: "Applied {count}. Could not apply: {names}",
       invalid: "The AI's proposal was not in the right shape, so nothing was made: {errors}",
