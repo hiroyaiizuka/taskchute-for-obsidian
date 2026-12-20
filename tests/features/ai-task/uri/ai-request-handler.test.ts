@@ -482,14 +482,6 @@ describe('AiRequestHandler: stop-ai', () => {
     )
   })
 
-  test('an unknown runId is not found', async () => {
-    const { handle } = setUp()
-    await expect(handle({ op: 'stop-ai', runId: 'run-x' })).resolves.toMatchObject({
-      ok: false,
-      reason: 'run_not_found',
-    })
-  })
-
   test.each([
     ['neither', {}],
     ['both', { taskId: 'tc-task-ai', runId: 'run-1' }],

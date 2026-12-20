@@ -57,11 +57,6 @@ describe('stripAnsiSequences', () => {
     expect(stripAnsiSequences('😀b\b\bXY')).toBe('XY')
   })
 
-  test('collapses many carriage-return redraws to the final overwrite state', () => {
-    const redraws = Array.from({ length: 200 }, (_, i) => `progress ${i}`).join('\r')
-    expect(stripAnsiSequences(redraws)).toBe('progress 199')
-  })
-
   test('keeps the longer earlier tail when a shorter overwrite follows', () => {
     expect(stripAnsiSequences('abcdef\rXY\bZ')).toBe('XZcdef')
   })

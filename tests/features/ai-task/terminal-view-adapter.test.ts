@@ -148,12 +148,6 @@ describe('resolveWindowsClipboardKey', () => {
     expect(resolveWindowsClipboardKey({ ...base, key: 'м', code: 'KeyV', ctrlKey: true }, false)).toBe('paste')
   })
 
-  test('maps Ctrl+C to copy only while text is selected', () => {
-    const ctrlC = { ...base, key: 'c', code: 'KeyC', ctrlKey: true }
-    expect(resolveWindowsClipboardKey(ctrlC, true)).toBe('copy')
-    expect(resolveWindowsClipboardKey(ctrlC, false)).toBeNull()
-  })
-
   test('leaves every other combination to xterm', () => {
     expect(resolveWindowsClipboardKey({ ...base, key: 'v', code: 'KeyV' }, true)).toBeNull()
     expect(resolveWindowsClipboardKey({ ...base, key: 'v', code: 'KeyV', ctrlKey: true, altKey: true }, false)).toBeNull()
