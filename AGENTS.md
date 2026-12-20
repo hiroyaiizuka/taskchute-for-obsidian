@@ -146,6 +146,11 @@ npm run test:e2e         # Playwright against a real Obsidian desktop app (tests
 - E2E specs live in `tests/e2e/specs/<screen>/`, one file per use case; folders and
   naming rules are in `tests/e2e/specs/README.md`. `npm run test:e2e -- specs/<screen>`
   runs one screen.
+- Feature PRs add the tests they need and do not prune the suite. Redundant unit tests
+  are found periodically instead (once per minor release, one feature area per run) with
+  `npm run test:redundancy:coverage` / `npm run test:redundancy:mutation`; procedure and
+  how to read the result: `scripts/test-redundancy/README.md`. Removing tests goes in its
+  own PR, with the candidates and the reasons listed.
 - Jest roots: `tests/`
   - `tests/task-sort/…` – slot persistence & ordering
   - `tests/task-display/…` – display / deletion / `target_date` logic
