@@ -1,77 +1,7 @@
 import { TFile } from 'obsidian'
 import { setObsidianLanguage } from '@tests/utils/locale'
-import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { ProjectUpdateConfirmModal } from '@/features/goal/proposal/ProjectUpdateConfirmModal'
-import { watchProposal } from '@/features/goal/proposal/ProposalInbox'
-import { watchUnappliedProposals } from '@/features/goal/proposal/UnappliedProposalWatcher'
-
-const path = '.taskchute/inbox/proposal-123-abcde.json'
-const record = path.replace('.json', '.written.json')
-const rules = 'AI/Site/AGENTS.md'
-const header = '---\nstatus: todo\nai_instructions: "[[AI/Site/AGENTS]]"\n---\n\n'
-const tick = () => jest.advanceTimersByTimeAsync(0)
-const modal = () => document.querySelector<HTMLElement>('.taskchute-proposal-import')!
-const save = () => modal().querySelector<HTMLButtonElement>('button.mod-cta')!
-const check = (field: string) => modal().querySelector<HTMLInputElement>(`input[data-field="${field}"]`)!
-const submit = async () => { save().click(); await tick() }
-
-function fixture(project = false) {
-  const kind = project ? 'project' : 'goal'
-  const folder = project ? 'Projects' : 'Goals'
-  const note = folder + '/Site.md'
-  const file = (p: string, basename = 'Site') => Object.assign(new TFile(), {
-    path: p, basename, extension: 'md', stat: { mtime: Date.now() - 1000 },
-  })
-  const target = file(note)
-  const agents = file(rules, 'AGENTS')
-  const children = [target]
-  const text = JSON.stringify({
-    version: 1, target: { kind, name: 'Site' }, tasks: [{ name: 'First' }, { name: 'Next' }],
-    update: project ? { content: 'New body', instructions: 'New rules' } : { purpose: 'New purpose', successLine: 'New result' },
-    ...(!project && { log: [{ date: '2026-12-19', text: 'Started' }], goals: [{ name: 'Child', successLine: 'Done' }] }),
-  })
-  const files = new Map([[path, text], [note, header + (project ? 'Body\n' : '## Purpose\n\nOld purpose\n\n## Success line\n\nOld result\n')], [rules, '---\ntype: guide\n---\n\nRules\n']])
-  const adapter = {
-    exists: jest.fn(async (p: string) => files.has(p) || p === '.taskchute/inbox'),
-    read: jest.fn(async (p: string) => files.get(p)!),
-    stat: jest.fn(async () => ({ type: 'file', mtime: Date.now() })),
-    list: jest.fn(async () => ({ files: [...files.keys()] })),
-    write: jest.fn(async (p: string, data: string) => void files.set(p, data)),
-    remove: jest.fn(async (p: string) => void files.delete(p)),
-    mkdir: jest.fn(),
-  }
-  const vault = {
-    adapter, getAbstractFileByPath: (p: string) => p === folder ? { children } : p === note ? target : p === rules ? agents : null,
-    read: jest.fn(async (f: TFile) => files.get(f.path)!),
-    process: jest.fn(async (f: TFile, change: (raw: string) => string) => {
-      files.set(f.path, change(files.get(f.path)!))
-    }),
-  }
-  const create = jest.spyOn(TaskCreationService.prototype, 'createTaskFile').mockImplementation(async name => file(name + '.md', name))
-  const notify = jest.fn()
-  const host = {
-    app: {
-      vault, metadataCache: { getFirstLinkpathDest: () => agents, fileToLinktext: () => 'Site' },
-      fileManager: { processFrontMatter: jest.fn() },
-      workspace: { getLeavesOfType: () => [], getLeaf: () => ({ openFile: jest.fn() }) },
-    },
-    pathManager: { getProjectFolderPath: () => 'Projects', getTaskFolderPath: () => 'Tasks' },
-    settings: { goalsFolder: 'Goals' }, _notify: notify,
-  }
-  const start = () => watchUnappliedProposals(host as unknown as Parameters<typeof watchUnappliedProposals>[0])
-  const stop = start()
-  const review = async () => {
-    await tick()
-    const fragment = notify.mock.calls.filter(([value]) => value instanceof DocumentFragment).at(-1)?.[0] as DocumentFragment
-    const button = fragment.querySelector('button')!
-    button.click()
-    button.click()
-    await tick()
-    expect(document.querySelectorAll('.taskchute-proposal-import')).toHaveLength(1)
-  }
-  const live = () => watchProposal({ adapter, path, isAlive: () => true, onProposal: jest.fn() })
-  return { host, start, stop, review, files, create, text, note, children, target, vault, adapter, live, notify }
-}
+import { path, record, rules, header, tick, modal, save, check, submit, fixture } from './proposalFixture'
 
 beforeEach(() => { jest.useFakeTimers() })
 afterEach(() => { document.body.replaceChildren(); jest.restoreAllMocks(); jest.useRealTimers() })
@@ -338,4 +268,17 @@ test('an old notification cannot open after unload during preview', async () => 
   await tick()
   expect(modal()).toBeNull()
   expect(s.adapter.write).not.toHaveBeenCalled()
+})
+
+test.each([true, false])('selected tasks pass the link and memo at creation (project=%s)', async project => {
+  const s = fixture(project)
+  const text = s.text.replace('"name":"First"', '"name":"First","memo":"Bring notes"')
+  s.files.set(path, text)
+  await s.review()
+  check('task-0').click()
+  await submit()
+  const link = project ? { key: 'project', basename: 'Site' } : { key: 'goal', note: s.target }
+  expect(s.create).toHaveBeenCalledWith('First', expect.any(String), undefined, { link, memo: 'Bring notes' })
+  expect(JSON.parse(s.files.get(record)!)).toEqual(['task:first'])
+  expect(s.files.get(path)).toBe(text)
 })

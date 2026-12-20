@@ -61,7 +61,10 @@ function fixture() {
     _notify: jest.fn(),
   }
   const onProposal = jest.fn()
-  const watch = () => watchProposal({ adapter, path, isAlive: () => true, onProposal })
+  const watch = () => watchProposal({
+    adapter, path, isAlive: () => true,
+    onProposal: (data, consume) => { onProposal(data); void consume() },
+  })
   return { files, adapter, plugin: plugin as typeof plugin & Parameters<typeof watchUnappliedProposals>[0], notes, now, mutate, watch, onProposal }
 }
 
