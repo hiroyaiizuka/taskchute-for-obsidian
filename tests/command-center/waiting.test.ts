@@ -59,7 +59,7 @@ test('two screens share updates during a read, same-file retries, moves and remo
   } as unknown as Vault
   const count = new WaitingCount({
     app: { vault }, pathManager: { getAiLogsPath: () => 'Work/TaskChute/AI/Logs' },
-  } as TaskChutePluginLike)
+  } as unknown as TaskChutePluginLike)
   const today = jest.fn()
   const tree = jest.fn()
   const off = count.subscribe(today)

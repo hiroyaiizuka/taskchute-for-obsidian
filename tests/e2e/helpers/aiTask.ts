@@ -176,9 +176,21 @@ export async function createLinkedPair(page: Page): Promise<LinkedPair> {
   return { humanPath, aiPath }
 }
 
-export async function openTaskChute(page: Page): Promise<void> {
+export async function showBoard(page: Page, board: "human" | "ai"): Promise<void> {
+  const segment = page.locator(`.ai-board-view-switch__segment[data-view="${board}"]`)
+  if ((await segment.getAttribute("aria-pressed")) !== "true") await segment.click()
+}
+
+export async function stateOn(page: Page, board: "human" | "ai", row: Locator) {
+  await showBoard(page, board)
+  return rowState(row)
+}
+
+// AI specs usually drive AI rows. Only change the filter when the control exists.
+export async function openTaskChute(page: Page, board: "human" | "ai" = "ai"): Promise<void> {
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-taskchute-view`)
   await page.locator(".taskchute-view-root").waitFor()
+  if (await page.locator(".ai-board-view-switch").count()) await showBoard(page, board)
 }
 
 /** The row of the task note at `taskPath` (the first instance, if several). */

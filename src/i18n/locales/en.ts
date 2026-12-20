@@ -391,10 +391,8 @@ export const en = {
         label: "Board view",
         human: "Human",
         ai: "AI",
-        mixed: "Mixed",
         humanAria: "Show human tasks only",
         aiAria: "Show AI tasks only",
-        mixedAria: "Show all tasks",
       },
       events: {
         omitted: "{count} events omitted",
@@ -1201,6 +1199,17 @@ export const en = {
         loadFailed: "Failed to load recipe",
       },
     },
+  },
+  center: {
+    title: "Command center",
+    waiting: "Command center · Waiting for you ({count})",
+    bots: "Bots",
+    projects: "Projects",
+    other: "No linked project",
+    empty: "No active AI tasks",
+    choose: "Select a running AI task to open its terminal.",
+    unavailable: "Pro is required. Turn on AI tasks in the desktop app.",
+    noBots: "No bots",
   },
   // LEV-420: one note per goal, nested by parent_goal.
   goals: {

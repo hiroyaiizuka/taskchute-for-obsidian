@@ -8,6 +8,8 @@ import {
   createLinkedPair,
   enableAiTasks,
   openTaskChute,
+  showBoard,
+  stateOn,
   rowState,
   taskRow,
   todayKey,
@@ -63,7 +65,7 @@ async function createDailyRoutine(page: Page, title: string): Promise<string> {
 
 async function reopenView(page: Page) {
   await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
 }
 
 async function settingsItem(page: Page, taskPath: string, label: string) {
@@ -86,7 +88,7 @@ const rowsOf = (page: Page, taskPath: string) =>
 test("done, reset, then run again the same day leaves one entry in the log", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   const taskPath = await createTask(page, "Write report")
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
   const today = await todayKey(page)
   const row = () => taskRow(page, taskPath)
 
@@ -117,7 +119,7 @@ test("done, reset, then run again the same day leaves one entry in the log", asy
 test("a routine deleted for today stays deleted after a reload, and comes back as one row when added again", async ({ obsidian }) => {
   const { page } = obsidian
   const routinePath = await createDailyRoutine(page, "Morning review")
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
   await expect(rowsOf(page, routinePath)).toHaveCount(1)
 
   await settingsItem(page, routinePath, "Delete task")
@@ -145,7 +147,7 @@ test("a routine deleted for today stays deleted after a reload, and comes back a
 test("a task moved to tomorrow and back shows on today again and can be run", async ({ obsidian }) => {
   const { page } = obsidian
   const taskPath = await createTask(page, "Draft slides")
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
   const today = await todayKey(page)
   const tomorrow = await page.evaluate(() => {
     const d = new Date()
@@ -183,7 +185,7 @@ test("a task moved to tomorrow and back shows on today again and can be run", as
 test("a running task stays one running row after the view reloads", async ({ obsidian }) => {
   const { page } = obsidian
   const taskPath = await createTask(page, "Read papers")
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
   await taskRow(page, taskPath).locator(".play-stop-button").click()
   await expect.poll(() => rowState(taskRow(page, taskPath))).toBe("running")
 
@@ -199,23 +201,27 @@ test("a linked human task started again after reset and a reload still starts it
   const { page } = obsidian
   await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
   const pair = await createLinkedPair(page)
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
   const human = () => taskRow(page, pair.humanPath)
   const ai = () => taskRow(page, pair.aiPath)
 
+  await showBoard(page, "human")
   await human().locator(".play-stop-button").click()
-  await expect.poll(() => rowState(ai())).toBe("running")
+  await expect.poll(() => stateOn(page, "ai", ai())).toBe("running")
+  await showBoard(page, "human")
   await human().locator(".play-stop-button").click()
   await expect.poll(() => rowState(human())).toBe("done")
-  await expect.poll(() => rowState(ai())).toBe("done")
+  await expect.poll(() => stateOn(page, "ai", ai())).toBe("done")
 
+  await showBoard(page, "human")
   await settingsItem(page, pair.humanPath, "Reset to not started")
   await expect.poll(() => rowState(human())).toBe("idle")
-  await expect.poll(() => rowState(ai())).toBe("idle")
+  await expect.poll(() => stateOn(page, "ai", ai())).toBe("idle")
   await reopenView(page)
 
+  await showBoard(page, "human")
   await human().locator(".play-stop-button").click()
   await expect.poll(() => rowState(human())).toBe("running")
-  await expect.poll(() => rowState(ai())).toBe("running")
+  await expect.poll(() => stateOn(page, "ai", ai())).toBe("running")
   await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: pair.aiPath, status: "running" }])
 })

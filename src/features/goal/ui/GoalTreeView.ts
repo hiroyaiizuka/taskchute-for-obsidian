@@ -1,3 +1,4 @@
+import { ScreenNavigation } from '@/features/command-center/navigation'
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { ItemView, Menu, Notice, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
@@ -109,11 +110,14 @@ export class GoalTreeView extends ItemView {
     },
   })
 
+  private readonly screenNav: ScreenNavigation
+
   constructor(
     leaf: WorkspaceLeaf,
     private readonly plugin: TaskChutePluginLike,
   ) {
     super(leaf)
+    this.screenNav = new ScreenNavigation(plugin)
   }
 
   getViewType(): string {
@@ -130,6 +134,7 @@ export class GoalTreeView extends ItemView {
 
   async onOpen(): Promise<void> {
     this.closed = false
+    this.screenNav.open()
     this.containerEl.addClass('goal-tree-view')
     this.contentEl.empty()
     this.treeEl = this.contentEl.createDiv({ cls: 'goal-tree-view__tree' })
@@ -169,6 +174,7 @@ export class GoalTreeView extends ItemView {
   async onClose(): Promise<void> {
     // A layout-ready callback still waiting must not mount a pane into a closed view.
     this.closed = true
+    this.screenNav.close()
     aiPickerWithin(this.contentEl)?.(false)
     this.drag.cancel()
     window.clearTimeout(this.refreshTimer)
@@ -595,7 +601,6 @@ export class GoalTreeView extends ItemView {
     const heading = header.createDiv({ cls: 'taskchute-screen-heading' })
     createScreenMenuButton(heading, this.plugin, 'tree')
     heading.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Tree') })
-    if (!canCreate) return
     const actions = header.createDiv({ cls: 'goal-tree-view__actions' })
     if (hiddenCount !== undefined) {
       renderFilterControl(actions, {
@@ -609,11 +614,14 @@ export class GoalTreeView extends ItemView {
         },
       })
     }
+    this.screenNav.render(actions, 'down')
+    if (!canCreate) return
+    const label = t('goals.tree.create', 'Create goal')
     const button = actions.createEl('button', {
       cls: 'mod-cta goal-tree-view__create',
-      attr: { type: 'button' },
-      text: t('goals.tree.create', 'Create goal'),
+      attr: { type: 'button', title: label, 'aria-label': label },
     })
+    setIcon(button, 'plus')
     button.addEventListener('click', (event) => {
       event.preventDefault()
       openCreateGoal(this.plugin, () => this.scheduleRefresh())

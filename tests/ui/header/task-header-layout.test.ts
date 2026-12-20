@@ -46,7 +46,7 @@ describe('TaskChute header layout', () => {
     expect(topBar).not.toMatch(/grid-template-columns:[^;]*minmax\(0,/)
   })
 
-  test('narrow split drops only the filter to a second row', () => {
+  test('narrow split drops the filter and screen navigation to a second row', () => {
     const css = fs.readFileSync(path.join(ROOT, 'styles.css'), 'utf8')
     const viewRoot = readRule(css, '.taskchute-view-root {')
     const queryStart = css.indexOf('@container taskchute-view (max-width: 680px)')
@@ -59,7 +59,7 @@ describe('TaskChute header layout', () => {
 
     const query = css.slice(queryStart, css.indexOf('/* Navigation Overlay */', queryStart))
     expect(query).toMatch(
-      /\.top-bar-container\.has-board-view-switch\s*\{[\s\S]*grid-template-rows:\s*repeat\(2,\s*30px\);/,
+      /\.top-bar-container\s*\{[\s\S]*grid-template-rows:\s*repeat\(2,\s*30px\);/,
     )
     expect(query).toMatch(/\.date-nav-container\.compact\s*\{[\s\S]*grid-row:\s*1;/)
     expect(query).toMatch(
@@ -70,18 +70,18 @@ describe('TaskChute header layout', () => {
     // them on different rows. Not `display: contents`: Obsidian's plugin review
     // flags it as only partly supported.
     const section = query.match(
-      /\.top-bar-container > \.header-action-section\.has-board-view-switch\s*\{([^}]*)\}/,
+      /\.top-bar-container > \.header-action-section\s*\{([^}]*)\}/,
     )?.[1] ?? ''
     expect(section).toMatch(/display:\s*grid;/)
     expect(section).toMatch(/grid-column:\s*1 \/ -1;/)
     expect(section).toMatch(/grid-row:\s*1 \/ -1;/)
-    expect(section).toMatch(/grid-template-columns:\s*subgrid;/)
+    expect(section).toMatch(/grid-template-columns:\s*auto minmax\(0, 1fr\) auto;/)
     expect(section).toMatch(/grid-template-rows:\s*subgrid;/)
     // Covering the whole header, it must not swallow clicks meant for the
     // drawer toggle and the date navigator underneath.
     expect(section).toMatch(/pointer-events:\s*none;/)
     expect(query).toMatch(
-      /\.header-action-section\.has-board-view-switch > \*\s*\{\s*pointer-events:\s*auto;/,
+      /\.header-action-section > \*\s*\{\s*pointer-events:\s*auto;/,
     )
     expect(query).toMatch(
       /\.add-task-button\.repositioned\s*\{[\s\S]*grid-column:\s*3;[\s\S]*grid-row:\s*1;[\s\S]*justify-self:\s*end;/,
@@ -89,6 +89,7 @@ describe('TaskChute header layout', () => {
     expect(query).toMatch(
       /\.ai-board-view-switch\s*\{[\s\S]*grid-row:\s*2;[\s\S]*justify-self:\s*end;/,
     )
+    expect(query).toMatch(/\.tc-screen-nav\s*\{\s*grid-column:\s*3;\s*grid-row:\s*2;/)
     // The add action riding down with the filter is the regression this
     // layout exists to prevent.
     expect(query).not.toMatch(

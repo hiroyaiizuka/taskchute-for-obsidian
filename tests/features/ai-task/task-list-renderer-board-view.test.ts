@@ -1,7 +1,7 @@
 /**
  * TaskListRenderer board-view filter (render-only):
  *   - 'human' hides ai_task===true instances, 'ai' shows ONLY them,
- *     'mixed' (or an absent host callback) renders everything
+ *     undefined (or an absent host callback) renders everything
  *   - the filter NEVER mutates host.taskInstances (same length, same refs)
  *   - updateTotalTasksCount is still invoked once per render regardless of
  *     the filter (its input — the full instance list — is unchanged)
@@ -131,8 +131,9 @@ describe('TaskListRenderer board view filter', () => {
     expect(renderedPaths(host)).toEqual([AI_PATH, AI_PATH_2])
   })
 
-  test("'mixed' renders everything", () => {
-    const host = createHost(makeMixedInstances(), 'mixed')
+  test("undefined renders everything", () => {
+    const host = createHost(makeMixedInstances())
+    host.getAiTaskBoardView = () => undefined
 
     new TaskListRenderer(host).render()
 

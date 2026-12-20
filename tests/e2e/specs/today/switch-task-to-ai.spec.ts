@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey, writeFakeClaude } from "../../helpers/aiTask"
+import { TASK_FOLDER, enableAiTasks, openTaskChute, showBoard, rowState, taskRow, todayKey, writeFakeClaude } from "../../helpers/aiTask"
 
 // #182: a task switches between human and AI from the ⚙️ menu.
 
@@ -44,7 +44,7 @@ test("a task switches to AI and back from the settings menu", async ({ obsidian 
   const { page, vaultDir } = obsidian
   await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
   const taskPath = await createHumanTask(page, "Write report")
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
   const row = taskRow(page, taskPath)
   await expect(row).toBeVisible()
   await expect(row.locator(".ai-task-controls")).toHaveCount(0)
@@ -52,6 +52,7 @@ test("a task switches to AI and back from the settings menu", async ({ obsidian 
 
   await changeType(page, taskPath, "ai", "Draft the report")
   await expect.poll(read).toContain("ai_task: true")
+  await showBoard(page, "ai")
   expect(read()).toContain("Draft the report")
   expect(read()).toContain("Notes written by hand.")
   await expect(taskRow(page, taskPath).locator(".ai-task-controls")).toHaveCount(1)
@@ -61,6 +62,8 @@ test("a task switches to AI and back from the settings menu", async ({ obsidian 
 
   await changeType(page, taskPath, "human")
   await expect.poll(read).not.toContain("ai_task")
+  await showBoard(page, "human")
+  await expect(row).toBeVisible()
   expect(read()).toContain("Draft the report")
   expect(read()).toContain("Notes written by hand.")
   await expect(taskRow(page, taskPath).locator(".ai-task-controls")).toHaveCount(0)

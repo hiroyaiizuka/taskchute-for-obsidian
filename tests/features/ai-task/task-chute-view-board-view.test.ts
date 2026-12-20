@@ -1,10 +1,10 @@
 /**
  * TaskChuteView AI board-view state:
  *   - restored from app.loadLocalStorage('taskchute-plus.ai-task-board-view')
- *     when the view is created; invalid/missing values fall back to 'mixed'
+ *     when the view is created; invalid/missing values fall back to 'human'
  *   - setAiTaskBoardView persists per device via app.saveLocalStorage and
  *     re-renders the task list immediately
- *   - with the AI Task feature disabled the effective view is ALWAYS 'mixed'
+ *   - with the AI Task feature disabled the effective view is unfiltered
  *     (a stored 'ai'/'human' from an earlier session never filters the board)
  *   - regression: updateTotalTasksCount derives from the FULL
  *     view.taskInstances, never from the filtered render
@@ -147,11 +147,17 @@ function makeInstance(path: string, aiTask: boolean): TaskInstance {
 }
 
 describe('TaskChuteView board view state', () => {
-  test("defaults to 'mixed' when nothing is stored", () => {
+  test("defaults to 'human' when nothing is stored", () => {
     const { plugin } = createPluginStub()
     const view = createView(plugin)
 
-    expect(view.getAiTaskBoardView()).toBe('mixed')
+    expect(view.getAiTaskBoardView()).toBe('human')
+  })
+
+  test('legacy mixed falls back without rewriting the stored choice', () => {
+    const { plugin, storage } = createPluginStub('mixed')
+    expect(createView(plugin).getAiTaskBoardView()).toBe('human')
+    expect(storage.saveLocalStorage).not.toHaveBeenCalled()
   })
 
   test('restores the stored view on creation', () => {
@@ -164,20 +170,20 @@ describe('TaskChuteView board view state', () => {
     )
   })
 
-  test("an invalid stored value falls back to 'mixed'", () => {
+  test("an invalid stored value falls back to 'human'", () => {
     const { plugin } = createPluginStub('everything')
     const view = createView(plugin)
 
-    expect(view.getAiTaskBoardView()).toBe('mixed')
+    expect(view.getAiTaskBoardView()).toBe('human')
   })
 
-  test('a plugin app without the localStorage helpers still constructs (mixed)', () => {
+  test('a plugin app without the localStorage helpers still constructs (human)', () => {
     const { plugin } = createPluginStub()
     delete (plugin.app as { loadLocalStorage?: unknown }).loadLocalStorage
     delete (plugin.app as { saveLocalStorage?: unknown }).saveLocalStorage
 
     const view = createView(plugin)
-    expect(view.getAiTaskBoardView()).toBe('mixed')
+    expect(view.getAiTaskBoardView()).toBe('human')
     // The setter must not crash either.
     view.setAiTaskBoardView('ai')
     expect(view.getAiTaskBoardView()).toBe('ai')
@@ -197,11 +203,11 @@ describe('TaskChuteView board view state', () => {
     expect(view.getAiTaskBoardView()).toBe('human')
   })
 
-  test("the effective view is 'mixed' while the feature is disabled, even with a stored filter", () => {
+  test("the effective view is unfiltered while the feature is disabled, even with a stored filter", () => {
     const { plugin } = createPluginStub('ai')
     const view = createView(plugin, { withManager: false })
 
-    expect(view.getAiTaskBoardView()).toBe('mixed')
+    expect(view.getAiTaskBoardView()).toBeUndefined()
   })
 
   test('switching to a view that hides the selected task clears the keyboard selection', () => {
@@ -248,8 +254,11 @@ describe('TaskChuteView board view state', () => {
     view.setAiTaskBoardView('human')
     expect(selection.getSelectedInstance()).toBe(humanInst)
 
-    view.setAiTaskBoardView('mixed')
+    plugin.settings.aiTaskEnabled = false
+    expect(view.getAiTaskBoardView()).toBeUndefined()
     expect(selection.getSelectedInstance()).toBe(humanInst)
+    plugin.settings.aiTaskEnabled = true
+    expect(view.getAiTaskBoardView()).toBe('human')
   })
 
   test('regression: updateTotalTasksCount counts ALL instances regardless of the board filter', async () => {

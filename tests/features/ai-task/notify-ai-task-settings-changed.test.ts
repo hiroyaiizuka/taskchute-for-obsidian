@@ -1,7 +1,7 @@
 import type { App } from 'obsidian'
 
 import { notifyAiTaskSettingsChanged } from '@/features/ai-task/notifyAiTaskSettingsChanged'
-import { VIEW_TYPE_TASKCHUTE } from '@/types'
+import { VIEW_TYPE_COMMAND_CENTER, VIEW_TYPE_TASKCHUTE } from '@/types'
 
 function makeApp(leaves: Array<{ view?: unknown }>): {
   app: App
@@ -17,6 +17,14 @@ function makeApp(leaves: Array<{ view?: unknown }>): {
 }
 
 describe('notifyAiTaskSettingsChanged', () => {
+  test('refreshes the open command center on license changes', () => {
+    const view = { onAiTaskSettingsChanged: jest.fn() }
+    const { app, getLeavesOfType } = makeApp([])
+    getLeavesOfType.mockImplementation(type => type === VIEW_TYPE_COMMAND_CENTER ? [{ view }] : [])
+    notifyAiTaskSettingsChanged(app)
+    expect(view.onAiTaskSettingsChanged).toHaveBeenCalledTimes(1)
+  })
+
   test('pushes the change into every open TaskChute view', () => {
     const first = { onAiTaskSettingsChanged: jest.fn() }
     const second = { onAiTaskSettingsChanged: jest.fn() }

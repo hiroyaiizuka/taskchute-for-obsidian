@@ -39,7 +39,7 @@ function sortByOrder(items: TaskInstance[]): TaskInstance[] {
 
 function createRendererHost(
   instances: TaskInstance[],
-  boardView: 'human' | 'ai' | 'mixed',
+  boardView: 'human' | 'ai',
 ): TaskListRendererHost {
   const taskList = document.body.createDiv({ cls: 'task-list' })
   return {

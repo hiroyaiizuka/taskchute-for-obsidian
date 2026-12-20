@@ -26,7 +26,8 @@ export interface TaskHeaderControllerHost {
    * drawn only while isAiTaskFeatureEnabled() reports true.
    */
   isAiTaskFeatureEnabled?: () => boolean
-  getAiTaskBoardView?: () => AiTaskBoardView
+  renderScreenNavigation?: (parent: HTMLElement) => void
+  getAiTaskBoardView?: () => AiTaskBoardView | undefined
   setAiTaskBoardView?: (view: AiTaskBoardView) => void
 }
 
@@ -59,14 +60,6 @@ const BOARD_VIEW_SEGMENTS: ReadonlyArray<{
     labelFallback: 'AI',
     ariaKey: 'aiTask.boardView.aiAria',
     ariaFallback: 'Show AI tasks only',
-  },
-  {
-    view: 'mixed',
-    icon: 'layers',
-    labelKey: 'aiTask.boardView.mixed',
-    labelFallback: 'Mixed',
-    ariaKey: 'aiTask.boardView.mixedAria',
-    ariaFallback: 'Show all tasks',
   },
 ]
 
@@ -251,8 +244,7 @@ export default class TaskHeaderController {
       })
     }
 
-    // Keep the view switch immediately beside the primary add action.
-    // Optional legacy actions stay before this pair.
+    this.host.renderScreenNavigation?.(actionSection)
     this.renderAiTaskBoardSwitch(actionSection)
 
     const addTaskButton = actionSection.createEl('button', {
@@ -271,7 +263,7 @@ export default class TaskHeaderController {
   }
 
   /**
-   * Attach (or detach) the 3-way board view switch immediately before the
+   * Attach (or detach) the board view switch before the navigation and
    * add-task action. Nothing renders while the AI Task feature is disabled or
    * the host lacks the callbacks — the header then matches its pre-feature
    * markup exactly. The control (and its managed click handlers) is built
@@ -292,17 +284,14 @@ export default class TaskHeaderController {
     }
 
     const group = this.boardViewSwitchEl ?? this.createBoardViewSwitch(actionSection)
-    const addTaskButton = Array.from(actionSection.children).find((child) =>
-      child.classList.contains('add-task-button'),
+    const anchor = Array.from(actionSection.children).find((child) =>
+      child.classList.contains('tc-screen-nav') || child.classList.contains('add-task-button'),
     ) ?? null
-    // A refresh can reattach the cached control after the add button already
-    // exists. Inserting immediately before it keeps the pair adjacent while
-    // leaving optional legacy actions at the start of the action section.
     if (
       group.parentElement !== actionSection ||
-      group.nextElementSibling !== addTaskButton
+      group.nextElementSibling !== anchor
     ) {
-      actionSection.insertBefore(group, addTaskButton)
+      actionSection.insertBefore(group, anchor)
     }
     this.markBoardViewSwitchPresence(actionSection, true)
     this.refreshBoardViewActiveState()
@@ -372,7 +361,7 @@ export default class TaskHeaderController {
 
   /** Mirror host.getAiTaskBoardView() onto the segment active states */
   private refreshBoardViewActiveState(): void {
-    const current = this.host.getAiTaskBoardView?.() ?? 'mixed'
+    const current = this.host.getAiTaskBoardView?.() ?? 'human'
     for (const [view, button] of this.boardViewButtons) {
       const isActive = view === current
       button.classList.toggle('is-active', isActive)

@@ -8,7 +8,8 @@ import {
   enableAiTasks,
   openTaskChute,
   readRunningTaskPaths,
-  rowState,
+  showBoard,
+  stateOn,
   taskRow,
   writeFakeClaude,
 } from "../../helpers/aiTask"
@@ -25,13 +26,14 @@ test.describe("human task and linked AI routine", () => {
     const { page } = obsidian
     await enableAiTasks(page, writeFakeClaude(binDir, behaviour))
     const pair = await createLinkedPair(page)
-    await openTaskChute(page)
+    await openTaskChute(page, "human")
     const human = taskRow(page, pair.humanPath)
     const ai = taskRow(page, pair.aiPath)
     await expect(human).toBeVisible()
+    await showBoard(page, "ai")
     await expect(ai).toBeVisible()
-    expect(await rowState(human)).toBe("idle")
-    expect(await rowState(ai)).toBe("idle")
+    expect(await stateOn(page, "human", human)).toBe("idle")
+    expect(await stateOn(page, "ai", ai)).toBe("idle")
     return { ...pair, human, ai }
   }
 
@@ -39,19 +41,21 @@ test.describe("human task and linked AI routine", () => {
     const { page, vaultDir } = obsidian
     const { human, ai, humanPath, aiPath } = await setUp(obsidian, "runs-until-killed", testInfo.outputPath("bin"))
 
+    await showBoard(page, "human")
     await human.locator(".play-stop-button").click()
 
-    await expect.poll(() => rowState(ai)).toBe("running")
-    expect(await rowState(human)).toBe("running")
+    await expect.poll(() => stateOn(page, "ai", ai)).toBe("running")
+    expect(await stateOn(page, "human", human)).toBe("running")
     await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: aiPath, status: "running" }])
     await expect
       .poll(async () => (await readRunningTaskPaths(vaultDir)).sort())
       .toEqual([aiPath, humanPath].sort())
 
+    await showBoard(page, "human")
     await human.locator(".play-stop-button").click()
 
-    await expect.poll(() => rowState(human)).toBe("done")
-    await expect.poll(() => rowState(ai)).toBe("done")
+    await expect.poll(() => stateOn(page, "human", human)).toBe("done")
+    await expect.poll(() => stateOn(page, "ai", ai)).toBe("done")
     await expect.poll(() => aiRunLogStatuses(vaultDir)).toEqual({ [aiPath]: "stopped" })
     await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
     expect((await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
@@ -63,8 +67,8 @@ test.describe("human task and linked AI routine", () => {
 
     await ai.locator(".play-stop-button").click()
 
-    await expect.poll(() => rowState(human)).toBe("running")
-    expect(await rowState(ai)).toBe("running")
+    await expect.poll(() => stateOn(page, "human", human)).toBe("running")
+    expect(await stateOn(page, "ai", ai)).toBe("running")
     await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: aiPath, status: "running" }])
     await expect
       .poll(async () => (await readRunningTaskPaths(vaultDir)).sort())
@@ -79,25 +83,26 @@ test.describe("human task and linked AI routine", () => {
     await runRow.locator(".ai-run-pane__run-close").click()
     await page.locator(".modal-container .taskchute-confirm-modal").getByRole("button", { name: "Close all" }).click()
 
-    await expect.poll(() => rowState(ai)).toBe("done")
-    await expect.poll(() => rowState(human)).toBe("done")
+    await expect.poll(() => stateOn(page, "ai", ai)).toBe("done")
+    await expect.poll(() => stateOn(page, "human", human)).toBe("done")
     await expect.poll(() => aiRunLogStatuses(vaultDir)).toEqual({ [aiPath]: "stopped" })
     await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
     expect((await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
   })
 
   test("the AI process finishing on its own finishes both tasks", async ({ obsidian }, testInfo) => {
-    const { vaultDir } = obsidian
+    const { page, vaultDir } = obsidian
     const { human, ai, humanPath, aiPath } = await setUp(obsidian, "finishes-on-its-own", testInfo.outputPath("bin"))
 
+    await showBoard(page, "human")
     await human.locator(".play-stop-button").click()
-    await expect.poll(() => rowState(ai)).toBe("running")
-    expect(await rowState(human)).toBe("running")
+    await expect.poll(() => stateOn(page, "ai", ai)).toBe("running")
+    expect(await stateOn(page, "human", human)).toBe("running")
 
     // The fake CLI exits 0 after ~3 s; nothing else is clicked.
     await expect.poll(() => aiRunLogStatuses(vaultDir), { timeout: 15_000 }).toEqual({ [aiPath]: "succeeded" })
-    await expect.poll(() => rowState(ai)).toBe("done")
-    await expect.poll(() => rowState(human)).toBe("done")
+    await expect.poll(() => stateOn(page, "ai", ai)).toBe("done")
+    await expect.poll(() => stateOn(page, "human", human)).toBe("done")
     await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
     expect((await completedTaskPaths(vaultDir)).sort()).toEqual([aiPath, humanPath].sort())
   })

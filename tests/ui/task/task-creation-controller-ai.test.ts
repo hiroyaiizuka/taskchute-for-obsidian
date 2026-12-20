@@ -817,7 +817,7 @@ describe('AI mode UI', () => {
   test.each([
     ['ai', 'ai'],
     ['human', 'human'],
-    ['mixed', 'human'],
+    [undefined, 'human'],
   ] as const)('LEV-396: from the %s list, a new task starts as a %s task', (view, expected) => {
     const { host } = createHost()
     host.getAiTaskBoardView = () => view

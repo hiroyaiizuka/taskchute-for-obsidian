@@ -1,3 +1,4 @@
+import { CommandCenterView } from "@/features/command-center/CommandCenterView"
 import { WaitingCount } from "@/features/command-center/waiting"
 import { registerViewIcons } from "@/ui/viewIcons"
 import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
@@ -7,7 +8,7 @@ import { registerProjectInstructionsMigration } from "@/features/project/instruc
 import 'obsidian'
 import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
-import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, type TaskChutePlugin } from "../types"
+import { VIEW_TYPE_COMMAND_CENTER, VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, type TaskChutePlugin } from "../types"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
@@ -231,6 +232,8 @@ export async function bootstrapPlugin(
     VIEW_TYPE_TASKCHUTE,
     (leaf) => new TaskChuteView(leaf, plugin),
   )
+
+  plugin.registerView(VIEW_TYPE_COMMAND_CENTER, leaf => new CommandCenterView(leaf, plugin))
 
   plugin.registerView(
     VIEW_TYPE_PROJECT_BOARD,

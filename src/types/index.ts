@@ -1,3 +1,4 @@
+import type { WaitingCount } from "@/features/command-center/waiting"
 import type { Command, Plugin } from "obsidian"
 import { TFile } from "obsidian"
 import type { PathService } from "../services/PathService"
@@ -561,4 +562,3 @@ export interface ReminderManagerLike {
    */
   onTaskComplete(taskPath: string, instanceId?: string): void
 }
-import type { WaitingCount } from "@/features/command-center/waiting"

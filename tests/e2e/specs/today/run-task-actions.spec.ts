@@ -5,6 +5,8 @@ import {
   aiRuns,
   enableAiTasks,
   openTaskChute,
+  showBoard,
+  stateOn,
   rowState,
   taskRow,
   todayKey,
@@ -119,29 +121,32 @@ test("starting a human task opens its URL and starts its AI task, which keeps ru
       ].join("\n"),
     ],
   ])
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
   await recordOpenedUrls(page)
 
   const human = taskRow(page, HUMAN_PATH)
   const ai = taskRow(page, AI_PATH)
   await expect(human).toBeVisible()
   await expect(human.locator(".task-actions-badge")).toBeVisible()
+  await showBoard(page, "ai")
   await expect(ai).toHaveCount(0)
+  await showBoard(page, "human")
 
   await human.locator(".play-stop-button").click()
 
   await expect.poll(() => rowState(human)).toBe("running")
-  await expect.poll(() => rowState(ai)).toBe("running")
+  await expect.poll(() => stateOn(page, "ai", ai)).toBe("running")
   await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: AI_PATH, status: "running" }])
   expect(await openedUrls(page)).toEqual([MEETING_URL])
   await expect.poll(async () => (await frontmatterOf(page, AI_PATH))?.["target_date"]).toBe(today)
 
+  await showBoard(page, "human")
   await human.locator(".play-stop-button").click()
 
   await expect.poll(() => rowState(human)).toBe("done")
   // Only started, never coupled: the AI task is still running.
   await page.waitForTimeout(1_000)
-  expect(await rowState(ai)).toBe("running")
+  expect(await stateOn(page, "ai", ai)).toBe("running")
   expect(await aiRuns(page)).toEqual([{ taskPath: AI_PATH, status: "running" }])
   expect(await openedUrls(page)).toEqual([MEETING_URL])
 })
@@ -168,7 +173,7 @@ test("an action set to open in the default browser hands its URL to the OS, not 
       ].join("\n"),
     ],
   ])
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
   await recordOpenedUrls(page)
   // Stand in for the OS: the real call would launch a browser on the runner.
   await page.evaluate(() => {
@@ -251,7 +256,7 @@ test("pressing the ⚡ on a row opens the same Actions dialog as the ⚙ menu, w
       ].join("\n"),
     ],
   ])
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
   await recordOpenedUrls(page)
   const human = taskRow(page, HUMAN_PATH)
 

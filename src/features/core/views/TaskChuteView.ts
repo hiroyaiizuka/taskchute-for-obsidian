@@ -121,6 +121,7 @@ import { shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
 import { ProUpgradeModal } from "@/features/license/ui/ProUpgradeModal"
 import { readObsidianTaskLinkConfig } from "@/features/ai-task/services/ObsidianTaskLinkConfig"
 import { collectAiTaskWorkingDirectoryCandidates } from "@/features/ai-task/services/AiTaskWorkingDirectoryCandidates"
+import { ScreenNavigation } from "@/features/command-center/navigation"
 import { matchesAiTaskBoardView } from "@/features/ai-task/services/BoardViewFilter"
 import type {
   AiTaskStartReservation,
@@ -149,7 +150,7 @@ import type {
  */
 export const AI_TASK_BOARD_VIEW_STORAGE_KEY = 'taskchute-plus.ai-task-board-view'
 
-const AI_TASK_BOARD_VIEWS: readonly AiTaskBoardView[] = ['human', 'ai', 'mixed']
+const AI_TASK_BOARD_VIEWS: readonly AiTaskBoardView[] = ['human', 'ai']
 
 /**
  * Why a timer stops. 'settling': its AI ended, or was lost sight of (a renamed
@@ -257,8 +258,9 @@ export class TaskChuteView
     manager: AiTaskManager
     dispose: () => void
   } | null = null
+  private readonly screenNav: ScreenNavigation
   /** Selected board view (render-only filter); restored in the constructor */
-  private aiTaskBoardView: AiTaskBoardView = 'mixed'
+  private aiTaskBoardView: AiTaskBoardView = 'human'
   /**
    * Per-instance generation used to invalidate an async AI preflight/start
    * when stop (or a newer start) wins the race before dispatch completes.
@@ -357,9 +359,10 @@ export class TaskChuteView
   constructor(leaf: WorkspaceLeaf, plugin: TaskChutePluginLike) {
     super(leaf)
     this.plugin = plugin
+    this.screenNav = new ScreenNavigation(plugin)
     this.app = plugin.app
 
-    // Restore the per-device board view (invalid/missing values → 'mixed')
+    // Restore the per-device board view (legacy, invalid or missing values → human)
     this.aiTaskBoardView = this.loadAiTaskBoardView()
 
     // Initialize current date
@@ -674,6 +677,7 @@ export class TaskChuteView
       registerDisposer: (cleanup) => this.registerManagedDisposer(cleanup),
       isAiTaskFeatureEnabled: () => this.isAiTaskFeatureEnabled(),
       getAiTaskBoardView: () => this.getAiTaskBoardView(),
+      renderScreenNavigation: parent => this.screenNav.render(parent, 'up'),
       setAiTaskBoardView: (boardView) => this.setAiTaskBoardView(boardView),
     })
     this.routineController = new RoutineController({
@@ -924,6 +928,7 @@ export class TaskChuteView
 
   async onOpen(): Promise<void> {
     this.isClosingOrClosed = false
+    this.screenNav.open()
     const container = this.getContentContainer()
     container.empty()
 
@@ -959,6 +964,7 @@ export class TaskChuteView
 
   async onClose(): Promise<void> {
     this.isClosingOrClosed = true
+    this.screenNav.close()
     this.recipeRunPopover.close()
     this.unmountAiRunPane()
     this.unwatchLinkedAiRunExits()
@@ -994,16 +1000,22 @@ export class TaskChuteView
 
   /**
    * Effective board view for rendering: while the AI Task feature is
-   * disabled (toggle OFF or mobile) the board ALWAYS behaves as 'mixed',
+   * disabled (toggle OFF or mobile) the board shows all rows,
    * regardless of what an earlier session stored.
    */
-  public getAiTaskBoardView(): AiTaskBoardView {
-    return this.isAiTaskFeatureEnabled() ? this.aiTaskBoardView : 'mixed'
+  public getAiTaskBoardView(): AiTaskBoardView | undefined {
+    return this.isAiTaskFeatureEnabled() ? this.aiTaskBoardView : undefined
   }
 
   /** Select a board view, persist it per device, and re-render immediately */
   public setAiTaskBoardView(view: AiTaskBoardView): void {
     this.aiTaskBoardView = view
+    this.clearHiddenSelection()
+    this.persistBoardView(view)
+    this.renderTaskList()
+  }
+
+  private clearHiddenSelection(): void {
     // A keyboard selection hidden by the new filter must not stay
     // hotkey-actionable (duplicate/delete/reset would hit an invisible row);
     // a selection that stays visible survives the switch.
@@ -1011,6 +1023,9 @@ export class TaskChuteView
     if (selected && !matchesAiTaskBoardView(selected, this.getAiTaskBoardView())) {
       this.taskSelectionController.clear()
     }
+  }
+
+  private persistBoardView(view: AiTaskBoardView): void {
     // Duck-typed: App#saveLocalStorage exists at runtime, but test doubles
     // (and older typings) may lack it.
     const app = this.app as unknown as {
@@ -1019,10 +1034,9 @@ export class TaskChuteView
     if (typeof app.saveLocalStorage === 'function') {
       app.saveLocalStorage(AI_TASK_BOARD_VIEW_STORAGE_KEY, view)
     }
-    this.renderTaskList()
   }
 
-  /** Read the stored board view; anything unexpected falls back to 'mixed' */
+  /** Read the stored board view; anything unexpected falls back to human */
   private loadAiTaskBoardView(): AiTaskBoardView {
     const app = this.app as unknown as {
       loadLocalStorage?: (key: string) => unknown
@@ -1032,7 +1046,7 @@ export class TaskChuteView
         ? app.loadLocalStorage(AI_TASK_BOARD_VIEW_STORAGE_KEY)
         : null
     const match = AI_TASK_BOARD_VIEWS.find((view) => view === stored)
-    return match ?? 'mixed'
+    return match ?? 'human'
   }
 
   private async startAiRun(
@@ -2604,6 +2618,7 @@ export class TaskChuteView
       this.unmountAiRunPane()
     }
     // The board view switch renders only while the feature is enabled.
+    this.clearHiddenSelection()
     this.taskHeaderController.refreshAiTaskBoardSwitch()
     this.renderTaskList()
   }

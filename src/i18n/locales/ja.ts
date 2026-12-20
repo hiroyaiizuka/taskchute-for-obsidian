@@ -388,10 +388,8 @@ export const ja = {
         label: "ボード表示",
         human: "人間",
         ai: "AI",
-        mixed: "混合",
         humanAria: "人間のタスクのみ表示",
         aiAria: "AIタスクのみ表示",
-        mixedAria: "すべてのタスクを表示",
       },
       events: {
         omitted: "{count}件のイベントを省略",
@@ -1196,6 +1194,17 @@ export const ja = {
         loadFailed: "レシピを読み込めませんでした",
       },
     },
+  },
+  center: {
+    title: "司令塔",
+    waiting: "司令塔・あなた待ち {count}件",
+    bots: "Bots",
+    projects: "プロジェクト",
+    other: "プロジェクト未関連",
+    empty: "実行中のAIタスクはありません",
+    choose: "実行中のAIタスクを選ぶと、ターミナルが開きます。",
+    unavailable: "AIタスクを表示するには、デスクトップ版でProのAIタスクを有効にしてください。",
+    noBots: "Botはありません",
   },
   // LEV-420: 1 ゴール 1 ノート。parent_goal で親子になる。
   goals: {

@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, showBoard, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 
 // Screenshots for the official documentation (not a test of behaviour).
 // Runs only with TASKCHUTE_DOCS_SHOTS_DIR set; writes PNGs there, one set per
@@ -203,6 +203,7 @@ for (const lang of ["ja", "en"] as const) {
       await page.locator(".ai-run-pane__sidebar-history").click()
 
       // 9. A comment on the running task.
+      await showBoard(page, "human")
       const plan = taskRow(page, p(t.plan))
       await plan.locator(".play-stop-button").click()
       await expect.poll(() => rowState(plan)).toBe("running")
@@ -249,6 +250,7 @@ for (const lang of ["ja", "en"] as const) {
       await shot(page, lang, "02-create-advanced", [modal], 0)
       await modal.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit())
       await expect(modal).toHaveCount(0)
+      await showBoard(page, "ai")
       const research = taskRow(page, p(t.research))
       await expect.poll(() => rowState(research)).toBe("idle")
 

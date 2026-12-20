@@ -58,12 +58,12 @@ export type TaskListRendererHost = {
   isAiTaskFeatureEnabled?: () => boolean
   editAiTask?: (inst: TaskInstance) => void
   /**
-   * Board view filter (human / ai / mixed). RENDER-ONLY: it decides which
+   * Board view filter (human / ai). RENDER-ONLY: it decides which
    * rows are drawn but never mutates taskInstances, so counts, execution
    * logs, and reminders keep seeing the full list. Absent callback (or the
-   * AI Task feature disabled) means 'mixed' — everything renders.
+   * AI Task feature disabled) means no filter — everything renders.
    */
-  getAiTaskBoardView?: () => AiTaskBoardView
+  getAiTaskBoardView?: () => AiTaskBoardView | undefined
   /**
    * Comments while working (#181): the running row's 💬, and what opens from
    * it, placed right after the row (a popover's anchor, or a narrow view's panel).
@@ -237,13 +237,13 @@ export default class TaskListRenderer {
 
   /**
    * Apply the board view filter to the rows about to be drawn. Returns the
-   * original array untouched for 'mixed' (and when the host has no filter);
+   * original array untouched when the host has no filter;
    * otherwise a NEW filtered array — host.taskInstances is never mutated
    * (updateTotalTasksCount and every persistence path read the full list).
    */
   private filterByBoardView(instances: TaskInstance[]): TaskInstance[] {
-    const boardView = this.host.getAiTaskBoardView?.() ?? 'mixed'
-    if (boardView === 'mixed') return instances
+    const boardView = this.host.getAiTaskBoardView?.()
+    if (boardView === undefined) return instances
     return instances.filter((inst) => matchesAiTaskBoardView(inst, boardView))
   }
 

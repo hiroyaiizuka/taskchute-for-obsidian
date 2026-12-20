@@ -125,8 +125,8 @@ export interface TaskCreationControllerHost {
   getAiTaskDefaultWorkingDirectory?: () => string
   getAiTaskWorkingDirectoryCandidates?: () => string[]
   selectAiTaskDirectory?: (defaultPath?: string) => Promise<string | null>
-  /** The task list's human / AI / mixed filter (LEV-396). */
-  getAiTaskBoardView?: () => "human" | "ai" | "mixed"
+  /** The task list's human / AI filter (LEV-396). */
+  getAiTaskBoardView?: () => "human" | "ai" | undefined
   recipeService?: RecipeService
 }
 
@@ -484,8 +484,7 @@ export default class TaskCreationController {
           goalPath: this.describeGoalPath(editTarget.file),
         }
         : undefined,
-      // LEV-396: a new task from the "AI" list starts as an AI task; "human"
-      // and "mixed" keep starting as a human task.
+      // LEV-396: a new task from the "AI" list starts as an AI task.
       editTarget ? undefined : this.host.getAiTaskBoardView?.() === "ai" ? "ai" : "human",
     )
     let lockedTypeGroup: HTMLElement | null = null
