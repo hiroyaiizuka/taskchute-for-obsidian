@@ -7,7 +7,7 @@ import { ProjectInstructionsStore, aiRoomsRoot, projectsFolderOf } from '@/featu
 import { getGoalFolderPath } from '../GoalConfig'
 import { goalTemplateHeadings } from '../registerGoalCommands'
 import { AI_PROPOSAL_UPDATE_KEYS, parseAiProposal, type AiProposal, type AiProposalUpdateKey } from './AiProposal'
-import { logLines, type AiProposalApplyResult } from './AiProposalApplier'
+import { creationKey, logLines, type AiProposalApplyResult } from './AiProposalApplier'
 import { isProposalPath, isProposalWatched } from './ProposalInbox'
 import { captureFileSnapshot, StaleTargetError, verifyFileSnapshot, type FileSnapshot } from './proposalDiff'
 import { receiveProposal } from './receiveProposal'
@@ -29,10 +29,10 @@ export function choicesOf(proposal: AiProposal): Choice[] {
     if (value) items.push({ kind: 'update', field, value, key: updateKey(field, value) })
   }
   proposal.tasks.forEach((value, i) => items.push({
-    kind: 'task', value, field: 'task-' + i, key: 'task:' + value.name.trim().toLowerCase(),
+    kind: 'task', value, field: 'task-' + i, key: creationKey('task', value.name),
   }))
   proposal.goals.forEach((value, i) => items.push({
-    kind: 'goal', value, field: 'goal-' + i, key: 'goal:' + value.name.trim().toLowerCase(),
+    kind: 'goal', value, field: 'goal-' + i, key: creationKey('goal', value.name),
   }))
   proposal.log.forEach((value, i) => items.push({
     kind: 'log', value, field: 'log-' + i, key: 'log:' + logLines([value]),
@@ -89,11 +89,11 @@ function selectedProposal(original: AiProposal, items: Choice[]): AiProposal {
 
 function succeeded(items: Choice[], result: AiProposalApplyResult): Choice[] {
   let logged = result.logged
-  let created = result.created.length
+  const created = new Set(result.createdKeys)
   return items.filter(item => {
     if (item.kind === 'update') return result.updatedFields.includes(item.field)
     if (item.kind === 'log') return logged-- > 0
-    return !result.failed.some(f => f.kind === item.kind && f.name === item.value.name) && created-- > 0
+    return created.has(item.key)
   })
 }
 
@@ -107,19 +107,27 @@ export class UnappliedProposalImporter {
   }
 
   available(): boolean {
-    return this.active() && isProposalPath(this.path) && !isProposalWatched(this.plugin.app.vault.adapter, this.path)
+    return this.active() && this.canRecord()
+  }
+
+  private canRecord(): boolean {
+    return isProposalPath(this.path) && !isProposalWatched(this.plugin.app.vault.adapter, this.path)
   }
 
   private guard(): void {
     if (!this.available()) throw new ReviewError(t('goals.proposal.busy'))
   }
 
+  private guardRecord(): void {
+    if (!this.canRecord()) throw new ReviewError(t('goals.proposal.busy'))
+  }
+
   private async readRecord(): Promise<{ recordText: string | null; written: Set<string> }> {
     const { adapter } = this.plugin.app.vault
-    this.guard()
+    this.guardRecord()
     try {
       const exists = await adapter.exists(this.record)
-      this.guard()
+      this.guardRecord()
       const recordText = exists ? await adapter.read(this.record) : null
       return { recordText, written: includeSessionWrites(this.plugin.app, this.path, parseRecord(recordText)) }
     } catch (error) {
@@ -153,13 +161,13 @@ export class UnappliedProposalImporter {
     return { proposalText, recordText, proposal, target, note, rules, items, written, caution }
   }
 
+  // Finish recording completed writes even if the plugin stopped during creation.
   private async verifyInbox(preview: Preview, recordText = preview.recordText): Promise<void> {
     const { adapter } = this.plugin.app.vault
-    this.guard()
     if ((await this.readRecord()).recordText !== recordText) throw new StaleTargetError(this.record)
-    this.guard()
+    this.guardRecord()
     if (await adapter.read(this.path) !== preview.proposalText) throw new StaleTargetError(this.path)
-    this.guard()
+    this.guardRecord()
   }
 
   async apply(preview: Preview, keys: Set<string>, open: () => boolean): Promise<'done' | 'partial' | 'failed' | 'unrecorded'> {
@@ -182,6 +190,7 @@ export class UnappliedProposalImporter {
     this.guard()
     await verifyFileSnapshot(vault, note)
     await this.verifyInbox(preview)
+    this.guard()
     if (!open()) throw new StaleTargetError(this.path)
     if (target.path !== note.path || resolveTarget(this.plugin, selected.target) !== target) throw new StaleTargetError(note.path)
     const active = () => this.available() && target.path === note.path && vault.getAbstractFileByPath(note.path) === target
