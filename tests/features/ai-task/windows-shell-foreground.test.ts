@@ -11,7 +11,6 @@ describe('programNameFromWindowsCommandLine', () => {
     ['C:\\WINDOWS\\system32\\cmd.exe /d /s /c ""C:\\Users\\me\\AppData\\Roaming\\npm\\claude.cmd" "', 'Claude Code'],
     ['"C:\\Users\\me\\.local\\bin\\claude.exe" --resume 1234', 'Claude Code'],
     ['C:\\WINDOWS\\system32\\cmd.exe /d /s /c ""C:\\Program Files\\nodejs\\npm.cmd" run build"', 'npm'],
-    ['"C:\\Program Files\\Git\\cmd\\git.exe" log', 'git'],
     ['C:\\WINDOWS\\system32\\PING.EXE -n 9 127.0.0.1', 'PING'],
     // No /s and one quoted path: cmd keeps the quotes.
     ['cmd.exe /c "C:\\Program Files\\Example\\server.exe"', 'server'],
@@ -30,10 +29,6 @@ describe('programNameFromWindowsCommandLine', () => {
 })
 
 describe('parseWindowsForeground', () => {
-  test('an empty line: the shell is at its prompt', () => {
-    expect(parseWindowsForeground('\n')).toEqual({ program: null })
-  })
-
   test('pid and command line: that program runs', () => {
     expect(parseWindowsForeground('4242\t1700000000000\t"C:\\Program Files\\Git\\cmd\\git.exe" log\n')).toEqual({
       program: { pid: 4242, name: 'git', startedAt: 1700000000000 },

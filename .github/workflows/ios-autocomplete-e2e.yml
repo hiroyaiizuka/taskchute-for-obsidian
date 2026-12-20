@@ -1,0 +1,168 @@
+name: Mobile Autocomplete E2E
+
+on:
+  pull_request:
+    paths:
+      - 'src/ui/components/TaskNameAutocomplete.ts'
+      - 'src/ui/components/NameModal.ts'
+      - 'src/ui/task/TaskCreationController.ts'
+      - 'styles.css'
+      - 'tests/e2e/specs/today/select-task-suggestion.spec.ts'
+      - 'tests/ios-sim/**'
+      - '.github/workflows/ios-autocomplete-e2e.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-autocomplete-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  detect-ios-scope:
+    name: Detect iOS Simulator E2E Scope
+    runs-on: ubuntu-latest
+    outputs:
+      run_ios: ${{ steps.scope.outputs.run_ios }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Determine whether macOS iOS Simulator E2E should run
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" != "pull_request" ]]; then
+            echo "run_ios=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ ! "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "run_ios=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          changed_files=$(git diff --name-only "$BASE_SHA" HEAD)
+          echo "Changed files:"
+          echo "$changed_files"
+
+          if grep -E '^(src/ui/components/TaskNameAutocomplete\.ts|src/ui/components/NameModal\.ts|src/ui/task/TaskCreationController\.ts|tests/ios-sim/|\.github/workflows/ios-autocomplete-e2e\.yml)' <<<"$changed_files" >/dev/null; then
+            echo "Matched core autocomplete/modal/iOS harness files -> run_ios=true"
+            echo "run_ios=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if grep -Fx 'styles.css' <<<"$changed_files" >/dev/null; then
+            # Use wide context (-U30) so edits to property lines inside matching
+            # selector blocks are caught, and avoid grep -q so large diffs never
+            # trigger SIGPIPE (exit 141) under `set -euo pipefail`.
+            if git diff -U30 "$BASE_SHA" HEAD -- styles.css | grep -E 'taskchute-autocomplete-suggestions|taskchute-name-modal|--tc-task-name-space' >/dev/null; then
+              echo "Matched autocomplete/name-modal CSS rules in styles.css -> run_ios=true"
+              echo "run_ios=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+
+          echo "No iOS autocomplete/modal changes detected -> skipping macos-15 jobs"
+          echo "run_ios=false" >> "$GITHUB_OUTPUT"
+
+  ios-simulator-wkwebview:
+    name: iOS Simulator WKWebView E2E (${{ matrix.device }})
+    needs: detect-ios-scope
+    if: needs.detect-ios-scope.outputs.run_ios == 'true'
+    runs-on: macos-15
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        device: [iphone, ipad-mini]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Show Xcode and Simulator info
+        run: |
+          xcodebuild -version
+          xcrun simctl list devices available | head -40
+
+      - name: Run real iOS Simulator WKWebView + Software Keyboard E2E
+        env:
+          IOS_SIM_OUT_DIR: ${{ github.workspace }}/ios-sim-out
+          IOS_SIM_DEVICE: ${{ matrix.device }}
+        run: bash tests/ios-sim/run-sim-e2e.sh
+
+      - name: Upload iOS Simulator screenshots and metric logs
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ios-simulator-e2e-${{ matrix.device }}
+          path: |
+            ios-sim-out/screenshots
+            ios-sim-out/logs
+          if-no-files-found: warn
+          retention-days: 14
+
+  linux-obsidian-e2e:
+    name: Linux Obsidian Mobile Autocomplete E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install deps
+        run: npm ci
+
+      - name: Build plugin
+        run: npm run build
+
+      - name: Install display and Obsidian runtime libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+
+      - name: Run Obsidian mobile autocomplete E2E
+        env:
+          TZ: Asia/Tokyo
+          TASKCHUTE_AUTOCOMPLETE_SHOTS_DIR: ${{ github.workspace }}/obsidian-e2e-shots
+        run: |
+          mkdir -p "$TASKCHUTE_AUTOCOMPLETE_SHOTS_DIR"
+          xvfb-run -a npm run test:e2e -- specs/today/select-task-suggestion.spec.ts --reporter=list
+
+      - name: Upload Linux Obsidian E2E screenshots
+        uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: linux-obsidian-e2e-artifacts
+          path: |
+            obsidian-e2e-shots
+            e2e-results/output/**/error-context.md
+            e2e-results/output/**/attachments/**
+          if-no-files-found: warn
+          retention-days: 14

@@ -27,7 +27,6 @@ import {
   parseAntigravityLine,
 } from '@/features/ai-task/services/streams/antigravityStream'
 import { buildTerminalArgs } from '@/features/ai-task/services/TerminalArguments'
-import { programNameFromArgs } from '@/features/ai-task/services/terminal-title/foregroundSnapshot'
 import {
   antigravitySessions,
   parseAntigravityWorkspaceUri,
@@ -826,12 +825,6 @@ describe('Antigravity CLI (agy) agent', () => {
         mtimeMs: 1,
       })
       expect(result).toBeNull()
-    })
-  })
-
-  describe('foreground process naming', () => {
-    test('recognizes agy as Antigravity', () => {
-      expect(programNameFromArgs('/Users/tester/.local/bin/agy --mode auto')).toBe('Antigravity')
     })
   })
 

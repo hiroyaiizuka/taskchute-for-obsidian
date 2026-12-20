@@ -1,6 +1,7 @@
 import type { AiRunRecord } from '../types'
 import { currentRunId, currentTurnStartedAt, hadRunId } from '../services/aiRunTurns'
-import { findActiveRunByTaskId } from '../services/taskRunOwner'
+import { CLI_ENDED_AT } from '../services/cliExit'
+import { findActiveRunByTaskId, holdsTask } from '../services/taskRunOwner'
 import {
   AI_REQUEST_SCHEMA_VERSION,
   type AiRequest,
@@ -277,7 +278,7 @@ export class AiRequestHandler {
       const path = task.path
       targets = tabsOf(runs, (run) => isTaskRun(run) && this.host.isRunOfTask(run, path)).filter(isClosable)
     } else {
-      // Goal and project sessions are not AI tasks: only 'all' takes them.
+      // Terminals, and sessions resumed without a task, hold none: only 'all' takes them.
       targets = (scope === 'all' ? runs : tabsOf(runs, isTaskRun)).filter(isClosable)
     }
 
@@ -322,13 +323,11 @@ export class AiRequestHandler {
     return { task }
   }
 
+  /** The runs that hold the task: not a session's shell left after its CLI ended (LEV-607). */
   private activeRunsOf(taskPath: string, manager: AiRequestManager): AiRunRecord[] {
     return manager
       .getRuns()
-      .filter(
-        (run) =>
-          isTaskRun(run) && ACTIVE_STATUSES.has(run.status) && this.host.isRunOfTask(run, taskPath),
-      )
+      .filter((run) => isTaskRun(run) && holdsTask(run) && this.host.isRunOfTask(run, taskPath))
   }
 
   /** The run this start made, still going or (a quick one) already over. */
@@ -382,6 +381,7 @@ export class AiRequestHandler {
       endedAt: run.endedAt === undefined ? null : new Date(run.endedAt).toISOString(),
       parentRunId: parent ? currentRunId(parent) : (run.parentRunId ?? null),
       tabOpen: run.viewClosed !== true,
+      [CLI_ENDED_AT]: run[CLI_ENDED_AT] === undefined ? null : new Date(run[CLI_ENDED_AT]).toISOString(),
     }
   }
 

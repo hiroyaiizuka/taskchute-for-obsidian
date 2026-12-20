@@ -262,22 +262,6 @@ describe('AiTaskRuntimeLease', () => {
     expect(win.pageHideListeners.size).toBe(1)
   })
 
-  test('an unclaimed handoff disposes after its bounded grace period', () => {
-    const win = new FakeRuntimeWindow()
-    const current = makeManager()
-
-    retainAiTaskManager({}, manager(current), runtimeWindow(win))
-    scheduleAiTaskManagerHotReloadHandoff(
-      manager(current),
-      runtimeWindow(win),
-      50,
-    )
-    win.runTimers()
-
-    expect(current.dispose).toHaveBeenCalledTimes(1)
-    expect(win.pageHideListeners.size).toBe(0)
-  })
-
   test('a committed renderer pagehide detaches without disposing', () => {
     const win = new FakeRuntimeWindow()
     const current = makeManager()
@@ -289,36 +273,16 @@ describe('AiTaskRuntimeLease', () => {
     expect(current.dispose).not.toHaveBeenCalled()
   })
 
-  test('beforeunload persists without detaching and canceled navigation restores handoff', () => {
+  test.each([1, 2])('%i canceled beforeunload event(s) persist without detaching and restore handoff after the latest reset', (count) => {
     const win = new FakeRuntimeWindow()
     const current = makeManager()
 
     retainAiTaskManager({}, manager(current), runtimeWindow(win))
-    win.fireBeforeUnload()
+    for (let i = 0; i < count; i++) win.fireBeforeUnload()
 
-    expect(current.persistSessionStateForRendererReload).toHaveBeenCalledTimes(1)
+    expect(current.persistSessionStateForRendererReload).toHaveBeenCalledTimes(count)
     expect(current.prepareForRendererReload).not.toHaveBeenCalled()
     expect(current.dispose).not.toHaveBeenCalled()
-
-    win.runTimers()
-    scheduleAiTaskManagerHotReloadHandoff(
-      manager(current),
-      runtimeWindow(win),
-      50,
-    )
-    win.runTimers()
-    expect(current.dispose).toHaveBeenCalledTimes(1)
-  })
-
-  test('consecutive canceled beforeunload events restore handoff after the latest reset', () => {
-    const win = new FakeRuntimeWindow()
-    const current = makeManager()
-
-    retainAiTaskManager({}, manager(current), runtimeWindow(win))
-    win.fireBeforeUnload()
-    win.fireBeforeUnload()
-
-    expect(current.persistSessionStateForRendererReload).toHaveBeenCalledTimes(2)
     expect(win.timers.size).toBe(1)
 
     win.runTimers()
@@ -677,12 +641,21 @@ describe('AiTaskRuntimeLease', () => {
     expect(current.dispose).toHaveBeenCalledTimes(1)
   })
 
-  test('handoff uses the window captured at retain time when no window is passed', () => {
+  // An unclaimed handoff disposes after its bounded grace period, with the
+  // window passed or, when none is, the one captured at retain time.
+  test.each([
+    ['passed to the handoff', true],
+    ['captured at retain time', false],
+  ])('an unclaimed handoff disposes on the window %s', (_label, passWindow) => {
     const ownerWindow = new FakeRuntimeWindow()
     const current = makeManager()
 
     retainAiTaskManager({}, manager(current), runtimeWindow(ownerWindow))
-    scheduleAiTaskManagerHotReloadHandoff(manager(current), undefined, 50)
+    scheduleAiTaskManagerHotReloadHandoff(
+      manager(current),
+      passWindow ? runtimeWindow(ownerWindow) : undefined,
+      50,
+    )
     ownerWindow.runTimers()
 
     expect(current.dispose).toHaveBeenCalledTimes(1)

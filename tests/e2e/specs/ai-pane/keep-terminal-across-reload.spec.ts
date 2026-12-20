@@ -2,7 +2,18 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey, writeFakeClaude } from "../../helpers/aiTask"
+import {
+  PLUGIN_ID,
+  TASK_FOLDER,
+  brokerPid,
+  enableAiTasks,
+  openTaskChute,
+  processAlive,
+  rowState,
+  taskRow,
+  todayKey,
+  writeFakeClaude,
+} from "../../helpers/aiTask"
 
 // LEV-404: a terminal outlives a reload of the Obsidian window. Its shell runs
 // in the broker, not in the window, so after the reload the plugin finds the
@@ -62,36 +73,6 @@ async function type(page: Page, runId: string, data: string): Promise<void> {
     },
     [PLUGIN_ID, runId, data] as const,
   )
-}
-
-/** The pid of the broker this vault's terminals run in, or null when none runs. */
-async function brokerPid(page: Page): Promise<number | null> {
-  return page.evaluate(() => {
-    const req = (window as unknown as { require: (name: string) => unknown }).require
-    const crypto = req("crypto") as typeof import("crypto")
-    const fs = req("fs") as typeof import("fs")
-    const os = req("os") as typeof import("os")
-    const path = req("path") as typeof import("path")
-    const basePath = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
-    const hash = crypto.createHash("sha256").update(`taskchute-plus:${basePath}`).digest("hex").slice(0, 24)
-    try {
-      const descriptor = JSON.parse(
-        fs.readFileSync(path.join(os.tmpdir(), `taskchute-plus-ai-broker-${hash}.json`), "utf8"),
-      ) as { pid: number }
-      return descriptor.pid
-    } catch {
-      return null
-    }
-  })
-}
-
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
 }
 
 async function startTerminal(page: Page): Promise<string> {

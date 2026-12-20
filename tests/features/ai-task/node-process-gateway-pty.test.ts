@@ -456,6 +456,78 @@ describe('NodeProcessGateway ConPTY probe (win32)', () => {
   })
 })
 
+describe('NodeProcessGateway CLI exit files (LEV-607)', () => {
+  const runId = `ai-run-gateway-${process.pid}`
+  const tempDir = os.tmpdir().replace(/[\\/]+$/, '')
+
+  test("a run's file is named for it in the OS temp folder, made empty and owner-only, read, and removed", async () => {
+    const gateway = new NodeProcessGateway()
+    const target = gateway.cliExitFilePath(runId)
+    try {
+      expect(target).toBe(`${tempDir}/taskchute-${runId}.cli-exit`)
+      expect(gateway.createCliExitFile(target)).toBe(true)
+      const stats = fs.lstatSync(target)
+      expect(stats.size).toBe(0)
+      if (process.platform !== 'win32') expect(stats.mode & 0o777).toBe(0o600)
+
+      fs.writeFileSync(target, '0 1797584400\n', 'utf8')
+      await expect(gateway.readCliExitFile(target)).resolves.toBe('0 1797584400\n')
+      await gateway.deleteCliExitFile(target)
+      expect(fs.existsSync(target)).toBe(false)
+    } finally {
+      fs.rmSync(target, { force: true })
+    }
+  })
+
+  test('a name someone made first is not taken over', () => {
+    const gateway = new NodeProcessGateway()
+    const target = gateway.cliExitFilePath(runId)
+    try {
+      fs.writeFileSync(target, 'planted', 'utf8')
+      expect(gateway.createCliExitFile(target)).toBe(false)
+      expect(fs.readFileSync(target, 'utf8')).toBe('planted')
+    } finally {
+      fs.rmSync(target, { force: true })
+    }
+  })
+
+  test('no file outside that shape is made, read, or removed', async () => {
+    const gateway = new NodeProcessGateway()
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taskchute-cli-exit-'))
+    const outside = path.join(dir, `taskchute-${runId}.cli-exit`)
+    const misnamed = `${tempDir}/taskchute-${runId}.log`
+    try {
+      fs.writeFileSync(outside, 'keep', 'utf8')
+      expect(gateway.createCliExitFile(misnamed)).toBe(false)
+      expect(fs.existsSync(misnamed)).toBe(false)
+      await expect(gateway.readCliExitFile(outside)).rejects.toThrow()
+      await gateway.deleteCliExitFile(outside)
+      expect(fs.readFileSync(outside, 'utf8')).toBe('keep')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('a link or an oversized file in its place is not read', async () => {
+    const gateway = new NodeProcessGateway()
+    const target = gateway.cliExitFilePath(runId)
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taskchute-cli-exit-'))
+    try {
+      fs.writeFileSync(target, 'x'.repeat(2048), 'utf8')
+      await expect(gateway.readCliExitFile(target)).rejects.toThrow()
+      fs.rmSync(target)
+      if (process.platform !== 'win32') {
+        fs.writeFileSync(path.join(dir, 'secret'), '0 1', 'utf8')
+        fs.symlinkSync(path.join(dir, 'secret'), target)
+        await expect(gateway.readCliExitFile(target)).rejects.toThrow()
+      }
+    } finally {
+      fs.rmSync(target, { force: true })
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('NodeProcessGateway temp file helpers', () => {
   test('makeTempFilePath returns unique paths inside the OS tmpdir with the sanitized prefix', () => {
     const gateway = new NodeProcessGateway()
