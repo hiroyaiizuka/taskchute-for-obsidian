@@ -11750,21 +11750,23 @@ button.goals-view__to-tree:hover {
 }
 
 /* Today, command center and tree */
-.tc-screen-nav,
-.tc-center-header,
-.tc-center-group h4,
-.tc-center-group button.tc-center-run,
-button.tc-center-button {
+.tc-center-header {
   display: flex;
   align-items: center;
   gap: 6px;
 }
 
 .tc-screen-nav {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-inline-start: 4px;
 }
 
 button.tc-center-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   height: 30px;
   white-space: nowrap;
   font-size: var(--font-ui-small);
@@ -11830,6 +11832,9 @@ button.tc-center-button {
 }
 
 .tc-center-group h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin: 0;
   padding: 8px 6px;
   font-size: var(--font-ui-small);
@@ -11837,6 +11842,9 @@ button.tc-center-button {
 }
 
 .tc-center-group button.tc-center-run {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   width: 100%;
   height: auto;
   padding: 7px 8px 7px 22px;
