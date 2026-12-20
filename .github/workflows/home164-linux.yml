@@ -1,0 +1,79 @@
+name: Command center acceptance
+on:
+  push:
+    branches: ['verify/lev-505-home164-linux']
+    paths: ['.github/workflows/home164-linux.yml', '.github/lev-505/**']
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - phase: before
+            ref: 8861b5adbd50ef38aa1ccbdb624e229c628d962d
+          - phase: after
+            ref: 6d961e532aa6942efc508b359db42f9e9b1699b8
+          - phase: suite
+            ref: 6d961e532aa6942efc508b359db42f9e9b1699b8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          path: evidence
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+          path: product
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 imagemagick
+      - name: Build the pinned plugin and prepare an isolated test home
+        working-directory: product
+        env:
+          TARGET: ${{ matrix.ref }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$TARGET"
+          npm ci
+          npm run build
+          mkdir -p "$RUNNER_TEMP/home505" shots
+          git rev-parse HEAD > shots/commit.txt
+          sed -i 's/\["--no-sandbox",/["--no-sandbox", "--use-mock-keychain",/' tests/e2e/obsidian/launch.ts
+          grep -F -- '"--no-sandbox", "--use-mock-keychain"' tests/e2e/obsidian/launch.ts
+      - name: Exercise Linux Obsidian
+        working-directory: product
+        env:
+          PHASE: ${{ matrix.phase }}
+          TASKCHUTE_E2E_SKIP_BUILD: '1'
+          TZ: Asia/Tokyo
+        run: |
+          unset ZDOTDIR HISTFILE XDG_DATA_HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME
+          export HOME="$RUNNER_TEMP/home505" USERPROFILE="$RUNNER_TEMP/home505"
+          node -e 'if (require("os").homedir() !== process.env.HOME || !process.env.HOME.endsWith("/home505")) process.exit(1)'
+          if [ "$PHASE" = suite ]; then
+            xvfb-run -a nice -n 15 npm run test:e2e -- --reporter=list
+          else
+            cp ../evidence/.github/lev-505/record.spec.ts tests/e2e/specs/record.spec.ts
+            xvfb-run -a nice -n 15 npm run test:e2e -- specs/record.spec.ts --reporter=list
+            if [ "$PHASE" = after ]; then
+              for lang in en ja; do
+                convert -delay 125 -loop 0 shots/"$lang"-frame-*.png -resize '1080x760>' -layers Optimize shots/"$lang"-flow.gif
+              done
+            fi
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev505-${{ matrix.phase }}
+          path: |
+            product/shots
+            product/e2e-results/output/**/error-context.md
+            product/e2e-results/output/**/attachments/**
