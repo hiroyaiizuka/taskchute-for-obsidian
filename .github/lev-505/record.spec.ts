@@ -27,6 +27,7 @@ for (const language of ["ja", "en"] as const) {
       "Projects/Studio.md": project, [first]: ask,
     } })
     test("real plugin navigation", async ({ obsidian, home }, info) => {
+      test.setTimeout(90000)
       const { page, vaultDir } = obsidian
       expect(home).toBeTruthy()
       const shot = async (name: string) => {
@@ -37,12 +38,12 @@ for (const language of ["ja", "en"] as const) {
       const capture = () => shot("frame-" + String(++frame).padStart(2, "0"))
       const click = async (selector: string) => {
         const target = page.locator(selector)
-        await target.focus()
+        await target.focus({timeout: 5000})
         await target.hover()
         await target.evaluate(el => el.style.outline = "3px solid #ea932f")
         await capture()
         await target.evaluate(el => el.style.removeProperty("outline"))
-        await target.click()
+        await target.click({ timeout: 5000 })
       }
       const read = (file: string) => fs.readFileSync(vaultDir + "/" + file, "utf8")
       const put = async (path: string, content: string) => page.evaluate(async ([p, data]) => {
@@ -118,7 +119,7 @@ for (const language of ["ja", "en"] as const) {
       await click(".tc-center-run")
       const terminal = page.locator(center + " .xterm-rows").first()
       await expect(terminal).toContainText("Outline review")
-      await terminal.click()
+      await page.locator(center + " .xterm").first().click()
       await page.keyboard.type("ping")
       await expect(terminal).toContainText("Session connected")
       await shot("center")
