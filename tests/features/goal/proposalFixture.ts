@@ -32,7 +32,7 @@ function fixture(project = false, watch = true) {
   const adapter = {
     exists: jest.fn(async (p: string) => files.has(p) || p === '.taskchute/inbox'),
     read: jest.fn(async (p: string) => files.get(p)!),
-    stat: jest.fn(async () => ({ type: 'file', mtime: Date.now() })),
+    stat: jest.fn(async () => ({ type: 'file' as const, ctime: Date.now(), mtime: Date.now(), size: text.length })),
     list: jest.fn(async () => ({ files: [...files.keys()] })),
     write: jest.fn(async (p: string, data: string) => void files.set(p, data)),
     remove: jest.fn(async (p: string) => void files.delete(p)),
