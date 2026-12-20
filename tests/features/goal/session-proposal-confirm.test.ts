@@ -85,6 +85,7 @@ test('stopping during a pending removal never discards an unapproved file', asyn
   release()
   await tick()
   expect(s.files.get(path)).toBe(s.text)
+  expect(s.create).toHaveBeenCalledTimes(2)
   expect(s.files.get(s.note)).toBe(header + 'Body\n')
   expect(s.files.get(rules)).not.toContain('New rules')
   expect(confirmation()).toBeNull()
@@ -153,6 +154,27 @@ test.each(['instructions', 'content'])('only the approved %s is replaced and rec
   expect(s.files.get(rules)).toBe('---\ntype: guide\n---\n\n' + (field === 'instructions' ? 'New rules\n' : 'Rules\n'))
   expect(JSON.parse(s.files.get(record)!)).toEqual(['task:first', 'task:next', expect.stringMatching('^update:' + field + ':')])
   expect(s.files.get(path)).toBe(s.text)
+})
+
+test('a two-task proposal stays intact until a new submission retries only the failed creation', async () => {
+  const s = setup()
+  const text = JSON.stringify({
+    version: 1, target: { kind: 'project', name: 'Site' }, tasks: [{ name: 'First' }, { name: 'Next' }],
+  })
+  s.files.set(path, text)
+  s.create.mockImplementationOnce(s.create.getMockImplementation()!).mockRejectedValueOnce(new Error('offline'))
+  s.startSession()
+  await poll()
+  await poll()
+  expect(s.files.get(path)).toBe(text)
+  expect(JSON.parse(s.files.get(record)!)).toEqual(['task:first'])
+  expect(s.create.mock.calls.map(([name]) => name)).toEqual(['First', 'Next'])
+
+  s.files.set(path, JSON.stringify(JSON.parse(text), null, 2))
+  await poll()
+  expect(s.create.mock.calls.map(([name]) => name)).toEqual(['First', 'Next', 'Next'])
+  expect(JSON.parse(s.files.get(record)!)).toEqual(['task:first', 'task:next'])
+  expect(s.files.has(path)).toBe(false)
 })
 
 test('a failed instructions write keeps the proposal and only the missing field needs review on a revision', async () => {
