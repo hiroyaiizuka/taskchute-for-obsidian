@@ -15,7 +15,7 @@ The command requires both counterexamples with early removal, then checks deferr
 
 ## Correspondence
 
-Sync: d7d5667d4c1add243d8ed1067fc0c520849c55ba
+Sync: 8861b5adbd50ef38aa1ccbdb624e229c628d962d
 
 Paths below start at src/features/goal/. [Maintenance](../../../scripts/verification/maintenance.mjs) tracks the proposal directory, goalSession.ts and the project instruction store.
 
@@ -23,6 +23,7 @@ Paths below start at src/features/goal/. [Maintenance](../../../scripts/verifica
 | --- | --- |
 | Exists, Read, Stop | proposal/ProposalInbox.ts watchProposal awaits exists and read. The returned stop sets stopped synchronously. |
 | Early Remove | The check starts adapter.remove, unload stops the watch, remove resolves, then onProposal is skipped. The disk and queue are both empty. |
+| Early Remove, LeavePending | On current, goalSession.ts queues receiveProposal after removal. The queue for this app and proposal path loads .written.json before applying changes. It records successful tasks, goals and log lines after application. An explicit resend retries failed tasks and repeats body updates. |
 | Deferred Read, LeavePending | Integrated watchProposal delivers before removal. goalSession.ts watchSessionProposals queues receiveProposal, with interrupted confirmation distinct from explicit cancellation. |
 | SaveOrCancel, Compare, Remove | The integrated queue calls consume after successful handling or explicit rejection. It checks previous and awaits a disk read before removal. The model collapses the queue result to handled or pending. Stop only ends polling. |
 
@@ -37,7 +38,7 @@ Paths below start at src/features/goal/. [Maintenance](../../../scripts/verifica
 
 TLC covers one complete file, one poll, one optional stop and one handling result. It checks safety only. It assumes successful adapter calls and no competing replacement. In particular a rewrite between comparison and removal is outside the model.
 
-Replay tests each stop separately, including a first poll after CLI exit. For a pending delivery it withholds consume, creates Once and fails before creating Later. It explicitly resends the captured text through receiveProposal and openWrittenNotes.ts proposalRevisions. Only Later should retry. Where available, written() supplies the seed in memory. This omits the real queue and disk I/O. The other retry check enumerates eight success masks for three serial deliveries.
+Replay tests each stop separately, including a first poll with isAlive false. On current, goalSession.ts checks run status. The terminal shell can keep running after the CLI exits. For a pending delivery the test withholds consume, creates Once and fails before creating Later. It explicitly resends the captured text through receiveProposal and openWrittenNotes.ts proposalRevisions. Only Later should retry. Where available, written() supplies the seed in memory. This omits the real queue and disk I/O. The other retry check enumerates eight success masks for three serial deliveries.
 
 Project checks vary consent, edit and deactivation across 32 inputs. Only a reached callback injects an event. Terminal-only builds skip the decision and verification read. The process callback still exercises an edit or deactivation. Reviewed builds must preserve the note on refusal, change or interruption. These samples of receiveProposal.ts and AiProposalApplier.ts supplement TLC. Concurrent writers, failures after creation and restart after a failed record write have no guarantee here.
 

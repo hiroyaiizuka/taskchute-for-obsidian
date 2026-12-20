@@ -12,6 +12,7 @@ const source = path.join(REPO_ROOT, "src/features/goal/proposal")
 const reviews = fs.existsSync(path.join(source, "ProjectUpdateConfirmModal.ts"))
 const selective = fs.existsSync(path.join(source, "UnappliedProposalImporter.ts"))
 const resumed = fs.existsSync(path.join(source, "proposalState.ts"))
+const sessionTasks = fs.existsSync(path.join(source, "..", "sessionTaskNote.ts"))
 const goal = "Goals/Publish.md"
 const project = "Projects/Site.md"
 const initial = "---\nstatus: in-progress\ngoal: \"[[Publish]]\"\n---\n\nOriginal\n"
@@ -79,16 +80,30 @@ test.describe("Receive an AI proposal", () => {
       const name = kind === "goal" ? "Publish" : "Site"
       const verb = mode === "advance" ? "Move" : "Brainstorm"
       expect(prompt).toContain(`${verb} the TaskChute ${kind} "${name}"`)
-      const inbox = prompt.match(/proposal-(?:tc-task-[A-Za-z0-9-]+-)?\d+-[0-9a-f]{5}\.json/)?.[0]
+      const match = prompt.match(/proposal-(?:(tc-task-[A-Za-z0-9-]+)-)?\d+-[0-9a-f]{5}\.json/)
+      const inbox = match?.[0]
       expect(inbox).toBeTruthy()
       const file = path.join(vaultDir, ".taskchute/inbox", inbox!)
       expect(prompt).toContain(file)
-      if (resumed) expect(inbox).toMatch(/^proposal-tc-task-/)
+      let sessionTask: string | undefined
+      if (sessionTasks || resumed) {
+        const id = match?.[1]
+        expect(id).toBeTruthy()
+        const folder = path.join(vaultDir, TASK_FOLDER)
+        const sessions = fs.readdirSync(folder)
+          .filter(entryName => entryName.endsWith(".md"))
+          .map(entryName => body(path.join(folder, entryName)))
+          .filter(text => text.includes("ai_task_session: true"))
+        expect(sessions).toHaveLength(1)
+        sessionTask = sessions[0]
+        expect(sessionTask).toContain(`taskId: "${id}"`)
+        expect(sessionTask).toContain(`${kind}: "[[${name}]]"`)
+      }
       const note = path.join(vaultDir, kind === "goal" ? goal : project)
       const before = body(note)
       const target = { version: 1, target: { kind, name } }
       const update = kind === "goal" ? { successLine: "60 sales" } : { content: "Draft" }
-      await proof(page, "02-session", { inbox, before, verb })
+      await proof(page, "02-session", { inbox, sessionTask, before, verb })
       fs.writeFileSync(file, JSON.stringify({ ...target, tasks: [{ name: "Once" }], update }))
       const modal = page.locator(".taskchute-proposal-confirm")
       const cancel = reviews && kind === "project" && mode === "advance"

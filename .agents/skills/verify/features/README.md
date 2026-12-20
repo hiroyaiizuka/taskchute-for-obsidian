@@ -9,9 +9,11 @@ Start with [Launch and Doctor](../SKILL.md). English desktop, one fresh syntheti
 
 | Profile | Available entries |
 | --- | --- |
-| current | Timer, goals and projects with terminal agreement |
-| review (#423) | Adds project confirmation and repeated field filtering |
-| selection (#424) | Also offers unattended imports |
-| integrated (#420 plus both) | Also associates a task with the session |
+| current (#420) | Timer, goals and projects with session tasks and terminal agreement |
+| review (#423) | Timer, goals and projects with project confirmation and repeated field filtering |
+| selection (#424) | Review paths plus unattended imports |
+| integrated (#420 plus both) | Selection paths, session tasks and recovery after interrupted review |
+
+For current and integrated, compare the task ID in the inbox filename with the session task and its goal or project link in 02-session.json. This task starts before the proposal creates Once.
 
 Count each path separately. A missing profile capability leaves that entry unverified. Mobile, live CLI, creation wizards and project instruction editing are outside these journeys.
