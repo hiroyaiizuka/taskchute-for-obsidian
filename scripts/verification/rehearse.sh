@@ -49,11 +49,15 @@ test('last poll', async () => {
   })
   await jest.advanceTimersByTimeAsync(1)
   stop()
-  console.log('FINAL POLL', file, delivered)
+  if (!file && !delivered.length) throw Error('FINAL POLL ' + file + ' ' + JSON.stringify(delivered))
   expect(file || delivered[0]).toEqual(proposal)
 })
 JS
       reject 'FINAL POLL null []' node node_modules/jest/bin/jest.js --runInBand --testMatch='**/proposal.model.cjs' -t 'last poll'
+      ;;
+    overlap)
+      sed -i "s/(note) => replaceBody(note, content)/(note) => note === 'Manual' ? 'Corrupt' : replaceBody(note, content)/" "$dir/AiProposalApplier.ts"
+      reject 'COUNTEREXAMPLE Replay 2 Corrupt' node "$root/scripts/verification/replay.mjs" current
       ;;
     approval)
       sed -i "/^  const count = String/i\  if (Reflect.get(deps, 'isActive')?.() === false) await deps.app.vault.process(target, () => 'Corrupt')" "$dir/receiveProposal.ts"
@@ -64,7 +68,7 @@ JS
 test('late edit', async () => {
   const run = session({ edit: 'process', end: 'process' })
   await run.receive()
-  console.log('LATE EDIT', run.note())
+  if (run.writes.length > 1) throw Error('LATE EDIT ' + run.note())
   expect(run.note()).toBe('Manual')
 })
 JS
@@ -77,7 +81,7 @@ JS
       ;;
   esac
 )
-for scenario in existing loss approval improvement; do
+for scenario in existing loss overlap approval improvement; do
   echo "CONTROL $scenario"
   probe "$scenario"
 done
