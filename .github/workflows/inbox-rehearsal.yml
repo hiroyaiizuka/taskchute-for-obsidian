@@ -15,7 +15,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7
         with:
-          ref: 94b326bf6d7ef15d40d0efabacddd9cbe05720a8
+          ref: 58538a444480aea9bdc525c167f5e8c7a1f2cc5c
           path: candidate
           fetch-depth: 0
           persist-credentials: false
@@ -30,6 +30,7 @@ jobs:
           main=d7d5667d4c1add243d8ed1067fc0c520849c55ba
           release=d454a42dd8925ad171f0222ee740e30f145bc7c5
           git rev-parse HEAD "$main" "$release"
+          test "$(git rev-parse HEAD)" = 58538a444480aea9bdc525c167f5e8c7a1f2cc5c
           test "$(git merge-base HEAD "$release")" = "$main"
           git diff --binary "$main" "$release" > ../release.patch
           git apply --index ../release.patch
@@ -39,7 +40,10 @@ jobs:
           git diff --binary "$main" HEAD^ -- . ':!.gitignore' > ../verification.patch
           git diff --binary "$release" HEAD -- . ':!.gitignore' | cmp - ../verification.patch
           git diff "$release" HEAD -- .gitignore
-          git diff "$main" HEAD^ -- .gitignore | git apply --reverse --check
+          git diff "$main" HEAD^ -- .gitignore | git apply --reverse
+          git show "$release:.gitignore" | cmp - .gitignore
+          git diff "$main" HEAD^ -- .gitignore | git apply
+          git diff --exit-code
           git rev-parse HEAD HEAD:src "$release:src" | tee ../tree.log
           git diff --name-only "$release" HEAD | tee -a ../tree.log
           git diff --exit-code "$release" HEAD -- src main.ts manifest.json styles.css package.json package-lock.json

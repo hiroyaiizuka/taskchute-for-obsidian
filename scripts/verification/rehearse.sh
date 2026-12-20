@@ -14,7 +14,10 @@ for file in goalSession.ts proposal/ProposalInbox.ts proposal/openWrittenNotes.t
   grep -F "src/features/goal/$file" ../rejected.log
 done
 scripts/verification/check.sh current
-reject 'Transfer remove,pending' node scripts/verification/replay.mjs
+reject 'COUNTEREXAMPLE Transfer lost at remove' node scripts/verification/replay.mjs
+for finding in 'Transfer partial save' 'Approval no project review' 'Replay 2 Draft'; do
+  grep -F "COUNTEREXAMPLE $finding" ../rejected.log
+done
 
 root=$PWD
 probe() (
@@ -36,24 +39,9 @@ probe() (
         s/if (!stopped) onProposal(text)/if (!stopped \&\& (alive || seen)) onProposal(text)\n        seen = true/' "$dir/ProposalInbox.ts"
       grep 'alive || seen' "$dir/ProposalInbox.ts"
       units
-      node "$root/scripts/verification/replay.mjs" current
-      cat >> tests/features/goal/proposal.model.cjs <<'JS'
-test('last poll', async () => {
-  jest.useFakeTimers()
-  let file = proposal
-  const delivered = []
-  const stop = watchProposal({
-    path: 'proposal.json', isAlive: () => false, intervalMs: 1,
-    adapter: { exists: async () => !!file, read: async () => file, remove: async () => { file = null } },
-    onProposal: text => delivered.push(text),
-  })
-  await jest.advanceTimersByTimeAsync(1)
-  stop()
-  if (!file && !delivered.length) throw Error('FINAL POLL ' + file + ' ' + JSON.stringify(delivered))
-  expect(file || delivered[0]).toEqual(proposal)
-})
-JS
-      reject 'FINAL POLL null []' node node_modules/jest/bin/jest.js --runInBand --testMatch='**/proposal.model.cjs' -t 'last poll'
+      reject 'COUNTEREXAMPLE Transfer lost at final' node "$root/scripts/verification/replay.mjs" current
+      grep -F 'COUNTEREXAMPLE Transfer lost at remove' ../rejected.log
+      grep -F 'COUNTEREXAMPLE Transfer partial save' ../rejected.log
       ;;
     overlap)
       sed -i "s/(note) => replaceBody(note, content)/(note) => note === 'Manual' ? 'Corrupt' : replaceBody(note, content)/" "$dir/AiProposalApplier.ts"
@@ -63,21 +51,19 @@ JS
       sed -i "/^  const count = String/i\  if (Reflect.get(deps, 'isActive')?.() === false) await deps.app.vault.process(target, () => 'Corrupt')" "$dir/receiveProposal.ts"
       grep 'Corrupt' "$dir/receiveProposal.ts"
       units
-      node "$root/scripts/verification/replay.mjs" current
-      cat >> tests/features/goal/proposal.model.cjs <<'JS'
-test('late edit', async () => {
-  const run = session({ edit: 'process', end: 'process' })
-  await run.receive()
-  if (run.writes.length > 1) throw Error('LATE EDIT ' + run.note())
-  expect(run.note()).toBe('Manual')
-})
-JS
-      reject 'LATE EDIT Corrupt' node node_modules/jest/bin/jest.js --runInBand --testMatch='**/proposal.model.cjs' -t 'late edit'
+      reject 'COUNTEREXAMPLE Approval [{' node "$root/scripts/verification/replay.mjs" current
+      grep -F '"edit":"process","end":"process"' ../rejected.log
+      grep -F 'COUNTEREXAMPLE Replay 2 Draft' ../rejected.log
       ;;
     improvement)
       sed -i 's/if (!stopped) onProposal(text)/onProposal(text)/' "$dir/ProposalInbox.ts"
-      reject 'COUNTEREXAMPLE Transfer pending' node "$root/scripts/verification/replay.mjs" current
-      grep -F 'Transfer remove,pending' ../rejected.log
+      node "$root/scripts/verification/replay.mjs" current 2>&1 | tee improved.log
+      grep -F 'Recheck and retire resolved finding Transfer lost at remove' improved.log
+      grep -F 'current checked 7 passed, 3 counterexamples' improved.log
+      sed "s/    \.\.\.early,/    'Transfer: pending': 'Transfer partial save',/" "$root/scripts/verification/replay.mjs" > retired.mjs
+      node retired.mjs current
+      cp "$root/$dir/ProposalInbox.ts" "$dir/ProposalInbox.ts"
+      reject 'COUNTEREXAMPLE Transfer lost at remove' node retired.mjs current
       ;;
   esac
 )
@@ -86,4 +72,8 @@ for scenario in existing loss overlap approval improvement; do
   probe "$scenario"
 done
 git diff --exit-code -- src
+sed -i 's/^Sync: d7d5667d4c1add243d8ed1067fc0c520849c55ba$/Sync: d454a42dd8925ad171f0222ee740e30f145bc7c5/' .agents/skills/proposal-inbox/SKILL.md
+git diff -- .agents/skills/proposal-inbox/SKILL.md
+node scripts/verification/maintenance.mjs
 node scripts/verification/replay.mjs current
+reject 'COUNTEREXAMPLE Transfer partial save' node scripts/verification/replay.mjs
