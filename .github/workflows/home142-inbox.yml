@@ -1,0 +1,61 @@
+name: Home142 selective import and live proposal sessions
+on:
+  push:
+    branches: [ci/home142-095c1d64]
+    paths:
+      - ".github/home142-ci/**"
+      - ".github/workflows/home142-inbox.yml"
+permissions:
+  contents: read
+jobs:
+  obsidian:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {version: after, suite: select, language: ja}
+          - {version: after, suite: review, language: ja}
+          - {version: after, suite: failures, language: ja}
+          - {version: before, suite: select, language: ja}
+          - {version: after, suite: select, language: en}
+          - {version: after, suite: review, language: en}
+          - {version: after, suite: failures, language: en}
+          - {version: before, suite: select, language: en}
+          - {version: after, suite: trial, language: multi}
+          - {version: after, suite: recheck-1, language: multi}
+          - {version: after, suite: recheck-2, language: multi}
+          - {version: after, suite: recheck-3, language: multi}
+          - {version: after, suite: recheck-4, language: multi}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 ffmpeg
+      - name: Review changes and read the resulting notes from disk
+        env:
+          UI_LANG: ${{ matrix.language }}
+          SUITE: ${{ matrix.suite }}
+          VERSION: ${{ matrix.version }}
+          TZ: Asia/Tokyo
+          OUT: ${{ github.workspace }}/out
+        run: bash .github/home142-ci/run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: home142-${{ matrix.version }}-${{ matrix.suite }}-${{ matrix.language }}
+          path: |
+            out
+            e2e-results/output/**/error-context.md
+            e2e-results/output/**/attachments/**
+          if-no-files-found: error
+          retention-days: 30
