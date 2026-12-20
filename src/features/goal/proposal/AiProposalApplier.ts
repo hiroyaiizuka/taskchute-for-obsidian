@@ -6,6 +6,7 @@ import { setNoteGoal } from '../GoalLinks'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
 import { endsInOpenFence, fencedLines, headingLines } from '../MarkdownHeadings'
 import type { AiProposal } from './AiProposal'
+import { StaleTargetError, type FileSnapshot } from './proposalDiff'
 
 type ApplierApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
 
@@ -23,6 +24,8 @@ export interface AiProposalApplierDeps {
   saveInstructions?: (project: TFile, text: string) => Promise<TFile | null | void>
   /** Runs inside vault.process, against the exact text about to be replaced. */
   checkProjectContent?: (current: string) => void
+  approvedGoal?: FileSnapshot
+  isActive?: () => boolean
 }
 
 export interface AiProposalApplyResult {
@@ -126,6 +129,15 @@ export async function applyAiProposal(
   }
 
   const update = proposal.update ?? {}
+  // An approved section update and a later log append may share the same note.
+  let expected = deps.approvedGoal?.raw
+  const editGoal = (change: (text: string) => string) => app.vault.process(target, raw => {
+    if (deps.isActive?.() === false || (deps.approvedGoal && (raw !== expected || target.path !== deps.approvedGoal.path))) {
+      throw new StaleTargetError(target.path)
+    }
+    expected = change(raw)
+    return expected
+  })
   if (proposal.target.kind === 'project') {
     const { content, instructions } = update
     if (content) {
@@ -147,7 +159,7 @@ export async function applyAiProposal(
   } else if (update.purpose || update.successLine) {
     const { purpose, successLine } = update
     await write([purpose, successLine].filter(Boolean).length, async () => {
-      await app.vault.process(target, (note) => {
+      await editGoal((note) => {
         let next = note
         if (purpose) next = replaceSection(next, PURPOSE_HEADINGS, deps.headings.purpose, purpose)
         if (successLine) next = replaceSection(next, SUCCESS_LINE_HEADINGS, deps.headings.successLine, successLine)
@@ -158,6 +170,7 @@ export async function applyAiProposal(
   }
 
   for (const task of proposal.tasks) {
+    if (deps.isActive?.() === false) return result
     try {
       const file = await deps.createTask(task.name, task.date ?? deps.today())
       if (proposal.target.kind === 'project') {
@@ -181,6 +194,7 @@ export async function applyAiProposal(
 
   const repository = new GoalRepository(app, deps.goalFolder)
   for (const goal of proposal.goals) {
+    if (deps.isActive?.() === false) return result
     try {
       const file = await repository.create({ name: goal.name, parent: target, due: goal.due, headings: deps.headings })
       await app.vault.process(file, (content) =>
@@ -195,7 +209,7 @@ export async function applyAiProposal(
   if (proposal.log.length > 0) {
     try {
       const lines = logLines(proposal.log)
-      await app.vault.process(target, (content) => appendLog(content, deps.headings.notes, lines))
+      await editGoal((content) => appendLog(content, deps.headings.notes, lines))
       result.logged = proposal.log.length
       wrote(target)
     } catch (error) {

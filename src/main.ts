@@ -78,7 +78,7 @@ export default class TaskChutePlusPlugin extends Plugin {
     }
   }
 
-  _notify(message: string, timeout?: number): void {
+  _notify(message: string | DocumentFragment, timeout?: number): void {
     try {
       new Notice(message, timeout)
     } catch (error) {

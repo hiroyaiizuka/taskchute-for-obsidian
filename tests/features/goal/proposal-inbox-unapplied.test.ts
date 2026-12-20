@@ -62,7 +62,7 @@ function fixture() {
   }
   const onProposal = jest.fn()
   const watch = () => watchProposal({ adapter, path, isAlive: () => true, onProposal })
-  return { files, adapter, plugin, notes, now, mutate, watch, onProposal }
+  return { files, adapter, plugin: plugin as typeof plugin & Parameters<typeof watchUnappliedProposals>[0], notes, now, mutate, watch, onProposal }
 }
 
 beforeEach(() => { jest.useFakeTimers() })
@@ -101,7 +101,7 @@ test('reload takes over an unread proposal without applying it', async () => {
   expect(adapter.exists).not.toHaveBeenCalled()
   ready[1]()
   await tick(0)
-  expect(plugin._notify).toHaveBeenCalledWith(expect.stringContaining('AI proposal for “Launch” may still be pending'), 15_000)
+  expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('AI proposal for “Launch” may still be pending') }), 15_000)
   current.unload()
   await tick(60_000)
   expect(adapter.list).toHaveBeenCalledTimes(1)
@@ -119,7 +119,7 @@ test('restart finds a project proposal written while stopped', async () => {
   watchUnappliedProposals(plugin)
   await tick(0)
   expect(plugin.app.vault.getAbstractFileByPath).toHaveBeenCalledWith('Projects')
-  expect(plugin._notify).toHaveBeenCalledWith(expect.stringContaining('already applied it manually'), 15_000)
+  expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('already applied it manually') }), 15_000)
 })
 
 test('a proposal can arrive minutes after reload, even if the folder did not exist', async () => {
@@ -243,7 +243,7 @@ test.each([
   watchUnappliedProposals(plugin)
   await tick()
   expect(plugin._notify).toHaveBeenCalledTimes(count)
-  if (count) expect(plugin._notify).toHaveBeenCalledWith(expect.stringContaining('Could not determine'), 15_000)
+  if (count) expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('Could not determine') }), 15_000)
   expect(mutate).not.toHaveBeenCalled()
   expect(adapter.remove).not.toHaveBeenCalled()
 })
@@ -267,6 +267,6 @@ test.each(['old', 'future', 'newer note', 'unconfigured', 'wrong folder', 'dupli
     if (reason === 'missing stat') adapter.stat.mockResolvedValue(null)
     watchUnappliedProposals(plugin)
     await tick()
-    expect(plugin._notify).toHaveBeenCalledWith(expect.stringContaining('Could not determine'), 15_000)
+    expect(plugin._notify).toHaveBeenCalledWith(expect.objectContaining({ textContent: expect.stringContaining('Could not determine') }), 15_000)
   },
 )
