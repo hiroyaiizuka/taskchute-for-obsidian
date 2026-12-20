@@ -44,7 +44,8 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
       if (status === 'done' || status === 'unrecorded') {
         plugin._notify(t(status === 'done' ? 'goals.proposal.imported' : 'goals.proposal.unrecorded'), NOTICE_MS)
       } else {
-        offer(path, t(`goals.proposal.${status}`) + '\n' + path)
+        const message = status instanceof ReviewError ? status.message : t(`goals.proposal.${status}`)
+        offer(path, message + '\n' + path)
       }
     }
     let preview

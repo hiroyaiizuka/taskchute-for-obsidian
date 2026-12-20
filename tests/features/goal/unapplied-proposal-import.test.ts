@@ -1,4 +1,5 @@
 import { TFile } from 'obsidian'
+import { setObsidianLanguage } from '@tests/utils/locale'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { ProjectUpdateConfirmModal } from '@/features/goal/proposal/ProjectUpdateConfirmModal'
 import { watchProposal } from '@/features/goal/proposal/ProposalInbox'
@@ -153,6 +154,45 @@ test.each(['note', 'rules', 'proposal', 'record', 'missing', 'watch', 'duplicate
   expect(s.vault.process).not.toHaveBeenCalled()
 })
 
+describe.each(['ja', 'en'] as const)('before saving (%s)', locale => {
+  beforeEach(() => setObsidianLanguage(locale))
+  afterEach(() => setObsidianLanguage('en'))
+
+  test.each([
+    ['busy', '通常のセッションがこの案を処理しています。', 'An active session is handling this proposal.'],
+    ['missing', '設定したフォルダに宛先のノートが見つかりません。', 'No matching note was found in the configured folder.'],
+    ['duplicate', '同名のノートが複数あり、宛先を特定できません。', 'More than one note matches the destination.'],
+    ['noFolder', '宛先のフォルダを設定してください。', 'Set the destination folder before importing.'],
+    ['badRecord', '反映記録を読み取れません。変更はありません。', 'Could not read the application record. No changes were made.'],
+  ])('explains %s without writing or removing the proposal', async (reason, ja, en) => {
+    const s = fixture()
+    await s.review()
+    check('task-0').click()
+    check('purpose').click()
+    if (reason === 'busy') s.live()
+    if (reason === 'missing') {
+      s.children.length = 0
+      s.files.delete(s.note)
+    }
+    if (reason === 'duplicate') s.children.push(Object.assign(new TFile(), s.target, { path: 'Goals/Other/Site.md' }))
+    if (reason === 'noFolder') s.host.settings.goalsFolder = ''
+    if (reason === 'badRecord') s.files.set(record, '{')
+    const before = [...s.files]
+    s.notify.mockClear()
+    await submit()
+    expect([...s.files]).toEqual(before)
+    expect(s.files.get(path)).toBe(s.text)
+    expect(s.create).not.toHaveBeenCalled()
+    expect(s.vault.process).not.toHaveBeenCalled()
+    expect(s.adapter.write).not.toHaveBeenCalled()
+    expect(s.adapter.remove).not.toHaveBeenCalled()
+    expect(s.notify).toHaveBeenCalledTimes(1)
+    const notice = s.notify.mock.calls[0][0] as DocumentFragment
+    expect(notice.querySelector('.taskchute-proposal-notice')?.textContent).toBe((locale === 'ja' ? ja : en) + '\n' + path)
+    expect(notice.querySelector('button')).toBeTruthy()
+  })
+})
+
 test.each(['missing', 'duplicate', 'unset', 'invalid', 'bad record', 'read error'])('cannot import with %s', async reason => {
   const s = fixture()
   await tick()
@@ -173,7 +213,10 @@ test('unload during revalidation prevents all writes', async () => {
   await s.review()
   check('purpose').click()
   s.vault.read.mockImplementationOnce(async () => { s.stop(); return s.files.get(s.note)! })
+  s.notify.mockClear()
   await submit()
+  expect(s.notify).not.toHaveBeenCalled()
+  expect(s.files.get(path)).toBe(s.text)
   expect(s.vault.process).not.toHaveBeenCalled()
   expect(s.adapter.write).not.toHaveBeenCalled()
 })
@@ -202,6 +245,7 @@ test('late goal edits are checked inside the atomic section write', async () => 
   })
   check('purpose').click()
   await submit()
+  expect(s.notify.mock.calls.at(-1)?.[0].textContent).toContain('Could not finish applying the selection.')
   expect(s.files.get(s.note)).toBe('External edit')
   expect(s.files.has(record)).toBe(false)
   expect(s.files.get(path)).toBe(s.text)
@@ -217,6 +261,7 @@ test('a failed instructions save records only the successful body', async () => 
   check('content').click()
   check('instructions').click()
   await submit()
+  expect(s.notify.mock.calls.at(-1)?.[0].textContent).toContain('Some items remain.')
   await s.review()
   expect(check('content').disabled).toBe(true)
   expect(check('instructions').disabled).toBe(false)

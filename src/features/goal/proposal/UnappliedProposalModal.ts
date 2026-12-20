@@ -4,7 +4,7 @@ import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
 import { extractGoalSection, extractNoteBody, renderDiffPreview } from './proposalDiff'
 import { ReviewError, type Choice, type Preview, type UnappliedProposalImporter } from './UnappliedProposalImporter'
 
-export type ImportStatus = Awaited<ReturnType<UnappliedProposalImporter['apply']>> | 'changed'
+export type ImportStatus = Awaited<ReturnType<UnappliedProposalImporter['apply']>> | 'changed' | ReviewError
 
 export class UnappliedProposalModal extends Modal {
   private saving = false
@@ -78,11 +78,11 @@ export class UnappliedProposalModal extends Modal {
     try {
       status = await this.importer.apply(data, keys, () => !this.closed)
     } catch (error) {
-      status = error instanceof ReviewError ? 'failed' : 'changed'
+      status = error instanceof ReviewError ? error : 'changed'
     }
     const dismissed = this.closed
     if (!dismissed) this.close()
-    this.finish(dismissed && status === 'changed' ? undefined : status)
+    this.finish(dismissed && (status === 'changed' || status instanceof ReviewError) ? undefined : status)
   }
 
   onClose(): void {

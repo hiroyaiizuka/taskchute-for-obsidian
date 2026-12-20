@@ -118,12 +118,18 @@ export class UnappliedProposalImporter {
     if (!this.available()) throw new ReviewError(t('goals.proposal.busy'))
   }
 
-  private async readRecord(): Promise<string | null> {
+  private async readRecord(): Promise<{ recordText: string | null; written: Set<string> }> {
     const { adapter } = this.plugin.app.vault
     this.guard()
-    if (!(await adapter.exists(this.record))) return null
-    this.guard()
-    return adapter.read(this.record)
+    try {
+      const exists = await adapter.exists(this.record)
+      this.guard()
+      const recordText = exists ? await adapter.read(this.record) : null
+      return { recordText, written: parseRecord(recordText) }
+    } catch (error) {
+      if (error instanceof ReviewError) throw error
+      throw new ReviewError(t('goals.proposal.badRecord'))
+    }
   }
 
   async preview(): Promise<Preview> {
@@ -138,9 +144,8 @@ export class UnappliedProposalImporter {
     if (!items.length || new Set(items.map(item => item.key)).size !== items.length) {
       throw new ReviewError(t('goals.proposal.badData'))
     }
-    const recordText = await this.readRecord()
+    const { recordText, written } = await this.readRecord()
     this.guard()
-    const written = parseRecord(recordText)
     const target = resolveTarget(this.plugin, proposal.target)
     const note = await captureFileSnapshot(vault, target)
     this.guard()
@@ -155,7 +160,7 @@ export class UnappliedProposalImporter {
   private async verifyInbox(preview: Preview, recordText = preview.recordText): Promise<void> {
     const { adapter } = this.plugin.app.vault
     this.guard()
-    if (await this.readRecord() !== recordText) throw new StaleTargetError(this.record)
+    if ((await this.readRecord()).recordText !== recordText) throw new StaleTargetError(this.record)
     this.guard()
     if (await adapter.read(this.path) !== preview.proposalText) throw new StaleTargetError(this.path)
     this.guard()
@@ -170,6 +175,8 @@ export class UnappliedProposalImporter {
     const { vault } = app
     const { adapter } = vault
     this.guard()
+    // A removed note would otherwise fail the snapshot check as a generic edit.
+    if (resolveTarget(this.plugin, selected.target) !== target) throw new StaleTargetError(note.path)
     if (selected.update?.instructions && rules) {
       const current = await this.store.readProposalTarget(target)
       if (current.path !== rules.path) throw new StaleTargetError(rules.path)
