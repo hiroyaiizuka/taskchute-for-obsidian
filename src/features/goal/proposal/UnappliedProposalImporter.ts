@@ -11,6 +11,7 @@ import { logLines, type AiProposalApplyResult } from './AiProposalApplier'
 import { isProposalPath, isProposalWatched } from './ProposalInbox'
 import { captureFileSnapshot, StaleTargetError, verifyFileSnapshot, type FileSnapshot } from './proposalDiff'
 import { receiveProposal } from './receiveProposal'
+import { includeSessionWrites, proposalStateFor } from './proposalState'
 import { openWrittenNotes, updateKey } from './openWrittenNotes'
 
 export type ProposalHost = Pick<TaskChutePlusPlugin, 'app' | 'settings' | 'pathManager' | '_notify'>
@@ -120,7 +121,7 @@ export class UnappliedProposalImporter {
       const exists = await adapter.exists(this.record)
       this.guard()
       const recordText = exists ? await adapter.read(this.record) : null
-      return { recordText, written: parseRecord(recordText) }
+      return { recordText, written: includeSessionWrites(this.plugin.app, this.path, parseRecord(recordText)) }
     } catch (error) {
       if (error instanceof ReviewError) throw error
       throw new ReviewError(t('goals.proposal.badRecord'))
@@ -187,7 +188,7 @@ export class UnappliedProposalImporter {
     const result = await receiveProposal({
       app, isActive: active, notify: () => undefined,
       goalFolder: getGoalFolderPath(settings) ?? '', headings: goalTemplateHeadings(),
-      createTask: (name, date) => new TaskCreationService(this.plugin).createTaskFile(name, date),
+      createTask: (name, date, options) => new TaskCreationService(this.plugin).createTaskFile(name, date, undefined, options),
       approvedProjectUpdates: { content: note, instructions: selected.update?.instructions ? rules : undefined },
       readInstructions: project => this.store.readProposalTarget(project),
       saveInstructions: (project, text, expected) => this.store.saveApproved(project, text, expected, active),
@@ -197,6 +198,8 @@ export class UnappliedProposalImporter {
     const successes = succeeded(items, result)
     if (!successes.length) return 'failed'
     const written = new Set([...preview.written, ...successes.map(item => item.key)])
+    // The notes exist even if the record write or readback fails.
+    proposalStateFor(app, this.path).revisions.merge(written)
     const record = JSON.stringify([...written])
     const complete = !result.failed.length && preview.items.every(item => written.has(item.key))
     try {

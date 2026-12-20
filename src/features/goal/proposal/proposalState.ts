@@ -10,6 +10,12 @@ interface ProposalFileState {
 
 const proposalStates = new WeakMap<object, Map<string, ProposalFileState>>()
 
+export function includeSessionWrites(app: App, path: string, recorded: Set<string>): Set<string> {
+  const state = proposalStates.get(app)?.get(path)
+  for (const key of state?.revisions.written() ?? []) recorded.add(key)
+  return recorded
+}
+
 /**
  * What has been written from a proposal file, and its write queue, per vault.
  */

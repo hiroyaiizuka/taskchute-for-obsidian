@@ -24,7 +24,7 @@ import { goalTemplateHeadings } from './registerGoalCommands'
 import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type AiProposalUpdate } from './proposal/AiProposal'
 import { openWrittenNotes } from './proposal/openWrittenNotes'
 import { proposalStateFor } from './proposal/proposalState'
-import { ensureProposalInbox, newProposalPath, readWrittenRecord, saveWrittenRecord, watchProposal } from './proposal/ProposalInbox'
+import { claimSession, ensureProposalInbox, newProposalPath, readWrittenRecord, saveWrittenRecord, watchProposal } from './proposal/ProposalInbox'
 import { receiveProposal } from './proposal/receiveProposal'
 import { sessionTaskStarter, startSessionTask, type SessionTaskPlugin, type SessionTaskStart } from './sessionTask'
 import { generateTaskId } from '@/services/TaskIdManager'
@@ -596,6 +596,8 @@ export function watchSessionProposals(
   previousMtime?: number,
 ): void {
   const app = plugin.app
+  const release = claimSession(app.vault.adapter, proposalPath)
+  if (!release) return
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
   // Shared by every watcher of this proposal file, as when its conversation is
   // reopened from the history: what an earlier run wrote is not written again,
@@ -621,6 +623,7 @@ export function watchSessionProposals(
       ended = true
       for (const cleanup of cleanups) cleanup()
       cleanups.clear()
+      void shared.queue.then(release, release)
     },
     canRetryTasks: text => shared.failedTaskProposal === text,
     onProposal: (text, consume, retryTasks) => {

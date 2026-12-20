@@ -19,6 +19,12 @@ export class UnappliedProposalModal extends Modal {
     super(importer.plugin.app)
   }
 
+  dismissForSession(): boolean {
+    if (this.saving) return false
+    this.close()
+    return true
+  }
+
   onOpen(): void {
     this.modalEl.addClass('taskchute-modal', 'taskchute-proposal-confirm', 'taskchute-proposal-import')
     const root = this.contentEl

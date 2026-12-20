@@ -1307,6 +1307,7 @@ export const en = {
       duplicate: "More than one note matches the destination.",
       badData: "The proposal is invalid, empty, or contains indistinguishable items.",
       busy: "An active session is handling this proposal.",
+      savingSelection: "Saving the selected items. Resume the conversation when saving finishes.",
       badRecord: "Could not read the application record. No changes were made.",
       unreadable: "Could not read the proposal, application record, or destination. No changes were made.",
       changed: "The proposal, record, or destination changed or became unavailable. Review the latest version.",

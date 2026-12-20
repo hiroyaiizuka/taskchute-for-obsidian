@@ -1,6 +1,7 @@
 import { t } from '@/i18n'
+import { includeSessionWrites } from './proposalState'
 import { parseAiProposal } from './AiProposal'
-import { isProposalPath, isProposalWatched, PROPOSAL_INBOX_FOLDER } from './ProposalInbox'
+import { registerReview, sessionOwnsProposal, isProposalPath, isProposalWatched, PROPOSAL_INBOX_FOLDER } from './ProposalInbox'
 import {
   choicesOf, fresh, parseRecord, resolveTarget, ReviewError, UnappliedProposalImporter, type ProposalHost,
 } from './UnappliedProposalImporter'
@@ -17,7 +18,6 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
 
   const pending = new Set<string>()
   const modals = new Map<string, UnappliedProposalModal>()
-  const unsafe = new Set<string>()
 
   function offer(path: string, message: string): void {
     const fragment = createFragment()
@@ -30,17 +30,25 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
 
   async function open(path: string): Promise<void> {
     if (stopped || pending.has(path)) return
-    if (unsafe.has(path)) {
-      plugin._notify(t('goals.proposal.unrecorded'), NOTICE_MS)
+    if (sessionOwnsProposal(adapter, path)) {
+      notified.delete(path)
       return
     }
     pending.add(path)
     const importer = new UnappliedProposalImporter(plugin, path, () => !stopped)
+    let superseded = false
+    const unregister = registerReview(adapter, path, () => {
+      if (modals.get(path)?.dismissForSession() === false) return false
+      superseded = true
+      notified.delete(path)
+      return true
+    })
     const finish = (status?: ImportStatus) => {
+      unregister()
       pending.delete(path)
       modals.delete(path)
       if (stopped || !status) return
-      if (status === 'unrecorded') unsafe.add(path)
+      if (status === 'unrecorded') notified.delete(path)
       if (status === 'done' || status === 'unrecorded') {
         plugin._notify(t(status === 'done' ? 'goals.proposal.imported' : 'goals.proposal.unrecorded'), NOTICE_MS)
       } else {
@@ -56,7 +64,7 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
     } catch (error) {
       preview = error instanceof ReviewError ? error.message : t('goals.proposal.unreadable')
     }
-    if (stopped) return
+    if (stopped || superseded) return finish()
     if (!importer.available()) preview = t('goals.proposal.busy')
     const modal = new UnappliedProposalModal(importer, preview, finish)
     modals.set(path, modal)
@@ -64,7 +72,7 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
   }
 
   async function inspect(path: string): Promise<void> {
-    const skip = () => stopped || isProposalWatched(adapter, path)
+    const skip = () => stopped || pending.has(path) || isProposalWatched(adapter, path)
     if (skip()) return
     const text = await adapter.read(path)
     if (skip() || notified.get(path) === text) return
@@ -79,10 +87,9 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
       const record = path.replace(/\.json$/u, '.written.json')
       const hasRecord = await adapter.exists(record)
       if (skip()) return
-      if (hasRecord) {
-        const keys = parseRecord(await adapter.read(record))
-        if (choicesOf(proposal).every(item => keys.has(item.key))) return
-      } else {
+      const keys = includeSessionWrites(plugin.app, path, parseRecord(hasRecord ? await adapter.read(record) : null))
+      if (choicesOf(proposal).every(item => keys.has(item.key))) return
+      if (!hasRecord && !keys.size) {
         const stat = await adapter.stat(path)
         if (skip() || stat?.type === 'folder') return
         unapplied = stat?.type === 'file' && fresh(stat.mtime, resolveTarget(plugin, proposal.target))
@@ -106,12 +113,10 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
       if (stopped) return
       if (!exists) {
         notified.clear()
-        unsafe.clear()
         return
       }
       const { files } = await adapter.list(PROPOSAL_INBOX_FOLDER)
       const paths = new Set(files.filter(isProposalPath))
-      for (const path of unsafe) if (!paths.has(path)) unsafe.delete(path)
       for (const path of notified.keys()) if (!paths.has(path)) notified.delete(path)
       for (const path of paths) {
         if (stopped) return

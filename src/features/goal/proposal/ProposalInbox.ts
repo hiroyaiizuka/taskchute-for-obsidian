@@ -159,8 +159,36 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
 
 const activeWatches = new WeakMap<object, Map<string, number>>()
 
+// Cover the gaps while a resumed CLI starts and the final write finishes.
+// A selective save that already started must finish its verified record first.
+const sessions = new WeakMap<object, Map<string, number>>()
+const reviews = new WeakMap<object, Map<string, () => boolean>>()
+
+export function registerReview(adapter: object, path: string, dismiss: () => boolean): () => void {
+  const entries = reviews.get(adapter) ?? new Map<string, () => boolean>()
+  reviews.set(adapter, entries)
+  entries.set(path, dismiss)
+  return () => entries.delete(path)
+}
+
+export function claimSession(adapter: object, path: string): (() => void) | null {
+  if (reviews.get(adapter)?.get(path)?.() === false) return null
+  const paths = sessions.get(adapter) ?? new Map<string, number>()
+  sessions.set(adapter, paths)
+  paths.set(path, (paths.get(path) ?? 0) + 1)
+  return () => {
+    const remaining = (paths.get(path) ?? 1) - 1
+    if (remaining) paths.set(path, remaining)
+    else paths.delete(path)
+  }
+}
+
+export function sessionOwnsProposal(adapter: object, path: string): boolean {
+  return sessions.get(adapter)?.has(path) ?? false
+}
+
 export function isProposalWatched(adapter: object, path: string): boolean {
-  return activeWatches.get(adapter)?.has(path) ?? false
+  return sessionOwnsProposal(adapter, path) || activeWatches.get(adapter)?.has(path) === true
 }
 
 export function isProposalPath(path: string): boolean {
