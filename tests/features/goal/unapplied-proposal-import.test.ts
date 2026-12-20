@@ -221,6 +221,31 @@ test('unload during revalidation prevents all writes', async () => {
   expect(s.adapter.write).not.toHaveBeenCalled()
 })
 
+test('saving instructions first keeps only the project body available until it is saved', async () => {
+  const s = fixture(true)
+  const proposal = JSON.stringify({
+    version: 1, target: { kind: 'project', name: 'Site' }, tasks: [],
+    update: { content: 'New body', instructions: 'New rules' },
+  })
+  s.files.set(path, proposal)
+  await s.review()
+  check('instructions').click()
+  await submit()
+  expect(s.files.get(s.note)).toBe(header + 'Body\n')
+  expect(s.files.get(rules)).toBe('---\ntype: guide\n---\n\nNew rules\n')
+  expect(s.files.get(path)).toBe(proposal)
+  expect(JSON.parse(s.files.get(record)!)).toEqual([expect.stringMatching(/^update:instructions:/)])
+  await s.review()
+  expect(check('instructions').disabled).toBe(true)
+  expect(check('content').disabled).toBe(false)
+  check('content').click()
+  await submit()
+  expect(s.files.get(s.note)).toBe(header + 'New body\n')
+  expect(s.files.get(rules)).toBe('---\ntype: guide\n---\n\nNew rules\n')
+  expect(s.files.has(path)).toBe(false)
+  expect(JSON.parse(s.files.get(record)!)).toHaveLength(2)
+})
+
 test('selecting only the project body leaves the instructions and tasks untouched', async () => {
   const s = fixture(true)
   const before = s.files.get(rules)
