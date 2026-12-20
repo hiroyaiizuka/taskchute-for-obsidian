@@ -65,7 +65,7 @@ export async function saveWrittenRecord(adapter: RecordAdapter, proposalPath: st
   }
 }
 
-type InboxAdapter = Pick<DataAdapter, 'exists' | 'read' | 'remove' | 'mkdir'>
+type InboxAdapter = Pick<DataAdapter, 'exists' | 'read' | 'remove' | 'mkdir'> & Partial<Pick<DataAdapter, 'stat'>>
 
 export async function ensureProposalInbox(adapter: InboxAdapter): Promise<void> {
   if (!(await adapter.exists(PROPOSAL_INBOX_FOLDER))) await adapter.mkdir(PROPOSAL_INBOX_FOLDER)
@@ -78,7 +78,8 @@ export interface ProposalWatchOptions {
   /** False once the session has ended; the watch then looks one last time and stops. */
   isAlive: () => boolean
   /** Call consume after handling this revision. Interrupted reviews leave it in the inbox. */
-  onProposal: (text: string, consume: () => Promise<void>) => void
+  onProposal: (text: string, consume: () => Promise<void>, retryTasks: boolean) => void
+  canRetryTasks?: (text: string) => boolean
   /** An unfinished proposal already present when the conversation resumes. */
   previous?: string
   beforeTake?: () => Promise<void>
@@ -104,6 +105,7 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
   const { adapter, path, isAlive, onProposal } = options
   let stopped = false
   let previous = options.previous
+  let previousMtime: number | undefined
   let busy = false
   const check = async () => {
     if (stopped || busy) return
@@ -112,7 +114,11 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
     try {
       if (await adapter.exists(path)) {
         const text = await adapter.read(path)
-        if (text === previous) {
+        const mtime = (await adapter.stat?.(path))?.mtime
+        const retryTasks = text === previous && previousMtime !== undefined && mtime !== undefined &&
+          mtime !== previousMtime && options.canRetryTasks?.(text) === true
+        if (text === previous && !retryTasks) {
+          previousMtime = mtime
           if (!alive) stop()
           return
         }
@@ -120,11 +126,12 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
         if (options.beforeTake) await options.beforeTake()
         if (stopped) return
         previous = text
+        previousMtime = mtime
         onProposal(text, async () => {
           if (previous !== text || await adapter.read(path) !== text) return
           await adapter.remove(path)
           previous = undefined
-        })
+        }, retryTasks)
       } else previous = undefined
     } catch (error) {
       console.warn('[Goals] Could not read the AI proposal', error)

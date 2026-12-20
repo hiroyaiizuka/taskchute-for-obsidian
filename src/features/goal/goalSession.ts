@@ -620,8 +620,11 @@ export function watchSessionProposals(
       for (const cleanup of cleanups) cleanup()
       cleanups.clear()
     },
-    onProposal: (text, consume) => {
+    canRetryTasks: text => shared.failedTaskProposal === text,
+    onProposal: (text, consume, retryTasks) => {
+      shared.failedTaskProposal = undefined
       let cancelled = false
+      let deferred = false
       const pending: { kept: AiProposal | null } = { kept: null }
       shared.queue = shared.queue.then(async () => {
         const result = await receiveProposal(
@@ -640,21 +643,30 @@ export function watchSessionProposals(
               else cleanups.add(cleanup)
               return () => cleanups.delete(cleanup)
             },
-            keep: (proposal) => (pending.kept = shared.revisions.keepNew(proposal)),
+            keep: proposal => {
+              const kept = shared.revisions.keepNew(proposal)
+              // Rewriting the same file retries task creation only. Never reopen a partial approval.
+              if (retryTasks) {
+                deferred = !!(kept.goals.length || kept.log.length || Object.keys(kept.update ?? {}).length)
+                pending.kept = { ...kept, goals: [], log: [], update: undefined }
+              } else pending.kept = kept
+              return pending.kept
+            },
           },
           text,
           target,
           kind,
         )
         if (result && pending.kept) {
+          if (result.failed.some(item => item.kind === 'task')) shared.failedTaskProposal = text
           shared.revisions.remember(pending.kept, result)
           await refresh()
           await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
         }
-        if (!active()) return
+        if (!active() || !pending.kept) return
         // Only an explicit rejection can discard replacements that were never saved.
-        const expectedUpdates = Object.keys(pending.kept?.update ?? {}).length
-        if (!result?.failed.length && (cancelled || (result?.updated ?? 0) === expectedUpdates)) await consume()
+        const expectedUpdates = Object.keys(pending.kept.update ?? {}).length
+        if (!deferred && !result?.failed.length && (cancelled || (result?.updated ?? 0) === expectedUpdates)) await consume()
         if (!result || result.written.length === 0) return
         const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
         await openWrittenNotes(app.workspace, result.written, host)
