@@ -1,0 +1,54 @@
+
+test("Release partial save, explicit resend and manual edit", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const promptFile = await setup(page, vaultDir)
+  await openPicker(page, "project", "tree", "advance")
+  await expect.poll(() => fs.existsSync(promptFile), { timeout: 30000 }).toBe(true)
+  const prompt = await readJsonFile<string>(promptFile)
+  const inbox = prompt.match(/proposal-tc-task-[A-Za-z0-9-]+-\d+-[0-9a-f]{5}\.json/)?.[0]
+  expect(inbox).toBeTruthy()
+  const file = path.join(vaultDir, ".taskchute/inbox", inbox!)
+  const record = file.replace(/\.json$/, ".written.json")
+  const note = path.join(vaultDir, project)
+  const later = path.join(vaultDir, TASK_FOLDER, "Later.md")
+  const proposal = JSON.stringify({
+    version: 1, target: { kind: "project", name: "Site" },
+    tasks: [{ name: "Once" }, { name: "Later" }], update: { content: "Draft" },
+  })
+  await page.evaluate(() => {
+    const vault = window.app.vault as any
+    const create = vault.create.bind(vault)
+    vault.create = async (name: string, ...args: unknown[]) => {
+      if (name.endsWith("/Later.md")) {
+        vault.create = create
+        throw Error("Synthetic failure before Later")
+      }
+      return create(name, ...args)
+    }
+  })
+  fs.writeFileSync(file, proposal)
+  await expect.poll(() => fs.existsSync(record)).toBe(true)
+  await expect.poll(() => body(record)).toContain("task:once")
+  expect(JSON.parse(body(record))).toEqual(["task:once"])
+  expect(fs.existsSync(file)).toBe(false)
+  expect(fs.existsSync(later)).toBe(false)
+  expect(body(note)).toContain("Draft")
+  expect(taskCopies(vaultDir)).toEqual(["Once.md"])
+  await proof(page, "06-partial", { proposal, file: fs.existsSync(file), later: fs.existsSync(later),
+    record: body(record), note: body(note), copies: taskCopies(vaultDir) })
+  await page.evaluate(async relative => {
+    const vault = window.app.vault as any
+    const target = vault.getAbstractFileByPath(relative)
+    await vault.modify(target, (await vault.read(target)) + "\nManual edit\n")
+  }, project)
+  const manual = body(note)
+  expect(manual).toContain("Manual edit")
+  fs.writeFileSync(file, proposal)
+  await expect.poll(() => body(record)).toContain("task:later")
+  expect(fs.existsSync(later)).toBe(true)
+  expect(taskCopies(vaultDir)).toEqual(["Once.md"])
+  expect(body(note)).toContain("Draft")
+  expect(body(note)).not.toContain("Manual edit")
+  await proof(page, "07-resent", { manual, note: body(note), record: body(record),
+    later: body(later), copies: taskCopies(vaultDir) })
+})

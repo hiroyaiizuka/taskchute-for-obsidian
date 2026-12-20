@@ -1,0 +1,71 @@
+name: Inbox rehearsal
+on:
+  push:
+    branches: [ci/home148-inbox-94b326bf]
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 94b326bf6d7ef15d40d0efabacddd9cbe05720a8
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Apply only the release delta after verification
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          main=d7d5667d4c1add243d8ed1067fc0c520849c55ba
+          release=d454a42dd8925ad171f0222ee740e30f145bc7c5
+          git rev-parse HEAD "$main" "$release"
+          test "$(git merge-base HEAD "$release")" = "$main"
+          git diff --binary "$main" "$release" > ../release.patch
+          git apply --index ../release.patch
+          git -c user.name=Rehearsal -c user.email=rehearsal@example.invalid commit -qm 'Disposable release delta'
+          git diff --binary "$main" "$release" -- . ':!.gitignore' > ../product.patch
+          git diff --binary HEAD^ HEAD -- . ':!.gitignore' | cmp - ../product.patch
+          git diff --binary "$main" HEAD^ -- . ':!.gitignore' > ../verification.patch
+          git diff --binary "$release" HEAD -- . ':!.gitignore' | cmp - ../verification.patch
+          git diff "$release" HEAD -- .gitignore
+          git diff "$main" HEAD^ -- .gitignore | git apply --reverse --check
+          git rev-parse HEAD HEAD:src "$release:src" | tee ../tree.log
+          git diff --name-only "$release" HEAD | tee -a ../tree.log
+          git diff --exit-code "$release" HEAD -- src main.ts manifest.json styles.css package.json package-lock.json
+          npm ci
+      - name: Check drift, strict outcomes and controlled faults
+        working-directory: candidate
+        run: |
+          set -eo pipefail
+          bash ../harness/scripts/verification/rehearse.sh 2>&1 | tee ../replay.log
+      - name: Drive the original paths and a partial save in Linux Obsidian
+        if: "!cancelled()"
+        working-directory: candidate
+        run: |
+          set -eo pipefail
+          git diff --exit-code -- src
+          cat ../harness/scripts/verification/partial.txt >> tests/e2e/specs/goals/receive-proposal.spec.ts
+          scripts/verification/drive.sh 2>&1 | tee ../drive.log
+          test "$(find e2e-results/output -name 07-resent.json | wc -l)" -eq 1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: rehearsal
+          path: |
+            *.log
+            candidate/e2e-results/report/
+            candidate/e2e-results/output/*/proof/
+            candidate/e2e-results/build.txt
+          if-no-files-found: error
+          retention-days: 14
