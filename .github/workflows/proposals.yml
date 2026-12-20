@@ -1,0 +1,96 @@
+name: Proposal verification
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 23 * * 0'
+
+permissions:
+  contents: read
+
+jobs:
+  maintenance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: node scripts/verification/maintenance.mjs
+
+  proposals:
+    if: github.event.action != 'edited'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: current
+            product: ${{ github.sha }}
+          - profile: review
+            product: e4d34cc7186b39f0d03e60229334b8b0d1970ee1
+          - profile: selection
+            product: b8db85050f9856f4a90b5fd187ccbeb03f555929
+          - profile: integrated
+            product: ed974f9215e3871994f1b9dec1ff74bd10b0b51b
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.product }}
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Install verification files only
+        env:
+          PRODUCT: ${{ matrix.product }}
+        run: |
+          set -eu
+          [[ "$PRODUCT" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git -C product rev-parse HEAD)" = "$PRODUCT"
+          git -C harness rev-parse HEAD
+          git -C product rev-parse HEAD HEAD:src
+          cd harness
+          cp --parents -R .agents/skills/proposal-inbox scripts/verification \
+            tests/features/goal/proposal.model.cjs tests/e2e/helpers/proposalProof.ts \
+            tests/e2e/specs/goals/receive-proposal.spec.ts tests/e2e/specs/today/time-new-task.spec.ts ../product/
+      - id: deps
+        run: npm ci
+        working-directory: product
+      - name: Check model and replay real functions
+        working-directory: product
+        env:
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          set -eo pipefail
+          [[ "$PROFILE" =~ ^(current|review|selection|integrated)$ ]]
+          scripts/verification/check.sh "$PROFILE" 2>&1 | tee verification.log
+      - name: Drive Linux Obsidian
+        if: "!cancelled() && steps.deps.outcome == 'success'"
+        working-directory: product
+        run: scripts/verification/drive.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: proposal-${{ matrix.profile }}
+          path: |
+            product/verification.log
+            product/e2e-results/report/
+            product/e2e-results/output/*/proof/
+            product/e2e-results/build.txt
+          if-no-files-found: error
+          retention-days: 14

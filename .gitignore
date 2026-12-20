@@ -19,7 +19,11 @@ memory
 memory:
 
 .codex
-.agents/
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/verify/
+!.agents/skills/proposal-inbox/
 # Report written by npm run review:obsidian
 /obsidian-review.json
 
