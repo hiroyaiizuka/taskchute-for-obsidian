@@ -33,18 +33,42 @@ test('Retry: three serial receipts retry failed creation and stop after success'
   }
 })
 
-test('Transfer: a stopped poll leaves the proposal on disk or delivers it', async () => {
-  jest.useFakeTimers()
-  const lost = []
-  for (const stopAt of ['before', 'exists', 'read', 'remove', 'pending', 'never']) {
-    let file = proposal
+async function partialSave(text) {
+  let revisions = proposalRevisions()
+  const attempts = []
+  for (const retry of [false, true]) {
+    let kept
+    const result = await receiveProposal({
+      app: { fileManager: { processFrontMatter: async () => {} } }, notify: () => {},
+      keep: value => (kept = revisions.keepNew(value)),
+      createTask: async name => {
+        attempts.push(name)
+        if (!retry && name === 'Later') throw Error('failure before creation')
+        return new TFile()
+      },
+    }, text, target, 'project')
+    expect(result.failed.map(item => item.name)).toEqual(retry ? [] : ['Later'])
+    expect(result.created).toHaveLength(1)
+    revisions.remember(kept, result)
+    if (!retry && revisions.written) revisions = proposalRevisions(revisions.written())
+  }
+  expect(attempts).toEqual(['Once', 'Later', 'Later'])
+}
+
+test.each(['before', 'exists', 'read', 'remove', 'pending', 'never', 'final'])(
+  'Transfer: %s', async stopAt => {
+    jest.useFakeTimers()
+    const input = stopAt === 'pending'
+      ? JSON.stringify({ ...JSON.parse(proposal), tasks: [{ name: 'Once' }, { name: 'Later' }], update: undefined })
+      : proposal
+    let file = input
     const delivered = []
     const boundary = async (operation, value) => {
       if (operation === stopAt) stop()
       return value
     }
     const stop = watchProposal({
-      path: 'proposal.json', isAlive: () => true, intervalMs: 1,
+      path: 'proposal.json', isAlive: () => stopAt !== 'final', intervalMs: 1,
       adapter: {
         exists: () => boundary('exists', !!file),
         read: () => boundary('read', file),
@@ -61,22 +85,24 @@ test('Transfer: a stopped poll leaves the proposal on disk or delivers it', asyn
     if (stopAt === 'before') stop()
     await jest.advanceTimersByTimeAsync(1)
     stop()
-    if (!file && !delivered.length) lost.push(stopAt)
+    if (!file && !delivered.length) throw Error('COUNTEREXAMPLE Transfer lost at ' + stopAt)
+    if (stopAt === 'remove' && !file) expect(delivered).toEqual([input])
     if (stopAt === 'pending') {
-      expect(delivered).toEqual([proposal])
-      if (file !== proposal) lost.push(stopAt)
+      expect(delivered).toEqual([input])
+      await partialSave(delivered[0])
+      if (file === null) throw Error('COUNTEREXAMPLE Transfer partial save')
+      expect(file).toBe(input)
     }
     if (['before', 'exists', 'read'].includes(stopAt)) {
       expect(file).toBe(proposal)
       expect(delivered).toEqual([])
     }
-    if (stopAt === 'never') {
+    if (stopAt === 'never' || stopAt === 'final') {
       expect(delivered).toEqual([proposal])
       expect(file).toBeNull()
     }
-  }
-  if (lost.length) throw Error('COUNTEREXAMPLE Transfer ' + lost.join(','))
-})
+  },
+)
 
 function session({ approve = true, edit = '', end = '' } = {}) {
   const revisions = proposalRevisions()
@@ -126,20 +152,25 @@ function session({ approve = true, edit = '', end = '' } = {}) {
 test('Approval: only a live, approved, unchanged project can be replaced', async () => {
   const points = ['', 'decision', 'verify', 'process']
   const violations = []
+  let reviewed
   for (const approve of [true, false]) {
     for (const edit of points) {
       for (const end of points) {
         const run = session({ approve, edit, end })
         await run.receive()
+        reviewed ??= run.asked()
+        expect(run.asked()).toBe(reviewed)
         if (approve && !edit && !end) {
           expect(run.writes).toHaveLength(1)
           expect(run.note().trim()).toBe('Draft')
-          if (!run.asked()) throw Error('COUNTEREXAMPLE Approval no project review')
-        } else if (run.writes.length) violations.push({ approve, edit, end })
+        } else if (run.writes.length && (reviewed || run.writes.length !== 1 || run.note().trim() !== 'Draft')) {
+          violations.push({ approve, edit, end, writes: run.writes })
+        }
       }
     }
   }
   if (violations.length) throw Error('COUNTEREXAMPLE Approval ' + JSON.stringify(violations))
+  if (!reviewed) throw Error('COUNTEREXAMPLE Approval no project review')
 })
 
 test('Replay: resending a successful field preserves the manual edit', async () => {
