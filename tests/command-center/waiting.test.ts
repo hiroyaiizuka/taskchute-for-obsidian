@@ -29,7 +29,7 @@ test('cards leave the badge immediately on answer', () => {
 test.each([
   { status: 'done' }, { status: 'canceled' }, { status: 'waiting' }, { kind: 'approval' },
   { runId: undefined }, { taskId: undefined }, { bot: 'manager' }, { schemaVersion: 2 },
-  { createdAt: 'invalid' }, { options: ['only'] }, { options: ['one', null] }, { recommend: 'other' },
+  { createdAt: 'invalid' }, { options: ['only'] }, { options: ['one', null] }, { recommend: 'other' }, { recommend: 1 },
   { itemId: 'q-other' }, { question: ' ' }, { dedupeKey: undefined },
 ])('ignores inactive or malformed notes %j', (changes) => {
   expect(isWaiting('q-7a', note(changes))).toBe(false)

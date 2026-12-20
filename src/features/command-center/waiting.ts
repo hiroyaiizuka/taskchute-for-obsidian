@@ -27,7 +27,7 @@ export function isWaiting(id: string, note: string): boolean {
     const fromTask = text(data.taskId) && data.bot === undefined
     const fromBot = text(data.bot) && data.taskId === undefined
     return (fromTask || fromBot)
-      && (data.recommend === undefined || data.options.includes(data.recommend))
+      && (data.recommend === undefined || (text(data.recommend) && data.options.includes(data.recommend)))
       && (data.project === undefined || text(data.project))
   } catch {
     return false
