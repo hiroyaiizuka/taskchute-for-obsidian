@@ -21,13 +21,15 @@ test.describe("Time a new task", () => {
     await toggle.click()
     await expect.poll(() => rowState(row)).toBe("running")
     await proof(page, "02-running")
+    // The execution log stores whole seconds.
+    await page.waitForTimeout(1250)
     await toggle.click()
     await expect.poll(() => rowState(row)).toBe("done")
 
     const file = path.join(vaultDir, "TaskChute", "Logs", day.slice(0, 7) + "-tasks.json")
     const entries = async () => {
       if (!fs.existsSync(file)) return []
-      type Log = { taskExecutions: Record<string, { taskPath: string, startTime: string }[]> }
+      type Log = { taskExecutions: Record<string, { taskPath: string, startTime: string, durationSec: number }[]> }
       return ((await readJsonFile<Log>(file)).taskExecutions[day] ?? []).filter(entry => entry.taskPath === task)
     }
     await expect.poll(entries, { timeout: 20000 }).toHaveLength(1)
@@ -37,6 +39,7 @@ test.describe("Time a new task", () => {
     const saved = await entries()
     expect(saved).toHaveLength(1)
     expect(saved[0].startTime).toBeTruthy()
+    expect(saved[0].durationSec).toBeGreaterThan(0)
     await proof(page, "03-done", { note, saved })
   })
 })

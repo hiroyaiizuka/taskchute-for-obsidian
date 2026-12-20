@@ -22,7 +22,9 @@ async function setup(page: Page, vaultDir: string) {
   const cli = writeNodeCli(test.info().outputPath("bin"), "claude-proof", [
     `require("node:fs").writeFileSync(${JSON.stringify(prompt)}, JSON.stringify(process.argv.at(-1)))`,
     "console.log('Synthetic proposal ready')",
-    "setInterval(() => {}, 1000)",
+    `const timer = setInterval(() => {
+      if (require("node:fs").existsSync(${JSON.stringify(test.info().outputPath("stop"))})) clearInterval(timer)
+    }, 200)`,
   ].join("\n"))
   await enableAiTasks(page, cli, "terminal")
   await page.evaluate(id => {
@@ -114,16 +116,66 @@ test.describe("Receive an AI proposal", () => {
 
       // The next task proves the queue advanced past the repeated revision.
       const repeated = reviews && !cancel ? update : undefined
+      const expected = repeated ? saved + "\nManual edit\n" : saved
+      if (repeated) {
+        await page.evaluate(async ([relative, text]) => {
+          const vault = window.app.vault as unknown as {
+            getAbstractFileByPath(path: string): unknown
+            modify(file: unknown, body: string): Promise<void>
+          }
+          await vault.modify(vault.getAbstractFileByPath(relative), text)
+        }, [kind === "goal" ? goal : project, expected])
+        expect(body(note)).toBe(expected)
+        await proof(page, "04-manual", { note: body(note) })
+      }
       fs.writeFileSync(file, JSON.stringify({ ...target, tasks: [{ name: "Once" }], update: repeated }))
       await expect.poll(() => fs.existsSync(file)).toBe(false)
       fs.writeFileSync(file, JSON.stringify({ ...target, tasks: [{ name: "Next" }] }))
       await expect.poll(() => fs.existsSync(path.join(vaultDir, TASK_FOLDER, "Next.md"))).toBe(true)
       await expect(modal).toHaveCount(0)
       expect(taskCopies(vaultDir)).toEqual(["Once.md"])
-      expect(body(note)).toBe(saved)
+      expect(body(note)).toBe(expected)
       await proof(page, "05-replayed", { note: body(note), copies: taskCopies(vaultDir), task: body(once) })
     })
   }
+
+  if (resumed) test("Ending a project session during review preserves the proposal and its successful task", async ({ obsidian }) => {
+    test.setTimeout(100000)
+    const { page, vaultDir } = obsidian
+    const promptFile = await setup(page, vaultDir)
+    await openPicker(page, "project", "tree", "advance")
+    await expect.poll(() => fs.existsSync(promptFile), { timeout: 30000 }).toBe(true)
+    const prompt = await readJsonFile<string>(promptFile)
+    const inbox = prompt.match(/proposal-tc-task-[A-Za-z0-9-]+-\d+-[0-9a-f]{5}\.json/)?.[0]
+    expect(inbox).toBeTruthy()
+    const file = path.join(vaultDir, ".taskchute/inbox", inbox!)
+    expect(prompt).toContain(file)
+    const record = file.replace(/\.json$/, ".written.json")
+    const note = path.join(vaultDir, project)
+    const proposal = JSON.stringify({
+      version: 1, target: { kind: "project", name: "Site" }, tasks: [{ name: "Once" }], update: { content: "Draft" },
+    })
+    fs.writeFileSync(file, proposal)
+    const review = page.locator(".taskchute-proposal-confirm")
+    await expect(review).toBeVisible()
+    await proof(page, "02-end-session", { proposal, note: body(note) })
+    fs.writeFileSync(test.info().outputPath("stop"), "")
+    await expect(review).toHaveCount(0, { timeout: 20000 })
+    await expect.poll(() => fs.existsSync(record)).toBe(true)
+    expect(body(file)).toBe(proposal)
+    expect(body(note)).toBe(initial)
+    expect(JSON.parse(body(record))).toEqual(["task:once"])
+    await page.locator(".taskchute-proposal-review").last().click({ timeout: 45000 })
+    await expect(review.locator('[data-field="task-0"]')).toBeDisabled()
+    await review.locator('[data-field="content"]').check()
+    await proof(page, "03-recover", { proposal: body(file), record: body(record), note: body(note) })
+    await review.locator(".mod-cta").click()
+    await expect.poll(() => fs.existsSync(file)).toBe(false)
+    expect(body(note)).toContain("Draft")
+    expect(taskCopies(vaultDir)).toEqual(["Once.md"])
+    expect(JSON.parse(body(record))).toHaveLength(2)
+    await proof(page, "04-recovered", { record: body(record), note: body(note), copies: taskCopies(vaultDir) })
+  })
 
   if (selective) test("An unattended proposal keeps the unselected field for a second review", async ({ obsidian }) => {
     test.setTimeout(90000)

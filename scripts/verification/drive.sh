@@ -24,4 +24,7 @@ test "$(find e2e-results/output -name 05-replayed.json | wc -l)" -eq 6
 if test -f src/features/goal/proposal/UnappliedProposalImporter.ts; then
   test "$(find e2e-results/output -name 03-complete.json | wc -l)" -eq 1
 fi
+if test -f src/features/goal/proposal/proposalState.ts; then
+  test "$(find e2e-results/output -name 04-recovered.json | wc -l)" -eq 1
+fi
 find e2e-results/output -path '*/proof/*.png' -size +0 -print

@@ -23,6 +23,7 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - run: npm ci --ignore-scripts
       - run: node scripts/verification/maintenance.mjs
 
   proposals:
