@@ -25,7 +25,10 @@ function setup(project = true) {
     update: project ? { content: 'New body', instructions: 'New rules' } : { purpose: 'New purpose', successLine: 'New result' },
   })
   const files = new Map([[path, text], [note, header + (project ? 'Body\n' : '## Purpose\n\nOld purpose\n\n## Success line\n\nOld result\n')], [rules, '---\ntype: guide\n---\n\nRules\n']])
+  let mtime = 1
+  const rewrite = (data: string) => { files.set(path, data); mtime++ }
   const adapter = {
+    stat: async () => ({ mtime }),
     exists: jest.fn(async (p: string) => files.has(p) || p === '.taskchute/inbox'),
     read: jest.fn(async (p: string) => files.get(p)!),
     write: jest.fn(async (p: string, data: string) => void files.set(p, data)),
@@ -59,7 +62,7 @@ function setup(project = true) {
     watchSessionProposals(plugin as never, manager, 'run', path, target, project ? 'project' : 'goal', 'tree', previous)
   }
   const end = async () => { cliEndedAt = Date.now(); await poll() }
-  return { files, text, note, create, vault, adapter, startSession, end, unload: () => callbacks.forEach(fn => fn()) }
+  return { files, text, note, create, vault, adapter, rewrite, startSession, end, unload: () => callbacks.forEach(fn => fn()) }
 }
 
 function approve(...fields: string[]) {
@@ -156,7 +159,7 @@ test.each(['instructions', 'content'])('only the approved %s is replaced and rec
   expect(s.files.get(path)).toBe(s.text)
 })
 
-test('a two-task proposal stays intact until a new submission retries only the failed creation', async () => {
+test.each(['identical', 'formatted'])('only the failed task is retried after an explicit %s rewrite', async mode => {
   const s = setup()
   const text = JSON.stringify({
     version: 1, target: { kind: 'project', name: 'Site' }, tasks: [{ name: 'First' }, { name: 'Next' }],
@@ -170,10 +173,49 @@ test('a two-task proposal stays intact until a new submission retries only the f
   expect(JSON.parse(s.files.get(record)!)).toEqual(['task:first'])
   expect(s.create.mock.calls.map(([name]) => name)).toEqual(['First', 'Next'])
 
-  s.files.set(path, JSON.stringify(JSON.parse(text), null, 2))
+  s.rewrite(mode === 'identical' ? text : JSON.stringify(JSON.parse(text), null, 2))
   await poll()
   expect(s.create.mock.calls.map(([name]) => name)).toEqual(['First', 'Next', 'Next'])
   expect(JSON.parse(s.files.get(record)!)).toEqual(['task:first', 'task:next'])
+  expect(s.files.has(path)).toBe(false)
+})
+
+test('a repeated file during review cannot approve or prompt again for unselected fields', async () => {
+  const s = setup()
+  s.create.mockRejectedValueOnce(new Error('offline'))
+  s.startSession()
+  await poll()
+  s.rewrite(s.text)
+  await poll()
+  expect(document.querySelectorAll('.taskchute-proposal-confirm')).toHaveLength(1)
+  await approve('content')
+  await poll()
+  expect(s.create).toHaveBeenCalledTimes(2)
+  s.rewrite(s.text)
+  await poll()
+  expect(s.create.mock.calls.map(([name]) => name)).toEqual(['First', 'Next', 'First'])
+  expect(confirmation()).toBeNull()
+  expect(s.files.get(s.note)).toBe(header + 'New body\n')
+  expect(s.files.get(rules)).not.toContain('New rules')
+  expect(s.files.get(path)).toBe(s.text)
+})
+
+test('colliding task keys leave the original untouched until the names are distinct', async () => {
+  const s = setup()
+  const tasks = (second: string) => JSON.stringify({
+    version: 1, target: { kind: 'project', name: 'Site' }, tasks: [{ name: 'First' }, { name: second }],
+  })
+  const original = tasks('FIRST')
+  s.files.set(path, original)
+  s.startSession()
+  await poll()
+  expect(s.create).not.toHaveBeenCalled()
+  expect(s.files.get(path)).toBe(original)
+  expect(s.files.has(record)).toBe(false)
+  s.rewrite(tasks('First draft'))
+  await poll()
+  expect(s.create.mock.calls.map(([name]) => name)).toEqual(['First', 'First draft'])
+  expect(JSON.parse(s.files.get(record)!)).toEqual(['task:first', 'task:first draft'])
   expect(s.files.has(path)).toBe(false)
 })
 
