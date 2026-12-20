@@ -159,7 +159,7 @@ export async function receiveProposal(
     try {
       const changes = await projectChanges(deps, kept, target, applier)
       if (changes) {
-        result.updated = changes.updated
+        result.updatedFields = changes.updatedFields
         result.written = changes.written
         result.failed.push(...changes.failed)
       }

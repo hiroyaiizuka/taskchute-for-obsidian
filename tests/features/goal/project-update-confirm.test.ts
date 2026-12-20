@@ -1,5 +1,6 @@
 import { TFile, type App } from 'obsidian'
 import { receiveProposal, type ReceiveProposalDeps } from '@/features/goal/proposal/receiveProposal'
+import { proposalRevisions } from '@/features/goal/proposal/openWrittenNotes'
 import { ProjectUpdateConfirmModal } from '@/features/goal/proposal/ProjectUpdateConfirmModal'
 import { ProjectInstructionsStore } from '@/features/project/instructions/ProjectInstructionsStore'
 import { captureFileSnapshot, StaleTargetError } from '@/features/goal/proposal/proposalDiff'
@@ -38,6 +39,26 @@ function setup() {
     }), target, kind)
   return { target, instructions, files, deps, receive, createTask, notify, process, save }
 }
+
+test.each(['goal', 'project'] as const)('a repeated %s update preserves manual edits and accepts new values', async kind => {
+  const s = setup()
+  const revisions = proposalRevisions()
+  const field = kind === 'goal' ? 'purpose' : 'instructions'
+  const note = kind === 'goal' ? s.target : s.instructions
+  const confirm = jest.fn(async () => ({ content: false, instructions: true }))
+  s.deps.confirmProjectUpdate = confirm
+  s.deps.keep = revisions.keepNew
+  const update = { [field]: 'First' }
+  const result = await s.receive(update, false, kind)
+  expect(s.files.get(note)).toContain('First')
+  revisions.remember({ version: 1, target: { kind, name: 'Site' }, tasks: [], goals: [], log: [], update }, result!)
+  s.files.set(note, 'Manual edit')
+  await s.receive(update, false, kind)
+  expect(s.files.get(note)).toBe('Manual edit')
+  expect(confirm).toHaveBeenCalledTimes(kind === 'project' ? 1 : 0)
+  await s.receive({ [field]: 'Second' }, false, kind)
+  expect(s.files.get(note)).toContain('Second')
+})
 
 const both = { content: 'New', instructions: 'New rules' }
 const yes = { content: true, instructions: true }
