@@ -1,6 +1,4 @@
 import type { TFile } from 'obsidian'
-import { sha256 } from '@noble/hashes/sha2'
-import { bytesToHex } from '@noble/hashes/utils'
 import type TaskChutePlusPlugin from '@/main'
 import { t } from '@/i18n'
 import { listFilesInFolder } from '@/utils/vaultFiles'
@@ -13,7 +11,7 @@ import { logLines, type AiProposalApplyResult } from './AiProposalApplier'
 import { isProposalPath, isProposalWatched } from './ProposalInbox'
 import { captureFileSnapshot, StaleTargetError, verifyFileSnapshot, type FileSnapshot } from './proposalDiff'
 import { receiveProposal } from './receiveProposal'
-import { openWrittenNotes } from './openWrittenNotes'
+import { openWrittenNotes, updateKey } from './openWrittenNotes'
 
 export type ProposalHost = Pick<TaskChutePlusPlugin, 'app' | 'settings' | 'pathManager' | '_notify'>
 export type Choice = { key: string; field: string } & (
@@ -27,7 +25,7 @@ export function choicesOf(proposal: AiProposal): Choice[] {
   const items: Choice[] = []
   for (const field of AI_PROPOSAL_UPDATE_KEYS[proposal.target.kind]) {
     const value = proposal.update?.[field]
-    if (value) items.push({ kind: 'update', field, value, key: 'update:' + field + ':' + bytesToHex(sha256(value)) })
+    if (value) items.push({ kind: 'update', field, value, key: updateKey(field, value) })
   }
   proposal.tasks.forEach((value, i) => items.push({
     kind: 'task', value, field: 'task-' + i, key: 'task:' + value.name.trim().toLowerCase(),
@@ -89,13 +87,10 @@ function selectedProposal(original: AiProposal, items: Choice[]): AiProposal {
 }
 
 function succeeded(items: Choice[], result: AiProposalApplyResult): Choice[] {
-  // The applier writes content before instructions and skips instructions
-  // if the first write fails. Both goal fields share a single atomic write.
-  let updated = result.updated
   let logged = result.logged
   let created = result.created.length
   return items.filter(item => {
-    if (item.kind === 'update') return updated-- > 0
+    if (item.kind === 'update') return result.updatedFields.includes(item.field)
     if (item.kind === 'log') return logged-- > 0
     return !result.failed.some(f => f.kind === item.kind && f.name === item.value.name) && created-- > 0
   })
