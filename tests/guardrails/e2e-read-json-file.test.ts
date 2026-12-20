@@ -10,6 +10,10 @@ const E2E_ROOT = path.resolve(__dirname, '../e2e')
 const RAW_JSON_READ = /JSON\.parse\(\s*[\w.]*readFileSync\(/g
 
 const ALLOWED_RAW_JSON_READS: Record<string, { reads: number; why: string }> = {
+  'helpers/aiTask.ts': {
+    reads: 1,
+    why: 'the broker descriptor is read inside page.evaluate, where readJsonFile cannot run; it is written once, before a terminal runs on that broker',
+  },
   'obsidian/launch.ts': {
     reads: 1,
     why: 'app.json is written by the launcher itself, before Obsidian starts',
@@ -17,10 +21,6 @@ const ALLOWED_RAW_JSON_READS: Record<string, { reads: number; why: string }> = {
   'specs/ai-pane/control-by-uri.spec.ts': {
     reads: 1,
     why: 'the ai-requests answer is written to a .partial file and renamed, so it is never seen cut short',
-  },
-  'specs/ai-pane/keep-terminal-across-reload.spec.ts': {
-    reads: 1,
-    why: 'the broker descriptor is read inside page.evaluate, where readJsonFile cannot run; it is written once, before a terminal runs on that broker',
   },
   'specs/ai-pane/open-terminal.spec.ts': {
     reads: 1,

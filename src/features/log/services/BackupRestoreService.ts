@@ -14,7 +14,7 @@ import { LogSnapshotWriter } from './LogSnapshotWriter'
 import { RecordsWriter } from './RecordsWriter'
 import { parseCursorSnapshotRevision, parseTaskLogSnapshot } from '@/utils/executionLogUtils'
 import { MonthSyncCoordinator } from './MonthSyncCoordinator'
-import { isStateBackupPath, stateBackupPathFor } from './MonthBackupSet'
+import { isStateBackupPath, isWholeJson, stateBackupPathFor } from './MonthBackupSet'
 import { t } from '@/i18n'
 
 export interface BackupEntry {
@@ -70,17 +70,26 @@ export class BackupRestoreService {
    * month with no execution log has only the day state.
    */
   async restoreFromBackup(monthKey: string, backupPath: string): Promise<void> {
-    if (isStateBackupPath(backupPath)) {
-      await this.restoreDayState(monthKey, backupPath)
-      await this.reloadOpenTaskViews()
-      return
+    const stateOnly = isStateBackupPath(backupPath)
+    const statePath = stateOnly ? backupPath : stateBackupPathFor(backupPath)
+    // Read the day-state half before writing anything, so a set whose day
+    // state cannot be read fails without putting back its execution log.
+    const state = stateOnly || (await this.backupExists(statePath)) ? await this.readDayStateBackup(statePath) : null
+    if (!stateOnly) {
+      await this.restoreExecutionLog(monthKey, backupPath)
     }
-    await this.restoreExecutionLog(monthKey, backupPath)
-    const statePath = stateBackupPathFor(backupPath)
-    if (await this.backupExists(statePath)) {
-      await this.restoreDayState(monthKey, statePath)
+    if (state !== null) {
+      await this.restoreDayState(monthKey, state)
     }
     await this.reloadOpenTaskViews()
+  }
+
+  private async readDayStateBackup(path: string): Promise<string> {
+    const raw = await this.plugin.app.vault.adapter.read(path)
+    if (!isWholeJson(raw)) {
+      throw new Error(`The day state in ${path} cannot be read`)
+    }
+    return raw
   }
 
   private async backupExists(path: string): Promise<boolean> {
@@ -89,8 +98,7 @@ export class BackupRestoreService {
     return this.plugin.app.vault.getAbstractFileByPath(path) instanceof TFile
   }
 
-  private async restoreDayState(monthKey: string, statePath: string): Promise<void> {
-    const raw = await this.plugin.app.vault.adapter.read(statePath)
+  private async restoreDayState(monthKey: string, raw: string): Promise<void> {
     const service = this.plugin.dayStateService
     if (typeof service?.restoreMonth !== 'function') {
       throw new Error('Day state restore is unavailable')

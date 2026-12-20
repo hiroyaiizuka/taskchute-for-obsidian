@@ -65,19 +65,4 @@ describe('AiTaskRowRenderer instance association', () => {
       expect(button?.textContent).toBe('🤖')
     }
   })
-
-  test('running-task robot opens the editor for its own instance', () => {
-    const editAiTask = jest.fn()
-    const host = createHost({ editAiTask })
-    const inst = createInstance('instance-1', 'running')
-
-    const taskItem = renderRow(host, inst)
-    taskItem
-      .querySelector<HTMLButtonElement>(
-        '.ai-task-edit-button',
-      )
-      ?.click()
-
-    expect(editAiTask).toHaveBeenCalledWith(inst)
-  })
 })

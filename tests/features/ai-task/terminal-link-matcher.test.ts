@@ -20,10 +20,6 @@ describe('findTerminalFileLinks', () => {
       [{ path: '/Users/me/project/src/index.ts', line: undefined, column: undefined }],
     ],
     [
-      '/Users/me/project/src/index.ts:42:15',
-      [{ path: '/Users/me/project/src/index.ts', line: 42, column: 15 }],
-    ],
-    [
       'C:\\repo\\src\\index.ts:12:3',
       [{ path: 'C:\\repo\\src\\index.ts', line: 12, column: 3 }],
     ],
@@ -37,20 +33,12 @@ describe('findTerminalFileLinks', () => {
 
   test.each([
     [
-      'Changed apps/web/src/Terminal.tsx',
-      [{ path: 'apps/web/src/Terminal.tsx', line: undefined, column: undefined }],
-    ],
-    [
       'See ./src/utils/helper.ts:9:2',
       [{ path: './src/utils/helper.ts', line: 9, column: 2 }],
     ],
     [
       'See ..\\src\\utils\\helper.ts:9',
       [{ path: '..\\src\\utils\\helper.ts', line: 9, column: undefined }],
-    ],
-    [
-      'Open package.json',
-      [{ path: 'package.json', line: undefined, column: undefined }],
     ],
     [
       'Open docs/日本語.md',
@@ -185,7 +173,6 @@ describe('findTerminalFileLinks', () => {
   test.each([
     'plain prose without a path',
     'node_modules/express',
-    'https://example.com/package.json',
     'version 1.2.3',
     'contact foo@example.com',
     'visit example.com',

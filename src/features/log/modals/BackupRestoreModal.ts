@@ -190,6 +190,7 @@ export class BackupRestoreModal extends Modal {
       }
     } catch (error) {
       console.error('[BackupRestoreModal] Failed to restore', error)
+      this.setMessage(this.tv('restoreFailed', 'Could not restore this backup. Try an older one.'))
     }
   }
 
