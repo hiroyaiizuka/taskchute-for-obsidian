@@ -118,6 +118,7 @@ export interface GoogleCalendarSettings {
 export const VIEW_TYPE_TASKCHUTE = "taskchute-view" as const
 export const VIEW_TYPE_PROJECT_BOARD = "taskchute-project-board" as const
 /** LEV-426: the goal tree. */
+export const VIEW_TYPE_COMMAND_CENTER = "taskchute-command-center" as const
 export const VIEW_TYPE_GOAL_TREE = "taskchute-goal-tree" as const
 /** LEV-504: the goal screen (☰ → 🎯 Goals), the goals themselves apart from the tree. */
 export const VIEW_TYPE_GOALS = "taskchute-goals" as const
@@ -146,6 +147,7 @@ type TaskChutePluginAugment = {
   pathManager: PathManagerLike
   routineAliasService: RoutineAliasServiceLike
   dayStateService: DayStateServiceAPI
+  waitingCount?: WaitingCount
   /** Present only when the AI task feature is enabled on desktop */
   aiTaskManager?: AiTaskManager
   /** Entitlement state. Always created; gates the AI task feature. */
@@ -175,6 +177,7 @@ export type TaskChutePluginLike = Pick<
   | "pathManager"
   | "routineAliasService"
   | "dayStateService"
+  | "waitingCount"
   | "aiTaskManager"
   | "licenseManager"
   | "saveSettings"
@@ -558,3 +561,4 @@ export interface ReminderManagerLike {
    */
   onTaskComplete(taskPath: string, instanceId?: string): void
 }
+import type { WaitingCount } from "@/features/command-center/waiting"

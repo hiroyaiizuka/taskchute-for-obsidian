@@ -1,3 +1,4 @@
+import { WaitingCount } from "@/features/command-center/waiting"
 import { registerViewIcons } from "@/ui/viewIcons"
 import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
 import { registerProjectInstructionsSync } from "@/features/project/instructions/registerProjectInstructionsSync"
@@ -213,6 +214,18 @@ export async function bootstrapPlugin(
   }
 
   registerViewIcons()
+  const waiting = new WaitingCount(plugin)
+  plugin.waitingCount = waiting
+  const { vault, workspace } = plugin.app
+  plugin.registerEvent(vault.on('create', file => waiting.changed(file.path)))
+  plugin.registerEvent(vault.on('modify', file => waiting.changed(file.path)))
+  plugin.registerEvent(vault.on('delete', file => waiting.changed(file.path)))
+  plugin.registerEvent(vault.on('rename', (file, oldPath) => {
+    waiting.changed(oldPath)
+    waiting.changed(file.path)
+  }))
+  workspace.onLayoutReady(() => waiting.refresh())
+  plugin.registerEvent(workspace.on('active-leaf-change', () => waiting.refresh()))
 
   plugin.registerView(
     VIEW_TYPE_TASKCHUTE,
