@@ -1,28 +1,23 @@
 import { stripAnsiSequences } from '@/features/ai-task/services/streams/AnsiStripper'
 
 describe('stripAnsiSequences', () => {
-  test('removes CSI color sequences', () => {
-    expect(stripAnsiSequences('\u001b[31mred\u001b[0m plain \u001b[1;32;40mbold\u001b[m')).toBe(
-      'red plain bold',
-    )
-  })
-
-  test('removes CSI cursor and erase sequences', () => {
-    expect(stripAnsiSequences('\u001b[2J\u001b[H\u001b[3;10Hhello\u001b[K')).toBe('hello')
-  })
-
-  test('removes private-mode CSI sequences (cursor visibility, alt screen)', () => {
-    expect(stripAnsiSequences('\u001b[?25l\u001b[?1049hbody\u001b[?25h')).toBe('body')
+  test.each([
+    ['removes CSI color sequences', '\u001b[31mred\u001b[0m plain \u001b[1;32;40mbold\u001b[m', 'red plain bold'],
+    ['removes CSI cursor and erase sequences', '\u001b[2J\u001b[H\u001b[3;10Hhello\u001b[K', 'hello'],
+    ['removes private-mode CSI sequences (cursor visibility, alt screen)', '\u001b[?25l\u001b[?1049hbody\u001b[?25h', 'body'],
+    ['removes OSC sequences terminated by ST', '\u001b]8;;https://example.com\u001b\\link\u001b]8;;\u001b\\', 'link'],
+    ['normalizes CRLF to LF', 'line1\r\nline2\r\n', 'line1\nline2\n'],
+    ['applies a lone carriage return as an overwrite from column zero', 'progress 10%\rprogress 99%', 'progress 99%'],
+    ['overwrites only the columns a shorter line covers', 'abcdef\rXY', 'XYcdef'],
+    ['keeps the longer earlier tail when a shorter overwrite follows', 'abcdef\rXY\bZ', 'XZcdef'],
+    ['drops other control characters but keeps tabs and newlines', 'a\u0007b\u0000c\td\ne', 'abc\td\ne'],
+    ['passes plain multibyte text through unchanged', 'こんにちは、世界', 'こんにちは、世界'],
+  ])('%s', (_label, input, expected) => {
+    expect(stripAnsiSequences(input)).toBe(expected)
   })
 
   test('removes OSC sequences terminated by BEL', () => {
     expect(stripAnsiSequences('\u001b]0;window title\u0007hello')).toBe('hello')
-  })
-
-  test('removes OSC sequences terminated by ST', () => {
-    expect(stripAnsiSequences('\u001b]8;;https://example.com\u001b\\link\u001b]8;;\u001b\\')).toBe(
-      'link',
-    )
   })
 
   test('removes charset selection and keypad-mode escapes', () => {
@@ -34,31 +29,10 @@ describe('stripAnsiSequences', () => {
     expect(stripAnsiSequences('\bnothing before')).toBe('nothing before')
   })
 
-  test('normalizes CRLF to LF', () => {
-    expect(stripAnsiSequences('line1\r\nline2\r\n')).toBe('line1\nline2\n')
-  })
-
-  test('applies a lone carriage return as an overwrite from column zero', () => {
-    expect(stripAnsiSequences('progress 10%\rprogress 99%')).toBe('progress 99%')
-    expect(stripAnsiSequences('abcdef\rXY')).toBe('XYcdef')
-  })
-
-  test('drops other control characters but keeps tabs and newlines', () => {
-    expect(stripAnsiSequences('a\u0007b\u0000c\td\ne')).toBe('abc\td\ne')
-  })
-
-  test('passes plain multibyte text through unchanged', () => {
-    expect(stripAnsiSequences('こんにちは、世界')).toBe('こんにちは、世界')
-  })
-
   test('treats astral (surrogate-pair) characters as single overwrite columns', () => {
     expect(stripAnsiSequences('😀😀😀\rXY')).toBe('XY😀')
     expect(stripAnsiSequences('abc\r😀')).toBe('😀bc')
     expect(stripAnsiSequences('😀b\b\bXY')).toBe('XY')
-  })
-
-  test('keeps the longer earlier tail when a shorter overwrite follows', () => {
-    expect(stripAnsiSequences('abcdef\rXY\bZ')).toBe('XZcdef')
   })
 
   test('handles a long line with thousands of short redraws without quadratic copies', () => {

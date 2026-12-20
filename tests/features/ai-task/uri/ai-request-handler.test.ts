@@ -192,15 +192,11 @@ describe('AiRequestHandler: the request itself', () => {
     expect(host.startAiTask).not.toHaveBeenCalled()
   })
 
-  test('an unknown op is answered as such', async () => {
+  test('an unknown or missing op is answered as unknown', async () => {
     const { handle } = setUp()
     await expect(handle({ op: 'launch' })).resolves.toEqual(
       answer('launch', { ok: false, reason: 'unknown_op', message: 'Unknown op: launch' }),
     )
-  })
-
-  test('a missing op is answered as unknown', async () => {
-    const { handle } = setUp()
     await expect(handle({})).resolves.toMatchObject({ op: null, ok: false, reason: 'unknown_op' })
   })
 

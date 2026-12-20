@@ -50,31 +50,14 @@ describe('AiTaskRowRenderer', () => {
     expect(taskItem.querySelector('.ai-task-edit-button')).toBeNull()
   })
 
-  test('renders nothing when the task has no ai_task frontmatter', () => {
+  test.each<[string, Record<string, unknown>]>([
+    ['the task has no ai_task frontmatter', {}],
+    ['ai_task is not strictly true', { ai_task: 'yes' }],
+  ])('renders nothing when %s', (_label, frontmatter) => {
     const host = createHost()
-    new AiTaskRowRenderer(host).render(nameContainer, createInstance({}))
+    new AiTaskRowRenderer(host).render(nameContainer, createInstance(frontmatter))
 
     expect(nameContainer.children).toHaveLength(0)
-  })
-
-  test('renders nothing when ai_task is not strictly true', () => {
-    const host = createHost()
-    new AiTaskRowRenderer(host).render(
-      nameContainer,
-      createInstance({ ai_task: 'yes' }),
-    )
-
-    expect(nameContainer.children).toHaveLength(0)
-  })
-
-  test('renders an edit button with aria-label for a configured idle task', () => {
-    const host = createHost()
-    new AiTaskRowRenderer(host).render(nameContainer, createInstance())
-
-    const button = taskItem.querySelector<HTMLButtonElement>('.ai-task-edit-button')
-    expect(button).not.toBeNull()
-    expect(button?.getAttribute('aria-label')).toBe('Edit AI task')
-    expect(taskItem.querySelector('.ai-task-status-chip')).toBeNull()
   })
 
   test('renders a link-2 status icon for an enabled valid Obsidian-linked AI task', () => {
@@ -132,9 +115,10 @@ describe('AiTaskRowRenderer', () => {
     ).toBe(false)
   })
 
-  test('robot click opens the AI task editor and stops propagation', () => {
+  test.each(['idle', 'running'] as const)('a %s task: robot click opens the AI task editor and stops propagation', (state) => {
     const host = createHost()
     const inst = createInstance()
+    inst.state = state
     const parentClick = jest.fn()
     document.body.addEventListener('click', parentClick)
 
@@ -147,10 +131,10 @@ describe('AiTaskRowRenderer', () => {
     document.body.removeEventListener('click', parentClick)
   })
 
-  test('keeps the plain robot edit button and omits redundant status for a running task', () => {
+  test.each(['idle', 'running'] as const)('a %s task gets the plain robot edit button and no redundant status', (state) => {
     const host = createHost()
     const inst = createInstance()
-    inst.state = 'running'
+    inst.state = state
     new AiTaskRowRenderer(host).render(nameContainer, inst)
 
     const button = taskItem.querySelector<HTMLButtonElement>(
@@ -162,21 +146,4 @@ describe('AiTaskRowRenderer', () => {
     expect(taskItem.querySelector('.ai-task-status-chip')).toBeNull()
   })
 
-  test('running-task robot still opens its editor and stops propagation', () => {
-    const host = createHost()
-    const inst = createInstance()
-    inst.state = 'running'
-    const parentClick = jest.fn()
-    document.body.addEventListener('click', parentClick)
-
-    new AiTaskRowRenderer(host).render(nameContainer, inst)
-    const button = taskItem.querySelector<HTMLButtonElement>(
-      '.ai-task-edit-button',
-    )
-    button?.click()
-
-    expect(host.editAiTask).toHaveBeenCalledWith(inst)
-    expect(parentClick).not.toHaveBeenCalled()
-    document.body.removeEventListener('click', parentClick)
-  })
 })
