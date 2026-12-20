@@ -15,7 +15,7 @@ REAL_HOME=$real_home node -e '
 mkdir -p "$OUT"
 ci=.github/home142-ci
 head=$(cat "$ci/head.txt")
-test "$head" = "7cf017704798c32638ae57c04c93c2cca75df375"
+test "$head" = "7ab2bccbe3e3015bf3f795c9289886afd9b5586d"
 git merge-base --is-ancestor "$head" HEAD
 git diff --exit-code "$head" HEAD -- . ':!.github/home142-ci/' ':!.github/workflows/home142-inbox.yml'
 case "$VERSION" in

@@ -27,8 +27,14 @@ export interface AiProposalApplierDeps {
   isActive?: () => boolean
 }
 
+export function creationKey(kind: 'task' | 'goal', name: string): string {
+  return kind + ':' + name.trim().toLowerCase()
+}
+
 export interface AiProposalApplyResult {
   created: TFile[]
+  /** Proposal identities, independent of the actual filenames and of any unattempted items. */
+  createdKeys: string[]
   /** What could not be made, by name and kind (the target note itself for its text), with why. The rest is still made. */
   failed: { kind: 'target' | 'task' | 'goal'; name: string; reason: string }[]
   /** Log lines written into the target goal's body. */
@@ -115,7 +121,7 @@ export async function applyAiProposal(
 ): Promise<AiProposalApplyResult> {
   const { app } = deps
   const result: AiProposalApplyResult = {
-    created: [], failed: [], logged: 0, written: [], updatedFields: [],
+    created: [], createdKeys: [], failed: [], logged: 0, written: [], updatedFields: [],
     get updated() { return this.updatedFields.length },
   }
   const wrote = (file: TFile | null | void) => {
@@ -182,6 +188,7 @@ export async function applyAiProposal(
         memo: task.memo ?? undefined,
       })
       result.created.push(file)
+      result.createdKeys.push(creationKey('task', task.name))
     } catch (error) {
       result.failed.push({ kind: 'task', name: task.name, reason: reason(error) })
     }
@@ -198,6 +205,7 @@ export async function applyAiProposal(
         fillSection(fillSection(content, deps.headings.purpose, goal.purpose), deps.headings.successLine, goal.successLine),
       )
       result.created.push(file)
+      result.createdKeys.push(creationKey('goal', goal.name))
     } catch (error) {
       result.failed.push({ kind: 'goal', name: goal.name, reason: reason(error) })
     }

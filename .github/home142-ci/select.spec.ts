@@ -42,7 +42,7 @@ for (const language of ["ja", "en"] as const) {
       ["noFolder", ja ? "宛先のフォルダを設定してください。" : "Set the destination folder before importing."],
       ["badRecord", ja ? "反映記録を読み取れません。変更はありません。" : "Could not read the application record. No changes were made."],
     ])
-    if (!before) cases.push("instructions-first", "project-task", ...reasons.keys())
+    if (!before) cases.push("instructions-first", "project-task", "stop-select", ...reasons.keys())
     for (const sample of cases) test(sample, async ({obsidian: {page, vaultDir}}) => {
       const actualVersion = await page.evaluate(() => require("electron").ipcRenderer.sendSync("version"))
       expect(actualVersion).toBe("1.13.7")
@@ -55,8 +55,8 @@ for (const language of ["ja", "en"] as const) {
       const shots = (tag: string) => page.screenshot({path:path.join(out,"selective-" + language + "-" + tag + ".png")})
       const data = JSON.stringify({
         version: 1, target: {kind: isProject ? "project" : "goal", name: isProject ? event : sample === "unknown" ? "Missing" : name},
-        tasks: sample === "retry" ? [{name:one,memo:"Bring notes"},{name:two}] : sample === "project-task" ? [{name:one,memo:"Bring notes"}] : [],
-        update: sample === "retry" || sample === "project-task" ? undefined : isProject ? {content:newBody,instructions:updated} : {purpose,successLine:next},
+        tasks: ["retry","stop-select"].includes(sample) ? [{name:one,memo:"Bring notes"},{name:two}] : sample === "project-task" ? [{name:one,memo:"Bring notes"}] : [],
+        update: ["retry","stop-select"].includes(sample) || sample === "project-task" ? undefined : isProject ? {content:newBody,instructions:updated} : {purpose,successLine:next},
       })
       await page.evaluate(async ([id, dest]) => {
         const app = window.app as any
@@ -129,6 +129,44 @@ for (const language of ["ja", "en"] as const) {
         await save.click()
         await expect.poll(() => exists(file)).toBe(false)
         verifyTask()
+        verify()
+        capture()
+        return
+      }
+      if (sample === "stop-select") {
+        await page.evaluate(task => {
+          const vault = (window.app as any).vault
+          const original = vault.create.bind(vault)
+          vault.create = async (p:string, ...args:any[]) => {
+            if (p.endsWith("/"+task+".md")) {
+              vault.create = original
+              await new Promise(resolve => { (window as any).finishTask = resolve })
+            }
+            return original(p,...args)
+          }
+        },one)
+        await field("task-0").check()
+        await field("task-1").check()
+        await save.click()
+        await page.waitForFunction(() => !!(window as any).finishTask)
+        await page.evaluate(async id => (window.app as any).plugins.disablePlugin(id), PLUGIN_ID)
+        await page.evaluate(() => (window as any).finishTask())
+        await expect.poll(() => exists(sidecar)).toBe(true)
+        expect(JSON.parse(read(sidecar))).toEqual(["task:"+one.toLowerCase()])
+        expect(read(file)).toBe(data)
+        verifyTask()
+        const first = TASK_FOLDER + "/" + one + ".md"
+        const manual = read(first) + "\nManual edit\n"
+        write(first,manual)
+        await page.evaluate(async id => (window.app as any).plugins.enablePlugin(id), PLUGIN_ID)
+        await expect(review).toBeVisible({timeout:15000})
+        await review.click()
+        await expect(field("task-0")).toBeDisabled()
+        await field("task-1").check()
+        await save.click()
+        await expect.poll(() => exists(file)).toBe(false)
+        expect(read(first)).toBe(manual)
+        expect(fs.readdirSync(path.join(vaultDir,TASK_FOLDER)).filter(f=>f.endsWith(".md")).sort()).toEqual([one+".md",two+".md"].sort())
         verify()
         capture()
         return

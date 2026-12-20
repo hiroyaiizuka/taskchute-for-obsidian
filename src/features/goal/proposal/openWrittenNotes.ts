@@ -2,7 +2,7 @@ import { sha256 } from '@noble/hashes/sha2'
 import { bytesToHex } from '@noble/hashes/utils'
 import type { App, TFile, WorkspaceLeaf } from 'obsidian'
 import { AI_PROPOSAL_UPDATE_KEYS, type AiProposal, type AiProposalGoal, type AiProposalLog, type AiProposalTask, type AiProposalUpdateKey } from './AiProposal'
-import { logLines, type AiProposalApplyResult } from './AiProposalApplier'
+import { creationKey, logLines, type AiProposalApplyResult } from './AiProposalApplier'
 
 type OpenNotesWorkspace = Pick<App['workspace'], 'getLeaf' | 'getLeavesOfType' | 'createLeafInParent' | 'createLeafBySplit'>
 
@@ -65,8 +65,8 @@ export function proposalRevisions(seed: Iterable<string> = []): {
   written: () => string[]
 } {
   const written = new Set<string>(seed)
-  const taskKey = (task: AiProposalTask) => `task:${task.name.trim().toLowerCase()}`
-  const goalKey = (goal: AiProposalGoal) => `goal:${goal.name.trim().toLowerCase()}`
+  const taskKey = (task: AiProposalTask) => creationKey('task', task.name)
+  const goalKey = (goal: AiProposalGoal) => creationKey('goal', goal.name)
   // The line as it is written into the note, so a change only in line breaks is the same line.
   const logKey = (line: AiProposalLog) => `log:${logLines([line])}`
   const newUpdates = (proposal: AiProposal) => {
@@ -88,12 +88,7 @@ export function proposalRevisions(seed: Iterable<string> = []): {
       log: proposal.log.filter((line) => !written.has(logKey(line))),
     }),
     remember: (kept, result) => {
-      const failed = (kind: 'task' | 'goal') =>
-        new Set(result.failed.filter((item) => item.kind === kind).map((item) => item.name))
-      const failedTasks = failed('task')
-      const failedGoals = failed('goal')
-      for (const task of kept.tasks) if (!failedTasks.has(task.name)) written.add(taskKey(task))
-      for (const goal of kept.goals) if (!failedGoals.has(goal.name)) written.add(goalKey(goal))
+      for (const key of result.createdKeys) written.add(key)
       if (result.logged > 0) for (const line of kept.log) written.add(logKey(line))
       for (const field of result.updatedFields) {
         const value = kept.update?.[field]

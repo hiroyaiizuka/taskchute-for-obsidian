@@ -33,7 +33,7 @@ for (const language of ["ja", "en"] as const) {
   const notes = { [g]: goalText, [p]: projectHead + body + "\n", [agents]: agentHead + intro + "\n", [memory]: "## History\n" }
   const seedVault = { ...notes, [room + "/CLAUDE.md"]: "@AGENTS.md\n", [room + "/sources"]: null }
   const cases = process.env.SUITE === "failures"
-    ? ["stop-remove","two-tasks","rules-failure","repeat","memo",...(before ? [] : ["exit","collision"])]
+    ? ["stop-remove","two-tasks","rules-failure","repeat","memo",...(before ? [] : ["exit","collision","stop-create"])]
     : ["partial","goal","goal-brainstorm","tasks",...(before ? ["both"] : ["both","stale-note","stale-rules","mixed","cancel","reload",...(ja ? ["close","esc","backdrop","deselect"] : [])])]
   test.describe(language, () => {
     test.use({ language, seedVault })
@@ -130,8 +130,8 @@ for (const language of ["ja", "en"] as const) {
           const initialTasks = tasks()
           expect(initialTasks).toHaveLength(1)
           const first = { name: "First", memo: "Bring notes" }
-          const plan = { ...proposal, tasks: [first, ...(sample === "two-tasks" ? [{ name:"Next" }] : sample === "collision" ? [{ name: "FIRST" }] : [])],
-            update: ["two-tasks", "memo", "collision"].includes(sample) ? undefined : update }
+          const plan = { ...proposal, tasks: [first, ...(["two-tasks","stop-create"].includes(sample) ? [{ name:"Next" }] : sample === "collision" ? [{ name: "FIRST" }] : [])],
+            update: ["two-tasks", "memo", "collision", "stop-create"].includes(sample) ? undefined : update }
           const raw = JSON.stringify(plan)
           const send = () => fs.writeFileSync(inbox, raw)
           const firstPath = TASK_FOLDER + "/First.md"
@@ -159,6 +159,13 @@ for (const language of ["ja", "en"] as const) {
             if (scenario === "stop-remove") a.remove = async (p: string,...args: any[]) => {
               if (p === file) await new Promise(resolve => { w.allowRemove = resolve })
               return remove(p,...args)
+            }
+            if (scenario === "stop-create") v.create = async (p: string,...args: any[]) => {
+              if (p.endsWith("/First.md")) {
+                v.create = create
+                await new Promise(resolve => { w.allowCreate = resolve })
+              }
+              return create(p,...args)
             }
             if (scenario === "two-tasks") v.create = async (p: string,...args: any[]) => {
               if (p.endsWith("/Next.md")) {
@@ -188,6 +195,27 @@ for (const language of ["ja", "en"] as const) {
             expect(tasks()).toEqual(before ? initialTasks : [...initialTasks,"First.md"].sort())
             if (!before) expect(read(filename)).toBe(raw)
             check()
+          } else if (sample === "stop-create") {
+            await page.waitForFunction(() => !!(window as any).allowCreate)
+            await page.evaluate(async id => (window.app as any).plugins.disablePlugin(id), PLUGIN_ID)
+            await page.evaluate(() => (window as any).allowCreate())
+            await expect.poll(keys).toEqual(["task:first"])
+            expect(tasks()).toEqual([...initialTasks,"First.md"].sort())
+            expect(read(filename)).toBe(raw)
+            snapshot("stopped")
+            const manual = read(firstPath) + "\nManual edit\n"
+            fs.writeFileSync(path.join(vaultDir,firstPath), manual)
+            await page.evaluate(async id => (window.app as any).plugins.enablePlugin(id), PLUGIN_ID)
+            const action = page.locator(".notice .taskchute-proposal-review").last()
+            await expect(action).toBeVisible({timeout:15000})
+            await action.click()
+            await expect(modal.locator('[data-field="task-0"]')).toBeDisabled()
+            await modal.locator('[data-field="task-1"]').check()
+            await modal.locator("button.mod-cta").click()
+            await expect.poll(() => fs.existsSync(inbox)).toBe(false)
+            expect(keys()).toEqual(["task:first","task:next"])
+            expect(read(firstPath)).toBe(manual)
+            expect(tasks()).toEqual([...initialTasks,"First.md","Next.md"].sort())
           } else if (sample === "collision") {
             await expect(page.locator(".notice").filter({hasText:"FIRST"})).toBeVisible({timeout:15000})
             expect(tasks()).toEqual(initialTasks)
