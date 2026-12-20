@@ -31,3 +31,6 @@ memory:
 
 # Video recording tools live on the machine that records, not in the repository.
 tests/e2e/recording/
+
+# Stryker sandbox (npm run test:redundancy:mutation)
+.stryker-tmp/

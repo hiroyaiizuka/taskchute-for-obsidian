@@ -1,7 +1,3 @@
-/**
- * @jest-environment jsdom
- */
-
 import { Notice, TFile } from 'obsidian'
 import type { App } from 'obsidian'
 import RoutineEditModal from '@/features/routine/modals/RoutineEditModal'
