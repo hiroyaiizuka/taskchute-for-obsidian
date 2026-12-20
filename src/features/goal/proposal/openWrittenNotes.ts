@@ -1,5 +1,7 @@
+import { sha256 } from '@noble/hashes/sha2'
+import { bytesToHex } from '@noble/hashes/utils'
 import type { App, TFile, WorkspaceLeaf } from 'obsidian'
-import type { AiProposal, AiProposalGoal, AiProposalLog, AiProposalTask } from './AiProposal'
+import { AI_PROPOSAL_UPDATE_KEYS, type AiProposal, type AiProposalGoal, type AiProposalLog, type AiProposalTask, type AiProposalUpdateKey } from './AiProposal'
 import { logLines, type AiProposalApplyResult } from './AiProposalApplier'
 
 type OpenNotesWorkspace = Pick<App['workspace'], 'getLeaf' | 'getLeavesOfType' | 'createLeafInParent' | 'createLeafBySplit'>
@@ -50,14 +52,11 @@ export async function openWrittenNotes(
   }
 }
 
-/**
- * Stands in for the confirm screen while a note made with AI is being
- * filled. `keepNew` keeps everything except tasks, goals and log lines an
- * earlier proposal of the same session already wrote, so a revised proposal
- * adds only what is new; `remember` records what was written, after the
- * write, so what failed is tried again. Updates to the note are always kept:
- * they replace, not add.
- */
+export function updateKey(field: AiProposalUpdateKey, value: string): string {
+  return 'update:' + field + ':' + bytesToHex(sha256(value))
+}
+
+/** Remember only successful writes. A revised field has a different key. */
 export function proposalRevisions(): {
   keepNew: (proposal: AiProposal) => AiProposal
   remember: (kept: AiProposal, result: AiProposalApplyResult) => void
@@ -67,9 +66,19 @@ export function proposalRevisions(): {
   const goalKey = (goal: AiProposalGoal) => `goal:${goal.name.trim().toLowerCase()}`
   // The line as it is written into the note, so a change only in line breaks is the same line.
   const logKey = (line: AiProposalLog) => `log:${logLines([line])}`
+  const newUpdates = (proposal: AiProposal) => {
+    if (!proposal.update) return
+    const update = { ...proposal.update }
+    for (const field of AI_PROPOSAL_UPDATE_KEYS[proposal.target.kind]) {
+      const value = update[field]
+      if (value && written.has(updateKey(field, value))) delete update[field]
+    }
+    return update
+  }
   return {
     keepNew: (proposal) => ({
       ...proposal,
+      update: newUpdates(proposal),
       tasks: proposal.tasks.filter((task) => !written.has(taskKey(task))),
       goals: proposal.goals.filter((goal) => !written.has(goalKey(goal))),
       log: proposal.log.filter((line) => !written.has(logKey(line))),
@@ -82,6 +91,10 @@ export function proposalRevisions(): {
       for (const task of kept.tasks) if (!failedTasks.has(task.name)) written.add(taskKey(task))
       for (const goal of kept.goals) if (!failedGoals.has(goal.name)) written.add(goalKey(goal))
       if (result.logged > 0) for (const line of kept.log) written.add(logKey(line))
+      for (const field of result.updatedFields) {
+        const value = kept.update?.[field]
+        if (value) written.add(updateKey(field, value))
+      }
     },
   }
 }

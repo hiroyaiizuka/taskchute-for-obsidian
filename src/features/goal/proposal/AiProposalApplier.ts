@@ -5,7 +5,7 @@ import { GoalRepository } from '../GoalRepository'
 import { setNoteGoal } from '../GoalLinks'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
 import { endsInOpenFence, fencedLines, headingLines } from '../MarkdownHeadings'
-import type { AiProposal } from './AiProposal'
+import { AI_PROPOSAL_UPDATE_KEYS, type AiProposal, type AiProposalUpdateKey } from './AiProposal'
 import { StaleTargetError, type FileSnapshot } from './proposalDiff'
 
 type ApplierApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
@@ -35,7 +35,8 @@ export interface AiProposalApplyResult {
   /** Log lines written into the target goal's body. */
   logged: number
   /** Parts of the target written from `update`. */
-  updated: number
+  readonly updated: number
+  updatedFields: AiProposalUpdateKey[]
   /** Notes whose text was written (the target, its AGENTS.md), each once: the ones to show in a tab. */
   written: TFile[]
 }
@@ -114,15 +115,18 @@ export async function applyAiProposal(
   target: TFile,
 ): Promise<AiProposalApplyResult> {
   const { app } = deps
-  const result: AiProposalApplyResult = { created: [], failed: [], logged: 0, updated: 0, written: [] }
+  const result: AiProposalApplyResult = {
+    created: [], failed: [], logged: 0, written: [], updatedFields: [],
+    get updated() { return this.updatedFields.length },
+  }
   const wrote = (file: TFile | null | void) => {
     if (file && !result.written.includes(file)) result.written.push(file)
   }
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
-  const write = async (count: number, work: () => Promise<TFile | null | void>) => {
+  const write = async (fields: AiProposalUpdateKey[], work: () => Promise<TFile | null | void>) => {
     try {
       wrote(await work())
-      result.updated += count
+      result.updatedFields.push(...fields)
     } catch (error) {
       result.failed.push({ kind: 'target', name: target.basename, reason: reason(error) })
     }
@@ -141,7 +145,7 @@ export async function applyAiProposal(
   if (proposal.target.kind === 'project') {
     const { content, instructions } = update
     if (content) {
-      await write(1, async () => {
+      await write(['content'], async () => {
         await app.vault.process(target, (note) => {
           deps.checkProjectContent?.(note)
           return replaceBody(note, content)
@@ -151,14 +155,14 @@ export async function applyAiProposal(
     }
     if (instructions && !(deps.checkProjectContent && result.failed.length)) {
       const save = deps.saveInstructions
-      await write(1, async () => {
+      await write(['instructions'], async () => {
         if (!save) throw new Error('No place to save the AI instructions')
         return save(target, instructions)
       })
     }
   } else if (update.purpose || update.successLine) {
     const { purpose, successLine } = update
-    await write([purpose, successLine].filter(Boolean).length, async () => {
+    await write(AI_PROPOSAL_UPDATE_KEYS.goal.filter(field => update[field]), async () => {
       await editGoal((note) => {
         let next = note
         if (purpose) next = replaceSection(next, PURPOSE_HEADINGS, deps.headings.purpose, purpose)
