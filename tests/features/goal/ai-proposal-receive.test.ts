@@ -129,22 +129,23 @@ describe('receiveProposal', () => {
     return {
       app: {
         fileManager: { processFrontMatter: jest.fn(async () => undefined) },
-        vault: { process: jest.fn(async () => '') },
+        vault: { process: jest.fn(async () => ''), read: async () => '', getAbstractFileByPath: () => project },
         metadataCache: {},
       } as unknown as App,
       createTask: jest.fn(async () => created),
       goalFolder: 'Goals',
       headings: { purpose: '目的', successLine: '達成ライン', notes: 'メモ' },
       keep: jest.fn(keep),
+      confirmProjectUpdate: jest.fn(async () => ({ content: true, instructions: false })),
       notify: jest.fn(),
     }
   }
 
-  // No confirm screen (12/5): the person said OK in the terminal before the AI wrote it.
-  test('makes the notes the proposal asks for at once', async () => {
+  test('creates tasks immediately without reviewing project text', async () => {
     const d = deps()
     const result = await receiveProposal(d, proposal(), project, 'project')
     expect(d.createTask).toHaveBeenCalledWith('LP を作る', '2026-12-05')
+    expect(d.confirmProjectUpdate).not.toHaveBeenCalled()
     expect(result?.created).toHaveLength(1)
     expect(d.notify).toHaveBeenCalledWith(expect.stringMatching(/1/))
   })

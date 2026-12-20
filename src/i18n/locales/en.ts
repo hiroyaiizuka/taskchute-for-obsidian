@@ -1273,6 +1273,19 @@ export const en = {
       sessionName: "Brainstorm project - {name}",
     },
     // The screen that checks the AI's proposal (the tasks to make) and makes the notes.
+    proposalConfirm: {
+      title: "Review project changes",
+      hint: "Select the changes to save. Note properties (frontmatter) stay intact.",
+      content: "Project note",
+      instructions: "AI instructions",
+      newFile: "New file",
+      cancel: "Cancel",
+      save: "Save selected changes",
+      empty: "Empty",
+      unchanged: "No changes",
+      changed: "The note changed or could not be read. Review the latest version and try again.",
+      failed: "Could not save all selected changes. Check the project and its instructions.",
+    },
     proposal: {
       unapplied: "The AI proposal for “{name}” may still be pending.\nIt was not applied automatically. Check whether you already applied it manually.\n{path}",
       uncertain: "Could not determine whether the AI proposal for “{name}” was applied.\nCompare the proposal with your notes to see what was already applied.\n{path}",

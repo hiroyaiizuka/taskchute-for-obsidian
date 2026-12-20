@@ -1268,6 +1268,19 @@ export const ja = {
       sessionName: "プロジェクトの壁打ち：{name}",
     },
     // AI が出した案（作るタスクの一覧）を確かめて、ノートにする画面。
+    proposalConfirm: {
+      title: "プロジェクトの変更を確認",
+      hint: "保存する変更を選んでください。ノートのプロパティ（frontmatter）は保持されます。",
+      content: "プロジェクトの本文",
+      instructions: "AI への指示",
+      newFile: "新規作成",
+      cancel: "キャンセル",
+      save: "選択した変更を保存",
+      empty: "空欄",
+      unchanged: "変更なし",
+      changed: "ノートが変更されたか、読み取れませんでした。最新の内容を確認してからやり直してください。",
+      failed: "選択した変更をすべて保存できませんでした。プロジェクトと AI への指示を確認してください。",
+    },
     proposal: {
       unapplied: "「{name}」宛ての AI 案は未反映の可能性があります。\n自動反映はしていません。手動で反映済みかご確認ください。\n{path}",
       uncertain: "「{name}」宛ての AI 案が未反映かどうか確認できません。\n反映済みの項目がないか、案とノートを見比べてください。\n{path}",

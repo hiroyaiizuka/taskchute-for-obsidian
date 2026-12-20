@@ -1,32 +1,131 @@
 import { Notice, type App, type TFile } from 'obsidian'
 import { t } from '@/i18n'
 import { formatDate } from '@/utils/date'
-import { parseAiProposal, type AiProposal } from './AiProposal'
+import { AI_PROPOSAL_UPDATE_KEYS, parseAiProposal, type AiProposal } from './AiProposal'
 import { applyAiProposal, type AiProposalApplierDeps, type AiProposalApplyResult } from './AiProposalApplier'
+import { ProjectUpdateConfirmModal, type ProjectUpdateApproval, type ProjectUpdateConfirmRequest } from './ProjectUpdateConfirmModal'
+import { captureFileSnapshot, extractNoteBody, StaleTargetError, verifyFileSnapshot, type FileSnapshot } from './proposalDiff'
+
+export type { ProjectUpdateApproval, ProjectUpdateConfirmRequest } from './ProjectUpdateConfirmModal'
 
 export interface ReceiveProposalDeps {
   app: App
   createTask: AiProposalApplierDeps['createTask']
   goalFolder: string
   headings: AiProposalApplierDeps['headings']
-  saveInstructions?: AiProposalApplierDeps['saveInstructions']
+  saveInstructions?: (project: TFile, text: string, expected: FileSnapshot) => Promise<TFile | null | void>
+  readInstructions?: (project: TFile) => Promise<{ path: string | null; raw: string | null }>
+  confirmProjectUpdate?: (request: ProjectUpdateConfirmRequest) => Promise<ProjectUpdateApproval>
+  /** Snapshots from an external preview. Only the fields included here were approved. */
+  approvedProjectUpdates?: { content?: FileSnapshot; instructions?: FileSnapshot }
+  isActive?: () => boolean
+  registerCleanup?: (cleanup: () => void) => () => void
   /** What of the proposal to write (proposalRevisions().keepNew: what an earlier one did not make). */
   keep?: (proposal: AiProposal) => AiProposal
   notify?: (message: string) => void
 }
 
-/**
- * What happens when a session's proposal file arrives: check it, check that
- * it is for the note the session was about, then make the notes (the person
- * said OK in the terminal before the AI wrote it). Returns what was made, or
- * null when nothing was.
- */
+async function confirmChanges(deps: ReceiveProposalDeps, request: ProjectUpdateConfirmRequest): Promise<ProjectUpdateApproval> {
+  let modal: ProjectUpdateConfirmModal | undefined
+  let unregister: (() => void) | undefined
+  try {
+    return await new Promise<ProjectUpdateApproval>((resolve, reject) => {
+      let closed = false
+      unregister = deps.registerCleanup?.(() => {
+        closed = true
+        resolve({ content: false, instructions: false })
+        modal?.close()
+      })
+      if (closed) return
+      if (deps.confirmProjectUpdate) {
+        void deps.confirmProjectUpdate(request).then(resolve, reject)
+      } else {
+        modal = new ProjectUpdateConfirmModal(deps.app, request, resolve)
+        modal.open()
+      }
+    })
+  } finally {
+    unregister?.()
+  }
+}
+
+async function instructionsSnapshot(deps: ReceiveProposalDeps, target: TFile): Promise<FileSnapshot> {
+  const snapshot = await deps.readInstructions?.(target)
+  if (!snapshot?.path || !deps.saveInstructions || snapshot.path === target.path ||
+      !/(^|\/)AGENTS\.md$/i.test(snapshot.path) || (snapshot.raw !== null && typeof snapshot.raw !== 'string')) {
+    throw new StaleTargetError(target.path)
+  }
+  return { path: snapshot.path, raw: snapshot.raw }
+}
+
+/** Check all selected destinations before the first write, then guard each write again. */
+async function projectChanges(
+  deps: ReceiveProposalDeps, kept: AiProposal, target: TFile, applier: AiProposalApplierDeps,
+): Promise<AiProposalApplyResult | null> {
+  const { content, instructions } = kept.update ?? {}
+  const { vault } = deps.app
+  const approved = deps.approvedProjectUpdates
+  // Never replace a preview snapshot with a newer read after approval, even after creating tasks.
+  const project = approved ? approved.content : await captureFileSnapshot(vault, target)
+  let rules = approved?.instructions
+  if (!approved && instructions) rules = await instructionsSnapshot(deps, target)
+  const projectPath = project?.path ?? target.path
+  const assertCurrent = () => {
+    if (deps.isActive?.() === false || target.path !== projectPath || vault.getAbstractFileByPath(projectPath) !== target) {
+      throw new StaleTargetError(projectPath)
+    }
+  }
+  let body = project ? content : undefined
+  let text = rules ? instructions : undefined
+  if (!body && !text) return null
+  if (!approved) {
+    assertCurrent()
+    const request: ProjectUpdateConfirmRequest = {}
+    if (body && project) request.content = { path: project.path, before: extractNoteBody(project.raw ?? ''), after: body }
+    if (text && rules) {
+      request.instructions = { path: rules.path, before: rules.raw === null ? null : extractNoteBody(rules.raw), after: text }
+    }
+    const approval = await confirmChanges(deps, request)
+    if (approval.content !== true) body = undefined
+    if (approval.instructions !== true) text = undefined
+    if (!body && !text) return null
+  }
+  assertCurrent()
+  const verifyRules = async () => {
+    const current = await instructionsSnapshot(deps, target)
+    if (current.path !== rules?.path || current.raw !== rules.raw) throw new StaleTargetError(current.path)
+    assertCurrent()
+  }
+  if (text && rules) {
+    await verifyRules()
+    // An external caller's link resolver must not substitute a cached file for the current one.
+    if (approved) await verifyFileSnapshot(vault, rules)
+  }
+  if (project) await verifyFileSnapshot(vault, project)
+  assertCurrent()
+  return applyAiProposal({
+    ...applier,
+    checkProjectContent: raw => {
+      assertCurrent()
+      if (!project || raw !== project.raw) throw new StaleTargetError(projectPath)
+    },
+    saveInstructions: async (file, value) => {
+      if (!rules || !deps.saveInstructions) throw new StaleTargetError(projectPath)
+      await verifyRules()
+      assertCurrent()
+      return deps.saveInstructions(file, value, rules)
+    },
+  }, { ...kept, tasks: [], update: { content: body, instructions: text } }, target)
+}
+
+/** Goals and tasks apply immediately. Only project replacements wait for a decision. */
 export async function receiveProposal(
   deps: ReceiveProposalDeps,
   text: string,
   target: TFile,
   kind: AiProposal['target']['kind'],
 ): Promise<AiProposalApplyResult | null> {
+  if (deps.isActive?.() === false) return null
   const notify = deps.notify ?? ((message: string) => new Notice(message))
   const parsed = parseAiProposal(text)
   if (!parsed.ok) {
@@ -47,22 +146,35 @@ export async function receiveProposal(
     return null
   }
   const kept = deps.keep ? deps.keep(proposal) : proposal
-  const updates = Object.keys(kept.update ?? {}).length
-  if (kept.tasks.length + kept.goals.length + kept.log.length + updates === 0) return null
+  const hasUpdates = AI_PROPOSAL_UPDATE_KEYS[kind].some(key => typeof kept.update?.[key] === 'string')
+  if (!hasUpdates && kept.tasks.length + kept.goals.length + kept.log.length === 0) return null
 
-  const result = await applyAiProposal(
-    {
-      app: deps.app,
-      createTask: deps.createTask,
-      goalFolder: deps.goalFolder,
-      headings: deps.headings,
-      today: () => formatDate(new Date()),
-      saveInstructions: deps.saveInstructions,
-    },
-    kept,
-    target,
-  )
+  const applier = {
+    app: deps.app, createTask: deps.createTask, goalFolder: deps.goalFolder, headings: deps.headings,
+    today: () => formatDate(new Date()),
+  }
+  const review = kind === 'project' && hasUpdates
+  const result = await applyAiProposal(applier, review ? { ...kept, update: undefined } : kept, target)
+  if (review && deps.isActive?.() !== false) {
+    try {
+      const changes = await projectChanges(deps, kept, target, applier)
+      if (changes) {
+        result.updated = changes.updated
+        result.written = changes.written
+        result.failed.push(...changes.failed)
+      }
+    } catch {
+      if (deps.isActive?.() !== false) notify(t('goals.proposalConfirm.changed',
+        'The note changed or could not be read. Review the latest version and try again.'))
+    }
+  }
   const count = String(result.created.length + result.logged + result.updated)
+  if (count === '0' && !result.failed.length) return null
+  if (deps.isActive?.() === false) return result
+  if (review && result.failed.some(failure => failure.kind === 'target')) {
+    notify(t('goals.proposalConfirm.failed', 'Could not save all selected changes. Check the project and its instructions.'))
+    return result
+  }
   notify(
     result.failed.length === 0
       ? t('goals.proposal.done', 'Created {count}.', { count })

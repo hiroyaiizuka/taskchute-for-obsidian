@@ -112,7 +112,7 @@ function goalPrompt(input: GoalPromptInput, mode: GoalSessionMode): string {
   const v = { name: input.goalName, path: input.goalNotePath, proposalPath: input.proposalPath }
   const steps =
     mode === 'advance'
-      ? [prompts.advance.split, prompts.advance.tasks, prompts.advance.log, prompts.advance.done]
+      ? [prompts.advance.split, prompts.advance.tasks, prompts.advance.done]
       : [prompts.brainstorm.questions, prompts.brainstorm.children, prompts.brainstorm.write, prompts.brainstorm.today]
   return compose(input.goalPath, [
     fillPrompt(own.intro, v),
@@ -120,7 +120,10 @@ function goalPrompt(input: GoalPromptInput, mode: GoalSessionMode): string {
     '',
     fillPrompt(session.readGoal, { then: own.readThen }),
     ...steps,
+    session.confirmNotes,
+    session.approvedNotes,
     session.goalUpdate,
+    session.goalLimits,
     fillPrompt(session.proposal, v),
     session.keepFiles,
     session.ask,
@@ -338,12 +341,16 @@ export function projectAdvancePrompt(input: ProjectAdvancePromptInput): string {
     ...(input.sourcesPath ? [p.readSources] : []),
     p.split,
     p.dates,
-    fillPrompt(p.proposal, v),
+    session.confirmNotes,
+    session.approvedNotes,
+    session.projectUpdate,
+    session.projectLimits,
+    fillPrompt(session.projectProposal, v),
     session.keepFiles,
     session.ask,
     ...existingTaskLines(input.existingTasks),
     '',
-    ...proposalForm(proposalExample('project', input.projectName)),
+    ...proposalForm(proposalExample('project', input.projectName, { content: '…', instructions: '…' })),
   ])
 }
 
@@ -364,8 +371,11 @@ export function projectBrainstormPrompt(input: ProjectBrainstormPromptInput): st
     ...(input.memoryPath ? [p.readMemory] : []),
     ...(input.sourcesPath ? [p.readSources] : []),
     b.questions,
-    b.content,
     b.tasks,
+    session.confirmNotes,
+    session.approvedNotes,
+    session.projectUpdate,
+    session.projectLimits,
     fillPrompt(session.projectProposal, v),
     session.keepFiles,
     session.ask,
@@ -509,8 +519,8 @@ export async function startGoalCreateSession(
 }
 
 /**
- * Runs a session that hands back a proposal file for `target`, and writes
- * each proposal it hands back at once (the person said OK in the terminal):
+ * Runs a session that hands back a proposal file for `target`. Project text
+ * changes wait for confirmation in Obsidian. Other items apply at once:
  * new tasks and child goals show in the goal tree, and the notes whose text
  * was written open in tabs beside `hostView`, the view whose terminal shows it.
  */
@@ -578,7 +588,13 @@ async function startProposalSession(
             createTask: (taskName, date) => new TaskCreationService(plugin).createTaskFile(taskName, date),
             goalFolder: getGoalFolderPath(plugin.settings) ?? '',
             headings: goalTemplateHeadings(),
-            saveInstructions: (project, instructions) => store.save(project, instructions),
+            readInstructions: project => store.readProposalTarget(project),
+            saveInstructions: (project, instructions, snapshot) => store.saveApproved(project, instructions, snapshot, isActive),
+            isActive,
+            registerCleanup: cleanup => {
+              cleanups.add(cleanup)
+              return () => cleanups.delete(cleanup)
+            },
             keep: (proposal) => (pending.kept = revisions.keepNew(proposal)),
           },
           text,
@@ -595,6 +611,14 @@ async function startProposalSession(
           .catch((error) => console.error('[Goals] Could not make the proposed notes', error)),
       )
     },
+  })
+  let active = true
+  const cleanups = new Set<() => void>()
+  const isActive = () => active && plugin.aiTaskManager === manager
+  plugin.register?.(() => {
+    active = false
+    for (const cleanup of cleanups) cleanup()
+    cleanups.clear()
   })
   // An old plugin instance must not keep watching (and writing notes) after unload.
   plugin.register?.(stopWatch)

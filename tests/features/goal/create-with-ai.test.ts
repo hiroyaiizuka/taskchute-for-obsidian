@@ -86,6 +86,8 @@ describe('applyAiProposal: update', () => {
     notes.set(target, content)
     const app = {
       vault: {
+        read: async (file: TFile) => notes.get(file),
+        getAbstractFileByPath: (path: string) => path === target.path ? target : null,
         process: jest.fn(async (file: TFile, fn: (text: string) => string) => {
           notes.set(file, fn(notes.get(file) ?? ''))
           return notes.get(file)
@@ -148,7 +150,8 @@ describe('applyAiProposal: update', () => {
     const v = vault('')
     const notify = jest.fn()
     const result = await receiveProposal(
-      { app: v.app, createTask: jest.fn(), goalFolder: 'Goals', headings, notify },
+      { app: v.app, createTask: jest.fn(), goalFolder: 'Goals', headings, notify,
+        confirmProjectUpdate: async () => ({ content: true, instructions: false }) },
       JSON.stringify({ version: 1, target: { kind: 'project', name: '講座の準備' }, tasks: [], update: { content: '本文' } }),
       v.target,
       'project',
@@ -177,10 +180,9 @@ describe('prompts for things made with AI', () => {
     expect(prompt).toContain('`update.content`')
     expect(prompt).toContain('write it to /v/.taskchute/inbox/p.json as JSON')
     expect(prompt).toContain('The proposal file is the only file you write.')
-    // No confirm screen: the AI is told it is written at once.
-    expect(prompt).toContain('TaskChute writes it at once')
+    expect(prompt).toContain('review and select changes')
     // A project proposal has no child goals or log lines, so the AI is not told of them.
-    expect(prompt).toContain('new tasks appear in the tree')
+    expect(prompt).toContain('New tasks appear in the tree immediately')
     expect(prompt).not.toContain('child goals')
     expect(prompt).not.toContain('shows it to me')
     expect(json(prompt)).toMatchObject({ target: { kind: 'project' }, update: { content: '…', instructions: '…' } })
@@ -196,7 +198,7 @@ describe('prompts for things made with AI', () => {
     expect(prompt).not.toContain('I have just made')
     expect(prompt).not.toContain('template')
     expect(prompt).toContain('  - 台本を書く')
-    expect(prompt).toContain('TaskChute writes it at once')
+    expect(prompt).toContain('review and select changes')
   })
 
   test('a new goal is brainstormed into its purpose and success line', () => {
