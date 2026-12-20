@@ -23,10 +23,19 @@ probe() (
   ln -s "$root/node_modules" "$work/node_modules"
   cd "$work"
   dir=src/features/goal/proposal
+  units() {
+    node node_modules/jest/bin/jest.js --runInBand --runTestsByPath tests/features/goal/{ai-proposal-receive,ai-proposal,ai-create-open-tab}.test.ts
+  }
   case "$1" in
-    loss)
+    existing)
       sed -i 's/if (!stopped) onProposal(text)/if (!stopped \&\& alive) onProposal(text)/' "$dir/ProposalInbox.ts"
-      grep 'alive) onProposal' "$dir/ProposalInbox.ts"
+      reject 'hands over each proposal' units
+      ;;
+    loss)
+      sed -i '/let busy = false/a\  let seen = false
+        s/if (!stopped) onProposal(text)/if (!stopped \&\& (alive || seen)) onProposal(text)\n        seen = true/' "$dir/ProposalInbox.ts"
+      grep 'alive || seen' "$dir/ProposalInbox.ts"
+      units
       node "$root/scripts/verification/replay.mjs" current
       cat >> tests/features/goal/proposal.model.cjs <<'JS'
 test('last poll', async () => {
@@ -47,12 +56,13 @@ JS
       reject 'FINAL POLL null []' node node_modules/jest/bin/jest.js --runInBand --testMatch='**/proposal.model.cjs' -t 'last poll'
       ;;
     approval)
-      sed -i "s/(note) => replaceBody(note, content)/(note) => note === 'Manual' ? 'Corrupt' : replaceBody(note, content)/" "$dir/AiProposalApplier.ts"
-      grep 'Corrupt' "$dir/AiProposalApplier.ts"
+      sed -i "/^  const count = String/i\  if (Reflect.get(deps, 'isActive')?.() === false) await deps.app.vault.process(target, () => 'Corrupt')" "$dir/receiveProposal.ts"
+      grep 'Corrupt' "$dir/receiveProposal.ts"
+      units
       node "$root/scripts/verification/replay.mjs" current
       cat >> tests/features/goal/proposal.model.cjs <<'JS'
 test('late edit', async () => {
-  const run = session({ edit: 'process' })
+  const run = session({ edit: 'process', end: 'process' })
   await run.receive()
   console.log('LATE EDIT', run.note())
   expect(run.note()).toBe('Manual')
@@ -67,7 +77,7 @@ JS
       ;;
   esac
 )
-for scenario in loss approval improvement; do
+for scenario in existing loss approval improvement; do
   echo "CONTROL $scenario"
   probe "$scenario"
 done
