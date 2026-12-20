@@ -1,7 +1,3 @@
-/**
- * @jest-environment jsdom
- */
-
 import { TFile } from 'obsidian'
 import type { App } from 'obsidian'
 import { createObsidianTaskLinkFields } from '@/features/ai-task/ui/ObsidianTaskLinkFields'

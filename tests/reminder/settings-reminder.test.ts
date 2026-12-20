@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 import { TaskChuteSettings } from '@/types';
 import { DEFAULT_SETTINGS } from '@/settings';
 

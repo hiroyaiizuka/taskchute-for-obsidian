@@ -60,6 +60,16 @@ async function listDirectories(fs: SessionFileSystem, path: string): Promise<str
   return (await fs.listEntries(path)).filter((entry) => entry.isDirectory).map((entry) => joinSessionPath(path, entry.name))
 }
 
+/** Every message of the conversation, in order. */
+async function conversationMessagesOf(fs: SessionFileSystem, file: AgentSessionFile): Promise<string[]> {
+  const messages: string[] = []
+  await forEachJsonLine(fs, file.path, file.size, mayBeMessage, (line) => {
+    const text = messageOf(line)
+    if (text) messages.push(text)
+  })
+  return messages
+}
+
 /** A reader with its own title list, refreshed each time the files are listed. */
 export function createCodexSessions(): AgentSessionSource {
   let threadNames = new Map<string, string>()
@@ -106,13 +116,10 @@ export function createCodexSessions(): AgentSessionSource {
   },
 
   async conversationText(fs, file): Promise<string | null> {
-    const messages: string[] = []
-    await forEachJsonLine(fs, file.path, file.size, mayBeMessage, (line) => {
-      const text = messageOf(line)
-      if (text) messages.push(text)
-    })
-    return joinMessages(messages)
+    return joinMessages(await conversationMessagesOf(fs, file))
   },
+
+  conversationMessages: conversationMessagesOf,
 
   resumeArgs: (id) => ['resume', checkedSessionId(id)],
   }

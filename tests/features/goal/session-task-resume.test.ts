@@ -1,0 +1,221 @@
+import { Notice } from 'obsidian'
+import type { AiRunRecord } from '@/features/ai-task/types'
+import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
+import * as goalSession from '@/features/goal/goalSession'
+import { startGoalSession } from '@/features/goal/goalSession'
+import { resumeSessionOfTask, resumeSessionTask } from '@/features/goal/resumeSessionTask'
+import { isSessionTaskNote } from '@/features/goal/sessionTaskNote'
+import { VIEW_TYPE_GOAL_TREE } from '@/types'
+import { VAULT, frontmatterOf, harness } from './sessionTaskHarness'
+
+jest.mock('obsidian', () => ({
+  ...jest.requireActual('obsidian'),
+  FileSystemAdapter: class {},
+}))
+
+/**
+ * LEV-607: a goal or project session opened again from the session history
+ * is the same task run once more, with a run id of its own (as LEV-538 gives
+ * each continuation). The conversation names its task: the proposal file it
+ * was told to write carries the taskId.
+ */
+
+// Each run here starts in the same millisecond as the one before, as two can on a fast machine.
+beforeEach(() => {
+  jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-18T09:00:00.000Z'))
+})
+
+afterEach(() => {
+  jest.restoreAllMocks()
+})
+
+const item = (overrides: Partial<AgentSessionListItem> = {}): AgentSessionListItem => ({
+  host: 'codex', id: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b', path: '/home/.codex/sessions/rollout.jsonl', cwd: VAULT,
+  title: 'Brainstorm the TaskChute goal', archived: false, updatedAt: 1, ...overrides,
+})
+
+async function startedSession(
+  conversation: () => string | null,
+  options: { open?: boolean; findStartedWith?: (needle: string) => unknown } = {},
+) {
+  const h = harness({ conversation, findStartedWith: options.findStartedWith })
+  const firstRun = await startGoalSession(h.plugin as never, h.goal, 'brainstorm', {
+    choice: { host: 'codex', modelId: '', effort: 'automatic', mode: 'brainstorm' },
+  })
+  if (!options.open) h.exit(0, { status: 'succeeded', exitCode: 0, signal: null })
+  const [{ file }] = h.taskNotes()
+  return { h, firstRun: h.manager.getRun(firstRun!) as AiRunRecord, file }
+}
+
+test('opening the conversation again adds a run with a new run_id to the same task', async () => {
+  let prompt: string | null = null
+  const { h, firstRun, file } = await startedSession(() => prompt)
+  prompt = (h.start.mock.calls[0][0] as { prompt: string }).prompt
+  try {
+    const resumed = await resumeSessionTask(h.plugin as never, item())
+
+    expect(resumed).toEqual(expect.any(String))
+    expect(resumed).not.toBe(firstRun.id)
+    expect(h.taskNotes()).toHaveLength(1)
+    const run = h.manager.getRun(resumed!) as AiRunRecord
+    expect(run).toMatchObject({ taskPath: file.path, taskId: firstRun.taskId, status: 'running', endsWithProcess: true })
+    expect(h.start).toHaveBeenCalledTimes(2)
+    const request = h.start.mock.calls[1][0] as { prompt: string; cwd: string; extraArgs: string[]; envPatch: Record<string, string> }
+    expect(request).toMatchObject({ prompt: '', cwd: VAULT, extraArgs: ['resume', '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'] })
+    expect(request.envPatch).toMatchObject({ TCO_TASK_ID: firstRun.taskId, TCO_RUN_ID: resumed })
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test('the session is found by the proposal file wherever it ran', async () => {
+  let prompt: string | null = null
+  const { h, firstRun } = await startedSession(() => prompt)
+  prompt = (h.start.mock.calls[0][0] as { prompt: string }).prompt
+  try {
+    const resumed = await resumeSessionTask(h.plugin as never, item({ cwd: `${VAULT}/AI/LP` }))
+    const request = h.start.mock.calls[1][0] as { cwd: string }
+    expect(h.manager.getRun(resumed!)?.taskId).toBe(firstRun.taskId)
+    expect(request.cwd).toBe(`${VAULT}/AI/LP`)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test.each([
+  ['a conversation that is not a goal or project session', () => 'Fix the failing test in src/main.ts'],
+  ['a session from before LEV-607', () => 'Write it to /vault/.taskchute/inbox/proposal-1734500000000-0a1b2.json'],
+  ['a session whose task is gone', () => 'Write it to /vault/.taskchute/inbox/proposal-tc-task-gone-1734500000000-0a1b2.json'],
+  ['a conversation that cannot be read', () => null],
+])('%s is resumed as before, belonging to no task', async (_case, conversation) => {
+  const { h } = await startedSession(conversation)
+  try {
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeUndefined()
+    expect(h.start).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+/** A session whose conversation names its task, as the first one told it to. */
+async function resumable(options: { open?: boolean } = {}) {
+  let prompt: string | null = null
+  const started = await startedSession(() => prompt, options)
+  prompt = (started.h.start.mock.calls[0][0] as { prompt: string }).prompt
+  return started
+}
+
+test('opening the conversation again while its task runs shows that run', async () => {
+  const { h, firstRun } = await resumable({ open: true })
+  try {
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBe(firstRun.id)
+    expect(h.start).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test('a session of an AI turned off in the settings is resumed as before', async () => {
+  const { h } = await resumable()
+  Object.assign(h.plugin.settings, { aiTaskEnabledHosts: ['claude'] })
+  try {
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeUndefined()
+    expect(h.start).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test('a session whose task note is no AI task any more is resumed as before', async () => {
+  const { h, file } = await resumable()
+  const taskId = String(frontmatterOf(h.files.get(file.path)!.content).taskId)
+  h.files.set(file.path, { file, content: `---\ntaskId: ${taskId}\n---\n` })
+  try {
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeUndefined()
+    expect(h.start).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test('what the reopened run proposes is written to its goal', async () => {
+  const { h } = await resumable()
+  const watch = jest.spyOn(goalSession, 'watchSessionProposals')
+  try {
+    const resumed = await resumeSessionTask(h.plugin as never, item())
+    expect(watch).toHaveBeenCalledTimes(1)
+    const [, , runId, proposalPath, note, kind, hostView] = watch.mock.calls[0]
+    expect({ runId, note: note.path, kind, hostView }).toEqual({ runId: resumed, note: h.goal.path, kind: 'goal', hostView: VIEW_TYPE_GOAL_TREE })
+    expect(proposalPath).toMatch(/proposal-tc-task-.+\.json$/)
+  } finally {
+    watch.mockRestore()
+    h.manager.dispose()
+  }
+})
+
+const NOT_STARTED = 'Could not start working on the goal with AI.'
+
+test.each([
+  // ▶ or the CLI's end has not caught up with the timer yet.
+  ['TaskChute still counts as running says so once', 'already-running', 1],
+  ['TaskChute refused to start leaves saying why to that start', 'not-started', 0],
+] as const)('a reopened session %s', async (_case, outcome, notices) => {
+  const { h } = await resumable()
+  h.startPickedAiTask.mockImplementation(async () => outcome)
+  ;(Notice as unknown as jest.Mock).mockClear()
+  try {
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeNull()
+    expect((Notice as unknown as jest.Mock).mock.calls.filter(([message]) => message === NOT_STARTED)).toHaveLength(notices)
+    expect(h.start).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+test('a reopened session no TaskChute view could be made for says it did not start', async () => {
+  const { h } = await resumable()
+  Object.assign(h.plugin.taskChuteViews!, { createBackgroundView: jest.fn(async () => null) })
+  ;(Notice as unknown as jest.Mock).mockClear()
+  try {
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeNull()
+    expect((Notice as unknown as jest.Mock).mock.calls).toEqual([[NOT_STARTED]])
+    expect(h.start).toHaveBeenCalledTimes(1)
+  } finally {
+    h.manager.dispose()
+  }
+})
+
+describe('▶ or ☑️ on the row of a session\'s task (LEV-607)', () => {
+  test('its note is marked as a session\'s task', async () => {
+    const { h, file } = await startedSession(() => null)
+    expect(isSessionTaskNote(h.plugin.app.metadataCache.getFileCache(file)?.frontmatter)).toBe(true)
+  })
+
+  test('reopens its last conversation, found by the proposal file its first message names', async () => {
+    let prompt: string | null = null
+    const needles: string[] = []
+    const { h, firstRun, file } = await startedSession(() => prompt, {
+      findStartedWith: (needle) => {
+        needles.push(needle)
+        return item()
+      },
+    })
+    prompt = (h.start.mock.calls[0][0] as { prompt: string }).prompt
+    const resumed = await resumeSessionOfTask(h.plugin as never, file)
+
+    expect(needles).toEqual([`proposal-${firstRun.taskId}-`])
+    expect(resumed).toEqual(expect.any(String))
+    expect(h.taskNotes()).toHaveLength(1)
+    const request = h.start.mock.calls[1][0] as { prompt: string; extraArgs: string[] }
+    expect(request).toMatchObject({ prompt: '', extraArgs: ['resume', '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'] })
+  })
+
+  test('with no conversation of it on this device, says so and starts nothing', async () => {
+    const { h, file } = await startedSession(() => null, { findStartedWith: () => null })
+    const notice = Notice as unknown as jest.Mock
+
+    expect(await resumeSessionOfTask(h.plugin as never, file)).toBeNull()
+    expect(h.start).toHaveBeenCalledTimes(1)
+    expect(notice.mock.calls.at(-1)?.[0]).toContain('not on this device')
+  })
+})

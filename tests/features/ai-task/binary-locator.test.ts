@@ -145,32 +145,17 @@ describe('BinaryLocator', () => {
     await expect(resolveExecutable(locator, 'claude')).resolves.toBe('/opt/homebrew/bin/claude')
   })
 
-  test('detects the binary via command lookup in an interactive login shell', async () => {
-    const execCapture: ExecCaptureMock = jest
-      .fn()
-      .mockResolvedValue(posixSuccess('/Users/tester/.local/bin/claude'))
+  test.each([
+    ['claude', '/Users/tester/.local/bin/claude'],
+    ['codex', '/usr/local/bin/codex'],
+  ] as const)('detects %s via command lookup in an interactive login shell', async (host, path) => {
+    const execCapture: ExecCaptureMock = jest.fn().mockResolvedValue(posixSuccess(path))
     const locator = createLocator({ execCapture })
 
-    await expect(resolveExecutable(locator, 'claude')).resolves.toBe(
-      '/Users/tester/.local/bin/claude',
-    )
+    await expect(resolveExecutable(locator, host)).resolves.toBe(path)
     expect(execCapture).toHaveBeenCalledWith(
       '/bin/zsh',
-      [POSIX_INTERACTIVE_LOGIN_SHELL_FLAG, posixLookup('claude')],
-      WHICH_TIMEOUT_MS,
-    )
-  })
-
-  test('looks up the codex host in the shell', async () => {
-    const execCapture: ExecCaptureMock = jest
-      .fn()
-      .mockResolvedValue(posixSuccess('/usr/local/bin/codex'))
-    const locator = createLocator({ execCapture })
-
-    await expect(resolveExecutable(locator, 'codex')).resolves.toBe('/usr/local/bin/codex')
-    expect(execCapture).toHaveBeenCalledWith(
-      '/bin/zsh',
-      [POSIX_INTERACTIVE_LOGIN_SHELL_FLAG, posixLookup('codex')],
+      [POSIX_INTERACTIVE_LOGIN_SHELL_FLAG, posixLookup(host)],
       WHICH_TIMEOUT_MS,
     )
   })

@@ -23,6 +23,7 @@ import { Platform } from 'obsidian'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import { RUN_ID_ENV, TASK_ID_ENV } from './AiRunEnv'
 import { parseDescendantSnapshot } from './process/parseDescendantSnapshot'
+import { CLI_EXIT_FILE_NAME_PATTERN, cliExitFileName } from './cliExit'
 import { isPtyPlatformSupported } from './ptyPlatform'
 import { encodeConPtyInputFrame } from './windows/ConPtyControlFrames'
 import {
@@ -231,6 +232,14 @@ export interface ProcessGateway {
   makeTempFilePath(prefix: string): string
   /** Read a temp file as utf8 and delete it (best-effort delete) */
   readAndDeleteFile(path: string): Promise<string>
+  /** Where a session's bootstrap writes its CLI's end (LEV-607): the OS temp folder */
+  cliExitFilePath?(runId: string): string
+  /** Makes that file empty and owner-only; false when it cannot be made safely */
+  createCliExitFile?(path: string): boolean
+  /** What that file says now: empty while the CLI runs */
+  readCliExitFile?(path: string): Promise<string>
+  /** Removes that file (best-effort) */
+  deleteCliExitFile?(path: string): Promise<void>
 }
 
 // --- Minimal structural types for the Node modules this file touches -------
@@ -719,6 +728,13 @@ async function readTranscriptTail(path: string, fileSize: number): Promise<strin
   } finally {
     await handle.close()
   }
+}
+
+/** Whether `path` is a CLI exit file createCliExitFile hands out: directly in the OS temp directory. */
+function isCliExitFilePath(path: string): boolean {
+  const tempDir = loadOsModule().tmpdir().replace(/[\\/]+$/, '')
+  if (!path.startsWith(`${tempDir}/`)) return false
+  return CLI_EXIT_FILE_NAME_PATTERN.test(path.slice(tempDir.length + 1))
 }
 
 /**
@@ -2029,6 +2045,36 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
         }
       }
     }
+  }
+
+  cliExitFilePath(runId: string): string {
+    const tempDir = loadOsModule().tmpdir().replace(/[\\/]+$/, '')
+    return `${tempDir}/${cliExitFileName(runId)}`
+  }
+
+  createCliExitFile(path: string): boolean {
+    if (!isCliExitFilePath(path)) return false
+    try {
+      // Exclusive and owner-only, as makeTempFilePath: a name someone else
+      // made first (a link in a shared /tmp) is never written through.
+      loadFsModule().writeFileSync(path, '', { mode: 0o600, flag: 'wx' })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  async readCliExitFile(path: string): Promise<string> {
+    if (!isCliExitFilePath(path)) throw new Error('Not a CLI exit file of this plugin; left untouched')
+    const fs = loadFsModule().promises
+    const stats = await fs.lstat(path)
+    if (!stats.isFile() || stats.size > 1024) throw new Error('Not a CLI exit file; not read')
+    return await fs.readFile(path, 'utf8')
+  }
+
+  async deleteCliExitFile(path: string): Promise<void> {
+    if (!isCliExitFilePath(path)) return
+    await loadFsModule().promises.unlink(path).catch(() => undefined)
   }
 
   primeLoginShellPath(): Promise<void> {
