@@ -16,9 +16,9 @@ jobs:
           - phase: before
             ref: 8861b5adbd50ef38aa1ccbdb624e229c628d962d
           - phase: after
-            ref: 6d961e532aa6942efc508b359db42f9e9b1699b8
+            ref: a2003ab45ddec52c704db2b093dac5a112eea6d3
           - phase: suite
-            ref: 6d961e532aa6942efc508b359db42f9e9b1699b8
+            ref: a2003ab45ddec52c704db2b093dac5a112eea6d3
     steps:
       - uses: actions/checkout@v7
         with:
