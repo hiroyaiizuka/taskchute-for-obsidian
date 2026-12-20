@@ -10,14 +10,14 @@ import {
 } from '@/features/ai-task/ui/AiSidebarResizer'
 
 describe('sidebarWidthBounds', () => {
-  test('caps the width at half the row, never past the absolute maximum', () => {
-    expect(sidebarWidthBounds(600).max).toBe(300)
-    expect(sidebarWidthBounds(2000).max).toBe(AI_SIDEBAR_MAX_WIDTH_PX)
-  })
-
-  test('keeps the minimum on a row too narrow for half of it', () => {
-    expect(sidebarWidthBounds(200).max).toBe(100)
-    expect(sidebarWidthBounds(50).max).toBe(AI_SIDEBAR_MIN_WIDTH_PX)
+  // Half the row, never past the absolute maximum, never below the minimum.
+  test.each([
+    [600, 300],
+    [2000, AI_SIDEBAR_MAX_WIDTH_PX],
+    [200, 100],
+    [50, AI_SIDEBAR_MIN_WIDTH_PX],
+  ])('a %ipx row allows at most %ipx', (row, max) => {
+    expect(sidebarWidthBounds(row).max).toBe(max)
   })
 
   test('narrows all the way to the snap point: minimum and snap are both 35px', () => {
@@ -45,22 +45,21 @@ describe('sidebarWidthBounds', () => {
 describe('resolveSidebarDrag', () => {
   const bounds = sidebarWidthBounds(1000)
 
-  test('closes below the snap point', () => {
-    expect(resolveSidebarDrag(34, bounds)).toEqual({ collapsed: true })
-    expect(resolveSidebarDrag(-20, bounds)).toEqual({ collapsed: true })
-    expect(resolveSidebarDrag(Number.NaN, bounds)).toEqual({ collapsed: true })
-  })
+  const held = { min: 140, snap: 35, max: 480 }
 
-  test('stays open, following the pointer, from the snap point up', () => {
-    expect(resolveSidebarDrag(35, bounds)).toEqual({ collapsed: false, width: 35 })
-    expect(resolveSidebarDrag(36.4, bounds)).toEqual({ collapsed: false, width: 36 })
-    expect(resolveSidebarDrag(100, bounds)).toEqual({ collapsed: false, width: 100 })
-  })
-
-  test('holds a larger minimum between the snap point and it', () => {
-    const held = { min: 140, snap: 35, max: 480 }
-    expect(resolveSidebarDrag(35, held)).toEqual({ collapsed: false, width: 140 })
-    expect(resolveSidebarDrag(100, held)).toEqual({ collapsed: false, width: 140 })
+  // Below the snap point it closes; from it up it stays open and follows the
+  // pointer, held at a minimum larger than the snap point.
+  test.each<[string, number, ReturnType<typeof sidebarWidthBounds>, SidebarDragResolution]>([
+    ['closes below the snap point', 34, bounds, { collapsed: true }],
+    ['closes on a negative width', -20, bounds, { collapsed: true }],
+    ['closes on NaN', Number.NaN, bounds, { collapsed: true }],
+    ['stays open at the snap point', 35, bounds, { collapsed: false, width: 35 }],
+    ['rounds the pointer', 36.4, bounds, { collapsed: false, width: 36 }],
+    ['follows the pointer', 100, bounds, { collapsed: false, width: 100 }],
+    ['holds a larger minimum at the snap point', 35, held, { collapsed: false, width: 140 }],
+    ['holds a larger minimum above the snap point', 100, held, { collapsed: false, width: 140 }],
+  ])('%s', (_label, width, b, expected) => {
+    expect(resolveSidebarDrag(width, b)).toEqual(expected)
   })
 
   test('follows the pointer inside the range and stops at the maximum', () => {
@@ -164,14 +163,9 @@ describe('AiSidebarResizer', () => {
     expect(options.onCommit).toHaveBeenCalledWith({ collapsed: true })
   })
 
-  test('a press without movement commits nothing', () => {
+  test('a press without movement or with jitter under 3px stays a click; 3px starts the drag from the press point', () => {
     handle().dispatchEvent(pointer('pointerdown', 500))
     handle().dispatchEvent(pointer('pointerup', 500))
-    expect(options.onPreview).not.toHaveBeenCalled()
-    expect(options.onCommit).not.toHaveBeenCalled()
-  })
-
-  test('jitter under 3px stays a click; 3px starts the drag from the press point', () => {
     handle().dispatchEvent(pointer('pointerdown', 500))
     handle().dispatchEvent(pointer('pointermove', 502))
     handle().dispatchEvent(pointer('pointermove', 498))
