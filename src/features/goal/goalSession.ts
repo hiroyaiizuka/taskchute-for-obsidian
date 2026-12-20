@@ -627,7 +627,7 @@ export function watchSessionProposals(
         const result = await receiveProposal(
           {
             app,
-            createTask: (taskName, date) => new TaskCreationService(plugin).createTaskFile(taskName, date),
+            createTask: (taskName, date, options) => new TaskCreationService(plugin).createTaskFile(taskName, date, undefined, options),
             goalFolder: getGoalFolderPath(plugin.settings) ?? '',
             headings: goalTemplateHeadings(),
             readInstructions: project => store.readProposalTarget(project),

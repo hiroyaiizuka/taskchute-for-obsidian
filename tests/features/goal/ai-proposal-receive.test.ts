@@ -144,7 +144,7 @@ describe('receiveProposal', () => {
   test('creates tasks immediately without reviewing project text', async () => {
     const d = deps()
     const result = await receiveProposal(d, proposal(), project, 'project')
-    expect(d.createTask).toHaveBeenCalledWith('LP を作る', '2026-12-05')
+    expect(d.createTask).toHaveBeenCalledWith('LP を作る', '2026-12-05', { link: { key: 'project', basename: '告知と集客' } })
     expect(d.confirmProjectUpdate).not.toHaveBeenCalled()
     expect(result?.created).toHaveLength(1)
     expect(d.notify).toHaveBeenCalledWith(expect.stringMatching(/1/))

@@ -1,8 +1,7 @@
 import type { App, TFile } from 'obsidian'
-import { applyProjectLink } from '@/features/project/projectLink'
+import type { CreateTaskFileOptions } from '@/features/core/services/TaskCreationService'
 import { replaceBody } from '@/features/project/instructions/ProjectInstructionsStore'
 import { GoalRepository } from '../GoalRepository'
-import { setNoteGoal } from '../GoalLinks'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
 import { endsInOpenFence, fencedLines, headingLines } from '../MarkdownHeadings'
 import { AI_PROPOSAL_UPDATE_KEYS, type AiProposal, type AiProposalUpdateKey } from './AiProposal'
@@ -12,7 +11,7 @@ type ApplierApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
 export interface AiProposalApplierDeps {
   app: ApplierApp
   /** Makes a TaskChute task note (TaskCreationService.createTaskFile). */
-  createTask: (name: string, date: string) => Promise<TFile>
+  createTask: (name: string, date: string, options: { link: NonNullable<CreateTaskFileOptions['link']>; memo?: string }) => Promise<TFile>
   /** The goal folder, where child goals go. */
   goalFolder: string
   /** The section headings of a new goal note (goalTemplateHeadings). */
@@ -163,18 +162,12 @@ export async function applyAiProposal(
 
   for (const task of proposal.tasks) {
     try {
-      const file = await deps.createTask(task.name, task.date ?? deps.today())
-      if (proposal.target.kind === 'project') {
-        await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
-          applyProjectLink(frontmatter, target.basename),
-        )
-      } else {
-        await setNoteGoal(app, file, target)
-      }
-      if (task.memo) {
-        const memo = task.memo
-        await app.vault.process(file, (content) => `${content.replace(/\n*$/, '\n')}\n${memo}\n`)
-      }
+      const file = await deps.createTask(task.name, task.date ?? deps.today(), {
+        link: proposal.target.kind === 'project'
+          ? { key: 'project', basename: target.basename }
+          : { key: 'goal', note: target },
+        memo: task.memo ?? undefined,
+      })
       result.created.push(file)
     } catch (error) {
       result.failed.push({ kind: 'task', name: task.name, reason: reason(error) })
