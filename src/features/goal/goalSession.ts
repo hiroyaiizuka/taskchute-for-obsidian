@@ -593,6 +593,7 @@ export function watchSessionProposals(
   kind: AiProposalTargetKind,
   hostView: string,
   previous?: string,
+  previousMtime?: number,
 ): void {
   const app = plugin.app
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
@@ -611,6 +612,7 @@ export function watchSessionProposals(
     adapter: app.vault.adapter,
     path: proposalPath,
     previous,
+    previousMtime,
     // Leave the proposal available for retry if its record cannot be read.
     beforeTake: refresh,
     isAlive: () => isRunAlive(manager, runId),

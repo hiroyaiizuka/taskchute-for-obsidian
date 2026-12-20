@@ -82,6 +82,7 @@ export interface ProposalWatchOptions {
   canRetryTasks?: (text: string) => boolean
   /** An unfinished proposal already present when the conversation resumes. */
   previous?: string
+  previousMtime?: number
   beforeTake?: () => Promise<void>
   onStop?: () => void
   intervalMs?: number
@@ -105,7 +106,7 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
   const { adapter, path, isAlive, onProposal } = options
   let stopped = false
   let previous = options.previous
-  let previousMtime: number | undefined
+  let previousMtime = options.previousMtime
   let busy = false
   const check = async () => {
     if (stopped || busy) return

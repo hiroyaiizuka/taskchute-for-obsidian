@@ -63,8 +63,12 @@ export async function resumeSessionTask(
   // Leave an earlier, unfinished proposal alone when reopening the conversation.
   const { adapter } = app.vault
   let previous: string | undefined
+  let previousMtime: number | undefined
   try {
-    if (await adapter.exists(found.proposalPath)) previous = await adapter.read(found.proposalPath)
+    if (await adapter.exists(found.proposalPath)) {
+      previous = await adapter.read(found.proposalPath)
+      previousMtime = (await adapter.stat?.(found.proposalPath))?.mtime
+    }
   } catch {
     new Notice(t('goals.proposal.unreadable'))
     return null
@@ -82,7 +86,7 @@ export async function resumeSessionTask(
   }
   watchSessionTaskEnds(plugin)
   const target = sessionTarget(plugin, file, frontmatter)
-  if (target) watchSessionProposals(plugin, manager, runId, found.proposalPath, target.note, target.kind, hostView, previous)
+  if (target) watchSessionProposals(plugin, manager, runId, found.proposalPath, target.note, target.kind, hostView, previous, previousMtime)
   return runId
 }
 
