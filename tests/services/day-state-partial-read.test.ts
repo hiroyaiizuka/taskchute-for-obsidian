@@ -1656,7 +1656,7 @@ describe('two saves that read the month at the same time', () => {
     })
   })
 
-  const saves = ['saveDay', 'updateDay', 'mergeAndSaveMonth'] as const
+  const saves = ['saveDay', 'updateDay', 'mergeAndSaveMonth', 'endWriteBarrier'] as const
   it.each(saves)('protects a pending save when another view fails to read after a cache clear (%s)', async (operation) => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, fullFile())
@@ -1669,12 +1669,18 @@ describe('two saves that read the month at the same time', () => {
     b.days.clear()
     const loading = b.days.ensure(key)
     day.comments = [{ id: 'mine', ...newComment('mine'), updatedAt: 2000 }]
+    const individualSave = jest.spyOn(a.files, 'saveDay')
     const save = {
       saveDay: () => a.days.persist(key),
       updateDay: () => a.days.mutateSnapshot(key, (state) => {
         state.comments = day.comments
       }),
       mergeAndSaveMonth: () => a.files.mergeAndSaveMonth('2026-10', new Map([[key, day]])),
+      endWriteBarrier: async () => {
+        a.days.beginWriteBarrier()
+        await a.days.persist(key)
+        await a.days.endWriteBarrier()
+      },
     }
     const saving = outcome(save[operation]())
     await settle()
@@ -1683,14 +1689,37 @@ describe('two saves that read the month at the same time', () => {
     calls.shift()!.fail(new Error('background read failed'))
     await loading
     // For a read-modify-write, let the pending read take the previous file before sync finishes.
-    if (operation !== 'saveDay') calls.shift()!.go()
+    if (operation === 'updateDay' || operation === 'mergeAndSaveMonth') calls.shift()!.go()
     store.set(PATH, syncedFile())
     await letAllGo(calls, 'the earliest call first')
 
-    expect({ result: await saving, file: fileOrToday(store, syncedFile()) }).toEqual({
-      result: 'refused',
-      file: 'unchanged',
+    const result = await saving
+    if (operation === 'endWriteBarrier') {
+      expect(individualSave).toHaveBeenCalledTimes(1)
+      expect(String(result)).toContain('Failed to flush pending day states')
+    } else {
+      expect(result).toBe('refused')
+    }
+    expect(fileOrToday(store, syncedFile())).toBe('unchanged')
+
+    const next = outcome(service.saveDay(october(7), dayWith('next')))
+    await letAllGo(calls, 'the earliest call first')
+    expect({ result: await next, file: todayOnDisk(store) }).toEqual({
+      result: 'saved',
+      file: { comments: ['other device today'], deleted: ['i-t'] },
     })
+
+    if (operation === 'endWriteBarrier') {
+      const merge = a.merge()
+      await letAllGo(calls, 'the earliest call first')
+      await merge
+      a.days.beginWriteBarrier()
+      const retry = a.days.endWriteBarrier()
+      await letAllGo(calls, 'the earliest call first')
+      await retry
+      expect(todayOnDisk(store)).toEqual({ comments: ['mine', 'other device today'], deleted: ['i-t'] })
+      expectOtherDayKept(store)
+    }
   })
 
   it('checks a background read failure while a day save waits behind another write', async () => {
@@ -1719,6 +1748,25 @@ describe('two saves that read the month at the same time', () => {
       result: 'refused',
       file: 'unchanged',
     })
+    const next = outcome(a.files.saveDay(october(7), dayWith('next')))
+    await letAllGo(calls, 'the earliest call first')
+    expect({ result: await next, file: fileOrToday(store, syncedFile()) }).toEqual({
+      result: 'refused',
+      file: 'unchanged',
+    })
+    const fresh = service.loadDay(october(2))
+    await letAllGo(calls, 'the earliest call first')
+    expect(textsOf(await fresh)).toEqual(['other device today'])
+
+    a.days.clear()
+    const afterReload = a.days.ensure('2026-10-02')
+    await letAllGo(calls, 'the earliest call first')
+    await afterReload
+    const retry = a.files.saveDay(october(7), dayWith('next'))
+    await letAllGo(calls, 'the earliest call first')
+    await retry
+    expect(textsOf(savedDays(store)['2026-10-07'])).toEqual(['next'])
+    expect(todayOnDisk(store)).toEqual({ comments: ['other device today'], deleted: ['i-t'] })
   })
 
   it('refuses a save whose read fails after the view cleared its cache', async () => {
