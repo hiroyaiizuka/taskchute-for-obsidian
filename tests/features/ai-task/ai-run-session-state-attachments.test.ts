@@ -13,6 +13,7 @@ class Disk {
   private written = new Map<string, unknown>()
   private committed = new Map<string, unknown>()
   file: string | null = null
+  failFileWrites = false
   readonly fileWrites: Array<string | null> = []
 
   commit(): void {
@@ -24,6 +25,7 @@ class Disk {
     const file: TerminalAttachmentStorage = {
       read: () => this.file,
       write: (text) => {
+        if (this.failFileWrites) throw new Error('attachment write failed')
         this.file = text
         this.fileWrites.push(text)
       },
@@ -122,6 +124,41 @@ describe('live terminals kept beside localStorage (LEV-595)', () => {
     expect(ids([restored])).toEqual(['run running run'])
     expect(restored.terminalReplay).toBe('screen\r\n')
     expect(restored.record.events).toEqual([{ kind: 'raw', text: 'said something' }])
+  })
+
+  test.each(['CLI exit', 'log acknowledgement'])('keeps the session exit and log when the file misses the %s', (step) => {
+    const disk = new Disk()
+    const store = disk.store()
+    const session = { endsWithProcess: true } as const
+    const exit = { ...session, cliEndedAt: 3_000 }
+    store.saveNow([terminal('a', 'running', session)])
+    disk.failFileWrites = step === 'CLI exit'
+    store.saveNow([terminal('a', 'running', exit)])
+    disk.failFileWrites = true
+    store.saveNow([
+      terminal('a', 'running', { ...exit, logNotePath: 'Logs/a.md' }),
+      terminal('b', 'running', { ...session, taskPath: 'TaskChute/Task/a.md' }),
+    ])
+    disk.commit()
+
+    const [first, next] = disk.store().load()
+    expect(first.record).toMatchObject({
+      id: 'a', terminalSessionId: 'a', status: 'running', cliEndedAt: 3_000, logNotePath: 'Logs/a.md',
+    })
+    expect(next.record.id).toBe('b')
+    expect(next.record.cliEndedAt).toBeUndefined()
+    expect(next.record.logNotePath).toBeUndefined()
+  })
+
+  test('keeps the CLI exit and log when only the file reached disk after the CLI ended', () => {
+    const disk = new Disk()
+    const store = disk.store()
+    store.saveNow([terminal('a', 'running', { endsWithProcess: true })])
+    disk.commit()
+    const exit = { endsWithProcess: true, cliEndedAt: 3_000, logNotePath: 'Logs/a.md' } as const
+    store.saveNow([terminal('a', 'running', exit)])
+
+    expect(disk.store().load()[0].record).toMatchObject(exit)
   })
 
   test('a run localStorage says ended stays ended, whatever an old file says', () => {
