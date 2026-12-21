@@ -928,7 +928,20 @@ export class DayStatePersistenceService {
     affectedDateKeys: string[]
   }> {
     const generation = this.readGeneration(monthKey);
-    const read = await this.readMonthFileAfterWrites(monthKey);
+    // A day save mutates the shared month, but its write can erase the external
+    // input before we read it. Capture that input now and merge after the save.
+    const sharedMonth = this.cache.get(monthKey);
+    let read: MonthFileRead | undefined;
+    if (sharedMonth && !this.shared.restoringMonths.has(monthKey)) {
+      read = await this.readMonthFile(monthKey);
+      while (this.monthWrites.has(monthKey)) {
+        await this.monthWrites.get(monthKey);
+      }
+    }
+    // A restore or rename replaces the month. Never merge its predecessor back in.
+    if (!read || this.cache.get(monthKey) !== sharedMonth) {
+      read = await this.readMonthFileAfterWrites(monthKey);
+    }
     // A fresh reader may already have filled the cache with the remote file.
     const committed = this.needsReload(monthKey) ? this.shared.committed.get(monthKey) : undefined;
     const localCached = committed ? this.normalizeMonthlyState(JSON.parse(committed.payload)) : this.cache.get(monthKey);
