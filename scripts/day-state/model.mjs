@@ -24,11 +24,12 @@ const writeFirst = ['BeginWrite', 'BeginImport', 'WriteFile', 'ResolveRead', 'Wr
 const readFirst = ['BeginImport', 'BeginWrite', 'WriteFile', 'ResolveRead', 'WriteImport']
 const later = ['BeginImport', 'BeginWrite', 'WriteFile', 'NextUpdate', 'ResolveRead', 'WriteImport', 'NotifyAgain']
 const failedRead = ['BeginImport', 'BeginWrite', 'WriteFile', 'FailAdditional']
+const peerNotice = [...failedRead, 'PeerInput', 'ResolvePeer']
 const boundaries = {
-  name: 'Boundaries', generated: 94, count: 76,
-  ops: ['rename', 'merge', 'hidden', 'later', 'laterOnly', 'replace', 'clean', 'retry', 'reread'],
+  name: 'Boundaries', generated: 119, count: 96,
+  ops: ['rename', 'merge', 'hidden', 'later', 'laterOnly', 'replace', 'clean', 'retry', 'reread', 'pending'],
   rules: ['Path', 'PreserveAppend', 'Incoming', 'Visibility', 'Later', 'BothInputs', 'WholeMonth', 'Saved',
-    'NoEarlyWrite', 'AfterNotification'],
+    'NoEarlyWrite', 'AfterNotification', 'Consumed', 'PeerResult'],
   controls: [
     ['staleMonth', 'Path', ['CheckRename', 'LoadAppend', 'ReserveRename', 'ReserveAppend', 'CommitRename', 'CommitAppend']],
     ['skipRecheck', 'PreserveAppend', ['CheckRename', 'LoadAppend', 'ReserveAppend', 'ReserveRename', 'CommitAppend', 'CommitRename']],
@@ -41,6 +42,11 @@ const boundaries = {
     ['dirty', 'Saved', ['QueueThree', 'SaveFirst', 'RestoreMonth', 'TryEdit', 'SettleEdit', 'CompareAgain', 'Clear']],
     ['unsafe', 'NoEarlyWrite', failedRead],
     ['forget', 'AfterNotification', [...failedRead, 'ReadNotification', 'WriteImport']],
+    ['private', 'PeerResult', peerNotice],
+    ['oldEdit', 'PeerResult', peerNotice],
+    ['oldDelete', 'PeerResult', peerNotice],
+    ['keepOld', 'PeerResult', peerNotice],
+    ['leak', 'Consumed', peerNotice],
   ],
   checkpoints: [
     ['rename', 'writing', 'leading'], ['rename', 'writing', 'waiting'],
@@ -49,6 +55,10 @@ const boundaries = {
     ['later', 'saved', 'reading'], ['laterOnly', 'saved', 'reading'],
     ['clean', 'saved', 'restored'], ['retry', 'rejected', 'restored'], ['retry', 'retrying', 'restored'],
     ['reread', 'done', 'reading'], ['reread', 'done', 'unreadable'], ['reread', 'done', 'ready'],
+    ['pending', 'done', 'unreadable'],
+    ...['peer', 'append', 'edit', 'delete', 'restore'].flatMap(event => [
+      ['pending', event, 'notice'], ['pending', event, 'duplicate'],
+    ]),
   ],
 }
 

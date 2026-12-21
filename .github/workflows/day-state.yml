@@ -50,3 +50,32 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state/check.mjs
+
+  candidate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PRODUCT_SHA: 39a567a7bb83dc5ff4726479f7217ac21aa12ff4
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: current
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          path: candidate
+          sparse-checkout: src
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Check the pinned product with the PR verifier
+        working-directory: current
+        run: |
+          test "$(git -C ../candidate rev-parse HEAD)" = "$PRODUCT_SHA"
+          git fetch --no-tags --no-write-fetch-head ../candidate "$PRODUCT_SHA"
+          npm ci --ignore-scripts --no-audit --no-fund
+          env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state/check.mjs --product "$PRODUCT_SHA"

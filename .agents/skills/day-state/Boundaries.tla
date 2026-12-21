@@ -7,14 +7,14 @@ Remote == Base \cup {"incoming"}
 Backup == {"restored", "deleted", "backup"}
 Edited == {"edited", "deleted", "backup"}
 Renamed(data) == (data \ {"deleted"}) \cup {"newPath"}
-Imports == {"merge","later","laterOnly","hidden","replace","reread"}
+Imports == {"merge","later","laterOnly","hidden","replace","reread","pending"}
 Done == a = "done" /\ b = "done"
 
 Init ==
-  /\ op \in {"rename", "merge", "hidden", "later", "laterOnly", "replace", "clean", "retry", "reread"}
+  /\ op \in {"rename", "merge", "hidden", "later", "laterOnly", "replace", "clean", "retry", "reread","pending"}
   /\ a = "start" /\ b = "start"
   /\ disk = CASE op = "hidden" -> Remote \cup {"hiddenOld"}
-               [] op \in {"merge","later","laterOnly","replace","reread"} -> Remote
+               [] op \in {"merge","later","laterOnly","replace","reread","pending"} -> Remote
                [] OTHER -> Base
   /\ cache = IF op = "hidden" THEN Base \cup {"hiddenOld"} ELSE Base
   /\ loaded = {} /\ input = {}
@@ -63,7 +63,7 @@ CommitRename ==
 \* before writing. A restore replaces it when the write completes.
 BeginWrite ==
   /\ a = "start" /\ op \in Imports
-  /\ (op \notin {"later","laterOnly","reread"} \/ b = "reading") /\ (op # "hidden" \/ b = "start")
+  /\ (op \notin {"later","laterOnly","reread","pending"} \/ b = "reading") /\ (op # "hidden" \/ b = "start")
   /\ a' = "writing"
   /\ cache' = CASE op = "hidden" -> Renamed(Remote) \cup {"hiddenNew"}
                  [] op = "replace" -> cache
@@ -95,7 +95,7 @@ NextUpdate ==
   /\ UNCHANGED <<op,b,cache,loaded,input>>
 
 ResolveRead ==
-  /\ op \in Imports /\ op # "reread" /\ a = "done"
+  /\ op \in Imports /\ op \notin {"reread","pending"} /\ a = "done"
   /\ b \in {"waiting","reading","captured"}
   /\ b' = "ready"
   /\ input' = IF loaded = {"replaced"} THEN
@@ -111,16 +111,45 @@ ResolveRead ==
 \* A single failed reread does not authorize a write. The next notification
 \* can use the earlier, valid input once it has read the month successfully.
 FailAdditional ==
-  /\ op = "reread" /\ a = "done" /\ b = "reading"
+  /\ op \in {"reread","pending"} /\ a = "done" /\ b = "reading"
   /\ b' = "unreadable"
-  /\ input' = IF Fault = "forget" THEN {} ELSE input
-  /\ disk' = IF Fault = "unsafe" THEN cache \cup input ELSE disk
+  /\ input' = IF op = "pending" THEN input \ cache ELSE IF Fault = "forget" THEN {} ELSE input
+  /\ disk' = IF op = "reread" /\ Fault = "unsafe" THEN cache \cup input ELSE disk
   /\ UNCHANGED <<op,a,cache,loaded>>
 
 ReadNotification ==
   /\ op = "reread" /\ b = "unreadable"
   /\ b' = "ready" /\ input' = input \cup disk
   /\ UNCHANGED <<op,a,disk,cache,loaded>>
+
+\* The first failed reread retained only the displaced comment. Another
+\* handle shares that month, including a pending entry, until a commit.
+PeerInput ==
+  /\ op = "pending" /\ b = "unreadable"
+  /\ a' \in {"peer","append","edit","delete","restore"}
+  /\ b' = "notice" /\ loaded' = {a'}
+  /\ disk' = CASE a' = "restore" -> Backup
+                [] a' = "append" -> Base \cup {"later"}
+                [] a' = "edit" -> Base \cup {"edited"}
+                [] a' = "delete" -> Base \cup {"tombstone"}
+                [] OTHER -> disk
+  /\ cache' = IF a' = "restore" THEN Backup ELSE cache
+  /\ input' = IF a' = "restore" /\ Fault # "keepOld" THEN {} ELSE input
+  /\ UNCHANGED op
+
+ResolvePeer ==
+  /\ op = "pending" /\ b \in {"notice","duplicate"}
+  /\ LET newer == "edited" \in disk \/ "tombstone" \in disk
+         stale == (Fault = "oldEdit" /\ a = "edit") \/ (Fault = "oldDelete" /\ a = "delete")
+         current == cache \cup disk
+     IN disk' = IF stale THEN (current \ {"edited","tombstone"}) \cup input
+                ELSE IF newer \/ (Fault = "private" /\ a = "peer") THEN current
+                ELSE current \cup input
+  /\ cache' = disk'
+  /\ input' = IF Fault = "leak" /\ a = "peer" THEN input ELSE {}
+  /\ a' = IF b = "notice" THEN a ELSE "done"
+  /\ b' = IF b = "notice" THEN "duplicate" ELSE "done"
+  /\ UNCHANGED <<op,loaded>>
 
 WriteImport ==
   /\ op \in Imports /\ b = "ready"
@@ -179,7 +208,7 @@ Finish == Done /\ UNCHANGED vars
 Next == CheckRename \/ LoadAppend \/ ReserveAppend \/ ReserveRename \/ CommitAppend
         \/ ReadAgain \/ CommitRename \/ BeginWrite \/ BeginImport \/ WriteFile
         \/ NextUpdate \/ ResolveRead \/ FailAdditional \/ ReadNotification
-        \/ WriteImport \/ NotifyAgain \/ QueueThree
+        \/ PeerInput \/ ResolvePeer \/ WriteImport \/ NotifyAgain \/ QueueThree
         \/ SaveFirst \/ RestoreMonth \/ TryEdit \/ SettleEdit \/ CompareAgain
         \/ RetryWrite \/ Clear \/ Finish
 
@@ -192,5 +221,13 @@ WholeMonth == ~Done \/ op # "replace" \/ disk = Backup
 BothInputs == ~Done \/ op # "laterOnly" \/ disk = Remote \cup {"latest","later"}
 NoEarlyWrite == b # "unreadable" \/ disk = cache
 AfterNotification == ~Done \/ op # "reread" \/ disk = Remote \cup {"latest"}
+Consumed == op # "pending" \/ b \notin {"duplicate","done"} \/ input = {}
+PeerResult ==
+  \/ op # "pending" \/ b \notin {"duplicate","done"}
+  \/ disk = CASE loaded = {"restore"} -> Backup
+               [] loaded = {"append"} -> Remote \cup {"latest","later"}
+               [] loaded = {"edit"} -> Base \cup {"latest","edited"}
+               [] loaded = {"delete"} -> Base \cup {"latest","tombstone"}
+               [] OTHER -> Remote \cup {"latest"}
 Saved == ~Done \/ op \notin {"clean","retry"} \/ disk = Edited
 ========================================================================
