@@ -2545,6 +2545,55 @@ describe('a merge beside a cached day save (LEV-631)', () => {
     expect(textsOf(await fresh.ensure('2026-10-02'))).toEqual(['second', 'incoming'])
   })
 
+  it.each(['before', 'during'])('keeps a comment arriving %s the rename write when both views merge', async (arrival) => {
+    const { plugin, store, vault } = createPlugin()
+    const one = '2026-10-01'
+    const two = '2026-10-02'
+    const first = otherDay()
+    first.comments = dayWith('first').comments
+    first.hiddenRoutines = [{ path: 'TASKS/a.md', instanceId: null, hiddenAt: 1000 }]
+    const second = dayWith('second')
+    const file = () => JSON.stringify({
+      days: { [one]: first, [two]: second },
+      metadata: { version: '1.0', lastUpdated: '2026-10-02T00:00:00.000Z' },
+    })
+    store.set(PATH, file())
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    await a.days.ensure(one)
+    await b.days.ensure(two)
+    second.comments!.push({ id: 'incoming', at: 3000, text: 'incoming', updatedAt: 3000 })
+    if (arrival === 'before') store.set(PATH, file())
+
+    const hold = holdOnce()
+    vault.modify.mockImplementationOnce(async (target, content) => {
+      await hold.wait()
+      store.set(target.path, content)
+    })
+    const rename = a.days.renameTaskPath('TASKS/a.md', 'TASKS/z.md')
+    expect(await untilHeld(hold)).toBe(true)
+    expect(vault.modify.mock.calls[0][1].includes('incoming')).toBe(arrival === 'before')
+    if (arrival === 'during') store.set(PATH, file())
+    const imports = [a.merge(), b.merge()]
+    await settle()
+    hold.release()
+    await Promise.all([rename, ...imports])
+    await a.merge()
+
+    const fresh = makeDayStore(new DayStatePersistenceService(plugin))
+    const disk = savedDays(store)
+    for (const days of [disk, { [one]: await fresh.ensure(one), [two]: await fresh.ensure(two) }]) {
+      expect(days[one].hiddenRoutines.map(entry => entry.path)).toEqual(['TASKS/z.md'])
+      expect(days[one].deletedInstances.map(entry => [entry.path, entry.deletionType])).toEqual([['TASKS/z.md', 'temporary']])
+      expect(textsOf(days[one])).toEqual(['first'])
+      expect(textsOf(days[two])).toEqual(['second', 'incoming'])
+    }
+    expect(fresh.isHidden({ dateKey: one, instanceId: 'other', path: 'TASKS/a.md' })).toBe(false)
+    expect(fresh.isHidden({ dateKey: one, instanceId: 'other', path: 'TASKS/z.md' })).toBe(true)
+    expect(noticeMock).not.toHaveBeenCalled()
+  })
+
   it.each([true, false])('keeps both appends when the later input repeats the first one (%s)', async (includesIncoming) => {
     const { plugin, store, vault } = createPlugin()
     const second = dayWith('second')
