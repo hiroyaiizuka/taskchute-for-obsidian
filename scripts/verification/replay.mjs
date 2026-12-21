@@ -1,25 +1,16 @@
 import assert from 'node:assert/strict'
 import { runCLI } from 'jest'
+import { product } from './profiles.mjs'
 
-const early = {
+const control = {
   'Transfer: remove': 'Transfer lost at remove',
   'Transfer: pending': 'Transfer partial save',
-}
-const known = {
-  current: {
-    ...early,
-    'Approval: only a live, approved, unchanged project can be replaced': 'Approval no project review',
-    'Replay: resending a successful field preserves the manual edit': 'Replay 2 Draft',
-  },
-  review: early,
-  selection: early,
-  integrated: {},
-  strict: {},
-  mutated: {},
+  'Approval: only a live, approved, unchanged project can be replaced': 'Approval no project review',
+  'Replay: resending a successful field preserves the manual edit': 'Replay 2 Draft',
 }
 
 const profile = process.argv[2] ?? 'strict'
-assert(Object.hasOwn(known, profile))
+const stage = ['strict', 'mutated'].includes(profile) ? profile : product(profile)
 const { results } = await runCLI({
   runInBand: true,
   testMatch: ['**/proposal.model.cjs'],
@@ -39,13 +30,7 @@ assert.equal(failures.length, results.numFailedTests)
 if (profile === 'mutated') {
   assert.deepEqual(failures.map(([, reason]) => reason.split(' ')[0]).sort(), ['Approval', 'Replay', 'Transfer'])
 } else {
-  const expected = { ...known[profile] }
-  for (const test of tests) {
-    if (profile === 'current' && test.status === 'passed' && Object.hasOwn(expected, test.title)) {
-      console.log('::warning::Recheck and retire resolved finding ' + expected[test.title])
-      delete expected[test.title]
-    }
-  }
+  const expected = stage === 'control' ? control : {}
   assert.equal(new Set(tests.map(test => test.title)).size, 10)
   assert.deepEqual(Object.fromEntries(failures), expected)
   for (const [, finding] of failures) console.log('::warning::Known proposal counterexample ' + finding)

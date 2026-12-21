@@ -183,6 +183,8 @@ test.describe("Receive an AI proposal", () => {
     expect(body(file)).toBe(proposal)
     expect(body(note)).toBe(before)
     expect(JSON.parse(body(record))).toEqual(["task:once"])
+    await proof(page, "03-pending", { record: body(record), proposal: body(file), note: body(note) })
+    if (!selective) return
     await page.locator(".taskchute-proposal-review").last().click({ timeout: 45000 })
     await expect(review.locator('[data-field="task-0"]')).toBeDisabled()
     await review.locator('[data-field="content"]').check()

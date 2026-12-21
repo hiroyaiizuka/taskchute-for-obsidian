@@ -42,9 +42,9 @@ jobs:
           - profile: current
             product: ${{ github.sha }}
           - profile: review
-            product: e4d34cc7186b39f0d03e60229334b8b0d1970ee1
+            product: 432ec36b705e612c2866e018d9455c1074702707
           - profile: selection
-            product: b8db85050f9856f4a90b5fd187ccbeb03f555929
+            product: b3a3c3d7465c0a552f214354eb4138d11490598b
           - profile: integrated
             product: ed974f9215e3871994f1b9dec1ff74bd10b0b51b
     steps:
@@ -56,6 +56,7 @@ jobs:
         with:
           ref: ${{ matrix.product }}
           path: product
+          fetch-depth: ${{ matrix.profile == 'current' && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:

@@ -1,16 +1,13 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { parser } from '@lezer/markdown'
+import { covered, stages, syncedStage } from './profiles.mjs'
 import { git, inspect, range, scope } from './scope.mjs'
 
 const read = path => readFileSync(path, 'utf8')
 const skills = '.agents/skills'
 const map = skills + '/verify/features'
 const model = skills + '/proposal-inbox'
-const covered = [
-  'src/features/goal/proposal', 'src/features/goal/goalSession.ts',
-  'src/features/project/instructions/ProjectInstructionsStore.ts',
-]
 const entries = [
   'src/features/core/services/TaskCreationService.ts', 'src/features/log/services/ExecutionLogService.ts',
   'src/features/goal/ui', 'src/ui/project/ProjectBoardView.ts', 'src/features/goal/goalSessionPrompts.ts',
@@ -207,10 +204,13 @@ if (plan.strict) {
     ])
   }
 
-  const sync = read(model + '/SKILL.md').match(/^Sync: ([0-9a-f]{40})$/m)?.[1]
-  assert(sync, 'Record the last inspected product commit')
-  drift = git('diff', '--no-renames', '--name-only', sync, 'HEAD', '--', ...covered)
-  const paths = git('diff', '--no-renames', '--name-only', sync, 'HEAD', '--', ...entries)
+  const doc = read(model + '/SKILL.md')
+  for (const [stage, [sha]] of Object.entries(stages)) assert(doc.includes('Sync ' + stage + ': ' + sha))
+  const stage = syncedStage()
+  const sync = stages[stage ?? 'control'][0]
+  console.log('Proposal Sync', stage, sync)
+  if (!stage) drift = git('diff', '--no-renames', '--name-only', sync, 'HEAD', '--', ...covered) || 'Unknown manifest'
+  const paths = git('diff', '--no-renames', '--name-only', stages.control[0], 'HEAD', '--', ...entries)
   if (paths) console.log('::warning::Recheck the affected feature entries with /maintain-verification-skill')
   console.log('Weekly review: /maintain-verification-skill and /maintain-formal-verification-skill')
   console.log('Changed entry points', paths || 'none')

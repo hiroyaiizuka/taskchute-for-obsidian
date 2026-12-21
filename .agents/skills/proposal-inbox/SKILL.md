@@ -11,7 +11,7 @@ An interrupted handoff must leave the file or deliver the proposal. Dropping bot
 
 Run `scripts/verification/check.sh current` from the repository root after `npm ci` in the disposable Linux job. Use Node 22, curl, OpenSSL and tar. [The script](../../../scripts/verification/check.sh) downloads TLA-ts (`tla@0.0.24`) and its pinned dependencies to a temporary directory and checks each SHA-512 before extraction. Routine checks need no Java. See [the workflow](../../../.github/workflows/proposals.yml) for the other three checkouts and test overlay. Read the traces and replay results in `verification.log`.
 
-[The model check](../../../scripts/verification/check-inbox.mjs) requires both counterexamples with early removal, then checks deferred removal. [Replay](../../../scripts/verification/replay.mjs) runs the [real functions](../../../tests/features/goal/proposal.model.cjs) through the locked Jest installation. Use `node scripts/verification/replay.mjs` for strict mode. Every finding fails strict mode. Fixed checkouts require an exact match. On current, all ten cases must run. A new finding fails and a resolved one prompts retirement.
+[The model check](../../../scripts/verification/check-inbox.mjs) requires both counterexamples with early removal, then checks deferred removal. [Replay](../../../scripts/verification/replay.mjs) runs the [real functions](../../../tests/features/goal/proposal.model.cjs) through the locked Jest installation. Use `node scripts/verification/replay.mjs` for strict mode. Every finding fails strict mode. All ten cases must pass on review, selection, integrated and the actual merged product. Only the pinned control requires the four findings below. Before the feature lands, a current checkout with an identical src tree and no intervening first-parent proposal changes replays that exact control once. The device job always builds the current checkout.
 
 Product PRs run the regression checks without advancing Sync. A mismatch fails maintenance on main pushes, weekly runs and PRs that change the verification files. Inspect those failures even when the regression jobs pass.
 
@@ -25,31 +25,35 @@ Before changing the [model](Inbox.tla), [configuration](Inbox.cfg) or tool versi
 
 ## Correspondence
 
-Sync: 8861b5adbd50ef38aa1ccbdb624e229c628d962d
+Sync control: 0edb7751a54a7ed994716b9c9e2fc229692d8968
 
-Paths below start at src/features/goal/. [Maintenance](../../../scripts/verification/maintenance.mjs) tracks the proposal directory, goalSession.ts and the project instruction store.
+Sync review: 432ec36b705e612c2866e018d9455c1074702707
+
+Sync selection: b3a3c3d7465c0a552f214354eb4138d11490598b
+
+Paths below start at src/features/goal/. [Maintenance](../../../scripts/verification/maintenance.mjs) checks the complete [stage manifest](../../../scripts/verification/profiles.mjs) for the proposal directory, goalSession.ts, resumeSessionTask.ts and the project instruction store. Hash the unmodified output of `git ls-tree -r HEAD --` with those paths using SHA-256. Review every changed path before recording a new manifest. Mixed stages fail even if each file individually matches a known version.
 
 | Transition | Source boundary |
 | --- | --- |
 | Exists, Read, Stop | proposal/ProposalInbox.ts watchProposal awaits exists and read. The returned stop sets stopped synchronously. |
 | Early Remove | The check starts adapter.remove, unload stops the watch, remove resolves, then onProposal is skipped. The disk and queue are both empty. |
-| Early Remove, LeavePending | On current, goalSession.ts queues receiveProposal after removal. The queue for this app and proposal path loads .written.json before applying changes. It records successful tasks, goals and log lines after application. An explicit resend retries failed tasks and repeats body updates. |
-| Deferred Read, LeavePending | Integrated watchProposal delivers before removal. goalSession.ts watchSessionProposals queues receiveProposal, with interrupted confirmation distinct from explicit cancellation. |
-| SaveOrCancel, Compare, Remove | The integrated queue calls consume after successful handling or explicit rejection. It checks previous and awaits a disk read before removal. The model collapses the queue result to handled or pending. Stop only ends polling. |
+| Early Remove, LeavePending | On the control, goalSession.ts queues receiveProposal after removal. The queue for this app and proposal path loads .written.json before applying changes. It records successful tasks, goals and log lines after application. An explicit resend retries failed tasks and repeats body updates. |
+| Deferred Read, LeavePending | Review and selection watchProposal delivers before removal. goalSession.ts watchSessionProposals queues receiveProposal, with interrupted confirmation distinct from explicit cancellation. |
+| SaveOrCancel, Compare, Remove | The review and selection queue calls consume after successful handling or explicit rejection. It checks previous and awaits a disk read before removal. The model collapses the queue result to handled or pending. Stop only ends polling. |
 
 | Product | Findings expected from the actual functions |
 | --- | --- |
-| current at Sync | Stopping during removal loses delivery. After partial creation the original file is gone. The product assumes terminal agreement and writes Draft without another prompt, even on an edit or deactivation inside process. Repeating the update overwrites a later manual edit. |
-| review e4d34cc7186b39f0d03e60229334b8b0d1970ee1 | Early removal remains. The approval and repeat checks pass. |
-| selection b8db85050f9856f4a90b5fd187ccbeb03f555929 | Same live watcher as review in this respect. Unattended selection is a separate path. |
+| control at Sync | Stopping during removal loses delivery. After partial creation the original file is gone. The product assumes terminal agreement and writes Draft without another prompt, even on an edit or deactivation inside process. Repeating the update overwrites a later manual edit. |
+| review | Deferred removal, decision and note snapshots, success keys and failed-item retry on an explicit rewrite. |
+| selection | Review plus selective import, shared claims across reload and retries matched to the parsed proposal. |
 | integrated ed974f9215e3871994f1b9dec1ff74bd10b0b51b | Deferred removal. The job injects early removal, drops checkProjectContent and disables update filtering in an isolated source copy. Expect three detections and a clean original rerun. |
 
 ## Bounds and interpretation
 
 The model covers one complete file, one poll, one optional stop and one handling result. It checks safety only. It assumes successful adapter calls and no competing replacement. In particular a rewrite between comparison and removal is outside the model.
 
-Replay tests each stop separately, including a first poll with isAlive false. On current, goalSession.ts checks run status. The terminal shell can keep running after the CLI exits. For a pending delivery the test withholds consume, creates Once and fails before creating Later. It explicitly resends the captured text through receiveProposal and openWrittenNotes.ts proposalRevisions. Only Later should retry. Where available, written() supplies the seed in memory. This omits the real queue and disk I/O. The other retry check enumerates eight success masks for three serial deliveries.
+Replay tests each stop separately, including a first poll with isAlive false. On the control, goalSession.ts checks run status. The terminal shell can keep running after the CLI exits. For a pending delivery the test withholds consume, creates Once and fails before creating Later. It explicitly resends the captured text through receiveProposal and openWrittenNotes.ts proposalRevisions. Only Later should retry. Where available, written() supplies the seed in memory. This omits the real queue and disk I/O. The other retry check enumerates eight success masks for three serial deliveries.
 
 Project checks vary consent, edit and deactivation across 32 inputs. Only a reached callback injects an event. Terminal-only builds skip the decision and verification read. The process callback still exercises an edit or deactivation. Reviewed builds must preserve the note on refusal, change or interruption. These samples of receiveProposal.ts and AiProposalApplier.ts supplement the model. Concurrent writers, failures after creation and restart after a failed record write have no guarantee here.
 
-At weekly review use /maintain-formal-verification-skill. Compare each changed await, queue handoff and success key with the shortest strict trace. Check [the user paths](../verify/SKILL.md), including partial save and explicit resend when recording changes. Report losses with the note, file and queue outcome. Confirm a fix with a passing case and a failing isolated control. Remove just its entry from current, keeping pinned profiles unchanged. Only then advance Sync to the inspected product SHA, rerun maintenance.mjs and compare strict and current again.
+At weekly review use /maintain-formal-verification-skill. Compare each changed await, queue handoff and success key with the shortest strict trace. Check [the user paths](../verify/SKILL.md), including partial save and explicit resend when recording changes. Report losses with the note, file and queue outcome. Confirm a fix with a passing case and a failing isolated control. Keep the control fixed. Advance only the inspected stage, rerun maintenance.mjs and compare strict and current again.
