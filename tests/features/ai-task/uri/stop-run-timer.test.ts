@@ -99,7 +99,78 @@ async function setup(visible = true) {
 
 afterEach(() => { jest.restoreAllMocks() })
 
+function watchSession(h: Awaited<ReturnType<typeof setup>>) {
+  const { app, pathManager } = h.view.plugin
+  h.run.endsWithProcess = true
+  watchSessionTaskEnds({
+    app, pathManager, aiTaskManager: h.window.manager,
+    taskChuteViews: { getViews: () => h.views, createBackgroundView: async () => null },
+  })
+}
+
 describe.each(['ask', 'legacy'] as const)('%s with a run id', (operation) => {
+  describe.each(['rebuilt row', 'failed delete'])('session exits during a stop (%s)', (interruption) => {
+    async function interrupted(replace = false) {
+      const h = await setup()
+      watchSession(h)
+      const endedAt = Date.parse(timer.startTime) + 25_000
+      const endCli = async () => {
+        h.run.cliEndedAt = endedAt
+        h.device.clock.advance(60_000)
+        h.window.last.exit()
+        if (replace) {
+          await h.window.manager.startRun(taskFile(path), {
+            mode: 'headless', instanceId: later.instanceId, timerStartedAt: Date.parse(later.startTime),
+          })
+          h.view.taskInstances = [{ ...h.row, startTime: new Date(later.startTime) }]
+          h.save(later)
+        }
+      }
+      if (interruption === 'rebuilt row') {
+        const read = h.adapter.read.getMockImplementation()!
+        h.adapter.read.mockImplementationOnce(read).mockImplementationOnce(async (key) => {
+          h.view.taskInstances = [{ ...h.row }]
+          await endCli()
+          return read(key)
+        })
+      } else {
+        h.adapter.write.mockImplementationOnce(async () => {
+          await endCli()
+          throw new Error('temporary delete failure')
+        })
+      }
+      return { h, endedAt }
+    }
+
+    test('the same timer ends once at the CLI exit time even when the request fails', async () => {
+      const { h, endedAt } = await interrupted()
+      expect(await h[operation]()).toMatchObject({ ok: false })
+      expect(h.window.last.killed).toEqual([])
+      await flush()
+      const [row] = h.view.taskInstances
+      expect({
+        state: row.state, end: row.stopTime?.getTime(), timers: await h.read(), logs: h.logs(),
+      }).toEqual({
+        state: 'done', end: endedAt, timers: [],
+        logs: [expect.objectContaining({ instanceId: timer.instanceId, taskPath: path, durationSec: 25 })],
+      })
+      expect(h.reserve).not.toHaveBeenCalled()
+    })
+
+    test('a successor starting before the deferred exit is applied keeps its timer', async () => {
+      const { h } = await interrupted(true)
+      expect(await h[operation]()).toMatchObject({ ok: false })
+      await flush()
+      expect(h.window.children).toHaveLength(2)
+      expect(h.window.manager.getActiveRunForTask(path)?.status).toBe('running')
+      expect(h.window.last.killed).toEqual([])
+      expect(h.reserve).not.toHaveBeenCalled()
+      expect(h.view.taskInstances[0].state).toBe('running')
+      expect(await h.read()).toEqual([later])
+      expect(h.logs()).toEqual([])
+    })
+  })
+
   test('a follow-up during the deletion write keeps the inherited timer', async () => {
     const h = await setup()
     const write = h.adapter.write.getMockImplementation()!
@@ -137,12 +208,8 @@ describe.each(['ask', 'legacy'] as const)('%s with a run id', (operation) => {
   test.each(['running', 'reserved', 'exit during write', 'duplicate'])('late session exit cannot stop a successor (%s)', async (state) => {
     const h = await setup()
     const { manager } = h.window
-    const { app, pathManager } = h.view.plugin
-    h.run.endsWithProcess = true
-    watchSessionTaskEnds({
-      app, pathManager, aiTaskManager: manager,
-      taskChuteViews: { getViews: () => h.views, createBackgroundView: async () => null },
-    })
+    const { app } = h.view.plugin
+    watchSession(h)
     let resume!: () => void
     const paused = new Promise<void>((resolve) => { resume = resolve })
     const read = app.vault.read.bind(app.vault)
