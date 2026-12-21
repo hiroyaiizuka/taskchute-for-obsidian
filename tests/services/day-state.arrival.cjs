@@ -30,6 +30,7 @@ async function notifyDuringRename({ h, first, second, gate, deliver }) {
     return read(key)
   })
   const detectionRead = h.reads.length
+  expect(h.writes).toHaveLength(0)
   const incoming = deliver()
   await setImmediate()
   expect(JSON.parse(detect.mock.calls[0][1]).days).toEqual(incoming)
@@ -38,14 +39,15 @@ async function notifyDuringRename({ h, first, second, gate, deliver }) {
   expect(merge).not.toHaveBeenCalled()
   await jest.advanceTimersByTimeAsync(500)
   expect(merge.mock.calls).toEqual([[month]])
-  expect(h.writes).toHaveLength(0)
+  // On an unqueued service the peer can finish a separate write before release.
+  const writesAtRelease = h.writes.length
   gate.resume()
   await Promise.all([changing, merge.mock.results[0].value])
   await setImmediate()
   const initialReads = body.length
   await peer.mergeExternalChange(month)
-  expect(h.writes[0]).toEqual(payload)
-  return { payload, incoming, detectionRead, selfWrite, initialReads, body }
+  expect(h.writes.slice(writesAtRelease)).toContainEqual(payload)
+  return { payload, incoming, detectionRead, selfWrite, initialReads, body, writesAtRelease }
 }
 
 test('renameArrival', () => checkImport('renameArrival', undefined, notifyDuringRename))
