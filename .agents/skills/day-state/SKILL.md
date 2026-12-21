@@ -40,6 +40,10 @@ env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state
 - merge same month at read / write は取込の初回読取、または1日の保存の書込を止めて相手を開始する。trace の readsAtPause、readsAtRelease と各 read の afterWrites で、先行保存前の入力と確定後の再読を区別する。バックアップ用の読取も含む。1日の追記と一時削除、2日に届いた追記、両日の既存値を保つ。
 - ファイルと新規サービスで両日を、LogView で両日のコメントを読む。判定は最終値で行う。操作中の特定の書込回数や旧版の損失は要求しない。
 
+## 復元後の同値保存を比べる
+
+`--retry` と製品IDを指定する。復元前に3回編集する。初回の書込を待たせて次の2件と復元を予約し、復元の書込も待たせる。Store が後の2件で同じ最新値を渡したことを確認する。retryClean は全件成功、retryAfterFailure は最新値の最初の書込だけを失敗させ、同じエラーの拒否と次の成功を別々に確認する。復元直後は restored と backup、最後の保存成功後にキャッシュを破棄して edited と backup、一時削除を要求する。自動再試行や画面のエラー表示は対象外。
+
 ## 判定
 
 1. [Month.tla](Month.tla) と [Month.cfg](Month.cfg) の結果を pstack の /statechart で読む。全到達状態の探索と各条件の検査は別々に走る。通常の探索は7初期状態、78生成、55状態、残り0。反例で止まった回の件数を完走件数に使わない。
