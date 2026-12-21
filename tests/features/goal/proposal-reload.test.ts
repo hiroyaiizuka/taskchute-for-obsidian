@@ -20,8 +20,8 @@ test('a late release leaves the replacement review and unrelated proposals alone
   current()
 })
 
-test.each(['after', 'during'])('reload %s task creation offers only the remaining task', async when => {
-  const s = fixture(true)
+test.each(['after', 'during', 'during live'])('reload %s task creation offers only the remaining task', async when => {
+  const s = fixture(true, when !== 'during live')
   s.create.mockRestore()
   const created = new Map<string, TFile>()
   const lookup = s.vault.getAbstractFileByPath
@@ -38,11 +38,22 @@ test.each(['after', 'during'])('reload %s task creation offers only the remainin
   Object.assign(s.host.pathManager, {
     ensureFolderExists: jest.fn().mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve })),
   })
-  await s.review()
-  check('task-0').click()
-  await submit()
+  let unload = s.stop
+  if (when === 'during live') {
+    await jest.isolateModulesAsync(async () => {
+      const { watchSessionProposals } = await import('@/features/goal/goalSession')
+      const manager = { getRun: () => ({ status: 'running' }) }
+      const plugin = { ...s.host, aiTaskManager: manager, register: (stop: () => void) => { unload = stop } }
+      watchSessionProposals(plugin as never, manager, 'run', path, s.target, 'project', 'tree')
+      await jest.advanceTimersByTimeAsync(1600)
+    })
+  } else {
+    await s.review()
+    check('task-0').click()
+    await submit()
+  }
   expect(release).toBeDefined()
-  s.stop()
+  unload()
   s.notify.mockClear()
   if (when === 'after') {
     release()
@@ -50,7 +61,7 @@ test.each(['after', 'during'])('reload %s task creation offers only the remainin
   }
   const stop = s.start()
   await tick()
-  if (when === 'during') {
+  if (when !== 'after') {
     if (s.notify.mock.calls.length) {
       await s.review()
       if (!check('task-0').disabled) {

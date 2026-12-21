@@ -462,3 +462,38 @@ test('selective failure keeps earlier failed tasks and requires fresh project ap
   expect(s.files.has(path + '.retry')).toBe(false)
   expect(s.files.get(rules)).not.toContain('New rules')
 })
+
+test.each(['selective', 'legacy'])('an interrupted %s task retry survives alternating JSON formats', async origin => {
+  const s = setup()
+  const original = tasks('First', 'Next', 'Deferred')
+  const formatted = JSON.stringify(JSON.parse(original), null, 2)
+  s.files.set(path, original)
+  if (origin === 'selective') {
+    s.start()
+    await s.review()
+    s.create.mockImplementationOnce(s.create.getMockImplementation()!).mockRejectedValueOnce(new Error('offline'))
+    check('task-0').click()
+    check('task-1').click()
+    await submit()
+  } else {
+    // #423 bound the failure to the exact bytes originally submitted.
+    const { sha256 } = await import('@noble/hashes/sha2')
+    const { bytesToHex } = await import('@noble/hashes/utils')
+    const hash = (text: string) => bytesToHex(sha256(text))
+    s.files.set(record, JSON.stringify(['task:first']))
+    s.files.set(path + '.retry', hash(JSON.stringify([hash(original), 'task:Next'])))
+  }
+  s.create.mockClear()
+  s.create.mockRejectedValueOnce(new Error('offline'))
+  s.startSession(original, true)
+  s.files.set(path, formatted)
+  await poll()
+  expect(s.create.mock.calls.map(([name]) => name)).toEqual(['Next'])
+  expect(s.files.has(path + '.retry')).toBe(true)
+  s.files.set(path, original)
+  await poll()
+  expect(s.create.mock.calls.map(([name]) => name)).toEqual(['Next', 'Next'])
+  expect(s.files.get(path)).toBe(original)
+  expect(JSON.parse(s.files.get(record)!)).toEqual(['task:first', 'task:next'])
+  expect(s.files.has(path + '.retry')).toBe(false)
+})
