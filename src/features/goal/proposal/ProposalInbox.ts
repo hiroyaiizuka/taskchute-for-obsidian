@@ -78,8 +78,8 @@ export interface ProposalWatchOptions {
   /** False once the session has ended; the watch then looks one last time and stops. */
   isAlive: () => boolean
   /** Call consume after handling this revision. Interrupted reviews leave it in the inbox. */
-  onProposal: (text: string, consume: () => Promise<void>, retryTasks: boolean) => void
-  canRetryTasks?: (text: string) => boolean
+  onProposal: (text: string, consume: () => Promise<void>, retry: boolean) => void
+  canRetry?: () => boolean
   /** An unfinished proposal already present when the conversation resumes. */
   previous?: string
   previousMtime?: number
@@ -116,9 +116,9 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
       if (await adapter.exists(path)) {
         const text = await adapter.read(path)
         const mtime = (await adapter.stat?.(path))?.mtime
-        const retryTasks = text === previous && previousMtime !== undefined && mtime !== undefined &&
-          mtime !== previousMtime && options.canRetryTasks?.(text) === true
-        if (text === previous && !retryTasks) {
+        const retry = text === previous && previousMtime !== undefined && mtime !== undefined &&
+          mtime !== previousMtime && options.canRetry?.() === true
+        if (text === previous && !retry) {
           previousMtime = mtime
           if (!alive) stop()
           return
@@ -132,7 +132,7 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
           if (previous !== text || await adapter.read(path) !== text) return
           await adapter.remove(path)
           previous = undefined
-        }, retryTasks)
+        }, retry)
       } else previous = undefined
     } catch (error) {
       console.warn('[Goals] Could not read the AI proposal', error)

@@ -5,7 +5,6 @@ interface ProposalFileState {
   revisions: ReturnType<typeof proposalRevisions>
   queue: Promise<unknown>
   stopWatch?: () => void
-  failedTaskProposal?: string
 }
 
 const proposalStates = new WeakMap<object, Map<string, ProposalFileState>>()

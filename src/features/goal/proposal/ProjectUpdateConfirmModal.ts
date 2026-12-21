@@ -19,18 +19,20 @@ export interface ProjectUpdateConfirmRequest {
 }
 
 export class ProjectUpdateConfirmModal extends Modal {
-  private selection: ProjectUpdateApproval = { content: false, instructions: false }
+  // Obsidian sets Modal.selection on open. Only our buttons can decide this review.
+  #decision: ProjectUpdateApproval | null = null
 
   constructor(
     app: App,
     private readonly request: ProjectUpdateConfirmRequest,
-    private readonly finish: (approval: ProjectUpdateApproval) => void,
+    private readonly finish: (approval: ProjectUpdateApproval | null) => void,
   ) {
     super(app)
   }
 
   onOpen(): void {
     if (!this.request.content && !this.request.instructions) {
+      this.#decision = { content: false, instructions: false }
       this.close()
       return
     }
@@ -64,16 +66,19 @@ export class ProjectUpdateConfirmModal extends Modal {
         unchanged: t('goals.proposalConfirm.unchanged', 'No changes'),
       })
     }
-    cancel.addEventListener('click', () => this.close())
+    cancel.addEventListener('click', () => {
+      this.#decision = { content: false, instructions: false }
+      this.close()
+    })
     save.addEventListener('click', () => {
       if (save.disabled || !selected()) return
-      this.selection = { content: checks.get('content')?.checked === true, instructions: checks.get('instructions')?.checked === true }
+      this.#decision = { content: checks.get('content')?.checked === true, instructions: checks.get('instructions')?.checked === true }
       this.close()
     })
   }
 
   onClose(): void {
-    this.finish(this.selection)
+    this.finish(this.#decision)
     this.contentEl.empty()
   }
 }

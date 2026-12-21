@@ -25,7 +25,8 @@ import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type A
 import { openWrittenNotes } from './proposal/openWrittenNotes'
 import { proposalStateFor } from './proposal/proposalState'
 import { claimSession, ensureProposalInbox, newProposalPath, readWrittenRecord, saveWrittenRecord, watchProposal } from './proposal/ProposalInbox'
-import { receiveProposal } from './proposal/receiveProposal'
+import { receiveProposal, type ProjectUpdateApproval } from './proposal/receiveProposal'
+import { proposalRetry } from './proposal/proposalRetry'
 import { sessionTaskStarter, startSessionTask, type SessionTaskPlugin, type SessionTaskStart } from './sessionTask'
 import { generateTaskId } from '@/services/TaskIdManager'
 
@@ -610,6 +611,7 @@ export function watchSessionProposals(
   const cleanups = new Set<() => void>()
   const active = () => loaded && plugin.aiTaskManager === manager
   const refresh = async () => shared.revisions.merge(await readWrittenRecord(app.vault.adapter, proposalPath))
+  let processing = 0
   const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
@@ -625,13 +627,17 @@ export function watchSessionProposals(
       cleanups.clear()
       void shared.queue.then(release, release)
     },
-    canRetryTasks: text => shared.failedTaskProposal === text,
-    onProposal: (text, consume, retryTasks) => {
-      shared.failedTaskProposal = undefined
+    canRetry: () => processing === 0,
+    onProposal: (text, consume, retry) => {
+      processing++
+      let selected: ProjectUpdateApproval | undefined
       let cancelled = false
       let deferred = false
       const pending: { kept: AiProposal | null } = { kept: null }
       shared.queue = shared.queue.then(async () => {
+        const failures = proposalRetry(app.vault.adapter, proposalPath, text)
+        const retryOnly = retry ? await failures.read() : null
+        if (retry && !retryOnly) return
         const result = await receiveProposal(
           {
             app,
@@ -643,6 +649,7 @@ export function watchSessionProposals(
             isActive: active,
             proposalCurrent: async () => await app.vault.adapter.read(proposalPath) === text,
             onProjectCancel: () => { cancelled = true },
+            onProjectSelection: selection => { selected = selection },
             registerCleanup: cleanup => {
               if (ended) cleanup()
               else cleanups.add(cleanup)
@@ -650,10 +657,10 @@ export function watchSessionProposals(
             },
             keep: proposal => {
               const kept = shared.revisions.keepNew(proposal)
-              // Rewriting the same file retries task creation only. Never reopen a partial approval.
-              if (retryTasks) {
-                deferred = !!(kept.goals.length || kept.log.length || Object.keys(kept.update ?? {}).length)
-                pending.kept = { ...kept, goals: [], log: [], update: undefined }
+              if (retryOnly) {
+                const remaining = retryOnly(kept)
+                deferred = remaining.deferred
+                pending.kept = remaining.proposal
               } else pending.kept = kept
               return pending.kept
             },
@@ -663,12 +670,14 @@ export function watchSessionProposals(
           kind,
         )
         if (result && pending.kept) {
-          if (result.failed.some(item => item.kind === 'task')) shared.failedTaskProposal = text
           shared.revisions.remember(pending.kept, result)
           await refresh()
           await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
         }
-        if (!active() || !pending.kept) return
+        if (!pending.kept) return
+        const interrupted = retry && !selected && !cancelled ? pending.kept.update : undefined
+        await failures.save(result, selected, interrupted)
+        if (!active()) return
         // Only an explicit rejection can discard replacements that were never saved.
         const expectedUpdates = Object.keys(pending.kept.update ?? {}).length
         if (!deferred && !result?.failed.length && (cancelled || (result?.updated ?? 0) === expectedUpdates)) await consume()
@@ -676,6 +685,7 @@ export function watchSessionProposals(
         const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
         await openWrittenNotes(app.workspace, result.written, host)
       }).catch((error) => console.error('[Goals] Could not make the proposed notes', error))
+        .finally(() => { processing-- })
     },
   })
   shared.stopWatch = stopWatch

@@ -153,6 +153,17 @@ test.each([false, true])('undefined fields after keep need no snapshot or dialog
   else expect(result).toBeNull()
 })
 
+test('Obsidian setting its own selection on open cannot turn dismissal into rejection', () => {
+  const finish = jest.fn()
+  const modal = new ProjectUpdateConfirmModal(setup().deps.app, {
+    content: { path: 'Projects/Site.md', before: 'Original', after: 'Draft' },
+  }, finish)
+  Object.assign(modal, { selection: {} })
+  modal.open()
+  modal.close()
+  expect(finish).toHaveBeenCalledWith(null)
+})
+
 test('an empty preview closes with neither field approved', () => {
   const finish = jest.fn()
   const modal = new ProjectUpdateConfirmModal(setup().deps.app, { content: undefined, instructions: undefined }, finish)
