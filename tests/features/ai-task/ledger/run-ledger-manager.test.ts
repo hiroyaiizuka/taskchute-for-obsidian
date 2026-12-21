@@ -9,8 +9,9 @@ import path from 'path'
 import { Notice } from 'obsidian'
 import { RunLedger } from '@/features/ai-task/ledger/RunLedger'
 import { createRunLedger } from '@/features/ai-task/ledger/createRunLedger'
-import type { LedgerRun } from '@/features/ai-task/ledger/runLedgerFormat'
+import { parseLedger, type LedgerRun } from '@/features/ai-task/ledger/runLedgerFormat'
 import { AiRunAlreadyActiveError } from '@/features/ai-task/services/AiTaskManager'
+import { CLI_EXIT_MARKER } from '@/features/ai-task/services/cliExit'
 import type {
   AiTerminalDispatcher,
   TerminalRunCallbacks,
@@ -247,6 +248,89 @@ describe('the run ledger of a manager (LEV-563)', () => {
       window.manager.startShellSession()
       expect(broker.terminals.size).toBe(1)
       expect(runs()).toEqual([])
+    })
+  })
+
+  describe('a brainstorm session in a terminal', () => {
+    const note = taskFile(NOTE)
+    const exitFile = (id: string) => path.join(home, id + '.cli-exit')
+    const start = async (resumeArgs?: string[]) => {
+      const prepared = await window.manager.prepareSessionRun(note, {
+        host: 'claude', mode: 'brainstorm', modelId: '', effort: 'automatic',
+        session: { cwd: vault, prompt: 'brainstorm', resumeArgs },
+      })
+      return window.manager.startPreparedRun(prepared)
+    }
+    const exitCli = async (id: string) => {
+      device.clock.advance(5_000)
+      const time = Date.now() - 1_000
+      fs.writeFileSync(exitFile(id), `0 ${time / 1000}\n`)
+      broker.terminals.get(id)!.onData(CLI_EXIT_MARKER)
+      await flush()
+      return iso(time)
+    }
+
+    beforeEach(() => {
+      window.deps.app.vault.getAbstractFileByPath = () => note
+      window.deps.terminal!.cliExitFile = {
+        path: exitFile,
+        create: (file) => {
+          fs.writeFileSync(file, '')
+          return true
+        },
+        read: async (file) => fs.readFileSync(file, 'utf8'),
+        remove: async (file) => fs.unlinkSync(file),
+      }
+    })
+
+    test('identifies the session before launch and never infers a CLI exit from output or shell exit', async () => {
+      const { id } = await start()
+      const before = parseLedger(broker.ledgerAtStart[0])
+      const active = runs()[0]
+      broker.only.onData('finished\r\n' + CLI_EXIT_MARKER)
+      await flush()
+      expect(runs()[0]).toEqual(active)
+      broker.only.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+      await flush()
+      expect(before).toMatchObject({ content: { runs: [{ runId: id, endsWithProcess: true }] } })
+      expect(active).toMatchObject({ status: 'running', endsWithProcess: true })
+      expect(runs()[0]).toMatchObject({ status: 'succeeded', endsWithProcess: true, log: 'saved' })
+      for (const run of [active, runs()[0]]) expect(run).not.toHaveProperty('cliEndedAt')
+    })
+
+    test('writes the CLI exit once while running and keeps it out of the next session of the same task', async () => {
+      const first = await start()
+      const before = history.length
+      const cliEndedAt = await exitCli(first.id)
+      expect(first.cliEndedAt).toBe(Date.parse(cliEndedAt))
+      broker.only.onData(CLI_EXIT_MARKER)
+      await flush()
+      expect(parseLedger(text())).toMatchObject({
+        content: { runs: [{
+          runId: first.id, taskId: TASK_ID, endsWithProcess: true, cliEndedAt, status: 'running', endedAt: null, log: null,
+        }] },
+      })
+      expect(history).toHaveLength(before + 1)
+      const second = await start(['--resume', 'session'])
+      expect(second.id).not.toBe(first.id)
+      const active = runs()[1]
+      expect(active).toMatchObject({ runId: second.id, taskId: TASK_ID, status: 'running', endsWithProcess: true })
+      expect(active).not.toHaveProperty('cliEndedAt')
+      broker.only.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+      await flush()
+      expect(runs()[0]).toMatchObject({ status: 'succeeded', cliEndedAt, endedAt: iso(Date.now()), log: 'saved' })
+      expect(runs()[1]).toEqual(active)
+      expect(device.notes.all()).toHaveLength(1)
+    })
+
+    test.each(['saved', 'failed'])('closing the shell keeps the CLI log result of %s', async (log) => {
+      const { id } = await start()
+      if (log === 'failed') device.notes.failNext()
+      await exitCli(id)
+      broker.only.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+      await flush()
+      expect(runs()[0].log).toBe(log)
+      expect(device.notes.all()).toHaveLength(log === 'saved' ? 1 : 0)
     })
   })
 
