@@ -37,6 +37,12 @@ if [[ $subject == "$base" ]]; then
   exit
 fi
 git merge-base --is-ancestor 1d5127d525a405bf87f0630853bdf6122e4f7579 "$subject"
+if [[ $subject == d33869e61605127d1bb2a6864bd43fcebca74b4c ]]; then
+  export DAY_CONTROL=4
+  xvfb-run -a npm run test:e2e -- day-conflicts.spec.ts --reporter=list 2>&1 | tee out/notification.log
+  grep -E '^ +5 passed' out/notification.log
+  exit
+fi
 if [[ $subject == 25184897197767905ab4104b6441571f5251788f ]]; then
   export DAY_CONTROL=3
   xvfb-run -a npm run test:e2e -- day-conflicts.spec.ts --reporter=list 2>&1 | tee out/sync.log

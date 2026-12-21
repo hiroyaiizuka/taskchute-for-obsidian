@@ -13,6 +13,7 @@ const backup = "TaskChute/Logs/backups/" + month + "/" + new Date().toISOString(
 const control = process.env.DAY_CONTROL === "1"
 const intermediate = process.env.DAY_CONTROL === "2"
 const syncControl = process.env.DAY_CONTROL === "3"
+const faultControl = process.env.DAY_CONTROL === "4"
 
 function day(id: string, text: string, deleted = false) {
   return {
@@ -30,7 +31,8 @@ const seed = (text: string, hidden = false) => JSON.stringify({
 const boundaries = ["late", "early", "ok", "submit0", "submit1", "import-read", "import-write"]
 const initial = ["A", "B", "C"]
 const sync = ["import-rename", "import-later"]
-for (const scenario of syncControl ? sync : intermediate ? boundaries : control ? initial : [...initial, ...boundaries, ...sync]) test.describe(scenario, () => {
+const notifications = ["import-failed", "import-other", "import-more", "import-replaced"]
+for (const scenario of faultControl ? ["C", ...notifications] : syncControl ? sync : intermediate ? boundaries : control ? initial : [...initial, ...boundaries, ...sync, ...notifications]) test.describe(scenario, () => {
   test.use({ seedVault: {
     [before]: "# prior", [file]: seed("old", scenario === "import-rename"), ...(scenario === "B" ? {} : { [backup]: seed("backup") }),
   } })
@@ -38,6 +40,7 @@ for (const scenario of syncControl ? sync : intermediate ? boundaries : control 
   test("day comments after overlapping writes", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
     const retry = ["late", "early", "ok"].includes(scenario)
+    const fault = notifications.includes(scenario)
     expect(await todayKey(page)).toBe(today)
     await page.evaluate(async id => {
       const plugin = window.app.plugins.plugins[id]
@@ -138,7 +141,10 @@ for (const scenario of syncControl ? sync : intermediate ? boundaries : control 
       await win.locator(".taskchute-comment-list > li").hover()
       await win.locator(".taskchute-comment-edit").click()
       const input = win.locator("li.is-editing textarea")
+      await expect(input).toBeFocused()
       await input.fill(text)
+      await expect(input).toHaveValue(text)
+      console.log("EDITOR", scenario, await input.inputValue())
       await input.press("Enter")
       await expect(win.locator(".taskchute-comment-text")).toHaveText([text])
     }
@@ -165,7 +171,7 @@ for (const scenario of syncControl ? sync : intermediate ? boundaries : control 
         }, { file, before, after, today, scenario })
         await wait("saved")
       } else if (scenario.startsWith("import-")) {
-        await page.evaluate(async ({ file, today, other, scenario, month, before, after }) => {
+        await page.evaluate(async ({ file, today, other, scenario, month, before, after, fault, replacement, id }) => {
           const app = window.app
           const first = app.workspace.getLeavesOfType("taskchute-view")[0].view
           const leaf = app.workspace.getLeaf("split")
@@ -178,7 +184,7 @@ for (const scenario of syncControl ? sync : intermediate ? boundaries : control 
           const raw = JSON.parse(await vault.adapter.read(file))
           raw.days[other].comments.push({id:"incoming",text:"incoming",at:Date.now(),updatedAt:Date.now()})
           await vault.adapter.write(file, JSON.stringify(raw))
-          const reading = scenario === "import-read" || scenario === "import-later"
+          const reading = fault || scenario === "import-read" || scenario === "import-later"
           const op = reading ? "read" : "modify"
           const io = vault[op].bind(vault)
           const gate = Promise.withResolvers()
@@ -195,15 +201,48 @@ for (const scenario of syncControl ? sync : intermediate ? boundaries : control 
             current.comments.push({id:"added",text:"added",at:Date.now(),updatedAt:Date.now()})
             return first.persistDayState(today)
           }
-          const merge = () => {
-            second.pendingExternalMergeMonthKeys.add(month)
-            second.pendingReloadAfterBarrier = true
-            return second.processBarrierPendingExternalChanges()
+          const merge = (view = second) => {
+            view.pendingExternalMergeMonthKeys.add(month)
+            view.pendingReloadAfterBarrier = true
+            return view.processBarrierPendingExternalChanges()
           }
           const early = reading ? merge() : scenario === "import-rename" ? first.dayStateManager.renameTaskPath(before, after) : save()
           await arrived.promise
           window.marks.push(op + " held")
           const late = reading ? save() : merge()
+          if (fault) {
+            await late
+            const writes = () => window.marks.filter(item=>item.startsWith("disk ")).length
+            const count = writes()
+            if (count !== 1) throw new Error("missing day save")
+            const read = vault.read.bind(vault)
+            let failed = 0
+            vault.read = async (f,...args) => {
+              if (f.path !== file || failed) return read(f,...args)
+              failed++
+              window.marks.push("failed reread")
+              throw new Error("LEV631 injected reread failure")
+            }
+            gate.resolve()
+            await early
+            vault.read = read
+            if (failed !== 1 || writes() !== count) throw new Error("expected one read error and no write-back")
+            const current = JSON.parse(await vault.adapter.read(file))
+            if (current.days[other].comments.map(c=>c.text).join() !== "old") throw new Error("expected old before notification")
+            window.marks.push("writes after read failure " + (writes()-count))
+            if (scenario === "import-more") {
+              current.days[other].comments.push({id:"later",text:"later",at:Date.now()+1,updatedAt:Date.now()+1})
+              await vault.adapter.write(file, JSON.stringify(current))
+            }
+            if (scenario === "import-replaced") await app.plugins.plugins[id].dayStateService.restoreMonth(month, replacement)
+            const notify = scenario === "import-other" ? first : second
+            window.marks.push("notify again")
+            await merge(notify)
+            const written = writes()
+            await merge(notify)
+            if (writes() !== written) throw new Error("repeated write on duplicate notification")
+            return
+          }
           if (scenario === "import-later") {
             await late
             raw.days[other].comments.push({id:"later",text:"later",at:Date.now()+1,updatedAt:Date.now()+1})
@@ -215,7 +254,12 @@ for (const scenario of syncControl ? sync : intermediate ? boundaries : control 
           gate.resolve()
           await Promise.all([early,late])
           if (scenario === "import-later") await merge()
-        }, { file, today, other, scenario, month, before, after })
+        }, { file, today, other, scenario, month, before, after, fault, replacement:seed("backup"), id:PLUGIN_ID })
+        if (fault) {
+          await expect.poll(() => obsidian.errors.length).toBe(1)
+          expect(obsidian.errors[0]).toContain("Failed to parse remote state for merge")
+          obsidian.errors.splice(0,1)
+        }
       } else if (scenario === "C" || retry) {
         await edit("earlier")
         await wait("earlier")
@@ -270,6 +314,15 @@ for (const scenario of syncControl ? sync : intermediate ? boundaries : control 
       if (scenario.startsWith("import-")) {
         const comments = days[other].comments.map(c=>c.text)
         console.log("IMPORT",scenario,comments)
+        if (fault) {
+          const restored = scenario === "import-replaced"
+          const expected = restored ? ["backup"] : ["old"]
+          if (!restored && !faultControl) expected.push("incoming")
+          if (scenario === "import-more") expected.push("later")
+          expect(comments.slice().sort()).toEqual(expected.sort())
+          expect(observed).toEqual(restored ? [["first"],"backup",before] : [["added","first"],"old",before])
+          return
+        }
         if (scenario === "import-rename") {
           const hidden = days[other].hiddenRoutines.map(row=>row.path).sort()
           console.log("HIDDEN",JSON.stringify(hidden))
