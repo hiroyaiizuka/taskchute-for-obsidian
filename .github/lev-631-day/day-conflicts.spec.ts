@@ -14,6 +14,7 @@ const control = process.env.DAY_CONTROL === "1"
 const intermediate = process.env.DAY_CONTROL === "2"
 const syncControl = process.env.DAY_CONTROL === "3"
 const faultControl = process.env.DAY_CONTROL === "4"
+const renameControl = process.env.DAY_CONTROL === "5"
 
 function day(id: string, text: string, deleted = false) {
   return {
@@ -32,9 +33,17 @@ const boundaries = ["late", "early", "ok", "submit0", "submit1", "import-read", 
 const initial = ["A", "B", "C"]
 const sync = ["import-rename", "import-later"]
 const notifications = ["import-failed", "import-other", "import-more", "import-replaced"]
-for (const scenario of faultControl ? ["C", ...notifications] : syncControl ? sync : intermediate ? boundaries : control ? initial : [...initial, ...boundaries, ...sync, ...notifications]) test.describe(scenario, () => {
+const arrivals = ["arrival-prior", "arrival-during"]
+const arrivalSeed = JSON.stringify({
+  days: {
+    [today]: { ...day("a", "first", true), hiddenRoutines:[{path:before,instanceId:null,hiddenAt:1000}] },
+    [other]: day("b", "second"),
+  },
+  metadata:{version:"1.0"},
+})
+for (const scenario of renameControl ? arrivals : faultControl ? ["C", ...notifications] : syncControl ? sync : intermediate ? boundaries : control ? initial : [...initial, ...boundaries, ...sync, ...notifications, ...arrivals]) test.describe(scenario, () => {
   test.use({ seedVault: {
-    [before]: "# prior", [file]: seed("old", scenario === "import-rename"), ...(scenario === "B" ? {} : { [backup]: seed("backup") }),
+    [before]: "# prior", [file]: arrivals.includes(scenario) ? arrivalSeed : seed("old", scenario === "import-rename"), ...(scenario === "B" ? {} : { [backup]: seed("backup") }),
   } })
 
   test("day comments after overlapping writes", async ({ obsidian }) => {
@@ -100,7 +109,7 @@ for (const scenario of faultControl ? ["C", ...notifications] : syncControl ? sy
           throw failure
         }
         const result = await modify(f, value, ...args)
-        marks.push("disk " + a + " " + b + " " + days[other].deletedInstances[0].path)
+        marks.push("disk " + a + " " + b + " " + (days[other].deletedInstances[0] ?? days[today].deletedInstances[0]).path)
         return result
       }
       const restore = service.restoreMonth.bind(service)
@@ -149,6 +158,89 @@ for (const scenario of faultControl ? ["C", ...notifications] : syncControl ? sy
       await expect(win.locator(".taskchute-comment-text")).toHaveText([text])
     }
     try {
+      if (arrivals.includes(scenario)) {
+        const seen = await page.evaluate(async ({file,before,after,today,other,month,scenario,id})=>{
+          const app = window.app, vault = app.vault, marks = window.marks
+          const one = app.workspace.getLeavesOfType("taskchute-view")[0].view
+          const leaf = app.workspace.getLeaf("split")
+          await leaf.setViewState({type:"taskchute-view",active:false})
+          const two = leaf.view
+          const plugin = app.plugins.plugins[id]
+          if (one.dayStateFiles === two.dayStateFiles) throw new Error("two views required")
+          await one.getDayState(today)
+          await two.getDayState(other)
+          const target = vault.getAbstractFileByPath(file)
+          const incoming = JSON.parse(await vault.read(target))
+          incoming.days[other].comments.push({id:"incoming",text:"incoming",at:Date.now(),updatedAt:Date.now()})
+          const modify = vault.modify.bind(vault)
+          const read = vault.read.bind(vault)
+          const release = Promise.withResolvers(), arrived = Promise.withResolvers()
+          const imports = [], views = new Set()
+          const delivery = async () => {
+            marks.push("deliver")
+            await modify(target,JSON.stringify(incoming))
+          }
+          const texts = row => row.comments.map(c=>c.text)
+          vault.read = async (f,...args)=>{
+            const value = await read(f,...args)
+            if (f.path===file) marks.push("read "+texts(JSON.parse(value).days[other]).join())
+            return value
+          }
+          for(const [index,view] of [one,two].entries()) {
+            const svc=view.dayStateFiles, merge=svc.mergeExternalChange.bind(svc)
+            svc.mergeExternalChange = (...args)=>{
+              marks.push("listener "+index)
+              views.add(index)
+              const task=merge(...args)
+              imports.push(task)
+              return task
+            }
+          }
+          if(scenario==="arrival-prior") await delivery()
+          vault.modify = async (f,value,...args)=>{
+            if(f.path!==file) return modify(f,value,...args)
+            vault.modify=modify
+            const data=JSON.parse(value).days
+            if(data[today].deletedInstances[0].path!==after) throw new Error("unexpected first write")
+            const prepared=texts(data[other]).join()
+            marks.push("held "+prepared)
+            arrived.resolve(prepared)
+            await release.promise
+            return modify(f,value,...args)
+          }
+          const rename=one.dayStateManager.renameTaskPath(before,after)
+          const prepared=await arrived.promise
+          if(scenario==="arrival-during") await delivery()
+          const limit=Date.now()+3500
+          while(views.size<2 && Date.now()<limit) await new Promise(r=>setTimeout(r,25))
+          const listeners=views.size
+          const during=texts(JSON.parse(await vault.adapter.read(file)).days[other])
+          marks.push("release "+during.join())
+          release.resolve()
+          await Promise.all([rename,...imports])
+          const atEnd=JSON.parse(await vault.adapter.read(file)).days
+          await one.dayStateFiles.mergeExternalChange(month)
+          const fresh=new plugin.dayStateService.constructor(plugin)
+          const loaded={}
+          for(const k of [today,other]) loaded[k]=await fresh.loadDay(fresh.getDateFromKey(k))
+          const check=days=>[texts(days[today]),texts(days[other]),days[today].deletedInstances.map(x=>[x.path,x.deletionType]),days[today].hiddenRoutines.map(x=>x.path)]
+          one.dayStateManager.clear()
+          await one.dayStateManager.ensure(today)
+          const hidden=[before,after].map(path=>one.dayStateManager.isHidden({dateKey:today,instanceId:"unrelated",path}))
+          return {listeners,prepared,during,atEnd:check(atEnd),fresh:check(loaded),hidden}
+        },{file,before,after,today,other,month,scenario,id:PLUGIN_ID})
+        console.log("ARRIVAL",scenario,JSON.stringify(seen))
+        expect(seen.listeners).toBe(2)
+        expect(seen.prepared).toBe(scenario==="arrival-prior"?"second,incoming":"second")
+        expect(seen.during).toEqual(["second","incoming"])
+        const expected=[["first"],renameControl && scenario==="arrival-during"?["second"]:["second","incoming"],[[after,"temporary"]],[after]]
+        expect(seen.atEnd).toEqual(expected)
+        expect(seen.fresh).toEqual(expected)
+        expect(seen.hidden).toEqual([false,true])
+        const disk=JSON.parse(fs.readFileSync(path.join(vaultDir,file),"utf8")).days
+        expect([disk[today].comments.map(c=>c.text),disk[other].comments.map(c=>c.text),disk[today].deletedInstances.map(c=>[c.path,c.deletionType]),disk[today].hiddenRoutines.map(c=>c.path)]).toEqual(expected)
+        return
+      }
       if (scenario.startsWith("submit")) {
         await page.evaluate(async ({ file, before, after, today, scenario }) => {
           const app = window.app
