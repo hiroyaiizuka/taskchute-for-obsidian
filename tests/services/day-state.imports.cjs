@@ -8,8 +8,8 @@ function sorted(comments) {
   return comments?.slice().sort((x, y) => x.id.localeCompare(y.id))
 }
 
-async function checkImport(name, onFailure = undefined) {
-  const rename = name === 'renamePending'
+async function checkImport(name, onFailure = undefined, duringRename = undefined) {
+  const rename = name === 'renamePending' || name === 'renameArrival'
   const restore = name === 'restoreRead' || name === 'restorePending'
   const rereading = onFailure || name === 'rereadClean' || name === 'rereadFailure'
   const h = setup({ traceReads: true })
@@ -22,8 +22,12 @@ async function checkImport(name, onFailure = undefined) {
   await first.getDayState(a)
   await second.getDayState(b)
   const merge = () => second.dayStateManager.options.dayStateService.mergeExternalChange(month)
-  input.days[b].comments.push(comment('incoming'))
-  h.put(input)
+  const deliver = () => {
+    input.days[b].comments.push(comment('incoming'))
+    h.put(input)
+    return h.read()
+  }
+  if (!duringRename) deliver()
   const before = h.read()
   h.reads.length = 0
   const backup = initial()
@@ -33,7 +37,9 @@ async function checkImport(name, onFailure = undefined) {
   const gate = h.pause(rename || name === 'restorePending' ? 'write' : 'read')
   let external
   let probe
-  if (rename || name === 'restorePending') {
+  if (duringRename) {
+    external = await duringRename({ h, first, second, gate, deliver })
+  } else if (rename || name === 'restorePending') {
     const changing = rename ? first.dayStateManager.renameTaskPath(oldPath, newPath) : replace()
     await gate.at
     const importing = merge()
