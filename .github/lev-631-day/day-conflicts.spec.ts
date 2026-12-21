@@ -12,6 +12,7 @@ const after = "TaskChute/Tasks/after.md"
 const backup = "TaskChute/Logs/backups/" + month + "/" + new Date().toISOString().replace(/[:.]/g, "-") + ".state.json"
 const control = process.env.DAY_CONTROL === "1"
 const intermediate = process.env.DAY_CONTROL === "2"
+const syncControl = process.env.DAY_CONTROL === "3"
 
 function day(id: string, text: string, deleted = false) {
   return {
@@ -21,16 +22,17 @@ function day(id: string, text: string, deleted = false) {
   }
 }
 
-const seed = (text: string) => JSON.stringify({
-  days: { [today]: day("a", "first"), [other]: day("b", text, true) },
+const seed = (text: string, hidden = false) => JSON.stringify({
+  days: { [today]: day("a", "first"), [other]: { ...day("b", text, true), hiddenRoutines: hidden ? [{path:before,instanceId:null,hiddenAt:1000}] : [] } },
   metadata: { version: "1.0" },
 })
 
 const boundaries = ["late", "early", "ok", "submit0", "submit1", "import-read", "import-write"]
 const initial = ["A", "B", "C"]
-for (const scenario of intermediate ? boundaries : control ? initial : [...initial, ...boundaries]) test.describe(scenario, () => {
+const sync = ["import-rename", "import-later"]
+for (const scenario of syncControl ? sync : intermediate ? boundaries : control ? initial : [...initial, ...boundaries, ...sync]) test.describe(scenario, () => {
   test.use({ seedVault: {
-    [before]: "# prior", [file]: seed("old"), ...(scenario === "B" ? {} : { [backup]: seed("backup") }),
+    [before]: "# prior", [file]: seed("old", scenario === "import-rename"), ...(scenario === "B" ? {} : { [backup]: seed("backup") }),
   } })
 
   test("day comments after overlapping writes", async ({ obsidian }) => {
@@ -163,7 +165,7 @@ for (const scenario of intermediate ? boundaries : control ? initial : [...initi
         }, { file, before, after, today, scenario })
         await wait("saved")
       } else if (scenario.startsWith("import-")) {
-        await page.evaluate(async ({ file, today, other, scenario, month }) => {
+        await page.evaluate(async ({ file, today, other, scenario, month, before, after }) => {
           const app = window.app
           const first = app.workspace.getLeavesOfType("taskchute-view")[0].view
           const leaf = app.workspace.getLeaf("split")
@@ -176,7 +178,7 @@ for (const scenario of intermediate ? boundaries : control ? initial : [...initi
           const raw = JSON.parse(await vault.adapter.read(file))
           raw.days[other].comments.push({id:"incoming",text:"incoming",at:Date.now(),updatedAt:Date.now()})
           await vault.adapter.write(file, JSON.stringify(raw))
-          const reading = scenario === "import-read"
+          const reading = scenario === "import-read" || scenario === "import-later"
           const op = reading ? "read" : "modify"
           const io = vault[op].bind(vault)
           const gate = Promise.withResolvers()
@@ -198,13 +200,22 @@ for (const scenario of intermediate ? boundaries : control ? initial : [...initi
             second.pendingReloadAfterBarrier = true
             return second.processBarrierPendingExternalChanges()
           }
-          const early = reading ? merge() : save()
+          const early = reading ? merge() : scenario === "import-rename" ? first.dayStateManager.renameTaskPath(before, after) : save()
           await arrived.promise
+          window.marks.push(op + " held")
           const late = reading ? save() : merge()
+          if (scenario === "import-later") {
+            await late
+            raw.days[other].comments.push({id:"later",text:"later",at:Date.now()+1,updatedAt:Date.now()+1})
+            await vault.adapter.write(file, JSON.stringify(raw))
+            window.marks.push("second input", JSON.parse(await vault.adapter.read(file)).days[other].comments.map(c=>c.text).join(","))
+          }
           await new Promise(resolve => setTimeout(resolve, 50))
+          window.marks.push("release " + op)
           gate.resolve()
           await Promise.all([early,late])
-        }, { file, today, other, scenario, month })
+          if (scenario === "import-later") await merge()
+        }, { file, today, other, scenario, month, before, after })
       } else if (scenario === "C" || retry) {
         await edit("earlier")
         await wait("earlier")
@@ -259,8 +270,14 @@ for (const scenario of intermediate ? boundaries : control ? initial : [...initi
       if (scenario.startsWith("import-")) {
         const comments = days[other].comments.map(c=>c.text)
         console.log("IMPORT",scenario,comments)
-        expect(observed).toEqual([["added","first"],"old",before])
-        expect(comments).toEqual(intermediate ? ["old"] : ["old","incoming"])
+        if (scenario === "import-rename") {
+          const hidden = days[other].hiddenRoutines.map(row=>row.path).sort()
+          console.log("HIDDEN",JSON.stringify(hidden))
+          expect(hidden).toEqual(syncControl ? [after,before].sort() : [after])
+          expect(observed).toEqual([["first"],"old",after])
+        } else expect(observed).toEqual([["added","first"],"old",before])
+        if (scenario === "import-later") expect(await page.evaluate(() => window.marks)).toContain("old,incoming,later")
+        expect(comments).toEqual(intermediate ? ["old"] : scenario === "import-later" && !syncControl ? ["old","incoming","later"] : ["old","incoming"])
       } else if (retry) expect(observed).toEqual([[intermediate && scenario === "late" ? "first" : "edited"],"backup",before])
       else if (intermediate && scenario === "submit0") expect(observed).toEqual([["added","first"],"old",before])
       else if (intermediate && scenario === "submit1") expect(observed).toEqual([["first"],"old",after])
