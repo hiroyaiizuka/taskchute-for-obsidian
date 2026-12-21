@@ -44,6 +44,10 @@ env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state
 
 `--retry` と製品IDを指定する。復元前に3回編集する。初回の書込を待たせて次の2件と復元を予約し、復元の書込も待たせる。Store が後の2件で同じ最新値を渡したことを確認する。retryClean は全件成功、retryAfterFailure は最新値の最初の書込だけを失敗させ、同じエラーの拒否と次の成功を別々に確認する。復元直後は restored と backup、最後の保存成功後にキャッシュを破棄して edited と backup、一時削除を要求する。自動再試行や画面のエラー表示は対象外。
 
+## 同月取込中の変更を比べる
+
+`--sync` と製品IDを指定する。renamePending は改名の月書込を止めて取込を開始する。新しいパスだけが非表示となり、別のタスクが旧名を使うときの Store.isHidden が false、一時削除が新パスだけであることを確認する。laterSync は取込の初回読取を止め、1日に追記してから2日に incoming と later のある月を置く。最初の読取を解放して再通知し、各コメントが1件ずつ残ることを確認する。比較するのは一時ディスク、新規サービス、LogView のコメント、キャッシュ破棄後の Store。実際の同期イベントの配送は模擬しない。
+
 ## 判定
 
 1. [Month.tla](Month.tla) と [Month.cfg](Month.cfg) の結果を pstack の /statechart で読む。全到達状態の探索と各条件の検査は別々に走る。通常の探索は7初期状態、78生成、55状態、残り0。反例で止まった回の件数を完走件数に使わない。
