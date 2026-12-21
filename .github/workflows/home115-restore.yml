@@ -1,0 +1,91 @@
+name: LEV-595 terminal restart and duplicate launch check
+on:
+  push:
+    branches: [ci/home115-restore-5e052098]
+    paths: [.github/workflows/home115-restore.yml]
+permissions:
+  contents: read
+jobs:
+  obsidian:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - { subject: 'a686ea727c64c4accf4b9fa272cba06bfe8705dc', mode: base }
+          - { subject: 'f3ec289861202bb9de2d3c5584651371884a98b4', mode: head }
+          - { subject: 'f3ec289861202bb9de2d3c5584651371884a98b4', mode: fault }
+          - { subject: 'f3ec289861202bb9de2d3c5584651371884a98b4', mode: full }
+          - { subject: 'f3ec289861202bb9de2d3c5584651371884a98b4', mode: combined }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install Linux display dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Restart an isolated Obsidian process and read its ledger
+        shell: bash
+        env:
+          SUBJECT: ${{ matrix.subject }}
+          SCENE: ${{ matrix.mode }}
+          TZ: Asia/Tokyo
+          OUT: ${{ github.workspace }}/out
+          STOP: 'd8c9d65191dca5f0a69f7a827d67b399ef3eb4c1'
+        run: |
+          set -euo pipefail
+          [[ $SUBJECT =~ ^[0-9a-f]{40}$ && $SCENE =~ ^(base|head|fault|full|combined)$ ]]
+          mkdir "$OUT"
+          git rev-parse HEAD | tee "$OUT/workflow"
+          git worktree add --detach "$RUNNER_TEMP/subject" "$SUBJECT"
+          cd "$RUNNER_TEMP/subject"
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          git rev-parse HEAD | tee "$OUT/subject"
+          git show -s --format='%P %T' HEAD | tee "$OUT/parents-tree"
+          if [[ "$SCENE" != base ]]; then
+            test "$(git rev-parse HEAD^1)" = "3a7ad55a57e3598744be51fa110ce174da1990f7"
+            test "$(git rev-parse HEAD^2)" = "a686ea727c64c4accf4b9fa272cba06bfe8705dc"
+          fi
+          if [[ "$SCENE" = combined ]]; then
+            git -c user.name=CI -c user.email=ci@example.invalid merge --no-ff --no-commit "$STOP"
+            test "$(git rev-parse MERGE_HEAD)" = "$STOP"
+            git rev-parse MERGE_HEAD | tee "$OUT/second-parent"
+            git write-tree | tee "$OUT/tree"
+            test "$(cat "$OUT/tree")" = 'b809d781d07ad2d5ec3145551c0fe6656c157150'
+          fi
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME USERPROFILE="$HOME" SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME TCO_RUN_ID TCO_TASK_ID TCO_VAULT_PATH TASKCHUTE_E2E_REAL_CLAUDE
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          nice -n 15 npm ci --no-fund --no-audit --ignore-scripts
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          git diff --exit-code -- src
+          if [[ "$SCENE" = full ]]; then
+            nice -n 15 xvfb-run -a npm run test:e2e -- --reporter=list 2>&1 | tee "$OUT/full.log"
+          elif [[ "$SCENE" = combined ]]; then
+            nice -n 15 npm run test:unit -- --runInBand --runTestsByPath tests/features/ai-task/uri/stop-run-timer.test.ts tests/features/goal/session-task-end.test.ts tests/features/ai-task/ledger/run-ledger-manager.test.ts tests/features/ai-task/ai-task-manager-crash-restore.test.ts 2>&1 | tee "$OUT/regression.log"
+            nice -n 15 xvfb-run -a npm run test:e2e -- restore-terminal-after-crash.spec.ts control-by-uri.spec.ts record-ai-sessions-as-tasks.spec.ts --reporter=list 2>&1 | tee "$OUT/joined.log"
+          else
+            git show 2d65ef623fc229c2a71031a0b818c71763fb4490:.github/lev-595-ci/terminal-restore.spec.ts > tests/e2e/specs/home115.spec.ts
+            python3 "$GITHUB_WORKSPACE/.github/home115/probe405.py"
+            export TMPDIR="$(mktemp -d /tmp/restore.XXXXXX)"
+            nice -n 15 xvfb-run -a npm run test:e2e -- home115.spec.ts -g ' soon$' --reporter=list 2>&1 | tee "$OUT/restart.log"
+            test -s "$OUT/soon-summary.jsonl"
+          fi
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: restart-${{ matrix.mode }}
+          path: out
+          if-no-files-found: error
+          retention-days: 14
