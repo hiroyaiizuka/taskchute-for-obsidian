@@ -2545,7 +2545,7 @@ describe('a merge beside a cached day save (LEV-631)', () => {
     expect(textsOf(await fresh.ensure('2026-10-02'))).toEqual(['second', 'incoming'])
   })
 
-  it.each(['before', 'during'])('keeps a comment arriving %s the rename write when both views merge', async (arrival) => {
+  async function holdRename(arrival: string) {
     const { plugin, store, vault } = createPlugin()
     const one = '2026-10-01'
     const two = '2026-10-02'
@@ -2575,6 +2575,11 @@ describe('a merge beside a cached day save (LEV-631)', () => {
     expect(await untilHeld(hold)).toBe(true)
     expect(vault.modify.mock.calls[0][1].includes('incoming')).toBe(arrival === 'before')
     if (arrival === 'during') store.set(PATH, file())
+    return { plugin, store, service, a, b, one, two, second, file, hold, rename }
+  }
+
+  it.each(['before', 'during'])('keeps a comment arriving %s the rename write when both views merge', async (arrival) => {
+    const { plugin, store, a, b, one, two, hold, rename } = await holdRename(arrival)
     const imports = [a.merge(), b.merge()]
     await settle()
     hold.release()
@@ -2592,6 +2597,52 @@ describe('a merge beside a cached day save (LEV-631)', () => {
     expect(fresh.isHidden({ dateKey: one, instanceId: 'other', path: 'TASKS/a.md' })).toBe(false)
     expect(fresh.isHidden({ dateKey: one, instanceId: 'other', path: 'TASKS/z.md' })).toBe(true)
     expect(noticeMock).not.toHaveBeenCalled()
+  })
+
+  it.each<[string, number]>([
+    ['edit', 1], ['deletion', 1], ['edit', 2], ['deletion', 2], ['append', 2],
+  ])('keeps the latest %s across %i notifications during a rename', async (change, count) => {
+    const { plugin, store, a, b, one, two, second, file, hold, rename } = await holdRename('during')
+    const imports = []
+    if (count === 2) {
+      imports.push(a.merge(), b.merge())
+      await settle()
+    }
+    if (change === 'append') {
+      second.comments!.push({ id: 'later', at: 4000, text: 'later', updatedAt: 4000 })
+    } else {
+      const update = change === 'edit' ? { text: 'edited' } : { deletedAt: 4000 }
+      second.comments![1] = { ...second.comments![1], ...update, updatedAt: 4000 }
+    }
+    store.set(PATH, file())
+    imports.push(a.merge(), b.merge())
+    await settle()
+    hold.release()
+    await Promise.all([rename, ...imports])
+    await a.merge()
+
+    const fresh = makeDayStore(new DayStatePersistenceService(plugin))
+    expect(savedDays(store)[two].comments).toEqual(second.comments)
+    expect((await fresh.ensure(two)).comments).toEqual(second.comments)
+    const visible = second.comments!.filter(c => !c.deletedAt).map(c => c.text)
+    expect(fresh.getComments({ dateKey: two }).map(c => c.text).sort()).toEqual(visible.sort())
+    expect((await fresh.ensure(one)).hiddenRoutines.map(entry => entry.path)).toEqual(['TASKS/z.md'])
+    expect(deletedPathsOn(store, one)).toEqual(['TASKS/z.md'])
+  })
+
+  it('discards both notifications when a whole month is restored during a rename', async () => {
+    const { service, store, a, b, second, file, hold, rename } = await holdRename('during')
+    const imports = [a.merge(), b.merge()]
+    await settle()
+    second.comments!.push({ id: 'later', at: 4000, text: 'later', updatedAt: 4000 })
+    store.set(PATH, file())
+    imports.push(a.merge(), b.merge())
+    await settle()
+    const restore = service.restoreMonth('2026-10', restoredFile())
+    hold.release()
+    await Promise.all([rename, restore, ...imports])
+    await b.merge()
+    expect(daysOnDisk(store)).toEqual({ '2026-10-01': ['deleted i-a', 'restored comment'] })
   })
 
   it.each([true, false])('keeps both appends when the later input repeats the first one (%s)', async (includesIncoming) => {
