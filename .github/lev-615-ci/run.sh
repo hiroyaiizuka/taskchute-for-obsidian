@@ -16,7 +16,7 @@ REAL_HOME=$real_home node -e '
 # Only CI test files may differ from the commit under review.
 head=$(cat .github/lev-615-ci/head.txt)
 main=0edb7751a54a7ed994716b9c9e2fc229692d8968
-pr=e2a92a8cbc7ea76f822e8359a18dedcf7a160a56
+pr=15afb530b0bf82cc6383e242923cf51312300bd5
 test "$(git show -s --format=%P "$head")" = "$main $pr"
 test "$(git rev-parse "$head^{tree}")" = "$(git merge-tree --write-tree "$main" "$pr")"
 git diff --exit-code "$head" HEAD -- . ':(exclude).github/lev-615-ci/**' ':(exclude).github/workflows/lev-615-per-view-unreadable.yml'

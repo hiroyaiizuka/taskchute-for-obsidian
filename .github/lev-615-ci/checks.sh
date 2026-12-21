@@ -61,3 +61,16 @@ npm run test:unit -- --runInBand --runTestsByPath "$probe" -t 'checks the confir
 test "$result" = 1
 grep -E 'Tests: +1 failed,' "$OUT/unchanged.log"
 grep -F 'Received: "refused"' "$OUT/unchanged.log"
+
+# The second reader of the same file could not save day 7.
+git worktree add --detach "$HOME/parallel" 1ed6e4bced38ffdd50190641bbd8f3789266dee6
+ln -s "$HOME/source/node_modules" "$HOME/parallel/node_modules"
+cd "$HOME/parallel"
+git rev-parse HEAD
+cp "$HOME/source/$testfile" "$probe"
+result=0
+npm run test:unit -- --runInBand --runTestsByPath "$probe" -t 'checks the confirmed day when C reloads .*background finishes first' \
+  2>&1 | tee "$OUT/parallel.log" || result=$?
+test "$result" = 1
+grep -E 'Tests: +1 failed,' "$OUT/parallel.log"
+grep -F 'Received: "refused"' "$OUT/parallel.log"

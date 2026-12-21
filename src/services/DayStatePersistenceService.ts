@@ -482,6 +482,8 @@ export class DayStatePersistenceService {
     }
     if (this.cache.has(monthKey)) return this.cache.get(monthKey)!;
 
+    const committed = loadingDay && firstRead ? this.shared.committed.get(monthKey) : undefined;
+    const verifying = committed?.pendingSince !== undefined;
     const read = await this.readMonthFile(monthKey);
     if (read.kind === 'unreadable' || read.kind === 'empty') {
       if (read.kind === 'unreadable') {
@@ -500,23 +502,21 @@ export class DayStatePersistenceService {
     }
 
     this.provisionalMonths.delete(monthKey);
-    // Another load or a write may have cached the month while this read ran; two months would let the later write drop the other's days.
-    if (this.cache.has(monthKey)) {
-      return this.cache.get(monthKey)!;
+    const cached = this.cache.get(monthKey);
+    const current = !this.needsReload(monthKey, generation);
+    // A concurrent reader can confirm the same file first. Each view still needs its own exact read.
+    if (current && verifying && firstRead && this.monthReads.get(monthKey) === firstRead &&
+        this.shared.committed.get(monthKey) === committed && (!cached || committed.pendingSince === undefined) &&
+        read.kind === 'parsed' && read.raw === committed.payload) {
+      firstRead.generation = generation;
+      delete committed.pendingSince;
     }
+    // Share one month so concurrent saves keep each other's days.
+    if (cached) return cached;
     const monthly = read.kind === 'parsed' ? read.month : this.normalizeMonthlyState({});
     this.ensureMetadata(monthly);
     // A read started before another view's failure can still return the old file.
-    if (!this.needsReload(monthKey, generation)) {
-      this.cache.set(monthKey, monthly);
-      // Only a fresh view reading the exact committed file has nothing left to merge.
-      const committed = this.shared.committed.get(monthKey);
-      if (loadingDay && firstRead && this.monthReads.get(monthKey) === firstRead &&
-          committed?.pendingSince !== undefined && read.kind === 'parsed' && read.raw === committed.payload) {
-        firstRead.generation = generation;
-        delete committed.pendingSince;
-      }
-    }
+    if (current) this.cache.set(monthKey, monthly);
     return monthly;
   }
 
