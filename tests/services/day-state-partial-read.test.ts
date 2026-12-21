@@ -2613,6 +2613,102 @@ describe('a merge beside a cached day save (LEV-631)', () => {
   })
 })
 
+describe('a failed reread after a day save (LEV-631)', () => {
+  const incoming = { id: 'incoming', at: 3000, text: 'incoming', updatedAt: 3000 }
+
+  async function failReread() {
+    const { plugin, store, vault } = createPlugin()
+    const second = dayWith('second')
+    store.set(PATH, syncedFile(second))
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    const first = await a.days.ensure('2026-10-01')
+    await b.days.ensure('2026-10-02')
+    second.comments!.push(incoming)
+    const initial = syncedFile(second)
+    store.set(PATH, initial)
+    const hold = holdOnce()
+    vault.read.mockImplementationOnce(async () => {
+      await hold.wait()
+      return initial
+    })
+    const merge = b.merge()
+    expect(await untilHeld(hold)).toBe(true)
+    first.comments!.push({ id: 'latest', at: 3000, text: 'latest', updatedAt: 3000 })
+    await a.days.persist('2026-10-01')
+    const fault = new Error('reread unavailable')
+    vault.read.mockRejectedValueOnce(fault)
+    hold.release()
+    expect(await merge).toEqual([])
+    expect(console.error).toHaveBeenCalledWith(expect.any(String), fault)
+    expect(vault.modify).toHaveBeenCalledTimes(1)
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['second'])
+    return { plugin, store, vault, service, a, b }
+  }
+
+  it.each(['same view', 'other view', 'cleared cache', 'later append'])('recovers the comment once on notification (%s)', async (scenario) => {
+    const { plugin, store, vault, a, b } = await failReread()
+    const view = scenario === 'same view' ? b : a
+    const expected = ['incoming', 'second']
+    if (scenario === 'cleared cache') view.days.clear()
+    if (scenario === 'later append') {
+      const later = dayWith('second')
+      later.comments!.push({ id: 'later', at: 4000, text: 'later', updatedAt: 4000 })
+      store.set(PATH, syncedFile(later))
+      expected.push('later')
+    }
+    expect(await view.merge()).toContain('2026-10-02')
+    await b.merge()
+    expect(vault.modify).toHaveBeenCalledTimes(2)
+    const reader = new DayStatePersistenceService(plugin)
+    expect(textsOf(await reader.loadDay(october(1)))).toEqual(['kept comment', 'latest'])
+    expect(textsOf(await reader.loadDay(october(2)))?.sort()).toEqual(expected.sort())
+    expect(noticeMock).not.toHaveBeenCalled()
+  })
+
+  it.each(['edit', 'deletion'])('respects a newer %s on notification', async (action) => {
+    const { plugin, store, a } = await failReread()
+    const latest = { ...incoming, updatedAt: 4000, ...(action === 'edit' ? { text: 'edited' } : { deletedAt: 4000 }) }
+    const later = dayWith('second')
+    later.comments!.push(latest)
+    store.set(PATH, syncedFile(later))
+    await a.merge()
+    expect((await new DayStatePersistenceService(plugin).loadDay(october(2))).comments).toEqual(later.comments)
+  })
+
+  it('discards the comment when a whole month is restored before notification', async () => {
+    const { service, store, vault, b } = await failReread()
+    await service.restoreMonth('2026-10', restoredFile())
+    await b.merge()
+    expect(vault.modify).toHaveBeenCalledTimes(2)
+    expect(daysOnDisk(store)).toEqual({ '2026-10-01': ['deleted i-a', 'restored comment'] })
+  })
+
+  it('keeps the comment when the restore fails', async () => {
+    const { service, store, vault, b } = await failReread()
+    const fault = new Error('restore failed')
+    vault.modify.mockRejectedValueOnce(fault)
+    await expect(service.restoreMonth('2026-10', restoredFile())).rejects.toBe(fault)
+    await b.merge()
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['second', 'incoming'])
+  })
+
+  it('waits for another notification if the file still cannot be read or the write fails', async () => {
+    const { store, vault, a, b } = await failReread()
+    vault.read.mockRejectedValueOnce(new Error('still unavailable'))
+    expect(await a.merge()).toEqual([])
+    expect(vault.modify).toHaveBeenCalledTimes(1)
+    vault.modify.mockRejectedValueOnce(new Error('merge write failed'))
+    await b.files.mergeExternalChange('2026-10')
+    expect(vault.modify).toHaveBeenCalledTimes(2)
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['second'])
+    await a.merge()
+    expect(vault.modify).toHaveBeenCalledTimes(3)
+    expect(textsOf(savedDays(store)['2026-10-02'])).toEqual(['second', 'incoming'])
+  })
+})
+
 describe('a merge whose read returns while a restore of the month is being written (LEV-631)', () => {
   it('discards the previous file when a restore finishes during a warm merge read', async () => {
     const { plugin, store, vault } = createPlugin()
