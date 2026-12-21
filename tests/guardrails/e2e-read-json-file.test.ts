@@ -26,6 +26,10 @@ const ALLOWED_RAW_JSON_READS: Record<string, { reads: number; why: string }> = {
     reads: 1,
     why: 'the broker descriptor is written once, by one writeFileSync outside Obsidian, and is read after a terminal runs on that broker',
   },
+  'specs/ai-pane/restore-terminal-after-crash.spec.ts': {
+    reads: 1,
+    why: 'the run ledger is written to a .tmp file and renamed over the ledger, so it is never seen cut short; the read is polled',
+  },
   'specs/upgrade/hand-over-terminals-on-update.spec.ts': {
     reads: 1,
     why: 'the broker descriptor is written once, by one writeFileSync outside Obsidian, and is read after a terminal runs on that broker',
