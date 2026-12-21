@@ -3,7 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey, writeFakeClaude } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, aiRunLogStatuses, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey, writeFakeClaude } from "../../helpers/aiTask"
 import { readJsonFile } from "../../helpers/readJsonFile"
 
 // LEV-459: obsidian://taskchute lets another program start, stop and close an
@@ -210,9 +210,10 @@ test("stop-run-timer refuses a different start and stops the matching run and ro
   await page.screenshot({ path: testInfo.outputPath("lev661-refused.png") })
 
   expect(await request(page, vaultDir, stop)).toMatchObject({
-    ok: true, op: stop.op, task: { taskId: AI_TASK_ID }, runs: [{ runId }], timers: [timer],
+    ok: true, op: stop.op, task: { taskId: AI_TASK_ID }, timers: [timer],
+    runs: [{ runId, status: expect.stringMatching(/^(stopping|stopped)$/) }],
   })
-  await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: AI_TASK, status: "stopped" }])
+  await expect.poll(() => aiRunLogStatuses(vaultDir)).toEqual({ [AI_TASK]: "stopped" })
   await expect.poll(() => rowState(taskRow(page, AI_TASK))).toBe("done")
   expect(await timerPaths(page, vaultDir)).toEqual([])
   await page.screenshot({ path: testInfo.outputPath("lev661-stopped.png") })

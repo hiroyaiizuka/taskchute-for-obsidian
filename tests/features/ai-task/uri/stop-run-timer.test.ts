@@ -139,14 +139,15 @@ describe.each(['ask', 'legacy'] as const)('%s with a run id', (operation) => {
           throw new Error('temporary delete failure')
         })
       }
+      const reason = interruption === 'rebuilt row' ? 'run_replaced' : 'internal_error'
+      expect(await h[operation]()).toMatchObject({ ok: false, reason })
+      await flush()
       return { h, endedAt }
     }
 
     test('the same timer ends once at the CLI exit time even when the request fails', async () => {
       const { h, endedAt } = await interrupted()
-      expect(await h[operation]()).toMatchObject({ ok: false })
       expect(h.window.last.killed).toEqual([])
-      await flush()
       const [row] = h.view.taskInstances
       expect({
         state: row.state, end: row.stopTime?.getTime(), timers: await h.read(), logs: h.logs(),
@@ -159,8 +160,6 @@ describe.each(['ask', 'legacy'] as const)('%s with a run id', (operation) => {
 
     test('a successor starting before the deferred exit is applied keeps its timer', async () => {
       const { h } = await interrupted(true)
-      expect(await h[operation]()).toMatchObject({ ok: false })
-      await flush()
       expect(h.window.children).toHaveLength(2)
       expect(h.window.manager.getActiveRunForTask(path)?.status).toBe('running')
       expect(h.window.last.killed).toEqual([])
@@ -169,6 +168,54 @@ describe.each(['ask', 'legacy'] as const)('%s with a run id', (operation) => {
       expect(await h.read()).toEqual([later])
       expect(h.logs()).toEqual([])
     })
+  })
+
+  test('a deferred CLI exit completes before the shell closes and is not logged again', async () => {
+    const h = await setup()
+    watchSession(h)
+    const endedAt = Date.parse(timer.startTime) + 25_000
+    h.adapter.write.mockImplementationOnce(async () => {
+      h.device.clock.advance(60_000)
+      h.run.cliEndedAt = endedAt
+      h.window.last.say({})
+      throw new Error('temporary delete failure')
+    })
+    expect(await h[operation]()).toMatchObject({ ok: false, reason: 'internal_error' })
+    expect(h.window.last.killed).toEqual([])
+    expect(h.row.stopTime?.getTime()).toBe(endedAt)
+    expect(await h.read()).toEqual([])
+    h.window.last.exit()
+    await flush()
+    expect(h.logs()).toHaveLength(1)
+    expect(h.reserve).not.toHaveBeenCalled()
+  })
+
+  test('a start reserved during the deferred delete keeps the timer for the new run', async () => {
+    const h = await setup()
+    watchSession(h)
+    const { manager } = h.window
+    let start: (() => ReturnType<typeof manager.startPreparedRun>) | undefined
+    const write = h.adapter.write.getMockImplementation()!
+    h.adapter.write.mockImplementationOnce(async () => {
+      h.window.last.exit()
+      throw new Error('temporary delete failure')
+    }).mockImplementationOnce(async (key, value) => {
+      await write(key, value)
+      const prepared = await manager.prepareRun(taskFile(path), { mode: 'headless' })
+      const reservation = manager.reserveTaskStart(path, TASK_ID)
+      start = () => manager.startPreparedRun(prepared, {
+        instanceId: timer.instanceId, timerStartedAt: Date.parse(timer.startTime),
+      }, reservation)
+    })
+    expect(await h[operation]()).toMatchObject({ ok: false })
+    if (!start) throw new Error('The deferred delete did not run')
+    const next = await start()
+    expect(next.status).toBe('running')
+    expect(h.window.last.killed).toEqual([])
+    expect(h.reserve).not.toHaveBeenCalled()
+    expect(h.row.state).toBe('running')
+    expect(await h.read()).toEqual([timer])
+    expect(h.logs()).toEqual([])
   })
 
   test('a follow-up during the deletion write keeps the inherited timer', async () => {

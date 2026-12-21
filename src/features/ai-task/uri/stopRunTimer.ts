@@ -90,27 +90,32 @@ export async function stopRunTimer(
   const timer = await storage.inspectTimers(select)
   if (!timer || !running() || !current() || claimed()) return 'run_replaced'
 
-  // Own the session's natural end too while the delete is in flight. Once
-  // the row transitions, a later exit must never repeat the stop by path.
+  const stop: GuardedTimerStop = {
+    timer,
+    current: ownsTimer,
+    markTimerCompleted: () => {
+      if (run.endsWithProcess) run.timerStopRunId = runId
+      const end = run[CLI_ENDED_AT] ?? run.endedAt
+      return end === undefined ? undefined : new Date(end)
+    },
+    select: (records) => {
+      const latest = select(records)
+      return latest?.date === timer.date ? latest : undefined
+    },
+  }
   run.pendingTimerStopRunId = runId
   try {
-    const completed = await complete({
-      timer,
-      current: ownsTimer,
-      markTimerCompleted: () => {
-        if (run.endsWithProcess) run.timerStopRunId = runId
-        const end = run[CLI_ENDED_AT] ?? run.endedAt
-        return end === undefined ? undefined : new Date(end)
-      },
-      select: (records) => {
-        const latest = select(records)
-        return latest?.date === timer.date ? latest : undefined
-      },
-    })
+    const completed = await complete(stop)
     if (completed === 'no-view') return 'view_unavailable'
     if (!completed) return 'run_replaced'
   } finally {
-    if (run.pendingTimerStopRunId === runId) delete run.pendingTimerStopRunId
+    try {
+      // The session watcher deferred this exit. If the row never transitioned,
+      // apply the exit once through the same guarded stop, never by path.
+      if (run.timerStopRunId !== runId && sessionEnded() && ownsTimer()) await complete(stop)
+    } finally {
+      if (run.pendingTimerStopRunId === runId) delete run.pendingTimerStopRunId
+    }
   }
 
   // No await between the final ownership check and signalling this conversation.
