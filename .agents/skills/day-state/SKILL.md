@@ -1,0 +1,47 @@
+---
+name: day-state
+description: TaskChute の日別保存、月の読み込み、取り込み、タスク改名、バックアップ復元、タスク再利用を変えるときに、2画面の保存競合を検査する。
+---
+
+# 日別保存を検査する
+
+読めなかった月を仮の画面から上書きせず、正常な保存、別日のコメント、一時削除を残す。月全体を明示的に復元した場合は、復元後の内容を次の保存で守る。
+
+## 実行
+
+Node 22.22.1 以降、Git の `merge-tree --write-tree`、npm、tar を使う。依存をインストールしたリポジトリのルートで実行する。対象製品はコミット済みの HEAD。検証ファイルは作業場所から読む。下記の固定コミットがローカルに必要。
+
+```sh
+env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state/check.mjs
+```
+
+`scripts/day-state/checker.lock` から npm が SHA-512 を照合して一時領域だけに tla@0.0.24 を入れる。実処理は隔離した Jest と一時月ファイルを使う。実機は起動しない。通常の Jest は `tests/services/day-state.*.cjs` を収集しない。
+
+`Day state` は [.github/workflows/day-state.yml](../../../.github/workflows/day-state.yml) の対象パスを変更した pull_request で走る。CI の HEAD は GitHub の PR 仮合流。ログの `Product`、親、`Temporary merge parents`、各 `Read` の src ツリーを照合する。
+
+## 判定
+
+1. [Month.tla](Month.tla) と [Month.cfg](Month.cfg) の結果を pstack の /statechart で読む。全到達状態の探索と各条件の検査は別々に走る。通常の探索は7初期状態、78生成、55状態、残り0。反例で止まった回の件数を完走件数に使わない。
+2. `current product` と `unmodified merge` の全件を確認する。失敗した経路の `before`、停止時の `paused`、順に記録した `writes`、再読した `after` を比べる。直接呼び出しと画面の内部経路で同じ損失を二重計上しない。
+3. `CONTROL` は検出力の確認に限る。固定旧版では裏画面起動後の上書きと別日保存の両順を再現する。仮合流の一時コピーでは世代判定、書込待ち、正常保存を個別に無効にする。該当する損失が起きなければ検査自体が失敗する。HEAD が旧版と同一でも通常判定に例外を設けない。
+4. モデルで違反が出たら、同じ待ち位置と結果を実処理で照合する。再現できなければモデルと実経路の違いを調べる。実処理だけで失われても失敗。未対応の入力、比較不能、試験の例外も成功に数えない。
+
+## 対応と限界
+
+共有するのは同じ plugin の1か月。2画面、2日、各日1件の既存コメント、1件の一時削除、1回の保存と相手の操作1回に限定する。集合の各要素は記録の有無。画面は別々のストアを持つ。次の待ち位置の間にモデルの他の動作が入る。無関係な UI、バックアップ作成とタイマーは独立した動作に数えない。
+
+| 条件 | 実処理と待ち位置 |
+| --- | --- |
+| Guard / Background | `src/services/DayStatePersistenceService.ts` の loadMonth が readMonthFile で失敗。別画面の onOpen が全消去して再読し、保存。元の saveDay が writeDay の世代判定を通れるか検査。実処理では `src/features/core/services/TaskReuseService.ts` の reuseTaskAtDate による復元も検査。 |
+| Fresh | writeMonthNow が保存内容を生成し vault.modify で待つ。別画面がキャッシュを消し、loadMonth が monthWrites を待って別日を保存する。両日を入れ替える。 |
+| Import | mergeExternalChange が月を読んだ後か保存の modify の前で待つ。取り込む変更を保存完了前に読み取る順序に限定。共有月の編集と取り込みの両方を確認。 |
+| KeepSave / KeepPath | `src/features/core/views/TaskChuteView.ts` の handleFileRename → `src/services/DayStateStoreService.ts` の renameTaskPath → 永続化の read と modify。改名が古い月を読み、保存後に書くと新コメントが消える。逆順では一時削除のパスが旧名に戻る。 |
+| KeepBackup / Cold / Replace | `src/features/log/views/LogView.ts` の復元確認後のコールバック → `src/features/log/services/BackupRestoreService.ts` の restoreFromBackup → restoreMonth → reloadOpenTaskViews。復元の modify 前に別日を保存すると、キャッシュありでは復元が巻き戻る。消去後の待機、最後に復元する順序も比較。 |
+
+`tests/services/day-state.routes.cjs` は当日を固定して `src/features/comments/CommentsController.ts` の submitDay から保存する。jsdom で内部入口を呼ぶ。実際のウィンドウでの操作可否、モーダル中の同時入力、Obsidian のイベント配信、別プロセス、同一コメントの競合、外部で壊れたファイルの修復は検証外。有限モデルの全探索と実装の代表順序を区別する。
+
+## Sync
+
+固定旧版は `0edb7751a54a7ed994716b9c9e2fc229692d8968`。モデルの同期点は同版に `15afb530b0bf82cc6383e242923cf51312300bd5` を仮合流した src ツリー `13adea11ca172ffd03988fd09b0898d722b5fa2f`。この時点で KeepSave、KeepPath、KeepBackup は実装でも失敗する。
+
+対象変更後は /maintain-formal-verification-skill で共有範囲、待ち位置、保存単位を再確認する。対応が確認できてから同期点を進める。モデルか道具を変更したら Java 17 と [TLC 1.8.0](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0) の `tla2tools.jar` を使う。`TLC_JAR` に絶対パスを設定し、上のコマンドに `--compare` を付ける。全状態、各判定、違反までの手順と状態が両処理系で一致することを確かめる。
