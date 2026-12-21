@@ -56,11 +56,14 @@ async function notifyDuringRename({ h, first, second, gate, deliver, prior }) {
     expect(merge).not.toHaveBeenCalled()
   }
   expect(selfWrite).toEqual([false, false])
-  await jest.advanceTimersByTimeAsync(500)
+  // Start both debounce callbacks in the same turn. Yielding between them lets
+  // an unqueued peer write and reschedule the second callback before it starts.
+  jest.advanceTimersByTime(500)
   const imports = observers.flatMap(({ merge, count }) => {
     expect(merge.mock.calls).toEqual(Array.from({ length: count }, () => [month]))
     return merge.mock.results.map(result => result.value)
   })
+  await setImmediate()
   // On an unqueued service the peer can finish a separate write before release.
   const writesAtRelease = h.writes.length
   gate.resume()
