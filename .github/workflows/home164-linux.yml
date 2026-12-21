@@ -14,11 +14,9 @@ jobs:
       matrix:
         include:
           - phase: before
-            ref: 8861b5adbd50ef38aa1ccbdb624e229c628d962d
-          - phase: after
-            ref: 08a6c7488716b976b24c5c873115375a3fbb439d
-          - phase: suite
-            ref: 08a6c7488716b976b24c5c873115375a3fbb439d
+            ref: 0edb7751a54a7ed994716b9c9e2fc229692d8968
+          # Only the baseline changed. The paired product recording and full
+          # suite for 08a6c7488716b976b24c5c873115375a3fbb439d are in run 50699286752.
     steps:
       - uses: actions/checkout@v7
         with:
