@@ -13,36 +13,6 @@ const spec = "tests/e2e/specs/goals/receive-proposal.spec.ts"
 patch(spec, 'await check.check()', `await check.check()
           await proof(page, "03-selected", { before, input: body(file), checked: await check.isChecked() })`)
 patch(spec, 'await proof(page, "05-replayed", {', `await proof(page, "05-replayed", { record: body(file.replace(/\\.json$/, ".written.json")),`)
-if (fs.existsSync("src/features/goal/proposal/proposalState.ts") &&
-    !fs.existsSync("src/features/goal/proposal/UnappliedProposalImporter.ts")) {
-  patch(spec, 'successful task", async ({ obsidian })', 'successful task", async ({ obsidian, home })')
-  patch(spec, `    await page.locator(".taskchute-proposal-review").last().click({ timeout: 45000 })
-    await expect(review.locator('[data-field="task-0"]')).toBeDisabled()`, `
-    await proof(page, "02-interrupted", { record: body(record), pending: body(file), note: body(note), copies: taskCopies(vaultDir) })
-    const dir = path.join(home!, ".claude/projects/p")
-    fs.mkdirSync(dir, { recursive: true })
-    const id = "11111111-1111-4111-8111-111111111111"
-    fs.writeFileSync(path.join(dir, id + ".jsonl"), [
-      { type: "user", cwd: vaultDir, message: { role: "user", content: prompt } },
-      { type: "ai-title", aiTitle: "Site proposal" },
-      { type: "assistant", cwd: vaultDir, message: { role: "assistant", content: [{ type: "text", text: "Draft" }] } }
-    ].map(line => JSON.stringify(line)).join("\\n") + "\\n")
-    fs.unlinkSync(test.info().outputPath("stop"))
-    await page.evaluate(id => window.app.commands.executeCommandById(id), PLUGIN_ID + ":open-session-history")
-    const resume = page.locator('.ai-session-history__row[data-session-host="claude"] .ai-session-history__resume')
-    await expect(resume).toBeVisible()
-    await proof(page, "02-history", { id })
-    await resume.click()
-    await expect.poll(() => body(promptFile), {timeout: 30000}).toContain(id)
-    expect(body(file)).toBe(proposal)
-    expect(body(note)).toBe(before)
-    await proof(page, "02-resumed", { id, pending: body(file), note: body(note) })
-    // A new submission of the same values needs fresh approval after interruption.
-    fs.writeFileSync(file, JSON.stringify(JSON.parse(proposal), null, 2))
-    await expect(review).toBeVisible()
-    expect(taskCopies(vaultDir)).toEqual(["Once.md"])`)
-}
-
 fs.appendFileSync(spec, `
 if (reviews) test("Close without deciding retains the proposal on fixed builds", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
@@ -248,6 +218,13 @@ test("Restart and recover instructions then body without changing the proposal",
   const file = path.join(dir, "proposal-123456789-abcde.json")
   const record = file.replace(/\.json$/, ".written.json")
   const rules = path.join(vaultDir, "TaskChute/AI/Projects/Site/AGENTS.md")
+  const rulesHeader = "---\ntype: guide\n---\n\n"
+  await createNotes(page, { "TaskChute/AI/Projects/Site/AGENTS.md": rulesHeader + "Check the homepage\n" })
+  await page.evaluate(async relative => {
+    const vault = window.app.vault
+    await vault.process(vault.getAbstractFileByPath(relative), text =>
+      text.replace("status:", 'ai_instructions: "[[TaskChute/AI/Projects/Site/AGENTS]]"\nstatus:'))
+  }, project)
   const input = JSON.stringify({
     version: 1, target: { kind: "project", name: "Site" }, tasks: [],
     update: { content: "Launch the new website", instructions: "Review each page before launch" }
@@ -294,8 +271,7 @@ test("Restart and recover instructions then body without changing the proposal",
   await save.click()
   await expect(modal).toHaveCount(0)
   await expect.poll(() => read().keys).toEqual([expect.stringMatching(/^update:instructions:/)])
-  expect(read()).toMatchObject({ pending: input, copies: [], rules: "Review each page before launch\n" })
-  expect(body(note)).toMatch(/Original\n$/)
+  expect(read()).toMatchObject({ pending: input, copies: [], note: before.note, rules: rulesHeader + "Review each page before launch\n" })
   await page.waitForTimeout(500)
   await proof(page, "05-partial", read())
   const partial = read()
@@ -323,5 +299,91 @@ test("Restart and recover instructions then body without changing the proposal",
   expect(read()).toEqual(saved)
   await expect(offer).toHaveCount(0)
   await proof(page, "09-reloaded", read())
+})
+`)
+
+fs.appendFileSync(spec, String.raw`
+test("Resume after live and selective saves leaves an unchecked task pending", async ({ obsidian, home }) => {
+  test.setTimeout(125000)
+  const { page, vaultDir } = obsidian
+  const promptFile = await setup(page, vaultDir)
+  await openPicker(page, "project", "tree", "advance")
+  await expect.poll(() => fs.existsSync(promptFile), { timeout: 30000 }).toBe(true)
+  const prompt = await readJsonFile<string>(promptFile)
+  const file = path.join(vaultDir, ".taskchute/inbox", prompt.match(/proposal-tc-task-[A-Za-z0-9-]+-\d+-[0-9a-f]{5}\.json/)![0])
+  const record = file.replace(/\.json$/, ".written.json")
+  const note = path.join(vaultDir, project)
+  const folder = path.join(vaultDir, TASK_FOLDER)
+  const original = { version: 1, target: { kind: "project", name: "Site" }, tasks: [{ name: "Once" }], update: { content: "Draft" } }
+  const pending = JSON.stringify({ ...original, tasks: [...original.tasks, { name: "Later" }] })
+  const read = () => ({
+    pending: fs.existsSync(file) ? body(file) : null, note: body(note), keys: JSON.parse(body(record)),
+    tasks: fs.readdirSync(folder).filter(name => /^(Once|Later)/.test(name)).sort()
+      .map(name => [name, body(path.join(folder, name))])
+  })
+  const modal = page.locator(".taskchute-proposal-confirm")
+  fs.writeFileSync(file, JSON.stringify(original))
+  await expect(modal).toBeVisible()
+  await proof(page, "01-live", { input: body(file), note: body(note) })
+  fs.writeFileSync(test.info().outputPath("stop"), "")
+  await expect(modal).toHaveCount(0, { timeout: 20000 })
+  await expect.poll(() => fs.existsSync(record)).toBe(true)
+  expect(read()).toMatchObject({ pending: JSON.stringify(original), keys: ["task:once"] })
+  await proof(page, "02-stopped", read())
+  fs.writeFileSync(file, pending)
+  const offer = page.locator(".taskchute-proposal-review").last()
+  await offer.click({ timeout: 45000 })
+  await expect(modal.locator('[data-field="task-0"]')).toBeDisabled()
+  await expect(modal.locator('[data-field="task-1"]')).not.toBeChecked()
+  await modal.locator('[data-field="content"]').check()
+  await proof(page, "03-select-body", read())
+  await modal.locator(".mod-cta").click()
+  await expect(modal).toHaveCount(0)
+  expect(read()).toMatchObject({ pending, keys: ["task:once", expect.stringMatching(/^update:content:/)] })
+  expect(body(note)).toContain("Draft")
+  await page.evaluate(async relative => {
+    const vault = window.app.vault
+    await vault.process(vault.getAbstractFileByPath(relative), text => text.replace("Draft", "Manual"))
+  }, project)
+  const saved = read()
+  expect(saved.note).toContain("Manual")
+  expect(saved.tasks.map(task => task[0])).toEqual(["Once.md"])
+  await proof(page, "04-partial-edit", saved)
+  const dir = path.join(home!, ".claude/projects/p")
+  fs.mkdirSync(dir, { recursive: true })
+  const id = "11111111-1111-4111-8111-111111111111"
+  fs.writeFileSync(path.join(dir, id + ".jsonl"), [
+    { type: "user", cwd: vaultDir, message: { role: "user", content: prompt } },
+    { type: "ai-title", aiTitle: "Site proposal" },
+    { type: "assistant", cwd: vaultDir, message: { role: "assistant", content: [{ type: "text", text: "Draft" }] } }
+  ].map(line => JSON.stringify(line)).join("\n") + "\n")
+  fs.unlinkSync(test.info().outputPath("stop"))
+  await page.evaluate(id => window.app.commands.executeCommandById(id), PLUGIN_ID + ":open-session-history")
+  const resume = page.locator('.ai-session-history__row[data-session-host="claude"] .ai-session-history__resume')
+  await expect(resume).toBeVisible()
+  await proof(page, "05-history", read())
+  await resume.click()
+  await expect.poll(() => body(promptFile), { timeout: 30000 }).toContain(id)
+  expect(read()).toEqual(saved)
+  fs.writeFileSync(file, pending)
+  await page.waitForTimeout(3500)
+  await expect(modal).toHaveCount(0)
+  expect(read()).toEqual(saved)
+  await proof(page, "06-identical", read())
+  fs.writeFileSync(test.info().outputPath("stop"), "")
+  await page.waitForTimeout(5000)
+  await offer.click({ timeout: 45000 })
+  await expect(modal.locator('[data-field="task-0"]')).toBeDisabled()
+  await expect(modal.locator('[data-field="content"]')).toBeDisabled()
+  await modal.locator('[data-field="task-1"]').check()
+  await proof(page, "07-missing", read())
+  await modal.locator(".mod-cta").click()
+  await expect.poll(() => read().pending).toBeNull()
+  const final = read()
+  expect(final.tasks.map(task => task[0])).toEqual(["Later.md", "Once.md"])
+  expect(final.tasks[1]).toEqual(saved.tasks[0])
+  expect(final.note).toBe(saved.note)
+  expect(final.keys).toEqual([...saved.keys, "task:later"])
+  await proof(page, "08-only-later", final)
 })
 `)
