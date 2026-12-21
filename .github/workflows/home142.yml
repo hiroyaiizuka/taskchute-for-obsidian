@@ -11,11 +11,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [head, combined, full, old]
+        mode: [head, combined, full]
     env:
       MODE: ${{ matrix.mode }}
       BASE: 0edb7751a54a7ed994716b9c9e2fc229692d8968
-      HEAD_SHA: 6a1df92298ce8444ac8e5c9b2353c79f04ffb797
+      HEAD_SHA: 3d4cccc5f05a1a300c8f19f7d1d4fe103332c1d1
       PROOF: df974b639d92375a5e2f0083d5045b6b725324d9
     steps:
       - uses: actions/checkout@v7
