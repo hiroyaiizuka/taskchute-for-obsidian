@@ -99,6 +99,8 @@ interface SharedDayStateFiles {
   recentLocalWriteHashes: Map<string, { hashes: Map<string, number>; timestamp: number }>;
   provisionalMonths: Map<string, MonthlyDayStateFile>;
   monthWrites: Map<string, Promise<void>>;
+  /** A queued restore replaces the shared month, including any cached days. */
+  restoringMonths: Set<string>;
   monthWritesQueued: Map<string, number>;
 }
 
@@ -134,6 +136,7 @@ export class DayStatePersistenceService {
       recentLocalWriteHashes: new Map(),
       provisionalMonths: new Map(),
       monthWrites: new Map(),
+      restoringMonths: new Set(),
       monthWritesQueued: new Map(),
     },
   ) {
@@ -493,7 +496,7 @@ export class DayStatePersistenceService {
     const generation = this.readGeneration(monthKey);
     const firstRead = this.monthReads.has(monthKey) ? undefined : { generation: this.viewGeneration(monthKey) };
     if (firstRead) this.monthReads.set(monthKey, firstRead);
-    if (this.cache.has(monthKey)) {
+    if (this.cache.has(monthKey) && !this.shared.restoringMonths.has(monthKey)) {
       return this.cache.get(monthKey)!;
     }
     // The file still holds the month as it was before a write now running,
@@ -603,7 +606,9 @@ export class DayStatePersistenceService {
     );
     this.monthWrites.set(monthKey, settled);
     void settled.then(() => {
-      if (this.monthWrites.get(monthKey) === settled) this.monthWrites.delete(monthKey);
+      if (this.monthWrites.get(monthKey) !== settled) return;
+      this.monthWrites.delete(monthKey);
+      this.shared.restoringMonths.delete(monthKey);
     });
     return write;
   }
@@ -678,6 +683,7 @@ export class DayStatePersistenceService {
     this.ensureMetadata(month);
     month.metadata.lastUpdated = new Date().toISOString();
     this.monthReads.set(monthKey, { generation: this.readGeneration(monthKey) });
+    this.shared.restoringMonths.add(monthKey);
     await this.writeMonth(monthKey, month);
   }
 
@@ -741,12 +747,17 @@ export class DayStatePersistenceService {
     dateKey: string,
     state: DayState,
     generation: number,
-  ): Promise<void> {
+  ): Promise<DayState> {
+    // A restore can queue between loadMonth returning the cache and this save resuming.
+    while (this.shared.restoringMonths.has(monthKey)) {
+      month = await this.loadMonth(monthKey);
+    }
     // A concurrent updateDay must see this change before it clones the same day.
     if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey, generation);
     month.days[dateKey] = cloneDayState(state);
     month.metadata.lastUpdated = new Date().toISOString();
     await this.writeMonth(monthKey, month);
+    return month.days[dateKey];
   }
 
   async updateDay(
@@ -761,7 +772,7 @@ export class DayStatePersistenceService {
     const working = cloneDayState(current);
     const result = (mutator(working) as DayState) || working;
     if (!this.areDayStatesEqual(current, result)) {
-      await this.writeDay(monthKey, month, dateKey, result, generation);
+      return cloneDayState(await this.writeDay(monthKey, month, dateKey, result, generation));
     }
     return cloneDayState(month.days[dateKey]);
   }
