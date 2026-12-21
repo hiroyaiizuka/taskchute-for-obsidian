@@ -57,9 +57,10 @@ function setup(project = true) {
   let cliEndedAt: number | undefined
   const manager = { getRun: () => ({ status: 'running', cliEndedAt }) }
   const plugin = { ...host, aiTaskManager: manager, register: (fn: () => void) => callbacks.push(fn) }
-  const startSession = (previous?: string) => {
+  const startSession = (previous?: string, restart = false) => {
     cliEndedAt = undefined
-    watchSessionProposals(plugin as never, manager, 'run', path, target, project ? 'project' : 'goal', 'tree', previous)
+    const owner = restart ? { ...plugin, app: { ...plugin.app } } : plugin
+    watchSessionProposals(owner as never, manager, 'run', path, target, project ? 'project' : 'goal', 'tree', previous, previous ? mtime : undefined)
   }
   const end = async () => { cliEndedAt = Date.now(); await poll() }
   return { files, text, note, create, vault, adapter, rewrite, startSession, end, unload: () => callbacks.forEach(fn => fn()) }
@@ -191,6 +192,59 @@ test.each(['identical', 'formatted'])('only the failed task is retried after an 
   expect(s.create.mock.calls.map(([name]) => name)).toEqual(['First', 'Next', 'Next'])
   expect(JSON.parse(s.files.get(record)!)).toEqual(['task:first', 'task:next'])
   expect(s.files.has(path)).toBe(false)
+})
+
+test.each(['content', 'instructions'])('rewriting the same proposal offers a failed %s again for approval', async field => {
+  const s = setup()
+  const other = field === 'content' ? 'instructions' : 'content'
+  s.vault.process.mockRejectedValueOnce(new Error('offline'))
+  s.startSession()
+  await poll()
+  await approve(field)
+  await poll()
+  expect(confirmation()).toBeNull()
+  expect(s.files.get(path)).toBe(s.text)
+  s.rewrite(s.text)
+  await poll()
+  expect(confirmation()).toBeTruthy()
+  expect(confirmation().querySelector('[data-field="' + other + '"]')).toBeNull()
+  expect(s.vault.process).toHaveBeenCalledTimes(1)
+  await approve(field)
+  expect(s.files.get(record)).toContain('update:' + field + ':')
+  expect(s.files.get(record)).not.toContain('update:' + other + ':')
+  expect(s.files.get(path)).toBe(s.text)
+  s.rewrite(s.text)
+  await poll()
+  expect(confirmation()).toBeNull()
+  expect(s.create).toHaveBeenCalledTimes(2)
+})
+
+test.each(['failed', 'unselected'])('after restart only retry a previously failed task on explicit resend (%s)', async reason => {
+  const s = setup()
+  const text = JSON.stringify({
+    version: 1, target: { kind: 'project', name: 'Site' }, tasks: [{ name: 'Once' }, { name: 'Later' }],
+  })
+  s.files.set(path, text)
+  if (reason === 'failed') {
+    s.create.mockImplementationOnce(s.create.getMockImplementation()!).mockRejectedValueOnce(new Error('offline'))
+    s.startSession()
+    await poll()
+    await s.end()
+    s.create.mockClear()
+  } else {
+    s.files.set(record, JSON.stringify(['task:once']))
+  }
+  expect(s.files.get(path)).toBe(text)
+  expect(JSON.parse(s.files.get(record)!)).toEqual(['task:once'])
+  s.startSession(text, true)
+  await poll()
+  expect(s.create).not.toHaveBeenCalled()
+  s.rewrite(text)
+  await poll()
+  const retried = reason === 'failed'
+  expect(s.create.mock.calls.map(([name]) => name)).toEqual(retried ? ['Later'] : [])
+  expect(s.files.has(path)).toBe(!retried)
+  expect(JSON.parse(s.files.get(record)!)).toEqual(retried ? ['task:once', 'task:later'] : ['task:once'])
 })
 
 test('a repeated file during review cannot approve or prompt again for unselected fields', async () => {
