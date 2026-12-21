@@ -82,7 +82,7 @@ type MonthFileRead =
   | { kind: 'missing' }
   | { kind: 'empty' }
   | { kind: 'unreadable'; error: unknown }
-  | { kind: 'parsed'; month: MonthlyDayStateFile };
+  | { kind: 'parsed'; month: MonthlyDayStateFile; raw: string };
 
 /**
  * What every handle on the day state files shares: the months read, the
@@ -436,7 +436,7 @@ export class DayStatePersistenceService {
       if (!raw.trim()) {
         return { kind: 'empty' };
       }
-      return { kind: 'parsed', month: this.normalizeMonthlyState(JSON.parse(raw)) };
+      return { kind: 'parsed', month: this.normalizeMonthlyState(JSON.parse(raw)), raw };
     } catch (error) {
       return { kind: 'unreadable', error };
     }
@@ -467,11 +467,10 @@ export class DayStatePersistenceService {
     return generation !== this.readGeneration(monthKey);
   }
 
-  private async loadMonth(monthKey: string): Promise<MonthlyDayStateFile> {
+  private async loadMonth(monthKey: string, loadingDay = false): Promise<MonthlyDayStateFile> {
     const generation = this.readGeneration(monthKey);
-    if (!this.monthReads.has(monthKey)) {
-      this.monthReads.set(monthKey, { generation: this.viewGeneration(monthKey) });
-    }
+    const firstRead = this.monthReads.has(monthKey) ? undefined : { generation: this.viewGeneration(monthKey) };
+    if (firstRead) this.monthReads.set(monthKey, firstRead);
     if (this.cache.has(monthKey)) {
       return this.cache.get(monthKey)!;
     }
@@ -508,7 +507,16 @@ export class DayStatePersistenceService {
     const monthly = read.kind === 'parsed' ? read.month : this.normalizeMonthlyState({});
     this.ensureMetadata(monthly);
     // A read started before another view's failure can still return the old file.
-    if (!this.needsReload(monthKey, generation)) this.cache.set(monthKey, monthly);
+    if (!this.needsReload(monthKey, generation)) {
+      this.cache.set(monthKey, monthly);
+      // Only a fresh view reading the exact committed file has nothing left to merge.
+      const committed = this.shared.committed.get(monthKey);
+      if (loadingDay && firstRead && this.monthReads.get(monthKey) === firstRead &&
+          committed?.pendingSince !== undefined && read.kind === 'parsed' && read.raw === committed.payload) {
+        firstRead.generation = generation;
+        delete committed.pendingSince;
+      }
+    }
     return monthly;
   }
 
@@ -675,7 +683,7 @@ export class DayStatePersistenceService {
   async loadDay(date: Date): Promise<DayState> {
     const monthKey = this.getMonthKey(date);
     const dateKey = this.getDateKey(date);
-    const month = await this.loadMonth(monthKey);
+    const month = await this.loadMonth(monthKey, true);
     if (!month.days[dateKey]) {
       month.days[dateKey] = createEmptyDayState();
     }

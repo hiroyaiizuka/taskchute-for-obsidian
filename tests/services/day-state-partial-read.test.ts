@@ -1777,7 +1777,7 @@ describe('two saves that read the month at the same time', () => {
     expectOtherDayKept(store)
   })
 
-  it.each(['first', 'after A', 'after a failed read', 'after a failed write'])('keeps the confirmed day until C merges it %s', async (order) => {
+  it.each(['unchanged file', 'first', 'after A', 'after a failed read', 'after a failed write'])('checks the confirmed day when C reloads (%s)', async (order) => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, fullFile())
     const service = new DayStatePersistenceService(plugin)
@@ -1795,11 +1795,27 @@ describe('two saves that read the month at the same time', () => {
     const background = calls.shift()!
     await finish(a.files.saveDay(october(2), dayWith('local')))
     expect(todayOnDisk(store).comments).toEqual(['local'])
+    expect(a.files.consumeLocalStateWrite(PATH, store.get(PATH))).toBe(true)
     background.fail(new Error('background read failed'))
     await loading
-    store.set(PATH, syncedFile())
-
     const save = () => finish(outcome(c.files.saveDay(october(7), dayWith('next'))))
+    if (order === 'unchanged file') {
+      c.days.clear()
+      const reads = vault.read.mock.calls.length
+      await finish(c.days.ensure(key))
+      expect(vault.read).toHaveBeenCalledTimes(reads + 1)
+      expect(screenOf(c)).toEqual(['local'])
+      expect(await save()).toBe('saved')
+      expect(noticeMock).not.toHaveBeenCalled()
+      const stale = await b.days.ensure(key)
+      stale.comments = dayWith('stale').comments
+      expect(await finish(outcome(b.days.persist(key)))).toBe('refused')
+      expect(textsOf(savedDays(store)['2026-10-07'])).toEqual(['next'])
+      expect(todayOnDisk(store).comments).toEqual(['local'])
+      return
+    }
+
+    store.set(PATH, syncedFile())
     expect(await save()).toBe('refused')
     expect(noticeMock).toHaveBeenCalledTimes(1)
     expect(store.get(PATH)).toBe(syncedFile())
@@ -1826,6 +1842,7 @@ describe('two saves that read the month at the same time', () => {
     await finish(c.merge())
     await finish(c.days.ensure(key))
     expect(screenOf(c)).toEqual(['local', 'other device today'])
+    expect(c.days.snapshot(key)?.deletedInstances).toMatchObject([{ instanceId: 'i-t', deletionType: 'temporary' }])
     expect(await save()).toBe('saved')
     await finish(c.days.ensure('2026-10-07'))
     expect(textsOf(c.days.snapshot('2026-10-07') ?? undefined)).toEqual(['next'])

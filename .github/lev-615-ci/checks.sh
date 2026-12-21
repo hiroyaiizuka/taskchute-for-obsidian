@@ -48,3 +48,16 @@ for version in main invalidated source; do
     grep -E 'Tests: .*1 passed,' "$OUT/committed-$version.log"
   fi
 done
+
+# Even after a full reload of the unchanged file, the previous merge refused day 7.
+git worktree add --detach "$HOME/unchanged" 2ace50c6ae81aa569017b31d1f4ea4314c38665a
+ln -s "$HOME/source/node_modules" "$HOME/unchanged/node_modules"
+cd "$HOME/unchanged"
+git rev-parse HEAD
+cp "$HOME/source/$testfile" "$probe"
+result=0
+npm run test:unit -- --runInBand --runTestsByPath "$probe" -t 'checks the confirmed day when C reloads .*unchanged file' \
+  2>&1 | tee "$OUT/unchanged.log" || result=$?
+test "$result" = 1
+grep -E 'Tests: +1 failed,' "$OUT/unchanged.log"
+grep -F 'Received: "refused"' "$OUT/unchanged.log"
