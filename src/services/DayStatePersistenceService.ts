@@ -84,29 +84,64 @@ type MonthFileRead =
   | { kind: 'unreadable'; error: unknown }
   | { kind: 'parsed'; month: MonthlyDayStateFile };
 
+/**
+ * What every handle on the day state files shares: the months read, the
+ * empty months handed out for a month read unreadable, the writes of each
+ * month, and the plugin's own recent writes.
+ */
+interface SharedDayStateFiles {
+  cache: Map<string, MonthlyDayStateFile>;
+  /** A failed load can leave every view that already holds days of this month out of date. */
+  readFailures: Map<string, number>;
+  /** Content hashes of recent local writes, keyed by file path */
+  recentLocalWriteHashes: Map<string, { hashes: Map<string, number>; timestamp: number }>;
+  provisionalMonths: Map<string, MonthlyDayStateFile>;
+  monthWrites: Map<string, Promise<void>>;
+}
+
 export class DayStatePersistenceService {
   private plugin: TaskChutePluginLike;
-  private cache: Map<string, MonthlyDayStateFile> = new Map();
-  /** Content hashes of recent local writes, keyed by file path */
-  private recentLocalWriteHashes: Map<string, { hashes: Map<string, number>; timestamp: number }> = new Map();
-  /**
-   * Months whose file could not be read (or read empty) since the view last
-   * reloaded them, mapped to when a skipped write was last shown to the user
-   * (null until the first one). The view's day caches for these months may
-   * come from that empty read.
-   */
-  private unreadableMonths: Map<string, number | null> = new Map();
+  private readonly shared: SharedDayStateFiles;
+  private cache: SharedDayStateFiles['cache'];
+  private recentLocalWriteHashes: SharedDayStateFiles['recentLocalWriteHashes'];
+  /** Only this view's own merge or reload brings its cached days up to date. */
+  private readonly monthReads = new Map<string, { generation: number; lastNotice?: number }>();
   /**
    * The empty month handed out for a month read unreadable (or empty), shared
    * by every load until the file reads whole or a save lands, so two saves
-   * made at once both keep their day.
+   * made at once both keep their day. A reload (`clearCache`) keeps it, for
+   * a save may still be checking the file before writing it.
    */
-  private provisionalMonths: Map<string, MonthlyDayStateFile> = new Map();
+  private provisionalMonths: SharedDayStateFiles['provisionalMonths'];
   /** The write of each month now running or waiting, so writes of a month run in order. */
-  private monthWrites: Map<string, Promise<void>> = new Map();
+  private monthWrites: SharedDayStateFiles['monthWrites'];
 
-  constructor(plugin: TaskChutePluginLike) {
+  constructor(
+    plugin: TaskChutePluginLike,
+    shared: SharedDayStateFiles = {
+      cache: new Map(),
+      readFailures: new Map(),
+      recentLocalWriteHashes: new Map(),
+      provisionalMonths: new Map(),
+      monthWrites: new Map(),
+    },
+  ) {
     this.plugin = plugin;
+    this.shared = shared;
+    this.cache = shared.cache;
+    this.recentLocalWriteHashes = shared.recentLocalWriteHashes;
+    this.provisionalMonths = shared.provisionalMonths;
+    this.monthWrites = shared.monthWrites;
+  }
+
+  /**
+   * A handle for one view's day caches. It shares everything in
+   * `SharedDayStateFiles`, so two views saving into one month at once both
+   * keep their day, and keeps its own unreadable months, so another view's
+   * reload or merge never frees a month this view read half written.
+   */
+  forView(): DayStatePersistenceService {
+    return new DayStatePersistenceService(this.plugin, this.shared);
   }
 
   private sanitizeOrderEntries(
@@ -403,19 +438,48 @@ export class DayStatePersistenceService {
     }
   }
 
+  private readGeneration(monthKey: string): number {
+    return this.shared.readFailures.get(monthKey) ?? 0;
+  }
+
+  private markReadFailure(monthKey: string): void {
+    const generation = this.readGeneration(monthKey);
+    // The view may have cleared its cache while the read was in flight.
+    if (!this.monthReads.has(monthKey)) this.monthReads.set(monthKey, { generation });
+    this.shared.readFailures.set(monthKey, generation + 1);
+  }
+
+  // Keep this value with an in-flight save. Clearing the view drops its record,
+  // but cannot refresh a day the save already holds.
+  private viewGeneration(monthKey: string): number {
+    return this.monthReads.get(monthKey)?.generation ?? this.readGeneration(monthKey);
+  }
+
+  private needsReload(monthKey: string, generation = this.viewGeneration(monthKey)): boolean {
+    return generation !== this.readGeneration(monthKey);
+  }
+
   private async loadMonth(monthKey: string): Promise<MonthlyDayStateFile> {
+    if (!this.monthReads.has(monthKey)) {
+      this.monthReads.set(monthKey, { generation: this.readGeneration(monthKey) });
+    }
     if (this.cache.has(monthKey)) {
       return this.cache.get(monthKey)!;
     }
+    // The file still holds the month as it was before a write now running,
+    // so a month read now would be written back over that write. Every write
+    // queued meanwhile (a restore, for one) ends before the month is taken.
+    while (this.monthWrites.has(monthKey)) {
+      await this.monthWrites.get(monthKey);
+    }
+    if (this.cache.has(monthKey)) return this.cache.get(monthKey)!;
 
     const read = await this.readMonthFile(monthKey);
     if (read.kind === 'unreadable' || read.kind === 'empty') {
       if (read.kind === 'unreadable') {
         console.error('[TaskChute] Failed to parse day state file:', read.error);
       }
-      if (!this.unreadableMonths.has(monthKey)) {
-        this.unreadableMonths.set(monthKey, null);
-      }
+      this.markReadFailure(monthKey);
       let provisional = this.provisionalMonths.get(monthKey);
       if (!provisional) {
         provisional = this.normalizeMonthlyState({});
@@ -437,16 +501,18 @@ export class DayStatePersistenceService {
   }
 
   /**
-   * A month read unreadable (or empty) is written again only once the file is
-   * empty or gone, so the write cannot replace days the plugin never read.
-   * Otherwise the write is skipped until `mergeExternalChange` or a full
-   * reload brings the view's day caches back in line with the file.
+   * A month that any view read unreadable (or empty) is written again only once
+   * the file is empty or gone, so the write cannot replace days the plugin
+   * never read. Otherwise the write is skipped until `mergeExternalChange` or
+   * a full reload brings the view's day caches back in line with the file.
+   * A day the caller built while the month was unreadable (`saveDay`) stays
+   * checked even when a merge frees the month while the save reads the file.
    */
   private async assertWritable(monthKey: string): Promise<void> {
-    if (!this.unreadableMonths.has(monthKey)) return;
+    const generation = this.readGeneration(monthKey);
     const read = await this.readMonthFile(monthKey);
     if (read.kind === 'empty' || read.kind === 'missing') {
-      this.unreadableMonths.delete(monthKey);
+      this.monthReads.set(monthKey, { generation });
       return;
     }
     this.reportSkippedWrite(monthKey);
@@ -454,10 +520,11 @@ export class DayStatePersistenceService {
   }
 
   private reportSkippedWrite(monthKey: string): void {
-    const lastShownAt = this.unreadableMonths.get(monthKey) ?? null;
+    const read = this.monthReads.get(monthKey);
+    const lastShownAt = read?.lastNotice ?? null;
     const now = Date.now();
     if (lastShownAt !== null && now - lastShownAt < SKIPPED_WRITE_NOTICE_INTERVAL_MS) return;
-    if (this.unreadableMonths.has(monthKey)) this.unreadableMonths.set(monthKey, now);
+    if (read && this.needsReload(monthKey)) read.lastNotice = now;
     const path = this.getStatePath(monthKey);
     if (lastShownAt === null) {
       console.error(
@@ -473,8 +540,9 @@ export class DayStatePersistenceService {
    * over by an earlier one that took longer (a backup, for one).
    */
   private writeMonth(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
+    const generation = this.readGeneration(monthKey);
     const previous = this.monthWrites.get(monthKey) ?? Promise.resolve();
-    const write = previous.then(() => this.writeMonthNow(monthKey, month));
+    const write = previous.then(() => this.writeMonthNow(monthKey, month, generation));
     const settled = write.then(
       () => undefined,
       () => undefined,
@@ -486,11 +554,11 @@ export class DayStatePersistenceService {
     return write;
   }
 
-  private async writeMonthNow(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
+  private async writeMonthNow(monthKey: string, month: MonthlyDayStateFile, generation: number): Promise<void> {
+    if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey);
     const path = this.getStatePath(monthKey);
     const file = this.plugin.app.vault.getAbstractFileByPath(path);
     const payload = JSON.stringify(month, null, 2);
-    await this.assertWritable(monthKey);
     if (file && file instanceof TFile) {
       await this.backUpBeforeWrite(monthKey, file);
     }
@@ -551,7 +619,7 @@ export class DayStatePersistenceService {
     const month = this.normalizeMonthlyState(parsed);
     this.ensureMetadata(month);
     month.metadata.lastUpdated = new Date().toISOString();
-    this.unreadableMonths.delete(monthKey);
+    this.monthReads.set(monthKey, { generation: this.readGeneration(monthKey) });
     await this.writeMonth(monthKey, month);
   }
 
@@ -598,17 +666,25 @@ export class DayStatePersistenceService {
   async saveDay(date: Date, state: DayState): Promise<void> {
     const monthKey = this.getMonthKey(date);
     const dateKey = this.getDateKey(date);
+    const generation = this.viewGeneration(monthKey);
     const month = await this.loadMonth(monthKey);
     const existing = month.days[dateKey] ?? createEmptyDayState();
     if (this.areDayStatesEqual(existing, state)) {
       return;
     }
-    await this.writeDay(monthKey, month, dateKey, state);
+    await this.writeDay(monthKey, month, dateKey, state, generation);
   }
 
   /** Checks a month read unreadable before changing it, so a skipped save leaves the cache as it was. */
-  private async writeDay(monthKey: string, month: MonthlyDayStateFile, dateKey: string, state: DayState): Promise<void> {
-    if (this.unreadableMonths.has(monthKey)) await this.assertWritable(monthKey);
+  private async writeDay(
+    monthKey: string,
+    month: MonthlyDayStateFile,
+    dateKey: string,
+    state: DayState,
+    generation: number,
+  ): Promise<void> {
+    // A concurrent updateDay must see this change before it clones the same day.
+    if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey);
     month.days[dateKey] = cloneDayState(state);
     month.metadata.lastUpdated = new Date().toISOString();
     await this.writeMonth(monthKey, month);
@@ -620,12 +696,13 @@ export class DayStatePersistenceService {
   ): Promise<DayState> {
     const monthKey = this.getMonthKey(date);
     const dateKey = this.getDateKey(date);
+    const generation = this.viewGeneration(monthKey);
     const month = await this.loadMonth(monthKey);
     const current = month.days[dateKey] ?? createEmptyDayState();
     const working = cloneDayState(current);
     const result = (mutator(working) as DayState) || working;
     if (!this.areDayStatesEqual(current, result)) {
-      await this.writeDay(monthKey, month, dateKey, result);
+      await this.writeDay(monthKey, month, dateKey, result, generation);
     }
     return cloneDayState(month.days[dateKey]);
   }
@@ -761,8 +838,7 @@ export class DayStatePersistenceService {
 
   clearCache(): void {
     this.cache.clear();
-    this.unreadableMonths.clear();
-    this.provisionalMonths.clear();
+    this.monthReads.clear();
   }
 
   clearCacheForDate(dateKey: string): void {
@@ -783,6 +859,7 @@ export class DayStatePersistenceService {
     affectedDateKeys: string[]
   }> {
     const localCached = this.cache.get(monthKey);
+    const generation = this.readGeneration(monthKey);
 
     const read = await this.readMonthFile(monthKey);
     if (read.kind === 'missing') {
@@ -794,8 +871,8 @@ export class DayStatePersistenceService {
     if (read.kind === 'unreadable' || read.kind === 'empty') {
       if (read.kind === 'unreadable') {
         console.error('[DayStatePersistenceService] Failed to parse remote state for merge:', read.error);
-      } else if (!this.unreadableMonths.has(monthKey)) {
-        this.unreadableMonths.set(monthKey, null);
+      } else {
+        this.markReadFailure(monthKey);
       }
       return {
         merged: localCached ?? null,
@@ -805,11 +882,14 @@ export class DayStatePersistenceService {
     const remoteState = read.month;
 
     // A month read unreadable may have left the view's day caches built from
-    // nothing, so the view reloads every day in the file.
-    const wasUnreadable = this.unreadableMonths.delete(monthKey);
+    // nothing, so the view reloads every day in the file. The month is freed
+    // only once the write-back below ends, so a save from such a day made
+    // meanwhile is still checked.
+    const wasUnreadable = this.needsReload(monthKey);
     this.provisionalMonths.delete(monthKey);
     if (!localCached) {
       this.cache.set(monthKey, remoteState);
+      this.monthReads.set(monthKey, { generation });
       return {
         merged: remoteState,
         affectedDateKeys: Object.keys(remoteState.days),
@@ -940,6 +1020,7 @@ export class DayStatePersistenceService {
         console.warn('[DayStatePersistenceService] Failed to persist merged state:', error);
       }
     }
+    this.monthReads.set(monthKey, { generation });
 
     return {
       merged: mergedMonthly,
@@ -964,6 +1045,7 @@ export class DayStatePersistenceService {
     if (localDayStates.size === 0) return;
 
     // Clear cache to force a fresh read from disk
+    const generation = this.viewGeneration(monthKey);
     this.cache.delete(monthKey);
     const diskMonth = await this.loadMonth(monthKey);
 
@@ -1075,6 +1157,7 @@ export class DayStatePersistenceService {
     }
 
     mergedMonthly.metadata.lastUpdated = new Date().toISOString();
+    if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey);
     await this.writeMonth(monthKey, mergedMonthly);
   }
 
@@ -1096,7 +1179,7 @@ export class DayStatePersistenceService {
     // A month read unreadable since is merged even on its own write, so the
     // merge clears the mark and the view reloads the month's days.
     const monthKey = this.getMonthKeyFromPath(path);
-    if (monthKey && this.unreadableMonths.has(monthKey)) return false;
+    if (monthKey && this.needsReload(monthKey)) return false;
     const now = Date.now();
     const recorded = this.recentLocalWriteHashes.get(path);
     if (!recorded) {
