@@ -123,6 +123,12 @@ function backup() {
   return JSON.stringify(data)
 }
 
+function expectRestored(days, ...appended) {
+  expect(days[a]?.comments).toEqual([comment('first'), ...appended])
+  expect(days[a]?.deletedInstances).toEqual([deletion])
+  expect(days[b]?.comments).toEqual([comment('restored')])
+}
+
 test.each(['warm', 'cold'])('save after restore starts with %s cache', async mode => {
   const h = setup()
   const first = h.open()
@@ -130,18 +136,15 @@ test.each(['warm', 'cold'])('save after restore starts with %s cache', async mod
   await first.getDayState(a)
   await second.getDayState(b)
   const wait = h.pause('write')
-  const restore = h.files.restoreMonth(month, backup())
+  const restore = h.files.restoreMonth(month, backup()).then(h.read)
   await wait.at
   if (mode === 'cold') second.dayStateManager.clear()
   const saving = edit(first, a)
   await setImmediate()
   wait.resume()
-  await Promise.all([restore, saving])
-  const days = h.read()
-  expect(h.writes[0][b].comments).toEqual([comment('restored')])
-  expect(days[a].comments).toContainEqual(comment('latest-' + a))
-  expect(days[a].deletedInstances).toContainEqual(deletion)
-  expect(days[b].comments).toEqual([comment('restored')])
+  const [restored] = await Promise.all([restore, saving])
+  expectRestored(restored)
+  expectRestored(h.read(), comment('latest-' + a))
 })
 
 test('restore queued behind a save replaces the whole month', async () => {
@@ -153,9 +156,6 @@ test('restore queued behind a save replaces the whole month', async () => {
   const restoring = h.files.restoreMonth(month, backup())
   wait.resume()
   await Promise.all([saving, restoring])
-  expect(h.writes[0][a].comments).toContainEqual(comment('latest-' + a))
-  const days = h.read()
-  expect(days[a].comments).toEqual([comment('first')])
-  expect(days[b].comments).toEqual([comment('restored')])
-  expect(days[a].deletedInstances).toContainEqual(deletion)
+  expect(h.writes.map(days => days[a]?.comments)).toContainEqual([comment('first'), comment('latest-' + a)])
+  expectRestored(h.read())
 })

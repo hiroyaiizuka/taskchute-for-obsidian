@@ -109,7 +109,12 @@ async function editWithRestore(h, views, name) {
     view.commentsController.saveEdit(comment, text)
     await tick()
   }
-  const requested = jest.spyOn(h.files, 'restoreMonth')
+  let restored
+  const restoreMonth = h.files.restoreMonth.bind(h.files)
+  const requested = jest.spyOn(h.files, 'restoreMonth').mockImplementation(async (...args) => {
+    await restoreMonth(...args)
+    restored = h.read()
+  })
   if (name === 'Cserial') {
     await restore(h.plugin)
     await edit('edited')
@@ -133,6 +138,17 @@ async function editWithRestore(h, views, name) {
   for (const current of views) {
     expect(current.reloadTasksAndRestore).toHaveBeenCalledWith({ clearDayStateCache: 'all' })
   }
+  return restored
+}
+
+function expectRestored(days, edited = false) {
+  const original = data('backup').days
+  const first = original[a].comments[0]
+  expect(days?.[a]?.comments).toEqual(edited
+    ? [expect.objectContaining({ id: first.id, at: first.at, text: 'edited' })]
+    : [first])
+  expect(days[a].deletedInstances).toEqual(original[a].deletedInstances)
+  expect(days[b]?.comments).toEqual(original[b].comments)
 }
 
 afterEach(() => jest.restoreAllMocks())
@@ -148,8 +164,9 @@ test.each(['AFifo', 'BFifo', 'CqueueSlow', 'Cprior', 'Cserial'])('%s', async nam
   const views = await openViews(h)
   const before = h.read()
   const renaming = name.endsWith('Fifo')
+  let restored
   if (renaming) await renameWithSave(h, views, name)
-  else await editWithRestore(h, views, name)
+  else restored = await editWithRestore(h, views, name)
   const saves = views.flatMap(view => promises(view.dayStateManager.persist))
   expect(saves).toHaveLength(name === 'CqueueSlow' ? 2 : 1)
   await Promise.all(saves)
@@ -165,10 +182,16 @@ test.each(['AFifo', 'BFifo', 'CqueueSlow', 'Cprior', 'Cserial'])('%s', async nam
   for (const key of [a, b]) reread[key] = await fresh.loadDay(fresh.getDateFromKey(key))
   const log = await new LogView(h.plugin, document.createElement('div')).loadDayComments(b)
   process.stdout.write(JSON.stringify({ name, before, writes: h.writes, final, reread, log }) + '\n')
+  if (!renaming) {
+    expectRestored(restored)
+    for (const days of [final, reread]) expectRestored(days, name !== 'Cprior')
+    expect(log.map(c => c.text)).toEqual(['backup'])
+    return
+  }
   const expected = {
-    one: [renaming || name === 'Cprior' ? 'first' : 'edited'],
-    two: renaming ? ['old', 'added'] : ['backup'],
-    deletion: [{ ...data('old').days[a].deletedInstances[0], path: renaming ? after : prior }],
+    one: ['first'],
+    two: ['old', 'added'],
+    deletion: [{ ...data('old').days[a].deletedInstances[0], path: after }],
   }
   for (const days of [final, reread]) {
     expect({
