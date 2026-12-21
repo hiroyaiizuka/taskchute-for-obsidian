@@ -7,7 +7,8 @@ import { RunningTasksService, taskFromRunningRecord } from '@/features/core/serv
 import { TaskExecutionService } from '@/features/core/services/TaskExecutionService'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import type { TaskChutePluginLike, TaskInstance } from '@/types'
-import { Device, TASK_ID, taskFile } from '../aiRunTurnsHarness'
+import { watchSessionTaskEnds } from '@/features/goal/sessionTaskEnd'
+import { Device, flush, TASK_ID, taskFile } from '../aiRunTurnsHarness'
 
 const path = 'TaskChute/Task/Report.md'
 const storage = 'Logs/running-task.json'
@@ -97,6 +98,63 @@ async function setup(visible = true) {
 }
 
 afterEach(() => { jest.restoreAllMocks() })
+
+describe.each(['ask', 'legacy'] as const)('%s with a run id', (operation) => {
+  test('a follow-up during the deletion write keeps the inherited timer', async () => {
+    const h = await setup()
+    const write = h.adapter.write.getMockImplementation()!
+    h.adapter.write.mockImplementationOnce(async (key, value) => {
+      await write(key, value)
+      await h.window.finish()
+      await h.window.followUp(h.run, 'Next')
+    })
+    expect(await h[operation]()).toMatchObject({ ok: false, reason: 'run_replaced' })
+    expect(h.window.children).toHaveLength(2)
+    expect(h.window.last.killed).toEqual([])
+    expect(h.row.state).toBe('running')
+    expect(h.logs()).toEqual([])
+    expect(await h.read()).toEqual([timer])
+  })
+
+  test.each(['running', 'reserved'])('late session exit cannot stop a %s successor', async (state) => {
+    const h = await setup()
+    const { manager } = h.window
+    const { app, pathManager } = h.view.plugin
+    h.run.endsWithProcess = true
+    watchSessionTaskEnds({
+      app, pathManager, aiTaskManager: manager,
+      taskChuteViews: { getViews: () => h.views, createBackgroundView: async () => null },
+    })
+    expect(await h[operation]()).toMatchObject({ ok: true, runs: [{ runId: h.run.id }] })
+    expect(h.window.last.killed).toEqual(['SIGTERM'])
+
+    let resume!: () => void
+    const paused = new Promise<void>((resolve) => { resume = resolve })
+    const read = app.vault.read.bind(app.vault)
+    jest.spyOn(app.vault, 'read').mockImplementation(async (file) => {
+      if (file.path === storage) await paused
+      return read(file)
+    })
+    h.window.last.exit(null, 'SIGTERM')
+    h.device.clock.advance(60_000)
+    const prepared = await manager.prepareRun(taskFile(path), { mode: 'headless' })
+    const reservation = manager.reserveTaskStart(path, TASK_ID)
+    const start = () => manager.startPreparedRun(prepared, {
+      instanceId: later.instanceId, timerStartedAt: Date.parse(later.startTime),
+    }, reservation)
+    const next: TaskInstance = { ...h.row, state: 'running', startTime: new Date(later.startTime), stopTime: undefined }
+    h.view.taskInstances = [next]
+    h.save(later)
+    const started = state === 'running' ? await start() : undefined
+    resume()
+    await flush()
+    const successor = started ?? await start()
+    expect({
+      status: successor.status, killed: h.window.last.killed, stopRequests: h.reserve.mock.calls.length,
+      row: next.state, logs: h.logs().length, timers: await h.read(),
+    }).toEqual({ status: 'running', killed: [], stopRequests: 0, row: 'running', logs: 1, timers: [later] })
+  })
+})
 
 test('legacy stop-timer with runId never kills the next turn or completes its row', async () => {
   const h = await setup()
