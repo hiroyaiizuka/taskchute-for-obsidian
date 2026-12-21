@@ -4133,17 +4133,19 @@ export class TaskChuteView
   /**
    * 'cli-ended': the timer of a session whose AI CLI ended then
    * (LEV-607). That run is over; a run of the note now is the task started
-   * again, and keeps going. Its linked tasks stop as on ■.
+   * again, and keeps going. Its partner stops as on ■, but must also
+   * remove only its own timer since another view may have started one.
    */
   private async stopInstanceFor(
     cause: TimerStopCause | 'cli-ended',
     inst: TaskInstance,
     stopTime?: Date,
+    removeOnlyThisTimer = cause === 'cli-ended',
   ): Promise<void> {
     // Invalidate even when TaskExecutionService later reports a no-op: an
     // idle instance can still have an asynchronous AI preflight in progress.
     this.invalidateAiStartAttempt(inst)
-    const stopped = cause === 'cli-ended'
+    const stopped = removeOnlyThisTimer
       ? await this.taskExecutionService.stopInstance(inst, stopTime, 'cli-ended')
       : await this.taskExecutionService.stopInstance(inst, stopTime)
     // Kill the coupled AI run only when the instance actually transitioned
@@ -4157,7 +4159,7 @@ export class TaskChuteView
       // The title-based partner search is scoped to the displayed day.
       if (!inst.date || inst.date === this.getCurrentDateString()) {
         await this.aiTaskLinkSync.afterStopped(inst, (partner) =>
-          this.stopInstanceFor(linkedCause, partner),
+          this.stopInstanceFor(linkedCause, partner, undefined, removeOnlyThisTimer),
         )
       }
     }
