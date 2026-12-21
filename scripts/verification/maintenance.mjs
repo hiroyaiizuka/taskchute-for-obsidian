@@ -47,13 +47,23 @@ function evidence(body) {
   return { prose, links }
 }
 
+const interactions = new Set([
+  'click', 'dblclick', 'contextmenu', 'change', 'input', 'submit', 'autocomplete-selected',
+  'focus', 'blur', 'keydown', 'keyup', 'keypress', 'scroll', 'wheel', 'resize',
+  'mousedown', 'mouseup', 'mousemove', 'mouseenter', 'mouseleave', 'mouseover', 'mouseout',
+  'pointerdown', 'pointerup', 'pointermove', 'pointerenter', 'pointerleave', 'pointerover', 'pointerout',
+  'pointercancel', 'gotpointercapture', 'lostpointercapture', 'touchstart', 'touchmove', 'touchend', 'touchcancel',
+  'drag', 'dragstart', 'dragend', 'dragenter', 'dragleave', 'dragover', 'drop',
+])
+
 function media(files, diff, body, css = '') {
   if (!files.some(file => /^(?:src\/|main\.ts$)|\.css$/i.test(file))) return 'ok'
   const lines = patch => patch.split('\n').filter(line => /^[+-](?![+-]{2})/.test(line))
     .map(line => line.slice(1).trim()).filter(line => line && !/^(?:\/\/|\/\*|\* |\*\/)/.test(line))
   const code = lines(diff).join('\n')
   const interaction = /\b(?:onClick|onclick|onSubmit|onInput|registerDomEvent|onKeydown)\b/.test(code) ||
-    /\b(?:addEventListener|removeEventListener|on)\(\s*['"](?:click|dblclick|change|input|submit|key|mouse|pointer|touch|drag|drop|focus|blur|contextmenu)/.test(code) ||
+    [...code.matchAll(/\b(?:addEventListener|removeEventListener|on)\s*\(\s*['"]([^'"\n]+)['"]/g)]
+      .some(([, event]) => interactions.has(event)) ||
     /(?:^|\b(?:toggle|button|input|dropdown|select|text|checkbox|slider|control|field))\.onChange\s*\(/im.test(code)
   const visible = /\b(?:createEl|createDiv|createSpan|createElement|setText|setTitle|setButtonText|setIcon|setTooltip|setPlaceholder|setLabel|setDesc|addClass|removeClass|toggleClass|appendChild|replaceChildren)\s*\(/.test(code) ||
     /\.(?:style|classList|className|textContent|innerText|innerHTML|ariaLabel)\b|new Notice\(|\bsetAttribute\(['"](?:aria-|title|placeholder|class)/.test(code)
@@ -129,16 +139,29 @@ const unrelated = 'src/features/calendar/services/CalendarService.ts'
 const edit = { action: 'edited', changes: { body: {} } }
 const retarget = { action: 'edited', changes: { base: { ref: {} } } }
 const starter = 'src/features/task-actions/TaskActionAiTaskStarter.ts'
+const review = 'src/ui/navigation/NavigationReviewController.ts'
+const shared = 'src/ui/navigation/NavigationSectionController.ts'
 const internal = [
   media(['src/features/goal/sessionTaskEnd.ts'], '+ const dispose = manager.onChange((record, change) => {', ''),
   media(['src/features/ai-task/services/AiTaskManager.ts'], '- this.listeners.delete(onChange)', ''),
   media(['src/features/core/views/TaskChuteView.ts'], '+ const dispose = manager.onChange(handler)', ''),
+  media(['src/features/core/services/TaskNoteWatcher.ts'], "+ metadataCache.on('changed', (note, data, cache) => {", ''),
 ]
 console.log('Session controls', scope({}, [starter]), internal)
 assert(internal.every(result => result.startsWith('warn:')))
 assert.match(media(change, '+ toggle.onChange(handler)', pair), /^fail: show the action/)
+assert.match(media([review], "+ input.on('change', handler)", pair), /^fail: show the action/)
+const scroll = ['', pair, pair + flow].map(body =>
+  media(['src/ui/time/MobileTimePicker.ts'], "- wheel.addEventListener('scroll', () => {", body))
+console.log('Scroll removal', scroll)
+assert.match(scroll[0], /^fail: show distinct/)
+assert.match(scroll[1], /^fail: show the action/)
+assert.equal(scroll[2], 'ok')
 for (const [label, event, files, regression, strict] of [
   ['unrelated', {}, [unrelated], false, false],
+  ['review only', {}, [review], false, false],
+  ['shared navigation', {}, [shared], true, false],
+  ['review and shared', {}, [review, shared], true, false],
   ['body', edit, [proposal, asset], false, false],
   ['base', retarget, [proposal], true, false],
   ['session start', {}, [starter], true, false],

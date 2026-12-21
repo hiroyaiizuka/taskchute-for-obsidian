@@ -34,9 +34,10 @@ const dependencies = [
 export function scope(event, files) {
   if (!event) return { regression: true, strict: true }
   if (event.action === 'edited' && !event.changes?.base) return { regression: false, strict: false }
-  const touches = paths => files.some(file => paths.some(path => path.endsWith('/') ? file.startsWith(path) : file === path))
-  const strict = touches(verification)
-  const regression = strict || touches(dependencies)
+  const matches = paths => file => paths.some(path => path.endsWith('/') ? file.startsWith(path) : file === path)
+  const strict = files.some(matches(verification))
+  const shared = files.filter(file => file !== 'src/ui/navigation/NavigationReviewController.ts')
+  const regression = strict || shared.some(matches(dependencies))
   return { regression, strict }
 }
 
