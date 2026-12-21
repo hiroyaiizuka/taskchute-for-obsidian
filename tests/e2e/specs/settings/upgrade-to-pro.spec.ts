@@ -26,7 +26,7 @@ async function setUp(page: Page): Promise<void> {
     const app = window.app as unknown as { metadataCache: { getCache(path: string): { frontmatter?: unknown } | null } }
     return !!app.metadataCache.getCache(p)?.frontmatter
   }, TASK)
-  await openTaskChute(page)
+  await openTaskChute(page, "human")
   // No browser opens during the test; the URL is recorded instead.
   await page.evaluate(() => {
     const opened: string[] = []
