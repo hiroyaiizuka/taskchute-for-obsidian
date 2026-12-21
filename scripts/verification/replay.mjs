@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { basename } from 'node:path'
 import { runCLI } from 'jest'
 import { product } from './profiles.mjs'
 
@@ -10,14 +11,25 @@ const control = {
 }
 
 const profile = process.argv[2] ?? 'strict'
-const stage = ['strict', 'mutated'].includes(profile) ? profile : product(profile)
+const stage = profile === 'mutated' ? profile : product(profile)
+const suites = { 'proposal.model.cjs': 10 }
+if (stage === 'review' || stage === 'selection') {
+  if (profile === 'strict' && !process.env.PROPOSAL_DUMP) console.log('Replay only. Run check.sh to compare explored states.')
+  else assert(process.env.PROPOSAL_DUMP, 'Run check.sh to supply the explored Receipts states')
+  suites['proposal.saves.cjs'] = 6
+  if (stage === 'selection') suites['proposal.selection.cjs'] = 7
+}
 const { results } = await runCLI({
   runInBand: true,
-  testMatch: ['**/proposal.model.cjs'],
+  testMatch: Object.keys(suites).map(file => '**/' + file),
 }, [process.cwd()])
 assert.equal(results.numRuntimeErrorTestSuites, 0)
-assert.equal(results.numTotalTests, 10)
-assert.equal(results.numPassedTests + results.numFailedTests, 10)
+assert.deepEqual(Object.fromEntries(results.testResults.map(suite =>
+  [basename(suite.testFilePath), suite.testResults.length],
+)), suites)
+const total = Object.values(suites).reduce((sum, n) => sum + n, 0)
+assert.equal(results.numTotalTests, total)
+assert.equal(results.numPassedTests + results.numFailedTests, total)
 const tests = results.testResults.flatMap(suite => suite.testResults)
 const failures = tests.flatMap(test =>
   test.failureMessages.map(message => {
@@ -31,7 +43,7 @@ if (profile === 'mutated') {
   assert.deepEqual(failures.map(([, reason]) => reason.split(' ')[0]).sort(), ['Approval', 'Replay', 'Transfer'])
 } else {
   const expected = stage === 'control' ? control : {}
-  assert.equal(new Set(tests.map(test => test.title)).size, 10)
+  assert.equal(new Set(tests.map(test => test.title)).size, total)
   assert.deepEqual(Object.fromEntries(failures), expected)
   for (const [, finding] of failures) console.log('::warning::Known proposal counterexample ' + finding)
 }

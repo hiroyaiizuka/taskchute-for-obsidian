@@ -8,7 +8,8 @@ export const range = 'HEAD^1...HEAD^2'
 const verification = [
   '.github/workflows/proposals.yml', 'scripts/verification/',
   '.agents/skills/verify/', '.agents/skills/proposal-inbox/',
-  'tests/features/goal/proposal.model.cjs', 'tests/e2e/helpers/proposalProof.ts',
+  'tests/features/goal/proposal.model.cjs', 'tests/features/goal/proposal.saves.cjs',
+  'tests/features/goal/proposal.selection.cjs', 'tests/features/goal/proposal.vault.cjs', 'tests/e2e/helpers/proposalProof.ts',
   'tests/e2e/obsidian/version.ts', 'tests/e2e/specs/goals/receive-proposal.spec.ts',
   'tests/e2e/specs/today/time-new-task.spec.ts',
 ]

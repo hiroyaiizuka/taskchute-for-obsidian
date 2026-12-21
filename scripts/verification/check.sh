@@ -5,7 +5,7 @@ root=$PWD
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 mkdir "$work/model"
-cp .agents/skills/proposal-inbox/Inbox.{tla,cfg} "$work/model/"
+cp .agents/skills/proposal-inbox/{Inbox,Receipts}.{tla,cfg} "$work/model/"
 (
   cd "$work/model"
   fetch_package() {
@@ -30,9 +30,11 @@ if [[ ${1:-strict} == integrated ]]; then
   (
     cd "$work"
     dir=src/features/goal/proposal
-    sed -i '/^        previous = text$/a\        await adapter.remove(path)' "$dir/ProposalInbox.ts"
-    sed -i '/deps.checkProjectContent?.(note)/d' "$dir/AiProposalApplier.ts"
-    sed -i '/delete update\[field\]/d' "$dir/openWrittenNotes.ts"
+    sed -i.bak '/^        previous = text$/a\
+        await adapter.remove(path)
+' "$dir/ProposalInbox.ts"
+    sed -i.bak '/deps.checkProjectContent?.(note)/d' "$dir/AiProposalApplier.ts"
+    sed -i.bak '/delete update\[field\]/d' "$dir/openWrittenNotes.ts"
     node "$root/scripts/verification/replay.mjs" mutated
   )
 fi
@@ -54,4 +56,4 @@ if [[ ${1:-strict} == current ]]; then
     exit
   fi
 fi
-node scripts/verification/replay.mjs "${1:-strict}"
+PROPOSAL_DUMP="$work/model/Receipts.dump" node scripts/verification/replay.mjs "${1:-strict}"

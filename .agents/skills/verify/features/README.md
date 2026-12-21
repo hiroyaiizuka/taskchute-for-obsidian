@@ -18,5 +18,4 @@ For all four profiles, compare the task ID in the inbox filename with the sessio
 
 Count each path separately. A missing profile capability leaves that entry unverified. Mobile, live CLI, creation wizards and project instruction editing are outside these journeys.
 
-
 For #432, ExecutionLogService uses the direct delta writer only for strict stops. The Today timer still uses the ordinary log path. Its monthly readback does not cover a run-scoped stop. TaskCreationService now writes proposal links and memos during creation. Check the session link and the created task. The updated prompts require explicit agreement, which the synthetic CLI cannot establish.

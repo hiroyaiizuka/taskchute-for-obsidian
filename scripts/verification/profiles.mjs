@@ -36,10 +36,19 @@ export function product(profile) {
     return profile
   }
   if (profile === 'review' || profile === 'selection') assert.equal(head, stages[profile][0])
-  else assert.equal(profile, 'current')
+  else assert(['current', 'strict'].includes(profile), 'Unknown replay profile ' + profile)
   const has = name => existsSync('src/features/goal/proposal/' + name + '.ts')
+  if (profile === 'strict' && !has('ProjectUpdateConfirmModal')) {
+    assert.equal(src, git('rev-parse', stages.control[0] + ':src').trim())
+    return 'strict'
+  }
   for (const file of ['ProjectUpdateConfirmModal', 'proposalState', 'proposalRetry']) assert(has(file), file)
   const selection = has('UnappliedProposalImporter')
   for (const file of ['UnappliedProposalWatcher', 'UnappliedProposalModal']) assert.equal(has(file), selection, file)
+  if (!selection) {
+    const removed = git('log', '-1', '--first-parent', '--diff-filter=D', '--format=%H',
+      '--', 'src/features/goal/proposal/UnappliedProposalImporter.ts')
+    assert(!removed, 'Selective import disappeared from the current product')
+  }
   return selection ? 'selection' : 'review'
 }
