@@ -23,7 +23,7 @@ async function checkImport(name, onFailure = undefined, duringRename = undefined
   await second.getDayState(b)
   const merge = () => second.dayStateManager.options.dayStateService.mergeExternalChange(month)
   const deliver = (item = comment('incoming')) => {
-    input.days[b].comments = [comment('second'), item]
+    input.days[b].comments = [...input.days[b].comments.filter(entry => entry.id !== item.id), item]
     if (updates) input.metadata.lastUpdated = new Date(item.updatedAt).toISOString()
     h.put(input)
     return h.read()
@@ -94,6 +94,7 @@ async function checkImport(name, onFailure = undefined, duringRename = undefined
   if (updates && !external.reached) throw new Error('UNREACHED rename input on both views')
   const one = restore ? backup.days[a].comments : [comment('first')]
   const two = restore ? backup.days[b].comments : [comment('second'), updates?.at(-1) ?? comment('incoming')]
+  if (name === 'appendTwice') two.push(updates[0])
   if (!restore && !rename) {
     one.push(comment('latest-' + a))
     if (!rereading) two.push(comment('later'))

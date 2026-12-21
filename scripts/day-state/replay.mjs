@@ -47,13 +47,13 @@ const groups = {
   pending: ['pendingPeer', 'pendingLater', 'pendingEdit', 'pendingDelete', 'pendingRestore'],
   sync: ['renamePending', 'laterSync'],
   arrival: ['renamePrior', 'renameArrival'],
-  changes: ['editSingle', 'deleteSingle', 'editTwice', 'deleteTwice'],
+  changes: ['editSingle', 'deleteSingle', 'editTwice', 'deleteTwice', 'appendTwice'],
   retry: ['retryClean', 'retryAfterFailure'],
   edges: ['releaseFirst', 'appendFirst', 'merge same month at read', 'merge same month at write'],
 }
 
 export function compareProduct(work, product, group) {
-  assert(group === 'product' || Object.hasOwn(groups, group))
+  assert(group === 'product' || group === 'append' || Object.hasOwn(groups, group))
   assert.match(product, /^[0-9a-f]{40}$/)
   assert.match(git('cat-file', '-t', product), /^(commit|tree)$/)
   const head = git('rev-parse', 'HEAD')
@@ -70,10 +70,12 @@ export function compareProduct(work, product, group) {
 
 function runTests(dir, control, group) {
   const suites = ['replay', ...Object.keys(groups)]
-  const suite = control ? 'controls' : group ?? '{' + suites.join(',') + '}'
-  const cases = group ? groups[group] : Object.values(groups).flat()
+  const appendOnly = group === 'append'
+  const suite = control ? 'controls' : appendOnly ? 'changes' : group ?? '{' + suites.join(',') + '}'
+  const cases = appendOnly ? ['appendTwice'] : group ? groups[group] : Object.values(groups).flat()
   const args = ['node_modules/jest/bin/jest.js', '--runInBand', '--testMatch', '**/day-state.' + suite + '.cjs',
     '--json', '--outputFile=result.json', '--verbose']
+  if (appendOnly) args.push('--testNamePattern=^appendTwice$')
   const run = spawnSync(process.execPath, args, {
     cwd: dir, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', timeout: 120000,
     env: { ...process.env, DAY_STATE_CONTROL: control ?? '' },
@@ -84,6 +86,7 @@ function runTests(dir, control, group) {
   assert.equal(result.numRuntimeErrorTestSuites, 0)
   assert.equal(result.testResults.length, group || control ? 1 : suites.length)
   const tests = result.testResults.flatMap(suite => suite.assertionResults)
+    .filter(test => !appendOnly || test.fullName === 'appendTwice')
   let unreached = 0
   if (!control) {
     const outputs = run.stdout.split('\n').filter(line => line.startsWith('{"name":')).map(line => JSON.parse(line))
@@ -100,8 +103,8 @@ function runTests(dir, control, group) {
   }
   const failures = tests.filter(test => test.status !== 'passed').map(test => test.fullName)
   const counts = { old: 3, guard: 1, wait: 2, suppress: 1, routes: 5, edges: 4, retry: 2, sync: 2, updates: 3,
-    reread: 2, pending: 5, arrival: 2, changes: 4 }
-  assert.equal(tests.length, counts[control ?? group] ?? 41, 'Reconcile day-state scenarios')
+    reread: 2, pending: 5, arrival: 2, changes: 5, append: 1 }
+  assert.equal(tests.length, counts[control ?? group] ?? 42, 'Reconcile day-state scenarios')
   if (!control) {
     assert.equal(run.status, failures.length ? 1 : 0)
     return unreached && unreached === failures.length ? 2 : run.status
