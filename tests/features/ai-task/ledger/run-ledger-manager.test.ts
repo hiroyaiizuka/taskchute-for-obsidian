@@ -75,6 +75,7 @@ describe('the run ledger of a manager (LEV-563)', () => {
   let broker: FakeBroker
   let window: Window
   let history: string[]
+  let onLayoutReady: (ready: () => void) => void
   const notices = Notice as unknown as jest.Mock
 
   const files = () => fs.readdirSync(folder)
@@ -112,9 +113,10 @@ describe('the run ledger of a manager (LEV-563)', () => {
     device = new Device()
     broker = new FakeBroker(text)
     device.broker = broker
+    onLayoutReady = (ready) => ready()
     device.createRunLedger = (logWriter) =>
       createRunLedger({
-        app: { workspace: { onLayoutReady: (ready: () => void) => ready() } } as never,
+        app: { workspace: { onLayoutReady } } as never,
         home,
         vaultPath: vault,
         listLogFiles: () => logWriter.listLogFiles(),
@@ -374,6 +376,120 @@ describe('the run ledger of a manager (LEV-563)', () => {
       expect(closed).toMatchObject({ runId: record.id, cliEndedAt, status: 'succeeded', log })
       expect(device.notes.all()).toEqual(notes)
       expect(lookup).toHaveBeenCalledTimes(scenario === 'already acknowledged' ? 0 : 1)
+    })
+
+    const delayListing = () => {
+      const waiting: Array<() => void> = []
+      let listed = false
+      onLayoutReady = (ready) => {
+        if (listed) ready()
+        else waiting.push(ready)
+      }
+      const at = device.notes.at.bind(device.notes)
+      device.notes.at = (path) => listed ? at(path) : null
+      return async () => {
+        expect(waiting).toHaveLength(1)
+        listed = true
+        waiting[0]()
+        await flush()
+      }
+    }
+
+    test.each([
+      ['exits', 'before', 'saved'], ['cannot reattach', 'before', 'saved'],
+      ['exits', 'after', 'saved'], ['cannot reattach', 'after', 'saved'],
+      ['exits', 'before', 'failed'], ['cannot reattach', 'before', 'failed'],
+      ['exits', 'after', 'failed'], ['cannot reattach', 'after', 'failed'],
+    ])('restored shell %s %s listing, CLI log %s', async (end, order, log) => {
+      const first = await start()
+      let acknowledge!: () => void
+      const response = new Promise<void>((resolve) => { acknowledge = resolve })
+      device.notes.afterCreate = () => response
+      if (log === 'failed') device.notes.failNext()
+      const cliEndedAt = await exitCli(first.id, 7)
+      const notes = device.notes.all()
+      expect(notes).toMatchObject(log === 'saved' ? [{ fields: { run_id: first.id, status: 'failed', exit_code: 7 } }] : [])
+      window.manager.prepareForRendererReload()
+      expect(device.storedRecord().logNotePath).toBeUndefined()
+      acknowledge()
+      await flush()
+
+      const listVault = delayListing()
+      window = await open()
+      window.deps.app.vault.getAbstractFileByPath = () => note
+      const writer = window.deps.logWriter
+      const find = writer.findRunLog!.bind(writer)
+      let finish!: () => void
+      const checking = new Promise<void>((resolve) => { finish = resolve })
+      const lookup = jest.spyOn(writer, 'findRunLog')
+      const enable = async () => {
+        lookup.mockImplementation(async (record) => {
+          await checking
+          return find(record)
+        })
+        await listVault()
+      }
+      const persisted: string[] = []
+      window.manager.onChange((record, change) => {
+        if (change === 'persisted') persisted.push(record.id)
+      })
+      if (order === 'after') await enable()
+      device.clock.advance(60_000)
+      if (end === 'exits') {
+        broker.only.onAttached?.(42)
+        broker.only.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+      } else broker.only.onUnavailable?.()
+      await flush()
+      if (order === 'before') await enable()
+      const second = await start(['--resume', 'session'])
+      const [pending, active] = runs()
+      const earlyNotifications = [...persisted]
+      finish()
+      await flush()
+      const closed = runs()[0]
+      window.manager.prepareForRendererReload()
+      window = await open()
+      broker.terminals.get(second.id)!.onAttached?.(77)
+      await flush()
+      expect(runs()[0]).toEqual(closed)
+      expect(closed).toMatchObject({ runId: first.id, cliEndedAt, log })
+      expect(device.notes.all()).toEqual(notes)
+      expect(lookup).toHaveBeenCalledTimes(1)
+      expect(pending.log).toBe('saving')
+      expect(earlyNotifications).toEqual([])
+      expect(persisted).toEqual([first.id])
+      expect(active).toMatchObject({ runId: second.id, taskId: TASK_ID, status: 'running', log: null })
+      expect(active).not.toHaveProperty('cliEndedAt')
+      expect(runs()[1]).toEqual(active)
+    })
+
+    test('a pending CLI log check does not block stopping another run or disposing the manager', async () => {
+      const first = await start()
+      device.notes.failNext()
+      await exitCli(first.id, 7)
+      const second = await start(['--resume', 'session'])
+      window.manager.prepareForRendererReload()
+      const listVault = delayListing()
+      window = await open()
+      const persisted: string[] = []
+      window.manager.onChange((record, change) => {
+        if (change === 'persisted') persisted.push(record.id)
+      })
+      broker.only.onUnavailable?.()
+      await flush()
+      window.manager.stopRun(second.id)
+      expect(window.manager.getRun(second.id)?.status).toBe('stopping')
+      broker.terminals.get(second.id)!.onExit({ status: 'stopped', exitCode: null, signal: 'SIGTERM' })
+      await flush()
+      const beforeListing = [...persisted]
+      await window.manager.disposeAndWait()
+      await listVault()
+      expect(beforeListing).toEqual([second.id])
+      expect(runs()).toMatchObject([
+        { runId: first.id, log: 'failed' },
+        { runId: second.id, status: 'stopped', log: 'saved' },
+      ])
+      expect(isLocked()).toBe(false)
     })
   })
 
