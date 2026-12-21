@@ -14,6 +14,7 @@
  *   - computeTerminalSize falls back to 120x30 when the pane has no
  *     measurable pixel size (always true in jsdom)
  */
+import { activateTerminalPresentations } from '@/features/ai-task/ui/TerminalPresentation'
 import { Notice } from 'obsidian'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
 import type { AiRunPaneControllerHost } from '@/features/ai-task/ui/AiRunPaneController'
@@ -48,7 +49,16 @@ class FakeTerminalAdapter implements TerminalViewAdapterLike {
         ?.classList.contains('is-hidden') ?? false
   }
 
-  write(data: string): void {
+  passive: boolean[] = []
+  resize?: (size: { cols: number; rows: number }) => void
+
+  onResize(listener: (size: { cols: number; rows: number }) => void): () => void {
+    this.resize = listener
+    return () => { this.resize = undefined }
+  }
+
+  write(data: string, passive = false): void {
+    this.passive.push(passive)
     this.written.push(data)
   }
 
@@ -91,6 +101,7 @@ class FakeManager {
   readonly stopRun = jest.fn()
   readonly followUp = jest.fn(() => Promise.resolve())
   readonly sendTerminalInput = jest.fn()
+  readonly resizeTerminal = jest.fn()
   /** Mirrors the real manager's single-provider snapshot registration */
   snapshotProvider:
     | ((runId: string) => string | undefined | Promise<string | undefined>)
@@ -216,6 +227,44 @@ describe('AiRunPaneController terminal mode', () => {
       registerManagedDisposer: () => undefined,
     }
     controller = new AiRunPaneController(host)
+  })
+
+  test('two panes share output but only the active pane answers and resizes the session', () => {
+    const run = createRun()
+    const query = '\x1b[6n'
+    const second = new AiRunPaneController(host)
+    controller.mount(container)
+    manager.emit(run)
+    manager.emitTerminalData(run.id, query)
+    manager.terminalBuffers.set(run.id, query)
+    const other = document.body.createDiv()
+    second.mount(other)
+    second.openRun(run.id)
+    const [first, next] = adapters
+    try {
+      next.resize?.({ cols: 65, rows: 20 })
+      first.resize?.({ cols: 100, rows: 30 })
+      expect(manager.resizeTerminal.mock.calls).toEqual([[run.id, 65, 20]])
+      manager.emitTerminalData(run.id, query)
+      activateTerminalPresentations(container)
+      expect(manager.resizeTerminal).toHaveBeenLastCalledWith(run.id, 100, 30)
+      manager.emitTerminalData(run.id, query)
+      expect(first.written).toEqual([query, query, query])
+      expect(next.written).toEqual(first.written)
+      expect(first.passive).toEqual([false, true, false])
+      expect(next.passive).toEqual([true, false, true])
+      next.opened?.container.dispatchEvent(new Event('paste', { bubbles: true }))
+      expect(manager.resizeTerminal).toHaveBeenLastCalledWith(run.id, 65, 20)
+      next.emitData('typed')
+      expect(manager.sendTerminalInput).toHaveBeenCalledWith(run.id, 'typed')
+    } finally {
+      second.unmount()
+    }
+    expect(manager.resizeTerminal).toHaveBeenLastCalledWith(run.id, 100, 30)
+    manager.emitTerminalData(run.id, query)
+    expect(first.passive.at(-1)).toBe(false)
+    expect(manager.terminalListenerCount(run.id)).toBe(1)
+    controller.unmount()
   })
 
   test('creates the adapter for the auto-selected terminal run, opens it inside the body with the record size, and focuses it', () => {

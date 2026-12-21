@@ -79,6 +79,26 @@ describe('wheel reports sent by a terminal', () => {
     }
   }
 
+  test('passive output still renders, accepts paste, and never answers a queued query twice', () => {
+    const adapter = createTerminalViewAdapter()
+    disposers.push(() => adapter.dispose())
+    const container = document.body.createDiv()
+    adapter.open(container, COLS, ROWS)
+    const sent: string[] = []
+    adapter.onData(data => sent.push(data))
+    const queries = '\x1b[8$p\x1b[?1007$p\x1b[6n'
+    adapter.write('existing output\x1b[?1004h\x1b[?1004l' + queries, true)
+    adapter.write('\x1b[2;4H' + queries)
+    adapter.write(queries, true)
+    const paste = Object.assign(new Event('paste', { bubbles: true }), {
+      clipboardData: { getData: () => 'pasted text' },
+    })
+    container.querySelector('textarea')?.dispatchEvent(paste)
+    jest.runOnlyPendingTimers()
+    expect(sent).toEqual(['pasted text', '\x1b[8;0$y', '\x1b[?1007;0$y', '\x1b[2;4R'])
+    expect(adapter.snapshotText?.()).toContain('existing output')
+  })
+
   test.each([
     { pixels: 10, times: 60, rows: 42 },
     { pixels: 20, times: 60, rows: 85 },

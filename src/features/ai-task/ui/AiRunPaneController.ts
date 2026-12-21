@@ -99,6 +99,7 @@
  */
 
 import { Notice, Platform, setIcon } from 'obsidian'
+import { TerminalPresentation } from './TerminalPresentation'
 import {
   AiRunAlreadyActiveError,
   AiSessionUnavailableError,
@@ -272,6 +273,7 @@ export interface AiRunPaneControllerHost {
 
 /** Live terminal wiring of one terminal-mode run view */
 interface TerminalBinding {
+  presentation: TerminalPresentation
   adapter: TerminalViewAdapterLike
   /** Unsubscribes the manager.onTerminalData relay */
   disposeData: () => void
@@ -3111,22 +3113,21 @@ export class AiRunPaneController {
     if (!view.terminal) {
       const record = this.host.manager.getRun(runId)
       const adapter = this.host.createTerminalAdapter()
-      const disposeResize =
-        adapter.onResize?.(({ cols, rows }) => {
-          this.host.manager.resizeTerminal?.(runId, cols, rows)
-        }) ?? (() => undefined)
-      adapter.open(
-        view.terminalHost ?? view.body,
-        record?.cols ?? DEFAULT_TERMINAL_COLS,
-        record?.rows ?? DEFAULT_TERMINAL_ROWS,
-        record?.host === 'codex',
-      )
+      const host = view.terminalHost ?? view.body
+      const grid = { cols: record?.cols ?? DEFAULT_TERMINAL_COLS, rows: record?.rows ?? DEFAULT_TERMINAL_ROWS }
+      const presentation = new TerminalPresentation(record, host, grid, ({ cols, rows }) => {
+        this.host.manager.resizeTerminal?.(runId, cols, rows)
+      })
+      const disposeResize = adapter.onResize?.(size => presentation.fit(size)) ?? (() => undefined)
+      adapter.open(host, grid.cols, grid.rows, record?.host === 'codex')
       // Subscribe AFTER open: the manager replays its buffered output
       // synchronously on subscribe, restoring the screen of a run that
       // started before the pane showed it.
+      let replay = true
       const disposeData = this.host.manager.onTerminalData(runId, (chunk) => {
-        adapter.write(chunk)
+        adapter.write(chunk, replay || !presentation.isOwner())
       })
+      replay = false
       const disposeInput = adapter.onData((data) => {
         this.host.manager.sendTerminalInput(runId, data)
       })
@@ -3137,6 +3138,7 @@ export class AiRunPaneController {
           void this.openWorkspaceFile(cwd, target.path)
         }) ?? (() => undefined)
       view.terminal = {
+        presentation,
         adapter,
         disposeData,
         disposeInput,
@@ -3144,7 +3146,8 @@ export class AiRunPaneController {
         disposeFilePath,
       }
     }
-    if (this.focusedPanelId === panel.id && !this.holdTerminalFocus) {
+    if (this.focusedPanelId === panel.id && !this.holdTerminalFocus && view.terminal.presentation.canFocus()) {
+      view.terminal.presentation.activate()
       view.terminal.adapter.focus()
     }
     view.terminal.adapter.fit?.()
@@ -3173,6 +3176,7 @@ export class AiRunPaneController {
     binding.disposeData()
     binding.disposeInput()
     binding.disposeResize()
+    binding.presentation.dispose()
     binding.disposeFilePath()
     binding.adapter.dispose()
   }

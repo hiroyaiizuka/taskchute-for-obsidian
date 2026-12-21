@@ -111,7 +111,7 @@ export interface TerminalViewAdapterLike {
   /** Fit the xterm viewport to its current container when supported */
   fit?(): void
   /** Write raw PTY output (ANSI included) into the terminal */
-  write(data: string): void
+  write(data: string, passive?: boolean): void
   /** Subscribe to keystrokes; returns a disposer */
   onData(callback: (data: string) => void): () => void
   /** Subscribe to fitted xterm grid changes (cols first, rows second). */
@@ -494,7 +494,8 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
   private terminal: Terminal | null = null
   private fitAddon: FitAddon | null = null
   private resizeObserver: ResizeObserver | null = null
-  private pendingWrites: string[] = []
+  private pendingWrites: Array<{ data: string; passive: boolean }> = []
+  private readonly passiveWrites: boolean[] = []
   private pendingXtermWrites = 0
   private readonly writeDrainWaiters = new Set<() => void>()
   private readonly dataListeners = new Set<(data: string) => void>()
@@ -560,7 +561,35 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
     if (isCodex) attachCodexWheelScroll(terminal)
     const fitAddon = new FitAddon()
     terminal.loadAddon(fitAddon)
+    // xterm parses writes asynchronously and can parse several in one turn.
+    // Consume requests in the parser, before replies mix with keys and paste
+    // on onData. A replay and a live query may already be queued together.
+    const passive = () => this.passiveWrites[0] === true
+    let passiveFocusReports = 0
+    const parser = terminal.parser
+    if (parser) {
+      parser.registerCsiHandler({ prefix: '?', final: 'h' }, params => {
+        if (passive()) passiveFocusReports += params.filter(param => param === 1004).length
+        return false // Still apply focus mode and any other modes in this sequence.
+      })
+      for (const id of [
+        { final: 'n' }, { prefix: '?', final: 'n' },
+        { final: 'c' }, { prefix: '>', final: 'c' },
+        { intermediates: '$', final: 'p' }, { prefix: '?', intermediates: '$', final: 'p' },
+      ]) parser.registerCsiHandler(id, passive)
+      parser.registerCsiHandler({ final: 't' }, params =>
+        passive() && (params[0] === 14 || params[0] === 16 || params[0] === 18))
+      parser.registerDcsHandler({ intermediates: '$', final: 'q' }, passive)
+      for (const code of [4, 10, 11, 12]) {
+        parser.registerOscHandler(code, payload => passive() && payload.split(';').includes('?'))
+      }
+    }
     terminal.onData((data) => {
+      // Enabling focus reporting can itself emit a focus notification.
+      if (passiveFocusReports && (data === '\x1b[I' || data === '\x1b[O')) {
+        passiveFocusReports--
+        return
+      }
       for (const listener of Array.from(this.dataListeners)) {
         listener(data)
       }
@@ -610,7 +639,7 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
     const buffered = this.pendingWrites
     this.pendingWrites = []
     for (const chunk of buffered) {
-      this.writeToTerminal(terminal, chunk)
+      this.writeToTerminal(terminal, chunk.data, chunk.passive)
     }
   }
 
@@ -679,21 +708,23 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
     }, RESIZE_FIT_DEBOUNCE_MS)
   }
 
-  write(data: string): void {
+  write(data: string, passive = false): void {
     if (this.disposed || data.length === 0) return
     if (this.terminal) {
-      this.writeToTerminal(this.terminal, data)
+      this.writeToTerminal(this.terminal, data, passive)
       return
     }
-    this.pendingWrites.push(data)
+    this.pendingWrites.push({ data, passive })
   }
 
-  private writeToTerminal(terminal: Terminal, data: string): void {
+  private writeToTerminal(terminal: Terminal, data: string, passive: boolean): void {
+    this.passiveWrites.push(passive)
     this.pendingXtermWrites += 1
     let settled = false
     const settle = (): void => {
       if (settled) return
       settled = true
+      this.passiveWrites.shift()
       this.pendingXtermWrites = Math.max(0, this.pendingXtermWrites - 1)
       if (this.pendingXtermWrites !== 0) return
       for (const resolve of Array.from(this.writeDrainWaiters)) resolve()
@@ -805,6 +836,7 @@ class XtermTerminalViewAdapter implements TerminalViewAdapterLike {
     this.resizeListeners.clear()
     this.filePathListeners.clear()
     this.pendingWrites = []
+    this.passiveWrites.length = 0
     this.pendingXtermWrites = 0
     for (const resolve of Array.from(this.writeDrainWaiters)) resolve()
     this.writeDrainWaiters.clear()

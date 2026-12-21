@@ -1,3 +1,4 @@
+import { activateTerminalPresentations } from "@/features/ai-task/ui/TerminalPresentation"
 import { CommandCenterView } from "@/features/command-center/CommandCenterView"
 import { WaitingCount } from "@/features/command-center/waiting"
 import { registerViewIcons } from "@/ui/viewIcons"
@@ -226,7 +227,10 @@ export async function bootstrapPlugin(
     waiting.changed(file.path)
   }))
   workspace.onLayoutReady(() => waiting.refresh())
-  plugin.registerEvent(workspace.on('active-leaf-change', () => waiting.refresh()))
+  plugin.registerEvent(workspace.on('active-leaf-change', leaf => {
+    if (leaf?.view?.containerEl) activateTerminalPresentations(leaf.view.containerEl)
+    waiting.refresh()
+  }))
 
   plugin.registerView(
     VIEW_TYPE_TASKCHUTE,
