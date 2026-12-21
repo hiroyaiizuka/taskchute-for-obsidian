@@ -1,9 +1,24 @@
 import { TFile } from 'obsidian'
-import { claimSession } from '@/features/goal/proposal/ProposalInbox'
+import { claimSession, registerReview } from '@/features/goal/proposal/ProposalInbox'
 import { check, fixture, path, record, submit, tick } from './proposalFixture'
 
 beforeEach(() => { jest.useFakeTimers() })
 afterEach(() => { document.body.replaceChildren(); jest.restoreAllMocks(); jest.useRealTimers() })
+
+test('a late release leaves the replacement review and unrelated proposals alone', () => {
+  const adapter = {}
+  const old = registerReview(adapter, path, () => true)
+  const current = registerReview(adapter, path, () => false)
+  old()
+  expect(claimSession(adapter, path)).toBeNull()
+  const otherPath = claimSession(adapter, path.replace('123', '456'))
+  const otherVault = claimSession({}, path)
+  expect(otherPath).not.toBeNull()
+  expect(otherVault).not.toBeNull()
+  otherPath?.()
+  otherVault?.()
+  current()
+})
 
 test.each(['after', 'during'])('reload %s task creation offers only the remaining task', async when => {
   const s = fixture(true)

@@ -162,13 +162,26 @@ const activeWatches = new WeakMap<object, Map<string, number>>()
 // Cover the gaps while a resumed CLI starts and the final write finishes.
 // A selective save that already started must finish its verified record first.
 const sessions = new WeakMap<object, Map<string, number>>()
-const reviews = new WeakMap<object, Map<string, () => boolean>>()
+
+// Reloading the plugin replaces this module while an earlier save may still be writing its record.
+const reviewKey = Symbol.for('taskchute-plus.proposalReviews')
+const host = window as Window & {
+  [reviewKey]?: WeakMap<object, Map<string, () => boolean>>
+}
+const reviews = host[reviewKey] ??= new WeakMap<object, Map<string, () => boolean>>()
+
+export function hasProposalReview(adapter: object, path: string): boolean {
+  return reviews.get(adapter)?.has(path) ?? false
+}
 
 export function registerReview(adapter: object, path: string, dismiss: () => boolean): () => void {
   const entries = reviews.get(adapter) ?? new Map<string, () => boolean>()
   reviews.set(adapter, entries)
-  entries.set(path, dismiss)
-  return () => entries.delete(path)
+  const review = () => dismiss()
+  entries.set(path, review)
+  return () => {
+    if (entries.get(path) === review) entries.delete(path)
+  }
 }
 
 export function claimSession(adapter: object, path: string): (() => void) | null {

@@ -1,7 +1,9 @@
 import { t } from '@/i18n'
 import { includeSessionWrites } from './proposalState'
 import { parseAiProposal } from './AiProposal'
-import { registerReview, sessionOwnsProposal, isProposalPath, isProposalWatched, PROPOSAL_INBOX_FOLDER } from './ProposalInbox'
+import {
+  hasProposalReview, registerReview, sessionOwnsProposal, isProposalPath, isProposalWatched, PROPOSAL_INBOX_FOLDER,
+} from './ProposalInbox'
 import {
   choicesOf, fresh, parseRecord, resolveTarget, ReviewError, UnappliedProposalImporter, type ProposalHost,
 } from './UnappliedProposalImporter'
@@ -16,7 +18,6 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
   let stopped = false
   let busy = false
 
-  const pending = new Set<string>()
   const modals = new Map<string, UnappliedProposalModal>()
 
   function offer(path: string, message: string): void {
@@ -29,12 +30,11 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
   }
 
   async function open(path: string): Promise<void> {
-    if (stopped || pending.has(path)) return
+    if (stopped || hasProposalReview(adapter, path)) return
     if (sessionOwnsProposal(adapter, path)) {
       notified.delete(path)
       return
     }
-    pending.add(path)
     const importer = new UnappliedProposalImporter(plugin, path, () => !stopped)
     let superseded = false
     const unregister = registerReview(adapter, path, () => {
@@ -45,7 +45,6 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
     })
     const finish = (status?: ImportStatus) => {
       unregister()
-      pending.delete(path)
       modals.delete(path)
       if (stopped || !status) return
       if (status === 'unrecorded') notified.delete(path)
@@ -72,7 +71,7 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
   }
 
   async function inspect(path: string): Promise<void> {
-    const skip = () => stopped || pending.has(path) || isProposalWatched(adapter, path)
+    const skip = () => stopped || hasProposalReview(adapter, path) || isProposalWatched(adapter, path)
     if (skip()) return
     const text = await adapter.read(path)
     if (skip() || notified.get(path) === text) return
@@ -138,8 +137,8 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
   return () => {
     stopped = true
     window.clearInterval(timer)
+    // Saving modals still block session takeover until finish() unregisters them.
     for (const modal of modals.values()) modal.close()
-    modals.clear()
     notified.clear()
   }
 }
