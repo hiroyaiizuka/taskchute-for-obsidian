@@ -23,17 +23,23 @@ export function projectGroups(plugin: TaskChutePluginLike, runs: AiRunRecord[]) 
   const projects = new Map<string, Group>()
   const unlinked: AiRunRecord[] = []
   const folder = pathManager.getProjectFolderPath()
-  for (const file of folder ? listFilesInFolder(app, folder, { markdownOnly: true }) : []) {
+  const addProject = (file: TFile) => {
     const fields = app.metadataCache.getFileCache(file)?.frontmatter
-    if (isProjectInstructionsFrontmatter(fields)) continue
+    if (isProjectInstructionsFrontmatter(fields)) return
     const name = projectName(file.basename, fields, settings.projectTitlePrefix ?? '')
     projects.set(file.path, { name, path: file.path, runs: [] })
   }
+  if (folder) listFilesInFolder(app, folder, { markdownOnly: true }).forEach(addProject)
   for (const run of runs.filter(isLive)) {
     const task = app.vault.getAbstractFileByPath(run.taskPath)
     const fields = task instanceof TFile ? app.metadataCache.getFileCache(task)?.frontmatter : undefined
     const matches = fields && (!run.taskId || run.taskId === extractTaskIdFromFrontmatter(fields))
     const path = matches ? taskProjectFields({ app, plugin }, run.taskPath, fields).projectPath : undefined
+    // A new project folder changes picker candidates, not an existing link.
+    if (path && !projects.has(path)) {
+      const linked = app.vault.getAbstractFileByPath(path)
+      if (linked instanceof TFile) addProject(linked)
+    }
     const project = path ? projects.get(path) : undefined
     if (project) project.runs.push(run)
     else unlinked.push(run)

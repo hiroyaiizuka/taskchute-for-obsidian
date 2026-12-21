@@ -23,17 +23,25 @@ test('groups by resolved path, keeps ambiguous or broken links out and skips fin
     'four.md': { project_path: 'gone.md', project: '[[Atlas]]' },
   }
   const files = [a, b, ...tasks.map(task => file(task.taskPath))]
+  let folder = 'Projects'
   const plugin = {
     app: {
-      vault: { getAbstractFileByPath: (path: string) => path === 'Projects'
-        ? { path, children: [a, b] } : files.find(f => f.path === path) },
+      vault: { getAbstractFileByPath: (path: string) => path === folder
+        ? { path, children: folder === 'Projects' ? [a, b] : [b] } : files.find(f => f.path === path) },
       metadataCache: { getFileCache: (f: TFile) => ({ frontmatter: fields[f.path] }) },
     },
-    settings: {}, pathManager: { getProjectFolderPath: () => 'Projects' },
+    settings: {}, pathManager: { getProjectFolderPath: () => folder },
   } as unknown as TaskChutePluginLike
   const { groups, unlinked } = projectGroups(plugin, tasks)
   expect(groups.map(group => [group.path, group.runs.map(r => r.id)])).toEqual([
     [a.path, ['one']], [b.path, ['two']],
   ])
   expect(unlinked.map(r => r.id)).toEqual(['three', 'four', 'five'])
+
+  folder = 'Projects/B'
+  const moved = projectGroups(plugin, [tasks[0]])
+  expect(moved.groups.map(group => [group.path, group.runs.map(r => r.id)])).toEqual([
+    [a.path, ['one']], [b.path, []],
+  ])
+  expect(moved.unlinked).toEqual([])
 })
