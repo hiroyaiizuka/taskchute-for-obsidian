@@ -2319,6 +2319,38 @@ describe('a write barrier flush that fails while a save made meanwhile waits beh
 })
 
 describe('renaming a task file (LEV-631)', () => {
+  it.each([
+    [1, 'read'], [1, 'append'], [2, 'read'], [2, 'append'],
+  ] as const)('keeps both edits in %i view(s) when the same turn starts with %s', async (count, first) => {
+    const { plugin, store, vault } = createPlugin()
+    const raw = syncedFile(dayWith('old'))
+    store.set(PATH, raw)
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = count === 1 ? a : openView(service)
+    await a.days.ensure('2026-10-01')
+    await b.days.ensure('2026-10-02')
+    const persist = jest.spyOn(b.days, 'persist')
+    let release!: (value: string) => void
+    vault.read.mockImplementationOnce(() => new Promise<string>((resolve) => { release = resolve }))
+
+    const renaming = a.days.renameTaskPath('TASKS/a.md', 'TASKS/z.md')
+    if (first === 'read') release(raw)
+    b.days.addComment({ text: 'added', at: 3000 }, '2026-10-02')
+    if (first === 'append') release(raw)
+    await Promise.all([renaming, persist.mock.results[0].value])
+
+    expect({
+      path: deletedPathsOn(store, '2026-10-01'),
+      comments: commentsByDay(store),
+      notices: noticeMock.mock.calls.length,
+    }).toEqual({
+      path: ['TASKS/z.md'],
+      comments: { '2026-10-01': ['kept comment'], '2026-10-02': ['old', 'added'] },
+      notices: 0,
+    })
+  })
+
   it.each(['rename', 'save'])('keeps the new temporary deletion path and both comments when %s reads first', async (first) => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, syncedFile(dayWith('old')))
