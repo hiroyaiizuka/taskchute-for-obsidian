@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Linux ]] || exit 1
+ci=$PWD/.github/lev-615-ci
+cd "$HOME/source"
+npm ci --no-fund --no-audit --ignore-scripts
+npm run test:unit -- --runInBand --verbose --runTestsByPath \
+  tests/services/day-state-partial-read.test.ts tests/views/taskchute-view/day-state-lifecycle.test.ts
+npm run typecheck
+npm run test:unit -- --runInBand
+TASKCHUTE_TEST_REQUIRE_BINARIES=1 npm run test:integration -- --runInBand
+npm run lint
+npm run build
+npm run review:obsidian
+
+# Compare the separate LEV-631 race with the same fixture in both temporary checkouts.
+git worktree add --detach "$HOME/main" "$1"
+ln -s "$PWD/node_modules" "$HOME/main/node_modules"
+for source in "$HOME/main" "$HOME/source"; do
+  cd "$source"
+  git rev-parse HEAD
+  probe=tests/services/lev-631-comparison.test.ts
+  cat tests/services/day-state-partial-read.test.ts "$ci/read-before-write.ts" > "$probe"
+  TASKCHUTE_TEST_LOGS=1 npm run test:unit -- --runInBand --runTestsByPath "$probe" -t 'LEV-631 comparison' \
+    2>&1 | tee "$OUT/${source##*/}.log"
+  grep 'LEV-631 persisted comments' "$OUT/${source##*/}.log" > "$OUT/${source##*/}.txt"
+done
+diff -u "$OUT/main.txt" "$OUT/source.txt"
