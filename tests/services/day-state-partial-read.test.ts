@@ -2461,7 +2461,60 @@ describe('renaming a task file (LEV-631)', () => {
   })
 })
 
+describe('a merge beside a cached day save (LEV-631)', () => {
+  it.each(['read', 'write'])('keeps the incoming comment on another day during a pending %s', async (op) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, syncedFile(dayWith('second')))
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    const first = await a.days.ensure('2026-10-01')
+    await b.days.ensure('2026-10-02')
+    const second = dayWith('second')
+    second.comments!.push({ id: 'incoming', at: 3000, text: 'incoming', updatedAt: 3000 })
+    store.set(PATH, syncedFile(second))
+    first.comments!.push({ id: 'latest', at: 3000, text: 'latest', updatedAt: 3000 })
+    const calls = holdVault(vault)
+
+    const early = op === 'read' ? b.merge() : a.days.persist('2026-10-01')
+    await settle()
+    const pending = op === 'read' ? calls.shift()! : await letReadsGoUntilWrite(calls)
+    expect(pending.kind).toBe(op)
+    const late = op === 'read' ? a.days.persist('2026-10-01') : b.merge()
+    await letAllGo(calls, 'the earliest call first')
+    pending.goAsBegun()
+    await letAllGo(calls, 'the earliest call first')
+    await Promise.all([early, late])
+
+    expect(commentsByDay(store)).toEqual({
+      '2026-10-01': ['kept comment', 'latest'],
+      '2026-10-02': ['second', 'incoming'],
+    })
+    expect(deletedPathsOn(store, '2026-10-01')).toEqual(['TASKS/a.md'])
+    expect(noticeMock).not.toHaveBeenCalled()
+  })
+})
+
 describe('a merge whose read returns while a restore of the month is being written (LEV-631)', () => {
+  it('discards the previous file when a restore finishes during a warm merge read', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, syncedFile(dayWith('old')))
+    const service = new DayStatePersistenceService(plugin)
+    await service.loadDay(october(1))
+    const calls = holdVault(vault)
+    const merging = service.forView().mergeExternalChange('2026-10')
+    await settle()
+    const read = calls.shift()!
+    const restoring = service.restoreMonth('2026-10', restoredFile())
+    await letAllGo(calls, 'the earliest call first')
+    await restoring
+    read.goAsBegun()
+    await letAllGo(calls, 'the earliest call first')
+    await merging
+    expect(daysOnDisk(store)).toEqual({ '2026-10-01': ['deleted i-a', 'restored comment'] })
+    expect(vault.modify).toHaveBeenCalledTimes(1)
+  })
+
   it('reads the file again, so a save after it keeps the restore', async () => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, fullFile())
