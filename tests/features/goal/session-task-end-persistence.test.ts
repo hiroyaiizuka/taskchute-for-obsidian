@@ -2,6 +2,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { TFile } from 'obsidian'
+import { AiTaskLinkSync } from '@/features/ai-task/services/AiTaskLinkSync'
+import { AiTaskObsidianLinkCoordinator } from '@/features/ai-task/services/AiTaskObsidianLinkCoordinator'
 import { CLI_EXIT_MARKER } from '@/features/ai-task/services/cliExit'
 import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
 import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
@@ -38,7 +40,7 @@ function board(plugin: TaskChutePluginLike, row: TaskInstance) {
   return view
 }
 
-async function setup(checkStatus = false) {
+async function setup(checkStatus = false, human?: TaskInstance) {
   jest.useFakeTimers({ now: start })
   session = harness({ cliExit: true })
   const { manager, plugin: base, start: terminal } = session
@@ -48,10 +50,11 @@ async function setup(checkStatus = false) {
   const dir = fs.mkdtempSync(path.join(os.homedir(), 'vault-'))
   const disk = path.join(dir, 'running-task.json')
   const log = path.join(dir, 'execution.jsonl')
-  const file = await base.app.vault.create('Tasks/A.md', '---\ntaskId: tc-task-A\nai_task: true\n---\n')
+  const link = human ? 'ai_task_session: true\nisRoutine: true\nroutine_type: daily\nobsidian_sync:\n  enabled: true\n  taskTitle: Write\n  matchType: exact\n' : ''
+  const file = await base.app.vault.create('Tasks/A.md', `---\ntaskId: tc-task-A\nai_task: true\n${link}---\n`)
   const row: TaskInstance = {
     instanceId: 'iA', state: 'idle', slotKey: 'none',
-    task: { file, path: file.path, name: 'A', taskId: 'tc-task-A', frontmatter: { ai_task: true }, isRoutine: false },
+    task: { file, path: file.path, name: 'A', taskId: 'tc-task-A', frontmatter: base.app.metadataCache.getFileCache(file).frontmatter, isRoutine: !!human },
   }
   const note = Object.assign(new TFile(), { path: ledger })
   session.files.set(ledger, { file: note, content: '' })
@@ -83,6 +86,23 @@ async function setup(checkStatus = false) {
   const prepared = await prepare()
   expect(await owner.taskExecutionService.startInstance(row)).toBe(true)
   const run = await manager.startPreparedRun(prepared, { instanceId: row.instanceId, timerStartedAt: start })
+  if (human) {
+    owner.taskInstances.push(human)
+    const getTaskInstances = () => owner.taskInstances
+    const sync = new AiTaskLinkSync({
+      getTaskInstances, getAiManager: () => manager,
+      startInstance: async inst => { expect(await owner.taskExecutionService.startInstance(inst)).toBe(true) },
+      stopInstance: jest.fn(), resetToIdle: jest.fn(), deleteInstance: jest.fn(), moveToDate: jest.fn(),
+    })
+    Object.assign(owner, {
+      aiTaskLinkSync: sync,
+      aiTaskObsidianLinkCoordinator: new AiTaskObsidianLinkCoordinator({
+        getTaskInstances, startLinkedAiTask: jest.fn(), stopLinkedAiTask: jest.fn(),
+      }),
+    })
+    await sync.afterStarted(row)
+    expect(human.state).toBe('running')
+  }
   watchSessionTaskEnds({ app: plugin.app, pathManager: plugin.pathManager, aiTaskManager: manager, taskChuteViews: views })
   const host = createAiRequestHost(plugin, views)
   const handler = new AiRequestHandler({ ...host, unavailableReason: () => null })
@@ -92,12 +112,15 @@ async function setup(checkStatus = false) {
     })
   }
   const stopRequest = jest.spyOn(manager, 'requestStopForTask')
+  const checkStops = () => {
+    expect(stopRequest.mock.calls).toEqual(human?.state === 'done' ? [[human.task.path, { evenIfRenamed: true }]] : [])
+  }
   const stopA = async () => {
     const reply = await handler.handle({
       op: 'stop-run-timer', requestId: 'stop', taskId: 'tc-task-A', runId: run.id,
       instanceId: 'iA', timerStartedAt: new Date(start).toISOString(),
     })
-    expect(stopRequest).not.toHaveBeenCalled()
+    checkStops()
     return reply
   }
   const retire = owner.stopTaskTimersForRequest.bind(owner)
@@ -138,8 +161,9 @@ async function setup(checkStatus = false) {
       expect(row.state).toBe('done')
       expect(row.stopTime?.getTime()).toBe(ended)
     }
-    expect(logs()).toEqual([expect.objectContaining({ instanceId: 'iA', stopTime: '12:00:04', durationSec: 4 })])
-    expect(stopRequest).not.toHaveBeenCalled()
+    const completed = human ? ['iA', human.instanceId] : ['iA']
+    expect(logs()).toEqual(completed.map(instanceId => expect.objectContaining({ instanceId, stopTime: '12:00:04', durationSec: 4 })))
+    checkStops()
     for (const result of terminal.mock.results) expect(result.value.stop).not.toHaveBeenCalled()
   }
   return { owner, row, plugin, manager, prepare, read, exit, finish, writes, disk, stopA }
@@ -198,6 +222,46 @@ test.each(['saved timer', 'stop-run-timer reply'])('beforeRetire preserves the u
   if (check === 'stop-run-timer reply') expect(answer).toMatchObject({ ok: false, reason: 'run_replaced' })
   expect(await h.read()).toEqual([saved[1]])
   expect(h.writes).toEqual([['iA'], ['iA', 'iB'], ['iB']])
+})
+
+test.each(['beforeRetire', 'afterExitB'])('%s preserves B when A also finishes its linked human task', async sequence => {
+  const human: TaskInstance = {
+    instanceId: 'iH', state: 'idle', slotKey: 'none',
+    task: { name: 'Write', path: 'Tasks/Write.md', taskId: 'tc-task-H', frontmatter: {}, file: null, isRoutine: false },
+  }
+  const h = await setup(true, human)
+  const next: TaskInstance = { ...h.row, instanceId: 'iB', startTime: new Date(ended + 900) }
+  const storage = new RunningTasksService(h.plugin)
+  let saved = await h.read()
+  expect(saved.map(timer => timer.instanceId)).toEqual(['iA', 'iH'])
+  let reply
+  await h.exit({ beforeRetire: async () => {
+    if (sequence === 'afterExitB') {
+      reply = await h.stopA()
+      return
+    }
+    jest.setSystemTime(ended + 900)
+    await storage.save([next], day, 'upsert')
+    saved = await h.read()
+    expect(h.manager.getActiveRunForTask(next.task.path)).toBeUndefined()
+  } })
+  let runB
+  if (sequence === 'afterExitB') {
+    jest.setSystemTime(ended + 900)
+    runB = await h.manager.startPreparedRun(await h.prepare(), { instanceId: 'iB', timerStartedAt: ended + 900 })
+    await storage.save([next], day, 'replace-day')
+    saved = await h.read()
+  }
+  expect(saved.map(timer => timer.instanceId)).toEqual(sequence === 'beforeRetire' ? ['iA', 'iH', 'iB'] : ['iB'])
+  const timerB = saved.find(timer => timer.instanceId === 'iB')
+  expect(timerB).toMatchObject({ taskPath: next.task.path, startTime: new Date(ended + 900).toISOString() })
+  await h.finish()
+  expect(human.state).toBe('done')
+  expect(human.stopTime?.getTime()).toBe(ended + 900)
+  if (runB) expect(runB.status).toBe('running')
+  const final = await h.read()
+  const answer = sequence === 'beforeRetire' ? await h.stopA() : reply
+  expect({ final, ok: answer?.ok, reason: answer?.reason }).toEqual({ final: [timerB], ok: false, reason: 'run_replaced' })
 })
 
 test('stop-run-timer reports not_running after the only timer ended', async () => {
