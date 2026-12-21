@@ -84,14 +84,23 @@ async function setup(checkStatus = false) {
   expect(await owner.taskExecutionService.startInstance(row)).toBe(true)
   const run = await manager.startPreparedRun(prepared, { instanceId: row.instanceId, timerStartedAt: start })
   watchSessionTaskEnds({ app: plugin.app, pathManager: plugin.pathManager, aiTaskManager: manager, taskChuteViews: views })
+  const host = createAiRequestHost(plugin, views)
+  const handler = new AiRequestHandler({ ...host, unavailableReason: () => null })
   if (checkStatus) {
-    const host = createAiRequestHost(plugin, views)
-    const handler = new AiRequestHandler({ ...host, unavailableReason: () => null })
     expect(await handler.handle({ op: 'ai-status', requestId: 'status' })).toMatchObject({
       runs: [{ runId: run.id, status: 'running' }], timers: [{ instanceId: 'iA' }],
     })
   }
   const stopRequest = jest.spyOn(manager, 'requestStopForTask')
+  const stopA = async () => {
+    const reply = await handler.handle({
+      op: 'stop-run-timer', requestId: 'stop', taskId: 'tc-task-A', runId: run.id,
+      instanceId: 'iA', timerStartedAt: new Date(start).toISOString(),
+    })
+    expect(stopRequest).not.toHaveBeenCalled()
+    return reply
+  }
+  const retire = owner.stopTaskTimersForRequest.bind(owner)
   const stop = jest.spyOn(owner, 'stopTaskTimersForRequest')
   let logged!: () => void
   let resume!: () => void
@@ -103,13 +112,23 @@ async function setup(checkStatus = false) {
     await paused
     await save(...args)
   })
-  const exit = async (failOnce = false) => {
+  const exit = async ({ failOnce = false, beforeRetire, terminalExit = false }: {
+    failOnce?: boolean; beforeRetire?: () => Promise<void>; terminalExit?: boolean
+  } = {}) => {
+    if (beforeRetire) stop.mockImplementationOnce(async (...args) => {
+      await beforeRetire()
+      await retire(...args)
+    })
     failDelete = failOnce
     jest.setSystemTime(ended)
     const exitFile = terminal.mock.calls[0][0].envPatch?.TASKCHUTE_AI_CLI_EXIT_FILE
     if (!exitFile) throw new Error('Missing CLI exit file')
-    session.cliExitFiles.set(exitFile, `0 ${ended / 1000}\n`)
-    session.print(0, CLI_EXIT_MARKER)
+    if (terminalExit) {
+      session.exit(0, { status: 'succeeded', exitCode: 0, signal: null })
+    } else {
+      session.cliExitFiles.set(exitFile, `0 ${ended / 1000}\n`)
+      session.print(0, CLI_EXIT_MARKER)
+    }
     await logging
   }
   const finish = async () => {
@@ -121,19 +140,23 @@ async function setup(checkStatus = false) {
     expect(stopRequest).not.toHaveBeenCalled()
     for (const result of terminal.mock.results) expect(result.value.stop).not.toHaveBeenCalled()
   }
-  return { owner, row, plugin, manager, prepare, read, exit, finish, writes, disk }
+  return { owner, row, plugin, manager, prepare, read, exit, finish, writes, disk, stopA }
 }
 
 test.each([false, true])('a natural exit removes its timer once (transient delete failure: %s)', async (failOnce) => {
   const h = await setup()
-  await h.exit(failOnce)
+  await h.exit({ failOnce })
   await h.finish()
   expect(await h.read()).toEqual([])
 })
 
-test.each(['new row', 'same row', 'different task'])('another view starts a timer while A logs (%s)', async (kind) => {
+test.each(['new row', 'same row', 'different task', 'stop-run-timer reply', 'terminal exit'])('afterExitB starts in another view while A logs (%s)', async (kind) => {
   const h = await setup(true)
-  await h.exit()
+  let reply
+  await h.exit({
+    beforeRetire: async () => { reply = await h.stopA() },
+    terminalExit: kind === 'terminal exit',
+  })
   expect(await h.read()).toEqual([])
   jest.setSystemTime(ended + 900)
   const task = kind === 'different task'
@@ -151,8 +174,35 @@ test.each(['new row', 'same row', 'different task'])('another view starts a time
   await h.finish()
   if (run) expect(run.status).toBe('running')
   expect(next.state).toBe('running')
+  if (kind === 'stop-run-timer reply') expect(reply).toMatchObject({ ok: false, reason: 'run_replaced' })
   expect(await h.read()).toEqual(saved)
   expect(h.writes.slice(-1)).toEqual([[next.instanceId]])
+})
+
+test.each(['saved timer', 'stop-run-timer reply'])('beforeRetire preserves the unregistered start (%s)', async (check) => {
+  const h = await setup(true)
+  const next = { ...h.row, instanceId: 'iB', startTime: new Date(ended + 900) }
+  const before = await h.read()
+  let saved = before
+  await h.exit({ beforeRetire: async () => {
+    jest.setSystemTime(ended + 900)
+    await new RunningTasksService(h.plugin).save([next], day, 'upsert')
+    saved = await h.read()
+  } })
+  expect(saved).toMatchObject([before[0], { instanceId: 'iB', startTime: next.startTime.toISOString() }])
+  expect(h.manager.getActiveRunForTask(next.task.path)).toBeUndefined()
+  await h.finish()
+  const answer = await h.stopA()
+  if (check === 'stop-run-timer reply') expect(answer).toMatchObject({ ok: false, reason: 'run_replaced' })
+  expect(await h.read()).toEqual([saved[1]])
+})
+
+test('stop-run-timer reports not_running after the only timer ended', async () => {
+  const h = await setup(true)
+  await h.exit()
+  await h.finish()
+  expect(await h.read()).toEqual([])
+  expect(await h.stopA()).toMatchObject({ ok: true, reason: 'not_running', timers: [] })
 })
 
 test('the same instance can restart in another view before A deletes its record', async () => {
