@@ -19,8 +19,8 @@ export interface ProjectUpdateConfirmRequest {
 }
 
 export class ProjectUpdateConfirmModal extends Modal {
-  // Closing without a decision interrupts the review. Only Cancel discards pending changes.
-  private selection: ProjectUpdateApproval | null = null
+  // Obsidian sets Modal.selection on open. Only our buttons can decide this review.
+  #decision: ProjectUpdateApproval | null = null
 
   constructor(
     app: App,
@@ -32,7 +32,7 @@ export class ProjectUpdateConfirmModal extends Modal {
 
   onOpen(): void {
     if (!this.request.content && !this.request.instructions) {
-      this.selection = { content: false, instructions: false }
+      this.#decision = { content: false, instructions: false }
       this.close()
       return
     }
@@ -67,18 +67,18 @@ export class ProjectUpdateConfirmModal extends Modal {
       })
     }
     cancel.addEventListener('click', () => {
-      this.selection = { content: false, instructions: false }
+      this.#decision = { content: false, instructions: false }
       this.close()
     })
     save.addEventListener('click', () => {
       if (save.disabled || !selected()) return
-      this.selection = { content: checks.get('content')?.checked === true, instructions: checks.get('instructions')?.checked === true }
+      this.#decision = { content: checks.get('content')?.checked === true, instructions: checks.get('instructions')?.checked === true }
       this.close()
     })
   }
 
   onClose(): void {
-    this.finish(this.selection)
+    this.finish(this.#decision)
     this.contentEl.empty()
   }
 }
