@@ -754,6 +754,8 @@ export class DayStatePersistenceService {
     }
     // A concurrent updateDay must see this change before it clones the same day.
     if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey, generation);
+    // A rename can replace the shared month while this save resumes from loadMonth.
+    month = this.cache.get(monthKey) ?? month;
     month.days[dateKey] = cloneDayState(state);
     month.metadata.lastUpdated = new Date().toISOString();
     await this.writeMonth(monthKey, month);
@@ -871,7 +873,11 @@ export class DayStatePersistenceService {
       const monthKey = this.extractMonthKeyFromPath(file.path);
       if (!monthKey) continue;
       try {
-        const read = await this.readMonthFileAfterWrites(monthKey);
+        let read: MonthFileRead;
+        do {
+          read = await this.readMonthFileAfterWrites(monthKey);
+          // A save can queue after the helper checks the read and before we resume.
+        } while (this.monthWrites.has(monthKey));
         if (read.kind === 'unreadable') throw read.error;
         if (read.kind !== 'parsed') continue;
         const monthly = read.month;
