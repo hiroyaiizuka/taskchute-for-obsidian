@@ -12,6 +12,7 @@ import { isProposalPath, isProposalWatched } from './ProposalInbox'
 import { captureFileSnapshot, StaleTargetError, verifyFileSnapshot, type FileSnapshot } from './proposalDiff'
 import { receiveProposal } from './receiveProposal'
 import { includeSessionWrites, proposalStateFor } from './proposalState'
+import { proposalRetry } from './proposalRetry'
 import { openWrittenNotes, updateKey } from './openWrittenNotes'
 
 export type ProposalHost = Pick<TaskChutePlusPlugin, 'app' | 'settings' | 'pathManager' | '_notify'>
@@ -205,15 +206,19 @@ export class UnappliedProposalImporter {
     }, JSON.stringify(selected), target, selected.target.kind)
     if (!result) return 'failed'
     const successes = succeeded(items, result)
-    if (!successes.length) return 'failed'
     const written = new Set([...preview.written, ...successes.map(item => item.key)])
     // The notes exist even if the record write or readback fails.
-    proposalStateFor(app, this.path).revisions.merge(written)
+    const { revisions } = proposalStateFor(app, this.path)
+    revisions.merge(written)
     const record = JSON.stringify([...written])
     const complete = !result.failed.length && preview.items.every(item => written.has(item.key))
     try {
       await this.verifyInbox(preview)
-      await adapter.write(this.record, record)
+      if (successes.length) await adapter.write(this.record, record)
+      const retry = proposalRetry(adapter, this.path, preview.proposalText)
+      const failedUpdate = result.failed.some(item => item.kind === 'target') ? selected.update : undefined
+      await retry.save(result, failedUpdate, revisions.keepNew(preview.proposal))
+      if (!successes.length) return 'failed'
       await this.verifyInbox(preview, record)
     } catch {
       return 'unrecorded'

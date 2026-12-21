@@ -635,9 +635,11 @@ export function watchSessionProposals(
       let deferred = false
       const pending: { kept: AiProposal | null } = { kept: null }
       shared.queue = shared.queue.then(async () => {
-        const failures = proposalRetry(app.vault.adapter, proposalPath, text)
-        const retryOnly = retry ? await failures.read() : null
-        if (retry && !retryOnly) return
+        // A resumed proposal may briefly disappear while the CLI rewrites the same selection.
+        const failures = proposalRetry(app.vault.adapter, proposalPath, text, previous)
+        const resubmitted = retry || failures.resumed
+        const retryOnly = resubmitted ? await failures.read() : null
+        if (resubmitted && !retryOnly) return
         const result = await receiveProposal(
           {
             app,
@@ -675,8 +677,8 @@ export function watchSessionProposals(
           await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
         }
         if (!pending.kept) return
-        const interrupted = retry && !selected && !cancelled ? pending.kept.update : undefined
-        await failures.save(result, selected, interrupted)
+        const interrupted = retryOnly && !selected && !cancelled ? pending.kept.update : undefined
+        await failures.save(result, selected ?? interrupted)
         if (!active()) return
         // Only an explicit rejection can discard replacements that were never saved.
         const expectedUpdates = Object.keys(pending.kept.update ?? {}).length
