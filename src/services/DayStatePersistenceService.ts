@@ -93,7 +93,7 @@ interface SharedDayStateFiles {
   cache: Map<string, MonthlyDayStateFile>;
   /** Last successful write, for merging only if a failed load invalidates the mutable month. */
   committed: Map<string, { payload: string; pendingSince?: number }>;
-  /** External comments a day save displaced before the month could be reread. */
+  /** External comments displaced by overlapping writes, until a verified merge. */
   pendingComments: Map<string, Map<string, DayComment[]>>;
   /** A failed load can leave every view that already holds days of this month out of date. */
   readFailures: Map<string, number>;
@@ -103,6 +103,8 @@ interface SharedDayStateFiles {
   monthWrites: Map<string, Promise<void>>;
   /** A queued restore replaces the shared month, including any cached days. */
   restoringMonths: Set<string>;
+  /** Only a successful restore invalidates comments captured before a write. */
+  restoreGeneration: Map<string, number>;
   renamingMonths: Set<string>;
   monthWritesQueued: Map<string, number>;
 }
@@ -141,6 +143,7 @@ export class DayStatePersistenceService {
       provisionalMonths: new Map(),
       monthWrites: new Map(),
       restoringMonths: new Set(),
+      restoreGeneration: new Map(),
       renamingMonths: new Set(),
       monthWritesQueued: new Map(),
     },
@@ -690,6 +693,7 @@ export class DayStatePersistenceService {
     this.monthReads.set(monthKey, { generation: this.readGeneration(monthKey) });
     this.shared.restoringMonths.add(monthKey);
     await this.writeMonth(monthKey, month);
+    this.shared.restoreGeneration.set(monthKey, (this.shared.restoreGeneration.get(monthKey) ?? 0) + 1);
     this.shared.pendingComments.delete(monthKey);
   }
 
@@ -962,6 +966,7 @@ export class DayStatePersistenceService {
     const queued = this.monthWritesQueued.get(monthKey);
     const writing = this.monthWrites.has(monthKey);
     const renaming = this.shared.renamingMonths.has(monthKey);
+    const restoreGeneration = this.shared.restoreGeneration.get(monthKey);
     const input = sharedMonth && !this.shared.restoringMonths.has(monthKey)
       ? await this.readMonthFile(monthKey) : undefined;
     let read = input;
@@ -969,19 +974,17 @@ export class DayStatePersistenceService {
       do {
         read = await this.readMonthFileAfterWrites(monthKey);
       } while (this.monthWrites.has(monthKey));
-      if (read.kind === 'unreadable' && input?.kind === 'parsed' && sharedMonth && this.cache.get(monthKey) === sharedMonth) {
-        this.keepDisplacedComments(monthKey, input.month, sharedMonth);
-      } else if (input && read.kind === 'parsed' && this.cache.get(monthKey) === sharedMonth) {
-        if (input.kind !== 'parsed' || (!renaming && read.raw === this.shared.committed.get(monthKey)?.payload)) {
-          // A local save cannot repair a failed read or replace the external input.
+      if (input && sharedMonth && this.shared.restoreGeneration.get(monthKey) === restoreGeneration) {
+        // Only a day save can use the whole input. After a rename or another
+        // merge, keep the newer state and reconcile just the captured comments.
+        const sameMonth = this.cache.get(monthKey) === sharedMonth;
+        const localWrite = read.kind === 'parsed' && read.raw === this.shared.committed.get(monthKey)?.payload;
+        if (read.kind === 'parsed' && sameMonth && (input.kind !== 'parsed' || (!renaming && localWrite))) {
           read = input;
-        } else if (read.raw !== input.raw) {
-          // Keep the renamed paths or later external state. Only carry over comments.
-          for (const [key, day] of Object.entries(input.month.days)) {
-            if (!day.comments?.length) continue;
-            const latest = read.month.days[key] ??= createEmptyDayState();
-            latest.comments = mergeDayComments(latest.comments, day.comments).merged;
-          }
+        } else if (input.kind === 'parsed' && read.kind === 'unreadable') {
+          this.keepDisplacedComments(monthKey, input.month, sharedMonth);
+        } else if (input.kind === 'parsed' && read.kind === 'parsed' && read.raw !== input.raw) {
+          this.keepDisplacedComments(monthKey, input.month, read.month);
         }
       }
     }
