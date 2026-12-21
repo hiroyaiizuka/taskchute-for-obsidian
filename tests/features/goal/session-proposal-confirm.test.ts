@@ -117,6 +117,19 @@ test.each(['last poll', 'open review', 'cancel'])('project replacement at CLI ex
   expect(s.files.get(record)).toContain('task:first')
 })
 
+test.each(['.modal-close-button', '.modal-bg'])('dismissing review via %s leaves the proposal pending', async selector => {
+  const s = setup()
+  s.startSession()
+  await poll()
+  confirmation().querySelector<HTMLInputElement>('[data-field="content"]')!.click()
+  document.querySelector<HTMLElement>(selector)!.click()
+  await tick()
+  expect(confirmation()).toBeNull()
+  expect(s.files.get(s.note)).toBe(header + 'Body\n')
+  expect(JSON.parse(s.files.get(record)!)).toEqual(['task:first', 'task:next'])
+  expect(s.files.get(path)).toBe(s.text)
+})
+
 test('an older approval cannot apply or remove a revised proposal', async () => {
   const s = setup()
   s.startSession()
