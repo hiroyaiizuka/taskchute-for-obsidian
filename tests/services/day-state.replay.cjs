@@ -86,37 +86,6 @@ test('rename during a pending save retains the new path', async () => {
   preserved(days, true)
 })
 
-function merge(view) {
-  view.pendingExternalMergeMonthKeys.add(month)
-  view.pendingReloadAfterBarrier = true
-  view.reloadTasksAndRestore = async () => undefined
-  return view.processBarrierPendingExternalChanges()
-}
-
-test.each(['read', 'write'])('merge same month at %s', async op => {
-  const h = setup()
-  const first = h.open()
-  const second = h.open()
-  await first.getDayState(a)
-  await second.getDayState(b)
-  const remote = initial()
-  remote.days[b].comments.push(comment('incoming'))
-  h.put(remote)
-  const wait = h.pause(op)
-  const saving = () => edit(first, a)
-  const importing = () => merge(second)
-  const early = op === 'read' ? importing() : saving()
-  await wait.at
-  const late = op === 'read' ? saving() : importing()
-  await setImmediate()
-  wait.resume()
-  await Promise.all([early, late])
-  const days = h.read()
-  preserved(days)
-  expect(days[a].comments).toContainEqual(comment('latest-' + a))
-  expect(days[b].comments).toContainEqual(comment('incoming'))
-})
-
 function backup() {
   const data = initial()
   data.days[b].comments = [comment('restored')]

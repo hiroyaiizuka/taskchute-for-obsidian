@@ -3,6 +3,8 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const { setImmediate } = require('node:timers/promises')
+const { LogView } = require('@/features/log/views/LogView')
+const { DayStatePersistenceService } = require('@/services/DayStatePersistenceService')
 const { TaskChuteView } = require('@/features/core/views/TaskChuteView')
 const { DayStateUnreadableError } = require('@/services/dayState/DayStateUnreadableError')
 const { NoteVault, createPlugin } = require('@tests/views/taskchute-view/noteEventsHarness')
@@ -31,7 +33,7 @@ afterEach(() => {
   folder = undefined
 })
 
-function setup() {
+function setup({ immediateWrites = false, traceReads = false } = {}) {
   folder = fs.mkdtempSync(path.join(os.tmpdir(), 'day-state-'))
   const disk = path.join(folder, '2026-05-state.json')
   const vault = new NoteVault()
@@ -46,6 +48,7 @@ function setup() {
   put(initial())
   vault.note(oldPath, { taskId: 'task-1' })
   const writes = []
+  const reads = []
   let unreadable = false
   let wait
   function pause(op, count = 1) {
@@ -68,19 +71,33 @@ function setup() {
     if (file.path !== statePath) return otherRead(file)
     if (unreadable) throw new Error('temporary read error')
     const bytes = raw()
+    if (traceReads) reads.push({ afterWrites: writes.length, days: JSON.parse(bytes).days })
     await checkpoint('read')
     return bytes
   }
   api.modify = async (file, data) => {
     if (file.path !== statePath) return modify(file, data)
-    await checkpoint('write')
+    if (!immediateWrites || wait?.op === 'write') await checkpoint('write')
     writes.push(JSON.parse(data).days)
     fs.writeFileSync(disk, data)
     vault.write(statePath, data)
   }
   const open = () => new TaskChuteView({ containerEl: document.createElement('div') }, plugin)
-  return { open, plugin, vault, files: plugin.dayStateService, read, put, writes, pause,
+  return { open, plugin, vault, files: plugin.dayStateService, raw, read, put, writes, reads, pause,
     failReads: value => { unreadable = value } }
+}
+
+async function readback(h) {
+  const final = h.read()
+  const fresh = new DayStatePersistenceService(h.plugin)
+  const view = new LogView(h.plugin, document.createElement('div'))
+  const reread = {}
+  const log = {}
+  for (const key of [a, b]) {
+    reread[key] = await fresh.loadDay(fresh.getDateFromKey(key))
+    log[key] = await view.loadDayComments(key)
+  }
+  return { final, reread, log }
 }
 
 async function edit(view, key) {
@@ -167,6 +184,6 @@ async function orderedSaves(one, two) {
 }
 
 module.exports = {
-  setup, a, b, month, oldPath, newPath, preserved, comment, deletion, initial, edit,
+  setup, readback, a, b, month, oldPath, newPath, preserved, comment, deletion, initial, edit,
   staleSave, freshSave, orderedSaves, DayStateUnreadableError, setImmediate,
 }

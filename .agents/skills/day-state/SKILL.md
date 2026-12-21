@@ -32,6 +32,14 @@ env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state
 - Cprior は1回編集してから復元し first と backup を期待する。Cserial は復元後の編集で edited と backup を期待する。いずれも一時削除を保持する。
 - ディスク、新しいサービス、ログ表示用の読込を照合する。途中の古い書込順は合否の条件にしない。5件合格は終了値0、違反は1、5件の再読記録が揃わない場合は2。出力の Verifier と Read も照合する。
 
+## 追加の4順を比べる
+
+同じルートで `--five` を `--edges` に替える。製品IDの指定方法と終了値は同じ。通常検査にも4順を含め、取込2順は一度だけ実行する。
+
+- releaseFirst と appendFirst は2画面の Store を使う。改名の月読取を解放して2日に追記する順と、追記して解放する順を、間に await を挟まず試す。書込を即時反映する Vault で、1日の一時削除の新パス、両日の既存値、追記を要求する。
+- merge same month at read / write は取込の初回読取、または1日の保存の書込を止めて相手を開始する。trace の readsAtPause、readsAtRelease と各 read の afterWrites で、先行保存前の入力と確定後の再読を区別する。バックアップ用の読取も含む。1日の追記と一時削除、2日に届いた追記、両日の既存値を保つ。
+- ファイルと新規サービスで両日を、LogView で両日のコメントを読む。判定は最終値で行う。操作中の特定の書込回数や旧版の損失は要求しない。
+
 ## 判定
 
 1. [Month.tla](Month.tla) と [Month.cfg](Month.cfg) の結果を pstack の /statechart で読む。全到達状態の探索と各条件の検査は別々に走る。通常の探索は7初期状態、78生成、55状態、残り0。反例で止まった回の件数を完走件数に使わない。

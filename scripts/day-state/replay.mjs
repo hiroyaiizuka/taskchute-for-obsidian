@@ -19,6 +19,7 @@ function snapshot(dir, tree, read = git) {
   for (const file of ['__mocks__', 'tests/setup', 'tests/views/taskchute-view/noteEventsHarness.ts',
     'tests/services/day-state.harness.cjs', 'tests/services/day-state.controls.cjs',
     'tests/services/day-state.replay.cjs', 'tests/services/day-state.routes.cjs',
+    'tests/services/day-state.edges.cjs',
     'tsconfig.json', 'tsconfig.test.json', 'jest.config.js', 'package.json']) {
     cpSync(file, join(dir, file), { recursive: true })
   }
@@ -32,19 +33,24 @@ function inject(dir, before, after) {
   writeFileSync(file, text.replace(before, after))
 }
 
-const cases = ['AFifo', 'BFifo', 'CqueueSlow', 'Cprior', 'Cserial']
+const groups = {
+  routes: ['AFifo', 'BFifo', 'CqueueSlow', 'Cprior', 'Cserial'],
+  edges: ['releaseFirst', 'appendFirst', 'merge same month at read', 'merge same month at write'],
+}
 
-export function five(work, product) {
+export function compareProduct(work, product, group) {
+  assert(Object.hasOwn(groups, group))
   assert.match(product, /^[0-9a-f]{40}$/)
   assert.match(git('cat-file', '-t', product), /^(commit|tree)$/)
   console.log('Verifier', git('rev-parse', 'HEAD'), 'product', product)
-  const dir = join(work, 'five')
+  const dir = join(work, group)
   snapshot(dir, product)
-  return runTests(dir, undefined, true)
+  return runTests(dir, undefined, group)
 }
 
-function runTests(dir, control, onlyFive = false) {
-  const suite = control ? 'controls' : onlyFive ? 'routes' : '{replay,routes}'
+function runTests(dir, control, group) {
+  const suite = control ? 'controls' : group ?? '{replay,routes,edges}'
+  const cases = group ? groups[group] : Object.values(groups).flat()
   const args = ['node_modules/jest/bin/jest.js', '--runInBand', '--testMatch', '**/day-state.' + suite + '.cjs',
     '--json', '--outputFile=result.json', '--verbose']
   const run = spawnSync(process.execPath, args, {
@@ -55,7 +61,7 @@ function runTests(dir, control, onlyFive = false) {
   process.stdout.write(run.stdout)
   const result = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'))
   assert.equal(result.numRuntimeErrorTestSuites, 0)
-  assert.equal(result.testResults.length, onlyFive || control ? 1 : 2)
+  assert.equal(result.testResults.length, group || control ? 1 : 3)
   const tests = result.testResults.flatMap(suite => suite.assertionResults)
   if (!control) {
     const outputs = run.stdout.split('\n').filter(line => line.startsWith('{"name":')).map(line => JSON.parse(line))
@@ -70,8 +76,8 @@ function runTests(dir, control, onlyFive = false) {
   }
   const failures = tests.filter(test => test.status !== 'passed').map(test => test.fullName)
   const counts = { old: 3, guard: 1, wait: 2, suppress: 1 }
-  assert.equal(tests.length, control ? counts[control] : onlyFive ? 5 : 19, 'Reconcile day-state scenarios')
-  if (onlyFive) {
+  assert.equal(tests.length, control ? counts[control] : group ? cases.length : 21, 'Reconcile day-state scenarios')
+  if (group) {
     assert.equal(run.status, failures.length ? 1 : 0)
     return run.status
   }
