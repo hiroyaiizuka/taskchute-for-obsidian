@@ -99,6 +99,7 @@ interface SharedDayStateFiles {
   recentLocalWriteHashes: Map<string, { hashes: Map<string, number>; timestamp: number }>;
   provisionalMonths: Map<string, MonthlyDayStateFile>;
   monthWrites: Map<string, Promise<void>>;
+  monthWritesQueued: Map<string, number>;
 }
 
 export class DayStatePersistenceService {
@@ -118,6 +119,11 @@ export class DayStatePersistenceService {
   private provisionalMonths: SharedDayStateFiles['provisionalMonths'];
   /** The write of each month now running or waiting, so writes of a month run in order. */
   private monthWrites: SharedDayStateFiles['monthWrites'];
+  /**
+   * How many writes of each month have been queued, so a read can tell that
+   * a write began during it, even one that has already landed.
+   */
+  private monthWritesQueued: SharedDayStateFiles['monthWritesQueued'];
 
   constructor(
     plugin: TaskChutePluginLike,
@@ -128,6 +134,7 @@ export class DayStatePersistenceService {
       recentLocalWriteHashes: new Map(),
       provisionalMonths: new Map(),
       monthWrites: new Map(),
+      monthWritesQueued: new Map(),
     },
   ) {
     this.plugin = plugin;
@@ -136,6 +143,7 @@ export class DayStatePersistenceService {
     this.recentLocalWriteHashes = shared.recentLocalWriteHashes;
     this.provisionalMonths = shared.provisionalMonths;
     this.monthWrites = shared.monthWrites;
+    this.monthWritesQueued = shared.monthWritesQueued;
   }
 
   /**
@@ -442,6 +450,20 @@ export class DayStatePersistenceService {
     }
   }
 
+  /** Reads the file once no write of the month is running or queued, reading again when one begins during the read. */
+  private async readMonthFileAfterWrites(monthKey: string): Promise<MonthFileRead> {
+    let read: MonthFileRead;
+    let queued: number | undefined;
+    do {
+      while (this.monthWrites.has(monthKey)) {
+        await this.monthWrites.get(monthKey);
+      }
+      queued = this.monthWritesQueued.get(monthKey);
+      read = await this.readMonthFile(monthKey);
+    } while (this.monthWritesQueued.get(monthKey) !== queued);
+    return read;
+  }
+
   private readGeneration(monthKey: string): number {
     return this.shared.readFailures.get(monthKey) ?? 0;
   }
@@ -476,15 +498,23 @@ export class DayStatePersistenceService {
     }
     // The file still holds the month as it was before a write now running,
     // so a month read now would be written back over that write. Every write
-    // queued meanwhile (a restore, for one) ends before the month is taken.
-    while (this.monthWrites.has(monthKey)) {
-      await this.monthWrites.get(monthKey);
-    }
-    if (this.cache.has(monthKey)) return this.cache.get(monthKey)!;
-
+    // queued meanwhile (a restore, for one) ends before the month is taken,
+    // and a write that begins while the file is read, even one that lands
+    // before the read returns, sends the load back to wait.
     const committed = loadingDay && firstRead ? this.shared.committed.get(monthKey) : undefined;
     const verifying = committed?.pendingSince !== undefined;
-    const read = await this.readMonthFile(monthKey);
+    let read: MonthFileRead;
+    let queued: number | undefined;
+    do {
+      while (this.monthWrites.has(monthKey)) {
+        await this.monthWrites.get(monthKey);
+      }
+      if (this.cache.has(monthKey)) return this.cache.get(monthKey)!;
+      queued = this.monthWritesQueued.get(monthKey);
+      read = await this.readMonthFile(monthKey);
+      // A failed read still invalidates the views that held this month.
+      if (read.kind === 'unreadable' || read.kind === 'empty') break;
+    } while (this.monthWritesQueued.get(monthKey) !== queued);
     if (read.kind === 'unreadable' || read.kind === 'empty') {
       if (read.kind === 'unreadable') {
         console.error('[TaskChute] Failed to parse day state file:', read.error);
@@ -564,6 +594,7 @@ export class DayStatePersistenceService {
    */
   private writeMonth(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
     const generation = this.readGeneration(monthKey);
+    this.monthWritesQueued.set(monthKey, (this.monthWritesQueued.get(monthKey) ?? 0) + 1);
     const previous = this.monthWrites.get(monthKey) ?? Promise.resolve();
     const write = previous.then(() => this.writeMonthNow(monthKey, month, generation));
     const settled = write.then(
@@ -825,34 +856,20 @@ export class DayStatePersistenceService {
       return;
     }
 
-    const files = this.collectStateFiles();
-    for (const file of files) {
-      let recordedPayload: string | null = null;
+    for (const file of this.collectStateFiles()) {
+      const monthKey = this.extractMonthKeyFromPath(file.path);
+      if (!monthKey) continue;
       try {
-        const raw = await this.plugin.app.vault.read(file);
-        const parsed: unknown = raw ? JSON.parse(raw) : {};
-        const monthly = this.normalizeMonthlyState(parsed);
-        const mutated = renamePathsInMonthlyState(monthly, normalizedOld, normalizedNew);
-        if (!mutated) {
-          continue;
-        }
+        const read = await this.readMonthFileAfterWrites(monthKey);
+        if (read.kind === 'unreadable') throw read.error;
+        if (read.kind !== 'parsed') continue;
+        const monthly = read.month;
+        if (!renamePathsInMonthlyState(monthly, normalizedOld, normalizedNew)) continue;
         this.ensureMetadata(monthly);
-        const payload = JSON.stringify(monthly, null, 2);
-        recordedPayload = payload;
-        this.recordLocalWrite(file.path, payload);
-        await this.plugin.app.vault.modify(file, payload);
-        const monthKey = this.extractMonthKeyFromPath(file.path);
-        if (monthKey) {
-          this.shared.committed.set(monthKey, { payload });
-          this.cache.set(monthKey, monthly);
-        }
+        // Cached before the write is queued, so a save made meanwhile writes the renamed month behind it.
+        this.cache.set(monthKey, monthly);
+        await this.writeMonth(monthKey, monthly);
       } catch (error) {
-        if (recordedPayload !== null) {
-          const persistedDespiteError = await this.didPersistPayload(file.path, recordedPayload);
-          if (!persistedDespiteError) {
-            this.removeRecordedLocalWrite(file.path, recordedPayload);
-          }
-        }
         console.warn('[DayStatePersistenceService] Failed to rename task path', file.path, error);
       }
     }
@@ -893,12 +910,11 @@ export class DayStatePersistenceService {
     merged: MonthlyDayStateFile | null
     affectedDateKeys: string[]
   }> {
+    const generation = this.readGeneration(monthKey);
+    const read = await this.readMonthFileAfterWrites(monthKey);
     // A fresh reader may already have filled the cache with the remote file.
     const committed = this.needsReload(monthKey) ? this.shared.committed.get(monthKey) : undefined;
     const localCached = committed ? this.normalizeMonthlyState(JSON.parse(committed.payload)) : this.cache.get(monthKey);
-    const generation = this.readGeneration(monthKey);
-
-    const read = await this.readMonthFile(monthKey);
     if (read.kind === 'missing') {
       return {
         merged: localCached ?? null,
@@ -1089,14 +1105,30 @@ export class DayStatePersistenceService {
     const generation = this.viewGeneration(monthKey);
     this.cache.delete(monthKey);
     this.forgetMergedWrite(monthKey);
-    const diskMonth = await this.loadMonth(monthKey);
+    const month = await this.loadMonth(monthKey);
+    try {
+      if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey, generation);
+      this.mergeLocalDays(month, localDayStates);
+      await this.writeMonth(monthKey, month);
+    } catch (error) {
+      // A barrier retry still holds these snapshots even if the view has reloaded.
+      if (error instanceof DayStateUnreadableError) {
+        for (const day of localDayStates.values()) this.rejectedSnapshots.add(day);
+      }
+      // A retry must compare against the file, not the unwritten edits.
+      if (this.cache.get(monthKey) === month) this.cache.delete(monthKey);
+      if (this.provisionalMonths.get(monthKey) === month) this.provisionalMonths.delete(monthKey);
+      throw error;
+    }
+  }
 
-    const mergedMonthly = cloneMonthlyState(diskMonth);
+  // Concurrent saves must see the flushed days on the same shared month.
+  private mergeLocalDays(month: MonthlyDayStateFile, localDayStates: Map<string, DayState>): void {
     const sectionConfig = new SectionConfigService(this.plugin.settings.customSections);
-    const remoteMonthUpdatedAt = parseIsoTimestamp(diskMonth.metadata?.lastUpdated);
+    const remoteMonthUpdatedAt = parseIsoTimestamp(month.metadata?.lastUpdated);
 
     for (const [dateKey, localDay] of localDayStates) {
-      const diskDay = diskMonth.days[dateKey] ?? createEmptyDayState();
+      const diskDay = month.days[dateKey] ?? createEmptyDayState();
 
       // Merge deletedInstances
       const deletedResult = mergeDeletedInstances(
@@ -1195,21 +1227,10 @@ export class DayStatePersistenceService {
       if (commentsResult.merged.length > 0) {
         mergedDay.comments = commentsResult.merged;
       }
-      mergedMonthly.days[dateKey] = mergedDay;
+      month.days[dateKey] = mergedDay;
     }
 
-    mergedMonthly.metadata.lastUpdated = new Date().toISOString();
-    try {
-      if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey, generation);
-      await this.writeMonth(monthKey, mergedMonthly);
-    } catch (error) {
-      // The barrier retries these same snapshots individually. A concurrent
-      // reload can refresh the view, but cannot refresh those snapshots.
-      if (error instanceof DayStateUnreadableError) {
-        for (const day of localDayStates.values()) this.rejectedSnapshots.add(day);
-      }
-      throw error;
-    }
+    month.metadata.lastUpdated = new Date().toISOString();
   }
 
   /**
