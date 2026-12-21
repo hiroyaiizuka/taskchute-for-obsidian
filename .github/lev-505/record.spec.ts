@@ -82,19 +82,19 @@ for (const language of ["ja", "en"] as const) {
         await shot("restricted")
         await page.locator(center + " .tc-screen-down").click()
       }
-      const report = info.outputPath("bin", "session.json")
-      const state = () => JSON.parse(fs.readFileSync(report, "utf8"))
+      const report = info.outputPath("bin", "session.jsonl")
+      const state = () => JSON.parse(fs.readFileSync(report, "utf8").split("\n").at(-2)!)
       const cli = writeNodeCli(info.outputPath("bin"), "session", String.raw`
         if (!process.stdin.isTTY) process.exit(0)
         process.stdin.setRawMode(true)
         let value = ""
-        const file = require("node:path").join(__dirname, "session.json")
+        const file = require("node:path").join(__dirname, "session.jsonl")
         const query = "\x1b[8$p\x1b[?1007$p"
-        const record = () => require("node:fs").writeFileSync(file, JSON.stringify({
+        const record = () => require("node:fs").appendFileSync(file, JSON.stringify({
           grid: [process.stdout.columns, process.stdout.rows],
           replies: value.match(/\x1b\[\??\d+;\d+\$y/g) || [],
           pasted: value.includes("paste-check"),
-        }))
+        }) + "\n")
         process.stdout.on("resize", record)
         let connected = false
         let returned = false
