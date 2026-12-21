@@ -758,7 +758,13 @@ export class DayStatePersistenceService {
     month = this.cache.get(monthKey) ?? month;
     month.days[dateKey] = cloneDayState(state);
     month.metadata.lastUpdated = new Date().toISOString();
-    await this.writeMonth(monthKey, month);
+    try {
+      await this.writeMonth(monthKey, month);
+    } catch (error) {
+      // An identical queued edit must compare against the file after a failed save.
+      if (this.cache.get(monthKey) === month) this.cache.delete(monthKey);
+      throw error;
+    }
     return month.days[dateKey];
   }
 
