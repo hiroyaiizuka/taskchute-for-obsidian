@@ -10,20 +10,6 @@ patch("tests/e2e/obsidian/launch.ts", '["--no-sandbox",', '["--no-sandbox", "--u
 if (process.env.MODE === "full") process.exit(0)
 
 const spec = "tests/e2e/specs/goals/receive-proposal.spec.ts"
-if (process.env.MODE === "trace") {
-  const modal = "src/features/goal/proposal/ProjectUpdateConfirmModal.ts"
-  const receive = "src/features/goal/proposal/receiveProposal.ts"
-  const session = "src/features/goal/goalSession.ts"
-  const trace = (file, needle, data) => patch(file, needle, needle + "\n    console.log('[home143]', JSON.stringify(" + data + "))")
-  const selection = 'state: this.selection === null ? "null" : typeof this.selection, name: this.selection?.constructor?.name, content: this.selection?.content, instructions: this.selection?.instructions'
-  trace(modal, "super(app)", '{step: "constructor", ' + selection + '}')
-  trace(modal, "onOpen(): void {", '{step: "open", ' + selection + '}')
-  trace(modal, "onClose(): void {", '{step: "close", ' + selection + '}')
-  trace(modal, "cancel.addEventListener('click', () => {", '{step: "cancel"}')
-  trace(modal, "save.addEventListener('click', () => {", '{step: "save"}')
-  trace(receive, "const approval = await confirmChanges(deps, request)", '{step:"approval", isNull: approval === null, name: approval?.constructor?.name, content: approval?.content, instructions: approval?.instructions}')
-  trace(session, "const expectedUpdates = Object.keys(pending.kept.update ?? {}).length", '{step:"consume",cancelled, deferred, expectedUpdates, updated: result?.updated, failed: result?.failed.length}')
-}
 patch(spec, 'await check.check()', `await check.check()
           await proof(page, "03-selected", { before, input: body(file), checked: await check.isChecked() })`)
 patch(spec, 'await proof(page, "05-replayed", {', `await proof(page, "05-replayed", { record: body(file.replace(/\\.json$/, ".written.json")),`)
@@ -60,10 +46,6 @@ if (fs.existsSync("src/features/goal/proposal/proposalState.ts") &&
 fs.appendFileSync(spec, `
 if (reviews) test("Close without deciding retains the proposal on fixed builds", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
-  const trace: string[] = []
-  page.on("console", msg => {
-    if (msg.text().startsWith("[home143]")) { console.log(msg.text()); trace.push(msg.text()) }
-  })
   const promptFile = await setup(page, vaultDir)
   await openPicker(page, "project", "tree", "advance")
   await expect.poll(() => fs.existsSync(promptFile), { timeout: 30000 }).toBe(true)
@@ -87,6 +69,7 @@ if (reviews) test("Close without deciding retains the proposal on fixed builds",
     return { x, y, hit: hit?.outerHTML.slice(0, 300), parent: hit?.parentElement?.className }
   })
   await page.mouse.move(close.x, close.y)
+  expect(close.hit).toContain("lucide-x")
   await proof(page, "03-close", { before, proposal, close })
   await page.mouse.click(close.x, close.y)
   await expect(modal).toHaveCount(0)
@@ -96,11 +79,6 @@ if (reviews) test("Close without deciding retains the proposal on fixed builds",
   const state = { proposal, pending: fs.existsSync(file) ? body(file) : null, note: body(note),
     record: JSON.parse(body(record)), copies: taskCopies(vaultDir) }
   await proof(page, "04-dismissed", state)
-  if (process.env.MODE === "trace") {
-    await proof(page, "04-trace", {trace, state})
-    expect(trace.join(" ")).toContain("consume")
-    return
-  }
   expect(state.note).toBe(before)
   expect(state.record).toEqual(["task:once"])
   expect(state.copies).toEqual(["Once.md"])
@@ -140,6 +118,17 @@ if (reviews) test("Close without deciding retains the proposal on fixed builds",
     await proof(page, "08-unhandled", read())
     return
   }
+  await expect(check).toBeVisible()
+  await expect(check).not.toBeChecked()
+  const failure = read()
+  expect(failure.retry).toMatch(/^[0-9a-f]{64}$/)
+  await proof(page, "07-interrupt", failure)
+  await modal.locator(".modal-header-button").filter({ has: page.locator(".lucide-x") }).click()
+  await expect(modal).toHaveCount(0)
+  await page.waitForTimeout(2000)
+  expect(read()).toEqual(failure)
+  await proof(page, "07-pending", read())
+  fs.writeFileSync(file, resubmitted)
   await expect(check).toBeVisible()
   await expect(check).not.toBeChecked()
   await proof(page, "08-reconfirm", read())
