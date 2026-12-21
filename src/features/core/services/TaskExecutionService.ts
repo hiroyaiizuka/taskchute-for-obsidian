@@ -4,6 +4,7 @@ import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { ScopedTranslator } from '@/i18n'
+import type { RunningTaskRemoval } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
   instance: TaskInstance
@@ -23,7 +24,7 @@ export interface TaskExecutionHost {
   restartTimerService(): void
   stopTimers(): void
   saveRunningTasksState(): Promise<void>
-  removeRunningTaskRecord: (params: { instanceId?: string; taskPath?: string; taskId?: string }) => Promise<void>
+  removeRunningTaskRecord: (params: RunningTaskRemoval) => Promise<void>
   sortTaskInstancesByTimeOrder(): void
   saveTaskOrders(): Promise<void>
   executionLogService: {
@@ -182,7 +183,7 @@ export class TaskExecutionService {
    * A guarded stop already removed its exact timer. It must propagate log
    * errors and leave other views' running records untouched.
    */
-  async stopInstance(inst: TaskInstance, stopTime?: Date, persistence: 'normal' | 'timer-removed' = 'normal'): Promise<boolean> {
+  async stopInstance(inst: TaskInstance, stopTime?: Date, persistence: 'normal' | 'timer-removed' | 'cli-ended' = 'normal'): Promise<boolean> {
     if (inst.state !== 'running') {
       return false
     }
@@ -214,25 +215,26 @@ export class TaskExecutionService {
         this.host.setCurrentInstance(null)
       }
 
-      if (persistence === 'normal') {
+      // A second play may reuse the same row during the delete or log write.
+      const completed = persistence === 'normal' ? inst : { ...inst, task: { ...inst.task } }
+      if (persistence !== 'timer-removed') {
         await this.host.removeRunningTaskRecord({
           instanceId: inst.instanceId,
           taskPath: inst.task?.path,
           taskId: inst.task?.taskId,
+          ...(persistence === 'cli-ended' ? { timerStartedAt: inst.startTime?.getTime() } : {}),
         })
       }
 
       const durationSec = Math.floor(
-        this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime) / 1000,
+        this.host.calculateCrossDayDuration(completed.startTime, completed.stopTime) / 1000,
       )
       if (persistence === 'timer-removed') {
-        // A second play may reuse this row while the log writer awaits I/O.
-        const completed = { ...inst, task: { ...inst.task } }
         await this.host.executionLogService.saveTaskLog(completed, durationSec, { strict: true })
-        if (inst.state !== 'done' || inst.startTime !== completed.startTime) return false
       } else {
-        await this.host.executionLogService.saveTaskLog(inst, durationSec)
+        await this.host.executionLogService.saveTaskLog(completed, durationSec)
       }
+      if (persistence !== 'normal' && (inst.state !== 'done' || inst.startTime !== completed.startTime)) return false
 
       // Remove reminder schedule for completed task
       this.host.plugin.reminderManager?.onTaskComplete(

@@ -36,7 +36,7 @@ import TaskExecutionService, {
   CrossDayStartPayload,
   calculateCrossDayDuration,
 } from "@/features/core/services/TaskExecutionService"
-import type { RunningTaskRecord } from "@/features/core/services/RunningTasksService"
+import type { RunningTaskRecord, RunningTaskRemoval } from "@/features/core/services/RunningTasksService"
 import type { GuardedTimerStop } from "@/features/ai-task/uri/stopRunTimer"
 import NavigationController from "@/ui/navigation/NavigationController"
 import ProjectController from "@/ui/project/ProjectController"
@@ -2663,7 +2663,7 @@ export class TaskChuteView
     await this.dayStateManager.persist(dateStr)
   }
 
-  public async removeRunningTaskRecord(params: { instanceId?: string; taskPath?: string; taskId?: string }): Promise<void> {
+  public async removeRunningTaskRecord(params: RunningTaskRemoval): Promise<void> {
     await this.runningTasksService.deleteByInstanceOrPath(params)
   }
 
@@ -3879,13 +3879,16 @@ export class TaskChuteView
         console.error('[TaskChuteView] Failed to stop a timer for an outside request', error)
       })
     }
+    // A restored legacy timer has no persisted id. If deletion failed,
+    // the off-screen pass must not log the same interval again.
+    const stoppedStarts = endedAt && new Set(onScreen.map(inst => inst.startTime?.getTime()))
     for (const inst of onScreen) await stop(inst)
     const stoppedIds = new Set(onScreen.map((inst) => inst.instanceId))
     const offScreen = (await this.runningTasksService.loadAll()).filter(
       (record) =>
         record.taskPath === taskPath &&
         startedBy(Date.parse(record.startTime)) &&
-        !(record.instanceId !== undefined && stoppedIds.has(record.instanceId)),
+        !(record.instanceId ? stoppedIds.has(record.instanceId) : stoppedStarts?.has(Date.parse(record.startTime))),
     )
     for (const record of offScreen) await stop(await this.createRunningInstanceFromRecord(record))
   }
@@ -4140,7 +4143,9 @@ export class TaskChuteView
     // Invalidate even when TaskExecutionService later reports a no-op: an
     // idle instance can still have an asynchronous AI preflight in progress.
     this.invalidateAiStartAttempt(inst)
-    const stopped = await this.taskExecutionService.stopInstance(inst, stopTime)
+    const stopped = cause === 'cli-ended'
+      ? await this.taskExecutionService.stopInstance(inst, stopTime, 'cli-ended')
+      : await this.taskExecutionService.stopInstance(inst, stopTime)
     // Kill the coupled AI run only when the instance actually transitioned
     // running -> done (a no-op stop must not touch the AI run).
     if (stopped) {

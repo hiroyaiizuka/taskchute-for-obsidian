@@ -27,6 +27,13 @@ export interface RunningTaskRecord {
   taskId?: string;
 }
 
+export interface RunningTaskRemoval {
+  instanceId?: string
+  taskPath?: string
+  taskId?: string
+  timerStartedAt?: number
+}
+
 /** Keep the timer usable without granting access to an unverified note. */
 export function taskFromRunningRecord(record: RunningTaskRecord): TaskData {
   return {
@@ -204,12 +211,13 @@ export class RunningTasksService {
     return result?.completion ?? false
   }
 
-  async deleteByInstanceOrPath(options: {
-    instanceId?: string
-    taskPath?: string
-    taskId?: string
-  }): Promise<number> {
+  async deleteByInstanceOrPath(options: RunningTaskRemoval): Promise<number> {
     try {
+      if (options.timerStartedAt !== undefined) {
+        // Session exits no longer rewrite the day after logging. Retry only
+        // this timer on a transient failure, reading the latest file again.
+        return await this.deleteByInstanceOrPathStrict(options).catch(() => this.deleteByInstanceOrPathStrict(options))
+      }
       return await this.deleteByInstanceOrPathStrict(options)
     } catch (error) {
       console.warn('[RunningTasksService] Failed to delete running task record', error);
@@ -329,10 +337,7 @@ export class RunningTasksService {
    * Strict recovery boundary: unlike the public best-effort wrapper, storage
    * failures reject so the caller can roll back in-memory state and retry.
    */
-  async deleteByInstanceOrPathStrict(options: {
-    instanceId?: string
-    taskPath?: string
-    taskId?: string
+  async deleteByInstanceOrPathStrict(options: RunningTaskRemoval & {
     /**
      * With instanceId: when no record has it, delete the records of taskPath
      * that carry no instanceId. Restore gives such an older record a fresh id
@@ -340,7 +345,7 @@ export class RunningTasksService {
      */
     legacyPathFallback?: boolean
   }, beforeDelete?: () => Promise<void>): Promise<number> {
-    const { instanceId, taskPath, taskId, legacyPathFallback } = options
+    const { instanceId, taskPath, taskId, legacyPathFallback, timerStartedAt } = options
     if (!instanceId && !taskPath && !taskId) return 0
 
     const logDataPath = this.plugin.pathManager.getLogDataPath();
@@ -357,7 +362,15 @@ export class RunningTasksService {
         (entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry),
       )
       let filtered = records
-      if (instanceId) {
+      if (timerStartedAt !== undefined) {
+        // A restored legacy timer has an id on screen only.
+        const matches = (record: RunningTaskRecord) =>
+          record.taskPath === taskPath && Date.parse(record.startTime) === timerStartedAt &&
+          (!taskId || !record.taskId || record.taskId === taskId)
+        const target = records.find(record => record.instanceId === instanceId && matches(record)) ??
+          records.find(record => !record.instanceId && matches(record))
+        filtered = records.filter(record => record !== target)
+      } else if (instanceId) {
         filtered = records.filter((record) => record.instanceId !== instanceId)
         if (filtered.length === records.length && legacyPathFallback && taskPath) {
           filtered = records.filter(

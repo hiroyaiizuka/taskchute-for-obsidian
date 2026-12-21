@@ -131,11 +131,13 @@ async function setup(checkStatus = false) {
     }
     await logging
   }
-  const finish = async () => {
+  const finish = async (restarted = false) => {
     resume()
     await stop.mock.results[0].value
-    expect(row.state).toBe('done')
-    expect(row.stopTime?.getTime()).toBe(ended)
+    if (!restarted) {
+      expect(row.state).toBe('done')
+      expect(row.stopTime?.getTime()).toBe(ended)
+    }
     expect(logs()).toEqual([expect.objectContaining({ instanceId: 'iA', stopTime: '12:00:04', durationSec: 4 })])
     expect(stopRequest).not.toHaveBeenCalled()
     for (const result of terminal.mock.results) expect(result.value.stop).not.toHaveBeenCalled()
@@ -176,7 +178,7 @@ test.each(['new row', 'same row', 'different task', 'stop-run-timer reply', 'ter
   expect(next.state).toBe('running')
   if (kind === 'stop-run-timer reply') expect(reply).toMatchObject({ ok: false, reason: 'run_replaced' })
   expect(await h.read()).toEqual(saved)
-  expect(h.writes.slice(-1)).toEqual([[next.instanceId]])
+  expect(h.writes).toEqual([['iA'], [], [next.instanceId]])
 })
 
 test.each(['saved timer', 'stop-run-timer reply'])('beforeRetire preserves the unregistered start (%s)', async (check) => {
@@ -195,6 +197,7 @@ test.each(['saved timer', 'stop-run-timer reply'])('beforeRetire preserves the u
   const answer = await h.stopA()
   if (check === 'stop-run-timer reply') expect(answer).toMatchObject({ ok: false, reason: 'run_replaced' })
   expect(await h.read()).toEqual([saved[1]])
+  expect(h.writes).toEqual([['iA'], ['iA', 'iB'], ['iB']])
 })
 
 test('stop-run-timer reports not_running after the only timer ended', async () => {
@@ -220,7 +223,24 @@ test('the same instance can restart in another view before A deletes its record'
   expect(await h.read()).toMatchObject([{ instanceId: 'iA', startTime: new Date(ended + 900).toISOString() }])
 })
 
-test('a restored timer without an id stops without deleting the next timer or another day', async () => {
+test('the retry reads a restart queued during the failed write and logs only the old interval', async () => {
+  const h = await setup()
+  let restarted: Promise<boolean> | undefined
+  jest.spyOn(h.plugin.app.vault.adapter, 'write').mockImplementationOnce(async () => {
+    jest.setSystemTime(ended + 900)
+    h.row.stopTime = undefined
+    restarted = h.owner.taskExecutionService.startInstance(h.row)
+    throw new Error('temporary deletion failure')
+  })
+  await h.exit()
+  expect(await restarted).toBe(true)
+  await h.finish(true)
+  expect(h.row.state).toBe('running')
+  expect(h.row.stopTime).toBeUndefined()
+  expect(await h.read()).toMatchObject([{ instanceId: 'iA', startTime: new Date(ended + 900).toISOString() }])
+})
+
+test.each([false, true])('a restored timer without an id logs once and preserves siblings (disk unavailable: %s)', async (unavailable) => {
   const h = await setup()
   const [first] = await h.read()
   const legacy = { ...first, instanceId: undefined }
@@ -234,7 +254,15 @@ test('a restored timer without an id stops without deleting the next timer or an
   })
   expect(h.row.state).toBe('running')
   fs.writeFileSync(h.disk, JSON.stringify([legacy, later, other]))
+  if (unavailable) {
+    const adapter = h.plugin.app.vault.adapter
+    const write = adapter.write.bind(adapter)
+    jest.spyOn(adapter, 'write').mockImplementation(async (key, data) => {
+      if (key === ledger) throw new Error('timer file unavailable')
+      await write(key, data)
+    })
+  }
   await h.exit()
   await h.finish()
-  expect(await h.read()).toEqual([later, other])
+  expect(await h.read()).toEqual(unavailable ? [legacy, later, other] : [later, other])
 })
