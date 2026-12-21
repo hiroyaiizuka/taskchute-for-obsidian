@@ -37,6 +37,12 @@ if [[ $subject == "$base" ]]; then
   exit
 fi
 git merge-base --is-ancestor 1d5127d525a405bf87f0630853bdf6122e4f7579 "$subject"
+if [[ $subject == 6dfa0971b5abcdbbce99c4bf42a2720d99dc6ac3 ]]; then
+  export DAY_CONTROL=2
+  xvfb-run -a npm run test:e2e -- day-conflicts.spec.ts --reporter=list 2>&1 | tee out/overlaps.log
+  grep -E '^ +7 passed' out/overlaps.log
+  exit
+fi
 git show -s --format='%H tree %T parents %P' "$(git rev-list --merges --first-parent "$base..$subject" | tail -1)" | tee -a out/revisions.txt
 for task in test:unit typecheck lint; do
   (cd "$HOME/source" && npm run "$task") 2>&1 | tee "out/${task//:/-}.log"

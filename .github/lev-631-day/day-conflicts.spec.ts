@@ -11,6 +11,7 @@ const before = "TaskChute/Tasks/prior.md"
 const after = "TaskChute/Tasks/after.md"
 const backup = "TaskChute/Logs/backups/" + month + "/" + new Date().toISOString().replace(/[:.]/g, "-") + ".state.json"
 const control = process.env.DAY_CONTROL === "1"
+const intermediate = process.env.DAY_CONTROL === "2"
 
 function day(id: string, text: string, deleted = false) {
   return {
@@ -25,13 +26,16 @@ const seed = (text: string) => JSON.stringify({
   metadata: { version: "1.0" },
 })
 
-for (const scenario of ["A", "B", "C"]) test.describe(scenario, () => {
+const boundaries = ["late", "early", "ok", "submit0", "submit1", "import-read", "import-write"]
+const initial = ["A", "B", "C"]
+for (const scenario of intermediate ? boundaries : control ? initial : [...initial, ...boundaries]) test.describe(scenario, () => {
   test.use({ seedVault: {
     [before]: "# prior", [file]: seed("old"), ...(scenario === "B" ? {} : { [backup]: seed("backup") }),
   } })
 
   test("day comments after overlapping writes", async ({ obsidian }) => {
     const { page, vaultDir } = obsidian
+    const retry = ["late", "early", "ok"].includes(scenario)
     expect(await todayKey(page)).toBe(today)
     await page.evaluate(async id => {
       const plugin = window.app.plugins.plugins[id]
@@ -44,7 +48,7 @@ for (const scenario of ["A", "B", "C"]) test.describe(scenario, () => {
     await page.locator(".taskchute-day-comments-button").click()
     await expect(win.locator(".taskchute-comment-text")).toHaveText(["first"])
 
-    await page.evaluate(({ id, file, scenario, today, other }) => {
+    await page.evaluate(({ id, file, scenario, today, other, retry }) => {
       const app = window.app
       const service = app.plugins.plugins[id].dayStateService
       const view = app.workspace.getLeavesOfType("taskchute-view")[0].view
@@ -57,10 +61,25 @@ for (const scenario of ["A", "B", "C"]) test.describe(scenario, () => {
         marks.push("release " + key)
       }
       const vault = app.vault
+      let failed = false
+      const failure = new Error("LEV631 injected save failure")
+      if (retry) {
+        const clear = store.clear.bind(store)
+        store.clear = (...args) => {
+          marks.push("clear")
+          return clear(...args)
+        }
+        const logs = view.executionLogService
+        const reconcile = logs.ensureReconciled.bind(logs)
+        logs.ensureReconciled = async (...args) => {
+          if (scenario === "late" && marks.includes("first") && !marks.includes("reload")) await hold("reload")
+          return reconcile(...args)
+        }
+      }
       const read = vault.read.bind(vault)
       vault.read = async (f, ...args) => {
         const value = await read(f, ...args)
-        if (f.path === file && scenario !== "C" && !marks.includes("read")) await hold("read")
+        if (f.path === file && ["A","B"].includes(scenario) && !marks.includes("read")) await hold("read")
         return value
       }
       const modify = vault.modify.bind(vault)
@@ -69,7 +88,12 @@ for (const scenario of ["A", "B", "C"]) test.describe(scenario, () => {
         const days = JSON.parse(value).days
         const a = days[today].comments.map(c => c.text).join(",")
         const b = days[other].comments[0].text
-        if (scenario === "C" && ["earlier","first"].includes(a)) await hold(a)
+        if ((scenario === "C" || retry) && ["earlier","first"].includes(a)) await hold(a)
+        if (retry && a === "edited" && scenario !== "ok" && !failed) {
+          failed = true
+          await hold("failing")
+          throw failure
+        }
         const result = await modify(f, value, ...args)
         marks.push("disk " + a + " " + b + " " + days[other].deletedInstances[0].path)
         return result
@@ -89,10 +113,15 @@ for (const scenario of ["A", "B", "C"]) test.describe(scenario, () => {
       const persist = store.persist.bind(store)
       store.persist = async (...args) => {
         marks.push("persist")
-        await persist(...args)
+        try {
+          await persist(...args)
+        } catch (error) {
+          if (error === failure) marks.push("rejected")
+          throw error
+        }
         marks.push("saved")
       }
-    }, { id: PLUGIN_ID, file, scenario, today, other })
+    }, { id: PLUGIN_ID, file, scenario, today, other, retry })
 
     const wait = (key: string, n = 1) => page.waitForFunction(([k, count]) => window.marks.filter(x => x === k).length >= count, [key, n])
     const release = (key: string) => page.evaluate(k => { window.waits[k]() }, key)
@@ -112,11 +141,76 @@ for (const scenario of ["A", "B", "C"]) test.describe(scenario, () => {
       await expect(win.locator(".taskchute-comment-text")).toHaveText([text])
     }
     try {
-      if (scenario === "C") {
+      if (scenario.startsWith("submit")) {
+        await page.evaluate(async ({ file, before, after, today, scenario }) => {
+          const app = window.app
+          const view = app.workspace.getLeavesOfType("taskchute-view")[0].view
+          const read = app.vault.read.bind(app.vault)
+          const raw = await read(app.vault.getAbstractFileByPath(file))
+          const gate = Promise.withResolvers()
+          app.vault.read = (f, ...args) => {
+            if (f.path !== file) return read(f, ...args)
+            app.vault.read = read
+            window.marks.push("gate")
+            return gate.promise
+          }
+          const renaming = view.dayStateManager.renameTaskPath(before, after)
+          if (!window.marks.includes("gate")) throw new Error("missing read")
+          const submit = view.dayStateManager.addCommentTo(today, { text: "added" })
+          if (scenario === "submit1") await Promise.resolve()
+          gate.resolve(raw)
+          await Promise.all([renaming, submit])
+        }, { file, before, after, today, scenario })
+        await wait("saved")
+      } else if (scenario.startsWith("import-")) {
+        await page.evaluate(async ({ file, today, other, scenario, month }) => {
+          const app = window.app
+          const first = app.workspace.getLeavesOfType("taskchute-view")[0].view
+          const leaf = app.workspace.getLeaf("split")
+          await leaf.setViewState({type:"taskchute-view",active:false})
+          const second = leaf.view
+          if (first === second || first.dayStateFiles === second.dayStateFiles) throw new Error("need two views")
+          const current = await first.getDayState(today)
+          await second.getDayState(other)
+          const vault = app.vault
+          const raw = JSON.parse(await vault.adapter.read(file))
+          raw.days[other].comments.push({id:"incoming",text:"incoming",at:Date.now(),updatedAt:Date.now()})
+          await vault.adapter.write(file, JSON.stringify(raw))
+          const reading = scenario === "import-read"
+          const op = reading ? "read" : "modify"
+          const io = vault[op].bind(vault)
+          const gate = Promise.withResolvers()
+          const arrived = Promise.withResolvers()
+          vault[op] = async (f, ...args) => {
+            if (f.path !== file) return io(f, ...args)
+            vault[op] = io
+            const result = reading ? await io(f, ...args) : undefined
+            arrived.resolve()
+            await gate.promise
+            return reading ? result : io(f, ...args)
+          }
+          const save = () => {
+            current.comments.push({id:"added",text:"added",at:Date.now(),updatedAt:Date.now()})
+            return first.persistDayState(today)
+          }
+          const merge = () => {
+            second.pendingExternalMergeMonthKeys.add(month)
+            second.pendingReloadAfterBarrier = true
+            return second.processBarrierPendingExternalChanges()
+          }
+          const early = reading ? merge() : save()
+          await arrived.promise
+          const late = reading ? save() : merge()
+          await new Promise(resolve => setTimeout(resolve, 50))
+          gate.resolve()
+          await Promise.all([early,late])
+        }, { file, today, other, scenario, month })
+      } else if (scenario === "C" || retry) {
         await edit("earlier")
         await wait("earlier")
+        if (retry) await edit("mid")
         await edit("edited")
-        await wait("persist", 2)
+        await wait("persist", retry ? 3 : 2)
         await win.locator(".taskchute-day-comments-window__close").click()
         await page.locator(".taskchute-view-root .drawer-toggle").click()
         await page.locator('.navigation-nav-item[data-section="log"]').click()
@@ -130,7 +224,17 @@ for (const scenario of ["A", "B", "C"]) test.describe(scenario, () => {
         await wait("first")
         await wait("saved")
         await release("first")
-        await wait("saved", 2)
+        if (retry && scenario !== "ok") {
+          await wait("failing")
+          await wait(scenario === "late" ? "reload" : "clear")
+          await release("failing")
+          await wait("rejected")
+          await wait("saved", 2)
+          if (scenario === "late") await release("reload")
+          await expect.poll(() => obsidian.errors.length).toBe(1)
+          expect(obsidian.errors[0]).toContain("LEV631 injected save failure")
+          obsidian.errors.splice(0, 1)
+        } else await wait("saved", retry ? 3 : 2)
         await expect(page.locator(".notice", { hasText: "Log data restored successfully" })).toBeVisible()
       } else {
         if (scenario === "A") {
@@ -152,7 +256,15 @@ for (const scenario of ["A", "B", "C"]) test.describe(scenario, () => {
       const days = JSON.parse(fs.readFileSync(path.join(vaultDir, file), "utf8")).days
       const observed = [days[today].comments.map(c => c.text).sort(), days[other].comments[0].text, days[other].deletedInstances[0].path]
       console.log("DISK", scenario, JSON.stringify(observed))
-      if (scenario === "C") expect(observed).toEqual([["edited"], control ? "old" : "backup", before])
+      if (scenario.startsWith("import-")) {
+        const comments = days[other].comments.map(c=>c.text)
+        console.log("IMPORT",scenario,comments)
+        expect(observed).toEqual([["added","first"],"old",before])
+        expect(comments).toEqual(intermediate ? ["old"] : ["old","incoming"])
+      } else if (retry) expect(observed).toEqual([[intermediate && scenario === "late" ? "first" : "edited"],"backup",before])
+      else if (intermediate && scenario === "submit0") expect(observed).toEqual([["added","first"],"old",before])
+      else if (intermediate && scenario === "submit1") expect(observed).toEqual([["first"],"old",after])
+      else if (scenario === "C") expect(observed).toEqual([["edited"], control ? "old" : "backup", before])
       else expect(observed).toEqual([scenario === "A" && control ? ["first"] : ["added","first"], "old", scenario === "B" && control ? before : after])
     } finally {
       console.log("ORDER", scenario, await page.evaluate(() => {
