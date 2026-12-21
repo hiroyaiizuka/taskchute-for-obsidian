@@ -449,9 +449,14 @@ export class DayStatePersistenceService {
     this.shared.readFailures.set(monthKey, generation + 1);
   }
 
-  private needsReload(monthKey: string): boolean {
-    const read = this.monthReads.get(monthKey);
-    return read !== undefined && read.generation !== this.readGeneration(monthKey);
+  // Keep this value with an in-flight save. Clearing the view drops its record,
+  // but cannot refresh a day the save already holds.
+  private viewGeneration(monthKey: string): number {
+    return this.monthReads.get(monthKey)?.generation ?? this.readGeneration(monthKey);
+  }
+
+  private needsReload(monthKey: string, generation = this.viewGeneration(monthKey)): boolean {
+    return generation !== this.readGeneration(monthKey);
   }
 
   private async loadMonth(monthKey: string): Promise<MonthlyDayStateFile> {
@@ -535,8 +540,9 @@ export class DayStatePersistenceService {
    * over by an earlier one that took longer (a backup, for one).
    */
   private writeMonth(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
+    const generation = this.readGeneration(monthKey);
     const previous = this.monthWrites.get(monthKey) ?? Promise.resolve();
-    const write = previous.then(() => this.writeMonthNow(monthKey, month));
+    const write = previous.then(() => this.writeMonthNow(monthKey, month, generation));
     const settled = write.then(
       () => undefined,
       () => undefined,
@@ -548,7 +554,8 @@ export class DayStatePersistenceService {
     return write;
   }
 
-  private async writeMonthNow(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
+  private async writeMonthNow(monthKey: string, month: MonthlyDayStateFile, generation: number): Promise<void> {
+    if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey);
     const path = this.getStatePath(monthKey);
     const file = this.plugin.app.vault.getAbstractFileByPath(path);
     const payload = JSON.stringify(month, null, 2);
@@ -659,13 +666,13 @@ export class DayStatePersistenceService {
   async saveDay(date: Date, state: DayState): Promise<void> {
     const monthKey = this.getMonthKey(date);
     const dateKey = this.getDateKey(date);
-    const unreadableAtStart = this.needsReload(monthKey);
+    const generation = this.viewGeneration(monthKey);
     const month = await this.loadMonth(monthKey);
     const existing = month.days[dateKey] ?? createEmptyDayState();
     if (this.areDayStatesEqual(existing, state)) {
       return;
     }
-    await this.writeDay(monthKey, month, dateKey, state, unreadableAtStart);
+    await this.writeDay(monthKey, month, dateKey, state, generation);
   }
 
   /** Checks a month read unreadable before changing it, so a skipped save leaves the cache as it was. */
@@ -674,10 +681,10 @@ export class DayStatePersistenceService {
     month: MonthlyDayStateFile,
     dateKey: string,
     state: DayState,
-    unreadableAtStart = false,
+    generation: number,
   ): Promise<void> {
     // A concurrent updateDay must see this change before it clones the same day.
-    if (unreadableAtStart || this.needsReload(monthKey)) await this.assertWritable(monthKey);
+    if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey);
     month.days[dateKey] = cloneDayState(state);
     month.metadata.lastUpdated = new Date().toISOString();
     await this.writeMonth(monthKey, month);
@@ -689,12 +696,13 @@ export class DayStatePersistenceService {
   ): Promise<DayState> {
     const monthKey = this.getMonthKey(date);
     const dateKey = this.getDateKey(date);
+    const generation = this.viewGeneration(monthKey);
     const month = await this.loadMonth(monthKey);
     const current = month.days[dateKey] ?? createEmptyDayState();
     const working = cloneDayState(current);
     const result = (mutator(working) as DayState) || working;
     if (!this.areDayStatesEqual(current, result)) {
-      await this.writeDay(monthKey, month, dateKey, result);
+      await this.writeDay(monthKey, month, dateKey, result, generation);
     }
     return cloneDayState(month.days[dateKey]);
   }
@@ -1037,6 +1045,7 @@ export class DayStatePersistenceService {
     if (localDayStates.size === 0) return;
 
     // Clear cache to force a fresh read from disk
+    const generation = this.viewGeneration(monthKey);
     this.cache.delete(monthKey);
     const diskMonth = await this.loadMonth(monthKey);
 
@@ -1148,7 +1157,7 @@ export class DayStatePersistenceService {
     }
 
     mergedMonthly.metadata.lastUpdated = new Date().toISOString();
-    if (this.needsReload(monthKey)) await this.assertWritable(monthKey);
+    if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey);
     await this.writeMonth(monthKey, mergedMonthly);
   }
 

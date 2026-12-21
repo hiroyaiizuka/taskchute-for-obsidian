@@ -1656,6 +1656,71 @@ describe('two saves that read the month at the same time', () => {
     })
   })
 
+  const saves = ['saveDay', 'updateDay', 'mergeAndSaveMonth'] as const
+  it.each(saves)('protects a pending save when another view fails to read after a cache clear (%s)', async (operation) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    const key = '2026-10-02'
+    const day = await a.days.ensure(key)
+    const calls = holdVault(vault)
+    b.days.clear()
+    const loading = b.days.ensure(key)
+    day.comments = [{ id: 'mine', ...newComment('mine'), updatedAt: 2000 }]
+    const save = {
+      saveDay: () => a.days.persist(key),
+      updateDay: () => a.days.mutateSnapshot(key, (state) => {
+        state.comments = day.comments
+      }),
+      mergeAndSaveMonth: () => a.files.mergeAndSaveMonth('2026-10', new Map([[key, day]])),
+    }
+    const saving = outcome(save[operation]())
+    await settle()
+    expect(calls.map((call) => call.kind)).toEqual(['read', 'read'])
+    a.days.clear()
+    calls.shift()!.fail(new Error('background read failed'))
+    await loading
+    // For a read-modify-write, let the pending read take the previous file before sync finishes.
+    if (operation !== 'saveDay') calls.shift()!.go()
+    store.set(PATH, syncedFile())
+    await letAllGo(calls, 'the earliest call first')
+
+    expect({ result: await saving, file: fileOrToday(store, syncedFile()) }).toEqual({
+      result: 'refused',
+      file: 'unchanged',
+    })
+  })
+
+  it('checks a background read failure while a day save waits behind another write', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    const calls = holdVault(vault)
+    const loading = b.days.ensure('2026-10-02')
+    const first = a.files.saveDay(october(5), dayWith('first'))
+    await settle()
+    expect(calls.map((call) => call.kind)).toEqual(['read', 'read'])
+    const background = calls.shift()!
+    const writing = await letReadsGoUntilWrite(calls)
+    const saving = outcome(a.files.saveDay(october(2), dayWith('mine')))
+    await settle()
+    a.days.clear()
+    background.fail(new Error('background read failed'))
+    await loading
+    writing.go()
+    store.set(PATH, syncedFile())
+    await letAllGo(calls, 'the earliest call first')
+    await first
+    expect({ result: await saving, file: fileOrToday(store, syncedFile()) }).toEqual({
+      result: 'refused',
+      file: 'unchanged',
+    })
+  })
+
   it('refuses a save whose read fails after the view cleared its cache', async () => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, halfWritten())
