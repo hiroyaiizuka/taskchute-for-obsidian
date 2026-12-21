@@ -1,0 +1,196 @@
+--------------------------- MODULE Boundaries ---------------------------
+CONSTANT Fault
+VARIABLES op, a, b, disk, cache, loaded, input
+vars == <<op, a, b, disk, cache, loaded, input>>
+Base == {"first", "deleted", "second"}
+Remote == Base \cup {"incoming"}
+Backup == {"restored", "deleted", "backup"}
+Edited == {"edited", "deleted", "backup"}
+Renamed(data) == (data \ {"deleted"}) \cup {"newPath"}
+Imports == {"merge","later","laterOnly","hidden","replace","reread"}
+Done == a = "done" /\ b = "done"
+
+Init ==
+  /\ op \in {"rename", "merge", "hidden", "later", "laterOnly", "replace", "clean", "retry", "reread"}
+  /\ a = "start" /\ b = "start"
+  /\ disk = CASE op = "hidden" -> Remote \cup {"hiddenOld"}
+               [] op \in {"merge","later","laterOnly","replace","reread"} -> Remote
+               [] OTHER -> Base
+  /\ cache = IF op = "hidden" THEN Base \cup {"hiddenOld"} ELSE Base
+  /\ loaded = {} /\ input = {}
+
+\* Both promises have a snapshot. Either continuation can reserve its write first.
+CheckRename ==
+  /\ op = "rename" /\ b = "start"
+  /\ b' = "checked" /\ input' = disk
+  /\ UNCHANGED <<op,a,disk,cache,loaded>>
+
+LoadAppend ==
+  /\ op = "rename" /\ b = "checked" /\ a = "start"
+  /\ a' = "loaded" /\ loaded' = cache
+  /\ UNCHANGED <<op,b,disk,cache,input>>
+
+ReserveAppend ==
+  /\ op = "rename" /\ a = "loaded"
+  /\ a' = "writing"
+  /\ loaded' = (IF Fault = "staleMonth" THEN loaded ELSE cache) \cup {"added"}
+  /\ UNCHANGED <<op,b,disk,cache,input>>
+
+ReserveRename ==
+  /\ op = "rename" /\ b = "checked" /\ a \in {"loaded","writing"}
+  /\ IF a = "loaded" THEN b' = "leading" /\ cache' = Renamed(input)
+     ELSE IF Fault = "skipRecheck" THEN b' = "behind" /\ cache' = Renamed(input)
+     ELSE b' = "waiting" /\ cache' = cache
+  /\ UNCHANGED <<op,a,disk,loaded,input>>
+
+CommitAppend ==
+  /\ op = "rename" /\ a = "writing" /\ b \in {"done","behind","waiting"}
+  /\ a' = "done" /\ disk' = loaded
+  /\ UNCHANGED <<op,b,cache,loaded,input>>
+
+ReadAgain ==
+  /\ op = "rename" /\ b = "waiting" /\ a = "done"
+  /\ b' = "behind" /\ cache' = Renamed(disk) /\ input' = disk
+  /\ UNCHANGED <<op,a,disk,loaded>>
+
+CommitRename ==
+  /\ op = "rename"
+  /\ (b = "leading" /\ a = "writing") \/ (b = "behind" /\ a = "done")
+  /\ b' = "done" /\ disk' = cache
+  /\ UNCHANGED <<op,a,cache,loaded,input>>
+
+\* An ordinary save mutates the shared month. A rename installs a new month
+\* before writing. A restore replaces it when the write completes.
+BeginWrite ==
+  /\ a = "start" /\ op \in Imports
+  /\ (op \notin {"later","laterOnly","reread"} \/ b = "reading") /\ (op # "hidden" \/ b = "start")
+  /\ a' = "writing"
+  /\ cache' = CASE op = "hidden" -> Renamed(Remote) \cup {"hiddenNew"}
+                 [] op = "replace" -> cache
+                 [] OTHER -> cache \cup {"latest"}
+  /\ UNCHANGED <<op,b,disk,loaded,input>>
+
+BeginImport ==
+  /\ b = "start" /\ op \in Imports
+  /\ op # "hidden" \/ a = "writing"
+  /\ IF a = "writing" /\ (op = "replace" \/ (op = "hidden" /\ Fault # "trustPath")
+                         \/ (op = "merge" /\ Fault = "waitFirst"))
+     THEN b' = "waiting" /\ input' = {}
+     ELSE b' = (IF a = "start" THEN "reading" ELSE "captured") /\ input' = disk
+  /\ loaded' = IF op = "hidden" THEN {"sameRef","renameQueued"} ELSE {"sameRef"}
+  /\ UNCHANGED <<op,a,disk,cache>>
+
+WriteFile ==
+  /\ a = "writing" /\ b \in {"waiting","reading","captured"}
+  /\ op \in Imports
+  /\ a' = IF op \in {"later","laterOnly"} THEN "saved" ELSE "done"
+  /\ disk' = IF op = "replace" THEN Backup ELSE cache
+  /\ cache' = IF op = "replace" THEN Backup ELSE cache
+  /\ loaded' = IF op = "replace" THEN {"replaced"} ELSE loaded
+  /\ UNCHANGED <<op,b,input>>
+
+NextUpdate ==
+  /\ op \in {"later","laterOnly"} /\ a = "saved"
+  /\ a' = "done" /\ disk' = (IF op = "later" THEN Remote ELSE Base) \cup {"later"}
+  /\ UNCHANGED <<op,b,cache,loaded,input>>
+
+ResolveRead ==
+  /\ op \in Imports /\ op # "reread" /\ a = "done"
+  /\ b \in {"waiting","reading","captured"}
+  /\ b' = "ready"
+  /\ input' = IF loaded = {"replaced"} THEN
+                (IF Fault = "revive" /\ b = "reading" THEN input ELSE disk)
+              ELSE IF "renameQueued" \in loaded THEN
+                (IF Fault = "trustPath" THEN input ELSE disk)
+              ELSE IF b = "waiting" \/ (b = "reading" /\ Fault = "discard") THEN disk
+              ELSE IF Fault = "trustRead" THEN input
+              ELSE IF Fault = "latestOnly" THEN disk
+              ELSE IF disk = cache THEN input ELSE input \cup disk
+  /\ UNCHANGED <<op,a,disk,cache,loaded>>
+
+\* A single failed reread does not authorize a write. The next notification
+\* can use the earlier, valid input once it has read the month successfully.
+FailAdditional ==
+  /\ op = "reread" /\ a = "done" /\ b = "reading"
+  /\ b' = "unreadable"
+  /\ input' = IF Fault = "forget" THEN {} ELSE input
+  /\ disk' = IF Fault = "unsafe" THEN cache \cup input ELSE disk
+  /\ UNCHANGED <<op,a,cache,loaded>>
+
+ReadNotification ==
+  /\ op = "reread" /\ b = "unreadable"
+  /\ b' = "ready" /\ input' = input \cup disk
+  /\ UNCHANGED <<op,a,disk,cache,loaded>>
+
+WriteImport ==
+  /\ op \in Imports /\ b = "ready"
+  /\ b' = IF op \in {"later","laterOnly"} THEN "notify" ELSE "done"
+  /\ disk' = cache \cup (IF op = "hidden" THEN input \ {"deleted"} ELSE input)
+  /\ UNCHANGED <<op,a,cache,loaded,input>>
+
+NotifyAgain ==
+  /\ op \in {"later","laterOnly"} /\ b = "notify"
+  /\ b' = "done" /\ input' = disk /\ disk' = disk \cup cache
+  /\ UNCHANGED <<op,a,cache,loaded>>
+
+\* Store queues earlier, mid, edited. The last two operations both see edited.
+QueueThree ==
+  /\ op \in {"clean","retry"} /\ a = "start"
+  /\ a' = "first" /\ b' = "restore" /\ loaded' = {"earlier","deleted","second"}
+  /\ UNCHANGED <<op,disk,cache,input>>
+
+SaveFirst ==
+  /\ a = "first" /\ a' = "queued" /\ disk' = loaded
+  /\ UNCHANGED <<op,b,cache,loaded,input>>
+
+RestoreMonth ==
+  /\ b = "restore" /\ a = "queued"
+  /\ b' = "restored" /\ disk' = Backup /\ cache' = Backup
+  /\ UNCHANGED <<op,a,loaded,input>>
+
+TryEdit ==
+  /\ b = "restored" /\ a = "queued"
+  /\ a' = "attempt" /\ cache' = (cache \ {"restored"}) \cup {"edited"}
+  /\ UNCHANGED <<op,b,disk,loaded,input>>
+
+SettleEdit ==
+  /\ a = "attempt"
+  /\ a' = IF op = "retry" THEN "rejected" ELSE "saved"
+  /\ disk' = IF op = "retry" THEN disk ELSE cache
+  /\ cache' = IF op = "retry" /\ Fault # "dirty" THEN {} ELSE cache
+  /\ UNCHANGED <<op,b,loaded,input>>
+
+CompareAgain ==
+  /\ b = "restored" /\ a \in {"rejected","saved"}
+  /\ loaded' = IF cache = {} THEN disk ELSE cache
+  /\ a' = IF "edited" \in loaded' THEN "success" ELSE "retrying"
+  /\ UNCHANGED <<op,b,disk,cache,input>>
+
+RetryWrite ==
+  /\ a = "retrying" /\ a' = "success"
+  /\ disk' = (loaded \ {"restored"}) \cup {"edited"}
+  /\ UNCHANGED <<op,b,cache,loaded,input>>
+
+Clear ==
+  /\ a = "success" /\ a' = "done" /\ b' = "done" /\ cache' = {}
+  /\ UNCHANGED <<op,disk,loaded,input>>
+
+Finish == Done /\ UNCHANGED vars
+Next == CheckRename \/ LoadAppend \/ ReserveAppend \/ ReserveRename \/ CommitAppend
+        \/ ReadAgain \/ CommitRename \/ BeginWrite \/ BeginImport \/ WriteFile
+        \/ NextUpdate \/ ResolveRead \/ FailAdditional \/ ReadNotification
+        \/ WriteImport \/ NotifyAgain \/ QueueThree
+        \/ SaveFirst \/ RestoreMonth \/ TryEdit \/ SettleEdit \/ CompareAgain
+        \/ RetryWrite \/ Clear \/ Finish
+
+Path == ~Done \/ op # "rename" \/ ("newPath" \in disk /\ "deleted" \notin disk)
+PreserveAppend == ~Done \/ op # "rename" \/ (Base \ {"deleted"}) \cup {"added"} \subseteq disk
+Incoming == ~Done \/ op # "merge" \/ disk = Remote \cup {"latest"}
+Visibility == ~Done \/ op # "hidden" \/ disk = Renamed(Remote) \cup {"hiddenNew"}
+Later == ~Done \/ op # "later" \/ disk = Remote \cup {"latest","later"}
+WholeMonth == ~Done \/ op # "replace" \/ disk = Backup
+BothInputs == ~Done \/ op # "laterOnly" \/ disk = Remote \cup {"latest","later"}
+NoEarlyWrite == b # "unreadable" \/ disk = cache
+AfterNotification == ~Done \/ op # "reread" \/ disk = Remote \cup {"latest"}
+Saved == ~Done \/ op \notin {"clean","retry"} \/ disk = Edited
+========================================================================

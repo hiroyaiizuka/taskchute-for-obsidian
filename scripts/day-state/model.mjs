@@ -13,6 +13,45 @@ const broken = [
   ['suppress', 'Fresh', ['BeginSave', 'CommitSave', 'ClearMonth', 'ReadAfterClear', 'SaveOtherDay']],
 ]
 
+const month = {
+  name: 'Month', generated: 78, count: 55,
+  ops: ['open', 'reload', 'merge', 'rename', 'warm', 'cold', 'replace'],
+  rules: ['Guard', 'Fresh', 'Import', 'Replace', 'Background', 'Cold', 'KeepSave', 'KeepPath', 'KeepBackup'],
+  controls: broken,
+}
+
+const writeFirst = ['BeginWrite', 'BeginImport', 'WriteFile', 'ResolveRead', 'WriteImport']
+const readFirst = ['BeginImport', 'BeginWrite', 'WriteFile', 'ResolveRead', 'WriteImport']
+const later = ['BeginImport', 'BeginWrite', 'WriteFile', 'NextUpdate', 'ResolveRead', 'WriteImport', 'NotifyAgain']
+const failedRead = ['BeginImport', 'BeginWrite', 'WriteFile', 'FailAdditional']
+const boundaries = {
+  name: 'Boundaries', generated: 94, count: 76,
+  ops: ['rename', 'merge', 'hidden', 'later', 'laterOnly', 'replace', 'clean', 'retry', 'reread'],
+  rules: ['Path', 'PreserveAppend', 'Incoming', 'Visibility', 'Later', 'BothInputs', 'WholeMonth', 'Saved',
+    'NoEarlyWrite', 'AfterNotification'],
+  controls: [
+    ['staleMonth', 'Path', ['CheckRename', 'LoadAppend', 'ReserveRename', 'ReserveAppend', 'CommitRename', 'CommitAppend']],
+    ['skipRecheck', 'PreserveAppend', ['CheckRename', 'LoadAppend', 'ReserveAppend', 'ReserveRename', 'CommitAppend', 'CommitRename']],
+    ['waitFirst', 'Incoming', writeFirst],
+    ['discard', 'Incoming', readFirst],
+    ['trustPath', 'Visibility', writeFirst],
+    ['trustRead', 'Later', later],
+    ['latestOnly', 'BothInputs', later],
+    ['revive', 'WholeMonth', readFirst],
+    ['dirty', 'Saved', ['QueueThree', 'SaveFirst', 'RestoreMonth', 'TryEdit', 'SettleEdit', 'CompareAgain', 'Clear']],
+    ['unsafe', 'NoEarlyWrite', failedRead],
+    ['forget', 'AfterNotification', [...failedRead, 'ReadNotification', 'WriteImport']],
+  ],
+  checkpoints: [
+    ['rename', 'writing', 'leading'], ['rename', 'writing', 'waiting'],
+    ['merge', 'writing', 'reading'], ['merge', 'writing', 'captured'],
+    ['hidden', 'writing', 'waiting'], ['replace', 'writing', 'waiting'], ['replace', 'writing', 'reading'],
+    ['later', 'saved', 'reading'], ['laterOnly', 'saved', 'reading'],
+    ['clean', 'saved', 'restored'], ['retry', 'rejected', 'restored'], ['retry', 'retrying', 'restored'],
+    ['reread', 'done', 'reading'], ['reread', 'done', 'unreadable'], ['reread', 'done', 'ready'],
+  ],
+}
+
 function install(dir) {
   const lock = readFileSync('scripts/day-state/checker.lock', 'utf8')
   const { packages } = JSON.parse(lock)
@@ -43,34 +82,40 @@ function states(text) {
   })
 }
 
-export function checkCoverage(output, dump) {
+export function checkCoverage(output, dump, spec = month) {
   assert.match(output, /Model checking completed\. No error has been found\./)
-  assert.match(output, /^78 states generated, 55 distinct states found, 0 states left on queue\.$/m)
+  assert(output.split(/\r?\n/).includes(spec.generated + ' states generated, ' + spec.count +
+    ' distinct states found, 0 states left on queue.'), 'Incomplete exploration of ' + spec.name)
   const graph = states(dump)
-  assert.equal(graph.length, 55)
-  assert.equal(new Set(graph).size, 55)
-  for (const op of ['open', 'reload', 'merge', 'rename', 'warm', 'cold', 'replace']) {
-    assert(graph.some(row => row.includes('op = "' + op + '"') &&
-      row.includes('a = "done"') && row.includes('b = "done"')), 'No terminal state for ' + op)
+  assert.equal(graph.length, spec.count)
+  assert.equal(new Set(graph).size, spec.count)
+  const stages = new Set(graph.map(row =>
+    ['op', 'a', 'b'].map(key => row.match(new RegExp(' ' + key + ' = "([^"]+)"'))[1]).join('/')))
+  for (const op of spec.ops) {
+    assert(stages.has(op + '/start/start'), 'No initial state for ' + op)
+    assert(stages.has(op + '/done/done'), 'No terminal state for ' + op)
   }
+  for (const stage of spec.checkpoints ?? []) assert(stages.has(stage.join('/')), 'Missing ' + stage)
   return graph.sort()
 }
 
-function explore(dir, tool, config, fault, invariant) {
+function explore(dir, tool, spec, config, fault, invariant) {
   mkdirSync(dir)
-  copyFileSync(join(skill, 'Month.tla'), join(dir, 'Month.tla'))
+  const source = spec.name + '.tla'
+  const file = spec.name + '.cfg'
+  copyFileSync(join(skill, source), join(dir, source))
   const cfg = config.replace('"none"', JSON.stringify(fault))
     .replace(/^INVARIANTS .+$/m, invariant ? 'INVARIANT ' + invariant : '')
-  writeFileSync(join(dir, 'Month.cfg'), cfg)
+  writeFileSync(join(dir, file), cfg)
   const [exe, ...args] = tool
-  const run = spawnSync(exe, [...args, '-workers', '1', '-config', 'Month.cfg',
-    '-dump', 'graph.dump', 'Month.tla'],
+  const run = spawnSync(exe, [...args, '-workers', '1', '-config', file,
+    '-dump', 'graph.dump', source],
   { cwd: dir, encoding: 'utf8', timeout: 30000 })
   if (run.error) throw run.error
   const output = run.stdout + run.stderr
   writeFileSync(join(dir, 'result.log'), output)
   if (run.status === 0) {
-    const graph = checkCoverage(output, readFileSync(join(dir, 'graph.dump'), 'utf8'))
+    const graph = checkCoverage(output, readFileSync(join(dir, 'graph.dump'), 'utf8'), spec)
     return { graph }
   }
   assert.equal(run.status, 12, output)
@@ -83,21 +128,18 @@ function explore(dir, tool, config, fault, invariant) {
   return { failed, steps, trace }
 }
 
-export function checkModel(work, compare) {
-  const config = readFileSync(join(skill, 'Month.cfg'), 'utf8')
+function runSpec(work, spec, tool, reference, problems) {
+  const config = readFileSync(join(skill, spec.name + '.cfg'), 'utf8')
   const rules = config.match(/^INVARIANTS (.+)$/m)[1].split(' ')
   assert.match(config, /^CONSTANT Fault = "none"$/m)
-  const tool = install(work)
-  const reference = compare && referenceChecker(work)
-  const problems = []
-  assert.deepEqual(rules, ['Guard', 'Fresh', 'Import', 'Replace', 'Background', 'Cold',
-    'KeepSave', 'KeepPath', 'KeepBackup'])
-  for (const [fault, rule, expected] of [['none', null], ...rules.map(rule => ['none', rule]), ...broken]) {
-    const label = fault + '-' + (rule ?? 'graph')
+  assert.deepEqual(rules, spec.rules)
+  const checks = [['none', null], ...rules.map(rule => ['none', rule]), ...spec.controls]
+  for (const [fault, rule, expected] of checks) {
+    const label = spec.name + '-' + fault + '-' + (rule ?? 'graph')
     try {
-      const result = explore(join(work, label), tool, config, fault, rule)
+      const result = explore(join(work, label), tool, spec, config, fault, rule)
       if (reference) {
-        const independent = explore(join(work, 'tlc-' + label), reference, config, fault, rule)
+        const independent = explore(join(work, 'tlc-' + label), reference, spec, config, fault, rule)
         assert.deepEqual(result, independent)
         console.log('TLC matched', label)
       }
@@ -113,6 +155,20 @@ export function checkModel(work, compare) {
     } catch (error) {
       console.error(label, error)
       problems.push(label)
+    }
+  }
+}
+
+export function checkModel(work, compare) {
+  const tool = install(work)
+  const reference = compare && referenceChecker(work)
+  const problems = []
+  for (const spec of [month, boundaries]) {
+    try {
+      runSpec(work, spec, tool, reference, problems)
+    } catch (error) {
+      console.error(spec.name, error)
+      problems.push(spec.name)
     }
   }
   assert.equal(problems.length, 0, 'Model failures: ' + problems.join(', '))
