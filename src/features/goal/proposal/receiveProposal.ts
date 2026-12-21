@@ -16,6 +16,7 @@ export interface ReceiveProposalDeps {
   saveInstructions?: (project: TFile, text: string, expected: FileSnapshot) => Promise<TFile | null | void>
   readInstructions?: (project: TFile) => Promise<{ path: string | null; raw: string | null }>
   onProjectCancel?: () => void
+  onProjectSelection?: (selection: ProjectUpdateApproval) => void
   proposalCurrent?: () => Promise<boolean>
   confirmProjectUpdate?: (request: ProjectUpdateConfirmRequest) => Promise<ProjectUpdateApproval>
   /** Snapshots from an external preview. Only the fields included here were approved. */
@@ -95,6 +96,7 @@ async function projectChanges(
       deps.onProjectCancel?.()
       return null
     }
+    deps.onProjectSelection?.(approval)
     if (deps.proposalCurrent && !await deps.proposalCurrent()) throw new StaleTargetError(projectPath)
   }
   assertCurrent()

@@ -204,6 +204,7 @@ test.each(['content', 'instructions'])('rewriting the same proposal offers a fai
   await poll()
   expect(confirmation()).toBeNull()
   expect(s.files.get(path)).toBe(s.text)
+  expect(s.files.get(path + '.retry')).toMatch(/^[0-9a-f]{64}$/)
   s.rewrite(s.text)
   await poll()
   expect(confirmation()).toBeTruthy()
@@ -213,6 +214,7 @@ test.each(['content', 'instructions'])('rewriting the same proposal offers a fai
   expect(s.files.get(record)).toContain('update:' + field + ':')
   expect(s.files.get(record)).not.toContain('update:' + other + ':')
   expect(s.files.get(path)).toBe(s.text)
+  expect(s.files.has(path + '.retry')).toBe(false)
   s.rewrite(s.text)
   await poll()
   expect(confirmation()).toBeNull()
@@ -244,6 +246,7 @@ test.each(['failed', 'unselected'])('after restart only retry a previously faile
   const retried = reason === 'failed'
   expect(s.create.mock.calls.map(([name]) => name)).toEqual(retried ? ['Later'] : [])
   expect(s.files.has(path)).toBe(!retried)
+  expect(s.files.has(path + '.retry')).toBe(false)
   expect(JSON.parse(s.files.get(record)!)).toEqual(retried ? ['task:once', 'task:later'] : ['task:once'])
 })
 
