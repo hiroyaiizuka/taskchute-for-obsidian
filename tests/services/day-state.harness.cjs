@@ -50,6 +50,7 @@ function setup({ immediateWrites = false, traceReads = false } = {}) {
   const writes = []
   const reads = []
   let unreadable = false
+  let failOnce = false
   let wait
   function pause(op, count = 1) {
     const entered = Promise.withResolvers()
@@ -70,6 +71,11 @@ function setup({ immediateWrites = false, traceReads = false } = {}) {
   api.read = async file => {
     if (file.path !== statePath) return otherRead(file)
     if (unreadable) throw new Error('temporary read error')
+    if (failOnce) {
+      failOnce = false
+      reads.push({ afterWrites: writes.length, failed: true })
+      throw new Error('transient additional read failure')
+    }
     const bytes = raw()
     if (traceReads) reads.push({ afterWrites: writes.length, days: JSON.parse(bytes).days })
     await checkpoint('read')
@@ -84,7 +90,7 @@ function setup({ immediateWrites = false, traceReads = false } = {}) {
   }
   const open = () => new TaskChuteView({ containerEl: document.createElement('div') }, plugin)
   return { open, plugin, vault, files: plugin.dayStateService, raw, read, put, writes, reads, pause,
-    failReads: value => { unreadable = value } }
+    failReads: value => { unreadable = value }, failNextRead: value => { failOnce = value } }
 }
 
 async function readback(h) {

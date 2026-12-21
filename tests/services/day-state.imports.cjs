@@ -11,6 +11,7 @@ function sorted(comments) {
 async function checkImport(name) {
   const rename = name === 'renamePending'
   const restore = name === 'restoreRead' || name === 'restorePending'
+  const rereading = name === 'rereadClean' || name === 'rereadFailure'
   const h = setup({ traceReads: true })
   const input = initial()
   const hidden = { path: oldPath, instanceId: null, hiddenAt: 10 }
@@ -31,6 +32,7 @@ async function checkImport(name) {
   const replace = () => h.files.restoreMonth(month, JSON.stringify(backup))
   const gate = h.pause(rename || name === 'restorePending' ? 'write' : 'read')
   let external
+  let probe
   if (rename || name === 'restorePending') {
     const changing = rename ? first.dayStateManager.renameTaskPath(oldPath, newPath) : replace()
     await gate.at
@@ -43,6 +45,10 @@ async function checkImport(name) {
     await gate.at
     if (restore) {
       await replace()
+    } else if (rereading) {
+      await edit(first, a)
+      probe = { saved: h.read(), start: h.reads.length, savedWrites: h.writes.length }
+      h.failNextRead(name === 'rereadFailure')
     } else {
       await edit(first, a)
       const next = name === 'laterOnly' ? initial() : input
@@ -52,7 +58,18 @@ async function checkImport(name) {
     }
     gate.resume()
     await importing
+    if (probe) {
+      h.failNextRead(false)
+      probe.additionalReads = h.reads.length - probe.start
+      probe.failures = h.reads.filter(row => row.failed).length
+      probe.beforeNotification = h.writes.length
+      probe.notification = h.reads.length
+    }
     if (!restore) await merge()
+    if (probe) {
+      probe.notificationReads = h.reads.length - probe.notification
+      probe.notificationWrites = h.writes.length - probe.beforeNotification
+    }
   }
 
   const reads = h.reads.slice()
@@ -63,14 +80,27 @@ async function checkImport(name) {
   const isHidden = path => store.isHidden({ dateKey: a, instanceId: 'another-task', path })
   const visibility = { oldHidden: isHidden(oldPath), newHidden: isHidden(newPath) }
   process.stdout.write(JSON.stringify({
-    name, before, reads, external, writes: h.writes, final, reread, log, loaded, visibility,
+    name, before, reads, external, probe, writes: h.writes, final, reread, log, loaded, visibility,
   }) + '\n')
 
   const one = restore ? backup.days[a].comments : [comment('first')]
   const two = restore ? backup.days[b].comments : [comment('second'), comment('incoming')]
   if (!restore && !rename) {
     one.push(comment('latest-' + a))
-    two.push(comment('later'))
+    if (!rereading) two.push(comment('later'))
+  }
+  if (probe) {
+    expect(reads[0].days).toEqual(before)
+    expect(probe.savedWrites).toBeGreaterThan(0)
+    expect(sorted(probe.saved[a].comments)).toEqual(sorted(one))
+    expect(probe.notificationReads).toBeGreaterThan(0)
+    const next = reads[probe.notification]
+    expect(next.days).toBeDefined()
+    if (probe.failures) {
+      expect(reads[probe.start]).toEqual({ failed: true, afterWrites: probe.savedWrites })
+      expect(probe.beforeNotification).toBe(probe.savedWrites)
+      expect(next.afterWrites).toBe(probe.savedWrites)
+    }
   }
   for (const days of [final, reread, loaded]) {
     expect(sorted(days[a]?.comments)).toEqual(sorted(one))
@@ -80,6 +110,8 @@ async function checkImport(name) {
   expect(sorted(log[a])).toEqual(sorted(one))
   expect(sorted(log[b])).toEqual(sorted(two))
   expect(visibility).toEqual({ oldHidden: false, newHidden: rename })
+  if (name === 'rereadFailure' && !probe.failures) throw new Error('UNREACHED additional read failure')
+  if (probe) expect(probe.failures).toBe(name === 'rereadFailure' ? 1 : 0)
   if (rename) {
     for (const days of [final, reread, loaded]) {
       expect(days[a].hiddenRoutines).toEqual([{ ...hidden, path: newPath }])

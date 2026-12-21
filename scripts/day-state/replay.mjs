@@ -21,22 +21,28 @@ function snapshot(dir, tree, read = git) {
     'tests/services/day-state.replay.cjs', 'tests/services/day-state.routes.cjs',
     'tests/services/day-state.edges.cjs', 'tests/services/day-state.retry.cjs',
     'tests/services/day-state.sync.cjs', 'tests/services/day-state.imports.cjs', 'tests/services/day-state.updates.cjs',
+    'tests/services/day-state.reread.cjs',
     'tsconfig.json', 'tsconfig.test.json', 'jest.config.js', 'package.json']) {
     cpSync(file, join(dir, file), { recursive: true })
   }
   console.log('Read', tree, 'src', read('rev-parse', tree + ':src'), 'persistence', read('rev-parse', tree + ':' + source))
 }
 
-function inject(dir, before, after) {
+function inject(dir, before, after, method) {
   const file = join(dir, source)
   const text = readFileSync(file, 'utf8')
-  assert.equal(text.split(before).length, 2, 'Fault no longer targets one site: ' + before)
-  writeFileSync(file, text.replace(before, after))
+  const start = method ? text.indexOf(method) : 0
+  const end = method ? text.indexOf('\n  }', start) : text.length
+  assert(start >= 0 && end > start, 'Missing method: ' + method)
+  const scope = text.slice(start, end)
+  assert.equal(scope.split(before).length, 2, 'Fault no longer targets one site: ' + before)
+  writeFileSync(file, text.slice(0, start) + scope.replace(before, after) + text.slice(end))
 }
 
 const groups = {
   routes: ['AFifo', 'BFifo', 'CqueueSlow', 'Cprior', 'Cserial'],
   updates: ['laterOnly', 'restoreRead', 'restorePending'],
+  reread: ['rereadClean', 'rereadFailure'],
   sync: ['renamePending', 'laterSync'],
   retry: ['retryClean', 'retryAfterFailure'],
   edges: ['releaseFirst', 'appendFirst', 'merge same month at read', 'merge same month at write'],
@@ -68,6 +74,7 @@ function runTests(dir, control, group) {
   assert.equal(result.numRuntimeErrorTestSuites, 0)
   assert.equal(result.testResults.length, group || control ? 1 : suites.length)
   const tests = result.testResults.flatMap(suite => suite.assertionResults)
+  let unreached = false
   if (!control) {
     const outputs = run.stdout.split('\n').filter(line => line.startsWith('{"name":')).map(line => JSON.parse(line))
     assert.deepEqual(outputs.map(row => row.name).sort(), [...cases].sort(), 'Incomplete disk readback')
@@ -76,15 +83,17 @@ function runTests(dir, control, group) {
       assert(['passed', 'failed'].includes(test?.status), 'Missing ' + name)
       const row = outputs.find(item => item.name === name)
       assert(row.final && row.reread && row.log && row.writes.length > 0)
-      console.log(name, test.status === 'passed' ? 'PASS' : 'FAIL')
+      const missing = test.failureMessages.some(message => message.includes('UNREACHED additional read failure'))
+      if (missing) unreached = true
+      console.log(name, missing ? 'UNREACHED' : test.status === 'passed' ? 'PASS' : 'FAIL')
     }
   }
   const failures = tests.filter(test => test.status !== 'passed').map(test => test.fullName)
-  const counts = { old: 3, guard: 1, wait: 2, suppress: 1 }
-  assert.equal(tests.length, control ? counts[control] : group ? cases.length : 12 + cases.length, 'Reconcile day-state scenarios')
+  const counts = { old: 3, guard: 1, wait: 2, suppress: 1, routes: 5, edges: 4, retry: 2, sync: 2, updates: 3, reread: 2 }
+  assert.equal(tests.length, counts[control ?? group] ?? 30, 'Reconcile day-state scenarios')
   if (group) {
     assert.equal(run.status, failures.length ? 1 : 0)
-    return run.status
+    return unreached ? 2 : run.status
   }
   assert(!failures.length, 'Failed scenarios: ' + failures.join(', '))
   assert.equal(run.status, 0)
@@ -115,15 +124,15 @@ export function replay(work, attempt) {
   assert.match(tree, /^[a-f0-9]{40}$/)
   const faults = [
     ['guard', 'return generation !== this.readGeneration(monthKey);', 'return false;'],
-    ['wait', 'while (this.monthWrites.has(monthKey)) {', 'if (false) {'],
+    ['wait', 'while (this.monthWrites.has(monthKey)) {', 'if (false) {', 'private async loadMonth('],
     ['suppress', 'await this.writeDay(monthKey, month, dateKey, state, generation);',
       'return;'],
   ]
-  for (const [label, before, after] of faults) {
+  for (const [label, before, after, method] of faults) {
     attempt(label, () => {
       const dir = join(work, label)
       snapshot(dir, tree, read)
-      inject(dir, before, after)
+      inject(dir, before, after, method)
       runTests(dir, label)
     })
   }
