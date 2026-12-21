@@ -116,7 +116,25 @@ describe.each(['ask', 'legacy'] as const)('%s with a run id', (operation) => {
     expect(await h.read()).toEqual([timer])
   })
 
-  test.each(['running', 'reserved'])('late session exit cannot stop a %s successor', async (state) => {
+  test('a save queued during a lost claim follows the rollback and keeps the newer timer', async () => {
+    const h = await setup()
+    const other = new RunningTasksService(h.view.plugin)
+    const write = h.adapter.write.getMockImplementation()!
+    let queued: Promise<void> | undefined
+    h.adapter.write.mockImplementationOnce(async (key, value) => {
+      await write(key, value)
+      await h.window.finish()
+      await h.window.followUp(h.run, 'Next')
+      queued = other.save([{ ...h.row, startTime: new Date(later.startTime) }], timer.date, 'upsert')
+    })
+    expect(await h[operation]()).toMatchObject({ ok: false, reason: 'run_replaced' })
+    await queued
+    expect(await h.read()).toMatchObject([later])
+    expect(h.window.last.killed).toEqual([])
+    expect(h.logs()).toEqual([])
+  })
+
+  test.each(['running', 'reserved', 'exit during write', 'duplicate'])('late session exit cannot stop a successor (%s)', async (state) => {
     const h = await setup()
     const { manager } = h.window
     const { app, pathManager } = h.view.plugin
@@ -125,9 +143,6 @@ describe.each(['ask', 'legacy'] as const)('%s with a run id', (operation) => {
       app, pathManager, aiTaskManager: manager,
       taskChuteViews: { getViews: () => h.views, createBackgroundView: async () => null },
     })
-    expect(await h[operation]()).toMatchObject({ ok: true, runs: [{ runId: h.run.id }] })
-    expect(h.window.last.killed).toEqual(['SIGTERM'])
-
     let resume!: () => void
     const paused = new Promise<void>((resolve) => { resume = resolve })
     const read = app.vault.read.bind(app.vault)
@@ -135,7 +150,24 @@ describe.each(['ask', 'legacy'] as const)('%s with a run id', (operation) => {
       if (file.path === storage) await paused
       return read(file)
     })
-    h.window.last.exit(null, 'SIGTERM')
+    if (state === 'exit during write') {
+      const write = h.adapter.write.getMockImplementation()!
+      h.adapter.write.mockImplementationOnce(async (key, value) => {
+        h.window.last.exit()
+        await write(key, value)
+      })
+      expect(await h[operation]()).toMatchObject({ ok: true, runs: [{ runId: h.run.id, status: 'succeeded' }] })
+      expect(h.window.last.killed).toEqual([])
+    } else {
+      const requests = state === 'duplicate' ? [h[operation](), h[operation]()] : [h[operation]()]
+      const results = await Promise.all(requests)
+      expect(results.filter((result) => result?.ok)).toMatchObject([{ runs: [{ runId: h.run.id }] }])
+      if (state === 'duplicate') {
+        expect(results.filter((result) => !result?.ok)).toMatchObject([{ reason: 'run_replaced' }])
+      }
+      expect(h.window.last.killed).toEqual(['SIGTERM'])
+      h.window.last.exit(null, 'SIGTERM')
+    }
     h.device.clock.advance(60_000)
     const prepared = await manager.prepareRun(taskFile(path), { mode: 'headless' })
     const reservation = manager.reserveTaskStart(path, TASK_ID)
@@ -145,7 +177,7 @@ describe.each(['ask', 'legacy'] as const)('%s with a run id', (operation) => {
     const next: TaskInstance = { ...h.row, state: 'running', startTime: new Date(later.startTime), stopTime: undefined }
     h.view.taskInstances = [next]
     h.save(later)
-    const started = state === 'running' ? await start() : undefined
+    const started = state === 'reserved' ? undefined : await start()
     resume()
     await flush()
     const successor = started ?? await start()
@@ -394,6 +426,21 @@ test('a no-op process stop cannot report success after the timer completed', asy
   expect(h.window.last.killed).toEqual([])
   expect(await h.read()).toEqual([])
   expect(h.logs()).toHaveLength(1)
+})
+
+test('a failed deletion leaves no session stop claim in memory or in a concurrent session save', async () => {
+  const h = await setup()
+  h.run.endsWithProcess = true
+  h.adapter.write.mockImplementationOnce(async () => {
+    h.window.manager.linkTimer(h.run.id, 'linked')
+    throw new Error('disk full')
+  })
+  expect(await h.ask()).toMatchObject({ ok: false })
+  expect(h.device.storedRecord()).toMatchObject({ linkedInstanceId: 'linked' })
+  expect(h.device.storedRecord()).not.toHaveProperty('timerStopRunId')
+  expect(h.device.storedRecord()).not.toHaveProperty('pendingTimerStopRunId')
+  expect(await h.read()).toEqual([timer])
+  expect(await h.legacy()).toMatchObject({ ok: true })
 })
 
 test.each(['write', 'append'] as const)('a failed %s cannot be acknowledged as a successful stop', async (operation) => {

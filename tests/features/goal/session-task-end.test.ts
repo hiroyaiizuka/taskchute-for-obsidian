@@ -179,3 +179,17 @@ test('an AI task row whose CLI ended keeps its timer', async () => {
   await flush()
   expect(h.stopTaskTimersForRequest).not.toHaveBeenCalled()
 })
+
+test('a completed turn ignores a replayed CLI end without silencing another turn', async () => {
+  const h = harness({ timerStart: new Date(STARTED).toISOString() })
+  const record = run('running', { timerStopRunId: 'ai-run-1' })
+  h.runs.push({ ...record, cliEndedAt: CLI_ENDED })
+  watchSessionTaskEnds(h.plugin as never)
+  await flush()
+  expect(h.stopTaskTimersForRequest).not.toHaveBeenCalled()
+  const turns = { runId: 'another', startedAt: STARTED, earlierRunIds: [record.id] }
+  h.emit({ ...record, turns })
+  h.emit({ ...record, turns, status: 'succeeded' })
+  await flush()
+  expect(h.stopTaskTimersForRequest).toHaveBeenCalledTimes(1)
+})

@@ -262,6 +262,10 @@ export interface AiRunRecord {
    * row's timer keeps running after its AI exits; this one does not.
    */
   endsWithProcess?: true
+  /** In-flight claim, never saved with the session. */
+  pendingTimerStopRunId?: string
+  /** The turn whose timer a run-scoped stop has already completed. */
+  timerStopRunId?: string
   /**
    * When the AI CLI of an endsWithProcess run ended (epoch ms; ai-status gives
    * it as an ISO 8601 UTC string). The terminal goes on as a shell, so the run

@@ -345,6 +345,7 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
   assignString('errorMessage', 8 * 1024)
   if (source.endsWithProcess === true) {
     record.endsWithProcess = true
+    assignString('timerStopRunId')
     assignNumber(CLI_ENDED_AT)
   }
   if (record.host === 'shell' && (source.labelSource === 'name' || source.labelSource === 'program')) {

@@ -182,17 +182,26 @@ export class RunningTasksService {
     })
   }
 
-  /** Never replace a whole board from a view that may predate another start. */
-  async removeTimerIf(select: (records: readonly RunningTaskRecord[]) => RunningTaskRecord | undefined): Promise<boolean> {
+  /** Recheck ownership after the write, before the next queued save can run. */
+  async completeTimerIf(
+    select: (records: readonly RunningTaskRecord[]) => RunningTaskRecord | undefined,
+    complete: () => Promise<boolean>,
+  ): Promise<boolean> {
     const adapter = this.plugin.app.vault.adapter
     const path = `${this.plugin.pathManager.getLogDataPath()}/running-task.json`
-    return this.inspectTimers(async (records) => {
+    const result = await this.inspectTimers(async (records) => {
       const timer = select(records)
-      if (!timer || !records.includes(timer)) return false
+      if (!timer || !records.includes(timer)) return undefined
       const remaining = records.filter((record) => record !== timer)
       await adapter.write(path, JSON.stringify(remaining, null, 2))
-      return true
+      if (select(records) !== timer) {
+        await adapter.write(path, JSON.stringify(records, null, 2))
+        return undefined
+      }
+      // Transition the row synchronously. Log I/O can itself queue a save.
+      return { completion: complete() }
     })
+    return result?.completion ?? false
   }
 
   async deleteByInstanceOrPath(options: {

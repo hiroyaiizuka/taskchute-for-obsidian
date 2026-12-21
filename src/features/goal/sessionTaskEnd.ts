@@ -2,6 +2,7 @@ import type { TaskChutePluginLike } from '@/types'
 import type { AiRunRecord, AiRunStatus } from '@/features/ai-task/types'
 import type { AiRunChangeListener } from '@/features/ai-task/services/AiTaskManager'
 import { CLI_ENDED_AT } from '@/features/ai-task/services/cliExit'
+import { currentRunId } from '@/features/ai-task/services/aiRunTurns'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
 
 /** What a TaskChute view offers for stopping a task's timers (as obsidian://taskchute `stop-timer` does). */
@@ -52,6 +53,9 @@ export function watchSessionTaskEnds(plugin: SessionTaskEndPlugin): void {
   const lastStatus = new Map(runs.map((record) => [record.id, record.status]))
   const cliEnded = new Set<string>()
   const end = (record: AiRunRecord, endedAt?: number) => {
+    // A run-scoped stop owns this turn's timer, including an exit during its delete.
+    const turn = currentRunId(record)
+    if (record.pendingTimerStopRunId === turn || record.timerStopRunId === turn) return
     void stopTaskTimers(plugin, record.taskPath, endedAt).catch((error: unknown) => {
       console.error('[Goals] Could not end the task of a finished session', error)
     })

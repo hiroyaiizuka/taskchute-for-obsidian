@@ -4,6 +4,7 @@ import type { RunningTasksService, RunningTaskRecord } from '@/features/core/ser
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { currentRunId } from '../services/aiRunTurns'
+import { CLI_ENDED_AT } from '../services/cliExit'
 import { holdsTask, isOwnedByTaskNote } from '../services/taskRunOwner'
 import { readAiTaskConfig } from '../services/AiTaskFrontmatterReader'
 import type { AiRunRecord } from '../types'
@@ -17,6 +18,7 @@ export type RunTimerResult =
 export interface GuardedTimerStop {
   timer: RunningTaskRecord
   current: () => boolean
+  markTimerCompleted: () => Date | undefined
   select: (records: readonly RunningTaskRecord[]) => RunningTaskRecord | undefined
 }
 
@@ -71,33 +73,50 @@ export async function stopRunTimer(
         ? 'not_running' : 'run_replaced')
   }
   if (!instanceId || !Number.isFinite(timerStartedAt) || run.status !== 'running') return 'run_replaced'
-  const active = () => current() && run.status === 'running' && holdsTask(run) && visible().every((row) =>
+  const running = () => run.status === 'running' && holdsTask(run)
+  const claimed = () => run.pendingTimerStopRunId === runId || run.timerStopRunId === runId
+  const sessionEnded = () => run.endsWithProcess === true && claimed() && !holdsTask(run) &&
+    (run[CLI_ENDED_AT] !== undefined || run.endedAt !== undefined) && !manager.hasTaskRunLifecycle(task.path)
+  const ownsTimer = () => current() && (running() || sessionEnded()) && visible().every((row) =>
     row.task.path === task.path && row.task.taskId === taskId && row.instanceId === instanceId &&
     row.startTime?.getTime() === timerStartedAt)
   const select = (records: readonly RunningTaskRecord[]) => {
     const candidates = records.filter(related)
     const record = candidates[0]
-    if (candidates.length !== 1 || !active() || record.taskId !== taskId || record.taskPath !== task.path ||
+    if (candidates.length !== 1 || !ownsTimer() || record.taskId !== taskId || record.taskPath !== task.path ||
       record.instanceId !== instanceId || Date.parse(record.startTime) !== timerStartedAt) return undefined
     return record
   }
   const timer = await storage.inspectTimers(select)
-  if (!timer) return 'run_replaced'
-  const completed = await complete({
-    timer,
-    current: active,
-    select: (records) => {
-      const latest = select(records)
-      return latest?.date === timer.date ? latest : undefined
-    },
-  })
-  if (completed === 'no-view') return 'view_unavailable'
-  if (!completed) return 'run_replaced'
+  if (!timer || !running() || !current() || claimed()) return 'run_replaced'
+
+  // Own the session's natural end too while the delete is in flight. Once
+  // the row transitions, a later exit must never repeat the stop by path.
+  run.pendingTimerStopRunId = runId
+  try {
+    const completed = await complete({
+      timer,
+      current: ownsTimer,
+      markTimerCompleted: () => {
+        if (run.endsWithProcess) run.timerStopRunId = runId
+        const end = run[CLI_ENDED_AT] ?? run.endedAt
+        return end === undefined ? undefined : new Date(end)
+      },
+      select: (records) => {
+        const latest = select(records)
+        return latest?.date === timer.date ? latest : undefined
+      },
+    })
+    if (completed === 'no-view') return 'view_unavailable'
+    if (!completed) return 'run_replaced'
+  } finally {
+    if (run.pendingTimerStopRunId === runId) delete run.pendingTimerStopRunId
+  }
 
   // No await between the final ownership check and signalling this conversation.
   return storage.inspectTimers((records): RunTimerResult => {
-    if (!active() || records.some(related) || visible().length) return 'run_replaced'
-    manager.stopRun(run.id)
+    if (!ownsTimer() || records.some(related) || visible().length) return 'run_replaced'
+    if (running()) manager.stopRun(run.id)
     if (currentRunId(run) !== runId) return 'run_replaced'
     if (run.status === 'running' && holdsTask(run)) return 'stop_failed'
     return { task, run: { ...run }, timer }

@@ -126,7 +126,7 @@ describe('AiRunSessionStateStore', () => {
         state = value
       },
     })
-    const record = { ...createSnapshot().record, cliEndedAt: 5_000 }
+    const record = { ...createSnapshot().record, cliEndedAt: 5_000, timerStopRunId: 'session' }
     store.saveNow([
       createSnapshot({ record: { ...record, id: 'session', endsWithProcess: true } }),
       createSnapshot({ record: { ...record, id: 'row' } }),
@@ -134,8 +134,9 @@ describe('AiRunSessionStateStore', () => {
     ])
 
     const [session, row, garbled] = store.load()
-    expect(session?.record).toMatchObject({ endsWithProcess: true, cliEndedAt: 5_000 })
+    expect(session?.record).toMatchObject({ endsWithProcess: true, cliEndedAt: 5_000, timerStopRunId: 'session' })
     expect(row?.record.cliEndedAt).toBeUndefined()
+    expect(row?.record.timerStopRunId).toBeUndefined()
     expect(garbled?.record.cliEndedAt).toBeUndefined()
   })
 

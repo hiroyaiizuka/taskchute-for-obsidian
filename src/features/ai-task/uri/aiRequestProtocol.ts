@@ -12,6 +12,8 @@
  * stop-run-timer requires taskId, runId, instanceId and timerStartedAt.
  * Use the current turn and the timer's startedAt from ai-status. A later
  * turn or a restarted timer returns run_replaced, even for the same row.
+ * A follow-up during deletion keeps its timer. After a scoped completion,
+ * the session's exit cannot stop another timer of the same note.
  * Never retry that refusal with a task-wide stop. A legacy stop-timer with
  * runId uses the same checks and echoes stop-timer in its answer.
  *

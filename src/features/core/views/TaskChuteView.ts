@@ -3904,10 +3904,15 @@ export class TaskChuteView
     }
     const partner = visible && this.aiTaskLinkSync.partnerOf(inst, 'running')
     const partnerStart = partner?.startTime?.getTime()
-    const removed = await this.runningTasksService.removeTimerIf((records) => matches() ? select(records) : undefined)
-    if (!removed || !matches()) return false
-    this.invalidateAiStartAttempt(inst)
-    if (!await this.taskExecutionService.stopInstance(inst, undefined, 'timer-removed') || !current()) return false
+    const complete = (row: TaskInstance, stopTime?: Date) => {
+      this.invalidateAiStartAttempt(row)
+      return this.taskExecutionService.stopInstance(row, stopTime, 'timer-removed')
+    }
+    const stopped = await this.runningTasksService.completeTimerIf(
+      (records) => matches() ? select(records) : undefined,
+      () => complete(inst, stop.markTimerCompleted()),
+    )
+    if (!stopped || !current()) return false
     if (!visible || (inst.date && inst.date !== this.getCurrentDateString())) return true
     const skipEcho = () => Promise.resolve(false)
     await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst, skipEcho)
@@ -3918,16 +3923,14 @@ export class TaskChuteView
       completed = false
       if (human !== partner || partnerStart === undefined || readAiTaskConfig(human.task.frontmatter)) return
       const samePartner = () => current() && human.state === 'running' && human.startTime?.getTime() === partnerStart
-      const deleted = await this.runningTasksService.removeTimerIf((records) => {
+      const humanStopped = await this.runningTasksService.completeTimerIf((records) => {
         const matching = records.filter((record) => record.instanceId === human.instanceId)
         const record = matching[0]
         if (matching.length !== 1 || record.taskPath !== human.task.path || record.taskId !== human.task.taskId ||
           Date.parse(record.startTime) !== partnerStart || !samePartner()) return undefined
         return record
-      })
-      if (!deleted || !samePartner()) return
-      this.invalidateAiStartAttempt(human)
-      if (!await this.taskExecutionService.stopInstance(human, undefined, 'timer-removed')) return
+      }, () => complete(human))
+      if (!humanStopped) return
       await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(human, skipEcho)
       completed = true
     })
