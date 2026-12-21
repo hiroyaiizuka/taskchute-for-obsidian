@@ -44,6 +44,39 @@ if (fs.existsSync("src/features/goal/proposal/proposalState.ts") &&
 }
 
 fs.appendFileSync(spec, `
+if (reviews) test("Close without deciding retains the proposal on fixed builds", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const promptFile = await setup(page, vaultDir)
+  await openPicker(page, "project", "tree", "advance")
+  await expect.poll(() => fs.existsSync(promptFile), { timeout: 30000 }).toBe(true)
+  const prompt = await readJsonFile<string>(promptFile)
+  const file = path.join(vaultDir, ".taskchute/inbox", prompt.match(/proposal-tc-task-[A-Za-z0-9-]+-\\d+-[0-9a-f]{5}\\.json/)![0])
+  const record = file.replace(/\\.json$/, ".written.json")
+  const note = path.join(vaultDir, project)
+  const before = body(note)
+  const proposal = JSON.stringify({ version: 1, target: { kind: "project", name: "Site" },
+    tasks: [{ name: "Once" }], update: { content: "Draft" } })
+  fs.writeFileSync(file, proposal)
+  const modal = page.locator(".taskchute-proposal-confirm")
+  await expect(modal).toBeVisible()
+  await proof(page, "02-review", { before, proposal })
+  await modal.locator('[data-field="content"]').check()
+  await modal.locator(".modal-close-button").hover()
+  await proof(page, "03-close", { before, proposal })
+  await modal.locator(".modal-close-button").click()
+  await expect(modal).toHaveCount(0)
+  await expect.poll(() => fs.existsSync(record)).toBe(true)
+  // Let the watcher complete a second poll after the record was written.
+  await page.waitForTimeout(2000)
+  const state = { proposal, pending: fs.existsSync(file) ? body(file) : null, note: body(note),
+    record: JSON.parse(body(record)), copies: taskCopies(vaultDir) }
+  await proof(page, "04-dismissed", state)
+  expect(state.note).toBe(before)
+  expect(state.record).toEqual(["task:once"])
+  expect(state.copies).toEqual(["Once.md"])
+  expect(state.pending).toBe(process.env.MODE === "prior" ? null : proposal)
+})
+
 test("Retry missing task after interruption and check manual edits", async ({ obsidian }) => {
   test.setTimeout(100000)
   const { page, vaultDir } = obsidian
@@ -114,6 +147,24 @@ test("Retry missing task after interruption and check manual edits", async ({ ob
   await send("Revision", true)
   expect(body(note)).toContain("Revision")
   await proof(page, "08-revised", files())
-  if (reviews) expect(files().record).toHaveLength(4)
+  if (!reviews) return
+  const keys = files().record
+  expect(keys).toHaveLength(4)
+  const pending = JSON.stringify({ ...target, tasks: [], update: { content: "Last draft" } })
+  fs.writeFileSync(file, pending)
+  await expect(modal).toContainText("Last draft")
+  await modal.locator('[data-field="content"]').check()
+  await page.evaluate(async relative => {
+    const vault = window.app.vault
+    await vault.process(vault.getAbstractFileByPath(relative), text => text.replace("Revision", "Late edit"))
+  }, project)
+  await proof(page, "09-late-edit", files())
+  await modal.locator(".mod-cta").click()
+  await expect(modal).toHaveCount(0)
+  await page.waitForTimeout(2000)
+  expect(body(note)).toContain("Late edit")
+  expect(files().record).toEqual(keys)
+  expect(files().pending).toBe(pending)
+  await proof(page, "10-stale", files())
 })
 `)

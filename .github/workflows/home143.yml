@@ -11,11 +11,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [current, head, combined]
+        mode: [prior, head, combined, full]
     env:
       MODE: ${{ matrix.mode }}
       BASE: 0edb7751a54a7ed994716b9c9e2fc229692d8968
-      HEAD_SHA: 10ee8080e1b223c27a6a43003b7bf96865047329
+      HEAD_SHA: c400ab7226a8538fc34df9ccf72b534d3a30c4e4
       PROOF: df974b639d92375a5e2f0083d5045b6b725324d9
     steps:
       - uses: actions/checkout@v7
@@ -33,12 +33,14 @@ jobs:
           test "$(git rev-parse "$PROOF")" = "$PROOF"
           case "$MODE" in
             current) product=$BASE ;;
+            prior) product=10ee8080e1b223c27a6a43003b7bf96865047329 ;;
             head|full) product=$HEAD_SHA ;;
             combined)
               export GIT_AUTHOR_NAME=Actions GIT_AUTHOR_EMAIL=actions@localhost
               export GIT_COMMITTER_NAME=Actions GIT_COMMITTER_EMAIL=actions@localhost
               export GIT_AUTHOR_DATE=2026-12-22T00:00:00Z GIT_COMMITTER_DATE=2026-12-22T00:00:00Z
               tree=$(git merge-tree --write-tree "$BASE" "$HEAD_SHA")
+              echo "Merge tree $tree"
               product=$(git commit-tree "$tree" -p "$BASE" -p "$HEAD_SHA" -m 'Temporary proposal comparison')
               ;;
             *) exit 1 ;;
@@ -59,7 +61,7 @@ jobs:
           node -e 'const os=require("node:os"); if(os.homedir()===os.userInfo().homedir) process.exit(1)'
           npm ci
       - name: TLA-ts and strict replay with broken control
-        if: matrix.mode != 'full'
+        if: matrix.mode != 'full' && matrix.mode != 'prior'
         run: |
           set -eo pipefail
           if [[ "$MODE" == current ]]; then
@@ -75,6 +77,12 @@ jobs:
           if [[ "$MODE" == full ]]; then
             npm run build
             TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e |& tee full.log
+          elif [[ "$MODE" == prior ]]; then
+            npm run build
+            mkdir -p e2e-results
+            git rev-parse HEAD HEAD:src > e2e-results/build.txt
+            sha256sum main.js manifest.json styles.css >> e2e-results/build.txt
+            TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e -- specs/goals/receive-proposal.spec.ts -g 'Close without deciding' |& tee drive.log
           else
             scripts/verification/drive.sh |& tee drive.log
           fi
