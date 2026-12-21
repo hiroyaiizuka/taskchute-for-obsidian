@@ -157,18 +157,19 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
   return stop
 }
 
-const activeWatches = new WeakMap<object, Map<string, number>>()
-
-// Cover the gaps while a resumed CLI starts and the final write finishes.
-// A selective save that already started must finish its verified record first.
-const sessions = new WeakMap<object, Map<string, number>>()
-
-// Reloading the plugin replaces this module while an earlier save may still be writing its record.
-const reviewKey = Symbol.for('taskchute-plus.proposalReviews')
-const host = window as Window & {
-  [reviewKey]?: WeakMap<object, Map<string, () => boolean>>
+// A new plugin bundle must see the old one's claims until its last record write finishes.
+interface InboxClaims {
+  activeWatches: WeakMap<object, Map<string, number>>
+  sessions: WeakMap<object, Map<string, number>>
+  reviews: WeakMap<object, Map<string, () => boolean>>
 }
-const reviews = host[reviewKey] ??= new WeakMap<object, Map<string, () => boolean>>()
+const claimsKey = Symbol.for('taskchute-plus.proposalClaims')
+const host = window as Window & { [claimsKey]?: InboxClaims }
+const { activeWatches, sessions, reviews } = host[claimsKey] ??= {
+  activeWatches: new WeakMap<object, Map<string, number>>(),
+  sessions: new WeakMap<object, Map<string, number>>(),
+  reviews: new WeakMap<object, Map<string, () => boolean>>(),
+}
 
 export function hasProposalReview(adapter: object, path: string): boolean {
   return reviews.get(adapter)?.has(path) ?? false

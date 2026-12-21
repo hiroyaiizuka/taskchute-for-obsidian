@@ -8,19 +8,16 @@ import type { ProjectUpdateApproval } from './ProjectUpdateConfirmModal'
 const fields = ['content', 'instructions'] as const
 const digest = (text: string) => bytesToHex(sha256(text))
 
-function sameProposal(text: string, previous: string): boolean {
-  if (text === previous) return true
-  const a = parseAiProposal(text)
-  const b = parseAiProposal(previous)
-  return a.ok && b.ok && JSON.stringify(a.proposal) === JSON.stringify(b.proposal)
+function revisionOf(text: string): string {
+  const parsed = parseAiProposal(text)
+  return digest(parsed.ok ? JSON.stringify(parsed.proposal) : text)
 }
 
 /** The success record alone cannot distinguish a failed task from an unselected one. */
 export function proposalRetry(adapter: DataAdapter, path: string, text: string, previous?: string) {
   const file = path + '.retry'
-  const revision = digest(text)
-  const resumed = previous !== undefined && sameProposal(text, previous)
-  const original = resumed && previous !== text ? digest(previous) : revision
+  const revision = revisionOf(text)
+  const resumed = previous !== undefined && (previous === text || revisionOf(previous) === revision)
   const token = (item: string, source = revision) => digest(JSON.stringify([source, item]))
   const task = (name: string) => token('task:' + name)
 
@@ -29,7 +26,10 @@ export function proposalRetry(adapter: DataAdapter, path: string, text: string, 
     async read() {
       if (!await adapter.exists(file)) return null
       const failed = new Set((await adapter.read(file)).split('\n'))
-      const matches = (item: string) => failed.has(token(item)) || (original !== revision && failed.has(token(item, original)))
+      // Earlier records used the exact JSON bytes. Accept them only for this same proposal.
+      const sources = [revision, digest(text)]
+      if (resumed && previous !== text) sources.push(digest(previous))
+      const matches = (item: string) => sources.some(source => failed.has(token(item, source)))
       return (kept: AiProposal) => {
         const update: AiProposalUpdate = {}
         for (const field of fields) {
