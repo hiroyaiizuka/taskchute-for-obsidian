@@ -11,12 +11,12 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 2
       matrix:
         include:
-          - { subject: '6fd45b0cb754e96a916c33a7e56078d1bfbf66f7', mode: ack }
-          - { subject: '74aa595b0bd697f35a431c480799a929739211fb', mode: fixed }
-          - { subject: '74aa595b0bd697f35a431c480799a929739211fb', mode: combined }
+          - { subject: '74aa595b0bd697f35a431c480799a929739211fb', mode: early }
+          - { subject: 'a686ea727c64c4accf4b9fa272cba06bfe8705dc', mode: fixed }
+          - { subject: 'a686ea727c64c4accf4b9fa272cba06bfe8705dc', mode: combined }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -40,7 +40,7 @@ jobs:
           STOP: 'd8c9d65191dca5f0a69f7a827d67b399ef3eb4c1'
         run: |
           set -euo pipefail
-          [[ $SUBJECT =~ ^[0-9a-f]{40}$ && $CONTROL =~ ^(ack|fixed|combined)$ ]]
+          [[ $SUBJECT =~ ^[0-9a-f]{40}$ && $CONTROL =~ ^(early|fixed|combined)$ ]]
           mkdir "$OUT"
           git rev-parse HEAD | tee "$OUT/workflow"
           git worktree add --detach "$RUNNER_TEMP/subject" "$SUBJECT"
@@ -52,7 +52,7 @@ jobs:
             test "$(git rev-parse MERGE_HEAD)" = "$STOP"
             git rev-parse MERGE_HEAD | tee "$OUT/second-parent"
             git write-tree | tee "$OUT/tree"
-            test "$(cat "$OUT/tree")" = 'cb3d808a377b4bcfd728b0ca4ed8011b5ffbfa34'
+            test "$(cat "$OUT/tree")" = '9e7c25c892eb0dcc78f302315df02acc5cb06100'
           fi
           export REAL_HOME="$HOME"
           HOME=$(mktemp -d)
@@ -76,7 +76,8 @@ jobs:
             fi
           fi
           test -s "$OUT/edges.jsonl"
-          if [[ "$CONTROL" != ack ]]; then
+          test -s "$OUT/early.jsonl"
+          if [[ "$CONTROL" != early ]]; then
             for phase in started ended again closed; do test -s "$OUT/$phase.json"; done
           fi
       - uses: actions/upload-artifact@v7

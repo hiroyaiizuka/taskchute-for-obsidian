@@ -5,8 +5,30 @@ assert s.count('function fakeClaude(testInfo: { outputPath(name: string): string
 assert s.count('process.exit(0)')==1
 s=s.replace('function fakeClaude(testInfo: { outputPath(name: string): string }, home: string)', 'function fakeClaude(testInfo: { outputPath(name: string): string }, home: string, exitCode=0)')
 s=s.replace('process.exit(0)', 'process.exit(${exitCode})')
+s=s.replace("async function openAgain(page: Page, cli: string)", "async function openAgain(page: Page, cli: string, delayList=false)")
+guard='''  if (delayList) await page.evaluate(()=>{
+    const app=window.app as any
+    const callbacks:Array<()=>void>=[]
+    const ready=app.workspace.onLayoutReady
+    const get=app.vault.getAbstractFileByPath
+    let earlyReads=0
+    app.workspace.onLayoutReady=(cb:()=>void)=>callbacks.push(cb)
+    app.vault.getAbstractFileByPath=function(p:string){
+      if (p.includes("AI/Logs")) {earlyReads++;return null}
+      return get.call(this,p)
+    }
+    ;(window as any).listNow=()=>{
+      app.workspace.onLayoutReady=ready
+      app.vault.getAbstractFileByPath=get
+      for (const cb of callbacks) cb()
+      return {earlyReads,count:callbacks.length}
+    }
+  })
+'''
+assert s.count("  await applySettings(page, cli)\n}")==1
+s=s.replace("  await applySettings(page, cli)\n}",guard+"  await applySettings(page, cli)\n}")
 s+='''
-test("Reload after the CLI log lands but before its write returns", async ({obsidian,home}, testInfo)=>{
+for (const delayList of [false,true]) test("Reload after the CLI log lands "+(delayList?"with delayed listing":"with ready listing"), async ({obsidian,home}, testInfo)=>{
   test.setTimeout(180_000)
   const {page,vaultDir}=obsidian
   const fake=fakeClaude(testInfo,home!,7)
@@ -33,11 +55,16 @@ test("Reload after the CLI log lands but before its write returns", async ({obsi
   await page.waitForFunction(()=>(window as any).waitingToAcknowledge===true)
   const note=()=>runLogs(vaultDir).filter(l=>l.runId===id)
   expect(note()).toMatchObject([{status:"failed"}])
-  await openAgain(page,fake.cli)
+  await openAgain(page,fake.cli,delayList)
   await expect.poll(async()=>(await runs(page)).find(r=>r.id===id)?.status,{timeout:30_000}).toBe("running")
   expect(await page.evaluate(([plugin,id])=>!!(window.app.plugins.plugins[plugin] as any).aiTaskManager.getRun(id).logNotePath,[PLUGIN_ID,id])).toBe(false)
   await closeShell(page,id)
-  const expected=process.env.CONTROL==="ack"?"failed":"saved"
+  if(delayList){
+    const observed=await page.evaluate(()=>(window as any).listNow())
+    expect(observed.count).toBeGreaterThan(0)
+    console.log("delayed listing",observed)
+  }
+  const expected=process.env.CONTROL==="early" && delayList?"failed":"saved"
   await expect.poll(()=>row()?.log,{timeout:15_000}).toBe(expected)
   const snapshot=(step:string)=>{
     const runs=[row()]
@@ -49,7 +76,7 @@ test("Reload after the CLI log lands but before its write returns", async ({obsi
     expect(logs[0]).toContain("exit_code: 7")
     expect(note()).toMatchObject([{status:"failed"}])
     const notes=[{id,status:note()[0].status,exit:7,end:runs[0].cliEndedAt}]
-    fs.appendFileSync(path.join(process.env.OUT!,"edges.jsonl"),JSON.stringify({step,runs,notes})+"\\n")
+    fs.appendFileSync(path.join(process.env.OUT!,delayList?"early.jsonl":"edges.jsonl"),JSON.stringify({step,runs,notes})+"\\n")
   }
   snapshot("ack exit")
   await openAgain(page,fake.cli)
