@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Linux ]]
+base=ff79c6830da5aece2ac21a9ff6aa3305d0dfc854
+dir=.github/lev-631-day
+read -r subject tree < "$dir/target"
+[[ $subject =~ ^[a-f0-9]{40}$ && $tree =~ ^[a-f0-9]{40}$ ]]
+test "$(git rev-parse "$subject^{tree}")" = "$tree"
+test "$(git show -s --format=%P "$base")" = '0edb7751a54a7ed994716b9c9e2fc229692d8968 15afb530b0bf82cc6383e242923cf51312300bd5'
+git diff --exit-code "$base" HEAD -- . ':(exclude).github/lev-631-day/**' ':(exclude).github/workflows/lev-631-day-restore.yml'
+git merge-base --is-ancestor "$base" "$subject"
+git diff --exit-code "$base" "$subject" -- . ':(exclude)src/services/DayStatePersistenceService.ts' ':(exclude)tests/services/**'
+mkdir out
+git show -s --format='%H tree %T parents %P' HEAD "$base" "$subject" | tee out/revisions.txt
+HOME=$(mktemp -d /tmp/day-check.XXXXXX)
+export HOME USERPROFILE=$HOME SHELL=/bin/bash LANG=C.UTF-8
+unset HISTFILE ZDOTDIR XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+node -e 'const os=require("node:os"); if (!os.homedir().startsWith("/tmp/day-check.") || os.homedir()===os.userInfo().homedir) process.exit(1)'
+git worktree add --detach "$HOME/source" "$subject"
+test "$(git -C "$HOME/source" rev-parse HEAD)" = "$subject"
+test "$(git -C "$HOME/source" write-tree)" = "$tree"
+(
+  cd "$HOME/source"
+  npm ci --ignore-scripts --no-fund --no-audit
+  npm run build
+  sha256sum main.js styles.css manifest.json
+) | tee out/build.log
+ln -s "$HOME/source/node_modules" node_modules
+export TASKCHUTE_E2E_PLUGIN_DIR="$HOME/source"
+sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+cp "$dir/day-conflicts.spec.ts" tests/e2e/specs/
+if [[ $subject == "$base" ]]; then
+  export DAY_CONTROL=1
+  xvfb-run -a npm run test:e2e -- day-conflicts.spec.ts --reporter=list 2>&1 | tee out/control.log
+  grep -E '^ +3 passed' out/control.log
+  exit
+fi
+git merge-base --is-ancestor 1d5127d525a405bf87f0630853bdf6122e4f7579 "$subject"
+git show -s --format='%H tree %T parents %P' "$(git rev-list --merges --first-parent "$base..$subject" | tail -1)" | tee -a out/revisions.txt
+for task in test:unit typecheck lint; do
+  (cd "$HOME/source" && npm run "$task") 2>&1 | tee "out/$task.log"
+done
+xvfb-run -a npm run test:e2e -- --reporter=list 2>&1 | tee out/all.log
+grep -E '^ +[0-9]+ passed' out/all.log
