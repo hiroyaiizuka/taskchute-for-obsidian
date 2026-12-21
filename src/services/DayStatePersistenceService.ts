@@ -101,6 +101,7 @@ interface SharedDayStateFiles {
   monthWrites: Map<string, Promise<void>>;
   /** A queued restore replaces the shared month, including any cached days. */
   restoringMonths: Set<string>;
+  renamingMonths: Set<string>;
   monthWritesQueued: Map<string, number>;
 }
 
@@ -137,6 +138,7 @@ export class DayStatePersistenceService {
       provisionalMonths: new Map(),
       monthWrites: new Map(),
       restoringMonths: new Set(),
+      renamingMonths: new Set(),
       monthWritesQueued: new Map(),
     },
   ) {
@@ -891,7 +893,12 @@ export class DayStatePersistenceService {
         this.ensureMetadata(monthly);
         // Cached before the write is queued, so a save made meanwhile writes the renamed month behind it.
         this.cache.set(monthKey, monthly);
-        await this.writeMonth(monthKey, monthly);
+        this.shared.renamingMonths.add(monthKey);
+        try {
+          await this.writeMonth(monthKey, monthly);
+        } finally {
+          this.shared.renamingMonths.delete(monthKey);
+        }
       } catch (error) {
         console.warn('[DayStatePersistenceService] Failed to rename task path', file.path, error);
       }
@@ -937,16 +944,29 @@ export class DayStatePersistenceService {
     // A day save mutates the shared month, but its write can erase the external
     // input before we read it. Capture that input now and merge after the save.
     const sharedMonth = this.cache.get(monthKey);
-    let read: MonthFileRead | undefined;
-    if (sharedMonth && !this.shared.restoringMonths.has(monthKey)) {
-      read = await this.readMonthFile(monthKey);
-      while (this.monthWrites.has(monthKey)) {
-        await this.monthWrites.get(monthKey);
+    const queued = this.monthWritesQueued.get(monthKey);
+    const writing = this.monthWrites.has(monthKey);
+    // A rename publishes the new paths to the cache before they reach the file.
+    const input = sharedMonth && !this.shared.restoringMonths.has(monthKey) && !this.shared.renamingMonths.has(monthKey)
+      ? await this.readMonthFile(monthKey) : undefined;
+    let read = input;
+    if (!read || writing || this.monthWritesQueued.get(monthKey) !== queued || this.cache.get(monthKey) !== sharedMonth) {
+      do {
+        read = await this.readMonthFileAfterWrites(monthKey);
+      } while (this.monthWrites.has(monthKey));
+      if (input && read.kind === 'parsed' && this.cache.get(monthKey) === sharedMonth) {
+        if (input.kind !== 'parsed' || read.raw === this.shared.committed.get(monthKey)?.payload) {
+          // A local save cannot repair a failed read or replace the external input.
+          read = input;
+        } else if (read.raw !== input.raw) {
+          // Another external update arrived after the save. Keep its state and both sets of comments.
+          for (const [key, day] of Object.entries(input.month.days)) {
+            if (!day.comments?.length) continue;
+            const latest = read.month.days[key] ??= createEmptyDayState();
+            latest.comments = mergeDayComments(latest.comments, day.comments).merged;
+          }
+        }
       }
-    }
-    // A restore or rename replaces the month. Never merge its predecessor back in.
-    if (!read || this.cache.get(monthKey) !== sharedMonth) {
-      read = await this.readMonthFileAfterWrites(monthKey);
     }
     // A fresh reader may already have filled the cache with the remote file.
     const committed = this.needsReload(monthKey) ? this.shared.committed.get(monthKey) : undefined;
