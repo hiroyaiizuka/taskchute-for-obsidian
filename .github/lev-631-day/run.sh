@@ -39,7 +39,22 @@ fi
 git merge-base --is-ancestor 1d5127d525a405bf87f0630853bdf6122e4f7579 "$subject"
 git show -s --format='%H tree %T parents %P' "$(git rev-list --merges --first-parent "$base..$subject" | tail -1)" | tee -a out/revisions.txt
 for task in test:unit typecheck lint; do
-  (cd "$HOME/source" && npm run "$task") 2>&1 | tee "out/$task.log"
+  (cd "$HOME/source" && npm run "$task") 2>&1 | tee "out/${task//:/-}.log"
 done
+export OUT="$PWD/out"
+perView=bc30aacb75b73b3a7d3dfcbb3f4a1c8b5580eddb:.github/lev-615-ci
+specs=tests/e2e/specs
+git show "$perView/partial-read.spec.ts" > "$specs/partial-read.spec.ts"
+git show "$perView/same-time-read.spec.ts" > "$specs/same-time-read.spec.ts"
+{
+  git show "$perView/per-view.spec.ts"
+  git show "$perView/review-cases.ts"
+  git show "$perView/cache-clear.ts"
+  echo 'runCacheClear(true)'
+  echo 'runCacheClear(true, true)'
+  git show "$perView/third-view.ts"
+  echo 'thirdView(true)'
+} > "$specs/per-view.spec.ts"
+git show 5f88c90182c20785bf174b2e9d0b62c1029a4186:.github/lev-631-ci/reread-after-write.spec.ts > "$specs/reread-after-write.spec.ts"
 xvfb-run -a npm run test:e2e -- --reporter=list 2>&1 | tee out/all.log
 grep -E '^ +[0-9]+ passed' out/all.log
