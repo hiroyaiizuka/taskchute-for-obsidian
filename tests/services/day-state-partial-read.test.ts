@@ -1777,7 +1777,10 @@ describe('two saves that read the month at the same time', () => {
     expectOtherDayKept(store)
   })
 
-  it.each(['unchanged file', 'first', 'after A', 'after a failed read', 'after a failed write'])('checks the confirmed day when C reloads (%s)', async (order) => {
+  it.each([
+    'unchanged file', 'background finishes first', 'file changes between reads',
+    'first', 'after A', 'after a failed read', 'after a failed write',
+  ])('checks the confirmed day when C reloads (%s)', async (order) => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, fullFile())
     const service = new DayStatePersistenceService(plugin)
@@ -1799,13 +1802,30 @@ describe('two saves that read the month at the same time', () => {
     background.fail(new Error('background read failed'))
     await loading
     const save = () => finish(outcome(c.files.saveDay(october(7), dayWith('next'))))
-    if (order === 'unchanged file') {
+    if (order === 'file changes between reads') {
+      c.days.clear()
+      const first = openBackgroundView(service)
+      const second = c.days.ensure(key)
+      await settle()
+      expect(calls.map(call => call.kind)).toEqual(['read', 'read'])
+      calls.shift()!.go()
+      await first
+      store.set(PATH, syncedFile())
+      await finish(second)
+      expect(await save()).toBe('refused')
+      expect(store.get(PATH)).toBe(syncedFile())
+      return
+    }
+    const parallel = order === 'background finishes first'
+    if (order === 'unchanged file' || parallel) {
       c.days.clear()
       const reads = vault.read.mock.calls.length
-      await finish(c.days.ensure(key))
-      expect(vault.read).toHaveBeenCalledTimes(reads + 1)
+      if (parallel) await finish(Promise.all([openBackgroundView(service), c.days.ensure(key)]))
+      else await finish(c.days.ensure(key))
+      expect(vault.read).toHaveBeenCalledTimes(reads + (parallel ? 2 : 1))
       expect(screenOf(c)).toEqual(['local'])
       expect(await save()).toBe('saved')
+      if (parallel) expect(await save()).toBe('saved')
       expect(noticeMock).not.toHaveBeenCalled()
       const stale = await b.days.ensure(key)
       stale.comments = dayWith('stale').comments
