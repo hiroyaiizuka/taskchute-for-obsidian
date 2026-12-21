@@ -61,9 +61,16 @@ if (reviews) test("Close without deciding retains the proposal on fixed builds",
   await expect(modal).toBeVisible()
   await proof(page, "02-review", { before, proposal })
   await modal.locator('[data-field="content"]').check()
-  await modal.locator(".modal-close-button").hover()
-  await proof(page, "03-close", { before, proposal })
-  await modal.locator(".modal-close-button").click()
+  const close = await modal.evaluate(el => {
+    const box = el.getBoundingClientRect()
+    const x = box.right - 26
+    const y = box.top + 19
+    const hit = document.elementFromPoint(x, y)
+    return { x, y, hit: hit?.outerHTML.slice(0, 300), parent: hit?.parentElement?.className }
+  })
+  await page.mouse.move(close.x, close.y)
+  await proof(page, "03-close", { before, proposal, close })
+  await page.mouse.click(close.x, close.y)
   await expect(modal).toHaveCount(0)
   await expect.poll(() => fs.existsSync(record)).toBe(true)
   // Let the watcher complete a second poll after the record was written.
@@ -75,6 +82,56 @@ if (reviews) test("Close without deciding retains the proposal on fixed builds",
   expect(state.record).toEqual(["task:once"])
   expect(state.copies).toEqual(["Once.md"])
   expect(state.pending).toBe(process.env.MODE === "prior" ? null : proposal)
+  const resubmitted = JSON.stringify(JSON.parse(proposal), null, 2)
+  fs.writeFileSync(file, resubmitted)
+  const check = modal.locator('[data-field="content"]')
+  await expect(check).toBeVisible()
+  await expect(check).not.toBeChecked()
+  await proof(page, "05-reopened", { note: body(note), pending: body(file) })
+  await page.evaluate(relative => {
+    const vault = window.app.vault
+    const processNote = vault.process.bind(vault)
+    vault.process = async (target, ...args) => {
+      if (target.path === relative) {
+        vault.process = processNote
+        throw Error("Simulated failure before writing")
+      }
+      return processNote(target, ...args)
+    }
+  }, project)
+  await check.check()
+  await proof(page, "06-attempt", { note: body(note), pending: body(file) })
+  await modal.locator(".mod-cta").click()
+  await expect(modal).toHaveCount(0)
+  await page.waitForTimeout(2000)
+  const read = () => ({ note: body(note), pending: fs.existsSync(file) ? body(file) : null,
+    retry: fs.existsSync(file + ".retry") ? body(file + ".retry") : null,
+    record: JSON.parse(body(record)), copies: taskCopies(vaultDir) })
+  expect(read()).toMatchObject({ note: before, pending: resubmitted, record: ["task:once"] })
+  await proof(page, "07-failed", read())
+  fs.writeFileSync(file, resubmitted)
+  if (process.env.MODE === "prior") {
+    await page.waitForTimeout(3500)
+    await expect(modal).toHaveCount(0)
+    expect(read()).toMatchObject({ note: before, pending: resubmitted, record: ["task:once"] })
+    await proof(page, "08-unhandled", read())
+    return
+  }
+  await expect(check).toBeVisible()
+  await expect(check).not.toBeChecked()
+  await proof(page, "08-reconfirm", read())
+  await check.check()
+  await modal.locator(".mod-cta").hover()
+  await proof(page, "09-approve", read())
+  await modal.locator(".mod-cta").click()
+  await expect.poll(() => fs.existsSync(file)).toBe(false)
+  await expect(modal).toHaveCount(0)
+  expect(read()).toMatchObject({ note: before.replace(/Original\\n$/, "Draft\\n"), pending: null, retry: null,
+    record: ["task:once", expect.stringMatching(/^update:content:/)], copies: ["Once.md"] })
+  await expect.poll(() => page.evaluate(relative => window.app.workspace.getLeavesOfType("markdown")
+    .some(leaf => leaf.view.file?.path === relative && leaf.view.editor?.getValue().includes("Draft")), project)).toBe(true)
+  await page.waitForTimeout(500)
+  await proof(page, "10-saved", read())
 })
 
 test("Retry missing task after interruption and check manual edits", async ({ obsidian }) => {
