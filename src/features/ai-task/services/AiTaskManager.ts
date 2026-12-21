@@ -625,6 +625,8 @@ interface InternalRun {
   consumedTranscriptPaths: Set<string>
   /** An endsWithProcess run's CLI exit file, until its CLI's end is read (LEV-607). */
   cliExitFile?: string
+  /** The CLI can finish saving its note before the shell exits. */
+  cliLogSaved?: boolean
   /** The end of the output seen last, for a marker split across two chunks. */
   cliMarkerTail?: string
   /**
@@ -795,6 +797,8 @@ function ledgerStateOf(record: AiRunRecord): RunState {
     status,
     startedAt: currentTurnStartedAt(record),
     endedAt,
+    endsWithProcess: record.endsWithProcess,
+    cliEndedAt: record[CLI_ENDED_AT],
   }
 }
 
@@ -3621,6 +3625,7 @@ export class AiTaskManager {
       const transcriptPath = record.transcriptPath
       internal.persistQueue = internal.persistQueue
         .then(async () => {
+          this.ledger?.logged(record.id, internal.cliLogSaved ?? (record.logNotePath !== undefined))
           if (transcriptPath !== undefined) await this.deps.terminal?.readAndDeleteFile(transcriptPath).catch(() => '')
         })
         .then(() => {
@@ -3848,10 +3853,12 @@ export class AiTaskManager {
       if (typeof result === 'string' && result.length > 0) {
         record.logNotePath = result
       }
-      this.ledger?.logged(record.id, true)
+      if (cliEnd) internal.cliLogSaved = true
+      else this.ledger?.logged(record.id, true)
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to write run log', error)
-      this.ledger?.logged(record.id, false)
+      if (cliEnd) internal.cliLogSaved = false
+      else this.ledger?.logged(record.id, false)
     }
     try {
       await this.deps.logWriter.pruneOldLogs()

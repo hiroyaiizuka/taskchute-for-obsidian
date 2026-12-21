@@ -22,6 +22,9 @@ export interface LedgerRun {
   readonly status: AiRunStatus
   readonly startedAt: string | null
   readonly endedAt: string | null
+  /** A session's CLI can finish while its terminal stays open. */
+  readonly endsWithProcess?: true
+  readonly cliEndedAt?: string
   readonly log: LedgerLog | null
 }
 
@@ -45,6 +48,8 @@ export interface RunState {
   status: AiRunStatus
   startedAt: number | null
   endedAt?: number
+  endsWithProcess?: true
+  cliEndedAt?: number
 }
 
 const MODES: readonly unknown[] = ['headless', 'terminal'] satisfies AiRunMode[]
@@ -74,6 +79,8 @@ function isLedgerRun(value: unknown): value is LedgerRun {
     (run.taskId === null || typeof run.taskId === 'string') &&
     MODES.includes(run.mode) &&
     (run.startedAt === null || isLedgerTime(run.startedAt)) &&
+    (run.endsWithProcess === undefined || run.endsWithProcess === true) &&
+    (run.cliEndedAt === undefined || (run.endsWithProcess === true && isLedgerTime(run.cliEndedAt))) &&
     (ended
       ? isLedgerTime(run.endedAt) && ENDED.includes(run.status) && LOGS.includes(run.log)
       : ACTIVE.includes(run.status) && run.log === null)
@@ -118,6 +125,16 @@ function replaceRun(
   return changed === run ? runs : runs.map((candidate) => (candidate === run ? changed : candidate))
 }
 
+/** A later observation of the same run cannot undo its first CLI exit. */
+export function keepSessionExit(next: LedgerRun, previous: LedgerRun): LedgerRun {
+  if (!previous.endsWithProcess) return next
+  return {
+    ...next,
+    endsWithProcess: true,
+    ...(previous.cliEndedAt === undefined ? {} : { cliEndedAt: previous.cliEndedAt }),
+  }
+}
+
 /**
  * The runs once `state` is known. An ended run never changes again but for its
  * log, and a run that was not at work before is not new: it is one from an
@@ -135,12 +152,18 @@ export function withRunState(
     status: state.status,
     startedAt: state.startedAt === null ? null : ledgerTime(state.startedAt),
     endedAt: ended ? ledgerTime(state.endedAt ?? Date.now()) : null,
+    ...(state.endsWithProcess ? { endsWithProcess: true } : {}),
+    ...(state.endsWithProcess && state.cliEndedAt !== undefined ? { cliEndedAt: ledgerTime(state.cliEndedAt) } : {}),
     log: ended ? 'saving' : null,
   }
   if (!runs.some((run) => run.runId === state.runId)) return ended ? runs : [...runs, next]
-  return replaceRun(runs, state.runId, (run) =>
-    run.endedAt !== null || (!ended && run.status === next.status) ? run : next,
-  )
+  return replaceRun(runs, state.runId, (run) => {
+    if (run.endedAt !== null) return run
+    const updated = keepSessionExit(next, run)
+    if (run.status === updated.status && run.endsWithProcess === updated.endsWithProcess &&
+      run.cliEndedAt === updated.cliEndedAt) return run
+    return updated
+  })
 }
 
 export function withLog(

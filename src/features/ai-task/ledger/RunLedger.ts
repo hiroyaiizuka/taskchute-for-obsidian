@@ -17,6 +17,7 @@ import {
   composeLedger,
   isEndedStatus,
   isUnsettled,
+  keepSessionExit,
   ledgerTime,
   withLog,
   withoutOldRuns,
@@ -260,7 +261,7 @@ export class RunLedger {
           return run
         }
         if (!mine) return settleLeftRun(run, updatedAt, logged.get(run.runId), this.before.get(run.runId))
-        if (run.endedAt === null) return this.withUnseenEnd(mine)
+        if (run.endedAt === null) return this.withUnseenEnd(keepSessionExit(mine, run))
         return run.log === 'saving' && mine.log !== null ? { ...run, log: mine.log } : run
       }),
       ...this.runs.filter((run) => !this.left.has(run.runId)),
