@@ -106,6 +106,7 @@ export class DayStatePersistenceService {
   private recentLocalWriteHashes: SharedDayStateFiles['recentLocalWriteHashes'];
   /** Only this view's own merge or reload brings its cached days up to date. */
   private readonly monthReads = new Map<string, { generation: number; lastNotice?: number }>();
+  private readonly rejectedSnapshots = new WeakSet<DayState>();
   /**
    * The empty month handed out for a month read unreadable (or empty), shared
    * by every load until the file reads whole or a save lands, so two saves
@@ -481,6 +482,8 @@ export class DayStatePersistenceService {
         console.error('[TaskChute] Failed to parse day state file:', read.error);
       }
       this.markReadFailure(monthKey);
+      // A concurrent save may have cached edits that will now be refused.
+      this.cache.delete(monthKey);
       let provisional = this.provisionalMonths.get(monthKey);
       if (!provisional) {
         provisional = this.normalizeMonthlyState({});
@@ -671,6 +674,7 @@ export class DayStatePersistenceService {
 
   async saveDay(date: Date, state: DayState): Promise<void> {
     const monthKey = this.getMonthKey(date);
+    if (this.rejectedSnapshots.has(state)) throw new DayStateUnreadableError(monthKey);
     const dateKey = this.getDateKey(date);
     const generation = this.viewGeneration(monthKey);
     const month = await this.loadMonth(monthKey);
@@ -1163,8 +1167,17 @@ export class DayStatePersistenceService {
     }
 
     mergedMonthly.metadata.lastUpdated = new Date().toISOString();
-    if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey, generation);
-    await this.writeMonth(monthKey, mergedMonthly);
+    try {
+      if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey, generation);
+      await this.writeMonth(monthKey, mergedMonthly);
+    } catch (error) {
+      // The barrier retries these same snapshots individually. A concurrent
+      // reload can refresh the view, but cannot refresh those snapshots.
+      if (error instanceof DayStateUnreadableError) {
+        for (const day of localDayStates.values()) this.rejectedSnapshots.add(day);
+      }
+      throw error;
+    }
   }
 
   /**

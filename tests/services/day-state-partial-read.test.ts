@@ -1656,8 +1656,14 @@ describe('two saves that read the month at the same time', () => {
     })
   })
 
-  const saves = ['saveDay', 'updateDay', 'mergeAndSaveMonth', 'endWriteBarrier'] as const
-  it.each(saves)('protects a pending save when another view fails to read after a cache clear (%s)', async (operation) => {
+  const saves = [
+    ['saveDay', false],
+    ['updateDay', false],
+    ['mergeAndSaveMonth', false],
+    ['endWriteBarrier', false],
+    ['endWriteBarrier', true],
+  ] as const
+  it.each(saves)('protects a pending save when another view fails to read after a cache clear (%s, refresh %s)', async (operation, refresh) => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, fullFile())
     const service = new DayStatePersistenceService(plugin)
@@ -1691,7 +1697,9 @@ describe('two saves that read the month at the same time', () => {
     // For a read-modify-write, let the pending read take the previous file before sync finishes.
     if (operation === 'updateDay' || operation === 'mergeAndSaveMonth') calls.shift()!.go()
     store.set(PATH, syncedFile())
+    const refreshing = refresh ? a.days.ensure(key) : undefined
     await letAllGo(calls, 'the earliest call first')
+    if (refreshing) expect(textsOf(await refreshing)).toEqual(['other device today'])
 
     const result = await saving
     if (operation === 'endWriteBarrier') {
@@ -1722,12 +1730,13 @@ describe('two saves that read the month at the same time', () => {
     }
   })
 
-  it('checks a background read failure while a day save waits behind another write', async () => {
+  it.each([true, false])('checks a background read failure while a day save waits behind another write (clear %s)', async (clear) => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, fullFile())
     const service = new DayStatePersistenceService(plugin)
     const a = openView(service)
     const b = openView(service)
+    const c = openView(service)
     const calls = holdVault(vault)
     const loading = b.days.ensure('2026-10-02')
     const first = a.files.saveDay(october(5), dayWith('first'))
@@ -1737,7 +1746,7 @@ describe('two saves that read the month at the same time', () => {
     const writing = await letReadsGoUntilWrite(calls)
     const saving = outcome(a.files.saveDay(october(2), dayWith('mine')))
     await settle()
-    a.days.clear()
+    if (clear) a.days.clear()
     background.fail(new Error('background read failed'))
     await loading
     writing.go()
@@ -1748,6 +1757,17 @@ describe('two saves that read the month at the same time', () => {
       result: 'refused',
       file: 'unchanged',
     })
+    if (!clear) {
+      const other = outcome(c.files.saveDay(october(7), dayWith('next')))
+      await letAllGo(calls, 'the earliest call first')
+      expect({ result: await other, file: todayOnDisk(store) }).toEqual({
+        result: 'saved',
+        file: { comments: ['other device today'], deleted: ['i-t'] },
+      })
+      expect(textsOf(savedDays(store)['2026-10-07'])).toEqual(['next'])
+      expectOtherDayKept(store)
+      return
+    }
     const next = outcome(a.files.saveDay(october(7), dayWith('next')))
     await letAllGo(calls, 'the earliest call first')
     expect({ result: await next, file: fileOrToday(store, syncedFile()) }).toEqual({

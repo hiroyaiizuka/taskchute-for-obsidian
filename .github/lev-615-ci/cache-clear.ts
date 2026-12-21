@@ -1,5 +1,7 @@
 
-const runCacheClear = (barrier: boolean) => test(barrier
+const runCacheClear = (barrier: boolean, refresh = false) => test(refresh
+  ? "a concurrent reload cannot free the barrier snapshot for a retry"
+  : barrier
   ? "a barrier retry after a cache clear keeps the synced day"
   : "a pending save survives a cache clear and a failed background read without overwriting sync", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
@@ -11,7 +13,7 @@ const runCacheClear = (barrier: boolean) => test(barrier
   const initial = JSON.stringify({ days: { [other]: dayWith("kept comment", "i-a") }, metadata: { version: "1.0" } })
   await writeOutside(page, vaultDir, month, initial)
   await openTaskChute(page)
-  const result = await page.evaluate(async ([id, key, filePath, content, flush]) => {
+  const result = await page.evaluate(async ([id, key, filePath, content, flush, reload]) => {
     type View = { dayStateManager: ViewStore & {
       clear(): void
       beginWriteBarrier(): void
@@ -66,7 +68,9 @@ const runCacheClear = (barrier: boolean) => test(barrier
       fail()
       await loading
       await vault.modify(file, content)
+      const refreshing = reload ? a.ensure(key) : undefined
       resume()
+      if (refreshing) await refreshing
       return await saving
     } finally {
       fail()
@@ -75,10 +79,10 @@ const runCacheClear = (barrier: boolean) => test(barrier
       else Reflect.deleteProperty(vault, "read")
       session.close()
     }
-  }, [PLUGIN_ID, today, `TaskChute/Logs/${month}-state.json`, synced, barrier] as const)
+  }, [PLUGIN_ID, today, `TaskChute/Logs/${month}-state.json`, synced, barrier, refresh] as const)
   const file = statePath(vaultDir, month)
   const written = fs.readFileSync(file, "utf8")
-  console.log(barrier ? "barrier retry" : "cache clear", result, JSON.stringify(readDays(file)?.[today]))
+  console.log(refresh ? "concurrent reload" : barrier ? "barrier retry" : "cache clear", result, JSON.stringify(readDays(file)?.[today]))
   if (barrier) {
     expect({ result, unchanged: written === synced }).toEqual({
       result: `[DayStateStoreService] Failed to flush pending day states: ${today}`, unchanged: true,
