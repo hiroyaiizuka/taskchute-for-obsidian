@@ -35,7 +35,7 @@ export const logBackupSection: SectionModule = {
           ),
           desc: t(
             "settings.logBackup.retentionDesc",
-            "Backups older than this window are deleted automatically during reconciliation.",
+            "Backups older than this window are deleted automatically during reconciliation, except the newest readable backup of each month, which is kept so the month can still be restored.",
           ),
           control: {
             type: "number",

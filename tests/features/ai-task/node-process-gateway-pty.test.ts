@@ -62,7 +62,7 @@ describe('NodeProcessGateway.buildPtyCommand', () => {
   const DARWIN_WRAPPER =
     `${BROKER_WATCHDOG}cat 2>/dev/null | { TASKCHUTE_AI_TTY_PATH="$0.tty" ` +
     '/usr/bin/script -q -F "$0" /bin/sh -c ' +
-    `'tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; ` +
+    `'echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; ` +
     `trap "trap - HUP TERM; kill -9 0" HUP TERM; ` +
     `exec 7<&0; "$0" "$@" <&7 7<&- & child=$!; exec 7<&-; wait "$child"' "$@"; st=$?; ` +
     `printf '${TERMINAL_EXIT_SENTINEL}%s\\n' "$st" >&2; kill -9 0 2>/dev/null; }`
@@ -135,7 +135,7 @@ describe('NodeProcessGateway.buildPtyCommand', () => {
     expect(wrapper).toContain('kill -9 0 2>/dev/null')
     expect(wrapper).toContain(
       `/usr/bin/script -qefc ${posixQuote(
-        `${LINUX_RESTORE_SHELL}tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; trap "trap - HUP TERM; kill -9 0" HUP TERM; exec 7<&0; '/bin/claude' '--dangerously-skip-permissions' 'do it' <&7 7<&- & child=$!; exec 7<&-; wait "$child"`,
+        `${LINUX_RESTORE_SHELL}echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; trap "trap - HUP TERM; kill -9 0" HUP TERM; exec 7<&0; '/bin/claude' '--dangerously-skip-permissions' 'do it' <&7 7<&- & child=$!; exec 7<&-; wait "$child"`,
       )} "$0"`,
     )
   })
@@ -151,7 +151,7 @@ describe('NodeProcessGateway.buildPtyCommand', () => {
 
     expect(command.args[1]).toContain(
       posixQuote(
-        `${LINUX_RESTORE_SHELL}tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; trap "trap - HUP TERM; kill -9 0" HUP TERM; exec 7<&0; '/bin/claude' 'it'\\''s; rm -rf /' <&7 7<&- & child=$!; exec 7<&-; wait "$child"`,
+        `${LINUX_RESTORE_SHELL}echo $$ > "$TASKCHUTE_AI_TTY_PATH.pid" 2>/dev/null; stty rows 24 cols 80 2>/dev/null; tty > "$TASKCHUTE_AI_TTY_PATH" 2>/dev/null; trap "trap - HUP TERM; kill -9 0" HUP TERM; exec 7<&0; '/bin/claude' 'it'\\''s; rm -rf /' <&7 7<&- & child=$!; exec 7<&-; wait "$child"`,
       ),
     )
   })
@@ -456,6 +456,78 @@ describe('NodeProcessGateway ConPTY probe (win32)', () => {
   })
 })
 
+describe('NodeProcessGateway CLI exit files (LEV-607)', () => {
+  const runId = `ai-run-gateway-${process.pid}`
+  const tempDir = os.tmpdir().replace(/[\\/]+$/, '')
+
+  test("a run's file is named for it in the OS temp folder, made empty and owner-only, read, and removed", async () => {
+    const gateway = new NodeProcessGateway()
+    const target = gateway.cliExitFilePath(runId)
+    try {
+      expect(target).toBe(`${tempDir}/taskchute-${runId}.cli-exit`)
+      expect(gateway.createCliExitFile(target)).toBe(true)
+      const stats = fs.lstatSync(target)
+      expect(stats.size).toBe(0)
+      if (process.platform !== 'win32') expect(stats.mode & 0o777).toBe(0o600)
+
+      fs.writeFileSync(target, '0 1797584400\n', 'utf8')
+      await expect(gateway.readCliExitFile(target)).resolves.toBe('0 1797584400\n')
+      await gateway.deleteCliExitFile(target)
+      expect(fs.existsSync(target)).toBe(false)
+    } finally {
+      fs.rmSync(target, { force: true })
+    }
+  })
+
+  test('a name someone made first is not taken over', () => {
+    const gateway = new NodeProcessGateway()
+    const target = gateway.cliExitFilePath(runId)
+    try {
+      fs.writeFileSync(target, 'planted', 'utf8')
+      expect(gateway.createCliExitFile(target)).toBe(false)
+      expect(fs.readFileSync(target, 'utf8')).toBe('planted')
+    } finally {
+      fs.rmSync(target, { force: true })
+    }
+  })
+
+  test('no file outside that shape is made, read, or removed', async () => {
+    const gateway = new NodeProcessGateway()
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taskchute-cli-exit-'))
+    const outside = path.join(dir, `taskchute-${runId}.cli-exit`)
+    const misnamed = `${tempDir}/taskchute-${runId}.log`
+    try {
+      fs.writeFileSync(outside, 'keep', 'utf8')
+      expect(gateway.createCliExitFile(misnamed)).toBe(false)
+      expect(fs.existsSync(misnamed)).toBe(false)
+      await expect(gateway.readCliExitFile(outside)).rejects.toThrow()
+      await gateway.deleteCliExitFile(outside)
+      expect(fs.readFileSync(outside, 'utf8')).toBe('keep')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test('a link or an oversized file in its place is not read', async () => {
+    const gateway = new NodeProcessGateway()
+    const target = gateway.cliExitFilePath(runId)
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'taskchute-cli-exit-'))
+    try {
+      fs.writeFileSync(target, 'x'.repeat(2048), 'utf8')
+      await expect(gateway.readCliExitFile(target)).rejects.toThrow()
+      fs.rmSync(target)
+      if (process.platform !== 'win32') {
+        fs.writeFileSync(path.join(dir, 'secret'), '0 1', 'utf8')
+        fs.symlinkSync(path.join(dir, 'secret'), target)
+        await expect(gateway.readCliExitFile(target)).rejects.toThrow()
+      }
+    } finally {
+      fs.rmSync(target, { force: true })
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('NodeProcessGateway temp file helpers', () => {
   test('makeTempFilePath returns unique paths inside the OS tmpdir with the sanitized prefix', () => {
     const gateway = new NodeProcessGateway()
@@ -519,12 +591,14 @@ describe('NodeProcessGateway temp file helpers', () => {
     const target = gateway.makeTempFilePath('gateway-read-delete-test')
     fs.writeFileSync(target, 'transcript body 日本語', 'utf8')
     fs.writeFileSync(`${target}.tty`, '/dev/ttys001\n', 'utf8')
+    fs.writeFileSync(`${target}.tty.pid`, '1234\n', 'utf8')
 
     const content = await gateway.readAndDeleteFile(target)
 
     expect(content).toBe('transcript body 日本語')
     expect(fs.existsSync(target)).toBe(false)
     expect(fs.existsSync(`${target}.tty`)).toBe(false)
+    expect(fs.existsSync(`${target}.tty.pid`)).toBe(false)
   })
 
   test('readAndDeleteFile reads only the tail of an oversized transcript and still deletes it', async () => {
@@ -609,6 +683,31 @@ describe('NodeProcessGateway temp file helpers', () => {
     } finally {
       fs.rmSync(link, { force: true })
       fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  // A freed tty name goes to the next terminal, also one outside the plugin (LEV-575).
+  test('resizePty leaves the tty alone once the shell that owned it ended', () => {
+    setPlatform('darwin')
+    const actual = jest.requireActual<typeof childProcess>('child_process')
+    const endedPid = actual.spawnSync(process.execPath, ['-e', '']).pid
+    const stty = jest.spyOn(actual, 'execFileSync').mockReturnValue('')
+    const transcript = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'taskchute-owner-')), 'transcript.log')
+    try {
+      const gateway = new NodeProcessGateway()
+      fs.writeFileSync(`${transcript}.tty`, '/dev/ttys001\n', 'utf8')
+      expect(gateway.resizePty(transcript, 82, 39)).toBe(true)
+
+      fs.writeFileSync(`${transcript}.tty.pid`, `${process.pid}\n`, 'utf8')
+      expect(gateway.resizePty(transcript, 83, 39)).toBe(true)
+
+      fs.writeFileSync(`${transcript}.tty.pid`, `${endedPid}\n`, 'utf8')
+      expect(gateway.resizePty(transcript, 84, 39)).toBe(false)
+
+      expect(stty.mock.calls.map(([, args]) => args?.at(-1))).toEqual(['82', '83'])
+    } finally {
+      stty.mockRestore()
+      fs.rmSync(path.dirname(transcript), { recursive: true, force: true })
     }
   })
 

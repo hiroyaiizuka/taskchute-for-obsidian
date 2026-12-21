@@ -18,17 +18,16 @@ describe('readAiTaskConfig', () => {
     expect(readAiTaskConfig(undefined)).toBeNull()
   })
 
-  test('returns null when ai_task is missing', () => {
-    expect(readAiTaskConfig({ name: 'Some task' })).toBeNull()
-  })
-
-  test('returns null unless ai_task is strictly boolean true', () => {
-    expect(readAiTaskConfig({ ai_task: 'true' })).toBeNull()
-    expect(readAiTaskConfig({ ai_task: 1 })).toBeNull()
-    expect(readAiTaskConfig({ ai_task: {} })).toBeNull()
-    expect(readAiTaskConfig({ ai_task: [] })).toBeNull()
-    expect(readAiTaskConfig({ ai_task: false })).toBeNull()
-    expect(readAiTaskConfig({ ai_task: null })).toBeNull()
+  test.each<[string, Record<string, unknown>]>([
+    ['missing', { name: 'Some task' }],
+    ['the string "true"', { ai_task: 'true' }],
+    ['1', { ai_task: 1 }],
+    ['an object', { ai_task: {} }],
+    ['an array', { ai_task: [] }],
+    ['false', { ai_task: false }],
+    ['null', { ai_task: null }],
+  ])('returns null when ai_task is %s (only boolean true counts)', (_label, frontmatter) => {
+    expect(readAiTaskConfig(frontmatter)).toBeNull()
   })
 
   test('returns defaults when ai_task is true', () => {

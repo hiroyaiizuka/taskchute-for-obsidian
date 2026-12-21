@@ -2,6 +2,7 @@ import type { App } from 'obsidian'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import type { AiRunRecord, AiRunStatus } from '../types'
+import { CLI_ENDED_AT } from './cliExit'
 
 /** The note a start, a reservation or a run was made from; its path follows a rename until the AI ends. */
 export interface TaskRunOwner {
@@ -10,6 +11,14 @@ export interface TaskRunOwner {
 }
 
 const ACTIVE_STATUSES: ReadonlySet<AiRunStatus> = new Set(['starting', 'running', 'stopping'])
+
+/**
+ * Whether a run still holds its task. A goal or project session's task ended
+ * with its CLI (LEV-607); what runs on in its terminal is a shell.
+ */
+export function holdsTask(run: Pick<AiRunRecord, 'status' | typeof CLI_ENDED_AT>): boolean {
+  return ACTIVE_STATUSES.has(run.status) && run[CLI_ENDED_AT] === undefined
+}
 
 /**
  * Whether the note at `taskPath` is the one `owner` was made from, renamed
@@ -41,5 +50,5 @@ export function findActiveRunByTaskId(
   taskId: string | null | undefined,
 ): AiRunRecord | undefined {
   if (!taskId) return undefined
-  return runs.find((run) => run.taskId === taskId && ACTIVE_STATUSES.has(run.status))
+  return runs.find((run) => run.taskId === taskId && holdsTask(run))
 }

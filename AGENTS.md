@@ -15,13 +15,15 @@
   the terminal broker or anything else that spawns real processes — the two suites are
   kept apart on purpose, because running them together starves the integration suites of
   processes and makes them fail spuriously.
+  Some suites start your real `$SHELL` as an interactive login shell, which writes its
+  history and startup files under HOME. `jest.config.js` keeps both suites off your home
+  on every run: it points HOME and USERPROFILE at a temp folder and unsets ZDOTDIR,
+  HISTFILE and XDG_*_HOME, and `tests/setup/isolated-home.ts` stops a run that still has the real home.
+  You can also do it by hand, to be safe or on a checkout older than that, e.g.
+  `env -u ZDOTDIR -u HISTFILE -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME -u XDG_CACHE_HOME HOME="$(mktemp -d)" npm run test:unit`.
 - After any change to TaskChute Plus, run the on-device E2E pass with the
   `obsidian-e2e-tester` skill (`.claude/skills/obsidian-e2e-tester/`, which runs
   `npm run test:e2e`) and confirm PASS before reporting the work as done.
-- When a video of a feature or a fix is wanted, follow the `obsidian-video-recorder` skill
-  (`.claude/skills/obsidian-video-recorder/`, which runs `npm run record:video`): one
-  scene per operation in the issue's own list, every scene checked, and whatever was
-  faked named on the page.
 - Where documents go:
   - Requirements and specs → `.kiro/steering/`
   - Scratch notes and implementation checklists → `tmp/`
@@ -135,7 +137,6 @@ npm run build  # production bundle
 npm run test:unit        # Jest (ts-jest, jsdom)
 npm run test:integration # Jest, *.integration.test.ts only (real processes, PTYs, sockets)
 npm run test:e2e         # Playwright against a real Obsidian desktop app (tests/e2e/; Linux x64, macOS, Windows)
-npm run record:video     # Captioned, narrated walkthrough videos (tests/e2e/recording/; macOS, Windows, Linux)
 ```
 
 - The Husky pre-commit hook runs only `eslint` on staged files via `lint-staged`.
@@ -145,6 +146,11 @@ npm run record:video     # Captioned, narrated walkthrough videos (tests/e2e/rec
 - E2E specs live in `tests/e2e/specs/<screen>/`, one file per use case; folders and
   naming rules are in `tests/e2e/specs/README.md`. `npm run test:e2e -- specs/<screen>`
   runs one screen.
+- Feature PRs add the tests they need and do not prune the suite. Redundant unit tests
+  are found periodically instead (once per minor release, one feature area per run) with
+  `npm run test:redundancy:coverage` / `npm run test:redundancy:mutation`; procedure and
+  how to read the result: `scripts/test-redundancy/README.md`. Removing tests goes in its
+  own PR, with the candidates and the reasons listed.
 - Jest roots: `tests/`
   - `tests/task-sort/…` – slot persistence & ordering
   - `tests/task-display/…` – display / deletion / `target_date` logic
@@ -230,6 +236,16 @@ npm run record:video     # Captioned, narrated walkthrough videos (tests/e2e/rec
 - Introduce network calls without an obvious user-facing reason and documentation.
 - Ship features requiring cloud services without clear disclosure and explicit opt-in.
 - Store or transmit vault contents unless essential and consented.
+
+## Scope of support
+
+- Files the plugin itself breaks are bugs, and get fixed.
+- Notes and data files (`*-state.json`, `*-tasks.json`, backups and the like) that the
+  user edits by hand, or that something outside the plugin breaks (a sync tool's
+  half-written or conflicting copy, an edit in another app, a crash mid-write), are out
+  of scope. The plugin need not repair, restore or work around them, beyond not
+  overwriting what it cannot read.
+- Review findings that only happen with such files are resolved as out of scope.
 
 ## Domain notes
 

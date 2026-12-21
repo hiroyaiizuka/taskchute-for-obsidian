@@ -1,7 +1,3 @@
-/**
- * @jest-environment jsdom
- */
-
 import { describe, it, expect, beforeEach, jest, afterEach } from '@jest/globals'
 
 // Mock obsidian module

@@ -37,7 +37,7 @@ export const en = {
       intervalName: "Backup interval (hours)",
       intervalDesc: "Only create JSON backups if the previous backup is older than this many hours.",
       retentionName: "Backup retention (days)",
-      retentionDesc: "Backups older than this window are deleted automatically during reconciliation.",
+      retentionDesc: "Backups older than this window are deleted automatically during reconciliation, except the newest readable backup of each month, which is kept so the month can still be restored.",
     },
     googleCalendar: {
       enable: "Enable Google Calendar registration",
@@ -937,6 +937,7 @@ export const en = {
       cancel: "Cancel",
       restoreVersion: "Restore this version",
       selectVersion: "Select the version you want to restore.",
+      restoreFailed: "Could not restore this backup. Try an older one.",
       emptyMessage: "No backups found.",
       emptyHint: "Backups are created automatically at the interval specified in settings.",
       confirmTitle: "Confirm restore",
@@ -1241,6 +1242,10 @@ export const en = {
       noParent: "None (top level)",
       nameTaken: "A note named \"{name}\" already exists.",
     },
+    // A goal or project session's task started again from its row (LEV-607).
+    session: {
+      noConversation: "The conversation of this task is not on this device, so it could not be opened again.",
+    },
     // A goal's "AI ▾ → Brainstorm", and what every goal tree AI session shares.
     brainstorm: {
       desktopOnly: "AI runs only in the desktop app",
@@ -1472,6 +1477,11 @@ export const en = {
     migrated: "Moved the AI instructions of {count} project(s) into their AI rooms (AGENTS.md).",
     migrateFailed: "Could not move the AI instructions of {names} into an AI room. The old instructions notes still work; saving the instructions from the project's edit dialog moves them.",
     cardHasMark: "Has AI instructions",
+    roomMade: "Prepared the project AI folder: {path}",
+    roomFailed: "Could not prepare the project AI folder. Starting the session anyway.",
+    existingFolderHint: "Found in a folder with the same name. Saving links it to this project.",
+    existingLinkedFolderHint: "Found in {path}. Saving links it to this project.",
+    changedExternally: "AGENTS.md was changed outside this dialog. Reopen to see the latest text without overwriting it.",
   },
   // LEV-432: the "upgrade to Pro" prompt at AI entry points.
   proUpgrade: {
@@ -1589,5 +1599,9 @@ export const en = {
       legacyTargetDateRemoved: 'Removed legacy target_date automatically.',
       saved: 'Saved.',
     },
+  },
+  dayState: {
+    unreadableSkipWrite:
+      'Could not read the {month} log file ({path}), so this change was not saved. It will be read again automatically once it can be read. Please repeat your last action.',
   },
 };

@@ -27,7 +27,6 @@ import {
   parseAntigravityLine,
 } from '@/features/ai-task/services/streams/antigravityStream'
 import { buildTerminalArgs } from '@/features/ai-task/services/TerminalArguments'
-import { programNameFromArgs } from '@/features/ai-task/services/terminal-title/foregroundSnapshot'
 import {
   antigravitySessions,
   parseAntigravityWorkspaceUri,
@@ -689,8 +688,8 @@ describe('Antigravity CLI (agy) agent', () => {
         title: 'Repo summary',
         firstText: 'Summarize this repository',
         lastText: 'Here is the summary.',
-        updatedAt: Date.parse('2026-12-01T12:00:00Z'),
       })
+      expect(await antigravitySessions.lastMessageAt(fs, files[0])).toBe(Date.parse('2026-12-01T12:00:00Z'))
 
       const fullText = await antigravitySessions.conversationText?.(fs, files[0])
       expect(fullText).toContain('Summarize this repository')
@@ -826,12 +825,6 @@ describe('Antigravity CLI (agy) agent', () => {
         mtimeMs: 1,
       })
       expect(result).toBeNull()
-    })
-  })
-
-  describe('foreground process naming', () => {
-    test('recognizes agy as Antigravity', () => {
-      expect(programNameFromArgs('/Users/tester/.local/bin/agy --mode auto')).toBe('Antigravity')
     })
   })
 

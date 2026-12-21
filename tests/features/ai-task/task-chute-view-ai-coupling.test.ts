@@ -1590,7 +1590,7 @@ describe('interrupted AI run timer reconciliation', () => {
     expect(inst.startTime).toBeUndefined()
     expect(view.currentInstance).toBeNull()
     expect(cleanup.runningTasksDelete).toHaveBeenCalledWith(
-      { instanceId: inst.instanceId },
+      { instanceId: inst.instanceId, taskPath: inst.task.path, legacyPathFallback: true },
       expect.any(Function),
     )
     expect(cleanup.removeTaskLogForInstanceOnDate).not.toHaveBeenCalled()
@@ -3067,5 +3067,34 @@ describe('TaskChuteView with a real AI manager', () => {
 
       expect(await startAi()).toMatchObject({ ok: false, reason: 'start_failed', runs: [] })
     })
+  })
+})
+
+describe('stopping a session task at its CLI end (LEV-607)', () => {
+  test('stops, at that time, only the timers started by then, on screen or of another day', async () => {
+    const plugin = createPluginStub()
+    const { view, execution } = createView(plugin)
+    view.app = plugin.app
+    const before = makeInstance()
+    before.state = 'running'
+    before.startTime = new Date('2026-12-18T09:00:00.000Z')
+    const after = { ...makeInstance(), instanceId: 'inst-2', state: 'running' as const, startTime: new Date('2026-12-18T09:30:00.000Z') }
+    view.taskInstances = [before, after]
+    const file = makeTaskFile()
+    jest.spyOn(plugin.app.vault, 'getAbstractFileByPath').mockImplementation((path) => (path === TASK_PATH ? file : null))
+    jest.spyOn(plugin.app.vault, 'read').mockResolvedValue('---\nai_task: true\n---\n')
+    jest.spyOn(view.runningTasksService, 'loadAll').mockResolvedValue([
+      { date: '2026-12-17', taskTitle: 'ai-task', taskPath: TASK_PATH, instanceId: 'yesterday', startTime: '2026-12-17T23:50:00.000Z' },
+      { date: '2026-12-18', taskTitle: 'ai-task', taskPath: TASK_PATH, instanceId: 'later', startTime: '2026-12-18T09:40:00.000Z' },
+    ])
+    const cliEnded = new Date('2026-12-18T09:20:00.000Z')
+
+    await view.stopTaskTimersForRequest(TASK_PATH, cliEnded)
+
+    expect(execution.stopInstance.mock.calls.map(([inst, at]) => [inst.instanceId, at])).toEqual([
+      ['inst-1', cliEnded],
+      ['yesterday', cliEnded],
+    ])
+    expect(after.state).toBe('running')
   })
 })

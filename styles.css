@@ -557,14 +557,36 @@ body.is-phone {
 
 /* オートコンプリート候補リスト */
 .taskchute-autocomplete-suggestions {
-  position: absolute;
+  position: fixed;
   background-color: var(--background-primary);
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--tc-radius-sm);
   box-shadow: var(--tc-shadow-popup);
   max-height: min(320px, 60vh, var(--tc-task-name-space, 100vh));
   overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
   z-index: var(--tc-z-panel);
+}
+
+.taskchute-autocomplete-suggestions--above {
+  transform: translateY(-100%);
+}
+
+/* Keep the name-entry modal near the top on mobile (both phone and tablet /
+   foldable inner screens) so the software keyboard does not trap the input
+   near the vertical center and leaves clear room for the suggestion list. */
+body.is-mobile .modal-container.taskchute-name-modal-container {
+  align-items: flex-start;
+  padding-top: calc(
+    max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px)) +
+      var(--size-4-3, 12px)
+  );
+}
+
+body.is-mobile .modal-container.taskchute-name-modal-container .taskchute-name-modal {
+  margin-top: 0;
 }
 
 .taskchute-autocomplete-suggestions .suggestion-item {
@@ -10241,6 +10263,12 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 
 .ai-task-goal-path-tree .is-own-goal > .taskchute-tree__row {
   font-weight: var(--font-semibold);
+}
+
+.project-instructions-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
 }
 
 .project-instructions-input {

@@ -37,7 +37,7 @@ export const ja = {
       intervalName: "バックアップ間隔（時間）",
       intervalDesc: "前回のバックアップから指定時間が経過した場合のみ JSON バックアップを作成します。",
       retentionName: "保持期間（日）",
-      retentionDesc: "この日数より古いバックアップは再計算時に自動削除されます。",
+      retentionDesc: "この日数より古いバックアップは再計算時に自動削除されます。ただし、各月で読める一番新しいバックアップは、その月を戻せるように残します。",
     },
     googleCalendar: {
       enable: "Googleカレンダーへの登録を有効にする",
@@ -932,6 +932,7 @@ export const ja = {
       cancel: "キャンセル",
       restoreVersion: "このバージョンを復元",
       selectVersion: "復元するバージョンを選択してください。",
+      restoreFailed: "このバックアップは復元できませんでした。もっと前のものを試してください。",
       emptyMessage: "バックアップが見つかりませんでした。",
       emptyHint: "バックアップは設定で指定した間隔で自動的に作成されます。",
       confirmTitle: "復元の確認",
@@ -1236,6 +1237,10 @@ export const ja = {
       noParent: "なし（最上位）",
       nameTaken: "「{name}」という名前のノートがもうあります。",
     },
+    // ゴールやプロジェクトの会話のタスクを行から始め直したとき（LEV-607）。
+    session: {
+      noConversation: "このタスクの会話がこの端末に見つからないため、再開できませんでした。",
+    },
     // ゴールの「AI ▾ → 壁打ちする」と、ゴールの木の AI で共通のもの。
     brainstorm: {
       desktopOnly: "AI はデスクトップ版でだけ動きます",
@@ -1467,6 +1472,11 @@ export const ja = {
     migrated: "{count} 件のプロジェクトの AI への指示を、AI の部屋（AGENTS.md）に移しました。",
     migrateFailed: "{names} の AI への指示は AI の部屋に移せませんでした。古い指示ノートはそのまま使えます。プロジェクトの編集画面で指示を保存すると、移ります。",
     cardHasMark: "AI への指示あり",
+    roomMade: "プロジェクトの AI フォルダーを用意しました: {path}",
+    roomFailed: "プロジェクトの AI フォルダーを用意できませんでしたが、このまま始めます。",
+    existingFolderHint: "同じ名前のフォルダーにあった指示です。保存するとこのプロジェクトに結び付きます。",
+    existingLinkedFolderHint: "{path} にあった指示です。保存するとこのプロジェクトに結び付きます。",
+    changedExternally: "AGENTS.md がこの画面の外で変更されたため、上書きせずに保存を止めました。編集画面を開き直してください。",
   },
   // LEV-432: AI の入口に出す「Pro へのアップグレードが必要です」。
   proUpgrade: {
@@ -1584,5 +1594,9 @@ export const ja = {
       legacyTargetDateRemoved: '古いtarget_dateを自動削除しました',
       saved: '保存しました',
     },
+  },
+  dayState: {
+    unreadableSkipWrite:
+      '{month} の記録ファイル（{path}）を読み込めなかったため、保存しませんでした。読み込めるようになると自動で読み直します。直前の操作をもう一度行ってください。',
   },
 };

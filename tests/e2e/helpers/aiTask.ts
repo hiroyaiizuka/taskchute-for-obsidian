@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import { test, type Locator, type Page } from "@playwright/test"
+import { readJsonFile } from "./readJsonFile"
 
 // Helpers for the AI task specs. The plugin internals they reach (license
 // manager, AI task manager, settings) are not public API, so they are typed
@@ -198,6 +199,41 @@ export async function rowState(row: Locator): Promise<RowState | "missing"> {
   return running ? "running" : "idle"
 }
 
+/**
+ * The pid of the broker this vault's terminals run in, or null when none runs.
+ * Call it once a terminal of this vault runs: the broker writes its descriptor
+ * once, before it runs a terminal, so only then is the file whole. Read in
+ * page.evaluate, where readJsonFile cannot run, it is read raw.
+ */
+export async function brokerPid(page: Page): Promise<number | null> {
+  return page.evaluate(() => {
+    const req = (window as unknown as { require: (name: string) => unknown }).require
+    const crypto = req("crypto") as typeof import("crypto")
+    const fs = req("fs") as typeof import("fs")
+    const os = req("os") as typeof import("os")
+    const path = req("path") as typeof import("path")
+    const basePath = (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath()
+    const hash = crypto.createHash("sha256").update(`taskchute-plus:${basePath}`).digest("hex").slice(0, 24)
+    try {
+      const descriptor = JSON.parse(
+        fs.readFileSync(path.join(os.tmpdir(), `taskchute-plus-ai-broker-${hash}.json`), "utf8"),
+      ) as { pid: number }
+      return descriptor.pid
+    } catch {
+      return null
+    }
+  })
+}
+
+export function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export interface RunSummary {
   taskPath: string
   status: string
@@ -216,24 +252,24 @@ export async function aiRuns(page: Page): Promise<RunSummary[]> {
 }
 
 /** Task paths in TaskChute/Logs/running-task.json (empty when the file is absent). */
-export function readRunningTaskPaths(vaultDir: string): string[] {
+export async function readRunningTaskPaths(vaultDir: string): Promise<string[]> {
   const file = path.join(vaultDir, "TaskChute", "Logs", "running-task.json")
   if (!fs.existsSync(file)) return []
-  const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"))
+  const parsed = await readJsonFile(file)
   return (Array.isArray(parsed) ? parsed : [])
     .map((entry) => (entry as { taskPath?: unknown }).taskPath)
     .filter((p): p is string => typeof p === "string")
 }
 
 /** Task paths with an entry in any TaskChute/Logs/YYYY-MM-tasks.json execution log. */
-export function completedTaskPaths(vaultDir: string): string[] {
+export async function completedTaskPaths(vaultDir: string): Promise<string[]> {
   const dir = path.join(vaultDir, "TaskChute", "Logs")
   if (!fs.existsSync(dir)) return []
   const paths: string[] = []
   for (const name of fs.readdirSync(dir).filter((n) => /^\d{4}-\d{2}-tasks\.json$/.test(n))) {
-    const parsed = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8")) as {
+    const parsed = await readJsonFile<{
       taskExecutions?: Record<string, Array<{ taskPath?: string }>>
-    }
+    }>(path.join(dir, name))
     for (const entries of Object.values(parsed.taskExecutions ?? {})) {
       for (const entry of entries) if (entry.taskPath) paths.push(entry.taskPath)
     }

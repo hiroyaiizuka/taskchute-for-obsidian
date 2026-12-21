@@ -40,7 +40,6 @@ export function sessionSummary(
     firstText?: string
     lastText?: string
     fallbackTitle?: string
-    updatedAt?: number
   },
 ): AgentSessionSummary | null {
   const name = parts.name?.trim()
@@ -54,6 +53,5 @@ export function sessionSummary(
     title,
     ...(parts.firstText ? { firstText: preview(parts.firstText) } : {}),
     ...(parts.lastText ? { lastText: preview(parts.lastText) } : {}),
-    updatedAt: parts.updatedAt ?? file.mtimeMs,
   }
 }

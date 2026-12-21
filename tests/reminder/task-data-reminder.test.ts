@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 import { TaskData } from '@/types';
 
 describe('TaskData reminder_time field', () => {

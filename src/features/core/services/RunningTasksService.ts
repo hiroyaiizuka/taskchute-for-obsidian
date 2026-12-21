@@ -297,8 +297,14 @@ export class RunningTasksService {
     instanceId?: string
     taskPath?: string
     taskId?: string
+    /**
+     * With instanceId: when no record has it, delete the records of taskPath
+     * that carry no instanceId. Restore gives such an older record a fresh id
+     * on screen, so the id alone never finds it again.
+     */
+    legacyPathFallback?: boolean
   }, beforeDelete?: () => Promise<void>): Promise<number> {
-    const { instanceId, taskPath, taskId } = options
+    const { instanceId, taskPath, taskId, legacyPathFallback } = options
     if (!instanceId && !taskPath && !taskId) return 0
 
     const logDataPath = this.plugin.pathManager.getLogDataPath();
@@ -317,6 +323,11 @@ export class RunningTasksService {
       let filtered = records
       if (instanceId) {
         filtered = records.filter((record) => record.instanceId !== instanceId)
+        if (filtered.length === records.length && legacyPathFallback && taskPath) {
+          filtered = records.filter(
+            (record) => record.instanceId || record.taskPath !== taskPath,
+          )
+        }
       } else if (taskId) {
         filtered = records.filter((record) => record.taskId !== taskId)
       } else if (taskPath) {

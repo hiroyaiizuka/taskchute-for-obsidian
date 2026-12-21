@@ -46,6 +46,7 @@ class NameModal extends Modal {
 
   build(): Omit<NameModalHandle, 'close' | 'onClose' | 'addCloseGuard'> {
     const { contentEl, options } = this
+    this.containerEl.addClass('taskchute-name-modal-container')
     this.modalEl.addClass('taskchute-modal', 'taskchute-modal--no-close', 'taskchute-name-modal')
     this.setTitle(options.title)
 

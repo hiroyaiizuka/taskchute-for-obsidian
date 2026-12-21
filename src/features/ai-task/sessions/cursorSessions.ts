@@ -17,7 +17,7 @@
 
 import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, SessionFileSystem } from './AgentSessionTypes'
 import { checkedSessionId, isAgentSessionId, joinSessionPath } from './AgentSessionTypes'
-import { isRecord, readSmallText } from './jsonLines'
+import { isRecord, readSmallText, type JsonRecord } from './jsonLines'
 import { joinMessages } from './sessionText'
 import { folderName, sessionSummary } from './sessionSummary'
 
@@ -158,8 +158,28 @@ async function readConversation(fs: SessionFileSystem, storePath: string): Promi
   return conversation
 }
 
+/** meta.json, when it is in the format this plugin knows. */
+async function readMeta(fs: SessionFileSystem, file: AgentSessionFile): Promise<JsonRecord | null> {
+  const text = await readSmallText(fs, file.path, META_MAX_BYTES)
+  if (text === null) return null
+  try {
+    const meta: unknown = JSON.parse(text)
+    return isRecord(meta) && meta['schemaVersion'] === 1 ? meta : null
+  } catch {
+    return null
+  }
+}
+
 function storePathOf(file: AgentSessionFile): string {
   return `${file.path.slice(0, -'meta.json'.length)}store.db`
+}
+
+/** Every message of the conversation, in order. */
+async function conversationMessagesOf(fs: SessionFileSystem, file: AgentSessionFile): Promise<string[] | null> {
+  const chat = await readChat(fs, storePathOf(file))
+  if (!chat) return null
+  const messages = await readMessages(fs, storePathOf(file), chat.ids)
+  return messages.map(wordsOf).filter((text): text is string => text !== undefined)
 }
 
 export const cursorSessions: AgentSessionSource = {
@@ -182,29 +202,27 @@ export const cursorSessions: AgentSessionSource = {
     return files
   },
 
+  async lastMessageAt(fs, file): Promise<number | null> {
+    // The messages in store.db carry no time: meta.json's is the chat's.
+    const updatedAt = (await readMeta(fs, file))?.['updatedAtMs']
+    return typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : null
+  },
+
   async summarize(fs, file): Promise<AgentSessionSummary | null> {
-    const text = await readSmallText(fs, file.path, META_MAX_BYTES)
-    if (text === null) return null
-    let meta: unknown
-    try {
-      meta = JSON.parse(text)
-    } catch {
-      return null
-    }
-    if (!isRecord(meta) || meta['schemaVersion'] !== 1 || meta['hasConversation'] === false) return null
+    const meta = await readMeta(fs, file)
+    if (!meta || meta['hasConversation'] === false) return null
     const cwd = typeof meta['cwd'] === 'string' ? meta['cwd'] : undefined
     if (!cwd) return null
-    const updatedAt = typeof meta['updatedAtMs'] === 'number' ? meta['updatedAtMs'] : file.mtimeMs
     const { name, firstText, lastText } = await readConversation(fs, storePathOf(file))
-    return sessionSummary(file, { cwd, name, firstText, lastText, fallbackTitle: folderName(cwd), updatedAt })
+    return sessionSummary(file, { cwd, name, firstText, lastText, fallbackTitle: folderName(cwd) })
   },
 
   async conversationText(fs, file): Promise<string | null> {
-    const chat = await readChat(fs, storePathOf(file))
-    if (!chat) return null
-    const messages = await readMessages(fs, storePathOf(file), chat.ids)
-    return joinMessages(messages.map(wordsOf).filter((text): text is string => text !== undefined))
+    const messages = await conversationMessagesOf(fs, file)
+    return messages ? joinMessages(messages) : null
   },
+
+  conversationMessages: conversationMessagesOf,
 
   resumeArgs: (id) => ['--resume', checkedSessionId(id)],
 }

@@ -1,6 +1,3 @@
-/**
- * @jest-environment jsdom
- */
 import { ReminderService } from '@/features/reminder/services/ReminderService';
 import { EditDetector } from '@/features/reminder/services/EditDetector';
 import { ReminderSchedule } from '@/features/reminder/services/ReminderScheduleManager';

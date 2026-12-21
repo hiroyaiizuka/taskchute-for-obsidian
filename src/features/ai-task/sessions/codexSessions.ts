@@ -13,7 +13,7 @@ import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, Session
 import { checkedSessionId, joinSessionPath } from './AgentSessionTypes'
 import { isRecord, readJsonLineEnds, readSmallText, type JsonRecord } from './jsonLines'
 import { lastMessage, sessionSummary } from './sessionSummary'
-import { forEachJsonLine, joinMessages } from './sessionText'
+import { forEachJsonLine, joinMessages, lastJsonLine, lineTime } from './sessionText'
 
 const ROLLOUT_ID = /^rollout-.+-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/u
 const INDEX_MAX_BYTES = 8 * 1024 * 1024
@@ -30,6 +30,14 @@ function messageText(line: JsonRecord, role: 'user' | 'assistant'): string | und
     .trim()
   if (text.length === 0 || (role === 'user' && text.startsWith('<'))) return undefined
   return text
+}
+
+function mayBeMessage(raw: string): boolean {
+  return raw.includes('"type":"response_item"') && raw.includes('"type":"message"')
+}
+
+function messageOf(line: JsonRecord): string | undefined {
+  return messageText(line, 'user') ?? messageText(line, 'assistant')
 }
 
 async function readThreadNames(fs: SessionFileSystem, home: string): Promise<Map<string, string>> {
@@ -50,6 +58,16 @@ async function readThreadNames(fs: SessionFileSystem, home: string): Promise<Map
 
 async function listDirectories(fs: SessionFileSystem, path: string): Promise<string[]> {
   return (await fs.listEntries(path)).filter((entry) => entry.isDirectory).map((entry) => joinSessionPath(path, entry.name))
+}
+
+/** Every message of the conversation, in order. */
+async function conversationMessagesOf(fs: SessionFileSystem, file: AgentSessionFile): Promise<string[]> {
+  const messages: string[] = []
+  await forEachJsonLine(fs, file.path, file.size, mayBeMessage, (line) => {
+    const text = messageOf(line)
+    if (text) messages.push(text)
+  })
+  return messages
 }
 
 /** A reader with its own title list, refreshed each time the files are listed. */
@@ -77,6 +95,11 @@ export function createCodexSessions(): AgentSessionSource {
     return files
   },
 
+  async lastMessageAt(fs, file): Promise<number | null> {
+    const time = await lastJsonLine(fs, file.path, file.size, mayBeMessage, (line) => (messageOf(line) ? lineTime(line) : undefined))
+    return time ?? null
+  },
+
   async summarize(fs, file): Promise<AgentSessionSummary | null> {
     const { head, tail } = await readJsonLineEnds(fs, file.path, file.size)
     const meta = head.find((line) => line['type'] === 'session_meta')
@@ -93,19 +116,10 @@ export function createCodexSessions(): AgentSessionSource {
   },
 
   async conversationText(fs, file): Promise<string | null> {
-    const messages: string[] = []
-    await forEachJsonLine(
-      fs,
-      file.path,
-      file.size,
-      (raw) => raw.includes('"type":"response_item"') && raw.includes('"type":"message"'),
-      (line) => {
-        const text = messageText(line, 'user') ?? messageText(line, 'assistant')
-        if (text) messages.push(text)
-      },
-    )
-    return joinMessages(messages)
+    return joinMessages(await conversationMessagesOf(fs, file))
   },
+
+  conversationMessages: conversationMessagesOf,
 
   resumeArgs: (id) => ['resume', checkedSessionId(id)],
   }

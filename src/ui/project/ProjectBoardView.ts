@@ -21,7 +21,7 @@ import {
 } from '@/features/goal/createWithAi'
 import { notifyPickChanged } from '@/features/goal/pickedLaunchSupport'
 import { brainstormProjectFromBoard, openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
-import { ProjectInstructionsStore, aiRoomsRoot } from '@/features/project/instructions/ProjectInstructionsStore'
+import { ProjectInstructionsStore, aiRoomsRoot, projectsFolderOf } from '@/features/project/instructions/ProjectInstructionsStore'
 import { projectGoalFieldOptions, saveProjectGoal } from '@/features/project/instructions/projectGoalField'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 
@@ -121,7 +121,11 @@ export class ProjectBoardView extends ItemView {
     super(leaf)
     this.plugin = plugin
     this.boardService = options.boardService ?? new ProjectBoardService(plugin)
-    this.instructionsStore = new ProjectInstructionsStore(plugin.app, aiRoomsRoot(plugin.pathManager))
+    this.instructionsStore = new ProjectInstructionsStore(
+      plugin.app,
+      aiRoomsRoot(plugin.pathManager),
+      projectsFolderOf(plugin.pathManager),
+    )
   }
 
   getViewType(): string {

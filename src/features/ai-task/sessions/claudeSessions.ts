@@ -13,7 +13,7 @@ import type { AgentSessionFile, AgentSessionSource, AgentSessionSummary, Session
 import { checkedSessionId, isAgentSessionId, joinSessionPath } from './AgentSessionTypes'
 import { isRecord, readJsonLineEnds, type JsonRecord } from './jsonLines'
 import { lastMessage, sessionSummary } from './sessionSummary'
-import { forEachJsonLine, joinMessages } from './sessionText'
+import { forEachJsonLine, joinMessages, lastJsonLine, lineTime } from './sessionText'
 
 /** Text the user typed: a string, or text blocks (tool results and wrapped commands are not). */
 function userText(line: JsonRecord): string | undefined {
@@ -48,12 +48,31 @@ function assistantText(line: JsonRecord): string | undefined {
   return text.length > 0 ? text : undefined
 }
 
+/** A line that may hold a message; a user line that carries a tool result is tool output, often huge. */
+function mayBeMessage(raw: string): boolean {
+  return raw.includes('"type":"assistant"') || (raw.includes('"type":"user"') && !raw.includes('"type":"tool_result"'))
+}
+
+function messageOf(line: JsonRecord): string | undefined {
+  return userText(line) ?? assistantText(line)
+}
+
 function lastString(lines: JsonRecord[], type: string, key: string): string | undefined {
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     const line = lines[index]
     if (line['type'] === type && typeof line[key] === 'string' && line[key].trim()) return line[key].trim()
   }
   return undefined
+}
+
+/** Every message of the conversation, in order. */
+async function conversationMessagesOf(fs: SessionFileSystem, file: AgentSessionFile): Promise<string[]> {
+  const messages: string[] = []
+  await forEachJsonLine(fs, file.path, file.size, mayBeMessage, (line) => {
+    const text = messageOf(line)
+    if (text) messages.push(text)
+  })
+  return messages
 }
 
 export const claudeSessions: AgentSessionSource = {
@@ -79,6 +98,11 @@ export const claudeSessions: AgentSessionSource = {
     return files
   },
 
+  async lastMessageAt(fs, file): Promise<number | null> {
+    const time = await lastJsonLine(fs, file.path, file.size, mayBeMessage, (line) => (messageOf(line) ? lineTime(line) : undefined))
+    return time ?? null
+  },
+
   async summarize(fs, file): Promise<AgentSessionSummary | null> {
     const { head, tail } = await readJsonLineEnds(fs, file.path, file.size)
     const all = [...head, ...tail]
@@ -94,20 +118,10 @@ export const claudeSessions: AgentSessionSource = {
   },
 
   async conversationText(fs, file): Promise<string | null> {
-    const messages: string[] = []
-    await forEachJsonLine(
-      fs,
-      file.path,
-      file.size,
-      // A user line that carries a tool result is tool output, often huge.
-      (raw) => raw.includes('"type":"assistant"') || (raw.includes('"type":"user"') && !raw.includes('"type":"tool_result"')),
-      (line) => {
-        const text = userText(line) ?? assistantText(line)
-        if (text) messages.push(text)
-      },
-    )
-    return joinMessages(messages)
+    return joinMessages(await conversationMessagesOf(fs, file))
   },
+
+  conversationMessages: conversationMessagesOf,
 
   resumeArgs: (id) => ['--resume', checkedSessionId(id)],
 }

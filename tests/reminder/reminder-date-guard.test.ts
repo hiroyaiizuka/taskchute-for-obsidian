@@ -1,8 +1,4 @@
 /**
- * @jest-environment jsdom
- */
-
-/**
  * Tests for date-aware reminder scheduling.
  *
  * These tests verify that:

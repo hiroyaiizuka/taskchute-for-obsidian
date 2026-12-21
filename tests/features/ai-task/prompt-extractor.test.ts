@@ -5,37 +5,53 @@ import {
 } from '@/features/ai-task/services/PromptExtractor'
 
 describe('extractPromptSection', () => {
-  test('extracts the body under "## Prompt" until end of file', () => {
-    const content = [
-      '# Task note',
-      '',
-      '## Prompt',
-      'Say hello in one line.',
-      'Keep it short.',
-    ].join('\n')
-    expect(extractPromptSection(content)).toBe(
+  // Regex path (no heading metadata): the note text alone decides.
+  test.each<[string, string, string | null]>([
+    [
+      'extracts the body under "## Prompt" until end of file',
+      ['# Task note', '', '## Prompt', 'Say hello in one line.', 'Keep it short.'].join('\n'),
       'Say hello in one line.\nKeep it short.',
-    )
-  })
-
-  test('stops at the next level-2 heading', () => {
-    const content = [
-      '## Prompt',
+    ],
+    [
+      'stops at the next level-2 heading',
+      ['## Prompt', 'Only this line.', '## Notes', 'Not part of the prompt.'].join('\n'),
       'Only this line.',
-      '## Notes',
-      'Not part of the prompt.',
-    ].join('\n')
-    expect(extractPromptSection(content)).toBe('Only this line.')
-  })
-
-  test('stops at the next level-1 heading', () => {
-    const content = [
-      '## Prompt',
+    ],
+    [
+      'stops at the next level-1 heading',
+      ['## Prompt', 'Prompt body.', '# Appendix', 'Ignored.'].join('\n'),
       'Prompt body.',
-      '# Appendix',
-      'Ignored.',
-    ].join('\n')
-    expect(extractPromptSection(content)).toBe('Prompt body.')
+    ],
+    ['matches the heading case-insensitively', ['## prompt', 'lower case heading works.'].join('\n'), 'lower case heading works.'],
+    ['tolerates extra whitespace and closing hashes on the heading line', ['##   Prompt  ##', 'body here'].join('\n'), 'body here'],
+    ['returns null when there is no Prompt heading', ['# Title', 'no prompt section'].join('\n'), null],
+    ['handles CRLF line endings', '## Prompt\r\nline one\r\nline two\r\n## Next\r\nrest', 'line one\nline two'],
+    // TaskCreationService escapes hash-leading prompt lines so they do not
+    // terminate the section; extraction reverses that escaping.
+    [
+      'unescapes escaped H1/H2 lines back to the entered prompt text',
+      ['## Prompt', 'Intro line.', '\\# Overview', 'Details.', '\\## Steps', 'Done.'].join('\n'),
+      'Intro line.\n# Overview\nDetails.\n## Steps\nDone.',
+    ],
+    // A prompt line entered as "\# literal" is written as "\\# literal".
+    ['strips exactly one backslash so pre-escaped lines survive the round trip', ['## Prompt', '\\\\# literal'].join('\n'), '\\# literal'],
+    ['unescapes hash-leading lines that are not headings (tags)', ['## Prompt', '\\#tag mention', 'tail'].join('\n'), '#tag mention\ntail'],
+    [
+      'leaves backslashes elsewhere in the line untouched',
+      ['## Prompt', 'path C:\\temp and \\# not at line start? no: mid-line'].join('\n'),
+      'path C:\\temp and \\# not at line start? no: mid-line',
+    ],
+    // CommonMark (and Obsidian's heading cache) recognizes ATX headings
+    // indented by up to three spaces, so the stop condition covers them too.
+    ['stops at an indented H2 heading', ['## Prompt', 'body line', '  ## Next section', 'after'].join('\n'), 'body line'],
+    ['stops at an indented H1 heading', ['## Prompt', 'body line', '   # Top', 'after'].join('\n'), 'body line'],
+    [
+      'leaves 4-space-indented hash lines untouched (indented code, not a heading)',
+      ['## Prompt', 'code:', '    # code comment', '    \\# escaped inside code', 'after'].join('\n'),
+      'code:\n    # code comment\n    \\# escaped inside code\nafter',
+    ],
+  ])('%s', (_label, content, expected) => {
+    expect(extractPromptSection(content)).toBe(expected)
   })
 
   test('keeps level-3 subheadings inside the body', () => {
@@ -49,23 +65,8 @@ describe('extractPromptSection', () => {
     expect(extractPromptSection(content)).toBe('Intro.\n### Details\nMore detail.')
   })
 
-  test('matches the heading case-insensitively', () => {
-    const content = ['## prompt', 'lower case heading works.'].join('\n')
-    expect(extractPromptSection(content)).toBe('lower case heading works.')
-  })
-
-  test('tolerates extra whitespace and closing hashes on the heading line', () => {
-    const content = ['##   Prompt  ##', 'body here'].join('\n')
-    expect(extractPromptSection(content)).toBe('body here')
-  })
-
   test('does not match a level-3 "### Prompt" heading', () => {
     const content = ['### Prompt', 'not a level-2 section'].join('\n')
-    expect(extractPromptSection(content)).toBeNull()
-  })
-
-  test('returns null when there is no Prompt heading', () => {
-    const content = ['# Title', 'no prompt section'].join('\n')
     expect(extractPromptSection(content)).toBeNull()
   })
 
@@ -124,11 +125,6 @@ describe('extractPromptSection', () => {
     expect(extractPromptSection(content, headings)).toBe(prompt)
   })
 
-  test('handles CRLF line endings', () => {
-    const content = '## Prompt\r\nline one\r\nline two\r\n## Next\r\nrest'
-    expect(extractPromptSection(content)).toBe('line one\nline two')
-  })
-
   test('uses heading metadata when provided', () => {
     const content = [
       '# Title',
@@ -185,42 +181,6 @@ describe('extractPromptSection', () => {
   })
 
   describe('backslash-escaped hash lines (write-time escaping counterpart)', () => {
-    test('unescapes escaped H1/H2 lines back to the entered prompt text', () => {
-      // TaskCreationService escapes hash-leading prompt lines so they do not
-      // terminate the section; extraction reverses that escaping.
-      const content = [
-        '## Prompt',
-        'Intro line.',
-        '\\# Overview',
-        'Details.',
-        '\\## Steps',
-        'Done.',
-      ].join('\n')
-      expect(extractPromptSection(content)).toBe(
-        'Intro line.\n# Overview\nDetails.\n## Steps\nDone.',
-      )
-    })
-
-    test('strips exactly one backslash so pre-escaped lines survive the round trip', () => {
-      // A prompt line entered as "\# literal" is written as "\\# literal".
-      const content = ['## Prompt', '\\\\# literal'].join('\n')
-      expect(extractPromptSection(content)).toBe('\\# literal')
-    })
-
-    test('unescapes hash-leading lines that are not headings (tags)', () => {
-      const content = ['## Prompt', '\\#tag mention', 'tail'].join('\n')
-      expect(extractPromptSection(content)).toBe('#tag mention\ntail')
-    })
-
-    test('leaves backslashes elsewhere in the line untouched', () => {
-      const content = ['## Prompt', 'path C:\\temp and \\# not at line start? no: mid-line'].join(
-        '\n',
-      )
-      expect(extractPromptSection(content)).toBe(
-        'path C:\\temp and \\# not at line start? no: mid-line',
-      )
-    })
-
     test('unescapes on the heading-metadata path too', () => {
       const content = ['## Prompt', '\\# Overview', 'body'].join('\n')
       const headings = [
@@ -234,16 +194,6 @@ describe('extractPromptSection', () => {
     // Carried WARNING regression: CommonMark (and Obsidian's heading cache)
     // recognizes ATX headings indented by up to three spaces, so the stop
     // condition and the escape pair must cover them too.
-    test('stops at an indented H2 heading in the regex fallback', () => {
-      const content = ['## Prompt', 'body line', '  ## Next section', 'after'].join('\n')
-      expect(extractPromptSection(content)).toBe('body line')
-    })
-
-    test('stops at an indented H1 heading in the regex fallback', () => {
-      const content = ['## Prompt', 'body line', '   # Top', 'after'].join('\n')
-      expect(extractPromptSection(content)).toBe('body line')
-    })
-
     test('unescapes escaped hash lines behind 1-3 spaces of indentation', () => {
       const content = [
         '## Prompt',
@@ -256,17 +206,5 @@ describe('extractPromptSection', () => {
       )
     })
 
-    test('leaves 4-space-indented hash lines untouched (indented code, not a heading)', () => {
-      const content = [
-        '## Prompt',
-        'code:',
-        '    # code comment',
-        '    \\# escaped inside code',
-        'after',
-      ].join('\n')
-      expect(extractPromptSection(content)).toBe(
-        'code:\n    # code comment\n    \\# escaped inside code\nafter',
-      )
-    })
   })
 })

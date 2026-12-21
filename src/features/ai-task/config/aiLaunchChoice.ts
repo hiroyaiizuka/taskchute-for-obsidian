@@ -18,11 +18,35 @@ export interface AiAgentDefaults {
   modelId: string
   effort: AiEffort
 }
+export type PickedReferencesCheck = (() => boolean) & {
+  adopt?: (path: string | null, version?: number) => void
+}
+
 export interface AiLaunchChoice extends AiAgentDefaults {
   host: AiTaskHost
   mode: 'advance' | 'brainstorm'
   /** In-memory guard for the linked notes resolved when the picker opened. */
-  referencesCurrent?: () => boolean
+  referencesCurrent?: PickedReferencesCheck
+}
+
+/**
+ * A goal or project session started as an AI task (LEV-607): the plugin, not
+ * the task note, chose its first message and the folder it runs in.
+ */
+export interface AiSessionStart {
+  /** The first message; empty when it resumes a conversation. */
+  readonly prompt: string
+  readonly cwd: string
+  /** The CLI's arguments that resume a past conversation, used in place of the launch arguments. */
+  readonly resumeArgs?: readonly string[]
+}
+
+export interface AiSessionLaunchChoice extends AiLaunchChoice {
+  readonly session: AiSessionStart
+}
+
+export function isSessionChoice(choice: AiLaunchChoice): choice is AiSessionLaunchChoice {
+  return (choice as Partial<AiSessionLaunchChoice>).session !== undefined
 }
 
 export function modelEfforts(host: AiTaskHost, modelId: string, catalog: AiModelCatalog): AiReasoningBudget[] {

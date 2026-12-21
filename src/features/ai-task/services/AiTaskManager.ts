@@ -83,10 +83,12 @@ import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDel
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { composeAiTaskInitialPromptWithContext } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
-import { AiPickCancelledError, pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice } from '../config/aiLaunchChoice'
+import {
+  AiPickCancelledError, pickedLaunch, pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice, type AiSessionLaunchChoice,
+} from '../config/aiLaunchChoice'
 import { DEFAULT_AI_EXEC_MODE, resolveAiTaskRunArgs } from '../config/AiTaskArgsCodec'
 import { folderKey, resolveTaskFolder, type RunFolder } from './AiFolderConsent'
-import type { TaskRunOwner } from './taskRunOwner'
+import { holdsTask, type TaskRunOwner } from './taskRunOwner'
 import {
   terminalConnectionLostNotice,
   terminalFailureNotice,
@@ -102,6 +104,7 @@ import {
 import type { ShellForegroundProbe } from './terminal-title/ShellForegroundProbe'
 import { ShellForegroundMonitor } from './terminal-title/ShellForegroundMonitor'
 import { ShellTitleTracker } from './terminal-title/ShellTitleTracker'
+import { CLI_ENDED_AT, CLI_EXIT_FILE_ENV, CLI_EXIT_MARKER, parseCliExit } from './cliExit'
 
 /** Events kept verbatim at the start of a run before elision kicks in */
 export const AI_RUN_EVENT_HEAD_LIMIT = 200
@@ -333,6 +336,17 @@ export interface AiTaskManagerDeps {
     /** Gateway helper: consume the transcript file at run end */
     readAndDeleteFile(path: string): Promise<string>
     /**
+     * The file a goal or project session's bootstrap writes its CLI's end
+     * into (LEV-607, see cliExit). Absent: such a session ends with its shell.
+     */
+    cliExitFile?: {
+      path(runId: string): string
+      /** Makes it empty and owner-only; false when it cannot be made safely. */
+      create(path: string): boolean
+      read(path: string): Promise<string>
+      remove(path: string): Promise<void>
+    }
+    /**
      * The user's login shell ($SHELL with a platform fallback). Required
      * only by startShellSession — optional so existing terminal-capability
      * fakes keep working; without it shell sessions are unavailable.
@@ -484,6 +498,11 @@ export interface PreparedAiRun {
   readonly binaryEnvPatch?: Readonly<Record<string, string | undefined>>
   readonly terminalCommand?: AiTaskHost
   readonly recipeSnapshot: RecipeContextSnapshot | null
+  /**
+   * A goal or project session (LEV-607): the plugin chose its prompt and
+   * folder, so no working-folder consent applies, as for the sessions before.
+   */
+  readonly session?: true
   /** What the first prompt carried besides the task request (LEV-425). */
   readonly promptContext?: {
     readonly goalNotes: readonly string[]
@@ -562,6 +581,12 @@ interface InternalRun {
   handle: AiRunProcessHandle | null
   /** Set alongside handle for terminal runs; carries the write() capability */
   terminalHandle: TerminalRunHandle | null
+  /**
+   * The dispatcher terminalHandle came from. Its broker client outlives the
+   * plugin instance that made it, and keeps serving this run after the
+   * runtime is handed to the next instance (setTerminalRendererLeaseToken).
+   */
+  terminalDispatcher?: AiTerminalDispatcher
   exited: boolean
   /** The CLI could not be started, and is looked for again: no process runs. */
   relaunching?: boolean
@@ -598,6 +623,10 @@ interface InternalRun {
   persistQueue: Promise<void>
   /** Temp transcript paths already claimed for exactly-once consumption. */
   consumedTranscriptPaths: Set<string>
+  /** An endsWithProcess run's CLI exit file, until its CLI's end is read (LEV-607). */
+  cliExitFile?: string
+  /** The end of the output seen last, for a marker split across two chunks. */
+  cliMarkerTail?: string
   /**
    * True only after the current exit's log/transcript persist chain completed.
    * A final status is published before persistence starts, so UI reclamation
@@ -629,6 +658,14 @@ interface InternalRun {
 interface BoundedEventBuffer {
   events: AiStreamEvent[]
   omittedCount: number
+}
+
+/**
+ * Whether a run cut off now leaves a TaskChute timer of its own to settle. A
+ * session whose CLI ended has none: its task ended then (LEV-607).
+ */
+function leavesTaskTimer(record: AiRunRecord): boolean {
+  return record.host !== 'shell' && record[CLI_ENDED_AT] === undefined
 }
 
 function bufferOf(events: readonly AiStreamEvent[]): BoundedEventBuffer {
@@ -1011,6 +1048,70 @@ export class AiTaskManager {
   }
 
   /**
+   * A goal or project session as a run of `file` (LEV-607): the session's own
+   * first message and folder, not ones composed from the note. A runtime
+   * without this method starts sessions that belong to no task.
+   */
+  async prepareSessionRun(
+    file: TFile,
+    choice: AiSessionLaunchChoice,
+    options?: { current?: () => boolean; dateRevision?: { readonly mtime: number | undefined } },
+  ): Promise<PreparedAiRun> {
+    this.throwIfDisposed()
+    const path = file.path
+    const revision = options?.dateRevision ?? { mtime: file.stat?.mtime }
+    this.assertCanStart({ taskPath: path, taskId: this.readTaskId(file) })
+    const { vault } = this.deps.app
+    const check = () => {
+      if (file.path !== path || file.stat?.mtime !== revision.mtime || vault.getAbstractFileByPath?.(path) !== file || (options?.current && !options.current())) {
+        throw new Error('The selected task is no longer available')
+      }
+      if (!supportsPickedEffort(choice, this.getModelCatalog())) throw new Error('Unsupported model effort')
+    }
+    check()
+    const prepared = await this.prepareSessionCore(file, choice)
+    check()
+    // What the run keeps for its session state: no one-off model or effort, as startPickedAgentSession.
+    pickedLaunches.set(prepared, { check, resumeArgs: [...getAiAgent(choice.host).execModes[DEFAULT_AI_EXEC_MODE]] })
+    return prepared
+  }
+
+  private async prepareSessionCore(file: TFile, choice: AiSessionLaunchChoice): Promise<PreparedAiRun> {
+    const { session } = choice
+    const frontmatter = this.deps.app.metadataCache.getFileCache(file)?.frontmatter
+    if (!readAiTaskConfig(frontmatter)) throw new AiTaskNotConfiguredError(file.path)
+    await this.ensureTerminalSupportSettled('terminal')
+    this.throwIfDisposed()
+    if (!this.deps.terminal || !this.supportsSessionResume() || this.resolveRunMode('terminal') !== 'terminal') {
+      throw new AiShellUnavailableError()
+    }
+    // A resumed conversation runs with the CLI's resume arguments alone, as resumeAgentSession.
+    const extraArgs = session.resumeArgs ? [...session.resumeArgs] : pickedLaunch(choice).args
+    const prompt = session.resumeArgs ? '' : session.prompt
+    const binary = normalizeBinaryResolution(await this.deps.binaryLocator.resolve(choice.host))
+    this.throwIfDisposed()
+    assertAiRunLaunchSize({ binaryPath: binary.binaryPath, binaryArgsPrefix: binary.binaryArgsPrefix, extraArgs, prompt })
+    const vaultPath = this.getVaultBasePath()
+    return Object.freeze({
+      get taskPath() { return file.path },
+      taskId: extractTaskIdFromFrontmatter(frontmatter),
+      taskName: file.basename,
+      host: choice.host,
+      mode: 'terminal',
+      prompt,
+      cwd: session.cwd,
+      extraArgs: Object.freeze(extraArgs),
+      cwdIsVault: vaultPath !== undefined && folderKey(session.cwd) === folderKey(vaultPath),
+      binaryPath: binary.binaryPath,
+      binaryArgsPrefix: binary.binaryArgsPrefix ? Object.freeze([...binary.binaryArgsPrefix]) : undefined,
+      binaryEnvPatch: binary.binaryEnvPatch === undefined ? undefined : Object.freeze({ ...binary.binaryEnvPatch }),
+      terminalCommand: binary.terminalCommand,
+      recipeSnapshot: null,
+      session: true,
+    })
+  }
+
+  /**
    * Runs of this task prepared until the returned function is called open
    * with the brainstorm request (buildBrainstormBlock). The caller calls it
    * once its start has settled, whether or not the task started.
@@ -1099,7 +1200,7 @@ export class AiTaskManager {
     if (taskId === undefined) return false
     const running = [...this.runs.values()]
       .map((internal) => internal.record)
-      .filter((record) => ACTIVE_STATUSES.has(record.status))
+      .filter(holdsTask)
     return [
       ...this.pendingStarts.values(),
       ...this.preparedStartReservations.values(),
@@ -1321,6 +1422,7 @@ export class AiTaskManager {
       instanceId: options?.instanceId,
       startedAt: Date.now(),
       events: [],
+      ...(prepared.session ? { endsWithProcess: true } : {}),
       ...(recipeSnapshot
         ? {
             recipePath: recipeSnapshot.recipePath,
@@ -1370,6 +1472,8 @@ export class AiTaskManager {
 
     try {
       if (terminal) {
+        const cliExitFile = record.endsWithProcess ? this.createCliExitFile(record.id) : undefined
+        if (cliExitFile) internal.cliExitFile = cliExitFile
         const terminalHandle = terminal.dispatcher.start(
           {
             host,
@@ -1377,7 +1481,11 @@ export class AiTaskManager {
             mayReplaceBroker: () => this.isOnlyLiveTerminal(internal),
             binaryPath,
             binaryArgsPrefix: binaryArgsPrefix ? [...binaryArgsPrefix] : undefined,
-            envPatch: { ...binaryEnvPatch, ...buildAiRunEnv(record) },
+            envPatch: {
+              ...binaryEnvPatch,
+              ...buildAiRunEnv(record),
+              ...(cliExitFile ? { [CLI_EXIT_FILE_ENV]: cliExitFile } : {}),
+            },
             ...(terminalCommand === host
               ? { terminalCommand: getAiAgent(host).command }
               : {}),
@@ -1408,8 +1516,7 @@ export class AiTaskManager {
           },
         )
         record.terminalSessionId = terminalHandle.sessionId
-        internal.terminalHandle = terminalHandle
-        internal.handle = terminalHandle
+        internal.handle = this.bindTerminal(internal, terminalHandle, terminal.dispatcher)
         // The session id is the only way back to this terminal after a crash;
         // a scheduled save could come too late (LEV-595).
         this.persistSessionStateNow()
@@ -1666,6 +1773,7 @@ export class AiTaskManager {
       cwd: options.cwd ?? this.getVaultBasePath(),
       parentRunId: options.parentRunId,
       host: 'shell',
+      labelSource: 'program',
       status: 'starting',
       mode: 'terminal',
       startedAt: Date.now(),
@@ -1732,8 +1840,7 @@ export class AiTaskManager {
         },
       )
       record.terminalSessionId = terminalHandle.sessionId
-      internal.terminalHandle = terminalHandle
-      internal.handle = terminalHandle
+      internal.handle = this.bindTerminal(internal, terminalHandle, terminal.dispatcher)
       this.persistSessionStateNow()
     } catch (error) {
       internal.exited = true
@@ -1853,6 +1960,7 @@ export class AiTaskManager {
       cwd: options.cwd,
       ...(parentRunId === undefined ? {} : { parentRunId }),
       host: 'shell',
+      labelSource: 'name',
       status: 'starting',
       mode: 'terminal',
       startedAt: Date.now(),
@@ -1918,8 +2026,7 @@ export class AiTaskManager {
         },
       )
       record.terminalSessionId = terminalHandle.sessionId
-      internal.terminalHandle = terminalHandle
-      internal.handle = terminalHandle
+      internal.handle = this.bindTerminal(internal, terminalHandle, terminal.dispatcher)
       this.persistSessionStateNow()
     } catch (error) {
       internal.exited = true
@@ -2397,7 +2504,7 @@ export class AiTaskManager {
     const activeRun =
       this.getActiveRunForTask(taskPath) ??
       this.getRuns().find(
-        (record) => record.host !== 'shell' && ACTIVE_STATUSES.has(record.status) && isOwn(record),
+        (record) => record.host !== 'shell' && holdsTask(record) && isOwn(record),
       )
     if (activeRun) {
       this.stopRun(activeRun.id)
@@ -2477,7 +2584,7 @@ export class AiTaskManager {
       if (internal.record.host === 'shell') continue
       if (
         internal.record.taskPath === taskPath &&
-        ACTIVE_STATUSES.has(internal.record.status)
+        holdsTask(internal.record)
       ) {
         return internal.record
       }
@@ -2528,7 +2635,7 @@ export class AiTaskManager {
         samePath ||
         renamedOwnedNote ||
         (sameTimer && this.deps.app.vault.getAbstractFileByPath?.(record.taskPath) === null)
-      if (isNote && ACTIVE_STATUSES.has(record.status)) return true
+      if (isNote && holdsTask(record)) return true
       if (samePath && record.status === 'interrupted' && internal.needsTaskStateReconciliation) {
         return true
       }
@@ -2539,18 +2646,25 @@ export class AiTaskManager {
       // An older run of the same task must not mask a newly orphaned start
       // (`timerStartedAt > endedAt`), nor a timer that predates the run without
       // owning it. Under another path it is the note renamed since, unless the
-      // AI was cut off.
+      // AI was cut off. A session's run is done with its task once its CLI
+      // ended, though its shell goes on, and closing that shell later ends
+      // nothing more (LEV-607).
+      const cliEndedAt = record[CLI_ENDED_AT]
+      const endedAt = cliEndedAt ?? record.endedAt
+      const finished = cliEndedAt === undefined
+        ? record.status === 'succeeded' || record.status === 'failed'
+        : record.status !== 'interrupted'
       if (
         owner?.timerStartedAt !== undefined &&
-        record.endedAt !== undefined &&
-        record.endedAt >= owner.timerStartedAt
+        endedAt !== undefined &&
+        endedAt >= owner.timerStartedAt
       ) {
         if (sameTimer && record.status !== 'interrupted') {
           return true
         }
         if (
           !sameTimer &&
-          (record.status === 'succeeded' || record.status === 'failed') &&
+          finished &&
           owner.timerStartedAt >= record.startedAt &&
           this.isFinishedRunForSharedTimer(
             internal,
@@ -2853,17 +2967,23 @@ export class AiTaskManager {
     rendererLeaseGeneration?: number,
   ): Promise<void> {
     if (this.disposed) return
-    const dispatcher = this.deps.terminal?.dispatcher
-    if (
-      dispatcher?.isPersistent !== true ||
-      typeof dispatcher.setRendererLeaseToken !== 'function'
-    ) {
-      return
+    // The broker takes frames only under the newest lease, so every client a
+    // live run still writes through moves to it, not just this instance's.
+    const dispatchers = new Set<AiTerminalDispatcher>()
+    if (this.deps.terminal) dispatchers.add(this.deps.terminal.dispatcher)
+    for (const run of this.runs.values()) {
+      if (!run.exited && run.terminalDispatcher) dispatchers.add(run.terminalDispatcher)
     }
-    await dispatcher.setRendererLeaseToken(
-      rendererLeaseToken,
-      rendererLeaseOwnerId,
-      rendererLeaseGeneration,
+    await Promise.all(
+      [...dispatchers]
+        .filter((dispatcher) => dispatcher.isPersistent === true)
+        .map(async (dispatcher) => {
+          await dispatcher.setRendererLeaseToken?.(
+            rendererLeaseToken,
+            rendererLeaseOwnerId,
+            rendererLeaseGeneration,
+          )
+        }),
     )
   }
 
@@ -3199,6 +3319,52 @@ export class AiTaskManager {
     )
   }
 
+  /** The CLI exit file of a new endsWithProcess run, or undefined (it then ends with its shell). */
+  private createCliExitFile(runId: string): string | undefined {
+    const files = this.deps.terminal?.cliExitFile
+    if (!files) return undefined
+    const path = files.path(runId)
+    return files.create(path) ? path : undefined
+  }
+
+  /** The bootstrap's marker says the CLI ended; the file says when. Replays count too. */
+  private noticeCliExitMarker(internal: InternalRun, chunk: string): void {
+    if (!internal.cliExitFile || internal.record[CLI_ENDED_AT] !== undefined) return
+    const seen = (internal.cliMarkerTail ?? '') + chunk
+    internal.cliMarkerTail = seen.slice(-(CLI_EXIT_MARKER.length - 1))
+    if (seen.includes(CLI_EXIT_MARKER)) void this.readCliExit(internal)
+  }
+
+  /**
+   * Records once when an endsWithProcess run's CLI ended (LEV-607), and
+   * writes its note then, as of that end. The run stays active as a shell.
+   */
+  private async readCliExit(internal: InternalRun): Promise<void> {
+    const path = internal.cliExitFile
+    const files = this.deps.terminal?.cliExitFile
+    if (!path || !files) return
+    let text: string
+    try {
+      text = await files.read(path)
+    } catch {
+      return
+    }
+    const exit = parseCliExit(text)
+    const { record } = internal
+    if (!exit || internal.cliExitFile !== path || internal.exited || this.disposed) return
+    internal.cliExitFile = undefined
+    record[CLI_ENDED_AT] = Math.min(Math.max(exit.endedAt, record.startedAt), Date.now())
+    void files.remove(path)
+    this.persistSessionStateNow()
+    this.notifyChange(record)
+    const cliEnd = {
+      status: exit.exitCode === 0 ? 'succeeded' : 'failed',
+      endedAt: record[CLI_ENDED_AT],
+      exitCode: exit.exitCode,
+    } as const
+    internal.persistQueue = internal.persistQueue.then(() => this.persistTerminalRunLog(internal, cliEnd))
+  }
+
   /**
    * Buffer a raw terminal chunk (bounded ring, whole-chunk eviction) and fan
    * it out to subscribers. Terminal output deliberately bypasses
@@ -3206,6 +3372,7 @@ export class AiTaskManager {
    */
   private handleTerminalData(internal: InternalRun, chunk: string, modes?: string): void {
     if (chunk.length === 0) return
+    this.noticeCliExitMarker(internal, chunk)
     // An attach replay repeats frames painted before the redraw. Only live
     // output shows whether Codex has painted at the requested size.
     if (modes === undefined) internal.redraw?.observe(chunk)
@@ -3316,6 +3483,21 @@ export class AiTaskManager {
   }
 
   /**
+   * Every way a run gets a terminal goes through here, so no run loses track
+   * of the dispatcher its handle writes through. The caller assigns the result
+   * to run.handle, where the assignment keeps it narrowed to non-null.
+   */
+  private bindTerminal(
+    internal: InternalRun,
+    terminalHandle: TerminalRunHandle,
+    dispatcher: AiTerminalDispatcher,
+  ): TerminalRunHandle {
+    internal.terminalHandle = terminalHandle
+    internal.terminalDispatcher = dispatcher
+    return terminalHandle
+  }
+
+  /**
    * The persistent terminal broker reports the wrapper PID asynchronously
    * after spawn/reattach. Keep it on the same run record so TaskChute remains
    * coupled to the exact live process across renderer replacement.
@@ -3345,6 +3527,8 @@ export class AiTaskManager {
     if (internal.record.status === 'starting') {
       internal.record.status = 'running'
     }
+    // The CLI may have ended while no window listened: its file still says so.
+    if (internal.cliExitFile) void this.readCliExit(internal)
     // A reconnect attaches without resending the last size. If the resize
     // that ended a Codex redraw was lost with the broker, send it again.
     const { record, terminalHandle, redraw } = internal
@@ -3417,6 +3601,11 @@ export class AiTaskManager {
   private queueExitPersist(internal: InternalRun): void {
     const record = internal.record
     internal.exitPersisted = false
+    if (internal.cliExitFile) {
+      const path = internal.cliExitFile
+      internal.cliExitFile = undefined
+      void this.deps.terminal?.cliExitFile?.remove(path)
+    }
     if (this.disposed) {
       this.cleanUpTranscript(internal)
       return
@@ -3426,6 +3615,19 @@ export class AiTaskManager {
       // transcript temp file is consumed before the closing notification.
       internal.persistQueue = internal.persistQueue
         .then(() => this.discardTranscript(internal))
+        .then(() => {
+          this.dropStoppedReplayBuffer(internal)
+          this.notifyPersisted(internal)
+        })
+      return
+    }
+    if (record.mode === 'terminal' && record[CLI_ENDED_AT] !== undefined) {
+      // Its note was written when the CLI ended; the shell after it leaves none.
+      const transcriptPath = record.transcriptPath
+      internal.persistQueue = internal.persistQueue
+        .then(async () => {
+          if (transcriptPath !== undefined) await this.deps.terminal?.readAndDeleteFile(transcriptPath).catch(() => '')
+        })
         .then(() => {
           this.dropStoppedReplayBuffer(internal)
           this.notifyPersisted(internal)
@@ -3593,7 +3795,10 @@ export class AiTaskManager {
    * file is always consumed (deleted) either way; its stripped content is
    * only used when no snapshot was available. Never rejects.
    */
-  private async persistTerminalRunLog(internal: InternalRun): Promise<void> {
+  private async persistTerminalRunLog(
+    internal: InternalRun,
+    cliEnd?: Pick<AiRunRecord, 'status' | 'endedAt' | 'exitCode'>,
+  ): Promise<void> {
     const record = internal.record
     const snapshot = await this.captureTerminalSnapshot(record.id)
     const bufferedReplay = internal.terminalData?.chunks.join('') ?? ''
@@ -3641,9 +3846,10 @@ export class AiTaskManager {
 
     try {
       const writer = this.deps.logWriter
+      const logged = cliEnd ? { ...record, ...cliEnd } : record
       const result = writer.writeTerminalRunLog
-        ? await writer.writeTerminalRunLog(record, transcript)
-        : await writer.writeRunLog(record)
+        ? await writer.writeTerminalRunLog(logged, transcript)
+        : await writer.writeRunLog(logged)
       if (typeof result === 'string' && result.length > 0) {
         record.logNotePath = result
       }
@@ -3859,11 +4065,18 @@ export class AiTaskManager {
         // their eventual exit in this manager lifetime.
         exitPersisted: !ACTIVE_STATUSES.has(record.status),
         needsTaskStateReconciliation:
-          record.host !== 'shell' &&
+          leavesTaskTimer(record) &&
           !canAttachLiveTerminal &&
           (wasActive || snapshot.needsTaskStateReconciliation === true),
         taskStateReconciliationClaimed: false,
         taskStateReconciliationOperation: null,
+      }
+      // Its CLI may end, or have ended, while it reattaches: the replay or the
+      // file says so. A run that cannot be reattached ended unseen; its file goes.
+      if (record.endsWithProcess && record[CLI_ENDED_AT] === undefined) {
+        const files = this.deps.terminal?.cliExitFile
+        if (canAttachLiveTerminal) internal.cliExitFile = files?.path(record.id)
+        else void files?.remove(files.path(record.id))
       }
       this.runs.set(record.id, internal)
       this.runSequence += 1
@@ -3900,8 +4113,7 @@ export class AiTaskManager {
             },
           )
           if (!internal.exited) {
-            internal.terminalHandle = terminalHandle
-            internal.handle = terminalHandle
+            internal.handle = this.bindTerminal(internal, terminalHandle, dispatcher)
             // Renderer teardown may disconnect before the broker receives
             // the final resize that undoes a temporary Codex redraw size.
             if (record.host === 'codex' && record.cols && record.rows) {
@@ -4029,7 +4241,7 @@ export class AiTaskManager {
     // Keep a broker-confirmed transcript path until the exit-persist chain
     // consumes it. Restored snapshots never trust/preserve a localStorage
     // path, so an unavailable-before-attach run still has undefined here.
-    internal.needsTaskStateReconciliation = record.host !== 'shell'
+    internal.needsTaskStateReconciliation = leavesTaskTimer(record)
     this.recordInLedger(record, notice.quiet)
     this.notifyChange(record)
     this.persistSessionStateNow()
@@ -4132,7 +4344,7 @@ export class AiTaskManager {
    * asked (LEV-390).
    */
   private assertWorkingFolderAllowed(prepared: PreparedAiRun): void {
-    if (this.deps.isWorkingFolderAllowed === undefined) return
+    if (this.deps.isWorkingFolderAllowed === undefined || prepared.session) return
     const run: RunFolder = {
       cwd: prepared.cwd,
       cwdIsVault: prepared.cwdIsVault === true,

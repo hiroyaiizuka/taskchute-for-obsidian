@@ -110,7 +110,7 @@ import {
   type AiShellSessionOptions,
 } from '../services/AiTaskManager'
 import { formatAiResultSummary } from '../services/AiResultSummary'
-import { runTabLabel, type RunTabFallbackLabels } from './runTabLabel'
+import { runTabLabel, runTabTooltip, type RunTabFallbackLabels } from './runTabLabel'
 import { AiBinaryNotFoundError } from '../services/BinaryLocator'
 import {
   formatWorkspacePathForTerminal,
@@ -141,6 +141,7 @@ import { AgentSessionHistoryView } from './AgentSessionHistoryView'
 import { renderAiAgentIcon } from './agentIcons'
 import type { AgentSessionHistory, AgentSessionListItem } from '../sessions/AgentSessionHistory'
 import type { ScopedTranslator } from '@/i18n'
+import { notifyNotStarted } from '@/features/goal/sessionTask'
 import type { ConfirmModalOptions } from '@/ui/modals/ConfirmModal'
 import { restartAiTerminals } from './restartAiTerminals'
 
@@ -241,6 +242,12 @@ export interface AiRunPaneControllerHost {
    */
   onRunShown?: (runId: string) => void
   /**
+   * A conversation from the history that is a goal or project session opens
+   * as its task's next run (LEV-607): resolves with that run's id, null when
+   * it did not start (the start said why), undefined to resume it as before.
+   */
+  resumeSessionTask?: (item: AgentSessionListItem) => Promise<string | null | undefined>
+  /**
    * Stop the timers of the AI tasks running in terminals, as their stop
    * buttons would, before "Restart terminals" ends them (LEV-405).
    */
@@ -286,8 +293,8 @@ interface RunView {
   terminal: TerminalBinding | null
   renderedEventCount: number
   lastStatus: AiRunStatus
-  /** Name the row and tab show (runTabLabel); a shell's changes while it runs. */
-  lastLabel: string
+  /** Tooltip of the row and tab (runTabTooltip), whose first line is their name. */
+  lastTooltip: string
   lastOmittedCount: number
   /** Rendered elision marker element (post-overflow in-place updates) */
   elisionEl: HTMLElement | null
@@ -1022,6 +1029,18 @@ export class AiRunPaneController {
     if (!(await found.history.canResume(item))) {
       new Notice(this.host.tv('aiTask.history.missing', 'This session can no longer be found (its file or folder is gone).'))
       void this.sessionHistoryView?.refresh()
+      return
+    }
+    let taskRunId: string | null | undefined
+    try {
+      taskRunId = await this.host.resumeSessionTask?.(item)
+    } catch (error) {
+      console.error('[AiRunPane] Could not resume the session as its task', error)
+      notifyNotStarted()
+      taskRunId = null
+    }
+    if (taskRunId !== undefined) {
+      if (taskRunId !== null) this.openRun(taskRunId)
       return
     }
     const panel = this.getFocusedPanel()
@@ -1910,14 +1929,14 @@ export class AiRunPaneController {
       this.updateComposerState()
       return
     }
-    const label = runTabLabel(record, this.runTabFallbackLabels())
-    if (existing.lastStatus !== record.status || existing.lastLabel !== label) {
+    const tooltip = runTabTooltip(record, this.runTabFallbackLabels())
+    if (existing.lastStatus !== record.status || existing.lastTooltip !== tooltip) {
       if (existing.lastStatus !== record.status) {
         existing.lastStatus = record.status
         // A resumed run's next exit starts a fresh persist chain.
         if (ACTIVE_STATUSES.has(record.status)) existing.exitPersisted = false
       }
-      existing.lastLabel = label
+      existing.lastTooltip = tooltip
       this.refreshRunRow(existing, record)
       this.refreshTabsShowingRun(record.id)
     }
@@ -2281,7 +2300,7 @@ export class AiRunPaneController {
       terminal: null,
       renderedEventCount: 0,
       lastStatus: record.status,
-      lastLabel: runTabLabel(record, this.runTabFallbackLabels()),
+      lastTooltip: runTabTooltip(record, this.runTabFallbackLabels()),
       lastOmittedCount: record.omittedEventCount ?? 0,
       elisionEl: null,
       elisionIndex: -1,
@@ -2487,11 +2506,11 @@ export class AiRunPaneController {
       })
       renderAiAgentIcon(iconEl, iconHost, 14)
     }
-    const name = runTabLabel(record, this.runTabFallbackLabels())
+    const labels = this.runTabFallbackLabels()
     row.createSpan({
       cls: 'ai-run-pane__run-name',
-      text: name,
-      attr: { title: name },
+      text: runTabLabel(record, labels),
+      attr: { title: runTabTooltip(record, labels) },
     })
     this.appendRowCloseControl(row, view, record)
   }
@@ -2662,11 +2681,11 @@ export class AiRunPaneController {
         })
         renderAiAgentIcon(iconEl, iconHost, 14)
       }
-      const label = runTabLabel(record, this.runTabFallbackLabels())
+      const labels = this.runTabFallbackLabels()
       tab.createSpan({
         cls: 'ai-run-pane__tab-label',
-        text: label,
-        attr: { title: label },
+        text: runTabLabel(record, labels),
+        attr: { title: runTabTooltip(record, labels) },
       })
       this.appendCloseControl(
         tab,
