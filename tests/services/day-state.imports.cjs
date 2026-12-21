@@ -8,7 +8,7 @@ function sorted(comments) {
   return comments?.slice().sort((x, y) => x.id.localeCompare(y.id))
 }
 
-async function checkImport(name, onFailure = undefined, duringRename = undefined) {
+async function checkImport(name, onFailure = undefined, duringRename = undefined, updates = undefined) {
   const rename = name === 'renamePending' || Boolean(duringRename)
   const restore = name === 'restoreRead' || name === 'restorePending'
   const rereading = onFailure || name === 'rereadClean' || name === 'rereadFailure'
@@ -22,12 +22,13 @@ async function checkImport(name, onFailure = undefined, duringRename = undefined
   await first.getDayState(a)
   await second.getDayState(b)
   const merge = () => second.dayStateManager.options.dayStateService.mergeExternalChange(month)
-  const deliver = () => {
-    input.days[b].comments.push(comment('incoming'))
+  const deliver = (item = comment('incoming')) => {
+    input.days[b].comments = [comment('second'), item]
+    if (updates) input.metadata.lastUpdated = new Date(item.updatedAt).toISOString()
     h.put(input)
     return h.read()
   }
-  if (name !== 'renameArrival') deliver()
+  if (!duringRename || name === 'renamePrior') deliver()
   const before = h.read()
   h.reads.length = 0
   const backup = initial()
@@ -38,7 +39,7 @@ async function checkImport(name, onFailure = undefined, duringRename = undefined
   let external
   let probe
   if (duringRename) {
-    external = await duringRename({ h, first, second, gate, deliver, prior: name === 'renamePrior' })
+    external = await duringRename({ h, first, second, gate, deliver, prior: name === 'renamePrior', updates })
   } else if (rename || name === 'restorePending') {
     const changing = rename ? first.dayStateManager.renameTaskPath(oldPath, newPath) : replace()
     await gate.at
@@ -90,8 +91,9 @@ async function checkImport(name, onFailure = undefined, duringRename = undefined
     name, before, reads, external, probe, writes: h.writes, final, reread, log, loaded, visibility,
   }) + '\n')
 
+  if (updates && !external.reached) throw new Error('UNREACHED rename input on both views')
   const one = restore ? backup.days[a].comments : [comment('first')]
-  const two = restore ? backup.days[b].comments : [comment('second'), comment('incoming')]
+  const two = restore ? backup.days[b].comments : [comment('second'), updates?.at(-1) ?? comment('incoming')]
   if (!restore && !rename) {
     one.push(comment('latest-' + a))
     if (!rereading) two.push(comment('later'))
@@ -115,7 +117,7 @@ async function checkImport(name, onFailure = undefined, duringRename = undefined
     expect(days[a]?.deletedInstances).toEqual([{ ...deletion, path: rename ? newPath : oldPath }])
   }
   expect(sorted(log[a])).toEqual(sorted(one))
-  expect(sorted(log[b])).toEqual(sorted(two))
+  expect(sorted(log[b])).toEqual(sorted(two.filter(item => item.deletedAt === undefined)))
   expect(visibility).toEqual({ oldHidden: false, newHidden: rename })
   if (name === 'rereadFailure' && !probe.failures) throw new Error('UNREACHED additional read failure')
   if (probe) expect(probe.failures).toBe(name === 'rereadFailure' ? 1 : 0)

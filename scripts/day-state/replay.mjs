@@ -22,7 +22,7 @@ function snapshot(dir, tree, read = git) {
     'tests/services/day-state.edges.cjs', 'tests/services/day-state.retry.cjs',
     'tests/services/day-state.sync.cjs', 'tests/services/day-state.imports.cjs', 'tests/services/day-state.updates.cjs',
     'tests/services/day-state.reread.cjs', 'tests/services/day-state.pending.cjs',
-    'tests/services/day-state.arrival.cjs',
+    'tests/services/day-state.arrival.cjs', 'tests/services/day-state.notify.cjs', 'tests/services/day-state.changes.cjs',
     'tsconfig.json', 'tsconfig.test.json', 'jest.config.js', 'package.json']) {
     cpSync(file, join(dir, file), { recursive: true })
   }
@@ -47,6 +47,7 @@ const groups = {
   pending: ['pendingPeer', 'pendingLater', 'pendingEdit', 'pendingDelete', 'pendingRestore'],
   sync: ['renamePending', 'laterSync'],
   arrival: ['renamePrior', 'renameArrival'],
+  changes: ['editSingle', 'deleteSingle', 'editTwice', 'deleteTwice'],
   retry: ['retryClean', 'retryAfterFailure'],
   edges: ['releaseFirst', 'appendFirst', 'merge same month at read', 'merge same month at write'],
 }
@@ -92,14 +93,15 @@ function runTests(dir, control, group) {
       assert(['passed', 'failed'].includes(test?.status), 'Missing ' + name)
       const row = outputs.find(item => item.name === name)
       assert(row.final && row.reread && row.log && row.writes.length > 0)
-      const missing = test.failureMessages.some(message => /UNREACHED (additional read failure|pending comments)/.test(message))
+      const missing = test.failureMessages.some(message => /UNREACHED (additional read failure|pending comments|rename input)/.test(message))
       if (missing) unreached++
       console.log(name, missing ? 'UNREACHED' : test.status === 'passed' ? 'PASS' : 'FAIL')
     }
   }
   const failures = tests.filter(test => test.status !== 'passed').map(test => test.fullName)
-  const counts = { old: 3, guard: 1, wait: 2, suppress: 1, routes: 5, edges: 4, retry: 2, sync: 2, updates: 3, reread: 2, pending: 5, arrival: 2 }
-  assert.equal(tests.length, counts[control ?? group] ?? 37, 'Reconcile day-state scenarios')
+  const counts = { old: 3, guard: 1, wait: 2, suppress: 1, routes: 5, edges: 4, retry: 2, sync: 2, updates: 3,
+    reread: 2, pending: 5, arrival: 2, changes: 4 }
+  assert.equal(tests.length, counts[control ?? group] ?? 41, 'Reconcile day-state scenarios')
   if (!control) {
     assert.equal(run.status, failures.length ? 1 : 0)
     return unreached && unreached === failures.length ? 2 : run.status
