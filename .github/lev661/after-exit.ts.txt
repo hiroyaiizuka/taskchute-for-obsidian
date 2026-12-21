@@ -1,0 +1,98 @@
+
+test("LEV-661 afterExitB preserves a timer resumed in a second view", async ({ obsidian, home }, testInfo) => {
+  test.setTimeout(150_000)
+  const { page, vaultDir } = obsidian
+  const fake = fakeClaude(testInfo, home!)
+  quietShell(home!)
+  await setUp(page, fake.cli)
+  await fromTreeRow(page, "goal", "brainstorm")
+  await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+  await openTaskChute(page)
+  const [a] = (await runs(page)).filter((run) => run.host !== "shell")
+  await expect.poll(() => rowState(taskRow(page, a.taskPath))).toBe("running")
+  const logDir = path.join(vaultDir, "TaskChute", "Logs")
+  type Timer = { taskId: string; taskPath: string; instanceId: string; startTime: string }
+  const timers = () => readJsonFile<Timer[]>(path.join(logDir, "running-task.json"))
+  const request = async (op: string, extra: Record<string, string>) => {
+    const requestId = "lev661-" + op
+    await page.evaluate((p) => window.OBS_ACT(p), { action: "taskchute", op, requestId, ...extra })
+    const file = path.join(logDir, "ai-requests", requestId + ".json")
+    await expect.poll(() => fs.existsSync(file)).toBe(true)
+    return readJsonFile<{ok: boolean; reason?: string; timers: {startedAt: string; instanceId: string}[]}>(file)
+  }
+  const status = await request("ai-status", {taskId: a.taskId!})
+  expect(status.ok).toBe(true)
+  const [target] = status.timers
+  expect(target.instanceId).toBeTruthy()
+  // Only delay the existing calls. The UI starts B and both views do their own I/O.
+  await page.evaluate(({id, task}) => {
+    const plugin = window.app.plugins.plugins[id]
+    const owner = plugin.taskChuteViews.getViews().find((v) => v.hasRunningTimerOnScreen(task))
+    if (!owner) throw Error("The original view does not own A")
+    const gate = window.lev661 = { ready: false, logging: false, done: false, reload: false }
+    const enter = new Promise<void>((resolve) => { gate.begin = resolve })
+    const hold = new Promise<void>((resolve) => { gate.finish = resolve })
+    const refresh = new Promise<void>((resolve) => { gate.release = resolve })
+    const stop = owner.stopTaskTimersForRequest.bind(owner)
+    owner.stopTaskTimersForRequest = async (...args) => {
+      if (args[0] !== task || gate.ready) return stop(...args)
+      gate.ready = true
+      await enter
+      await stop(...args)
+      gate.done = true
+    }
+    const logger = owner.executionLogService
+    const write = logger.saveTaskLog.bind(logger)
+    logger.saveTaskLog = async (...args) => {
+      if (args[0].task.path === task && !gate.logging) {
+        gate.logging = true
+        gate.end = args[0].stopTime?.getTime()
+        await hold
+      }
+      return write(...args)
+    }
+    const reload = owner.reloadTasksAndRestore.bind(owner)
+    owner.reloadTasksAndRestore = async (...args) => {
+      if (gate.logging && !gate.done) {
+        gate.reload = true
+        await refresh
+      }
+      return reload(...args)
+    }
+    gate.onScreen = () => owner.hasRunningTimerOnScreen(task)
+  }, { id: PLUGIN_ID, task: a.taskPath })
+  const ended = await endCli(page, fake, a.id)
+  await page.waitForFunction(() => window.lev661.ready)
+  const rejected = await request("stop-run-timer", {
+    taskId: a.taskId!, runId: a.id, instanceId: target.instanceId, timerStartedAt: target.startedAt,
+  })
+  expect(rejected).toMatchObject({ ok: false, reason: "run_replaced" })
+  await page.evaluate(() => window.lev661.begin())
+  await page.waitForFunction(() => window.lev661.logging)
+  expect(await timers()).toEqual([])
+  await page.evaluate((id) => window.app.commands.executeCommandById(id), PLUGIN_ID + ":open-session-history")
+  const row = page.locator(".ai-session-history__row", { hasText: "Fake conversation" })
+  await row.locator(".ai-session-history__resume").click()
+  await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(2)
+  const b = fake.starts()[1]
+  expect(b.taskId).toEqual(a.taskId)
+  expect(b.runId).not.toEqual(a.id)
+  expect(b.argv[0]).toBe("--resume")
+  const saved = await timers()
+  expect(saved).toMatchObject([{taskId: a.taskId, taskPath: a.taskPath}])
+  expect(Date.parse(saved[0].startTime)).toBeGreaterThan(ended!.cliEndedAt!)
+  expect(await page.evaluate(() => window.lev661.onScreen())).toBe(false)
+  await page.evaluate(() => window.lev661.finish())
+  await page.waitForFunction(() => window.lev661.done)
+  const left = await timers()
+  const time = await page.evaluate(() => window.lev661.end)
+  await page.evaluate(() => window.lev661.release())
+  console.log("LEV661 trace", JSON.stringify({target, reason: rejected.reason, cliExit: ended!.cliEndedAt, time, saved, left}))
+  expect(time).toBe(ended!.cliEndedAt)
+  expect(left, "B survives A completion").toEqual(saved)
+  await expect.poll(() => rowState(taskRow(page, a.taskPath)), {timeout: 20_000}).toBe("running")
+  await expect.poll(() => completedTaskPaths(vaultDir), {timeout: 20_000}).toEqual([a.taskPath])
+  expect((await runs(page)).find((r) => r.id === b.runId)).toMatchObject({status: "running"})
+  expect(await timers()).toEqual(saved)
+  await page.screenshot({path: testInfo.outputPath("lev661-resumed.png")})
+})
