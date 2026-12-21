@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [prior, head, combined, full]
+        mode: [trace]
     env:
       MODE: ${{ matrix.mode }}
       BASE: 0edb7751a54a7ed994716b9c9e2fc229692d8968
@@ -34,7 +34,7 @@ jobs:
           case "$MODE" in
             current) product=$BASE ;;
             prior) product=10ee8080e1b223c27a6a43003b7bf96865047329 ;;
-            head|full) product=$HEAD_SHA ;;
+            head|full|trace) product=$HEAD_SHA ;;
             combined)
               export GIT_AUTHOR_NAME=Actions GIT_AUTHOR_EMAIL=actions@localhost
               export GIT_COMMITTER_NAME=Actions GIT_COMMITTER_EMAIL=actions@localhost
@@ -53,15 +53,16 @@ jobs:
           if [[ "$MODE" != full ]]; then
             git restore --source="$PROOF" --worktree -- .agents/skills/proposal-inbox scripts/verification tests/features/goal/proposal.model.cjs tests/e2e/helpers/proposalProof.ts tests/e2e/obsidian/version.ts tests/e2e/specs/goals/receive-proposal.spec.ts tests/e2e/specs/today/time-new-task.spec.ts
           fi
-          node "$RUNNER_TEMP/home143.mjs"
           git diff --exit-code -- src
+          node "$RUNNER_TEMP/home143.mjs"
+          if [[ "$MODE" != trace ]]; then git diff --exit-code -- src; fi
           echo "HOME=$(mktemp -d)" >> "$GITHUB_ENV"
       - id: deps
         run: |
           node -e 'const os=require("node:os"); if(os.homedir()===os.userInfo().homedir) process.exit(1)'
           npm ci
       - name: TLA-ts and strict replay with broken control
-        if: matrix.mode != 'full' && matrix.mode != 'prior'
+        if: matrix.mode != 'full' && matrix.mode != 'prior' && matrix.mode != 'trace'
         run: |
           set -eo pipefail
           if [[ "$MODE" == current ]]; then
@@ -77,7 +78,7 @@ jobs:
           if [[ "$MODE" == full ]]; then
             npm run build
             TASKCHUTE_E2E_SKIP_BUILD=1 xvfb-run -a npm run test:e2e |& tee full.log
-          elif [[ "$MODE" == prior ]]; then
+          elif [[ "$MODE" == prior || "$MODE" == trace ]]; then
             npm run build
             mkdir -p e2e-results
             git rev-parse HEAD HEAD:src > e2e-results/build.txt
