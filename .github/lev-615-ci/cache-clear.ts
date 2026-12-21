@@ -1,5 +1,7 @@
 
-test("a pending save survives a cache clear and a failed background read without overwriting sync", async ({ obsidian }) => {
+const runCacheClear = (barrier: boolean) => test(barrier
+  ? "a barrier retry after a cache clear keeps the synced day"
+  : "a pending save survives a cache clear and a failed background read without overwriting sync", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   await enableDayComments(page)
   const today = await todayKey(page)
@@ -9,8 +11,12 @@ test("a pending save survives a cache clear and a failed background read without
   const initial = JSON.stringify({ days: { [other]: dayWith("kept comment", "i-a") }, metadata: { version: "1.0" } })
   await writeOutside(page, vaultDir, month, initial)
   await openTaskChute(page)
-  const result = await page.evaluate(async ([id, key, filePath, content]) => {
-    type View = { dayStateManager: ViewStore & { clear(): void } }
+  const result = await page.evaluate(async ([id, key, filePath, content, flush]) => {
+    type View = { dayStateManager: ViewStore & {
+      clear(): void
+      beginWriteBarrier(): void
+      endWriteBarrier(): Promise<void>
+    } }
     const visible = window.app.workspace.getLeavesOfType("taskchute-view")[0].view as unknown as View
     const plugin = window.app.plugins.plugins[id] as {
       viewController: { createBackgroundView(): Promise<{ view: View; close(): void } | null> }
@@ -47,7 +53,13 @@ test("a pending save survives a cache clear and a failed background read without
       const loading = b.ensure(key)
       if (count !== 1) throw new Error("background view did not start the first read")
       day.comments = [{ id: "mine", at: 2000, text: "mine", updatedAt: 2000 }]
-      const saving = a.persist(key).then(() => "saved", error => error.name)
+      if (flush) {
+        a.beginWriteBarrier()
+        await a.persist(key)
+      }
+      const saving = (flush ? a.endWriteBarrier() : a.persist(key)).then(
+        () => "saved", error => flush ? error.message : error.name,
+      )
       for (let i = 0; i < 100 && count < 2; i++) await new Promise(resolve => window.setTimeout(resolve, 5))
       if (count !== 2) throw new Error("expected two pending reads")
       a.clear()
@@ -63,10 +75,21 @@ test("a pending save survives a cache clear and a failed background read without
       else Reflect.deleteProperty(vault, "read")
       session.close()
     }
-  }, [PLUGIN_ID, today, `TaskChute/Logs/${month}-state.json`, synced] as const)
+  }, [PLUGIN_ID, today, `TaskChute/Logs/${month}-state.json`, synced, barrier] as const)
   const file = statePath(vaultDir, month)
   const written = fs.readFileSync(file, "utf8")
-  console.log("cache clear", result, JSON.stringify(readDays(file)?.[today]))
+  console.log(barrier ? "barrier retry" : "cache clear", result, JSON.stringify(readDays(file)?.[today]))
+  if (barrier) {
+    expect({ result, unchanged: written === synced }).toEqual({
+      result: `[DayStateStoreService] Failed to flush pending day states: ${today}`, unchanged: true,
+    })
+    const fallback = obsidian.errors.findIndex(line => line.startsWith("[error] [DayStateStoreService] saveDay fallback failed:"))
+    expect(fallback).toBeGreaterThanOrEqual(0)
+    obsidian.errors.splice(fallback, 1)
+  } else {
+    expect({ result, unchanged: written === synced }).toEqual({ result: "DayStateUnreadableError", unchanged: true })
+  }
   takeExpectedErrors(obsidian.errors)
-  expect({ result, unchanged: written === synced }).toEqual({ result: "DayStateUnreadableError", unchanged: true })
 })
+
+runCacheClear(false)
