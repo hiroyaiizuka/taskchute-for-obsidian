@@ -9,11 +9,19 @@ An interrupted handoff must leave the file or deliver the proposal. Dropping bot
 
 ## Run
 
-From the repository root in the disposable Linux job with Node 22, Java 17+, curl and `npm ci`, run `scripts/verification/check.sh current`. See [the workflow](../../../.github/workflows/proposals.yml) for the other three exact checkouts and test overlay. TLC from TLA+ tools v1.8.0 explores every interleaving of the finite [model](Inbox.tla) with [this configuration](Inbox.cfg). Use /statechart to read each result. The log and all concrete counterexamples are in verification.log.
+Run `scripts/verification/check.sh current` from the repository root after `npm ci` in the disposable Linux job. Use Node 22, curl, OpenSSL and tar. [The script](../../../scripts/verification/check.sh) downloads TLA-ts (`tla@0.0.24`) and its pinned dependencies to a temporary directory and checks each SHA-512 before extraction. Routine checks need no Java. See [the workflow](../../../.github/workflows/proposals.yml) for the other three checkouts and test overlay. Read the traces and replay results in `verification.log`.
 
-The command requires both counterexamples with early removal, then checks deferred removal. [Replay](../../../scripts/verification/replay.mjs) runs the [real functions](../../../tests/features/goal/proposal.model.cjs) through the locked Jest installation. Use `node scripts/verification/replay.mjs` for strict mode. Every finding fails strict mode. Fixed checkouts require an exact match. On current, all ten cases must run. A new finding fails and a resolved one prompts retirement.
+[The model check](../../../scripts/verification/check-inbox.mjs) requires both counterexamples with early removal, then checks deferred removal. [Replay](../../../scripts/verification/replay.mjs) runs the [real functions](../../../tests/features/goal/proposal.model.cjs) through the locked Jest installation. Use `node scripts/verification/replay.mjs` for strict mode. Every finding fails strict mode. Fixed checkouts require an exact match. On current, all ten cases must run. A new finding fails and a resolved one prompts retirement.
 
 Product PRs run the regression checks without advancing Sync. A mismatch fails maintenance on main pushes, weekly runs and PRs that change the verification files. Inspect those failures even when the regression jobs pass.
+
+## Recheck the model or tool versions
+
+Before changing the [model](Inbox.tla), [configuration](Inbox.cfg) or tool versions, compare the candidate with TLC from TLA+ tools v1.8.0. Verify `tla2tools.jar` against SHA-256 `b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7`. Use separate temporary directories for each checker and case. Run `java -cp tla2tools.jar tlc2.TLC` and `node node_modules/tla/dist/cli.js` with the same arguments.
+
+1. Run `-workers 1 -config Inbox.cfg -dump normal.dump Inbox.tla`. Require completion with an empty queue. Compare all five assignments in every reachable state, ignoring state and variable order.
+2. For each invariant alone, copy Inbox.cfg to Early.cfg, set EarlyRemove to TRUE and keep only that invariant. Run `-workers 1 -config Early.cfg Inbox.tla`. Compare the violation name, action order and all five assignments at each step.
+3. Compare generated, distinct and queued counts for all three runs. Keep the raw dumps and logs. Resolve differences before updating expectations. For each SHA-256, sort assignment lines within states and sort only the normal states. Join lines with one LF and states with two, without a final LF.
 
 ## Correspondence
 
@@ -38,10 +46,10 @@ Paths below start at src/features/goal/. [Maintenance](../../../scripts/verifica
 
 ## Bounds and interpretation
 
-TLC covers one complete file, one poll, one optional stop and one handling result. It checks safety only. It assumes successful adapter calls and no competing replacement. In particular a rewrite between comparison and removal is outside the model.
+The model covers one complete file, one poll, one optional stop and one handling result. It checks safety only. It assumes successful adapter calls and no competing replacement. In particular a rewrite between comparison and removal is outside the model.
 
 Replay tests each stop separately, including a first poll with isAlive false. On current, goalSession.ts checks run status. The terminal shell can keep running after the CLI exits. For a pending delivery the test withholds consume, creates Once and fails before creating Later. It explicitly resends the captured text through receiveProposal and openWrittenNotes.ts proposalRevisions. Only Later should retry. Where available, written() supplies the seed in memory. This omits the real queue and disk I/O. The other retry check enumerates eight success masks for three serial deliveries.
 
-Project checks vary consent, edit and deactivation across 32 inputs. Only a reached callback injects an event. Terminal-only builds skip the decision and verification read. The process callback still exercises an edit or deactivation. Reviewed builds must preserve the note on refusal, change or interruption. These samples of receiveProposal.ts and AiProposalApplier.ts supplement TLC. Concurrent writers, failures after creation and restart after a failed record write have no guarantee here.
+Project checks vary consent, edit and deactivation across 32 inputs. Only a reached callback injects an event. Terminal-only builds skip the decision and verification read. The process callback still exercises an edit or deactivation. Reviewed builds must preserve the note on refusal, change or interruption. These samples of receiveProposal.ts and AiProposalApplier.ts supplement the model. Concurrent writers, failures after creation and restart after a failed record write have no guarantee here.
 
 At weekly review use /maintain-formal-verification-skill. Compare each changed await, queue handoff and success key with the shortest strict trace. Check [the user paths](../verify/SKILL.md), including partial save and explicit resend when recording changes. Report losses with the note, file and queue outcome. Confirm a fix with a passing case and a failing isolated control. Remove just its entry from current, keeping pinned profiles unchanged. Only then advance Sync to the inspected product SHA, rerun maintenance.mjs and compare strict and current again.

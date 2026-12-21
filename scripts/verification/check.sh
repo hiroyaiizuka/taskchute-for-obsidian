@@ -4,27 +4,24 @@ set -euo pipefail
 root=$PWD
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-cp .agents/skills/proposal-inbox/Inbox.{tla,cfg} "$work"
-cd "$work"
-curl --fail --location --retry 2 --output tla2tools.jar https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
-echo 'b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7  tla2tools.jar' | sha256sum -c -
-
-check() {
-  java -XX:+UseParallelGC -cp tla2tools.jar tlc2.TLC -workers 1 -config "$1" Inbox.tla
-}
-
-# Check each property separately so the first failure cannot hide the second.
-for rule in Transfer RetainPending; do
-  sed -e 's/= FALSE/= TRUE/' -e "s/^INVARIANT .*/INVARIANT $rule/" Inbox.cfg > Early.cfg
-  if check Early.cfg > "$rule.log" 2>&1; then
-    cat "$rule.log"
-    exit 1
-  fi
-  cat "$rule.log"
-  grep -F "Invariant $rule is violated" "$rule.log"
-done
-check Inbox.cfg
-cd "$root"
+mkdir "$work/model"
+cp .agents/skills/proposal-inbox/Inbox.{tla,cfg} "$work/model/"
+(
+  cd "$work/model"
+  fetch_package() {
+    curl -fsSL --retry 2 -o package.tgz "https://registry.npmjs.org/$1"
+    [[ "$(openssl dgst -sha512 -binary package.tgz | openssl base64 -A)" == "$3" ]] || {
+      echo "Integrity check failed for $1" >&2
+      exit 1
+    }
+    mkdir -p "node_modules/$2"
+    tar -xzf package.tgz -C "node_modules/$2" --strip-components=1
+  }
+  fetch_package tla/-/tla-0.0.24.tgz tla s02uOpbVp5R1N9en4KEKn+vpHTewPT5D1Ik/lwcE/l7OZkUYPYjw5Y4h+zY4bjoKi8QlYiGaV7EtmV3nblLx9A==
+  fetch_package @typescript/typescript6/-/typescript6-6.0.2.tgz @typescript/typescript6 mbCddXd+jm7hfx7w2YU64/Av4/NqqeG3GoRZgxPcgoTxYjhrcfJRw9ULch71SS4G+Q3bOXFhRvPqjguN0Hyp5w==
+  fetch_package typescript/-/typescript-6.0.2.tgz @typescript/old bGdAIrZ0wiGDo5l8c++HWtbaNCWTS4UTv7RaTH/ThVIgjkveJt83m74bBHMJkuCbslY8ixgLBVZJIOiQlQTjfQ==
+  node "$root/scripts/verification/check-inbox.mjs"
+)
 
 if [[ ${1:-strict} == integrated ]]; then
   # Scratch copy only. Exercise the same entry points after all three edits.
