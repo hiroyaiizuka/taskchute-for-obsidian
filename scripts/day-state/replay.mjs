@@ -46,7 +46,7 @@ const groups = {
   reread: ['rereadClean', 'rereadFailure'],
   pending: ['pendingPeer', 'pendingLater', 'pendingEdit', 'pendingDelete', 'pendingRestore'],
   sync: ['renamePending', 'laterSync'],
-  arrival: ['renameArrival'],
+  arrival: ['renamePrior', 'renameArrival'],
   retry: ['retryClean', 'retryAfterFailure'],
   edges: ['releaseFirst', 'appendFirst', 'merge same month at read', 'merge same month at write'],
 }
@@ -98,8 +98,8 @@ function runTests(dir, control, group) {
     }
   }
   const failures = tests.filter(test => test.status !== 'passed').map(test => test.fullName)
-  const counts = { old: 3, guard: 1, wait: 2, suppress: 1, routes: 5, edges: 4, retry: 2, sync: 2, updates: 3, reread: 2, pending: 5, arrival: 1 }
-  assert.equal(tests.length, counts[control ?? group] ?? 36, 'Reconcile day-state scenarios')
+  const counts = { old: 3, guard: 1, wait: 2, suppress: 1, routes: 5, edges: 4, retry: 2, sync: 2, updates: 3, reread: 2, pending: 5, arrival: 2 }
+  assert.equal(tests.length, counts[control ?? group] ?? 37, 'Reconcile day-state scenarios')
   if (!control) {
     assert.equal(run.status, failures.length ? 1 : 0)
     return unreached && unreached === failures.length ? 2 : run.status

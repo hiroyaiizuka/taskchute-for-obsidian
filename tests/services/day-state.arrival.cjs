@@ -1,53 +1,75 @@
 /* global document, expect, jest, test -- Jest supplies these in jsdom. */
 const { a, b, month, oldPath, newPath, comment, deletion, setImmediate } = require('./day-state.harness.cjs')
-const { checkImport } = require('./day-state.imports.cjs')
+const { checkImport, sorted } = require('./day-state.imports.cjs')
 
-async function notifyDuringRename({ h, first, second, gate, deliver }) {
+function listen(h, view, day) {
+  view.app = h.plugin.app
+  view.containerEl = document.createElement('div')
+  view.taskList = view.containerEl.createDiv()
+  view.currentDate = new Date(day + 'T12:00:00')
+  view.reloadTasksAndRestore = async () => {}
+  const scheduled = jest.spyOn(view, 'scheduleExternalStateChangeProcessing')
+  view.setupEventListeners()
+  return scheduled
+}
+
+async function notifyDuringRename({ h, first, second, gate, deliver, prior }) {
   jest.useFakeTimers()
-  second.app = h.plugin.app
-  second.containerEl = document.createElement('div')
-  second.taskList = second.containerEl.createDiv()
-  second.currentDate = new Date(b + 'T12:00:00')
-  second.reloadTasksAndRestore = async () => {}
-  second.setupEventListeners()
-
-  const peer = second.dayStateManager.options.dayStateService
+  const scheduled = [listen(h, first, a), listen(h, second, b)]
   const modify = jest.spyOn(h.plugin.app.vault, 'modify')
   const changing = first.dayStateManager.renameTaskPath(oldPath, newPath)
   await gate.at
   const payload = JSON.parse(modify.mock.calls[0][1]).days
   expect(payload[a].deletedInstances).toEqual([{ ...deletion, path: newPath }])
   expect(payload[a].hiddenRoutines.map(item => item.path)).toEqual([newPath])
-  expect(payload[b].comments).toEqual([comment('second')])
+  const expected = prior ? [comment('second'), comment('incoming')] : [comment('second')]
+  expect(sorted(payload[b].comments)).toEqual(sorted(expected))
 
   // The listener reads the bytes for self-write detection before the debounced import.
-  const detect = jest.spyOn(peer, 'consumeLocalStateWrite')
-  const merge = jest.spyOn(peer, 'mergeExternalChange')
-  const read = peer.readMonthFile.bind(peer)
   const body = []
-  jest.spyOn(peer, 'readMonthFile').mockImplementation(key => {
-    body.push({ key, afterWrites: h.writes.length, readIndex: h.reads.length })
-    return read(key)
+  const handles = [first, second].map(view => view.dayStateManager.options.dayStateService)
+  // Earlier versions used one service for both views.
+  const observers = [...new Set(handles)].map((service, index) => {
+    const read = service.readMonthFile.bind(service)
+    jest.spyOn(service, 'readMonthFile').mockImplementation(key => {
+      body.push({ index, key, afterWrites: h.writes.length, readIndex: h.reads.length })
+      return read(key)
+    })
+    return {
+      detect: jest.spyOn(service, 'consumeLocalStateWrite'),
+      merge: jest.spyOn(service, 'mergeExternalChange'),
+      count: handles.filter(item => item === service).length,
+    }
   })
   const detectionRead = h.reads.length
   expect(h.writes).toHaveLength(0)
-  const incoming = deliver()
+  // For prior, notify about the existing input without writing it again.
+  if (prior) h.vault.vaultEvents.emit('modify', modify.mock.calls[0][0])
+  const incoming = prior ? h.read() : deliver()
   await setImmediate()
-  expect(JSON.parse(detect.mock.calls[0][1]).days).toEqual(incoming)
-  const selfWrite = detect.mock.results[0].value
-  expect(selfWrite).toBe(false)
-  expect(merge).not.toHaveBeenCalled()
+  for (const schedule of scheduled) expect(schedule).toHaveBeenCalledTimes(1)
+  const selfWrite = []
+  for (const { detect, merge, count } of observers) {
+    expect(detect).toHaveBeenCalledTimes(count)
+    for (const [, bytes] of detect.mock.calls) expect(JSON.parse(bytes).days).toEqual(incoming)
+    selfWrite.push(...detect.mock.results.map(result => result.value))
+    expect(merge).not.toHaveBeenCalled()
+  }
+  expect(selfWrite).toEqual([false, false])
   await jest.advanceTimersByTimeAsync(500)
-  expect(merge.mock.calls).toEqual([[month]])
+  const imports = observers.flatMap(({ merge, count }) => {
+    expect(merge.mock.calls).toEqual(Array.from({ length: count }, () => [month]))
+    return merge.mock.results.map(result => result.value)
+  })
   // On an unqueued service the peer can finish a separate write before release.
   const writesAtRelease = h.writes.length
   gate.resume()
-  await Promise.all([changing, merge.mock.results[0].value])
+  await Promise.all([changing, ...imports])
   await setImmediate()
   const initialReads = body.length
-  await peer.mergeExternalChange(month)
+  await handles[0].mergeExternalChange(month)
   expect(h.writes.slice(writesAtRelease)).toContainEqual(payload)
-  return { payload, incoming, detectionRead, selfWrite, initialReads, body, writesAtRelease }
+  return { payload, incoming, detectionRead, selfWrite, started: imports.length, initialReads, body, writesAtRelease }
 }
 
-test('renameArrival', () => checkImport('renameArrival', undefined, notifyDuringRename))
+test.each(['renamePrior', 'renameArrival'])('%s', name => checkImport(name, undefined, notifyDuringRename))

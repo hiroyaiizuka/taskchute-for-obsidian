@@ -9,7 +9,7 @@ function sorted(comments) {
 }
 
 async function checkImport(name, onFailure = undefined, duringRename = undefined) {
-  const rename = name === 'renamePending' || name === 'renameArrival'
+  const rename = name === 'renamePending' || Boolean(duringRename)
   const restore = name === 'restoreRead' || name === 'restorePending'
   const rereading = onFailure || name === 'rereadClean' || name === 'rereadFailure'
   const h = setup({ traceReads: true })
@@ -27,7 +27,7 @@ async function checkImport(name, onFailure = undefined, duringRename = undefined
     h.put(input)
     return h.read()
   }
-  if (!duringRename) deliver()
+  if (name !== 'renameArrival') deliver()
   const before = h.read()
   h.reads.length = 0
   const backup = initial()
@@ -38,7 +38,7 @@ async function checkImport(name, onFailure = undefined, duringRename = undefined
   let external
   let probe
   if (duringRename) {
-    external = await duringRename({ h, first, second, gate, deliver })
+    external = await duringRename({ h, first, second, gate, deliver, prior: name === 'renamePrior' })
   } else if (rename || name === 'restorePending') {
     const changing = rename ? first.dayStateManager.renameTaskPath(oldPath, newPath) : replace()
     await gate.at
