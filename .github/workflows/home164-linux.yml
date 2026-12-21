@@ -16,8 +16,9 @@ jobs:
           - phase: before
             ref: 8861b5adbd50ef38aa1ccbdb624e229c628d962d
           - phase: after
-            ref: 9002252174009a7073f7156b2bddd42b777610ae
-          # The unchanged product's full suite runs separately in 50698686337.
+            ref: 08a6c7488716b976b24c5c873115375a3fbb439d
+          - phase: suite
+            ref: 08a6c7488716b976b24c5c873115375a3fbb439d
     steps:
       - uses: actions/checkout@v7
         with:
