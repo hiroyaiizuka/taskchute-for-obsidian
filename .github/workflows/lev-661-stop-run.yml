@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     env:
-      SUBJECT: 63296f8f294ad61c3ebd6620b8e6c6a8867012eb
+      SUBJECT: d8c9d65191dca5f0a69f7a827d67b399ef3eb4c1
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -39,7 +39,7 @@ jobs:
           nice -n 15 npm ci --no-fund --no-audit --ignore-scripts
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
-          nice -n 15 xvfb-run -a npm run test:e2e -- --reporter=list |& tee e2e.log
+          nice -n 15 xvfb-run -a npm run test:e2e -- --reporter=list 2>&1 | tee e2e.log
       - uses: actions/upload-artifact@v7
         if: always()
         with:
