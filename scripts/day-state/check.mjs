@@ -11,7 +11,7 @@ const args = process.argv.slice(2)
 const compare = args.length === 1 && args[0] === '--compare'
 const groups = {
   '--five': 'routes', '--edges': 'edges', '--retry': 'retry', '--sync': 'sync',
-  '--updates': 'updates', '--reread': 'reread',
+  '--updates': 'updates', '--reread': 'reread', '--pending': 'pending', '--product': 'product',
 }
 const target = args.length === 2 && Object.hasOwn(groups, args[0]) && /^[0-9a-f]{40}$/.test(args[1])
 assert(target || compare || args.length === 0,

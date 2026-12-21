@@ -8,10 +8,10 @@ function sorted(comments) {
   return comments?.slice().sort((x, y) => x.id.localeCompare(y.id))
 }
 
-async function checkImport(name) {
+async function checkImport(name, onFailure = undefined) {
   const rename = name === 'renamePending'
   const restore = name === 'restoreRead' || name === 'restorePending'
-  const rereading = name === 'rereadClean' || name === 'rereadFailure'
+  const rereading = onFailure || name === 'rereadClean' || name === 'rereadFailure'
   const h = setup({ traceReads: true })
   const input = initial()
   const hidden = { path: oldPath, instanceId: null, hiddenAt: 10 }
@@ -48,7 +48,7 @@ async function checkImport(name) {
     } else if (rereading) {
       await edit(first, a)
       probe = { saved: h.read(), start: h.reads.length, savedWrites: h.writes.length }
-      h.failNextRead(name === 'rereadFailure')
+      h.failNextRead(Boolean(onFailure) || name === 'rereadFailure')
     } else {
       await edit(first, a)
       const next = name === 'laterOnly' ? initial() : input
@@ -65,6 +65,7 @@ async function checkImport(name) {
       probe.beforeNotification = h.writes.length
       probe.notification = h.reads.length
     }
+    if (onFailure) return onFailure({ name, h, first, second, before, probe, backup, replace })
     if (!restore) await merge()
     if (probe) {
       probe.notificationReads = h.reads.length - probe.notification
@@ -119,4 +120,4 @@ async function checkImport(name) {
   }
 }
 
-module.exports = { checkImport }
+module.exports = { checkImport, sorted }

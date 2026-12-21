@@ -21,7 +21,7 @@ function snapshot(dir, tree, read = git) {
     'tests/services/day-state.replay.cjs', 'tests/services/day-state.routes.cjs',
     'tests/services/day-state.edges.cjs', 'tests/services/day-state.retry.cjs',
     'tests/services/day-state.sync.cjs', 'tests/services/day-state.imports.cjs', 'tests/services/day-state.updates.cjs',
-    'tests/services/day-state.reread.cjs',
+    'tests/services/day-state.reread.cjs', 'tests/services/day-state.pending.cjs',
     'tsconfig.json', 'tsconfig.test.json', 'jest.config.js', 'package.json']) {
     cpSync(file, join(dir, file), { recursive: true })
   }
@@ -43,19 +43,26 @@ const groups = {
   routes: ['AFifo', 'BFifo', 'CqueueSlow', 'Cprior', 'Cserial'],
   updates: ['laterOnly', 'restoreRead', 'restorePending'],
   reread: ['rereadClean', 'rereadFailure'],
+  pending: ['pendingPeer', 'pendingLater', 'pendingEdit', 'pendingDelete', 'pendingRestore'],
   sync: ['renamePending', 'laterSync'],
   retry: ['retryClean', 'retryAfterFailure'],
   edges: ['releaseFirst', 'appendFirst', 'merge same month at read', 'merge same month at write'],
 }
 
 export function compareProduct(work, product, group) {
-  assert(Object.hasOwn(groups, group))
+  assert(group === 'product' || Object.hasOwn(groups, group))
   assert.match(product, /^[0-9a-f]{40}$/)
   assert.match(git('cat-file', '-t', product), /^(commit|tree)$/)
-  console.log('Verifier', git('rev-parse', 'HEAD'), 'product', product)
+  const head = git('rev-parse', 'HEAD')
+  if (process.env.GITHUB_ACTIONS === 'true') assert.equal(head, process.env.GITHUB_SHA)
+  console.log('Verifier', head, 'product', product)
+  if (group === 'product') {
+    console.log('Verifier parents', git('show', '-s', '--format=%P', head))
+    if (git('cat-file', '-t', product) === 'commit') console.log('Product parents', git('show', '-s', '--format=%P', product))
+  }
   const dir = join(work, group)
   snapshot(dir, product)
-  return runTests(dir, undefined, group)
+  return runTests(dir, undefined, group === 'product' ? undefined : group)
 }
 
 function runTests(dir, control, group) {
@@ -74,7 +81,7 @@ function runTests(dir, control, group) {
   assert.equal(result.numRuntimeErrorTestSuites, 0)
   assert.equal(result.testResults.length, group || control ? 1 : suites.length)
   const tests = result.testResults.flatMap(suite => suite.assertionResults)
-  let unreached = false
+  let unreached = 0
   if (!control) {
     const outputs = run.stdout.split('\n').filter(line => line.startsWith('{"name":')).map(line => JSON.parse(line))
     assert.deepEqual(outputs.map(row => row.name).sort(), [...cases].sort(), 'Incomplete disk readback')
@@ -83,17 +90,17 @@ function runTests(dir, control, group) {
       assert(['passed', 'failed'].includes(test?.status), 'Missing ' + name)
       const row = outputs.find(item => item.name === name)
       assert(row.final && row.reread && row.log && row.writes.length > 0)
-      const missing = test.failureMessages.some(message => message.includes('UNREACHED additional read failure'))
-      if (missing) unreached = true
+      const missing = test.failureMessages.some(message => /UNREACHED (additional read failure|pending comments)/.test(message))
+      if (missing) unreached++
       console.log(name, missing ? 'UNREACHED' : test.status === 'passed' ? 'PASS' : 'FAIL')
     }
   }
   const failures = tests.filter(test => test.status !== 'passed').map(test => test.fullName)
-  const counts = { old: 3, guard: 1, wait: 2, suppress: 1, routes: 5, edges: 4, retry: 2, sync: 2, updates: 3, reread: 2 }
-  assert.equal(tests.length, counts[control ?? group] ?? 30, 'Reconcile day-state scenarios')
-  if (group) {
+  const counts = { old: 3, guard: 1, wait: 2, suppress: 1, routes: 5, edges: 4, retry: 2, sync: 2, updates: 3, reread: 2, pending: 5 }
+  assert.equal(tests.length, counts[control ?? group] ?? 35, 'Reconcile day-state scenarios')
+  if (!control) {
     assert.equal(run.status, failures.length ? 1 : 0)
-    return unreached ? 2 : run.status
+    return unreached && unreached === failures.length ? 2 : run.status
   }
   assert(!failures.length, 'Failed scenarios: ' + failures.join(', '))
   assert.equal(run.status, 0)
@@ -108,7 +115,7 @@ export function replay(work, attempt) {
   attempt('current product', () => {
     const dir = join(work, 'current')
     snapshot(dir, head)
-    runTests(dir)
+    assert.equal(runTests(dir), 0, 'Current product failed or incomplete')
   })
   attempt('fixed old control', () => {
     const dir = join(work, 'old')
@@ -139,6 +146,6 @@ export function replay(work, attempt) {
   attempt('unmodified merge', () => {
     const dir = join(work, 'merged')
     snapshot(dir, tree, read)
-    runTests(dir)
+    assert.equal(runTests(dir), 0, 'Temporary merge failed or incomplete')
   })
 }
