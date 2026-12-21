@@ -82,15 +82,38 @@ for (const language of ["ja", "en"] as const) {
         await shot("restricted")
         await page.locator(center + " .tc-screen-down").click()
       }
-      const cli = writeNodeCli(info.outputPath("bin"), "session", `
+      const report = info.outputPath("bin", "session.json")
+      const state = () => JSON.parse(fs.readFileSync(report, "utf8"))
+      const cli = writeNodeCli(info.outputPath("bin"), "session", String.raw`
         if (!process.stdin.isTTY) process.exit(0)
         process.stdin.setRawMode(true)
         let value = ""
-        console.log("Outline review / Studio")
+        const file = require("node:path").join(__dirname, "session.json")
+        const query = "\x1b[8$p\x1b[?1007$p"
+        const record = () => require("node:fs").writeFileSync(file, JSON.stringify({
+          grid: [process.stdout.columns, process.stdout.rows],
+          replies: value.match(/\x1b\[\??\d+;\d+\$y/g) || [],
+          pasted: value.includes("paste-check"),
+        }))
+        process.stdout.on("resize", record)
+        let connected = false
+        let returned = false
         process.stdin.on("data", chunk => {
           value += chunk.toString()
-          if (value.includes("ping")) console.log("Session connected")
+          record()
+          if (!connected && value.includes("ping")) {
+            connected = true
+            console.log("Session connected")
+            process.stdout.write(query)
+          }
+          if (!returned && value.includes("back")) {
+            returned = true
+            process.stdout.write(query)
+          }
         })
+        record()
+        console.log("Outline review / Studio")
+        process.stdout.write(query)
       `)
       await enableAiTasks(page, cli, "terminal")
       const boards = page.locator(".ai-board-view-switch__segment")
@@ -113,6 +136,10 @@ for (const language of ["ja", "en"] as const) {
       await capture()
       await taskRow(page, taskPath).locator(".play-stop-button").click()
       await expect(page.locator(today + " .xterm-rows").first()).toContainText("Outline review")
+      const pair = ["\x1b[8;0$y", "\x1b[?1007;0$y"]
+      await expect.poll(() => state().replies).toEqual(pair)
+      await page.waitForTimeout(350)
+      const todayGrid = state().grid
       await click(today + " .tc-center-button")
       await expect(page.locator(".tc-center-group", {hasText: title}).locator("button")).toHaveText(task)
       await capture()
@@ -120,7 +147,18 @@ for (const language of ["ja", "en"] as const) {
       const terminal = page.locator(center + " .xterm-rows").first()
       await expect(terminal).toContainText("Outline review")
       await page.locator(center + " .xterm").first().click()
+      await page.waitForTimeout(350)
+      expect(state().replies).toEqual(pair)
+      const centerGrid = state().grid
+      expect(centerGrid).not.toEqual(todayGrid)
       await page.keyboard.type("ping")
+      await expect.poll(() => state().replies).toEqual([...pair, ...pair])
+      await page.locator(center + " .xterm textarea").first().evaluate(el => {
+        const clipboardData = new DataTransfer()
+        clipboardData.setData("text/plain", "paste-check")
+        el.dispatchEvent(new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }))
+      })
+      await expect.poll(() => state().pasted).toBe(true)
       await expect(terminal).toContainText("Session connected")
       await shot("center")
       await capture()
@@ -148,6 +186,13 @@ for (const language of ["ja", "en"] as const) {
       await expect(badge(today)).toHaveText("0")
       await expect(taskRow(page, taskPath)).toBeVisible()
       await capture()
+      await page.locator(today + " .xterm").first().click()
+      await expect.poll(() => state().grid).toEqual(todayGrid)
+      await page.keyboard.type("back")
+      await expect.poll(() => state().replies).toEqual([...pair, ...pair, ...pair])
+      await page.waitForTimeout(350)
+      expect(state().replies).toHaveLength(6)
+      console.log(language, "Today / Center / Today", todayGrid, centerGrid, state().grid, "6 queries, 6 replies, synthetic paste received")
       await page.setViewportSize({width: 390, height: 800})
       const check = async (root: string) => {
         const frame = page.locator(root)
