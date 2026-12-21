@@ -11,12 +11,13 @@ Imports == {"merge","later","laterOnly","hidden","replace","reread","pending"}
 Done == a = "done" /\ b = "done"
 
 Init ==
-  /\ op \in {"rename", "merge", "hidden", "later", "laterOnly", "replace", "clean", "retry", "reread","pending"}
+  /\ op \in {"rename", "merge", "hidden", "later", "laterOnly", "replace", "clean", "retry", "reread","pending","arrival"}
   /\ a = "start" /\ b = "start"
   /\ disk = CASE op = "hidden" -> Remote \cup {"hiddenOld"}
+               [] op = "arrival" -> Base \cup {"hiddenOld"}
                [] op \in {"merge","later","laterOnly","replace","reread","pending"} -> Remote
                [] OTHER -> Base
-  /\ cache = IF op = "hidden" THEN Base \cup {"hiddenOld"} ELSE Base
+  /\ cache = IF op \in {"hidden","arrival"} THEN Base \cup {"hiddenOld"} ELSE Base
   /\ loaded = {} /\ input = {}
 
 \* Both promises have a snapshot. Either continuation can reserve its write first.
@@ -58,6 +59,54 @@ CommitRename ==
   /\ (b = "leading" /\ a = "writing") \/ (b = "behind" /\ a = "done")
   /\ b' = "done" /\ disk' = cache
   /\ UNCHANGED <<op,a,cache,loaded,input>>
+
+\* Delivery before the rename or after serialization. Both views receive
+\* the same notification while the serialized payload is still pending.
+PublishRename ==
+  /\ op = "arrival" /\ a = "start"
+  /\ a' = "published" /\ cache' = Renamed(disk \ {"hiddenOld"}) \cup {"hiddenNew"}
+  /\ UNCHANGED <<op,b,disk,loaded,input>>
+
+SerializeRename ==
+  /\ op = "arrival" /\ a = "published"
+  /\ a' = "writing" /\ loaded' = cache
+  /\ UNCHANGED <<op,b,disk,cache,input>>
+
+Deliver ==
+  /\ op = "arrival" /\ a \in {"start","writing"} /\ b = "start"
+  /\ b' = "external" /\ disk' = disk \cup {"incoming"}
+  /\ UNCHANGED <<op,a,cache,loaded,input>>
+
+\* The self-write check schedules an import but hands it no file contents.
+DetectExternal ==
+  /\ op = "arrival" /\ a = "writing" /\ b = "external"
+  /\ b' = "scheduled"
+  /\ UNCHANGED <<op,a,disk,cache,loaded,input>>
+
+StartArrival ==
+  /\ op = "arrival" /\ b = "scheduled"
+  /\ b' = IF Fault = "waitRename" THEN "waiting" ELSE "captured"
+  /\ input' = IF b' = "waiting" THEN {} ELSE disk
+  /\ UNCHANGED <<op,a,disk,cache,loaded>>
+
+CommitPeerFirst ==
+  /\ op = "arrival" /\ b = "captured" /\ Fault = "unqueued"
+  /\ b' = "early" /\ disk' = input /\ input' = {}
+  /\ UNCHANGED <<op,a,cache,loaded>>
+
+FlushRename ==
+  /\ op = "arrival" /\ a = "writing"
+  /\ IF Fault = "unqueued" THEN b = "early" ELSE b \in {"waiting","captured"}
+  /\ a' = "done" /\ disk' = loaded
+  /\ UNCHANGED <<op,b,cache,loaded,input>>
+
+ApplyArrival ==
+  /\ op = "arrival" /\ a = "done" /\ b \in {"waiting","captured","early"}
+  /\ b' = "notify"
+  /\ input' = IF b = "waiting" THEN disk ELSE input
+  /\ disk' = disk \cup (input' \cap (IF Fault = "replayOld" THEN {"incoming","hiddenOld"} ELSE {"incoming"}))
+  /\ cache' = disk'
+  /\ UNCHANGED <<op,a,loaded>>
 
 \* An ordinary save mutates the shared month. A rename installs a new month
 \* before writing. A restore replaces it when the write completes.
@@ -158,7 +207,7 @@ WriteImport ==
   /\ UNCHANGED <<op,a,cache,loaded,input>>
 
 NotifyAgain ==
-  /\ op \in {"later","laterOnly"} /\ b = "notify"
+  /\ op \in {"later","laterOnly","arrival"} /\ b = "notify"
   /\ b' = "done" /\ input' = disk /\ disk' = disk \cup cache
   /\ UNCHANGED <<op,a,cache,loaded>>
 
@@ -206,6 +255,8 @@ Clear ==
 
 Finish == Done /\ UNCHANGED vars
 Next == CheckRename \/ LoadAppend \/ ReserveAppend \/ ReserveRename \/ CommitAppend
+        \/ PublishRename \/ SerializeRename \/ Deliver \/ DetectExternal
+        \/ StartArrival \/ CommitPeerFirst \/ FlushRename \/ ApplyArrival
         \/ ReadAgain \/ CommitRename \/ BeginWrite \/ BeginImport \/ WriteFile
         \/ NextUpdate \/ ResolveRead \/ FailAdditional \/ ReadNotification
         \/ PeerInput \/ ResolvePeer \/ WriteImport \/ NotifyAgain \/ QueueThree
@@ -216,6 +267,8 @@ Path == ~Done \/ op # "rename" \/ ("newPath" \in disk /\ "deleted" \notin disk)
 PreserveAppend == ~Done \/ op # "rename" \/ (Base \ {"deleted"}) \cup {"added"} \subseteq disk
 Incoming == ~Done \/ op # "merge" \/ disk = Remote \cup {"latest"}
 Visibility == ~Done \/ op # "hidden" \/ disk = Renamed(Remote) \cup {"hiddenNew"}
+Arrival == ~Done \/ op # "arrival" \/ Remote \ {"deleted"} \subseteq disk
+NewPathOnly == ~Done \/ op # "arrival" \/ disk \ {"incoming"} = Renamed(Base) \cup {"hiddenNew"}
 Later == ~Done \/ op # "later" \/ disk = Remote \cup {"latest","later"}
 WholeMonth == ~Done \/ op # "replace" \/ disk = Backup
 BothInputs == ~Done \/ op # "laterOnly" \/ disk = Remote \cup {"latest","later"}

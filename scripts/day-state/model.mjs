@@ -25,11 +25,13 @@ const readFirst = ['BeginImport', 'BeginWrite', 'WriteFile', 'ResolveRead', 'Wri
 const later = ['BeginImport', 'BeginWrite', 'WriteFile', 'NextUpdate', 'ResolveRead', 'WriteImport', 'NotifyAgain']
 const failedRead = ['BeginImport', 'BeginWrite', 'WriteFile', 'FailAdditional']
 const peerNotice = [...failedRead, 'PeerInput', 'ResolvePeer']
+const arrival = ['PublishRename', 'SerializeRename', 'Deliver', 'DetectExternal', 'StartArrival']
+const settle = ['FlushRename', 'ApplyArrival', 'NotifyAgain']
 const boundaries = {
-  name: 'Boundaries', generated: 119, count: 96,
-  ops: ['rename', 'merge', 'hidden', 'later', 'laterOnly', 'replace', 'clean', 'retry', 'reread', 'pending'],
+  name: 'Boundaries', generated: 138, count: 113,
+  ops: ['rename', 'merge', 'hidden', 'later', 'laterOnly', 'replace', 'clean', 'retry', 'reread', 'pending', 'arrival'],
   rules: ['Path', 'PreserveAppend', 'Incoming', 'Visibility', 'Later', 'BothInputs', 'WholeMonth', 'Saved',
-    'NoEarlyWrite', 'AfterNotification', 'Consumed', 'PeerResult'],
+    'NoEarlyWrite', 'AfterNotification', 'Consumed', 'PeerResult', 'Arrival', 'NewPathOnly'],
   controls: [
     ['staleMonth', 'Path', ['CheckRename', 'LoadAppend', 'ReserveRename', 'ReserveAppend', 'CommitRename', 'CommitAppend']],
     ['skipRecheck', 'PreserveAppend', ['CheckRename', 'LoadAppend', 'ReserveAppend', 'ReserveRename', 'CommitAppend', 'CommitRename']],
@@ -47,6 +49,9 @@ const boundaries = {
     ['oldDelete', 'PeerResult', peerNotice],
     ['keepOld', 'PeerResult', peerNotice],
     ['leak', 'Consumed', peerNotice],
+    ['waitRename', 'Arrival', [...arrival, ...settle]],
+    ['replayOld', 'NewPathOnly', [...arrival, ...settle]],
+    ['unqueued', 'Arrival', [...arrival, 'CommitPeerFirst', ...settle]],
   ],
   checkpoints: [
     ['rename', 'writing', 'leading'], ['rename', 'writing', 'waiting'],
@@ -56,6 +61,10 @@ const boundaries = {
     ['clean', 'saved', 'restored'], ['retry', 'rejected', 'restored'], ['retry', 'retrying', 'restored'],
     ['reread', 'done', 'reading'], ['reread', 'done', 'unreadable'], ['reread', 'done', 'ready'],
     ['pending', 'done', 'unreadable'],
+    ['arrival', 'start', 'external'], ['arrival', 'published', 'external'],
+    ['arrival', 'published', 'start'], ['arrival', 'writing', 'start'], ['arrival', 'writing', 'external'],
+    ['arrival', 'writing', 'scheduled'], ['arrival', 'writing', 'captured'],
+    ['arrival', 'done', 'captured'], ['arrival', 'done', 'notify'],
     ...['peer', 'append', 'edit', 'delete', 'restore'].flatMap(event => [
       ['pending', event, 'notice'], ['pending', event, 'duplicate'],
     ]),
@@ -106,6 +115,12 @@ export function checkCoverage(output, dump, spec = month) {
     assert(stages.has(op + '/done/done'), 'No terminal state for ' + op)
   }
   for (const stage of spec.checkpoints ?? []) assert(stages.has(stage.join('/')), 'Missing ' + stage)
+  if (spec.ops.includes('arrival')) {
+    // A correct final file alone cannot tell whether we exercised both delivery times.
+    const settled = graph.filter(row => row.includes('op = "arrival"') && row.includes('b = "done"'))
+    assert.deepEqual(settled.map(row => /loaded = .*"incoming"/.test(row)).sort(), [false, true],
+      'Expected both rename payloads at readback')
+  }
   return graph.sort()
 }
 
