@@ -91,6 +91,8 @@ type MonthFileRead =
  */
 interface SharedDayStateFiles {
   cache: Map<string, MonthlyDayStateFile>;
+  /** Last successful write, for merging only if a failed load invalidates the mutable month. */
+  committed: Map<string, string>;
   /** A failed load can leave every view that already holds days of this month out of date. */
   readFailures: Map<string, number>;
   /** Content hashes of recent local writes, keyed by file path */
@@ -121,6 +123,7 @@ export class DayStatePersistenceService {
     plugin: TaskChutePluginLike,
     shared: SharedDayStateFiles = {
       cache: new Map(),
+      committed: new Map(),
       readFailures: new Map(),
       recentLocalWriteHashes: new Map(),
       provisionalMonths: new Map(),
@@ -590,6 +593,7 @@ export class DayStatePersistenceService {
     }
     this.provisionalMonths.delete(monthKey);
     // The shared object can include later edits that never reached the file.
+    this.shared.committed.set(monthKey, payload);
     if (!this.needsReload(monthKey, generation)) this.cache.set(monthKey, month);
   }
 
@@ -825,6 +829,7 @@ export class DayStatePersistenceService {
         await this.plugin.app.vault.modify(file, payload);
         const monthKey = this.extractMonthKeyFromPath(file.path);
         if (monthKey) {
+          this.shared.committed.set(monthKey, payload);
           this.cache.set(monthKey, monthly);
         }
       } catch (error) {
@@ -848,6 +853,7 @@ export class DayStatePersistenceService {
 
   clearCache(): void {
     this.cache.clear();
+    this.shared.committed.clear();
     this.monthReads.clear();
   }
 
@@ -855,6 +861,7 @@ export class DayStatePersistenceService {
     const date = this.getDateFromKey(dateKey);
     const monthKey = this.getMonthKey(date);
     this.cache.delete(monthKey);
+    this.shared.committed.delete(monthKey);
   }
 
   /**
@@ -868,7 +875,9 @@ export class DayStatePersistenceService {
     merged: MonthlyDayStateFile | null
     affectedDateKeys: string[]
   }> {
-    const localCached = this.cache.get(monthKey);
+    // A fresh reader may already have filled the cache with the remote file.
+    const committed = this.needsReload(monthKey) ? this.shared.committed.get(monthKey) : undefined;
+    const localCached = committed ? this.normalizeMonthlyState(JSON.parse(committed)) : this.cache.get(monthKey);
     const generation = this.readGeneration(monthKey);
 
     const read = await this.readMonthFile(monthKey);
@@ -1057,6 +1066,7 @@ export class DayStatePersistenceService {
     // Clear cache to force a fresh read from disk
     const generation = this.viewGeneration(monthKey);
     this.cache.delete(monthKey);
+    this.shared.committed.delete(monthKey);
     const diskMonth = await this.loadMonth(monthKey);
 
     const mergedMonthly = cloneMonthlyState(diskMonth);
