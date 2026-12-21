@@ -11,7 +11,9 @@ An interrupted handoff must leave the file or deliver the proposal. Dropping bot
 
 From the repository root in the disposable Linux job with Node 22, Java 17+, curl and `npm ci`, run `scripts/verification/check.sh current`. See [the workflow](../../../.github/workflows/proposals.yml) for the other three exact checkouts and test overlay. TLC from TLA+ tools v1.8.0 explores every interleaving of the finite [model](Inbox.tla) with [this configuration](Inbox.cfg). Use /statechart to read each result. The log and all concrete counterexamples are in verification.log.
 
-The command requires both counterexamples with early removal, then checks deferred removal. [Replay](../../../scripts/verification/replay.mjs) runs the [real functions](../../../tests/features/goal/proposal.model.cjs) through the locked Jest installation. Use `node scripts/verification/replay.mjs` for strict mode. Every finding fails strict mode. Fixed checkouts require an exact match. On current, all ten cases must run. A new finding fails and a resolved one prompts retirement. The separate Sync check still blocks unexamined product changes.
+The command requires both counterexamples with early removal, then checks deferred removal. [Replay](../../../scripts/verification/replay.mjs) runs the [real functions](../../../tests/features/goal/proposal.model.cjs) through the locked Jest installation. Use `node scripts/verification/replay.mjs` for strict mode. Every finding fails strict mode. Fixed checkouts require an exact match. On current, all ten cases must run. A new finding fails and a resolved one prompts retirement.
+
+Product PRs run the regression checks without advancing Sync. A mismatch fails maintenance on main pushes, weekly runs and PRs that change the verification files. Inspect those failures even when the regression jobs pass.
 
 ## Correspondence
 

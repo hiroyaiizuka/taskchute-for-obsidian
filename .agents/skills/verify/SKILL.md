@@ -7,7 +7,7 @@ description: Drive TaskChute Plus in Linux Obsidian on Actions after changes to 
 
 ## Launch
 
-Read [the map](features/README.md). Use Proposal verification on the PR head. On its disposable Linux runner with Node 22, run `npm ci` then `scripts/verification/drive.sh` from product/. Never start Obsidian on a personal machine. The existing fixture downloads Obsidian 1.13.7, installs the build into a fresh vault and launches a separate profile per case under Xvfb with one worker.
+Read [the map](features/README.md). Use Proposal verification on the PR's test merge. On its disposable Linux runner with Node 22, run `npm ci` then `scripts/verification/drive.sh` from product/. Never start Obsidian on a personal machine. The existing fixture downloads Obsidian 1.13.7, installs the build into a fresh vault and launches a separate profile per case under Xvfb with one worker.
 
 ## Doctor
 
@@ -27,10 +27,12 @@ The fixture closes its browser and process group. The driver removes its scratch
 
 ## Maintenance
 
-Run `node scripts/verification/maintenance.mjs` on a full checkout. After the weekly Actions run use /maintain-verification-skill for changed entries and [proposal-inbox](../proposal-inbox/SKILL.md) for save semantics. Update the map and cases together.
+[Scope](../../../scripts/verification/scope.mjs) selects the four regression runs for changes to these features, their shared dependencies or verification files. Check both paths of a move. Changing the PR base recalculates the scope. Editing the description only rechecks UI evidence. A skipped matrix supplies no device result.
+
+Run `node scripts/verification/maintenance.mjs` on a full checkout outside a PR event. Main pushes, the weekly run and verification changes check Sync strictly. Use /maintain-verification-skill for changed entries and [proposal-inbox](../proposal-inbox/SKILL.md) for save semantics. Update the map, scope and cases together.
 
 | Rule | Check |
 | --- | --- |
 | New UI needs before and after images. Show interactive changes in motion. | maintenance.mjs checks distinct embedded images and motion links. Review ambiguous links, visibility and actual frame content by hand. |
 | Keep task and proposal evidence after teardown | drive.sh checks final readbacks. |
-| Check changes to monitored product files | maintenance.mjs compares the product with Sync. |
+| Keep verification current | The maintenance job compares the product with Sync independently of feature PRs. |

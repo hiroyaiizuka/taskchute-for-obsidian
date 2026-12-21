@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { parser } from '@lezer/markdown'
+import { git, inspect, range, scope } from './scope.mjs'
 
-const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
 const read = path => readFileSync(path, 'utf8')
 const skills = '.agents/skills'
 const map = skills + '/verify/features'
@@ -48,12 +47,19 @@ function evidence(body) {
   return { prose, links }
 }
 
-function media(files, diff, body) {
-  const ui = files.some(file => /\.css$|^src\/.*(?:\/(?:views?|ui)\/|Modal\.ts$|View\.ts$|Picker\.ts$)/i.test(file))
-  if (!ui) return files.some(file => file.startsWith('src/')) ? 'warn: check whether UI changed' : 'ok'
+function media(files, diff, body, css = '') {
+  if (!files.some(file => /^(?:src\/|main\.ts$)|\.css$/i.test(file))) return 'ok'
+  const lines = patch => patch.split('\n').filter(line => /^[+-](?![+-]{2})/.test(line))
+    .map(line => line.slice(1).trim()).filter(line => line && !/^(?:\/\/|\/\*|\* |\*\/)/.test(line))
+  const code = lines(diff).join('\n')
+  const interaction = /\b(?:onClick|onclick|onSubmit|onInput|registerDomEvent|onKeydown)\b/.test(code) ||
+    /\b(?:addEventListener|removeEventListener|on)\(\s*['"](?:click|dblclick|change|input|submit|key|mouse|pointer|touch|drag|drop|focus|blur|contextmenu)/.test(code) ||
+    /(?:^|\b(?:toggle|button|input|dropdown|select|text|checkbox|slider|control|field))\.onChange\s*\(/im.test(code)
+  const visible = /\b(?:createEl|createDiv|createSpan|createElement|setText|setTitle|setButtonText|setIcon|setTooltip|setPlaceholder|setLabel|setDesc|addClass|removeClass|toggleClass|appendChild|replaceChildren)\s*\(/.test(code) ||
+    /\.(?:style|classList|className|textContent|innerText|innerHTML|ariaLabel)\b|new Notice\(|\bsetAttribute\(['"](?:aria-|title|placeholder|class)/.test(code)
+  if (!interaction && !visible && !lines(css).length) return 'warn: check whether UI changed'
   const { prose, links } = evidence(body.replace(/<(code|pre)\b[^>]*>[\s\S]*?<\/\1>/gi, ''))
   const images = new Set(links.filter(link => /\.(png|jpe?g|webp)$/i.test(link)))
-  const interaction = /^[+-].*(?:addEventListener|onClick|\.onclick|onChange|onSubmit|\.on\(['"](?:click|change|input))/m.test(diff)
   const motion = links.some(link => /\.gif$/i.test(link)) ||
     /(?:https:\/\/|\]\(|<video\b[^>]*\bsrc=["'])[^\s)>"']+\.(gif|mp4|mov|webm)\b/i.test(prose)
   const opaque = /https:\/\/github\.com\/user-attachments\/|https:\/\/user-images\.githubusercontent\.com\//i.test(prose) ||
@@ -77,6 +83,12 @@ assert.match(media(change, click, pair), /^fail: show the action/)
 assert.match(media(change, click, pair + ' https://github.com/user-attachments/assets/unknown'), /^warn:/)
 assert.equal(media(change, click, pair + ' ![Flow](https://example.org/flow.gif)'), 'ok')
 assert.equal(media(['tests/example.ts'], click, ''), 'ok')
+assert.match(media(change, '+ const cache = new Map()', ''), /^warn:/)
+assert.match(media(change, '+ signal.addEventListener("abort", cleanup)', ''), /^warn:/)
+assert.match(media(change, '+ // button.onClick(handler)', ''), /^warn:/)
+assert.match(media(change, '- title.setText("Old")', ''), /^fail: show distinct/)
+assert.match(media(['styles.css'], '', '', '+ .button { color: red }'), /^fail: show distinct/)
+assert.match(media(['src/ui/project/ProjectBoardView.ts'], click, pair), /^fail: show the action/)
 const flow = ' ![Flow](https://example.org/flow.gif)'
 const relative = '![Before](./docs/before.png) ![After](docs/after.jpg)'
 const controls = [
@@ -102,34 +114,76 @@ const outcomes = controls.map(([name, sample]) => {
 })
 assert.deepEqual(outcomes, controls.map(([, , expected]) => expected))
 
-if (process.env.GITHUB_EVENT_NAME === 'pull_request') {
-  const { pull_request: pr } = JSON.parse(read(process.env.GITHUB_EVENT_PATH))
-  const range = 'HEAD^1...HEAD^2'
-  const files = git('diff', '--name-only', '-z', range).split('\0')
-  const result = media(files, git('diff', '-U0', range, '--', 'src'), pr.body ?? '')
-  if (result.startsWith('warn')) console.log('::warning::' + result)
-  assert(!result.startsWith('fail'), result)
+function verifyPlan(plan, changed, css, drift) {
+  if (plan.files) {
+    const result = media(plan.files, changed, plan.body, css)
+    assert(!result.startsWith('fail'), result)
+    if (result.startsWith('warn')) console.log('::warning::' + result)
+  }
+  if (plan.strict) assert(!drift, 'Recheck proposal transitions, traces and feature map before advancing Sync.\n' + drift)
 }
 
-for (const skill of ['verify', 'proposal-inbox']) {
-  const dir = skills + '/' + skill + '/'
-  const text = read(dir + 'SKILL.md')
-  assert(text.startsWith('---\nname: ' + skill + '\ndescription: ') && text.includes('\n---\n'))
-  for (const [,link] of text.matchAll(/\]\(([^)]+)\)/g)) read(dir + link)
+const proposal = 'src/features/goal/proposal/ProposalInbox.ts'
+const asset = 'scripts/verification/replay.mjs'
+const unrelated = 'src/features/calendar/services/CalendarService.ts'
+const edit = { action: 'edited', changes: { body: {} } }
+const retarget = { action: 'edited', changes: { base: { ref: {} } } }
+const starter = 'src/features/task-actions/TaskActionAiTaskStarter.ts'
+const internal = [
+  media(['src/features/goal/sessionTaskEnd.ts'], '+ const dispose = manager.onChange((record, change) => {', ''),
+  media(['src/features/ai-task/services/AiTaskManager.ts'], '- this.listeners.delete(onChange)', ''),
+  media(['src/features/core/views/TaskChuteView.ts'], '+ const dispose = manager.onChange(handler)', ''),
+]
+console.log('Session controls', scope({}, [starter]), internal)
+assert(internal.every(result => result.startsWith('warn:')))
+assert.match(media(change, '+ toggle.onChange(handler)', pair), /^fail: show the action/)
+for (const [label, event, files, regression, strict] of [
+  ['unrelated', {}, [unrelated], false, false],
+  ['body', edit, [proposal, asset], false, false],
+  ['base', retarget, [proposal], true, false],
+  ['session start', {}, [starter], true, false],
+  ['task creation', {}, ['src/features/recipe/services/TaskRecipeAssignmentService.ts'], true, false],
+  ['move out', {}, [proposal, unrelated], true, false],
+  ['mixed', {}, [unrelated, 'src/services/TimerService.ts'], true, false],
+  ['verification', {}, [proposal, asset], true, true],
+  ['main or weekly', undefined, [], true, true],
+]) {
+  const plan = scope(event, files)
+  assert.deepEqual(plan, { regression, strict }, label)
+  if (strict) assert.throws(() => verifyPlan(plan, '', '', proposal), /Recheck proposal/)
+  else verifyPlan(plan, '', '', proposal)
+  verifyPlan(plan, '', '', '')
+  console.log('Scope control', label, plan)
 }
-const pages = [...read(map + '/README.md').matchAll(/\]\(\.\/([\w-]+\.md)\)/g)]
-assert(pages.length >= 3 && pages.length <= 5)
-for (const [,page] of pages) {
-  assert.deepEqual(read(map + '/' + page).match(/^## .+$/gm), [
-    '## Sub-features', '## How to get to it (user POV)', '## Driving it with Playwright', '## Gotchas',
-  ])
-}
+const editedUI = { ...scope(edit, change), files: change }
+assert.throws(() => verifyPlan({ ...editedUI, body: pair }, click, '', ''), /show the action/)
+verifyPlan({ ...editedUI, body: pair + flow }, click, '', '')
 
-const sync = read(model + '/SKILL.md').match(/^Sync: ([0-9a-f]{40})$/m)?.[1]
-assert(sync, 'Record the last inspected product commit')
-const drift = git('diff', '--name-only', sync, 'HEAD', '--', ...covered)
-const paths = git('diff', '--name-only', sync, 'HEAD', '--', ...entries)
-if (paths) console.log('::warning::Recheck the affected feature entries with /maintain-verification-skill')
-console.log('Weekly review: /maintain-verification-skill and /maintain-formal-verification-skill')
-console.log('Changed entry points', paths || 'none')
-assert(!drift, 'Recheck proposal transitions, traces and feature map before advancing Sync.\n' + drift)
+const plan = inspect()
+console.log('Regression:', plan.regression, 'Strict maintenance:', plan.strict)
+let drift = ''
+if (plan.strict) {
+  for (const skill of ['verify', 'proposal-inbox']) {
+    const dir = skills + '/' + skill + '/'
+    const text = read(dir + 'SKILL.md')
+    assert(text.startsWith('---\nname: ' + skill + '\ndescription: ') && text.includes('\n---\n'))
+    for (const [,link] of text.matchAll(/\]\(([^)]+)\)/g)) read(dir + link)
+  }
+  const pages = [...read(map + '/README.md').matchAll(/\]\(\.\/([\w-]+\.md)\)/g)]
+  assert(pages.length >= 3 && pages.length <= 5)
+  for (const [,page] of pages) {
+    assert.deepEqual(read(map + '/' + page).match(/^## .+$/gm), [
+      '## Sub-features', '## How to get to it (user POV)', '## Driving it with Playwright', '## Gotchas',
+    ])
+  }
+
+  const sync = read(model + '/SKILL.md').match(/^Sync: ([0-9a-f]{40})$/m)?.[1]
+  assert(sync, 'Record the last inspected product commit')
+  drift = git('diff', '--no-renames', '--name-only', sync, 'HEAD', '--', ...covered)
+  const paths = git('diff', '--no-renames', '--name-only', sync, 'HEAD', '--', ...entries)
+  if (paths) console.log('::warning::Recheck the affected feature entries with /maintain-verification-skill')
+  console.log('Weekly review: /maintain-verification-skill and /maintain-formal-verification-skill')
+  console.log('Changed entry points', paths || 'none')
+}
+const diff = (...paths) => plan.files ? git('diff', '--no-renames', '-U0', range, '--', ...paths) : ''
+verifyPlan(plan, diff('src', 'main.ts', ':!*.css'), diff('*.css'), drift)

@@ -14,6 +14,8 @@ jobs:
   maintenance:
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      regression: ${{ steps.scope.outputs.regression }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,11 +25,14 @@ jobs:
         with:
           node-version: '22'
           package-manager-cache: false
+      - id: scope
+        run: node scripts/verification/scope.mjs >> "$GITHUB_OUTPUT"
       - run: npm ci --ignore-scripts
       - run: node scripts/verification/maintenance.mjs
 
   proposals:
-    if: github.event.action != 'edited'
+    needs: maintenance
+    if: "!cancelled() && needs.maintenance.outputs.regression != 'false'"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
