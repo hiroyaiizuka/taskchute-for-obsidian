@@ -2502,6 +2502,84 @@ describe('renaming a task file (LEV-631)', () => {
 })
 
 describe('a merge beside a cached day save (LEV-631)', () => {
+  it.each(['backup', 'modify'])('keeps only the new hidden path when merging during rename %s', async (phase) => {
+    const { plugin, store, vault } = createPlugin()
+    const key = '2026-10-01'
+    const original = otherDay()
+    original.hiddenRoutines = [{ path: 'TASKS/a.md', instanceId: null, hiddenAt: 1000 }]
+    const file = (second: DayState) => JSON.stringify({
+      days: { [key]: original, '2026-10-02': second },
+      metadata: { version: '1.0', lastUpdated: '2026-10-02T00:00:00.000Z' },
+    })
+    const second = dayWith('second')
+    store.set(PATH, file(second))
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    await a.days.ensure(key)
+    await b.days.ensure('2026-10-02')
+    second.comments!.push({ id: 'incoming', at: 3000, text: 'incoming', updatedAt: 3000 })
+    store.set(PATH, file(second))
+
+    const hold = holdOnce()
+    if (phase === 'backup') {
+      vault.adapter.write.mockImplementationOnce(hold.wait)
+    } else {
+      vault.modify.mockImplementationOnce(async (target, content) => {
+        await hold.wait()
+        store.set(target.path, content)
+      })
+    }
+    const rename = a.days.renameTaskPath('TASKS/a.md', 'TASKS/z.md')
+    expect(await untilHeld(hold)).toBe(true)
+    const merge = b.merge()
+    await settle()
+    hold.release()
+    await Promise.all([rename, merge])
+
+    const fresh = makeDayStore(new DayStatePersistenceService(plugin))
+    await fresh.ensure(key)
+    expect(fresh.isHidden({ dateKey: key, instanceId: 'other', path: 'TASKS/z.md' })).toBe(true)
+    expect(fresh.isHidden({ dateKey: key, instanceId: 'other', path: 'TASKS/a.md' })).toBe(false)
+    expect(deletedPathsOn(store, key)).toEqual(['TASKS/z.md'])
+    expect(textsOf(await fresh.ensure('2026-10-02'))).toEqual(['second', 'incoming'])
+  })
+
+  it.each([true, false])('keeps both appends when the later input repeats the first one (%s)', async (includesIncoming) => {
+    const { plugin, store, vault } = createPlugin()
+    const second = dayWith('second')
+    store.set(PATH, syncedFile(second))
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    const first = await a.days.ensure('2026-10-01')
+    await b.days.ensure('2026-10-02')
+    const incoming = { id: 'incoming', at: 3000, text: 'incoming', updatedAt: 3000 }
+    second.comments!.push(incoming)
+    const initial = syncedFile(second)
+    store.set(PATH, initial)
+    const hold = holdOnce()
+    vault.read.mockImplementationOnce(async () => {
+      await hold.wait()
+      return initial
+    })
+    const merge = b.merge()
+    expect(await untilHeld(hold)).toBe(true)
+    first.comments!.push({ id: 'latest', at: 3000, text: 'latest', updatedAt: 3000 })
+    await a.days.persist('2026-10-01')
+    const later = includesIncoming ? second : dayWith('second')
+    later.comments!.push({ id: 'later', at: 4000, text: 'later', updatedAt: 4000 })
+    store.set(PATH, syncedFile(later))
+    hold.release()
+    await merge
+    await b.merge()
+
+    const reader = new DayStatePersistenceService(plugin)
+    expect(textsOf(await reader.loadDay(october(1)))).toEqual(['kept comment', 'latest'])
+    expect(textsOf(await reader.loadDay(october(2)))?.sort()).toEqual(['incoming', 'later', 'second'])
+    expect(noticeMock).not.toHaveBeenCalled()
+  })
+
   it.each(['read', 'write'])('keeps the incoming comment on another day during a pending %s', async (op) => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, syncedFile(dayWith('second')))
