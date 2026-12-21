@@ -20,7 +20,7 @@ function snapshot(dir, tree, read = git) {
     'tests/services/day-state.harness.cjs', 'tests/services/day-state.controls.cjs',
     'tests/services/day-state.replay.cjs', 'tests/services/day-state.routes.cjs',
     'tests/services/day-state.edges.cjs', 'tests/services/day-state.retry.cjs',
-    'tests/services/day-state.sync.cjs',
+    'tests/services/day-state.sync.cjs', 'tests/services/day-state.imports.cjs', 'tests/services/day-state.updates.cjs',
     'tsconfig.json', 'tsconfig.test.json', 'jest.config.js', 'package.json']) {
     cpSync(file, join(dir, file), { recursive: true })
   }
@@ -36,6 +36,7 @@ function inject(dir, before, after) {
 
 const groups = {
   routes: ['AFifo', 'BFifo', 'CqueueSlow', 'Cprior', 'Cserial'],
+  updates: ['laterOnly', 'restoreRead', 'restorePending'],
   sync: ['renamePending', 'laterSync'],
   retry: ['retryClean', 'retryAfterFailure'],
   edges: ['releaseFirst', 'appendFirst', 'merge same month at read', 'merge same month at write'],
@@ -52,7 +53,8 @@ export function compareProduct(work, product, group) {
 }
 
 function runTests(dir, control, group) {
-  const suite = control ? 'controls' : group ?? '{replay,routes,edges,retry,sync}'
+  const suites = ['replay', ...Object.keys(groups)]
+  const suite = control ? 'controls' : group ?? '{' + suites.join(',') + '}'
   const cases = group ? groups[group] : Object.values(groups).flat()
   const args = ['node_modules/jest/bin/jest.js', '--runInBand', '--testMatch', '**/day-state.' + suite + '.cjs',
     '--json', '--outputFile=result.json', '--verbose']
@@ -64,7 +66,7 @@ function runTests(dir, control, group) {
   process.stdout.write(run.stdout)
   const result = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'))
   assert.equal(result.numRuntimeErrorTestSuites, 0)
-  assert.equal(result.testResults.length, group || control ? 1 : 5)
+  assert.equal(result.testResults.length, group || control ? 1 : suites.length)
   const tests = result.testResults.flatMap(suite => suite.assertionResults)
   if (!control) {
     const outputs = run.stdout.split('\n').filter(line => line.startsWith('{"name":')).map(line => JSON.parse(line))
@@ -79,7 +81,7 @@ function runTests(dir, control, group) {
   }
   const failures = tests.filter(test => test.status !== 'passed').map(test => test.fullName)
   const counts = { old: 3, guard: 1, wait: 2, suppress: 1 }
-  assert.equal(tests.length, control ? counts[control] : group ? cases.length : 25, 'Reconcile day-state scenarios')
+  assert.equal(tests.length, control ? counts[control] : group ? cases.length : 12 + cases.length, 'Reconcile day-state scenarios')
   if (group) {
     assert.equal(run.status, failures.length ? 1 : 0)
     return run.status

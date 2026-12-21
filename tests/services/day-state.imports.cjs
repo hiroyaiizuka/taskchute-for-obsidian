@@ -1,0 +1,90 @@
+/* global expect, process -- Jest supplies these outside the default test glob. */
+const {
+  setup, readback, a, b, month, oldPath, newPath, comment, deletion, initial, edit, setImmediate,
+} = require('./day-state.harness.cjs')
+
+// The fixture timestamps are identical. Compare the full multiset without a tie-break rule.
+function sorted(comments) {
+  return comments?.slice().sort((x, y) => x.id.localeCompare(y.id))
+}
+
+async function checkImport(name) {
+  const rename = name === 'renamePending'
+  const restore = name === 'restoreRead' || name === 'restorePending'
+  const h = setup({ traceReads: true })
+  const input = initial()
+  const hidden = { path: oldPath, instanceId: null, hiddenAt: 10 }
+  if (rename) input.days[a].hiddenRoutines = [hidden]
+  h.put(input)
+  const first = h.open()
+  const second = h.open()
+  await first.getDayState(a)
+  await second.getDayState(b)
+  const merge = () => second.dayStateManager.options.dayStateService.mergeExternalChange(month)
+  input.days[b].comments.push(comment('incoming'))
+  h.put(input)
+  const before = h.read()
+  h.reads.length = 0
+  const backup = initial()
+  backup.days[a].comments = [comment('restored')]
+  backup.days[b].comments = [comment('backup')]
+  const replace = () => h.files.restoreMonth(month, JSON.stringify(backup))
+  const gate = h.pause(rename || name === 'restorePending' ? 'write' : 'read')
+  let external
+  if (rename || name === 'restorePending') {
+    const changing = rename ? first.dayStateManager.renameTaskPath(oldPath, newPath) : replace()
+    await gate.at
+    const importing = merge()
+    await setImmediate()
+    gate.resume()
+    await Promise.all([changing, importing])
+  } else {
+    const importing = merge()
+    await gate.at
+    if (restore) {
+      await replace()
+    } else {
+      await edit(first, a)
+      const next = name === 'laterOnly' ? initial() : input
+      next.days[b].comments.push(comment('later'))
+      h.put(next)
+      external = h.read()
+    }
+    gate.resume()
+    await importing
+    if (!restore) await merge()
+  }
+
+  const reads = h.reads.slice()
+  const { final, reread, log } = await readback(h)
+  const store = h.open().dayStateManager
+  store.clear()
+  const loaded = { [a]: await store.ensure(a), [b]: await store.ensure(b) }
+  const isHidden = path => store.isHidden({ dateKey: a, instanceId: 'another-task', path })
+  const visibility = { oldHidden: isHidden(oldPath), newHidden: isHidden(newPath) }
+  process.stdout.write(JSON.stringify({
+    name, before, reads, external, writes: h.writes, final, reread, log, loaded, visibility,
+  }) + '\n')
+
+  const one = restore ? backup.days[a].comments : [comment('first')]
+  const two = restore ? backup.days[b].comments : [comment('second'), comment('incoming')]
+  if (!restore && !rename) {
+    one.push(comment('latest-' + a))
+    two.push(comment('later'))
+  }
+  for (const days of [final, reread, loaded]) {
+    expect(sorted(days[a]?.comments)).toEqual(sorted(one))
+    expect(sorted(days[b]?.comments)).toEqual(sorted(two))
+    expect(days[a]?.deletedInstances).toEqual([{ ...deletion, path: rename ? newPath : oldPath }])
+  }
+  expect(sorted(log[a])).toEqual(sorted(one))
+  expect(sorted(log[b])).toEqual(sorted(two))
+  expect(visibility).toEqual({ oldHidden: false, newHidden: rename })
+  if (rename) {
+    for (const days of [final, reread, loaded]) {
+      expect(days[a].hiddenRoutines).toEqual([{ ...hidden, path: newPath }])
+    }
+  }
+}
+
+module.exports = { checkImport }

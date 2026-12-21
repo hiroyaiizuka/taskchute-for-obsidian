@@ -48,6 +48,8 @@ env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state
 
 `--sync` と製品IDを指定する。renamePending は改名の月書込を止めて取込を開始する。新しいパスだけが非表示となり、別のタスクが旧名を使うときの Store.isHidden が false、一時削除が新パスだけであることを確認する。laterSync は取込の初回読取を止め、1日に追記してから2日に incoming と later のある月を置く。最初の読取を解放して再通知し、各コメントが1件ずつ残ることを確認する。比較するのは一時ディスク、新規サービス、LogView のコメント、キャッシュ破棄後の Store。実際の同期イベントの配送は模擬しない。
 
+`--updates` は同じ製品指定で3件を確認する。laterOnly は後から届く月に second と later だけがあり、先に読んだ incoming も残す。laterSync と同じく同時刻のコメントは順序を問わず、内容と件数を比較する。restoreRead は取込読取中に全月復元、restorePending は復元書込中に取込を開始し、どちらも復元前の入力を戻さない。
+
 ## 判定
 
 1. [Month.tla](Month.tla) と [Month.cfg](Month.cfg) の結果を pstack の /statechart で読む。全到達状態の探索と各条件の検査は別々に走る。通常の探索は7初期状態、78生成、55状態、残り0。反例で止まった回の件数を完走件数に使わない。
