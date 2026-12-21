@@ -261,10 +261,10 @@ describe('the run ledger of a manager (LEV-563)', () => {
       })
       return window.manager.startPreparedRun(prepared)
     }
-    const exitCli = async (id: string) => {
+    const exitCli = async (id: string, code = 0) => {
       device.clock.advance(5_000)
       const time = Date.now() - 1_000
-      fs.writeFileSync(exitFile(id), `0 ${time / 1000}\n`)
+      fs.writeFileSync(exitFile(id), `${code} ${time / 1000}\n`)
       broker.terminals.get(id)!.onData(CLI_EXIT_MARKER)
       await flush()
       return iso(time)
@@ -325,12 +325,55 @@ describe('the run ledger of a manager (LEV-563)', () => {
 
     test.each(['saved', 'failed'])('closing the shell keeps the CLI log result of %s', async (log) => {
       const { id } = await start()
+      const lookup = jest.spyOn(window.deps.logWriter, 'findRunLog')
       if (log === 'failed') device.notes.failNext()
       await exitCli(id)
       broker.only.onExit({ status: 'succeeded', exitCode: 0, signal: null })
       await flush()
       expect(runs()[0].log).toBe(log)
+      expect(lookup).not.toHaveBeenCalled()
       expect(device.notes.all()).toHaveLength(log === 'saved' ? 1 : 0)
+    })
+
+    test.each([
+      ['awaiting the create response', 'saved'],
+      ['already acknowledged', 'saved'],
+      ['write failed', 'failed'],
+      ['only another run saved', 'failed'],
+      ['lookup throws', 'failed'],
+    ])('closing a restored shell settles the CLI log when %s', async (scenario, log) => {
+      const record = await start()
+      let release!: () => void
+      const response = new Promise<void>((resolve) => { release = resolve })
+      if (scenario === 'only another run saved') {
+        await window.deps.logWriter.writeTerminalRunLog!({ ...record, id: 'other' }, 'other session')
+      }
+      if (log === 'failed') device.notes.failNext()
+      if (scenario === 'awaiting the create response') device.notes.afterCreate = () => response
+      const cliEndedAt = await exitCli(record.id, 7)
+      const notes = device.notes.all()
+      expect(notes.map((n) => n.fields.run_id)).toEqual(
+        scenario === 'only another run saved' ? ['other'] : log === 'saved' ? [record.id] : [],
+      )
+      window.manager.prepareForRendererReload()
+      release()
+      await flush()
+      window = await open()
+      broker.only.onAttached?.(42)
+      const restored = window.manager.getRun(record.id)!
+      expect(restored.logNotePath !== undefined).toBe(scenario === 'already acknowledged')
+      const lookup = jest.spyOn(window.deps.logWriter, 'findRunLog')
+      if (scenario === 'lookup throws') lookup.mockRejectedValueOnce(new Error('cannot read log'))
+      device.clock.advance(60_000)
+      broker.only.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+      await flush()
+      const closed = runs()[0]
+      window.manager.prepareForRendererReload()
+      window = await open()
+      expect(runs()[0]).toEqual(closed)
+      expect(closed).toMatchObject({ runId: record.id, cliEndedAt, status: 'succeeded', log })
+      expect(device.notes.all()).toEqual(notes)
+      expect(lookup).toHaveBeenCalledTimes(scenario === 'already acknowledged' ? 0 : 1)
     })
   })
 
