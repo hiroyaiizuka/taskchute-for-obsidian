@@ -3625,7 +3625,7 @@ export class AiTaskManager {
       const transcriptPath = record.transcriptPath
       internal.persistQueue = internal.persistQueue
         .then(async () => {
-          this.ledger?.logged(record.id, internal.cliLogSaved ?? (record.logNotePath !== undefined))
+          this.ledger?.logged(record.id, await this.cliLogWasSaved(internal))
           if (transcriptPath !== undefined) await this.deps.terminal?.readAndDeleteFile(transcriptPath).catch(() => '')
         })
         .then(() => {
@@ -3650,6 +3650,18 @@ export class AiTaskManager {
     internal.persistQueue = internal.persistQueue
       .then(() => this.persistTurnLog(internal))
       .then(() => this.notifyPersisted(internal))
+  }
+
+  private async cliLogWasSaved({ record, cliLogSaved }: InternalRun): Promise<boolean> {
+    if (cliLogSaved !== undefined) return cliLogSaved
+    if (record.logNotePath !== undefined) return true
+    // A reload can capture the session after the note was created but before its path came back.
+    try {
+      return Boolean(await this.deps.logWriter.findRunLog?.(record))
+    } catch (error) {
+      this.deps.log?.('warn', '[AiTaskManager] Failed to look for a run log', error)
+      return false
+    }
   }
 
   /**
