@@ -26,3 +26,25 @@ for source in "$HOME/main" "$HOME/source"; do
   grep 'LEV-631 persisted comments' "$OUT/${source##*/}.log" > "$OUT/${source##*/}.txt"
 done
 diff -u "$OUT/main.txt" "$OUT/source.txt"
+
+# The first cache invalidation dropped a completed save. Main kept it.
+git worktree add --detach "$HOME/invalidated" 53fd6af47f82b8c0fe7cb9d41a318f203cb53a7e
+ln -s "$HOME/source/node_modules" "$HOME/invalidated/node_modules"
+for version in main invalidated source; do
+  cd "$HOME/$version"
+  git rev-parse HEAD
+  testfile=tests/services/day-state-partial-read.test.ts
+  probe=tests/services/lev-615-committed.test.ts
+  cp "$HOME/source/$testfile" "$probe"
+  result=0
+  npm run test:unit -- --runInBand --runTestsByPath "$probe" -t 'merges a completed local save .*queued edit false' \
+    2>&1 | tee "$OUT/committed-$version.log" || result=$?
+  if [[ $version == invalidated ]]; then
+    test "$result" = 1
+    grep -E 'Tests: +1 failed,' "$OUT/committed-$version.log"
+    grep -E '^[[:space:]]*-[[:space:]]+"local",' "$OUT/committed-$version.log"
+  else
+    test "$result" = 0
+    grep -E 'Tests: .*1 passed,' "$OUT/committed-$version.log"
+  fi
+done

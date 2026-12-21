@@ -1730,6 +1730,53 @@ describe('two saves that read the month at the same time', () => {
     }
   })
 
+  it.each([false, true])('merges a completed local save after a pending background read fails (queued edit %s)', async (queued) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    const calls = holdVault(vault)
+    const key = '2026-10-02'
+    const loading = b.days.ensure(key)
+    const saving = a.files.saveDay(october(2), dayWith('local'))
+    await settle()
+    expect(calls.map((call) => call.kind)).toEqual(['read', 'read'])
+    const background = calls.shift()!
+    await letAllGo(calls, 'the earliest call first')
+    await saving
+    expect(todayOnDisk(store).comments).toEqual(['local'])
+
+    const first = queued ? a.files.saveDay(october(5), dayWith('first')) : undefined
+    const writing = queued ? await letReadsGoUntilWrite(calls) : undefined
+    const later = queued ? outcome(a.files.saveDay(october(2), dayWith('refused'))) : undefined
+    await settle()
+    background.fail(new Error('background read failed'))
+    await loading
+    if (writing) {
+      writing.go()
+      await letAllGo(calls, 'the earliest call first')
+      await first
+      expect(await later).toBe('refused')
+    }
+    store.set(PATH, syncedFile())
+    if (queued) {
+      const fresh = service.loadDay(october(2))
+      await letAllGo(calls, 'the earliest call first')
+      expect(textsOf(await fresh)).toEqual(['other device today'])
+    }
+    const merge = a.merge()
+    await letAllGo(calls, 'the earliest call first')
+    await merge
+    const reloading = a.days.ensure(key)
+    await letAllGo(calls, 'the earliest call first')
+    await reloading
+    expect(todayOnDisk(store)).toEqual({ comments: ['local', 'other device today'], deleted: ['i-t'] })
+    expect(screenOf(a)).toEqual(['local', 'other device today'])
+    if (queued) expect(textsOf(savedDays(store)['2026-10-05'])).toEqual(['first'])
+    expectOtherDayKept(store)
+  })
+
   it.each([true, false])('checks a background read failure while a day save waits behind another write (clear %s)', async (clear) => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, fullFile())
