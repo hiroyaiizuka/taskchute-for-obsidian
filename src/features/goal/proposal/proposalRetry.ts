@@ -30,10 +30,10 @@ export function proposalRetry(adapter: DataAdapter, path: string, text: string) 
         return { proposal: { ...kept, tasks, goals: [], log: [], update }, deferred }
       }
     },
-    async save(result: AiProposalApplyResult | null, selected: ProjectUpdateApproval | undefined) {
+    async save(result: AiProposalApplyResult | null, selected?: ProjectUpdateApproval, interrupted?: AiProposalUpdate) {
       const failed = (result?.failed ?? []).filter(item => item.kind === 'task').map(item => task(item.name))
       for (const field of fields) {
-        if (selected?.[field] && !result?.updatedFields.includes(field)) failed.push(token(field))
+        if ((selected?.[field] || interrupted?.[field]) && !result?.updatedFields.includes(field)) failed.push(token(field))
       }
       if (failed.length) await adapter.write(file, failed.join('\n'))
       else if (await adapter.exists(file)) await adapter.remove(file)

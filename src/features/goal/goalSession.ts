@@ -672,7 +672,8 @@ export function watchSessionProposals(
           await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
         }
         if (!pending.kept) return
-        await failures.save(result, selected)
+        const interrupted = retry && !selected && !cancelled ? pending.kept.update : undefined
+        await failures.save(result, selected, interrupted)
         if (!active()) return
         // Only an explicit rejection can discard replacements that were never saved.
         const expectedUpdates = Object.keys(pending.kept.update ?? {}).length
