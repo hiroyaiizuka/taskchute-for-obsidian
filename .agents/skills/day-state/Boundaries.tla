@@ -8,16 +8,19 @@ Backup == {"restored", "deleted", "backup"}
 Edited == {"edited", "deleted", "backup"}
 Renamed(data) == (data \ {"deleted"}) \cup {"newPath"}
 Imports == {"merge","later","laterOnly","hidden","replace","reread","pending"}
+Revisions == {"edit","delete"}
+Renames == Revisions \cup {"arrival"}
+Latest == IF op = "edit" THEN {"edited"} ELSE {"tombstone"}
 Done == a = "done" /\ b = "done"
 
 Init ==
-  /\ op \in {"rename", "merge", "hidden", "later", "laterOnly", "replace", "clean", "retry", "reread","pending","arrival"}
+  /\ op \in {"rename", "merge", "hidden", "later", "laterOnly", "replace", "clean", "retry", "reread","pending"} \cup Renames
   /\ a = "start" /\ b = "start"
   /\ disk = CASE op = "hidden" -> Remote \cup {"hiddenOld"}
-               [] op = "arrival" -> Base \cup {"hiddenOld"}
+               [] op \in Renames -> Base \cup {"hiddenOld"}
                [] op \in {"merge","later","laterOnly","replace","reread","pending"} -> Remote
                [] OTHER -> Base
-  /\ cache = IF op \in {"hidden","arrival"} THEN Base \cup {"hiddenOld"} ELSE Base
+  /\ cache = IF op = "hidden" \/ op \in Renames THEN Base \cup {"hiddenOld"} ELSE Base
   /\ loaded = {} /\ input = {}
 
 \* Both promises have a snapshot. Either continuation can reserve its write first.
@@ -63,12 +66,12 @@ CommitRename ==
 \* Delivery before the rename or after serialization. Both views receive
 \* the same notification while the serialized payload is still pending.
 PublishRename ==
-  /\ op = "arrival" /\ a = "start"
+  /\ op \in Renames /\ a = "start"
   /\ a' = "published" /\ cache' = Renamed(disk \ {"hiddenOld"}) \cup {"hiddenNew"}
   /\ UNCHANGED <<op,b,disk,loaded,input>>
 
 SerializeRename ==
-  /\ op = "arrival" /\ a = "published"
+  /\ op \in Renames /\ a = "published"
   /\ a' = "writing" /\ loaded' = cache
   /\ UNCHANGED <<op,b,disk,cache,input>>
 
@@ -107,6 +110,38 @@ ApplyArrival ==
   /\ disk' = disk \cup (input' \cap (IF Fault = "replayOld" THEN {"incoming","hiddenOld"} ELSE {"incoming"}))
   /\ cache' = disk'
   /\ UNCHANGED <<op,a,loaded>>
+
+\* Each completed capture represents both views reading that revision.
+\* A merge may replace the cache object without restoring a different month.
+CaptureFirst ==
+  /\ op \in Revisions /\ a = "writing" /\ b = "start"
+  /\ b' = "original" /\ disk' = disk \cup {"incoming"} /\ input' = {"incoming"}
+  /\ UNCHANGED <<op,a,cache,loaded>>
+
+CaptureLatest ==
+  /\ op \in Revisions /\ a = "writing" /\ b \in {"start","original"}
+  /\ b' = IF b = "start" THEN "single" ELSE "twice"
+  /\ disk' = (disk \ {"incoming"}) \cup Latest /\ input' = input \cup Latest
+  /\ UNCHANGED <<op,a,cache,loaded>>
+
+WriteRenamed ==
+  /\ op \in Revisions /\ a = "writing" /\ b \in {"single","twice"}
+  /\ a' = "done" /\ disk' = loaded
+  /\ UNCHANGED <<op,b,cache,loaded,input>>
+
+MergeOriginal ==
+  /\ op \in Revisions /\ a = "done" /\ b = "twice"
+  /\ b' = "changedRef" /\ disk' = disk \cup {"incoming"} /\ cache' = disk'
+  /\ input' = input \ {"incoming"}
+  /\ UNCHANGED <<op,a,loaded>>
+
+MergeLatest ==
+  /\ op \in Revisions /\ a = "done" /\ b \in {"single","changedRef"}
+  /\ b' = "notify"
+  /\ LET lost == (op = "edit" /\ Fault = "loseEdit") \/ (op = "delete" /\ Fault = "loseDelete")
+     IN disk' = IF b = "changedRef" /\ lost THEN disk ELSE (disk \ {"incoming"}) \cup input
+  /\ cache' = disk'
+  /\ UNCHANGED <<op,a,loaded,input>>
 
 \* An ordinary save mutates the shared month. A rename installs a new month
 \* before writing. A restore replaces it when the write completes.
@@ -207,7 +242,7 @@ WriteImport ==
   /\ UNCHANGED <<op,a,cache,loaded,input>>
 
 NotifyAgain ==
-  /\ op \in {"later","laterOnly","arrival"} /\ b = "notify"
+  /\ op \in {"later","laterOnly"} \cup Renames /\ b = "notify"
   /\ b' = "done" /\ input' = disk /\ disk' = disk \cup cache
   /\ UNCHANGED <<op,a,cache,loaded>>
 
@@ -257,6 +292,7 @@ Finish == Done /\ UNCHANGED vars
 Next == CheckRename \/ LoadAppend \/ ReserveAppend \/ ReserveRename \/ CommitAppend
         \/ PublishRename \/ SerializeRename \/ Deliver \/ DetectExternal
         \/ StartArrival \/ CommitPeerFirst \/ FlushRename \/ ApplyArrival
+        \/ CaptureFirst \/ CaptureLatest \/ WriteRenamed \/ MergeOriginal \/ MergeLatest
         \/ ReadAgain \/ CommitRename \/ BeginWrite \/ BeginImport \/ WriteFile
         \/ NextUpdate \/ ResolveRead \/ FailAdditional \/ ReadNotification
         \/ PeerInput \/ ResolvePeer \/ WriteImport \/ NotifyAgain \/ QueueThree
@@ -269,6 +305,7 @@ Incoming == ~Done \/ op # "merge" \/ disk = Remote \cup {"latest"}
 Visibility == ~Done \/ op # "hidden" \/ disk = Renamed(Remote) \cup {"hiddenNew"}
 Arrival == ~Done \/ op # "arrival" \/ Remote \ {"deleted"} \subseteq disk
 NewPathOnly == ~Done \/ op # "arrival" \/ disk \ {"incoming"} = Renamed(Base) \cup {"hiddenNew"}
+Revision == ~Done \/ op \notin Revisions \/ disk = Renamed(Base) \cup {"hiddenNew"} \cup Latest
 Later == ~Done \/ op # "later" \/ disk = Remote \cup {"latest","later"}
 WholeMonth == ~Done \/ op # "replace" \/ disk = Backup
 BothInputs == ~Done \/ op # "laterOnly" \/ disk = Remote \cup {"latest","later"}
