@@ -956,13 +956,13 @@ export class DayStatePersistenceService {
     affectedDateKeys: string[]
   }> {
     const generation = this.readGeneration(monthKey);
-    // A day save mutates the shared month, but its write can erase the external
-    // input before we read it. Capture that input now and merge after the save.
+    // Capture external input before a day save or rename overwrites it.
+    // Only a restore intentionally replaces the entire month.
     const sharedMonth = this.cache.get(monthKey);
     const queued = this.monthWritesQueued.get(monthKey);
     const writing = this.monthWrites.has(monthKey);
-    // A rename publishes the new paths to the cache before they reach the file.
-    const input = sharedMonth && !this.shared.restoringMonths.has(monthKey) && !this.shared.renamingMonths.has(monthKey)
+    const renaming = this.shared.renamingMonths.has(monthKey);
+    const input = sharedMonth && !this.shared.restoringMonths.has(monthKey)
       ? await this.readMonthFile(monthKey) : undefined;
     let read = input;
     if (!read || writing || this.monthWritesQueued.get(monthKey) !== queued || this.cache.get(monthKey) !== sharedMonth) {
@@ -972,11 +972,11 @@ export class DayStatePersistenceService {
       if (read.kind === 'unreadable' && input?.kind === 'parsed' && sharedMonth && this.cache.get(monthKey) === sharedMonth) {
         this.keepDisplacedComments(monthKey, input.month, sharedMonth);
       } else if (input && read.kind === 'parsed' && this.cache.get(monthKey) === sharedMonth) {
-        if (input.kind !== 'parsed' || read.raw === this.shared.committed.get(monthKey)?.payload) {
+        if (input.kind !== 'parsed' || (!renaming && read.raw === this.shared.committed.get(monthKey)?.payload)) {
           // A local save cannot repair a failed read or replace the external input.
           read = input;
         } else if (read.raw !== input.raw) {
-          // Another external update arrived after the save. Keep its state and both sets of comments.
+          // Keep the renamed paths or later external state. Only carry over comments.
           for (const [key, day] of Object.entries(input.month.days)) {
             if (!day.comments?.length) continue;
             const latest = read.month.days[key] ??= createEmptyDayState();
