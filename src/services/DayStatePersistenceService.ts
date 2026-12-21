@@ -1,6 +1,6 @@
 import { Notice, TFile } from 'obsidian'
 ;
-import type { TaskChutePluginLike } from '../types';
+import type { DayComment, TaskChutePluginLike } from '../types';
 import { DayState, MonthlyDayStateFile, HiddenRoutine } from '../types';
 import { renamePathsInMonthlyState } from './dayState/pathRename';
 import { SectionConfigService } from './SectionConfigService';
@@ -93,6 +93,8 @@ interface SharedDayStateFiles {
   cache: Map<string, MonthlyDayStateFile>;
   /** Last successful write, for merging only if a failed load invalidates the mutable month. */
   committed: Map<string, { payload: string; pendingSince?: number }>;
+  /** External comments a day save displaced before the month could be reread. */
+  pendingComments: Map<string, Map<string, DayComment[]>>;
   /** A failed load can leave every view that already holds days of this month out of date. */
   readFailures: Map<string, number>;
   /** Content hashes of recent local writes, keyed by file path */
@@ -133,6 +135,7 @@ export class DayStatePersistenceService {
     shared: SharedDayStateFiles = {
       cache: new Map(),
       committed: new Map(),
+      pendingComments: new Map(),
       readFailures: new Map(),
       recentLocalWriteHashes: new Map(),
       provisionalMonths: new Map(),
@@ -687,6 +690,7 @@ export class DayStatePersistenceService {
     this.monthReads.set(monthKey, { generation: this.readGeneration(monthKey) });
     this.shared.restoringMonths.add(monthKey);
     await this.writeMonth(monthKey, month);
+    this.shared.pendingComments.delete(monthKey);
   }
 
   private toComparableDayState(state: DayState): DayState {
@@ -929,6 +933,17 @@ export class DayStatePersistenceService {
     this.forgetMergedWrite(monthKey);
   }
 
+  private keepDisplacedComments(monthKey: string, input: MonthlyDayStateFile, saved: MonthlyDayStateFile): void {
+    const pending = new Map(this.shared.pendingComments.get(monthKey));
+    for (const [key, day] of Object.entries(input.days)) {
+      if (!day.comments?.length) continue;
+      const known = new Map(saved.days[key]?.comments?.map(c => [c.id, c.updatedAt]));
+      const changes = day.comments.filter(c => c.updatedAt > (known.get(c.id) ?? -Infinity));
+      if (changes.length) pending.set(key, mergeDayComments(pending.get(key), changes).merged);
+    }
+    if (pending.size) this.shared.pendingComments.set(monthKey, pending);
+  }
+
   /**
    * Merge external changes (from Obsidian Sync) with local cache.
    * Uses OR-Set + Tombstone conflict resolution.
@@ -954,7 +969,9 @@ export class DayStatePersistenceService {
       do {
         read = await this.readMonthFileAfterWrites(monthKey);
       } while (this.monthWrites.has(monthKey));
-      if (input && read.kind === 'parsed' && this.cache.get(monthKey) === sharedMonth) {
+      if (read.kind === 'unreadable' && input?.kind === 'parsed' && sharedMonth && this.cache.get(monthKey) === sharedMonth) {
+        this.keepDisplacedComments(monthKey, input.month, sharedMonth);
+      } else if (input && read.kind === 'parsed' && this.cache.get(monthKey) === sharedMonth) {
         if (input.kind !== 'parsed' || read.raw === this.shared.committed.get(monthKey)?.payload) {
           // A local save cannot repair a failed read or replace the external input.
           read = input;
@@ -996,7 +1013,8 @@ export class DayStatePersistenceService {
     // meanwhile is still checked.
     const wasUnreadable = this.needsReload(monthKey);
     this.provisionalMonths.delete(monthKey);
-    if (!localCached) {
+    const pending = this.shared.pendingComments.get(monthKey);
+    if (!localCached && !pending) {
       this.cache.set(monthKey, remoteState);
       this.monthReads.set(monthKey, { generation });
       return {
@@ -1006,19 +1024,18 @@ export class DayStatePersistenceService {
     }
 
     // Merge each day's state
-    const mergedMonthly = cloneMonthlyState(localCached);
+    const mergedMonthly = cloneMonthlyState(localCached ?? remoteState);
     let hasChanges = false;
     const affectedDateKeys: string[] = [];
     const remoteMonthUpdatedAt = parseIsoTimestamp(remoteState.metadata?.lastUpdated);
 
-    // Get all date keys from both local and remote
-    const allDateKeys = new Set([
-      ...Object.keys(localCached.days),
-      ...Object.keys(remoteState.days),
-    ]);
+    // Without a cache the remote month needs only the displaced comments below.
+    const allDateKeys = localCached
+      ? new Set([...Object.keys(localCached.days), ...Object.keys(remoteState.days)])
+      : [];
 
     for (const dateKey of allDateKeys) {
-      const localDay = localCached.days[dateKey] ?? createEmptyDayState();
+      const localDay = localCached?.days[dateKey] ?? createEmptyDayState();
       const remoteDay = remoteState.days[dateKey] ?? createEmptyDayState();
 
       // Merge deletedInstances
@@ -1118,26 +1135,37 @@ export class DayStatePersistenceService {
       mergedMonthly.days[dateKey] = mergedDay;
     }
 
+    for (const [key, comments] of pending ?? []) {
+      const day = mergedMonthly.days[key] ??= createEmptyDayState();
+      day.comments = mergeDayComments(day.comments, comments).merged;
+      // A failed write can leave the cache ahead of the file.
+      if (!affectedDateKeys.includes(key) && !this.areDayStatesEqual(day, remoteState.days[key] ?? createEmptyDayState())) {
+        hasChanges = true;
+        affectedDateKeys.push(key);
+      }
+    }
+
     // Update cache
     mergedMonthly.metadata.lastUpdated = new Date().toISOString();
     this.cache.set(monthKey, mergedMonthly);
 
     // Persist merged state if there were changes
-    if (hasChanges) {
-      try {
+    try {
+      if (hasChanges) {
         await this.writeMonth(monthKey, mergedMonthly);
-      } catch (error) {
-        console.warn('[DayStatePersistenceService] Failed to persist merged state:', error);
-        if (committed?.pendingSince !== undefined) return { merged: null, affectedDateKeys: [] };
+      } else if (committed && generation === this.readGeneration(monthKey)) {
+        delete committed.pendingSince;
       }
-    } else if (committed && generation === this.readGeneration(monthKey)) {
-      delete committed.pendingSince;
+      if (pending && this.shared.pendingComments.get(monthKey) === pending) this.shared.pendingComments.delete(monthKey);
+    } catch (error) {
+      console.warn('[DayStatePersistenceService] Failed to persist merged state:', error);
+      if (committed?.pendingSince !== undefined) return { merged: null, affectedDateKeys: [] };
     }
     this.monthReads.set(monthKey, { generation });
 
     return {
       merged: mergedMonthly,
-      affectedDateKeys: wasUnreadable
+      affectedDateKeys: wasUnreadable || !localCached
         ? Array.from(new Set([...affectedDateKeys, ...Object.keys(remoteState.days)]))
         : affectedDateKeys,
     };
