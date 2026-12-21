@@ -1997,6 +1997,46 @@ const deletedPathsOn = (store: Map<string, string>, dateKey: string) =>
   savedDays(store)[dateKey]?.deletedInstances.map((entry) => entry.path)
 
 describe('edits queued across a month restore (LEV-629)', () => {
+  it.each(['late clear', 'early clear', 'no error'])('persists the same edit queued after a failed save (%s)', async (order) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, syncedFile(dayWith('old')))
+    const service = new DayStatePersistenceService(plugin)
+    const view = openView(service)
+    const key = '2026-10-01'
+    const day = await view.days.ensure(key)
+    const calls = holdVault(vault)
+    const edit = (text: string) => {
+      day.comments![0].text = text
+      return outcome(view.days.persist(key))
+    }
+
+    const first = edit('earlier')
+    const writing = await letReadsGoUntilWrite(calls)
+    const second = edit('mid')
+    const third = edit('edited')
+    const restoring = service.restoreMonth('2026-10', syncedFile(dayWith('backup')))
+    writing.go()
+    const restore = await letReadsGoUntilWrite(calls)
+    restore.go()
+    await restoring
+    const pending = await letReadsGoUntilWrite(calls)
+    expect(commentsByDay(store)).toEqual({ [key]: ['kept comment'], '2026-10-02': ['backup'] })
+
+    const failure = new Error('disk full')
+    if (order === 'early clear') view.days.clear()
+    if (order === 'no error') pending.go()
+    else pending.fail(failure)
+    await letAllGo(calls, 'the earliest call first')
+    expect(await first).toBe('saved')
+    expect(await second).toBe(order === 'no error' ? 'saved' : failure)
+    expect(await third).toBe('saved')
+    if (order !== 'early clear') view.days.clear()
+    expect(commentsByDay(store)).toEqual({ [key]: ['edited'], '2026-10-02': ['backup'] })
+    const reread = new DayStatePersistenceService(plugin).loadDay(october(1))
+    await letAllGo(calls, 'the earliest call first')
+    expect(textsOf(await reread)).toEqual(['edited'])
+  })
+
   it.each([1, 2])('keeps the restored second day beside the second edit of the first day (%i views)', async (views) => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, syncedFile(dayWith('old')))
