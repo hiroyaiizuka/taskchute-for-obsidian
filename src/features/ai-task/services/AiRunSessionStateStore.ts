@@ -552,21 +552,30 @@ function parseAttachments(text: string | null): AiRunSessionSnapshot[] {
 }
 
 /**
- * The attachments are written together with localStorage, which reaches the
- * disk later: a run they name is as they say. A run localStorage already
- * says ended outlived a failed write of theirs.
+ * The file can reach disk before localStorage gets the terminal id. If a
+ * later file write failed, localStorage can already know the run or CLI ended.
  */
 function withAttachments(
   stored: AiRunSessionSnapshot[],
   attachments: AiRunSessionSnapshot[],
 ): AiRunSessionSnapshot[] {
-  const fresher = new Map(attachments.map((snapshot) => [snapshot.record.id, snapshot]))
+  const byRun = new Map(attachments.map((snapshot) => [snapshot.record.id, snapshot]))
   const merged = stored.map((snapshot) => {
-    const attachment = fresher.get(snapshot.record.id)
-    if (!attachment || !ACTIVE_STATUSES.has(snapshot.record.status)) return snapshot
+    const saved = snapshot.record
+    const attachment = byRun.get(saved.id)
+    if (!attachment || !ACTIVE_STATUSES.has(saved.status)) return snapshot
+    const record = { ...attachment.record, events: saved.events }
+    if (
+      record.endsWithProcess &&
+      record.terminalSessionId === saved.terminalSessionId &&
+      saved[CLI_ENDED_AT] !== undefined
+    ) {
+      record[CLI_ENDED_AT] ??= saved[CLI_ENDED_AT]
+      if (saved.logNotePath !== undefined) record.logNotePath ??= saved.logNotePath
+    }
     return {
       ...attachment,
-      record: { ...attachment.record, events: snapshot.record.events },
+      record,
       ...(snapshot.terminalReplay !== undefined ? { terminalReplay: snapshot.terminalReplay } : {}),
     }
   })
