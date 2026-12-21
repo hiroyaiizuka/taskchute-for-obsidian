@@ -18,10 +18,11 @@ function setup(project = true) {
   let status = 'running'
   const manager = { getRun: () => ({ status }) }
   const host = { ...s.host, aiTaskManager: manager, register: (fn: () => void) => callbacks.push(fn) }
-  const start = (previous?: string, restart = false) => {
+  const start = (previous?: string, restart = false, previousMtime?: number) => {
     status = 'running'
     const plugin = restart ? { ...host, app: { ...host.app } } : host
-    watchSessionProposals(plugin as never, manager, 'run', path, s.target, project ? 'project' : 'goal', 'tree', previous)
+    watchSessionProposals(plugin as never, manager, 'run', path, s.target, project ? 'project' : 'goal', 'tree',
+      previous, previousMtime)
   }
   const end = async () => { status = 'succeeded'; await poll() }
   return { ...s, startSession: start, end, unload: () => callbacks.forEach(fn => fn()) }
@@ -311,6 +312,40 @@ test.each(['partial', 'failed', 'unrecorded'])('selective save after live receip
   expect(await importer.apply(await importer.preview(), keys, () => true)).toBe('done')
   expect(s.create.mock.calls.map(([name]) => name).filter(name => name === 'First')).toHaveLength(1)
   expect(JSON.parse(s.files.get(record)!)).toHaveLength(3)
+})
+
+test.each(['failed', 'unselected'])('after selective import a resend only retries a failed task (%s)', async reason => {
+  const s = setup()
+  if (reason === 'failed') {
+    s.create.mockImplementationOnce(s.create.getMockImplementation()!).mockRejectedValueOnce(new Error('offline'))
+    s.startSession()
+    await poll()
+    await s.end()
+  }
+  s.start()
+  await s.review()
+  if (reason === 'unselected') check('task-0').click()
+  check('instructions').click()
+  await submit()
+  expect(s.files.get(path)).toBe(s.text)
+  const saved = JSON.parse(s.files.get(record)!) as string[]
+  expect(saved).toEqual(expect.arrayContaining(['task:first', expect.stringMatching(/^update:instructions:/)]))
+  s.files.set(rules, 'Manual edit\n')
+  s.create.mockClear()
+  const stamp = await s.adapter.stat()
+  s.adapter.stat.mockResolvedValue(stamp)
+  s.startSession(s.text, true, stamp.mtime)
+  await poll()
+  expect(s.create).not.toHaveBeenCalled()
+  s.adapter.stat.mockResolvedValue({ ...stamp, mtime: stamp.mtime + 1 })
+  s.files.set(path, s.text)
+  await poll()
+  expect(s.create.mock.calls.map(([name]) => name)).toEqual(reason === 'failed' ? ['Next'] : [])
+  expect(JSON.parse(s.files.get(record)!)).toEqual(reason === 'failed' ? [...saved, 'task:next'] : saved)
+  expect(s.files.get(path)).toBe(s.text)
+  expect(s.files.get(s.note)).toBe(header + 'Body\n')
+  expect(s.files.get(rules)).toBe('Manual edit\n')
+  expect(confirmation()).toBeNull()
 })
 
 test('a failed second task can be selected from the original after a live session', async () => {
