@@ -11,14 +11,14 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      max-parallel: 4
+      max-parallel: 2
       matrix:
         include:
-          - { subject: 'a686ea727c64c4accf4b9fa272cba06bfe8705dc', mode: base }
-          - { subject: 'f3ec289861202bb9de2d3c5584651371884a98b4', mode: head }
-          - { subject: 'f3ec289861202bb9de2d3c5584651371884a98b4', mode: fault }
-          - { subject: 'f3ec289861202bb9de2d3c5584651371884a98b4', mode: full }
-          - { subject: 'f3ec289861202bb9de2d3c5584651371884a98b4', mode: combined }
+          - { subject: '598b9bbb9433b4f4f76dbacbd59d56848fa7548a', mode: full }
+          - { subject: '598b9bbb9433b4f4f76dbacbd59d56848fa7548a', mode: head }
+          - { subject: 'f3ec289861202bb9de2d3c5584651371884a98b4', mode: stale }
+          - { subject: '598b9bbb9433b4f4f76dbacbd59d56848fa7548a', mode: fault }
+          - { subject: '598b9bbb9433b4f4f76dbacbd59d56848fa7548a', mode: combined }
     steps:
       - uses: actions/checkout@v7
         with:
@@ -42,7 +42,7 @@ jobs:
           STOP: 'd8c9d65191dca5f0a69f7a827d67b399ef3eb4c1'
         run: |
           set -euo pipefail
-          [[ $SUBJECT =~ ^[0-9a-f]{40}$ && $SCENE =~ ^(base|head|fault|full|combined)$ ]]
+          [[ $SUBJECT =~ ^[0-9a-f]{40}$ && $SCENE =~ ^(stale|head|fault|full|combined)$ ]]
           mkdir "$OUT"
           git rev-parse HEAD | tee "$OUT/workflow"
           git worktree add --detach "$RUNNER_TEMP/subject" "$SUBJECT"
@@ -50,7 +50,11 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SUBJECT"
           git rev-parse HEAD | tee "$OUT/subject"
           git show -s --format='%P %T' HEAD | tee "$OUT/parents-tree"
-          if [[ "$SCENE" != base ]]; then
+          if [[ "$SCENE" != stale ]]; then
+            test "$(git rev-parse HEAD^{tree})" = "726142e406e92f9ac44f497e3310b1935ddb8453"
+            git merge-base --is-ancestor f3ec289861202bb9de2d3c5584651371884a98b4 HEAD
+          fi
+          if [[ "$SCENE" = stale ]]; then
             test "$(git rev-parse HEAD^1)" = "3a7ad55a57e3598744be51fa110ce174da1990f7"
             test "$(git rev-parse HEAD^2)" = "a686ea727c64c4accf4b9fa272cba06bfe8705dc"
           fi
@@ -59,7 +63,7 @@ jobs:
             test "$(git rev-parse MERGE_HEAD)" = "$STOP"
             git rev-parse MERGE_HEAD | tee "$OUT/second-parent"
             git write-tree | tee "$OUT/tree"
-            test "$(cat "$OUT/tree")" = 'b809d781d07ad2d5ec3145551c0fe6656c157150'
+            test "$(cat "$OUT/tree")" = '57aa7585d40ff9acc290ac73d8a25e5b48e959f1'
           fi
           export REAL_HOME="$HOME"
           HOME=$(mktemp -d)
@@ -70,8 +74,16 @@ jobs:
           sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
           git diff --exit-code -- src
-          if [[ "$SCENE" = full ]]; then
+          if [[ "$SCENE" = stale || "$SCENE" = full ]]; then
+            python3 "$GITHUB_WORKSPACE/.github/home115/stale-probe.py"
+            git diff --exit-code -- src
+          fi
+          if [[ "$SCENE" = stale ]]; then
+            nice -n 15 xvfb-run -a npm run test:e2e -- record-ai-sessions-as-tasks.spec.ts -g 'Reload with stale attachment' --reporter=list 2>&1 | tee "$OUT/stale.log"
+            test -s "$OUT/stale.jsonl"
+          elif [[ "$SCENE" = full ]]; then
             nice -n 15 xvfb-run -a npm run test:e2e -- --reporter=list 2>&1 | tee "$OUT/full.log"
+            test -s "$OUT/stale.jsonl"
           elif [[ "$SCENE" = combined ]]; then
             nice -n 15 npm run test:unit -- --runInBand --runTestsByPath tests/features/ai-task/uri/stop-run-timer.test.ts tests/features/goal/session-task-end.test.ts tests/features/ai-task/ledger/run-ledger-manager.test.ts tests/features/ai-task/ai-task-manager-crash-restore.test.ts 2>&1 | tee "$OUT/regression.log"
             nice -n 15 xvfb-run -a npm run test:e2e -- restore-terminal-after-crash.spec.ts control-by-uri.spec.ts record-ai-sessions-as-tasks.spec.ts --reporter=list 2>&1 | tee "$OUT/joined.log"
