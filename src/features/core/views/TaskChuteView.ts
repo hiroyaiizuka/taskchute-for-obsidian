@@ -7,6 +7,7 @@ import {
   TaskNameValidator,
   AutocompleteInstance,
   DayState,
+  DayStateServiceAPI,
   TaskChutePluginLike,
   DeletedInstance,
   VIEW_TYPE_TASKCHUTE,
@@ -270,6 +271,8 @@ export class TaskChuteView
   public readonly navigationState: NavigationStateManager
   public autocompleteInstances: AutocompleteInstance[] = []
   public readonly dayStateCache: Map<string, DayState> = new Map()
+  /** This view's handle on the day state files; it loads, saves, and merges for `dayStateCache`. */
+  private readonly dayStateFiles: DayStateServiceAPI
   public currentDayState: DayState | null = null
   public currentDayStateKey: string | null = null
   public readonly dayStateManager: DayStateStoreService
@@ -358,6 +361,7 @@ export class TaskChuteView
     super(leaf)
     this.plugin = plugin
     this.app = plugin.app
+    this.dayStateFiles = plugin.dayStateService.forView?.() ?? plugin.dayStateService
 
     // Restore the per-device board view (invalid/missing values → 'mixed')
     this.aiTaskBoardView = this.loadAiTaskBoardView()
@@ -383,7 +387,7 @@ export class TaskChuteView
     this.runningTasksService = new RunningTasksService(this.plugin)
     this.executionLogService = new ExecutionLogService(this.plugin)
     this.taskCreationService = new TaskCreationService(this.plugin)
-    this.taskReuseService = new TaskReuseService(this.plugin)
+    this.taskReuseService = new TaskReuseService(this.plugin, this.dayStateFiles)
     this.taskLoader = new TaskLoaderService()
     this.taskReloadCoordinator = new TaskReloadCoordinator(this)
     this.recipeService = new RecipeService(this.plugin)
@@ -749,7 +753,7 @@ export class TaskChuteView
       },
     })
     this.dayStateManager = new DayStateStoreService({
-      dayStateService: this.plugin.dayStateService,
+      dayStateService: this.dayStateFiles,
       cache: this.dayStateCache,
       getCurrentDateString: () => this.getCurrentDateString(),
       parseDateString: (key: string) => this.parseDateString(key),
@@ -2780,7 +2784,7 @@ export class TaskChuteView
       return
     }
 
-    const dayStateService = this.plugin.dayStateService as {
+    const dayStateService = this.dayStateFiles as {
       mergeExternalChange?: (monthKey: string) => Promise<{
         merged: unknown
         affectedDateKeys: string[]
@@ -4563,7 +4567,7 @@ export class TaskChuteView
       const logDataPath = this.plugin.pathManager.getLogDataPath()
       if (!this.isPathWithinDirectory(file.path, logDataPath)) return
 
-      const dayStateService = this.plugin.dayStateService as {
+      const dayStateService = this.dayStateFiles as {
         consumeLocalStateWrite?: (path: string, content?: string, maxRecordedAt?: number) => boolean
         getMonthKeyFromPath?: (path: string) => string | null
         mergeExternalChange?: (monthKey: string) => Promise<{
