@@ -16,7 +16,7 @@ REAL_HOME=$real_home node -e '
 # Only CI test files may differ from the commit under review.
 head=$(cat .github/lev-615-ci/head.txt)
 main=0edb7751a54a7ed994716b9c9e2fc229692d8968
-pr=62ea9fe61057ea984f444754f05867e9aca670bc
+pr=e6100c1b83a579cfaf1c0d1c1681572f3640cafa
 test "$(git show -s --format=%P "$head")" = "$main $pr"
 test "$(git rev-parse "$head^{tree}")" = "$(git merge-tree --write-tree "$main" "$pr")"
 git diff --exit-code "$head" HEAD -- . ':(exclude).github/lev-615-ci/**' ':(exclude).github/workflows/lev-615-per-view-unreadable.yml'
@@ -26,6 +26,7 @@ at_once="two views saving into an empty month at once both keep their day"
 during_write="a view opened while another view's save is still being written keeps that save"
 case "$VERSION" in
   main) subject=$main; expected=("$background" "$during_write") ;;
+  reported) subject=3aa2ea618716afe44dd866a53fa1322c4a0b1f54; expected=("a failed background read protects the previously loaded day" "duplicate cleanup keeps the comment saved in the same turn") ;;
   checks) subject=$head; expected=() ;;
   # The head of LEV-604 (PR #410), before this fix
   before) subject=a25d0d8b2ec1a453d060488989428356e0ac937b; expected=("$background" "$during_write") ;;
@@ -57,6 +58,12 @@ done
 } | tee "$OUT/versions.txt"
 
 cp .github/lev-615-ci/per-view.spec.ts .github/lev-615-ci/partial-read.spec.ts tests/e2e/specs/
+total=5
+case "$VERSION" in
+  main|reported|after)
+    cat .github/lev-615-ci/review-cases.ts >> tests/e2e/specs/per-view.spec.ts
+    total=7 ;;
+esac
 # The stock launcher passes this flag only on macOS. Include Linux before the first spawn.
 sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
 grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
@@ -70,7 +77,7 @@ if [[ $failed != "$want" ]]; then
   printf 'Failed:\n%s\nExpected to fail:\n%s\n' "$failed" "$want" >&2
   exit 1
 fi
-grep -E "^ +$((5 - ${#expected[@]})) passed" "$OUT/per-view.log"
+grep -E "^ +$((total - ${#expected[@]})) passed" "$OUT/per-view.log"
 if [[ $VERSION != after ]]; then
   exit 0
 fi

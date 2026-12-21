@@ -755,6 +755,55 @@ const screenOf = (view: ReturnType<typeof openView>) =>
 const fileOrToday = (store: Map<string, string>, expected: string) =>
   store.get(PATH) === expected ? 'unchanged' : todayOnDisk(store)
 
+describe('a visible view that loaded the day before a background read failed', () => {
+  it.each(['half written', 'read error'])('protects the synced day before the visible view merges it (%s)', async (failure) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const visible = openView(service)
+    await visible.days.ensure('2026-10-02')
+    if (failure === 'half written') store.set(PATH, halfOf(syncedFile()))
+    else vault.read.mockRejectedValueOnce(new Error('read failed'))
+    await openBackgroundView(service)
+    store.set(PATH, syncedFile())
+
+    await visible.days.addCommentTo('2026-10-02', newComment('mine'))
+    await flush()
+    expect(fileOrToday(store, syncedFile())).toBe('unchanged')
+    expect(noticeMock).toHaveBeenCalledTimes(1)
+
+    await visible.merge()
+    await visible.days.addCommentTo('2026-10-02', newComment('after merge'))
+    await flush()
+    expect(todayOnDisk(store)).toEqual({ comments: ['after merge', 'other device today'], deleted: ['i-t'] })
+    expectOtherDayKept(store)
+  })
+})
+
+it('keeps a comment when another view removes a duplicate on the same day in the same turn', async () => {
+  const { plugin, store } = createPlugin()
+  const today = otherDeviceToday()
+  today.duplicatedInstances = [{ instanceId: 'dup', originalPath: 'TASKS/a.md', createdMillis: 1000 }]
+  store.set(PATH, syncedFile(today))
+  const service = new DayStatePersistenceService(plugin)
+  const a = openView(service)
+  const b = openView(service)
+  const key = '2026-10-02'
+  const day = await a.days.ensure(key)
+  await b.days.ensure(key)
+  day.comments = [...(day.comments ?? []), { id: 'mine', ...newComment('mine'), updatedAt: 2000 }]
+
+  await Promise.all([
+    a.days.persist(key),
+    b.days.mutateSnapshot(key, (state) => {
+      state.duplicatedInstances = state.duplicatedInstances.filter((d) => d.instanceId !== 'dup')
+    }),
+  ])
+
+  expect(savedDays(store)[key].duplicatedInstances).toEqual([])
+  expect(todayOnDisk(store)).toEqual({ comments: ['mine', 'other device today'], deleted: ['i-t'] })
+})
+
 describe('a view that read the month half written, while another view reloads', () => {
   const visibleViewAfterTheWriter = async () => {
     const { plugin, store } = createPlugin()
@@ -1605,6 +1654,20 @@ describe('two saves that read the month at the same time', () => {
       '2026-10-05': ['on the 5th'],
       '2026-10-07': ['on the 7th'],
     })
+  })
+
+  it('refuses a save whose read fails after the view cleared its cache', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, halfWritten())
+    const service = new DayStatePersistenceService(plugin)
+    const calls = holdVault(vault)
+    const saving = outcome(service.saveDay(october(2), dayWith('mine')))
+    await settle()
+    expect(calls.map((call) => call.kind)).toEqual(['read'])
+    service.clearCache()
+    await letAllGo(calls, 'the earliest call first')
+    expect(await saving).toBe('refused')
+    expect(store.get(PATH)).toBe(halfWritten())
   })
 
   it('refuse the save whose read finds the file half written, even when the other read cached the month first', async () => {
