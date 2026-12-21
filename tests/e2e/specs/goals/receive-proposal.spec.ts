@@ -154,7 +154,7 @@ test.describe("Receive an AI proposal", () => {
     })
   }
 
-  if (resumed) test("Ending a project session during review preserves the proposal and its successful task", async ({ obsidian }) => {
+  if (resumed) test("Ending a project session during review preserves the proposal and its successful task", async ({ obsidian, home }) => {
     test.setTimeout(100000)
     const { page, vaultDir } = obsidian
     const promptFile = await setup(page, vaultDir)
@@ -184,9 +184,31 @@ test.describe("Receive an AI proposal", () => {
     expect(body(note)).toBe(before)
     expect(JSON.parse(body(record))).toEqual(["task:once"])
     await proof(page, "03-pending", { record: body(record), proposal: body(file), note: body(note) })
-    if (!selective) return
-    await page.locator(".taskchute-proposal-review").last().click({ timeout: 45000 })
-    await expect(review.locator('[data-field="task-0"]')).toBeDisabled()
+    if (selective) {
+      await page.locator(".taskchute-proposal-review").last().click({ timeout: 45000 })
+      await expect(review.locator('[data-field="task-0"]')).toBeDisabled()
+    } else {
+      // Before selective import, the session history is the path back to the pending proposal.
+      if (!home) throw new Error("An isolated session history is required")
+      const dir = path.join(home, ".claude/projects/p")
+      fs.mkdirSync(dir, { recursive: true })
+      const id = "11111111-1111-4111-8111-111111111111"
+      fs.writeFileSync(path.join(dir, id + ".jsonl"), [
+        { type: "user", cwd: vaultDir, message: { role: "user", content: prompt } },
+        { type: "ai-title", aiTitle: "Site proposal" },
+        { type: "assistant", cwd: vaultDir, message: { role: "assistant", content: [{ type: "text", text: "Draft" }] } },
+      ].map(line => JSON.stringify(line)).join("\n") + "\n")
+      fs.unlinkSync(test.info().outputPath("stop"))
+      await page.evaluate(command => window.app.commands.executeCommandById(command), PLUGIN_ID + ":open-session-history")
+      await page.locator('.ai-session-history__row[data-session-host="claude"] .ai-session-history__resume').click()
+      await expect.poll(() => body(promptFile), { timeout: 30000 }).toContain(id)
+      expect(body(file)).toBe(proposal)
+      expect(body(note)).toBe(before)
+      await proof(page, "03-resumed", { id, pending: body(file), note: body(note) })
+      fs.writeFileSync(file, JSON.stringify(JSON.parse(proposal), null, 2))
+      await expect(review).toBeVisible()
+      expect(taskCopies(vaultDir)).toEqual(["Once.md"])
+    }
     await review.locator('[data-field="content"]').check()
     await proof(page, "03-recover", { proposal: body(file), record: body(record), note: body(note) })
     await review.locator(".mod-cta").click()

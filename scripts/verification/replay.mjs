@@ -17,7 +17,7 @@ if (stage === 'review' || stage === 'selection') {
   if (profile === 'strict' && !process.env.PROPOSAL_DUMP) console.log('Replay only. Run check.sh to compare explored states.')
   else assert(process.env.PROPOSAL_DUMP, 'Run check.sh to supply the explored Receipts states')
   suites['proposal.saves.cjs'] = 6
-  if (stage === 'selection') suites['proposal.selection.cjs'] = 7
+  if (stage === 'selection') suites['proposal.selection.cjs'] = 8
 }
 const { results } = await runCLI({
   runInBand: true,

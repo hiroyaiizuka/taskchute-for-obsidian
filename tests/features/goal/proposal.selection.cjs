@@ -1,5 +1,5 @@
 const { watchUnappliedProposals } = require('@/features/goal/proposal/UnappliedProposalWatcher')
-const { fixture, inbox, header, project, poll, tick, approve } = require('./proposal.vault.cjs')
+const { fixture, inbox, header, rules, project, poll, tick, approve } = require('./proposal.vault.cjs')
 
 const once = { tasks: ['Once.md'], keys: ['task:once'] }
 const both = { tasks: ['Later.md', 'Once.md'], keys: ['task:later', 'task:once'] }
@@ -92,30 +92,43 @@ test('A gap and formatted resend preserve the unselected task and manual goal ed
   expect(s.snapshot()).toMatchObject({ tasks: once.tasks, note: header + '## Purpose\n\nRevised\n', source: null })
 })
 
-test.each([1, 2])('Selective task retry after %i failures preserves the deferred task', async failures => {
-  const text = project(['Once', 'Later', 'Deferred'])
+test.each([[1, false], [2, false], [2, true]])('Selective task retry after %i failures preserves the deferred task (edit: %s)', async (failures, edit) => {
+  const text = project(['Once', 'Later', 'Deferred'], edit ? { instructions: 'New rules' } : undefined)
   const s = fixture(text)
   s.fail.push(...Array(failures).fill('Tasks/Later.md'))
   const stop = await scan(s)
   await open(s)
-  await approve('task-0', 'task-1')
+  await approve('task-0', 'task-1', ...(edit ? ['instructions'] : []))
   stop()
   const failed = s.snapshot('failed', 'selection')
-  expect(failed).toMatchObject({ ...once, source: text, retry: expect.stringMatching(/^[a-f0-9]{64}$/) })
+  const keys = edit ? [expect.stringMatching(/^update:instructions:[a-f0-9]{64}$/)] : []
+  expect(failed).toMatchObject({
+    tasks: once.tasks, keys: [...once.keys, ...keys], source: text, retry: expect.stringMatching(/^[a-f0-9]{64}$/),
+  })
+  if (edit) {
+    expect(failed.rules).toBe('New rules\n')
+    s.write(rules, 'Manual\n')
+  }
+  const instructions = edit ? 'Manual\n' : failed.rules
   s.reload()
   const end = s.live(text)
   await poll()
-  expect(s.snapshot()).toEqual(failed)
+  expect(s.snapshot()).toEqual({ ...failed, rules: instructions })
   const formatted = JSON.stringify(JSON.parse(text), null, 2)
   s.write(inbox, formatted)
   await poll()
   if (failures === 2) {
-    expect(s.snapshot('failedTwice', 'selection')).toMatchObject({ ...once, source: formatted, retry: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    expect(s.snapshot('failedTwice', 'selection')).toMatchObject({
+      tasks: once.tasks, keys: failed.keys, rules: instructions, source: formatted, retry: expect.stringMatching(/^[a-f0-9]{64}$/),
+    })
     s.write(inbox, text)
     await poll()
   }
   const source = failures === 2 ? text : formatted
-  expect(s.snapshot('partial', 'selection')).toMatchObject({ ...both, source, retry: null })
+  const saved = ['task:later', ...failed.keys]
+  expect(s.snapshot('partial', 'selection')).toMatchObject({
+    tasks: both.tasks, keys: saved, rules: instructions, source, retry: null,
+  })
   expect(s.attempts).toEqual(['Tasks/Once.md', ...Array(failures + 1).fill('Tasks/Later.md')])
   end()
   await tick()
@@ -124,7 +137,7 @@ test.each([1, 2])('Selective task retry after %i failures preserves the deferred
   await open(s)
   await approve('task-2')
   expect(s.snapshot('complete', 'selection')).toMatchObject({
-    tasks: ['Deferred.md', 'Later.md', 'Once.md'], keys: ['task:deferred', 'task:later', 'task:once'], source: null, retry: null,
+    tasks: ['Deferred.md', 'Later.md', 'Once.md'], keys: ['task:deferred', ...saved], rules: instructions, source: null, retry: null,
   })
   finish()
 })
@@ -139,7 +152,7 @@ test('Selective instructions then body use separate approvals and preserve a lat
   const saved = s.snapshot()
   expect(saved).toMatchObject({ rules: 'New rules\n', note: header + 'Original\n', source: text })
   expect(saved.keys).toEqual([expect.stringMatching(/^update:instructions:/)])
-  s.write('AI/Site/AGENTS.md', 'Manual\n')
+  s.write(rules, 'Manual\n')
   s.reload()
   const second = await scan(s)
   await open(s)

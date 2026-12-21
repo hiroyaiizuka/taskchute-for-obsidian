@@ -10,7 +10,7 @@ Start with [Launch and Doctor](../SKILL.md). English desktop, one fresh syntheti
 | Profile | Available entries |
 | --- | --- |
 | current (actual checkout) | Timer and all six sessions. Before review lands, the pinned control uses terminal agreement. After each merge also run its paths below. |
-| review (#423) | Timer, goals and projects with project confirmation, repeated field filtering and a pending file after interrupted review |
+| review (#423) | Timer, goals and projects with project confirmation, repeated field filtering and recovery from session history after interrupted review |
 | selection (#424) | Review paths plus unattended imports and recovery after interruption |
 | integrated (#420 plus both) | Selection paths, session tasks and recovery after interrupted review |
 
