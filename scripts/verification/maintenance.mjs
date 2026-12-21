@@ -49,10 +49,11 @@ function evidence(body) {
 
 const interactions = new Set([
   'click', 'dblclick', 'contextmenu', 'change', 'input', 'submit', 'autocomplete-selected',
-  'focus', 'blur', 'keydown', 'keyup', 'keypress', 'scroll', 'wheel', 'resize',
+  'focus', 'focusin', 'focusout', 'blur', 'keydown', 'keyup', 'keypress', 'scroll', 'wheel', 'resize',
   'mousedown', 'mouseup', 'mousemove', 'mouseenter', 'mouseleave', 'mouseover', 'mouseout',
   'pointerdown', 'pointerup', 'pointermove', 'pointerenter', 'pointerleave', 'pointerover', 'pointerout',
-  'pointercancel', 'gotpointercapture', 'lostpointercapture', 'touchstart', 'touchmove', 'touchend', 'touchcancel',
+  'pointercancel', 'pointerrawupdate', 'gotpointercapture', 'lostpointercapture',
+  'touchstart', 'touchmove', 'touchend', 'touchcancel',
   'drag', 'dragstart', 'dragend', 'dragenter', 'dragleave', 'dragover', 'drop',
 ])
 
@@ -151,12 +152,18 @@ console.log('Session controls', scope({}, [starter]), internal)
 assert(internal.every(result => result.startsWith('warn:')))
 assert.match(media(change, '+ toggle.onChange(handler)', pair), /^fail: show the action/)
 assert.match(media([review], "+ input.on('change', handler)", pair), /^fail: show the action/)
-const scroll = ['', pair, pair + flow].map(body =>
-  media(['src/ui/time/MobileTimePicker.ts'], "- wheel.addEventListener('scroll', () => {", body))
-console.log('Scroll removal', scroll)
-assert.match(scroll[0], /^fail: show distinct/)
-assert.match(scroll[1], /^fail: show the action/)
-assert.equal(scroll[2], 'ok')
+for (const patch of [
+  "- wheel.addEventListener('scroll', () => {",
+  '+ input.addEventListener("focusin", saveEdit)',
+  '+ input.addEventListener("focusout", saveEdit)',
+  '+ input.addEventListener("pointerrawupdate", saveEdit)',
+]) {
+  const results = ['', pair, pair + flow].map(body => media(['src/ui/time/MobileTimePicker.ts'], patch, body))
+  console.log('Interaction control', patch, results)
+  assert.match(results[0], /^fail: show distinct/)
+  assert.match(results[1], /^fail: show the action/)
+  assert.equal(results[2], 'ok')
+}
 for (const [label, event, files, regression, strict] of [
   ['unrelated', {}, [unrelated], false, false],
   ['review only', {}, [review], false, false],
