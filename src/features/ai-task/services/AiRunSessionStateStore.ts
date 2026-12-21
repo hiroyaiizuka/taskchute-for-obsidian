@@ -331,6 +331,7 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
   assignString('parentRunId', 512)
   if (source.viewClosed === true) record.viewClosed = true
   assignString('instanceId', 512)
+  assignNumber('timerStartedAt')
   assignString('linkedInstanceId', 512)
   assignString('sessionId', 2 * 1024)
   const terminalSessionId = boundedString(source.terminalSessionId, 256)
@@ -505,6 +506,7 @@ function fitStateToSerializedLimit(
         mode: record.mode,
         startedAt: record.startedAt,
         ...(record.instanceId ? { instanceId: record.instanceId } : {}),
+        ...(record.timerStartedAt !== undefined ? { timerStartedAt: record.timerStartedAt } : {}),
         ...(record.linkedInstanceId ? { linkedInstanceId: record.linkedInstanceId } : {}),
         ...(record.turns
           ? {

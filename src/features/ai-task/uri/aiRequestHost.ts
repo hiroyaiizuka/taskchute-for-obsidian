@@ -17,6 +17,7 @@ import { readAiTaskConfig } from '../services/AiTaskFrontmatterReader'
 import { isOwnedByTaskNote } from '../services/taskRunOwner'
 import type { AiRequestHost, AiRequestTaskNote } from './AiRequestHandler'
 import type { AiRequestReason } from './aiRequestProtocol'
+import { stopRunTimer } from './stopRunTimer'
 
 type RequestView = Pick<
   TaskChuteView,
@@ -24,6 +25,7 @@ type RequestView = Pick<
   | 'reloadTasksAndRestore'
   | 'startAiTaskForRequest'
   | 'stopTaskTimersForRequest'
+  | 'stopRunTimerForRequest'
   | 'hasRunningTimerOnScreen'
 >
 
@@ -82,6 +84,23 @@ export function createAiRequestHost(
       // Loading a view settles interrupted runs (reloadTasksAndRestore).
       await inView(undefined, viewController, async () => {})
     },
+    stopRunTimer: (target, manager) => stopRunTimer(
+      plugin, manager, runningTasks, target,
+      () => viewController.getViews().flatMap((view) => view.taskInstances.filter((row) => row.state === 'running')),
+      async (stop) => {
+        const path = stop.timer.taskPath
+        const owner = viewController.getViews().find((view) => view.hasRunningTimerOnScreen(path))
+        const result = await inView(owner, viewController, (view) => view.stopRunTimerForRequest(stop))
+        if (result !== true) return result
+        for (const view of viewController.getViews()) {
+          if (view !== owner && view.hasRunningTimerOnScreen(path)) {
+            if (!stop.current()) return false
+            await view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+          }
+        }
+        return true
+      },
+    ),
     stopTaskTimers: async (taskPath) => {
       // ■ in the view whose row is running, so its own copy stops and is
       // saved as stopped; with none on screen, in a view of its own, which

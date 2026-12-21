@@ -13,7 +13,9 @@ import {
   type AiRequestTarget,
   type AiRequestTaskInfo,
   type AiRequestTimerInfo,
+  type RunTimerTarget,
 } from './aiRequestProtocol'
+import type { RunTimerResult } from './stopRunTimer'
 import { parseAiRequest, readRequestId } from './parseAiRequest'
 
 /** The part of AiTaskManager a request reads and drives. */
@@ -66,6 +68,7 @@ export interface AiRequestHost {
   reconcileInterruptedRuns(): Promise<void>
   /** ■ on every running timer of the note. */
   stopTaskTimers(taskPath: string): Promise<'done' | 'no-view'>
+  stopRunTimer?(target: RunTimerTarget, manager: AiRequestManager): Promise<RunTimerResult>
   /** × on these finished runs' tabs, wherever they are shown. */
   closeRunTabs(runIds: readonly string[]): void
 }
@@ -129,6 +132,8 @@ export class AiRequestHandler {
         return this.startAi(request.taskId, manager)
       case 'stop-timer':
         return this.stopTimer(request.taskId, manager)
+      case 'stop-run-timer':
+        return this.stopRunTimer(request.target, manager)
       case 'stop-ai':
         return this.stopAi(request.target, manager)
       case 'close-ai-tabs':
@@ -183,6 +188,23 @@ export class AiRequestHandler {
         return failure('task_not_found', `No task has taskId ${taskId}.`)
       case 'no-view':
         return failure('view_unavailable', 'Could not open a TaskChute view.', task)
+    }
+  }
+
+  private async stopRunTimer(target: RunTimerTarget, manager: AiRequestManager): Promise<Outcome> {
+    const result = await this.host.stopRunTimer?.(target, manager)
+    switch (result) {
+      case 'not_running':
+        return { ok: true, reason: result, runs: [], timers: [] }
+      case 'view_unavailable':
+        return failure(result, 'Could not open a TaskChute view.')
+      case undefined:
+      case 'run_replaced':
+        return failure('run_replaced', 'The run and timer could not be matched. Check their current state.')
+      case 'stop_failed':
+        return failure(result, 'The timer completed but the run did not stop.')
+      default:
+        return { ok: true, task: result.task, runs: [this.runInfo(result.run, manager)], timers: [this.timerInfo(result.timer)] }
     }
   }
 

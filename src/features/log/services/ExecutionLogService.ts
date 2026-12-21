@@ -96,7 +96,7 @@ export class ExecutionLogService {
     return 'Untitled task';
   }
 
-  async saveTaskLog(inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean }): Promise<void> {
+  async saveTaskLog(inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean; strict?: boolean }): Promise<void> {
     if (!inst.startTime || !inst.stopTime) return;
     const deviceId = await this.deviceIdentity.getOrCreateDeviceId();
     const start = new Date(inst.startTime);
@@ -119,7 +119,9 @@ export class ExecutionLogService {
       deviceId,
     };
 
-    await this.appendDeltaRecord({ monthKey, dateKey, entry: exec });
+    const delta = { monthKey, dateKey, entry: exec }
+    if (options?.strict) await this.deltaWriter.appendEntry(delta)
+    else await this.appendDeltaRecord(delta)
     this.enqueueReconcile();
   }
 

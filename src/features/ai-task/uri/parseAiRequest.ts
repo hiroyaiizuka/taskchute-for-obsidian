@@ -34,7 +34,20 @@ export function parseAiRequest(params: AiRequestParams): ParsedAiRequest {
       if (!taskId) return invalid('start-ai needs taskId.')
       return { ok: true, request: { op, taskId } }
     case 'stop-timer':
-      return { ok: true, request: taskId ? { op, taskId } : { op } }
+    case 'stop-run-timer': {
+      if (op === 'stop-timer' && !('runId' in params)) {
+        return { ok: true, request: taskId ? { op, taskId } : { op } }
+      }
+      if (!taskId || !runId) return invalid(`${op} needs taskId and runId.`)
+      if (op === 'stop-timer' && !('instanceId' in params) && !('timerStartedAt' in params)) {
+        return { ok: true, request: { op: 'stop-run-timer', target: { taskId, runId } } }
+      }
+      const instanceId = readValue(params, 'instanceId')
+      const value = readValue(params, 'timerStartedAt')
+      const startedAt = value && parseTimerStart(value)
+      if (!instanceId || typeof startedAt !== 'number') return invalid(`${op} needs instanceId and an ISO timerStartedAt.`)
+      return { ok: true, request: { op: 'stop-run-timer', target: { taskId, runId, timer: { instanceId, startedAt } } } }
+    }
     case 'stop-ai': {
       const target = readTarget(taskId, runId)
       if (target === 'both') return invalid('Give taskId or runId, not both.')
@@ -51,6 +64,14 @@ export function parseAiRequest(params: AiRequestParams): ParsedAiRequest {
     case 'ai-status':
       return { ok: true, request: taskId ? { op, taskId } : { op } }
   }
+}
+
+function parseTimerStart(value: string): number | undefined {
+  const match = /^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.exec(value)
+  const timestamp = Date.parse(value)
+  if (!match || !Number.isFinite(timestamp)) return undefined
+  if (new Date(match[1]).toISOString().slice(0, 10) !== match[1]) return undefined
+  return timestamp
 }
 
 function isOneOf<T extends string>(values: readonly T[], value: string | undefined): value is T {

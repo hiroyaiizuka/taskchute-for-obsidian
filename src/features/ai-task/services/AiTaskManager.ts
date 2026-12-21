@@ -444,6 +444,7 @@ export interface AiRunStartOptions {
   allowSkipPermissions?: boolean
   /** Task instance the run was started from (row chip scoping) */
   instanceId?: string
+  timerStartedAt?: number
   /** PTY size derived from the pane; defaults apply when omitted */
   rows?: number
   cols?: number
@@ -1392,6 +1393,7 @@ export class AiTaskManager {
       status: 'starting',
       mode,
       instanceId: options?.instanceId,
+      timerStartedAt: options?.timerStartedAt,
       startedAt: Date.now(),
       events: [],
       ...(prepared.session ? { endsWithProcess: true } : {}),

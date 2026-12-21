@@ -27,7 +27,7 @@ export interface TaskExecutionHost {
   sortTaskInstancesByTimeOrder(): void
   saveTaskOrders(): Promise<void>
   executionLogService: {
-    saveTaskLog: (inst: TaskInstance, durationSec: number) => Promise<void>
+    saveTaskLog: (inst: TaskInstance, durationSec: number, options?: { strict?: boolean }) => Promise<void>
   }
   setCurrentInstance(inst: TaskInstance | null): void
   getCurrentInstance(): TaskInstance | null
@@ -179,8 +179,10 @@ export class TaskExecutionService {
    * actually transitioned running -> done (even if a later persistence step
    * failed); false when the call was a no-op because the instance was not
    * running. Callers coupling side effects to a human stop must gate on this.
+   * A guarded stop already removed its exact timer. It must propagate log
+   * errors and leave other views' running records untouched.
    */
-  async stopInstance(inst: TaskInstance, stopTime?: Date): Promise<boolean> {
+  async stopInstance(inst: TaskInstance, stopTime?: Date, persistence: 'normal' | 'timer-removed' = 'normal'): Promise<boolean> {
     if (inst.state !== 'running') {
       return false
     }
@@ -212,16 +214,25 @@ export class TaskExecutionService {
         this.host.setCurrentInstance(null)
       }
 
-      await this.host.removeRunningTaskRecord({
-        instanceId: inst.instanceId,
-        taskPath: inst.task?.path,
-        taskId: inst.task?.taskId,
-      })
+      if (persistence === 'normal') {
+        await this.host.removeRunningTaskRecord({
+          instanceId: inst.instanceId,
+          taskPath: inst.task?.path,
+          taskId: inst.task?.taskId,
+        })
+      }
 
       const durationSec = Math.floor(
         this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime) / 1000,
       )
-      await this.host.executionLogService.saveTaskLog(inst, durationSec)
+      if (persistence === 'timer-removed') {
+        // A second play may reuse this row while the log writer awaits I/O.
+        const completed = { ...inst, task: { ...inst.task } }
+        await this.host.executionLogService.saveTaskLog(completed, durationSec, { strict: true })
+        if (inst.state !== 'done' || inst.startTime !== completed.startTime) return false
+      } else {
+        await this.host.executionLogService.saveTaskLog(inst, durationSec)
+      }
 
       // Remove reminder schedule for completed task
       this.host.plugin.reminderManager?.onTaskComplete(
@@ -229,7 +240,7 @@ export class TaskExecutionService {
         this.host.isDuplicateInstance?.(inst) === true ? inst.instanceId : undefined,
       )
 
-      await this.host.saveRunningTasksState()
+      if (persistence === 'normal') await this.host.saveRunningTasksState()
 
       const heatmap = new HeatmapService({
         app: this.host.app,
@@ -278,6 +289,7 @@ export class TaskExecutionService {
       )
       return true
     } catch (error) {
+      if (persistence === 'timer-removed') throw error
       console.error('[TaskExecutionService] stopInstance failed', error)
       new Notice(this.host.tv('notices.taskStopFailed', 'Failed to stop task'))
       // The running -> done transition happened before anything could throw.

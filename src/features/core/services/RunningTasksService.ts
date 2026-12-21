@@ -168,6 +168,33 @@ export class RunningTasksService {
     })
   }
 
+  /** Inspect the latest timers inside the same queue as saves and deletes. */
+  async inspectTimers<T>(inspect: (records: readonly RunningTaskRecord[]) => T | Promise<T>): Promise<T> {
+    const adapter = this.plugin.app.vault.adapter
+    const path = `${this.plugin.pathManager.getLogDataPath()}/running-task.json`
+    return serializeRunningTaskMutation(adapter, path, async () => {
+      if (!(await adapter.exists(path))) return inspect([])
+      const records: unknown = JSON.parse(await adapter.read(path))
+      if (!Array.isArray(records) || !records.every((value): value is RunningTaskRecord => this.isRunningTaskRecord(value))) {
+        throw new TypeError('Invalid running-task.json')
+      }
+      return inspect(records)
+    })
+  }
+
+  /** Never replace a whole board from a view that may predate another start. */
+  async removeTimerIf(select: (records: readonly RunningTaskRecord[]) => RunningTaskRecord | undefined): Promise<boolean> {
+    const adapter = this.plugin.app.vault.adapter
+    const path = `${this.plugin.pathManager.getLogDataPath()}/running-task.json`
+    return this.inspectTimers(async (records) => {
+      const timer = select(records)
+      if (!timer || !records.includes(timer)) return false
+      const remaining = records.filter((record) => record !== timer)
+      await adapter.write(path, JSON.stringify(remaining, null, 2))
+      return true
+    })
+  }
+
   async deleteByInstanceOrPath(options: {
     instanceId?: string
     taskPath?: string

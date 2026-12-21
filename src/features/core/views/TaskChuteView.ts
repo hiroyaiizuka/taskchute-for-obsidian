@@ -37,6 +37,7 @@ import TaskExecutionService, {
   calculateCrossDayDuration,
 } from "@/features/core/services/TaskExecutionService"
 import type { RunningTaskRecord } from "@/features/core/services/RunningTasksService"
+import type { GuardedTimerStop } from "@/features/ai-task/uri/stopRunTimer"
 import NavigationController from "@/ui/navigation/NavigationController"
 import ProjectController from "@/ui/project/ProjectController"
 import { GoogleCalendarService } from "@/features/calendar/services/GoogleCalendarService"
@@ -1067,18 +1068,13 @@ export class TaskChuteView
       }
       const mode: AiRunMode =
         this.plugin.settings.aiTaskRunMode === 'headless' ? 'headless' : 'terminal'
+      const origin = { instanceId: inst.instanceId, timerStartedAt: inst.startTime?.getTime(), cols: size.cols, rows: size.rows }
       const record = prepared
-        ? await manager.startPreparedRun(prepared, {
-            instanceId: inst.instanceId,
-            cols: size.cols,
-            rows: size.rows,
-          }, reservation)
+        ? await manager.startPreparedRun(prepared, origin, reservation)
         : await manager.startRun(file, {
             mode,
             allowSkipPermissions: isSkipPermissionsAllowedOnThisDevice(this.app),
-            instanceId: inst.instanceId,
-            cols: size.cols,
-            rows: size.rows,
+            ...origin,
           })
       if (mode === 'terminal' && record.mode === 'headless') {
         this.notifyTerminalFallback(manager)
@@ -3892,6 +3888,50 @@ export class TaskChuteView
         !(record.instanceId !== undefined && stoppedIds.has(record.instanceId)),
     )
     for (const record of offScreen) await stop(await this.createRunningInstanceFromRecord(record))
+  }
+
+  async stopRunTimerForRequest(stop: GuardedTimerStop): Promise<boolean> {
+    const { timer, current, select } = stop
+    const rows = () => this.taskInstances.filter((row) => row.state === 'running' &&
+      (row.task.path === timer.taskPath || row.instanceId === timer.instanceId || row.task.taskId === timer.taskId))
+    const visible = rows()[0]
+    const inst = visible ?? await this.createRunningInstanceFromRecord(timer)
+    const matches = () => {
+      const running = rows()
+      return current() && inst.state === 'running' && inst.instanceId === timer.instanceId &&
+        inst.startTime?.getTime() === Date.parse(timer.startTime) && inst.task.path === timer.taskPath &&
+        inst.task.taskId === timer.taskId && (visible ? running.length === 1 && running[0] === visible : running.length === 0)
+    }
+    const partner = visible && this.aiTaskLinkSync.partnerOf(inst, 'running')
+    const partnerStart = partner?.startTime?.getTime()
+    const removed = await this.runningTasksService.removeTimerIf((records) => matches() ? select(records) : undefined)
+    if (!removed || !matches()) return false
+    this.invalidateAiStartAttempt(inst)
+    if (!await this.taskExecutionService.stopInstance(inst, undefined, 'timer-removed') || !current()) return false
+    if (!visible || (inst.date && inst.date !== this.getCurrentDateString())) return true
+    const skipEcho = () => Promise.resolve(false)
+    await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst, skipEcho)
+    if (!current()) return false
+    let completed = true
+    await this.aiTaskLinkSync.afterStopped(inst, async (human) => {
+      // The ordinary partner stop saves the whole board and can echo back to a later AI.
+      completed = false
+      if (human !== partner || partnerStart === undefined || readAiTaskConfig(human.task.frontmatter)) return
+      const samePartner = () => current() && human.state === 'running' && human.startTime?.getTime() === partnerStart
+      const deleted = await this.runningTasksService.removeTimerIf((records) => {
+        const matching = records.filter((record) => record.instanceId === human.instanceId)
+        const record = matching[0]
+        if (matching.length !== 1 || record.taskPath !== human.task.path || record.taskId !== human.task.taskId ||
+          Date.parse(record.startTime) !== partnerStart || !samePartner()) return undefined
+        return record
+      })
+      if (!deleted || !samePartner()) return
+      this.invalidateAiStartAttempt(human)
+      if (!await this.taskExecutionService.stopInstance(human, undefined, 'timer-removed')) return
+      await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(human, skipEcho)
+      completed = true
+    })
+    return completed
   }
 
   /** Whether a row of this note runs on screen here (LEV-459 `stop-timer` stops it in this view). */

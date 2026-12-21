@@ -200,6 +200,8 @@ export interface AiRunRecord {
    * the same task note is represented by duplicated rows.
    */
   instanceId?: string
+  /** Epoch ms of the originating timer. A restarted row can reuse its instanceId. */
+  timerStartedAt?: number
   /** Timer of the linked human task once its note was renamed (its title no longer finds it), until either ends. */
   linkedInstanceId?: string
   /**

@@ -98,6 +98,8 @@ describe('AiRunSessionStateStore', () => {
       needsTaskStateReconciliation: true,
       record: {
         ...createSnapshot().record,
+        instanceId: 'row',
+        timerStartedAt: 900,
         sessionId: 'session-1',
         events: [
           { kind: 'init', sessionId: 'session-1', model: 'test' },

@@ -9,6 +9,12 @@
  * `action` query with the URI's host before any handler sees it. It also
  * consumes `vault` to pick the window, so a handler never sees that either.
  *
+ * stop-run-timer requires taskId, runId, instanceId and timerStartedAt.
+ * Use the current turn and the timer's startedAt from ai-status. A later
+ * turn or a restarted timer returns run_replaced, even for the same row.
+ * Never retry that refusal with a task-wide stop. A legacy stop-timer with
+ * runId uses the same checks and echoes stop-timer in its answer.
+ *
  * Everything exported here is public API once released: the action name, the
  * op names, the reason codes and the answer's fields are never renamed, only
  * added to.
@@ -27,6 +33,7 @@ export const AI_REQUEST_SCHEMA_VERSION = 1
 export const AI_REQUEST_OPS = [
   'start-ai',
   'stop-timer',
+  'stop-run-timer',
   'stop-ai',
   'close-ai-tabs',
   'ai-status',
@@ -46,11 +53,19 @@ export type AiRequestScope = (typeof AI_REQUEST_SCOPES)[number]
 export type AiRequest =
   | { op: 'start-ai'; taskId: string }
   | { op: 'stop-timer'; taskId?: string }
+  | { op: 'stop-run-timer'; target: RunTimerTarget }
   | { op: 'stop-ai'; target: AiRequestTarget }
   | { op: 'close-ai-tabs'; target?: AiRequestTarget; scope: AiRequestScope }
   | { op: 'ai-status'; taskId?: string }
 
 export type AiRequestTarget = { taskId: string } | { runId: string }
+
+/** Only legacy stop-timer with runId may omit the timer. Its run must supply both fields. */
+export interface RunTimerTarget {
+  taskId: string
+  runId: string
+  timer?: { instanceId: string; startedAt: number }
+}
 
 export type AiRequestReason =
   /** `op` is missing or not one of AI_REQUEST_OPS. */
@@ -69,6 +84,7 @@ export type AiRequestReason =
   /** The task exists but is not an AI task. */
   | 'not_ai_task'
   | 'run_not_found'
+  | 'run_replaced'
   /** start-ai: the task already runs. ok is true. */
   | 'already_running'
   /** stop-timer, stop-ai: nothing of it was running. ok is true. */
