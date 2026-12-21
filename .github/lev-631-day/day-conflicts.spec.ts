@@ -15,6 +15,7 @@ const intermediate = process.env.DAY_CONTROL === "2"
 const syncControl = process.env.DAY_CONTROL === "3"
 const faultControl = process.env.DAY_CONTROL === "4"
 const renameControl = process.env.DAY_CONTROL === "5"
+const changesControl = process.env.DAY_CONTROL === "6"
 
 function day(id: string, text: string, deleted = false) {
   return {
@@ -33,7 +34,8 @@ const boundaries = ["late", "early", "ok", "submit0", "submit1", "import-read", 
 const initial = ["A", "B", "C"]
 const sync = ["import-rename", "import-later"]
 const notifications = ["import-failed", "import-other", "import-more", "import-replaced"]
-const arrivals = ["arrival-prior", "arrival-during"]
+const changes = ["arrival-edit","arrival-delete"]
+const arrivals = ["arrival-prior", "arrival-during", ...changes]
 const arrivalSeed = JSON.stringify({
   days: {
     [today]: { ...day("a", "first", true), hiddenRoutines:[{path:before,instanceId:null,hiddenAt:1000}] },
@@ -41,7 +43,7 @@ const arrivalSeed = JSON.stringify({
   },
   metadata:{version:"1.0"},
 })
-for (const scenario of renameControl ? arrivals : faultControl ? ["C", ...notifications] : syncControl ? sync : intermediate ? boundaries : control ? initial : [...initial, ...boundaries, ...sync, ...notifications, ...arrivals]) test.describe(scenario, () => {
+for (const scenario of changesControl ? changes : renameControl ? arrivals.slice(0,2) : faultControl ? ["C", ...notifications] : syncControl ? sync : intermediate ? boundaries : control ? initial : [...initial, ...boundaries, ...sync, ...notifications, ...arrivals]) test.describe(scenario, () => {
   test.use({ seedVault: {
     [before]: "# prior", [file]: arrivals.includes(scenario) ? arrivalSeed : seed("old", scenario === "import-rename"), ...(scenario === "B" ? {} : { [backup]: seed("backup") }),
   } })
@@ -180,10 +182,13 @@ for (const scenario of renameControl ? arrivals : faultControl ? ["C", ...notifi
             marks.push("deliver")
             await modify(target,JSON.stringify(incoming))
           }
-          const texts = row => row.comments.map(c=>c.text)
+          const texts = row => row.comments.filter(c=>c.deletedAt===undefined).map(c=>c.text)
           vault.read = async (f,...args)=>{
             const value = await read(f,...args)
-            if (f.path===file) marks.push("read "+texts(JSON.parse(value).days[other]).join())
+            if (f.path===file) {
+              const comments = JSON.parse(value).days[other].comments
+              marks.push("read "+comments.map(c=>c.text+(c.deletedAt?"/deleted":"")).join())
+            }
             return value
           }
           for(const [index,view] of [one,two].entries()) {
@@ -210,12 +215,27 @@ for (const scenario of renameControl ? arrivals : faultControl ? ["C", ...notifi
           }
           const rename=one.dayStateManager.renameTaskPath(before,after)
           const prepared=await arrived.promise
-          if(scenario==="arrival-during") await delivery()
-          const limit=Date.now()+3500
-          while(views.size<2 && Date.now()<limit) await new Promise(r=>setTimeout(r,25))
+          if(scenario!=="arrival-prior") await delivery()
+          const waitForBoth=async()=>{
+            const limit=Date.now()+3500
+            while(views.size<2 && Date.now()<limit) await new Promise(r=>setTimeout(r,25))
+            await new Promise(r=>setTimeout(r,75))
+          }
+          await waitForBoth()
           const listeners=views.size
           const during=texts(JSON.parse(await vault.adapter.read(file)).days[other])
-          marks.push("release "+during.join())
+          let changed=0
+          if(scenario==="arrival-edit"||scenario==="arrival-delete"){
+            views.clear()
+            const later=incoming.days[other].comments[1]
+            later.updatedAt+=1000
+            if(scenario==="arrival-edit") later.text="edited"
+            else later.deletedAt=later.updatedAt
+            await delivery()
+            await waitForBoth()
+            changed=views.size
+          }
+          marks.push("release rename")
           release.resolve()
           await Promise.all([rename,...imports])
           const atEnd=JSON.parse(await vault.adapter.read(file)).days
@@ -227,18 +247,28 @@ for (const scenario of renameControl ? arrivals : faultControl ? ["C", ...notifi
           one.dayStateManager.clear()
           await one.dayStateManager.ensure(today)
           const hidden=[before,after].map(path=>one.dayStateManager.isHidden({dateKey:today,instanceId:"unrelated",path}))
-          return {listeners,prepared,during,atEnd:check(atEnd),fresh:check(loaded),hidden}
+          return {listeners,changed,prepared,during,atEnd:check(atEnd),fresh:check(loaded),hidden,
+            finalRow:atEnd[other].comments[1],newRow:loaded[other].comments[1],latest:incoming.days[other].comments[1]}
         },{file,before,after,today,other,month,scenario,id:PLUGIN_ID})
         console.log("ARRIVAL",scenario,JSON.stringify(seen))
         expect(seen.listeners).toBe(2)
         expect(seen.prepared).toBe(scenario==="arrival-prior"?"second,incoming":"second")
         expect(seen.during).toEqual(["second","incoming"])
-        const expected=[["first"],renameControl && scenario==="arrival-during"?["second"]:["second","incoming"],[[after,"temporary"]],[after]]
+        const visible = (renameControl && scenario==="arrival-during") || (!changesControl && scenario==="arrival-delete") ? ["second"] : ["second",!changesControl && scenario==="arrival-edit"?"edited":"incoming"]
+        const expected=[["first"],visible,[[after,"temporary"]],[after]]
         expect(seen.atEnd).toEqual(expected)
         expect(seen.fresh).toEqual(expected)
         expect(seen.hidden).toEqual([false,true])
         const disk=JSON.parse(fs.readFileSync(path.join(vaultDir,file),"utf8")).days
-        expect([disk[today].comments.map(c=>c.text),disk[other].comments.map(c=>c.text),disk[today].deletedInstances.map(c=>[c.path,c.deletionType]),disk[today].hiddenRoutines.map(c=>c.path)]).toEqual(expected)
+        if(changes.includes(scenario)){
+          expect(seen.changed).toBe(2)
+          const row=changesControl ? {id:"incoming",text:"incoming",at:seen.latest.at,updatedAt:seen.latest.updatedAt-1000} : seen.latest
+          expect(seen.finalRow).toEqual(row)
+          expect(seen.newRow).toEqual(row)
+          expect(disk[other].comments).toHaveLength(2)
+          expect(disk[other].comments[1]).toEqual(row)
+        }
+        expect([disk[today].comments.map(c=>c.text),disk[other].comments.filter(c=>c.deletedAt===undefined).map(c=>c.text),disk[today].deletedInstances.map(c=>[c.path,c.deletionType]),disk[today].hiddenRoutines.map(c=>c.path)]).toEqual(expected)
         return
       }
       if (scenario.startsWith("submit")) {
