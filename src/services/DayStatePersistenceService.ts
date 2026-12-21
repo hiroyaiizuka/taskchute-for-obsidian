@@ -92,7 +92,7 @@ type MonthFileRead =
 interface SharedDayStateFiles {
   cache: Map<string, MonthlyDayStateFile>;
   /** Last successful write, for merging only if a failed load invalidates the mutable month. */
-  committed: Map<string, string>;
+  committed: Map<string, { payload: string; pendingSince?: number }>;
   /** A failed load can leave every view that already holds days of this month out of date. */
   readFailures: Map<string, number>;
   /** Content hashes of recent local writes, keyed by file path */
@@ -448,6 +448,9 @@ export class DayStatePersistenceService {
 
   private markReadFailure(monthKey: string): void {
     const generation = this.readGeneration(monthKey);
+    // A first-time reader cannot replace a confirmed write that still needs merging.
+    const saved = this.shared.committed.get(monthKey);
+    if (saved) saved.pendingSince ??= generation;
     // The view may have cleared its cache while the read was in flight.
     if (!this.monthReads.has(monthKey)) this.monthReads.set(monthKey, { generation });
     this.shared.readFailures.set(monthKey, generation + 1);
@@ -456,7 +459,8 @@ export class DayStatePersistenceService {
   // Keep this value with an in-flight save. Clearing the view drops its record,
   // but cannot refresh a day the save already holds.
   private viewGeneration(monthKey: string): number {
-    return this.monthReads.get(monthKey)?.generation ?? this.readGeneration(monthKey);
+    return this.monthReads.get(monthKey)?.generation ??
+      this.shared.committed.get(monthKey)?.pendingSince ?? this.readGeneration(monthKey);
   }
 
   private needsReload(monthKey: string, generation = this.viewGeneration(monthKey)): boolean {
@@ -466,7 +470,7 @@ export class DayStatePersistenceService {
   private async loadMonth(monthKey: string): Promise<MonthlyDayStateFile> {
     const generation = this.readGeneration(monthKey);
     if (!this.monthReads.has(monthKey)) {
-      this.monthReads.set(monthKey, { generation });
+      this.monthReads.set(monthKey, { generation: this.viewGeneration(monthKey) });
     }
     if (this.cache.has(monthKey)) {
       return this.cache.get(monthKey)!;
@@ -519,7 +523,7 @@ export class DayStatePersistenceService {
   private async assertWritable(monthKey: string, saveGeneration: number): Promise<void> {
     const generation = this.readGeneration(monthKey);
     const read = await this.readMonthFile(monthKey);
-    if (read.kind === 'empty' || read.kind === 'missing') {
+    if ((read.kind === 'empty' || read.kind === 'missing') && this.shared.committed.get(monthKey)?.pendingSince === undefined) {
       this.monthReads.set(monthKey, { generation });
       return;
     }
@@ -593,8 +597,10 @@ export class DayStatePersistenceService {
     }
     this.provisionalMonths.delete(monthKey);
     // The shared object can include later edits that never reached the file.
-    this.shared.committed.set(monthKey, payload);
-    if (!this.needsReload(monthKey, generation)) this.cache.set(monthKey, month);
+    const stale = this.needsReload(monthKey, generation);
+    const pendingSince = stale ? this.shared.committed.get(monthKey)?.pendingSince : undefined;
+    this.shared.committed.set(monthKey, { payload, pendingSince });
+    if (!stale) this.cache.set(monthKey, month);
   }
 
   /**
@@ -829,7 +835,7 @@ export class DayStatePersistenceService {
         await this.plugin.app.vault.modify(file, payload);
         const monthKey = this.extractMonthKeyFromPath(file.path);
         if (monthKey) {
-          this.shared.committed.set(monthKey, payload);
+          this.shared.committed.set(monthKey, { payload });
           this.cache.set(monthKey, monthly);
         }
       } catch (error) {
@@ -851,9 +857,13 @@ export class DayStatePersistenceService {
     }
   }
 
+  private forgetMergedWrite(monthKey: string): void {
+    if (this.shared.committed.get(monthKey)?.pendingSince === undefined) this.shared.committed.delete(monthKey);
+  }
+
   clearCache(): void {
     this.cache.clear();
-    this.shared.committed.clear();
+    for (const key of this.shared.committed.keys()) this.forgetMergedWrite(key);
     this.monthReads.clear();
   }
 
@@ -861,7 +871,7 @@ export class DayStatePersistenceService {
     const date = this.getDateFromKey(dateKey);
     const monthKey = this.getMonthKey(date);
     this.cache.delete(monthKey);
-    this.shared.committed.delete(monthKey);
+    this.forgetMergedWrite(monthKey);
   }
 
   /**
@@ -877,7 +887,7 @@ export class DayStatePersistenceService {
   }> {
     // A fresh reader may already have filled the cache with the remote file.
     const committed = this.needsReload(monthKey) ? this.shared.committed.get(monthKey) : undefined;
-    const localCached = committed ? this.normalizeMonthlyState(JSON.parse(committed)) : this.cache.get(monthKey);
+    const localCached = committed ? this.normalizeMonthlyState(JSON.parse(committed.payload)) : this.cache.get(monthKey);
     const generation = this.readGeneration(monthKey);
 
     const read = await this.readMonthFile(monthKey);
@@ -1018,7 +1028,8 @@ export class DayStatePersistenceService {
         ordersResult.hasConflicts ||
         recipeProgressResult.hasConflicts ||
         commentsResult.hasConflicts ||
-        mergedDiffersFromLocal
+        mergedDiffersFromLocal ||
+        (committed?.pendingSince !== undefined && !this.areDayStatesEqual(mergedDay, remoteDay))
       ) {
         hasChanges = true;
         affectedDateKeys.push(dateKey);
@@ -1037,7 +1048,10 @@ export class DayStatePersistenceService {
         await this.writeMonth(monthKey, mergedMonthly);
       } catch (error) {
         console.warn('[DayStatePersistenceService] Failed to persist merged state:', error);
+        if (committed?.pendingSince !== undefined) return { merged: null, affectedDateKeys: [] };
       }
+    } else if (committed && generation === this.readGeneration(monthKey)) {
+      delete committed.pendingSince;
     }
     this.monthReads.set(monthKey, { generation });
 
@@ -1066,7 +1080,7 @@ export class DayStatePersistenceService {
     // Clear cache to force a fresh read from disk
     const generation = this.viewGeneration(monthKey);
     this.cache.delete(monthKey);
-    this.shared.committed.delete(monthKey);
+    this.forgetMergedWrite(monthKey);
     const diskMonth = await this.loadMonth(monthKey);
 
     const mergedMonthly = cloneMonthlyState(diskMonth);
