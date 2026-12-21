@@ -16,7 +16,7 @@ REAL_HOME=$real_home node -e '
 # Only CI test files may differ from the commit under review.
 head=$(cat .github/lev-615-ci/head.txt)
 main=0edb7751a54a7ed994716b9c9e2fc229692d8968
-pr=a0e6fe69a61da219bc99261f3ce0fcbb1bf1e839
+pr=474e7d3d6d1c8db9671f7f595b6d936326fef12f
 test "$(git show -s --format=%P "$head")" = "$main $pr"
 test "$(git rev-parse "$head^{tree}")" = "$(git merge-tree --write-tree "$main" "$pr")"
 git diff --exit-code "$head" HEAD -- . ':(exclude).github/lev-615-ci/**' ':(exclude).github/workflows/lev-615-per-view-unreadable.yml'
@@ -26,6 +26,7 @@ at_once="two views saving into an empty month at once both keep their day"
 during_write="a view opened while another view's save is still being written keeps that save"
 case "$VERSION" in
   main) subject=$main; expected=("$background" "$during_write") ;;
+  third) subject=532de85a991e071791e3a4da9fd11614666039a3; expected=("C merges the confirmed comment before saving another day") ;;
   refresh) subject=1d4aad039e30b2faaa42b174b149c7e3538774cd; expected=("a concurrent reload cannot free the barrier snapshot for a retry") ;;
   retry) subject=56f63e2da1cc24c8d601c3c0c5ff9daded1ec9f8; expected=("a barrier retry after a cache clear keeps the synced day") ;;
   cleared) subject=8daa226cf4d06c75865989a752ae6a16f8a45f66; expected=("a pending save survives a cache clear and a failed background read without overwriting sync") ;;
@@ -63,25 +64,34 @@ done
 cp .github/lev-615-ci/per-view.spec.ts .github/lev-615-ci/partial-read.spec.ts tests/e2e/specs/
 total=5
 case "$VERSION" in
-  main|reported|cleared|retry|refresh|after)
+  main|reported|cleared|retry|refresh|third|after)
     cat .github/lev-615-ci/review-cases.ts >> tests/e2e/specs/per-view.spec.ts
     total=7 ;;
 esac
 case "$VERSION" in
-  main|cleared|retry|refresh|after)
+  main|cleared|retry|refresh|third|after)
     cat .github/lev-615-ci/cache-clear.ts >> tests/e2e/specs/per-view.spec.ts
     total=8 ;;
 esac
 case "$VERSION" in
-  main|retry|refresh|after)
+  main|retry|refresh|third|after)
     echo 'runCacheClear(true)' >> tests/e2e/specs/per-view.spec.ts
     total=9 ;;
 esac
 case "$VERSION" in
-  main|refresh|after)
+  main|refresh|third|after)
     echo 'runCacheClear(true, true)' >> tests/e2e/specs/per-view.spec.ts
     total=10 ;;
 esac
+case "$VERSION" in
+  main|third|after)
+    cat .github/lev-615-ci/third-view.ts >> tests/e2e/specs/per-view.spec.ts
+    total=11 ;;
+esac
+if [[ $VERSION == after ]]; then
+  echo 'thirdView(true)' >> tests/e2e/specs/per-view.spec.ts
+  total=12
+fi
 # The stock launcher passes this flag only on macOS. Include Linux before the first spawn.
 sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
 grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
@@ -101,6 +111,9 @@ if [[ $VERSION == retry ]]; then
 fi
 if [[ $VERSION == refresh ]]; then
   grep -F 'concurrent reload saved' "$OUT/per-view.log" | grep -F '"text":"mine"' | grep -F '"deletedInstances":[]'
+fi
+if [[ $VERSION == third ]]; then
+  grep -F 'third view saved' "$OUT/per-view.log" | grep -F '"comments":["other device today"]' | grep -F '"seventh":["next"]'
 fi
 if [[ $VERSION != after ]]; then
   exit 0

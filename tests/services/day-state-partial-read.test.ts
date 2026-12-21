@@ -1777,6 +1777,63 @@ describe('two saves that read the month at the same time', () => {
     expectOtherDayKept(store)
   })
 
+  it.each(['first', 'after A', 'after a failed read', 'after a failed write'])('keeps the confirmed day until C merges it %s', async (order) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    const c = openView(service)
+    const key = '2026-10-02'
+    const calls = holdVault(vault)
+    const finish = async <T>(pending: Promise<T>) => {
+      await letAllGo(calls, 'the earliest call first')
+      return pending
+    }
+    const loading = b.days.ensure(key)
+    await settle()
+    const background = calls.shift()!
+    await finish(a.files.saveDay(october(2), dayWith('local')))
+    expect(todayOnDisk(store).comments).toEqual(['local'])
+    background.fail(new Error('background read failed'))
+    await loading
+    store.set(PATH, syncedFile())
+
+    const save = () => finish(outcome(c.files.saveDay(october(7), dayWith('next'))))
+    expect(await save()).toBe('refused')
+    expect(noticeMock).toHaveBeenCalledTimes(1)
+    expect(store.get(PATH)).toBe(syncedFile())
+    await finish(c.files.saveDay(new Date(2026, 10, 7), dayWith('November')))
+    expect(store.get('LOGS/2026-11-state.json')).toContain('November')
+    await finish(c.days.ensure(key))
+    expect(screenOf(c)).toEqual(['other device today'])
+    if (order === 'after A') {
+      b.days.clear()
+      await finish(b.days.ensure(key))
+      expect(await save()).toBe('refused')
+      await finish(a.merge())
+      expect(await save()).toBe('refused')
+    } else if (order !== 'first') {
+      const merge = c.merge()
+      await settle()
+      const call = order === 'after a failed read' ? calls.shift()! : await letReadsGoUntilWrite(calls)
+      call.fail(new Error('merge failed'))
+      await finish(merge)
+      expect(await save()).toBe('refused')
+      expect(store.get(PATH)).toBe(syncedFile())
+    }
+
+    await finish(c.merge())
+    await finish(c.days.ensure(key))
+    expect(screenOf(c)).toEqual(['local', 'other device today'])
+    expect(await save()).toBe('saved')
+    await finish(c.days.ensure('2026-10-07'))
+    expect(textsOf(c.days.snapshot('2026-10-07') ?? undefined)).toEqual(['next'])
+    expect(textsOf(savedDays(store)['2026-10-07'])).toEqual(['next'])
+    expect(todayOnDisk(store)).toEqual({ comments: ['local', 'other device today'], deleted: ['i-t'] })
+    expectOtherDayKept(store)
+  })
+
   it.each([true, false])('checks a background read failure while a day save waits behind another write (clear %s)', async (clear) => {
     const { plugin, store, vault } = createPlugin()
     store.set(PATH, fullFile())
