@@ -5,11 +5,12 @@ import { homedir, tmpdir, userInfo } from 'node:os'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { checkModel } from './model.mjs'
-import { replay } from './replay.mjs'
+import { replay, five } from './replay.mjs'
 
 const args = process.argv.slice(2)
 const compare = args.length === 1 && args[0] === '--compare'
-assert(compare || args.length === 0, 'Usage: node scripts/day-state/check.mjs [--compare]')
+const target = args.length === 2 && args[0] === '--five' && /^[0-9a-f]{40}$/.test(args[1])
+assert(target || compare || args.length === 0, 'Usage: node scripts/day-state/check.mjs [--compare | --five SHA]')
 assert.notEqual(realpathSync(homedir()), realpathSync(userInfo().homedir), 'Use a temporary HOME')
 assert(!process.env.ZDOTDIR && !process.env.HISTFILE)
 const work = mkdtempSync(join(tmpdir(), 'day-state-check-'))
@@ -24,8 +25,17 @@ function attempt(label, run) {
   }
 }
 try {
-  attempt('finite model', () => checkModel(work, compare))
-  attempt('product comparison', () => replay(work, attempt))
+  if (target) {
+    try {
+      process.exitCode = five(work, args[1])
+    } catch (error) {
+      console.error('INCOMPLETE', error)
+      process.exitCode = 2
+    }
+  } else {
+    attempt('finite model', () => checkModel(work, compare))
+    attempt('product comparison', () => replay(work, attempt))
+  }
 } finally {
   rmSync(work, { recursive: true, force: true })
 }

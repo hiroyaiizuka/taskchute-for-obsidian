@@ -32,21 +32,49 @@ function inject(dir, before, after) {
   writeFileSync(file, text.replace(before, after))
 }
 
-function runTests(dir, control) {
-  const suite = control ? 'controls' : 'replay'
+const cases = ['AFifo', 'BFifo', 'CqueueSlow', 'Cprior', 'Cserial']
+
+export function five(work, product) {
+  assert.match(product, /^[0-9a-f]{40}$/)
+  assert.match(git('cat-file', '-t', product), /^(commit|tree)$/)
+  console.log('Verifier', git('rev-parse', 'HEAD'), 'product', product)
+  const dir = join(work, 'five')
+  snapshot(dir, product)
+  return runTests(dir, undefined, true)
+}
+
+function runTests(dir, control, onlyFive = false) {
+  const suite = control ? 'controls' : onlyFive ? 'routes' : '{replay,routes}'
   const args = ['node_modules/jest/bin/jest.js', '--runInBand', '--testMatch', '**/day-state.' + suite + '.cjs',
     '--json', '--outputFile=result.json', '--verbose']
   const run = spawnSync(process.execPath, args, {
-    cwd: dir, stdio: 'inherit', timeout: 120000, env: { ...process.env, DAY_STATE_CONTROL: control ?? '' },
+    cwd: dir, stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8', timeout: 120000,
+    env: { ...process.env, DAY_STATE_CONTROL: control ?? '' },
   })
   if (run.error) throw run.error
+  process.stdout.write(run.stdout)
   const result = JSON.parse(readFileSync(join(dir, 'result.json'), 'utf8'))
   assert.equal(result.numRuntimeErrorTestSuites, 0)
-  assert.equal(result.testResults.length, 1)
-  const tests = result.testResults[0].assertionResults
+  assert.equal(result.testResults.length, onlyFive || control ? 1 : 2)
+  const tests = result.testResults.flatMap(suite => suite.assertionResults)
+  if (!control) {
+    const outputs = run.stdout.split('\n').filter(line => line.startsWith('{"name":')).map(line => JSON.parse(line))
+    assert.deepEqual(outputs.map(row => row.name).sort(), [...cases].sort(), 'Incomplete disk readback')
+    for (const name of cases) {
+      const test = tests.find(item => item.fullName === name)
+      assert(['passed', 'failed'].includes(test?.status), 'Missing ' + name)
+      const row = outputs.find(item => item.name === name)
+      assert(row.final && row.reread && row.log && row.writes.length > 0)
+      console.log(name, test.status === 'passed' ? 'PASS' : 'FAIL')
+    }
+  }
   const failures = tests.filter(test => test.status !== 'passed').map(test => test.fullName)
   const counts = { old: 3, guard: 1, wait: 2, suppress: 1 }
-  assert.equal(tests.length, control ? counts[control] : 17, 'Reconcile day-state scenarios')
+  assert.equal(tests.length, control ? counts[control] : onlyFive ? 5 : 19, 'Reconcile day-state scenarios')
+  if (onlyFive) {
+    assert.equal(run.status, failures.length ? 1 : 0)
+    return run.status
+  }
   assert(!failures.length, 'Failed scenarios: ' + failures.join(', '))
   assert.equal(run.status, 0)
   if (control) console.log('CONTROL reproduced', control, tests.map(test => test.fullName))

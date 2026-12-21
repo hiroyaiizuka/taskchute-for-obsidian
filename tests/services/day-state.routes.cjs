@@ -1,93 +1,180 @@
-/* global afterEach, describe, document, expect, jest, process, test -- Jest supplies these in jsdom outside the default test glob. */
+/* global afterEach, document, expect, jest, process, test -- Jest supplies these in jsdom outside the default test glob. */
 const { LogView } = require('@/features/log/views/LogView')
 const { BackupRestoreModal } = require('@/features/log/modals/BackupRestoreModal')
-const { setImmediate } = require('node:timers/promises')
+const { DayStatePersistenceService } = require('@/services/DayStatePersistenceService')
 const { TFolder } = require('obsidian')
+const { setup, a, b, month, initial, setImmediate: tick } = require('./day-state.harness.cjs')
 
-async function submit(view) {
-  const persist = jest.spyOn(view.dayStateManager, 'persist')
-  await view.commentsController.submitDay('from composer')
-  expect(persist).toHaveBeenCalledTimes(1)
-  await persist.mock.results[0].value
+const now = Date.parse('2026-05-02T08:00:00Z')
+const prior = 'Tasks/prior.md'
+const after = 'Tasks/after.md'
+const root = 'TaskChute/Log/backups'
+const backup = root + '/' + month + '/2026-05-02T04-00-00-000Z.state.json'
+
+function data(text) {
+  const file = initial()
+  const at = now - 86400000
+  const second = now - 18000000
+  const updatedAt = text === 'old' ? now - 3600000 : second
+  file.metadata.lastUpdated = new Date(updatedAt).toISOString()
+  file.days[a].comments = [{ id: 'a', text: 'first', at, updatedAt: at }]
+  file.days[a].deletedInstances = [{
+    path: prior, instanceId: 'temp-1', taskId: 't1', deletionType: 'temporary', deletedAt: at, timestamp: at,
+  }]
+  file.days[b].comments = [{ id: 'b', text, at: second, updatedAt }]
+  return file
 }
 
-function chooseBackup(h, month, data) {
-  const root = 'TaskChute/Log/backups'
-  const file = root + '/' + month + '/2026-05-01T01-00-00-000Z.state.json'
-  h.vault.write(file, data)
+function installBackup(h) {
+  h.vault.write(backup, JSON.stringify(data('backup')))
   const api = h.plugin.app.vault
   const lookup = api.getAbstractFileByPath
   api.getAbstractFileByPath = path => {
     const result = lookup(path)
+    // The TFolder mock returns plain objects. Both backup lookups check instanceof.
+    if (path === root || path === root + '/' + month) Object.setPrototypeOf(result, TFolder.prototype)
     if (path === root) {
-      // The shared TFolder mock returns plain objects. listBackups checks instanceof.
-      Object.setPrototypeOf(result, TFolder.prototype)
       Object.setPrototypeOf(result.children[0], TFolder.prototype)
       result.children[0].name = month
     }
     return result
   }
+}
+
+async function restore(plugin) {
   const modal = jest.spyOn(BackupRestoreModal.prototype, 'open').mockImplementation(() => {})
-  new LogView(h.plugin, document.createElement('div')).openRestoreModal()
+  new LogView(plugin, document.createElement('div')).openRestoreModal()
   const dialog = modal.mock.contexts[0]
-  const entry = dialog.backups.get(month)[0]
-  expect(entry.path).toBe(file)
-  return dialog.callbacks.onRestore(entry.monthKey, entry.path)
+  dialog.selectedEntry = dialog.backups.get(month).find(entry => entry.path === backup)
+  expect(dialog.selectedEntry).toBeDefined()
+  dialog.showConfirmModal = async () => true
+  await dialog.showConfirmation()
 }
 
-module.exports = ({ setup, a, b, month, backup, oldPath, newPath, preserved }) => {
-  describe('view routes', () => {
-    afterEach(() => {
-      jest.restoreAllMocks()
-      jest.useRealTimers()
-    })
-
-    test.each(['rename read', 'save write', 'restore write'])('%s', async route => {
-      const restoring = route === 'restore write'
-      const today = restoring ? a : b
-      jest.useFakeTimers({ now: new Date(today + 'T12:00:00') })
-      const h = setup()
-      h.plugin.settings.dayCommentsEnabled = true
-      const views = [h.open(), h.open()]
-      h.plugin.app.workspace.getLeavesOfType = type =>
-        type === 'taskchute-view' ? views.map(view => ({ view })) : []
-      for (const [index, view] of views.entries()) {
-        const date = index === 0 ? today : restoring ? b : a
-        view.currentDate = new Date(date + 'T12:00:00')
-        view.containerEl = document.createElement('div')
-        view.taskList = view.containerEl.createDiv()
-        view.mountComments(view.containerEl, view.taskList)
-        await view.ensureDayStateForCurrentDate()
-        jest.spyOn(view, 'reloadTasksAndRestore')
-      }
-      const before = h.read()
-      function rename() {
-        h.vault.rename(oldPath, newPath)
-        const file = h.plugin.app.vault.getAbstractFileByPath(newPath)
-        return Promise.all(views.map(view => view.handleFileRename(file, oldPath)))
-      }
-      const readFirst = route === 'rename read'
-      const gate = readFirst ? h.pause('read', 2) : h.pause('write')
-      const first = restoring ? chooseBackup(h, month, backup()) : readFirst ? rename() : submit(views[0])
-      await Promise.race([gate.at, first.then(() => { throw new Error('Missed ' + route) })])
-      const second = route === 'save write' ? rename() : submit(views[0])
-      await setImmediate()
-      const paused = h.read()
-      gate.resume()
-      await Promise.all([first, second])
-      const after = h.read()
-      process.stdout.write(JSON.stringify({ route, before, paused, writes: h.writes, after }) + '\n')
-      for (const view of views) {
-        expect(view.reloadTasksAndRestore).toHaveBeenCalledWith(restoring
-          ? { clearDayStateCache: 'all' } : { runBoundaryCheck: true })
-        await view.reloadTasksAndRestore.mock.results[0].value
-      }
-      expect(after[today].comments.map(c => c.text)).toContain('from composer')
-      if (restoring) {
-        expect(after[b].comments.map(c => c.text)).toEqual(['restored'])
-      } else {
-        preserved(after, true)
-      }
-    })
-  })
+async function openViews(h) {
+  const views = [h.open(), h.open()]
+  h.plugin.app.workspace.getLeavesOfType = type =>
+    type === 'taskchute-view' ? views.map(view => ({ view })) : []
+  for (const [index, view] of views.entries()) {
+    view.currentDate = view.parseDateString(index ? b : a)
+    view.containerEl = document.createElement('div')
+    view.taskList = view.containerEl.createDiv()
+    view.mountComments(view.containerEl, view.taskList)
+    view.commentsController.focusAfterRender = () => {}
+    view.renderTaskList = view.restoreRunningTaskState = view.buildReminderSchedules = () => {}
+    view.taskReloadCoordinator.scheduleBoundaryCheck = view.taskReloadCoordinator.checkBoundaryTasks = () => {}
+    view.executionLogService.renameTaskPath = view.runningTasksService.renameTaskPath = async () => {}
+    jest.spyOn(view, 'handleFileRename')
+    jest.spyOn(view.dayStateManager, 'persist')
+    jest.spyOn(view, 'reloadTasksAndRestore')
+    view.setupEventListeners()
+    await view.loadTasks({})
+  }
+  return views
 }
+
+const promises = spy => spy.mock.results.map(call => call.value)
+
+async function renameWithSave(h, views, name) {
+  let tail = Promise.resolve()
+  const api = h.plugin.app.vault
+  for (const [object, key] of [[api, 'read'], [api, 'modify'], [api.adapter, 'write']]) {
+    const run = object[key]
+    object[key] = (...args) => {
+      tail = tail.then(() => run(...args))
+      return tail
+    }
+  }
+  const rename = () => h.vault.rename(prior, after)
+  const submit = () => views[1].commentsController.submitDay('added')
+  const gate = h.pause('read')
+  const first = name === 'AFifo' ? rename : submit
+  const second = name === 'AFifo' ? submit : rename
+  await first()
+  await gate.at
+  await second()
+  await tick()
+  gate.resume()
+  for (const view of views) {
+    expect(view.handleFileRename).toHaveBeenCalledWith(expect.objectContaining({ path: after }), prior)
+    await Promise.all(promises(view.handleFileRename))
+  }
+  await tail
+}
+
+async function editWithRestore(h, views, name) {
+  const view = views[0]
+  const edit = async text => {
+    const comment = view.dayStateManager.getComments({ dateKey: a })[0]
+    view.commentsController.saveEdit(comment, text)
+    await tick()
+  }
+  const requested = jest.spyOn(h.files, 'restoreMonth')
+  if (name === 'Cserial') {
+    await restore(h.plugin)
+    await edit('edited')
+  } else {
+    const gate = h.pause('write')
+    await edit('earlier')
+    await gate.at
+    if (name === 'CqueueSlow') await edit('edited')
+    const restoring = restore(h.plugin)
+    await tick()
+    expect(requested).toHaveBeenCalledTimes(1)
+    gate.resume()
+    if (name === 'CqueueSlow') {
+      const delayed = h.pause('write')
+      await delayed.at
+      await tick()
+      delayed.resume()
+    }
+    await restoring
+  }
+  for (const current of views) {
+    expect(current.reloadTasksAndRestore).toHaveBeenCalledWith({ clearDayStateCache: 'all' })
+  }
+}
+
+afterEach(() => jest.restoreAllMocks())
+
+test.each(['AFifo', 'BFifo', 'CqueueSlow', 'Cprior', 'Cserial'])('%s', async name => {
+  jest.useFakeTimers({ now })
+  const h = setup()
+  h.plugin.settings.dayCommentsEnabled = true
+  if (name === 'AFifo') h.plugin.settings.backupIntervalHours = 12
+  h.put(data('old'))
+  h.vault.note(prior, { taskId: 't1' })
+  installBackup(h)
+  const views = await openViews(h)
+  const before = h.read()
+  const renaming = name.endsWith('Fifo')
+  if (renaming) await renameWithSave(h, views, name)
+  else await editWithRestore(h, views, name)
+  const saves = views.flatMap(view => promises(view.dayStateManager.persist))
+  expect(saves).toHaveLength(name === 'CqueueSlow' ? 2 : 1)
+  await Promise.all(saves)
+  await tick()
+  for (let n = 0; n < 5 && jest.getTimerCount(); n++) {
+    await jest.advanceTimersByTimeAsync(500)
+    await tick()
+  }
+  await Promise.all(views.flatMap(view => promises(view.reloadTasksAndRestore)))
+  const final = h.read()
+  const fresh = new DayStatePersistenceService(h.plugin)
+  const reread = {}
+  for (const key of [a, b]) reread[key] = await fresh.loadDay(fresh.getDateFromKey(key))
+  const log = await new LogView(h.plugin, document.createElement('div')).loadDayComments(b)
+  process.stdout.write(JSON.stringify({ name, before, writes: h.writes, final, reread, log }) + '\n')
+  const expected = {
+    one: [renaming || name === 'Cprior' ? 'first' : 'edited'],
+    two: renaming ? ['old', 'added'] : ['backup'],
+    deletion: [{ ...data('old').days[a].deletedInstances[0], path: renaming ? after : prior }],
+  }
+  for (const days of [final, reread]) {
+    expect({
+      one: days[a].comments.map(c => c.text), two: days[b].comments.map(c => c.text),
+      deletion: days[a].deletedInstances,
+    }).toEqual(expected)
+  }
+  expect(log.map(c => c.text)).toEqual(expected.two)
+})

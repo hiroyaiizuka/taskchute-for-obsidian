@@ -159,5 +159,3 @@ test('restore queued behind a save replaces the whole month', async () => {
   expect(days[b].comments).toEqual([comment('restored')])
   expect(days[a].deletedInstances).toContainEqual(deletion)
 })
-
-require('./day-state.routes.cjs')({ setup, a, b, month, backup, oldPath, newPath, preserved })

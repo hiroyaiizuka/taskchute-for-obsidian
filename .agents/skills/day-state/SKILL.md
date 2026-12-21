@@ -19,10 +19,23 @@ env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state
 
 `Day state` は [.github/workflows/day-state.yml](../../../.github/workflows/day-state.yml) の対象パスを変更した pull_request で走る。CI の HEAD は GitHub の PR 仮合流。ログの `Product`、親、`Temporary merge parents`、各 `Read` の src ツリーを照合する。
 
+## 製品だけを替えて5例を比べる
+
+同じ検証コミットのルートから、ローカルにある製品の完全なコミット ID またはルートツリー ID を渡す。指定版から読むのは src だけ。検証側の npm 依存、モック、試験は共通。旧版の症状を要求する対照や形式検査は含めない。
+
+```sh
+env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state/check.mjs --five 0edb7751a54a7ed994716b9c9e2fc229692d8968
+```
+
+- AFifo と BFifo は月の read、modify、バックアップ書込を1列にする。前者は改名の読取中に2日の追記を送信。後者は追記のバックアップ読取中に改名。1日の first と一時削除の新パス、2日の old と added を残す。旧パスに戻ることと削除解除を区別する。
+- CqueueSlow は1日への編集を2回受け付けてから復元する。先の編集と復元の書込をそれぞれ待たせ、最後に1日の edited と2日の backup を期待する。復元中に新たな操作をしない。
+- Cprior は1回編集してから復元し first と backup を期待する。Cserial は復元後の編集で edited と backup を期待する。いずれも一時削除を保持する。
+- ディスク、新しいサービス、ログ表示用の読込を照合する。途中の古い書込順は合否の条件にしない。5件合格は終了値0、違反は1、5件の再読記録が揃わない場合は2。出力の Verifier と Read も照合する。
+
 ## 判定
 
 1. [Month.tla](Month.tla) と [Month.cfg](Month.cfg) の結果を pstack の /statechart で読む。全到達状態の探索と各条件の検査は別々に走る。通常の探索は7初期状態、78生成、55状態、残り0。反例で止まった回の件数を完走件数に使わない。
-2. `current product` と `unmodified merge` の全件を確認する。失敗した経路の `before`、停止時の `paused`、順に記録した `writes`、再読した `after` を比べる。直接呼び出しと画面の内部経路で同じ損失を二重計上しない。
+2. `current product` と `unmodified merge` の全件を確認する。失敗した経路の `before`、順に記録した `writes`、再読した `final`、`reread`、`log` を比べる。直接呼び出しと画面の内部経路で同じ損失を二重計上しない。
 3. `CONTROL` は検出力の確認に限る。固定旧版では裏画面起動後の上書きと別日保存の両順を再現する。仮合流の一時コピーでは世代判定、書込待ち、正常保存を個別に無効にする。該当する損失が起きなければ検査自体が失敗する。HEAD が旧版と同一でも通常判定に例外を設けない。
 4. モデルで違反が出たら、同じ待ち位置と結果を実処理で照合する。再現できなければモデルと実経路の違いを調べる。実処理だけで失われても失敗。未対応の入力、比較不能、試験の例外も成功に数えない。
 
@@ -36,9 +49,9 @@ env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state
 | Fresh | writeMonthNow が保存内容を生成し vault.modify で待つ。別画面がキャッシュを消し、loadMonth が monthWrites を待って別日を保存する。両日を入れ替える。 |
 | Import | mergeExternalChange が月を読んだ後か保存の modify の前で待つ。取り込む変更を保存完了前に読み取る順序に限定。共有月の編集と取り込みの両方を確認。 |
 | KeepSave / KeepPath | `src/features/core/views/TaskChuteView.ts` の handleFileRename → `src/services/DayStateStoreService.ts` の renameTaskPath → 永続化の read と modify。改名が古い月を読み、保存後に書くと新コメントが消える。逆順では一時削除のパスが旧名に戻る。 |
-| KeepBackup / Cold / Replace | `src/features/log/views/LogView.ts` の復元確認後のコールバック → `src/features/log/services/BackupRestoreService.ts` の restoreFromBackup → restoreMonth → reloadOpenTaskViews。復元の modify 前に別日を保存すると、キャッシュありでは復元が巻き戻る。消去後の待機、最後に復元する順序も比較。 |
+| KeepBackup / Cold / Replace | `src/features/log/views/LogView.ts` の復元確認を代用した showConfirmation → `src/features/log/services/BackupRestoreService.ts` の restoreFromBackup → restoreMonth → reloadOpenTaskViews。復元の modify 前に別日を保存すると、キャッシュありでは復元が巻き戻る。消去後の待機、最後に復元する順序も比較。 |
 
-`tests/services/day-state.routes.cjs` は当日を固定して `src/features/comments/CommentsController.ts` の submitDay から保存する。jsdom で内部入口を呼ぶ。実際のウィンドウでの操作可否、モーダル中の同時入力、Obsidian のイベント配信、別プロセス、同一コメントの競合、外部で壊れたファイルの修復は検証外。有限モデルの全探索と実装の代表順序を区別する。
+`tests/services/day-state.routes.cjs` は当日を固定して `src/features/comments/CommentsController.ts` の submitDay と saveEdit から保存する。jsdom で内部入口を呼ぶ。実際のウィンドウでの操作可否、モーダル中の同時入力、Obsidian のイベント配信、別プロセス、同一コメントの競合、外部で壊れたファイルの修復は検証外。有限モデルの全探索と実装の代表順序を区別する。
 
 ## Sync
 
