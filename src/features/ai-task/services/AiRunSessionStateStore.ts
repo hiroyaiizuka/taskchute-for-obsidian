@@ -16,6 +16,7 @@ import {
   type AiStreamEvent,
 } from '../types'
 import { EARLIER_RUN_ID_LIMIT, entriesForLastEvents } from './aiRunTurns'
+import { CLI_ENDED_AT } from './cliExit'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 
 export const AI_RUN_SESSION_STATE_STORAGE_KEY =
@@ -341,6 +342,10 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
   }
   assignString('logNotePath')
   assignString('errorMessage', 8 * 1024)
+  if (source.endsWithProcess === true) {
+    record.endsWithProcess = true
+    assignNumber(CLI_ENDED_AT)
+  }
   if (record.host === 'shell' && (source.labelSource === 'name' || source.labelSource === 'program')) {
     record.labelSource = source.labelSource
   }

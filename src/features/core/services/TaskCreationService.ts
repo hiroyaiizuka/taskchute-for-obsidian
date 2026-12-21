@@ -1,3 +1,4 @@
+import { AI_TASK_SESSION_KEY } from '@/features/goal/sessionTaskNote'
 import { App, Notice, TFile } from 'obsidian'
 import { t } from '@/i18n'
 import { generateTaskId } from '@/services/TaskIdManager'
@@ -50,6 +51,8 @@ export interface CreateTaskFileOptions {
   reminderTime?: string
   /** Present only when the add-task modal submitted in AI mode */
   aiTask?: CreateTaskFileAiTaskOptions
+  /** The note `goal` or `project` links to (a goal or project session, LEV-607). */
+  link?: { key: 'goal' | 'project'; note: TFile }
 }
 
 /** Escape a value for a YAML double-quoted scalar */
@@ -175,6 +178,13 @@ export class TaskCreationService {
           `recipe: ${toYamlQuoted(createRecipeReferenceLink(resolvedRecipePath))}`,
         )
       }
+    }
+
+    if (options?.link) {
+      const linktext = this.plugin.app.metadataCache.fileToLinktext(options.link.note, filePath, true)
+      frontmatterLines.push(`${options.link.key}: ${toYamlQuoted(`[[${linktext}]]`)}`)
+      // ▶ and ☑️ on the row reopen its conversation rather than run the name as a prompt (LEV-607).
+      if (aiTask) frontmatterLines.push(`${AI_TASK_SESSION_KEY}: true`)
     }
 
     frontmatterLines.push('---')

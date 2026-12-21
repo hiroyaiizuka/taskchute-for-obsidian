@@ -35,8 +35,24 @@ export function stateBackupPathFor(tasksBackupPath: string): string {
   return tasksBackupPath.replace(/\.json$/u, STATE_BACKUP_SUFFIX)
 }
 
+/** The execution-log half that belongs with a day-state backup at `stateBackupPath`. */
+export function tasksBackupPathFor(stateBackupPath: string): string {
+  return `${stateBackupPath.slice(0, -STATE_BACKUP_SUFFIX.length)}.json`
+}
+
 export function isStateBackupPath(path: string): boolean {
   return path.endsWith(STATE_BACKUP_SUFFIX)
+}
+
+/** Whether a backup half can be restored: not blank, and parses as JSON. */
+export function isWholeJson(raw: string | null): raw is string {
+  if (!raw?.trim()) return false
+  try {
+    JSON.parse(raw)
+    return true
+  } catch {
+    return false
+  }
 }
 
 /** Reads a vault file as text, or null when it does not exist or cannot be read. */

@@ -58,11 +58,13 @@ export async function openWrittenNotes(
  * write, so what failed is tried again. Updates to the note are always kept:
  * they replace, not add.
  */
-export function proposalRevisions(): {
+export function proposalRevisions(seed: Iterable<string> = []): {
   keepNew: (proposal: AiProposal) => AiProposal
   remember: (kept: AiProposal, result: AiProposalApplyResult) => void
+  /** What has been written so far, to keep across a restart and pass back as `seed`. */
+  written: () => string[]
 } {
-  const written = new Set<string>()
+  const written = new Set<string>(seed)
   const taskKey = (task: AiProposalTask) => `task:${task.name.trim().toLowerCase()}`
   const goalKey = (goal: AiProposalGoal) => `goal:${goal.name.trim().toLowerCase()}`
   // The line as it is written into the note, so a change only in line breaks is the same line.
@@ -83,5 +85,6 @@ export function proposalRevisions(): {
       for (const goal of kept.goals) if (!failedGoals.has(goal.name)) written.add(goalKey(goal))
       if (result.logged > 0) for (const line of kept.log) written.add(logKey(line))
     },
+    written: () => [...written],
   }
 }

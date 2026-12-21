@@ -79,6 +79,7 @@ describe('programNameFromArgs', () => {
     expect(programNameFromArgs('node /usr/local/bin/codex resume abc')).toBe('Codex')
     expect(programNameFromArgs('/Users/me/Library/Application Support/Claude/claude-code/2.1.295/claude.app/Contents/MacOS/claude --verbose')).toBe('Claude Code')
     expect(programNameFromArgs('cursor-agent -p')).toBe('Cursor')
+    expect(programNameFromArgs('/Users/tester/.local/bin/agy --mode auto')).toBe('Antigravity')
   })
 
   test('never a bare launcher, flag or version number', () => {

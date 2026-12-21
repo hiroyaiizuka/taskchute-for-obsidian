@@ -269,6 +269,12 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
         : {}),
       makeTempFilePath: (prefix: string) => gateway.makeTempFilePath(prefix),
       readAndDeleteFile: (path: string) => gateway.readAndDeleteFile(path),
+      cliExitFile: {
+        path: (runId: string) => gateway.cliExitFilePath(runId),
+        create: (path: string) => gateway.createCliExitFile(path),
+        read: (path: string) => gateway.readCliExitFile(path),
+        remove: (path: string) => gateway.deleteCliExitFile(path),
+      },
       // Plain shell sessions (+ and split) spawn the user's login shell; on
       // Windows, PowerShell (see WindowsInteractiveShell).
       ...(conpty

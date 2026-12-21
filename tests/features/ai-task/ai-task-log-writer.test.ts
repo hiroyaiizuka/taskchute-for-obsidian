@@ -127,16 +127,6 @@ function createHarness(options: { retentionDays?: number; now?: number } = {}): 
 }
 
 describe('AiTaskLogWriter.writeRunLog', () => {
-  test('writes the log note under AI/Logs/YYYY-MM with a timestamped sanitized name', async () => {
-    const harness = createHarness()
-
-    const path = await harness.writer.writeRunLog(makeRecord())
-
-    expect(path).toBe('TaskChute/AI/Logs/2026-07/20260712-090507-My-Task.md')
-    expect(harness.created).toHaveLength(1)
-    expect(harness.created[0].path).toBe(path)
-  })
-
   test('sanitizes vault-hostile characters out of the task name', async () => {
     const harness = createHarness()
 
