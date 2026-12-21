@@ -84,6 +84,7 @@ export class RunLedger {
   private dirty = false
   private trouble: LedgerTrouble | null = null
   private readonly told = new Set<LedgerTrouble>()
+  private listing?: Promise<void>
   private opening: Promise<void> | null = null
   private beat: unknown
   private readonly saving = new Set<string>()
@@ -105,6 +106,15 @@ export class RunLedger {
     this.before = new Map(before.map((run) => [run.runId, run]))
     this.beat = this.deps.timer.setInterval(() => this.onBeat(), BEAT_MS)
     void this.open()
+  }
+
+  /** Log lookups need the vault's file list even if another window holds the ledger lock. */
+  whenVaultListed(): Promise<void> {
+    this.listing ??= this.deps.whenVaultListed().catch((error: unknown) => {
+      this.listing = undefined
+      throw error
+    })
+    return this.listing
   }
 
   /** Let an AI start wait for the ledger, but not for long. Never rejects. */
@@ -227,7 +237,7 @@ export class RunLedger {
   }
 
   private async tryToOpen(): Promise<void> {
-    await this.deps.whenVaultListed()
+    await this.whenVaultListed()
     await this.within(START_WAIT_MS, this.predecessor)
     if (this.closed) return
     if (!this.deps.lock.acquire()) {

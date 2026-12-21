@@ -3657,6 +3657,7 @@ export class AiTaskManager {
     if (record.logNotePath !== undefined) return true
     // A reload can capture the session after the note was created but before its path came back.
     try {
+      await this.ledger?.whenVaultListed()
       return Boolean(await this.deps.logWriter.findRunLog?.(record))
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to look for a run log', error)
