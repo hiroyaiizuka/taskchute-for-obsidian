@@ -625,6 +625,8 @@ interface InternalRun {
   consumedTranscriptPaths: Set<string>
   /** An endsWithProcess run's CLI exit file, until its CLI's end is read (LEV-607). */
   cliExitFile?: string
+  /** The CLI can finish saving its note before the shell exits. */
+  cliLogSaved?: boolean
   /** The end of the output seen last, for a marker split across two chunks. */
   cliMarkerTail?: string
   /**
@@ -795,6 +797,8 @@ function ledgerStateOf(record: AiRunRecord): RunState {
     status,
     startedAt: currentTurnStartedAt(record),
     endedAt,
+    endsWithProcess: record.endsWithProcess,
+    cliEndedAt: record[CLI_ENDED_AT],
   }
 }
 
@@ -3626,6 +3630,7 @@ export class AiTaskManager {
       const transcriptPath = record.transcriptPath
       internal.persistQueue = internal.persistQueue
         .then(async () => {
+          this.ledger?.logged(record.id, await this.cliLogWasSaved(internal))
           if (transcriptPath !== undefined) await this.deps.terminal?.readAndDeleteFile(transcriptPath).catch(() => '')
         })
         .then(() => {
@@ -3650,6 +3655,19 @@ export class AiTaskManager {
     internal.persistQueue = internal.persistQueue
       .then(() => this.persistTurnLog(internal))
       .then(() => this.notifyPersisted(internal))
+  }
+
+  private async cliLogWasSaved({ record, cliLogSaved }: InternalRun): Promise<boolean> {
+    if (cliLogSaved !== undefined) return cliLogSaved
+    if (record.logNotePath !== undefined) return true
+    // A reload can capture the session after the note was created but before its path came back.
+    try {
+      await this.ledger?.whenVaultListed()
+      return Boolean(await this.deps.logWriter.findRunLog?.(record))
+    } catch (error) {
+      this.deps.log?.('warn', '[AiTaskManager] Failed to look for a run log', error)
+      return false
+    }
   }
 
   /**
@@ -3853,10 +3871,12 @@ export class AiTaskManager {
       if (typeof result === 'string' && result.length > 0) {
         record.logNotePath = result
       }
-      this.ledger?.logged(record.id, true)
+      if (cliEnd) internal.cliLogSaved = true
+      else this.ledger?.logged(record.id, true)
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to write run log', error)
-      this.ledger?.logged(record.id, false)
+      if (cliEnd) internal.cliLogSaved = false
+      else this.ledger?.logged(record.id, false)
     }
     try {
       await this.deps.logWriter.pruneOldLogs()

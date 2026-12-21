@@ -88,6 +88,18 @@ describe('RunLedger (LEV-563)', () => {
   })
 
   describe('when it opens', () => {
+    test('a reattached session keeps the CLI exit already on disk, only for that run', async () => {
+      const disk = new MemoryDisk()
+      disk.put([{ ...entry(), endsWithProcess: true, cliEndedAt: at(-90_000) }])
+      const { ledger } = makeLedger({ disk })
+      ledger.begin([])
+      ledger.observe(run({ startedAt: START - 3_600_000 }))
+      ledger.observe(run({ runId: 'next' }))
+      await settle()
+      expect(disk.runs[0]).toMatchObject({ endsWithProcess: true, cliEndedAt: at(-90_000) })
+      expect(disk.runs[1]).toEqual(entry({ runId: 'next', startedAt: at(0) }))
+    })
+
     test('an empty ledger is made once, but never before the old one was read', async () => {
       const disk = new MemoryDisk()
       disk.put([entry()])

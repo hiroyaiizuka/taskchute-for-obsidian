@@ -49,6 +49,23 @@ describe('run ledger format (LEV-563)', () => {
     expect(withRunState(saved, run({ runId: 'other', status: 'failed', endedAt: START }))).toBe(saved)
   })
 
+  test('fills in a session on an old running entry and keeps the first known CLI exit for that run', () => {
+    const session = { ...run(), endsWithProcess: true } as const
+    const marked = withRunState([entry()], session)
+    expect(marked[0]).toMatchObject({ endsWithProcess: true })
+    expect(marked[0]).not.toHaveProperty('cliEndedAt')
+    const exit = { ...session, cliEndedAt: START + 4 }
+    const seen = withRunState(marked, exit)
+    const later = { ...exit, cliEndedAt: START + 8 }
+    expect(seen[0]).toMatchObject({ cliEndedAt: at(4) })
+    expect(withRunState(seen, later)).toBe(seen)
+    expect(withRunState(seen, run())).toBe(seen)
+    const ended = withRunState(seen, run({ status: 'stopped', endedAt: START + 10 }))
+    expect(ended[0]).toMatchObject({ endsWithProcess: true, cliEndedAt: at(4), log: 'saving' })
+    const saved = withLog(ended, 'run-1', 'saved')
+    expect(withRunState(saved, later)).toBe(saved)
+  })
+
   test('switching off cuts off a run at work and stops one that still waited for its turn', () => {
     const runs = [entry(), entry({ runId: 'waiting', status: 'starting', startedAt: null })]
     expect(withRunSwitchedOff(withRunSwitchedOff(runs, 'run-1', START), 'waiting', START)).toEqual([

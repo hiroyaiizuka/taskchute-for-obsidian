@@ -9,8 +9,9 @@ import path from 'path'
 import { Notice } from 'obsidian'
 import { RunLedger } from '@/features/ai-task/ledger/RunLedger'
 import { createRunLedger } from '@/features/ai-task/ledger/createRunLedger'
-import type { LedgerRun } from '@/features/ai-task/ledger/runLedgerFormat'
+import { parseLedger, type LedgerRun } from '@/features/ai-task/ledger/runLedgerFormat'
 import { AiRunAlreadyActiveError } from '@/features/ai-task/services/AiTaskManager'
+import { CLI_EXIT_MARKER } from '@/features/ai-task/services/cliExit'
 import type {
   AiTerminalDispatcher,
   TerminalRunCallbacks,
@@ -74,6 +75,7 @@ describe('the run ledger of a manager (LEV-563)', () => {
   let broker: FakeBroker
   let window: Window
   let history: string[]
+  let onLayoutReady: (ready: () => void) => void
   const notices = Notice as unknown as jest.Mock
 
   const files = () => fs.readdirSync(folder)
@@ -111,9 +113,10 @@ describe('the run ledger of a manager (LEV-563)', () => {
     device = new Device()
     broker = new FakeBroker(text)
     device.broker = broker
+    onLayoutReady = (ready) => ready()
     device.createRunLedger = (logWriter) =>
       createRunLedger({
-        app: { workspace: { onLayoutReady: (ready: () => void) => ready() } } as never,
+        app: { workspace: { onLayoutReady } } as never,
         home,
         vaultPath: vault,
         listLogFiles: () => logWriter.listLogFiles(),
@@ -247,6 +250,246 @@ describe('the run ledger of a manager (LEV-563)', () => {
       window.manager.startShellSession()
       expect(broker.terminals.size).toBe(1)
       expect(runs()).toEqual([])
+    })
+  })
+
+  describe('a brainstorm session in a terminal', () => {
+    const note = taskFile(NOTE)
+    const exitFile = (id: string) => path.join(home, id + '.cli-exit')
+    const start = async (resumeArgs?: string[]) => {
+      const prepared = await window.manager.prepareSessionRun(note, {
+        host: 'claude', mode: 'brainstorm', modelId: '', effort: 'automatic',
+        session: { cwd: vault, prompt: 'brainstorm', resumeArgs },
+      })
+      return window.manager.startPreparedRun(prepared)
+    }
+    const exitCli = async (id: string, code = 0) => {
+      device.clock.advance(5_000)
+      const time = Date.now() - 1_000
+      fs.writeFileSync(exitFile(id), `${code} ${time / 1000}\n`)
+      broker.terminals.get(id)!.onData(CLI_EXIT_MARKER)
+      await flush()
+      return iso(time)
+    }
+
+    beforeEach(() => {
+      window.deps.app.vault.getAbstractFileByPath = () => note
+      window.deps.terminal!.cliExitFile = {
+        path: exitFile,
+        create: (file) => {
+          fs.writeFileSync(file, '')
+          return true
+        },
+        read: async (file) => fs.readFileSync(file, 'utf8'),
+        remove: async (file) => fs.unlinkSync(file),
+      }
+    })
+
+    test('identifies the session before launch and never infers a CLI exit from output or shell exit', async () => {
+      const { id } = await start()
+      const before = parseLedger(broker.ledgerAtStart[0])
+      const active = runs()[0]
+      broker.only.onData('finished\r\n' + CLI_EXIT_MARKER)
+      await flush()
+      expect(runs()[0]).toEqual(active)
+      broker.only.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+      await flush()
+      expect(before).toMatchObject({ content: { runs: [{ runId: id, endsWithProcess: true }] } })
+      expect(active).toMatchObject({ status: 'running', endsWithProcess: true })
+      expect(runs()[0]).toMatchObject({ status: 'succeeded', endsWithProcess: true, log: 'saved' })
+      for (const run of [active, runs()[0]]) expect(run).not.toHaveProperty('cliEndedAt')
+    })
+
+    test('writes the CLI exit once while running and keeps it out of the next session of the same task', async () => {
+      const first = await start()
+      const before = history.length
+      const cliEndedAt = await exitCli(first.id)
+      expect(first.cliEndedAt).toBe(Date.parse(cliEndedAt))
+      broker.only.onData(CLI_EXIT_MARKER)
+      await flush()
+      expect(parseLedger(text())).toMatchObject({
+        content: { runs: [{
+          runId: first.id, taskId: TASK_ID, endsWithProcess: true, cliEndedAt, status: 'running', endedAt: null, log: null,
+        }] },
+      })
+      expect(history).toHaveLength(before + 1)
+      const second = await start(['--resume', 'session'])
+      expect(second.id).not.toBe(first.id)
+      const active = runs()[1]
+      expect(active).toMatchObject({ runId: second.id, taskId: TASK_ID, status: 'running', endsWithProcess: true })
+      expect(active).not.toHaveProperty('cliEndedAt')
+      broker.only.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+      await flush()
+      expect(runs()[0]).toMatchObject({ status: 'succeeded', cliEndedAt, endedAt: iso(Date.now()), log: 'saved' })
+      expect(runs()[1]).toEqual(active)
+      expect(device.notes.all()).toHaveLength(1)
+    })
+
+    test.each(['saved', 'failed'])('closing the shell keeps the CLI log result of %s', async (log) => {
+      const { id } = await start()
+      const lookup = jest.spyOn(window.deps.logWriter, 'findRunLog')
+      if (log === 'failed') device.notes.failNext()
+      await exitCli(id)
+      broker.only.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+      await flush()
+      expect(runs()[0].log).toBe(log)
+      expect(lookup).not.toHaveBeenCalled()
+      expect(device.notes.all()).toHaveLength(log === 'saved' ? 1 : 0)
+    })
+
+    test.each([
+      ['awaiting the create response', 'saved'],
+      ['already acknowledged', 'saved'],
+      ['write failed', 'failed'],
+      ['only another run saved', 'failed'],
+      ['lookup throws', 'failed'],
+    ])('closing a restored shell settles the CLI log when %s', async (scenario, log) => {
+      const record = await start()
+      let release!: () => void
+      const response = new Promise<void>((resolve) => { release = resolve })
+      if (scenario === 'only another run saved') {
+        await window.deps.logWriter.writeTerminalRunLog!({ ...record, id: 'other' }, 'other session')
+      }
+      if (log === 'failed') device.notes.failNext()
+      if (scenario === 'awaiting the create response') device.notes.afterCreate = () => response
+      const cliEndedAt = await exitCli(record.id, 7)
+      const notes = device.notes.all()
+      expect(notes.map((n) => n.fields.run_id)).toEqual(
+        scenario === 'only another run saved' ? ['other'] : log === 'saved' ? [record.id] : [],
+      )
+      window.manager.prepareForRendererReload()
+      release()
+      await flush()
+      window = await open()
+      broker.only.onAttached?.(42)
+      const restored = window.manager.getRun(record.id)!
+      expect(restored.logNotePath !== undefined).toBe(scenario === 'already acknowledged')
+      const lookup = jest.spyOn(window.deps.logWriter, 'findRunLog')
+      if (scenario === 'lookup throws') lookup.mockRejectedValueOnce(new Error('cannot read log'))
+      device.clock.advance(60_000)
+      broker.only.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+      await flush()
+      const closed = runs()[0]
+      window.manager.prepareForRendererReload()
+      window = await open()
+      expect(runs()[0]).toEqual(closed)
+      expect(closed).toMatchObject({ runId: record.id, cliEndedAt, status: 'succeeded', log })
+      expect(device.notes.all()).toEqual(notes)
+      expect(lookup).toHaveBeenCalledTimes(scenario === 'already acknowledged' ? 0 : 1)
+    })
+
+    const delayListing = () => {
+      const waiting: Array<() => void> = []
+      let listed = false
+      onLayoutReady = (ready) => {
+        if (listed) ready()
+        else waiting.push(ready)
+      }
+      const at = device.notes.at.bind(device.notes)
+      device.notes.at = (path) => listed ? at(path) : null
+      return async () => {
+        expect(waiting).toHaveLength(1)
+        listed = true
+        waiting[0]()
+        await flush()
+      }
+    }
+
+    test.each([
+      ['exits', 'before', 'saved'], ['cannot reattach', 'before', 'saved'],
+      ['exits', 'after', 'saved'], ['cannot reattach', 'after', 'saved'],
+      ['exits', 'before', 'failed'], ['cannot reattach', 'before', 'failed'],
+      ['exits', 'after', 'failed'], ['cannot reattach', 'after', 'failed'],
+    ])('restored shell %s %s listing, CLI log %s', async (end, order, log) => {
+      const first = await start()
+      let acknowledge!: () => void
+      const response = new Promise<void>((resolve) => { acknowledge = resolve })
+      device.notes.afterCreate = () => response
+      if (log === 'failed') device.notes.failNext()
+      const cliEndedAt = await exitCli(first.id, 7)
+      const notes = device.notes.all()
+      expect(notes).toMatchObject(log === 'saved' ? [{ fields: { run_id: first.id, status: 'failed', exit_code: 7 } }] : [])
+      window.manager.prepareForRendererReload()
+      expect(device.storedRecord().logNotePath).toBeUndefined()
+      acknowledge()
+      await flush()
+
+      const listVault = delayListing()
+      window = await open()
+      window.deps.app.vault.getAbstractFileByPath = () => note
+      const writer = window.deps.logWriter
+      const find = writer.findRunLog!.bind(writer)
+      let finish!: () => void
+      const checking = new Promise<void>((resolve) => { finish = resolve })
+      const lookup = jest.spyOn(writer, 'findRunLog')
+      const enable = async () => {
+        lookup.mockImplementation(async (record) => {
+          await checking
+          return find(record)
+        })
+        await listVault()
+      }
+      const persisted: string[] = []
+      window.manager.onChange((record, change) => {
+        if (change === 'persisted') persisted.push(record.id)
+      })
+      if (order === 'after') await enable()
+      device.clock.advance(60_000)
+      if (end === 'exits') {
+        broker.only.onAttached?.(42)
+        broker.only.onExit({ status: 'succeeded', exitCode: 0, signal: null })
+      } else broker.only.onUnavailable?.()
+      await flush()
+      if (order === 'before') await enable()
+      const second = await start(['--resume', 'session'])
+      const [pending, active] = runs()
+      const earlyNotifications = [...persisted]
+      finish()
+      await flush()
+      const closed = runs()[0]
+      window.manager.prepareForRendererReload()
+      window = await open()
+      broker.terminals.get(second.id)!.onAttached?.(77)
+      await flush()
+      expect(runs()[0]).toEqual(closed)
+      expect(closed).toMatchObject({ runId: first.id, cliEndedAt, log })
+      expect(device.notes.all()).toEqual(notes)
+      expect(lookup).toHaveBeenCalledTimes(1)
+      expect(pending.log).toBe('saving')
+      expect(earlyNotifications).toEqual([])
+      expect(persisted).toEqual([first.id])
+      expect(active).toMatchObject({ runId: second.id, taskId: TASK_ID, status: 'running', log: null })
+      expect(active).not.toHaveProperty('cliEndedAt')
+      expect(runs()[1]).toEqual(active)
+    })
+
+    test('a pending CLI log check does not block stopping another run or disposing the manager', async () => {
+      const first = await start()
+      device.notes.failNext()
+      await exitCli(first.id, 7)
+      const second = await start(['--resume', 'session'])
+      window.manager.prepareForRendererReload()
+      const listVault = delayListing()
+      window = await open()
+      const persisted: string[] = []
+      window.manager.onChange((record, change) => {
+        if (change === 'persisted') persisted.push(record.id)
+      })
+      broker.only.onUnavailable?.()
+      await flush()
+      window.manager.stopRun(second.id)
+      expect(window.manager.getRun(second.id)?.status).toBe('stopping')
+      broker.terminals.get(second.id)!.onExit({ status: 'stopped', exitCode: null, signal: 'SIGTERM' })
+      await flush()
+      const beforeListing = [...persisted]
+      await window.manager.disposeAndWait()
+      await listVault()
+      expect(beforeListing).toEqual([second.id])
+      expect(runs()).toMatchObject([
+        { runId: first.id, log: 'failed' },
+        { runId: second.id, status: 'stopped', log: 'saved' },
+      ])
+      expect(isLocked()).toBe(false)
     })
   })
 
