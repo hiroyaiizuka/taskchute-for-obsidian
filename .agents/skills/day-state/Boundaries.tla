@@ -8,9 +8,11 @@ Backup == {"restored", "deleted", "backup"}
 Edited == {"edited", "deleted", "backup"}
 Renamed(data) == (data \ {"deleted"}) \cup {"newPath"}
 Imports == {"merge","later","laterOnly","hidden","replace","reread","pending"}
-Revisions == {"edit","delete"}
+Revisions == {"edit","delete","append"}
 Renames == Revisions \cup {"arrival"}
-Latest == IF op = "edit" THEN {"edited"} ELSE {"tombstone"}
+Latest == CASE op = "edit" -> {"edited"}
+            [] op = "delete" -> {"tombstone"}
+            [] OTHER -> {"incoming","later"}
 Done == a = "done" /\ b = "done"
 
 Init ==
@@ -120,6 +122,7 @@ CaptureFirst ==
 
 CaptureLatest ==
   /\ op \in Revisions /\ a = "writing" /\ b \in {"start","original"}
+  /\ op # "append" \/ b = "original"
   /\ b' = IF b = "start" THEN "single" ELSE "twice"
   /\ disk' = (disk \ {"incoming"}) \cup Latest /\ input' = input \cup Latest
   /\ UNCHANGED <<op,a,cache,loaded>>
@@ -139,7 +142,9 @@ MergeLatest ==
   /\ op \in Revisions /\ a = "done" /\ b \in {"single","changedRef"}
   /\ b' = "notify"
   /\ LET lost == (op = "edit" /\ Fault = "loseEdit") \/ (op = "delete" /\ Fault = "loseDelete")
-     IN disk' = IF b = "changedRef" /\ lost THEN disk ELSE (disk \ {"incoming"}) \cup input
+                 \/ (op = "append" /\ Fault = "loseLater")
+         kept == IF op = "append" THEN disk ELSE disk \ {"incoming"}
+     IN disk' = IF b = "changedRef" /\ lost THEN disk ELSE kept \cup input
   /\ cache' = disk'
   /\ UNCHANGED <<op,a,loaded,input>>
 

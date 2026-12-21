@@ -30,9 +30,9 @@ const settle = ['FlushRename', 'ApplyArrival', 'NotifyAgain']
 const revision = ['PublishRename', 'SerializeRename', 'CaptureFirst', 'CaptureLatest',
   'WriteRenamed', 'MergeOriginal', 'MergeLatest', 'NotifyAgain']
 const boundaries = {
-  name: 'Boundaries', generated: 164, count: 135,
+  name: 'Boundaries', generated: 176, count: 144,
   ops: ['rename', 'merge', 'hidden', 'later', 'laterOnly', 'replace', 'clean', 'retry', 'reread', 'pending',
-    'arrival', 'edit', 'delete'],
+    'arrival', 'edit', 'delete', 'append'],
   rules: ['Path', 'PreserveAppend', 'Incoming', 'Visibility', 'Later', 'BothInputs', 'WholeMonth', 'Saved',
     'NoEarlyWrite', 'AfterNotification', 'Consumed', 'PeerResult', 'Arrival', 'NewPathOnly', 'Revision'],
   controls: [
@@ -57,6 +57,7 @@ const boundaries = {
     ['unqueued', 'Arrival', [...arrival, 'CommitPeerFirst', ...settle]],
     ['loseEdit', 'Revision', revision],
     ['loseDelete', 'Revision', revision],
+    ['loseLater', 'Revision', revision],
   ],
   checkpoints: [
     ['rename', 'writing', 'leading'], ['rename', 'writing', 'waiting'],
@@ -70,9 +71,10 @@ const boundaries = {
     ['arrival', 'published', 'start'], ['arrival', 'writing', 'start'], ['arrival', 'writing', 'external'],
     ['arrival', 'writing', 'scheduled'], ['arrival', 'writing', 'captured'],
     ['arrival', 'done', 'captured'], ['arrival', 'done', 'notify'],
-    ...['edit', 'delete'].flatMap(op => [
-      [op, 'writing', 'single'], [op, 'writing', 'original'], [op, 'writing', 'twice'],
-      [op, 'done', 'single'], [op, 'done', 'twice'], [op, 'done', 'changedRef'],
+    ...['edit', 'delete'].flatMap(op => [[op, 'writing', 'single'], [op, 'done', 'single']]),
+    ...['edit', 'delete', 'append'].flatMap(op => [
+      [op, 'writing', 'original'], [op, 'writing', 'twice'],
+      [op, 'done', 'twice'], [op, 'done', 'changedRef'],
     ]),
     ...['peer', 'append', 'edit', 'delete', 'restore'].flatMap(event => [
       ['pending', event, 'notice'], ['pending', event, 'duplicate'],

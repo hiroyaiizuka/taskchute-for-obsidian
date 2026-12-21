@@ -17,7 +17,7 @@ env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state
 
 `scripts/day-state/checker.lock` から npm が SHA-512 を照合して一時領域だけに tla@0.0.24 を入れる。実処理は隔離した Jest と一時月ファイルを使う。実機は起動しない。通常の Jest は `tests/services/day-state.*.cjs` を収集しない。
 
-`Day state` は [.github/workflows/day-state.yml](../../../.github/workflows/day-state.yml) の対象パスを変更した pull_request で走る。CI の HEAD は GitHub の PR 仮合流。month は通常検査を行う。candidate は同じ検証コードで固定した公開候補の実処理41件を独立に判定する。ログの検証・製品コミット、親、`Temporary merge parents`、各 `Read` の src ツリーを照合する。片方の合格で他方の失敗は解消しない。
+`Day state` は [.github/workflows/day-state.yml](../../../.github/workflows/day-state.yml) の対象パスを変更した pull_request で走る。CI の HEAD は GitHub の PR 仮合流。month は通常検査を行う。candidate は同じ検証コードで固定した公開候補の実処理42件を独立に判定する。ログの検証・製品コミット、親、`Temporary merge parents`、各 `Read` の src ツリーを照合する。片方の合格で他方の失敗は解消しない。
 
 ## 製品だけを替えて5例を比べる
 
@@ -56,9 +56,9 @@ env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state
 
 出力の external.payload は改名書込の確定内容、incoming は到着した月。reads の添字は0始まり。detectionRead から2件が自己書込判別用、selfWrite が両画面の判定、started が解放前の取込開始数。取込本体の readMonthFile は body の readIndex と afterWrites で追う。先頭の initialReads 件が再通知前の分。writesAtRelease は改名解放前の別の書込数。試験用 Vault と仮想時計を使い、両画面の500msのタイマーを同一ターンで発火させる。画面の再描画は省く。
 
-同じ製品IDで `--changes` を指定すると、改名の書込を止めたまま同じ ID の編集と削除を比べる。editSingle と deleteSingle は最新だけを通知する。editTwice と deleteTwice は先に incoming を通知してから、1000ms新しい編集または削除を通知する。通知ごとに2本の取込を開始し、改名を解放する前に両方の readMonthFile がその値を返したかを external.notices の completed で確認する。自己書込判別だけで取込本体が読めていない場合は UNREACHED。全件未到達も終了値2となる。
+同じ製品IDで `--changes` を指定すると、改名の書込を止めたまま同じ ID の編集・削除と別 ID の追記を計5件で比べる。editSingle と deleteSingle は最新だけを通知する。editTwice と deleteTwice は先に incoming を通知してから、1000ms新しい編集または削除を通知する。appendTwice は2回目に second と incoming を残して別 ID の later を加える。この1件だけを調べるには `--append` を使う。通知ごとに2本の取込を開始し、改名を解放する前に両方の readMonthFile がその値を返したかを external.notices の completed で確認する。自己書込判別だけで取込本体が読めていない場合は UNREACHED。全件未到達も終了値2となる。
 
-編集後は second と edited 各1件。削除後は月に deletedAt を残し、ログは second のみ。再通知後のファイル、新規サービス、新規 Store と両日のログを確認する。1日のコメント、非表示、一時削除も `--arrival` と同じ条件で検査する。
+編集後は second と edited 各1件。削除後は月に deletedAt を残し、ログは second のみ。別 ID の追記後は second・incoming・later を各1件残す。再通知後のファイル、新規サービス、新規 Store と両日のログを確認する。1日のコメント、非表示、一時削除も `--arrival` と同じ条件で検査する。
 
 `--updates` は同じ製品指定で3件を確認する。laterOnly は後から届く月に second と later だけがあり、先に読んだ incoming も残す。laterSync と同じく同時刻のコメントは順序を問わず、内容と件数を比較する。restoreRead は取込読取中に全月復元、restorePending は復元書込中に取込を開始し、どちらも復元前の入力を戻さない。
 
@@ -76,11 +76,11 @@ env -u ZDOTDIR -u HISTFILE HOME="$(mktemp -d)" nice -n 15 node scripts/day-state
 - pendingEdit と pendingDelete は同じ ID の新しい編集または削除を優先する。削除記録は保存し、ログには表示しない。タスクの一時削除とは区別する。
 - pendingRestore は全月復元が成功した時点で保留が消え、旧記録を戻さない。
 
-held は失敗直後、ready は変更後、remaining と repeated は各通知直後の月の保留内容。重複排除で残存が隠れるため、保存内容に加えて共有状態も直接確認する。旧版で追加読取がない、または保留を観測できない場合は UNREACHED とする。欠落があれば FAIL として残す。`--product` と同じ製品IDを指定すると直接試験12件と比較29件をまとめて走らせる。違反は終了値1、未到達だけの場合や未完走は2。
+held は失敗直後、ready は変更後、remaining と repeated は各通知直後の月の保留内容。重複排除で残存が隠れるため、保存内容に加えて共有状態も直接確認する。旧版で追加読取がない、または保留を観測できない場合は UNREACHED とする。欠落があれば FAIL として残す。`--product` と同じ製品IDを指定すると直接試験12件と比較30件をまとめて走らせる。違反は終了値1、未到達だけの場合や未完走は2。
 
 ## 判定
 
-1. [Month.tla](Month.tla) と [Month.cfg](Month.cfg) の探索は7初期、78生成、55状態。[Boundaries.tla](Boundaries.tla) と [Boundaries.cfg](Boundaries.cfg) は13初期、164生成、135状態。両方で残り0、初期と終端、必要な待ち位置を確認する。全到達状態の探索と各条件の検査は別々に走る。反例で止まった回の件数を完走件数に使わない。
+1. [Month.tla](Month.tla) と [Month.cfg](Month.cfg) の探索は7初期、78生成、55状態。[Boundaries.tla](Boundaries.tla) と [Boundaries.cfg](Boundaries.cfg) は14初期、176生成、144状態。両方で残り0、初期と終端、必要な待ち位置を確認する。全到達状態の探索と各条件の検査は別々に走る。反例で止まった回の件数を完走件数に使わない。
 2. `current product` と `unmodified merge` の全件を確認する。失敗した経路の `before`、順に記録した `writes`、再読した `final`、`reread`、`log` を比べる。直接呼び出しと画面の内部経路で同じ損失を二重計上しない。
 3. `CONTROL` は検出力の確認に限る。固定旧版では裏画面起動後の上書きと別日保存の両順を再現する。仮合流の一時コピーでは世代判定、loadMonth 内の書込待ち、正常保存を個別に無効にする。該当する損失が起きなければ検査自体が失敗する。HEAD が旧版と同一でも通常判定に例外を設けない。
 4. モデルで違反が出たら、同じ待ち位置と結果を実処理で照合する。再現できなければモデルと実経路の違いを調べる。実処理だけで失われても失敗。未対応の入力、比較不能、試験の例外も成功に数えない。
@@ -109,7 +109,7 @@ held は失敗直後、ready は変更後、remaining と repeated は各通知�
 | Incoming | mergeExternalChange が保存前に読み始める順と、先行書込中に読み始める順。readMonthFileAfterWrites で初回入力を捨てる場合と、先に待って入力を得られない場合を区別する。 |
 | Visibility / WholeMonth | 改名が新パスをキャッシュに公開してから書込完了まで、または restoreMonth の前後。旧パスを再び非表示にする故障と、全月復元前の値が戻る故障を分ける。 |
 | Arrival / NewPathOnly | PublishRename で共有月に新パスを公開し、SerializeRename で書込内容を loaded に固定する。Deliver は公開前または文字列化後に旧名の月へ追記する。DetectExternal は通知だけを予約する。StartArrival の先読みまたは待機、FlushRename の書込確定、ApplyArrival の取込、NotifyAgain の再通知を区別する。追記消失と旧名の非表示を別々に判定する。 |
-| Revision | 改名の文字列化後、CaptureLatest 単独、または CaptureFirst に続けて CaptureLatest。WriteRenamed の後、2回通知では MergeOriginal が共有月を入れ替える。MergeLatest がこの入れ替えで取得済みの編集や削除を捨てる故障を検出し、再通知後にも確認する。意図した全月置換は WholeMonth と PeerResult が別に検査する。 |
+| Revision | 改名の文字列化後、CaptureLatest 単独、または CaptureFirst に続けて CaptureLatest。WriteRenamed の後、2回通知では MergeOriginal が共有月を入れ替える。MergeLatest がこの入れ替えで取得済みの編集・削除・別 ID の追記を捨てる故障を検出し、再通知後にも確認する。意図した全月置換は WholeMonth と PeerResult が別に検査する。 |
 | Later / BothInputs | 先読み、保存確定、後発更新1回、再読、再通知。共有月が同じでも直前の保存と異なる月を再読したら両方のコメントを残す。先読みだけ、後発だけを使う故障を分ける。 |
 | Saved | 3回の編集、初回保存、復元、最新値の書込成功または失敗1回、次の同値保存。未保存キャッシュと一致して書込を省くと失敗する。 |
 | NoEarlyWrite / AfterNotification | 保存後の追加読取だけが失敗し次の通知で読める。故障中のディスク改変、正常な先読みの破棄を別に検出する。同じ値の書込も実処理では回数で検査する。 |
@@ -119,11 +119,13 @@ held は失敗直後、ready は変更後、remaining と repeated は各通知�
 
 固定旧版は `0edb7751a54a7ed994716b9c9e2fc229692d8968`。モデルの同期点は同版に `15afb530b0bf82cc6383e242923cf51312300bd5` を仮合流した src ツリー `13adea11ca172ffd03988fd09b0898d722b5fa2f`。この時点で KeepSave、KeepPath、KeepBackup は実装でも失敗する。
 
-Boundaries は上表の保持条件を満たす処理と21個の故障を比較する。保留処理の同期点は `39a567a7bb83dc5ff4726479f7217ac21aa12ff4`。製品ごとの実装差は各コマンドの Read と再読結果で照合する。追加読取の失敗1回、同じ ID の新しい値または別の追記1件、通常通知と重複通知を各1回まで扱う。任意回数の再試行や経過時間は探索しない。
+Boundaries は上表の保持条件を満たす処理と22個の故障を比較する。保留処理の同期点は `39a567a7bb83dc5ff4726479f7217ac21aa12ff4`。製品ごとの実装差は各コマンドの Read と再読結果で照合する。追加読取の失敗1回、同じ ID の新しい値または別の追記1件、通常通知と重複通知を各1回まで扱う。任意回数の再試行や経過時間は探索しない。
 
 `39a567a7` の renameArrival は waitRename に対応し、取込が改名を待つ間に追記が失われる。replayOld は先読みした旧名まで非表示に戻す例、unqueued は先に終えた取込を改名が上書きする例。`381c1356` と正常モデルは改名後の月に先読みしたコメントだけを引き継ぐ。モデルは同じ入力を受ける2画面を1回の論理取込にまとめる。各取込の開始、読取や再読の回数、コメントの重複は実処理で確認する。製品の合否は実際の再読で決める。
 
-Revision は改名中の同一 ID の通知を2回まで扱う。各通知の2画面の読取を1遷移にまとめ、元の追記が先に取り込まれる順を調べる。編集と削除を同時には行わず、2通知の途中に全月復元を挟む順は未検査。`381c1356` では1回だけの通知は保持するが、2回目が読んだ更新は共有月の参照が変わると失われる。削除前の本文がログに再表示される事例も失敗となる。
+Revision は改名中の同一 ID の通知を2回まで、別 ID の追記は2回目だけ扱う。各通知の2画面の読取を1遷移にまとめ、元の追記が先に取り込まれる順を調べる。編集と削除を同時には行わず、2通知の途中に全月復元を挟む順は未検査。`381c1356` では1回だけの通知は保持するが、2回目が読んだ更新は共有月の参照が変わると失われる。削除前の本文の再表示と別 ID の later 消失も失敗となる。
+
+連続取込の同期点は `a929e6f137242f56aa3a87bfef2b995879132eec`。mergeExternalChange は先読み前と書込待ち後の restoreGeneration を照合する。restoreMonth は同月の書込成功時だけ世代を進める。通常の取込による共有月の置換や失敗した復元では世代が変わらない。モデルは世代番号や復元の書込失敗を表さない。
 
 releaseFirst の既存モデルは最終保持を調べる。ReserveAppend は追記を loaded に置くため、先行する CommitRename には added がない。`39a567a7` は共有月を文字列化前に更新し、初回書込から added がある。この順の中間内容までは一致しない。
 
