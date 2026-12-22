@@ -43,9 +43,9 @@ test("show the saved timer after an unconfirmed start", async ({obsidian}) => {
   await page.waitForTimeout(500)
   await frame(3)
   // The sample write is intentionally rejected. Require its exact diagnostic.
-  const failure=process.env.SCENE==="before" ? "Error: Sample storage offline" : "Error"
-  expect(obsidian.errors.map(s=>s.split("\n")[0])).toEqual([
-    "[error] [TaskExecutionService] startInstance failed "+failure
-  ])
+  // The release build shortens class names, so the after scene matches the method that rejected it.
+  const failure=process.env.SCENE==="before" ? /^\[error\] \[TaskExecutionService\] startInstance failed Error: Sample storage offline(\n|$)/ : /^\[error\] \[TaskExecutionService\] startInstance failed \S+\n\s+at \S*\.writeAndConfirm /
+  expect(obsidian.errors).toHaveLength(1)
+  expect(obsidian.errors[0]).toMatch(failure)
   obsidian.errors.shift()
 })
