@@ -355,6 +355,11 @@ export class ChatView extends ItemView {
   }
 
   private drawQueue(conversation: ChatConversation, el: HTMLElement): void {
+    // Left alone while it stays the same, so that its buttons can be pressed.
+    const waits = conversation.queue.length > 0 && conversation.phase.kind === 'idle'
+    const state = JSON.stringify([conversation.queue.map(({ id }) => id), waits])
+    if (state === el.dataset['drawn']) return
+    el.dataset['drawn'] = state
     el.empty()
     for (const draft of conversation.queue) {
       const row = el.createDiv({ cls: 'ai-chat__queued' })
@@ -367,7 +372,7 @@ export class ChatView extends ItemView {
       iconButton(row, 'x', t('aiChat.remove', 'Remove'), () => conversation.unqueue(draft.id))
     }
     // After a stop they wait until the user says so.
-    if (conversation.queue.length > 0 && conversation.phase.kind === 'idle') {
+    if (waits) {
       textButton(el.createDiv({ cls: 'ai-chat__queue-send' }), t('aiChat.sendNow', 'Send now'), () => conversation.sendQueued())
     }
   }
