@@ -6,6 +6,7 @@ import ScheduledTimeModal from '../modals/ScheduledTimeModal'
 import { createTimePicker } from './TimePickerFactory'
 import { resolveStopTimeDate } from '@/utils/resolveStopTimeDate'
 import type { ScopedTranslator } from '@/i18n'
+import { timerSaveFailedMessage, TimerSaveFailedError } from '@/features/core/services/RunningTasksService'
 
 export interface TaskTimeControllerHost {
   tv: ScopedTranslator<'taskChuteView'>
@@ -318,7 +319,9 @@ export default class TaskTimeController {
       return true
     } catch (error) {
       console.error('[TaskTimeController] Timer change failed', error)
-      new Notice(this.host.tv('notices.runningTaskSaveFailed', 'Failed to save running task'))
+      new Notice(error instanceof TimerSaveFailedError
+        ? timerSaveFailedMessage((key, fallback) => this.host.tv(key, fallback), error)
+        : this.host.tv('notices.runningTaskSaveFailed', 'Failed to save running task'))
       return false
     }
   }

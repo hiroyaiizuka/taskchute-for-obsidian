@@ -1,3 +1,4 @@
+import { Notice } from 'obsidian'
 import { RunningTasksService, timerSelector, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import { ExecutionService } from '@/features/core/services/ExecutionService'
 import { TaskExecutionService, calculateCrossDayDuration, type TaskExecutionHost } from '@/features/core/services/TaskExecutionService'
@@ -6,6 +7,13 @@ import { ExecutionLogService } from '@/features/log/services/ExecutionLogService
 import { SectionConfigService } from '@/services/SectionConfigService'
 import type { TaskInstance } from '@/types'
 import { createPluginStub, seedVaultFile } from '@tests/execution/logTestUtils'
+
+jest.mock('obsidian', () => ({ ...jest.requireActual<object>('obsidian'), Notice: jest.fn() }))
+const mockSleep = jest.fn(async () => {})
+jest.mock('@/utils/stableTimer', () => ({
+  ...jest.requireActual<object>('@/utils/stableTimer'),
+  sleepWithStableTimer: () => mockSleep(),
+}))
 
 const day = '2026-12-16'
 const path = 'LOGS/running-task.json'
@@ -227,6 +235,70 @@ test('a failed start rolls back and a retry preserves the other timer', async ()
   adapter.write = write
   expect(await a.start('A', 3)).toBe(true)
   expect(disk()).toEqual([timer('A', 3), timer('B', 1)])
+})
+
+describe('the notice of a failed timer save', () => {
+  const lastNotice = () => jest.mocked(Notice).mock.lastCall?.[0]
+  const failed = 'Failed to save.'
+  const failedAgain = 'Failed to save. Restart Obsidian.'
+
+  test('asks for a restart only when saving keeps failing', async () => {
+    const { open, adapter } = vault()
+    const view = await open()
+    const { write } = adapter
+    const fail = async () => { throw new Error('disk full') }
+    adapter.write = fail
+    expect(await view.start('A', 1)).toBe(false)
+    expect(lastNotice()).toBe(failed)
+    expect(await view.start('A', 2)).toBe(false)
+    expect(lastNotice()).toBe(failedAgain)
+    adapter.write = write
+    expect(await view.start('A', 3)).toBe(true)
+    adapter.write = fail
+    expect(await view.start('B', 4)).toBe(false)
+    expect(lastNotice()).toBe(failed)
+  })
+
+  test('stays away when a second look finds the timer saved', async () => {
+    const { open, adapter, disk } = vault()
+    const view = await open()
+    const { read, write } = adapter
+    adapter.write = async (file, data) => {
+      await write(file, data)
+      adapter.read = async () => { throw new Error('in use') }
+      throw new Error('late failure')
+    }
+    mockSleep.mockImplementationOnce(async () => { adapter.read = read })
+    expect(await view.start('A', 1)).toBe(true)
+    expect(disk()).toEqual([timer('A', 1)])
+    expect(lastNotice()).not.toContain('Failed')
+  })
+
+  test('asks for a restart when the unconfirmed timer was saved after all', async () => {
+    const { open, adapter, disk } = vault()
+    const view = await open()
+    const { read, write } = adapter
+    adapter.write = async (file, data) => {
+      await write(file, data)
+      adapter.read = async () => { throw new Error('in use') }
+      throw new Error('late failure')
+    }
+    expect(await view.start('A', 1)).toBe(false)
+    expect(lastNotice()).toBe(failed)
+    Object.assign(adapter, { read, write })
+    expect(await view.start('A', 2)).toBe(false)
+    expect(lastNotice()).toBe(failedAgain)
+    expect(disk()).toEqual([timer('A', 1)])
+    expect((await open()).active()).toEqual([timer('A', 1)])
+  })
+
+  test('is not used for a timer another view already runs', async () => {
+    const { open } = vault()
+    const view = await open()
+    await (await open()).start('A', 1)
+    expect(await view.start('A', 2)).toBe(false)
+    expect(lastNotice()).toBe('Failed to start task')
+  })
 })
 
 test.each(['committed', 'duplicate', 'different start', 'different task', 'unreadable'])(
