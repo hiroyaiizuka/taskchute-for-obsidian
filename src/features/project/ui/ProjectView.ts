@@ -76,6 +76,7 @@ export class ProjectView extends ItemView {
   private dialog: TaskCardDialog | null = null
   private refreshTimer = 0
   private settleTimer = 0
+  private dayTimer = 0
   private loads = 0
   private closed = false
   private readonly drag = new TaskCardDrag({
@@ -83,6 +84,8 @@ export class ProjectView extends ItemView {
     columnSelector: '.project-screen__column',
     onOver: (card, column) => this.markColumn(card, column),
     onDrop: (card, column) => this.dropCard(card, column),
+    // Whatever changed while it was held.
+    onEnd: () => this.scheduleRefresh(),
   })
 
   constructor(
@@ -168,6 +171,7 @@ export class ProjectView extends ItemView {
     this.dialog?.close()
     window.clearTimeout(this.refreshTimer)
     window.clearTimeout(this.settleTimer)
+    window.clearTimeout(this.dayTimer)
     this.contentEl.empty()
     await Promise.resolve()
   }
@@ -187,11 +191,20 @@ export class ProjectView extends ItemView {
     this.refreshTimer = window.setTimeout(() => void this.refresh(), REFRESH_MS)
   }
 
+  /** The columns are of a day: a tab left open past midnight moves on to the next. */
+  private refreshTomorrow(): void {
+    const now = new Date()
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1)
+    window.clearTimeout(this.dayTimer)
+    this.dayTimer = window.setTimeout(() => void this.refresh(), tomorrow.getTime() - now.getTime())
+  }
+
   /** Reads the project again and draws it. */
   private async refresh(): Promise<void> {
     const load = ++this.loads
     const file = this.projectFile()
     if (this.closed || !this.headerEl) return
+    this.refreshTomorrow()
     if (!file) {
       this.renderHeader(null)
       this.goalEl?.empty()
@@ -207,7 +220,10 @@ export class ProjectView extends ItemView {
     try {
       const [cards] = await Promise.all([
         readTaskCards(this.plugin, this.logs, file.path, new Date()),
-        this.renderGoal(file, load),
+        // The tasks are shown whether or not the goal can be.
+        this.renderGoal(file, load).catch((error: unknown) => {
+          console.warn('[ProjectScreen] Could not read the goal', error)
+        }),
       ])
       if (load !== this.loads || this.closed) return
       this.cards = cards
@@ -533,8 +549,6 @@ export class ProjectView extends ItemView {
     const card = this.cardAt(el)
     const to = columnId(column)
     if (card && to) void this.moveCard(card, to)
-    // Whatever changed while it was held.
-    this.scheduleRefresh()
   }
 
   private async moveCard(card: TaskCard, to: TaskColumn): Promise<void> {
@@ -560,6 +574,8 @@ export class ProjectView extends ItemView {
           this.changeTimer(file, change.kind === 'stop' ? { ...change, onDone: (row) => (finished = row) } : change),
       }
       await moveTaskCard(host, card, to, new Date(), times)
+      // The person may have taken a while over the times.
+      this.moved.set(path, { column: to, until: Date.now() + MOVE_SETTLE_MS })
     } catch (error) {
       console.error('[ProjectScreen] Could not move the task', error)
       this.moved.delete(path)

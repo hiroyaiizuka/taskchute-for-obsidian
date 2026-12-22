@@ -9,8 +9,8 @@ export type TaskTimerChange =
   | { kind: 'stop'; onDone?: (row: TaskInstance) => void }
   /** Back to not started: running timers and today's last finished run are undone. */
   | { kind: 'reset' }
-  /** Done today without having been timed: `HH:mm` to `HH:mm`. */
-  | { kind: 'complete'; start: string; stop: string }
+  /** Done today without having been timed: `HH:mm` to `HH:mm`. `again` also after a run finished today. */
+  | { kind: 'complete'; start: string; stop: string; again?: boolean }
 
 /** 'unchanged': it was already so. 'not-found': no task note there, or one taken off today's list. */
 export type TaskTimerChangeOutcome = 'changed' | 'unchanged' | 'not-found' | 'failed'
@@ -101,8 +101,9 @@ export class RequestedTaskChange {
         // A running task is stopped, never given times over its own.
         if (isRunning || !isPast(change.start, change.stop, new Date())) return 'failed'
         const idle = this.rowsOf(file.path, 'idle').at(0)
-        if (!idle && this.lastDone(file.path).length > 0) return 'unchanged'
-        const row = idle ?? (await this.listToday(file))
+        const done = this.lastDone(file.path).at(0)
+        if (!idle && done && !change.again) return 'unchanged'
+        const row = idle ?? (await (done ? this.host.addExtraRow(done) : this.listToday(file)))
         if (!row) return 'not-found'
         await this.host.complete(row, change.start, change.stop)
         return 'changed'

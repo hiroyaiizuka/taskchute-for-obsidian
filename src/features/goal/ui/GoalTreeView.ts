@@ -900,8 +900,8 @@ export class GoalTreeView extends ItemView {
     })
   }
 
-  /** Tasks running now: a TaskChute timer of any day (one can run past midnight), or an AI run. */
-  private async runningTaskPaths(): Promise<Set<string>> {
+  /** Tasks with a TaskChute timer, of any day (one can run past midnight). */
+  private async timedTaskPaths(): Promise<Set<string>> {
     const paths = new Set<string>()
     try {
       for (const record of await new RunningTasksService(this.plugin).loadAll()) {
@@ -910,6 +910,12 @@ export class GoalTreeView extends ItemView {
     } catch (error) {
       console.warn('[GoalTree] Could not read the running tasks', error)
     }
+    return paths
+  }
+
+  /** Tasks not to be changed under what works on them: those with a timer, or an AI run. */
+  private async runningTaskPaths(): Promise<Set<string>> {
+    const paths = await this.timedTaskPaths()
     for (const run of this.plugin.aiTaskManager?.getRuns() ?? []) {
       if (run.status === 'running' && run.taskPath) paths.add(run.taskPath)
     }
@@ -935,7 +941,8 @@ export class GoalTreeView extends ItemView {
       console.warn('[GoalTree] Could not read the task logs', error)
       return
     }
-    const running = await this.runningTaskPaths()
+    // By the timer, as on the project screen: an AI can go on after its task was stopped.
+    const running = await this.timedTaskPaths()
     if (load !== this.taskStatesLoad) return
     const states = new Map<string, TaskState>()
     const today = formatDate(new Date())

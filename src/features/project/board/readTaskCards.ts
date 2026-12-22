@@ -31,9 +31,12 @@ export async function readTaskCards(
     const known = timers.get(record.taskPath)
     if (!known || record.startTime < known.startTime) timers.set(record.taskPath, record)
   }
+  const extra = await extraRowsToday(plugin, now)
   // Read last: the notes as they are when the cards are made.
   const cards = readProjectTasks(plugin.app, plugin.pathManager, projectPath, now).map((task) => {
-    const facts = readTaskCardFacts(plugin.app, task, timers.get(task.path)?.startTime ?? null, runs)
+    // A routine done on a day its rule leaves out is on today's list as an extra row.
+    const isToday = task.isToday || (task.isRoutine === true && extra.has(task.path))
+    const facts = readTaskCardFacts(plugin.app, { ...task, isToday }, timers.get(task.path)?.startTime ?? null, runs)
     const column = columnOf(facts, today)
     return { ...facts, task, column, run: cardRun(facts, column, timers.get(task.path)), commentCount: 0 }
   })
@@ -51,6 +54,17 @@ function cardRun(facts: TaskCardFacts, column: TaskColumn, timer: RunningTaskRec
   }
   const run = column === 'done' ? lastRun(facts) : null
   return run?.instanceId ? { instanceId: run.instanceId, date: run.date, comment: run.comment ?? '' } : null
+}
+
+/** Notes with an extra row on today's list; none when the day cannot be read. */
+async function extraRowsToday(plugin: TaskChutePluginLike, now: Date): Promise<Set<string>> {
+  try {
+    const day = await plugin.dayStateService.loadDay(now)
+    return new Set(day.duplicatedInstances.flatMap((extra) => extra.originalPath ?? []))
+  } catch (error) {
+    console.warn("[ProjectScreen] Could not read today's extra rows", error)
+    return new Set()
+  }
 }
 
 /** What says where a task stands: its note's properties, its timer and its runs. */

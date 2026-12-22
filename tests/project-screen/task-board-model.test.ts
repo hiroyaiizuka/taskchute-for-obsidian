@@ -38,6 +38,7 @@ describe('columnOf', () => {
     ['one whose run was never finished', { runs: [run('2026-12-20', '09:00:00', '', false)] }, 'todo'],
     ['one marked done by hand', { handStatus: 'done', isToday: true }, 'done'],
     ['one marked not started by hand after a run', { handStatus: 'todo', runs: [run('2026-12-20')] }, 'todo'],
+    ['one marked in progress by hand after a run', { handStatus: 'in-progress', runs: [run('2026-12-20')] }, 'todo'],
     ['one put back after its run', { runs: [run('2026-12-20')], reopenedAt: at('2026-12-21T10:00:00') }, 'todo'],
     [
       'one put back and then run again',

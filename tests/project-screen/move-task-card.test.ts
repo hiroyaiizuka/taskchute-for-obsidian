@@ -65,9 +65,7 @@ test('to "Done" a running task stops, another gets the times given', async () =>
 
   const idle = setUp('todo', { reopenedAt: '2026-12-22T05:00:00.000Z' }, { reopened_at: '2026-12-22T05:00:00.000Z' })
   await idle.move('done', { start: '09:00', stop: '09:30' })
-  expect(idle.changes).toEqual([{ kind: 'complete', start: '09:00', stop: '09:30' }])
-  // Or the times, before it was put back, would not count.
-  expect(idle.frontmatter).toEqual({})
+  expect(idle.changes).toEqual([{ kind: 'complete', start: '09:00', stop: '09:30', again: true }])
 })
 
 test('back to "To do" undoes today\'s run and takes the task off today', async () => {
@@ -77,10 +75,10 @@ test('back to "To do" undoes today\'s run and takes the task off today', async (
   expect(it.frontmatter).toEqual({})
 })
 
-test('a task done on an earlier day keeps that run, and is marked as put back', async () => {
-  const it = setUp('done', { runs: [doneBefore], handStatus: 'done' }, { target_date: '2026-12-20', status: 'done' })
+test('a task done on an earlier day keeps that run, whatever today had, and is marked as put back', async () => {
+  const it = setUp('done', { runs: [doneBefore], handStatus: 'done' }, { target_date: '2026-12-20', status: 'done' }, 'unchanged')
   await it.move('todo')
-  expect(it.changes).toEqual([])
+  expect(it.changes).toEqual([{ kind: 'reset' }])
   expect(it.frontmatter).toEqual({ reopened_at: NOW.toISOString() })
 })
 
