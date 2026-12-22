@@ -343,7 +343,8 @@ export class ProjectView extends ItemView {
         this.moved.delete(card.task.path)
         return card
       }
-      return { ...card, column: moved.column }
+      // Its run is still the one from before the move.
+      return moved.column === card.column ? card : { ...card, column: moved.column, run: null, commentCount: 0 }
     })
   }
 
