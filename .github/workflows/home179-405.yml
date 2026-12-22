@@ -68,8 +68,9 @@ jobs:
             xvfb-run -a npm run test:e2e -- --reporter=list restore-terminal-after-crash.spec.ts |& tee run.log
           else
             cp "$GITHUB_WORKSPACE/scene/stop-405.ts" tests/features/ai-task/stop-shells.test.ts
-            touch "$HOME/.zshrc"
-            export PROBE_OUT="$PWD/rows.jsonl" PROBE_TREE="$KIND" N=3 S=zsh
+            export PROBE_OUT="$PWD/rows.jsonl" PROBE_TREE="$KIND" S=zsh
+            N=1 H=stop npx --no-install jest --runInBand --runTestsByPath tests/features/ai-task/stop-shells.test.ts |& tee no-rc.log || true
+            export RC=1 N=3
             export H='stop|CLI ends unseen, stop|CLI ends, seen, stop|stop, reload|off, on again'
             npx --no-install jest --runInBand --runTestsByPath tests/features/ai-task/stop-shells.test.ts |& tee run.log
             node -e 'const rows=require("fs").readFileSync(process.env.PROBE_OUT,"utf8").trim().split("\n").map(JSON.parse);const n=new Map();for(const r of rows){const k=[r.shell,r.how,(r.notes||[]).join(" + ")].join(" => ");n.set(k,(n.get(k)||0)+1)}for(const [k,v] of [...n].sort())console.log("ROW",v,k)' | tee rows.txt
