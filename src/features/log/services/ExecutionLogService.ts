@@ -145,6 +145,26 @@ export class ExecutionLogService {
     this.enqueueReconcile();
   }
 
+  /** A run's record as it is in the log of the day it started; null when there is none to read. */
+  async loggedEntry(instanceId: string, startTime: Date): Promise<TaskLogEntry | null> {
+    await this.ensureReconciled();
+    const path = `${this.plugin.pathManager.getLogDataPath()}/${this.getMonthKey(startTime)}-tasks.json`;
+    const file = this.plugin.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return null;
+    const entries = parseTaskLogSnapshot(await this.plugin.app.vault.read(file)).taskExecutions[this.getDateKey(startTime)];
+    return Array.isArray(entries) ? entries.find((entry) => entry.instanceId === instanceId) ?? null : null;
+  }
+
+  /** Writes a record taken out of the log back, as the latest change of it. */
+  async restoreEntry(entry: TaskLogEntry, startTime: Date): Promise<void> {
+    const restored = { ...entry };
+    delete restored.entryId;
+    delete restored.deviceId;
+    delete restored.recordedAt;
+    await this.appendCommentDelta(this.getDateKey(startTime), restored);
+    await this.ensureReconciled();
+  }
+
   async appendCommentDelta(dateKey: string, entry: TaskLogEntry): Promise<void> {
     if (!dateKey || typeof dateKey !== 'string') {
       return;

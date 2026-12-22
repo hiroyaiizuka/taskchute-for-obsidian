@@ -9501,7 +9501,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 /* --- the button --- */
-.taskchute-view-root .taskchute-day-comments-button {
+:is(.taskchute-view-root, .project-screen-frame) .taskchute-day-comments-button {
   position: absolute;
   right: 16px;
   bottom: 11px;
@@ -9520,19 +9520,19 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   transition: background-color var(--tc-transition), transform var(--tc-transition);
 }
 
-.taskchute-view-root .taskchute-day-comments-button[hidden] {
+:is(.taskchute-view-root, .project-screen-frame) .taskchute-day-comments-button[hidden] {
   display: none;
 }
 
-.taskchute-view-root .taskchute-day-comments-button:hover {
+:is(.taskchute-view-root, .project-screen-frame) .taskchute-day-comments-button:hover {
   background: var(--interactive-accent-hover);
 }
 
-.taskchute-view-root .taskchute-day-comments-button:active {
+:is(.taskchute-view-root, .project-screen-frame) .taskchute-day-comments-button:active {
   transform: scale(0.94);
 }
 
-.taskchute-view-root .taskchute-day-comments-button:focus-visible {
+:is(.taskchute-view-root, .project-screen-frame) .taskchute-day-comments-button:focus-visible {
   outline: 2px solid var(--interactive-accent);
   outline-offset: 3px;
 }
@@ -9543,13 +9543,13 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   --icon-stroke: 2px;
 }
 
-.is-phone .taskchute-view-root .taskchute-day-comments-button {
+.is-phone :is(.taskchute-view-root, .project-screen-frame) .taskchute-day-comments-button {
   width: 54px;
   height: 54px;
 }
 
 /* The mobile app's bar along the bottom would cover the button: it sits above it. */
-.is-mobile .taskchute-view-root .taskchute-day-comments-button {
+.is-mobile :is(.taskchute-view-root, .project-screen-frame) .taskchute-day-comments-button {
   bottom: var(--taskchute-mobile-bottom-obstruction);
 }
 
@@ -9896,7 +9896,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   margin: -1px -2px -1px 0;
 }
 
-.taskchute-view-root .taskchute-comment-actions .clickable-icon,
+:is(.taskchute-view-root, .project-screen-frame) .taskchute-comment-actions .clickable-icon,
 .modal .taskchute-comment-actions .clickable-icon {
   flex: none;
   width: 22px;
@@ -9916,13 +9916,13 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 }
 
 @media (hover: none) {
-  .taskchute-view-root .taskchute-comment-actions .clickable-icon,
+  :is(.taskchute-view-root, .project-screen-frame) .taskchute-comment-actions .clickable-icon,
   .modal .taskchute-comment-actions .clickable-icon {
     opacity: 0.7;
   }
 }
 
-.is-mobile .taskchute-view-root .taskchute-comment-actions .clickable-icon,
+.is-mobile :is(.taskchute-view-root, .project-screen-frame) .taskchute-comment-actions .clickable-icon,
 .is-mobile .modal .taskchute-comment-actions .clickable-icon {
   opacity: 0.7;
 }
@@ -12015,12 +12015,6 @@ button.goals-view__to-tree:hover {
   gap: 8px;
 }
 
-.project-screen__card-marks {
-  display: inline-flex;
-  flex: 0 0 auto;
-  gap: 2px;
-}
-
 .project-screen__card-bottom {
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
@@ -12037,6 +12031,43 @@ button.goals-view__to-tree:hover {
   display: inline-flex;
   flex: 0 0 auto;
   gap: 8px;
+}
+
+.project-screen-frame {
+  position: relative;
+}
+
+/* Room under the last card, so the round button never covers it. */
+.project-screen__column:last-child .project-screen__cards {
+  padding-bottom: 64px;
+}
+
+.project-screen__comments-day {
+  margin: 8px 0 2px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.project-screen__comments-day:first-child {
+  margin-top: 0;
+}
+
+.taskchute-comment-text > .taskchute-comment-about {
+  display: block;
+  height: auto;
+  padding: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: var(--text-accent);
+  font-size: inherit;
+  text-align: start;
+  white-space: normal;
+  cursor: pointer;
+}
+
+.taskchute-comment-text > .taskchute-comment-about:hover {
+  text-decoration: underline;
 }
 
 .project-screen__date {

@@ -38,6 +38,7 @@ import TaskExecutionService, {
 } from "@/features/core/services/TaskExecutionService"
 import {
   RequestedTaskChange,
+  type UndoneRun,
   type TaskTimerChange,
   type TaskTimerChangeOutcome,
 } from "@/features/core/services/RequestedTaskChange"
@@ -3952,7 +3953,19 @@ export class TaskChuteView
         await this.taskTimeController.completeWithTimes(row, start, stop)
         await this.taskExecutionService.afterCompleted(row)
       },
-      reset: (row) => this.taskTimeController.resetTaskToIdle(row),
+      reset: (row) => this.taskTimeController.resetTaskToIdle(row, { quiet: true }),
+      remember: (row) => this.rememberRun(row),
+      restoreFinished: async (run, file) => {
+        if (!run.entry) return false
+        await this.executionLogService.restoreEntry({ ...run.entry, taskPath: file.path }, run.startTime)
+        await this.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
+        return this.taskInstances.some((inst) => inst.instanceId === run.instanceId && inst.state === 'done')
+      },
+      restoreTimer: async (row, run) => {
+        // What was written while it ran is kept by this id.
+        row.instanceId = run.instanceId
+        await this.taskTimeController.restoreTimer(row, run.startTime)
+      },
       stopTimers: (taskPath) => this.stopTaskTimersForRequest(taskPath),
       loadTimersOffList: async (taskPath) => {
         const today = this.getCurrentDateString()
@@ -3972,11 +3985,23 @@ export class TaskChuteView
           taskPath: timer.task.path,
           legacyPathFallback: true,
         })
-        return this.taskTimeController.resetTaskToIdle(timer)
+        return this.taskTimeController.resetTaskToIdle(timer, { quiet: true })
       },
       isSession: (file) => isSessionTaskNote(this.app.metadataCache.getFileCache(file)?.frontmatter),
       reopenSession: (file) => this.reopenSessionOf(file),
     })
+  }
+
+  private async rememberRun(row: TaskInstance): Promise<UndoneRun | null> {
+    const { instanceId, startTime, state } = row
+    // A stopped AI does not go on, and the other row of a linked pair goes back with this one.
+    if (!startTime || this.aiTaskLinkSync.partnerOf(row)) return null
+    if (state === 'running') {
+      const note = row.task.file instanceof TFile ? this.app.metadataCache.getFileCache(row.task.file)?.frontmatter : undefined
+      return readAiTaskConfig(note ?? {}) || isSessionTaskNote(note) ? null : { instanceId, startTime, entry: null }
+    }
+    const entry = await this.executionLogService.loggedEntry(instanceId, startTime).catch(() => null)
+    return entry ? { instanceId, startTime, entry } : null
   }
 
   private dropTaskCandidate(candidate: TaskInstance): void {

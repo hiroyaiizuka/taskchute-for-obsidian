@@ -1,9 +1,11 @@
 import { TFile } from 'obsidian'
-import { RequestedTaskChange, type RequestedTaskChangeHost } from '@/features/core/services/RequestedTaskChange'
+import { RequestedTaskChange, type RequestedTaskChangeHost, type UndoneRun } from '@/features/core/services/RequestedTaskChange'
 import type { TaskInstance } from '@/types'
 
 const PATH = 'Tasks/LP を書く.md'
 const file = Object.assign(new TFile(), { path: PATH, basename: 'LP を書く', extension: 'md' })
+
+const STARTED = new Date(2026, 11, 22, 9)
 
 function row(state: TaskInstance['state'], extra: Partial<TaskInstance> = {}, isRoutine = false): TaskInstance {
   return {
@@ -15,7 +17,7 @@ function row(state: TaskInstance['state'], extra: Partial<TaskInstance> = {}, is
   }
 }
 
-function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; commented?: boolean; unsaved?: boolean; refused?: boolean; session?: 'opens' | 'gone' } = {}) {
+function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; commented?: boolean; forgotten?: boolean; unsaved?: boolean; refused?: boolean; session?: 'opens' | 'gone' } = {}) {
   const rows = [...(options.rows ?? [])]
   let offList = [...(options.offList ?? [])]
   const calls: string[] = []
@@ -36,6 +38,9 @@ function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null
     resume: async (target) => { calls.push(`resume ${target.instanceId}`); target.state = 'running' },
     complete: async (target, start, stop) => { calls.push(`complete ${start}-${stop}`); target.state = 'done' },
     reset: async (target) => { calls.push(`reset ${target.instanceId}`); target.state = 'idle'; return !options.unsaved },
+    remember: async (target) => (options.forgotten ? null : { instanceId: target.instanceId, startTime: STARTED, entry: target.state === 'done' ? {} : null }),
+    restoreFinished: async (run) => { calls.push(`write ${run.instanceId}`); return !options.unsaved },
+    restoreTimer: async (target, run) => { calls.push(`time ${run.instanceId}`); target.state = 'running' },
     stopTimers: async () => {
       calls.push('stop')
       for (const target of rows) if (target.state === 'running') target.state = 'done'
@@ -188,5 +193,44 @@ describe('what a stop finished', () => {
     const { change } = setup({ rows: [row('done')], offList: [row('running')] })
     await expect(change.apply(file, { kind: 'stop', onDone })).resolves.toBe('changed')
     expect(onDone).not.toHaveBeenCalled()
+  })
+})
+
+describe('taking a reset back', () => {
+  const reset = async (options: Parameters<typeof setup>[0]) => {
+    const it = setup(options)
+    const onUndone = jest.fn<void, [UndoneRun[]]>()
+    await it.change.apply(file, { kind: 'reset', onUndone })
+    it.calls.length = 0
+    return { ...it, runs: onUndone.mock.calls.at(0)?.[0] }
+  }
+
+  test('writes a finished run again, and lets a timer go on', async () => {
+    const done = await reset({ rows: [row('done', { instanceId: 'finished' })] })
+    await expect(done.change.apply(file, { kind: 'restore', runs: done.runs! })).resolves.toBe('changed')
+    expect(done.calls).toEqual(['write finished'])
+    const ran = await reset({ rows: [row('running', { instanceId: 'ran' })] })
+    await expect(ran.change.apply(file, { kind: 'restore', runs: ran.runs! })).resolves.toBe('changed')
+    expect(ran.calls).toEqual(['time ran'])
+  })
+
+  test('lists the task again when it was taken off today', async () => {
+    const it = await reset({ rows: [row('running', { instanceId: 'ran' })], candidate: row('idle') })
+    it.rows.length = 0
+    await expect(it.change.apply(file, { kind: 'restore', runs: it.runs! })).resolves.toBe('changed')
+    expect(it.calls).toEqual(['move', 'drop', 'time ran'])
+  })
+
+  test('leaves alone a run started since', async () => {
+    const it = await reset({ rows: [row('done', { instanceId: 'finished' })] })
+    it.rows[0].state = 'running'
+    await expect(it.change.apply(file, { kind: 'restore', runs: it.runs! })).resolves.toBe('failed')
+    expect(it.calls).toEqual([])
+  })
+
+  test('is not offered for a run that cannot come back', async () => {
+    expect((await reset({ rows: [row('done')], forgotten: true })).runs).toBeUndefined()
+    expect((await reset({ rows: [row('running')], offList: [row('running')] })).runs).toBeUndefined()
+    expect((await reset({ rows: [row('done')], unsaved: true })).runs).toBeUndefined()
   })
 })

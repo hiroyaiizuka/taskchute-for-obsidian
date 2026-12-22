@@ -919,6 +919,15 @@ export const ja = {
     },
   },
   projectScreen: {
+    putBack: "「{title}」を{column}に戻しました",
+    undoFailed: "元に戻せませんでした。",
+    comments: {
+      project: "プロジェクト",
+      title: "プロジェクトのコメント",
+      placeholder: "プロジェクトのコメントを追加…",
+      empty: "このプロジェクトのコメントはまだありません",
+      whenDone: "「{task}」の完了コメント",
+    },
     openNote: "ノートを開く",
     edit: "編集",
     addTask: "タスクを追加",
