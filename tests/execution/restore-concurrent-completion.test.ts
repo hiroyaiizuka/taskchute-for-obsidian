@@ -353,3 +353,247 @@ test('a rejected append releases the month for the next writer and never blocks 
   await next
   expect(records()).toMatchObject([{ payload: entry('next') }])
 })
+
+/** Rows of one execution are ordered by their millisecond. */
+const nextMillisecond = () => new Promise(resolve => setTimeout(resolve, 2))
+
+const legacyDelta = 'LOGS/.inbox/two/2026-02.archived.jsonl'
+const otherDelta = 'LOGS/inbox/two/2026-02.jsonl'
+const goneOnMobile = () => new Error("The folder doesn't exist.")
+const goneOnDesktop = () => Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' })
+
+/** Paths missing from the store fail like a real file system instead of reading as empty. */
+function useDisk({ adapter, deltaStore, abstractStore }: ReturnType<typeof fixture>, gone: () => Error) {
+  const { read } = adapter
+  const below = (folder: string) => [...deltaStore.keys()].filter(path => path.startsWith(`${folder}/`))
+  const exists = async (path: string) => deltaStore.has(path) || below(path).length > 0
+  adapter.exists = exists
+  adapter.read = async path => {
+    if (!deltaStore.has(path)) throw gone()
+    return read(path)
+  }
+  adapter.list = async folder => {
+    const paths = below(folder)
+    if (!paths.length) throw gone()
+    const isFile = (path: string) => !path.slice(folder.length + 1).includes('/')
+    return {
+      files: paths.filter(isFile),
+      folders: [...new Set(paths.filter(path => !isFile(path))
+        .map(path => `${folder}/${path.slice(folder.length + 1).split('/')[0]}`))],
+    }
+  }
+  adapter.trashLocal = async path => {
+    if (!deltaStore.delete(path)) throw gone()
+  }
+  const vanish = (folder: string) => {
+    for (const path of below(folder)) {
+      deltaStore.delete(path)
+      abstractStore.delete(path)
+    }
+  }
+  return { exists, vanish }
+}
+
+test.each([
+  { inboxes: 'the visible inbox', visible: true, hidden: false },
+  { inboxes: 'the hidden inbox', visible: false, hidden: true },
+  { inboxes: 'both inboxes', visible: true, hidden: true },
+  { inboxes: 'no inbox', visible: false, hidden: false },
+])('restore works on mobile with $inboxes', async ({ visible, hidden }) => {
+  const context = await prepared()
+  const { deltaStore, restore, reread } = context
+  const disk = useDisk(context, goneOnMobile)
+  if (hidden) deltaStore.set(legacyDelta, deltaStore.get(delta)!)
+  if (!visible) disk.vanish('LOGS/inbox')
+  await expect(restore()).resolves.toBeUndefined()
+  expect([...deltaStore.keys()].filter(path => path.endsWith('.jsonl') && !path.includes('/.restore-quarantine/'))).toEqual([])
+  expect(await reread()).toEqual([])
+})
+
+test.each([
+  { gone: goneOnDesktop, restored: true },
+  { gone: goneOnMobile, restored: false },
+])('without adapter.exists only a recognised missing folder is skipped, restored=$restored', async ({ gone, restored }) => {
+  const context = await prepared()
+  const { adapter, records, store, restore } = context
+  useDisk(context, gone)
+  Object.assign(adapter, { exists: undefined })
+  const original = store.get(snapshot)
+  if (restored) await restore()
+  else await expect(restore()).rejects.toThrow(gone().message)
+  expect(records().map(instanceId)).toEqual(restored ? [] : ['old'])
+  expect(store.get(snapshot) === original).toBe(!restored)
+})
+
+test.each([
+  { fault: 'permission', at: 'LOGS/.inbox', visible: true, error: Object.assign(new Error('denied'), { code: 'EACCES' }) },
+  { fault: 'masked permission', at: 'LOGS/.inbox', visible: false, error: Object.assign(new Error('denied'), { code: 'EACCES' }) },
+  { fault: 'masked mobile permission', at: 'LOGS/.inbox', visible: false, error: new Error('open failed: EACCES (Permission denied)') },
+  { fault: 'temporary', at: 'LOGS/.inbox', visible: true, error: new Error('Try again later.') },
+  { fault: 'temporary device', at: 'LOGS/.inbox/two', visible: true, error: new Error('Try again later.') },
+])('a $fault failure listing $at keeps every record and permits a retry', async ({ at, visible, error }) => {
+  const context = await prepared()
+  const { adapter, deltaStore, store, records, restore, reread } = context
+  const { exists } = useDisk(context, goneOnMobile)
+  deltaStore.set(legacyDelta, deltaStore.get(delta)!)
+  const original = store.get(snapshot)
+  const { list } = adapter
+  adapter.list = async folder => {
+    if (folder === at) throw error
+    return list(folder)
+  }
+  adapter.exists = async path => (path !== at || visible) && exists(path)
+  await expect(restore()).rejects.toBe(error)
+  expect(store.get(snapshot)).toBe(original)
+  expect(records().map(instanceId)).toEqual(['old'])
+  expect(records(legacyDelta).map(instanceId)).toEqual(['old'])
+  Object.assign(adapter, { list, exists })
+  expect(await reread()).toEqual(['old'])
+  await restore()
+  expect(await reread()).toEqual([])
+})
+
+test.each([
+  { step: 'listing the device', gone: goneOnMobile },
+  { step: 'reading the file', gone: goneOnMobile },
+  { step: 'reading the file', gone: goneOnDesktop },
+  { step: 'removing the file', gone: goneOnMobile },
+])('restore skips a delta that disappears before $step', async ({ step, gone }) => {
+  const context = await prepared()
+  const { adapter, deltaStore, plugin, writer, records, restore, reread } = context
+  await adapter.write(otherDelta, deltaStore.get(delta)!)
+  const { vanish } = useDisk(context, gone)
+  const { list, read } = adapter
+  const { fileManager } = plugin.app
+  const trash = fileManager.trashFile
+  adapter.list = async folder => {
+    if (step === 'listing the device' && folder === 'LOGS/inbox/two') vanish(folder)
+    return list(folder)
+  }
+  adapter.read = async path => {
+    if (step === 'reading the file' && path === otherDelta) vanish('LOGS/inbox/two')
+    return read(path)
+  }
+  fileManager.trashFile = async file => {
+    if (step !== 'removing the file' || file.path !== otherDelta) return trash(file)
+    vanish('LOGS/inbox/two')
+    throw gone()
+  }
+  const restoring = restore()
+  const saved = writer.appendEntry({ monthKey, dateKey, entry: entry('new') })
+  await expect(restoring).resolves.toBeUndefined()
+  await saved
+  expect(records().map(instanceId)).toEqual(['new'])
+  expect(deltaStore.has(otherDelta)).toBe(false)
+  expect(await reread()).toEqual(['new'])
+})
+
+test.each([
+  { reject: false, saved: true, during: 'the wait' },
+  { reject: false, saved: true, during: 'the write' },
+  { reject: false, saved: false, during: 'the write' },
+  { reject: true, saved: true, during: 'the wait' },
+  { reject: true, saved: true, during: 'the write' },
+])('a comment on an execution missing from the backup, rejected=$reject, saved=$saved in $during', async ({ reject, saved, during }) => {
+  const { plugin, store, writer, restore } = await prepared()
+  await nextMillisecond()
+  await writer.appendEntry({ monthKey, dateKey, entry: { ...entry('old'), executionComment: 'before' } })
+  const service = new ExecutionLogService(plugin)
+  await service.ensureReconciled()
+  const rows = async () => {
+    await service.ensureReconciled()
+    await new LogReconciler(plugin).reconcilePendingDeltas()
+    const file = JSON.parse(store.get(snapshot)!) as TaskLogSnapshot
+    const reopened = await new ExecutionService(plugin).loadTodayExecutions(dateKey)
+    return {
+      monthly: (file.taskExecutions[dateKey] ?? []).map(item => [item.instanceId, item.executionComment, item.taskPath]),
+      reopened: reopened.map(item => [item.instanceId, item.startTime, item.stopTime]),
+    }
+  }
+  expect((await rows()).monthly).toEqual([['old', 'before', 'old.md']])
+  const comment = async () => {
+    await nextMillisecond()
+    await service.appendCommentDelta(dateKey, {
+      instanceId: 'old', taskId: 'tc-old', taskPath: 'old.md', taskName: 'old', executionComment: 'after',
+      startTime: '08:00:00', stopTime: '08:05:00', duration: 300, isCompleted: true,
+    })
+  }
+  const { vault } = plugin.app
+  const modify = vault.modify
+  const entered = signal()
+  const resume = signal()
+  jest.spyOn(vault, 'modify').mockImplementationOnce(async (file, text) => {
+    entered.resolve()
+    await resume.promise
+    if (reject) throw new Error('commit failed')
+    await modify(file, text)
+  })
+  const release = signal()
+  const busy = MonthSyncCoordinator.withMonthLock(monthKey, () => release.promise)
+  const restoring = restore()
+  const outcome = reject ? expect(restoring).rejects.toThrow('commit failed') : expect(restoring).resolves.toBeUndefined()
+  if (saved && during === 'the wait') await comment()
+  release.resolve()
+  await busy
+  await entered.promise
+  if (saved && during === 'the write') await comment()
+  resume.resolve()
+  await outcome
+  const kept = saved || reject
+  const reopened = kept ? [['old', '08:00:00', '08:05:00']] : []
+  for (let pass = 0; pass < 2; pass += 1) {
+    expect(await rows()).toEqual({ monthly: kept ? [['old', 'after', 'old.md']] : [], reopened })
+  }
+  await nextMillisecond()
+  await service.renameTaskPath('old.md', 'renamed.md')
+  expect(await rows()).toEqual({ monthly: kept ? [['old', 'after', 'renamed.md']] : [], reopened })
+})
+
+test.each([
+  { save: 'a completion read by the rename', before: true, id: 'new', monthly: [['new', undefined, 'renamed.md']] },
+  { save: 'a comment read by the rename', before: true, id: 'old', monthly: [['old', 'after', 'renamed.md']] },
+  { save: 'a comment the rename did not read', before: false, id: 'old', monthly: [['old', 'after', 'task.md']] },
+  { save: 'no save', before: true, id: undefined, monthly: [] },
+])('restore requested during a rename with $save', async ({ before, id, monthly }) => {
+  const { plugin, store, writer, restore, reread, adapter } = await prepared()
+  const row = (instance: string) => ({ ...entry(instance), taskPath: 'task.md' })
+  await nextMillisecond()
+  await writer.appendEntry({ monthKey, dateKey, entry: { ...row('old'), executionComment: 'before' } })
+  const service = new ExecutionLogService(plugin)
+  await service.ensureReconciled()
+  const entered = signal()
+  const resume = signal()
+  const { vault } = plugin.app
+  const { read } = adapter
+  const pause = async () => {
+    entered.resolve()
+    await resume.promise
+  }
+  if (before) {
+    const readFile = vault.read
+    jest.spyOn(vault, 'read').mockImplementationOnce(async file => {
+      const text = await readFile(file)
+      await pause()
+      return text
+    })
+  } else {
+    adapter.read = async path => {
+      const text = await read(path)
+      adapter.read = read
+      await pause()
+      return text
+    }
+  }
+  const rename = service.renameTaskPath('task.md', 'renamed.md')
+  await entered.promise
+  const restoring = restore()
+  await nextMillisecond()
+  if (id) await writer.appendEntry({ monthKey, dateKey, entry: { ...row(id), ...(id === 'old' ? { executionComment: 'after' } : {}) } })
+  await nextMillisecond()
+  resume.resolve()
+  await Promise.all([rename, restoring])
+  await service.ensureReconciled()
+  await reread()
+  const file = JSON.parse(store.get(snapshot)!) as TaskLogSnapshot
+  expect((file.taskExecutions[dateKey] ?? []).map(item => [item.instanceId, item.executionComment, item.taskPath])).toEqual(monthly)
+})
