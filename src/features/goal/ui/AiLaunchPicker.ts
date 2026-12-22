@@ -63,15 +63,16 @@ interface MenuKey {
  * own Obsidian then closes the whole menu, and keeps the keys for a list that
  * is gone. The keys of a menu are not in Obsidian's types.
  */
-function openListsOnEnter(menu: Menu, doc: Document): void {
-  const keys = (menu as Menu & { scope?: { keys?: MenuKey[] } }).scope?.keys ?? []
+function openListsOnEnter(menu: Menu): void {
+  const { scope, dom } = menu as Menu & { scope?: { keys?: MenuKey[] }; dom?: HTMLElement }
+  const keys = scope?.keys ?? []
   const enter = keys.find(({ key }) => key === 'Enter')
   const right = keys.find(({ key }) => key === 'ArrowRight')
   if (!enter || !right) return
   const press = enter.func
   enter.func = (...pressed) => {
-    // The innermost open list is the last one in the page.
-    const selected = Array.from(doc.querySelectorAll('.menu-item.selected')).pop()
+    // A list takes the keys a moment after it opened; an Enter before that is still this menu's.
+    const selected = dom?.querySelector('.menu-item.selected')
     return (selected?.classList.contains('has-submenu') ? right.func : press)(...pressed)
   }
 }
@@ -139,7 +140,7 @@ export function pickAiLaunch(
 
   return new Promise(resolve => {
     const menu = plainMenu(new Menu())
-    openListsOnEnter(menu, doc)
+    openListsOnEnter(menu)
     const unshield = shieldDialog(anchor, win)
     let closed = false
     let clickedElsewhere = false
@@ -250,13 +251,13 @@ export function pickAiLaunch(
       menu.addItem((item) => {
         item.setTitle(t('goals.aiPicker.advance', 'Advance')).setIcon('play')
         const list = submenuOf(item)
-        openListsOnEnter(list, doc)
+        openListsOnEnter(list)
         addAis(list, 'advance')
       })
       menu.addItem((item) => {
         item.setTitle(t('goals.aiPicker.brainstorm', 'Brainstorm')).setIcon('message-circle')
         const list = submenuOf(item)
-        openListsOnEnter(list, doc)
+        openListsOnEnter(list)
         addAis(list, 'brainstorm')
       })
     }

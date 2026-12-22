@@ -119,6 +119,31 @@ test("AI ▾ works from the keyboard alone, Enter opening each list", async ({ o
   await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
 })
 
+test("AI ▾ stays open when Enter comes again before the list it opened takes the keys", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
+  await turnGoalsOn(page)
+  await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n" })
+  await openGoalTree(page)
+  await page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] .goal-tree__ai`).focus()
+  await page.keyboard.press("Enter")
+  await expect(async () => {
+    await page.keyboard.press("ArrowDown")
+    await expect(menuRow(page, "Brainstorm")).toHaveClass(/selected/, { timeout: 100 })
+  }).toPass()
+  await expect(menuRow(page, "Claude Code")).toHaveCount(0)
+  await page.evaluate(() => {
+    const press = () => document.activeElement!.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", code: "Enter", bubbles: true, cancelable: true }))
+    press()
+    press()
+  })
+  await expect(menuRow(page, "Claude Code")).toHaveClass(/selected/)
+  await expect(menuRow(page, "Claude Code")).not.toHaveClass(/is-disabled/)
+  await page.keyboard.press("Enter")
+  await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
+})
+
 test("the goal screen's Brainstorm with AI opens the session beside the goal screen", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
   const agent = writeFakeAgent(home!)
