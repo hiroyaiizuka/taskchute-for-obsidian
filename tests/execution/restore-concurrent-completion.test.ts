@@ -431,7 +431,21 @@ test.each([
   { fault: 'masked mobile permission', at: 'LOGS/.inbox', visible: false, error: new Error('open failed: EACCES (Permission denied)') },
   { fault: 'temporary', at: 'LOGS/.inbox', visible: true, error: new Error('Try again later.') },
   { fault: 'temporary device', at: 'LOGS/.inbox/two', visible: true, error: new Error('Try again later.') },
-])('a $fault failure listing $at keeps every record and permits a retry', async ({ at, visible, error }) => {
+  { fault: 'masked permission without a code', at: 'LOGS/.inbox', visible: false, error: new Error('Permission denied') },
+  { fault: 'masked temporary', at: 'LOGS/.inbox', visible: false, error: new Error('Try again later.') },
+  { fault: 'masked cancelled', at: 'LOGS/.inbox', visible: false, error: Object.assign(new Error('Operation cancelled'), { code: 'ECANCELED' }) },
+  { fault: 'masked stale handle', at: 'LOGS/.inbox', visible: false, error: new Error('ESTALE: stale file handle') },
+  { fault: 'masked device', at: 'LOGS/.inbox/two', visible: false, error: new Error('Permission denied') },
+  {
+    fault: 'masked permission under an unreadable parent', at: 'LOGS/.inbox', visible: false, error: new Error('Permission denied'),
+    listParent: () => Promise.reject(new Error('Permission denied')),
+  },
+  {
+    fault: 'masked permission with a differently cased name', at: 'LOGS/.inbox', visible: false, error: new Error('Permission denied'),
+    listParent: () => Promise.resolve({ files: [], folders: ['LOGS/.Inbox'] }),
+  },
+  { fault: 'contradicted ENOENT', at: 'LOGS/.inbox', visible: true, error: goneOnDesktop() },
+])('a $fault failure listing $at keeps every record and permits a retry', async ({ at, visible, error, listParent }) => {
   const context = await prepared()
   const { adapter, deltaStore, store, records, restore, reread } = context
   const { exists } = useDisk(context, goneOnMobile)
@@ -440,6 +454,7 @@ test.each([
   const { list } = adapter
   adapter.list = async folder => {
     if (folder === at) throw error
+    if (folder === 'LOGS' && listParent) return listParent()
     return list(folder)
   }
   adapter.exists = async path => (path !== at || visible) && exists(path)
@@ -449,6 +464,19 @@ test.each([
   expect(records(legacyDelta).map(instanceId)).toEqual(['old'])
   Object.assign(adapter, { list, exists })
   expect(await reread()).toEqual(['old'])
+  await restore()
+  expect(await reread()).toEqual([])
+})
+
+test('an ENOENT folder is missing even when the log folder cannot be listed', async () => {
+  const context = await prepared()
+  const { adapter, restore, reread } = context
+  useDisk(context, goneOnDesktop)
+  const { list } = adapter
+  adapter.list = async folder => {
+    if (folder === 'LOGS') throw new Error('Permission denied')
+    return list(folder)
+  }
   await restore()
   expect(await reread()).toEqual([])
 })
