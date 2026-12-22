@@ -11,3 +11,7 @@ module.exports = function observe(name, trace, actual, expected) {
   if (!record(name, trace, actual, expected)) throw new Error('VIOLATION ' + name)
 }
 module.exports.record = record
+module.exports.unreached = function unreached(name, trace, reason) {
+  process.stdout.write('ORDER ' + JSON.stringify({ name, trace, reason, verdict: 'UNREACHED' }) + '\n')
+  throw new Error('UNREACHED ' + name + ' ' + reason)
+}
