@@ -7,6 +7,7 @@ import { countField, readNoteParts, textField, writeNoteParts, type NoteParts } 
 import { DEFAULT_BOT_SCHEDULE, readJobSchedule, type BotSchedule, type JobSchedule } from './botSchedule'
 import {
   BOT_JOBS,
+  targetOf,
   type Bot,
   type BotItem,
   type BotItemStatus,
@@ -471,7 +472,7 @@ export class BotStore {
     await this.reload()
   }
 
-  /** A project note, or a folder of them, was renamed: the Bots go on looking after it. */
+  /** A note, or a folder of them, was renamed: the Bots go on looking after it, and asking about it. */
   private async followProject(oldPath: string, path: string): Promise<void> {
     const moved = (project: string): string =>
       project === oldPath || project.startsWith(`${oldPath}/`) ? path + project.slice(oldPath.length) : project
@@ -482,6 +483,23 @@ export class BotStore {
         return { ...settings, projects: projects === 'all' ? projects : projects.map(moved) }
       })
     }
+    let isChanged = false
+    for (const [botId, suggestions] of [...this.suggestions_]) {
+      const room = this.bot(botId)?.room
+      for (const { suggestionId, project } of suggestions) {
+        if (!room || !project || moved(project) === project) continue
+        isChanged = true
+        await this.changeNote(`${room}/suggestions/${suggestionId}.md`, ({ fields, body }) => ({ fields: { ...fields, project: moved(project) }, body }))
+      }
+    }
+    for (const item of [...this.items_]) {
+      const target = targetOf(item)
+      if (moved(target) === target) continue
+      isChanged = true
+      const dedupeKey = item.dedupeKey.slice(0, -target.length) + moved(target)
+      await this.changeNote(this.itemPath(item.itemId), ({ fields, body }) => ({ fields: { ...fields, dedupeKey }, body }))
+    }
+    if (isChanged) await this.reload()
   }
 }
 
