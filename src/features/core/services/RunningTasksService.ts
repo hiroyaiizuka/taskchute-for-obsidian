@@ -34,6 +34,8 @@ export interface RunningTaskDeletion {
   taskPath?: string
   taskId?: string
   stoppedTimer?: { date: string; startMs: number }
+  /** Refuse to hide a row that still owns a different live timer. */
+  rejectChanged?: boolean
 }
 
 export class TimerWriteUnconfirmedError extends Error {}
@@ -417,7 +419,14 @@ export class RunningTasksService {
       if (instanceId && stoppedTimer) {
         const target = selectTimer(records, options)
         // Only the exact snapshot confirms a deletion after a late write error.
-        if (!target) return retry && raw === attemptedWrite ? 1 : 0
+        if (!target) {
+          if (retry && raw === attemptedWrite) return 1
+          if (options.rejectChanged && records.some(record =>
+            record.date === stoppedTimer.date && (record.instanceId === instanceId ||
+              (!record.instanceId && record.taskPath === taskPath)),
+          )) throw new Error('Timer changed before row deletion')
+          return 0
+        }
         if (attempted && attempted.instanceId !== target.instanceId) return 0
         attempted = target
         filtered = records.filter(record => record !== target)

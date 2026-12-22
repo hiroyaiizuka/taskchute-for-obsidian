@@ -613,6 +613,16 @@ describe('TaskExecutionService', () => {
       expect(host.renderTaskList).toHaveBeenCalled()
     })
 
+    it('a double stop claims the timer once and emits only the completion notice', async () => {
+      const host = createHost({ removeRunningTaskRecord: jest.fn().mockResolvedValueOnce(1).mockResolvedValue(0) })
+      const service = new TaskExecutionService(host)
+      const inst: TaskInstance = { ...makeIdleInstance(), state: 'running', startTime: new Date(1000) }
+      await Promise.all([service.stopInstance(inst), service.stopInstance(inst)])
+      expect(host.removeRunningTaskRecord).toHaveBeenCalledTimes(1)
+      expect(host.executionLogService.saveTaskLog).toHaveBeenCalledTimes(1)
+      expect(Notice).toHaveBeenCalledTimes(1)
+    })
+
     it('stopInstance no-ops on a non-running instance and returns false', async () => {
       const host = createHost()
       const service = new TaskExecutionService(host)

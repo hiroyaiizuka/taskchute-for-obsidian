@@ -10,6 +10,7 @@ export interface CrossDayStartPayload {
   instance: TaskInstance
   today: Date
   todayKey: string
+  timerSaved?: boolean
 }
 
 export interface TaskExecutionHost {
@@ -34,6 +35,7 @@ export interface TaskExecutionHost {
   getCurrentInstance(): TaskInstance | null
   hasRunningInstances(): boolean
   calculateCrossDayDuration: (start?: Date, stop?: Date) => number
+  persistCrossDayRunningTasks?: (todayKey: string, instance: TaskInstance) => Promise<void>
   handleCrossDayStart?: (payload: CrossDayStartPayload) => Promise<void> | void
   isDuplicateInstance?: (inst: TaskInstance) => boolean
   getSectionConfig: () => SectionConfigService
@@ -50,6 +52,8 @@ export const calculateCrossDayDuration = (startTime?: Date, stopTime?: Date): nu
 }
 
 export class TaskExecutionService {
+  private readonly stopping = new WeakSet<TaskInstance>()
+
   constructor(private readonly host: TaskExecutionHost) {}
 
   /**
@@ -61,6 +65,9 @@ export class TaskExecutionService {
    * runs) must gate on this flag.
    */
   async startInstance(inst: TaskInstance, writeTargetDate?: (todayKey: string) => Promise<void>): Promise<boolean> {
+    const previousDate = inst.date
+    let attemptedTimer: RunningTaskDeletion | undefined
+    let timerSaved = false
     const previousState = inst.state
     const previousStartTime = inst.startTime
     const previousSlotKey = inst.slotKey
@@ -104,6 +111,13 @@ export class TaskExecutionService {
         const d = String(today.getDate()).toString().padStart(2, '0')
         const todayKey = `${y}-${m}-${d}`
         const isDuplicate = this.host.isDuplicateInstance?.(inst) ?? false
+        inst.date = todayKey
+        // A refused start must not hide yesterday's row or move a duplicate.
+        if (this.host.handleCrossDayStart && this.host.persistCrossDayRunningTasks) {
+          attemptedTimer = timerSelector(inst, todayKey)
+          await this.host.persistCrossDayRunningTasks(todayKey, inst)
+          timerSaved = true
+        }
         if (!isDuplicate && writeTargetDate) {
           // A prepared AI request must roll back if its guarded date move fails.
           await writeTargetDate(todayKey)
@@ -120,8 +134,8 @@ export class TaskExecutionService {
             /* target date update best effort */
           }
         }
-        inst.date = todayKey
         crossDayPayload = {
+          timerSaved,
           instance: inst,
           today: new Date(today),
           todayKey,
@@ -132,6 +146,7 @@ export class TaskExecutionService {
         await this.host.handleCrossDayStart(crossDayPayload)
       } else {
         inst.date = crossDayPayload?.todayKey ?? this.host.getCurrentDateString()
+        attemptedTimer = timerSelector(inst, inst.date)
         await this.host.saveRunningTasksState(inst)
         this.host.renderTaskList()
       }
@@ -147,10 +162,20 @@ export class TaskExecutionService {
       return true
     } catch (error) {
       console.error('[TaskExecutionService] startInstance failed', error)
-      // Roll the optimistic mutations back so the instance does not stay
-      // visibly running with a ticking timer after a failed start. inst.date
-      // is intentionally kept: the cross-day frontmatter update may already
-      // have been persisted, and the in-memory date must match it.
+      // Keep the attempted identity until cleanup, even when acknowledgement
+      // failed after the write. A replacement timer must survive rollback.
+      if (attemptedTimer && (timerSaved || (error instanceof TimerWriteUnconfirmedError && inst.isDuplicate))) {
+        try {
+          await this.host.removeRunningTaskRecord(attemptedTimer)
+        } catch (cleanupError) {
+          console.warn('[TaskExecutionService] failed start cleanup', cleanupError)
+        }
+      }
+      if (attemptedTimer && (inst.state !== 'running' || inst.instanceId !== attemptedTimer.instanceId ||
+        inst.date !== attemptedTimer.stoppedTimer?.date || inst.startTime?.getTime() !== attemptedTimer.stoppedTimer?.startMs)) {
+        return false
+      }
+      inst.date = previousDate
       inst.state = previousState
       inst.startTime = previousStartTime
       inst.slotKey = previousSlotKey
@@ -177,9 +202,10 @@ export class TaskExecutionService {
    * Callers coupling side effects to a human stop must gate on this.
    */
   async stopInstance(inst: TaskInstance, stopTime?: Date): Promise<boolean> {
-    if (inst.state !== 'running') {
+    if (inst.state !== 'running' || this.stopping.has(inst)) {
       return false
     }
+    this.stopping.add(inst)
     const ended = stopTime ?? new Date()
     let completed = false
     try {
@@ -277,6 +303,8 @@ export class TaskExecutionService {
       console.error('[TaskExecutionService] stopInstance failed', error)
       new Notice(this.host.tv('notices.taskStopFailed', 'Failed to stop task'))
       return completed
+    } finally {
+      this.stopping.delete(inst)
     }
   }
 }

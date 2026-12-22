@@ -493,3 +493,42 @@ test('a stale start cannot replace an active timer on the same board', async () 
   expect(disk()).toEqual([timer('A', 1)])
   expect((await open()).active()).toEqual(disk())
 })
+
+test('an unconfirmed duplicate start removes only its exact timer once reads recover', async () => {
+  const { open, adapter, records } = vault()
+  const view = await open()
+  const other = { ...yesterday, instanceId: 'A' }
+  await adapter.write(path, JSON.stringify([other]))
+  view.row('A').isDuplicate = true
+  const { read, write } = adapter
+  let failures = 0
+  adapter.read = async file => {
+    if (failures > 0) {
+      failures--
+      throw new Error('not yet readable')
+    }
+    return read(file)
+  }
+  adapter.write = async (file, data) => {
+    await write(file, data)
+    if (records().length > 1) {
+      failures = 2
+      throw new Error('late failure')
+    }
+  }
+  expect(await view.start('A', 2)).toBe(false)
+  expect(records()).toEqual([other])
+})
+
+test('an idle delete refuses a live timer on its own board and ignores another day', async () => {
+  const { open, adapter, records } = vault()
+  const view = await open()
+  const other = { ...yesterday, instanceId: 'A' }
+  const changed = { ...legacy, instanceId: 'A' }
+  const selector = { ...timerSelector(view.row('A'), day), rejectChanged: true }
+  await adapter.write(path, JSON.stringify([other]))
+  await expect(view.runningTasksService.deleteByInstanceOrPathStrict(selector)).resolves.toBe(0)
+  await adapter.write(path, JSON.stringify([changed, other]))
+  await expect(view.runningTasksService.deleteByInstanceOrPathStrict(selector)).rejects.toThrow()
+  expect(records()).toEqual([changed, other])
+})

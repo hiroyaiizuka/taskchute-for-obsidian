@@ -3545,6 +3545,46 @@ describe('TaskChuteView onClose cleanup', () => {
 });
 
 describe('TaskChuteView cross-day start handling', () => {
+  test.each(['2025-01-01', '2025-01-02'])('a failed duplicate move on %s preserves its source', async failedDay => {
+    const { view } = createView();
+    await view.ensureDayStateForCurrentDate();
+    const duplicate = {
+      instanceId: 'dup', originalPath: 'TASKS/A.md', slotKey: 'none', timestamp: 1,
+    };
+    const source = view.getCurrentDayState();
+    source.duplicatedInstances.push(duplicate);
+    const instance = createTaskInstance(createTaskData({ path: duplicate.originalPath }), {
+      instanceId: duplicate.instanceId, isDuplicate: true, state: 'running',
+    });
+    const saved = new Map([['2025-01-01', ['dup']], ['2025-01-02', []]]);
+    jest.spyOn(view, 'persistDayState').mockImplementation(async day => {
+      if (day === failedDay) throw new Error('disk full');
+      saved.set(day, view.dayStateManager.getStateFor(day).duplicatedInstances.map(row => row.instanceId));
+    });
+    await expect(view['moveDuplicateEntryToDate'](instance, '2025-01-01', '2025-01-02')).rejects.toThrow('disk full');
+    expect(source.duplicatedInstances).toEqual([duplicate]);
+    expect(source.deletedInstances).toEqual([]);
+    expect(view.dayStateManager.getStateFor('2025-01-02').duplicatedInstances).toEqual([]);
+    expect([...saved.values()]).toEqual([['dup'], []]);
+  });
+
+  test('a refused timer write leaves the previous day and duplicates alone', async () => {
+    const { view } = createView();
+    const instance = createTaskInstance(createTaskData({ isRoutine: true }), {
+      state: 'running', startTime: new Date(2025, 0, 2, 9),
+    });
+    jest.spyOn(view.runningTasksService, 'save').mockRejectedValue(new Error('disk full'));
+    const move = view['moveDuplicateEntryToDate'] = jest.fn().mockResolvedValue(false);
+    const hide = view['hideRoutineInstanceForDate'] = jest.fn();
+    const clear = view['clearTaskDeletionForDate'] = jest.fn();
+    await expect(view.handleCrossDayStart({
+      today: new Date(2025, 0, 2), todayKey: '2025-01-02', instance,
+    })).rejects.toThrow('disk full');
+    expect(move).not.toHaveBeenCalled();
+    expect(hide).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+  });
+
   test('persists existing running records alongside new routine instance', async () => {
     const { view } = createView();
     const existingRecord = {

@@ -440,6 +440,32 @@ describe('TaskChuteView play button coupling', () => {
     expect(completed.state).toBe('done')
   })
 
+  test('reset during actions keeps the duplicate of a successful start', async () => {
+    const { view, mutation } = setUp()
+    const completed = makeInstance({})
+    completed.state = 'done'
+    const duplicate: TaskInstance = { ...completed, instanceId: 'retry', state: 'idle' }
+    mutation.duplicateInstance.mockResolvedValueOnce(duplicate)
+    view['runTaskActions'] = async inst => { inst.state = 'idle' }
+    await view['duplicateAndStartInstance'](completed)
+    expect(duplicate.state).toBe('idle')
+    expect(mutation.rollbackDuplicateInstance).not.toHaveBeenCalled()
+  })
+
+  test('a failed dispatch cannot reset a timer claimed by a concurrent stop', async () => {
+    const { view } = setUp()
+    const inst = makeInstance()
+    inst.state = 'running'
+    inst.startTime = new Date(1000)
+    view.removeRunningTaskRecord = jest.fn(async () => {
+      inst.state = 'done'
+      inst.stopTime = new Date(2000)
+      return 0
+    })
+    await view['rollbackAiTimerStart'](inst, { state: 'idle', currentInstance: null })
+    expect(inst).toMatchObject({ state: 'done', startTime: new Date(1000), stopTime: new Date(2000) })
+  })
+
   test('prepared dispatch failure rolls the already-started timer back to idle', async () => {
     const { manager, view, execution } = setUp()
     manager.prepareRun = jest.fn().mockResolvedValueOnce(makePreparedRun())
@@ -668,6 +694,25 @@ describe('TaskChuteView play button coupling', () => {
     expect(execution.startInstance).not.toHaveBeenCalled()
     expect(manager.startPreparedRun).not.toHaveBeenCalled()
     expect(inst.state).toBe('idle')
+  })
+
+  test('a failed dispatch cannot claim a row reused for a later timer', async () => {
+    const { manager, view, execution } = setUp()
+    const inst = makeInstance()
+    execution.startInstance.mockImplementationOnce(async row => {
+      row.state = 'running'
+      row.startTime = new Date(1000)
+      return true
+    })
+    manager.prepareRun = jest.fn().mockResolvedValueOnce(makePreparedRun())
+    manager.startPreparedRun = jest.fn().mockImplementationOnce(async () => {
+      inst.startTime = new Date(2000)
+      throw new Error('previous run failed')
+    })
+    view.removeRunningTaskRecord = jest.fn(async () => 1)
+    await view.startInstance(inst)
+    expect(view.removeRunningTaskRecord).not.toHaveBeenCalled()
+    expect(inst).toMatchObject({ state: 'running', startTime: new Date(2000) })
   })
 
   test('a stop that wins the prepared-dispatch edge stops the late run and keeps the task done', async () => {
@@ -2279,6 +2324,22 @@ describe('TaskChuteView duplicated-instance stop coupling', () => {
     expect(manager.stopRun).not.toHaveBeenCalled()
   })
 
+  test.each(['same', 'replacement', 'other owner', 'edited'])('the last duplicate stops only the shared run (%s)', async scenario => {
+    const { manager, view } = setUp()
+    const owner = makeRunningDuplicate('owner')
+    const other = makeRunningDuplicate('other')
+    const run = makeRecord({ id: 'shared', instanceId: owner.instanceId })
+    manager.getActiveRunForTask.mockReturnValue(run)
+    view.taskInstances = [owner, other]
+    await view.stopInstance(owner)
+    expect(manager.stopRun).not.toHaveBeenCalled()
+    if (scenario === 'replacement') manager.getActiveRunForTask.mockReturnValue({ ...run, id: 'next' })
+    if (scenario === 'other owner') manager.getActiveRunForTask.mockReturnValue({ ...run, id: 'next', instanceId: other.instanceId })
+    if (scenario === 'edited') other.startTime = new Date(2000)
+    await view.stopInstance(other)
+    expect(manager.stopRun.mock.calls).toEqual(scenario === 'same' || scenario === 'edited' ? [['shared']] : [])
+  })
+
   test('stopping the last running duplicate stops the AI run', async () => {
     const { manager, view } = setUp()
     manager.getActiveRunForTask.mockReturnValue(makeRecord({ id: 'ai-run-dup' }))
@@ -2759,11 +2820,27 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
     view.syncAmbientAiTaskRuns([startedRun], '2026-07-15')
 
     expect(manager.getActiveRunForTask).not.toHaveBeenCalled()
+    expect(inst.instanceId).toBe(startedRun.instanceId)
+    expect(inst.date).toBe('2026-07-15')
     expect(inst.state).toBe('running')
     expect(inst.startTime?.getTime()).toBe(startedRun.startTime)
     expect(inst.slotKey).toBe(startedRun.slotKey)
     expect(inst.originalSlotKey).toBe(startedRun.originalSlotKey)
     expect(view.currentInstance).toBe(inst)
+  })
+
+  test('a mirrored timer does not own a replacement run on the same row', async () => {
+    const { manager, view } = setUp()
+    prepareAmbientView(view)
+    const inst = makeAmbientInstance()
+    view.taskInstances = [inst]
+    view.startGlobalTimer = jest.fn()
+    view.restartTimerService = jest.fn()
+    const started = makeAmbientStartedRun({ instanceId: inst.instanceId })
+    view.syncAmbientAiTaskRuns([started], '2026-07-15')
+    manager.getActiveRunForTask.mockReturnValue(makeRecord({ id: 'replacement', instanceId: inst.instanceId }))
+    await view.stopInstance(inst)
+    expect(manager.stopRun).not.toHaveBeenCalled()
   })
 
   test('opens exact Ambient runs in start order even when their timers are already mirrored', () => {
@@ -3100,6 +3177,34 @@ describe('TaskChuteView with a real AI manager', () => {
 })
 
 describe('stopping a session task at its CLI end (LEV-607)', () => {
+  test('stops the saved timer in a stale row without picking up a later start', async () => {
+    const { view, execution } = setUp()
+    const inst: TaskInstance = { ...makeInstance(), date: '2026-12-18', state: 'running', startTime: new Date(1000) }
+    view.taskInstances = [inst]
+    const saved = { taskTitle: 'ai-task', taskPath: TASK_PATH, instanceId: inst.instanceId, date: '2026-12-18' }
+    const timers = [{ ...saved, startTime: new Date(2000).toISOString() }]
+    jest.spyOn(view.runningTasksService, 'loadAll').mockImplementation(async () => [...timers])
+    execution.stopInstance.mockImplementation(async row => {
+      timers.push({ ...saved, date: '2026-12-19', startTime: new Date(3000).toISOString() })
+      row.state = 'done'
+      return true
+    })
+    await view.stopTaskTimersForRequest(TASK_PATH)
+    expect(execution.stopInstance).toHaveBeenCalledTimes(1)
+    expect(inst).toMatchObject({ state: 'done', startTime: new Date(2000) })
+  })
+
+  test.each(['request', 'cli'])('includes the same ID on another board (%s)', async mode => {
+    const { view, execution } = setUp()
+    const inst: TaskInstance = { ...makeInstance(), date: '2026-12-18', state: 'running', startTime: new Date(1000) }
+    view.taskInstances = [inst]
+    jest.spyOn(view.runningTasksService, 'loadAll').mockResolvedValue(['2026-12-17', '2026-12-18'].map(date => ({
+      date, taskTitle: 'ai-task', taskPath: TASK_PATH, instanceId: inst.instanceId, startTime: new Date(1000).toISOString(),
+    })))
+    await view.stopTaskTimersForRequest(TASK_PATH, mode === 'cli' ? new Date(2000) : undefined)
+    expect(execution.stopInstance.mock.calls.map(([row]) => row.date)).toEqual(['2026-12-18', '2026-12-17'])
+  })
+
   test('stops, at that time, only the timers started by then, on screen or of another day', async () => {
     const plugin = createPluginStub()
     const { view, execution } = createView(plugin)

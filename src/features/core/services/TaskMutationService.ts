@@ -192,8 +192,8 @@ export default class TaskMutationService {
     }
     try {
       if (typeof store.mutateSnapshot === 'function') {
+        if (!await this.cleanupDuplicateRunningRecord(inst)) return
         this.removeDuplicateFromMemory(inst, undefined)
-        await this.cleanupDuplicateRunningRecord(inst)
         await store.mutateSnapshot(dateKey, (dayState) => {
           this.removeDuplicateMetadataFromDayState(inst, dayState)
         })
@@ -229,8 +229,8 @@ export default class TaskMutationService {
     dateKey: string,
     dayState: MutationDayState,
   ): Promise<void> {
+    if (!await this.cleanupDuplicateRunningRecord(inst)) return
     this.removeDuplicateFromMemory(inst, dayState)
-    await this.cleanupDuplicateRunningRecord(inst)
 
     try {
       await this.host.persistDayState(dateKey)
@@ -245,15 +245,19 @@ export default class TaskMutationService {
     }
   }
 
-  private async cleanupDuplicateRunningRecord(inst: TaskInstance): Promise<void> {
-    if (typeof this.host.removeRunningTaskRecord !== 'function') return
+  private async cleanupDuplicateRunningRecord(inst: TaskInstance): Promise<boolean> {
+    if (typeof this.host.removeRunningTaskRecord !== 'function') return true
     try {
-      await this.host.removeRunningTaskRecord(timerSelector(inst, this.host.getCurrentDateString()))
+      // A replacement or unreadable timer still needs its duplicate metadata.
+      const selector = timerSelector(inst, this.host.getCurrentDateString())
+      await this.host.removeRunningTaskRecord({ ...selector, rejectChanged: true })
+      return true
     } catch (error) {
       console.warn(
         '[TaskMutationService] duplicate rollback running-state cleanup failed',
         error,
       )
+      return false
     }
   }
 
@@ -400,6 +404,8 @@ export default class TaskMutationService {
   }
 
   async deleteInstance(inst: TaskInstance): Promise<boolean> {
+    const wasRunning = inst.state === 'running'
+    const selector = timerSelector(wasRunning ? inst : { ...inst, startTime: undefined }, this.host.getCurrentDateString())
     let removedIndex = -1
     let rollbackDateKey: string | undefined
     let rollbackDayState: MutationDayState | undefined
@@ -495,11 +501,8 @@ export default class TaskMutationService {
       await this.host.persistDayState(dateKey)
 
       if (typeof this.host.removeRunningTaskRecord === 'function') {
-        try {
-          await this.host.removeRunningTaskRecord(timerSelector(inst, dateKey))
-        } catch (error) {
-          console.warn('[TaskMutationService] delete running-state cleanup failed', error)
-        }
+        const removed = await this.host.removeRunningTaskRecord({ ...selector, rejectChanged: true })
+        if (wasRunning && removed === 0) throw new Error('Timer missing before row deletion')
       }
 
       if (!inst.task.isRoutine) {

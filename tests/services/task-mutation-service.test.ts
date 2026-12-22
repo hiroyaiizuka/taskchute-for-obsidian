@@ -532,6 +532,18 @@ describe('TaskMutationService', () => {
     )
   })
 
+  test('a stale delete leaves both the changed timer and its row accessible', async () => {
+    const inst: TaskInstance = {
+      task: createTask('A.md', { isRoutine: true }), instanceId: 'A', state: 'running',
+      startTime: new Date(1000), slotKey: 'none',
+    }
+    const host = createHost({ taskInstances: [inst], removeRunningTaskRecord: jest.fn(async () => 0) })
+    expect(await new TaskMutationService(host).deleteTask(inst)).toBe(false)
+    expect(host.taskInstances).toEqual([inst])
+    expect(host.dayState.deletedInstances).toEqual([])
+    expect(host.dayState.hiddenRoutines).toEqual([])
+  })
+
   test('deleteInstance removes running-task record', async () => {
     const task = createTask('TASKS/running.md', { taskId: 'tc-task-run' })
     const instance: TaskInstance = {
