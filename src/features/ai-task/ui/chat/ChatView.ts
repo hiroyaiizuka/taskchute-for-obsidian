@@ -87,7 +87,7 @@ export class ChatView extends ItemView {
   private shown: Shown | null = null
   private conversation: ChatConversation | null = null
   /** The chat of another device on screen, instead of `shown`. */
-  private elsewhereId: string | null = null
+  private elsewhere: SharedChat | null = null
   /** What is on screen of `conversation`. */
   private screen: { messages: ChatMessages; composer: ChatComposer; nameEl: HTMLElement; stateEl: HTMLElement; queueEl: HTMLElement; drawnStart: string | null; drawnEnd: string } | null = null
   private manager: AiTaskManager | undefined
@@ -147,7 +147,8 @@ export class ChatView extends ItemView {
     this.register(this.currentScreen.watch(() => this.scheduleList(false)))
     const unwatchShared = this.host.sharedChats?.()?.onChange(() => {
       this.scheduleList(false)
-      if (this.elsewhereId !== null) this.openElsewhere(this.elsewhereId)
+      const { elsewhere } = this
+      if (elsewhere && this.sharedChat(elsewhere.id) !== elsewhere) this.openElsewhere(elsewhere.id)
     })
     if (unwatchShared) this.register(unwatchShared)
     this.watchManager()
@@ -183,8 +184,9 @@ export class ChatView extends ItemView {
 
   /** A chat of the vault's projects: on this device to go on with it, one of another device to see what it wrote. */
   async openShared(id: string): Promise<void> {
-    const thread = this.manager?.getChatThreads()?.list().find((known) => known.id === id)
-    if (!thread) {
+    // The agent's own id changes when it starts over after a sign-in: then there are two of the same chat.
+    const threads = this.manager?.getChatThreads()?.list().filter((known) => known.id === id) ?? []
+    if (threads.length === 0) {
       this.openElsewhere(id)
       return
     }
@@ -194,7 +196,7 @@ export class ChatView extends ItemView {
       return
     }
     const found = this.manager?.getSessionHistory()
-    const only = new Set([threadKey(thread.host, thread.sessionId)])
+    const only = new Set(threads.map(({ host, sessionId }) => threadKey(host, sessionId)))
     await found?.history.refresh()
     for (const archived of [false, true]) {
       const page = await found?.history.page({ folder: found.folder, only, archived, limit: 1 })
@@ -213,13 +215,10 @@ export class ChatView extends ItemView {
       this.showList()
       return
     }
-    this.elsewhereId = id
+    this.elsewhere = chat
     drawSharedChat(this.chatEl, chat, {
       app: this.host.app,
-      back: () => {
-        this.leaveChat()
-        this.showList()
-      },
+      back: () => this.showList(),
       openFile: (path) => this.host.openNote(path),
       startedText: dayAndTime(chat.startedAt),
     })
@@ -233,6 +232,7 @@ export class ChatView extends ItemView {
 
   /** The list; beside a wide chat it is there anyway. */
   showList(tab?: ChatListTab): void {
+    if (this.elsewhere) this.leaveChat()
     this.contentEl.removeClass('is-chat')
     if (tab) this.list?.showTab(tab)
     this.list?.render()
@@ -407,7 +407,7 @@ export class ChatView extends ItemView {
   }
 
   private selected(): ReturnType<ConstructorParameters<typeof ChatList>[1]['selected']> {
-    if (this.elsewhereId !== null) return { elsewhereId: this.elsewhereId }
+    if (this.elsewhere) return { elsewhereId: this.elsewhere.id }
     if (this.shown?.kind === 'run') return { runId: this.shown.runId, sessionId: this.conversation?.sessionId }
     return { sessionId: this.shown?.chat.sessionId }
   }
@@ -487,7 +487,7 @@ export class ChatView extends ItemView {
     this.screen = null
     this.conversation = null
     this.shown = null
-    this.elsewhereId = null
+    this.elsewhere = null
     this.chatEl.empty()
     this.contentEl.removeClass('is-chat')
   }

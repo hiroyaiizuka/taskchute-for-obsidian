@@ -112,7 +112,14 @@ test("a chat of another computer is listed, and shows the files it wrote", async
     .poll(() => page.evaluate(() => (window.app.workspace as unknown as { getActiveFile(): { path: string } | null }).getActiveFile()?.path))
     .toBe("Docs/Prices.md")
 
+  // Back at the list, what is written of another chat does not bring it up again.
   await page.locator(".ai-chat__back").click()
+  fs.writeFileSync(
+    path.join(vaultDir, CHATS, "second.json"),
+    JSON.stringify({ version: 1, id: "second", host: "codex", name: "Count the seats", startedAt: at, updatedAt: at, project: PROJECT, outputs: [] }),
+  )
+  await expect(page.locator(".ai-chat__row:visible", { hasText: "Count the seats" })).toBeVisible({ timeout: 20_000 })
+  await expect(row).toBeVisible()
   await page.locator(".ai-chat__list-tab", { hasText: "All" }).click()
   await expect(page.locator('.ai-chat__group[data-project="Projects/Course site.md"]')).toContainText("Compare the prices")
   await page.locator(".ai-chat__list-search input").fill("prices")
