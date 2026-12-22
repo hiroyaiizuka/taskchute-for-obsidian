@@ -474,7 +474,7 @@ describe('TaskChuteViewController with a TaskChute tab Obsidian has not loaded y
   })
 
   test('getOrCreateView loads the first TaskChute tab instead of closing every TaskChute tab', async () => {
-    const loaded = { getViewType: () => VIEW_TYPE_TASKCHUTE, openSessionHistory: jest.fn() }
+    const loaded = { getViewType: () => VIEW_TYPE_TASKCHUTE, leaveComment: jest.fn() }
     const tab = {
       ...notLoadedTab(),
       loadIfDeferred: jest.fn(async () => {
@@ -492,7 +492,7 @@ describe('TaskChuteViewController with a TaskChute tab Obsidian has not loaded y
       },
     } as unknown as TaskChutePluginLike
 
-    const view = await new TaskChuteViewController(plugin).getOrCreateView(['openSessionHistory'])
+    const view = await new TaskChuteViewController(plugin).getOrCreateView(['leaveComment'])
 
     expect(view).toBe(loaded)
     expect(tab.loadIfDeferred).toHaveBeenCalledTimes(1)

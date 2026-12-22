@@ -2,7 +2,8 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, todayKey, writeNodeCli } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { closeMenu } from "../../helpers/menu"
 import { parentGoalInput, parentGoalNames, pickParentGoal } from "../../helpers/goalField"
 
@@ -555,17 +556,11 @@ test("the goal tree's heading has the project board's size and margins", async (
 })
 
 for (const entry of ["goal", "project", "task", "human", "board", "editor", "screen"]) {
-  test(`AI picker sends the ${entry} request to the selected agent once`, async ({ obsidian }, testInfo) => {
+  test(`AI picker sends the ${entry} request to the selected agent once`, async ({ obsidian, home }) => {
     const { page, vaultDir } = obsidian
-    const log = testInfo.outputPath("starts.jsonl")
-    const fake = (name: string) => writeNodeCli(testInfo.outputPath("bin"), name, [
-      // Opening the picker runs `agy models` to list the models; that starts no AI.
-      `const call = JSON.stringify([${JSON.stringify(name)}, ...process.argv.slice(2)])`,
-      `if (call === '["agy","models"]') process.exit()`,
-      `require("node:fs").appendFileSync(${JSON.stringify(log)}, call + "\\n")`,
-      "setInterval(() => {}, 1000)",
-    ].join("\n"))
-    await enableAiTasks(page, fake("claude"))
+    const claude = writeFakeAgent(home!)
+    const agy = writeFakeAgent(home!, { host: "antigravity", models: ["gemini-4-carbon", "gemini-4-neon"] })
+    await enableAiTasks(page, claude.cli)
     await setGoals(page, true)
     await page.evaluate(([id, cli]) => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
@@ -574,7 +569,7 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor", "scr
         aiTaskAntigravityPath: cli,
         aiTaskAgentDefaults: { antigravity: { modelId: "gemini-4-neon", effort: "high" } },
       })
-    }, [PLUGIN_ID, fake("agy")] as const)
+    }, [PLUGIN_ID, agy.cli] as const)
     const taskPath = `${TASK_FOLDER}/Draft.md`
     await createNotes(page, {
       [`${GOALS}/Publish.md`]: ["---", "status: in-progress", "---", ""],
@@ -627,28 +622,27 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor", "scr
     }
     await panel.locator('[data-ai-effort="antigravity"]').click()
     await panel.locator('[data-effort="low"]').click()
-    expect(fs.existsSync(log)).toBe(false)
+    expect(agy.starts()).toEqual([])
     await panel.locator('[data-ai-start="antigravity"]').click()
-    await expect.poll(() => fs.existsSync(log), { timeout: 20000 }).toBe(true)
+    await expect.poll(() => agy.messages().length, { timeout: 20000 }).toBe(1)
     // Only waiting can show that no second start follows the first one.
     await page.waitForTimeout(3_000)
-    const lines = fs.readFileSync(log, "utf8").trim().split("\n")
-    expect(lines).toHaveLength(1)
-    const argv = JSON.parse(lines[0]) as string[]
-    expect(argv[0]).toBe("agy")
-    expect(argv).toEqual(expect.arrayContaining(["--mode", "auto", "--model=gemini-4-neon", "--effort", "low"]))
-    expect(argv).not.toContain("--model=opus")
+    expect(agy.starts()).toHaveLength(1)
+    expect(claude.starts()).toEqual([])
+    const [message, ...more] = agy.messages()
+    expect(more).toEqual([])
+    expect([agy.chosen("model"), agy.chosen("effort")]).toEqual([["gemini-4-neon"], ["low"]])
     if (entry === "task" || entry === "human") {
-      expect(argv.join(" ")).toContain("Check the draft.")
-      expect(argv.join(" ")).toContain("Do not start the work yet.")
+      expect(message).toContain("Check the draft.")
+      expect(message).toContain("Do not start the work yet.")
       const note = fs.readFileSync(path.join(vaultDir, taskPath), "utf8")
       expect(note).not.toContain("gemini-4-neon")
       expect(note).not.toContain("antigravity")
       if (entry === "task") expect(note).toContain("--model=opus")
     } else {
       const target = entry === "goal" || entry === "screen" ? 'goal "Publish"' : 'project "Site"'
-      expect(argv.join(" ")).toContain(`Brainstorm the TaskChute ${target}`)
-      if (entry === "editor") expect(argv.join(" ")).toContain("AGENTS.md")
+      expect(message).toContain(`Brainstorm the TaskChute ${target}`)
+      if (entry === "editor") expect(message).toContain("AGENTS.md")
     }
   })
 }

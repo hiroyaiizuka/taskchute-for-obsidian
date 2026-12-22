@@ -94,17 +94,7 @@ export async function checkAcpSetup(
 
   let signIn: SignInState = 'unknown'
   const started = await check('start', async () => {
-    const client = new AcpClient({
-      launch: await resolveAcpLaunch(host, deps),
-      cwd: deps.cwd,
-      clientVersion: deps.clientVersion,
-      gateway: deps.gateway,
-      events: {
-        onUpdate: () => undefined,
-        onPermission: () => Promise.resolve({ outcome: 'cancelled' }),
-        onExit: () => undefined,
-      },
-    })
+    const client = await agentFor(host, deps)
     try {
       await withTimeout(client.start(), START_TIMEOUT_MS)
       signIn = await withTimeout(client.authState(), VERSION_TIMEOUT_MS).then(
@@ -126,6 +116,39 @@ export async function checkAcpSetup(
     return signIn === 'signedIn' ? { kind: 'ok' } : { kind: signIn }
   })
   return items
+}
+
+/** Runs the agent's first sign-in without a conversation, until the browser is done with it. */
+export async function signInToAgent(host: AiTaskHost, deps: AcpSetupDeps, signal: AbortSignal): Promise<void> {
+  const client = await agentFor(host, deps)
+  const cancel = (): void => client.stop()
+  signal.addEventListener('abort', cancel)
+  try {
+    if (signal.aborted) return
+    await withTimeout(client.start(), START_TIMEOUT_MS)
+    const method = client.signInMethods[0]
+    if (method) await client.signIn(method)
+  } catch (error) {
+    if (!signal.aborted) throw error
+  } finally {
+    signal.removeEventListener('abort', cancel)
+    client.stop()
+  }
+}
+
+/** An agent that is only started, never talked to. */
+async function agentFor(host: AiTaskHost, deps: AcpSetupDeps): Promise<AcpClient> {
+  return new AcpClient({
+    launch: await resolveAcpLaunch(host, deps),
+    cwd: deps.cwd,
+    clientVersion: deps.clientVersion,
+    gateway: deps.gateway,
+    events: {
+      onUpdate: () => undefined,
+      onPermission: () => Promise.resolve({ outcome: 'cancelled' }),
+      onExit: () => undefined,
+    },
+  })
 }
 
 async function checkProgram(id: LocatableId, deps: AcpSetupDeps, required?: string): Promise<AcpSetupState> {

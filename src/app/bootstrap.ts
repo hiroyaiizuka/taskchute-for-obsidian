@@ -6,9 +6,12 @@ import { registerProjectInstructionsMigration } from "@/features/project/instruc
 import 'obsidian'
 import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
-import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, type TaskChutePlugin } from "../types"
+import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, VIEW_TYPE_AI_CHAT, type TaskChutePlugin } from "../types"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
+import { resumeChatTask } from "@/features/goal/resumeSessionTask"
+import { stopTaskOfRun } from "@/features/goal/sessionTaskEnd"
+import { ChatView } from "@/features/ai-task/ui/chat/ChatView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
 import { createCommandRegistrar } from "../commands/registerTaskCommands"
 import type { CommandRegistrar } from "../types/Commands"
@@ -238,6 +241,26 @@ export async function bootstrapPlugin(
   plugin.registerView(
     VIEW_TYPE_GOALS,
     (leaf) => new GoalsView(leaf, plugin),
+  )
+
+  plugin.registerView(
+    VIEW_TYPE_AI_CHAT,
+    (leaf) =>
+      new ChatView(leaf, {
+        app: plugin.app,
+        manager: () => plugin.aiTaskManager,
+        settings: () => plugin.settings,
+        resumeTask: (chat) => resumeChatTask(plugin, chat),
+        stop: async (record) => {
+          // ■ on its task ends the chat with it; one without a timer is ended here.
+          if (record.taskPath !== "") await stopTaskOfRun(plugin, record)
+          plugin.aiTaskManager?.stopRun(record.id)
+        },
+        openSettings: () => {
+          plugin.app.setting?.open()
+          plugin.app.setting?.openTabById(plugin.manifest.id)
+        },
+      }),
   )
 
   const viewController = new TaskChuteViewController(plugin)

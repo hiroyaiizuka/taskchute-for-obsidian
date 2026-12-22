@@ -2,7 +2,7 @@ import { join } from 'path'
 
 import { resolveAcpLaunch, type AcpLaunchDeps } from '@/features/ai-task/acp/acpAgents'
 import { ACP_PROGRAMS } from '@/features/ai-task/acp/acpPrograms'
-import { acpSetupItems, checkAcpSetup, isAcpReady, type AcpSetupDeps, type AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
+import { acpSetupItems, checkAcpSetup, isAcpReady, signInToAgent, type AcpSetupDeps, type AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
 import { AiBinaryNotFoundError, type AiCliLaunchSpec, type LocatableId } from '@/features/ai-task/services/BinaryLocator'
 import type { ExecCaptureResult, SpawnedProcessHandle } from '@/features/ai-task/services/NodeProcessGateway'
 
@@ -208,6 +208,21 @@ describe('checkAcpSetup', () => {
   ] as const)('asks the CLI of %s (%s, %j)', async (host, command, result, expected) => {
     const { deps } = setUp({ [host]: '/cli' }, { '/cli/--version': { stdout: '1.0.0' }, [command]: result })
     expect(states(await checkAcpSetup(host, deps))['signIn'].kind).toBe(expected)
+  })
+
+  test('signs in with the agent’s first way, and stops it; also when it is cancelled', async () => {
+    const agent = { initialize: { authMethods: [{ id: 'browser', name: 'Browser' }] } }
+    const { deps, killed } = setUp({ cursor: '/cli' }, {}, { ...agent, authenticate: {} })
+    await signInToAgent('cursor', deps, new AbortController().signal)
+    expect(killed).toHaveBeenCalledTimes(1)
+
+    const waiting = setUp({ cursor: '/cli' }, {}, agent)
+    const signing = new AbortController()
+    const signIn = signInToAgent('cursor', waiting.deps, signing.signal)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    signing.abort()
+    await expect(signIn).resolves.toBeUndefined()
+    expect(waiting.killed).toHaveBeenCalled()
   })
 
   test('gives up on an agent that does not answer', async () => {

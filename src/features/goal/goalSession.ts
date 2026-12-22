@@ -5,7 +5,7 @@ import { isAiTaskFeatureAvailable } from '@/features/ai-task/availability'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { ProUpgradeModal, proUpgradeTitle } from '@/features/license/ui/ProUpgradeModal'
 import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
-import { revealView } from '@/utils/showLeaf'
+import { showAiChatRun } from '@/features/ai-task/ui/chat/showAiChat'
 import { joinVaultPath } from '@/utils/vaultPath'
 import { buildGoalPathBlock } from '@/features/ai-task/services/AiTaskInitialPrompt'
 import { getGoalFolderPath, goalName } from './GoalConfig'
@@ -149,11 +149,6 @@ function vaultBasePath(app: App): string | null {
 
 function absolute(base: string | null, relative: string): string {
   return base === null ? relative : joinVaultPath(base, relative)
-}
-
-/** The goal tree's way to show a session in its terminal pane. */
-interface GoalSessionHost {
-  showAgentRun(runId: string): void
 }
 
 /**
@@ -561,7 +556,7 @@ async function startProposalSession(
   }
   const built = await build(proposalPath, pickedProject)
   if (!built) return null
-  const runId = await runInView(plugin, manager, hostView, built.name, built.prompt, { key: kind, note: target, taskId }, picked)
+  const runId = await startAndShow(plugin, manager, built.name, built.prompt, { key: kind, note: target, taskId }, picked)
   if (!runId) return null
   watchSessionProposals(plugin, manager, runId, proposalPath, target, kind, hostView)
   return runId
@@ -662,11 +657,10 @@ function isRunAlive(manager: Pick<SessionStarter, 'getRun'>, runId: string): boo
   return status === 'starting' || status === 'running' || status === 'stopping'
 }
 
-/** Opens (or shows) `viewType`, starts the session there and shows it in its terminal. */
-async function runInView(
+/** Starts the session and shows its chat; the screen it was started from stays. */
+async function startAndShow(
   plugin: GoalSessionPlugin,
   manager: SessionStarter,
-  viewType: string,
   name: string,
   prompt: string,
   link: SessionTaskStart['link'] & { taskId?: string },
@@ -674,10 +668,7 @@ async function runInView(
 ): Promise<string | null> {
   const app = plugin.app
   const base = vaultBasePath(app)
-  // The view first, so the session opens where the person is looking.
-  const leaf = await revealView(app.workspace, viewType)
-
-  // Prompt construction and revealing the view both yield to vault changes.
+  // Building the prompt let the vault change.
   try {
     const session = { cwd: base ?? '', name, prompt }
     let record: { id: string }
@@ -707,7 +698,7 @@ async function runInView(
       const launch = defaultAiLaunch(plugin.settings)
       record = await manager.startAgentSession({ ...session, host: launch.host, extraArgs: launch.args })
     }
-    ;(leaf.view as unknown as Partial<GoalSessionHost>).showAgentRun?.(record.id)
+    await showAiChatRun(app, record.id)
     return record.id
   } catch (error) {
     // The final guard has already explained why this particular choice expired.

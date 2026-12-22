@@ -1,13 +1,10 @@
+import { stopTaskOfRun } from '@/features/goal/sessionTaskEnd'
 import { flush } from './aiRunTurnsHarness'
 import { Obsidian, TASKS } from './renamedNoteHarness'
 
 const note = (name: string) => `${TASKS}/${name}.md`
 const A = note('A')
 const B = note('B')
-
-interface Closing {
-  handleAiRunStopAndClose(record: unknown): void
-}
 
 /** The record of an AI keeps the id its note had, also once the row and the timer are gone (LEV-572). */
 describe('the AI of a renamed note goes on after its row went back to idle or was deleted', () => {
@@ -28,10 +25,11 @@ describe('the AI of a renamed note goes on after its row went back to idle or wa
     obsidian.children[child].exit(0)
     await flush()
   }
-  /** × of AI Runs: the timer of the run first, then its process. */
+  /** Closing the chat: the timer of its task first, then the chat itself. */
   const close = async (runId: string) => {
     const { manager } = obsidian
-    ;(obsidian.views[0] as unknown as Closing).handleAiRunStopAndClose(manager.getRun(runId))
+    const views = { getViews: () => obsidian.views, createBackgroundView: async () => null }
+    await stopTaskOfRun({ ...obsidian.plugin, taskChuteViews: views }, manager.getRun(runId)!)
     manager.stopRun(runId)
     await flush()
   }

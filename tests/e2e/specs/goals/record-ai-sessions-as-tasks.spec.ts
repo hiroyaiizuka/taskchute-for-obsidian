@@ -5,24 +5,21 @@ import { expect, test } from "../../fixtures"
 import {
   PLUGIN_ID,
   TASK_FOLDER,
-  brokerPid,
   completedTaskPaths,
   enableAiTasks,
   openTaskChute,
-  processAlive,
   readRunningTaskPaths,
   rowState,
   taskRow,
   todayKey,
-  writeNodeCli,
 } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-607: a conversation with AI started from a goal or a project is a task
-// of the day. It runs while the AI runs, ends when the AI's CLI ends (the
-// terminal goes on as a shell), and leaves a run log with its run id.
-// Reopening the conversation runs the same task again.
+// of the day. It runs until the person stops it, and leaves a run log with its
+// run id. Going on with the conversation runs the same task again.
 
 const GOALS = "Goals"
 const PROJECTS = "Projects"
@@ -31,83 +28,28 @@ const PROJECT = "Site"
 const GOAL_PATH = `${GOALS}/${GOAL}.md`
 const PROJECT_PATH = `${PROJECTS}/${PROJECT}.md`
 
-interface Start {
-  argv: string[]
-  taskId: string | null
-  runId: string | null
-  cwd: string
+/** The chat ends with its task: ■ on the task's row. */
+async function stopTask(page: Page, taskPath: string): Promise<void> {
+  await openTaskChute(page)
+  await page.locator(`.taskchute-view-root .task-item[data-task-path="${taskPath}"] .play-stop-button.stop`).click()
 }
 
-/**
- * A stand-in Claude Code. Each start records its arguments and the ids
- * TaskChute hands it, and writes its conversation where Claude Code keeps
- * them, so the session history lists it. It exits when `stop` appears.
- */
-function fakeClaude(testInfo: { outputPath(name: string): string }, home: string) {
-  const dir = testInfo.outputPath("fake")
-  const starts = path.join(dir, "starts.jsonl")
-  const stop = path.join(dir, "stop")
-  const cli = writeNodeCli(dir, "claude", [
-    `const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto")`,
-    `const argv = process.argv.slice(2)`,
-    `fs.appendFileSync(${JSON.stringify(starts)}, JSON.stringify({ argv, taskId: process.env.TCO_TASK_ID ?? null, runId: process.env.TCO_RUN_ID ?? null, cwd: process.cwd() }) + "\\n")`,
-    `if (!argv.includes("--resume")) {`,
-    `  const file = path.join(${JSON.stringify(home)}, ".claude", "projects", "e2e", crypto.randomUUID() + ".jsonl")`,
-    `  fs.mkdirSync(path.dirname(file), { recursive: true })`,
-    `  const line = (value) => JSON.stringify(value) + "\\n"`,
-    `  fs.writeFileSync(file, line({ type: "user", cwd: process.cwd(), message: { role: "user", content: argv[argv.length - 1] } }) + line({ type: "ai-title", aiTitle: "Fake conversation" }))`,
-    `}`,
-    `console.log("fake claude ready")`,
-    `const timer = setInterval(() => {`,
-    `  if (!fs.existsSync(${JSON.stringify(stop)})) return`,
-    `  fs.rmSync(${JSON.stringify(stop)}, { force: true })`,
-    `  clearInterval(timer)`,
-    `  process.exit(0)`,
-    `}, 200)`,
-  ].join("\n"))
-  const read = (): Start[] =>
-    fs.existsSync(starts)
-      ? fs.readFileSync(starts, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as Start)
-      : []
-  return { cli, starts: read, stop: () => fs.writeFileSync(stop, "") }
+/** × on the chat in the list. */
+async function closeChat(page: Page, name: string): Promise<void> {
+  await page.locator(".ai-chat__back").click()
+  await page.locator(".ai-chat__row[data-run]", { hasText: name }).getByRole("button", { name: "Stop and close" }).click()
+  await page.locator(".modal-container .taskchute-confirm-modal").getByRole("button", { name: "Stop and close" }).click()
 }
 
-/** A quiet login shell, so `exit` reaches a prompt and not a first-run wizard. */
-function quietShell(home: string): void {
-  for (const rc of [".zshrc", ".bashrc", ".bash_profile"]) fs.writeFileSync(path.join(home, rc), "PS1='e2e$ '\nPROMPT='e2e$ '\n")
-}
-
-const LIVE = ["starting", "running", "stopping"]
-
-/** The AI's CLI exits, as with /exit: its terminal goes on as a login shell. */
-async function endCli(page: Page, fake: { stop(): void }, runId: string): Promise<SessionRun | undefined> {
-  const run = async () => (await runs(page)).find((candidate) => candidate.id === runId)
-  fake.stop()
-  await expect.poll(async () => (await run())?.cliEndedAt, { timeout: 40_000 }).toEqual(expect.any(Number))
-  return run()
-}
-
-/** The shell left in the terminal is closed with `exit`. Resolves with the run's status. */
-async function closeShell(page: Page, runId: string): Promise<string | undefined> {
-  const status = async () => (await runs(page)).find((candidate) => candidate.id === runId)?.status
-  await expect
-    .poll(
-      async () => {
-        const now = await status()
-        if (now && LIVE.includes(now)) {
-          await page.evaluate(
-            ([id, run]) =>
-              (window.app.plugins.plugins[id] as { aiTaskManager: { sendTerminalInput(runId: string, data: string): void } })
-                .aiTaskManager.sendTerminalInput(run, "exit\r"),
-            [PLUGIN_ID, runId] as const,
-          )
-        }
-        return now
-      },
-      { timeout: 40_000, intervals: [2_000] },
-    )
-    .not.toMatch(/^(starting|running|stopping)$/)
-  return status()
+/** The conversation from the list of chats, gone on with by a message. */
+async function goOnFromList(page: Page): Promise<void> {
+  await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+  const row = page.locator(".ai-chat__row[data-session]", { hasText: "Fake conversation" })
+  await expect(row).toHaveCount(1)
+  await row.click()
+  await expect(page.locator(".ai-chat__reply")).toHaveText("Done.", { timeout: 20_000 })
+  await page.locator(".ai-chat__input").fill("Go on")
+  await page.locator(".ai-chat__input").press("Enter")
 }
 
 interface SessionRun {
@@ -117,13 +59,12 @@ interface SessionRun {
   taskName: string
   status: string
   host: string
-  cliEndedAt: number | null
 }
 
 async function runs(page: Page): Promise<SessionRun[]> {
   return page.evaluate((id) => {
     const plugin = window.app.plugins.plugins[id] as {
-      aiTaskManager?: { getRuns(): Array<SessionRun & { taskId?: string; cliEndedAt?: number }> }
+      aiTaskManager?: { getRuns(): Array<SessionRun & { taskId?: string }> }
     }
     return (plugin.aiTaskManager?.getRuns() ?? []).map((run) => ({
       id: run.id,
@@ -132,7 +73,6 @@ async function runs(page: Page): Promise<SessionRun[]> {
       taskName: run.taskName,
       status: run.status,
       host: run.host,
-      cliEndedAt: run.cliEndedAt ?? null,
     }))
   }, PLUGIN_ID)
 }
@@ -151,9 +91,9 @@ function runLogs(vaultDir: string): Array<{ taskPath: string; runId: string; sta
   return logs
 }
 
-/** AI tasks in terminals, and goals and projects. These live in memory: a window reload needs them again. */
+/** AI tasks, and goals and projects. These live in memory: a window reload needs them again. */
 async function applySettings(page: Page, cli: string): Promise<void> {
-  await enableAiTasks(page, cli, "terminal")
+  await enableAiTasks(page, cli)
   await page.evaluate(
     ([id, goals, projects]) => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
@@ -307,17 +247,16 @@ async function shootTaskList(page: Page, testInfo: { outputPath(name: string): s
 
 test.describe("A conversation with AI about a goal or a project is a task of the day", () => {
   for (const entry of ENTRIES) {
-    test(`${entry.title} runs as a task until the AI ends, and leaves its run log`, async ({ obsidian, home }, testInfo) => {
+    test(`${entry.title} runs as a task until it is stopped, and leaves its run log`, async ({ obsidian, home }, testInfo) => {
       test.setTimeout(180_000)
       const { page, vaultDir } = obsidian
-      const fake = fakeClaude(testInfo, home!)
-      quietShell(home!)
-      await setUp(page, fake.cli)
+      const agent = writeFakeAgent(home!)
+        await setUp(page, agent.cli)
       await openTaskChute(page)
       await shootTaskList(page, testInfo, `${shot(entry.title)}-0-before-start`)
 
       await entry.start(page)
-      await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+      await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(1)
       await shootTaskList(page, testInfo, `${shot(entry.title)}-1-while-ai-runs`)
 
       const [run] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
@@ -325,9 +264,8 @@ test.describe("A conversation with AI about a goal or a project is a task of the
       expect(run.status).toBe("running")
       expect(run.taskPath.startsWith(`${TASK_FOLDER}/`)).toBe(true)
       expect(path.posix.basename(run.taskPath, ".md")).toBe(run.taskName)
-      const [started] = fake.starts()
-      expect(started).toMatchObject({ taskId: run.taskId, runId: run.id, cwd: vaultDir })
-      expect(started.argv[started.argv.length - 1]).toContain(`proposal-${run.taskId}-`)
+      expect(agent.starts()).toEqual([{ taskId: run.taskId, runId: run.id, cwd: fs.realpathSync(vaultDir) }])
+      expect(agent.messages()[0]).toContain(`proposal-${run.taskId}-`)
 
       const note = fs.readFileSync(path.join(vaultDir, run.taskPath), "utf8")
       expect(note).toContain(`target_date: "${await todayKey(page)}"`)
@@ -338,31 +276,22 @@ test.describe("A conversation with AI about a goal or a project is a task of the
       await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("running")
       expect(await readRunningTaskPaths(vaultDir)).toEqual([run.taskPath])
 
-      // The CLI ends: the task ends with it, while its terminal goes on as a shell.
-      expect(await endCli(page, fake, run.id)).toMatchObject({ status: "running" })
+      await stopTask(page, run.taskPath)
       await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("done")
-      await shootTaskList(page, testInfo, `${shot(entry.title)}-2-after-ai-ends`)
+      await shootTaskList(page, testInfo, `${shot(entry.title)}-2-after-stop`)
       expect(await readRunningTaskPaths(vaultDir)).toEqual([])
       expect(await completedTaskPaths(vaultDir)).toContain(run.taskPath)
-      const logged = [{ taskPath: run.taskPath, runId: run.id, status: "succeeded" }]
-      await expect.poll(() => runLogs(vaultDir), { timeout: 20_000 }).toEqual(logged)
-
-      // Closing that shell later adds nothing.
-      expect(await closeShell(page, run.id)).toBe("succeeded")
-      await page.waitForTimeout(2_000)
-      expect(runLogs(vaultDir)).toEqual(logged)
-      expect(await readRunningTaskPaths(vaultDir)).toEqual([])
+      await expect.poll(() => runLogs(vaultDir), { timeout: 20_000 }).toEqual([{ taskPath: run.taskPath, runId: run.id, status: "stopped" }])
     })
   }
 
-  test("The task ends with the AI while TaskChute shows another day", async ({ obsidian, home }, testInfo) => {
+  test("Closing the chat ends its task while TaskChute shows another day", async ({ obsidian, home }, testInfo) => {
     test.setTimeout(180_000)
     const { page, vaultDir } = obsidian
-    const fake = fakeClaude(testInfo, home!)
-    quietShell(home!)
-    await setUp(page, fake.cli)
+    const agent = writeFakeAgent(home!)
+    await setUp(page, agent.cli)
     await fromTreeRow(page, "goal", "brainstorm")
-    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(1)
     const [run] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
     expect(run?.taskPath ?? "", "the conversation runs as an AI task").not.toBe("")
     await openTaskChute(page)
@@ -372,7 +301,7 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     const arrows = page.locator(".taskchute-view-root .date-nav-arrow")
     await arrows.last().click()
     await expect(taskRow(page, run.taskPath)).toHaveCount(0)
-    expect(await endCli(page, fake, run.id)).toMatchObject({ status: "running" })
+    await closeChat(page, run.taskName)
     await expect.poll(() => completedTaskPaths(vaultDir), { timeout: 20_000 }).toContain(run.taskPath)
     expect(await readRunningTaskPaths(vaultDir)).toEqual([])
 
@@ -384,27 +313,22 @@ test.describe("A conversation with AI about a goal or a project is a task of the
   test("Reopening the conversation from the history runs the same task again under a new run id", async ({ obsidian, home }, testInfo) => {
     test.setTimeout(180_000)
     const { page, vaultDir } = obsidian
-    const fake = fakeClaude(testInfo, home!)
-    quietShell(home!)
-    await setUp(page, fake.cli)
+    const agent = writeFakeAgent(home!)
+    await setUp(page, agent.cli)
     await fromTreeRow(page, "goal", "brainstorm")
-    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(1)
     const [first] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
     expect(first?.taskPath ?? "", "the first conversation runs as an AI task").not.toBe("")
-    // Its shell stays open: the task ended with the CLI, so it can run again.
-    await endCli(page, fake, first.id)
+    await stopTask(page, first.taskPath)
     await expect.poll(() => rowState(taskRow(page, first.taskPath)), { timeout: 20_000 }).toBe("done")
 
     await openTaskChute(page)
-    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
-    const row = page.locator(".ai-session-history__row", { hasText: "Fake conversation" })
-    await expect(row).toHaveCount(1)
-    await row.locator(".ai-session-history__resume").click()
-    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(2)
+    await goOnFromList(page)
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(2)
     await shootTaskList(page, testInfo, "reopen-1-while-ai-runs")
 
-    const reopened = fake.starts()[1]
-    expect(reopened.argv[0]).toBe("--resume")
+    const reopened = agent.starts().slice(-1)[0]
+    expect(agent.received().filter(({ method }) => method === "session/new")).toHaveLength(1)
     expect(reopened.taskId).toBe(first.taskId)
     expect(reopened.runId).not.toBe(first.id)
     const second = (await runs(page)).find((candidate) => candidate.id === reopened.runId)
@@ -413,50 +337,36 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await expect(running).toHaveCount(1, { timeout: 20_000 })
     expect(fs.readdirSync(path.join(vaultDir, TASK_FOLDER)).filter((name) => name.endsWith(".md"))).toEqual([path.posix.basename(first.taskPath)])
 
-    await endCli(page, fake, reopened.runId!)
+    await stopTask(page, first.taskPath)
     await expect(running).toHaveCount(0, { timeout: 20_000 })
     await shootTaskList(page, testInfo, "reopen-2-after-ai-ends")
-    expect(await closeShell(page, first.id)).toBe("succeeded")
-    expect(await closeShell(page, reopened.runId!)).toBe("succeeded")
     await expect
       .poll(() => runLogs(vaultDir).map((log) => [log.taskPath, log.runId, log.status]).sort(), { timeout: 20_000 })
-      .toEqual([[first.taskPath, first.id, "succeeded"], [first.taskPath, reopened.runId, "succeeded"]].sort())
+      .toEqual([[first.taskPath, first.id, "stopped"], [first.taskPath, reopened.runId, "stopped"]].sort())
   })
 
-  test("Reopening the conversation after Obsidian opened again without its shell runs the task again", async ({ obsidian, home }, testInfo) => {
+  test("Reopening the conversation after Obsidian opened again runs the task again", async ({ obsidian, home }, testInfo) => {
     test.setTimeout(240_000)
     const { page } = obsidian
-    const fake = fakeClaude(testInfo, home!)
-    quietShell(home!)
-    await setUp(page, fake.cli)
+    const agent = writeFakeAgent(home!)
+    await setUp(page, agent.cli)
     await fromTreeRow(page, "goal", "brainstorm")
-    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(1)
     const [first] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
     expect(first?.taskPath ?? "", "the first conversation runs as an AI task").not.toBe("")
-    const ended = await endCli(page, fake, first.id)
+    await stopTask(page, first.taskPath)
     await expect.poll(() => rowState(taskRow(page, first.taskPath)), { timeout: 20_000 }).toBe("done")
 
-    // Obsidian closes with the shell's tab still open, and its terminals go with it.
-    const broker = await brokerPid(page)
-    expect(broker, "the session's terminal runs in the broker").not.toBeNull()
-    process.kill(broker!, "SIGKILL")
-    await expect.poll(() => processAlive(broker!), { timeout: 30_000 }).toBe(false)
-    await openAgain(page, fake.cli)
-    await expect
-      .poll(async () => (await runs(page)).find((candidate) => candidate.id === first.id), { timeout: 30_000 })
-      .toMatchObject({ status: "interrupted", cliEndedAt: ended!.cliEndedAt })
+    await openAgain(page, agent.cli)
 
     await openTaskChute(page)
     await expect.poll(() => rowState(taskRow(page, first.taskPath)), { timeout: 20_000 }).toBe("done")
-    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
-    const row = page.locator(".ai-session-history__row", { hasText: "Fake conversation" })
-    await expect(row).toHaveCount(1)
-    await row.locator(".ai-session-history__resume").click()
-    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(2)
+    await goOnFromList(page)
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(2)
     await shootTaskList(page, testInfo, "reopen-after-restart-while-ai-runs")
 
-    const reopened = fake.starts()[1]
-    expect(reopened.argv[0]).toBe("--resume")
+    const reopened = agent.starts().slice(-1)[0]
+    expect(agent.received().filter(({ method }) => method === "session/new")).toHaveLength(1)
     expect(reopened.taskId).toBe(first.taskId)
     expect(reopened.runId).not.toBe(first.id)
     const second = (await runs(page)).find((candidate) => candidate.id === reopened.runId)
@@ -464,46 +374,41 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     const running = page.locator(`.taskchute-view-root .task-item[data-task-path="${first.taskPath}"] .play-stop-button.stop`)
     await expect(running).toHaveCount(1, { timeout: 20_000 })
 
-    await endCli(page, fake, reopened.runId!)
+    await stopTask(page, first.taskPath)
     await expect(running).toHaveCount(0, { timeout: 20_000 })
-    expect(await closeShell(page, reopened.runId!)).toBe("succeeded")
   })
 
   test("Reopening a conversation left open when Obsidian closed, on a later day than its timer, runs the task again", async ({ obsidian, home }, testInfo) => {
     test.setTimeout(240_000)
     const { page, vaultDir } = obsidian
-    const fake = fakeClaude(testInfo, home!)
-    quietShell(home!)
-    await setUp(page, fake.cli)
+    const agent = writeFakeAgent(home!)
+    await setUp(page, agent.cli)
     await fromTreeRow(page, "goal", "brainstorm")
-    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(1)
     const [first] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
     expect(first?.taskPath ?? "", "the first conversation runs as an AI task").not.toBe("")
     await expect.poll(() => rowState(taskRow(page, first.taskPath)), { timeout: 20_000 }).toBe("running")
 
     // The conversation began the day before, so its timer is on that day.
     const dayBefore = await moveTimersToTheDayBefore(page)
-    // Obsidian closes with the conversation open, and its terminals go with it.
-    const broker = await brokerPid(page)
-    expect(broker, "the session's terminal runs in the broker").not.toBeNull()
-    process.kill(broker!, "SIGKILL")
-    await expect.poll(() => processAlive(broker!), { timeout: 30_000 }).toBe(false)
-    await openAgain(page, fake.cli)
+    // Obsidian closes with the conversation open, and its agent goes with it.
+    await openAgain(page, agent.cli)
     await expect
       .poll(async () => (await runs(page)).find((candidate) => candidate.id === first.id), { timeout: 30_000 })
-      .toMatchObject({ status: "interrupted", cliEndedAt: null })
+      .toMatchObject({ status: "interrupted" })
 
     await openTaskChute(page)
     expect(await timerDates(vaultDir), "today's list leaves the day before's timer where it is").toEqual([dayBefore])
+    // It is listed as the chat that was cut off, not also as a past one.
     await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
-    const row = page.locator(".ai-session-history__row", { hasText: "Fake conversation" })
-    await expect(row).toHaveCount(1)
-    await row.locator(".ai-session-history__resume").click()
-    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(2)
+    await expect(page.locator(".ai-chat__row:visible")).toHaveCount(1)
+    await page.locator(`.ai-chat__row[data-run="${first.id}"]`).click()
+    await page.getByRole("button", { name: "Continue", exact: true }).click()
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(2)
     await shootTaskList(page, testInfo, "reopen-on-a-later-day")
 
-    const reopened = fake.starts()[1]
-    expect(reopened.argv[0]).toBe("--resume")
+    const reopened = agent.starts().slice(-1)[0]
+    expect(agent.received().filter(({ method }) => method === "session/new")).toHaveLength(1)
     expect(reopened.taskId).toBe(first.taskId)
     expect(reopened.runId).not.toBe(first.id)
     const second = (await runs(page)).find((candidate) => candidate.id === reopened.runId)
@@ -515,23 +420,21 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     const running = page.locator(`.taskchute-view-root .task-item[data-task-path="${first.taskPath}"] .play-stop-button.stop`)
     await expect(running).toHaveCount(1, { timeout: 20_000 })
 
-    await endCli(page, fake, reopened.runId!)
+    await stopTask(page, first.taskPath)
     await expect(running).toHaveCount(0, { timeout: 20_000 })
-    expect(await closeShell(page, reopened.runId!)).toBe("succeeded")
   })
 
-  test("A conversation started from the tree while TaskChute waits unloaded behind it runs as a task and ends with the AI", async ({ obsidian, home }, testInfo) => {
+  test("A conversation started from the tree while TaskChute waits unloaded behind it runs as a task and ends with its chat", async ({ obsidian, home }, testInfo) => {
     test.setTimeout(240_000)
     const { page, vaultDir } = obsidian
-    const fake = fakeClaude(testInfo, home!)
-    quietShell(home!)
-    await setUp(page, fake.cli)
+    const agent = writeFakeAgent(home!)
+    await setUp(page, agent.cli)
     // The tree opens in TaskChute's tab group, in front of it.
     await openFromMenu(page, "tree")
     expect(await tabs(page)).toEqual({ sameGroup: true, active: "taskchute-goal-tree", taskChuteNotLoaded: [false] })
 
     // Obsidian opens again: it leaves the TaskChute tab behind the tree unloaded until it is shown.
-    await openAgain(page, fake.cli)
+    await openAgain(page, agent.cli)
     expect(await tabs(page)).toEqual({ sameGroup: true, active: "taskchute-goal-tree", taskChuteNotLoaded: [true] })
     await page.evaluate(() => {
       for (const leaf of window.app.workspace.getLeavesOfType("taskchute-goal-tree")) {
@@ -540,14 +443,14 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     })
 
     await onTreeRow(page, "goal", "brainstorm")
-    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(1)
     const [run] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
-    expect(run).toMatchObject({ status: "running", taskId: fake.starts()[0].taskId })
+    expect(run).toMatchObject({ status: "running", taskId: agent.starts()[0].taskId })
     expect(fs.existsSync(path.join(vaultDir, run.taskPath)), "the task's note stays").toBe(true)
     await expect.poll(() => readRunningTaskPaths(vaultDir), { timeout: 20_000 }).toEqual([run.taskPath])
     await expect(page.locator(".notice", { hasText: "Could not start working on the goal with AI." })).toHaveCount(0)
 
-    expect(await endCli(page, fake, run.id)).toMatchObject({ status: "running" })
+    await closeChat(page, run.taskName)
     await expect.poll(() => completedTaskPaths(vaultDir), { timeout: 20_000 }).toContain(run.taskPath)
     expect(await readRunningTaskPaths(vaultDir)).toEqual([])
     // The stop ran in a TaskChute view of its own, in the background, which closes once the stop is done.
@@ -558,7 +461,6 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await openTaskChute(page)
     await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("done")
     await page.screenshot({ path: testInfo.outputPath("task-list-started-while-taskchute-unloaded.png") })
-    expect(await closeShell(page, run.id)).toBe("succeeded")
   })
 })
 

@@ -8,8 +8,8 @@ import {
   rowState,
   taskRow,
   todayKey,
-  writeFakeClaude,
 } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-338: a task's ⚡ actions run when the user starts it. The AI task they
 // start is only started — stopping the human task leaves it running.
@@ -78,9 +78,10 @@ async function frontmatterOf(page: Page, path: string): Promise<Record<string, u
 
 test("starting a human task opens its URL and starts its AI task, which keeps running after the human task stops", async ({
   obsidian,
-}, testInfo) => {
+  home,
+}) => {
   const { page } = obsidian
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   const today = await todayKey(page)
   // The AI task belongs to tomorrow, so the action has to bring it to today.
   await createNotes(page, [

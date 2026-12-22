@@ -1,46 +1,22 @@
 import fs from "node:fs"
 import path from "node:path"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, aiRunLogStatuses, aiRuns, enableAiTasks, openTaskChute, taskRow, writeFakeClaude, writeNodeCli } from "../../helpers/aiTask"
+import { PLUGIN_ID, aiRuns, enableAiTasks, openTaskChute, taskRow } from "../../helpers/aiTask"
+import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-313: Cursor is a third agent. A task made with it in the add-task
-// modal runs the Cursor CLI (a stand-in here) headlessly.
+// modal is a chat with the Cursor CLI (a stand-in here), which speaks ACP itself.
 
-/**
- * A stand-in for `cursor-agent`: records its argv one per line, then prints
- * stream-json shaped like the real CLI's (2026.10.01) and exits 0.
- */
-function writeFakeCursor(dir: string): { bin: string; argvFile: string } {
-  fs.mkdirSync(dir, { recursive: true })
-  const argvFile = path.join(dir, "argv.txt")
-  const lines = [
-    `{"type":"system","subtype":"init","session_id":"e2e-cursor","model":"Auto","permissionMode":"default"}`,
-    `{"type":"thinking","subtype":"delta","text":"…","session_id":"e2e-cursor"}`,
-    `{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Reviewed by fake cursor"}]},"session_id":"e2e-cursor"}`,
-    `{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"e2e-cursor"}`,
-  ]
-  const bin = writeNodeCli(
-    dir,
-    "cursor-agent",
-    [
-      `require("node:fs").writeFileSync(${JSON.stringify(argvFile)}, process.argv.slice(2).map((a) => a + "\\n").join(""))`,
-      ...lines.map((line) => `console.log(${JSON.stringify(line)})`),
-      "setTimeout(() => process.exit(0), 1_000)",
-    ].join("\n"),
-  )
-  return { bin, argvFile }
-}
-
-test("a task made with Cursor in the add-task modal runs the Cursor CLI", async ({ obsidian }, testInfo) => {
+test("a task made with Cursor in the add-task modal runs the Cursor CLI", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
-  const cursor = writeFakeCursor(testInfo.outputPath("cursor-bin"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
+  const cursor = writeFakeAgent(home!, { host: "cursor", turns: [[reply("Reviewed by fake cursor")]] })
   await page.evaluate(
     ([id, bin]) => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
       plugin.settings.aiTaskCursorPath = bin
     },
-    [PLUGIN_ID, cursor.bin] as const,
+    [PLUGIN_ID, cursor.cli] as const,
   )
   await openTaskChute(page)
 
@@ -67,12 +43,7 @@ test("a task made with Cursor in the add-task modal runs the Cursor CLI", async 
   expect(note()).toMatch(/- "?--sandbox"?\n\s*- "?disabled"?/)
 
   await taskRow(page, taskPath).locator(".play-stop-button").click()
-  await expect.poll(() => aiRunLogStatuses(vaultDir), { timeout: 20_000 }).toEqual({ [taskPath]: "succeeded" })
-  expect(await aiRuns(page)).toEqual([expect.objectContaining({ taskPath })])
-
-  const argv = fs.readFileSync(cursor.argvFile, "utf8").trimEnd().split("\n")
-  expect(argv.slice(0, 3)).toEqual(["-p", "--output-format", "stream-json"])
-  expect(argv).toContain("--trust")
-  expect(argv.join(" ")).toContain("--sandbox disabled")
-  expect(argv.slice(-2)).toEqual(["--", expect.stringContaining("Review the open pull request")])
+  await expect(page.locator(".ai-chat__reply")).toHaveText("Reviewed by fake cursor", { timeout: 20_000 })
+  expect(await aiRuns(page)).toEqual([{ taskPath, status: "running" }])
+  expect(cursor.messages()).toEqual([expect.stringContaining("Review the open pull request")])
 })

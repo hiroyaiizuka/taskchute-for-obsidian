@@ -4,6 +4,7 @@ import { Notice } from 'obsidian'
 import { t } from "@/i18n";
 import { VIEW_TYPE_TASKCHUTE } from "@/types";
 import { showLeaf } from "@/utils/showLeaf";
+import { showAiChats } from "@/features/ai-task/ui/chat/showAiChat";
 import { changeTaskTimer } from "@/features/core/services/changeTaskTimer";
 
 import type { TFile } from "obsidian";
@@ -297,17 +298,13 @@ export class TaskChuteViewController {
     view.leaveRunningComment();
   }
 
-  /** Shows the AI pane with the session history, bringing the view up first. */
+  /** Shows the list of the chats with the AIs. */
   async triggerOpenSessionHistory(): Promise<void> {
-    const view = await this.getOrCreateView(["openSessionHistory"]);
-    if (!view) {
-      new Notice(t("notices.viewNotOpen", "TaskChute view is not open"));
+    if (!this.plugin.aiTaskManager) {
+      new Notice(t("notices.sessionHistoryUnavailable", "Turn on AI tasks to chat with an AI."));
       return;
     }
-    await showLeaf(this.plugin.app.workspace, view.leaf);
-    if (!view.openSessionHistory()) {
-      new Notice(t("notices.sessionHistoryUnavailable", "Turn on AI tasks to use the session history."));
-    }
+    (await showAiChats(this.plugin.app))?.showList();
   }
 
   reorganizeIdleTasks(): void {

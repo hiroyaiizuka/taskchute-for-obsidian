@@ -39,6 +39,8 @@ export interface AiSessionStart {
   readonly cwd: string
   /** The CLI's arguments that resume a past conversation, used in place of the launch arguments. */
   readonly resumeArgs?: readonly string[]
+  /** The past conversation to go on with, for a run that is a chat. */
+  readonly resumeSessionId?: string
 }
 
 export interface AiSessionLaunchChoice extends AiLaunchChoice {

@@ -3,7 +3,7 @@ import type { AiRunRecord } from '@/features/ai-task/types'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import * as goalSession from '@/features/goal/goalSession'
 import { startGoalSession } from '@/features/goal/goalSession'
-import { resumeSessionOfTask, resumeSessionTask } from '@/features/goal/resumeSessionTask'
+import { resumeChatTask, resumeSessionOfTask, resumeSessionTask } from '@/features/goal/resumeSessionTask'
 import { isSessionTaskNote } from '@/features/goal/sessionTaskNote'
 import { VIEW_TYPE_GOAL_TREE } from '@/types'
 import { VAULT, frontmatterOf, harness } from './sessionTaskHarness'
@@ -60,8 +60,9 @@ test('opening the conversation again adds a run with a new run_id to the same ta
     const run = h.manager.getRun(resumed!) as AiRunRecord
     expect(run).toMatchObject({ taskPath: file.path, taskId: firstRun.taskId, status: 'running', endsWithProcess: true })
     expect(h.start).toHaveBeenCalledTimes(2)
-    const request = h.start.mock.calls[1][0] as { prompt: string; cwd: string; extraArgs: string[]; envPatch: Record<string, string> }
-    expect(request).toMatchObject({ prompt: '', cwd: VAULT, extraArgs: ['resume', '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'] })
+    const request = h.start.mock.calls[1][0] as { prompt: string; cwd: string; envPatch: Record<string, string> }
+    expect(request).toMatchObject({ prompt: '', cwd: VAULT })
+    expect(h.startPickedAiTask.mock.calls[1][3].session.resumeSessionId).toBe('0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b')
     expect(request.envPatch).toMatchObject({ TCO_TASK_ID: firstRun.taskId, TCO_RUN_ID: resumed })
   } finally {
     h.manager.dispose()
@@ -107,6 +108,7 @@ async function resumable(options: { open?: boolean } = {}) {
 
 test('opening the conversation again while its task runs shows that run', async () => {
   const { h, firstRun } = await resumable({ open: true })
+  firstRun.sessionId = item().id
   try {
     await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBe(firstRun.id)
     expect(h.start).toHaveBeenCalledTimes(1)
@@ -206,8 +208,7 @@ describe('▶ or ☑️ on the row of a session\'s task (LEV-607)', () => {
     expect(needles).toEqual([`proposal-${firstRun.taskId}-`])
     expect(resumed).toEqual(expect.any(String))
     expect(h.taskNotes()).toHaveLength(1)
-    const request = h.start.mock.calls[1][0] as { prompt: string; extraArgs: string[] }
-    expect(request).toMatchObject({ prompt: '', extraArgs: ['resume', '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b'] })
+    expect(h.startPickedAiTask.mock.calls[1][3].session).toMatchObject({ prompt: '', resumeSessionId: '0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b' })
   })
 
   test('with no conversation of it on this device, says so and starts nothing', async () => {
@@ -218,4 +219,19 @@ describe('▶ or ☑️ on the row of a session\'s task (LEV-607)', () => {
     expect(h.start).toHaveBeenCalledTimes(1)
     expect(notice.mock.calls.at(-1)?.[0]).toContain('not on this device')
   })
+})
+
+test('another conversation of a task that is running is not mixed up with the one that runs', async () => {
+  const { h, firstRun, file } = await resumable({ open: true })
+  Object.assign(h.plugin.app.vault, { getFileByPath: (path: string) => (path === file.path ? file : null) })
+  try {
+    const past = { host: 'codex' as const, cwd: VAULT, title: 'Brainstorm', taskPath: file.path }
+    await expect(resumeChatTask(h.plugin as never, { ...past, sessionId: item().id })).resolves.toBeNull()
+    expect(Notice).toHaveBeenCalledWith('An AI run is already in progress for this task.')
+
+    firstRun.sessionId = item().id
+    await expect(resumeChatTask(h.plugin as never, { ...past, sessionId: item().id })).resolves.toBe(firstRun.id)
+  } finally {
+    h.manager.dispose()
+  }
 })

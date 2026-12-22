@@ -1,0 +1,663 @@
+/**
+ * One conversation with an agent: its process, what was said, what waits for
+ * the user, and the messages to be sent when the agent is free. It goes on
+ * whether or not a pane shows it.
+ */
+
+import type {
+  AvailableCommand,
+  ContentBlock,
+  RequestPermissionOutcome,
+  RequestPermissionRequest,
+  SessionConfigOption,
+  SessionUpdate,
+  StopReason,
+} from '@agentclientprotocol/sdk'
+import {
+  AcpAuthRequiredError,
+  AcpClient,
+  AcpExitError,
+  AcpSignInCancelledError,
+  type AcpClientEvents,
+  type AcpSignInMethod,
+} from '../acp/AcpClient'
+import { AcpRequestError } from '../acp/AcpConnection'
+import { isAcpReady, type AcpSetupItem } from '../acp/acpSetup'
+import type { AcpLaunch } from '../acp/acpAgents'
+import type { AiStreamEvent, AiTaskHost } from '../types'
+import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
+import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
+import { missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
+
+export interface ChatDraft {
+  text: string
+  attachments: readonly ChatAttachment[]
+}
+
+export interface QueuedDraft extends ChatDraft {
+  id: number
+}
+
+/** What the conversation is doing. */
+export type ChatPhase =
+  /** The agent is starting, or the conversation is being opened. */
+  | { kind: 'opening' }
+  /** Something the agent needs is not there; `items` says what. */
+  | { kind: 'setup'; items: readonly AcpSetupItem[]; checking: boolean }
+  | { kind: 'signIn'; methods: readonly AcpSignInMethod[]; state: 'choosing' | 'inBrowser' | 'checking'; problem?: SignInProblem }
+  | { kind: 'idle' }
+  | { kind: 'working' }
+  /** The agent's process ended by itself. */
+  | { kind: 'interrupted'; message: string }
+  /** The conversation is over; nothing can be sent to it. */
+  | { kind: 'ended' }
+
+export type SignInProblem = { kind: 'cancelled' } | { kind: 'stillSignedOut' } | { kind: 'failed'; message: string }
+
+/** Lines the conversation adds itself; the pane words them. */
+export type ChatNotice =
+  | 'stopped'
+  | 'refused'
+  | 'limit'
+  | 'notReplayed'
+  | 'noImages'
+  | { missing: ChatSettingCategory }
+
+export interface ChatConversationDeps {
+  host: AiTaskHost
+  cwd: string
+  clientVersion: string
+  gateway: ConstructorParameters<typeof AcpClient>[0]['gateway']
+  resolveLaunch(): Promise<AcpLaunch>
+  /** Looks at everything the agent needs. */
+  checkSetup(onChange: (items: readonly AcpSetupItem[]) => void): Promise<readonly AcpSetupItem[]>
+  /** A note of the vault as the agent opens it, and its text. */
+  noteUri(path: string): string
+  readNote(path: string): Promise<string>
+  noticeText(notice: ChatNotice): string
+  /** Environment of the agent's process on top of its own. */
+  env?: Readonly<Record<string, string>>
+  settings?: ChatLaunchSettings
+  /** Permissions are given without asking: the user chose so, and the agent has no mode for it. */
+  allowsEverything?: boolean
+  /** The conversation to go on with, by the agent's own id. */
+  sessionId?: string
+  /** What is on screen of it already, when it goes on from another process. */
+  shown?: readonly ChatItem[]
+  /** What was said, for the log. */
+  onEvent?(event: AiStreamEvent): void
+  createClient?: (options: { launch: AcpLaunch; events: AcpClientEvents }) => AcpClient
+}
+
+const AUTH_REPLY = /please run \/login|not logged in|invalid api key|oauth token (?:has )?expired/iu
+const AUTH_REPLY_LENGTH = 200
+
+export class ChatConversation {
+  private readonly transcript: ChatTranscript
+  private readonly listeners = new Set<() => void>()
+  private client: AcpClient | null = null
+  private phase_: ChatPhase = { kind: 'idle' }
+  private queue_: readonly QueuedDraft[] = []
+  private nextDraftId = 1
+  /** Sent, but the agent never got to see it: it goes first once the agent can. */
+  private unsent: ChatDraft | null = null
+  private sessionId_: string | undefined
+  /** Opened here, and nothing was sent to the agent in it. */
+  private isBlank = false
+  private commands_: readonly AvailableCommand[] = []
+  private options_: readonly SessionConfigOption[] = []
+  /** Answers of the questions that are open, by the item that shows them. */
+  private readonly questions = new Map<number, (outcome: RequestPermissionOutcome) => void>()
+  /** The history is on screen already while a conversation is opened again. */
+  private muted = false
+  /** Bumped when the agent is started or left, so that what an earlier one still does is dropped. */
+  private generation = 0
+  /** The reply that is being written, for the log. */
+  private replyText = ''
+  private wantedSettings: ChatLaunchSettings
+  /** The process ended while it was answering. */
+  private wasCutOff = false
+  private ended = false
+
+  constructor(private readonly deps: ChatConversationDeps) {
+    this.transcript = new ChatTranscript(deps.shown)
+    this.sessionId_ = deps.sessionId
+    this.wantedSettings = deps.settings ?? {}
+  }
+
+  get host(): AiTaskHost {
+    return this.deps.host
+  }
+
+  get items(): readonly ChatItem[] {
+    return this.transcript.items
+  }
+
+  get phase(): ChatPhase {
+    return this.phase_
+  }
+
+  get queue(): readonly QueuedDraft[] {
+    return this.queue_
+  }
+
+  get sessionId(): string | undefined {
+    return this.sessionId_
+  }
+
+  get commands(): readonly AvailableCommand[] {
+    return this.commands_
+  }
+
+  get options(): readonly SessionConfigOption[] {
+    return this.options_
+  }
+
+  /** Whether it waits for the user: a question, a sign-in, or something to install. */
+  get needsUser(): boolean {
+    return this.questions.size > 0 || this.phase_.kind === 'signIn' || this.phase_.kind === 'setup' || this.phase_.kind === 'interrupted'
+  }
+
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  /** Shows what a run whose process is gone left behind. */
+  showEvents(events: readonly AiStreamEvent[]): void {
+    addEvents(this.transcript, events)
+    this.phase_ = { kind: 'ended' }
+    this.changed()
+  }
+
+  /** Starts the agent and opens the conversation; `draft` is its first message. */
+  start(draft?: ChatDraft): void {
+    if (draft) this.show(draft)
+    this.unsent = draft ?? null
+    void this.open()
+  }
+
+  /** Sends a message, or keeps it until the agent is free. */
+  send(draft: ChatDraft): void {
+    if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
+    if (this.phase_.kind === 'idle' && this.client) {
+      this.show(draft)
+      void this.run(draft)
+      return
+    }
+    this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++ }]
+    this.changed()
+  }
+
+  /** Takes a message back that has not been sent. */
+  unqueue(id: number): QueuedDraft | undefined {
+    const draft = this.queue_.find((queued) => queued.id === id)
+    this.queue_ = this.queue_.filter((queued) => queued !== draft)
+    this.changed()
+    return draft
+  }
+
+  /** Sends the first waiting message, after a stop or an error left them waiting. */
+  sendQueued(): void {
+    if (this.phase_.kind !== 'idle' || !this.client) return
+    const [next, ...rest] = this.queue_
+    if (!next) return
+    this.queue_ = rest
+    this.show(next)
+    void this.run(next)
+  }
+
+  /** Stops the reply that is being written; the conversation goes on. */
+  stopReply(): void {
+    if (this.phase_.kind === 'working') this.client?.cancelTurn()
+  }
+
+  answer(itemId: number, optionId: string): void {
+    this.questions.get(itemId)?.({ outcome: 'selected', optionId })
+  }
+
+  async setOption(id: string, value: string): Promise<void> {
+    const option = this.options_.find((candidate) => candidate.id === id)
+    try {
+      await this.client?.setConfigOption(id, value)
+      // Kept for when the agent has to be started again.
+      const category = option?.category
+      if (category === 'model' || category === 'thought_level' || category === 'mode') {
+        this.wantedSettings = { ...this.wantedSettings, [category]: value }
+      }
+    } catch (error) {
+      this.addError(error)
+    }
+    this.changed()
+  }
+
+  /** Looks again at what the agent needs, and goes on when it is there. */
+  async recheckSetup(): Promise<void> {
+    await this.checkSetup()
+  }
+
+  async signIn(method: AcpSignInMethod): Promise<void> {
+    if (this.phase_.kind !== 'signIn') return
+    const { methods } = this.phase_
+    const generation = this.generation
+    this.setPhase({ kind: 'signIn', methods, state: 'inBrowser' })
+    try {
+      if (!this.client) await this.startClient()
+      await this.client?.signIn(method)
+    } catch (error) {
+      if (this.generation !== generation) return
+      if (error instanceof AcpSignInCancelledError) return
+      this.setPhase({ kind: 'signIn', methods, state: 'choosing', problem: { kind: 'failed', message: messageOf(error) } })
+      return
+    }
+    await this.recheckSignIn()
+  }
+
+  cancelSignIn(): void {
+    if (this.phase_.kind !== 'signIn') return
+    const { methods } = this.phase_
+    this.client?.cancelSignIn()
+    this.setPhase({ kind: 'signIn', methods, state: 'choosing', problem: { kind: 'cancelled' } })
+  }
+
+  /** After a sign-in outside the plugin. A running agent may hold on to being signed out, so it is started anew. */
+  async recheckSignIn(): Promise<void> {
+    if (this.phase_.kind !== 'signIn') return
+    const { methods } = this.phase_
+    this.setPhase({ kind: 'signIn', methods, state: 'checking' })
+    await this.open({ checkingSignIn: true })
+  }
+
+  /** Goes on after the agent's process ended by itself; `text` asks it to, when it was in the middle of something. */
+  goOn(text: string): void {
+    if (this.phase_.kind !== 'interrupted') return
+    if (this.wasCutOff) {
+      this.unsent = { text, attachments: [] }
+      this.show(this.unsent)
+      this.wasCutOff = false
+    }
+    void this.open()
+  }
+
+  /** Ends the conversation and its process. */
+  end(): void {
+    if (this.ended) return
+    this.ended = true
+    this.finishReply()
+    this.leaveClient()
+    this.transcript.failOpenTools()
+    this.setPhase({ kind: 'ended' })
+  }
+
+  // --- opening ---
+
+  private async open({ checkingSignIn = false } = {}): Promise<void> {
+    if (this.ended) return
+    this.leaveClient()
+    const generation = this.generation
+    const current = (): boolean => this.generation === generation && !this.ended
+    if (!checkingSignIn) this.setPhase({ kind: 'opening' })
+    try {
+      await this.startClient()
+      if (!current()) return
+      if ((await this.client?.authState()) === 'unauthenticated') {
+        throw new AcpAuthRequiredError('', this.client?.signInMethods ?? [])
+      }
+      if (!current()) return
+      await this.openSession()
+      if (!current()) return
+      await this.applySettings()
+    } catch (error) {
+      if (!current()) return
+      if (error instanceof AcpAuthRequiredError) {
+        this.askSignIn(error, checkingSignIn)
+      } else if (error instanceof AcpRequestError && this.client?.isRunning) {
+        // The agent works but refused the conversation, such as one it does not know.
+        this.addError(error)
+        this.leaveClient()
+        this.setPhase({ kind: 'interrupted', message: '' })
+      } else {
+        this.leaveClient()
+        await this.checkSetup(error)
+      }
+      return
+    }
+    if (!current()) return
+    const first = this.unsent
+    if (first) void this.run(first)
+    else {
+      this.setPhase({ kind: 'idle' })
+      this.sendQueued()
+    }
+  }
+
+  private async startClient(): Promise<void> {
+    const generation = this.generation
+    const launch = await this.deps.resolveLaunch()
+    if (this.generation !== generation || this.ended) return
+    const events: AcpClientEvents = {
+      onUpdate: (update) => this.receive(client, update),
+      onConfig: (options) => {
+        if (this.client !== client) return
+        this.options_ = options
+        this.changed()
+      },
+      onPermission: (request, signal) => this.ask(client, request, signal),
+      onExit: (error) => this.agentGone(client, error),
+    }
+    const options = { launch: { ...launch, env: { ...launch.env, ...this.deps.env } }, events }
+    const client: AcpClient =
+      this.deps.createClient?.(options) ??
+      new AcpClient({
+        ...options,
+        cwd: this.deps.cwd,
+        clientVersion: this.deps.clientVersion,
+        gateway: this.deps.gateway,
+      })
+    this.client = client
+    await client.start()
+  }
+
+  private async openSession(): Promise<void> {
+    const { client } = this
+    if (!client) return
+    // An agent does not keep a conversation in which nothing was said.
+    if (this.sessionId_ === undefined || this.isBlank) {
+      this.isBlank = true
+      this.sessionId_ = await client.newSession()
+      this.deps.onEvent?.({ kind: 'init', sessionId: this.sessionId_ })
+      return
+    }
+    // What is on screen already is not shown again.
+    const known = this.transcript.items.some((item) => item.kind === 'reply' || item.kind === 'tool')
+    const waiting = this.unsent
+    if (!known) this.transcript.clear()
+    this.muted = known
+    try {
+      const { replayed } = await client.resumeSession(this.sessionId_)
+      if (this.client !== client) return
+      this.transcript.endText()
+      this.transcript.endPlan()
+      this.transcript.failOpenTools()
+      if (!known) {
+        if (!replayed) this.addNotice('notReplayed')
+        if (waiting) this.show(waiting)
+      }
+      this.deps.onEvent?.({ kind: 'init', sessionId: this.sessionId_ })
+    } finally {
+      this.muted = false
+    }
+  }
+
+  private async applySettings(): Promise<void> {
+    const { client } = this
+    const tried = new Set<ChatSettingCategory>()
+    const refused = new Set<ChatSettingCategory>()
+    let next = client ? nextSetting(client.configOptions, this.wantedSettings, tried) : null
+    while (next && client && this.client === client) {
+      tried.add(next.category)
+      try {
+        await client.setConfigOption(next.id, next.value)
+      } catch (error) {
+        if (!(error instanceof AcpRequestError)) throw error
+        refused.add(next.category)
+      }
+      next = nextSetting(client.configOptions, this.wantedSettings, tried)
+    }
+    if (!client || this.client !== client) return
+    const missing = new Set([
+      ...refused,
+      ...missingSettings(client.configOptions, this.wantedSettings).filter((category) => !tried.has(category)),
+    ])
+    for (const category of missing) this.addNotice({ missing: category })
+    // Said once, not each time the agent is started again.
+    this.wantedSettings = Object.fromEntries(
+      Object.entries(this.wantedSettings).filter(([category]) => !missing.has(category as ChatSettingCategory)),
+    )
+  }
+
+  private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
+    this.setPhase({
+      kind: 'signIn',
+      methods: error.methods,
+      state: 'choosing',
+      ...(stillSignedOut ? { problem: { kind: 'stillSignedOut' } } : {}),
+    })
+  }
+
+  /** Says what is missing; when nothing is, the agent is started again. `cause` is why it did not start. */
+  private async checkSetup(cause?: unknown): Promise<void> {
+    const generation = this.generation
+    const show = (items: readonly AcpSetupItem[], checking: boolean): void => {
+      if (this.generation === generation && !this.ended) this.setPhase({ kind: 'setup', items, checking })
+    }
+    show(this.phase_.kind === 'setup' ? this.phase_.items : [], true)
+    let items: readonly AcpSetupItem[]
+    try {
+      items = await this.deps.checkSetup((next) => show(next, true))
+    } catch (error) {
+      items = []
+      cause ??= error
+    }
+    if (this.generation !== generation || this.ended) return
+    const signedOut = items.some(({ state }) => state.kind === 'signedOut')
+    const ready = items.length > 0 && (isAcpReady(items) || (signedOut && items.every(({ state }) => state.kind === 'ok' || state.kind === 'signedOut')))
+    if (!ready) {
+      show(items, false)
+      return
+    }
+    // Everything is there and it still did not start: starting it over and over would not help.
+    if (cause !== undefined) {
+      this.setPhase({ kind: 'interrupted', message: messageOf(cause) })
+      return
+    }
+    await this.open()
+  }
+
+  // --- a turn ---
+
+  /** Sends a message that is on screen already. */
+  private async run(draft: ChatDraft): Promise<void> {
+    const { client } = this
+    if (!client) return
+    this.unsent = draft
+    this.transcript.endPlan()
+    this.replyText = ''
+    this.setPhase({ kind: 'working' })
+    const wasBlank = this.isBlank
+    let reason: StopReason
+    try {
+      const prompt = await this.toPrompt(draft, client)
+      this.isBlank = false
+      reason = await client.prompt(prompt)
+    } catch (error) {
+      // The process ended: agentGone has said so.
+      if (this.client !== client || error instanceof AcpExitError) return
+      this.finishReply()
+      if (error instanceof AcpAuthRequiredError) {
+        this.isBlank = wasBlank
+        this.askSignIn(error, false)
+        return
+      }
+      this.unsent = null
+      this.addError(error)
+      this.setPhase({ kind: 'idle' })
+      return
+    }
+    if (this.client !== client) return
+    // Some agents answer that nobody is signed in instead of failing.
+    if (await this.saysSignedOut(client)) {
+      if (this.client !== client) return
+      this.transcript.takeLastReply()
+      this.replyText = ''
+      this.askSignIn(new AcpAuthRequiredError('', client.signInMethods), false)
+      return
+    }
+    if (this.client !== client) return
+    this.unsent = null
+    this.finishReply()
+    this.transcript.failOpenTools()
+    this.deps.onEvent?.({ kind: 'result', subtype: reason, isError: false })
+    if (reason === 'cancelled') this.addNotice('stopped')
+    else if (reason === 'refusal') this.addNotice('refused')
+    else if (reason === 'max_tokens' || reason === 'max_turn_requests') this.addNotice('limit')
+    this.setPhase({ kind: 'idle' })
+    // After a stop the waiting messages stay, so nothing goes out that the user did not mean to send.
+    if (reason !== 'cancelled') this.sendQueued()
+  }
+
+  /** Whether the reply only says that nobody is signed in; one that mentions it is an answer like any other. */
+  private async saysSignedOut(client: AcpClient): Promise<boolean> {
+    const reply = this.transcript.lastReply()?.trim() ?? ''
+    if (reply.length > AUTH_REPLY_LENGTH || !AUTH_REPLY.test(reply)) return false
+    const state = await client.authState().catch(() => 'unknown')
+    if (state !== 'unknown') return state === 'unauthenticated'
+    const items = await this.deps.checkSetup(() => undefined).catch(() => [])
+    return items.some(({ id, state: { kind } }) => id === 'signIn' && kind === 'signedOut')
+  }
+
+  private async toPrompt(draft: ChatDraft, client: AcpClient): Promise<ContentBlock[]> {
+    const blocks: ContentBlock[] = draft.text ? [{ type: 'text', text: draft.text }] : []
+    for (const attachment of draft.attachments) {
+      if (attachment.kind === 'image') {
+        if (client.promptCapabilities.image) blocks.push({ type: 'image', data: attachment.data, mimeType: attachment.mimeType })
+        else this.addNotice('noImages')
+        continue
+      }
+      const uri = this.deps.noteUri(attachment.path)
+      const name = attachment.path.slice(attachment.path.lastIndexOf('/') + 1)
+      const text = client.promptCapabilities.embeddedContext
+        ? await this.deps.readNote(attachment.path).catch(() => undefined)
+        : undefined
+      blocks.push(
+        text === undefined
+          ? { type: 'resource_link', name, uri, mimeType: 'text/markdown' }
+          : { type: 'resource', resource: { uri, text, mimeType: 'text/markdown' } },
+      )
+    }
+    return blocks
+  }
+
+  private receive(client: AcpClient, update: SessionUpdate): void {
+    if (this.client !== client) return
+    if (update.sessionUpdate === 'available_commands_update') {
+      this.commands_ = update.availableCommands
+      this.changed()
+      return
+    }
+    if (this.muted) return
+    if (this.phase_.kind === 'working') this.log(update)
+    if (this.transcript.apply(update)) this.changed()
+  }
+
+  private log(update: SessionUpdate): void {
+    if (update.sessionUpdate === 'agent_message_chunk') {
+      if (update.content.type === 'text') this.replyText += update.content.text
+      return
+    }
+    if (update.sessionUpdate !== 'tool_call') return
+    this.finishReply()
+    this.deps.onEvent?.({ kind: 'tool-use', toolName: update.title })
+  }
+
+  /** The log has one entry for each piece of text, not for each chunk. */
+  private finishReply(): void {
+    this.transcript.endText()
+    const text = this.replyText
+    this.replyText = ''
+    if (text.trim().length > 0) this.deps.onEvent?.({ kind: 'assistant-text', text })
+  }
+
+  private async ask(
+    client: AcpClient,
+    request: RequestPermissionRequest,
+    signal: AbortSignal,
+  ): Promise<RequestPermissionOutcome> {
+    if (this.client !== client) return { outcome: 'cancelled' }
+    this.finishReply()
+    const { toolCall, options } = request
+    const known = this.items.find((item) => item.kind === 'tool' && item.callId === toolCall.toolCallId)
+    const tool = known?.kind === 'tool' ? known : undefined
+    const id = this.transcript.add({
+      kind: 'permission',
+      title: toolCall.title ?? tool?.title ?? '',
+      content: toolCall.content ?? tool?.content ?? [],
+      options,
+    })
+    const allowed = this.deps.allowsEverything ? options.find(({ kind }) => kind === 'allow_once') : undefined
+    const outcome = allowed ? { outcome: 'selected' as const, optionId: allowed.optionId } : await new Promise<RequestPermissionOutcome>((resolve) => {
+      this.questions.set(id, resolve)
+      signal.addEventListener('abort', () => resolve({ outcome: 'cancelled' }))
+      this.changed()
+    })
+    this.questions.delete(id)
+    this.transcript.answerPermission(id, outcome.outcome === 'selected' ? outcome.optionId : null)
+    this.changed()
+    return outcome
+  }
+
+  private agentGone(client: AcpClient, error: AcpExitError): void {
+    if (this.client !== client) return
+    const { kind } = this.phase_
+    // While opening, `open` hears of it and looks for what is missing.
+    if (kind === 'opening' || kind === 'signIn') return
+    this.wasCutOff = kind === 'working'
+    // The message reached the agent: going on asks it to continue instead.
+    this.unsent = null
+    this.finishReply()
+    this.leaveClient()
+    this.transcript.failOpenTools()
+    this.setPhase({ kind: 'interrupted', message: error.message })
+  }
+
+  private leaveClient(): void {
+    this.generation += 1
+    const { client } = this
+    this.client = null
+    client?.stop()
+  }
+
+  private show(draft: ChatDraft): void {
+    this.transcript.add({ kind: 'user', text: draft.text, attachments: draft.attachments })
+    this.deps.onEvent?.({ kind: 'user-text', text: draft.text })
+    this.changed()
+  }
+
+  private addNotice(notice: ChatNotice): void {
+    this.transcript.add({ kind: 'notice', tone: 'info', text: this.deps.noticeText(notice) })
+    this.changed()
+  }
+
+  private addError(error: unknown): void {
+    const text = messageOf(error)
+    this.transcript.add({ kind: 'notice', tone: 'error', text })
+    this.deps.onEvent?.({ kind: 'stderr', text })
+    this.changed()
+  }
+
+  private setPhase(phase: ChatPhase): void {
+    this.phase_ = phase
+    this.changed()
+  }
+
+  private changed(): void {
+    for (const listener of [...this.listeners]) listener()
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * The conversation as the process of a run. It ends only when it is told to:
+ * an agent that stops by itself can be started again in the same run.
+ */
+export function runHandle(conversation: ChatConversation, onExit: (outcome: AiRunExitOutcome) => void): AiRunProcessHandle {
+  const stop = (): void => {
+    if (conversation.phase.kind === 'ended') return
+    conversation.end()
+    onExit({ status: 'stopped', exitCode: null, signal: null })
+  }
+  return { stop, forceKill: stop }
+}

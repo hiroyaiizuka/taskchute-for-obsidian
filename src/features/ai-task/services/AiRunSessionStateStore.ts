@@ -28,6 +28,11 @@ export const AI_RUN_SESSION_EVENT_LIMIT = 400
 const EVENT_HEAD_LIMIT = 50
 const EVENT_TAIL_LIMIT = AI_RUN_SESSION_EVENT_LIMIT - EVENT_HEAD_LIMIT - 1
 export const AI_RUN_SESSION_EVENT_TEXT_LIMIT = 4 * 1024
+/**
+ * What a chat says is kept whole, as its log note is written from it when
+ * Obsidian closed in between; up to this much of a run, newest first.
+ */
+export const AI_RUN_SESSION_CHAT_TEXT_LIMIT = 128 * 1024
 export const AI_RUN_SESSION_SERIALIZED_LIMIT = 2_500_000
 /** Shell tab names are short display strings (see ShellTitleTracker). */
 export const AI_RUN_SESSION_TERMINAL_TITLE_LIMIT = 1024
@@ -198,7 +203,7 @@ function normalizeEvent(value: unknown): AiStreamEvent | null {
   }
 }
 
-function normalizeEvents(value: unknown): AiStreamEvent[] {
+function normalizeEvents(value: unknown, isChat: boolean): AiStreamEvent[] {
   if (!Array.isArray(value)) return []
   const source: unknown[] = value
   const candidates = source.length <= AI_RUN_SESSION_EVENT_LIMIT
@@ -216,7 +221,24 @@ function normalizeEvents(value: unknown): AiStreamEvent[] {
     const event = normalizeEvent(candidate)
     if (event) normalized.push(event)
   }
-  return normalized
+  return isChat ? withWholeTexts(normalized, candidates) : normalized
+}
+
+function withWholeTexts(events: readonly AiStreamEvent[], sources: readonly unknown[]): AiStreamEvent[] {
+  const texts = sources.flatMap((source) => {
+    const { kind, text } = (source ?? {}) as { kind?: unknown; text?: unknown }
+    return (kind === 'user-text' || kind === 'assistant-text') && typeof text === 'string' ? [text] : []
+  })
+  let left = AI_RUN_SESSION_CHAT_TEXT_LIMIT
+  return events
+    .reduceRight<AiStreamEvent[]>((kept, event) => {
+      if (event.kind !== 'user-text' && event.kind !== 'assistant-text') return [...kept, event]
+      const text = texts.pop() ?? event.text
+      const size = Math.min(text.length, Math.max(left, AI_RUN_SESSION_EVENT_TEXT_LIMIT))
+      left -= size
+      return [...kept, { kind: event.kind, text: size < text.length ? `${text.slice(0, size)}…` : text }]
+    }, [])
+    .reverse()
 }
 
 /** The count once normalizeEvents has shortened a list of `length` events. */
@@ -281,7 +303,7 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     startedAt === undefined ||
     !VALID_STATUSES.has(status) ||
     !isRunHost(host) ||
-    (mode !== 'terminal' && mode !== 'headless')
+    (mode !== 'chat' && mode !== 'terminal' && mode !== 'headless')
   ) {
     return null
   }
@@ -294,7 +316,7 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     status,
     mode,
     startedAt,
-    events: normalizeEvents(source.events),
+    events: normalizeEvents(source.events, mode === 'chat'),
   }
 
   const assignString = (key: keyof AiRunRecord, maxLength = 8 * 1024): void => {

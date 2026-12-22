@@ -1,5 +1,6 @@
 import { expect, test } from "../../fixtures"
-import { TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey, writeFakeClaude } from "../../helpers/aiTask"
+import { TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-395: an AI task that is not a routine starts by itself once its start
 // time has come on its own day, as AI routines already do; one whose time has
@@ -26,7 +27,7 @@ function aiTaskNote(day: string, time: string): string {
   ].join("\n")
 }
 
-test("an AI task that is not a routine starts by itself once its start time has come", async ({ obsidian }, testInfo) => {
+test("an AI task that is not a routine starts by itself once its start time has come", async ({ obsidian, home }) => {
   const { page } = obsidian
   const clock = await page.evaluate(() => {
     const d = new Date()
@@ -38,7 +39,7 @@ test("an AI task that is not a routine starts by itself once its start time has 
   const now = `${pad(clock.hours)}:${pad(clock.minutes)}`
   const later = `${pad(Math.min(clock.hours + 2, 23))}:${clock.hours + 2 > 23 ? "59" : pad(clock.minutes)}`
 
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   const today = await todayKey(page)
   await page.evaluate(
     async ([folder, notes]) => {
