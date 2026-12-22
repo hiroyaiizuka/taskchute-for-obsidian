@@ -462,6 +462,8 @@ export class ProjectView extends ItemView {
         return
       }
       await moveTaskCard({ app: this.app, changeTimer: (file, change) => this.changeTimer(file, change) }, card, to, new Date(), times)
+      // The person may have taken a while over the times.
+      this.moved.set(path, { column: to, until: Date.now() + MOVE_SETTLE_MS })
     } catch (error) {
       console.error('[ProjectScreen] Could not move the task', error)
       this.moved.delete(path)
