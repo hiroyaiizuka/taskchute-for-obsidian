@@ -16,10 +16,8 @@ jobs:
       matrix:
         kind: [unit, integration, lint, obsidian]
     env:
-      BASE: 0edb7751a54a7ed994716b9c9e2fc229692d8968
+      BASE: 59296c980f289b0d95b02337afb23cc9c28bfa3c
       HEADS: >-
-        0ca0cfa79704f7f5341c0cc5f7972d29089023a1
-        c42ed900e1b0433d4c9f879206cbae94189a0962
         03473db4d86a32400aa206b485c8b013ac7ea7c7
         da8f8cc1d1d5fa049d54735c4b856260932ef6c4
       TZ: Asia/Tokyo
