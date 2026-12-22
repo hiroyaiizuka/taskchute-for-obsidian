@@ -2,6 +2,8 @@ import { ExecutionService } from '@/features/core/services/ExecutionService'
 import { BackupRestoreService } from '@/features/log/services/BackupRestoreService'
 import { ExecutionLogDeltaWriter, type ExecutionLogDeltaRecord } from '@/features/log/services/ExecutionLogDeltaWriter'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
+import { MonthSyncCoordinator } from '@/features/log/services/MonthSyncCoordinator'
+import { LogReconciler } from '@/features/log/services/LogReconciler'
 import { DEVICE_ID_STORAGE_KEY, DeviceIdentityService } from '@/services/DeviceIdentityService'
 import type { TaskLogSnapshot } from '@/types/ExecutionLog'
 import { createPluginStub, seedSnapshot, seedVaultFile } from './logTestUtils'
@@ -107,9 +109,7 @@ test.each([
   // All stub I/O resolves in microtasks. Let an unblocked save finish before resuming restore.
   await new Promise(resolve => setTimeout(resolve, 0))
   const attempts = append.mock.calls.length
-  if (!enqueue.mock.calls.length) {
-    expect(deltaStore.get(delta)).toBe(pause === 'before' ? original : undefined)
-  }
+  const during = { enqueued: enqueue.mock.calls.length, contents: deltaStore.get(delta) }
   resume.resolve()
   const outcome = reject ? expect(restore).rejects.toBe(failure) : expect(restore).resolves.toBeUndefined()
   const [accepted] = await Promise.all([save, outcome])
@@ -139,6 +139,156 @@ test.each([
     expect(record).toMatchObject({ monthKey, dateKey, entryId: expect.any(String) })
     expect(saved.find(item => item.entryId === record.entryId)).toMatchObject(record.payload)
   }
+  expect(during).toEqual({ enqueued: 0, contents: pause === 'before' ? original : undefined })
+})
+
+async function prepared() {
+  const context = fixture()
+  const { store, abstractStore, adapter, writer, plugin } = context
+  const empty = { taskExecutions: {}, dailySummary: {}, meta: { revision: 1 } }
+  seedSnapshot(store, abstractStore, monthKey, empty)
+  await adapter.write(backup, JSON.stringify(empty))
+  await writer.appendEntry({ monthKey, dateKey, entry: entry('old') })
+  const restore = () => new BackupRestoreService(plugin).restoreFromBackup(monthKey, backup)
+  const reread = async () => {
+    await new LogReconciler(plugin).reconcilePendingDeltas()
+    const file = JSON.parse(store.get(snapshot)!) as TaskLogSnapshot
+    return (file.taskExecutions[dateKey] ?? []).map(item => item.instanceId).sort()
+  }
+  return { ...context, restore, reread }
+}
+
+test.each(['append first', 'restore first'])('%s during a reconciliation wait', async order => {
+  const { writer, restore, reread, records, adapter } = await prepared()
+  const resume = signal()
+  const blocked = MonthSyncCoordinator.withMonthLock(monthKey, () => resume.promise)
+  const start = signal()
+  const entered = signal()
+  adapter.append = async (path, line) => {
+    entered.resolve()
+    await start.promise
+    await adapter.write(path, (await adapter.read(path)) + line)
+  }
+  const append = () => writer.appendEntry({ monthKey, dateKey, entry: entry('new') })
+  const work = order === 'append first' ? [append()] : [restore(), append()]
+  if (order === 'append first') {
+    await Promise.race([entered.promise, new Promise(resolve => setTimeout(resolve, 0))])
+    work.push(restore())
+  }
+  start.resolve()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const during = records().map(instanceId)
+  resume.resolve()
+  await Promise.all([blocked, ...work])
+  expect(during).toEqual(['old', 'new'])
+  expect(records().map(instanceId)).toEqual(['new'])
+  expect(await reread()).toEqual(['new'])
+})
+
+test('completion can finish while snapshot write waits and survives rollback exactly once', async () => {
+  const { plugin, writer, records, restore, reread } = await prepared()
+  const entered = signal()
+  const resume = signal()
+  const failure = new Error('commit failed')
+  jest.spyOn(plugin.app.vault, 'modify').mockImplementationOnce(async () => {
+    entered.resolve()
+    await resume.promise
+    throw failure
+  })
+  const restoring = restore()
+  await entered.promise
+  const saved = writer.appendEntry({ monthKey, dateKey, entry: entry('new') })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  const during = records().map(instanceId)
+  resume.resolve()
+  await expect(restoring).rejects.toBe(failure)
+  await saved
+  expect(records().map(instanceId)).toEqual(['old', 'new'])
+  expect(await reread()).toEqual(['new', 'old'])
+  expect(during).toEqual(['new'])
+})
+
+test.each(['read', 'copy', 'trash'])('a failed %s rolls back earlier files and permits a retry', async fault => {
+  const { plugin, adapter, restore, records, writer, store, reread, deltaStore } = await prepared()
+  const second = 'LOGS/inbox/two/2026-02.jsonl'
+  await adapter.write(second, deltaStore.get(delta)!)
+  const original = store.get(snapshot)
+  const error = new Error(fault)
+  const { fileManager } = plugin.app
+  const { read, write } = adapter
+  const trash = fileManager.trashFile
+  adapter.read = async path => {
+    if (fault === 'read' && path === second) throw error
+    return read(path)
+  }
+  adapter.write = async (path, text) => {
+    if (fault === 'copy' && path.endsWith('/inbox/two/2026-02.jsonl')) throw error
+    await write(path, text)
+  }
+  fileManager.trashFile = async file => {
+    if (fault === 'trash' && file.path === second) throw error
+    await trash(file)
+  }
+  const failed = restore()
+  const saved = writer.appendEntry({ monthKey, dateKey, entry: entry('new') })
+  await expect(failed).rejects.toBe(error)
+  await saved
+  expect(store.get(snapshot)).toBe(original)
+  expect(records().map(instanceId)).toEqual(['old', 'new'])
+  expect(records(second).map(instanceId)).toEqual(['old'])
+  expect(await reread()).toEqual(['new', 'old'])
+  Object.assign(adapter, { read, write })
+  fileManager.trashFile = trash
+  await Promise.all([restore(), writer.appendEntry({ monthKey, dateKey, entry: entry('later') })])
+  expect(records().map(instanceId)).toEqual(['later'])
+  expect(records(second)).toEqual([])
+  expect(await reread()).toEqual(['later'])
+  expect(await reread()).toEqual(['later'])
+})
+
+test('restore clears legacy deltas and quarantine copies outside the vault index', async () => {
+  const { adapter, deltaStore, abstractStore, restore, reread } = await prepared()
+  const legacy = 'LOGS/.inbox/two'
+  const path = legacy + '/2026-02.archived.jsonl'
+  deltaStore.set(path, deltaStore.get(delta)!)
+  adapter.list = async folder => ({
+    folders: folder === 'LOGS/.inbox' ? [legacy] : [],
+    files: folder === legacy && deltaStore.has(path) ? [path] : [],
+  })
+  adapter.exists = async key => deltaStore.has(key) || key === legacy || key === 'LOGS/.inbox' || abstractStore.has(key)
+  adapter.trashLocal = async key => { deltaStore.delete(key) }
+  const write = adapter.write
+  adapter.write = async (key, text) => {
+    if (key.includes('/.restore-quarantine/')) deltaStore.set(key, text)
+    else await write(key, text)
+  }
+  await restore()
+  expect(await reread()).toEqual([])
+  expect([...deltaStore.keys()].filter(key => key.includes('/.restore-quarantine/') || key === path)).toEqual([])
+})
+
+test('a rename during restore cannot re-append a removed execution', async () => {
+  const { plugin, restore, reread, records } = await prepared()
+  const service = new ExecutionLogService(plugin)
+  await service.ensureReconciled()
+  const entered = signal()
+  const resume = signal()
+  const { vault } = plugin.app
+  const modify = vault.modify
+  vault.modify = async (file, text) => {
+    entered.resolve()
+    await resume.promise
+    await modify(file, text)
+  }
+  const restoring = restore()
+  await entered.promise
+  const rename = service.renameTaskPath('old.md', 'renamed.md')
+  await new Promise(resolve => setTimeout(resolve, 0))
+  resume.resolve()
+  await Promise.all([restoring, rename])
+  await service.ensureReconciled()
+  expect(records()).toEqual([])
+  expect(await reread()).toEqual([])
 })
 
 test('a rejected append releases the month for the next writer and never blocks another month', async () => {
