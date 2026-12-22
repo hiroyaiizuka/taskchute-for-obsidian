@@ -895,6 +895,39 @@ test.each([
   expect(rowsOf(context)).toEqual([['old', 'after', name]])
 })
 
+test.each([
+  { reads: ['read', 'gone', 'read'], row: ['old', 'synced', 'renamed.md'] },
+  { reads: ['read', 'gone', 'gone'], row: ['old', 'synced', 'old.md'] },
+  { reads: ['busy', 'gone', 'gone'], row: ['old', 'synced', 'old.md'] },
+  { reads: ['gone', 'busy', 'busy'], row: ['old', 'synced', 'old.md'] },
+  { reads: ['gone', 'busy', 'gone'], row: ['old', 'synced', 'old.md'] },
+  { reads: ['gone', 'gone'], row: ['old', 'before', 'renamed.md'] },
+])('a rename that finds the delta of another device $reads leaves $row', async ({ reads, row }) => {
+  const context = await prepared()
+  const { adapter, deltaStore, reread } = context
+  const { read } = adapter
+  const outcomes = [...reads]
+  await adapter.write(otherDelta, deltaStore.get(delta)!)
+  await renameAround(context, async () => {
+    await adapter.write(otherDelta, deltaStore.get(otherDelta)! + JSON.stringify({
+      schemaVersion: 1, op: 'upsert', entryId: 'two:1', deviceId: 'two', monthKey, dateKey,
+      recordedAt: new Date().toISOString(),
+      payload: { instanceId: 'old', taskPath: 'old.md', executionComment: 'synced' },
+    }) + '\n')
+    await nextMillisecond()
+    adapter.read = async path => {
+      const outcome = path === otherDelta ? outcomes.shift() : undefined
+      if (outcome === 'gone') throw goneOnDesktop()
+      if (outcome === 'busy') throw busy()
+      return read(path)
+    }
+  })
+  adapter.read = read
+  await reread()
+  expect(rowsOf(context)).toEqual([row])
+  expect(outcomes).toEqual([])
+})
+
 test('a rename written only in part is finished without a second row', async () => {
   const context = await prepared()
   const { adapter, deltaStore, writer } = context
