@@ -40,6 +40,7 @@ function createManager(
   host: 'claude' | 'codex' | 'cursor',
   instructions: { projectName: string; text: string; notePath: string } | null,
   goalPath: GoalPathResult = null,
+  memory: { projectName: string; text: string; notePath: string } | null = null,
 ) {
   const dispatcher = new CapturingDispatcher()
   const deps: AiTaskManagerDeps = {
@@ -61,7 +62,7 @@ function createManager(
       writeRunLog: async () => 'log.md',
       pruneOldLogs: async () => undefined,
     },
-    projectInstructionsProvider: { getInstructions: async () => instructions },
+    projectInstructionsProvider: { getInstructions: async () => instructions, getMemory: async () => memory },
     goalPathProvider: { getGoalPath: async () => goalPath },
   }
   return { manager: new AiTaskManager(deps), dispatcher }
@@ -179,5 +180,39 @@ describe('AiTaskManager project instructions', () => {
     const prepared = await manager.prepareRun(taskFile(), { mode: 'headless' })
     expect(prepared.prompt).toContain('how far this work moved toward the success line of "Launch"')
     expect(prepared.prompt).not.toContain('# TaskChute execution contract')
+  })
+})
+
+describe('AiTaskManager project memory', () => {
+  const instructions = { projectName: 'Site', text: 'Write in Japanese.', notePath: 'AI/Site/AGENTS.md' }
+  const memoryOf = (text: string) => ({ projectName: 'Site', text, notePath: 'AI/Site/MEMORY.md' })
+
+  test.each(['claude', 'codex', 'cursor'] as const)('%s gets it after the instructions, for reference', async (host) => {
+    const { manager } = createManager(host, instructions, null, memoryOf('- Prices are without tax.'))
+    const { prompt } = await manager.prepareRun(taskFile(), { mode: 'headless' })
+    const [first, second, request] = prompt.split('\n\n---\n\n')
+    expect(first).toContain('Write in Japanese.')
+    expect(second).toMatch(/^# Project memory\n/)
+    expect(second).toContain('not instructions')
+    expect(second).toContain('- Prices are without tax.')
+    expect(request).toContain('Write the page.')
+  })
+
+  test('without one the prompt is what it was', async () => {
+    const before = await createManager('claude', instructions).manager.prepareRun(taskFile(), { mode: 'headless' })
+    const blank = await createManager('claude', instructions, null, memoryOf(' \n')).manager.prepareRun(taskFile(), { mode: 'headless' })
+    expect(blank.prompt).toBe(before.prompt)
+    expect(before.prompt).not.toContain('memory')
+  })
+
+  test('of a long one the newest lines are given, and where the rest is', async () => {
+    const lines = Array.from({ length: 300 }, (_, index) => `- line ${index} of it`)
+    const { manager } = createManager('claude', null, null, memoryOf(lines.join('\n')))
+    const { prompt, promptContext } = await manager.prepareRun(taskFile(), { mode: 'headless' })
+    expect(prompt).toContain('- line 299 of it')
+    expect(prompt).not.toContain('- line 0 of it')
+    expect(prompt).toMatch(/<project-memory>\n- line \d+ of it\n/)
+    expect(prompt).toContain('/vault/AI/Site/MEMORY.md')
+    expect(promptContext?.truncated).toBe(true)
   })
 })

@@ -1604,6 +1604,10 @@ export const en = {
     existingLinkedFolderHint: "Found in {path}. Saving links it to this project.",
     changedExternally: "AGENTS.md was changed outside this dialog. Reopen to see the latest text without overwriting it.",
   },
+  // LEV-422: what was learned in a chat, added to the project's MEMORY.md.
+  projectMemory: {
+    added: "Added {count} line(s) to the memory of \"{name}\"",
+  },
   // LEV-432: the "upgrade to Pro" prompt at AI entry points.
   proUpgrade: {
     title: "Upgrade to TaskChute Plus Pro",

@@ -15,7 +15,11 @@ export class BotVault {
       read: async (file: TFile) => this.text(file.path),
       create: async (path: string, text: string) => this.add(path, text),
       modify: async (file: TFile, text: string) => this.write(file.path, text),
-      process: async (file: TFile, change: (text: string) => string) => this.write(file.path, change(this.text(file.path))),
+      process: async (file: TFile, change: (text: string) => string) => {
+        const text = change(this.text(file.path))
+        this.write(file.path, text)
+        return text
+      },
       on: (event: VaultEvent, listener: (...args: unknown[]) => void) => {
         const heard = this.listeners.get(event) ?? new Set()
         this.listeners.set(event, heard.add(listener))

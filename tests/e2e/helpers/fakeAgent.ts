@@ -26,6 +26,8 @@ export interface FakeAgentOptions {
   host?: "claude" | "cursor" | "antigravity"
   /** One list for each message; the last one also answers what comes after. "Done." when left out. */
   turns?: readonly (readonly FakeStep[])[]
+  /** What it answers to a message that has a text in it, whichever message that is. */
+  answersTo?: Readonly<Record<string, string>>
   signedIn?: boolean
   /** Conversations it knows from before, by id. */
   past?: Readonly<Record<string, readonly SessionUpdate[]>>
@@ -73,7 +75,7 @@ export const writes = (file: string, text: string): FakeStep[] => [
 const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")
 const path = require("node:path")
-const { turns, signedIn, log, sessions, projects, models } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
+const { turns, answersTo, signedIn, log, sessions, projects, models } = JSON.parse(fs.readFileSync(CONFIG, "utf8"))
 const record = (entry) => fs.appendFileSync(log, JSON.stringify(entry) + "\n")
 const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\n")
 record({
@@ -118,7 +120,12 @@ if (process.argv.includes("login")) {
         line({ type: "user", cwd: process.cwd(), message: { role: "user", content } }) + line({ type: "ai-title", aiTitle: "Fake conversation" }),
       )
     }
-    for (const step of turns[Math.min(said, turns.length - 1)]) {
+    const asked = prompt.map((block) => block.text || "").join("\n")
+    const known = Object.keys(answersTo).find((text) => asked.includes(text))
+    const steps = known === undefined
+      ? turns[Math.min(said, turns.length - 1)]
+      : [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: answersTo[known] } } }]
+    for (const step of steps) {
       if (step === "until-stopped") return stopped
       if (step.update) update(sessionId, step.update)
       if (step.write) fs.appendFileSync(step.write.file, step.write.text)
@@ -211,6 +218,7 @@ export function writeFakeAgent(home: string, options: FakeAgentOptions = {}): Fa
     config,
     JSON.stringify({
       turns: options.turns ?? [[reply("Done.")]],
+      answersTo: options.answersTo ?? {},
       signedIn: options.signedIn ?? true,
       models: options.models ?? ["opus", "sonnet"],
       version: options.version ?? "2.9.0",

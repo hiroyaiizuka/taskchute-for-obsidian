@@ -49,7 +49,7 @@ const OWN_LINK_KEYS = new Set([
   PINNED_KEY,
 ])
 /** What the AI is given with the project, not what was made or gathered in it. */
-const ROOM_FILES = new Set(['agents.md', 'claude.md', 'memory.md'])
+const ROOM_FILES = new Set(['agents.md', 'claude.md', 'memory.md', 'memory.json'])
 const IMAGES = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'avif', 'bmp', 'heic'])
 const CODE = new Set(['html', 'css', 'js', 'mjs', 'ts', 'tsx', 'jsx', 'json', 'py', 'rb', 'go', 'rs', 'java', 'sh', 'yml', 'yaml', 'xml', 'sql'])
 /** The project note's log is a list of links to its days. */
