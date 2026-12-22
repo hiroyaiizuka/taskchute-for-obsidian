@@ -23,10 +23,23 @@ export function vaultPathOfLink(href: string, vaultFolder: string | undefined, i
 
 /** The vault path of a file on this device; null outside the vault. A relative path is of the vault. */
 export function vaultPathOf(file: string, vaultFolder: string | undefined, ignoreCase: boolean): string | null {
-  const path = file.replace(/\\/gu, '/')
-  if (!path.startsWith('/') && !/^[a-z]:\//iu.test(path)) return path.replace(/^\.\//u, '') || null
+  const path = plain(file)
+  if (path === null) return null
+  if (!path.startsWith('/') && !/^[a-z]:\//iu.test(path)) return path || null
   if (!vaultFolder) return null
-  const root = `${vaultFolder.replace(/\\/gu, '/').replace(/\/$/u, '')}/`
+  const root = `${plain(vaultFolder)?.replace(/\/$/u, '') ?? ''}/`
   const same = ignoreCase ? path.toLowerCase().startsWith(root.toLowerCase()) : path.startsWith(root)
   return same ? path.slice(root.length) || null : null
+}
+
+/** As Obsidian spells its paths: composed letters, no "." or ".."; null when it leads out of where it starts. */
+function plain(path: string): string | null {
+  const parts: string[] = []
+  for (const part of path.normalize('NFC').replace(/\\/gu, '/').split('/')) {
+    if (part === '.') continue
+    if (part !== '..') parts.push(part)
+    else if (parts.length === 0 || (parts.length === 1 && parts[0] === '')) return null
+    else parts.pop()
+  }
+  return parts.join('/')
 }
