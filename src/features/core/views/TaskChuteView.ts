@@ -95,6 +95,7 @@ import {
 } from "@/features/ai-task/services/AiTaskManager"
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
+import { holdsTask } from "@/features/ai-task/services/taskRunOwner"
 import {
   isSkipPermissionsAllowedOnThisDevice,
   resolveSkipPermissionsForRun,
@@ -1882,6 +1883,8 @@ export class TaskChuteView
 
   /** Stops the timer a chat was started with, also one of another day. */
   async stopTaskOfRun(record: AiRunRecord): Promise<void> {
+    // It may have ended while the timers were read; one running now is another run's.
+    if (!holdsTask(record)) return
     const visibleTarget = this.findRunningInstanceForAiRun(record)
     if (visibleTarget) {
       await this.stopInstance(visibleTarget)
@@ -1891,7 +1894,7 @@ export class TaskChuteView
       instanceId: record.instanceId,
       taskPath: record.taskPath,
     })
-    if (persisted) await this.stopInstance(await this.createRunningInstanceFromRecord(persisted))
+    if (persisted && holdsTask(record)) await this.stopInstance(await this.createRunningInstanceFromRecord(persisted))
   }
 
   private findRunningInstanceForAiRun(record: AiRunRecord): TaskInstance | undefined {
