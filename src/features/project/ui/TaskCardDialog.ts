@@ -1,4 +1,4 @@
-import { Component, MarkdownRenderer, Modal, TFile, setIcon, type App } from 'obsidian'
+import { Component, MarkdownRenderer, Modal, Notice, TFile, setIcon, type App } from 'obsidian'
 import { t } from '@/i18n'
 import type { DayComment } from '@/types'
 import { createCommentItem, createCommentTextarea } from '@/features/comments/ui/commentDom'
@@ -136,11 +136,10 @@ export class TaskCardDialog extends Modal {
       createCommentItem(list, comment, {
         deleteLabel: t('taskChuteView.comments.deleteLabel', 'Delete this comment'),
         onDelete: () => {
-          void comments.remove(comment).then(() => {
+          void this.run(comments.remove(comment), () => {
             showUndoNotice(t('projectScreen.dialog.commentDeleted', 'Deleted the comment.'), () => {
-              void comments.restore(comment).then(() => this.updateIfOpen())
+              void this.run(comments.restore(comment))
             })
-            return this.updateIfOpen()
           })
         },
       })
@@ -188,7 +187,14 @@ export class TaskCardDialog extends Modal {
       if (!text.trim() || !target) return
       input.value = ''
       this.draft = ''
-      await target.add(text)
+      try {
+        await target.add(text)
+      } catch (error) {
+        this.reportFailed(error)
+        // Unless something else was typed meanwhile.
+        if (!input.value) input.value = this.draft = text
+        return
+      }
       await this.updateIfOpen()
     }
     const input = createCommentTextarea(row, {
@@ -207,6 +213,22 @@ export class TaskCardDialog extends Modal {
       attr: { type: 'button' },
     })
     add.addEventListener('click', () => void submit(input.value))
+  }
+
+  /** Shows what a change of the comments left, or says that it failed. */
+  private async run(change: Promise<void>, saved?: () => void): Promise<void> {
+    try {
+      await change
+      saved?.()
+    } catch (error) {
+      this.reportFailed(error)
+    }
+    await this.updateIfOpen()
+  }
+
+  private reportFailed(error: unknown): void {
+    console.error('[ProjectScreen] Could not save a comment', error)
+    new Notice(t('projectScreen.dialog.commentFailed', 'Could not save the comment.'))
   }
 
   private async updateIfOpen(): Promise<void> {

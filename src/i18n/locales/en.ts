@@ -955,6 +955,7 @@ export const en = {
       status: "Status",
       routineStays: "{status} (not for a routine)",
       commentDeleted: "Deleted the comment.",
+      commentFailed: "Could not save the comment.",
       writeComment: "Write a comment",
     },
     times: {

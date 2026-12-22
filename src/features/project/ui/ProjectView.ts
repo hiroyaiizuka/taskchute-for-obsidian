@@ -505,10 +505,15 @@ export class ProjectView extends ItemView {
     const comments = this.runComments(row, date)
     let written: DayComment[] = await comments.list()
     const then = (change: Promise<void>, redraw: () => void) =>
-      void change.then(async () => {
-        written = await comments.list()
-        redraw()
-      })
+      void change
+        .then(async () => {
+          written = await comments.list()
+          redraw()
+        })
+        .catch((error: unknown) => {
+          console.error('[ProjectScreen] Could not save a comment', error)
+          new Notice(t('projectScreen.dialog.commentFailed', 'Could not save the comment.'))
+        })
     const remove = (comment: DayComment, redraw: () => void) =>
       void confirmDeleteComment(this.app, comment).then((confirmed) => {
         if (confirmed) then(comments.remove(comment), redraw)

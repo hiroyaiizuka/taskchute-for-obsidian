@@ -950,6 +950,7 @@ export const ja = {
       status: "状態",
       routineStays: "{status}（ルーチンは戻せません）",
       commentDeleted: "コメントを消しました。",
+      commentFailed: "コメントを保存できませんでした。",
       writeComment: "コメントを書く",
     },
     times: {
