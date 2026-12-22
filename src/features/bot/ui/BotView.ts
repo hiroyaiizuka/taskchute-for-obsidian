@@ -15,13 +15,14 @@ import { createIconSpan } from '@/ui/icons'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { viewIconId } from '@/ui/viewIcons'
+import { safeNoteName } from '@/utils/safeNoteName'
 import type { BotPlugin, BotService } from '../BotService'
 import { BotNameTakenError } from '../BotStore'
 import { TopGoals, findTarget, projectsOf } from '../botScope'
 import { targetOf, type Bot, type BotItem, type BotSuggestion } from '../botTypes'
 import { BotHome } from './BotHome'
 import { BotMemo } from './BotMemo'
-import { openCreateBot, safeBotName } from './CreateBotModal'
+import { openCreateBot } from './CreateBotModal'
 import { drawBadge } from './botButton'
 
 const COLLAPSED_STORAGE_KEY = 'taskchute-plus.bot-list-closed.v1'
@@ -326,7 +327,7 @@ export class BotView extends ItemView {
     modal.input.select()
     modal.form.addEventListener('submit', (event) => {
       event.preventDefault()
-      const name = safeBotName(modal.input.value)
+      const name = safeNoteName(modal.input.value)
       if (!name) return
       this.save(
         this.service.store

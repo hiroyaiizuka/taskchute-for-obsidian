@@ -1,6 +1,7 @@
 import { Modal, Notice, SuggestModal, setIcon, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
+import { safeNoteName } from '@/utils/safeNoteName'
 import type { BotProjects } from '../botTypes'
 
 export interface BotProjectChoice {
@@ -136,7 +137,7 @@ class NameModal extends Modal {
     const group = form.createDiv({ cls: 'form-group' })
     group.createEl('label', { cls: 'form-label', text: t('bot.create.name', 'Name') })
     const input = group.createEl('input', { cls: 'form-input', attr: { type: 'text', 'aria-label': t('bot.create.name', 'Name') } })
-    input.value = chosen.length > 0 && chosen.length <= 2 ? safeBotName(chosen.join('・')) : this.host.freeName()
+    input.value = chosen.length > 0 && chosen.length <= 2 ? safeNoteName(chosen.join('・')) : this.host.freeName()
     const looked = this.projects === 'all' ? t('bot.create.all', 'All projects') : chosen.join(t('bot.create.separator', ', '))
     if (looked) form.createDiv({ cls: 'bot-create__projects', text: t('bot.create.looksAfter', 'Looks after: {projects}', { projects: looked }) })
     createModalFooter(form, [
@@ -163,7 +164,7 @@ class NameModal extends Modal {
   }
 
   private async submit(input: HTMLInputElement): Promise<void> {
-    const name = safeBotName(input.value)
+    const name = safeNoteName(input.value)
     if (!name) {
       input.focus()
       return
@@ -176,14 +177,4 @@ class NameModal extends Modal {
       new Notice(t('bot.create.failed', 'Could not create the bot.'))
     }
   }
-}
-
-/** The name as a folder name that Obsidian and every system take. */
-export function safeBotName(name: string): string {
-  return name
-    .replace(/[\\/:*?"<>|#^[\]]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^\.+|[. ]+$/g, '')
-    .slice(0, 80)
 }
