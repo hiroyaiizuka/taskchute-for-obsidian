@@ -965,6 +965,33 @@ export const en = {
       week: "Last 7 days",
       all: "All",
     },
+    tabs: {
+      label: "What to show",
+      tasks: "Tasks",
+      materials: "Materials",
+    },
+    materials: {
+      title: "Materials",
+      count: "{count}",
+      pinned: "Pinned",
+      pin: "Pin",
+      unpin: "Unpin",
+      pinFailed: "Could not change the pin.",
+      emptyFilter: "Nothing of this kind.",
+      projectNote: "Project note",
+      filter: {
+        label: "Kind of material",
+        notes: "Notes",
+        files: "Images and files",
+      },
+      relation: {
+        embed: "Embedded",
+        link: "Link",
+        property: "Property",
+        backlink: "Links here",
+        folder: "In the project folder",
+      },
+    },
     dialog: {
       status: "Status",
       routineStays: "{status} (not for a routine)",

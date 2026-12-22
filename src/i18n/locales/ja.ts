@@ -960,6 +960,33 @@ export const ja = {
       week: "この7日",
       all: "すべて",
     },
+    tabs: {
+      label: "表示する内容",
+      tasks: "タスク",
+      materials: "資料",
+    },
+    materials: {
+      title: "資料",
+      count: "{count} 件",
+      pinned: "ピン留め",
+      pin: "ピン留めする",
+      unpin: "ピン留めを外す",
+      pinFailed: "ピン留めを変えられませんでした。",
+      emptyFilter: "この種類の資料はありません。",
+      projectNote: "プロジェクトノート",
+      filter: {
+        label: "資料の種類",
+        notes: "ノート",
+        files: "画像・ファイル",
+      },
+      relation: {
+        embed: "埋め込み",
+        link: "リンク",
+        property: "プロパティ",
+        backlink: "ここへのリンク",
+        folder: "プロジェクトのフォルダ",
+      },
+    },
     dialog: {
       status: "状態",
       routineStays: "{status}（ルーチンは戻せません）",

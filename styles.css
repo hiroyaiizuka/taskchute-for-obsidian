@@ -5668,7 +5668,8 @@ body.is-phone .taskchute-modal .modal-button-container {
 .is-mobile .goal-tree-view__tree,
 .is-mobile .goals-view__list,
 .is-mobile .goals-view__detail,
-.is-mobile .project-screen__board {
+.is-mobile .project-screen__board,
+.is-mobile .project-materials {
   padding-bottom: var(--taskchute-mobile-bottom-obstruction);
   scroll-padding-bottom: var(--taskchute-mobile-bottom-obstruction);
 }
@@ -12080,6 +12081,145 @@ button.goals-view__to-tree:hover {
   color: var(--color-blue);
   font-weight: var(--font-semibold);
   font-variant-numeric: tabular-nums;
+}
+
+.project-screen__tabs {
+  flex: 0 0 auto;
+  align-self: flex-start;
+}
+
+.project-screen__tabs > .ai-board-view-switch__segment {
+  min-width: 72px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.project-screen__tabs > .ai-board-view-switch__segment.is-active {
+  background: var(--background-primary);
+  font-weight: var(--font-semibold);
+}
+
+.project-materials {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.project-materials__header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 16px 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.project-materials__header > .project-screen__filter {
+  margin-inline-start: auto;
+}
+
+.project-materials__title {
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+}
+
+.project-materials__count {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.project-materials__list {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  min-height: 0;
+  /* Room under the last row, so the round button never covers it. */
+  padding: 8px 8px 72px;
+}
+
+.project-materials__day {
+  padding: 8px 8px 2px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+}
+
+.project-materials__row {
+  display: flex;
+  align-items: flex-start;
+  border-radius: var(--radius-s);
+}
+
+.project-materials__row:hover {
+  background: var(--background-modifier-hover);
+}
+
+.project-materials__row > .project-materials__open {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 8px;
+  min-width: 0;
+  height: auto;
+  padding: 6px 8px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: var(--text-normal);
+  text-align: start;
+  cursor: pointer;
+}
+
+.project-materials__icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  --icon-size: 16px;
+}
+
+.project-materials__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.project-materials__text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-materials__name {
+  font-size: var(--font-ui-small);
+}
+
+.project-materials__folder {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+}
+
+.project-materials__origin {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.project-materials__pin {
+  flex: 0 0 auto;
+  margin: 4px 8px;
+}
+
+.project-materials__pin.is-pinned {
+  color: var(--interactive-accent);
+}
+
+.project-materials__pin:not(.is-pinned, :focus-visible) {
+  opacity: 0;
+}
+
+.project-materials__row:hover > .project-materials__pin,
+.is-mobile .project-materials__pin {
+  opacity: 1;
 }
 
 .task-card-dialog__section {

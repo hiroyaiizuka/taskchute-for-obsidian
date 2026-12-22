@@ -305,6 +305,75 @@ test("the round button opens the comments on the project, and today's", async ({
   await expect(page.locator(".taskchute-view-root .taskchute-day-comments-window")).toContainText("Slept well")
 })
 
+test("the materials are the files that go with the project, the pinned ones on top", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await seed(page)
+  const projectNote = path.join(vaultDir, PROJECTS, "Course site.md")
+  await page.evaluate(
+    async ([projects, tasks]) => {
+      const vault = window.app.vault as unknown as {
+        createFolder(path: string): Promise<unknown>
+        create(path: string, data: string): Promise<unknown>
+        adapter: { append(path: string, data: string): Promise<void> }
+      }
+      await vault.createFolder("Docs").catch(() => undefined)
+      await vault.create("Docs/How to run it.md", "Steps\n")
+      await vault.create("Docs/form.html", "<form></form>\n")
+      await vault.create("Docs/draft.svg", "<svg xmlns='http://www.w3.org/2000/svg'/>\n")
+      await vault.create("Docs/Meeting.md", "On [[Course site]]\n")
+      await vault.adapter.append(`${projects}/Course site.md`, "\nSee [[How to run it]] and [[Open the school]].\n")
+      await vault.adapter.append(`${tasks}/Write the outline.md`, "\n![[draft.svg]]\n")
+      await vault.adapter.append(`${tasks}/Check the slides.md`, "\n[[form.html]]\n")
+    },
+    [PROJECTS, TASK_FOLDER] as const,
+  )
+  await openScreen(page)
+  await expect(page.locator(".project-materials")).toBeHidden()
+  await page.locator('.project-screen__tabs [data-tab="materials"]').click()
+  await expect(page.locator(".project-screen__board")).toBeHidden()
+
+  // Those of a subtask too; the goal and the tasks themselves are not materials.
+  const row = (name: string) => page.locator(".project-materials__row", { hasText: name })
+  await expect(page.locator(".project-materials__row")).toHaveCount(4)
+  await expect(row("How to run it")).toContainText("DocsProject note · Link")
+  await expect(row("draft.svg")).toContainText("DocsWrite the outline · Embedded")
+  await expect(row("form.html")).toContainText("DocsCheck the slides · Link")
+  await expect(row("Meeting")).toContainText("DocsProject note · Links here")
+  await expect(page.locator(".project-materials__day")).toHaveText(["Today"])
+
+  // Pinned, it goes on top, and the project note keeps it.
+  await row("form.html").hover()
+  await row("form.html").locator(".project-materials__pin").click()
+  await expect(page.locator(".project-materials__day")).toHaveText(["Pinned", "Today"])
+  await expect(page.locator(".project-materials__row").first()).toContainText("form.html")
+  expect(fs.readFileSync(projectNote, "utf8")).toMatch(/pinned:\n\s*- "?\[\[form\.html\]\]/)
+
+  // One kind at a time.
+  await page.locator(".project-materials__header button").click()
+  await page.locator(".menu-item", { hasText: "Images and files" }).click()
+  await expect(page.locator(".project-materials__row")).toHaveCount(2)
+  await expect(page.locator(".project-materials__count")).toHaveText("2")
+  await page.locator(".project-materials__header button").click()
+  await page.locator(".menu-item", { hasText: "All" }).click()
+
+  // A new link shows without reading again by hand.
+  await page.evaluate(async (projects) => {
+    const vault = window.app.vault as unknown as {
+      create(path: string, data: string): Promise<unknown>
+      adapter: { append(path: string, data: string): Promise<void> }
+    }
+    await vault.create("Docs/Prices.md", "10\n")
+    await vault.adapter.append(`${projects}/Course site.md`, "\n[[Prices]]\n")
+  }, PROJECTS)
+  await expect(row("Prices")).toContainText("Project note · Link")
+
+  await row("form.html").hover()
+  await row("form.html").locator(".project-materials__pin").click()
+  await expect(page.locator(".project-materials__day")).toHaveText(["Today"])
+  await row("How to run it").locator(".project-materials__open").click()
+  await expect.poll(() => page.evaluate(() => (window.app.workspace as unknown as { getActiveFile(): { path: string } | null }).getActiveFile()?.path)).toBe("Docs/How to run it.md")
+})
+
 test("a link in the note opens from the card", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   await seed(page)

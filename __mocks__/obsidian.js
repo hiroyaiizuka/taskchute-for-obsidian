@@ -522,6 +522,7 @@ module.exports = {
   addIcon,
   normalizePath,
   getFrontMatterInfo,
+  getLinkpath: (link) => link.split('#')[0].split('|')[0],
   parseYaml,
   requireApiVersion,
   mockApp,
