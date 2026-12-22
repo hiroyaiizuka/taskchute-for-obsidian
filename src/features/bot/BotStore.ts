@@ -163,9 +163,16 @@ export class BotStore {
       archived: false,
       schedule: DEFAULT_BOT_SCHEDULE,
     }
-    await this.app.vault.create(`${room}/${SOUL_NOTE}`, defaultSoul(name))
-    await this.app.vault.create(`${room}/${MEMORY_NOTE}`, '')
-    await this.app.vault.create(`${room}/${SETTINGS_FILE}`, `${JSON.stringify(settings, null, 2)}\n`)
+    try {
+      await this.app.vault.create(`${room}/${SOUL_NOTE}`, defaultSoul(name))
+      await this.app.vault.create(`${room}/${MEMORY_NOTE}`, '')
+      await this.app.vault.create(`${room}/${SETTINGS_FILE}`, `${JSON.stringify(settings, null, 2)}\n`)
+    } catch (error) {
+      // Half a room would hold on to the name without being a Bot.
+      const half = this.app.vault.getAbstractFileByPath(room)
+      if (half) await this.app.fileManager.trashFile(half)
+      throw error
+    }
     await this.reload()
     const made = this.bot(settings.id)
     if (!made) throw new Error('The new Bot could not be read')
