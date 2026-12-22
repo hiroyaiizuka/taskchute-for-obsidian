@@ -66,6 +66,7 @@ export class ProjectView extends ItemView {
   private boardEl: HTMLElement | null = null
   private refreshTimer = 0
   private settleTimer = 0
+  private dayTimer = 0
   private loads = 0
   private closed = false
   private readonly drag = new TaskCardDrag({
@@ -159,6 +160,7 @@ export class ProjectView extends ItemView {
     this.drag.cancel()
     window.clearTimeout(this.refreshTimer)
     window.clearTimeout(this.settleTimer)
+    window.clearTimeout(this.dayTimer)
     this.contentEl.empty()
     await Promise.resolve()
   }
@@ -178,11 +180,20 @@ export class ProjectView extends ItemView {
     this.refreshTimer = window.setTimeout(() => void this.refresh(), REFRESH_MS)
   }
 
+  /** The columns are of a day: a tab left open past midnight moves on to the next. */
+  private refreshTomorrow(): void {
+    const now = new Date()
+    const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1)
+    window.clearTimeout(this.dayTimer)
+    this.dayTimer = window.setTimeout(() => void this.refresh(), tomorrow.getTime() - now.getTime())
+  }
+
   /** Reads the project again and draws it. */
   private async refresh(): Promise<void> {
     const load = ++this.loads
     const file = this.projectFile()
     if (this.closed || !this.headerEl) return
+    this.refreshTomorrow()
     if (!file) {
       this.renderHeader(null)
       this.goalEl?.empty()
