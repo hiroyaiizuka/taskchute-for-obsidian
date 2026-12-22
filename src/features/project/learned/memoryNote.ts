@@ -94,11 +94,16 @@ function readLines(answer: string): string[] | null {
   return lines.flatMap((line) => textOf(typeof line === 'string' ? line.replace(/^\s*(?:[-*+]|#+)\s+/u, '') : null, MAX_LINE) ?? [])
 }
 
+/** For comparing two lines: 1.5 and 15 are not the same. */
+function wordsOf(line: string): string {
+  return plain(line.normalize('NFKC').replace(/(\d)([.,])(?=\d)/gu, (_, digit: string, mark: string) => `${digit}${mark === '.' ? '·' : ''}`))
+}
+
 /** Without what `others` or an earlier one of `lines` says in the same words. */
 function withoutKnown(lines: readonly string[], others: readonly string[]): string[] {
-  const said = new Set(others.map((line) => plain(line.replace(/^\s*[-*+]\s+/u, ''))))
+  const said = new Set(others.map((line) => wordsOf(line.replace(/^\s*[-*+]\s+/u, ''))))
   return lines.filter((line) => {
-    const words = plain(line)
+    const words = wordsOf(line)
     if (words === '' || said.has(words)) return false
     said.add(words)
     return true

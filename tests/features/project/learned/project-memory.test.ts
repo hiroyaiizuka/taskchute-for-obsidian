@@ -137,6 +137,11 @@ describe('a memory that became too long', () => {
   })
 })
 
+test('a number that was corrected is new', () => {
+  expect(readNewLines(answer('The margin is 1.5 cm'), '- The margin is 15 cm')).toEqual(['The margin is 1.5 cm'])
+  expect(readNewLines(answer('It costs 1,500 yen'), '- It costs 1500 yen')).toEqual([])
+})
+
 test('a line over the limit is left out, and no more than three are taken', () => {
   expect(readNewLines(answer('x'.repeat(201), 'a', 'b', 'c', 'd'), '')).toEqual(['a', 'b', 'c'])
   expect(readNewLines('{"lines":"a"}', '')).toBeNull()
