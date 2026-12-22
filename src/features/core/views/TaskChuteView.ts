@@ -1889,7 +1889,7 @@ export class TaskChuteView
 
   /** Only the stop that will end the row marks it, and takes the mark back. */
   private markSettling(inst: TaskInstance, cause: TimerStopCause | 'cli-ended'): boolean {
-    if (cause !== 'settling' || inst.state !== 'running' || this.taskExecutionService.stopping?.has(inst)) return false
+    if (cause !== 'settling' || this.taskExecutionService.stopping?.has(inst)) return false
     this.settling.add(inst)
     return true
   }
