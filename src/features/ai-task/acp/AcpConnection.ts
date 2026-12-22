@@ -121,7 +121,7 @@ export class AcpConnection {
     if (!isRecord(message)) return
     const { id, method, params } = message
     if (typeof method === 'string') {
-      if (id === undefined || id === null) this.handlers.onNotification(method, params)
+      if (id === undefined || id === null) this.receiveNotification(method, params)
       else void this.answer(id, method, params)
       return
     }
@@ -131,6 +131,15 @@ export class AcpConnection {
     this.pending.delete(id)
     if ('error' in message) request.reject(toRequestError(message['error']))
     else request.resolve(message['result'])
+  }
+
+  private receiveNotification(method: string, params: unknown): void {
+    try {
+      this.handlers.onNotification(method, params)
+    } catch (error) {
+      // The messages after this one still count: one of them may end the turn.
+      console.error(`[AiTask] Failed to handle ${method}`, error)
+    }
   }
 
   private async answer(id: unknown, method: string, params: unknown): Promise<void> {
