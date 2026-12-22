@@ -3077,13 +3077,20 @@ body.is-phone .taskchute-modal .modal-button-container {
     display: none;
   }
 
-  /* The optional terminal action (off by default) has no room left on the top
-     row, so it takes the far end of the second one. The filter starts at
-     column 2, which leaves this cell free. */
-  .top-bar-container.has-board-view-switch .robot-terminal-button {
+  /* The way to the Bots and the optional terminal action (off by default) have
+     no room left on the top row, so they take the far end of the second one.
+     The filter starts at column 2, which leaves this cell free. */
+  .top-bar-container.has-board-view-switch .robot-terminal-button,
+  .top-bar-container.has-board-view-switch .bot-button {
     grid-column: 1;
     grid-row: 2;
     justify-self: start;
+  }
+
+  .top-bar-container.has-board-view-switch
+    .robot-terminal-button
+    ~ .bot-button {
+    margin-inline-start: 38px;
   }
 }
 
