@@ -370,6 +370,11 @@ test("the materials are the files that go with the project, the pinned ones on t
   await row("form.html").hover()
   await row("form.html").locator(".project-materials__pin").click()
   await expect(page.locator(".project-materials__day")).toHaveText(["Today"])
+  // Obsidian has no view for this one: its app opens it, and no empty tab stays.
+  await row("form.html").locator(".project-materials__open").click()
+  await page.waitForTimeout(1000)
+  expect(await page.evaluate(() => window.app.workspace.getLeavesOfType("empty").length)).toBe(0)
+  await expect(page.locator(".project-materials")).toBeVisible()
   await row("How to run it").locator(".project-materials__open").click()
   await expect.poll(() => page.evaluate(() => (window.app.workspace as unknown as { getActiveFile(): { path: string } | null }).getActiveFile()?.path)).toBe("Docs/How to run it.md")
 })

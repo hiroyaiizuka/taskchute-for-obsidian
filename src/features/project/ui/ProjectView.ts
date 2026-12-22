@@ -153,7 +153,7 @@ export class ProjectView extends ItemView {
       plugin: this.plugin,
       getProject: () => this.projectFile(),
       getTaskPaths: () => this.cards.flatMap((card) => notePaths(card.task)),
-      open: (path) => void this.openNote(path),
+      open: (file) => void this.openMaterial(file),
     })
     this.showTab('tasks')
 
@@ -380,6 +380,14 @@ export class ProjectView extends ItemView {
     this.boardEl?.toggle(tab === 'tasks')
     this.materialsEl?.toggle(tab === 'materials')
     if (tab === 'materials') this.materials?.render()
+  }
+
+  /** Not as a link: a name with "#" in it would be cut there. */
+  private async openMaterial(file: TFile): Promise<void> {
+    const leaf = this.app.workspace.getLeaf('tab')
+    await leaf.openFile(file)
+    // A file Obsidian has no view for was handed to its app, and the tab is left with nothing in it.
+    if (leaf.view.getViewType() === 'empty') leaf.detach()
   }
 
   /** The goal the project is for, with its purpose and success line; nothing without one. */

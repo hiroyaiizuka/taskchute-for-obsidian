@@ -15,7 +15,7 @@ export interface MaterialsHost {
   getProject: () => TFile | null
   /** The notes of the project's tasks, subtasks too. */
   getTaskPaths: () => string[]
-  open: (path: string) => void
+  open: (file: TFile) => void
 }
 
 /** A project's "Materials": the notes and files that go with it, the pinned ones on top. */
@@ -98,7 +98,7 @@ export class ProjectMaterialsTab {
     if (folder && folder !== '/') text.createSpan({ cls: 'project-materials__folder', text: folder })
     const origin = originText(material, project)
     if (origin) text.createSpan({ cls: 'project-materials__origin', text: origin })
-    open.addEventListener('click', () => this.host.open(file.path))
+    open.addEventListener('click', () => this.host.open(file))
 
     const label = pinned ? t('projectScreen.materials.unpin', 'Unpin') : t('projectScreen.materials.pin', 'Pin')
     const pin = row.createEl('button', {
