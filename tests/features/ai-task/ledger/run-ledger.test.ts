@@ -475,6 +475,28 @@ describe('RunLedger (LEV-563)', () => {
     })
 
     test.each([
+      ['its broker names it', (old: Harness) => old.ledger.ended(['run-1'])],
+      ['its shell reports its end', (old: Harness) => old.ledger.observe(run({ status: 'stopped', endedAt: START }))],
+    ])('on again while the log of a CLI that had ended is being saved: the new one waits for it (%s)', async (_name, end) => {
+      const disk = new MemoryDisk()
+      const lock = { holder: null as string | null, touches: 0, looks: 0 }
+      const notes: ReturnType<typeof logNote>[] = []
+      const old = await opened({ disk, lock, name: 'old' })
+      old.ledger.observe(run({ endsWithProcess: true, cliEndedAt: START }))
+      old.ledger.switchOff()
+      const writes = disk.history.length
+      const next = makeLedger({ disk, lock, name: 'new', logs: notes })
+      next.ledger.begin([])
+      end(old)
+      await settle()
+      expect(disk.history).toHaveLength(writes)
+      notes.push(logNote(START, { run_id: 'run-1', status: 'succeeded' }))
+      old.ledger.logged('run-1', true)
+      await settle()
+      expect(disk.runs).toMatchObject([{ runId: 'run-1', cliEndedAt: at(0), log: 'saved' }])
+    })
+
+    test.each([
       ['its process is seen to end', async (old: Harness) => old.ledger.observe(run({ status: 'stopped', endedAt: START }))],
       ['its broker names it', async (old: Harness) => old.ledger.ended(['run-1'])],
       ['no one can speak for it any more', async (old: Harness) => old.ledger.stopWatchingTerminals()],
