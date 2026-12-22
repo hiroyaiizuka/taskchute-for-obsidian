@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     env:
-      SUBJECT: 5d3f3766b4de0557518c4320ddec86aaa2de3326
+      SUBJECT: a2615f2e9b12705a01a549a142a840baee4a771b
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
