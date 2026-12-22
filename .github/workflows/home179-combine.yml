@@ -1,0 +1,85 @@
+name: Home179 combined heads
+# Merges the listed commits on the runner only, then runs what CI and the device suite run.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-combine.yml]
+permissions:
+  contents: read
+jobs:
+  combined:
+    name: ${{ matrix.kind }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [unit, integration, lint, obsidian]
+    env:
+      BASE: 0edb7751a54a7ed994716b9c9e2fc229692d8968
+      HEADS: >-
+        0ca0cfa79704f7f5341c0cc5f7972d29089023a1
+        c42ed900e1b0433d4c9f879206cbae94189a0962
+        03473db4d86a32400aa206b485c8b013ac7ea7c7
+        da8f8cc1d1d5fa049d54735c4b856260932ef6c4
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.BASE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Merge the heads in order
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$BASE"
+          git config user.name ci
+          git config user.email ci@example.invalid
+          for head in $HEADS; do
+            git merge --no-ff --no-edit "$head"
+            git merge-base --is-ancestor "$head" HEAD
+          done
+          echo "COMBINED tree $(git rev-parse HEAD^{tree})"
+          git diff --shortstat "$BASE" HEAD
+      - name: Install dependencies
+        run: npm ci --no-fund --no-audit --ignore-scripts
+      - name: Type check and unit tests
+        if: matrix.kind == 'unit'
+        run: npm run typecheck && npm run test:unit
+      - name: Integration tests
+        if: matrix.kind == 'integration'
+        env:
+          TASKCHUTE_TEST_REQUIRE_BINARIES: "1"
+        run: npm run test:integration
+      - name: Lint, build and plugin review
+        if: matrix.kind == 'lint'
+        run: npm run lint && npm run build && npm run review:obsidian
+      - name: Full device suite
+        if: matrix.kind == 'obsidian'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          xvfb-run -a npm run test:e2e -- --reporter=list |& tee e2e.log
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.kind == 'obsidian'
+        with:
+          name: home179-combine-e2e
+          path: |
+            e2e.log
+            e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: error
