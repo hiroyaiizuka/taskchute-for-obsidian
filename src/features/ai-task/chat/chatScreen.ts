@@ -42,7 +42,8 @@ export class CurrentChatScreen {
     if (recent && screenOf(recent)) this.leaf = recent
     // Closed since, or never looked at: any that is open.
     const open: WorkspaceLeaf[] = []
-    workspace.iterateRootLeaves((leaf) => {
+    // Also those in windows of their own.
+    workspace.iterateAllLeaves((leaf) => {
       if (screenOf(leaf)) open.push(leaf)
     })
     if (!this.leaf || !open.includes(this.leaf)) this.leaf = open[0] ?? null
