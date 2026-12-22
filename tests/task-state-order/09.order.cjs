@@ -15,7 +15,8 @@ function ambient(app, onResult) {
   })
   return {
     marked: identity => new AiTaskAmbientScheduleStateStore(host).isExecuted(identity, app.today),
-    create: () => createAiTaskAmbientScheduler(app.plugin, {
+    // The store is kept per app, so a new app object makes each scheduler read the saved marks.
+    create: () => createAiTaskAmbientScheduler(Object.create(app.plugin, { app: { value: Object.create(host) } }), {
       async createBackgroundView() {
         const view = await app.openView()
         const run = view.runDueAmbientAiTasks.bind(view)

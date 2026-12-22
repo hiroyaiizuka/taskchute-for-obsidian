@@ -1,8 +1,9 @@
 const { vault, row } = require('./timers.cjs')
 const observe = require('./observe.cjs')
+const withoutB = writes => writes.filter(rows => !rows.some(([id]) => id === 'B'))
 
 test.each(['refresh', 'stale'])('same day %s', async order => {
-  const { open, disk, logs } = vault()
+  const { open, disk, logs, writes } = vault()
   const reopen = () => open([row('A'), row('B')])
   let a = await reopen()
   const b = await reopen()
@@ -12,15 +13,17 @@ test.each(['refresh', 'stale'])('same day %s', async order => {
   if (order === 'refresh') a = await reopen()
   const before = a.active()
   expect(before).toEqual(order === 'refresh' ? started : [])
+  const seen = writes.length
   await a.start('A', 2)
   const during = disk()
   expect(during.some(([id]) => id === 'A')).toBe(true)
   const stages = await a.stop('A')
   const after = disk()
+  const lost = withoutB(writes.slice(seen))
   const views = [(await reopen()).active(), (await reopen()).active()]
   const log = logs().map(r => [r.instanceId, r.startTime, r.stopTime])
-  observe('02-' + order, { started, before }, { during, stages, after, views, log }, {
-    stages: [['removed', started], ['logged', started]],
+  observe('02-' + order, { started, before, writes }, { during, stages, lost, after, views, log }, {
+    stages: [['removed', started], ['logged', started]], lost: [],
     during: [['A', '2026-12-16T09:02:00.000Z'], ...started],
     after: started, views: [started, started], log: [['A', '09:02:00', '09:05:00']],
   })
@@ -47,11 +50,13 @@ test.each(['visible', 'background', 'external'])('stop only %s', async order => 
   if (order === 'visible') a = await reopen()
   const before = a.active()
   expect(before.length).toBe(order === 'visible' ? 2 : 1)
+  const seen = writes.length
   const stages = await a.stop('A')
+  const lost = withoutB(writes.slice(seen))
   const views = [(await reopen()).active(), (await reopen()).active()]
   const log = logs().map(r => [r.instanceId, r.startTime, r.stopTime])
-  observe('02-' + order, { before, writes }, { stages, after: disk(), views, log }, {
-    stages: [['removed', retained], ['logged', retained]],
+  observe('02-' + order, { before, writes }, { stages, lost, after: disk(), views, log }, {
+    stages: [['removed', retained], ['logged', retained]], lost: [],
     after: retained, views: [retained, retained], log: [['A', '09:01:00', '09:05:00']],
   })
 })

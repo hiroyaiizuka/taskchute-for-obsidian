@@ -28,10 +28,11 @@ const scenarios = {
 const { deepEqual } = assert
 const view = 'features/core/views/TaskChuteView'
 const execution = 'features/core/services/TaskExecutionService'
+const merge = 'private mergeRollbackDeltaContent(quarantinedContent: string, currentContent: string | null): string {'
 const faults = {
   '02': ['visible', 'stop only visible', [[execution, 'const heatmap = new HeatmapService({',
     "await this.host.app.vault.adapter.write('LOGS/running-task.json', '[]')\n      const heatmap = new HeatmapService({"]],
-  ({ actual, expected }) => deepEqual(actual, { ...expected, after: [], views: [[], []] })],
+  ({ actual, expected }) => deepEqual(actual, { ...expected, lost: [[]], after: [], views: [[], []] })],
   '03': ['delayed', 'attach delayed', [['features/ai-task/services/AiTaskManager',
     'if (!exit || internal.cliExitFile !== path', 'if (!exit || exit.exitCode === 7 || internal.cliExitFile !== path']],
   ({ actual: { saved, reread } }) => {
@@ -39,8 +40,8 @@ const faults = {
     deepEqual(reread, saved)
   }],
   '04': ['after-fail', 'append after-fail', [['features/log/services/BackupRestoreService',
-    "${needsSeparator ? '\\n' : ''}${currentContent}", "${needsSeparator ? '\\n' : ''}"]],
-  ({ actual }) => deepEqual(actual, { pending: ['old'], auto: ['old'], loaded: ['old'], month: ['old'] })],
+    merge, merge + "\n    quarantinedContent = ''"]],
+  ({ actual }) => deepEqual(actual, { pending: ['new'], auto: ['new'], loaded: ['new'], month: ['new'] })],
   '07': ['base', 'stop base then reverse rows', [['features/core/services/RunningTasksService',
     'const sameId = instances.filter((inst) => inst.instanceId === record.instanceId)',
     'const sameId = instances.filter((inst) => inst.state === "idle" && inst.instanceId !== record.instanceId)']],

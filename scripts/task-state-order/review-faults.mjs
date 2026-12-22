@@ -19,7 +19,7 @@ export const reviewFaults = {
       ${log}
       await adapter.write('LOGS/running-task.json', kept)`]],
       ({ actual, expected }) =>
-        assert.deepEqual(actual, { ...expected, stages: [expected.stages[0], ['logged', []]] })],
+        assert.deepEqual(actual, { ...expected, stages: [expected.stages[0], ['logged', []]], lost: [[]] })],
   ],
   '09': [
     ['marked', 'scheduled marked', [['features/ai-task/services/dispatchers/Dispatcher',
