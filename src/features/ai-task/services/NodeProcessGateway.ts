@@ -290,9 +290,9 @@ interface ChildProcessModuleLike {
   execFile?(
     command: string,
     args: string[],
-    options: { encoding: 'utf8'; maxBuffer?: number; windowsHide?: boolean },
+    options: { encoding: 'utf8'; maxBuffer?: number; windowsHide?: boolean; timeout?: number },
     callback: (error: unknown, stdout: string) => void,
-  ): unknown
+  ): { stdin: { end(): void } | null }
 }
 
 interface OsModuleLike {
@@ -500,6 +500,8 @@ function windowsBirthTokenCommand(pid: number): { command: string; args: string[
   }
 }
 
+const WINDOWS_BIRTH_TOKEN_TIMEOUT_MS = 30_000
+
 /** PowerShell takes about half a second to start, so a launch does not wait for it. */
 function requestWindowsProcessBirthToken(pid: number): Promise<string | null> {
   return new Promise((resolve) => {
@@ -507,12 +509,13 @@ function requestWindowsProcessBirthToken(pid: number): Promise<string | null> {
       const childProcess = loadChildProcessModule()
       if (childProcess.execFile === undefined) return resolve(null)
       const { command, args } = windowsBirthTokenCommand(pid)
+      // Some versions of PowerShell wait for the end of an open stdin.
       childProcess.execFile(
         command,
         args,
-        { encoding: 'utf8', maxBuffer: 4096, windowsHide: true },
+        { encoding: 'utf8', maxBuffer: 4096, windowsHide: true, timeout: WINDOWS_BIRTH_TOKEN_TIMEOUT_MS },
         (error, stdout) => resolve(error ? null : stdout.trim() || null),
-      )
+      ).stdin?.end()
     } catch {
       resolve(null)
     }
