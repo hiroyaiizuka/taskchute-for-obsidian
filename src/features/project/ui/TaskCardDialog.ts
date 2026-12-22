@@ -5,6 +5,7 @@ import { createCommentItem, createCommentTextarea } from '@/features/comments/ui
 import { showUndoNotice } from '@/ui/components/undoNotice'
 import { canMoveTo } from '../board/moveTaskCard'
 import type { TaskRunComments } from '../board/TaskRunComments'
+import type { TaskChat } from './taskChats'
 import { TASK_COLUMNS, lastRun, type TaskCard, type TaskColumn } from '../board/taskBoardModel'
 import { columnLabel, dayWithWeekday, runRecord, tickElapsed } from './taskCardText'
 
@@ -19,6 +20,9 @@ export interface TaskCardDialogHost {
   commentsOf: (card: TaskCard) => TaskRunComments | null
   /** Opens the completion dialog of a finished task. */
   editCompletion: (card: TaskCard) => void
+  /** The AI chats of the task, last talked in first. */
+  chatsOf: (card: TaskCard) => readonly TaskChat[]
+  openChat: (id: string) => void
 }
 
 /** A task's card opened (LEV-424): its state, its note, and the comments of its run. */
@@ -33,6 +37,7 @@ export class TaskCardDialog extends Modal {
   private listEl: HTMLElement | null = null
   private composerEl: HTMLElement | null = null
   private completionEl: HTMLElement | null = null
+  private chatsEl: HTMLElement | null = null
   private bodyShown: string | null = null
   private draft = ''
   private updates = 0
@@ -97,6 +102,7 @@ export class TaskCardDialog extends Modal {
     this.countEl = heading.createSpan({ cls: 'task-card-dialog__count' })
     this.listEl = this.commentsEl.createDiv({ cls: 'task-card-dialog__comments' })
     this.composerEl = this.commentsEl.createDiv({ cls: 'task-card-dialog__composer' })
+    this.chatsEl = this.contentEl.createDiv({ cls: 'task-card-dialog__section task-card-dialog__chats' })
     this.rendered.registerInterval(window.setInterval(() => this.recordEl && tickElapsed(this.recordEl), 1000))
     void this.update()
   }
@@ -125,6 +131,7 @@ export class TaskCardDialog extends Modal {
     this.renderCompletion(card)
     this.renderComments(card, written, comments)
     this.renderComposer(card, comments)
+    this.renderChats(card)
     this.commentsEl?.toggle(written.length > 0 || (this.composerEl?.childElementCount ?? 0) > 0)
   }
 
@@ -187,6 +194,24 @@ export class TaskCardDialog extends Modal {
             })
           })
         },
+      })
+    }
+  }
+
+  /** One pill for each chat, that opens it. */
+  private renderChats(card: TaskCard): void {
+    const box = this.chatsEl
+    if (!box) return
+    box.empty()
+    const chats = this.host.chatsOf(card)
+    if (chats.length === 0) return
+    box.createDiv({ cls: 'task-card-dialog__heading', text: t('projectScreen.dialog.chats', 'AI') })
+    const row = box.createDiv({ cls: 'task-card-dialog__pills' })
+    for (const { id, name, state, text } of chats) {
+      const pill = row.createEl('button', { cls: `task-card-dialog__pill is-${state}`, text, attr: { type: 'button', title: name } })
+      pill.addEventListener('click', () => {
+        this.close()
+        this.host.openChat(id)
       })
     }
   }

@@ -5,6 +5,7 @@ import type { FolderNameChoices } from "../services/folderNames"
 import type { AiTaskManager } from "../features/ai-task/services/AiTaskManager"
 import type { AiAgentDefaults } from "../features/ai-task/config/aiLaunchChoice"
 import type { AiTaskHost } from "../features/ai-task/types"
+import type { SharedChatStore } from "../features/ai-task/chat/SharedChatStore"
 import type { BotService } from "../features/bot/BotService"
 import type { LicenseManager } from "../features/license/services/LicenseManager"
 import type { GoalTreeFilter } from "../features/goal/GoalTreeFilter"
@@ -169,6 +170,8 @@ type TaskChutePluginAugment = {
   licenseManager?: LicenseManager
   /** The Bots; what they need to work is checked where they are used (hasBots). */
   bots?: BotService
+  /** The chats of the vault's projects; whether they are shown is asked with chatsToShow. */
+  sharedChats?: SharedChatStore
   /** False as soon as plugin unload begins; fences async settings callbacks. */
   aiTaskLifecycleActive?: boolean
   /** Changes on every load/unload transition to reject stale callbacks. */
@@ -195,6 +198,7 @@ export type TaskChutePluginLike = Pick<
   | "routineAliasService"
   | "dayStateService"
   | "aiTaskManager"
+  | "sharedChats"
   | "licenseManager"
   | "saveSettings"
   | "_log"

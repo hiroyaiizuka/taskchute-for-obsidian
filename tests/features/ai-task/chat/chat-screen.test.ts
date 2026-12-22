@@ -204,6 +204,8 @@ describe('the list', () => {
       openPast: jest.fn(),
       close: jest.fn(),
       known: () => new Map(),
+      elsewhere: () => [],
+      openElsewhere: jest.fn(),
       projectName: (path) => path.replace(/^.*\/|\.md$/gu, ''),
       create: jest.fn(),
       createIn: jest.fn(),
@@ -229,6 +231,22 @@ describe('the list', () => {
     button(list.el, 'Stop and close').click()
     expect(host.close).toHaveBeenCalledWith(running)
     expect(host.openActive).not.toHaveBeenCalled()
+  })
+
+  test('a chat of another computer stands among the past ones, and is found by its name', async () => {
+    const elsewhere = { id: 'far', host: 'codex' as const, title: 'Compare the prices', updatedAt: Date.now() - 4 * 3_600_000, onScreen: false }
+    const { list, titles, host } = setUp([past('b'), past('c', { updatedAt: 1 })], { active: () => [], elsewhere: () => [elsewhere] })
+    await list.refresh()
+    expect(titles()).toEqual(['Past b', 'Compare the prices', 'Past c'])
+    const row = list.el.querySelector<HTMLElement>('[data-elsewhere="far"]')
+    expect(row?.querySelector('.ai-chat__elsewhere-tag')?.textContent).toBe('Another computer')
+    expect(row?.querySelector('button')).toBeNull()
+    row?.querySelector<HTMLElement>('.nav-file-title')?.click()
+    expect(host.openElsewhere).toHaveBeenCalledWith('far')
+
+    list.el.querySelector<HTMLElement>('[aria-label="Archived"]')?.click()
+    await flush()
+    expect(titles()).toEqual([])
   })
 
   test('an archived chat leaves the list and is found under the archived ones', async () => {

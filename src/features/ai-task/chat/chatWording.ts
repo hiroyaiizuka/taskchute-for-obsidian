@@ -6,7 +6,11 @@ import type { ChatNotice } from './ChatConversation'
 
 /** An agent as the one spoken to: "Claude", not "Claude Code". */
 export function chatAgentName(host: AiTaskHost): string {
-  if (host === 'claude') return 'Claude'
+  return host === 'claude' ? 'Claude' : agentLabel(host)
+}
+
+/** An agent as the program that did something: "Claude Code". */
+export function agentLabel(host: AiTaskHost): string {
   const { label } = getAiAgent(host)
   return t(`taskChuteView.${label.key}`, label.fallback)
 }

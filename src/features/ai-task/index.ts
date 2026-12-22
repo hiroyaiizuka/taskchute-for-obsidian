@@ -12,7 +12,7 @@ import { buildTaskGoalPath } from '@/features/goal/GoalPath'
 import { goalFolderForUi } from '@/features/goal/GoalLinks'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { ProjectInstructionsProvider, resolveTaskProjectFile } from '@/features/project/instructions/ProjectInstructionsProvider'
-import type { App } from 'obsidian'
+import { Platform, type App } from 'obsidian'
 import type { PathManagerLike, PluginLogFn, TaskChutePluginLike, TaskChuteSettings } from '@/types'
 import { evaluateAiTaskAvailability } from './availability'
 import { joinVaultPath } from '@/utils/vaultPath'
@@ -20,6 +20,9 @@ import { resolveAcpLaunch } from './acp/acpAgents'
 import { checkAcpSetup, signInToAgent, type AcpSetupDeps } from './acp/acpSetup'
 import { chatThreadStoreOf } from './chat/ChatThreadStore'
 import { ChatConversation, type ChatConversationDeps } from './chat/ChatConversation'
+import { ChatRecorder } from './chat/chatRecorder'
+import type { SharedChatStore } from './chat/SharedChatStore'
+import { vaultPathOf } from './ui/chat/vaultLink'
 import { chatNoticeText } from './chat/chatWording'
 import type { AiRunMode, AiTaskHost } from './types'
 import { AiTaskLogWriter } from './services/AiTaskLogWriter'
@@ -74,6 +77,7 @@ export interface AiTaskPluginLike {
   licenseManager?: { isActive: () => boolean }
   manifest?: { version: string }
   bots?: { chats: { instructions(room: string): Promise<string | undefined> } }
+  sharedChats?: SharedChatStore
   _log?: PluginLogFn
 }
 
@@ -373,6 +377,11 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
       getBotInstructions: async (room) => plugin.bots?.chats.instructions(room),
     },
     chatThreads: chatThreadStoreOf(plugin.app),
+    recordChat: (conversation, thread) =>
+      plugin.sharedChats &&
+      new ChatRecorder(plugin.sharedChats, conversation, thread, (path) =>
+        vaultPathOf(path, vaultBasePath(plugin.app), !Platform.isLinux),
+      ),
     // LEV-425: only while goals are on and have a folder, like the goal UI.
     goalPathProvider: {
       getGoalPath: async (taskFile, frontmatter) => {

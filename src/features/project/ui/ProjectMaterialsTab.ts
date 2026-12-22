@@ -1,11 +1,12 @@
 import { Menu, Notice, setIcon, type TFile } from 'obsidian'
 import { t } from '@/i18n'
-import type { TaskChutePluginLike } from '@/types'
+import { agentLabel } from '@/features/ai-task/chat/chatWording'
 import { formatDate } from '@/utils/date'
+import { isAiTaskLicensed, isAiTaskSettingEnabled } from '@/features/ai-task/availability'
 import { readMaterials, setPinned, type Material, type MaterialKind, type MaterialRelation } from '../materials/readMaterials'
 import { dayName } from './taskCardText'
 
-const FILTERS = ['all', 'notes', 'files'] as const
+const FILTERS = ['all', 'outputs', 'notes', 'files'] as const
 type MaterialFilter = (typeof FILTERS)[number]
 
 /** Rows drawn at a time: a project's folder can hold thousands of files. */
@@ -14,7 +15,7 @@ const PAGE = 200
 const ICONS: Record<MaterialKind, string> = { note: 'file-text', image: 'image', code: 'file-code', file: 'file' }
 
 export interface MaterialsHost {
-  plugin: Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings'>
+  plugin: Parameters<typeof readMaterials>[0]
   getProject: () => TFile | null
   /** The notes of the project's tasks, subtasks too. */
   getTaskPaths: () => string[]
@@ -76,7 +77,7 @@ export class ProjectMaterialsTab {
       project?.path,
       this.limit,
       materials.length > 0,
-      rows.map(({ material: { file, from, relation }, section }) => [file.path, from?.path, relation, section]),
+      rows.map(({ material: { file, from, relation, writer }, section }) => [file.path, from?.path, relation, writer?.name, writer?.host, section]),
     ])
     if (drawn === this.drawn) return
     this.drawn = drawn
@@ -153,7 +154,9 @@ export class ProjectMaterialsTab {
 
   private chooseFilter(): void {
     const menu = new Menu()
-    for (const filter of FILTERS) {
+    const { plugin } = this.host
+    // A vault without AI has no outputs to choose.
+    for (const filter of FILTERS.filter((id) => id !== 'outputs' || (isAiTaskSettingEnabled(plugin) && isAiTaskLicensed(plugin)))) {
       menu.addItem((item) =>
         item
           .setTitle(filterLabel(filter))
@@ -171,6 +174,7 @@ export class ProjectMaterialsTab {
 }
 
 function passesFilter(material: Material, filter: MaterialFilter): boolean {
+  if (filter === 'outputs') return material.writer !== undefined
   return filter === 'all' || (material.kind === 'note') === (filter === 'notes')
 }
 
@@ -178,6 +182,8 @@ function filterLabel(filter: MaterialFilter): string {
   switch (filter) {
     case 'all':
       return t('projectScreen.filter.all', 'All')
+    case 'outputs':
+      return t('projectScreen.materials.filter.outputs', 'Outputs')
     case 'notes':
       return t('projectScreen.materials.filter.notes', 'Notes')
     case 'files':
@@ -186,7 +192,8 @@ function filterLabel(filter: MaterialFilter): string {
 }
 
 /** "Record the first lesson · Embedded": where the file was found, and how. */
-function originText({ from, relation }: Material, project: TFile): string {
+function originText({ from, relation, writer }: Material, project: TFile): string {
+  if (writer) return `${writer.name} · ${t('projectScreen.materials.madeBy', 'Made by {agent}', { agent: agentLabel(writer.host) })}`
   if (!relation) return ''
   if (!from) return relationLabel(relation)
   const name = from.path === project.path ? t('projectScreen.materials.projectNote', 'Project note') : from.basename

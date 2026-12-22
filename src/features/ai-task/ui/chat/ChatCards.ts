@@ -74,7 +74,7 @@ function signInProblem(problem: SignInProblem): string {
   }
 }
 
-function cardWith(parent: HTMLElement, icon: string | null, title: string, cls: string): HTMLElement {
+export function cardWith(parent: HTMLElement, icon: string | null, title: string, cls: string): HTMLElement {
   const card = parent.createDiv({ cls: `ai-chat__card ${cls}` })
   const heading = card.createDiv({ cls: 'ai-chat__card-title' })
   if (icon) createIconSpan(heading, icon)

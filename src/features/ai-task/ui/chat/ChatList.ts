@@ -3,7 +3,7 @@ import { getCurrentLocale, t } from '@/i18n'
 import type { AgentSessionHistory, AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { threadKey } from '@/features/ai-task/chat/ChatThreadStore'
-import { chatAgentName } from '@/features/ai-task/chat/chatWording'
+import { agentLabel } from '@/features/ai-task/chat/chatWording'
 import { createIconSpan } from '@/ui/icons'
 import { renderAiAgentIcon } from '../agentIcons'
 import { iconButton } from './chatDom'
@@ -27,6 +27,14 @@ export interface ChatPlace {
   onScreen: boolean
 }
 
+/** A chat of another device of the vault. */
+export interface ElsewhereChat extends ChatPlace {
+  id: string
+  host: AiTaskHost
+  title: string
+  updatedAt: number
+}
+
 export type KnownChats = ReadonlyMap<string, ChatPlace & { name: string }>
 
 export interface ChatListHost {
@@ -34,11 +42,14 @@ export interface ChatListHost {
   history(): { history: AgentSessionHistory; folder: string } | undefined
   /** The past chats whose origin is known, by `threadKey`, with the name they were given. */
   known(): KnownChats
+  /** The chats of the vault that this device does not have. */
+  elsewhere(): readonly ElsewhereChat[]
   projectName(path: string): string
-  /** What is open beside the list: a run's id or a session's. */
-  selected(): { runId?: string; sessionId?: string }
+  /** What is open beside the list: a run's id, a session's or that of a chat of another device. */
+  selected(): { runId?: string; sessionId?: string; elsewhereId?: string }
   openActive(runId: string): void
   openPast(item: AgentSessionListItem): void
+  openElsewhere(id: string): void
   close(chat: ActiveChat): void
   /** A new chat about what the screen shows. */
   create(): void
@@ -231,7 +242,19 @@ export class ChatList {
   }
 
   private filling(): string {
-    return JSON.stringify([...this.wanted()].map(([id, keys]) => [id, id && this.host.projectName(id), [...keys]]))
+    return JSON.stringify([
+      [...this.wanted()].map(([id, keys]) => [id, id && this.host.projectName(id), [...keys]]),
+      this.elsewhere().map(({ id, project, title, updatedAt }) => [id, project && this.host.projectName(project), title, updatedAt]),
+    ])
+  }
+
+  /** The chats of other devices to list; only their names can be searched, and none is in this device's archive. */
+  private elsewhere(): ElsewhereChat[] {
+    if (this.archived) return []
+    const query = this.query.toLowerCase()
+    return this.host
+      .elsewhere()
+      .filter(({ onScreen, title }) => (this.tab_ === 'all' || onScreen) && title.toLowerCase().includes(query))
   }
 
   private clear(): void {
@@ -314,7 +337,13 @@ export class ChatList {
       this.clear()
       this.filledWith = filledWith
       this.nextCursor = rest.nextCursor
-      for (const { id, items } of [...filled, { id: '', items: rest.items }]) this.addPast(id, items, known)
+      const elsewhere = this.elsewhere()
+      const own = [...filled, { id: '', items: rest.items }]
+      const groups = new Set([...own.map(({ id }) => id), ...elsewhere.map(({ project }) => this.groupOf(project))])
+      for (const id of groups) {
+        const items = own.filter((group) => group.id === id).flatMap((group) => group.items)
+        this.addPast(id, items, known, elsewhere.filter(({ project }) => this.groupOf(project) === id))
+      }
     } finally {
       if (generation === this.generation) this.loading = false
     }
@@ -346,17 +375,25 @@ export class ChatList {
     this.render()
   }
 
-  private addPast(id: string, items: readonly AgentSessionListItem[], known: KnownChats): void {
-    if (items.length === 0) return
+  private addPast(id: string, items: readonly AgentSessionListItem[], known: KnownChats, elsewhere: readonly ElsewhereChat[] = []): void {
+    const rows = [
+      ...items.map((item) => ({ at: item.updatedAt, draw: (el: HTMLElement) => this.pastRow(el, item, known) })),
+      ...elsewhere.map((chat) => ({ at: chat.updatedAt, draw: (el: HTMLElement) => this.elsewhereRow(el, chat) })),
+    ].sort((left, right) => right.at - left.at)
+    if (rows.length === 0) return
     const group = this.group(id)
-    for (const item of items) this.pastRow(group.pastEl, item, known)
-    group.latest = Math.max(group.latest, items[0].updatedAt)
+    for (const { draw } of rows) draw(group.pastEl)
+    group.latest = Math.max(group.latest, rows[0].at)
   }
 
   /** Hides the chats that go on, which have a row of their own; returns how many are left. */
   private markPast(pastEl: HTMLElement, listed: ReadonlySet<string>): number {
-    const { sessionId } = this.host.selected()
+    const { sessionId, elsewhereId } = this.host.selected()
     let left = 0
+    pastEl.querySelectorAll<HTMLElement>('[data-elsewhere]').forEach((row) => {
+      left += 1
+      row.querySelector('.nav-file-title')?.classList.toggle('is-active', row.dataset['elsewhere'] === elsewhereId)
+    })
     pastEl.querySelectorAll<HTMLElement>('[data-session]').forEach((row) => {
       const hidden = listed.has(row.dataset['key'] ?? '')
       if (!hidden) left += 1
@@ -420,10 +457,22 @@ export class ChatList {
     })
   }
 
+  private elsewhereRow(parent: HTMLElement, chat: ElsewhereChat): void {
+    const row = this.row(parent, {
+      ...chat,
+      snippet: '',
+      at: chat.updatedAt,
+      open: () => this.host.openElsewhere(chat.id),
+      isOpen: this.host.selected().elsewhereId === chat.id,
+    })
+    row.el.dataset['elsewhere'] = chat.id
+    row.metaEl.createSpan({ cls: 'ai-chat__elsewhere-tag', text: t('aiChat.elsewhere.tag', 'Another computer') })
+  }
+
   private row(
     parent: HTMLElement,
     chat: { host: AiTaskHost; title: string; snippet: string; at: number; open: () => void; isOpen: boolean },
-  ): { el: HTMLElement; titleEl: HTMLElement; tagsEl: HTMLElement; actionsEl: HTMLElement } {
+  ): { el: HTMLElement; titleEl: HTMLElement; tagsEl: HTMLElement; actionsEl: HTMLElement; metaEl: HTMLElement } {
     const inTree = this.tab_ === 'all'
     const el = parent.createDiv({ cls: 'tree-item nav-file ai-chat__row', attr: { role: 'listitem' } })
     const self = el.createDiv({
@@ -443,9 +492,9 @@ export class ChatList {
     if (chat.snippet && (!inTree || this.query)) self.createDiv({ cls: 'ai-chat__row-snippet', text: chat.snippet })
     const meta = self.createDiv({ cls: 'ai-chat__row-meta' })
     if (!inTree) renderAiAgentIcon(meta, chat.host, 14)
-    meta.createSpan({ text: chatAgentName(chat.host) })
+    meta.createSpan({ text: agentLabel(chat.host) })
     meta.createSpan({ text: timeAgo(chat.at) })
-    return { el, titleEl, tagsEl, actionsEl }
+    return { el, titleEl, tagsEl, actionsEl, metaEl: meta }
   }
 }
 

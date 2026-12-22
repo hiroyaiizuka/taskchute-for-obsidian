@@ -6,6 +6,7 @@ import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatCo
 import { chatName } from '@/features/ai-task/chat/chatName'
 import { CurrentChatScreen } from '@/features/ai-task/chat/chatScreen'
 import { threadKey, type ChatOrigin } from '@/features/ai-task/chat/ChatThreadStore'
+import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import { splitReply } from '@/features/ai-task/chat/replyBlocks'
 import { chatAgentName } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
@@ -18,11 +19,12 @@ import { AcpSetupModal } from '../setup/AcpSetupModal'
 import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, type ChatCardHost } from './ChatCards'
 import { ChatComposer } from './ChatComposer'
-import { ChatList, type ActiveChat, type ChatListTab, type ChatPlace, type KnownChats } from './ChatList'
+import { ChatList, type ActiveChat, type ChatListTab, type ChatPlace, type ElsewhereChat, type KnownChats } from './ChatList'
 import { ChatMessages, workingRow } from './ChatMessages'
 import type { ChatBots } from './chatBots'
 import { iconButton, textButton } from './chatDom'
 import { openMenuAt } from './chatPicker'
+import { drawSharedChat } from './sharedChatPane'
 
 /** A past conversation, as much of it as is needed to go on with it. */
 export interface PastChat {
@@ -56,6 +58,8 @@ export interface ChatViewHost {
   createProject(onCreated: (path: string) => void): void
   openNote(path: string): void
   bots?(): ChatBots | undefined
+  /** The chats of the vault's projects, of every device. */
+  sharedChats?(): SharedChatStore | undefined
 }
 
 interface NewChat {
@@ -82,6 +86,8 @@ export class ChatView extends ItemView {
   private chatEl!: HTMLElement
   private shown: Shown | null = null
   private conversation: ChatConversation | null = null
+  /** The chat of another device on screen, instead of `shown`. */
+  private elsewhereId: string | null = null
   /** What is on screen of `conversation`. */
   private screen: { messages: ChatMessages; composer: ChatComposer; nameEl: HTMLElement; stateEl: HTMLElement; queueEl: HTMLElement; drawnStart: string | null; drawnEnd: string } | null = null
   private manager: AiTaskManager | undefined
@@ -122,10 +128,12 @@ export class ChatView extends ItemView {
       active: () => this.activeChats(),
       history: () => this.manager?.getSessionHistory(),
       known: () => this.knownChats(),
+      elsewhere: () => this.elsewhereChats(),
       projectName: (path) => this.host.projectName(path) ?? '',
       selected: () => this.selected(),
       openActive: (runId) => this.openRun(runId),
       openPast: (item) => void this.openPast(item),
+      openElsewhere: (id) => this.openElsewhere(id),
       close: (chat) => void this.closeChat(chat),
       create: () => this.createHere(),
       createIn: (project) => this.openNew({ project }),
@@ -137,6 +145,11 @@ export class ChatView extends ItemView {
     resizing.observe(this.contentEl)
     this.register(() => resizing.disconnect())
     this.register(this.currentScreen.watch(() => this.scheduleList(false)))
+    const unwatchShared = this.host.sharedChats?.()?.onChange(() => {
+      this.scheduleList(false)
+      if (this.elsewhereId !== null) this.openElsewhere(this.elsewhereId)
+    })
+    if (unwatchShared) this.register(unwatchShared)
     this.watchManager()
     this.showList()
     await this.list.refresh()
@@ -166,6 +179,56 @@ export class ChatView extends ItemView {
     const conversation = this.manager?.getConversation(runId)
     if (!conversation) return
     this.show({ kind: 'run', runId, record: this.manager?.getRun(runId) }, conversation)
+  }
+
+  /** A chat of the vault's projects: on this device to go on with it, one of another device to see what it wrote. */
+  async openShared(id: string): Promise<void> {
+    const thread = this.manager?.getChatThreads()?.list().find((known) => known.id === id)
+    if (!thread) {
+      this.openElsewhere(id)
+      return
+    }
+    const live = this.manager?.liveRunOf(id)
+    if (live) {
+      this.openRun(live.id)
+      return
+    }
+    const found = this.manager?.getSessionHistory()
+    const only = new Set([threadKey(thread.host, thread.sessionId)])
+    await found?.history.refresh()
+    for (const archived of [false, true]) {
+      const page = await found?.history.page({ folder: found.folder, only, archived, limit: 1 })
+      if (page?.items[0]) {
+        await this.openPast(page.items[0])
+        return
+      }
+    }
+    notifyGone()
+  }
+
+  private openElsewhere(id: string): void {
+    const chat = this.sharedChat(id)
+    this.leaveChat()
+    if (!chat) {
+      this.showList()
+      return
+    }
+    this.elsewhereId = id
+    drawSharedChat(this.chatEl, chat, {
+      app: this.host.app,
+      back: () => {
+        this.leaveChat()
+        this.showList()
+      },
+      openFile: (path) => this.host.openNote(path),
+      startedText: dayAndTime(chat.startedAt),
+    })
+    this.contentEl.addClass('is-chat')
+    this.list?.render()
+  }
+
+  private sharedChat(id: string): SharedChat | undefined {
+    return this.host.sharedChats?.()?.list().find((chat) => chat.id === id)
   }
 
   /** The list; beside a wide chat it is there anyway. */
@@ -317,6 +380,15 @@ export class ChatView extends ItemView {
     )
   }
 
+  private elsewhereChats(): ElsewhereChat[] {
+    const shared = this.manager ? (this.host.sharedChats?.()?.list() ?? []) : []
+    const own = new Set(this.manager?.getChatThreads()?.list().map(({ id }) => id))
+    const scope = this.currentScreen.scope()
+    return shared
+      .filter(({ id }) => !own.has(id))
+      .map((chat) => ({ ...this.placeOf(chat, scope), id: chat.id, host: chat.host, title: chat.name, updatedAt: chat.updatedAt }))
+  }
+
   /** What the run on screen, or in the list, was started from. */
   private originOf(record: AiRunRecord | undefined, { host, sessionId }: ChatConversation): ChatOrigin {
     return this.manager?.getChatThreads()?.find(host, sessionId) ?? record?.origin ?? {}
@@ -334,7 +406,8 @@ export class ChatView extends ItemView {
     }
   }
 
-  private selected(): { runId?: string; sessionId?: string } {
+  private selected(): ReturnType<ConstructorParameters<typeof ChatList>[1]['selected']> {
+    if (this.elsewhereId !== null) return { elsewhereId: this.elsewhereId }
     if (this.shown?.kind === 'run') return { runId: this.shown.runId, sessionId: this.conversation?.sessionId }
     return { sessionId: this.shown?.chat.sessionId }
   }
@@ -353,7 +426,7 @@ export class ChatView extends ItemView {
     const found = manager?.getSessionHistory()
     if (!manager || !found) return
     if (!(await found.history.canResume(item))) {
-      new Notice(t('aiChat.gone', 'This chat can no longer be found (its file or folder is gone).'))
+      notifyGone()
       await this.list?.refresh()
       return
     }
@@ -414,6 +487,7 @@ export class ChatView extends ItemView {
     this.screen = null
     this.conversation = null
     this.shown = null
+    this.elsewhereId = null
     this.chatEl.empty()
     this.contentEl.removeClass('is-chat')
   }
@@ -707,6 +781,10 @@ function dayAndTime(at: number): string {
       ? new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(days, 'day')
       : new Date(at).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' })
   return `${date} ${time}`
+}
+
+function notifyGone(): void {
+  new Notice(t('aiChat.gone', 'This chat can no longer be found (its file or folder is gone).'))
 }
 
 function notifyFailure(error: unknown): void {

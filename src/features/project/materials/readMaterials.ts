@@ -1,5 +1,7 @@
 import { TFile, getLinkpath, type App } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types'
+import { chatsToShow } from '@/features/ai-task/chat/chatsToShow'
+import type { SharedChat } from '@/features/ai-task/chat/SharedChatStore'
 import { goalFolderForUi } from '@/features/goal/GoalLinks'
 import { GOAL_LINK_KEY } from '@/features/goal/EffectiveGoal'
 import { PARENT_TASK_KEY } from '@/features/goal/GoalConfig'
@@ -18,6 +20,9 @@ export const PINNED_KEY = 'pinned'
 
 /** How a file belongs to the project. */
 export type MaterialRelation = 'embed' | 'link' | 'property' | 'backlink' | 'folder'
+
+/** The chat that wrote a file last. */
+export type MaterialWriter = Pick<SharedChat, 'id' | 'name' | 'host'>
 export type MaterialKind = 'note' | 'image' | 'code' | 'file'
 
 export interface Material {
@@ -27,9 +32,11 @@ export interface Material {
   /** The note it was found from; null for a file only pinned, or in the project's folder. */
   from: TFile | null
   relation: MaterialRelation | null
+  /** Only of a file that a chat of the project wrote. */
+  writer?: MaterialWriter
 }
 
-type MaterialsPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings'>
+type MaterialsPlugin = Pick<TaskChutePluginLike, 'app' | 'pathManager' | 'settings' | 'licenseManager' | 'sharedChats'>
 
 /** Properties that hold TaskChute's own links. */
 const OWN_LINK_KEYS = new Set([
@@ -56,7 +63,8 @@ function kindOf(file: TFile): MaterialKind {
 }
 
 /**
- * The files one step from the project (LEV-424): in or linked from its note
+ * The files the project's chats wrote (LEV-423), then those one step from the
+ * project (LEV-424): in or linked from its note
  * and its tasks' notes, linking to them, or in the project's own folder.
  * TaskChute's own notes are left out. Newest first.
  */
@@ -72,6 +80,11 @@ export function readMaterials(
   })
   const isOwnNote = ownNotes(plugin, project, tasks)
   const found = new Map<string, Material>()
+  for (const [path, writer] of writersOf(chatsToShow(plugin), project.path)) {
+    const file = app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile) || isOwnNote(file)) continue
+    found.set(path, { file, kind: kindOf(file), pinned: false, from: null, relation: null, writer })
+  }
   const add = (file: TFile | null, from: TFile | null, relation: MaterialRelation | null) => {
     if (!file || found.has(file.path) || isOwnNote(file)) return
     found.set(file.path, { file, kind: kindOf(file), pinned: false, from, relation })
@@ -106,6 +119,15 @@ export function readMaterials(
   return [...found.values()].sort(
     (a, b) => b.file.stat.mtime - a.file.stat.mtime || a.file.path.localeCompare(b.file.path),
   )
+}
+
+/** The files of the project's chats, by path, each with the chat that wrote it last. */
+function writersOf(chats: readonly SharedChat[], project: string): Map<string, SharedChat> {
+  const written = chats
+    .filter((chat) => chat.project === project)
+    .flatMap((chat) => chat.outputs.map(({ path, at }) => ({ path, at, chat })))
+    .sort((left, right) => left.at - right.at)
+  return new Map(written.map(({ path, chat }) => [path, chat]))
 }
 
 /** Whether a note is one TaskChute keeps: a task, a goal, a log, a recipe, the project itself or its instructions. */

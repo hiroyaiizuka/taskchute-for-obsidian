@@ -18,6 +18,12 @@ export function vaultPathOfLink(href: string, vaultFolder: string | undefined, i
     // A place in the file, as a heading or as `:12` for a line.
     .replace(/#.*$/u, '')
     .replace(/(\.\w+)(?::\d+){1,2}$/u, '$1')
+  return vaultPathOf(path, vaultFolder, ignoreCase)
+}
+
+/** The vault path of a file on this device; null outside the vault. A relative path is of the vault. */
+export function vaultPathOf(file: string, vaultFolder: string | undefined, ignoreCase: boolean): string | null {
+  const path = file.replace(/\\/gu, '/')
   if (!path.startsWith('/') && !/^[a-z]:\//iu.test(path)) return path.replace(/^\.\//u, '') || null
   if (!vaultFolder) return null
   const root = `${vaultFolder.replace(/\\/gu, '/').replace(/\/$/u, '')}/`
