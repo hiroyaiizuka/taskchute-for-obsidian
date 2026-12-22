@@ -3,7 +3,7 @@ import { normalizePath, type DataAdapter } from 'obsidian'
 /**
  * Where an AI session leaves its proposal: one JSON file per session in a
  * folder TaskChute owns. A dot folder, so Obsidian does not list or index it;
- * the plugin reads it through the adapter and removes it once read.
+ * the plugin removes it after the session handles it.
  */
 export const PROPOSAL_INBOX_FOLDER = '.taskchute/inbox'
 
@@ -46,17 +46,13 @@ export function writtenRecordPath(proposalPath: string): string {
 
 type RecordAdapter = Pick<DataAdapter, 'exists' | 'read'> & Partial<Pick<DataAdapter, 'write'>>
 
-/** What the record beside `proposalPath` holds; empty when there is none or it cannot be read. */
+/** Never treat an unreadable record as permission to repeat or overwrite its writes. */
 export async function readWrittenRecord(adapter: RecordAdapter, proposalPath: string): Promise<string[]> {
   const path = writtenRecordPath(proposalPath)
-  try {
-    if (!(await adapter.exists(path))) return []
-    const parsed: unknown = JSON.parse(await adapter.read(path))
-    return Array.isArray(parsed) ? parsed.filter((key): key is string => typeof key === 'string') : []
-  } catch (error) {
-    console.warn('[Goals] Could not read what the proposal already wrote', path, error)
-    return []
-  }
+  if (!(await adapter.exists(path))) return []
+  const parsed: unknown = JSON.parse(await adapter.read(path))
+  if (!Array.isArray(parsed) || !parsed.every(key => typeof key === 'string')) throw new Error('Invalid proposal record')
+  return parsed
 }
 
 export async function saveWrittenRecord(adapter: RecordAdapter, proposalPath: string, keys: readonly string[]): Promise<void> {
@@ -69,7 +65,7 @@ export async function saveWrittenRecord(adapter: RecordAdapter, proposalPath: st
   }
 }
 
-type InboxAdapter = Pick<DataAdapter, 'exists' | 'read' | 'remove' | 'mkdir'>
+type InboxAdapter = Pick<DataAdapter, 'exists' | 'read' | 'remove' | 'mkdir'> & Partial<Pick<DataAdapter, 'stat'>>
 
 export async function ensureProposalInbox(adapter: InboxAdapter): Promise<void> {
   if (!(await adapter.exists(PROPOSAL_INBOX_FOLDER))) await adapter.mkdir(PROPOSAL_INBOX_FOLDER)
@@ -81,8 +77,14 @@ export interface ProposalWatchOptions {
   path: string
   /** False once the session has ended; the watch then looks one last time and stops. */
   isAlive: () => boolean
-  /** Gets the file's text each time the AI writes it (it may write a revised one). */
-  onProposal: (text: string) => void
+  /** Call consume after handling this revision. Interrupted reviews leave it in the inbox. */
+  onProposal: (text: string, consume: () => Promise<void>, retry: boolean) => void
+  canRetry?: () => boolean
+  /** An unfinished proposal already present when the conversation resumes. */
+  previous?: string
+  previousMtime?: number
+  beforeTake?: () => Promise<void>
+  onStop?: () => void
   intervalMs?: number
 }
 
@@ -97,14 +99,14 @@ function isCompleteJson(text: string): boolean {
 }
 
 /**
- * Looks for the session's proposal file while the session runs. Each time it
- * appears as complete JSON it is read, removed and handed over, so a revised
- * proposal is seen too. A half-written file is left for the next look, unless
- * the session has ended. Returns a function that stops the watch.
+ * Deliver each revision once, even while a confirmation is open. A half-written
+ * file waits for the next poll unless the session has ended.
  */
 export function watchProposal(options: ProposalWatchOptions): () => void {
   const { adapter, path, isAlive, onProposal } = options
   let stopped = false
+  let previous = options.previous
+  let previousMtime = options.previousMtime
   let busy = false
   const check = async () => {
     if (stopped || busy) return
@@ -113,12 +115,25 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
     try {
       if (await adapter.exists(path)) {
         const text = await adapter.read(path)
+        const mtime = (await adapter.stat?.(path))?.mtime
+        const retry = text === previous && previousMtime !== undefined && mtime !== undefined &&
+          mtime !== previousMtime && options.canRetry?.() === true
+        if (text === previous && !retry) {
+          previousMtime = mtime
+          if (!alive) stop()
+          return
+        }
         if (alive && !isCompleteJson(text)) return
-        // Stopped while reading: keep the file, since nobody will get it now.
+        if (options.beforeTake) await options.beforeTake()
         if (stopped) return
-        await adapter.remove(path)
-        if (!stopped) onProposal(text)
-      }
+        previous = text
+        previousMtime = mtime
+        onProposal(text, async () => {
+          if (previous !== text || await adapter.read(path) !== text) return
+          await adapter.remove(path)
+          previous = undefined
+        }, retry)
+      } else previous = undefined
     } catch (error) {
       console.warn('[Goals] Could not read the AI proposal', error)
     } finally {
@@ -128,8 +143,10 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
   }
   const timer = window.setInterval(() => void check(), options.intervalMs ?? 1500)
   const stop = () => {
+    if (stopped) return
     stopped = true
     window.clearInterval(timer)
+    options.onStop?.()
   }
   return stop
 }
