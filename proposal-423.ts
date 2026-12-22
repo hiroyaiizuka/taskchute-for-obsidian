@@ -37,9 +37,19 @@ async function begin(session: Session, home: string, testInfo: { outputPath(name
   const fake = fakeClaude(testInfo, home)
   quietShell(home)
   await applySettings(page, fake.cli)
+  // createNotes waits for frontmatter, and AGENTS.md has none.
+  if (!legacy) await page.evaluate(async ([target, text]) => {
+    const vault = window.app.vault as any
+    const parts = target.split("/").slice(0, -1)
+    for (let n = 1; n <= parts.length; n++) {
+      const folder = parts.slice(0, n).join("/")
+      if (!(await vault.adapter.exists(folder))) await vault.createFolder(folder)
+    }
+    await vault.create(target, text)
+  }, [rulesPath, words.rules] as const)
   await createNotes(page, {
     [`${GOALS}/${words.goal}.md`]: "---\nstatus: in-progress\n---\n",
-    [rulesPath]: legacy ? `---\ntaskchute_kind: project-instructions\n---\n${words.rules}` : words.rules,
+    ...(legacy ? { [rulesPath]: `---\ntaskchute_kind: project-instructions\n---\n${words.rules}` } : {}),
     [notePath]: `---\nstatus: in-progress\ngoal: "[[${words.goal}]]"\nai_instructions: "[[${rulesPath.replace(/\.md$/, "")}]]"\n---\n${words.body}`,
   })
   await openFromMenu(page, "tree")
