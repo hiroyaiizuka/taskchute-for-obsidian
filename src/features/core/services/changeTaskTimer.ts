@@ -42,9 +42,10 @@ async function changeNow(
   const onToday = open.find((view) => view.getCurrentDateString() === today)
   const work = (view: TaskTimerView) => view.changeTaskTimerForRequest(file, change)
   let outcome: TaskTimerChangeOutcome | 'no-view'
-  if (onToday) {
-    // A note written a moment ago may not be on its list yet.
-    await readBackIn(onToday)
+  // A note written a moment ago may not be on its list yet.
+  if (onToday) await readBackIn(onToday)
+  // The person may have moved it to another day meanwhile.
+  if (onToday?.getCurrentDateString() === today) {
     outcome = await work(onToday)
   } else {
     outcome = await inBackgroundView(views, ['changeTaskTimerForRequest'], work)
@@ -52,7 +53,13 @@ async function changeNow(
   if (outcome === 'no-view') return 'failed'
   if (outcome !== 'changed') return outcome
   for (const view of open) {
-    if (view !== onToday) await readBackIn(view)
+    if (view === onToday && view.getCurrentDateString() === today) continue
+    try {
+      await readBackIn(view)
+    } catch (error) {
+      // The change is made; a view that could not show it must not undo that.
+      console.error('[TaskChute] A list could not read a change back in', error)
+    }
   }
   return outcome
 }

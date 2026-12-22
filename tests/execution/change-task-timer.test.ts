@@ -66,3 +66,26 @@ test('changes asked for in a row run one after another, also after one that thre
     'today start', 'today start done', 'today stop', 'today stop done',
   ])
 })
+
+test('a view moved to another day while it was reading is not worked in', async () => {
+  const log: string[] = []
+  let date = getToday()
+  const moved: TaskTimerView = {
+    ...view('moved', date, log),
+    getCurrentDateString: () => date,
+    reloadTasksAndRestore: async () => { log.push('moved reads'); date = '2099-01-01' },
+  }
+  const source = views([moved], view('background', getToday(), log), log)
+  await expect(changeTaskTimer(source, file, { kind: 'start' })).resolves.toBe('changed')
+  expect(log).toEqual(['moved reads', 'background reads', 'background start', 'background start done', 'closed', 'moved reads'])
+})
+
+test('a change that was made stays made when another view cannot read it in', async () => {
+  const error = jest.spyOn(console, 'error').mockImplementation(() => undefined)
+  const log: string[] = []
+  const broken = { ...view('broken', '2020-01-01', log), reloadTasksAndRestore: () => Promise.reject(new Error('closed')) }
+  const open = [broken, view('yesterday', '2020-01-02', log), view('today', getToday(), log)]
+  await expect(changeTaskTimer(views(open, null, log), file, { kind: 'start' })).resolves.toBe('changed')
+  expect(log).toContain('yesterday reads')
+  error.mockRestore()
+})
