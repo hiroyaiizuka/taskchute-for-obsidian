@@ -58,7 +58,8 @@ export function lastRun(facts: Pick<TaskCardFacts, 'runs' | 'reopenedAt'>): Logg
 
 /**
  * The column a task is in. A routine is done only on the day it was run; a
- * one-off task stays done until it is put back or given a later day.
+ * one-off task stays done until it is put back, given a later day, or marked by
+ * hand as not done.
  */
 export function columnOf(facts: TaskCardFacts, today: string): TaskColumn {
   if (facts.runningSince !== null) return 'running'
@@ -66,7 +67,7 @@ export function columnOf(facts: TaskCardFacts, today: string): TaskColumn {
   if (last?.date === today) return 'done'
   if (facts.handStatus === 'done') return 'done'
   if (facts.isToday) return 'today'
-  if (facts.isRoutine || !last || facts.handStatus === 'todo') return 'todo'
+  if (facts.isRoutine || !last || facts.handStatus !== null) return 'todo'
   return facts.targetDate !== null && facts.targetDate > last.date ? 'todo' : 'done'
 }
 
