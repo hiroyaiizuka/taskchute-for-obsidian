@@ -22,16 +22,16 @@ type Choice = { kind: 'all' } | { kind: 'project'; project: BotProjectChoice } |
 
 /** First the projects the Bot is to look after, then its name. */
 export function openCreateBot(host: CreateBotHost): void {
-  new ProjectsModal(host, new Set()).open()
+  new ProjectsModal(host, false, new Set()).open()
 }
 
 /** Several projects are chosen here, with a window like Obsidian's quick switcher. */
 class ProjectsModal extends SuggestModal<Choice> {
   private countEl!: HTMLElement
-  private isAll = false
 
   constructor(
     private readonly host: CreateBotHost,
+    private isAll: boolean,
     private readonly chosen: Set<string>,
   ) {
     super(host.app)
@@ -84,7 +84,7 @@ class ProjectsModal extends SuggestModal<Choice> {
   selectSuggestion(choice: Choice): void {
     if (choice.kind === 'create') {
       this.close()
-      this.host.createProject((path) => new ProjectsModal(this.host, new Set([path])).open())
+      this.host.createProject((path) => new ProjectsModal(this.host, false, new Set([path])).open())
       return
     }
     if (choice.kind === 'all') {
@@ -139,7 +139,7 @@ class NameModal extends Modal {
         role: 'cancel',
         onClick: () => {
           this.close()
-          new ProjectsModal(this.host, new Set(this.projects === 'all' ? [] : this.projects)).open()
+          new ProjectsModal(this.host, this.projects === 'all', new Set(this.projects === 'all' ? [] : this.projects)).open()
         },
       },
       { text: t('bot.create.create', 'Create'), role: 'primary', type: 'submit' },
