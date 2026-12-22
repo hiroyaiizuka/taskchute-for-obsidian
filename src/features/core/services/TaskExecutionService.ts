@@ -4,6 +4,7 @@ import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { ScopedTranslator } from '@/i18n'
+import type { RunningTaskDeletion } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
   instance: TaskInstance
@@ -22,8 +23,8 @@ export interface TaskExecutionHost {
   startGlobalTimer(): void
   restartTimerService(): void
   stopTimers(): void
-  saveRunningTasksState(): Promise<void>
-  removeRunningTaskRecord: (params: { instanceId?: string; taskPath?: string; taskId?: string }) => Promise<void>
+  saveRunningTasksState(started?: TaskInstance): Promise<void>
+  removeRunningTaskRecord: (params: RunningTaskDeletion) => Promise<void>
   sortTaskInstancesByTimeOrder(): void
   saveTaskOrders(): Promise<void>
   executionLogService: {
@@ -138,7 +139,7 @@ export class TaskExecutionService {
         }
       }
       if (!handledCrossDay) {
-        await this.host.saveRunningTasksState()
+        await this.host.saveRunningTasksState(isCrossDayStart ? undefined : inst)
         this.host.renderTaskList()
       }
 
@@ -216,6 +217,9 @@ export class TaskExecutionService {
         instanceId: inst.instanceId,
         taskPath: inst.task?.path,
         taskId: inst.task?.taskId,
+        stoppedTimer: inst.startTime
+          ? { date: inst.date ?? this.host.getCurrentDateString(), startMs: inst.startTime.getTime() }
+          : undefined,
       })
 
       const durationSec = Math.floor(
@@ -228,8 +232,6 @@ export class TaskExecutionService {
         inst.task.path,
         this.host.isDuplicateInstance?.(inst) === true ? inst.instanceId : undefined,
       )
-
-      await this.host.saveRunningTasksState()
 
       const heatmap = new HeatmapService({
         app: this.host.app,

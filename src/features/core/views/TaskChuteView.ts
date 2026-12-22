@@ -36,7 +36,7 @@ import TaskExecutionService, {
   CrossDayStartPayload,
   calculateCrossDayDuration,
 } from "@/features/core/services/TaskExecutionService"
-import type { RunningTaskRecord } from "@/features/core/services/RunningTasksService"
+import type { RunningTaskDeletion, RunningTaskRecord } from "@/features/core/services/RunningTasksService"
 import NavigationController from "@/ui/navigation/NavigationController"
 import ProjectController from "@/ui/project/ProjectController"
 import { GoogleCalendarService } from "@/features/calendar/services/GoogleCalendarService"
@@ -2667,7 +2667,7 @@ export class TaskChuteView
     await this.dayStateManager.persist(dateStr)
   }
 
-  public async removeRunningTaskRecord(params: { instanceId?: string; taskPath?: string; taskId?: string }): Promise<void> {
+  public async removeRunningTaskRecord(params: RunningTaskDeletion): Promise<void> {
     await this.runningTasksService.deleteByInstanceOrPath(params)
   }
 
@@ -4153,7 +4153,11 @@ export class TaskChuteView
   // Running Task Persistence Methods
   // ===========================================
 
-  async saveRunningTasksState(): Promise<void> {
+  async saveRunningTasksState(started?: TaskInstance): Promise<void> {
+    if (started) {
+      // Let startInstance roll back if the timer cannot be saved.
+      return this.runningTasksService.save([started], this.getCurrentDateString(), 'upsert')
+    }
     try {
       const runningInstances = this.taskInstances.filter(
         (inst) => inst.state === "running",
