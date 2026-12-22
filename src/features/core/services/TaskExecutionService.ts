@@ -68,7 +68,7 @@ export class TaskExecutionService {
   async startInstance(inst: TaskInstance, writeTargetDate?: (todayKey: string) => Promise<void>): Promise<boolean> {
     const previousState = inst.state
     const previousStartTime = inst.startTime
-    const previousSlotKey = inst.slotKey
+    let previousSlotKey = inst.slotKey
     const previousOriginalSlotKey = inst.originalSlotKey
     const previousCurrentInstance = this.host.getCurrentInstance()
     try {
@@ -94,6 +94,7 @@ export class TaskExecutionService {
         this.waiting.add(inst)
         await ready.finally(() => this.waiting.delete(inst))
         if (inst.state !== previousState) return false
+        previousSlotKey = inst.slotKey
       }
 
       try {

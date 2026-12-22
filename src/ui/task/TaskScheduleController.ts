@@ -137,8 +137,10 @@ export default class TaskScheduleController {
 
     try {
       const oldTarget = this.parseTargetDateString((inst.task?.frontmatter as Record<string, unknown> | undefined)?.target_date)
+      const { state } = inst
       const ready = this.host.readyToChange?.(inst, dateStr, oldTarget ?? dateStr)
       if (ready) await ready
+      if (inst.state !== state) throw new Error('The task was started or stopped before it could move')
       // Check if this is a duplicate instance
       const isDuplicate = this.host.isDuplicateInstance?.(inst) ?? false
 

@@ -279,6 +279,8 @@ export class TaskChuteView
   /** Rows a waiting comment change may belong to, though another day is shown by then. */
   private readonly commentedRows = new Map<string, TaskInstance>()
   private readonly settling = new WeakSet<TaskInstance>()
+  /** Rows waiting to go to another day: until then nothing else may change them. */
+  private readonly leaving = new Set<string>()
   public currentDayState: DayState | null = null
   public currentDayStateKey: string | null = null
   public readonly dayStateManager: DayStateStoreService
@@ -1569,7 +1571,7 @@ export class TaskChuteView
     // available. maybeStartAiRunForInstance is intentionally a no-op in that
     // case, so gate before TaskExecutionService changes the target.
     const managerAtDispatch = this.plugin.aiTaskManager
-    if (!managerAtDispatch) return null
+    if (!managerAtDispatch || this.taskExecutionService.waiting?.has(target)) return null
 
     const { file, path, taskId } = target.task
     const id = taskId ?? extractTaskIdFromFrontmatter(target.task.frontmatter)
@@ -1882,6 +1884,7 @@ export class TaskChuteView
     this.invalidateAiStartAttempt(target)
     if (cause === 'settling') this.settling.add(target)
     const stopped = await this.taskExecutionService.stopInstance(target, undefined)
+    this.settling.delete(target)
     if (stopped) this.maybeStopAiRunForInstance(target, cause)
     return stopped
   }
@@ -2658,12 +2661,19 @@ export class TaskChuteView
    */
   public readyToChange(row?: TaskInstance, ...otherDays: string[]): Promise<void> | undefined {
     const shown = this.getCurrentDateString()
+    if (row && this.leaving.has(row.instanceId)) return Promise.reject(new DayStateUnreadableError(shown.slice(0, 7)))
     const isListed = () => row !== undefined && this.taskInstances.some((inst) => inst.instanceId === row.instanceId)
     const wasListed = isListed()
     const waits = [shown, ...otherDays].flatMap((dateStr) => this.recoverUnreadMonth(dateStr) ?? [])
     if (waits.length === 0) return undefined
-    return Promise.all(waits).then(() => {
-      if (this.getCurrentDateString() !== shown || (wasListed && !isListed())) {
+    const read = Promise.all(waits)
+    if (row && otherDays.length > 0) {
+      const settle = () => void this.leaving.delete(row.instanceId)
+      this.leaving.add(row.instanceId)
+      void read.then(settle, settle)
+    }
+    return read.then(() => {
+      if (this.isClosingOrClosed || this.getCurrentDateString() !== shown || (wasListed && !isListed())) {
         throw new DayStateUnreadableError(shown.slice(0, 7))
       }
     })
@@ -4202,6 +4212,7 @@ export class TaskChuteView
     this.invalidateAiStartAttempt(inst)
     if (cause === 'settling') this.settling.add(inst)
     const stopped = await this.taskExecutionService.stopInstance(inst, stopTime)
+    this.settling.delete(inst)
     // Kill the coupled AI run only when the instance actually transitioned
     // running -> done (a no-op stop must not touch the AI run).
     if (stopped) {

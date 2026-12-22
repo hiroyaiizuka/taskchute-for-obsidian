@@ -189,7 +189,7 @@ test.each([
     if (route === 'missing CLI') h.resolve.mockRejectedValueOnce(new Error('missing'))
     Object.assign(plugin.app, { fileManager: { processFrontMatter: write } })
     Object.assign(view, {
-      taskExecutionService: new TaskExecutionService(view as never),
+      taskExecutionService: new TaskExecutionService(view as never), leaving: new Set<string>(),
       tv: (_key: string, fallback: string) => fallback, currentDate: new Date(2001, 0, 1),
       isDuplicateInstance: () => false, startGlobalTimer: jest.fn(), restartTimerService: jest.fn(),
       moveDuplicateEntryToDate: async () => false, clearTaskDeletionForDate: jest.fn(), persistCrossDayRunningTasks: jest.fn(),
