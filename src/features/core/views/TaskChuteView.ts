@@ -116,6 +116,7 @@ import {
 } from "@/features/task-actions/TaskActionAiTaskStarter"
 import { readTaskActions } from "@/features/task-actions/TaskActionsConfig"
 import { TaskActionsModal } from "@/features/task-actions/ui/TaskActionsModal"
+import { ESTIMATE_FIELD, normalizeEstimate } from "@/features/estimate/estimateMinutes"
 import { DayForecastController } from "@/features/estimate/DayForecastController"
 import { TaskGoalController } from "@/features/goal/ui/TaskGoalController"
 import { shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
@@ -4286,6 +4287,12 @@ export class TaskChuteView
     // Only the project belongs on this persisted timer. Importing the AI
     // routine's current linkage can stop a different day's human task.
     await refreshTaskProject(this, task)
+    // The estimate it is finished with is the note's, as for a row on the list.
+    const note = this.app.vault.getAbstractFileByPath(record.taskPath)
+    const estimate = note instanceof TFile
+      ? normalizeEstimate(this.app.metadataCache.getFileCache(note)?.frontmatter?.[ESTIMATE_FIELD])
+      : null
+    if (estimate !== null) task.frontmatter = { ...task.frontmatter, [ESTIMATE_FIELD]: estimate }
     const instanceId =
       record.instanceId ??
       this.generateInstanceId(task, record.date ?? this.getCurrentDateString())
