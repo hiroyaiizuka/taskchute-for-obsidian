@@ -22,6 +22,12 @@ export function syncedStage() {
   return Object.keys(stages).find(key => stages[key][1] === digest)
 }
 
+// A branch older than the control brings in the control's own code when it takes in main. That merge is not a change.
+export function changedAfter(control, head = 'HEAD') {
+  return git('log', '--first-parent', '--format=%H', control + '..' + head, '--', ...covered).split('\n').filter(Boolean)
+    .find(sha => git('merge-base', control, sha + '^1').trim() === control)
+}
+
 export function product(profile) {
   const head = git('rev-parse', 'HEAD').trim()
   const src = git('rev-parse', 'HEAD:src').trim()
@@ -44,7 +50,7 @@ export function product(profile) {
   }
   if (profile === 'current' && !has('ProjectUpdateConfirmModal') && syncedStage() === 'control') {
     // A matching manifest is not enough once reviewed proposal code has landed and been taken out again.
-    const changed = git('log', '-1', '--first-parent', '--format=%H', stages.control[0] + '..HEAD', '--', ...covered).trim()
+    const changed = changedAfter(stages.control[0])
     assert(!changed, 'Proposal code changed after the pinned control in ' + changed)
     return 'control'
   }

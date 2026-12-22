@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { commonmarkLanguage } from '@codemirror/lang-markdown'
-import { covered, stages, syncedStage } from './profiles.mjs'
+import { changedAfter, covered, stages, syncedStage } from './profiles.mjs'
 import { git, inspect, isRelease, range, scope } from './scope.mjs'
 
 const read = path => readFileSync(path, 'utf8')
@@ -192,9 +192,14 @@ const pull = (base, head, repo = 'owner/plugin') => ({
 })
 assert(isRelease(pull('main', 'release/3.1.11')))
 assert(!isRelease(pull('main', 'feat/release')))
+assert(!isRelease(pull('main', 'release/fix-button')))
 assert(!isRelease(pull('release/3.1.11', 'release/3.1.10')))
 assert(!isRelease(pull('main', 'release/3.1.11', 'fork/plugin')))
 verifyPlan({ ...scope({}, change), files: change, body: '', release: true }, click, '', '')
+
+// Real merges on main: a fix branch taking in its release branch, then release 3.1.10 landing on 3.1.9.
+assert.equal(changedAfter('a1060d2d3e5817e1af7949150f09f22cdf59771c', '4ed584e4ca4b82f61444daa47f6be1f045c233cb'), undefined)
+assert.equal(changedAfter('523b725a946e8afc6b290dc74c423ee047a8deee', '8861b5adbd50ef38aa1ccbdb624e229c628d962d'), '8861b5adbd50ef38aa1ccbdb624e229c628d962d')
 
 const plan = inspect()
 console.log('Regression:', plan.regression, 'Strict maintenance:', plan.strict)

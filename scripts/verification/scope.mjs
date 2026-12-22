@@ -45,7 +45,7 @@ export function scope(event, files) {
 
 // Each pull request into the release branch already showed its own images.
 export function isRelease({ base, head }) {
-  return base.ref === 'main' && head.ref.startsWith('release/') && head.repo?.full_name === base.repo.full_name
+  return base.ref === 'main' && /^release\/\d+\.\d+\.\d+$/.test(head.ref) && head.repo?.full_name === base.repo.full_name
 }
 
 export function inspect() {
