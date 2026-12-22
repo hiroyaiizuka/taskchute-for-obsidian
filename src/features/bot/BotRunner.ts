@@ -25,6 +25,8 @@ const LATE_MS = 60 * 60_000
 const DAY_MS = 86_400_000
 /** Answers that could not be taken are tried again after this. */
 const ANSWER_AGAIN_MS = 60 * 60_000
+/** Then they wait for the user, and leave the runs of the day to the schedule. */
+const ANSWER_TRIES = 3
 
 type Outcome = { cards?: number; suggestions?: number; text?: string }
 
@@ -34,8 +36,8 @@ export class BotRunner {
   private logService: ExecutionLogService | null = null
   private machineId: string | null = null
   private readonly atWork = new Set<string>()
-  /** When taking the answers failed last, by Bot. */
-  private readonly answersFailed = new Map<string, number>()
+  /** When answers were given to a Bot last without all of them being taken, and how often in a row. */
+  private readonly answersLeft = new Map<string, { at: number; times: number }>()
   private readonly stopping = new AbortController()
   private isTicking = false
   /** Another computer had the Bots, or AI was off, since the last look. */
@@ -200,11 +202,11 @@ export class BotRunner {
     const answered = this.store.items(bot.id).filter((item) => item.status === 'in_progress')
     // Over the limit they wait for tomorrow, without a record of it each time.
     if (answered.length === 0 || runsOfDay(this.store.runs(bot.id), now) >= RUNS_PER_DAY) return false
-    const failed = this.answersFailed.get(bot.id)
+    const left = this.answersLeft.get(bot.id)
     return (
-      failed === undefined ||
-      now.getTime() - failed > ANSWER_AGAIN_MS ||
-      answered.some((item) => Date.parse(item.answeredAt ?? '') > failed)
+      left === undefined ||
+      (left.times < ANSWER_TRIES && now.getTime() - left.at > ANSWER_AGAIN_MS) ||
+      answered.some((item) => Date.parse(item.answeredAt ?? '') > left.at)
     )
   }
 
@@ -221,12 +223,10 @@ export class BotRunner {
       const runId = await this.store.addRun(bot, { kind, status: 'running', skipped: null })
       try {
         const { text = '', ...counts } = await doIt()
-        if (kind === 'answer') this.answersFailed.delete(bot.id)
         await this.store.endRun(bot, runId, { status: 'done', text, ...counts })
       } catch (error) {
         // The plugin is being left: the next start says so.
         if (this.stopping.signal.aborted) return
-        if (kind === 'answer') this.answersFailed.set(bot.id, Date.now())
         console.warn('[Bot] A run stopped halfway', error)
         await this.store.endRun(bot, runId, { status: 'failed', text: problemText(error) })
       }
@@ -266,6 +266,7 @@ export class BotRunner {
     const now = new Date()
     const items = this.store.items(bot.id).filter((item) => item.status === 'in_progress')
     if (items.length === 0) return {}
+    this.answersLeft.set(bot.id, { at: now.getTime(), times: (this.answersLeft.get(bot.id)?.times ?? 0) + 1 })
     const digest = await readBotDigest(this.plugin, this.logs, bot, now)
     const taskOf = (item: BotItem): string | null =>
       [...digest.targets].find(([, target]) => target.kind === 'task' && target.hasDay && target.key === targetOf(item))?.[0] ?? null
@@ -284,6 +285,7 @@ export class BotRunner {
       if (date !== null && task !== null) await this.moveTask(targetOf(item), date)
       await this.store.received(item.itemId)
     }
+    if (taken.length === items.length) this.answersLeft.delete(bot.id)
     return { text: taken.map(({ reply }) => reply).join(' ') }
   }
 
