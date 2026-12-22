@@ -2171,7 +2171,8 @@ export class TaskChuteView
     if (unsettled) throw new Error('A linked AI timer could not be stopped')
   }
 
-  private async isTimerSaved(inst: TaskInstance): Promise<boolean> {
+  /** With `sameStart`, a timer started or edited since does not count. */
+  private async isTimerSaved(inst: TaskInstance, sameStart = false): Promise<boolean> {
     try {
       // loadForDate reports an unreadable file as no timers.
       await this.runningTasksService.findByInstanceOrPathStrict({ instanceId: inst.instanceId })
@@ -2180,7 +2181,8 @@ export class TaskChuteView
     }
     const timers = await this.runningTasksService.loadForDate(inst.date ?? this.getCurrentDateString())
     return timers.some(timer =>
-      timer.instanceId ? timer.instanceId === inst.instanceId : timer.taskPath === inst.task.path,
+      (timer.instanceId ? timer.instanceId === inst.instanceId : timer.taskPath === inst.task.path) &&
+      (!sameStart || Date.parse(timer.startTime) === inst.startTime?.getTime()),
     )
   }
 
@@ -4161,6 +4163,11 @@ export class TaskChuteView
           this.stopInstanceFor(linkedCause, partner),
         )
       }
+    } else if (cause === 'user' && inst.state === 'running' && this.taskInstances.includes(inst)) {
+      const saved = await this.isTimerSaved(inst, true)
+      // Another view stopped or changed this timer, so the row on screen is
+      // stale. On a double click the first stop has marked the row by now.
+      if (!saved && inst.state === 'running') await this.reloadTasksAndRestore({ runBoundaryCheck: true })
     }
     const viewDate = this.getViewDate()
     const today = new Date()

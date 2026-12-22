@@ -1419,6 +1419,58 @@ describe('TaskChuteView stop button coupling', () => {
     expect(execution.stopInstance).toHaveBeenCalledTimes(1)
   })
 
+  describe('a refused stop', () => {
+    const start = new Date(2026, 11, 22, 9, 0)
+    const later = new Date(2026, 11, 22, 9, 30)
+
+    function setUpRefusedStop(savedStart: Date | 'none' | 'unreadable') {
+      const { view, execution } = setUp()
+      const inst = { ...makeRunningInstance(), startTime: start }
+      view.taskInstances = [inst]
+      execution.stopInstance.mockResolvedValue(false)
+      const records = savedStart instanceof Date
+        ? [{ date: view.getCurrentDateString(), taskTitle: 'ai-task', taskPath: TASK_PATH,
+          startTime: savedStart.toISOString(), instanceId: inst.instanceId }]
+        : []
+      const { runningTasksService } = view
+      jest.spyOn(runningTasksService, 'findByInstanceOrPathStrict').mockImplementation(async () => {
+        if (savedStart === 'unreadable') throw new Error('unreadable')
+        return records[0]
+      })
+      const load = jest.spyOn(runningTasksService, 'loadForDate').mockResolvedValue(records)
+      const reload = jest.spyOn(view, 'reloadTasksAndRestore').mockResolvedValue()
+      return { view, inst, load, reload }
+    }
+
+    test.each([
+      ['another view stopped the timer', 'none', 1],
+      ['another view started it again', later, 1],
+      ['the timer is still saved', start, 0],
+      ['the timer file cannot be read', 'unreadable', 0],
+    ] as const)('when %s', async (_, savedStart, reloads) => {
+      const { view, inst, reload } = setUpRefusedStop(savedStart)
+      await view.stopInstance(inst)
+      expect(reload).toHaveBeenCalledTimes(reloads)
+    })
+
+    test('does not reload for a second click while the first stop is finishing', async () => {
+      const { view, inst, load, reload } = setUpRefusedStop('none')
+      load.mockImplementation(async () => {
+        inst.state = 'done'
+        return []
+      })
+      await view.stopInstance(inst)
+      expect(reload).not.toHaveBeenCalled()
+    })
+
+    test('does not reload for a timer that is not on this screen', async () => {
+      const { view, inst, reload } = setUpRefusedStop('none')
+      view.taskInstances = []
+      await view.stopInstance(inst)
+      expect(reload).not.toHaveBeenCalled()
+    })
+  })
+
   test('a no-op human stop (instance not running) leaves the AI run alone', async () => {
     const { manager, view, execution } = setUp()
     manager.getActiveRunForTask.mockReturnValue(makeRecord())
