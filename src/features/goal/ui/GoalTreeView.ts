@@ -5,7 +5,6 @@ import { RecipeService } from '@/features/recipe/services/RecipeService'
 import { markProjectInProgress } from '@/features/project/markProjectInProgress'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
-import { resumeSessionTask } from '../resumeSessionTask'
 import { revealView } from '@/utils/showLeaf'
 import { formatDate } from '@/utils/date'
 import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
@@ -44,9 +43,6 @@ import { canUsePickedLaunch, checkPickedEffort, notifyPickChanged, notifyPickUna
 import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
 import { shouldOfferProUpgrade } from '@/features/license/ui/ProUpgradePrompt'
 import { prepareTaskForAiStart, type TaskAiStartTarget } from '../taskAiStart'
-import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
-import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
-import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
 import { ExecutionLogService, type LoggedRun } from '@/features/log/services/ExecutionLogService'
 import { currentProjectTaskNames, openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
@@ -59,7 +55,6 @@ import { readTaskCardFacts } from '@/features/project/board/readTaskCards'
 import { columnOf } from '@/features/project/board/taskBoardModel'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
-import { RememberedAiRuns } from './RememberedAiRuns'
 import { createDragGrip } from './dragGrip'
 import { filterGoalTree, narrowingDue, normalizeGoalTreeFilter, projectStateKey, type GoalTreeFilter, type TreeItemState } from '../GoalTreeFilter'
 import { renderFilterControl } from './GoalTreeFilterBar'
@@ -70,13 +65,10 @@ import { renderTreeView, type TreeViewNode } from '@/ui/components/tree/TreeView
  * one screen. Opening a goal lists its child goals, its projects with their
  * status (the "portfolio" view) and its tasks. Every row opens its note.
  */
-/** Device-local list of the sessions shown under the goal tree (oldest first). */
-export const GOAL_TREE_RUNS_STORAGE_KEY = 'taskchute-plus.goal-tree-runs.v1'
 
 export class GoalTreeView extends ItemView {
   /** Set while the view is closed. */
   private closed = false
-  private readonly rememberedRuns = new RememberedAiRuns(() => this.app, GOAL_TREE_RUNS_STORAGE_KEY, () => this.plugin.aiTaskManager)
   /** Goals opened by the user, kept while the view lives. */
   private readonly expanded = new Set<string>()
   private initialized = false
@@ -93,8 +85,6 @@ export class GoalTreeView extends ItemView {
   /** The tree's own area; refresh() redraws only this, never the terminal below. */
   private treeEl: HTMLElement | null = null
   /** The goal tree's AI sessions open in a terminal under the tree. */
-  private aiPaneEl: HTMLElement | null = null
-  private aiPane: AiRunPaneController | null = null
   private readonly disposers = new Set<() => void>()
   /** A drop is being saved; the next one waits for the tree drawn from it, or it would plan against the old one. */
   private arranging = false
@@ -133,7 +123,6 @@ export class GoalTreeView extends ItemView {
     this.containerEl.addClass('goal-tree-view')
     this.contentEl.empty()
     this.treeEl = this.contentEl.createDiv({ cls: 'goal-tree-view__tree' })
-    this.aiPaneEl = this.contentEl.createDiv({ cls: 'ai-pane-container goal-tree-view__ai-pane' })
     const schedule = () => this.scheduleRefresh()
     this.registerEvent(this.app.metadataCache.on('changed', schedule))
     this.registerEvent(this.app.vault.on('rename', schedule))
@@ -160,9 +149,6 @@ export class GoalTreeView extends ItemView {
       if (event.key === 'Escape') this.closeFilterPanel()
     })
     this.refresh()
-    // After a restart the manager has brought the sessions back, but the pane
-    // under the tree is only made when one is shown: show them again here.
-    this.app.workspace.onLayoutReady(() => this.restoreAiPane())
     await Promise.resolve()
   }
 
@@ -172,8 +158,6 @@ export class GoalTreeView extends ItemView {
     aiPickerWithin(this.contentEl)?.(false)
     this.drag.cancel()
     window.clearTimeout(this.refreshTimer)
-    this.aiPane?.unmount()
-    this.aiPane = null
     for (const dispose of [...this.disposers]) dispose()
     this.disposers.clear()
     this.containerEl.empty()
@@ -216,74 +200,6 @@ export class GoalTreeView extends ItemView {
       this.revealed = null
       this.contentEl.querySelectorAll('.goal-tree__row.is-revealed').forEach((el) => el.removeClass('is-revealed'))
     }, REVEAL_MS)
-  }
-
-  /** Shows a session (startGoalSession) in the terminal under the tree. */
-  showAgentRun(runId: string): void {
-    this.rememberRun(runId)
-    this.mountAiPane()?.openRun(runId)
-  }
-
-  /** × on a finished session's tab without a dialog (LEV-459); false when this view does not show it. */
-  closeFinishedAiRunTab(runId: string): boolean {
-    return this.aiPane?.closeFinishedRun(runId) ?? false
-  }
-
-  /**
-   * AI turned on, or Pro confirmed, after the view opened: the sessions it had
-   * come back now (the manager did not exist when it opened).
-   */
-  onAiTaskSettingsChanged(): void {
-    // AI turned off (or Pro gone): the pane's manager is disposed, so the pane goes
-    // too, and the sessions it showed are kept to come back when AI is on again.
-    if (!this.plugin.aiTaskManager && this.aiPane) {
-      this.aiPane.unmount()
-      this.aiPane = null
-    }
-    this.restoreAiPane()
-  }
-
-  private rememberRun(runId: string): void {
-    this.rememberedRuns.remember(runId)
-  }
-
-  /** The sessions this tree showed come back under it (RememberedAiRuns). */
-  private restoreAiPane(): void {
-    const manager = this.plugin.aiTaskManager
-    if (this.closed || !manager || this.aiPane) return
-    const settings = this.plugin.settings
-    if (!isGoalFeatureEnabled(settings) || !getGoalFolderPath(settings)) return
-    const shown = this.rememberedRuns.toShow()
-    if (shown) this.mountAiPane()?.openRun(shown)
-  }
-
-  private mountAiPane(): AiRunPaneController | null {
-    if (this.aiPane) return this.aiPane
-    const manager = this.plugin.aiTaskManager
-    if (!manager || !this.aiPaneEl) return null
-    const app = this.app as unknown as {
-      saveLocalStorage?: (key: string, data: unknown) => void
-      loadLocalStorage?: (key: string) => unknown
-    }
-    this.aiPane = new AiRunPaneController({
-      tv: (key, fallback, vars) => t(`taskChuteView.${key}`, fallback, vars),
-      manager,
-      createTerminalAdapter: () => createTerminalViewAdapter({ windowsPty: manager.getTerminalWindowsPty?.() }),
-      registerManagedDisposer: (cleanup) => {
-        this.disposers.add(cleanup)
-        return () => {
-          this.disposers.delete(cleanup)
-        }
-      },
-      confirm: (options) => showConfirmModal(this.app, options),
-      saveLocalStorage: (key, value) => app.saveLocalStorage?.(key, value),
-      loadLocalStorage: (key) => app.loadLocalStorage?.(key) ?? null,
-      // Sessions the pane opens itself (history, +, split) come back after a restart too.
-      onRunShown: (runId) => this.rememberRun(runId),
-      resumeSessionTask: (item) => resumeSessionTask(this.plugin, item, VIEW_TYPE_GOAL_TREE),
-    })
-    this.aiPane.mount(this.aiPaneEl)
-    return this.aiPane
   }
 
   /** "Advance" or "Brainstorm" one goal (startGoalSession checks Pro and AI). */
@@ -522,8 +438,6 @@ export class GoalTreeView extends ItemView {
     if (!isGoalFeatureEnabled(settings) || !folder) {
       // No terminal under a message that says there are no goals here; the
       // session itself keeps running and stays in the AI list.
-      this.aiPane?.unmount()
-      this.aiPane = null
       root.empty()
       this.renderHeader(root, false)
       root.createDiv({

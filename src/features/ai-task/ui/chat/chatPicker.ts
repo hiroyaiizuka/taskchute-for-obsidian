@@ -1,0 +1,57 @@
+import { Menu } from 'obsidian'
+import { createIconSpan } from '@/ui/icons'
+
+export interface PickerChoice {
+  value: string
+  name: string
+  /** On the button, where the name alone says too little. */
+  short?: string
+  icon?: string
+}
+
+export interface PickerOptions {
+  label: string
+  choices: readonly PickerChoice[]
+  value: string
+  /** Why it cannot be changed now. */
+  locked?: string
+  onPick(value: string): void
+}
+
+/** A text button that opens Obsidian's menu with the choices, the current one ticked. */
+export function chatPicker(parent: HTMLElement, options: PickerOptions): HTMLButtonElement {
+  const { label, choices, value, locked } = options
+  const current = choices.find((choice) => choice.value === value)
+  const button = parent.createEl('button', {
+    cls: 'clickable-icon ai-chat__picker',
+    attr: { type: 'button', 'aria-label': locked ?? label },
+  })
+  button.createSpan({ text: current?.short ?? current?.name ?? value })
+  if (locked !== undefined) {
+    button.addClass('is-locked')
+    button.setAttr('aria-disabled', 'true')
+    return button
+  }
+  createIconSpan(button, 'chevron-down')
+  button.setAttr('aria-haspopup', 'menu')
+  button.addEventListener('click', () => {
+    const menu = new Menu()
+    for (const choice of choices) {
+      menu.addItem((item) => {
+        item.setTitle(choice.name).setChecked(choice.value === value)
+        if (choice.icon) item.setIcon(choice.icon)
+        item.onClick(() => {
+          if (choice.value !== value) options.onPick(choice.value)
+        })
+      })
+    }
+    openMenuAt(menu, button)
+  })
+  return button
+}
+
+/** Right under the button; Obsidian moves it up where there is no room below. */
+export function openMenuAt(menu: Menu, button: HTMLElement): void {
+  const { left, bottom } = button.getBoundingClientRect()
+  menu.showAtPosition({ x: left, y: bottom + 4 }, button.doc)
+}

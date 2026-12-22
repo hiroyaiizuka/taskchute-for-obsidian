@@ -31,16 +31,18 @@ export function toObsidianIconContent(svg: string): string {
   return `<g fill="${fill}"${ruleAttr} stroke="none" transform="scale(${100 / width})">${body}</g>`
 }
 
+/** The icon id of `host`'s logo, ready for Obsidian's setIcon. */
 export function aiAgentIconId(host: AiTaskHost): string {
-  return `taskchute-agent-${host}`
+  const id = `taskchute-agent-${host}`
+  if (!registered.has(host)) {
+    addIcon(id, toObsidianIconContent(getAiAgent(host).logo))
+    registered.add(host)
+  }
+  return id
 }
 
 /** Put `host`'s logo into a new span in `container`, `size` pixels square. */
 export function renderAiAgentIcon(container: HTMLElement, host: AiTaskHost, size = 20): HTMLSpanElement {
-  if (!registered.has(host)) {
-    addIcon(aiAgentIconId(host), toObsidianIconContent(getAiAgent(host).logo))
-    registered.add(host)
-  }
   const span = container.createSpan({
     cls: 'taskchute-ai-agent-icon',
     attr: { 'aria-hidden': 'true', 'data-ai-icon': host },

@@ -9,10 +9,11 @@ import { RunningTasksService } from '@/features/core/services/RunningTasksServic
 interface TimerStoppingView {
   hasRunningTimerOnScreen(taskPath: string): boolean
   stopTaskTimersForRequest(taskPath: string, endedAt?: Date): Promise<void>
+  stopTaskOfRun(record: AiRunRecord): Promise<void>
   reloadTasksAndRestore(options?: { runBoundaryCheck?: boolean; queueIfInProgress?: boolean }): Promise<void>
 }
 
-const STOP_VIEW_METHODS = ['hasRunningTimerOnScreen', 'stopTaskTimersForRequest', 'reloadTasksAndRestore'] as const
+const STOP_VIEW_METHODS = ['hasRunningTimerOnScreen', 'stopTaskTimersForRequest', 'stopTaskOfRun', 'reloadTasksAndRestore'] as const
 
 interface WatchedManager {
   getRuns(): AiRunRecord[]
@@ -81,21 +82,41 @@ export function watchSessionTaskEnds(plugin: SessionTaskEndPlugin): void {
   })
 }
 
+/** Stops the note's running timers as its ■ does; those started by `endedAt` when given. */
 async function stopTaskTimers(plugin: SessionTaskEndPlugin, taskPath: string, endedAt?: number): Promise<void> {
+  const at = endedAt === undefined ? undefined : new Date(endedAt)
+  await stopInView(
+    plugin,
+    taskPath,
+    (view) => view.stopTaskTimersForRequest(taskPath, at),
+    (start) => endedAt === undefined || start <= endedAt,
+  )
+}
+
+/** Stops the timer the run was started with, as its ■ does. */
+export async function stopTaskOfRun(plugin: SessionTaskEndPlugin, record: AiRunRecord): Promise<void> {
+  await stopInView(plugin, record.taskPath, (view) => view.stopTaskOfRun(record))
+}
+
+/** Runs `stop` in the view that shows the note's timer, in any other one, or in the background. */
+async function stopInView(
+  plugin: SessionTaskEndPlugin,
+  taskPath: string,
+  stop: (view: TimerStoppingView) => Promise<void>,
+  startedInTime: (start: number) => boolean = () => true,
+): Promise<void> {
   const views = plugin.taskChuteViews
   if (!views || !taskPath) return
-  // Stopped already (■ on its row, × in TaskChute), or started after the CLI ended: no view needs opening.
+  // Stopped already (■ on its row), or started after the CLI ended: no view needs opening.
   const timers = await new RunningTasksService(plugin as TaskChutePluginLike).loadAll()
-  const startedBy = (start: string) => endedAt === undefined || Date.parse(start) <= endedAt
-  if (!timers.some((timer) => timer.taskPath === taskPath && startedBy(timer.startTime))) return
-  const at = endedAt === undefined ? undefined : new Date(endedAt)
+  if (!timers.some((timer) => timer.taskPath === taskPath && startedInTime(Date.parse(timer.startTime)))) return
   const shown = views.getViews()
   const owner = shown.find((view) => view.hasRunningTimerOnScreen(taskPath))
   if (owner) {
-    await owner.stopTaskTimersForRequest(taskPath, at)
+    await stop(owner)
   } else {
     const stopped = await inBackgroundView(views, [...STOP_VIEW_METHODS], async (view) => {
-      await view.stopTaskTimersForRequest(taskPath, at)
+      await stop(view)
       return 'done' as const
     })
     if (stopped === 'no-view') return

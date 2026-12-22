@@ -12,7 +12,7 @@ import { waitForIndexed } from './GoalLinks'
 import { watchSessionTaskEnds, type SessionTaskEndPlugin } from './sessionTaskEnd'
 
 /** What a TaskChute view offers for starting a session as its task. */
-interface SessionTaskView {
+export interface SessionTaskView {
   startPickedAiTask(file: TFile, path: string, taskId: string, choice: AiSessionLaunchChoice): Promise<AiTaskStartOutcome>
   reloadTasksAndRestore(options?: { runBoundaryCheck?: boolean; queueIfInProgress?: boolean }): Promise<void>
   settleInterruptedAiRunTimers(taskPath: string): Promise<void>

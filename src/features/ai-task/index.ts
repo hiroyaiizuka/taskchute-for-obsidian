@@ -14,11 +14,17 @@ import { ProjectInstructionsProvider } from '@/features/project/instructions/Pro
 import type { App } from 'obsidian'
 import type { PathManagerLike, PluginLogFn, TaskChutePluginLike, TaskChuteSettings } from '@/types'
 import { evaluateAiTaskAvailability } from './availability'
+import { joinVaultPath } from '@/utils/vaultPath'
+import { resolveAcpLaunch } from './acp/acpAgents'
+import { checkAcpSetup, signInToAgent, type AcpSetupDeps } from './acp/acpSetup'
+import { ChatConversation, type ChatConversationDeps } from './chat/ChatConversation'
+import { chatNoticeText } from './chat/chatWording'
 import type { AiRunMode, AiTaskHost } from './types'
 import { AiTaskLogWriter } from './services/AiTaskLogWriter'
 import {
   AiTaskManager,
   type AiTaskManagerDeps,
+  type ChatConversationOptions,
 } from './services/AiTaskManager'
 import { BinaryLocator } from './services/BinaryLocator'
 import { NodeProcessGateway } from './services/NodeProcessGateway'
@@ -64,6 +70,7 @@ export interface AiTaskPluginLike {
    * ask whether the license is active, and tests fake it with a single method.
    */
   licenseManager?: { isActive: () => boolean }
+  manifest?: { version: string }
   _log?: PluginLogFn
 }
 
@@ -78,6 +85,53 @@ function getVaultBrokerIdentity(app: App): string | undefined {
     return undefined
   }
   return `taskchute-plus:${basePath}`
+}
+
+/** What every conversation of this vault needs. */
+function acpDeps(plugin: AiTaskPluginLike, gateway: NodeProcessGateway, locator: BinaryLocator, cwd: string): AcpSetupDeps {
+  return {
+    locator,
+    gateway,
+    hasCodexOverride: () => Boolean(plugin.settings.aiTaskCodexPath?.trim()),
+    cwd,
+    clientVersion: plugin.manifest?.version ?? '',
+  }
+}
+
+function chatDeps(
+  plugin: AiTaskPluginLike,
+  gateway: NodeProcessGateway,
+  locator: BinaryLocator,
+  { host, cwd }: Pick<ChatConversationDeps, 'host' | 'cwd'>,
+): Omit<ChatConversationDeps, keyof ChatConversationOptions> {
+  const { vault } = plugin.app
+  const deps = acpDeps(plugin, gateway, locator, cwd)
+  return {
+    clientVersion: deps.clientVersion,
+    gateway,
+    resolveLaunch: () => resolveAcpLaunch(host, deps),
+    checkSetup: (onChange) => checkAcpSetup(host, deps, onChange),
+    noteUri: (path) => fileUri(joinVaultPath(vaultBasePath(plugin.app) ?? '', path)),
+    readNote: async (path) => {
+      const file = vault.getFileByPath(path)
+      if (!file) throw new Error('The note is gone')
+      return vault.cachedRead(file)
+    },
+    noticeText: (notice) => chatNoticeText(host, notice),
+  }
+}
+
+/** A path as a file: address; one of Windows gets the slash its drive needs. */
+function fileUri(path: string): string {
+  const parts = path.replace(/\\/gu, '/').split('/').map((part, index) => (index === 0 ? part : encodeURIComponent(part)))
+  const joined = parts.join('/')
+  return `file://${joined.startsWith('/') ? '' : '/'}${joined}`
+}
+
+function vaultBasePath(app: App): string | undefined {
+  const adapter = app.vault.adapter as unknown as { getBasePath?: () => unknown }
+  const path = adapter.getBasePath?.()
+  return typeof path === 'string' && path.length > 0 ? path : undefined
 }
 
 /**
@@ -238,6 +292,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
     createDefaultModelReader(gateway),
   )
 
+  const setupDeps = acpDeps(plugin, gateway, binaryLocator, vaultBasePath(plugin.app) ?? '')
   const deps: AiTaskManagerDeps = {
     app: plugin.app,
     sessionHistory,
@@ -314,9 +369,13 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
       getRecipeFolderPath: () => recipeService.getRecipeFolderPath(),
       loadRecipe: (path) => recipeService.loadRecipe(path),
     }),
-    // Terminal is the default everywhere; resolveRunMode falls back where it cannot run.
-    getRunMode: (): AiRunMode =>
-      plugin.settings.aiTaskRunMode === 'headless' ? 'headless' : 'terminal',
+    chat: {
+      createConversation: (options) => new ChatConversation({ ...options, ...chatDeps(plugin, gateway, binaryLocator, options) }),
+      checkSetup: (host, onChange) => checkAcpSetup(host, setupDeps, onChange),
+      signIn: (host, signal) => signInToAgent(host, setupDeps, signal),
+    },
+    whenVaultReady: (callback) => plugin.app.workspace.onLayoutReady(callback),
+    getRunMode: (): AiRunMode => 'chat',
     isOwnedByTaskNote: (owner, taskPath) =>
       isOwnedByTaskNote(plugin.app, plugin.pathManager.getTaskFolderPath(), owner, taskPath),
     // A folder (or trust) this device has not approved never spawns (LEV-390).

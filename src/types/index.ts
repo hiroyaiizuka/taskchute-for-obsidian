@@ -130,6 +130,8 @@ export const VIEW_TYPE_GOAL_TREE = "taskchute-goal-tree" as const
 export const VIEW_TYPE_GOALS = "taskchute-goals" as const
 /** LEV-424: one project's screen, opened from its card on the project board. */
 export const VIEW_TYPE_PROJECT = "taskchute-project" as const
+/** LEV-508: the chats with the AIs, in the right sidebar. */
+export const VIEW_TYPE_AI_CHAT = "taskchute-ai-chat" as const
 
 /**
  * Calling convention for `plugin._log?.(...)`.
