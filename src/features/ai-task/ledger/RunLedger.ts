@@ -134,14 +134,11 @@ export class RunLedger {
 
   /** `lost`: a restored terminal whose session is gone. */
   observe(state: RunState, lost = false): void {
-    if (this.closed) {
-      if (isEndedStatus(state.status)) this.arrived(this.ending, [state.runId])
+    if ((this.closed || this.switchedOff) && isEndedStatus(state.status)) {
+      this.cutOff([state.runId], state.endedAt ?? Date.now())
       return
     }
-    if (this.switchedOff && isEndedStatus(state.status)) {
-      this.change(withRunSwitchedOff(this.runs, state.runId, state.endedAt ?? Date.now()))
-      return
-    }
+    if (this.closed) return
     const runs = withRunState(this.runs, state)
     if (runs === this.runs) return
     if (isEndedStatus(state.status)) this.saving.add(state.runId)
@@ -155,7 +152,11 @@ export class RunLedger {
     this.change(withLog(this.runs, runId, saved ? 'saved' : 'failed'))
   }
 
-  /** AI tasks are going off: what ends from now on was cut off, and leaves no log. */
+  awaitsLog(runId: string): boolean {
+    return this.runs.some((run) => run.runId === runId && run.log === 'saving')
+  }
+
+  /** AI tasks are going off: what ends from now on was cut off, and leaves no log but that of a CLI that had ended. */
   switchOff(): void {
     this.switchedOff = true
     this.closeIfSettled()
@@ -163,9 +164,14 @@ export class RunLedger {
 
   /** These runs are known to have ended after switchOff(). */
   ended(runIds: readonly string[]): void {
+    this.cutOff(runIds, Date.now())
+  }
+
+  private cutOff(runIds: readonly string[], endedAt: number): void {
+    const runs = runIds.reduce((all, runId) => withRunSwitchedOff(all, runId, endedAt), this.runs)
+    for (const run of runs) if (run.log === 'saving' && runIds.includes(run.runId)) this.saving.add(run.runId)
     this.arrived(this.ending, runIds)
-    const now = Date.now()
-    this.change(runIds.reduce((runs, runId) => withRunSwitchedOff(runs, runId, now), this.runs))
+    this.change(runs)
   }
 
   /**
@@ -252,7 +258,8 @@ export class RunLedger {
     }
     const { runs, updatedAt } =
       reading.kind === 'content' ? reading.content : { runs: [], updatedAt: ledgerTime(Date.now()) }
-    const unsettled = runs.filter((run) => isUnsettled(run) && !this.knows(run.runId) && !this.isAnothers(run))
+    const unsettled = runs.filter((run) =>
+      isUnsettled(run) && (run.log === 'saving' || !this.knows(run.runId)) && !this.isAnothers(run))
     const logged =
       unsettled.length === 0
         ? new Map<string, never>()
@@ -272,7 +279,8 @@ export class RunLedger {
         }
         if (!mine) return settleLeftRun(run, updatedAt, logged.get(run.runId), this.before.get(run.runId))
         if (run.endedAt === null) return this.withUnseenEnd(keepSessionExit(mine, run))
-        return run.log === 'saving' && mine.log !== null ? { ...run, log: mine.log } : run
+        if (run.log === 'saving' && mine.log !== null) return { ...run, log: mine.log }
+        return this.terminalsUnwatched ? settleLeftRun(run, updatedAt, logged.get(run.runId), undefined) : run
       }),
       ...this.runs.filter((run) => !this.left.has(run.runId)),
     ]
@@ -293,6 +301,7 @@ export class RunLedger {
   private withUnseenEnd(run: LedgerRun): LedgerRun {
     if (this.leftAt === null || run.endedAt === null) return run
     if (!this.lost.has(run.runId) || !this.left.has(run.runId)) return run
+    this.lost.delete(run.runId)
     const endedAt = endUnseen(run, this.leftAt)
     return run.endedAt === endedAt ? run : { ...run, endedAt }
   }

@@ -16,7 +16,7 @@ import type {
   AiTerminalDispatcher,
   TerminalRunCallbacks,
 } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
-import { Device, flush, taskFile, TASK_ID, type Window } from '@tests/features/ai-task/aiRunTurnsHarness'
+import { Device, flush, STATE_KEY, taskFile, TASK_ID, type Window } from '@tests/features/ai-task/aiRunTurnsHarness'
 
 const SECRET_TASK = 'Secret-Task-Name'
 const NOTE = `TaskChute/Task/${SECRET_TASK}.md`
@@ -491,6 +491,125 @@ describe('the run ledger of a manager (LEV-563)', () => {
       ])
       expect(isLocked()).toBe(false)
     })
+
+    describe('AI tasks go off while its shell is still open', () => {
+      const endings = {
+        'its broker names it': () => undefined,
+        'the shell reports its own end': () => {
+          broker.names = []
+          broker.only.onExit({ status: 'stopped', exitCode: null, signal: 'SIGTERM' })
+        },
+      }
+
+      test.each([
+        ['saved', 'its broker names it'], ['failed', 'its broker names it'],
+        ['saved', 'the shell reports its own end'], ['failed', 'the shell reports its own end'],
+      ] as const)('the CLI had ended and its log was %s: the ledger says so once %s', async (log, ending) => {
+        const { id } = await start()
+        if (log === 'failed') device.notes.failNext()
+        const cliEndedAt = await exitCli(id)
+        window.manager.dispose()
+        endings[ending]()
+        await flush()
+        expect(runs()).toMatchObject([{ runId: id, status: 'interrupted', cliEndedAt, endedAt: iso(Date.now()), log }])
+        expect(device.notes.all()).toHaveLength(log === 'saved' ? 1 : 0)
+        expect(isLocked()).toBe(false)
+      })
+
+      test.each(['saved', 'failed'])('the log was still being saved, and then %s', async (log) => {
+        let settle!: () => void
+        device.notes.beforeCreate = () => new Promise((resolve, reject) => {
+          settle = log === 'saved' ? resolve : () => reject(new Error('disk full'))
+        })
+        const { id } = await start()
+        await exitCli(id)
+        window.manager.dispose()
+        await flush()
+        expect(runs()[0]).toMatchObject({ status: 'interrupted', log: 'saving' })
+        expect(isLocked()).toBe(true)
+        settle()
+        await flush()
+        expect(runs()[0]).toMatchObject({ status: 'interrupted', log })
+        expect(isLocked()).toBe(false)
+      })
+
+      test('the log was saved, but a reload came before its path did', async () => {
+        const { id } = await start()
+        let acknowledge!: () => void
+        device.notes.afterCreate = () => new Promise((resolve) => { acknowledge = resolve })
+        await exitCli(id)
+        window.manager.prepareForRendererReload()
+        acknowledge()
+        await flush()
+        window = await open()
+        broker.only.onAttached?.(42)
+        expect(window.manager.getRun(id)?.logNotePath).toBeUndefined()
+        window.manager.dispose()
+        await flush()
+        expect(runs()[0]).toMatchObject({ runId: id, status: 'interrupted', log: 'saved' })
+      })
+
+      test.each([
+        ['Obsidian died before the session store had it', 'its broker names it'],
+        ['Obsidian died before the session store had it', 'the shell reports its own end'],
+        ['the session store could not be written', 'its broker names it'],
+      ] as const)('only the ledger knows that the CLI had ended, as %s: it is settled once %s', async (why, ending) => {
+        const { id } = await start()
+        const sessionState = window.deps.sessionState!
+        sessionState.flush()
+        const stored = device.stored.get(STATE_KEY)
+        if (why === 'the session store could not be written') {
+          jest.spyOn(sessionState, 'saveNow').mockImplementation(() => {
+            throw new Error('QuotaExceededError')
+          })
+        }
+        const cliEndedAt = await exitCli(id)
+        window.manager.prepareForRendererReload()
+        device.stored.set(STATE_KEY, stored)
+        window = await open()
+        broker.only.onAttached?.(42)
+        await flush()
+        expect(window.manager.getRun(id)?.cliEndedAt).toBeUndefined()
+        expect(runs()[0]).toMatchObject({ status: 'running', cliEndedAt })
+        window.manager.dispose()
+        endings[ending]()
+        await flush()
+        expect(runs()).toMatchObject([{ runId: id, status: 'interrupted', cliEndedAt, log: 'saved' }])
+        expect(said(id)).toEqual(['starting/null', 'running/null', 'interrupted/saving', 'interrupted/saved'])
+        expect(device.notes.all()).toHaveLength(1)
+        expect(isLocked()).toBe(false)
+      })
+
+      test.each(['before', 'after'])('off while its log is saved, on again, and off before its terminal is found gone: the log is there %s that', async (when) => {
+        let settle!: () => void
+        device.notes.beforeCreate = () => new Promise((resolve) => { settle = resolve })
+        const { id } = await start()
+        await exitCli(id)
+        window.manager.dispose()
+        await flush()
+        const next = open()
+        if (when === 'before') settle()
+        window = await next
+        await flush()
+        expect(runs()[0]).toMatchObject({ status: 'interrupted', log: 'saving' })
+        broker.names = []
+        await window.manager.disposeAndWait()
+        settle()
+        await flush()
+        expect(runs()).toMatchObject([{ runId: id, status: 'interrupted', log: 'saved' }])
+        expect(device.notes.all()).toHaveLength(1)
+        expect(isLocked()).toBe(false)
+      })
+
+      test('the CLI was still at work: there is no log', async () => {
+        await start()
+        window.manager.dispose()
+        await flush()
+        expect(runs()[0]).toMatchObject({ status: 'interrupted', log: 'none' })
+        expect(runs()[0]).not.toHaveProperty('cliEndedAt')
+        expect(isLocked()).toBe(false)
+      })
+    })
   })
 
   test('names no task, no vault and nothing that was asked', async () => {
@@ -682,6 +801,29 @@ describe('the run ledger of a manager (LEV-563)', () => {
         expect(runs()[0].endedAt).toBeNull()
         window.last.exit(null, 'SIGTERM')
         expect(runs()[0]).toMatchObject({ status: 'interrupted', log: 'none' })
+      })
+
+      test('off in a later turn, as it was not found: that turn has ended when it is seen to end', async () => {
+        const record = await window.start(NOTE)
+        window.last.say({})
+        const { resolve } = window.deps.binaryLocator
+        window.last.exit(0)
+        await flush()
+        await window.followUp(record, 'and then?')
+        window.deps.binaryLocator.resolve = async () => Promise.reject(new Error('not found'))
+        failToStart()
+        await flush()
+        expect(runs()[1].status).toBe('failed')
+        window.deps.binaryLocator.resolve = resolve
+        await window.followUp(record, 'and now?')
+        window.manager.dispose()
+        await flush()
+        expect(runs()[2]).toMatchObject({ status: 'running', endedAt: null })
+        expect(isLocked()).toBe(true)
+        device.clock.advance(1_000)
+        window.last.exit(null, 'SIGTERM')
+        expect(runs()[2]).toMatchObject({ status: 'interrupted', endedAt: iso(Date.now()), log: 'none' })
+        expect(isLocked()).toBe(false)
       })
 
       test('off before it was known that it did not start', async () => {

@@ -94,5 +94,5 @@ export function settleLeftRun(
   if (before?.endedAt !== undefined && (before.status === 'succeeded' || before.status === 'failed')) {
     return { ...run, status: before.status, endedAt: ledgerTime(before.endedAt), log: 'failed' }
   }
-  return { ...run, status: 'interrupted', endedAt: unseen, log: 'none' }
+  return { ...run, status: 'interrupted', endedAt: unseen, log: run.cliEndedAt === undefined ? 'none' : 'failed' }
 }

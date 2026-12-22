@@ -34,6 +34,13 @@ describe('settling what an earlier window left (LEV-563)', () => {
     },
   )
 
+  test('the CLI of its session had ended, so there was a log to save', () => {
+    const session = entry({ endsWithProcess: true, cliEndedAt: at(-70_000) })
+    expect(settleLeftRun(session, LAST, undefined, run()))
+      .toEqual({ ...session, status: 'interrupted', endedAt: LAST, log: 'failed' })
+    expect(settleLeftRun(session, LAST, logged, run())).toEqual({ ...session, ...logged, log: 'saved' })
+  })
+
   test('it never ends before it started, and a settled run is left alone', () => {
     expect(endUnseen(entry({ startedAt: at(0) }), LAST)).toBe(at(0))
     const settled = entry({ status: 'stopped', endedAt: at(-90_000), log: 'saved' })

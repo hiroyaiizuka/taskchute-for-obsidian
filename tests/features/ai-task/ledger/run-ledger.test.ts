@@ -149,6 +149,27 @@ describe('RunLedger (LEV-563)', () => {
       expect(disk.runs[1]).toEqual(entry({ runId: 'gone', status: 'interrupted', endedAt: at(-60_000), log: 'saved' }))
     })
 
+    test('the end of a terminal that is gone stays as first written, also after the lock was lost', async () => {
+      const disk = new MemoryDisk()
+      disk.put([entry({ runId: 'gone' })])
+      const { ledger, lock } = makeLedger({ disk })
+      ledger.begin([])
+      ledger.observe(run({ runId: 'gone' }))
+      await settle()
+      ledger.observe(run({ runId: 'gone', status: 'interrupted', endedAt: START }), true)
+      ledger.logged('gone', true)
+      const ended = disk.runs[0]
+      ledger.observe(run({ runId: 'other' }))
+      lock.holder = 'other'
+      await beats(1)
+      disk.put(disk.runs, at(3_600_000))
+      lock.holder = null
+      await beats(1)
+      ledger.observe(run({ runId: 'other', status: 'stopping' }))
+      expect(disk.runs.map((r) => `${r.runId} ${r.status}`)).toEqual(['gone interrupted', 'other stopping'])
+      expect(disk.runs[0]).toEqual(ended)
+    })
+
     test('one that waits long for the vault to be listed is not taken for another', async () => {
       const disk = new MemoryDisk()
       disk.put([entry()])
@@ -472,6 +493,28 @@ describe('RunLedger (LEV-563)', () => {
       expect(disk.history).toHaveLength(writes + 1)
       expect(disk.runs.map((r) => `${r.runId} ${r.status} ${r.log}`)).toEqual(['cut interrupted none', 'run-1 succeeded saved'])
       expect(lock.holder).toBe('new')
+    })
+
+    test.each([
+      ['its broker names it', (old: Harness) => old.ledger.ended(['run-1'])],
+      ['its shell reports its end', (old: Harness) => old.ledger.observe(run({ status: 'stopped', endedAt: START }))],
+    ])('on again while the log of a CLI that had ended is being saved: the new one waits for it (%s)', async (_name, end) => {
+      const disk = new MemoryDisk()
+      const lock = { holder: null as string | null, touches: 0, looks: 0 }
+      const notes: ReturnType<typeof logNote>[] = []
+      const old = await opened({ disk, lock, name: 'old' })
+      old.ledger.observe(run({ endsWithProcess: true, cliEndedAt: START }))
+      old.ledger.switchOff()
+      const writes = disk.history.length
+      const next = makeLedger({ disk, lock, name: 'new', logs: notes })
+      next.ledger.begin([])
+      end(old)
+      await settle()
+      expect(disk.history).toHaveLength(writes)
+      notes.push(logNote(START, { run_id: 'run-1', status: 'succeeded' }))
+      old.ledger.logged('run-1', true)
+      await settle()
+      expect(disk.runs).toMatchObject([{ runId: 'run-1', cliEndedAt: at(0), log: 'saved' }])
     })
 
     test.each([
