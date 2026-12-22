@@ -16,6 +16,15 @@ export async function showAiChats(app: App): Promise<ChatView | null> {
   return leaf.view.getViewType() === VIEW_TYPE_AI_CHAT ? (leaf.view as ChatView) : null
 }
 
+/** Starts a chat about a project in the right sidebar; one that nothing was sent to yet is opened again. */
+export async function startProjectChat(app: App, project: string): Promise<void> {
+  try {
+    ;(await showAiChats(app))?.openNew({ project })
+  } catch (error) {
+    console.error('[ChatView] Could not start a chat about the project', error)
+  }
+}
+
 /** Shows the chat of a run in the right sidebar. */
 export async function showAiChatRun(app: App, runId: string): Promise<void> {
   try {

@@ -152,6 +152,7 @@ export class BotView extends ItemView {
   /** AI was turned on or off. */
   onAiTaskSettingsChanged(): void {
     this.draw()
+    this.project?.onAiTaskSettingsChanged()
   }
 
   private showBot(id: string): void {

@@ -165,7 +165,7 @@ export class BotHome {
     const { head, body } = this.section(t('bot.schedule.title', 'Schedule'))
     const { runner, talk } = this.host
     if (talk) {
-      const change = iconTextButton(head, 'pencil', t('bot.schedule.change', 'Change the schedule'), () =>
+      const change = iconTextButton(head, 'pencil', t('bot.schedule.change', 'Change'), () =>
         talk(bot, t('bot.schedule.ask', 'I want to change the schedule')),
       )
       change.addClass('bot-schedule__change')

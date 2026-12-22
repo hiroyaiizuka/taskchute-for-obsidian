@@ -1939,7 +1939,7 @@ export const ja = {
     saveFailed: "保存できませんでした。",
     schedule: {
       ask: "スケジュールを変更したい",
-      change: "スケジュールを変更する",
+      change: "変更する",
       everyDay: "毎日",
       everyMorning: "毎朝",
       everyNight: "毎晩",

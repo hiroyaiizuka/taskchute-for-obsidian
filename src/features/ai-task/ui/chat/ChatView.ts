@@ -236,7 +236,8 @@ export class ChatView extends ItemView {
     const unsent = this.unsentRuns()
     const same = unsent.find((record) => (host === undefined || record.host === host) && record.origin?.project === project && record.origin?.bot === bot)
     // The chat on screen is left for another: what was being written goes along.
-    const leaves = this.shown?.kind === 'run' && unsent.some(({ id }) => id === this.shownRecord()?.id)
+    const shownId = this.shown?.kind === 'run' ? this.shownRecord()?.id : undefined
+    const leaves = same?.id !== shownId && unsent.some(({ id }) => id === shownId)
     const written = draft ?? (leaves ? this.screen?.composer.draft : undefined)
     const open = (runId: string): void => {
       this.openRun(runId)

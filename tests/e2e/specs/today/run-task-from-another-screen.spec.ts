@@ -94,7 +94,7 @@ test("a task of another day starts, stops, goes on and is undone with no TaskChu
   expect(await openViews(page)).toBe(0)
 
   await openTaskChute(page)
-  expect(await rowState(taskRow(page, taskPath))).toBe("idle")
+  await expect.poll(() => rowState(taskRow(page, taskPath))).toBe("idle")
 })
 
 test("an open list of today shows what another screen changed", async ({ obsidian }) => {
