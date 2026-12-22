@@ -1,7 +1,7 @@
 import type { App } from 'obsidian'
 
 import { notifyAiTaskSettingsChanged } from '@/features/ai-task/notifyAiTaskSettingsChanged'
-import { VIEW_TYPE_TASKCHUTE } from '@/types'
+import { VIEW_TYPE_PROJECT, VIEW_TYPE_TASKCHUTE } from '@/types'
 
 function makeApp(leaves: Array<{ view?: unknown }>): {
   app: App
@@ -27,6 +27,15 @@ describe('notifyAiTaskSettingsChanged', () => {
     expect(getLeavesOfType).toHaveBeenCalledWith(VIEW_TYPE_TASKCHUTE)
     expect(first.onAiTaskSettingsChanged).toHaveBeenCalledTimes(1)
     expect(second.onAiTaskSettingsChanged).toHaveBeenCalledTimes(1)
+  })
+
+  test('reaches an open project screen', () => {
+    const view = { onAiTaskSettingsChanged: jest.fn() }
+    const getLeavesOfType = jest.fn((type: string) => (type === VIEW_TYPE_PROJECT ? [{ view }] : []))
+
+    notifyAiTaskSettingsChanged({ workspace: { getLeavesOfType } } as unknown as App)
+
+    expect(view.onAiTaskSettingsChanged).toHaveBeenCalledTimes(1)
   })
 
   test('falls back to a plain re-render for a view without the hook', () => {
