@@ -3941,7 +3941,10 @@ export class TaskChuteView
         (await this.duplicateInstance(candidate, true, undefined, { suppressNotice: true })) ?? null,
       start: (row) => this.startInstance(row),
       resume: (row) => this.taskTimeController.resumeDone(row),
-      complete: (row, start, stop) => this.taskTimeController.completeWithTimes(row, start, stop),
+      complete: async (row, start, stop) => {
+        await this.taskTimeController.completeWithTimes(row, start, stop)
+        await this.taskExecutionService.afterCompleted(row)
+      },
       reset: (row) => this.resetTaskToIdle(row),
       stopTimers: (taskPath) => this.stopTaskTimersForRequest(taskPath),
       loadTimersOffList: async (taskPath) => {
