@@ -1,4 +1,5 @@
 import { RunningTasksService, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
+import { ExecutionService } from '@/features/core/services/ExecutionService'
 import { TaskExecutionService, calculateCrossDayDuration, type TaskExecutionHost } from '@/features/core/services/TaskExecutionService'
 import { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
@@ -24,6 +25,7 @@ function vault() {
   adapter.exists = async file => deltaStore.has(file)
   adapter.write = async (file, data) => {
     await write(file, data)
+    if (file.endsWith('.jsonl') || file.endsWith('-tasks.json')) seedVaultFile(store, abstractStore, file, data)
     if (file === path) {
       seedVaultFile(store, abstractStore, file, data)
       writes.push(disk())
@@ -32,10 +34,10 @@ function vault() {
   const logs = () => [...deltaStore].filter(([file]) => file.endsWith('.jsonl'))
     .flatMap(([, data]) => data.trim().split('\n').map(line => JSON.parse(line).payload))
 
-  async function open() {
+  async function open(aPath = 'A.md') {
     const rows = ['A', 'B', 'C'].map((id): TaskInstance => ({
       instanceId: id, date: day, state: 'idle', slotKey: 'none',
-      task: { path: id + '.md', name: id, taskId: 'tc-task-' + id, file: null, frontmatter: {} },
+      task: { path: id === 'A' ? aPath : id + '.md', name: id, taskId: 'tc-task-' + id, file: null, frontmatter: {} },
     }))
     const runningTasksService = new RunningTasksService(plugin)
     await runningTasksService.restoreForDate({
@@ -80,7 +82,12 @@ function vault() {
       },
     }
   }
-  return { open, records, disk, logs, writes, adapter }
+  const monthly = () => new ExecutionService(plugin).loadTodayExecutions(day)
+  function seedNote(file: string, taskId: string) {
+    seedVaultFile(store, abstractStore, file, '---\ntaskId: ' + taskId + '\n---\n')
+    Object.assign(plugin.app, { metadataCache: { getFileCache: () => null } })
+  }
+  return { open, records, disk, logs, writes, adapter, monthly, seedNote, deltaStore }
 }
 
 test.each(['refresh before start', 'stale start', 'refresh before stop', 'stale stop'])('keeps B through every write and both reopens (%s)', async order => {
@@ -145,6 +152,32 @@ test.each([1, 2])('only removes an unambiguous legacy timer (%i matches)', async
   expect(records()).toEqual(count === 1 ? others : [...matches, ...others])
 })
 
+const renamed = 'Tasks/A.md'
+const old = { ...legacy, taskPath: 'Tasks/Old.md', taskId: 'tc-task-A' }
+test.each([
+  { name: 'unique', candidates: [old], remove: true },
+  { name: 'ambiguous', candidates: [old, { ...old, taskPath: 'Tasks/Other.md' }], remove: false },
+  { name: 'different ID', candidates: [{ ...old, taskId: 'tc-other' }], remove: false },
+  { name: 'reused path', candidates: [{ ...old, taskId: 'tc-other', taskPath: renamed }], remove: false },
+  { name: 'different instance', candidates: [{ ...old, instanceId: 'sibling' }], remove: false },
+])(
+  'stops only the renamed legacy timer identified by task and start ($name)', async ({ candidates, remove }) => {
+    const { adapter, open, records, seedNote, monthly } = vault()
+    seedNote(renamed, 'tc-task-A')
+    await adapter.write(path, JSON.stringify([old]))
+    const view = await open(renamed)
+    expect(view.row('A').task.path).toBe(renamed)
+    expect(view.active()).toEqual([timer('A', 1)])
+    await view.start('B', 2)
+    const b = records()[1]
+    await adapter.write(path, JSON.stringify([...candidates, b]))
+    expect(await view.stop('A')).toBe(true)
+    expect(await monthly()).toEqual([expect.objectContaining({ instanceId: 'A', startTime: '09:01:00', stopTime: '09:05:00' })])
+    expect(records()).toEqual(remove ? [b] : [...candidates, b])
+    if (remove) expect((await open(renamed)).active()).toEqual([timer('B', 2)])
+  },
+)
+
 test('explicit edits and resets still replace the board and preserve other days', async () => {
   const { open, adapter, records } = vault()
   await adapter.write(path, JSON.stringify([yesterday]))
@@ -192,6 +225,99 @@ test('a failed start rolls back and a retry preserves the other timer', async ()
   adapter.write = write
   expect(await a.start('A', 3)).toBe(true)
   expect(disk()).toEqual([timer('A', 3), timer('B', 1)])
+})
+
+test.each(['committed', 'duplicate', 'different start', 'different task', 'unreadable'])(
+  'a rejected start succeeds only with one confirmed timer (%s)', async outcome => {
+    const { open, adapter, disk } = vault()
+    const view = await open()
+    await view.start('B', 1)
+    const write = adapter.write
+    adapter.write = async (file, data) => {
+      const [b, a] = JSON.parse(data) as RunningTaskRecord[]
+      if (outcome === 'different start') a.startTime = at(3).toISOString()
+      if (outcome === 'different task') a.taskId = 'another-task'
+      await write(file, JSON.stringify(outcome === 'duplicate' ? [b, a, a] : [b, a]))
+      if (outcome === 'unreadable') adapter.read = async () => { throw new Error('read failed') }
+      throw new Error('late failure')
+    }
+    const committed = outcome === 'committed'
+    expect(await view.start('A', 2)).toBe(committed)
+    expect(view.active()).toEqual(committed ? [timer('A', 2), timer('B', 1)] : [timer('B', 1)])
+    if (committed) {
+      expect(disk()).toEqual(view.active())
+      expect((await open()).active()).toEqual(view.active())
+    }
+  },
+)
+
+test.each(['[broken', '{}'])('AI can start without overwriting invalid timer data (%s)', async raw => {
+  const { open, deltaStore, writes } = vault()
+  const view = await open()
+  view.row('A').task.frontmatter = { ai_task: true }
+  deltaStore.set(path, raw)
+  expect(await view.start('A', 1)).toBe(true)
+  expect(view.active()).toEqual([timer('A', 1)])
+  expect(deltaStore.get(path)).toBe(raw)
+  expect(writes).toEqual([])
+})
+
+test('AI still refuses a start on a storage error', async () => {
+  const { open, adapter, writes } = vault()
+  const view = await open()
+  view.row('A').task.frontmatter = { ai_task: true }
+  adapter.write = async () => { throw new TypeError('write failed') }
+  expect(await view.start('A', 1)).toBe(false)
+  expect(view.active()).toEqual([])
+  expect(writes).toEqual([])
+})
+
+test.each(['exists', 'read'] as const)('retries a single %s failure when stopping', async operation => {
+  const { open, adapter, disk, monthly } = vault()
+  const view = await open()
+  await view.start('A', 1)
+  await view.start('B', 2)
+  const original = adapter[operation]
+  let failed = false
+  const failOnce = (file: string) => {
+    if (!failed && file === path) {
+      failed = true
+      throw new Error('transient ' + operation)
+    }
+    return original(file)
+  }
+  Object.assign(adapter, { [operation]: failOnce })
+  expect(await view.stop('A')).toBe(true)
+  expect(failed).toBe(true)
+  expect(await monthly()).toEqual([expect.objectContaining({ instanceId: 'A', startTime: '09:01:00', stopTime: '09:05:00' })])
+  expect(disk()).toEqual([timer('B', 2)])
+  expect((await open()).active()).toEqual([timer('B', 2)])
+})
+
+test.each(['restarted', 'write failed'])('a stop gets one retry across reads and writes (%s)', async outcome => {
+  const { open, adapter, records, disk } = vault()
+  const view = await open()
+  await view.start('A', 1)
+  const read = adapter.read
+  const write = adapter.write
+  let reads = 0
+  let writes = 0
+  adapter.read = async file => {
+    if (file === path && ++reads === 1) {
+      if (outcome === 'restarted') await write(path, JSON.stringify([{ ...records()[0], startTime: at(6).toISOString() }]))
+      throw new Error('first read failed')
+    }
+    return read(file)
+  }
+  adapter.write = async (file, data) => {
+    if (file !== path) return write(file, data)
+    writes++
+    throw new Error('write failed')
+  }
+  expect(await view.stop('A')).toBe(true)
+  expect(reads).toBe(2)
+  expect(writes).toBe(outcome === 'restarted' ? 0 : 1)
+  expect(disk()).toEqual([timer('A', outcome === 'restarted' ? 6 : 1)])
 })
 
 test.each(['once', 'other timer', 'new start', 'permanent', 'unreadable'])(
