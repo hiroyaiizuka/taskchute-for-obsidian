@@ -4,6 +4,7 @@
  * and flushed with mergeAndSaveMonth on endWriteBarrier.
  */
 import { DayStateStoreService } from '@/services/DayStateStoreService'
+import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { DayState, DayStateServiceAPI } from '@/types'
 
 function createEmptyState(): DayState {
@@ -446,5 +447,39 @@ describe('DayStateStoreService Write Barrier', () => {
     const savedState = mockService.saveDay.mock.calls[0][1] as DayState
     expect(savedState.orders['task-a']).toBe(99)
     expect(savedState.ordersMeta?.['task-a']).toEqual({ order: 99, updatedAt: 2000 })
+  })
+
+  it('drops the days refused for an unread month, and sends again the ones a failed write left', async () => {
+    const mockService = createMockDayStateService()
+    const store = new DayStateStoreService({
+      dayStateService: mockService,
+      getCurrentDateString: () => '2026-02-19',
+      parseDateString: (key) => {
+        const [y, m, d] = key.split('-').map(Number)
+        return new Date(y, m - 1, d)
+      },
+    })
+    const days = ['2026-02-18', '2026-02-19', '2026-03-01', '2026-03-02']
+    for (const [index, key] of days.entries()) {
+      await store.ensure(key)
+      store.getStateFor(key).orders['task-a'] = index
+    }
+    mockService.mergeAndSaveMonth.mockImplementation(async (month: string) => {
+      throw month === '2026-02' ? new DayStateUnreadableError(month) : new Error('temporary write failure')
+    })
+    mockService.saveDay.mockImplementation(async (date: Date) => {
+      if (date.getMonth() === 1) throw new DayStateUnreadableError('2026-02')
+      if (date.getDate() === 2) throw new Error('temporary write failure')
+    })
+    store.beginWriteBarrier()
+    for (const key of days) await store.persist(key)
+    await expect(store.endWriteBarrier()).rejects.toThrow('2026-02-18, 2026-02-19, 2026-03-02')
+
+    mockService.mergeAndSaveMonth.mockReset().mockResolvedValue(undefined)
+    store.beginWriteBarrier()
+    await store.endWriteBarrier()
+
+    expect(mockService.mergeAndSaveMonth.mock.calls.map(([month, sent]) => [month, [...(sent as Map<string, DayState>)].map(([key, state]) => [key, state.orders])]))
+      .toEqual([['2026-03', [['2026-03-02', { 'task-a': 3 }]]]])
   })
 })

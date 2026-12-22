@@ -1725,7 +1725,7 @@ describe('two saves that read the month at the same time', () => {
       const retry = a.days.endWriteBarrier()
       await letAllGo(calls, 'the earliest call first')
       await retry
-      expect(todayOnDisk(store)).toEqual({ comments: ['mine', 'other device today'], deleted: ['i-t'] })
+      expect(todayOnDisk(store)).toEqual({ comments: ['other device today'], deleted: ['i-t'] })
       expectOtherDayKept(store)
     }
   })

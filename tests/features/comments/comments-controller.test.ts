@@ -908,7 +908,7 @@ describe('CommentsController', () => {
       const added = (await store.addCommentTo(DATE, { text: 'from run', instanceId: 'i-1' }))!
       const redraw = jest.fn()
 
-      controller.updateRunningComment(added, 'edited in modal', redraw)
+      void controller.updateRunningComment(added, 'edited in modal', redraw)
       expect(redraw).toHaveBeenCalledTimes(1)
       expect(onRunningCommentChanged).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -1049,6 +1049,82 @@ describe('CommentsController', () => {
       rowEnabled.value = false
       rerender()
       expect(rowBox(list, 'i-1')).toBeNull()
+    })
+  })
+
+  describe('while the month is read again first', () => {
+    /** A store whose changes wait until `finish`, each after the one before. */
+    const waiting = async () => {
+      const view = await setup()
+      const added = (await view.store.addCommentTo(DATE, { text: 'first', instanceId: 'i-1' }))!
+      let finish!: () => void
+      let last = new Promise<void>((resolve) => { finish = resolve })
+      Object.assign(view.store, { ready: jest.fn(() => (last = last.then(() => undefined))) })
+      const settle = async () => {
+        finish()
+        for (let i = 0; i < 40; i += 1) await Promise.resolve()
+      }
+      const texts = (dateKey = DATE) => view.store.getComments({ instanceId: 'i-1', dateKey }).map((c) => c.text)
+      const said = () => view.onRunningCommentChanged.mock.calls.map(([change]) =>
+        [change.type, change.dateKey, ...(change.type === 'update' ? [change.previous.text] : []), change.comment.text])
+      return { ...view, added, settle, texts, said }
+    }
+
+    it('keeps the last of two edits, and tells of each from what it replaced', async () => {
+      const { controller, added, settle, texts, said } = await waiting()
+      void controller.updateRunningComment(added, 'second', jest.fn())
+      void controller.updateRunningComment(added, 'third', jest.fn())
+      expect(texts()).toEqual(['first'])
+      await settle()
+      expect(texts()).toEqual(['third'])
+      expect(said()).toEqual([['update', DATE, 'first', 'second'], ['update', DATE, 'second', 'third']])
+    })
+
+    it('saves an edit made in place once the wait is over', async () => {
+      const { controller, instances, rerender, list, settle, texts, said } = await waiting()
+      instances.push(instance({ instanceId: 'i-1' }))
+      controller.togglePanel(instances[0])
+      list.querySelector<HTMLButtonElement>('.taskchute-comment-edit')!.click()
+      const input = list.querySelector<HTMLTextAreaElement>('li.is-editing textarea')!
+      type(input, 'second')
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+      rerender()
+      expect(texts()).toEqual(['first'])
+      await settle()
+      expect(texts()).toEqual(['second'])
+      expect(list.querySelector('.taskchute-comment-text')!.textContent).toBe('second')
+      expect(said()).toEqual([['update', DATE, 'first', 'second']])
+    })
+
+    it('says one edit once when it is saved twice', async () => {
+      const { controller, added, settle, said } = await waiting()
+      void controller.updateRunningComment(added, 'second', jest.fn())
+      void controller.updateRunningComment(added, 'second', jest.fn())
+      await settle()
+      expect(said()).toEqual([['update', DATE, 'first', 'second']])
+    })
+
+    it('deletes what an edit before it left, and an edit after it changes nothing', async () => {
+      const { controller, added, settle, texts, said } = await waiting()
+      ;(showConfirmModal as jest.Mock).mockResolvedValueOnce(true)
+      void controller.updateRunningComment(added, 'second', jest.fn())
+      const deleted = controller.deleteRunningComment(added, jest.fn())
+      await Promise.resolve()
+      await Promise.resolve()
+      void controller.updateRunningComment(added, 'too late', jest.fn())
+      await settle()
+      expect(await deleted).toBe(true)
+      expect(texts()).toEqual([])
+      expect(said()).toEqual([['update', DATE, 'first', 'second'], ['delete', DATE, 'second']])
+    })
+
+    it('changes the comment on its own day when another day is shown meanwhile', async () => {
+      const { controller, added, settle, texts, said, day } = await waiting()
+      void controller.updateRunningComment(added, 'second', jest.fn())
+      day.key = OTHER_DATE
+      await settle()
+      expect([texts(), texts(OTHER_DATE)]).toEqual([['second'], []])
+      expect(said()).toEqual([['update', DATE, 'first', 'second']])
     })
   })
 })
