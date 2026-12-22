@@ -1877,6 +1877,7 @@ export const en = {
       yesterday: "Yesterday",
     },
     delete: "Delete",
+    deleteForGood: "Its memory and records are deleted permanently, as set in Obsidian. Its open questions are canceled and its schedule is gone. Tasks made from it stay.",
     deleteAbout: "Its memory and records go to the trash. Its open questions are canceled and its schedule is gone. Tasks made from it stay.",
     deleteConfirm: "Delete \"{name}\"?",
     deleteTitle: "Delete the bot",
@@ -1894,6 +1895,8 @@ export const en = {
     },
     makeTask: "Make it a task",
     memo: {
+      gone: "The bot was deleted, so the note was not saved.",
+      changed: "The note was changed elsewhere. What you wrote was saved as \"{path}\".",
       failed: "Could not save the note.",
       memory: "What this bot remembers. The nightly tidy-up rewrites it",
       open: "Open note",

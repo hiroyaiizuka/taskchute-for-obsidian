@@ -1873,6 +1873,7 @@ export const ja = {
       yesterday: "昨日",
     },
     delete: "削除",
+    deleteForGood: "Obsidian の設定により、メモリと記録は完全に削除され、元に戻せません。あなた待ちは取り消され、スケジュールは消えます。Bot が作ったタスクは残ります。",
     deleteAbout: "メモリと記録はごみ箱に移ります。あなた待ちは取り消され、スケジュールは消えます。Bot が作ったタスクは残ります。",
     deleteConfirm: "「{name}」を削除しますか？",
     deleteTitle: "Bot の削除",
@@ -1890,6 +1891,8 @@ export const ja = {
     },
     makeTask: "タスクにする",
     memo: {
+      gone: "Bot が削除されているため、メモは保存していません。",
+      changed: "ほかの場所でノートが変わっていたため、書いた内容は「{path}」に保存しました。",
       failed: "ノートを保存できませんでした。",
       memory: "この Bot が覚えていること。夜の記憶の整理で書き直します",
       open: "ノートを開く",

@@ -1,6 +1,7 @@
 import { Modal, Notice, SuggestModal, setIcon, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createModalFooter } from '@/ui/components/modalFooter'
+import { safeNoteName } from '@/utils/safeNoteName'
 import type { BotProjects } from '../botTypes'
 
 export interface BotProjectChoice {
@@ -22,16 +23,17 @@ type Choice = { kind: 'all' } | { kind: 'project'; project: BotProjectChoice } |
 
 /** First the projects the Bot is to look after, then its name. */
 export function openCreateBot(host: CreateBotHost): void {
-  new ProjectsModal(host, new Set()).open()
+  new ProjectsModal(host, false, new Set()).open()
 }
 
 /** Several projects are chosen here, with a window like Obsidian's quick switcher. */
 class ProjectsModal extends SuggestModal<Choice> {
   private countEl!: HTMLElement
-  private isAll = false
+  private drawn: { choice: Exclude<Choice, { kind: 'create' }>; box: HTMLInputElement }[] = []
 
   constructor(
     private readonly host: CreateBotHost,
+    private isAll: boolean,
     private readonly chosen: Set<string>,
   ) {
     super(host.app)
@@ -57,6 +59,7 @@ class ProjectsModal extends SuggestModal<Choice> {
   }
 
   getSuggestions(query: string): Choice[] {
+    this.drawn = []
     const projects = this.host.projects()
     if (projects.length === 0) return [{ kind: 'create' }]
     const wanted = query.trim().toLowerCase()
@@ -73,9 +76,9 @@ class ProjectsModal extends SuggestModal<Choice> {
       create.createSpan({ text: t('bot.create.createProject', 'Create a project') })
       return
     }
-    const isOn = choice.kind === 'all' ? this.isAll : this.isAll || this.chosen.has(choice.project.path)
     const box = el.createEl('input', { attr: { type: 'checkbox', tabindex: '-1' } })
-    box.checked = isOn
+    box.checked = this.isOn(choice)
+    this.drawn.push({ choice, box })
     setIcon(el.createSpan({ cls: 'bot-projects__icon' }), choice.kind === 'all' ? 'folders' : 'folder')
     el.createSpan({ text: choice.kind === 'all' ? t('bot.create.all', 'All projects') : choice.project.name })
   }
@@ -84,7 +87,7 @@ class ProjectsModal extends SuggestModal<Choice> {
   selectSuggestion(choice: Choice): void {
     if (choice.kind === 'create') {
       this.close()
-      this.host.createProject((path) => new ProjectsModal(this.host, new Set([path])).open())
+      this.host.createProject((path) => new ProjectsModal(this.host, false, new Set([path])).open())
       return
     }
     if (choice.kind === 'all') {
@@ -99,8 +102,12 @@ class ProjectsModal extends SuggestModal<Choice> {
       if (!this.chosen.delete(path)) this.chosen.add(path)
     }
     this.drawCount()
-    // Obsidian draws the choices again when something is typed.
-    this.inputEl.dispatchEvent(new Event('input'))
+    // Drawn again by Obsidian, the list would jump back to its first row.
+    for (const { choice: shown, box } of this.drawn) box.checked = this.isOn(shown)
+  }
+
+  private isOn(choice: Exclude<Choice, { kind: 'create' }>): boolean {
+    return this.isAll || (choice.kind === 'project' && this.chosen.has(choice.project.path))
   }
 
   onChooseSuggestion(): void {
@@ -130,7 +137,7 @@ class NameModal extends Modal {
     const group = form.createDiv({ cls: 'form-group' })
     group.createEl('label', { cls: 'form-label', text: t('bot.create.name', 'Name') })
     const input = group.createEl('input', { cls: 'form-input', attr: { type: 'text', 'aria-label': t('bot.create.name', 'Name') } })
-    input.value = chosen.length > 0 && chosen.length <= 2 ? safeBotName(chosen.join('・')) : this.host.freeName()
+    input.value = chosen.length > 0 && chosen.length <= 2 ? safeNoteName(chosen.join('・')) : this.host.freeName()
     const looked = this.projects === 'all' ? t('bot.create.all', 'All projects') : chosen.join(t('bot.create.separator', ', '))
     if (looked) form.createDiv({ cls: 'bot-create__projects', text: t('bot.create.looksAfter', 'Looks after: {projects}', { projects: looked }) })
     createModalFooter(form, [
@@ -139,7 +146,7 @@ class NameModal extends Modal {
         role: 'cancel',
         onClick: () => {
           this.close()
-          new ProjectsModal(this.host, new Set(this.projects === 'all' ? [] : this.projects)).open()
+          new ProjectsModal(this.host, this.projects === 'all', new Set(this.projects === 'all' ? [] : this.projects)).open()
         },
       },
       { text: t('bot.create.create', 'Create'), role: 'primary', type: 'submit' },
@@ -157,7 +164,7 @@ class NameModal extends Modal {
   }
 
   private async submit(input: HTMLInputElement): Promise<void> {
-    const name = safeBotName(input.value)
+    const name = safeNoteName(input.value)
     if (!name) {
       input.focus()
       return
@@ -170,14 +177,4 @@ class NameModal extends Modal {
       new Notice(t('bot.create.failed', 'Could not create the bot.'))
     }
   }
-}
-
-/** The name as a folder name that Obsidian and every system take. */
-export function safeBotName(name: string): string {
-  return name
-    .replace(/[\\/:*?"<>|#^[\]]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .replace(/^\.+|[. ]+$/g, '')
-    .slice(0, 80)
 }

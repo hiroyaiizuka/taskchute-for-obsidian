@@ -4,6 +4,7 @@ import { VIEW_TYPE_BOT } from '@/types'
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { openMenuAt } from '@/features/ai-task/ui/chat/chatPicker'
+import { trashIsRecoverable } from '@/features/goal/ui/trashWording'
 import { createTodayTask } from '@/features/project/addProjectTask'
 import { openCreateProject } from '@/features/project/createProjectFromDialog'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
@@ -15,13 +16,14 @@ import { createIconSpan } from '@/ui/icons'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { viewIconId } from '@/ui/viewIcons'
+import { safeNoteName } from '@/utils/safeNoteName'
 import type { BotPlugin, BotService } from '../BotService'
 import { BotNameTakenError } from '../BotStore'
 import { TopGoals, findTarget, projectsOf } from '../botScope'
 import { targetOf, type Bot, type BotItem, type BotSuggestion } from '../botTypes'
 import { BotHome } from './BotHome'
 import { BotMemo } from './BotMemo'
-import { openCreateBot, safeBotName } from './CreateBotModal'
+import { openCreateBot } from './CreateBotModal'
 import { drawBadge } from './botButton'
 
 const COLLAPSED_STORAGE_KEY = 'taskchute-plus.bot-list-closed.v1'
@@ -113,7 +115,10 @@ export class BotView extends ItemView {
     this.registerEvent(this.app.vault.on('delete', notesChanged))
     this.registerEvent(
       this.app.vault.on('rename', (file, oldPath) => {
-        if (this.projectPath === oldPath) this.projectPath = file.path
+        if (this.projectPath === oldPath || this.projectPath?.startsWith(`${oldPath}/`)) {
+          this.projectPath = file.path + this.projectPath.slice(oldPath.length)
+          this.app.workspace.requestSaveLayout()
+        }
         notesChanged()
       }),
     )
@@ -328,7 +333,7 @@ export class BotView extends ItemView {
     modal.input.select()
     modal.form.addEventListener('submit', (event) => {
       event.preventDefault()
-      const name = safeBotName(modal.input.value)
+      const name = safeNoteName(modal.input.value)
       if (!name) return
       this.save(
         this.service.store
@@ -354,10 +359,15 @@ export class BotView extends ItemView {
     const confirmed = await showConfirmModal(this.app, {
       title: t('bot.deleteTitle', 'Delete the bot'),
       message: t('bot.deleteConfirm', 'Delete "{name}"?', { name: bot.name }),
-      description: t(
-        'bot.deleteAbout',
-        'Its memory and records go to the trash. Its open questions are canceled and its schedule is gone. Tasks made from it stay.',
-      ),
+      description: trashIsRecoverable(this.app)
+        ? t(
+            'bot.deleteAbout',
+            'Its memory and records go to the trash. Its open questions are canceled and its schedule is gone. Tasks made from it stay.',
+          )
+        : t(
+            'bot.deleteForGood',
+            'Its memory and records are deleted permanently, as set in Obsidian. Its open questions are canceled and its schedule is gone. Tasks made from it stay.',
+          ),
       confirmText: t('bot.delete', 'Delete'),
       cancelText: t('common.cancel', 'Cancel'),
       destructive: true,
@@ -403,6 +413,7 @@ export class BotView extends ItemView {
       project.unload()
     }
     this.built = ''
+    this.mainEl.removeClass('is-project')
     this.mainEl.empty()
   }
 
@@ -431,6 +442,7 @@ export class BotView extends ItemView {
       },
     })
     this.project = project
+    this.mainEl.addClass('is-project')
     this.mainEl.appendChild(project.containerEl)
     project.load()
     void project.onOpen().then(() => project.show(path))
@@ -485,8 +497,15 @@ export class BotView extends ItemView {
   /** Today's list gets the task, in the project the suggestion is for. */
   private async makeTask(bot: Bot, suggestion: BotSuggestion): Promise<void> {
     const project: TFile | null = suggestion.project ? findTarget(this.plugin, suggestion.project) : null
-    await createTodayTask(this.plugin, suggestion.title, project)
-    await this.service.store.closeSuggestion(bot, suggestion.suggestionId, 'accepted')
+    const { store } = this.service
+    // Closed first: what fails after this is offered again, and never makes a second task.
+    await store.setSuggestion(bot, suggestion.suggestionId, 'accepted')
+    try {
+      await createTodayTask(this.plugin, suggestion.title, project)
+    } catch (error) {
+      await store.setSuggestion(bot, suggestion.suggestionId, 'open')
+      throw error
+    }
     new Notice(t('bot.taskMade', 'Added "{title}" to today', { title: suggestion.title }))
   }
 
