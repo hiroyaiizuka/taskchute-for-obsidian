@@ -3946,7 +3946,7 @@ export class TaskChuteView
         await this.taskTimeController.completeWithTimes(row, start, stop)
         await this.taskExecutionService.afterCompleted(row)
       },
-      reset: (row) => this.resetTaskToIdle(row),
+      reset: (row) => this.taskTimeController.resetTaskToIdle(row),
       stopTimers: (taskPath) => this.stopTaskTimersForRequest(taskPath),
       loadTimersOffList: async (taskPath) => {
         const today = this.getCurrentDateString()
@@ -3966,7 +3966,7 @@ export class TaskChuteView
           taskPath: timer.task.path,
           legacyPathFallback: true,
         })
-        await this.resetTaskToIdle(timer)
+        return this.taskTimeController.resetTaskToIdle(timer)
       },
       isSession: (file) => isSessionTaskNote(this.app.metadataCache.getFileCache(file)?.frontmatter),
       reopenSession: (file) => this.reopenSessionOf(file),

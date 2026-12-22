@@ -32,11 +32,12 @@ export interface RequestedTaskChangeHost {
   /** Puts a finished row back to running from its own start; its log entry goes. */
   resume(row: TaskInstance): Promise<void>
   complete(row: TaskInstance, start: string, stop: string): Promise<void>
-  reset(row: TaskInstance): Promise<void>
+  /** False when it could not be saved. */
+  reset(row: TaskInstance): Promise<boolean>
   stopTimers(taskPath: string): Promise<void>
   /** Timers of the note still running from the list of another day. */
   loadTimersOffList(taskPath: string): Promise<TaskInstance[]>
-  resetTimerOffList(timer: TaskInstance): Promise<void>
+  resetTimerOffList(timer: TaskInstance): Promise<boolean>
   /** Whether the note is an AI session's: starting it reopens its conversation, which makes the row it needs. */
   isSession(file: TFile): boolean
   /** False when the conversation could not be opened again. */
@@ -56,14 +57,16 @@ export class RequestedTaskChange {
       case 'stop':
         if (!isRunning) return 'unchanged'
         await this.host.stopTimers(file.path)
-        return this.rowsOf(file.path, 'running').length === 0 ? 'changed' : 'failed'
+        if (this.rowsOf(file.path, 'running').length > 0) return 'failed'
+        return (await this.host.loadTimersOffList(file.path)).length === 0 ? 'changed' : 'failed'
 
       case 'reset': {
-        for (const timer of offList) await this.host.resetTimerOffList(timer)
+        let saved = true
+        for (const timer of offList) saved = (await this.host.resetTimerOffList(timer)) && saved
         const rows = isRunning ? running : this.lastDone(file.path)
-        for (const row of rows) await this.host.reset(row)
+        for (const row of rows) saved = (await this.host.reset(row)) && saved
         if (!isRunning && rows.length === 0) return 'unchanged'
-        return rows.every((row) => row.state === 'idle') ? 'changed' : 'failed'
+        return saved ? 'changed' : 'failed'
       }
 
       case 'start': {

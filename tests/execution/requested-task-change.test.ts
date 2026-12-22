@@ -15,7 +15,7 @@ function row(state: TaskInstance['state'], extra: Partial<TaskInstance> = {}, is
   }
 }
 
-function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; commented?: boolean; session?: 'opens' | 'gone' } = {}) {
+function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; commented?: boolean; unsaved?: boolean; session?: 'opens' | 'gone' } = {}) {
   const rows = [...(options.rows ?? [])]
   let offList = [...(options.offList ?? [])]
   const calls: string[] = []
@@ -34,14 +34,14 @@ function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null
     hasComment: async () => options.commented === true,
     resume: async (target) => { calls.push(`resume ${target.instanceId}`); target.state = 'running' },
     complete: async (target, start, stop) => { calls.push(`complete ${start}-${stop}`); target.state = 'done' },
-    reset: async (target) => { calls.push(`reset ${target.instanceId}`); target.state = 'idle' },
+    reset: async (target) => { calls.push(`reset ${target.instanceId}`); target.state = 'idle'; return !options.unsaved },
     stopTimers: async () => {
       calls.push('stop')
       for (const target of rows) if (target.state === 'running') target.state = 'done'
       offList = []
     },
     loadTimersOffList: async () => offList,
-    resetTimerOffList: async (timer) => { calls.push(`reset off list ${timer.instanceId}`) },
+    resetTimerOffList: async (timer) => { calls.push(`reset off list ${timer.instanceId}`); return !options.unsaved },
     isSession: () => options.session !== undefined,
     reopenSession: async () => { calls.push('reopen'); return options.session === 'opens' },
   }
@@ -117,6 +117,12 @@ test('reset undoes the timers of every day, and leaves an earlier finished run a
   })
   await expect(change.apply(file, { kind: 'reset' })).resolves.toBe('changed')
   expect(calls).toEqual(['reset off list yesterday', 'reset here'])
+})
+
+test('a reset that could not be saved is a failure', async () => {
+  for (const rows of [{ rows: [row('done')] }, { offList: [row('running')] }]) {
+    await expect(setup({ ...rows, unsaved: true }).change.apply(file, { kind: 'reset' })).resolves.toBe('failed')
+  }
 })
 
 test('reset undoes today\'s last finished run when nothing runs', async () => {
