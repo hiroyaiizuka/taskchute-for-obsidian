@@ -78,6 +78,7 @@ describe('the log of a CLI that ended just before Obsidian died', () => {
   let device: Device
   let broker: Broker
   let window: Window
+  let onLayoutReady: (ready: () => void) => void
 
   const run = (runId: string) => {
     const folder = path.join(home, '.taskchute', 'runtime')
@@ -120,6 +121,7 @@ describe('the log of a CLI that ended just before Obsidian died', () => {
 
   beforeEach(async () => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'lev595-home-'))
+    onLayoutReady = (ready) => ready()
     disk = new CrashDisk()
     device = new Device()
     const note = taskFile(NOTE)
@@ -130,7 +132,7 @@ describe('the log of a CLI that ended just before Obsidian died', () => {
     broker = new Broker()
     device.broker = broker
     device.createRunLedger = (logWriter) => createRunLedger({
-      app: { workspace: { onLayoutReady: (ready: () => void) => ready() } } as never,
+      app: { workspace: { onLayoutReady: (ready: () => void) => onLayoutReady(ready) } } as never,
       home,
       vaultPath: home,
       listLogFiles: () => logWriter.listLogFiles(),
@@ -267,13 +269,14 @@ describe('the log of a CLI that ended just before Obsidian died', () => {
     device.notes.afterCreate = never
     const cliEndedAt = await cliExits(session)
     crash()
-    const at = device.notes.at.bind(device.notes)
-    device.notes.at = () => {
-      throw new Error('cannot read')
+    const prepare = device.prepare!
+    device.prepare = (deps) => {
+      prepare(deps)
+      deps.logWriter.findRunLog = () => Promise.reject(new Error('cannot read'))
     }
 
     await reopen()
-    device.notes.at = at
+    device.prepare = prepare
     expect(device.notes.all()).toHaveLength(1)
     crash()
 
@@ -312,6 +315,19 @@ describe('the log of a CLI that ended just before Obsidian died', () => {
     await flush()
     expect(device.notes.countOf('what the CLI said')).toEqual([1])
     expect(run(session.id)).toMatchObject({ log: 'saved' })
+    expect(disk.temp.size).toBe(0)
+  })
+
+  test('a session whose CLI was still running ends without waiting for the logs to be listed', async () => {
+    const session = await start()
+    crash()
+    onLayoutReady = () => undefined
+
+    await reopen()
+    broker.end(session.id)
+    await flush()
+
+    expect(device.notes.all()).toMatchObject([{ fields: { run_id: session.id, status: 'succeeded', exit_code: 0 } }])
     expect(disk.temp.size).toBe(0)
   })
 
