@@ -82,13 +82,14 @@ export function createAiRequestHost(
       // Loading a view settles interrupted runs (reloadTasksAndRestore).
       await inView(undefined, viewController, async () => {})
     },
-    stopTaskTimers: async (taskPath) => {
+    stopTaskTimers: async (taskPath, only) => {
       // ■ in the view whose row is running, so its own copy stops and is
       // saved as stopped; with none on screen, in a view of its own, which
       // also stops the timers of another day.
       const views = viewController.getViews()
       const owner = views.find((v) => v.hasRunningTimerOnScreen(taskPath))
-      const result = await inView(owner, viewController, (v) => v.stopTaskTimersForRequest(taskPath))
+      const result = await inView(owner, viewController, (v) =>
+        only ? v.stopTaskTimersForRequest(taskPath, undefined, only) : v.stopTaskTimersForRequest(taskPath))
       if (result === 'no-view') return 'no-view'
       // Any other view still showing the row running reads the stop back in,
       // without logging the completion a second time.

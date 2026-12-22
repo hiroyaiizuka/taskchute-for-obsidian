@@ -23,7 +23,7 @@ interface Answer {
   reason?: string
   task?: { taskId: string | null; path: string; name: string }
   runs: Array<{ runId: string; kind: string; status: string; taskId: string | null; taskPath: string | null; tabOpen: boolean }>
-  timers?: Array<{ taskId: string | null; path: string }>
+  timers?: Array<{ taskId: string | null; path: string; instanceId: string | null; startedAt: string | null }>
   candidates?: Array<{ taskId: string | null; path: string }>
 }
 
@@ -188,6 +188,58 @@ test("with no TaskChute view open, a request starts an AI task, stops its AI, th
   expect(await timerPaths(page, vaultDir)).toEqual([])
   expect(await request(page, vaultDir, { op: "stop-timer" })).toMatchObject({ ok: true, reason: "not_running", runs: [], timers: [] })
   expect(await taskChuteViewCount(page)).toBe(0)
+})
+
+test("stop-run-timer refuses a different start, and stops the run and row it names", async ({ obsidian }, testInfo) => {
+  const { page, vaultDir } = obsidian
+  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+  await createTasks(page)
+  await openTaskChute(page)
+  const started = await request(page, vaultDir, { op: "start-ai", taskId: AI_TASK_ID })
+  const runId = started.runs[0].runId
+  await expect.poll(() => rowState(taskRow(page, AI_TASK))).toBe("running")
+  const status = await request(page, vaultDir, { op: "ai-status", taskId: AI_TASK_ID })
+  const timer = status.timers?.[0]
+  if (!timer?.instanceId || !timer.startedAt) throw new Error("ai-status did not name the timer")
+  const stop = { op: "stop-run-timer", taskId: AI_TASK_ID, runId, instanceId: timer.instanceId, timerStartedAt: timer.startedAt }
+
+  const oneOff = new Date(Date.parse(timer.startedAt) + 1).toISOString()
+  expect(await request(page, vaultDir, { ...stop, timerStartedAt: oneOff })).toMatchObject({ ok: false, reason: "run_replaced", runs: [] })
+  expect(await aiRuns(page)).toEqual([{ taskPath: AI_TASK, status: "running" }])
+  expect(await timerPaths(page, vaultDir)).toEqual([AI_TASK])
+  expect(await rowState(taskRow(page, AI_TASK))).toBe("running")
+
+  expect(await request(page, vaultDir, stop)).toMatchObject({ op: "stop-run-timer", ok: true, runs: [{ runId }], timers: [timer] })
+  await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: AI_TASK, status: "stopped" }])
+  await expect.poll(() => rowState(taskRow(page, AI_TASK))).toBe("done")
+  expect(await timerPaths(page, vaultDir)).toEqual([])
+})
+
+test("stop-timer with the runId of an ended run leaves the run started after it on the same note", async ({ obsidian }, testInfo) => {
+  const { page, vaultDir } = obsidian
+  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+  await createTasks(page)
+  await openTaskChute(page)
+  const first = await request(page, vaultDir, { op: "start-ai", taskId: AI_TASK_ID })
+  const ended = { op: "stop-timer", taskId: AI_TASK_ID, runId: first.runs[0].runId }
+  expect(await request(page, vaultDir, ended)).toMatchObject({ ok: true, runs: [{ runId: ended.runId }] })
+  await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: AI_TASK, status: "stopped" }])
+
+  const second = await request(page, vaultDir, { op: "start-ai", taskId: AI_TASK_ID })
+  expect(second).toMatchObject({ ok: true, runs: [{ taskPath: AI_TASK }] })
+  expect(second.reason).toBeUndefined()
+  const runId = second.runs[0].runId
+  expect(runId).not.toBe(ended.runId)
+  const running = async () => (await request(page, vaultDir, { op: "ai-status", taskId: AI_TASK_ID })).timers
+  const timers = await running()
+  expect(timers).toHaveLength(1)
+
+  expect(await request(page, vaultDir, ended)).toMatchObject({ ok: false, reason: "run_replaced", runs: [] })
+  expect(await running()).toEqual(timers)
+  expect(await aiRuns(page)).toEqual([{ taskPath: AI_TASK, status: "stopped" }, { taskPath: AI_TASK, status: "running" }])
+
+  expect(await request(page, vaultDir, { ...ended, runId })).toMatchObject({ ok: true, runs: [{ runId }], timers })
+  await expect.poll(() => timerPaths(page, vaultDir)).toEqual([])
 })
 
 test("a request is refused when it names no known op, and is not answered without a valid requestId", async ({ obsidian }, testInfo) => {
