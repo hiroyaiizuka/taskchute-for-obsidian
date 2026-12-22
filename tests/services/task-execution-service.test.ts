@@ -143,7 +143,7 @@ describe('TaskExecutionService', () => {
       instanceId: 'inst-1',
       taskPath: 'TASKS/sample.md',
       taskId: 'tc-task-sample',
-      legacyTimer: { date: '2025-01-02', startMs: instance.startTime?.getTime() },
+      stoppedTimer: { date: '2025-01-02', startMs: instance.startTime?.getTime() },
     })
     expect(host.sortTaskInstancesByTimeOrder).toHaveBeenCalled()
     expect(host.saveTaskOrders).toHaveBeenCalled()

@@ -193,3 +193,43 @@ test('a failed start rolls back and a retry preserves the other timer', async ()
   expect(await a.start('A', 3)).toBe(true)
   expect(disk()).toEqual([timer('A', 3), timer('B', 1)])
 })
+
+test.each(['once', 'other timer', 'new start', 'permanent', 'unreadable'])(
+  'a rejected stop write cannot revive A or erase a later start (%s)', async failure => {
+    const { open, adapter, records, disk, logs } = vault()
+    const view = await open()
+    await view.start('A', 1)
+    await view.start('B', 2)
+    const write = adapter.write
+    const read = adapter.read
+    let attempts = 0
+    adapter.write = async (file, data) => {
+      if (file !== path) return write(file, data)
+      attempts++
+      if (attempts > 1 && failure !== 'permanent') return write(file, data)
+      const [a, b] = records()
+      if (failure === 'other timer') {
+        const c = { ...a, instanceId: 'C', taskPath: 'C.md', taskTitle: 'C', taskId: 'tc-task-C', startTime: at(6).toISOString() }
+        await write(path, JSON.stringify([a, b, c]))
+      } else if (failure === 'new start') {
+        await write(path, JSON.stringify([{ ...a, startTime: at(6).toISOString() }, b]))
+      } else if (failure === 'unreadable') {
+        adapter.read = async name => {
+          if (name === path) throw new Error('read failed')
+          return read(name)
+        }
+      }
+      throw new Error('stop write failed')
+    }
+    expect(await view.stop('A')).toBe(true)
+    expect(view.row('A').state).toBe('done')
+    expect(logs()).toEqual([expect.objectContaining({ instanceId: 'A' })])
+    const expected = [timer('B', 2)]
+    if (failure === 'other timer') expected.push(timer('C', 6))
+    if (failure === 'new start') expected.unshift(timer('A', 6))
+    if (failure === 'permanent' || failure === 'unreadable') expected.unshift(timer('A', 1))
+    expect(disk()).toEqual(expected)
+    expect((await open()).active()).toEqual(expected)
+    expect(attempts).toBe(failure === 'new start' || failure === 'unreadable' ? 1 : 2)
+  },
+)
