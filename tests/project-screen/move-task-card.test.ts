@@ -73,10 +73,10 @@ test('back to "To do" undoes today\'s run and takes the task off today', async (
   expect(it.frontmatter).toEqual({})
 })
 
-test('a task done on an earlier day keeps that run, and is marked as put back', async () => {
-  const it = setUp('done', { runs: [doneBefore], handStatus: 'done' }, { target_date: '2026-12-20', status: 'done' })
+test('a task done on an earlier day keeps that run, whatever today had, and is marked as put back', async () => {
+  const it = setUp('done', { runs: [doneBefore], handStatus: 'done' }, { target_date: '2026-12-20', status: 'done' }, 'unchanged')
   await it.move('todo')
-  expect(it.changes).toEqual([])
+  expect(it.changes).toEqual([{ kind: 'reset' }])
   expect(it.frontmatter).toEqual({ reopened_at: NOW.toISOString() })
 })
 

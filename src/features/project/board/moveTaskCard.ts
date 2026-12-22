@@ -46,7 +46,8 @@ export async function moveTaskCard(
     if (card.column === 'running') await change({ kind: 'stop' })
     else if (times) await change({ kind: 'complete', ...times, again: card.reopenedAt !== null })
     else throw new Error('A task that was not running needs its times')
-  } else if (card.column === 'running' || lastRun(card)?.date === today) {
+  } else if (card.column === 'running' || card.column === 'done') {
+    // Also when no run of today is known: the records of the last move may not be read in yet.
     await change({ kind: 'reset' })
   }
 
