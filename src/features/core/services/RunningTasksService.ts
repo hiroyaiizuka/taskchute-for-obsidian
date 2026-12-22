@@ -186,7 +186,7 @@ export class RunningTasksService {
         const raw = await adapter.read(dataPath);
         let parsed: unknown
         try {
-          parsed = JSON.parse(raw)
+          parsed = raw ? JSON.parse(raw) : [] // an empty file holds no timers
         } catch {
           throw new InvalidRunningTasksDataError('Invalid JSON in running-task.json')
         }

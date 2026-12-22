@@ -265,6 +265,16 @@ test.each(['[broken', '{}'])('AI can start without overwriting invalid timer dat
   expect(writes).toEqual([])
 })
 
+test('a task starts and stops when the timer file is empty', async () => {
+  const { open, deltaStore, disk } = vault()
+  const view = await open()
+  deltaStore.set(path, '')
+  expect(await view.start('A', 1)).toBe(true)
+  expect(disk()).toEqual([timer('A', 1)])
+  expect(await view.stop('A')).toBe(true)
+  expect(disk()).toEqual([])
+})
+
 test('AI still refuses a start on a storage error', async () => {
   const { open, adapter, writes } = vault()
   const view = await open()
