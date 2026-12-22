@@ -1,7 +1,9 @@
-import { Notice, TFile, type App } from 'obsidian'
+import { Notice, Platform, TFile, type App } from 'obsidian'
 import type { ScopedTranslator } from '@/i18n'
 import type { TaskInstance } from '@/types'
-import { computeDayForecast, desiredEndFor } from './dayForecast'
+import type { AiTaskBoardView } from '@/features/ai-task/types'
+import { matchesAiTaskBoardView } from '@/features/ai-task/services/BoardViewFilter'
+import { computeDayForecast, desiredEndFor, type DayForecast } from './dayForecast'
 import { ESTIMATE_FIELD, readEstimateMinutes } from './estimateMinutes'
 import { renderDayForecastBar } from './ui/DayForecastBar'
 import { openEstimateEditor } from './ui/EstimateEditor'
@@ -10,58 +12,68 @@ export interface DayForecastHost {
   app: App
   tv: ScopedTranslator<'taskChuteView'>
   getCurrentDate: () => Date
+  getBoardView: () => AiTaskBoardView
   getDesiredEndTimes: () => string[] | undefined
   renderTaskList: () => void
-  registerInterval: (id: number) => number
+  registerDisposer: (cleanup: () => void) => void
 }
 
 /**
  * LEV-500 for the day view: the estimate box on each row, and the forecast
- * line above the list. Recomputes on every list render (a task finished, the
- * order changed, an estimate typed) and once a minute, so the end time moves
- * with the clock while a task runs.
+ * line at the top of the list. Recomputes on every list render (a task
+ * finished, the order changed, an estimate typed) and once a minute, so the
+ * end time moves with the clock while a task runs.
  */
 export class DayForecastController {
   private bar: HTMLElement | null = null
-  private ordered: TaskInstance[] = []
+  private clock: number | null = null
+  private tasks: TaskInstance[] = []
 
-  constructor(private readonly host: DayForecastHost) {
-    this.host.registerInterval(window.setInterval(() => this.redraw(), 60_000))
-  }
+  constructor(private readonly host: DayForecastHost) {}
 
-  mount(listArea: HTMLElement, before: HTMLElement): void {
-    this.bar = listArea.createDiv({ cls: 'tc-forecast is-hidden', attr: { 'data-testid': 'tc-forecast' } })
-    listArea.insertBefore(this.bar, before)
-  }
-
-  /** Called by the list renderer with the rows in the day's order. */
-  update(ordered: TaskInstance[]): void {
-    this.ordered = ordered
+  /** Called by the list renderer with a fresh line and the rows in the day's order. */
+  render(bar: HTMLElement, ordered: TaskInstance[]): void {
+    this.startClock()
+    this.bar = bar
+    // AI tasks run beside the person's own, so they do not move the day's end.
+    this.tasks = ordered.filter((inst) => matchesAiTaskBoardView(inst, 'human'))
     this.redraw()
+  }
+
+  private startClock(): void {
+    if (this.clock !== null) return
+    this.clock = window.setInterval(() => this.redraw(), 60_000)
+    this.host.registerDisposer(() => {
+      if (this.clock !== null) window.clearInterval(this.clock)
+      this.clock = null
+    })
   }
 
   private redraw(): void {
     if (!this.bar) return
-    const now = new Date()
-    const viewing = this.host.getCurrentDate()
-    const isToday = viewing.toDateString() === now.toDateString()
-    const hasEstimate = this.ordered.some((inst) => readEstimateMinutes(inst) !== null)
-    const forecast = isToday && hasEstimate
-      ? computeDayForecast({
-          instances: this.ordered,
-          now,
-          desiredEnd: desiredEndFor(now, this.host.getDesiredEndTimes()),
-        })
-      : null
-    renderDayForecastBar(this.bar, forecast, this.host.tv)
+    renderDayForecastBar(this.bar, this.forecast(new Date()), this.host.tv)
+  }
+
+  /** Null when there is nothing to tell: another day, the AI board, or no estimate ahead. */
+  private forecast(now: Date): DayForecast | null {
+    if (this.host.getBoardView() === 'ai') return null
+    if (this.host.getCurrentDate().toDateString() !== now.toDateString()) return null
+    const forecast = computeDayForecast({
+      instances: this.tasks,
+      now,
+      desiredEnd: desiredEndFor(now, this.host.getDesiredEndTimes()),
+    })
+    return forecast.estimatedCount > 0 ? forecast : null
   }
 
   edit(inst: TaskInstance, anchor: HTMLElement): void {
     openEstimateEditor({
       anchor,
       initial: readEstimateMinutes(inst),
-      placeholder: this.host.tv('estimate.placeholder', '45 / 1h30'),
-      ariaLabel: this.host.tv('estimate.tooltip', 'Estimate (minutes)'),
+      // A phone's number keyboard has no `h` or `:`, so it takes minutes only.
+      minutesOnly: Platform.isMobile,
+      placeholder: Platform.isMobile ? '45' : this.host.tv('estimate.placeholder', '45 / 1h30'),
+      ariaLabel: this.host.tv('estimate.tooltip', 'Estimate'),
       onSave: (minutes) => this.save(inst, minutes),
     })
   }
@@ -76,10 +88,13 @@ export class DayForecastController {
         if (minutes > 0) fm[ESTIMATE_FIELD] = minutes
         else delete fm[ESTIMATE_FIELD]
       })
-      // The loaded copy is what the list reads until the next reload.
-      const fm = (inst.task.frontmatter ??= {})
-      if (minutes > 0) fm[ESTIMATE_FIELD] = minutes
-      else delete fm[ESTIMATE_FIELD]
+      // The loaded copies are what the list reads until the next reload. The
+      // estimate is the note's, so every row of the note shows it.
+      for (const other of new Set([inst, ...this.tasks])) {
+        if (other.task.path !== inst.task.path) continue
+        const { [ESTIMATE_FIELD]: _previous, ...rest } = other.task.frontmatter ?? {}
+        other.task.frontmatter = minutes > 0 ? { ...rest, [ESTIMATE_FIELD]: minutes } : rest
+      }
       this.host.renderTaskList()
     } catch (error) {
       console.error('[TaskChute] estimate save failed', error)

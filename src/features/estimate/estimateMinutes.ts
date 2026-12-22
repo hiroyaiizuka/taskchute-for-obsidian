@@ -4,9 +4,8 @@ import type { TaskInstance } from '@/types'
  * LEV-500: the estimate a person typed for a task, in whole minutes.
  *
  * Kept in the task note's frontmatter as `estimatedMinutes`, the field the
- * loader and the Google Calendar export already read, so an estimate entered
- * here also sets the length of an exported event and a routine carries it to
- * every day it appears.
+ * Google Calendar export reads too, so an estimate entered here also sets the
+ * length of an exported event, and a routine carries it to every day it appears.
  */
 export const ESTIMATE_FIELD = 'estimatedMinutes'
 

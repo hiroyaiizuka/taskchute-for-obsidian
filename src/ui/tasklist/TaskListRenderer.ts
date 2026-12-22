@@ -46,8 +46,8 @@ export type TaskListRendererHost = {
   calculateCrossDayDuration: (start: Date, stop: Date) => number
   /** LEV-500: the estimate box for a row. */
   editEstimate?: (inst: TaskInstance, anchor: HTMLElement) => void
-  /** LEV-500: redraws the forecast line with the rows in the order they are drawn. */
-  renderDayForecast?: (orderedInstances: TaskInstance[]) => void
+  /** LEV-500: draws the forecast line into `bar`, from the rows in the order they are drawn. */
+  renderDayForecast?: (bar: HTMLElement, orderedInstances: TaskInstance[]) => void
   showStartTimePopup: (inst: TaskInstance, anchor: HTMLElement) => void
   showStopTimePopup: (inst: TaskInstance, anchor: HTMLElement) => void
   showReminderSettingsModal: (inst: TaskInstance) => void
@@ -228,28 +228,28 @@ export default class TaskListRenderer {
       this.collapsedSlots.clear()
     }
 
+    if (this.host.renderDayForecast) {
+      const bar = taskList.createDiv({ cls: 'tc-forecast', attr: { 'data-testid': 'tc-forecast' } })
+      this.host.renderDayForecast(bar, this.inDisplayOrder(taskInstances, validSlotKeys))
+    }
+
     this.renderNoTimeGroup(noTimeInstances)
     this.host.getTimeSlotKeys().forEach((slot) => {
       this.renderTimeSlotGroup(slot, timeSlots[slot] || [])
     })
 
-    if (this.host.renderDayForecast) {
-      // The day's order for the forecast: the time slots in order, then the
-      // tasks without a time. Every row counts, whatever the board view shows.
-      const bySlot: Record<string, TaskInstance[]> = {}
-      const loose: TaskInstance[] = []
-      for (const inst of taskInstances) {
-        const slot = inst.slotKey && validSlotKeys.has(inst.slotKey) ? inst.slotKey : null
-        if (slot) (bySlot[slot] ??= []).push(inst)
-        else loose.push(inst)
-      }
-      const ordered = this.host.getTimeSlotKeys().flatMap((slot) => this.host.sortByOrder(bySlot[slot] ?? []))
-      this.host.renderDayForecast([...ordered, ...this.host.sortByOrder(loose)])
-    }
-
     taskList.scrollTop = scrollTop
     taskList.scrollLeft = scrollLeft
     this.host.updateTotalTasksCount()
+  }
+
+  /** Every row, whatever the board view shows, from the top of the list down. */
+  private inDisplayOrder(instances: TaskInstance[], validSlotKeys: Set<string>): TaskInstance[] {
+    const slotOf = (inst: TaskInstance) =>
+      inst.slotKey && validSlotKeys.has(inst.slotKey) ? inst.slotKey : 'none'
+    return ['none', ...this.host.getTimeSlotKeys()].flatMap((slot) =>
+      this.host.sortByOrder(instances.filter((inst) => slotOf(inst) === slot)),
+    )
   }
 
   updateTimerDisplay(timerEl: HTMLElement, inst: TaskInstance): void {

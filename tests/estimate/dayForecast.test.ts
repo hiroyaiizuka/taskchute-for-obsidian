@@ -90,6 +90,7 @@ describe('computeDayForecast', () => {
     expect(f.endAt).toEqual(at(19, 20))
     expect(f.overflowMinutes).toBe(80)
     expect(f.unestimatedCount).toBe(1)
+    expect(f.estimatedCount).toBe(2)
   })
 
   it('treats an overrun running task as finishing now', () => {
@@ -108,5 +109,10 @@ describe('desiredEndFor', () => {
     expect(desiredEndFor(wed, ['', '', '', '18:30'])).toEqual(at(18, 30))
     expect(desiredEndFor(wed, ['', '', '', ''])).toBeNull()
     expect(desiredEndFor(wed, undefined)).toBeNull()
+  })
+
+  it('reads a time past midnight written on from 24', () => {
+    expect(desiredEndFor(at(9), ['', '', '', '25:00'])).toEqual(new Date(2026, 11, 17, 1, 0))
+    expect(desiredEndFor(at(9), ['', '', '', '30:00'])).toBeNull()
   })
 })

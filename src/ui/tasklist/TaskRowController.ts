@@ -3,6 +3,7 @@ import type { TaskInstance } from '@/types'
 import { ReminderIconRenderer } from '@/features/reminder/ui/ReminderIconRenderer'
 import { RecipeIconRenderer, type RecipeProgressSummary } from '@/features/recipe/ui/RecipeIconRenderer'
 import type { ScopedTranslator } from '@/i18n'
+import { matchesAiTaskBoardView } from '@/features/ai-task/services/BoardViewFilter'
 import { formatEstimate, readEstimateMinutes } from '@/features/estimate/estimateMinutes'
 
 export interface TaskRowControllerHost {
@@ -216,11 +217,16 @@ export default class TaskRowController {
       attr: { title: this.host.tv('tooltips.stopTime', 'End time') },
     })
 
-    // Determine if we have actual time values to show
-    const hasTimeValues = Boolean(inst.startTime || inst.stopTime)
+    const scheduledTime = inst.state === 'idle' ? inst.task.scheduledTime : undefined
+    // Determine if we have time values to show
+    const hasTimeValues = Boolean(inst.startTime || inst.stopTime || scheduledTime)
 
     if (inst.startTime) {
       startSpan.textContent = formatTime(inst.startTime)
+    } else if (scheduledTime) {
+      startSpan.textContent = scheduledTime
+      startSpan.classList.add('is-scheduled')
+      startSpan.setAttribute('title', this.host.tv('tooltips.scheduledTime', 'Scheduled start time'))
     } else {
       startSpan.textContent = '--:--'
       startSpan.classList.add('idle-placeholder')
@@ -268,6 +274,7 @@ export default class TaskRowController {
    * @param parent the row's `.task-item__main` column.
    */
   renderDurationDisplay(parent: HTMLElement, inst: TaskInstance): void {
+    if (inst.state === 'done' && this.showsEstimateWithActual(inst)) return
     if (inst.state === 'done' && inst.startTime && inst.stopTime) {
       const durationEl = parent.createSpan( { cls: 'task-duration' })
       const duration = this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime)
@@ -292,34 +299,59 @@ export default class TaskRowController {
   }
 
   /**
-   * LEV-500: the estimate beside the duration. Pressing it opens the box to
-   * type one. A done row shows it next to the measured time, so the estimate
-   * and the actual are read side by side; a row that ran over is marked.
+   * LEV-500: the estimate at the end of the text column. Pressing it opens the
+   * box to type one. A finished row shows the estimate it was finished with and
+   * the measured time beside it, and is no longer editable. AI tasks have no
+   * estimate: they run beside the person's day, not in it.
    *
    * @param parent the row's `.task-item__main` column.
    */
   renderEstimate(parent: HTMLElement, inst: TaskInstance): void {
     const edit = this.host.editEstimate
-    if (!edit) return
-    const minutes = readEstimateMinutes(inst)
-    const el = parent.createSpan({
+    if (!edit || !matchesAiTaskBoardView(inst, 'human')) return
+    const done = inst.state === 'done'
+    if (done && !this.showsEstimateWithActual(inst)) return
+
+    const minutes = done ? inst.estimatedMinutes ?? null : readEstimateMinutes(inst)
+    const cell = parent.createSpan({ cls: 'tc-estimate-cell' })
+    const el = cell.createSpan({
       cls: 'tc-estimate' + (minutes === null ? ' is-empty' : ''),
-      text: minutes === null ? this.host.tv('estimate.add', 'Estimate') : formatEstimate(minutes),
-      attr: {
-        role: 'button',
-        tabindex: '0',
-        title: this.host.tv('estimate.tooltip', 'Estimate (minutes)'),
-        'data-testid': 'tc-estimate',
-      },
+      text: minutes === null ? '—' : formatEstimate(minutes),
+      attr: { 'data-testid': 'tc-estimate' },
     })
-    if (minutes !== null && inst.state === 'done' && inst.startTime && inst.stopTime) {
-      const actual = this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime) / 60000
-      el.toggleClass('is-over', actual > minutes + 0.5)
+    if (done) {
+      const actual = this.host.calculateCrossDayDuration(inst.startTime!, inst.stopTime!)
+      cell.createSpan({
+        cls: 'tc-estimate-actual',
+        text: `→ ${formatEstimate(Math.floor(actual / 60000))}`,
+        attr: { title: this.host.tv('tooltips.duration', 'Duration') },
+      })
+      return
     }
+
+    const label = this.host.tv('estimate.tooltip', 'Estimate')
+    el.setAttribute('role', 'button')
+    el.setAttribute('tabindex', '0')
+    el.setAttribute('title', label)
+    el.setAttribute('aria-label', label)
+    el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return
+      e.preventDefault()
+      e.stopPropagation()
+      edit(inst, el)
+    })
     this.registerTapEvent(el, (e) => {
       e.stopPropagation()
       edit(inst, el)
     })
+  }
+
+  /** A finished row whose estimate was kept: its measured time is drawn beside the estimate. */
+  private showsEstimateWithActual(inst: TaskInstance): boolean {
+    return Boolean(this.host.editEstimate)
+      && inst.estimatedMinutes !== undefined
+      && Boolean(inst.startTime && inst.stopTime)
+      && matchesAiTaskBoardView(inst, 'human')
   }
 
   updateTimerDisplay(timerEl: HTMLElement, inst: TaskInstance): void {

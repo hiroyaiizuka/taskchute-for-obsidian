@@ -178,7 +178,7 @@ export const ja = {
     },
     desiredEnd: {
       heading: "終わりたい時刻",
-      desc: "その日を何時に終えたいか（HH:MM）。今日の終了予定がこれを超えると、あふれた分を出します。空なら出しません",
+      desc: "夜0時を過ぎるときは 25:00 のように入れます",
       invalid: "18:00 のように HH:MM で入れてください",
       sun: "日曜日",
       mon: "月曜日",
@@ -264,11 +264,11 @@ export const ja = {
   },
   taskChuteView: {
     estimate: {
-      add: "見積もり",
-      tooltip: "見積もり（分）。45・1h30・1:30 のように入れる。空にすると消える",
+      tooltip: "見積もり",
       placeholder: "45 / 1h30",
       endAt: "終了予定",
-      desiredEnd: "終わりたい時刻 {time}",
+      nextDay: "翌 {time}",
+      daysLater: "{days}日後 {time}",
       remaining: "残り {time}",
       unestimated: "見積もりなし {count}件",
       overflow: "{time} あふれています",
@@ -578,6 +578,7 @@ export const ja = {
       routineScheduled: "ルーチンタスク（{time}開始予定）",
       startTime: "開始時刻",
       stopTime: "終了時刻",
+      scheduledTime: "開始予定時刻",
       duration: "所要時間",
       elapsedTime: "経過時間",
       crossDayTask: "日を跨いだタスク",

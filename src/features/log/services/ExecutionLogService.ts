@@ -3,6 +3,7 @@ import { normalizePath, TFile, TFolder } from 'obsidian'
 import type { TaskChutePluginLike } from '@/types';
 import type { TaskInstance } from '@/types';
 import { DeviceIdentityService } from '@/services/DeviceIdentityService';
+import { readEstimateMinutes } from '@/features/estimate/estimateMinutes';
 import { projectLogFields, refreshTaskProject } from '@/features/project/taskProject';
 import {
   createEmptyTaskLogSnapshot,
@@ -106,6 +107,9 @@ export class ExecutionLogService {
     const verified = !options?.preserveProject &&
       await refreshTaskProject({ app: this.plugin.app, plugin: this.plugin }, inst.task);
 
+    // Editing a finished run keeps the estimate it was finished with.
+    if (!options?.preserveProject) inst.estimatedMinutes = readEstimateMinutes(inst) ?? undefined;
+
     const exec: TaskLogEntry = {
       ...(verified && (wasLinked || inst.task.projectPath) ? projectLogFields(inst.task) : {}),
       taskTitle: this.resolveTaskTitle(inst),
@@ -116,6 +120,7 @@ export class ExecutionLogService {
       startTime: this.toHMS(start),
       stopTime: this.toHMS(inst.stopTime),
       durationSec,
+      ...(inst.estimatedMinutes !== undefined ? { estimatedMinutes: inst.estimatedMinutes } : {}),
       deviceId,
     };
 

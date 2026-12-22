@@ -13,15 +13,16 @@ export interface DayForecast {
   endAt: Date
   /** Minutes of estimates still ahead (running remainder included). */
   remainingMinutes: number
+  /** Remaining tasks that have an estimate. */
+  estimatedCount: number
   /** Tasks still to do without an estimate; they count as 0. */
   unestimatedCount: number
   /** Minutes past the desired end time, 0 when it fits or none is set. */
   overflowMinutes: number
-  desiredEnd: Date | null
 }
 
 export interface ForecastInput {
-  /** The day's instances, in the order the list shows them. */
+  /** The person's tasks of the day, in the order the list shows them. */
   instances: ReadonlyArray<Pick<TaskInstance, 'task' | 'state' | 'startTime'>>
   now: Date
   desiredEnd: Date | null
@@ -29,9 +30,13 @@ export interface ForecastInput {
 
 const MINUTE = 60_000
 
+/** A clock time, or one past midnight written on from 24 (`25:00`, up to `29:59`). */
+export const DESIRED_END = /^([01]?\d|2\d):([0-5]\d)$/u
+
 export function computeDayForecast({ instances, now, desiredEnd }: ForecastInput): DayForecast {
   let cursor = now.getTime()
   let remaining = 0
+  let estimated = 0
   let unestimated = 0
 
   for (const inst of instances) {
@@ -41,6 +46,7 @@ export function computeDayForecast({ instances, now, desiredEnd }: ForecastInput
       unestimated++
       continue
     }
+    estimated++
     const elapsed = inst.startTime ? (now.getTime() - inst.startTime.getTime()) / MINUTE : 0
     const left = Math.max(0, est - elapsed)
     remaining += left
@@ -56,6 +62,7 @@ export function computeDayForecast({ instances, now, desiredEnd }: ForecastInput
       unestimated++
       continue
     }
+    estimated++
     remaining += est
     cursor += est * MINUTE
   }
@@ -67,9 +74,9 @@ export function computeDayForecast({ instances, now, desiredEnd }: ForecastInput
   return {
     endAt,
     remainingMinutes: Math.round(remaining),
+    estimatedCount: estimated,
     unestimatedCount: unestimated,
     overflowMinutes,
-    desiredEnd,
   }
 }
 
@@ -84,12 +91,13 @@ function scheduledAt(value: unknown, day: Date): number | null {
 
 /**
  * The desired end time for `day` from the settings: one `HH:MM` per weekday
- * (index 0 = Sunday, as `Date#getDay`). An empty entry means "not set".
+ * (index 0 = Sunday, as `Date#getDay`). `25:00` is 1:00 the next morning. An
+ * empty entry means "not set".
  */
 export function desiredEndFor(day: Date, perWeekday: ReadonlyArray<string | undefined> | undefined): Date | null {
   const raw = perWeekday?.[day.getDay()]
   if (!raw) return null
-  const m = /^(\d{1,2}):(\d{2})$/u.exec(raw.trim())
+  const m = DESIRED_END.exec(raw.trim())
   if (!m) return null
   const d = new Date(day)
   d.setHours(Number(m[1]), Number(m[2]), 0, 0)

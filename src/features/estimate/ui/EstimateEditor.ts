@@ -3,6 +3,8 @@ import { parseEstimateInput } from '../estimateMinutes'
 export interface EstimateEditorOptions {
   anchor: HTMLElement
   initial: number | null
+  /** Ask for whole minutes on a number keyboard. */
+  minutesOnly: boolean
   placeholder: string
   ariaLabel: string
   /** 0 clears the estimate. */
@@ -11,8 +13,9 @@ export interface EstimateEditorOptions {
 
 /**
  * LEV-500: the box that opens when a row's estimate is pressed. Enter or
- * leaving the box saves; Escape closes without saving. Accepts `45`, `1h30`,
- * `1:30`; an empty box clears the estimate.
+ * pressing outside saves; Escape closes without saving. Accepts `45`, `1h30`,
+ * `1:30`; an empty box clears the estimate. Text it cannot read keeps the box
+ * open on Enter, and is dropped when pressing outside.
  */
 export function openEstimateEditor(options: EstimateEditorOptions): () => void {
   const doc = options.anchor.ownerDocument
@@ -21,7 +24,7 @@ export function openEstimateEditor(options: EstimateEditorOptions): () => void {
     cls: 'tc-estimate-editor__input',
     attr: {
       type: 'text',
-      inputmode: 'numeric',
+      inputmode: options.minutesOnly ? 'numeric' : 'text',
       placeholder: options.placeholder,
       'aria-label': options.ariaLabel,
     },
@@ -31,10 +34,8 @@ export function openEstimateEditor(options: EstimateEditorOptions): () => void {
   const rect = options.anchor.getBoundingClientRect()
   const win = doc.defaultView ?? window
   const left = Math.min(rect.left, win.innerWidth - 140)
-  pop.setCssProps({
-    '--tc-estimate-left': `${Math.max(4, left)}px`,
-    '--tc-estimate-top': `${rect.bottom + 4}px`,
-  })
+  pop.style.setProperty('--tc-estimate-left', `${Math.max(4, left)}px`)
+  pop.style.setProperty('--tc-estimate-top', `${rect.bottom + 4}px`)
 
   let closed = false
   const close = () => {
@@ -43,10 +44,14 @@ export function openEstimateEditor(options: EstimateEditorOptions): () => void {
     doc.removeEventListener('mousedown', onOutside, true)
     pop.remove()
   }
-  const commit = () => {
+  const commit = (onInvalid: 'stay' | 'discard') => {
     const minutes = parseEstimateInput(input.value)
+    if (minutes === null && onInvalid === 'discard') {
+      close()
+      return
+    }
     if (minutes === null) {
-      input.addClass('is-invalid')
+      input.classList.add('is-invalid')
       input.focus()
       return
     }
@@ -54,13 +59,13 @@ export function openEstimateEditor(options: EstimateEditorOptions): () => void {
     void options.onSave(minutes)
   }
   const onOutside = (e: MouseEvent) => {
-    if (!pop.contains(e.target as Node)) commit()
+    if (!pop.contains(e.target as Node)) commit('discard')
   }
 
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       e.preventDefault()
-      commit()
+      commit('stay')
     } else if (e.key === 'Escape') {
       e.preventDefault()
       close()

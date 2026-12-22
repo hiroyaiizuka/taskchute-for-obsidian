@@ -1,4 +1,5 @@
 import { t, type TranslationKey } from "@/i18n"
+import { DESIRED_END } from "@/features/estimate/dayForecast"
 import { text } from "../controlHandlers"
 import { rerenderTaskLists } from "../services/viewNotifications"
 import type { SectionModule } from "../types"
@@ -14,8 +15,6 @@ const WEEKDAYS: ReadonlyArray<[string, string]> = [
   ["settings.desiredEnd.sat", "Saturday"],
 ]
 
-const TIME = /^(?:[01]?\d|2[0-3]):[0-5]\d$/u
-
 /**
  * LEV-500: the time each day should end by. Today's forecast says how far
  * past it the estimates run. Monday is listed first, as people read a week.
@@ -27,14 +26,14 @@ export const desiredEndSection: SectionModule = {
       heading: t("settings.desiredEnd.heading", "Day end"),
       items: [1, 2, 3, 4, 5, 6, 0].map((day) => ({
         name: t(WEEKDAYS[day][0] as TranslationKey, WEEKDAYS[day][1]),
-        desc: day === 1 ? t("settings.desiredEnd.desc", "When you want to be done (HH:MM). Leave empty for none.") : "",
+        desc: day === 1 ? t("settings.desiredEnd.desc", "Past midnight, write it on from 24, like 25:00.") : "",
         control: {
           type: "text" as const,
           key: `desiredEndTime.${day}`,
           defaultValue: "",
           placeholder: "18:00",
           validate: (value: string) =>
-            value.trim() === "" || TIME.test(value.trim())
+            value.trim() === "" || DESIRED_END.test(value.trim())
               ? undefined
               : t("settings.desiredEnd.invalid", "Use HH:MM, like 18:00"),
         },
@@ -49,7 +48,7 @@ export const desiredEndSection: SectionModule = {
         read: (settings) => settings.desiredEndTimes?.[day] ?? "",
         write: (settings, value) => {
           const next = Array.from({ length: 7 }, (_, i) => settings.desiredEndTimes?.[i] ?? "")
-          next[day] = TIME.test(value.trim()) ? value.trim() : ""
+          next[day] = DESIRED_END.test(value.trim()) ? value.trim() : ""
           settings.desiredEndTimes = next
         },
         after: (_value, ctx) => rerenderTaskLists(ctx.app),

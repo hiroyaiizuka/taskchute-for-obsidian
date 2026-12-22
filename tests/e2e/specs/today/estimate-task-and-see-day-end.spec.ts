@@ -1,8 +1,8 @@
 import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
-import { expect, test } from "../fixtures"
-import { TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../helpers/aiTask"
+import { expect, test } from "../../fixtures"
+import { TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
 
 // LEV-500: an estimate typed on a row moves today's end time, and the part
 // past the desired end time is shown above the list.
@@ -45,7 +45,7 @@ test("an estimate moves today's end time and shows the overflow", async ({ obsid
 
   const forecast = page.getByTestId("tc-forecast")
   await expect(forecast).toBeVisible()
-  await expect(forecast).toContainText("1")
+  await expect(forecast).toContainText("1 without estimate")
 
   // Type 1h30 on the second row.
   const chip = taskRow(page, review).getByTestId("tc-estimate")

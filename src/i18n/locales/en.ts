@@ -181,7 +181,7 @@ export const en = {
     },
     desiredEnd: {
       heading: "Day end",
-      desc: "When you want to be done (HH:MM). Today's forecast shows how far past it the estimates run. Leave empty for none.",
+      desc: "Past midnight, write it on from 24, like 25:00.",
       invalid: "Use HH:MM, like 18:00",
       sun: "Sunday",
       mon: "Monday",
@@ -267,11 +267,11 @@ export const en = {
   },
   taskChuteView: {
     estimate: {
-      add: "Estimate",
-      tooltip: "Estimate (minutes). Type 45, 1h30 or 1:30; leave empty to clear.",
+      tooltip: "Estimate",
       placeholder: "45 / 1h30",
       endAt: "Ends at",
-      desiredEnd: "Wanted {time}",
+      nextDay: "{time} (next day)",
+      daysLater: "{time} (+{days} days)",
       remaining: "{time} left",
       unestimated: "{count} without estimate",
       overflow: "{time} over",
@@ -585,6 +585,7 @@ export const en = {
       routineScheduled: 'Routine task (starts at {time})',
       startTime: "Start time",
       stopTime: "End time",
+      scheduledTime: "Scheduled start time",
       duration: "Duration",
       elapsedTime: "Elapsed time",
       crossDayTask: "Cross-day task",

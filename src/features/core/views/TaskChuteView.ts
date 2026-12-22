@@ -234,7 +234,7 @@ export class TaskChuteView
   private readonly taskActionRunner: TaskActionRunner
   private readonly aiTaskStarter: TaskActionAiTaskStarter
   private readonly taskGoalController: TaskGoalController
-  /** LEV-500: the row estimates and the forecast line above the list. */
+  /** LEV-500: the row estimates and the forecast line at the top of the list. */
   private readonly dayForecastController: DayForecastController
   public readonly recipeService: RecipeService
   private readonly recipeRunPopover: RecipeRunPopover
@@ -617,9 +617,10 @@ export class TaskChuteView
       app: this.app,
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       getCurrentDate: () => this.currentDate,
+      getBoardView: () => this.getAiTaskBoardView(),
       getDesiredEndTimes: () => this.plugin.settings.desiredEndTimes,
       renderTaskList: () => this.renderTaskList(),
-      registerInterval: (id) => this.registerInterval(id),
+      registerDisposer: (cleanup) => this.registerManagedDisposer(cleanup),
     })
     this.taskSettingsTooltipController = new TaskSettingsTooltipController({
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
@@ -859,7 +860,7 @@ export class TaskChuteView
       describeTaskGoal: (inst) => view.taskGoalController.describe(inst),
       showTaskGoalPicker: (inst) => view.taskGoalController.showPicker(inst),
       editEstimate: (inst, anchor) => view.dayForecastController.edit(inst, anchor),
-      renderDayForecast: (ordered) => view.dayForecastController.update(ordered),
+      renderDayForecast: (bar, ordered) => view.dayForecastController.render(bar, ordered),
     }
   }
 
@@ -989,9 +990,8 @@ export class TaskChuteView
   // ===========================================
 
   private setupUI(container: HTMLElement): void {
-    const { taskListElement, taskListArea, taskListContainer, aiPaneContainer } = this.taskViewLayout.render(container)
+    const { taskListElement, taskListArea, aiPaneContainer } = this.taskViewLayout.render(container)
     this.taskListElement = taskListElement
-    this.dayForecastController.mount(taskListArea, taskListContainer)
     this.aiPaneContainer = aiPaneContainer
     this.mountComments(container, taskListArea)
     this.mountAiRunPane()
