@@ -1,4 +1,5 @@
 import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
+import { chatName } from '@/features/ai-task/chat/chatName'
 import { ChatTranscript } from '@/features/ai-task/chat/ChatTranscript'
 import { unseen } from '@/features/ai-task/chat/unseen'
 import { sessionSummary } from '@/features/ai-task/sessions/sessionSummary'
@@ -34,6 +35,16 @@ describe('what a chat was started from', () => {
     store.rename('Projects/Course.md', 'Projects/Lessons.md')
     store.rename('Tasks', 'Work/Tasks')
     expect(new ChatThreadStore(device).find('claude', 's')).toMatchObject({ project: 'Projects/Lessons.md', task: 'Work/Tasks/Outline.md' })
+  })
+
+  test('one gone on with is kept without a start', () => {
+    const device = storage()
+    new ChatThreadStore(device).keep(thread({ startedAt: undefined }))
+    expect(new ChatThreadStore(device).find('claude', 's')).toEqual({ id: 'run', host: 'claude', sessionId: 's', name: 'Outline' })
+  })
+
+  test('a long first line is a short name', () => {
+    expect(chatName('', [{ kind: 'user', id: 1, text: 'x'.repeat(5000), attachments: [] }])).toHaveLength(81)
   })
 
   test('what cannot be read is left out', () => {

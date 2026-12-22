@@ -106,6 +106,8 @@ test("a chat about a project gets its instructions, and is listed beside it and 
     await app.fileManager.renameFile(app.vault.getAbstractFileByPath("Projects/Course site.md"), "Projects/Lessons.md")
   })
 
+  await expect(projects(page)).toHaveText(["Newsletter", "Lessons"])
+
   // Closed, the chat is a past one, under the project it was started in.
   await list(page).locator(".ai-chat__row", { hasText: "Think about prices" }).hover()
   await list(page).locator(".ai-chat__row", { hasText: "Think about prices" }).getByRole("button", { name: "Stop and close" }).click()
@@ -114,7 +116,22 @@ test("a chat about a project gets its instructions, and is listed beside it and 
   await expect(projects(page)).toHaveText(["Newsletter", "Lessons"])
   await list(page).locator(".ai-chat__row[data-session]", { hasText: "Think about prices" }).click()
   await expect(page.locator(".ai-chat__started")).toContainText("today", { timeout: 20_000 })
-  await expect(page.locator(".ai-chat__instructions")).toBeVisible()
+  // The note the instructions were in is gone, and is not made again.
+  await page.evaluate(async () => {
+    const vault = window.app.vault as unknown as { getAbstractFileByPath(path: string): unknown; delete(file: unknown): Promise<void> }
+    await vault.delete(vault.getAbstractFileByPath("Rooms/AGENTS.md"))
+  })
+  await page.locator(".ai-chat__instructions").click()
+  await expect(page.locator(".notice", { hasText: "This note no longer exists." })).toBeVisible()
+  expect(await page.evaluate(() => (window.app.vault as unknown as { getAbstractFileByPath(path: string): unknown }).getAbstractFileByPath("Rooms/AGENTS.md"))).toBeNull()
+
+  // Found by a word of the user's, not by one of the instructions.
+  await page.locator(".ai-chat__back").click()
+  const search = list(page).locator('.ai-chat__list-search input')
+  await search.fill("prices")
+  await expect(titles(page)).toHaveText(["Think about prices"])
+  await search.fill("line.")
+  await expect(list(page).locator(".ai-chat__list-message")).toHaveText("No chats match.")
 })
 
 test("a new chat is started from the list of all chats, in a project or in none", async ({ obsidian, home }, testInfo) => {
@@ -135,10 +152,13 @@ test("a new chat is started from the list of all chats, in a project or in none"
   await expect(page.locator(".ai-chat__instructions")).toHaveCount(0)
 
   // Nothing was said in that one, so it is not kept in the list.
+  await page.locator(".ai-chat__input").fill("Half a thought")
   await page.locator(".ai-chat__back").click()
   await expect(titles(page)).toHaveCount(0)
   await plus.click()
   await page.locator(".menu .menu-item", { hasText: "No project" }).click()
+  await expect(page.locator(".ai-chat__name")).toHaveText("New chat")
+  await expect(page.locator(".ai-chat__input")).toHaveValue("Half a thought")
   await say(page, "Look back at the week")
   await expect(page.locator(".ai-chat__permission")).toBeVisible({ timeout: 20_000 })
   await page.locator(".ai-chat__back").click()

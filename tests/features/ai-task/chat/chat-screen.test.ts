@@ -271,6 +271,19 @@ describe('the list', () => {
     expect(head?.querySelector('.ai-chat__group-waiting')?.classList.contains('is-waiting')).toBe(true)
   })
 
+  test('a search shows what it finds in a folded project', async () => {
+    const { list, titles, host } = setUp([past('b')], { active: () => [], known })
+    host.folded.toggle(course)
+    await list.refresh()
+    const group = () => list.el.querySelector(`[data-project="${course}"]`)
+    expect(group()?.classList.contains('is-folded')).toBe(true)
+    const input = list.el.querySelector('input')
+    if (input) input.value = 'task'
+    await list.refresh()
+    expect(group()?.classList.contains('is-folded')).toBe(false)
+    expect(titles()).toEqual(['Named by its task'])
+  })
+
   test('the chats of the screen are listed alone, and how many wait elsewhere is said', async () => {
     let onScreen = false
     const { list, titles } = setUp([past('b'), past('c'), past('d')], { active: () => [{ ...running, onScreen }], known })

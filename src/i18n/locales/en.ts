@@ -1031,6 +1031,7 @@ export const en = {
       title: "Enter a project title",
     },
     error: "Failed to create project",
+    goalError: "The project was created, but its goal could not be saved.",
   },
   logView: {
     weekdays: {

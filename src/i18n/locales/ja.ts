@@ -1027,6 +1027,7 @@ export const ja = {
       title: "プロジェクト名を入力してください",
     },
     error: "プロジェクトの作成に失敗しました",
+    goalError: "プロジェクトは作成しましたが、ゴールを保存できませんでした",
   },
   logView: {
     weekdays: {
