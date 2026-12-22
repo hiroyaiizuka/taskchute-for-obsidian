@@ -198,7 +198,10 @@ export class ProjectView extends ItemView {
     try {
       const [cards] = await Promise.all([
         readTaskCards(this.plugin, this.logs, file.path, new Date()),
-        this.renderGoal(file, load),
+        // The tasks are shown whether or not the goal can be.
+        this.renderGoal(file, load).catch((error: unknown) => {
+          console.warn('[ProjectScreen] Could not read the goal', error)
+        }),
       ])
       if (load !== this.loads || this.closed) return
       this.cards = cards
