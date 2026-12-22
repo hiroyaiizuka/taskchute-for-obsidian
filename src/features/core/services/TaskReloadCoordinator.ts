@@ -17,6 +17,7 @@ interface TaskReloadCoordinatorHost {
   persistSlotAssignment: (inst: TaskInstance) => void
   sortTaskInstancesByTimeOrder: () => void
   saveTaskOrders: () => Promise<void>
+  ensureDayStateForCurrentDate?: () => Promise<unknown>
   getCurrentDateString?: () => string
   getSectionConfig: () => SectionConfigService
 }
@@ -134,6 +135,8 @@ export class TaskReloadCoordinator {
   async checkBoundaryTasks(): Promise<void> {
     const { view } = this
     try {
+      // Reading an unread month again replaces the rows, so it comes before anything looks at them.
+      await view.ensureDayStateForCurrentDate?.()
       const todayKey = this.formatDateKey(new Date())
       const viewDateKey = view.getCurrentDateString
         ? view.getCurrentDateString()

@@ -17,6 +17,7 @@ import { loadTasksRefactored } from "../helpers"
 import { RunningTasksService, taskFromRunningRecord } from "@/features/core/services/RunningTasksService"
 import { refreshTaskProject } from "@/features/project/taskProject"
 import { ExecutionLogService } from "@/features/log/services/ExecutionLogService"
+import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import DayStateStoreService from "@/services/DayStateStoreService"
 import TaskOrderManager from "@/features/core/services/TaskOrderManager"
 import { TaskLoaderService } from "@/features/core/services/TaskLoaderService"
@@ -274,6 +275,8 @@ export class TaskChuteView
   /** This view's handle on the day state files; it loads, saves, and merges for `dayStateCache`. */
   private readonly dayStateFiles: DayStateServiceAPI
   private reloadsRunning = 0
+  /** The last comment change still waiting for its month to be read again. */
+  private commentsReady: Promise<void> | undefined
   public currentDayState: DayState | null = null
   public currentDayStateKey: string | null = null
   public readonly dayStateManager: DayStateStoreService
@@ -388,7 +391,7 @@ export class TaskChuteView
     this.runningTasksService = new RunningTasksService(this.plugin)
     this.executionLogService = new ExecutionLogService(this.plugin)
     this.taskCreationService = new TaskCreationService(this.plugin)
-    this.taskReuseService = new TaskReuseService(this.plugin, this.dayStateFiles, (dateStr) =>
+    this.taskReuseService = new TaskReuseService(this.plugin, this.dayStateFiles, async (dateStr) =>
       this.recoverUnreadMonth(dateStr),
     )
     this.taskLoader = new TaskLoaderService()
@@ -610,7 +613,7 @@ export class TaskChuteView
         inst.instanceId ? this.commentsController?.commentsFor(inst.instanceId) ?? [] : [],
       deleteRunningComment: (_inst, comment, redraw) => void this.commentsController?.deleteRunningComment(comment, redraw),
       updateRunningComment: (_inst, comment, text, redraw) =>
-        this.commentsController?.updateRunningComment(comment, text, redraw),
+        void this.commentsController?.updateRunningComment(comment, text, redraw),
     })
     this.taskGoalController = new TaskGoalController(
       this.app,
@@ -2645,20 +2648,52 @@ export class TaskChuteView
   }
 
   /** Before a change: a month this view could not read may be whole by now, though no one told it. */
-  private async recoverUnreadMonth(dateStr: string): Promise<void> {
+  private recoverUnreadMonth(dateStr: string): Promise<void> | undefined {
     // Recovering reloads the list, so a change made by a reload itself would wait for itself.
-    if (this.reloadsRunning > 0) return
+    if (this.reloadsRunning > 0) return undefined
     const monthKey = dateStr.slice(0, 7)
-    await this.dayStateFiles.recoverMonth?.(monthKey, () => this.redrawMonth(monthKey))
+    return this.dayStateFiles.recoverMonth?.(monthKey, () => this.redrawMonth(monthKey))
+  }
+
+  /** The same, for a change to the day on screen: showing another day meanwhile refuses it. */
+  private async recoverShownDay(dateStr: string): Promise<void> {
+    const shown = this.getCurrentDateString()
+    await this.recoverUnreadMonth(dateStr)
+    if (this.getCurrentDateString() !== shown) throw new DayStateUnreadableError(dateStr.slice(0, 7))
+  }
+
+  /** Before a comment is changed. Changes made during the wait follow in order. */
+  private readyForComment(dateKey: string): Promise<void> | undefined {
+    const before = this.commentsReady ?? this.recoverUnreadMonth(dateKey)
+    if (!before) return undefined
+    const ready = before
+      .catch((error: unknown) => console.warn('[TaskChuteView] Failed to read the month again', error))
+      .then(() => this.dayStateManager.ensure(dateKey))
+      .then(() => {
+        // The store's current day goes back to the one on screen.
+        void this.dayStateManager.ensure()
+        if (this.commentsReady === ready) this.commentsReady = undefined
+      })
+    this.commentsReady = ready
+    return ready
   }
 
   private async redrawMonth(monthKey: string): Promise<void> {
     const rows = new Map(this.taskInstances.map((inst) => [inst.instanceId, inst]))
     this.cachedDaysOf(monthKey).forEach((dateKey) => this.dayStateManager.clear(dateKey))
     await this.reloadTasksAndRestore({ runBoundaryCheck: false, clearDayStateCache: 'none' })
+    if (this.isClosingOrClosed) {
+      this.cleanupTimers()
+      throw new Error('The view was closed while its month was read again')
+    }
     // The change waiting for this holds its row: keep that object in the list.
     this.taskInstances = this.taskInstances.map((loaded) => {
-      const row = Object.assign(rows.get(loaded.instanceId) ?? loaded, loaded)
+      const row = rows.get(loaded.instanceId) ?? loaded
+      if (row !== loaded) {
+        // A row put back to idle is loaded without the times it had.
+        Object.keys(row).forEach((key) => Reflect.deleteProperty(row, key))
+        Object.assign(row, loaded)
+      }
       if (this.currentInstance === loaded) this.currentInstance = row
       return row
     })
@@ -2688,7 +2723,7 @@ export class TaskChuteView
   }
 
   public async ensureDayStateForCurrentDate(): Promise<DayState> {
-    await this.recoverUnreadMonth(this.getCurrentDateString())
+    await this.recoverShownDay(this.getCurrentDateString())
     const state = await this.dayStateManager.ensure()
     this.currentDayState = state
     this.currentDayStateKey = this.dayStateManager.getCurrentKey()
@@ -3168,6 +3203,7 @@ export class TaskChuteView
       app: this.app,
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       store: {
+        ready: (dateKey) => this.readyForComment(dateKey),
         getComments: (options) => this.dayStateManager.getComments(options),
         addCommentTo: async (dateKey, input) => {
           await this.recoverUnreadMonth(dateKey)
@@ -3529,6 +3565,8 @@ export class TaskChuteView
       ) {
         return
       }
+      // The row is also taken off the day on screen.
+      await this.recoverShownDay(dateStr)
       // Ensure dayState for target date exists
       await this.ensureDayStateForDate(dateStr)
       const targetDayState = this.dayStateManager.getStateFor(dateStr)
@@ -4820,7 +4858,7 @@ export class TaskChuteView
   }
 
   public async saveTaskOrders(): Promise<void> {
-    await this.recoverUnreadMonth(this.getCurrentDateString())
+    await this.recoverShownDay(this.getCurrentDateString())
     await this.taskOrderManager.saveTaskOrders(this.taskInstances)
   }
 

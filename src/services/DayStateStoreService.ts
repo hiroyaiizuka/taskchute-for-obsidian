@@ -361,7 +361,7 @@ export class DayStateStoreService {
     const trimmed = text.trim();
     if (!trimmed) return this.deleteComment(id, dateKey);
     return this.changeComment(id, dateKey, (comment, now) =>
-      comment.text === trimmed ? null : { ...comment, text: trimmed, updatedAt: now },
+      comment.deletedAt !== undefined || comment.text === trimmed ? null : { ...comment, text: trimmed, updatedAt: now },
     );
   }
 
@@ -614,6 +614,8 @@ export class DayStateStoreService {
                 succeededDateKeys.add(dk);
               } catch (e) {
                 failedDateKeys.add(dk);
+                // The user was told this change was not saved, so it must not land with a later one.
+                if (e instanceof DayStateUnreadableError) this.clearPendingForDateKey(dk);
                 console.error('[DayStateStoreService] saveDay fallback failed:', dk, e);
               }
             }
