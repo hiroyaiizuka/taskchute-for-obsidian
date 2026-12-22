@@ -393,13 +393,13 @@ export class BotStore {
 
   private async readItems(): Promise<BotItem[]> {
     const files = listFilesInFolder(this.app, this.itemsFolder, { markdownOnly: true, recursive: false })
-    const items = await Promise.all(files.map(async (file) => readItem(await this.partsOf(file), file)))
+    const items = await Promise.all(files.map((file) => this.partsOf(file, readItem)))
     return items.flatMap((item) => (item ? [item] : [])).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
 
   private async readSuggestions(bot: Bot): Promise<BotSuggestion[]> {
     const files = listFilesInFolder(this.app, `${bot.room}/suggestions`, { markdownOnly: true, recursive: false })
-    const found = await Promise.all(files.map(async (file) => readSuggestion(await this.partsOf(file), file)))
+    const found = await Promise.all(files.map((file) => this.partsOf(file, readSuggestion)))
     return found.flatMap((suggestion) => (suggestion ? [suggestion] : [])).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
 
@@ -408,12 +408,13 @@ export class BotStore {
       // Their names begin with the time.
       .sort((a, b) => b.name.localeCompare(a.name))
       .slice(0, RUNS_READ)
-    const runs = await Promise.all(files.map(async (file) => readRun(await this.partsOf(file), file)))
+    const runs = await Promise.all(files.map((file) => this.partsOf(file, readRun)))
     return runs.flatMap((run) => (run ? [run] : [])).sort((a, b) => b.startedAt.localeCompare(a.startedAt))
   }
 
-  private async partsOf(file: TFile): Promise<NoteParts> {
-    return readNoteParts((await this.textOf(file.path)) ?? '')
+  private async partsOf<T>(file: TFile, read: (parts: NoteParts, file: TFile) => T | null): Promise<T | null> {
+    const parts = readNoteParts((await this.textOf(file.path)) ?? '')
+    return parts && read(parts, file)
   }
 
   private async textOf(path: string): Promise<string | null> {
@@ -452,7 +453,8 @@ export class BotStore {
     if (!(file instanceof TFile)) return
     this.read.delete(path)
     await this.app.vault.process(file, (text) => {
-      const changed = change(readNoteParts(text))
+      const parts = readNoteParts(text)
+      const changed = parts && change(parts)
       return changed ? writeNoteParts(changed) : text
     })
   }
