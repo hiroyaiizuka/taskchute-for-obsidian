@@ -2198,7 +2198,10 @@ export class AiTaskManager {
     const internal = this.runs.get(runId)
     if (!internal || internal.exited || !internal.handle) return
     if (!ACTIVE_STATUSES.has(internal.record.status)) return
+    // Read now: from here on the exit file tells how the stop ended the CLI, also after a crash.
+    void this.readCliExit(internal)
     internal.record.status = 'stopping'
+    if (!this.disposed) this.persistSessionStateNow()
     this.notifyChange(internal.record)
     internal.handle.stop()
   }
@@ -3366,7 +3369,7 @@ export class AiTaskManager {
   private async readCliExit(internal: InternalRun): Promise<void> {
     const path = internal.cliExitFile
     const files = this.deps.terminal?.cliExitFile
-    if (!path || !files) return
+    if (!path || !files || (isStoppingRun(internal.record) && internal.record[CLI_ENDED_AT] === undefined)) return
     let text: string
     try {
       text = await files.read(path)
@@ -3647,7 +3650,7 @@ export class AiTaskManager {
           // made after a crash. An empty file: it never ended before the shell.
           // No file: its note was made. Once the CLI ended, the shell leaves none.
           const text = cliExitFile && files ? await files.read(cliExitFile).catch(() => null) : null
-          const exit = parseCliExit(text ?? '')
+          const exit = record.status === 'stopped' && record[CLI_ENDED_AT] === undefined ? null : parseCliExit(text ?? '')
           if (text !== null && !exit) internal.mayHaveUnknownNote = false
           if (exit || record[CLI_ENDED_AT] === undefined) await this.persistTerminalRunLog(internal, exit)
           this.ledger?.logged(record.id, await this.cliLogWasSaved(internal))
@@ -3832,7 +3835,9 @@ export class AiTaskManager {
       }
     }
     internal.logSaved = record.logNotePath !== undefined || await this.writeTerminalNote(internal, cliExit)
-    if (internal.logSaved && cliExit) {
+    // Pruning may never be done; without a CLI exit, the run itself has ended.
+    if (!cliExit) this.ledger?.logged(record.id, internal.logSaved)
+    if (internal.logSaved || !cliExit) {
       await this.discardTranscript(internal)
       const files = this.deps.terminal?.cliExitFile
       await files?.remove(files.path(record.id)).catch(() => undefined)
@@ -4282,6 +4287,7 @@ export class AiTaskManager {
       internal.record.terminalNotice = terminalInterruptedNotice(notice.quiet === true)
     }
     const record = internal.record
+    if (isStoppingRun(record) && record[CLI_ENDED_AT] === undefined) internal.cliExitFile = undefined
     if (
       typeof trustedTranscriptPath === 'string' &&
       trustedTranscriptPath.length > 0 &&
