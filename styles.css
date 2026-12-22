@@ -11821,8 +11821,24 @@ button.goals-view__to-tree:hover {
   border-color: var(--interactive-accent);
 }
 
+.project-screen__refusal {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: var(--size-4-1);
+  margin-top: var(--size-4-2);
+  padding: var(--size-2-2) var(--size-4-2);
+  border: 1px solid var(--text-error);
+  border-radius: 999px;
+  background: var(--background-primary);
+  color: var(--text-error);
+  font-size: var(--font-ui-smaller);
+  pointer-events: none;
+}
+
 .project-screen__column.is-refused {
   border-color: var(--text-error);
+  border-style: dashed;
   background: rgba(var(--color-red-rgb), 0.08);
 }
 
@@ -11870,6 +11886,16 @@ button.goals-view__to-tree:hover {
 .project-screen__card-bottom {
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);
+}
+
+.task-times-modal__fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-3) var(--size-4-6);
+}
+
+.task-times-modal__fields > .task-times-modal__field {
+  flex: 1 1 160px;
 }
 
 .task-times-modal__error {
@@ -13156,9 +13182,12 @@ button.goals-view__to-tree:hover {
 
 .ai-setup__item.is-missing > .ai-setup__state,
 .ai-setup__item.is-outdated > .ai-setup__state,
-.ai-setup__item.is-failed > .ai-setup__state,
-.ai-setup__item.is-signedOut > .ai-setup__state {
+.ai-setup__item.is-failed > .ai-setup__state {
   color: var(--text-error);
+}
+
+.ai-setup__item.is-signedOut > .ai-setup__state {
+  color: var(--text-warning);
 }
 
 .ai-setup__body {
@@ -13173,8 +13202,14 @@ button.goals-view__to-tree:hover {
   color: var(--text-muted);
 }
 
+.ai-setup__name {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--size-4-2);
+}
+
 .ai-setup__version {
-  margin-inline-start: var(--size-4-2);
   color: var(--text-muted);
   font-size: var(--font-ui-small);
 }
@@ -13227,7 +13262,13 @@ button.goals-view__to-tree:hover {
 .ai-setup__footer {
   display: flex;
   justify-content: flex-end;
-  margin-top: var(--size-4-6);
+  margin-top: var(--size-4-4);
+  padding-top: var(--size-4-4);
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.ai-setup__recheck {
+  gap: var(--size-4-1);
 }
 
 /* LEV-505: the Bots. On the left the Bots and the projects, on the right the one chosen. */

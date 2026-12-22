@@ -688,11 +688,19 @@ export class ProjectView extends ItemView {
   private markColumn(el: HTMLElement, column: HTMLElement | null): void {
     this.boardEl?.querySelectorAll('.project-screen__column').forEach((other) => {
       other.classList.remove('is-drop-target', 'is-refused')
+      other.querySelector('.project-screen__refusal')?.remove()
     })
     const card = this.cardAt(el)
     const to = column ? columnId(column) : null
     if (!card || !column || !to || to === card.column) return
-    column.classList.add(canMoveTo(card, to) ? 'is-drop-target' : 'is-refused')
+    if (canMoveTo(card, to)) {
+      column.classList.add('is-drop-target')
+      return
+    }
+    column.classList.add('is-refused')
+    const refusal = column.createDiv({ cls: 'project-screen__refusal' })
+    setIcon(refusal, 'circle-x')
+    refusal.createSpan({ text: t('projectScreen.routineRefused', 'Not for a routine') })
   }
 
   private dropCard(el: HTMLElement, column: HTMLElement): void {

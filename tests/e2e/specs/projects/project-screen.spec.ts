@@ -113,9 +113,11 @@ test("cards stand where today's list and the records put them, and moving one wo
   // A routine has no "To do" to go to.
   await dragTo(page, "Answer questions", "todo")
   await expect(page.locator('.project-screen__column[data-column="todo"]')).toHaveClass(/is-refused/)
+  await expect(page.locator(".project-screen__refusal")).toHaveText("Not for a routine")
   await page.mouse.up()
   await expect(page.locator(".notice", { hasText: "A routine cannot be put back" })).toBeVisible()
   await expect(column(page, "today").locator(".project-screen__card")).toHaveText([/Answer questions/])
+  await expect(page.locator(".project-screen__refusal")).toHaveCount(0)
 
   // The drops opened nothing.
   await expect(page.locator(".modal")).toHaveCount(0)
@@ -128,7 +130,7 @@ test("a task that was not timed is done with the times given", async ({ obsidian
   await dragTo(page, "Record the first lesson", "done")
   await page.mouse.up()
   const modal = page.locator(".task-times-modal")
-  await expect(modal).toBeVisible()
+  await expect(modal).toContainText('"Record the first lesson" was not timed.')
   // Cancelled, it stays where it was.
   await modal.locator("button", { hasText: "Cancel" }).click()
   await expect(column(page, "todo").locator(".project-screen__card")).toHaveCount(1)

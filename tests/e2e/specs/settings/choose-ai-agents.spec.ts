@@ -107,7 +107,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   await expect(statusOf("cursor")).toHaveText("セットアップが必要です", { timeout: 30_000 })
   await agentsList.locator('.taskchute-ai-agent-row[data-ai-host="cursor"]').getByRole("button", { name: "セットアップを開く" }).click()
   const setup = settingsPage.locator(".modal.ai-setup")
-  await expect(setup.locator('[data-item="cli"]')).toContainText("このパソコンに見つかりません。", { timeout: 30_000 })
+  await expect(setup.locator('[data-item="cli"]')).toContainText("このパソコンに見つかりません", { timeout: 30_000 })
   await setup.getByRole("button", { name: "場所を選ぶ" }).click()
   await expect(setup).toHaveCount(0)
   await expect(agentsList.locator('input[data-ai-path-input="cursor"]')).toBeFocused()

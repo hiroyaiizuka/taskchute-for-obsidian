@@ -1,6 +1,6 @@
 import { t } from '@/i18n'
 import { getAiAgent } from '@/features/ai-task/agents'
-import { MIN_NODE_VERSION } from '@/features/ai-task/acp/acpAgents'
+import { MIN_NODE_VERSION, getAcpAgent } from '@/features/ai-task/acp/acpAgents'
 import type { AcpSetupItem, AcpSetupItemId } from '@/features/ai-task/acp/acpSetup'
 import type { AiTaskHost } from '@/features/ai-task/types'
 import { chatAgentName } from '@/features/ai-task/chat/chatWording'
@@ -20,6 +20,15 @@ export function setupItemName(host: AiTaskHost, id: AcpSetupItemId): string {
     case 'signIn':
       return t('aiSetup.item.signIn', 'Sign-in')
   }
+}
+
+/** The name in a list of what is needed: the adapter with its program, to be told apart. */
+export function setupItemLabel(host: AiTaskHost, id: AcpSetupItemId): string {
+  const name = setupItemName(host, id)
+  const { adapter } = getAcpAgent(host)
+  return id === 'adapter' && adapter
+    ? t('aiSetup.item.adapterProgram', '{name} ({program})', { name, program: adapter })
+    : name
 }
 
 /** The first thing in the way, in one line; what the setup window explains. */

@@ -1,5 +1,6 @@
 import { Modal, Platform, type App } from 'obsidian'
 import { t } from '@/i18n'
+import { createIconSpan } from '@/ui/icons'
 import { getAiAgent } from '@/features/ai-task/agents'
 import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
 import { acpSetupItems, isAcpReady, type AcpSetupItem, type AcpSetupState } from '@/features/ai-task/acp/acpSetup'
@@ -11,7 +12,7 @@ import type { TaskChuteSettings } from '@/types'
 import { renderAiAgentIcon } from '../agentIcons'
 import { copyButton, textButton } from '../chat/chatDom'
 import { renderSetupItem } from './setupItemRow'
-import { setupItemName } from './setupWording'
+import { setupItemLabel } from './setupWording'
 
 export interface AcpSetupModalOptions {
   settings: TaskChuteSettings
@@ -49,7 +50,7 @@ export class AcpSetupModal extends Modal {
 
   onOpen(): void {
     this.modalEl.addClass('ai-setup')
-    this.setTitle(t('aiSetup.title', 'ACP setup'))
+    this.setTitle(t('aiSetup.title', 'Get ready to use AI'))
     this.tabsEl = this.contentEl.createDiv({ cls: 'ai-setup__tabs', attr: { role: 'tablist' } })
     this.listEl = this.contentEl.createDiv({ cls: 'ai-setup__list' })
     this.footerEl = this.contentEl.createDiv({ cls: 'ai-setup__footer' })
@@ -145,13 +146,15 @@ export class AcpSetupModal extends Modal {
     this.listEl.empty()
     for (const item of this.items) this.renderItem(item)
     this.footerEl.empty()
-    const button = textButton(this.footerEl, t('aiSetup.recheck', 'Check again'), () => void this.check())
+    const button = textButton(this.footerEl, '', () => void this.check(), 'mod-cta ai-setup__recheck')
+    createIconSpan(button, 'refresh-cw')
+    button.createSpan({ text: t('aiSetup.recheck', 'Check again') })
     button.disabled = this.checking || this.signingIn !== null
   }
 
   private renderItem(item: AcpSetupItem): void {
     const { id, state } = item
-    const body = renderSetupItem(this.listEl, item, setupItemName(this.host, id))
+    const body = renderSetupItem(this.listEl, item, setupItemLabel(this.host, id))
 
     const chosen = id === 'cli' ? this.chosenPath() : ''
     const detail = detailOf(state, chosen !== '')
@@ -200,7 +203,7 @@ function detailOf(state: AcpSetupState, chosen: boolean): string {
     case 'missing':
       return chosen
         ? t('aiSetup.missingChosen', 'Not at the place chosen in the settings.')
-        : t('aiSetup.missing', 'Not found on this computer.')
+        : t('aiSetup.missing', 'Not found on this computer')
     case 'outdated':
       return t('aiSetup.outdated', 'Version {version} was found. {required} or newer is needed.', {
         version: `v${state.version}`,
@@ -209,7 +212,7 @@ function detailOf(state: AcpSetupState, chosen: boolean): string {
     case 'failed':
       return state.message || t('aiSetup.failed', 'It did not start.')
     case 'signedOut':
-      return t('aiSetup.signedOut', 'Not signed in.')
+      return t('aiSetup.signedOut', 'Not signed in')
     case 'unknown':
       return t('aiSetup.unknown', 'Shows when you send a message.')
     default:
