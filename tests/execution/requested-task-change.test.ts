@@ -119,11 +119,31 @@ test('reset undoes today\'s last finished run when nothing runs', async () => {
   await expect(change.apply(file, { kind: 'reset' })).resolves.toBe('unchanged')
 })
 
-test('complete records the times given, but never over a running timer', async () => {
-  const listed = setup({ candidate: row('idle') })
-  await expect(listed.change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30' })).resolves.toBe('changed')
-  expect(listed.calls).toEqual(['move', 'drop', 'complete 09:00-09:30'])
-  const running = setup({ rows: [row('running')] })
-  await expect(running.change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30' })).resolves.toBe('failed')
-  expect(running.calls).toEqual([])
+describe('complete', () => {
+  beforeEach(() => jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] }).setSystemTime(new Date(2026, 11, 22, 14, 0)))
+  afterEach(() => jest.useRealTimers())
+
+  test('records the times given, but never over a running timer', async () => {
+    const listed = setup({ candidate: row('idle') })
+    await expect(listed.change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30' })).resolves.toBe('changed')
+    expect(listed.calls).toEqual(['move', 'drop', 'complete 09:00-09:30'])
+    const running = setup({ rows: [row('running')] })
+    await expect(running.change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30' })).resolves.toBe('failed')
+    expect(running.calls).toEqual([])
+  })
+
+  test('does not record a second run of a task finished today', async () => {
+    const { change, calls } = setup({ rows: [row('done')], candidate: row('idle') })
+    await expect(change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30' })).resolves.toBe('unchanged')
+    expect(calls).toEqual([])
+  })
+
+  test.each([['09:00', '09:00'], ['10:00', '09:00'], ['13:50', '14:10'], ['', '09:00']])(
+    'refuses %s to %s before touching the task',
+    async (start, stop) => {
+      const { change, calls } = setup({ rows: [row('idle')] })
+      await expect(change.apply(file, { kind: 'complete', start, stop })).resolves.toBe('failed')
+      expect(calls).toEqual([])
+    },
+  )
 })

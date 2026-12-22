@@ -81,8 +81,10 @@ export class RequestedTaskChange {
 
       case 'complete': {
         // A running task is stopped, never given times over its own.
-        if (isRunning) return 'failed'
-        const row = this.rowsOf(file.path, 'idle')[0] ?? (await this.listToday(file))
+        if (isRunning || !isPast(change.start, change.stop, new Date())) return 'failed'
+        const [idle] = this.rowsOf(file.path, 'idle')
+        if (!idle && this.lastDone(file.path).length > 0) return 'unchanged'
+        const row = idle ?? (await this.listToday(file))
         if (!row) return 'not-found'
         await this.host.complete(row, change.start, change.stop)
         return 'changed'
@@ -116,4 +118,13 @@ export class RequestedTaskChange {
       this.host.dropCandidate(candidate)
     }
   }
+}
+
+/** Whether today had `start` before `stop`, and both are over: a run never ends tomorrow or later today. */
+function isPast(start: string, stop: string, now: Date): boolean {
+  const minutes = (time: string) => {
+    const match = /^([01]\d|2[0-3]):([0-5]\d)$/u.exec(time)
+    return match ? Number(match[1]) * 60 + Number(match[2]) : NaN
+  }
+  return minutes(start) < minutes(stop) && minutes(stop) <= now.getHours() * 60 + now.getMinutes()
 }
