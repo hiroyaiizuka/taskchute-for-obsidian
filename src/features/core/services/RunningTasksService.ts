@@ -14,6 +14,8 @@ import { isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletio
 import { getCurrentTimeSlot } from '@/utils/time'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 
+export class InvalidRunningTasksDataError extends Error {}
+
 export interface RunningTaskRecord {
   date: string;
   taskTitle: string;
@@ -151,8 +153,13 @@ export class RunningTasksService {
       let existing: unknown[] = [];
       if (await adapter.exists(dataPath)) {
         const raw = await adapter.read(dataPath);
-        const parsed: unknown = JSON.parse(raw);
-        if (!Array.isArray(parsed)) throw new TypeError('running-task.json must contain an array')
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(raw)
+        } catch {
+          throw new InvalidRunningTasksDataError('Invalid JSON in running-task.json')
+        }
+        if (!Array.isArray(parsed)) throw new InvalidRunningTasksDataError('running-task.json must contain an array')
         existing = parsed
       }
 
@@ -165,7 +172,21 @@ export class RunningTasksService {
       })
       const merged = [...preserved, ...records];
 
-      await adapter.write(dataPath, JSON.stringify(merged, null, 2));
+      try {
+        await adapter.write(dataPath, JSON.stringify(merged, null, 2))
+      } catch (error) {
+        // A rejected write can already be on disk. Confirm this start under
+        // the lock before letting the view roll it back.
+        const [started] = records
+        if (mode !== 'upsert' || records.length !== 1 || !started.instanceId) throw error
+        const latest: unknown = JSON.parse(await adapter.read(dataPath))
+        if (!Array.isArray(latest)) throw error
+        const matches = latest.filter((entry): entry is RunningTaskRecord =>
+          this.isRunningTaskRecord(entry) && entry.instanceId === started.instanceId && entry.date === started.date,
+        )
+        if (matches.length !== 1 || matches[0].startTime !== started.startTime ||
+          matches[0].taskPath !== started.taskPath || matches[0].taskId !== started.taskId) throw error
+      }
     })
   }
 
@@ -304,7 +325,8 @@ export class RunningTasksService {
     const logDataPath = this.plugin.pathManager.getLogDataPath();
     const dataPath = `${logDataPath}/running-task.json`;
     const adapter = this.plugin.app.vault.adapter;
-    return await serializeRunningTaskMutation(adapter, dataPath, async () => {
+    let attempted: RunningTaskRecord | undefined
+    const remove = async (retry: boolean): Promise<number> => {
       if (!(await adapter.exists(dataPath))) return 0
       const raw = await adapter.read(dataPath)
       if (!raw) return 0
@@ -314,21 +336,27 @@ export class RunningTasksService {
       const records = parsed.filter(
         (entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry),
       )
-      const matchesStart = (record: RunningTaskRecord) =>
-        stoppedTimer && record.taskPath === taskPath && record.date === stoppedTimer.date &&
-        Date.parse(record.startTime) === stoppedTimer.startMs
       let filtered = records
-      let legacy = false
-      if (instanceId) {
+      if (instanceId && stoppedTimer) {
+        const sameStart = (record: RunningTaskRecord) =>
+          record.date === stoppedTimer.date && Date.parse(record.startTime) === stoppedTimer.startMs
+        const sameTask = (record: RunningTaskRecord) =>
+          record.taskId ? record.taskId === taskId : record.taskPath === taskPath
+        let matches = records.filter(record => record.instanceId === instanceId)
+        if (matches.length === 0) {
+          // Restore also follows a renamed note by taskId. A reused path
+          // cannot identify a legacy timer whose taskId belongs to another note.
+          matches = records.filter(record => !record.instanceId && sameStart(record) && sameTask(record))
+        }
+        if (matches.length !== 1) return 0
+        const [target] = matches
+        if (retry && (!sameStart(target) || !sameTask(target))) return 0
+        if (attempted && attempted.instanceId !== target.instanceId) return 0
+        attempted = target
+        filtered = records.filter(record => record !== target)
+      } else if (instanceId) {
         filtered = records.filter((record) => record.instanceId !== instanceId)
-        if (filtered.length === records.length && stoppedTimer && taskPath) {
-          // Restore assigns an in-memory ID to older timers. Only a single
-          // matching start on this board identifies the timer being stopped.
-          const matches = records.filter(record => !record.instanceId && matchesStart(record))
-          if (matches.length !== 1) return 0
-          legacy = true
-          filtered = records.filter(record => record !== matches[0])
-        } else if (filtered.length === records.length && legacyPathFallback && taskPath) {
+        if (filtered.length === records.length && legacyPathFallback && taskPath) {
           filtered = records.filter(
             (record) => record.instanceId || record.taskPath !== taskPath,
           )
@@ -345,22 +373,17 @@ export class RunningTasksService {
       // first; a later stale-view orphan repair then sees zero matches and
       // cannot delete the newly written completion log.
       await beforeDelete?.()
-      try {
-        await adapter.write(dataPath, JSON.stringify(filtered, null, 2))
-      } catch (error) {
-        if (!stoppedTimer || !instanceId || beforeDelete) throw error
-        // Retry a normal stop once. The first write may have landed or
-        // another start may have reused the ID in the meantime.
-        const latest: unknown = JSON.parse(await adapter.read(dataPath))
-        if (!Array.isArray(latest)) throw error
-        const matches = latest.filter((record: unknown) =>
-          this.isRunningTaskRecord(record) && matchesStart(record) &&
-          (legacy ? !record.instanceId : record.instanceId === instanceId),
-        )
-        if (matches.length !== 1) return 0
-        await adapter.write(dataPath, JSON.stringify(latest.filter(record => record !== matches[0]), null, 2))
-      }
+      await adapter.write(dataPath, JSON.stringify(filtered, null, 2))
       return records.length - filtered.length
+    }
+    return await serializeRunningTaskMutation(adapter, dataPath, async () => {
+      try {
+        return await remove(false)
+      } catch (error) {
+        // Only a normal stop gets a second attempt. Never replay recovery callbacks.
+        if (!stoppedTimer || !instanceId || beforeDelete) throw error
+        return await remove(true)
+      }
     })
   }
 

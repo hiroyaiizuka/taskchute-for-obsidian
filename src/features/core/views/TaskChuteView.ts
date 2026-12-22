@@ -13,7 +13,7 @@ import {
 } from "@/types"
 import { TimerService } from "@/services/TimerService"
 import { loadTasksRefactored } from "../helpers"
-import { RunningTasksService, taskFromRunningRecord } from "@/features/core/services/RunningTasksService"
+import { InvalidRunningTasksDataError, RunningTasksService, taskFromRunningRecord } from "@/features/core/services/RunningTasksService"
 import { refreshTaskProject } from "@/features/project/taskProject"
 import { ExecutionLogService } from "@/features/log/services/ExecutionLogService"
 import DayStateStoreService from "@/services/DayStateStoreService"
@@ -4154,17 +4154,19 @@ export class TaskChuteView
   // ===========================================
 
   async saveRunningTasksState(started?: TaskInstance): Promise<void> {
-    if (started) {
-      // Let startInstance roll back if the timer cannot be saved.
-      return this.runningTasksService.save([started], this.getCurrentDateString(), 'upsert')
-    }
     try {
+      const viewDateString = this.getCurrentDateString()
+      if (started) {
+        await this.runningTasksService.save([started], viewDateString, 'upsert')
+        return
+      }
       const runningInstances = this.taskInstances.filter(
         (inst) => inst.state === "running",
       )
-      const viewDateString = this.getCurrentDateString()
       await this.runningTasksService.save(runningInstances, viewDateString)
     } catch (e) {
+      // AI tasks can still start in memory when the existing list is malformed.
+      if (started && !(e instanceof InvalidRunningTasksDataError && readAiTaskConfig(started.task.frontmatter))) throw e
       console.error(
         this.tv(
           "notices.runningTaskSaveFailed",
