@@ -2648,7 +2648,7 @@ describe('TaskChuteView execution log integration', () => {
     const saveRunningSpy = jest
       .spyOn(view as unknown as { saveRunningTasksState: () => Promise<void> }, 'saveRunningTasksState')
       .mockResolvedValue(undefined);
-    const removeRunningSpy = jest.spyOn(view, 'removeRunningTaskRecord');
+    const removeRunningSpy = jest.spyOn(view, 'removeRunningTaskRecord').mockResolvedValue(1);
     const sortSpy = jest
       .spyOn(view as unknown as { sortTaskInstancesByTimeOrder: () => void }, 'sortTaskInstancesByTimeOrder')
       .mockImplementation(() => undefined);

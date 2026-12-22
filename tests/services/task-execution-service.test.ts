@@ -554,6 +554,19 @@ describe('TaskExecutionService', () => {
       expect(host.startGlobalTimer).not.toHaveBeenCalled()
     })
 
+    it('refuses a cross-day start when today cannot be saved, without replacing yesterday', async () => {
+      jest.useFakeTimers().setSystemTime(new Date(2025, 0, 2, 9))
+      const host = createHost({
+        getViewDate: () => new Date(2025, 0, 1),
+        handleCrossDayStart: jest.fn().mockRejectedValue(new Error('write failed')),
+      })
+      const instance = makeIdleInstance()
+      expect(await new TaskExecutionService(host).startInstance(instance)).toBe(false)
+      expect(instance.state).toBe('idle')
+      expect(host.saveRunningTasksState).not.toHaveBeenCalled()
+      expect(host.startGlobalTimer).not.toHaveBeenCalled()
+    })
+
     it('startInstance returns false when the start flow throws midway', async () => {
       jest.useFakeTimers().setSystemTime(new Date('2025-01-02T09:00:00.000Z'))
       const host = createHost({

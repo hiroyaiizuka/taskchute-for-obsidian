@@ -36,6 +36,30 @@ export interface RunningTaskDeletion {
   stoppedTimer?: { date: string; startMs: number }
 }
 
+export class TimerWriteUnconfirmedError extends Error {}
+
+function selectTimer(records: RunningTaskRecord[], options: RunningTaskDeletion): RunningTaskRecord | undefined {
+  const { instanceId, stoppedTimer, taskId, taskPath } = options
+  if (!instanceId || !stoppedTimer) return undefined
+  const day = records.filter(record => record.date === stoppedTimer.date)
+  const exact = day.filter(record => record.instanceId === instanceId)
+  const candidates = exact.length ? exact : day.filter(record => !record.instanceId)
+  const matches = candidates.filter(record =>
+    Date.parse(record.startTime) === stoppedTimer.startMs &&
+    (record.taskId ? record.taskId === taskId : record.taskPath === taskPath),
+  )
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+export function timerSelector(inst: TaskInstance, board: string): RunningTaskDeletion {
+  return {
+    instanceId: inst.instanceId,
+    taskPath: inst.task.path,
+    taskId: inst.task.taskId,
+    stoppedTimer: { date: inst.date ?? board, startMs: inst.startTime?.getTime() ?? NaN },
+  }
+}
+
 /** Keep the timer usable without granting access to an unverified note. */
 export function taskFromRunningRecord(record: RunningTaskRecord): TaskData {
   return {
@@ -86,6 +110,11 @@ async function serializeRunningTaskMutation<T>(
 
 export class RunningTasksService {
   private sectionConfig: SectionConfigService | null = null
+  private readonly memoryOnlyTimers = new Set<string>()
+
+  rememberUnsavedStart(inst: TaskInstance, board: string): void {
+    this.memoryOnlyTimers.add(JSON.stringify([inst.date ?? board, inst.instanceId, inst.startTime?.getTime()]))
+  }
 
   constructor(private plugin: TaskChutePluginLike) {}
 
@@ -113,7 +142,7 @@ export class RunningTasksService {
   async save(
     runningInstances: TaskInstance[],
     viewDateString?: string,
-    mode: 'replace-day' | 'upsert' = 'replace-day',
+    mode: 'replace-day' | 'upsert' | 'start' = 'replace-day',
   ): Promise<void> {
     const records: RunningTaskRecord[] = runningInstances.map((inst) => {
       const base = inst.startTime ? new Date(inst.startTime) : new Date();
@@ -163,30 +192,67 @@ export class RunningTasksService {
         existing = parsed
       }
 
+      if (mode === 'start' && existing.some(entry => this.isRunningTaskRecord(entry) &&
+        records.some(next => next.date === entry.date && next.instanceId === entry.instanceId))) {
+        throw new Error('Timer already running on this board')
+      }
       // A start only owns its instance. Merge under the same lock
       // as deletes, without reconstructing the other view's timers.
       const preserved = existing.filter((r) => {
+        if (mode === 'start') return true
         if (!this.isRunningTaskRecord(r)) return mode === 'upsert'
         if (!datesToReplace.has(r.date)) return true
-        return mode === 'upsert' && !records.some(next => next.instanceId && next.instanceId === r.instanceId)
+        return mode === 'upsert' && !records.some(next => next.date === r.date && next.instanceId && next.instanceId === r.instanceId)
       })
       const merged = [...preserved, ...records];
 
+      if (mode === 'replace-day') await adapter.write(dataPath, JSON.stringify(merged, null, 2))
+      else await this.writeAndConfirm(dataPath, merged, records.length === 1 ? records[0] : undefined)
+    })
+  }
+
+  private async writeAndConfirm(path: string, entries: unknown[], started?: RunningTaskRecord): Promise<void> {
+    const adapter = this.plugin.app.vault.adapter
+    const data = JSON.stringify(entries, null, 2)
+    try {
+      await adapter.write(path, data)
+    } catch (error) {
+      // A late rejection can follow a committed write. Retry the read, never the start.
+      let actual: string
       try {
-        await adapter.write(dataPath, JSON.stringify(merged, null, 2))
-      } catch (error) {
-        // A rejected write can already be on disk. Confirm this start under
-        // the lock before letting the view roll it back.
-        const [started] = records
-        if (mode !== 'upsert' || records.length !== 1 || !started.instanceId) throw error
-        const latest: unknown = JSON.parse(await adapter.read(dataPath))
-        if (!Array.isArray(latest)) throw error
-        const matches = latest.filter((entry): entry is RunningTaskRecord =>
-          this.isRunningTaskRecord(entry) && entry.instanceId === started.instanceId && entry.date === started.date,
-        )
-        if (matches.length !== 1 || matches[0].startTime !== started.startTime ||
-          matches[0].taskPath !== started.taskPath || matches[0].taskId !== started.taskId) throw error
+        actual = await adapter.read(path)
+      } catch {
+        try {
+          actual = await adapter.read(path)
+        } catch {
+          throw new TimerWriteUnconfirmedError()
+        }
       }
+      if (actual === data) return
+      const latest: unknown = JSON.parse(actual)
+      if (!Array.isArray(latest)) throw error
+      if (started?.instanceId) {
+        const matches = latest.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry) &&
+          entry.date === started.date && entry.instanceId === started.instanceId)
+        if (matches.length === 1 && matches[0].startTime === started.startTime &&
+          matches[0].taskPath === started.taskPath && matches[0].taskId === started.taskId) return
+      }
+      if (JSON.stringify(latest, null, 2) !== data) throw error
+    }
+  }
+
+  async updateTimer(inst: TaskInstance, board: string, changes: { slotKey: string; startTime?: string }): Promise<void> {
+    const selector = timerSelector(inst, board)
+    const path = `${this.plugin.pathManager.getLogDataPath()}/running-task.json`
+    const adapter = this.plugin.app.vault.adapter
+    await serializeRunningTaskMutation(adapter, path, async () => {
+      const entries: unknown = JSON.parse(await adapter.read(path))
+      if (!Array.isArray(entries)) throw new InvalidRunningTasksDataError()
+      const target = selectTimer(entries.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry)), selector)
+      if (!target) throw new Error('Timer changed before update')
+      target.slotKey = changes.slotKey
+      if (changes.startTime) target.startTime = changes.startTime
+      await this.writeAndConfirm(path, entries)
     })
   }
 
@@ -255,12 +321,7 @@ export class RunningTasksService {
    * An instanceId, when supplied, is always the selector. This deliberately
    * avoids falling back to taskId/path and moving a sibling duplicate.
    */
-  async moveRunningTaskToDateStrict(options: {
-    targetDate: string
-    instanceId?: string
-    taskPath?: string
-    taskId?: string
-  }): Promise<number> {
+  async moveRunningTaskToDateStrict(options: RunningTaskDeletion & { targetDate: string }): Promise<number> {
     const { targetDate, instanceId, taskPath, taskId } = options
     if (!this.isValidDateKey(targetDate)) {
       throw new TypeError(`Invalid running-task target date: ${targetDate}`)
@@ -279,6 +340,16 @@ export class RunningTasksService {
       const parsed: unknown = JSON.parse(raw)
       if (!Array.isArray(parsed)) {
         throw new TypeError('running-task.json must contain an array')
+      }
+
+      if (options.stoppedTimer) {
+        const records = parsed.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry))
+        const target = selectTimer(records, options)
+        if (!target || target.date === targetDate || records.some(record =>
+          record.date === targetDate && record.instanceId === instanceId)) return 0
+        target.date = targetDate
+        await this.writeAndConfirm(dataPath, parsed)
+        return 1
       }
 
       const matches = (record: RunningTaskRecord): boolean => {
@@ -320,12 +391,18 @@ export class RunningTasksService {
     legacyPathFallback?: boolean
   }, beforeDelete?: () => Promise<void>): Promise<number> {
     const { instanceId, taskPath, taskId, legacyPathFallback, stoppedTimer } = options
+    if (stoppedTimer && !instanceId) return 0
+    if (stoppedTimer && !beforeDelete) {
+      const key = JSON.stringify([stoppedTimer.date, instanceId, stoppedTimer.startMs])
+      if (this.memoryOnlyTimers.delete(key)) return 1
+    }
     if (!instanceId && !taskPath && !taskId) return 0
 
     const logDataPath = this.plugin.pathManager.getLogDataPath();
     const dataPath = `${logDataPath}/running-task.json`;
     const adapter = this.plugin.app.vault.adapter;
     let attempted: RunningTaskRecord | undefined
+    let attemptedWrite: string | undefined
     const remove = async (retry: boolean): Promise<number> => {
       if (!(await adapter.exists(dataPath))) return 0
       const raw = await adapter.read(dataPath)
@@ -338,19 +415,9 @@ export class RunningTasksService {
       )
       let filtered = records
       if (instanceId && stoppedTimer) {
-        const sameStart = (record: RunningTaskRecord) =>
-          record.date === stoppedTimer.date && Date.parse(record.startTime) === stoppedTimer.startMs
-        const sameTask = (record: RunningTaskRecord) =>
-          record.taskId ? record.taskId === taskId : record.taskPath === taskPath
-        let matches = records.filter(record => record.instanceId === instanceId)
-        if (matches.length === 0) {
-          // Restore also follows a renamed note by taskId. A reused path
-          // cannot identify a legacy timer whose taskId belongs to another note.
-          matches = records.filter(record => !record.instanceId && sameStart(record) && sameTask(record))
-        }
-        if (matches.length !== 1) return 0
-        const [target] = matches
-        if (retry && (!sameStart(target) || !sameTask(target))) return 0
+        const target = selectTimer(records, options)
+        // Only the exact snapshot confirms a deletion after a late write error.
+        if (!target) return retry && raw === attemptedWrite ? 1 : 0
         if (attempted && attempted.instanceId !== target.instanceId) return 0
         attempted = target
         filtered = records.filter(record => record !== target)
@@ -373,7 +440,10 @@ export class RunningTasksService {
       // first; a later stale-view orphan repair then sees zero matches and
       // cannot delete the newly written completion log.
       await beforeDelete?.()
-      await adapter.write(dataPath, JSON.stringify(filtered, null, 2))
+      const kept = new Set(filtered)
+      const retained = (parsed as unknown[]).filter(entry => !this.isRunningTaskRecord(entry) || kept.has(entry))
+      attemptedWrite = JSON.stringify(retained, null, 2)
+      await adapter.write(dataPath, attemptedWrite)
       return records.length - filtered.length
     }
     return await serializeRunningTaskMutation(adapter, dataPath, async () => {
@@ -620,6 +690,7 @@ export class RunningTasksService {
           /* ignore slot errors */
         }
 
+        runningInstance.date = record.date
         runningInstance.state = 'running'
         runningInstance.startTime = new Date(record.startTime)
         runningInstance.stopTime = undefined
@@ -648,6 +719,7 @@ export class RunningTasksService {
 
       const recreated: TaskInstance = {
         task: resolvedTask,
+        date: record.date,
         instanceId: record.instanceId || generateInstanceId(resolvedTask),
         state: 'running',
         slotKey: record.slotKey || (this.sectionConfig?.getCurrentTimeSlot(new Date()) ?? getCurrentTimeSlot(new Date())),

@@ -428,6 +428,18 @@ describe('TaskChuteView play button coupling', () => {
     expect(inst.state).toBe('idle')
   })
 
+  test('a refused restart removes only the newly materialized duplicate', async () => {
+    const { view, execution, mutation } = setUp()
+    const completed = makeInstance({})
+    completed.state = 'done'
+    const duplicate = { ...completed, instanceId: 'retry', state: 'idle' as const }
+    mutation.duplicateInstance.mockResolvedValueOnce(duplicate)
+    execution.startInstance.mockResolvedValueOnce(false)
+    await view['duplicateAndStartInstance'](completed)
+    expect(mutation.rollbackDuplicateInstance).toHaveBeenCalledWith(duplicate)
+    expect(completed.state).toBe('done')
+  })
+
   test('prepared dispatch failure rolls the already-started timer back to idle', async () => {
     const { manager, view, execution } = setUp()
     manager.prepareRun = jest.fn().mockResolvedValueOnce(makePreparedRun())
@@ -634,7 +646,7 @@ describe('TaskChuteView play button coupling', () => {
     await view.startInstance(inst)
 
     expect(manager.startPreparedRun).toHaveBeenCalledTimes(1)
-    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH)
+    expect(manager.stopRun).toHaveBeenCalledWith('ai-run-1')
     expect(inst.state).toBe('idle')
   })
 
@@ -674,7 +686,7 @@ describe('TaskChuteView play button coupling', () => {
     resolveDispatch(makeRecord())
     await startPromise
 
-    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH)
+    expect(manager.stopRun).toHaveBeenCalledWith('ai-run-1')
     expect(inst.state).toBe('done')
   })
 
@@ -1207,7 +1219,7 @@ describe('TaskChuteView Obsidian-linked AI routine coupling', () => {
     await view.startInstance(source)
 
     expect(manager.startPreparedRun).toHaveBeenCalledTimes(1)
-    expect(manager.requestStopForTask).toHaveBeenCalledWith('TASKS/linked-ai.md')
+    expect(manager.stopRun).toHaveBeenCalledWith('ai-run-1')
     expect(mutation.rollbackDuplicateInstance).toHaveBeenCalledWith(duplicate)
     expect(duplicate.state).toBe('idle')
     expect(target.state).toBe('done')
@@ -1233,9 +1245,7 @@ describe('TaskChuteView Obsidian-linked AI routine coupling', () => {
     expect(execution.stopInstance).toHaveBeenCalledWith(source, undefined)
     expect(execution.stopInstance).toHaveBeenCalledWith(target, undefined)
     expect(target.state).toBe('done')
-    expect(manager.requestStopForTask).toHaveBeenCalledWith('TASKS/linked-ai.md', {
-      evenIfRenamed: true,
-    })
+    expect(manager.requestStopForTask).not.toHaveBeenCalledWith('TASKS/linked-ai.md', expect.anything())
     expect(manager.stopRun).toHaveBeenCalledWith('linked-run')
   })
 
@@ -1273,6 +1283,25 @@ describe('TaskChuteView stop button coupling', () => {
     expect(execution.stopInstance).toHaveBeenCalledWith(inst, undefined)
     expect(manager.getActiveRunForTask).toHaveBeenCalledWith(TASK_PATH)
     expect(manager.stopRun).toHaveBeenCalledWith('ai-run-42')
+  })
+
+  test.each(['replacement', 'another instance', 'another note'])('a timer stop leaves an AI run alone (%s)', async scenario => {
+    const { manager, view, execution } = setUp()
+    const inst = makeRunningInstance()
+    inst.task.taskId = 'task-A'
+    const run = makeRecord({
+      instanceId: scenario === 'another instance' ? 'inst-2' : inst.instanceId,
+      taskId: scenario === 'another note' ? 'task-B' : inst.task.taskId,
+    })
+    manager.getActiveRunForTask.mockReturnValue(run)
+    execution.stopInstance.mockImplementationOnce(async () => {
+      if (scenario === 'replacement') manager.getActiveRunForTask.mockReturnValue({ ...run, id: 'replacement' })
+      inst.state = 'done'
+      return true
+    })
+    await view.stopInstance(inst)
+    expect(manager.requestStopForTask).not.toHaveBeenCalled()
+    expect(manager.stopRun).not.toHaveBeenCalled()
   })
 
   test('a human stop without an active AI run leaves the manager alone', async () => {
@@ -2635,7 +2664,7 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
 
     expect(satisfied).toEqual({ satisfiedPaths: [], startedRuns: [] })
     expect(inst.state).toBe('idle')
-    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH)
+    expect(manager.stopRun).toHaveBeenCalledWith('ai-run-1')
   })
 
   test('does not borrow or change a view that is showing another date', async () => {

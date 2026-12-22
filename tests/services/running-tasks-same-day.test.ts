@@ -1,4 +1,4 @@
-import { RunningTasksService, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
+import { RunningTasksService, timerSelector, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import { ExecutionService } from '@/features/core/services/ExecutionService'
 import { TaskExecutionService, calculateCrossDayDuration, type TaskExecutionHost } from '@/features/core/services/TaskExecutionService'
 import { TaskChuteView } from '@/features/core/views/TaskChuteView'
@@ -69,8 +69,10 @@ function vault() {
     }
     const execution = new TaskExecutionService(host)
     const row = (id: string) => rows.find(r => r.instanceId === id)!
+    const change = (previous: TaskInstance, next?: TaskInstance) =>
+      TaskChuteView.prototype.saveRunningTasksState.call(host, next, previous)
     return {
-      active, stages, row, save: () => host.saveRunningTasksState(),
+      change, runningTasksService, active, stages, row, save: () => host.saveRunningTasksState(),
       start(id: string, minute: number) {
         jest.setSystemTime(at(minute))
         return execution.startInstance(row(id))
@@ -148,7 +150,7 @@ test.each([1, 2])('only removes an unambiguous legacy timer (%i matches)', async
   const others = [yesterday, { ...legacy, startTime: at(2).toISOString() }, { ...legacy, instanceId: 'sibling' }]
   await adapter.write(path, JSON.stringify([...matches, ...others]))
   const view = await open()
-  expect(await view.stop('A')).toBe(true)
+  expect(await view.stop('A')).toBe(count === 1)
   expect(records()).toEqual(count === 1 ? others : [...matches, ...others])
 })
 
@@ -171,8 +173,8 @@ test.each([
     await view.start('B', 2)
     const b = records()[1]
     await adapter.write(path, JSON.stringify([...candidates, b]))
-    expect(await view.stop('A')).toBe(true)
-    expect(await monthly()).toEqual([expect.objectContaining({ instanceId: 'A', startTime: '09:01:00', stopTime: '09:05:00' })])
+    expect(await view.stop('A')).toBe(remove)
+    expect(await monthly()).toEqual(remove ? [expect.objectContaining({ instanceId: 'A', startTime: '09:01:00', stopTime: '09:05:00' })] : [])
     expect(records()).toEqual(remove ? [b] : [...candidates, b])
     if (remove) expect((await open(renamed)).active()).toEqual([timer('B', 2)])
   },
@@ -204,9 +206,9 @@ test.each(['start', 'stop', 'save'])('does not overwrite an unreadable file on %
     expect(await view.start('A', 2)).toBe(false)
     expect(view.row('A').state).toBe('idle')
   } else if (action === 'stop') {
-    expect(await view.stop('B')).toBe(true)
-    expect(view.row('B').state).toBe('done')
-    expect(logs()).toEqual([expect.objectContaining({ instanceId: 'B' })])
+    expect(await view.stop('B')).toBe(false)
+    expect(view.row('B').state).toBe('running')
+    expect(logs()).toEqual([])
   } else {
     await view.save()
   }
@@ -258,6 +260,7 @@ test.each(['[broken', '{}'])('AI can start without overwriting invalid timer dat
   deltaStore.set(path, raw)
   expect(await view.start('A', 1)).toBe(true)
   expect(view.active()).toEqual([timer('A', 1)])
+  expect(await view.stop('A')).toBe(true)
   expect(deltaStore.get(path)).toBe(raw)
   expect(writes).toEqual([])
 })
@@ -314,7 +317,7 @@ test.each(['restarted', 'write failed'])('a stop gets one retry across reads and
     writes++
     throw new Error('write failed')
   }
-  expect(await view.stop('A')).toBe(true)
+  expect(await view.stop('A')).toBe(false)
   expect(reads).toBe(2)
   expect(writes).toBe(outcome === 'restarted' ? 0 : 1)
   expect(disk()).toEqual([timer('A', outcome === 'restarted' ? 6 : 1)])
@@ -347,9 +350,10 @@ test.each(['once', 'other timer', 'new start', 'permanent', 'unreadable'])(
       }
       throw new Error('stop write failed')
     }
-    expect(await view.stop('A')).toBe(true)
-    expect(view.row('A').state).toBe('done')
-    expect(logs()).toEqual([expect.objectContaining({ instanceId: 'A' })])
+    const success = failure === 'once' || failure === 'other timer'
+    expect(await view.stop('A')).toBe(success)
+    expect(view.row('A').state).toBe(success ? 'done' : 'running')
+    expect(logs()).toEqual(success ? [expect.objectContaining({ instanceId: 'A' })] : [])
     const expected = [timer('B', 2)]
     if (failure === 'other timer') expected.push(timer('C', 6))
     if (failure === 'new start') expected.unshift(timer('A', 6))
@@ -407,5 +411,85 @@ test('a transient confirmation read failure after a committed start does not und
   }
   expect(await view.start('A', 1)).toBe(true)
   expect(view.active()).toEqual([timer('A', 1)])
+  expect((await open()).active()).toEqual(disk())
+})
+
+test('an edit keeps an unseen start, and only the edited timer can stop', async () => {
+  const { open, disk, logs } = vault()
+  const a = await open()
+  await a.start('A', 1)
+  const stale = await open()
+  await stale.start('B', 2)
+  const original = a.row('A')
+  await a.change(original, { ...original, startTime: at(3) })
+  expect(await stale.stop('A')).toBe(false)
+  const edited = await open()
+  expect(edited.active()).toEqual([timer('A', 3), timer('B', 2)])
+  expect(await edited.stop('A')).toBe(true)
+  expect(disk()).toEqual([timer('B', 2)])
+  expect(logs()).toEqual([expect.objectContaining({ startTime: '09:03:00' })])
+})
+
+test('reset and resume keep other dates and cannot revive another stopped task', async () => {
+  const { open, records, adapter } = vault()
+  const a = await open()
+  await a.start('A', 1)
+  await a.start('B', 2)
+  const otherDate = { ...yesterday, instanceId: 'A' }
+  await adapter.write(path, JSON.stringify([...records(), otherDate]))
+  const b = await open()
+  await b.stop('B')
+  await b.start('C', 3)
+  const row = a.row('A')
+  await a.change(row)
+  expect(records()).toEqual([otherDate, expect.objectContaining({ instanceId: 'C' })])
+  await a.change({ ...row, state: 'done' }, { ...row, startTime: at(4) })
+  expect((await open()).active()).toEqual([timer('A', 4), timer('C', 3)])
+  expect(records()).toContainEqual(otherDate)
+  await expect(a.change(row)).rejects.toThrow()
+  expect((await open()).active()).toEqual([timer('A', 4), timer('C', 3)])
+})
+
+test('slot and board moves keep the other A, and compensation targets the moved board', async () => {
+  const { open, adapter, records } = vault()
+  const other = { ...yesterday, instanceId: 'A' }
+  await adapter.write(path, JSON.stringify([other, { ...legacy, instanceId: 'A' }]))
+  const a = await open()
+  const row = a.row('A')
+  const service = a.runningTasksService
+  await service.updateTimer(row, day, { slotKey: '12:00-16:00' })
+  expect((await open()).row('A').slotKey).toBe('12:00-16:00')
+  const move = (source: string, targetDate: string) =>
+    service.moveRunningTaskToDateStrict({ ...timerSelector({ ...row, date: source }, source), targetDate })
+  expect(await move(day, other.date)).toBe(0)
+  const tomorrow = '2026-12-17'
+  expect(await move(day, tomorrow)).toBe(1)
+  expect(await a.stop('A')).toBe(false)
+  expect(records()).toEqual([other, expect.objectContaining({ date: tomorrow, slotKey: '12:00-16:00' })])
+  expect(await move(tomorrow, day)).toBe(1)
+  expect(await (await open()).stop('A')).toBe(true)
+  expect(records()).toEqual([other])
+})
+
+test('a stop whose write committed before rejection logs exactly once', async () => {
+  const { open, adapter, logs, disk } = vault()
+  const view = await open()
+  await view.start('A', 1)
+  const write = adapter.write
+  adapter.write = async (file, data) => {
+    await write(file, data)
+    if (file === path) throw new Error('late failure')
+  }
+  expect(await view.stop('A')).toBe(true)
+  expect(disk()).toEqual([])
+  expect(logs()).toHaveLength(1)
+})
+
+test('a stale start cannot replace an active timer on the same board', async () => {
+  const { open, disk } = vault()
+  const stale = await open()
+  await (await open()).start('A', 1)
+  expect(await stale.start('A', 3)).toBe(false)
+  expect(disk()).toEqual([timer('A', 1)])
   expect((await open()).active()).toEqual(disk())
 })

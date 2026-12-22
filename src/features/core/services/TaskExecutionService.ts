@@ -4,7 +4,7 @@ import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { ScopedTranslator } from '@/i18n'
-import type { RunningTaskDeletion } from './RunningTasksService'
+import { timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
   instance: TaskInstance
@@ -24,7 +24,7 @@ export interface TaskExecutionHost {
   restartTimerService(): void
   stopTimers(): void
   saveRunningTasksState(started?: TaskInstance): Promise<void>
-  removeRunningTaskRecord: (params: RunningTaskDeletion) => Promise<void>
+  removeRunningTaskRecord: (params: RunningTaskDeletion) => Promise<number | void>
   sortTaskInstancesByTimeOrder(): void
   saveTaskOrders(): Promise<void>
   executionLogService: {
@@ -128,18 +128,11 @@ export class TaskExecutionService {
         }
       }
 
-      let handledCrossDay = false
-      if (crossDayPayload && typeof this.host.handleCrossDayStart === 'function') {
-        try {
-          await this.host.handleCrossDayStart(crossDayPayload)
-          handledCrossDay = true
-        } catch (error) {
-          console.error('[TaskExecutionService] handleCrossDayStart failed', error)
-          this.host.renderTaskList()
-        }
-      }
-      if (!handledCrossDay) {
-        await this.host.saveRunningTasksState(isCrossDayStart ? undefined : inst)
+      if (crossDayPayload && this.host.handleCrossDayStart) {
+        await this.host.handleCrossDayStart(crossDayPayload)
+      } else {
+        inst.date = crossDayPayload?.todayKey ?? this.host.getCurrentDateString()
+        await this.host.saveRunningTasksState(inst)
         this.host.renderTaskList()
       }
 
@@ -170,7 +163,9 @@ export class TaskExecutionService {
       } catch {
         /* rollback re-render is best effort */
       }
-      new Notice(this.host.tv('notices.taskStartFailed', 'Failed to start task'))
+      new Notice(error instanceof TimerWriteUnconfirmedError
+        ? this.host.tv('notices.timerWriteUnconfirmed', 'Could not confirm the timer change. Reload before retrying.')
+        : this.host.tv('notices.taskStartFailed', 'Failed to start task'))
       return false
     }
   }
@@ -178,16 +173,24 @@ export class TaskExecutionService {
   /**
    * Stop the instance timer. Never rejects. Resolves true when the instance
    * actually transitioned running -> done (even if a later persistence step
-   * failed); false when the call was a no-op because the instance was not
-   * running. Callers coupling side effects to a human stop must gate on this.
+   * failed). A stale or unconfirmed deletion cannot complete a timer.
+   * Callers coupling side effects to a human stop must gate on this.
    */
   async stopInstance(inst: TaskInstance, stopTime?: Date): Promise<boolean> {
     if (inst.state !== 'running') {
       return false
     }
+    const ended = stopTime ?? new Date()
+    let completed = false
     try {
+      const removed = await this.host.removeRunningTaskRecord(timerSelector(inst, this.host.getCurrentDateString()))
+      if (removed === 0) {
+        new Notice(this.host.tv('notices.taskStopFailed', 'Failed to stop task'))
+        return false
+      }
       inst.state = 'done'
-      inst.stopTime = stopTime ?? new Date()
+      completed = true
+      inst.stopTime = ended
 
       if (inst.startTime) {
         const duration = this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime)
@@ -212,15 +215,6 @@ export class TaskExecutionService {
       if (this.host.getCurrentInstance() === inst) {
         this.host.setCurrentInstance(null)
       }
-
-      await this.host.removeRunningTaskRecord({
-        instanceId: inst.instanceId,
-        taskPath: inst.task?.path,
-        taskId: inst.task?.taskId,
-        stoppedTimer: inst.startTime
-          ? { date: inst.date ?? this.host.getCurrentDateString(), startMs: inst.startTime.getTime() }
-          : undefined,
-      })
 
       const durationSec = Math.floor(
         this.host.calculateCrossDayDuration(inst.startTime, inst.stopTime) / 1000,
@@ -282,8 +276,7 @@ export class TaskExecutionService {
     } catch (error) {
       console.error('[TaskExecutionService] stopInstance failed', error)
       new Notice(this.host.tv('notices.taskStopFailed', 'Failed to stop task'))
-      // The running -> done transition happened before anything could throw.
-      return true
+      return completed
     }
   }
 }

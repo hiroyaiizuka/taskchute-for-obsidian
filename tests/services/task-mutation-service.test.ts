@@ -537,7 +537,8 @@ describe('TaskMutationService', () => {
     const instance: TaskInstance = {
       task,
       instanceId: 'inst-run',
-      state: 'idle',
+      startTime: new Date(2025, 9, 9, 9),
+      state: 'running',
       slotKey: 'none',
     }
 
@@ -551,9 +552,10 @@ describe('TaskMutationService', () => {
 
     await service.deleteInstance(instance)
 
-    expect(removeRunningTaskRecord).toHaveBeenCalledWith({
+    expect(removeRunningTaskRecord).toHaveBeenCalledWith(expect.objectContaining({
       instanceId: 'inst-run',
-    })
+      stoppedTimer: { date: '2025-10-09', startMs: instance.startTime?.getTime() },
+    }))
   })
 
   test('deleting duplicated non-routine instance does not trash original file', async () => {
@@ -844,6 +846,26 @@ describe('TaskMutationService', () => {
 
     expect(moveSpy).not.toHaveBeenCalled()
     moveSpy.mockRestore()
+  })
+
+  test.each([true, false])('moving a running timer persists its slot or restores the old order (write succeeds %s)', async succeeds => {
+    const inst: TaskInstance = {
+      task: createTask('TASKS/running.md'), instanceId: 'running', state: 'running',
+      startTime: new Date(2025, 9, 9, 9), slotKey: '8:00-12:00', order: 200,
+    }
+    const updateTimer = jest.fn(async () => {
+      if (!succeeds) throw new Error('timer write failed')
+    })
+    const slots: string[] = []
+    const host = createHost({
+      taskInstances: [inst], runningTasksService: { updateTimer },
+      saveTaskOrders: async () => { slots.push(inst.slotKey) },
+    })
+    await new TaskMutationService(host).moveInstanceToSlot(inst, '12:00-16:00')
+    expect(updateTimer).toHaveBeenCalledWith(inst, '2025-10-09', { slotKey: '12:00-16:00' })
+    expect(slots).toEqual(succeeds ? ['12:00-16:00'] : ['12:00-16:00', '8:00-12:00'])
+    expect(inst.slotKey).toBe(slots[slots.length - 1])
+    expect(NoticeMock).toHaveBeenCalledTimes(succeeds ? 0 : 1)
   })
 
   test('moveInstanceToSlot handles failure and restores previous slot', async () => {
