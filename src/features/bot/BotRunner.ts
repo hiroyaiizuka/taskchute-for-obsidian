@@ -49,7 +49,7 @@ export class BotRunner {
     const interval = window.setInterval(tick, TICK_MS)
     // The clock stands still while the computer sleeps.
     window.addEventListener('focus', tick)
-    void this.begin().then(tick, (error: unknown) => console.error('[Bot] Could not begin', error))
+    void this.notesKnown().then(() => this.begin()).then(tick, (error: unknown) => console.error('[Bot] Could not begin', error))
     return () => {
       window.clearInterval(interval)
       window.removeEventListener('focus', tick)
@@ -103,6 +103,18 @@ export class BotRunner {
   /** Runs a job now. A Bot does one thing at a time; what comes meanwhile waits for the next look. */
   async run(bot: Bot, job: BotJob): Promise<void> {
     await this.work(bot, job, () => (job === 'memory' ? this.tidyUp(bot) : this.lookAround(bot, job)))
+  }
+
+  /** Projects and tasks are read from what Obsidian knows of the notes, which takes a moment after it opens. */
+  private notesKnown(): Promise<void> {
+    const { metadataCache } = this.plugin.app
+    if ((metadataCache as unknown as { resolved?: boolean }).resolved !== false) return Promise.resolve()
+    return new Promise((resolve) => {
+      const ref = metadataCache.on('resolved', () => {
+        metadataCache.offref(ref)
+        resolve()
+      })
+    })
   }
 
   private async begin(): Promise<void> {
