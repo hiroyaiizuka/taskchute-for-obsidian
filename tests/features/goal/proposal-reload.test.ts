@@ -88,7 +88,7 @@ test.each(['after', 'during', 'during live'])('reload %s task creation offers on
 test('a resumed session cannot take over a stopped review until its record is saved', async () => {
   const s = fixture(true)
   let release!: () => void
-  s.adapter.write.mockImplementationOnce(async (file, value) => {
+  s.nextRecordWrite(async (file, value) => {
     await new Promise<void>(resolve => { release = resolve })
     s.files.set(file, value)
   })

@@ -225,8 +225,8 @@ test('a failed instructions save records only the successful body', async () => 
 
 test.each(['write', 'readback', 'delete'])('a failed record or cleanup (%s) leaves the original intact', async failure => {
   const s = fixture(true)
-  if (failure === 'write') s.adapter.write.mockRejectedValueOnce(new Error('offline'))
-  if (failure === 'readback') s.adapter.write.mockResolvedValueOnce(undefined)
+  if (failure === 'write') s.nextRecordWrite(() => Promise.reject(new Error('offline')))
+  if (failure === 'readback') s.nextRecordWrite(() => Promise.resolve())
   if (failure === 'delete') s.adapter.remove.mockRejectedValueOnce(new Error('offline'))
   await s.review()
   for (const field of ['content', 'instructions', 'task-0', 'task-1']) check(field).click()

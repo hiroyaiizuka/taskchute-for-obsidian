@@ -38,6 +38,15 @@ function fixture(project = false, watch = true) {
     remove: jest.fn(async (p: string) => void files.delete(p)),
     mkdir: jest.fn(),
   }
+  /** Replaces only the next write of the application record. */
+  const nextRecordWrite = (replace: (file: string, data: string) => Promise<void>) => {
+    const write = adapter.write.getMockImplementation()!
+    adapter.write.mockImplementation(async (file, data) => {
+      if (file !== record) return write(file, data)
+      adapter.write.mockImplementation(write)
+      await replace(file, data)
+    })
+  }
   const vault = {
     adapter, getAbstractFileByPath: (p: string) => p === folder ? { children } : p === note ? target : p === rules ? agents : null,
     read: jest.fn(async (f: TFile) => files.get(f.path)!),
@@ -68,7 +77,7 @@ function fixture(project = false, watch = true) {
     expect(document.querySelectorAll('.taskchute-proposal-import')).toHaveLength(1)
   }
   const live = () => watchProposal({ adapter, path, isAlive: () => true, onProposal: jest.fn() })
-  return { host, start, stop, review, files, create, text, note, children, target, vault, adapter, live, notify }
+  return { host, start, stop, review, files, create, text, note, children, target, vault, adapter, nextRecordWrite, live, notify }
 }
 
 export { path, record, rules, header, tick, modal, save, check, submit, fixture }
