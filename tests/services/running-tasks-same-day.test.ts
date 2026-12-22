@@ -359,3 +359,53 @@ test.each(['once', 'other timer', 'new start', 'permanent', 'unreadable'])(
     expect(attempts).toBe(failure === 'new start' || failure === 'unreadable' ? 1 : 2)
   },
 )
+
+test('stopping today’s A keeps yesterday’s A, even with the same start time', async () => {
+  const { adapter, open, records, logs } = vault()
+  const other = { ...yesterday, instanceId: 'A' }
+  await adapter.write(path, JSON.stringify([other, { ...legacy, instanceId: 'A' }]))
+  const view = await open()
+  expect(await view.stop('A')).toBe(true)
+  expect(records()).toEqual([other])
+  expect(logs()).toHaveLength(1)
+})
+
+test.each([false, true])('a stale stop cannot log twice or remove a restart (restart %s)', async restart => {
+  const { open, disk, logs } = vault()
+  const first = await open()
+  await first.start('A', 1)
+  const stale = await open()
+  await first.stop('A')
+  if (restart) await (await open()).start('A', 6)
+  expect(await stale.stop('A', 7)).toBe(false)
+  expect(disk()).toEqual(restart ? [timer('A', 6)] : [])
+  expect((await open()).active()).toEqual(disk())
+  expect(logs()).toHaveLength(1)
+})
+
+test('only one of two simultaneous stops can log the same timer', async () => {
+  const { open, logs } = vault()
+  const first = await open()
+  await first.start('A', 1)
+  const other = await open()
+  expect((await Promise.all([first.stop('A'), other.stop('A')])).sort()).toEqual([false, true])
+  expect(logs()).toHaveLength(1)
+})
+
+test('a transient confirmation read failure after a committed start does not undo it', async () => {
+  const { open, adapter, disk } = vault()
+  const view = await open()
+  const { write, read } = adapter
+  adapter.write = async (file, data) => {
+    await write(file, data)
+    adapter.read = async name => {
+      adapter.read = read
+      if (name === path) throw new Error('transient read failure')
+      return read(name)
+    }
+    throw new Error('late failure')
+  }
+  expect(await view.start('A', 1)).toBe(true)
+  expect(view.active()).toEqual([timer('A', 1)])
+  expect((await open()).active()).toEqual(disk())
+})
