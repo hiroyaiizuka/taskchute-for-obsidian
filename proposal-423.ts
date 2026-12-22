@@ -11,7 +11,7 @@ const TEXT = {
     newRules: "- 案内文は「です・ます」で書く\n- 参加費を必ず書く\n- 持ち物を書く\n",
     task: "会場に電話する",
     added: "- 受付: 13時30分から",
-    legacy: "体験会 の指示",
+    legacy: "案内文の決まり",
   },
   en: {
     goal: "Run a trial class",
@@ -22,7 +22,7 @@ const TEXT = {
     newRules: "- Write invitations in a friendly tone\n- Always state the fee\n- List what to bring\n",
     task: "Call the venue",
     added: "- Doors open at 1:30 pm",
-    legacy: "Trial class AI instructions",
+    legacy: "Invitation rules",
   },
 }
 
@@ -49,7 +49,7 @@ async function begin(session: Session, home: string, testInfo: { outputPath(name
   }, [rulesPath, words.rules] as const)
   await createNotes(page, {
     [`${GOALS}/${words.goal}.md`]: "---\nstatus: in-progress\n---\n",
-    ...(legacy ? { [rulesPath]: `---\ntaskchute_kind: project-instructions\n---\n${words.rules}` } : {}),
+    ...(legacy ? { [rulesPath]: `---\ntags: rules\n---\n${words.rules}` } : {}),
     [notePath]: `---\nstatus: in-progress\ngoal: "[[${words.goal}]]"\nai_instructions: "[[${rulesPath.replace(/\.md$/, "")}]]"\n---\n${words.body}`,
   })
   await openFromMenu(page, "tree")
@@ -61,6 +61,9 @@ async function begin(session: Session, home: string, testInfo: { outputPath(name
   const file = path.join(vaultDir, ".taskchute", "inbox", name![0])
   await page.evaluate(async (paths) => {
     const { workspace, vault } = window.app as any
+    // Only the notes' text matters here.
+    vault.setConfig("propertiesInDocument", "hidden")
+    workspace.leftSplit.collapse()
     let leaf = workspace.getLeaf("split", "vertical")
     await leaf.openFile(vault.getAbstractFileByPath(paths[0]))
     leaf = workspace.createLeafBySplit(leaf, "horizontal")
@@ -70,6 +73,9 @@ async function begin(session: Session, home: string, testInfo: { outputPath(name
   const read = (relative: string) => fs.readFileSync(path.join(vaultDir, relative), "utf8")
   const modal = page.locator(".taskchute-proposal-confirm")
   let shots = 0
+  await page.waitForTimeout(500)
+  await page.evaluate(() => document.querySelectorAll(".notice").forEach((element) => (element as HTMLElement).click()))
+  await expect(page.locator(".notice")).toHaveCount(0)
   return {
     words, fake, file, modal, start, notePath, rulesPath,
     note: () => read(notePath),
