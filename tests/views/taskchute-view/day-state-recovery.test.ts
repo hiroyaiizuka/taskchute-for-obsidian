@@ -25,12 +25,15 @@ type Internals = {
     transitionToRunningWithStart(inst: TaskInstance, start: string): Promise<void>
   }
   resetTaskToIdle(inst: TaskInstance): Promise<void>
-  stopInstanceFor(cause: 'settling', inst: TaskInstance): Promise<void>
-  stopLinkedAiTask(inst: TaskInstance, cause: 'settling'): Promise<boolean>
+  stopInstanceFor(cause: 'settling' | 'cli-ended', inst: TaskInstance, stopTime?: Date): Promise<void>
+  stopLinkedAiTask(inst: TaskInstance, cause: 'settling' | 'user'): Promise<boolean>
   handleCrossDayStart: unknown
   saveRunningTasksState: unknown
   leaving: Set<string>
+  settling?: WeakSet<TaskInstance>
+  commentsReady?: Promise<void>
   dayStateFiles: {
+    recovery?: Promise<void>
     recoverMonth(month: string, redraw: () => Promise<void>): Promise<void> | undefined
     loadDay(date: Date): Promise<DayState>
   }
@@ -112,6 +115,17 @@ const text = () => app.vault.files.get(PATH)!.text
 const saved = () => (JSON.parse(text()) as Month).days
 const comments = (dateKey: string) => (saved()[dateKey]?.comments ?? []).map((c) => c.text).sort()
 const duplicate = (view: TaskChuteView, path: string) => internals(view).duplicateInstance(app.row(path, view), true)
+
+/** What a view still holds as under way. */
+const marks = (view: TaskChuteView, rows: TaskInstance[] = []) => {
+  const { settling, leaving, commentsReady, dayStateFiles } = internals(view)
+  const { waiting } = view.taskExecutionService as unknown as { waiting?: Set<unknown> }
+  return [
+    ...[...rows, ...view.taskInstances].filter((row) => settling?.has(row)).map(() => 'settling'),
+    ...[...leaving].map(() => 'leaving'), ...[...(waiting ?? [])].map(() => 'waiting'),
+    ...(commentsReady ? ['comments'] : []), ...(dayStateFiles.recovery ? ['recovery'] : []),
+  ]
+}
 
 const openViews = async (count: number, date?: Date) => {
   const path = app.humanTask('Work', 'tc-work')
@@ -1153,6 +1167,115 @@ describe('a view left with an old month, whose file is whole again', () => {
       await internals(view).taskMutationService.moveInstanceToSlot(rowOf(view, false), '8:00-12:00')
       await flush()
       expect(saved()[OTHER_DAY].duplicatedInstances.map((entry) => entry.slotKey)).toEqual([LATER])
+    })
+  })
+
+  describe('and a change ends', () => {
+    const DAY_20 = '2026-12-20'
+    const AGAIN = 'the same twice'
+    const twoCopies = () => {
+      const days = threeDays()
+      days[OTHER_DAY] = day('other day', { duplicatedInstances: [copy('copy-15')] })
+      return days
+    }
+    const kinds: Record<string, [Date | undefined, (view: TaskChuteView) => Promise<unknown>]> = {
+      'a move to another day': [undefined, (view) => internals(view).taskScheduleController.moveTaskToDate(rowOf(view, true), DAY_20)],
+      'a start from a past day': [new Date(2026, 11, 15), (view) => view.startInstance(rowOf(view, true))],
+      'a comment': [undefined, async (view) => {
+        const { store } = internals(view).commentsController.host
+        await store.ready?.(TODAY)
+        store.updateComment('today', 'mine', TODAY)
+      }],
+      'a copy': [undefined, (view) => changes.duplicate.run(view)],
+    }
+    const ends: Record<string, (view: TaskChuteView) => void> = {
+      'the month is read': () => undefined,
+      'the month still cannot be read': () => { unreadable = true },
+      'the list cannot be drawn': (view) => void jest.spyOn(view, 'loadTasks').mockRejectedValueOnce(new Error('no list')),
+      'another day is shown': (view) => whileLoading(view, () => void showTomorrow(view)),
+      'the file cannot be written': () => { onWrite = () => { throw new Error('EBUSY') } },
+      [AGAIN]: () => undefined,
+    }
+
+    // A comment whose write fails is reported by no one, as before, and that would end the test.
+    const cases = Object.keys(kinds).flatMap((kind) => Object.keys(ends).map((end) => [kind, end] as const))
+      .filter(([kind, end]) => kind !== 'a comment' || end !== 'the file cannot be written')
+
+    it.each(cases)('holds nothing after %s when that is: %s', async (kind, end) => {
+      const [shown, run] = kinds[kind]
+      const { view } = await openOldView(twoCopies(), { routine: true, shown })
+      internals(view).mountComments(document.createElement('div'), document.createElement('div'))
+      ends[end](view)
+
+      const runs = [run(view), ...(end === AGAIN ? [run(view)] : [])]
+      let held: string[] = []
+      for (let i = 0; i < 20 && held.length === 0; i += 1) {
+        held = marks(view)
+        await Promise.resolve()
+      }
+      expect(held).not.toEqual([])
+      await Promise.all(runs.map((made) => made.catch(() => undefined)))
+      await new Promise((resolve) => setTimeout(resolve, 40))
+      await flush()
+      expect(marks(view)).toEqual([])
+
+      unreadable = false
+      onWrite = undefined
+      jest.spyOn(internals(view), 'reconcileInterruptedAiRunTasks').mockResolvedValue()
+      await view.reloadTasksAndRestore({ clearDayStateCache: 'all' })
+      const key = view.getCurrentDateString()
+      const had = saved()[key].duplicatedInstances.length
+      await changes.duplicate.run(view)
+      expect(saved()[key].duplicatedInstances).toHaveLength(had + 1)
+      expect(marks(view)).toEqual([])
+    })
+  })
+
+  describe('and a row is stopped twice', () => {
+    const second: Record<string, (view: TaskChuteView, row: TaskInstance) => Promise<unknown>> = {
+      'its button': (view, row) => view.stopInstance(row),
+      'a time given in a menu': (view, row) => view.stopInstance(row, new Date()),
+      'the end of its AI CLI': (view, row) => internals(view).stopInstanceFor('cli-ended', row, new Date()),
+      'the end of its AI': (view, row) => internals(view).stopInstanceFor('settling', row),
+      'a linked AI the user stopped': (view, row) => internals(view).stopLinkedAiTask(row, 'user'),
+      'a linked AI that ended': (view, row) => internals(view).stopLinkedAiTask(row, 'settling'),
+    }
+
+    it.each(Object.keys(second).flatMap((name) => [1, 2].flatMap((times) =>
+      ['is written', 'cannot be written'].map((log) => [name, times, log] as const),
+    )))('goes on after the end of its AI and %s, %s more times, while its log %s', async (name, times, log) => {
+      const path = app.humanTask('Work', 'tc-work')
+      const { view, other } = await openOldView(threeDays(), { routine: true })
+      await app.play(path, view)
+      unreadable = true
+      other.dayStateManager.clear()
+      await other.dayStateManager.ensure(TODAY)
+      unreadable = false
+      const again: Array<Promise<unknown>> = []
+      const rows: TaskInstance[] = []
+      const save = view.executionLogService.saveTaskLog.bind(view.executionLogService)
+      jest.spyOn(view.executionLogService, 'saveTaskLog').mockImplementationOnce(async (row, seconds) => {
+        rows.push(row)
+        for (let i = 0; i < times; i += 1) again.push(second[name](view, row))
+        await flush()
+        if (log === 'cannot be written') throw new Error('log not written')
+        await save(row, seconds)
+      })
+      jest.spyOn(internals(view), 'reconcileInterruptedAiRunTasks').mockImplementationOnce(() =>
+        internals(view).completeLinkedAiRunTimers([app.row(path, view)]))
+      const inTime = (work: Promise<unknown>) =>
+        Promise.race([work.then(() => 'done'), new Promise((resolve) => setTimeout(() => resolve('still waiting'), 500))])
+
+      expect(await inTime(changes.duplicate.run(view))).toBe('done')
+      expect(await inTime(Promise.all(again))).toBe('done')
+      await flush()
+      expect([rows.length, again.length, marks(view, rows)]).toEqual([1, times, []])
+      expect(app.log(TODAY)).toHaveLength(log === 'is written' ? 1 : 0)
+      expect(app.timers()).toEqual([])
+
+      const had = saved()[TODAY].duplicatedInstances.length
+      expect(await inTime(changes.duplicate.run(view))).toBe('done')
+      expect(saved()[TODAY].duplicatedInstances).toHaveLength(had + 1)
     })
   })
 

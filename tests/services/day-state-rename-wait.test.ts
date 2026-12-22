@@ -398,6 +398,27 @@ describe('a rename that is over', () => {
   })
 })
 
+it.each(['refused', 'broken off'])('holds nothing after a save that was %s, and the next change takes it along', async (how) => {
+  const { store, vault, views: [view], reopen, left } = setUp()
+  await reopen(view)
+  const write = vault.modify.getMockImplementation()!
+  vault.modify.mockImplementation(async () => { throw new Error('EBUSY') })
+  const landed = jest.spyOn(DayStatePersistenceService.prototype as unknown as { didPersistPayload(): Promise<boolean> }, 'didPersistPayload')
+  if (how === 'broken off') landed.mockRejectedValue(new Error('gone'))
+  const state = view.days.getStateFor(DAY)
+  state.comments = [comment('mine')]
+  await view.days.persist(DAY).catch(() => undefined)
+  expect(left()).toEqual([0, 0])
+
+  vault.modify.mockImplementation(write)
+  landed.mockRestore()
+  await view.days.addCommentTo(DAY, { text: 'next' })
+  await settle()
+  const { days } = JSON.parse(store.get(PATH)!) as { days: Record<string, DayState> }
+  expect(days[DAY].comments?.map((entry) => entry.text)).toEqual(['mine', 'next'])
+  expect(left()).toEqual([0, 0])
+})
+
 it('keeps what another device wrote when a reload drops the month while a save of it is being written', async () => {
   const { store, views: [view, other], hold, reopen, merge } = setUp()
   await reopen(view)

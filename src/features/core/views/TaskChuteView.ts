@@ -1882,9 +1882,9 @@ export class TaskChuteView
 
   private async stopLinkedAiTask(target: TaskInstance, cause: TimerStopCause): Promise<boolean> {
     this.invalidateAiStartAttempt(target)
-    if (cause === 'settling') this.settling.add(target)
+    if (cause === 'settling' && target.state === 'running') this.settling.add(target)
     const stopped = await this.taskExecutionService.stopInstance(target, undefined)
-    this.settling.delete(target)
+    if (stopped) this.settling.delete(target)
     if (stopped) this.maybeStopAiRunForInstance(target, cause)
     return stopped
   }
@@ -4210,9 +4210,9 @@ export class TaskChuteView
     // Invalidate even when TaskExecutionService later reports a no-op: an
     // idle instance can still have an asynchronous AI preflight in progress.
     this.invalidateAiStartAttempt(inst)
-    if (cause === 'settling') this.settling.add(inst)
+    if (cause === 'settling' && inst.state === 'running') this.settling.add(inst)
     const stopped = await this.taskExecutionService.stopInstance(inst, stopTime)
-    this.settling.delete(inst)
+    if (stopped) this.settling.delete(inst)
     // Kill the coupled AI run only when the instance actually transitioned
     // running -> done (a no-op stop must not touch the AI run).
     if (stopped) {
