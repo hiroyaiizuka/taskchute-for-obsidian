@@ -13,7 +13,13 @@ import {
 } from "@/types"
 import { TimerService } from "@/services/TimerService"
 import { loadTasksRefactored } from "../helpers"
-import { RunningTasksService, taskFromRunningRecord } from "@/features/core/services/RunningTasksService"
+import {
+  InvalidRunningTasksDataError,
+  RunningTasksService,
+  taskFromRunningRecord,
+  timerSelector,
+  type RunningTaskDeletion,
+} from "@/features/core/services/RunningTasksService"
 import { refreshTaskProject } from "@/features/project/taskProject"
 import { ExecutionLogService } from "@/features/log/services/ExecutionLogService"
 import DayStateStoreService from "@/services/DayStateStoreService"
@@ -156,6 +162,18 @@ const AI_TASK_BOARD_VIEWS: readonly AiTaskBoardView[] = ['human', 'ai', 'mixed']
  * note), so an AI still at work under the old name is left alone.
  */
 type TimerStopCause = 'user' | 'settling'
+
+const timerKey = (row: TaskInstance) => JSON.stringify([row.date, row.instanceId, row.startTime?.getTime()])
+
+interface TimerStartSnapshot {
+  state: TaskInstance['state']
+  startTime?: Date
+  stopTime?: Date
+  slotKey?: string
+  originalSlotKey?: string
+  currentInstance: TaskInstance | null
+  dispatchedTimer?: string
+}
 
 const isHeldByAnotherNote = (error: unknown): boolean =>
   error instanceof AiRunAlreadyActiveError && error.byAnotherNote
@@ -470,7 +488,7 @@ export class TaskChuteView
       executionLogService: this.executionLogService,
       calculateCrossDayDuration: (start, stop) =>
         this.calculateCrossDayDuration(start, stop),
-      saveRunningTasksState: () => this.saveRunningTasksState(),
+      saveRunningTasksState: (next, previous) => this.saveRunningTasksState(next, previous),
       stopInstance: (instance, stopTime) => this.stopInstance(instance, stopTime),
       confirmStopNextDay: () => this.confirmStopNextDay(),
       disambiguateStopTimeDate: (sameDayDate, nextDayDate) =>
@@ -486,17 +504,14 @@ export class TaskChuteView
         this.taskMutationService.syncDuplicateSlotWithScheduledTime(inst, params),
       saveScheduledTime: (inst, scheduledTime) =>
         this.updateTaskScheduledTime(inst, scheduledTime),
+      captureAiStop: (inst) => this.captureAiStop(inst),
       onInstanceResetToIdle: async (inst, { wasRunning, previousState }) => {
-        // Resetting a running instance bypasses stopInstance, so stop the
-        // coupled AI run here to keep play/stop coupling symmetric.
         if (wasRunning) {
-          this.maybeStopAiRunForInstance(inst)
           await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         }
         await this.aiTaskLinkSync.afterResetToIdle(inst, previousState)
       },
       onInstanceStopped: async (inst) => {
-        this.maybeStopAiRunForInstance(inst)
         await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         await this.aiTaskLinkSync.afterStopped(inst)
       },
@@ -580,9 +595,7 @@ export class TaskChuteView
       moveRunningTaskToDate: async (inst, dateStr) => {
         return await this.runningTasksService.moveRunningTaskToDateStrict({
           targetDate: dateStr,
-          instanceId: inst.instanceId,
-          taskId: inst.task?.taskId,
-          taskPath: inst.task?.path,
+          ...timerSelector(inst, this.getCurrentDateString()),
         })
       },
       hideRoutineInstanceForDate: (inst, dateStr) =>
@@ -1216,6 +1229,7 @@ export class TaskChuteView
   private resolveCurrentAiStartInstance(
     original: TaskInstance,
     originalWasKnownToView: boolean,
+    launched?: AiRunRecord,
   ): TaskInstance | undefined {
     const candidates = [
       ...this.taskInstances,
@@ -1228,7 +1242,15 @@ export class TaskChuteView
           (candidate) => candidate.instanceId === original.instanceId,
         )
       : undefined
-    if (exact) return exact.state === 'running' ? exact : undefined
+    const matchesDate = (candidate: TaskInstance) =>
+      !original.date || !candidate.date || original.date === candidate.date
+    const matchesStart = (candidate: TaskInstance) =>
+      matchesDate(candidate) &&
+      (!original.startTime || candidate.startTime?.getTime() === original.startTime.getTime())
+    // Stopping a timer also stops the run launched for it, so a run nobody
+    // stopped still belongs to this timer: only its start was edited.
+    const startEdited = launched && launched.status !== 'stopping' && launched.status !== 'stopped'
+    if (exact) return exact.state === 'running' && (startEdited ? matchesDate : matchesStart)(exact) ? exact : undefined
 
     const samePath = candidates.filter(
       (candidate) =>
@@ -1236,17 +1258,8 @@ export class TaskChuteView
         candidate.task.path === original.task?.path,
     )
     if (samePath.length > 0) {
-      const running = samePath.filter(
-        (candidate) => candidate.state === 'running',
-      )
-      if (running.length === 1) return running[0]
-      const originalStart = original.startTime?.getTime()
-      if (originalStart !== undefined) {
-        return running.find(
-          (candidate) => candidate.startTime?.getTime() === originalStart,
-        )
-      }
-      return undefined
+      const running = samePath.filter(candidate => candidate.state === 'running' && matchesStart(candidate))
+      return running.length === 1 ? running[0] : undefined
     }
 
     // Lightweight unit hosts do not mount their instance collection. Only
@@ -1300,15 +1313,19 @@ export class TaskChuteView
 
   private async rollbackAiTimerStart(
     inst: TaskInstance,
-    snapshot: {
-      state: TaskInstance['state']
-      startTime?: Date
-      stopTime?: Date
-      slotKey?: string
-      originalSlotKey?: string
-      currentInstance: TaskInstance | null
-    },
+    snapshot: TimerStartSnapshot,
   ): Promise<void> {
+    const key = timerKey(inst)
+    if (snapshot.dispatchedTimer && snapshot.dispatchedTimer !== key) return
+    const timer = timerSelector(inst, this.getCurrentDateString())
+    try {
+      if (await this.removeRunningTaskRecord(timer) === 0) return
+      if (inst.state !== 'running' || timerKey(inst) !== key) return
+    } catch (error) {
+      console.warn('[TaskChuteView] AI timer rollback failed', error)
+      new Notice(this.tv('notices.taskStopFailed', 'Failed to stop task'))
+      return
+    }
     inst.state = snapshot.state
     inst.startTime = snapshot.startTime
     inst.stopTime = snapshot.stopTime
@@ -1322,26 +1339,6 @@ export class TaskChuteView
           : null
     }
 
-    try {
-      await this.removeRunningTaskRecord({
-        instanceId: inst.instanceId,
-        taskPath: inst.task?.path,
-        taskId: inst.task?.taskId,
-      })
-    } catch (error) {
-      console.warn(
-        '[TaskChuteView] AI timer rollback running-state cleanup failed',
-        error,
-      )
-    }
-    try {
-      await this.saveRunningTasksState()
-    } catch (error) {
-      console.warn(
-        '[TaskChuteView] AI timer rollback persist failed',
-        error,
-      )
-    }
     this.renderTaskList()
   }
 
@@ -1465,8 +1462,10 @@ export class TaskChuteView
           candidate.state === 'idle' &&
           candidate.isDuplicate !== true,
       )
-      if (!instance || instance.state !== 'idle') continue
+      if (!instance || instance.state !== 'idle' || instance.task.path !== run.path) continue
 
+      instance.instanceId = run.instanceId
+      instance.date = dateKey
       instance.state = 'running'
       instance.startTime = new Date(run.startTime)
       instance.slotKey = run.slotKey
@@ -1596,8 +1595,12 @@ export class TaskChuteView
     let materializedTarget: TaskInstance | null = null
     const rollbackMaterializedTarget = async (): Promise<void> => {
       if (!materializedTarget) return
+      const { instanceId } = materializedTarget
+      // A reload replaces the row. One still in use is no longer this failed start.
+      const row = this.taskInstances.find(candidate => candidate.instanceId === instanceId)
+      if (row && row.state !== 'idle') return
       await this.taskMutationService.rollbackDuplicateInstance(
-        materializedTarget,
+        row ?? materializedTarget,
       )
     }
 
@@ -1636,7 +1639,7 @@ export class TaskChuteView
         return null
       }
 
-      const preStartSnapshot = {
+      const preStartSnapshot: TimerStartSnapshot = {
         state: startedTarget.state,
         startTime: startedTarget.startTime,
         stopTime: startedTarget.stopTime,
@@ -1696,6 +1699,7 @@ export class TaskChuteView
       if (preflight.kind === 'ready') {
         // Model discovery may finish during the asynchronous start. Use the
         // existing rollback path if this effort is no longer accepted.
+        preStartSnapshot.dispatchedTimer = timerKey(currentTarget)
         const record = choice && !checkPickedEffort(choice, managerAtDispatch)
           ? null
           : await this.startAiRunWithManager(
@@ -1717,6 +1721,7 @@ export class TaskChuteView
         currentTarget = this.resolveCurrentAiStartInstance(
           currentTarget,
           currentTargetWasKnownToView,
+          record,
         )
         if (
           this.plugin.aiTaskManager !== managerAtDispatch ||
@@ -1775,7 +1780,7 @@ export class TaskChuteView
 
     try {
       if (!this.isCurrentAiStartAttempt(inst, startGeneration)) return null
-      const snapshot = {
+      const snapshot: TimerStartSnapshot = {
         state: inst.state,
         startTime: inst.startTime,
         stopTime: inst.stopTime,
@@ -1807,6 +1812,7 @@ export class TaskChuteView
         return null
       }
 
+      snapshot.dispatchedTimer = timerKey(startedInstance)
       const record = await this.startAiRunWithManager(
         startedInstance,
         manager,
@@ -1825,6 +1831,7 @@ export class TaskChuteView
       startedInstance = this.resolveCurrentAiStartInstance(
         startedInstance,
         startedInstanceWasKnownToView,
+        record,
       )
       if (
         this.plugin.aiTaskManager !== manager ||
@@ -1867,31 +1874,37 @@ export class TaskChuteView
 
   private async stopLinkedAiTask(target: TaskInstance, cause: TimerStopCause): Promise<boolean> {
     this.invalidateAiStartAttempt(target)
+    const stopAi = this.captureAiStop(target, cause)
     const stopped = await this.taskExecutionService.stopInstance(target, undefined)
-    if (stopped) this.maybeStopAiRunForInstance(target, cause)
+    if (stopped) stopAi()
     return stopped
   }
 
   /** Play/stop coupling: a human stop also stops the task's active AI run */
-  private maybeStopAiRunForInstance(inst: TaskInstance, cause: TimerStopCause = 'user'): void {
-    const manager = this.plugin.aiTaskManager
-    if (!manager) return
-    const taskPath = inst.task.path
-    if (!taskPath) return
-    // Duplicated instances share one task note and therefore one AI run.
-    // Keep the run alive while any sibling instance is still running.
-    const siblingStillRunning = this.taskInstances.some(
-      (other) =>
-        other !== inst &&
-        other.instanceId !== inst.instanceId &&
-        other.task?.path === taskPath &&
-        other.state === 'running',
-    )
-    if (siblingStillRunning) return
-    // requestStopForTask also queues the stop when the coupled AI start is
-    // still in its async window (before the run record registers), so a
-    // stop/reset/delete during that window is never silently lost.
-    manager.requestStopForTask(taskPath, { evenIfRenamed: cause === 'user' })
+  private captureAiStop(inst: TaskInstance, cause: TimerStopCause = 'user'): () => void {
+    const runId = this.plugin.aiTaskManager?.getActiveRunForTask(inst.task.path)?.id
+    return () => {
+      const manager = this.plugin.aiTaskManager
+      if (!manager) return
+      const taskPath = inst.task.path
+      if (!taskPath) return
+      // A run that replaced this one during the timer write is a later start.
+      if (runId && manager.getActiveRunForTask(taskPath)?.id !== runId) return
+      // Duplicated instances share one task note and therefore one AI run.
+      // Keep the run alive while any sibling instance is still running.
+      const siblingStillRunning = this.taskInstances.some(
+        (other) =>
+          other !== inst &&
+          other.instanceId !== inst.instanceId &&
+          other.task?.path === taskPath &&
+          other.state === 'running',
+      )
+      if (siblingStillRunning) return
+      // requestStopForTask also queues the stop when the coupled AI start is
+      // still in its async window (before the run record registers), so a
+      // stop/reset/delete during that window is never silently lost.
+      manager.requestStopForTask(taskPath, { evenIfRenamed: cause === 'user' })
+    }
   }
 
   /**
@@ -2146,11 +2159,31 @@ export class TaskChuteView
   private async completeLinkedAiRunTimers(
     instances: readonly TaskInstance[],
   ): Promise<void> {
+    let unsettled = false
     for (const instance of new Set(instances)) {
       if (instance.state !== 'running') continue
       this.invalidateAiStartAttempt(instance)
       await this.stopInstanceFor('settling', instance)
+      // A stop also changes nothing when another view already removed the
+      // timer. That one is settled; only a timer still saved needs a retry.
+      if (instance.state === 'running' && await this.isTimerSaved(instance)) unsettled = true
     }
+    if (unsettled) throw new Error('A linked AI timer could not be stopped')
+  }
+
+  /** With `sameStart`, a timer started or edited since does not count. */
+  private async isTimerSaved(inst: TaskInstance, sameStart = false): Promise<boolean> {
+    try {
+      // loadForDate reports an unreadable file as no timers.
+      await this.runningTasksService.findByInstanceOrPathStrict({ instanceId: inst.instanceId })
+    } catch {
+      return true
+    }
+    const timers = await this.runningTasksService.loadForDate(inst.date ?? this.getCurrentDateString())
+    return timers.some(timer =>
+      (timer.instanceId ? timer.instanceId === inst.instanceId : timer.taskPath === inst.task.path) &&
+      (!sameStart || Date.parse(timer.startTime) === inst.startTime?.getTime()),
+    )
   }
 
   /**
@@ -2667,8 +2700,8 @@ export class TaskChuteView
     await this.dayStateManager.persist(dateStr)
   }
 
-  public async removeRunningTaskRecord(params: { instanceId?: string; taskPath?: string; taskId?: string }): Promise<void> {
-    await this.runningTasksService.deleteByInstanceOrPath(params)
+  public async removeRunningTaskRecord(params: RunningTaskDeletion): Promise<number> {
+    return this.runningTasksService.deleteByInstanceOrPathStrict(params)
   }
 
   public confirmStopNextDay(): Promise<boolean> {
@@ -3873,9 +3906,16 @@ export class TaskChuteView
   async stopTaskTimersForRequest(taskPath: string, endedAt?: Date): Promise<void> {
     const startedBy = (start: number | undefined) =>
       endedAt === undefined || (start !== undefined && start <= endedAt.getTime())
+    // Freeze both sets before the first stop. A later start during a log
+    // write is outside this request, even if it reuses the same id.
     const onScreen = this.taskInstances.filter(
-      (inst) => inst.state === 'running' && inst.task?.path === taskPath && startedBy(inst.startTime?.getTime()),
-    )
+      inst => inst.state === 'running' && inst.task?.path === taskPath && startedBy(inst.startTime?.getTime()),
+    ).map(inst => ({
+      inst, date: inst.date ?? this.getCurrentDateString(), id: inst.instanceId, start: inst.startTime?.getTime(),
+    }))
+    const pending = new Set((await this.runningTasksService.loadAll()).filter(record =>
+      record.taskPath === taskPath && startedBy(Date.parse(record.startTime)),
+    ))
     const stop = async (inst: TaskInstance): Promise<void> => {
       // One failing must not leave the note's other timers running.
       const stopped = endedAt === undefined ? this.stopInstance(inst) : this.stopInstanceFor('cli-ended', inst, endedAt)
@@ -3883,15 +3923,23 @@ export class TaskChuteView
         console.error('[TaskChuteView] Failed to stop a timer for an outside request', error)
       })
     }
-    for (const inst of onScreen) await stop(inst)
-    const stoppedIds = new Set(onScreen.map((inst) => inst.instanceId))
-    const offScreen = (await this.runningTasksService.loadAll()).filter(
-      (record) =>
-        record.taskPath === taskPath &&
-        startedBy(Date.parse(record.startTime)) &&
-        !(record.instanceId !== undefined && stoppedIds.has(record.instanceId)),
-    )
-    for (const record of offScreen) await stop(await this.createRunningInstanceFromRecord(record))
+    for (const { inst, date, id, start } of onScreen) {
+      if (inst.state !== 'running' || inst.instanceId !== id || inst.task.path !== taskPath ||
+        (inst.date ?? this.getCurrentDateString()) !== date || inst.startTime?.getTime() !== start) continue
+      const saved = [...pending].find(record => record.date === date && record.instanceId === id)
+      if (saved) {
+        if (saved.taskId && saved.taskId !== inst.task.taskId) continue
+        const savedStart = Date.parse(saved.startTime)
+        if (!Number.isFinite(savedStart)) continue
+        if (savedStart !== start) inst.startTime = new Date(savedStart)
+      }
+      const match = saved ?? [...pending].find(record =>
+        record.date === date && !record.instanceId && Date.parse(record.startTime) === start,
+      )
+      if (match) pending.delete(match)
+      await stop(inst)
+    }
+    for (const record of pending) await stop(await this.createRunningInstanceFromRecord(record))
   }
 
   /** Whether a row of this note runs on screen here (LEV-459 `stop-timer` stops it in this view). */
@@ -3998,7 +4046,7 @@ export class TaskChuteView
       // A stop or a newer play action that happened during preflight wins.
       if (!this.isCurrentAiStartAttempt(inst, startGeneration)) return null
 
-      const snapshot = {
+      const snapshot: TimerStartSnapshot = {
         state: inst.state,
         startTime: inst.startTime,
         stopTime: inst.stopTime,
@@ -4032,6 +4080,7 @@ export class TaskChuteView
           await this.rollbackAiTimerStart(startedInstance, snapshot)
           return null
         }
+        snapshot.dispatchedTimer = timerKey(startedInstance)
         const record = await this.startAiRunWithManager(
           startedInstance,
           manager,
@@ -4049,6 +4098,7 @@ export class TaskChuteView
         startedInstance = this.resolveCurrentAiStartInstance(
           startedInstance,
           startedInstanceWasKnownToView,
+          record,
         )
         if (
           this.plugin.aiTaskManager !== manager ||
@@ -4097,12 +4147,13 @@ export class TaskChuteView
     // Invalidate even when TaskExecutionService later reports a no-op: an
     // idle instance can still have an asynchronous AI preflight in progress.
     this.invalidateAiStartAttempt(inst)
+    const stopAi = cause === 'cli-ended' ? undefined : this.captureAiStop(inst, cause)
     const stopped = await this.taskExecutionService.stopInstance(inst, stopTime)
     // Kill the coupled AI run only when the instance actually transitioned
     // running -> done (a no-op stop must not touch the AI run).
     if (stopped) {
       const linkedCause = cause === 'cli-ended' ? 'user' : cause
-      if (cause !== 'cli-ended') this.maybeStopAiRunForInstance(inst, cause)
+      stopAi?.()
       await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst, (target) =>
         this.stopLinkedAiTask(target, linkedCause),
       )
@@ -4112,6 +4163,11 @@ export class TaskChuteView
           this.stopInstanceFor(linkedCause, partner),
         )
       }
+    } else if (cause === 'user' && inst.state === 'running' && this.taskInstances.includes(inst)) {
+      const saved = await this.isTimerSaved(inst, true)
+      // Another view stopped or changed this timer, so the row on screen is
+      // stale. On a double click the first stop has marked the row by now.
+      if (!saved && inst.state === 'running') await this.reloadTasksAndRestore({ runBoundaryCheck: true })
     }
     const viewDate = this.getViewDate()
     const today = new Date()
@@ -4134,7 +4190,6 @@ export class TaskChuteView
       await this.hideRoutineInstanceForDate(instance, previousDateKey)
     }
     await this.clearTaskDeletionForDate(instance, todayKey)
-    await this.persistCrossDayRunningTasks(todayKey, instance)
     const next = new Date(
       today.getFullYear(),
       today.getMonth(),
@@ -4153,14 +4208,38 @@ export class TaskChuteView
   // Running Task Persistence Methods
   // ===========================================
 
-  async saveRunningTasksState(): Promise<void> {
+  async saveRunningTasksState(started?: TaskInstance, previous?: TaskInstance): Promise<void> {
+    if (previous) {
+      const board = previous.date ?? this.getCurrentDateString()
+      if (previous.state === 'running') {
+        if (started?.state === 'running') {
+          await this.runningTasksService.updateTimer(previous, board, {
+            startTime: started.startTime?.toISOString(), slotKey: started.slotKey,
+          })
+        } else if (!await this.removeRunningTaskRecord(timerSelector(previous, board))) {
+          throw new Error('Timer changed before reset')
+        }
+      } else if (started?.state === 'running') {
+        await this.runningTasksService.save([started], board, 'start')
+      }
+      return
+    }
     try {
+      const viewDateString = this.getCurrentDateString()
+      if (started) {
+        await this.runningTasksService.save([started], started.date ?? viewDateString, 'start')
+        return
+      }
       const runningInstances = this.taskInstances.filter(
         (inst) => inst.state === "running",
       )
-      const viewDateString = this.getCurrentDateString()
       await this.runningTasksService.save(runningInstances, viewDateString)
     } catch (e) {
+      // AI tasks can still start in memory when the existing list is malformed.
+      if (started) {
+        if (!(e instanceof InvalidRunningTasksDataError && readAiTaskConfig(started.task.frontmatter))) throw e
+        this.runningTasksService.rememberUnsavedStart(started, this.getCurrentDateString())
+      }
       console.error(
         this.tv(
           "notices.runningTaskSaveFailed",
@@ -4286,18 +4365,11 @@ export class TaskChuteView
     }
   }
 
-  private async persistCrossDayRunningTasks(
+  public async persistCrossDayRunningTasks(
     todayKey: string,
     instance: TaskInstance,
   ): Promise<void> {
-    try {
-      await this.runningTasksService.save([instance], todayKey, 'upsert')
-    } catch (error) {
-      console.error(
-        "[TaskChuteView] Failed to persist cross-day running task",
-        error,
-      )
-    }
+    await this.runningTasksService.save([instance], todayKey, 'start')
   }
 
   // ===========================================
@@ -4922,13 +4994,14 @@ export class TaskChuteView
 
   private async deleteTask(inst: TaskInstance): Promise<void> {
     const wasRunning = inst.state === 'running'
+    const stopAi = wasRunning ? this.captureAiStop(inst) : undefined
     // Found before the deletion takes `inst` out of the view.
     const partner = this.aiTaskLinkSync.partnerOf(inst)
     const deleted = await this.taskMutationService.deleteTask(inst)
     // Deleting a running instance never goes through stopInstance, so stop
     // the coupled AI run here (otherwise it would keep running orphaned).
     if (wasRunning && deleted) {
-      this.maybeStopAiRunForInstance(inst)
+      stopAi?.()
       await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
     }
     if (deleted) await this.aiTaskLinkSync.afterDeleted(inst, partner)
@@ -5014,12 +5087,13 @@ export class TaskChuteView
 
   private async deleteInstance(inst: TaskInstance): Promise<void> {
     const wasRunning = inst.state === 'running'
+    const stopAi = wasRunning ? this.captureAiStop(inst) : undefined
     const partner = this.aiTaskLinkSync.partnerOf(inst)
     const deleted = await this.taskMutationService.deleteInstance(inst)
     // Same reasoning as deleteTask: a deleted running instance must not
     // leave its coupled AI run orphaned.
     if (wasRunning && deleted) {
-      this.maybeStopAiRunForInstance(inst)
+      stopAi?.()
       await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
     }
     if (deleted) await this.aiTaskLinkSync.afterDeleted(inst, partner)
