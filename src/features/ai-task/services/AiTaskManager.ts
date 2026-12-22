@@ -104,7 +104,7 @@ import {
 import type { ShellForegroundProbe } from './terminal-title/ShellForegroundProbe'
 import { ShellForegroundMonitor } from './terminal-title/ShellForegroundMonitor'
 import { ShellTitleTracker } from './terminal-title/ShellTitleTracker'
-import { CLI_ENDED_AT, CLI_EXIT_FILE_ENV, CLI_EXIT_MARKER, parseCliExit } from './cliExit'
+import { CLI_ENDED_AT, CLI_EXIT_FILE_ENV, CLI_EXIT_MARKER, parseCliExit, type CliExit } from './cliExit'
 
 /** Events kept verbatim at the start of a run before elision kicks in */
 export const AI_RUN_EVENT_HEAD_LIMIT = 200
@@ -333,6 +333,8 @@ export interface AiTaskManagerDeps {
     windowsPty?: { backend: 'conpty'; buildNumber?: number }
     /** Gateway helper: unique transcript path in the OS temp directory */
     makeTempFilePath(prefix: string): string
+    /** Gateway helper: read the transcript and leave it until its note is made. Absent: it goes when read. */
+    readTranscript?(path: string): Promise<string>
     /** Gateway helper: consume the transcript file at run end */
     readAndDeleteFile(path: string): Promise<string>
     /**
@@ -609,7 +611,7 @@ interface InternalRun {
    * they go into the next note.
    */
   unlogged: BoundedEventBuffer
-  /** A restored conversation: a note may hold `unlogged` without us knowing. */
+  /** A restored run: a note may hold `unlogged`, or say how its CLI ended, without us knowing. */
   mayHaveUnknownNote: boolean
   /** The CLI's latest result in the current turn. */
   cliResult?: AiResultEvent
@@ -623,10 +625,13 @@ interface InternalRun {
   persistQueue: Promise<void>
   /** Temp transcript paths already claimed for exactly-once consumption. */
   consumedTranscriptPaths: Set<string>
-  /** An endsWithProcess run's CLI exit file, until its CLI's end is read (LEV-607). */
+  /**
+   * An endsWithProcess run's CLI exit file, until this window reads its CLI's
+   * end (LEV-607). The file itself stays until the note is there, for the next window.
+   */
   cliExitFile?: string
-  /** The CLI can finish saving its note before the shell exits. */
-  cliLogSaved?: boolean
+  /** Whether the terminal's note is there, once this window tried to make it. The CLI's comes before the shell exits. */
+  logSaved?: boolean
   /** The end of the output seen last, for a marker split across two chunks. */
   cliMarkerTail?: string
   /**
@@ -668,6 +673,10 @@ interface BoundedEventBuffer {
  */
 function leavesTaskTimer(record: AiRunRecord): boolean {
   return record.host !== 'shell' && record[CLI_ENDED_AT] === undefined
+}
+
+function cliEndOf(record: AiRunRecord, exit: CliExit): number {
+  return record[CLI_ENDED_AT] ?? Math.min(Math.max(exit.endedAt, record.startedAt), Date.now())
 }
 
 function bufferOf(events: readonly AiStreamEvent[]): BoundedEventBuffer {
@@ -3368,16 +3377,10 @@ export class AiTaskManager {
     const { record } = internal
     if (!exit || internal.cliExitFile !== path || internal.exited || this.disposed) return
     internal.cliExitFile = undefined
-    record[CLI_ENDED_AT] = Math.min(Math.max(exit.endedAt, record.startedAt), Date.now())
-    void files.remove(path)
+    record[CLI_ENDED_AT] = cliEndOf(record, exit)
     this.persistSessionStateNow()
     this.notifyChange(record)
-    const cliEnd = {
-      status: exit.exitCode === 0 ? 'succeeded' : 'failed',
-      endedAt: record[CLI_ENDED_AT],
-      exitCode: exit.exitCode,
-    } as const
-    internal.persistQueue = internal.persistQueue.then(() => this.persistTerminalRunLog(internal, cliEnd))
+    internal.persistQueue = internal.persistQueue.then(() => this.persistTerminalRunLog(internal, exit))
   }
 
   /**
@@ -3617,13 +3620,12 @@ export class AiTaskManager {
   private queueExitPersist(internal: InternalRun): void {
     const record = internal.record
     internal.exitPersisted = false
-    if (internal.cliExitFile) {
-      const path = internal.cliExitFile
-      internal.cliExitFile = undefined
-      void this.deps.terminal?.cliExitFile?.remove(path)
-    }
+    const files = this.deps.terminal?.cliExitFile
+    const { cliExitFile } = internal
+    internal.cliExitFile = undefined
     if (this.disposed) {
-      this.cleanUpTranscript(internal)
+      if (cliExitFile && record[CLI_ENDED_AT] === undefined) void files?.remove(cliExitFile)
+      void internal.persistQueue.then(() => this.discardTranscript(internal))
       this.reportCliLog(internal)
       return
     }
@@ -3638,23 +3640,20 @@ export class AiTaskManager {
         })
       return
     }
-    if (record.mode === 'terminal' && record[CLI_ENDED_AT] !== undefined) {
-      // Its note was written when the CLI ended; the shell after it leaves none.
-      const transcriptPath = record.transcriptPath
-      internal.persistQueue = internal.persistQueue
-        .then(async () => {
-          this.ledger?.logged(record.id, await this.cliLogWasSaved(internal))
-          if (transcriptPath !== undefined) await this.deps.terminal?.readAndDeleteFile(transcriptPath).catch(() => '')
-        })
-        .then(() => {
-          this.dropStoppedReplayBuffer(internal)
-          this.notifyPersisted(internal)
-        })
-      return
-    }
     if (record.mode === 'terminal') {
       internal.persistQueue = internal.persistQueue
-        .then(() => this.persistTerminalRunLog(internal))
+        .then(async () => {
+          // Not read yet: the CLI ended just now, or its note is still to be
+          // made after a crash. An empty file: it never ended before the shell.
+          // No file: its note was made. Once the CLI ended, the shell leaves none.
+          const text = cliExitFile && files ? await files.read(cliExitFile).catch(() => null) : null
+          const exit = parseCliExit(text ?? '')
+          if (text !== null && !exit) internal.mayHaveUnknownNote = false
+          if (exit || record[CLI_ENDED_AT] === undefined) await this.persistTerminalRunLog(internal, exit)
+          this.ledger?.logged(record.id, await this.cliLogWasSaved(internal))
+          await this.discardTranscript(internal)
+          if (record.endsWithProcess) await files?.remove(files.path(record.id)).catch(() => undefined)
+        })
         .then(() => {
           this.dropStoppedReplayBuffer(internal)
           this.notifyPersisted(internal)
@@ -3670,8 +3669,8 @@ export class AiTaskManager {
       .then(() => this.notifyPersisted(internal))
   }
 
-  private async cliLogWasSaved({ record, cliLogSaved }: InternalRun): Promise<boolean> {
-    if (cliLogSaved !== undefined) return cliLogSaved
+  private async cliLogWasSaved({ record, logSaved }: InternalRun): Promise<boolean> {
+    if (logSaved !== undefined) return logSaved
     if (record.logNotePath !== undefined) return true
     // A reload can capture the session after the note was created but before its path came back.
     try {
@@ -3709,18 +3708,9 @@ export class AiTaskManager {
     }
   }
 
-  /** Best-effort removal of a terminal run's transcript temp file */
-  private cleanUpTranscript(internal: InternalRun): void {
-    const transcriptPath = internal.record.transcriptPath
-    if (transcriptPath === undefined || !this.deps.terminal) return
-    if (!this.claimTranscriptPath(internal, transcriptPath)) return
-    void this.deps.terminal.readAndDeleteFile(transcriptPath).catch(() => undefined)
-  }
-
   /**
-   * Awaitable transcript consumption used by the shell-session persist
-   * chain (ordering matters there: cleanup completes before 'persisted').
-   * Never rejects.
+   * Awaitable transcript removal at the end of a persist chain (cleanup
+   * completes before 'persisted'). Never rejects.
    */
   private async discardTranscript(internal: InternalRun): Promise<void> {
     const transcriptPath = internal.record.transcriptPath
@@ -3822,14 +3812,40 @@ export class AiTaskManager {
    * ANSI-stripped remains are mostly spinner fragments, while the xterm
    * buffer holds the readable final screen. The provider first waits for
    * xterm's asynchronous write queue to drain; the pane keeps the adapter
-   * alive until the later `persisted` notification. The PTY transcript temp
-   * file is always consumed (deleted) either way; its stripped content is
-   * only used when no snapshot was available. Never rejects.
+   * alive until the later `persisted` notification. The stripped content of
+   * the PTY transcript temp file is only used when no snapshot was available.
+   * The file goes once the note is there. With `cliExit` the note is as of the
+   * end of the CLI, and when it cannot be made the files stay for the next
+   * window. Never rejects.
    */
-  private async persistTerminalRunLog(
-    internal: InternalRun,
-    cliEnd?: Pick<AiRunRecord, 'status' | 'endedAt' | 'exitCode'>,
-  ): Promise<void> {
+  private async persistTerminalRunLog(internal: InternalRun, cliExit: CliExit | null): Promise<void> {
+    const { record } = internal
+    if (internal.mayHaveUnknownNote) {
+      try {
+        await this.ledger?.whenVaultListed()
+        const path = await this.deps.logWriter.findRunLog?.(record)
+        if (path) record.logNotePath = path
+        internal.mayHaveUnknownNote = false
+      } catch (error) {
+        this.deps.log?.('warn', '[AiTaskManager] Failed to look for a run log', error)
+        return
+      }
+    }
+    internal.logSaved = record.logNotePath !== undefined || await this.writeTerminalNote(internal, cliExit)
+    if (internal.logSaved && cliExit) {
+      await this.discardTranscript(internal)
+      const files = this.deps.terminal?.cliExitFile
+      await files?.remove(files.path(record.id)).catch(() => undefined)
+    }
+    try {
+      await this.deps.logWriter.pruneOldLogs()
+    } catch (error) {
+      this.deps.log?.('warn', '[AiTaskManager] Failed to prune old run logs', error)
+    }
+  }
+
+  /** Whether the note was made. Never rejects. */
+  private async writeTerminalNote(internal: InternalRun, cliExit: CliExit | null): Promise<boolean> {
     const record = internal.record
     const snapshot = await this.captureTerminalSnapshot(record.id)
     const bufferedReplay = internal.terminalData?.chunks.join('') ?? ''
@@ -3841,14 +3857,18 @@ export class AiTaskManager {
       bufferedReplay.length > 0 ? stripAnsiSequences(bufferedReplay) : ''
     let transcript = snapshot ?? bufferedTranscript
     const transcriptPath = record.transcriptPath
+    const { terminal } = this.deps
     if (
       transcriptPath !== undefined &&
-      this.deps.terminal &&
-      this.claimTranscriptPath(internal, transcriptPath)
+      terminal &&
+      (terminal.readTranscript
+        ? !internal.consumedTranscriptPaths.has(transcriptPath)
+        : this.claimTranscriptPath(internal, transcriptPath))
     ) {
       try {
-        const rawTranscript =
-          await this.deps.terminal.readAndDeleteFile(transcriptPath)
+        const rawTranscript = terminal.readTranscript
+          ? await terminal.readTranscript(transcriptPath)
+          : await terminal.readAndDeleteFile(transcriptPath)
         const projectionInput =
           rawTranscript.length > TERMINAL_TRANSCRIPT_STRIP_INPUT_LIMIT
             ? `${TERMINAL_TRANSCRIPT_STRIP_TRUNCATED_MARKER}\n${rawTranscript.slice(
@@ -3877,24 +3897,25 @@ export class AiTaskManager {
 
     try {
       const writer = this.deps.logWriter
-      const logged = cliEnd ? { ...record, ...cliEnd } : record
+      const logged: AiRunRecord = cliExit
+        ? {
+            ...record,
+            status: cliExit.exitCode === 0 ? 'succeeded' : 'failed',
+            endedAt: cliEndOf(record, cliExit),
+            exitCode: cliExit.exitCode,
+            errorMessage: undefined,
+          }
+        : record
       const result = writer.writeTerminalRunLog
         ? await writer.writeTerminalRunLog(logged, transcript)
         : await writer.writeRunLog(logged)
       if (typeof result === 'string' && result.length > 0) {
         record.logNotePath = result
       }
-      if (cliEnd) internal.cliLogSaved = true
-      else this.ledger?.logged(record.id, true)
+      return true
     } catch (error) {
       this.deps.log?.('warn', '[AiTaskManager] Failed to write run log', error)
-      if (cliEnd) internal.cliLogSaved = false
-      else this.ledger?.logged(record.id, false)
-    }
-    try {
-      await this.deps.logWriter.pruneOldLogs()
-    } catch (error) {
-      this.deps.log?.('warn', '[AiTaskManager] Failed to prune old run logs', error)
+      return false
     }
   }
 
@@ -4106,10 +4127,13 @@ export class AiTaskManager {
       }
       // Its CLI may end, or have ended, while it reattaches: the replay or the
       // file says so. A run that cannot be reattached ended unseen; its file goes.
-      if (record.endsWithProcess && record[CLI_ENDED_AT] === undefined) {
+      if (record.endsWithProcess) {
         const files = this.deps.terminal?.cliExitFile
-        if (canAttachLiveTerminal) internal.cliExitFile = files?.path(record.id)
-        else void files?.remove(files.path(record.id))
+        if (!canAttachLiveTerminal) void files?.remove(files.path(record.id))
+        else if (files && record.logNotePath === undefined) {
+          internal.cliExitFile = files.path(record.id)
+          internal.mayHaveUnknownNote = true
+        }
       }
       this.runs.set(record.id, internal)
       this.runSequence += 1

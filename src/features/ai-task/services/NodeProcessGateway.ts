@@ -752,6 +752,10 @@ function isGatewayTempFilePath(path: string): boolean {
   )
 }
 
+function assertGatewayTempFilePath(path: string): void {
+  if (!isGatewayTempFilePath(path)) throw new Error('Not a temp file of this plugin; left untouched')
+}
+
 /** Temp-file-name-safe prefix (path separators and shell metachars removed) */
 function sanitizeTempPrefix(prefix: string): string {
   const cleaned = prefix.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
@@ -2019,20 +2023,25 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
     }
   }
 
-  async readAndDeleteFile(path: string): Promise<string> {
-    if (!isGatewayTempFilePath(path)) {
-      throw new Error('Not a temp file of this plugin; left untouched')
+  /** Read a transcript as utf8 and leave it there */
+  async readTranscript(path: string): Promise<string> {
+    assertGatewayTempFilePath(path)
+    const fs = loadFsModule().promises
+    // A link planted under the name (a shared /tmp) is never followed.
+    const stats = await fs.lstat(path)
+    if (!stats.isFile()) throw new Error('Not a regular file; not read')
+    const size = stats.size
+    if (size <= MAX_TRANSCRIPT_READ_BYTES) {
+      return await fs.readFile(path, 'utf8')
     }
+    return await readTranscriptTail(path, size)
+  }
+
+  async readAndDeleteFile(path: string): Promise<string> {
+    assertGatewayTempFilePath(path)
     const fs = loadFsModule().promises
     try {
-      // A link planted under the name (a shared /tmp) is never followed.
-      const stats = await fs.lstat(path)
-      if (!stats.isFile()) throw new Error('Not a regular file; not read')
-      const size = stats.size
-      if (size <= MAX_TRANSCRIPT_READ_BYTES) {
-        return await fs.readFile(path, 'utf8')
-      }
-      return await readTranscriptTail(path, size)
+      return await this.readTranscript(path)
     } finally {
       const foreground = getForegroundSidecarPath(path)
       for (const cleanupPath of [

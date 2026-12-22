@@ -289,6 +289,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
           }
         : {}),
       makeTempFilePath: (prefix: string) => gateway.makeTempFilePath(prefix),
+      readTranscript: (path: string) => gateway.readTranscript(path),
       readAndDeleteFile: (path: string) => gateway.readAndDeleteFile(path),
       cliExitFile: {
         path: (runId: string) => gateway.cliExitFilePath(runId),

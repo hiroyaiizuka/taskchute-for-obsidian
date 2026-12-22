@@ -58,6 +58,8 @@ export interface AiRunSessionSnapshot {
 interface AiRunSessionState {
   version: typeof AI_RUN_SESSION_STATE_VERSION
   runs: AiRunSessionSnapshot[]
+  /** The attachments file that was there when this was saved: this is newer than it. */
+  fileId?: string
 }
 
 export interface AiRunSessionStorageBridge {
@@ -535,25 +537,27 @@ function isLiveAttachment(snapshot: AiRunSessionSnapshot): boolean {
 }
 
 /** The live terminals of `state`, without what only redraws a screen. */
-function attachmentsOf(state: AiRunSessionState): string | null {
-  const runs = state.runs.filter(isLiveAttachment).map((snapshot) => ({
+function attachmentsOf(state: AiRunSessionState): AiRunSessionSnapshot[] {
+  return state.runs.filter(isLiveAttachment).map((snapshot) => ({
     ...snapshot,
     record: { ...snapshot.record, events: [] },
     terminalReplay: undefined,
   }))
-  return runs.length === 0 ? null : JSON.stringify({ version: AI_RUN_SESSION_STATE_VERSION, runs })
 }
 
-function parseAttachments(text: string | null): AiRunSessionSnapshot[] {
-  if (text === null) return []
-  const state = JSON.parse(text) as { version?: unknown; runs?: unknown } | null
-  if (state?.version !== AI_RUN_SESSION_STATE_VERSION) return []
-  return normalizeSnapshots(state.runs).filter(isLiveAttachment)
+function parseAttachments(text: string | null): { id?: string; runs: AiRunSessionSnapshot[] } {
+  const state = text === null ? null : JSON.parse(text) as { version?: unknown; id?: unknown; runs?: unknown } | null
+  if (state?.version !== AI_RUN_SESSION_STATE_VERSION) return { runs: [] }
+  return {
+    ...(typeof state.id === 'string' ? { id: state.id } : {}),
+    runs: normalizeSnapshots(state.runs).filter(isLiveAttachment),
+  }
 }
 
 /**
- * The file can reach disk before localStorage gets the terminal id. If a
- * later file write failed, localStorage can already know the run or CLI ended.
+ * For a file localStorage does not know: usually the newer one, but it can be
+ * one of an earlier release or of another window. So a run or CLI that
+ * localStorage says ended stays ended.
  */
 function withAttachments(
   stored: AiRunSessionSnapshot[],
@@ -599,7 +603,9 @@ export class AiRunSessionStateStore {
   /** Absolute deadline of pendingTimer; only meaningful while it is armed. */
   private pendingDeadline = 0
   /** What the attachments file holds, as far as this store wrote it; unknown at first. */
-  private writtenAttachments: string | null | undefined
+  private writtenAttachments: string | undefined
+  /** The attachments file that is there now, as far as this store knows. */
+  private fileId: string | undefined
 
   constructor(
     private readonly storage: AiRunSessionStorageBridge,
@@ -614,25 +620,28 @@ export class AiRunSessionStateStore {
   load(): AiRunSessionSnapshot[] {
     const stored = this.loadStored()
     const { attachments } = this.options
-    if (!attachments) return stored
+    if (!attachments) return stored.runs
     try {
-      return withAttachments(stored, parseAttachments(attachments.read()))
+      const file = parseAttachments(attachments.read())
+      this.fileId = file.id
+      if (file.id !== undefined && file.id === stored.fileId) return stored.runs
+      return withAttachments(stored.runs, file.runs)
     } catch (error) {
       this.options.log?.('warn', '[AiRunSessionStateStore] Failed to load live terminals', error)
-      return stored
+      return stored.runs
     }
   }
 
-  private loadStored(): AiRunSessionSnapshot[] {
+  private loadStored(): { runs: AiRunSessionSnapshot[]; fileId?: unknown } {
     try {
       const value = this.storage.loadLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY)
-      if (!value || typeof value !== 'object' || Array.isArray(value)) return []
-      const state = value as { version?: unknown; runs?: unknown }
-      if (state.version !== AI_RUN_SESSION_STATE_VERSION) return []
-      return normalizeSnapshots(state.runs)
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return { runs: [] }
+      const state = value as { version?: unknown; runs?: unknown; fileId?: unknown }
+      if (state.version !== AI_RUN_SESSION_STATE_VERSION) return { runs: [] }
+      return { runs: normalizeSnapshots(state.runs), fileId: state.fileId }
     } catch (error) {
       this.options.log?.('warn', '[AiRunSessionStateStore] Failed to load state', error)
-      return []
+      return { runs: [] }
     }
   }
 
@@ -686,23 +695,28 @@ export class AiRunSessionStateStore {
     }
     this.pendingSource = null
     const state = fitStateToSerializedLimit(snapshots)
+    // First: localStorage then names the file it is newer than, also when
+    // that is an old one because this write failed.
+    this.saveAttachments(state)
+    if (this.fileId !== undefined) state.fileId = this.fileId
     try {
       this.storage.saveLocalStorage(AI_RUN_SESSION_STATE_STORAGE_KEY, state)
     } catch (error) {
       this.options.log?.('warn', '[AiRunSessionStateStore] Failed to save state', error)
     }
-    // Most needed when localStorage is full or unavailable.
-    this.saveAttachments(state)
   }
 
   private saveAttachments(state: AiRunSessionState): void {
     const { attachments } = this.options
     if (!attachments) return
     try {
-      const text = attachmentsOf(state)
+      const runs = attachmentsOf(state)
+      const text = JSON.stringify(runs)
       if (text === this.writtenAttachments) return
-      attachments.write(text)
+      const id = runs.length === 0 ? undefined : window.crypto.randomUUID()
+      attachments.write(id === undefined ? null : JSON.stringify({ version: AI_RUN_SESSION_STATE_VERSION, id, runs }))
       this.writtenAttachments = text
+      this.fileId = id
     } catch (error) {
       this.options.log?.('warn', '[AiRunSessionStateStore] Failed to save live terminals', error)
     }
