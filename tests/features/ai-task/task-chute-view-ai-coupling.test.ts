@@ -29,6 +29,7 @@ import { AiTaskAmbientScheduler } from '@/features/ai-task/services/AiTaskAmbien
 import { AiTaskAmbientScheduleStateStore } from '@/features/ai-task/services/AiTaskAmbientScheduleStateStore'
 import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
 import { isOwnedByTaskNote } from '@/features/ai-task/services/taskRunOwner'
+import { TaskExecutionService } from '@/features/core/services/TaskExecutionService'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import type { TaskChutePluginLike, TaskInstance } from '@/types'
 import { Device, TASK_ID, taskFile, type Window } from './aiRunTurnsHarness'
@@ -689,6 +690,41 @@ describe('TaskChuteView play button coupling', () => {
     await view.startInstance(inst)
     expect(view.removeRunningTaskRecord).not.toHaveBeenCalled()
     expect(inst).toMatchObject({ state: 'running', startTime: new Date(2000) })
+  })
+
+  test.each([
+    ['edited', false, []],
+    ['stopped and started again', true, ['ai-run-1']],
+    ['shown for another day', false, ['ai-run-1']],
+  ] as const)('a row reloaded during dispatch, then %s', async (change, stopQueued, stopped) => {
+    const { manager, view, execution } = setUp()
+    const inst: TaskInstance = { ...makeInstance(), date: '2026-07-15' }
+    view.taskInstances = [inst]
+    execution.startInstance.mockImplementationOnce(async row => {
+      row.state = 'running'
+      row.startTime = new Date(2000)
+      return true
+    })
+    const current: TaskInstance = {
+      ...inst,
+      state: 'running',
+      startTime: new Date(change === 'shown for another day' ? 2000 : 1000),
+      date: change === 'shown for another day' ? '2026-07-14' : inst.date,
+    }
+    manager.prepareRun = jest.fn().mockResolvedValueOnce(makePreparedRun())
+    manager.startPreparedRun = jest.fn().mockImplementationOnce(async () => {
+      view.taskInstances = [current]
+      const run = makeRecord({ status: stopQueued ? 'stopping' : 'running' })
+      manager.getActiveRunForTask.mockReturnValue(run)
+      return run
+    })
+    view.removeRunningTaskRecord = jest.fn(async () => 0)
+
+    const started = await view['startInstanceCore'](inst)
+
+    expect(manager.stopRun.mock.calls.flat()).toEqual(stopped)
+    expect(started).toBe(change === 'edited' ? current : null)
+    expect(current.state).toBe('running')
   })
 
   test('a stop that wins the prepared-dispatch edge stops the late run and keeps the task done', async () => {
@@ -2156,6 +2192,111 @@ describe('TaskChuteView two-way link sync (#183)', () => {
     expect(execution.stopInstance).toHaveBeenCalledWith(target, undefined)
     expect(target.state).toBe('done')
     expect(source.state).toBe('done')
+  })
+
+  describe('the timer of a linked run that ended', () => {
+    const RUN = { id: 'settled-run', instanceId: 'linked-ai-1', taskPath: 'TASKS/linked-ai.md' }
+    const date = '2026-07-15'
+    const startTime = new Date(2026, 6, 15, 9)
+
+    const board = (caller: string) => {
+      const { manager, view } = setUp()
+      const saved: { disk: string; failing?: 'read' | 'write' } = { disk: '' }
+      Object.assign(view.app.vault.adapter, {
+        exists: async () => true,
+        read: async () => {
+          if (saved.failing === 'read') throw new Error('locked')
+          return saved.disk
+        },
+        write: async (_path: string, data: string) => {
+          if (saved.failing === 'write') throw new Error('locked')
+          saved.disk = data
+        },
+      })
+      Object.assign(view.app.vault, {
+        getAbstractFileByPath: (path: string) => makeTaskFile(path),
+        read: async () => saved.disk,
+      })
+      Object.assign(view, { taskExecutionService: new TaskExecutionService(view) })
+      const logged = jest.spyOn(view.executionLogService, 'saveTaskLog').mockResolvedValue(undefined)
+      view.getCurrentDateString = () => date
+      const { source, target } = linkedPair('running')
+      const record = (inst: TaskInstance) => ({
+        date, instanceId: inst.instanceId, taskPath: inst.task.path, taskTitle: inst.task.name, startTime: startTime.toISOString(),
+      })
+      saved.disk = JSON.stringify([record(source), record(target)])
+      const load = () => {
+        view.taskInstances = [source, target].map(inst => ({ ...inst, date, startTime }))
+      }
+      load()
+      const run = makeRecord({ ...RUN, id: `settled-${caller}-${Math.random()}` })
+      let pending = caller === 'interrupted'
+      manager.claimInterruptedTaskStateReconciliation.mockImplementation(() => pending)
+      manager.completeInterruptedTaskStateReconciliation.mockImplementation(() => { pending = false })
+      manager.hasTaskRunLifecycle.mockImplementation(() => caller !== 'orphaned')
+      if (caller === 'interrupted') manager.getRuns.mockReturnValue([{ ...run, status: 'interrupted' }])
+      const settle = async () => {
+        if (caller !== 'exited') return asCapable(view).reconcileInterruptedAiRunTasks()
+        asCapable(view).watchLinkedAiRunExits()
+        const listener = manager.onChange.mock.calls[0][0]
+        listener(run)
+        listener({ ...run, status: 'succeeded', endedAt: Date.now() })
+        for (let i = 0; i < 5; i++) await flushPromises()
+      }
+      return {
+        view, saved, load, settle,
+        states: () => view.taskInstances.map(inst => inst.state),
+        timers: () => (JSON.parse(saved.disk) as unknown[]).length,
+        logs: () => logged.mock.calls.map(([inst]) => inst.instanceId),
+        isPending: () => pending,
+      }
+    }
+
+    let consoleError: jest.SpyInstance
+    beforeEach(() => { consoleError = jest.spyOn(console, 'error').mockImplementation(() => undefined) })
+    afterEach(() => consoleError.mockRestore())
+
+    test.each(['interrupted', 'orphaned', 'exited'])('is finished once (%s)', async caller => {
+      const on = board(caller)
+      await on.settle()
+      expect([on.states(), on.timers(), on.logs()]).toEqual([['done', 'done'], 0, ['linked-ai-1', 'human-1']])
+    })
+
+    test.each([
+      ['interrupted', 'write'],
+      ['interrupted', 'read'],
+      ['orphaned', 'write'],
+      ['exited', 'write'],
+    ] as const)('stays running while its file fails (%s, %s)', async (caller, failing) => {
+      const on = board(caller)
+      on.saved.failing = failing
+      await on.settle()
+      expect([on.states(), on.timers(), on.logs()]).toEqual([['running', 'running'], 2, []])
+      expect(on.isPending()).toBe(caller === 'interrupted')
+    })
+
+    test.each(['interrupted', 'orphaned'])('is finished by a reload once its file works again (%s)', async caller => {
+      const on = board(caller)
+      on.saved.failing = 'write'
+      await on.settle()
+      on.saved.failing = undefined
+      on.load()
+      await on.settle()
+      await on.settle()
+      expect([on.states(), on.timers(), on.logs()]).toEqual([['done', 'done'], 0, ['linked-ai-1', 'human-1']])
+      expect(on.isPending()).toBe(false)
+    })
+
+    test.each(['interrupted', 'orphaned'])('is not settled again after another view removed it (%s)', async caller => {
+      const on = board(caller)
+      const [, ai] = JSON.parse(on.saved.disk) as Array<{ instanceId: string }>
+      on.saved.disk = JSON.stringify([{ ...ai, date: '2026-07-14' }, { ...ai, instanceId: 'linked-ai-2' }])
+      const stop = jest.spyOn(on.view['taskExecutionService'], 'stopInstance')
+      await on.settle()
+      await on.settle()
+      expect(stop).toHaveBeenCalledTimes(1)
+      expect([on.view.taskInstances[1].state, on.logs(), on.isPending()]).toEqual(['done', [], false])
+    })
   })
 
   test('a linked run whose process ends on its own finishes both tasks', async () => {

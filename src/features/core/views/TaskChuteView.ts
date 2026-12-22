@@ -1229,6 +1229,7 @@ export class TaskChuteView
   private resolveCurrentAiStartInstance(
     original: TaskInstance,
     originalWasKnownToView: boolean,
+    launched?: AiRunRecord,
   ): TaskInstance | undefined {
     const candidates = [
       ...this.taskInstances,
@@ -1241,10 +1242,15 @@ export class TaskChuteView
           (candidate) => candidate.instanceId === original.instanceId,
         )
       : undefined
+    const matchesDate = (candidate: TaskInstance) =>
+      !original.date || !candidate.date || original.date === candidate.date
     const matchesStart = (candidate: TaskInstance) =>
-      (!original.date || !candidate.date || original.date === candidate.date) &&
+      matchesDate(candidate) &&
       (!original.startTime || candidate.startTime?.getTime() === original.startTime.getTime())
-    if (exact) return exact.state === 'running' && matchesStart(exact) ? exact : undefined
+    // Stopping a timer also stops the run launched for it, so a run nobody
+    // stopped still belongs to this timer: only its start was edited.
+    const startEdited = launched && launched.status !== 'stopping' && launched.status !== 'stopped'
+    if (exact) return exact.state === 'running' && (startEdited ? matchesDate : matchesStart)(exact) ? exact : undefined
 
     const samePath = candidates.filter(
       (candidate) =>
@@ -1715,6 +1721,7 @@ export class TaskChuteView
         currentTarget = this.resolveCurrentAiStartInstance(
           currentTarget,
           currentTargetWasKnownToView,
+          record,
         )
         if (
           this.plugin.aiTaskManager !== managerAtDispatch ||
@@ -1824,6 +1831,7 @@ export class TaskChuteView
       startedInstance = this.resolveCurrentAiStartInstance(
         startedInstance,
         startedInstanceWasKnownToView,
+        record,
       )
       if (
         this.plugin.aiTaskManager !== manager ||
@@ -2151,11 +2159,29 @@ export class TaskChuteView
   private async completeLinkedAiRunTimers(
     instances: readonly TaskInstance[],
   ): Promise<void> {
+    let unsettled = false
     for (const instance of new Set(instances)) {
       if (instance.state !== 'running') continue
       this.invalidateAiStartAttempt(instance)
       await this.stopInstanceFor('settling', instance)
+      // A stop also changes nothing when another view already removed the
+      // timer. That one is settled; only a timer still saved needs a retry.
+      if (instance.state === 'running' && await this.isTimerSaved(instance)) unsettled = true
     }
+    if (unsettled) throw new Error('A linked AI timer could not be stopped')
+  }
+
+  private async isTimerSaved(inst: TaskInstance): Promise<boolean> {
+    try {
+      // loadForDate reports an unreadable file as no timers.
+      await this.runningTasksService.findByInstanceOrPathStrict({ instanceId: inst.instanceId })
+    } catch {
+      return true
+    }
+    const timers = await this.runningTasksService.loadForDate(inst.date ?? this.getCurrentDateString())
+    return timers.some(timer =>
+      timer.instanceId ? timer.instanceId === inst.instanceId : timer.taskPath === inst.task.path,
+    )
   }
 
   /**
@@ -4070,6 +4096,7 @@ export class TaskChuteView
         startedInstance = this.resolveCurrentAiStartInstance(
           startedInstance,
           startedInstanceWasKnownToView,
+          record,
         )
         if (
           this.plugin.aiTaskManager !== manager ||
