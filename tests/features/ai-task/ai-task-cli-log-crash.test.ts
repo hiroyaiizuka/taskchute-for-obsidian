@@ -23,6 +23,7 @@ import { CrashDisk } from './crashDisk'
 
 const NOTE = 'TaskChute/Task/Plan.md'
 const SHELL_EXIT: AiRunExitOutcome = { status: 'succeeded', exitCode: 0, signal: null }
+const STOPPED: AiRunExitOutcome = { status: 'stopped', exitCode: 1, signal: null }
 const never = () => new Promise<void>(() => undefined)
 
 interface Session {
@@ -53,12 +54,12 @@ class Broker implements AiTerminalDispatcher {
   }
 
   detach = () => this.sessions.forEach((session) => (session.callbacks = undefined))
-  shutdown = async () => undefined
+  shutdown = async (onSessionsEnded?: (sessionIds: string[]) => void) => onSessionsEnded?.([...this.sessions.keys()])
 
-  end(sessionId: string): void {
+  end(sessionId: string, outcome = SHELL_EXIT): void {
     const session = this.sessions.get(sessionId)!
-    session.ended = SHELL_EXIT
-    session.callbacks?.onExit(SHELL_EXIT)
+    session.ended = outcome
+    session.callbacks?.onExit(outcome)
   }
 
   /** The connection to a terminal was lost, and is back. */
@@ -345,5 +346,124 @@ describe('the log of a CLI that ended just before Obsidian died', () => {
     expect(window.manager.getRun(second.id)?.cliEndedAt).toBeUndefined()
     expect([...disk.temp.keys()].sort()).toEqual([second.exitFile, second.transcript].sort())
     expect(run(second.id)).toMatchObject({ status: 'running', log: null })
+  })
+
+  test('a plain terminal whose old logs are never done being pruned: its log is reported, and no files are left', async () => {
+    window.deps.logWriter.pruneOldLogs = never
+    const { id } = await window.manager.startRun(taskFile(NOTE), { mode: 'terminal' })
+    disk.temp.set(broker.sessions.get(id)!.request.transcriptPath, 'what the CLI said\r\n')
+
+    broker.end(id)
+    await flush()
+
+    expect(device.notes.countOf('what the CLI said')).toEqual([1])
+    expect(run(id)).toMatchObject({ status: 'succeeded', log: 'saved' })
+    expect(disk.temp.size).toBe(0)
+  })
+
+  // The bootstrap also writes how a CLI ended that the stop itself ended.
+  describe('the user stops the session', () => {
+    const stoppedNote = ({ id }: { id: string }) => ({ fields: { run_id: id, status: 'stopped', exit_code: 1 } })
+    const stop = ({ id }: { id: string }) => window.manager.stopRun(id)
+    const stopEndsCli = (exitFile: string, text = '143 {now}\n') => {
+      device.clock.advance(2_000)
+      disk.temp.set(exitFile, text.replace('{now}', String(Date.now() / 1000 - 1)))
+    }
+
+    test.each([
+      ['how the stop ended the CLI', (file: string) => stopEndsCli(file)],
+      ['that, between what was meant for the screen', (file: string) => stopEndsCli(file, '\x18\x1b[sended unexpectedly\n143 {now}\n')],
+      ['nothing', () => undefined],
+      ['nothing, as it is gone', (file: string) => void disk.temp.delete(file)],
+    ])('while its CLI runs, and the exit file says %s: it was stopped', async (_what, write) => {
+      const session = await start()
+      stop(session)
+      await flush()
+      write(session.exitFile)
+      broker.end(session.id, STOPPED)
+      await flush()
+
+      expect(device.notes.all()).toMatchObject([stoppedNote(session)])
+      expect(run(session.id)).toMatchObject({ status: 'stopped', log: 'saved' })
+      expect(window.manager.getRun(session.id)).toMatchObject({ status: 'stopped', exitCode: 1 })
+      expect(disk.temp.size).toBe(0)
+    })
+
+    test('while its CLI runs, and hears of its end before that of the shell: it was stopped', async () => {
+      const session = await start()
+      stop(session)
+      await flush()
+      stopEndsCli(session.exitFile)
+      broker.sessions.get(session.id)!.callbacks!.onData(CLI_EXIT_MARKER)
+      await flush()
+      broker.end(session.id, STOPPED)
+      await flush()
+
+      expect(device.notes.all()).toMatchObject([stoppedNote(session)])
+      expect(window.manager.getRun(session.id)?.cliEndedAt).toBeUndefined()
+      expect(run(session.id)).toMatchObject({ status: 'stopped', log: 'saved' })
+    })
+
+    test.each(['seen', 'not seen yet'])('after its CLI had ended, %s: one note, as of the end of the CLI', async (what) => {
+      const session = await start()
+      let cliEndedAt: number
+      if (what === 'seen') cliEndedAt = await cliExits(session)
+      else {
+        device.clock.advance(5_000)
+        cliEndedAt = Date.now() - 1_000
+        disk.temp.set(session.exitFile, `7 ${cliEndedAt / 1000}\n`)
+      }
+      stop(session)
+      await flush()
+      broker.end(session.id, STOPPED)
+      await flush()
+
+      expect(device.notes.all()).toMatchObject([noteOf(session, cliEndedAt)])
+      expect(run(session.id)).toMatchObject({ status: 'stopped', log: 'saved', cliEndedAt: new Date(cliEndedAt).toISOString() })
+      expect(window.manager.getRun(session.id)).toMatchObject({ status: 'stopped', cliEndedAt })
+      expect(disk.temp.size).toBe(0)
+    })
+
+    test.each(['still open', 'closed', 'gone'])('after its CLI had ended, and Obsidian dies before the note was made; its terminal is %s: the note is that of the CLI', async (terminal) => {
+      const session = await start()
+      device.notes.beforeCreate = never
+      const cliEndedAt = await cliExits(session)
+      stop(session)
+      crash()
+      if (terminal === 'gone') broker.sessions.clear()
+      if (terminal === 'closed') broker.end(session.id, STOPPED)
+
+      await reopen()
+      expect(device.notes.all()).toMatchObject([noteOf(session, cliEndedAt)])
+      if (terminal === 'still open') broker.end(session.id, STOPPED)
+      await flush()
+
+      expect(device.notes.all()).toHaveLength(1)
+      expect(run(session.id)).toMatchObject({ log: 'saved' })
+    })
+
+    test.each([
+      ['Obsidian dies', 'still known', 'stopped', () => crash()],
+      ['Obsidian dies', 'gone', 'interrupted', () => crash()],
+      ['the plugin is reloaded', 'still known', 'stopped', () => window.manager.prepareForRendererReload()],
+      ['the plugin is reloaded', 'gone', 'interrupted', () => window.manager.prepareForRendererReload()],
+      ['AI tasks go off', 'gone', 'interrupted', () => window.manager.dispose()],
+    ])('and at once %s; its terminal is %s afterwards: it was %s everywhere', async (_how, terminal, status, part) => {
+      const session = await start()
+      stop(session)
+      part()
+      broker.detach()
+      stopEndsCli(session.exitFile)
+      if (terminal === 'gone') broker.sessions.clear()
+      else broker.end(session.id, STOPPED)
+
+      await reopen()
+
+      expect(device.notes.all().map(({ fields }) => fields.status)).toEqual([status])
+      expect(run(session.id)).toMatchObject({ status })
+      expect(window.manager.getRun(session.id)).toMatchObject({ status })
+      expect(window.manager.getRun(session.id)?.cliEndedAt).toBeUndefined()
+      expect([...disk.temp.keys()]).not.toContain(session.exitFile)
+    })
   })
 })
