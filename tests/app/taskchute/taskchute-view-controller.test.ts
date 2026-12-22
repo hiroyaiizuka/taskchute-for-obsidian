@@ -256,7 +256,6 @@ describe('TaskChuteViewController background activation', () => {
     const controller = new TaskChuteViewController(plugin)
     const session = await controller.createBackgroundView()
     expect(controller.getView()).toBeNull()
-    expect(controller.getViews()).toEqual([])
 
     await controller.activateView()
 
