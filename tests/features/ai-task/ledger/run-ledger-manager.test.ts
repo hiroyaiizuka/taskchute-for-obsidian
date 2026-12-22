@@ -580,7 +580,7 @@ describe('the run ledger of a manager (LEV-563)', () => {
         expect(isLocked()).toBe(false)
       })
 
-      test('off while its log is saved, on again, and off before its terminal is found gone', async () => {
+      test.each(['before', 'after'])('off while its log is saved, on again, and off before its terminal is found gone: the log is there %s that', async (when) => {
         let settle!: () => void
         device.notes.beforeCreate = () => new Promise((resolve) => { settle = resolve })
         const { id } = await start()
@@ -588,12 +588,13 @@ describe('the run ledger of a manager (LEV-563)', () => {
         window.manager.dispose()
         await flush()
         const next = open()
-        settle()
+        if (when === 'before') settle()
         window = await next
         await flush()
         expect(runs()[0]).toMatchObject({ status: 'interrupted', log: 'saving' })
         broker.names = []
         await window.manager.disposeAndWait()
+        settle()
         await flush()
         expect(runs()).toMatchObject([{ runId: id, status: 'interrupted', log: 'saved' }])
         expect(device.notes.all()).toHaveLength(1)
