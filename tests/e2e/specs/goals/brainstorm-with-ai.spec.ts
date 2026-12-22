@@ -7,6 +7,7 @@ import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute } from "../../help
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { closeMenu } from "../../helpers/menu"
 import { createNotes } from "../../helpers/vault"
+import { menuRow, startFromAiMenu } from "../../helpers/aiLaunchMenu"
 
 // LEV-433, plan C: "AI ▾ → Advance with AI / Brainstorm with AI" on a goal's
 // row starts a Claude Code session about it, as a chat in the right sidebar.
@@ -59,11 +60,7 @@ async function pickFromAi(page: Page, label: string): Promise<void> {
   const row = page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
   await row.hover()
   await row.locator(".goal-tree__ai").click()
-  const panel = page.locator(".ai-launch-picker")
-  await expect(panel).toHaveCount(1)
-  await expect(panel.locator('[data-mode="advance"]')).toHaveAttribute("aria-pressed", "true")
-  if (label === "Brainstorm with AI") await panel.locator('[data-mode="brainstorm"]').click()
-  await panel.locator('[data-ai-start="claude"]').click()
+  await startFromAiMenu(page, { mode: label === "Brainstorm with AI" ? "Brainstorm" : "Advance" })
 }
 
 /** The goal tree stays the active view with the chat at its right; the one task note is the session's. */
@@ -100,6 +97,28 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
   expect(prompt).toContain("The proposal file is the only file you write.")
 })
 
+test("AI ▾ works from the keyboard alone, Enter opening each list", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!)
+  await enableAiTasks(page, agent.cli)
+  await turnGoalsOn(page)
+  await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n" })
+  await openGoalTree(page)
+  await page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] .goal-tree__ai`).focus()
+  await page.keyboard.press("Enter")
+  await expect(menuRow(page, "Brainstorm")).toBeVisible()
+  await expect(async () => {
+    await page.keyboard.press("ArrowDown")
+    await expect(menuRow(page, "Brainstorm")).toHaveClass(/selected/, { timeout: 100 })
+  }).toPass()
+  await page.keyboard.press("Enter")
+  await expect(menuRow(page, "Claude Code")).toHaveClass(/selected/)
+  await expect(menuRow(page, "Claude Code")).not.toHaveClass(/is-disabled/)
+  await page.keyboard.press("Enter")
+  await expect(page.locator(".menu")).toHaveCount(0)
+  await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
+})
+
 test("the goal screen's Brainstorm with AI opens the session beside the goal screen", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
   const agent = writeFakeAgent(home!)
@@ -113,8 +132,8 @@ test("the goal screen's Brainstorm with AI opens the session beside the goal scr
   const screen = page.locator(".workspace-leaf.mod-active .goals-view")
   await expect(screen.locator(".goals-view__name")).toHaveValue(GOAL)
   await screen.locator(".goals-view__brainstorm").click()
-  await expect(page.locator(".ai-launch-picker [data-mode]")).toHaveCount(0)
-  await page.locator('[data-ai-start="claude"]').click()
+  await expect(menuRow(page, "Advance")).toHaveCount(0)
+  await startFromAiMenu(page)
 
   await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
   // The goal screen stays in front, with the chat at its right; the tree is not opened for it.

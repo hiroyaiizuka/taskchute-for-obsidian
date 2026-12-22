@@ -37,7 +37,6 @@ import {
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
 import { isAiTaskFeatureAvailable } from '@/features/ai-task/availability'
-import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
 import { aiPickerWithin, deferPickerRedraw, pickAiLaunch } from './AiLaunchPicker'
 import { canUsePickedLaunch, checkPickedEffort, notifyPickChanged, notifyPickUnavailable } from '../pickedLaunchSupport'
 import type { AiLaunchChoice } from '@/features/ai-task/config/aiLaunchChoice'
@@ -155,7 +154,7 @@ export class GoalTreeView extends ItemView {
   async onClose(): Promise<void> {
     // A layout-ready callback still waiting must not mount a pane into a closed view.
     this.closed = true
-    aiPickerWithin(this.contentEl)?.(false)
+    aiPickerWithin(this.contentEl)?.()
     this.drag.cancel()
     window.clearTimeout(this.refreshTimer)
     for (const dispose of [...this.disposers]) dispose()
@@ -182,7 +181,7 @@ export class GoalTreeView extends ItemView {
    * goal itself are opened, and the row is scrolled into view and marked.
    */
   revealGoal(path: string): void {
-    aiPickerWithin(this.contentEl)?.(false)
+    aiPickerWithin(this.contentEl)?.()
     // A change may still be waiting out its debounce: read the tree as it is now.
     window.clearTimeout(this.refreshTimer)
     this.refresh()
@@ -220,7 +219,7 @@ export class GoalTreeView extends ItemView {
         && this.app.vault.getAbstractFileByPath(path) === file && isGoalFeatureEnabled(this.plugin.settings)
         && folder === getGoalFolderPath(this.plugin.settings)
       if (!(file instanceof TFile) || !current()) {
-        aiPickerWithin(this.contentEl)?.(false)
+        aiPickerWithin(this.contentEl)?.()
         notifyPickChanged()
         this.refresh()
         return
@@ -238,8 +237,7 @@ export class GoalTreeView extends ItemView {
       const recipes = target === 'task' ? new RecipeService(this.plugin) : undefined
       const referencesCurrent = capturePickedReferences(this.app, this.plugin.settings, target, file,
         () => this.plugin.settings.recipeFeatureEnabled === true ? recipes?.getRecipeFolderPath() : undefined)
-      const note = target === 'task' ? readAiTaskConfig(this.app.metadataCache.getFileCache(file)?.frontmatter) : null
-      void pickAiLaunch(button, this.plugin, target, false, { taskHost: note?.host, current }).then(choice => {
+      void pickAiLaunch(button, this.plugin, target, false, { current }).then(choice => {
         if (!choice || !current()) return
         if (!referencesCurrent()) {
           notifyPickChanged()
@@ -898,7 +896,7 @@ export class GoalTreeView extends ItemView {
       attr: {
         type: 'button',
         'aria-label': t('goals.tree.aiButton', 'Work on "{name}" with AI', { name: options.name }),
-        'aria-haspopup': goalSessionUnavailableReason(this.plugin) || shouldOfferProUpgrade(this.plugin) ? 'menu' : 'dialog',
+        'aria-haspopup': 'menu',
       },
     })
     setIcon(ai.createSpan({ cls: 'goal-tree__ai-icon' }), 'bot')

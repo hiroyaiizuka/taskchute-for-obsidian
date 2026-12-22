@@ -52,6 +52,7 @@ export function chatPicker(parent: HTMLElement, options: PickerOptions): HTMLBut
 
 /** Right under the button; Obsidian moves it up where there is no room below. */
 export function openMenuAt(menu: Menu, button: HTMLElement): void {
-  const { left, bottom } = button.getBoundingClientRect()
-  menu.showAtPosition({ x: left, y: bottom + 4 }, button.doc)
+  const { left, bottom, width } = button.getBoundingClientRect()
+  // Where there is no room to the right, the menu ends at the button's right edge.
+  menu.showAtPosition({ x: left, y: bottom + 4, width, overlap: true }, button.doc)
 }

@@ -163,7 +163,7 @@ export class GoalsView extends ItemView {
 
   async onClose(): Promise<void> {
     this.closed = true
-    aiPickerWithin(this.contentEl)?.(false)
+    aiPickerWithin(this.contentEl)?.()
     window.clearTimeout(this.refreshTimer)
     this.drag.cancel()
     for (const dispose of [...this.disposers]) dispose()

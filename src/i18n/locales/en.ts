@@ -1326,7 +1326,6 @@ export const en = {
   // LEV-420: one note per goal, nested by parent_goal.
   goals: {
     aiPicker: {
-      taskSettings: "Use task settings",
       changed: "The selected note or AI changed. Choose again.",
       effortChanged: "The model’s available effort levels changed. Choose again.",
       goal: "Ask AI about this goal",
@@ -1334,15 +1333,12 @@ export const en = {
       task: "Ask AI about this task",
       advance: "Advance",
       brainstorm: "Brainstorm",
-      advanceWith: "Advance with {agent}",
-      brainstormWith: "Brainstorm with {agent}",
       default: "Default",
       automatic: "Automatic",
       model: "Default model",
       effort: "Default effort",
-      hint: "Choose a row to start. Use the button on the right to change effort for this run only.",
+      effortItem: "Effort",
       reload: "Reload Obsidian to start with the selected AI.",
-      effortFor: "Effort for {agent}",
     },
     // LEV-504: ☰ → 🎯 Goals, the goals themselves.
     screen: {
