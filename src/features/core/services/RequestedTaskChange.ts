@@ -24,19 +24,26 @@ export interface RequestedTaskChangeHost {
   dropCandidate(candidate: TaskInstance): void
   /** Lists a one-off task's candidate today, and gives its note today's date. */
   moveCandidateToToday(candidate: TaskInstance): Promise<void>
-  /** Lists a routine that is not due today as an extra row; its rule stays as it is. */
-  addExtraRow(candidate: TaskInstance): Promise<TaskInstance | null>
+  /** Lists the row's task once more today; a routine's rule stays as it is. */
+  addExtraRow(row: TaskInstance): Promise<TaskInstance | null>
+  /** False when its AI cannot run; the person has been told why. */
+  canStart(row: TaskInstance): Promise<boolean>
   start(row: TaskInstance): Promise<void>
-  /** Puts a finished row back to running from its own start. */
+  /** Whether anything was written about a finished row. */
+  hasComment(row: TaskInstance): Promise<boolean>
+  /** Puts a finished row back to running from its own start; its log entry goes. */
   resume(row: TaskInstance): Promise<void>
   complete(row: TaskInstance, start: string, stop: string): Promise<void>
-  reset(row: TaskInstance): Promise<void>
+  /** False when it could not be saved. */
+  reset(row: TaskInstance): Promise<boolean>
   stopTimers(taskPath: string): Promise<void>
   /** Timers of the note still running from the list of another day. */
   loadTimersOffList(taskPath: string): Promise<TaskInstance[]>
-  resetTimerOffList(timer: TaskInstance): Promise<void>
-  /** Whether starting the row reopens an AI session, which makes the row it needs by itself. */
-  reopensSession(row: TaskInstance): boolean
+  resetTimerOffList(timer: TaskInstance): Promise<boolean>
+  /** Whether the note is an AI session's: starting it reopens its conversation, which makes the row it needs. */
+  isSession(file: TFile): boolean
+  /** False when the conversation could not be opened again. */
+  reopenSession(file: TFile): Promise<boolean>
 }
 
 /** Changes a task's timer the way its row on today's list would, whether or not it has one. */
@@ -53,36 +60,49 @@ export class RequestedTaskChange {
         if (!isRunning) return 'unchanged'
         await this.host.stopTimers(file.path)
         if (this.rowsOf(file.path, 'running').length > 0) return 'failed'
+        if ((await this.host.loadTimersOffList(file.path)).length > 0) return 'failed'
         this.reportDone(running, change.onDone)
         return 'changed'
 
       case 'reset': {
-        for (const timer of offList) await this.host.resetTimerOffList(timer)
+        let saved = true
+        for (const timer of offList) saved = (await this.host.resetTimerOffList(timer)) && saved
         const rows = isRunning ? running : this.lastDone(file.path)
-        for (const row of rows) await this.host.reset(row)
+        for (const row of rows) saved = (await this.host.reset(row)) && saved
         if (!isRunning && rows.length === 0) return 'unchanged'
-        return rows.every((row) => row.state === 'idle') ? 'changed' : 'failed'
+        return saved ? 'changed' : 'failed'
       }
 
       case 'start': {
         if (isRunning) return 'unchanged'
-        const [idle] = this.rowsOf(file.path, 'idle')
+        if (this.host.isSession(file)) return (await this.host.reopenSession(file)) ? 'changed' : 'failed'
+        const idle = this.rowsOf(file.path, 'idle').at(0)
         const [done] = this.lastDone(file.path)
         if (!idle && done) {
-          await this.host.resume(done)
+          // What was written about the run would go with it, so that run stays and another starts.
+          if (await this.host.hasComment(done)) {
+            if (!(await this.host.canStart(done))) return 'failed'
+            const extra = await this.host.addExtraRow(done)
+            if (!extra) return 'failed'
+            await this.host.start(extra)
+          } else {
+            await this.host.resume(done)
+          }
           return this.isRunning(file.path)
         }
-        const row = idle ?? (await this.listToday(file))
+        const row = idle ?? (await this.listToday(file, (candidate) => this.host.canStart(candidate)))
+        if (row === 'refused') return 'failed'
         if (!row) return 'not-found'
-        const reopens = this.host.reopensSession(row)
         await this.host.start(row)
-        return reopens ? 'changed' : this.isRunning(file.path)
+        return this.isRunning(file.path)
       }
 
       case 'complete': {
         // A running task is stopped, never given times over its own.
-        if (isRunning) return 'failed'
-        const row = this.rowsOf(file.path, 'idle')[0] ?? (await this.listToday(file))
+        if (isRunning || !isPast(change.start, change.stop, new Date())) return 'failed'
+        const idle = this.rowsOf(file.path, 'idle').at(0)
+        if (!idle && this.lastDone(file.path).length > 0) return 'unchanged'
+        const row = idle ?? (await this.listToday(file))
         if (!row) return 'not-found'
         await this.host.complete(row, change.start, change.stop)
         return 'changed'
@@ -111,11 +131,20 @@ export class RequestedTaskChange {
     if (done && ids.has(done.instanceId)) onDone?.(done)
   }
 
-  /** Puts a task that is not on today's list there, and returns its row. */
-  private async listToday(file: TFile): Promise<TaskInstance | null> {
+  /** Puts a task that is not on today's list there, and returns its row. One not `accepted` keeps its own day. */
+  private async listToday(file: TFile): Promise<TaskInstance | null>
+  private async listToday(
+    file: TFile,
+    accepted: (candidate: TaskInstance) => Promise<boolean>,
+  ): Promise<TaskInstance | 'refused' | null>
+  private async listToday(
+    file: TFile,
+    accepted?: (candidate: TaskInstance) => Promise<boolean>,
+  ): Promise<TaskInstance | 'refused' | null> {
     const candidate = await this.host.loadCandidate(file)
     if (!candidate) return null
     try {
+      if (accepted && !(await accepted(candidate))) return 'refused'
       if (candidate.task.isRoutine) return await this.host.addExtraRow(candidate)
       await this.host.moveCandidateToToday(candidate)
       return candidate
@@ -123,4 +152,13 @@ export class RequestedTaskChange {
       this.host.dropCandidate(candidate)
     }
   }
+}
+
+/** Whether today had `start` before `stop`, and both are over: a run never ends tomorrow or later today. */
+function isPast(start: string, stop: string, now: Date): boolean {
+  const minutes = (time: string) => {
+    const match = /^([01]\d|2[0-3]):([0-5]\d)$/u.exec(time)
+    return match ? Number(match[1]) * 60 + Number(match[2]) : NaN
+  }
+  return minutes(start) < minutes(stop) && minutes(stop) <= now.getHours() * 60 + now.getMinutes()
 }

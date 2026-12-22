@@ -278,7 +278,8 @@ export default class TaskTimeController {
     })
   }
 
-  async resetTaskToIdle(inst: TaskInstance): Promise<void> {
+  /** False when it could not be saved. */
+  async resetTaskToIdle(inst: TaskInstance): Promise<boolean> {
     const previousState = inst.state
     const wasRunning = previousState === 'running'
     try {
@@ -304,9 +305,11 @@ export default class TaskTimeController {
           title: displayTitle,
         }),
       )
+      return true
     } catch (error) {
       console.error('[TaskTimeController] Failed to reset task', error)
       new Notice(this.host.tv('notices.taskResetFailed', 'Failed to reset task'))
+      return false
     }
   }
 

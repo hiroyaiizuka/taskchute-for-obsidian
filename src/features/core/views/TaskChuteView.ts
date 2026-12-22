@@ -121,6 +121,7 @@ import {
 } from "@/features/task-actions/TaskActionAiTaskStarter"
 import { readTaskActions } from "@/features/task-actions/TaskActionsConfig"
 import { TaskActionsModal } from "@/features/task-actions/ui/TaskActionsModal"
+import { ESTIMATE_FIELD, normalizeEstimate } from "@/features/estimate/estimateMinutes"
 import { DayForecastController } from "@/features/estimate/DayForecastController"
 import { TaskGoalController } from "@/features/goal/ui/TaskGoalController"
 import { shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
@@ -502,7 +503,10 @@ export class TaskChuteView
           this.maybeStopAiRunForInstance(inst)
           await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         }
-        await this.aiTaskLinkSync.afterResetToIdle(inst, previousState)
+        // The title-based partner search is scoped to the displayed day.
+        if (!inst.date || inst.date === this.getCurrentDateString()) {
+          await this.aiTaskLinkSync.afterResetToIdle(inst, previousState)
+        }
       },
       onInstanceStopped: async (inst) => {
         this.maybeStopAiRunForInstance(inst)
@@ -3248,14 +3252,20 @@ export class TaskChuteView
   private reopenSessionTask(inst: TaskInstance): boolean {
     const file = inst.task.file
     if (!(file instanceof TFile) || !isSessionTaskNote(inst.task.frontmatter)) return false
-    void resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE)
-      .then((runId) => {
-        if (runId) this.aiRunPaneController?.openRun(runId)
-      })
-      .catch((error: unknown) => {
-        console.error('[TaskChuteView] Could not reopen the session of the task', error)
-      })
+    void this.reopenSessionOf(file)
     return true
+  }
+
+  /** Opens the last conversation of a session's task again; false when it did not start. */
+  private async reopenSessionOf(file: TFile): Promise<boolean> {
+    try {
+      const runId = await resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE)
+      if (runId) this.aiRunPaneController?.openRun(runId)
+      return runId !== null
+    } catch (error: unknown) {
+      console.error('[TaskChuteView] Could not reopen the session of the task', error)
+      return false
+    }
   }
 
   private async duplicateAndStartInstance(inst: TaskInstance): Promise<void> {
@@ -3922,17 +3932,27 @@ export class TaskChuteView
   private createRequestedTaskChange(): RequestedTaskChange {
     return new RequestedTaskChange({
       getRows: () => this.taskInstances,
-      loadCandidate: (file) => loadTaskCandidateForDate(this, file, this.getCurrentDateString()),
+      // A paused routine can still be done once by hand.
+      loadCandidate: (file) =>
+        loadTaskCandidateForDate(this, file, this.getCurrentDateString(), { paused: true }),
       dropCandidate: (candidate) => this.dropTaskCandidate(candidate),
       moveCandidateToToday: async (candidate) => {
         await this.moveTaskActionCandidateToDay(candidate)
       },
       addExtraRow: async (candidate) =>
         (await this.duplicateInstance(candidate, true, undefined, { suppressNotice: true })) ?? null,
+      canStart: async (row) => {
+        const manager = this.plugin.aiTaskManager
+        return !manager || (await this.prepareAiRunForInstance(row, manager, 'manual')).kind !== 'failed'
+      },
       start: (row) => this.startInstance(row),
+      hasComment: (row) => this.taskCompletionController.hasCommentData(row),
       resume: (row) => this.taskTimeController.resumeDone(row),
-      complete: (row, start, stop) => this.taskTimeController.completeWithTimes(row, start, stop),
-      reset: (row) => this.resetTaskToIdle(row),
+      complete: async (row, start, stop) => {
+        await this.taskTimeController.completeWithTimes(row, start, stop)
+        await this.taskExecutionService.afterCompleted(row)
+      },
+      reset: (row) => this.taskTimeController.resetTaskToIdle(row),
       stopTimers: (taskPath) => this.stopTaskTimersForRequest(taskPath),
       loadTimersOffList: async (taskPath) => {
         const today = this.getCurrentDateString()
@@ -3952,9 +3972,10 @@ export class TaskChuteView
           taskPath: timer.task.path,
           legacyPathFallback: true,
         })
-        await this.resetTaskToIdle(timer)
+        return this.taskTimeController.resetTaskToIdle(timer)
       },
-      reopensSession: (row) => row.task.file instanceof TFile && isSessionTaskNote(row.task.frontmatter),
+      isSession: (file) => isSessionTaskNote(this.app.metadataCache.getFileCache(file)?.frontmatter),
+      reopenSession: (file) => this.reopenSessionOf(file),
     })
   }
 
@@ -4340,6 +4361,12 @@ export class TaskChuteView
     // Only the project belongs on this persisted timer. Importing the AI
     // routine's current linkage can stop a different day's human task.
     await refreshTaskProject(this, task)
+    // The estimate it is finished with is the note's, as for a row on the list.
+    const note = this.app.vault.getAbstractFileByPath(record.taskPath)
+    const estimate = note instanceof TFile
+      ? normalizeEstimate(this.app.metadataCache.getFileCache(note)?.frontmatter?.[ESTIMATE_FIELD])
+      : null
+    if (estimate !== null) task.frontmatter = { ...task.frontmatter, [ESTIMATE_FIELD]: estimate }
     const instanceId =
       record.instanceId ??
       this.generateInstanceId(task, record.date ?? this.getCurrentDateString())

@@ -521,7 +521,7 @@ const createTimeController = () => {
     const { controller: timeController, saveRunningTasksState, removeTaskLog, host: timeHost } =
       createTimeController()
     const host = createHost({
-      resetTaskToIdle: (inst) => timeController.resetTaskToIdle(inst),
+      resetTaskToIdle: async (inst) => { await timeController.resetTaskToIdle(inst) },
       showScheduledTimeEditModal: (inst) => timeController.showScheduledTimeEditModal(inst),
     })
     const controller = new TaskSettingsTooltipController(host)
