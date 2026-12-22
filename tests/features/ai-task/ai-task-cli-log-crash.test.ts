@@ -184,6 +184,22 @@ describe('the log of a CLI that ended just before Obsidian died', () => {
     },
   )
 
+  test.each(moments)('%s, no copy says so and its shell was closed too: one note, as of the end of the CLI', async (_when, stop) => {
+    const session = await start()
+    disk.localIsLate = disk.terminalsFail = true
+    stop()
+    const cliEndedAt = await cliExits(session)
+    crash()
+    broker.end(session.id)
+
+    await reopen()
+
+    expect(device.notes.all()).toMatchObject([noteOf(session, cliEndedAt)])
+    expect(device.notes.countOf('what the CLI said')).toEqual([1])
+    expect(run(session.id)).toMatchObject({ status: 'succeeded', log: 'saved' })
+    expect(disk.temp.size).toBe(0)
+  })
+
   test.each(['the run state', 'the run ledger'])('its note was made, but %s could not be written: no second note', async (what) => {
     const session = await start()
     const rename = jest.spyOn(fs, 'renameSync')

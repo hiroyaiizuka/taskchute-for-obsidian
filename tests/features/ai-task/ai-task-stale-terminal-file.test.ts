@@ -34,7 +34,7 @@ describe('Obsidian opens again with an old file of live terminals', () => {
 
     await reopen()
 
-    expect(obsidian.ais()).toEqual([['After', 'starting']])
+    expect(obsidian.ais()).toEqual([['After', 'running']])
     expect(obsidian.states()).toEqual({ After: 'running' })
     expect(obsidian.timers()).toMatchObject([{ taskPath: `${TASKS}/After.md`, startTime: startedAt }])
   })
