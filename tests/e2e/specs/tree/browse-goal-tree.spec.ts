@@ -6,6 +6,7 @@ import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, todayKey } from "
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { closeMenu } from "../../helpers/menu"
 import { parentGoalInput, parentGoalNames, pickParentGoal } from "../../helpers/goalField"
+import { menuRow, startFromAiMenu } from "../../helpers/aiLaunchMenu"
 
 // LEV-426: the goal tree — from the top-level goals down to today's tasks on
 // one screen, opened from the TaskChute menu (only while goals are on).
@@ -580,13 +581,13 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor", "scr
         "---", "", "## Prompt", "", "Check the draft.", ""],
     })
     await openTaskChute(page)
-    const panel = page.locator(".ai-launch-picker")
+    const menu = page.locator(".menu")
     if (entry === "screen") {
       await page.locator(".taskchute-view-root .drawer-toggle").click()
       await page.locator('.taskchute-view-root .navigation-nav-item[data-section="goals"]').click()
       await page.locator(".goals-view__brainstorm").click()
-      await expect(panel).toBeVisible()
-      await expect(panel.locator("[data-mode]")).toHaveCount(0)
+      await expect(menu).toBeVisible()
+      await expect(menuRow(page, "Advance")).toHaveCount(0)
     } else if (entry === "board" || entry === "editor") {
       await page.locator(".taskchute-view-root .drawer-toggle").click()
       await page.locator('.taskchute-view-root .navigation-nav-item[data-section="projects"]').click()
@@ -598,18 +599,18 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor", "scr
         const draft = page.locator(".project-instructions-input")
         await draft.fill("Check the outline")
         await page.locator(".project-edit-ai").click()
-        await expect(panel).toBeVisible()
+        await expect(menu).toBeVisible()
         await page.keyboard.press("Escape")
-        await expect(panel).toHaveCount(0)
+        await expect(menu).toHaveCount(0)
         await expect(draft).toHaveValue("Check the outline")
         await page.locator(".project-edit-ai").click()
-        await expect(panel).toBeVisible()
+        await expect(menu).toBeVisible()
         await page.mouse.click(4, 4)
-        await expect(panel).toHaveCount(0)
+        await expect(menu).toHaveCount(0)
         await expect(draft).toHaveValue("Check the outline")
         await page.locator(".project-edit-ai").click()
       }
-      await expect(panel.locator("[data-mode]")).toHaveCount(0)
+      await expect(menuRow(page, "Advance")).toHaveCount(0)
     } else {
       await openGoalsFromMenu(page)
       const goal = page.locator('.goal-tree__item[data-goal-path="Goals/Publish.md"] > .goal-tree__row')
@@ -618,12 +619,10 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor", "scr
       const row = entry === "goal" ? goal : entry === "project" ? project : page.locator(".goal-tree__row--task")
       await row.hover()
       await row.locator(".goal-tree__ai").click()
-      await panel.locator('[data-mode="brainstorm"]').click()
     }
-    await panel.locator('[data-ai-effort="antigravity"]').click()
-    await panel.locator('[data-effort="low"]').click()
+    const asks = entry === "goal" || entry === "project" || entry === "task" || entry === "human"
     expect(agy.starts()).toEqual([])
-    await panel.locator('[data-ai-start="antigravity"]').click()
+    await startFromAiMenu(page, { mode: asks ? "Brainstorm" : undefined, ai: "Antigravity", effort: "Low" })
     await expect.poll(() => agy.messages().length, { timeout: 20000 }).toBe(1)
     // Only waiting can show that no second start follows the first one.
     await page.waitForTimeout(3_000)

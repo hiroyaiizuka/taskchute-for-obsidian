@@ -157,7 +157,7 @@ export class ProjectBoardView extends ItemView {
   }
 
   async onClose(): Promise<void> {
-    aiPickerWithin(this.containerEl)?.(false)
+    aiPickerWithin(this.containerEl)?.()
     this.cancelCardDrag()
     this.containerEl.empty()
     this.containerEl.removeClass('project-board-view')
@@ -352,7 +352,7 @@ export class ProjectBoardView extends ItemView {
     const reason = projectSessionUnavailableReason(this.plugin)
     const button = card.createSpan({
       cls: 'project-board-card__ai',
-      attr: { role: 'button', 'aria-label': label, 'aria-haspopup': 'dialog',
+      attr: { role: 'button', 'aria-label': label, 'aria-haspopup': 'menu',
         title: reason ?? label, tabindex: '0', 'aria-disabled': String(!!reason) },
     })
     setIcon(button, 'bot')

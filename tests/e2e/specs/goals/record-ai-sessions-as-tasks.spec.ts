@@ -16,6 +16,7 @@ import {
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
+import { startFromAiMenu } from "../../helpers/aiLaunchMenu"
 
 // LEV-607: a conversation with AI started from a goal or a project is a task
 // of the day. It runs until the person stops it, and leaves a run log with its
@@ -139,14 +140,6 @@ async function openFromMenu(page: Page, section: "tree" | "goals" | "projects"):
   await view.locator(`.navigation-nav-item[data-section="${section}"]`).click()
 }
 
-/** The picker's start button, Brainstorm chosen first when the picker offers modes. */
-async function startFromPicker(page: Page, mode: "advance" | "brainstorm" | null): Promise<void> {
-  const panel = page.locator(".ai-launch-picker")
-  await expect(panel).toBeVisible()
-  if (mode) await panel.locator(`[data-mode="${mode}"]`).click()
-  await panel.locator('[data-ai-start="claude"]').click()
-}
-
 async function fromTreeRow(page: Page, row: "goal" | "project", mode: "advance" | "brainstorm"): Promise<void> {
   await openFromMenu(page, "tree")
   await onTreeRow(page, row, mode)
@@ -160,7 +153,7 @@ async function onTreeRow(page: Page, row: "goal" | "project", mode: "advance" | 
       : page.locator(".goal-tree__row--project")
   await target.hover()
   await target.locator(".goal-tree__ai").click()
-  await startFromPicker(page, mode)
+  await startFromAiMenu(page, { mode: mode === "advance" ? "Advance" : "Brainstorm" })
 }
 
 interface Entry {
@@ -180,7 +173,7 @@ const ENTRIES: Entry[] = [
     start: async (page) => {
       await openFromMenu(page, "goals")
       await page.locator(".workspace-leaf.mod-active .goals-view .goals-view__brainstorm").click()
-      await startFromPicker(page, null)
+      await startFromAiMenu(page)
     },
   },
   {
@@ -204,7 +197,7 @@ const ENTRIES: Entry[] = [
     start: async (page) => {
       await openFromMenu(page, "projects")
       await page.locator(".project-board-card", { hasText: PROJECT }).locator(".project-board-card__ai").click()
-      await startFromPicker(page, null)
+      await startFromAiMenu(page)
     },
   },
   {
@@ -217,7 +210,7 @@ const ENTRIES: Entry[] = [
       await page.locator(".menu .menu-item", { hasText: "Edit" }).click()
       await page.locator(".project-instructions-input").fill("Check the outline")
       await page.locator(".project-edit-ai").click()
-      await startFromPicker(page, null)
+      await startFromAiMenu(page)
     },
   },
   {
@@ -230,8 +223,6 @@ const ENTRIES: Entry[] = [
       const modal = page.locator(".modal")
       await modal.locator(".project-edit-title").fill("Shop")
       await modal.locator(".project-edit-ai").click()
-      const panel = page.locator(".ai-launch-picker")
-      if (await panel.isVisible().catch(() => false)) await startFromPicker(page, null)
     },
   },
 ]

@@ -7,6 +7,7 @@ import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute } from "../../help
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { closeMenu } from "../../helpers/menu"
 import { createNotes } from "../../helpers/vault"
+import { menuRow, startFromAiMenu } from "../../helpers/aiLaunchMenu"
 
 // LEV-433, plan C: "AI ▾ → Advance with AI / Brainstorm with AI" on a goal's
 // row starts a Claude Code session about it, as a chat in the right sidebar.
@@ -59,11 +60,7 @@ async function pickFromAi(page: Page, label: string): Promise<void> {
   const row = page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
   await row.hover()
   await row.locator(".goal-tree__ai").click()
-  const panel = page.locator(".ai-launch-picker")
-  await expect(panel).toHaveCount(1)
-  await expect(panel.locator('[data-mode="advance"]')).toHaveAttribute("aria-pressed", "true")
-  if (label === "Brainstorm with AI") await panel.locator('[data-mode="brainstorm"]').click()
-  await panel.locator('[data-ai-start="claude"]').click()
+  await startFromAiMenu(page, { mode: label === "Brainstorm with AI" ? "Brainstorm" : "Advance" })
 }
 
 /** The goal tree stays the active view with the chat at its right; the one task note is the session's. */
@@ -113,8 +110,8 @@ test("the goal screen's Brainstorm with AI opens the session beside the goal scr
   const screen = page.locator(".workspace-leaf.mod-active .goals-view")
   await expect(screen.locator(".goals-view__name")).toHaveValue(GOAL)
   await screen.locator(".goals-view__brainstorm").click()
-  await expect(page.locator(".ai-launch-picker [data-mode]")).toHaveCount(0)
-  await page.locator('[data-ai-start="claude"]').click()
+  await expect(menuRow(page, "Advance")).toHaveCount(0)
+  await startFromAiMenu(page)
 
   await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
   // The goal screen stays in front, with the chat at its right; the tree is not opened for it.

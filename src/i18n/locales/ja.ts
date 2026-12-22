@@ -1322,7 +1322,6 @@ export const ja = {
   // LEV-420: 1 ゴール 1 ノート。parent_goal で親子になる。
   goals: {
     aiPicker: {
-      taskSettings: "タスクの設定を使用",
       changed: "選んだノートまたはAIが変わりました。もう一度選んでください。",
       effortChanged: "モデルで使える思考量が変わりました。もう一度選んでください。",
       goal: "このゴールを AI に頼む",
@@ -1330,15 +1329,12 @@ export const ja = {
       task: "このタスクを AI に頼む",
       advance: "進める",
       brainstorm: "壁打ち",
-      advanceWith: "{agent}で進める",
-      brainstormWith: "{agent}で壁打ちする",
       default: "既定",
       automatic: "おまかせ",
       model: "既定のモデル",
       effort: "既定の思考量",
-      hint: "行を押すと始まります。右のボタンで、この回だけ思考量を変えられます。",
+      effortItem: "思考量",
       reload: "選択した AI で始めるには Obsidian を再読み込みしてください。",
-      effortFor: "{agent} の思考量",
     },
     // LEV-504: ☰ → 🎯 ゴールの画面。ゴールそのものを見て直す。
     screen: {
