@@ -304,6 +304,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
 
   const setupDeps = acpDeps(plugin, gateway, binaryLocator, vaultBasePath(plugin.app) ?? '')
   const projectInstructionsProvider = new ProjectInstructionsProvider(plugin.app, () => plugin.settings.projectTitlePrefix ?? '')
+  const chatThreads = chatThreadStoreOf(plugin.app)
   const learn = memoryLearner(plugin, projectInstructionsProvider)
   const deps: AiTaskManagerDeps = {
     app: plugin.app,
@@ -384,14 +385,14 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
       },
       getBotInstructions: async (room) => plugin.bots?.chats.instructions(room),
     },
-    chatThreads: chatThreadStoreOf(plugin.app),
+    chatThreads,
     recordChat: (conversation, thread) => {
       const recorder =
         plugin.sharedChats &&
         new ChatRecorder(plugin.sharedChats, conversation, thread, (path) =>
           vaultPathOf(path, vaultBasePath(plugin.app), !Platform.isLinux),
         )
-      const learner = new ChatLearner(conversation, thread, learn)
+      const learner = new ChatLearner(conversation, thread, learn, ({ host, sessionId }, count) => chatThreads.learned(host, sessionId, count))
       return {
         look: () => {
           recorder?.look()

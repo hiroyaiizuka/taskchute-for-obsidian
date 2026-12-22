@@ -10,11 +10,12 @@ const settle = async (): Promise<void> => {
 
 async function setUp(over: Partial<ChatThread> = {}, options: Parameters<typeof fakeConversation>[0] = {}) {
   const { chat, clients } = fakeConversation(options)
-  const learn = jest.fn<void, [ChatThread, string]>()
-  const learner = new ChatLearner(chat, () => ({ ...THREAD, ...over }), learn)
+  const learn = jest.fn<Promise<boolean>, [ChatThread, string]>(async () => true)
+  const onLearned = jest.fn<void, [ChatThread, number]>()
+  const learner = new ChatLearner(chat, () => ({ ...THREAD, ...over }), learn, onLearned)
   chat.onChange(() => learner.look())
   const say = (text: string): void => clients[0].events.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
-  return { chat, clients, learn, say }
+  return { chat, clients, learn, onLearned, say }
 }
 
 describe('what is learned from', () => {
@@ -75,7 +76,7 @@ describe('what is learned from', () => {
     looked.chat.end()
     expect(looked.learn).not.toHaveBeenCalled()
 
-    const { chat, clients, learn, say } = await setUp({}, { sessionId: 's', history })
+    const { chat, clients, learn, onLearned, say } = await setUp({}, { sessionId: 's', history })
     chat.start()
     await settle()
     chat.send({ text: 'More', attachments: [] })
@@ -86,5 +87,53 @@ describe('what is learned from', () => {
     chat.end()
 
     expect(learn).toHaveBeenCalledWith(expect.anything(), 'User: More\n\nAI: New reply')
+    await settle()
+    expect(onLearned).toHaveBeenCalledWith(expect.anything(), 2)
+  })
+
+  test('also what Obsidian was closed on before it could be learned', async () => {
+    const history = ['First', 'Second'].flatMap((text) => [
+      { sessionUpdate: 'user_message_chunk' as const, content: { type: 'text' as const, text } },
+      { sessionUpdate: 'agent_message_chunk' as const, content: { type: 'text' as const, text: `${text} reply` } },
+    ])
+    const { chat, learn } = await setUp({ learned: 1 }, { sessionId: 's', history })
+    chat.start()
+    await settle()
+
+    chat.end()
+
+    expect(learn).toHaveBeenCalledWith(expect.anything(), 'User: Second\n\nAI: Second reply')
+  })
+
+  test('all of a chat whose agent was started again in between', async () => {
+    const { chat, clients, learn, say } = await setUp({}, { sessionId: 's' })
+    chat.start()
+    await settle()
+    chat.send({ text: 'One', attachments: [] })
+    await settle()
+    say('First reply')
+    clients[0].finish()
+    await settle()
+    clients[0].die()
+    await settle()
+    chat.goOn('Go on')
+    await settle()
+    chat.end()
+
+    expect(learn).toHaveBeenCalledWith(expect.anything(), 'User: One\n\nAI: First reply')
+  })
+
+  test('what could not be learned now is not marked as learned', async () => {
+    const { chat, clients, learn, onLearned, say } = await setUp()
+    learn.mockResolvedValue(false)
+    chat.start({ text: 'Draft it', attachments: [] })
+    await settle()
+    say('Done.')
+    clients[0].finish()
+    await settle()
+    chat.end()
+    await settle()
+    expect(learn).toHaveBeenCalled()
+    expect(onLearned).not.toHaveBeenCalled()
   })
 })

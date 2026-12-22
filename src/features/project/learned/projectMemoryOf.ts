@@ -17,8 +17,8 @@ interface MemoryPlugin {
   aiTaskManager?: { ask(options: AiAskOptions): Promise<string> }
 }
 
-/** Has what was said in a chat added to the memory of its project. */
-export function memoryLearner(plugin: MemoryPlugin, projectNames: ProjectInstructionsProvider): (thread: ChatThread, talk: string) => void {
+/** Has what was said in a chat added to the memory of its project. False when that did not come about. */
+export function memoryLearner(plugin: MemoryPlugin, projectNames: ProjectInstructionsProvider): (thread: ChatThread, talk: string) => Promise<boolean> {
   const { app } = plugin
   const memory = new ProjectMemory({
     app,
@@ -29,15 +29,21 @@ export function memoryLearner(plugin: MemoryPlugin, projectNames: ProjectInstruc
       new Notice(text).messageEl.addEventListener('click', () => void app.workspace.getLeaf('tab').openFile(note))
     },
   })
-  return ({ project, host }, talk) => {
-    if (project === undefined || !isAiTaskSettingEnabled(plugin) || !isAiTaskLicensed(plugin)) return
+  return async ({ project, host }, talk) => {
+    if (project === undefined || !isAiTaskSettingEnabled(plugin) || !isAiTaskLicensed(plugin)) return false
     // What was said to one AI is not told to another.
-    if (!replyOnlyHosts(plugin.settings).includes(host)) return
+    if (!replyOnlyHosts(plugin.settings).includes(host)) return false
     const ask = (message: string): Promise<string> => {
       const manager = plugin.aiTaskManager
       return manager ? manager.ask({ host, message, env: {} }) : Promise.reject(new Error('AI is off'))
     }
-    // The work itself is done: that nothing was learned from it is not for the user to put right.
-    memory.learn(project, talk, ask).catch((error: unknown) => console.warn('[AiTask] Could not add to the memory of a project', error))
+    // The work itself is done: that nothing was learned from it is not for the user to put right. The chat's next end tries again.
+    try {
+      await memory.learn(project, talk, ask)
+      return true
+    } catch (error) {
+      console.warn('[AiTask] Could not add to the memory of a project', error)
+      return false
+    }
   }
 }

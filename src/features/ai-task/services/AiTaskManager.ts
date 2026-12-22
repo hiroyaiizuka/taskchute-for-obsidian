@@ -1719,7 +1719,7 @@ export class AiTaskManager {
       host,
       sessionId,
       name: chatName(record.taskName, items),
-      ...(isNew ? { startedAt: record.startedAt } : {}),
+      ...(isNew ? { startedAt: record.startedAt, learned: 0 } : {}),
     })
   }
 
@@ -2180,6 +2180,7 @@ export class AiTaskManager {
     this.throwIfDisposed()
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
+    if (this.isLeaving) throw new AiAskError('stopped')
     const { signal, message, ...rest } = options
     if (!getAcpAgent(rest.host).replyOnly) throw new AiAskError('host')
     const conversation = chat.createConversation({ ...rest, cwd: chat.quietFolder(), isReplyOnly: true, isOnce: true })
@@ -3430,7 +3431,11 @@ export class AiTaskManager {
    * Ends the agents of the chats without ending their runs: the next window
    * finds the runs cut off, and their conversations can be gone on with.
    */
+  /** The window goes away: nothing asked now could be answered. */
+  private isLeaving = false
+
   private leaveChats(): void {
+    this.isLeaving = true
     this.closeViewedConversation()
     for (const internal of this.runs.values()) internal.chat?.end()
   }
