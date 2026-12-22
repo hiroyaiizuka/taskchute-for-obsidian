@@ -26,6 +26,7 @@ function setup(kind: 'project' | 'goal') {
   }
   let mtime = 1
   let failing: (string | null)[] = []
+  let missesAfterMaking = 0
   const fail = (step: string) => { if (failing.includes(step)) throw new Error('offline') }
   jest.spyOn(TaskCreationService.prototype, 'createTaskFile').mockImplementation(async name => {
     fail(name)
@@ -51,6 +52,10 @@ function setup(kind: 'project' | 'goal') {
             if (p === record) {
               if (failing.includes('CLI exit')) run.cliEndedAt = 1
               fail('read record')
+              if (files.has('Tasks/Once.md') && missesAfterMaking > 0) {
+                missesAfterMaking--
+                throw new Error('offline')
+              }
             }
             return files.get(p)
           },
@@ -99,6 +104,8 @@ function setup(kind: 'project' | 'goal') {
     files, send, open, note: () => files.get(note)!, rules: () => files.get(rules)!,
     set: (text: string) => files.set(note, text),
     fail: (...steps: (string | null)[]) => { failing = steps },
+    /** The next `count` reads of the record fail, once the task Once is there. */
+    missAfterMaking: (count: number) => { missesAfterMaking = count },
     made: (folder: string) => [...files.keys()].filter(p => p.startsWith(folder + '/') && p !== note),
     /** The disk as a crash leaves it. Closing the old window afterwards must not touch it. */
     crash: async (session: { quit: () => void }) => {
@@ -407,6 +414,56 @@ test.each(['before', 'during'])('a record that cannot be read is announced once 
   expect(s.files.get(record)).toBe('[]')
   expect(s.made('Tasks')).toEqual([])
   expect(s.files.has(path)).toBe(true)
+})
+
+test.each([
+  ['the same proposal', []], ['a revised proposal', ['Later']],
+])('a task is not made twice when its record was missed once before a restart: %s', async (_, more) => {
+  const s = setup('goal')
+  s.files.set(record, '[]')
+  const session = s.open()
+  s.missAfterMaking(1)
+  s.send({ tasks: [{ name: 'Once' }] })
+  await poll()
+  expect(JSON.parse(s.files.get(record)!)).toEqual(['task:once'])
+  await s.crash(session)
+  s.open(true)
+  await poll()
+  s.send({ tasks: ['Once', ...more].map(name => ({ name })) })
+  await poll()
+  expect(s.made('Tasks')).toEqual(['Once', ...more].map(name => 'Tasks/' + name + '.md'))
+})
+
+test('a record that stays unreadable after a task is made is left as it is, and later proposals still work', async () => {
+  const s = setup('goal')
+  s.files.set(record, '["task:other"]')
+  s.open()
+  s.missAfterMaking(Infinity)
+  s.send({ tasks: [{ name: 'Once' }] })
+  await poll()
+  await poll()
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md'])
+  expect(s.files.get(record)).toBe('["task:other"]')
+  expect(s.files.has(path)).toBe(true)
+  s.missAfterMaking(0)
+  s.send({ tasks: [{ name: 'Once' }, { name: 'Later' }] })
+  await poll()
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md', 'Tasks/Later.md'])
+  expect(JSON.parse(s.files.get(record)!)).toEqual(['task:other', 'task:once', 'task:later'])
+})
+
+test('a record missed once before the review does not stop it, and a note synced meanwhile is still kept', async () => {
+  const s = setup('project')
+  s.files.set(record, '[]')
+  s.open()
+  s.missAfterMaking(1)
+  s.send(mixed)
+  await poll()
+  expect(fields()).toEqual(['content', 'instructions'])
+  s.set(header + 'Synced\n')
+  await save('content', 'instructions')
+  expect(s.note()).toBe(header + 'Synced\n')
+  expect(s.rules()).toBe('Rules\n')
 })
 
 test('instructions kept in a note other than AGENTS.md are left alone, and the notice says why', async () => {
