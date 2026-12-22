@@ -9,7 +9,7 @@
 import { windowsJoin } from '../agents/windowsPaths'
 import type { AiTaskHost } from '../types'
 import type { AiCliLaunchSpec, BinaryLocator, LocatableId } from '../services/BinaryLocator'
-import type { ExecCaptureResult } from '../services/NodeProcessGateway'
+import type { ExecCaptureResult, ProcessGateway } from '../services/NodeProcessGateway'
 import type { AcpProgramId } from './acpPrograms'
 
 type Env = Record<string, string | undefined>
@@ -31,6 +31,8 @@ export interface AcpAgent {
     read(result: ExecCaptureResult): SignInState
   }
 }
+
+export const VERSION_TIMEOUT_MS = 15_000
 
 /** The adapters run on this Node.js or newer (claude-agent-acp's `engines`). */
 export const MIN_NODE_VERSION = '22.0.0'
@@ -90,7 +92,7 @@ export interface AcpLaunchDeps {
     getBaseEnv(): Env
     getPlatform(): string
     isFile(path: string): Promise<boolean>
-  }
+  } & Pick<ProcessGateway, 'execCapture'>
   /** The Codex CLI chosen in the settings, if any: the adapter then runs it instead of its own. */
   hasCodexOverride(): boolean
 }
@@ -120,7 +122,10 @@ function childEnv(gateway: AcpLaunchDeps['gateway'], nodePath?: string): Env {
 async function singleExecutable(spec: AiCliLaunchSpec, deps: AcpLaunchDeps): Promise<string | undefined> {
   if (spec.argvPrefix.length === 0) return spec.executable
   const native = windowsJoin(dirname(spec.argvPrefix[0]), 'bin', 'claude.exe')
-  return (await deps.gateway.isFile(native)) ? native : undefined
+  if (!(await deps.gateway.isFile(native))) return undefined
+  // It is only a placeholder when npm did not run the package's install script.
+  const { code } = await deps.gateway.execCapture(native, ['--version'], VERSION_TIMEOUT_MS)
+  return code === 0 ? native : undefined
 }
 
 /** Throws AiBinaryNotFoundError naming the first program that is missing. */

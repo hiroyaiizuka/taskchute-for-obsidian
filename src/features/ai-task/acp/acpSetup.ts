@@ -8,7 +8,7 @@ import { stableTimeoutSource } from '@/utils/stableTimer'
 import type { AiTaskHost } from '../types'
 import { AiBinaryNotFoundError, type AiCliLaunchSpec, type LocatableId } from '../services/BinaryLocator'
 import type { ExecCaptureResult, ProcessGateway } from '../services/NodeProcessGateway'
-import { getAcpAgent, MIN_NODE_VERSION, resolveAcpLaunch, type AcpLaunchDeps, type SignInState } from './acpAgents'
+import { getAcpAgent, MIN_NODE_VERSION, resolveAcpLaunch, VERSION_TIMEOUT_MS, type AcpLaunchDeps, type SignInState } from './acpAgents'
 import { AcpClient, AcpAuthRequiredError, AcpExitError } from './AcpClient'
 
 export type AcpSetupItemId = 'node' | 'cli' | 'adapter' | 'start' | 'signIn'
@@ -32,13 +32,12 @@ export interface AcpSetupItem {
 }
 
 export interface AcpSetupDeps extends AcpLaunchDeps {
-  gateway: AcpLaunchDeps['gateway'] & Pick<ProcessGateway, 'spawnProcess' | 'execCapture'>
+  gateway: AcpLaunchDeps['gateway'] & Pick<ProcessGateway, 'spawnProcess'>
   /** Where the agent is started; any folder that exists. */
   cwd: string
   clientVersion: string
 }
 
-const VERSION_TIMEOUT_MS = 15_000
 /** The first start of an adapter reads many files, slowly on some disks. */
 const START_TIMEOUT_MS = 45_000
 
