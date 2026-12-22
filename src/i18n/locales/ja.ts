@@ -980,9 +980,11 @@ export const ja = {
       pinFailed: "ピン留めを変えられませんでした。",
       emptyFilter: "この種類の資料はありません。",
       projectNote: "プロジェクトノート",
+      madeBy: "{agent} が作った",
       filter: {
         label: "資料の種類",
         notes: "ノート",
+        outputs: "成果物",
         files: "画像・ファイル",
       },
       relation: {
@@ -994,6 +996,7 @@ export const ja = {
       },
     },
     dialog: {
+      chats: "AI",
       status: "状態",
       routineStays: "{status}（ルーチンは戻せません）",
       commentDeleted: "コメントを消しました。",
@@ -1746,6 +1749,12 @@ export const ja = {
     close: "止めて閉じる",
     closeConfirm: "AI を止めて閉じますか",
     cancel: "キャンセル",
+    outputs: "成果物",
+    elsewhere: {
+      tag: "ほかのパソコン",
+      title: "ほかのパソコンで始めた会話です",
+      body: "続きはそのパソコンから送れます。",
+    },
     noteGone: "このノートはもうありません。",
     gone: "この会話はもう見つかりません（ファイルかフォルダがありません）。",
     startFailed: "会話を始められませんでした: {error}",

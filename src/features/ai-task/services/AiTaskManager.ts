@@ -56,7 +56,8 @@ import { getAcpAgent } from '../acp/acpAgents'
 import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
 import { runHandle, type ChatConversation, type ChatConversationDeps } from '../chat/ChatConversation'
 import type { ChatItem } from '../chat/ChatTranscript'
-import { moveOrigin, type ChatOrigin, type ChatThreadStore } from '../chat/ChatThreadStore'
+import { moveOrigin, type ChatOrigin, type ChatThread, type ChatThreadStore } from '../chat/ChatThreadStore'
+import type { ChatRecorder } from '../chat/chatRecorder'
 import { chatName } from '../chat/chatName'
 import { allowsEverything, chatLaunchSettings } from '../chat/chatLaunchSettings'
 import type { FollowUpLogInfo } from './AiTaskLogWriter'
@@ -423,6 +424,8 @@ export interface AiTaskManagerDeps {
   }
   /** What the chats of this device were started from. */
   chatThreads?: ChatThreadStore
+  /** Writes down a chat for the other devices of the vault. */
+  recordChat?(conversation: ChatConversation, thread: () => ChatThread | undefined): Pick<ChatRecorder, 'look'> | undefined
   /** Optional Recipe v2 preflight. Disabled/missing recipes return null. */
   recipeContextProvider?: {
     getSnapshot(
@@ -1670,9 +1673,11 @@ export class AiTaskManager {
     internal.handle = runHandle(conversation, (outcome) => this.handleExit(internal, outcome))
     // Whoever lists the runs hears when one starts or stops waiting for the user.
     let shown = ''
+    const recorder = this.deps.recordChat?.(conversation, () => this.deps.chatThreads?.find(host, conversation.sessionId))
     conversation.onChange(() => {
       const now = `${conversation.phase.kind} ${conversation.needsUser} ${conversation.sessionId ?? ''}`
       this.keepThread(internal.record, conversation, sessionId === undefined)
+      recorder?.look()
       if (now === shown || conversation.phase.kind === 'ended') return
       shown = now
       this.notifyChange(internal.record)
@@ -1709,6 +1714,14 @@ export class AiTaskManager {
 
   getChatThreads(): ChatThreadStore | undefined {
     return this.deps.chatThreads
+  }
+
+  /** The run that goes on with a chat now, by the chat's id. */
+  liveRunOf(threadId: string): AiRunRecord | undefined {
+    for (const { record, chat, exited } of this.runs.values()) {
+      if (!exited && chat && this.deps.chatThreads?.find(chat.host, chat.sessionId)?.id === threadId) return record
+    }
+    return undefined
   }
 
   checkSetup(...[host, onChange]: Parameters<ChatSetupCheck>): ReturnType<ChatSetupCheck> {

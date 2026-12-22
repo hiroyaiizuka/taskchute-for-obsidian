@@ -18,6 +18,7 @@ import { projectDisplayName } from "@/features/project/instructions/openProjectI
 import { listOpenProjects } from "@/features/project/openProjects"
 import { chatScreenChanged } from "@/features/ai-task/chat/chatScreen"
 import { chatThreadStoreOf } from "@/features/ai-task/chat/ChatThreadStore"
+import { SharedChatStore } from "@/features/ai-task/chat/SharedChatStore"
 import { ChatView } from "@/features/ai-task/ui/chat/ChatView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
 import { createCommandRegistrar } from "../commands/registerTaskCommands"
@@ -280,13 +281,24 @@ export async function bootstrapPlugin(
           else new Notice(t("aiChat.noteGone", "This note no longer exists."))
         },
         bots: () => plugin.bots?.chats,
+        sharedChats: () => plugin.sharedChats,
       }),
   )
+  const sharedChats = new SharedChatStore(
+    plugin.app,
+    () => `${plugin.pathManager.getAiPath?.() ?? "TaskChute/AI"}/Chats`,
+    (path) => plugin.pathManager.ensureFolderExists(path),
+  )
+  plugin.sharedChats = sharedChats
+  plugin.app.workspace.onLayoutReady(() => {
+    if (!unloaded) plugin.register(sharedChats.watch())
+  })
   plugin.registerEvent(
     plugin.app.vault.on("rename", (file, oldPath) => {
       // Also while AI is off: the chats are there again once it is on.
       const threads = plugin.aiTaskManager?.getChatThreads() ?? chatThreadStoreOf(plugin.app)
       threads.rename(oldPath, file.path)
+      sharedChats.rename(oldPath, file.path).catch((error: unknown) => console.error("[AiTask] Could not follow a rename in the chats", error))
       chatScreenChanged(plugin.app)
     }),
   )

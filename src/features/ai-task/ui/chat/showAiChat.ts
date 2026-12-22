@@ -25,6 +25,15 @@ export async function startProjectChat(app: App, project: string): Promise<void>
   }
 }
 
+/** Opens a chat of the vault's projects in the right sidebar, by its id. */
+export async function openSharedChat(app: App, id: string): Promise<void> {
+  try {
+    await (await showAiChats(app))?.openShared(id)
+  } catch (error) {
+    console.error('[ChatView] Could not open the chat', error)
+  }
+}
+
 /** Shows the chat of a run in the right sidebar. */
 export async function showAiChatRun(app: App, runId: string): Promise<void> {
   try {

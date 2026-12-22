@@ -88,6 +88,24 @@ test('files in, linked from and linking to the project and its tasks, newest fir
   ).toEqual([`d.md backlink ${T}`, `c.pdf property ${T}`, `b.png embed ${P}`, `a.md link ${P}`])
 })
 
+test('a file a chat of the project wrote says which one wrote it last', () => {
+  const { plugin, file } = vault({ [P]: { links: ['a.md'] }, [T]: {}, 'a.md': {}, 'b.png': {} })
+  const chat = (id: string, project: string, outputs: { path: string; at: number }[]) => ({ id, host: 'claude', name: id, startedAt: 1, updatedAt: 1, project, outputs })
+  const chats = [
+    chat('later', P, [{ path: 'a.md', at: 5 }]),
+    chat('earlier', P, [{ path: 'a.md', at: 2 }, { path: 'b.png', at: 2 }, { path: 'gone.md', at: 2 }, { path: T, at: 2 }]),
+    chat('other', 'Projects/Other.md', [{ path: 'b.png', at: 9 }]),
+  ]
+  const read = (active: boolean) => {
+    Object.assign(plugin, { licenseManager: { isActive: () => active }, sharedChats: { list: () => chats } })
+    plugin.settings.aiTaskEnabled = true
+    return readMaterials(plugin, file(P), [T]).map(({ file: { path }, writer, relation }) => [path, writer?.name ?? relation])
+  }
+
+  expect(read(true)).toEqual([['b.png', 'earlier'], ['a.md', 'later']])
+  expect(read(false)).toEqual([['a.md', 'link']])
+})
+
 test("TaskChute's own notes and the days of the project's log are not materials", () => {
   expect(
     read({

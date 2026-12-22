@@ -12149,6 +12149,36 @@ button.goals-view__to-tree:hover {
   font-variant-numeric: tabular-nums;
 }
 
+.task-card-dialog__pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.task-card-dialog__pills > .task-card-dialog__pill {
+  height: auto;
+  padding: 2px 12px;
+  border: 1px solid currentcolor;
+  border-radius: 12px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
+}
+
+.task-card-dialog__pills > .task-card-dialog__pill.is-running {
+  color: var(--color-orange);
+}
+
+.task-card-dialog__pills > .task-card-dialog__pill.is-succeeded {
+  color: var(--color-green);
+}
+
+.task-card-dialog__pills > .task-card-dialog__pill.is-failed {
+  color: var(--color-red);
+}
+
 .task-card-dialog__stars {
   color: var(--background-modifier-border-hover);
 }
@@ -12354,6 +12384,14 @@ button.goals-view__to-tree:hover {
   color: var(--color-orange);
   font-size: var(--font-ui-smaller);
   font-weight: var(--font-semibold);
+}
+
+.ai-chat__elsewhere-tag {
+  margin-inline-start: auto;
+  padding: 0 var(--size-4-2);
+  border-radius: 10px;
+  background-color: var(--background-modifier-border);
+  color: var(--text-muted);
 }
 
 .ai-chat__list-rows {
@@ -12760,6 +12798,24 @@ button.goals-view__to-tree:hover {
   40% {
     opacity: 1;
   }
+}
+
+/* What a chat of another device wrote */
+
+.ai-chat__outputs {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--size-2-2);
+  margin-top: var(--size-4-4);
+}
+
+.ai-chat__outputs > button.ai-chat__output {
+  gap: var(--size-2-2);
+  height: auto;
+  max-width: 100%;
+  white-space: normal;
+  text-align: start;
 }
 
 /* Cards in the chat */

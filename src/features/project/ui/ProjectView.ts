@@ -39,8 +39,9 @@ import {
 import { cardTime, columnLabel, dayWithWeekday, tickElapsed } from './taskCardText'
 import { ProjectCommentsWindow } from './ProjectCommentsWindow'
 import { ProjectMaterialsTab } from './ProjectMaterialsTab'
-import { startProjectChat } from '@/features/ai-task/ui/chat/showAiChat'
+import { openSharedChat, startProjectChat } from '@/features/ai-task/ui/chat/showAiChat'
 import { iconTextButton } from '@/features/bot/ui/botButton'
+import { taskChats } from './taskChats'
 import { TaskCardDialog } from './TaskCardDialog'
 import { TaskCardDrag } from './TaskCardDrag'
 import { askTaskTimes } from './TaskTimesModal'
@@ -195,6 +196,7 @@ export class ProjectView extends ItemView {
       }
       schedule()
     }))
+    this.register(this.plugin.sharedChats?.onChange(schedule) ?? (() => undefined))
     // Timers and runs are in files of their own, which change no note.
     const records = `${this.plugin.pathManager.getLogDataPath()}/`
     const recorded = (file: { path: string }) => {
@@ -595,6 +597,8 @@ export class ProjectView extends ItemView {
         const row = cardInstance(this.app, card)
         if (row && card.run) void this.showCompletion(row, card.run.date)
       },
+      chatsOf: (card) => taskChats(this.plugin, card.task.path, new Date()),
+      openChat: (id) => void openSharedChat(this.app, id),
     })
     dialog.setCloseCallback(() => {
       if (this.dialog === dialog) this.dialog = null

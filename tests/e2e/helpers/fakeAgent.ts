@@ -54,6 +54,21 @@ export const reply = (text: string): FakeStep => ({
   update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
 })
 
+/** The agent wrote a file: what it says of it, and the file itself. */
+export const writes = (file: string, text: string): FakeStep[] => [
+  { write: { file, text } },
+  {
+    update: {
+      sessionUpdate: "tool_call",
+      toolCallId: `write ${file}`,
+      title: `Write ${file}`,
+      kind: "edit",
+      status: "completed",
+      content: [{ type: "diff", path: file, newText: text }],
+    },
+  },
+]
+
 /** Runs in the agent's own process: only what Node.js has. */
 const AGENT_SOURCE = String.raw`
 const fs = require("node:fs")

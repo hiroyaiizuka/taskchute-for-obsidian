@@ -984,9 +984,11 @@ export const en = {
       pinFailed: "Could not change the pin.",
       emptyFilter: "Nothing of this kind.",
       projectNote: "Project note",
+      madeBy: "Made by {agent}",
       filter: {
         label: "Kind of material",
         notes: "Notes",
+        outputs: "Outputs",
         files: "Images and files",
       },
       relation: {
@@ -998,6 +1000,7 @@ export const en = {
       },
     },
     dialog: {
+      chats: "AI",
       status: "Status",
       routineStays: "{status} (not for a routine)",
       commentDeleted: "Deleted the comment.",
@@ -1750,6 +1753,12 @@ export const en = {
     close: "Stop and close",
     closeConfirm: "Stop the AI and close?",
     cancel: "Cancel",
+    outputs: "Outputs",
+    elsewhere: {
+      tag: "Another computer",
+      title: "This chat was started on another computer",
+      body: "You can go on with it on that computer.",
+    },
     noteGone: "This note no longer exists.",
     gone: "This chat can no longer be found (its file or folder is gone).",
     startFailed: "Could not start the chat: {error}",
