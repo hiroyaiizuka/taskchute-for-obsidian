@@ -107,17 +107,22 @@ describe('a memory that became too long', () => {
   const mine = Array.from({ length: 25 }, (_, index) => `${index} ${'a'.repeat(170)}`)
   const long = `Mine.\n\n## Added by AI\n\n${mine.slice(0, 10).map((line) => `- ${line}`).join('\n')}\n- Written by hand\n- ${mine[10]} changed by hand\n${mine.slice(11).map((line) => `- ${line}`).join('\n')}\n`
 
+  const shorter = Array.from({ length: 10 }, (_, index) => `${index} ${'b'.repeat(180)}`)
+
   test('only the AI\'s own lines are made fewer', async () => {
     const { vault, learn } = await setUp(long, mine)
 
-    const ask = await learn(answer('New.'), answer('Short.', 'Written by hand', 'Shorter.'))
+    const ask = await learn(answer('New.'), answer(...shorter, 'Written by hand'))
 
     expect(ask).toHaveBeenCalledTimes(2)
-    expect(vault.text(NOTE)).toBe(`Mine.\n\n## Added by AI\n\n- Short.\n- Shorter.\n- Written by hand\n- ${mine[10]} changed by hand\n`)
-    expect(JSON.parse(vault.text(LINES))).toEqual({ version: 1, lines: ['Short.', 'Shorter.'] })
+    expect(vault.text(NOTE)).toBe(`Mine.\n\n## Added by AI\n\n${shorter.map((line) => `- ${line}`).join('\n')}\n- Written by hand\n- ${mine[10]} changed by hand\n`)
+    expect(JSON.parse(vault.text(LINES))).toEqual({ version: 1, lines: shorter })
   })
 
-  test.each([['nothing', answer()], ['no JSON', 'Done.'], ['more than before', answer(...Array.from({ length: 40 }, (_, index) => `${index} ${'b'.repeat(180)}`))]])(
+  test.each([['nothing', answer()], ['no JSON', 'Done.'], ['more than before', answer(...Array.from({ length: 40 }, (_, index) => `${index} ${'b'.repeat(180)}`))],
+    ['hardly anything', answer('Short.')],
+    ['a line that is too long', answer(...shorter, 'c'.repeat(201))],
+  ])(
     'an answer with %s changes nothing',
     async (_name, text) => {
       const { vault, learn } = await setUp(long, mine)

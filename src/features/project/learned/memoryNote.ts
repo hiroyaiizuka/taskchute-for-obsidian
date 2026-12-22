@@ -3,6 +3,8 @@ import { plain, readJsonObject, textOf } from '@/utils/aiAnswer'
 /** How many lines are added at once, and how long one may be. */
 export const MAX_NEW_LINES = 3
 export const MAX_LINE = 200
+/** Asked for is about half. */
+const LEAST_KEPT = 0.2
 
 /** The headings the AI's lines are under, in each language of the plugin: a vault can be used in both. */
 const HEADINGS = { en: '## Added by AI', ja: '## AI が書き足したこと' }
@@ -13,14 +15,18 @@ export function readNewLines(answer: string, memory: string): string[] | null {
   return lines && withoutKnown(lines, memory.split('\n')).slice(0, MAX_NEW_LINES)
 }
 
-/** The shorter list for `mine`, lines of the AI; null when the answer is not one, or is no shorter. */
+/**
+ * The shorter list for `mine`, lines of the AI; null when the answer is not
+ * one, is no shorter, or leaves out so much that something went wrong.
+ */
 export function readTidiedLines(answer: string, mine: readonly string[], memory: string): string[] | null {
   const lines = readLines(answer)
-  if (!lines) return null
+  // A line that is too long holds several of the old ones: without it they would be lost.
+  if (!lines || lines.length < countOfLines(answer)) return null
   const isMine = new Set(mine)
   const others = memory.split('\n').filter((line) => !isMine.has(textOfItem(line)))
   const next = withoutKnown(lines, others)
-  return next.length > 0 && sizeOf(next) < sizeOf(mine) ? next : null
+  return sizeOf(next) < sizeOf(mine) && sizeOf(next) >= sizeOf(mine) * LEAST_KEPT ? next : null
 }
 
 /** The lines of the note that the AI wrote and nobody changed since, in order. `known` are those it ever wrote. */
@@ -74,6 +80,11 @@ export function sizeOf(lines: readonly string[]): number {
 /** What a list item says, when it is written as the plugin writes one; else nothing. */
 function textOfItem(line: string): string {
   return line.startsWith('- ') ? line.slice(2).replace(/\r$/u, '') : ''
+}
+
+function countOfLines(answer: string): number {
+  const lines = readJsonObject(answer)?.['lines']
+  return Array.isArray(lines) ? lines.length : 0
 }
 
 /** `lines` of the answer, each as one line of text; what is no such line is left out. */
