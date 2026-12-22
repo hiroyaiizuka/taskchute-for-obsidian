@@ -3,6 +3,7 @@ import type { TaskChutePluginLike } from '@/types'
 import type { TaskLogEntry } from '@/types/ExecutionLog'
 import { DeviceIdentityService } from '@/services/DeviceIdentityService'
 import { LOG_INBOX_FOLDER } from '../constants'
+import { MonthSyncCoordinator } from './MonthSyncCoordinator'
 
 export type ExecutionLogDeltaOperation = 'upsert' | 'delete' | 'summary'
 
@@ -35,9 +36,6 @@ export interface ExecutionLogDeltaPayload {
 const DEFAULT_SCHEMA_VERSION = 1
 
 export class ExecutionLogDeltaWriter {
-  // Per-file write queue to prevent race conditions
-  private writeQueues: Map<string, Promise<void>> = new Map()
-
   constructor(
     private readonly plugin: TaskChutePluginLike,
     private readonly deviceIdentity: DeviceIdentityService,
@@ -61,9 +59,8 @@ export class ExecutionLogDeltaWriter {
     const directory = await this.ensureDeviceInbox(deviceId)
     const deltaPath = normalizePath(`${directory}/${payload.monthKey}.jsonl`)
 
-    // Queue writes to the same file to prevent race conditions
-    const previousWrite = (this.writeQueues.get(deltaPath) ?? Promise.resolve()).catch(() => {})
-    const currentWrite = previousWrite.then(async () => {
+    // Restore can remove the inbox file between copying it and committing the snapshot.
+    const currentWrite = MonthSyncCoordinator.withMonthLock(payload.monthKey, async () => {
       await this.ensureFileExists(deltaPath, adapter)
 
       const record: ExecutionLogDeltaRecord = {
@@ -86,9 +83,6 @@ export class ExecutionLogDeltaWriter {
       const existing = await adapter.read(deltaPath)
       await adapter.write(deltaPath, `${existing}${line}`)
     })
-
-    // Keep the queue flowing even if this write fails
-    this.writeQueues.set(deltaPath, currentWrite.catch(() => {}))
 
     // Propagate error to caller while logging it
     try {
