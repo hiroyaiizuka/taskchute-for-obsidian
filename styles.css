@@ -13530,8 +13530,49 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   color: var(--interactive-accent);
 }
 
-.bot-run__again {
+.bot-icon-button {
+  flex: 0 0 auto;
   gap: 6px;
+}
+
+.bot-schedule__change {
+  margin-inline-start: auto;
+}
+
+.bot-view__bot > .bot-view__talk {
+  border: 1px solid var(--background-modifier-border);
+  background: transparent;
+  box-shadow: none;
+}
+
+.bot-change__row,
+.bot-change__done {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.bot-change__row > s,
+.bot-change__done > span {
+  color: var(--text-muted);
+}
+
+.bot-change__done.is-applied > .taskchute-icon {
+  color: var(--text-success);
+}
+
+/* Answers to press: only under what was said last. */
+
+.bot-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+  padding-block-start: var(--size-4-2);
+}
+
+.ai-chat__item:not(:last-child) .bot-choices {
+  display: none;
 }
 
 .bot-runner {

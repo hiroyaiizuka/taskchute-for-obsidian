@@ -83,6 +83,8 @@ export interface ChatConversationDeps {
   allowsEverything?: boolean
   /** It may only answer: whatever it asks to be allowed is refused. */
   isReplyOnly?: boolean
+  /** Nobody goes on with it after its one answer. */
+  isOnce?: boolean
   /** Goes along with the first message, for the agent only; read when it is sent. */
   instructions?(): Promise<string | undefined>
   /** The conversation to go on with, by the agent's own id. */
@@ -111,6 +113,8 @@ export class ChatConversation {
   private isBlank = false
   /** The instructions have not gone out yet. */
   private owesInstructions = false
+  /** What happened beside the chat since the last message. */
+  private mentions: string[] = []
   private commands_: readonly AvailableCommand[] = []
   private options_: readonly SessionConfigOption[] = []
   /** Answers of the questions that are open, by the item that shows them. */
@@ -158,8 +162,9 @@ export class ChatConversation {
     return this.commands_
   }
 
+  /** What the user can choose: not the mode, where it may only answer. */
   get options(): readonly SessionConfigOption[] {
-    return this.options_
+    return this.deps.isReplyOnly ? this.options_.filter(({ category }) => category !== 'mode') : this.options_
   }
 
   /** Whether it waits for the user: a question, a sign-in, or something to install. */
@@ -196,6 +201,11 @@ export class ChatConversation {
     }
     this.queue_ = [...this.queue_, { ...draft, id: this.nextDraftId++ }]
     this.changed()
+  }
+
+  /** Tells the agent, with the next message, what the user does not see in it. */
+  mention(text: string): void {
+    this.mentions.push(text)
   }
 
   /** Takes a message back that has not been sent. */
@@ -370,10 +380,12 @@ export class ChatConversation {
   private async openSession(): Promise<void> {
     const { client } = this
     if (!client) return
+    const { host, isReplyOnly, isOnce = false } = this.deps
+    const meta = isReplyOnly ? getAcpAgent(host).replyOnly?.meta?.({ isOnce }) : undefined
     // An agent does not keep a conversation in which nothing was said.
     if (this.sessionId_ === undefined || this.isBlank) {
       this.isBlank = true
-      this.sessionId_ = await client.newSession(this.deps.isReplyOnly ? getAcpAgent(this.deps.host).replyOnly?.meta : undefined)
+      this.sessionId_ = await client.newSession(meta)
       this.deps.onEvent?.({ kind: 'init', sessionId: this.sessionId_ })
       return
     }
@@ -383,7 +395,7 @@ export class ChatConversation {
     if (!known) this.transcript.clear()
     this.muted = known
     try {
-      const { replayed } = await client.resumeSession(this.sessionId_)
+      const { replayed } = await client.resumeSession(this.sessionId_, meta)
       if (this.client !== client) return
       this.transcript.endText()
       this.transcript.endPlan()
@@ -490,6 +502,10 @@ export class ChatConversation {
         // After the user's words, which the agents name the conversation after.
         if (instructions) prompt.push({ type: 'text', text: unseen(instructions) })
         this.owesInstructions = false
+      }
+      if (this.mentions.length > 0 && !this.isCommand(draft)) {
+        prompt.push({ type: 'text', text: unseen(this.mentions.join('\n')) })
+        this.mentions = []
       }
       this.isBlank = false
       reason = await client.prompt(prompt)

@@ -415,6 +415,8 @@ export interface AiTaskManagerDeps {
     getOrigin(taskFile: TFile, frontmatter: Record<string, unknown> | undefined): Pick<ChatOrigin, 'project' | 'goal'>
     /** What a chat of no task hands over of its project. */
     getInstructions(project: string): Promise<ProjectInstructionsForPrompt & { notePath: string } | null>
+    /** What a Bot is told before the first message of a chat with it. */
+    getBotInstructions?(room: string): Promise<string | undefined>
   }
   /** What the chats of this device were started from. */
   chatThreads?: ChatThreadStore
@@ -438,7 +440,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'instructions' | 'sessionId' | 'shown' | 'onEvent'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'onEvent'
 >
 
 /**
@@ -591,6 +593,8 @@ export interface AiAgentSessionOptions {
   extraArgs?: readonly string[]
   /** The project note the chat is about; its AI instructions go along with the first message. */
   project?: string
+  /** The folder of the Bot the chat is with. It answers, and changes nothing. */
+  bot?: string
   cols?: number
   rows?: number
 }
@@ -1646,6 +1650,7 @@ export class AiTaskManager {
       env: internal.record.taskPath === '' ? {} : buildAiRunEnv(internal.record),
       settings: sessionId === undefined ? chatLaunchSettings(host, args) : undefined,
       allowsEverything: allowsEverything(host, args),
+      isReplyOnly: internal.record.origin?.bot !== undefined,
       instructions: withInstructions
         ? async () => {
             const text = await this.readInstructions(internal.record)
@@ -1674,6 +1679,7 @@ export class AiTaskManager {
 
   /** What a chat hands over of its project now; its origin says from which note. */
   async readInstructions({ origin }: AiRunRecord): Promise<string | undefined> {
+    if (origin?.bot !== undefined) return this.deps.chatOriginProvider?.getBotInstructions?.(origin.bot)
     if (origin?.project === undefined) return undefined
     const found = await this.deps.chatOriginProvider?.getInstructions(origin.project)
     const text = (found && buildProjectInstructionsBlock(found)) ?? undefined
@@ -2093,7 +2099,16 @@ export class AiTaskManager {
    */
   async resumeAgentSession(options: AiSessionResumeOptions): Promise<AiRunRecord> {
     this.throwIfDisposed()
-    if (this.deps.chat) return this.launchChatSession(options, { args: [], prompt: '', sessionId: options.sessionId })
+    if (this.deps.chat) {
+      const bot = this.deps.chatThreads?.find(options.host, options.sessionId)?.bot
+      return this.launchChatSession(options, {
+        args: [],
+        prompt: '',
+        sessionId: options.sessionId,
+        // A Bot is told how things are now.
+        ...(bot === undefined ? {} : { withInstructions: true, origin: { bot } }),
+      })
+    }
     const terminal = this.deps.terminal
     const resumeArgs = getAiAgent(options.host).sessions?.resumeArgs(options.sessionId)
     await this.ensureTerminalSupportSettled('terminal')
@@ -2111,14 +2126,15 @@ export class AiTaskManager {
   async startAgentSession(options: AiAgentSessionOptions): Promise<AiRunRecord> {
     this.throwIfDisposed()
     if (this.deps.chat) {
-      const { project } = options
+      const { project, bot } = options
       const record = this.launchChatSession(options, {
         args: options.extraArgs ?? [],
         prompt: options.prompt,
-        withInstructions: project !== undefined,
-        origin: project === undefined ? {} : { project },
+        withInstructions: project !== undefined || bot !== undefined,
+        origin: { ...(project === undefined ? {} : { project }), ...(bot === undefined ? {} : { bot }) },
       })
-      await this.readInstructions(record)
+      // Which note they are from is shown before the first message.
+      if (project !== undefined) await this.readInstructions(record)
       return record
     }
     await this.ensureTerminalSupportSettled('terminal')
@@ -2138,7 +2154,7 @@ export class AiTaskManager {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
     const { signal, message, ...rest } = options
-    const conversation = chat.createConversation({ ...rest, isReplyOnly: true })
+    const conversation = chat.createConversation({ ...rest, isReplyOnly: true, isOnce: true })
     this.asking.add(conversation)
     try {
       return await answerOf(conversation, message, signal)

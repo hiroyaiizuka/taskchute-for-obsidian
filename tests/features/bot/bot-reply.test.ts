@@ -1,5 +1,5 @@
 import type { DigestTarget } from '@/features/bot/botDigest'
-import { readLookAround, readMemory } from '@/features/bot/botReply'
+import { readLookAround, readMemory, readTakenAnswers } from '@/features/bot/botReply'
 import type { BotItem, BotSuggestion } from '@/features/bot/botTypes'
 
 const NOW = new Date('2026-12-22T12:00:00Z')
@@ -81,4 +81,20 @@ test('the memory is taken only when there is one', () => {
   expect(readMemory('{"memory":"  - Mondays are for writing\\n"}')).toBe('- Mondays are for writing\n')
   expect(readMemory('{"memory":""}')).toBeNull()
   expect(readMemory('Nothing to change.')).toBeNull()
+})
+
+test('what a Bot takes from the answers is read one by one, with a day only from today on', () => {
+  const answers = [
+    { item: 'A2', reply: 'Next week.', date: '2026-12-28' },
+    { item: 'A1', reply: 'This week.', date: '2026-12-01' },
+    { item: 'A3', reply: 'On a day there is not.', date: '2027-02-30' },
+    { item: 'A1', reply: 'Twice.', date: null },
+    { item: 'A9', reply: 'Of no question.', date: null },
+  ]
+  expect(readTakenAnswers(JSON.stringify({ answers }), 3, '2026-12-22')).toEqual([
+    { index: 1, reply: 'Next week.', date: '2026-12-28' },
+    { index: 0, reply: 'This week.', date: null },
+    { index: 2, reply: 'On a day there is not.', date: null },
+  ])
+  expect(readTakenAnswers('{"answers":[]}', 3, '2026-12-22')).toBeNull()
 })

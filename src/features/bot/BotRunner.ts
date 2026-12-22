@@ -1,24 +1,29 @@
-import { Platform } from 'obsidian'
+import { Notice, Platform } from 'obsidian'
 import { t } from '@/i18n'
 import { AiAskError } from '@/features/ai-task/chat/askOnce'
 import { resolveDefaultAiHost } from '@/features/ai-task/config/enabledAgents'
 import { describeDeviceLabel } from '@/features/license'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import { DeviceIdentityService } from '@/services/DeviceIdentityService'
+import { showUndoNotice } from '@/ui/components/undoNotice'
+import { formatDate } from '@/utils/date'
 import { MEMORY_NOTE, SOUL_NOTE, type BotStore } from './BotStore'
 import { RUNS_PER_DAY, hasBots, type BotPlugin } from './BotService'
 import { readBotDigest } from './botDigest'
-import { lookAroundPrompt, memoryPrompt, type BotNotes } from './botPrompt'
-import { readLookAround, readMemory } from './botReply'
+import { answerPrompt, lookAroundPrompt, memoryPrompt, type BotNotes } from './botPrompt'
+import { readLookAround, readMemory, readTakenAnswers } from './botReply'
 import { lastTime } from './botSchedule'
 import { runsOfDay } from './botRuns'
-import { BOT_JOBS, type Bot, type BotJob, type BotRunKind } from './botTypes'
+import { findTarget } from './botScope'
+import { BOT_JOBS, targetOf, type Bot, type BotItem, type BotJob, type BotRunKind } from './botTypes'
 
 const HANDLED_STORAGE_KEY = 'taskchute-plus.bot-handled.v1'
 const TICK_MS = 60_000
 /** A time that passed longer ago than this is not made up for: the next one comes. */
 const LATE_MS = 60 * 60_000
 const DAY_MS = 86_400_000
+/** Answers that could not be taken are tried again after this. */
+const ANSWER_AGAIN_MS = 60 * 60_000
 
 type Outcome = { cards?: number; suggestions?: number; text?: string }
 
@@ -28,6 +33,8 @@ export class BotRunner {
   private readonly logs: ExecutionLogService
   private machineId: string | null = null
   private readonly atWork = new Set<string>()
+  /** When taking the answers failed last, by Bot. */
+  private readonly answersFailed = new Map<string, number>()
   private readonly stopping = new AbortController()
   private isTicking = false
 
@@ -46,10 +53,13 @@ export class BotRunner {
     const interval = window.setInterval(tick, TICK_MS)
     // The clock stands still while the computer sleeps.
     window.addEventListener('focus', tick)
+    // An answer is taken at once.
+    const unwatch = this.store.onChange(tick)
     void this.begin().then(tick, (error: unknown) => console.error('[Bot] Could not begin', error))
     return () => {
       window.clearInterval(interval)
       window.removeEventListener('focus', tick)
+      unwatch()
       this.stopping.abort()
     }
   }
@@ -90,8 +100,10 @@ export class BotRunner {
   }
 
   /** Runs a job now. A Bot does one thing at a time; what comes meanwhile waits for the next look. */
-  async run(bot: Bot, job: BotJob): Promise<void> {
-    await this.work(bot, job, () => (job === 'memory' ? this.tidyUp(bot) : this.lookAround(bot, job)))
+  async run(bot: Bot, kind: BotRunKind): Promise<void> {
+    await this.work(bot, kind, () =>
+      kind === 'answer' ? this.takeAnswers(bot) : kind === 'memory' ? this.tidyUp(bot) : this.lookAround(bot, kind),
+    )
   }
 
   private async begin(): Promise<void> {
@@ -139,6 +151,19 @@ export class BotRunner {
       void this.run(bot, job)
       return
     }
+    if (this.hasNewAnswers(bot, now)) void this.run(bot, 'answer')
+  }
+
+  private hasNewAnswers(bot: Bot, now: Date): boolean {
+    const answered = this.store.items(bot.id).filter((item) => item.status === 'in_progress')
+    // Over the limit they wait for tomorrow, without a record of it each time.
+    if (answered.length === 0 || runsOfDay(this.store.runs(bot.id), now) >= RUNS_PER_DAY) return false
+    const failed = this.answersFailed.get(bot.id)
+    return (
+      failed === undefined ||
+      now.getTime() - failed > ANSWER_AGAIN_MS ||
+      answered.some((item) => Date.parse(item.answeredAt ?? '') > failed)
+    )
   }
 
   private async work(bot: Bot, kind: BotRunKind, doIt: () => Promise<Outcome>): Promise<void> {
@@ -152,10 +177,12 @@ export class BotRunner {
       const runId = await this.store.addRun(bot, { kind, status: 'running', skipped: null })
       try {
         const { text = '', ...counts } = await doIt()
+        if (kind === 'answer') this.answersFailed.delete(bot.id)
         await this.store.endRun(bot, runId, { status: 'done', text, ...counts })
       } catch (error) {
         // The plugin is being left: the next start says so.
         if (this.stopping.signal.aborted) return
+        if (kind === 'answer') this.answersFailed.set(bot.id, Date.now())
         console.warn('[Bot] A run stopped halfway', error)
         await this.store.endRun(bot, runId, { status: 'failed', text: problemText(error) })
       }
@@ -187,6 +214,60 @@ export class BotRunner {
     for (const card of found.cards) await this.store.addItem({ bot: bot.id, ...card })
     for (const suggestion of found.suggestions) await this.store.addSuggestion(bot, suggestion)
     return { cards: found.cards.length, suggestions: found.suggestions.length }
+  }
+
+  /** Gives the Bot what the user answered; a task goes to the day the answer says. */
+  private async takeAnswers(bot: Bot): Promise<Outcome> {
+    const now = new Date()
+    const items = this.store.items(bot.id).filter((item) => item.status === 'in_progress')
+    if (items.length === 0) return {}
+    const digest = await readBotDigest(this.plugin, this.logs, bot, now)
+    const taskOf = (item: BotItem): string | null =>
+      [...digest.targets].find(([, target]) => target.kind === 'task' && target.hasDay && target.key === targetOf(item))?.[0] ?? null
+    const answers = items.map((item) => ({ item, task: taskOf(item) }))
+    const taken = readTakenAnswers(
+      await this.ask(bot, answerPrompt({ notes: await this.notesOf(bot), digest: digest.text, answers })),
+      items.length,
+      formatDate(now),
+    )
+    if (!taken) throw new Error('The answer was not in the right shape')
+    await this.store.reload()
+    for (const { index, date } of taken) {
+      const { item, task } = answers[index]
+      // Taken back by the user meanwhile.
+      if (this.store.item(item.itemId)?.status !== 'in_progress') continue
+      if (date !== null && task !== null) await this.moveTask(targetOf(item), date)
+      await this.store.received(item.itemId)
+    }
+    return { text: taken.map(({ reply }) => reply).join(' ') }
+  }
+
+  private async moveTask(target: string, date: string): Promise<void> {
+    const { app } = this.plugin
+    const file = findTarget(this.plugin, target)
+    if (!file) return
+    let before: unknown
+    let wrote = false
+    await app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+      before = frontmatter['target_date']
+      if (before === date) return
+      frontmatter['target_date'] = date
+      wrote = true
+    })
+    if (!wrote) return
+    const [, month, day] = date.split('-').map(Number)
+    showUndoNotice(t('bot.moved', 'Moved "{task}" to {date}', { task: file.basename, date: `${month}/${day}` }), () => {
+      app.fileManager
+        .processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+          if (frontmatter['target_date'] !== date) return
+          if (before === undefined) delete frontmatter['target_date']
+          else frontmatter['target_date'] = before
+        })
+        .catch((error: unknown) => {
+          console.error('[Bot] Could not take the move back', error)
+          new Notice(t('bot.saveFailed', 'Could not save it.'))
+        })
+    })
   }
 
   private async tidyUp(bot: Bot): Promise<Outcome> {
@@ -227,18 +308,25 @@ export class BotRunner {
     })
   }
 
+  /** Null for a job that is new, or was given other times since: it begins with its next one. */
   private handled(bot: Bot, job: BotJob): number | null {
-    return this.handledTimes()[`${bot.id}:${job}`] ?? null
+    const handled = this.handledTimes()[`${bot.id}:${job}`]
+    return handled && handled.times === timesOf(bot, job) ? handled.at : null
   }
 
   private setHandled(bot: Bot, job: BotJob, at: Date): void {
-    this.plugin.app.saveLocalStorage(HANDLED_STORAGE_KEY, { ...this.handledTimes(), [`${bot.id}:${job}`]: at.getTime() })
+    this.plugin.app.saveLocalStorage(HANDLED_STORAGE_KEY, { ...this.handledTimes(), [`${bot.id}:${job}`]: { at: at.getTime(), times: timesOf(bot, job) } })
   }
 
-  private handledTimes(): Record<string, number> {
+  private handledTimes(): Record<string, { at: number; times: string } | undefined> {
     const saved: unknown = this.plugin.app.loadLocalStorage(HANDLED_STORAGE_KEY)
-    return typeof saved === 'object' && saved !== null ? (saved as Record<string, number>) : {}
+    return typeof saved === 'object' && saved !== null ? (saved as Record<string, { at: number; times: string }>) : {}
   }
+}
+
+function timesOf(bot: Bot, job: BotJob): string {
+  const { days, times } = bot.schedule[job]
+  return `${days.join()} ${times.join()}`
 }
 
 function problemText(error: unknown): string {

@@ -1,0 +1,27 @@
+import { expect, type Locator, type Page } from "@playwright/test"
+import { PLUGIN_ID, openTaskChute } from "./aiTask"
+import { createNotes } from "./vault"
+
+export const botView = (page: Page): Locator => page.locator(".bot-view")
+export const PROJECT = "Projects/Course site.md"
+export const TASK = "TaskChute/Task/Add the FAQ.md"
+
+/** A Bot that looks after one project, which has a task nothing has happened to since 12/15. */
+export async function makeBot(page: Page): Promise<void> {
+  await page.evaluate(async (id) => {
+    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
+    Object.assign(plugin.settings, { projectsFolder: "Projects" })
+    await plugin.saveSettings()
+  }, PLUGIN_ID)
+  await createNotes(page, {
+    [PROJECT]: "---\nstatus: in-progress\n---\nThe page of the course.\n",
+    [TASK]: '---\ntags:\n  - task\nproject: "[[Course site]]"\ntarget_date: "2026-12-15"\n---\n',
+  })
+  await openTaskChute(page)
+  await page.locator(".taskchute-view-root .bot-button").click()
+  await botView(page).locator(".bot-view__none button").click()
+  await page.locator(".bot-projects .suggestion-item", { hasText: "Course site" }).click()
+  await page.locator(".bot-projects__footer button").click()
+  await page.locator(".modal .form-button.create").click()
+  await expect(botView(page).locator('[data-job="patrol"]')).toBeVisible()
+}

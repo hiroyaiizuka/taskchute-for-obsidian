@@ -26,6 +26,8 @@ export interface DigestTarget {
   key: string
   /** The project a task is of, or the project itself. */
   project: string | null
+  /** Of a task: its day can be set, as it neither runs nor repeats nor is done. */
+  hasDay?: boolean
 }
 
 export interface BotDigest {
@@ -86,7 +88,7 @@ export async function readBotDigest(
       const task = app.vault.getFileByPath(card.task.path)
       if (!task) continue
       const id = extractTaskIdFromFrontmatter(app.metadataCache.getFileCache(task)?.frontmatter)
-      lines.push(`  - ${name({ kind: 'task', key: id ?? task.path, project: file.path })} ${taskLine(card, task, now)}`)
+      lines.push(`  - ${name({ kind: 'task', key: id ?? task.path, project: file.path, hasDay: card.column !== 'running' && card.column !== 'done' && !card.isRoutine })} ${taskLine(card, task, now)}`)
     }
   }
   return { text: lines.join('\n'), targets }

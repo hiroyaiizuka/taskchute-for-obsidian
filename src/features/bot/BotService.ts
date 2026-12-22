@@ -1,5 +1,6 @@
 import { isAiTaskLicensed, isAiTaskSettingEnabled } from '@/features/ai-task/availability'
 import type { TaskChutePluginLike } from '@/types'
+import { BotChats } from './BotChats'
 import { BotRunner } from './BotRunner'
 import { BotStore } from './BotStore'
 
@@ -15,10 +16,12 @@ export const RUNS_PER_DAY = 10
 export class BotService {
   readonly store: BotStore
   readonly runner: BotRunner
+  readonly chats: BotChats
 
   constructor(plugin: BotPlugin) {
     this.store = new BotStore(plugin.app, plugin.pathManager)
     this.runner = new BotRunner(plugin, this.store)
+    this.chats = new BotChats(plugin, this.store)
   }
 
   /** Returns how to stop. */

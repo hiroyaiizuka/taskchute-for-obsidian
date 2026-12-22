@@ -1,0 +1,106 @@
+import fs from "node:fs"
+import path from "node:path"
+import type { Locator, Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+import { TASK, botView, makeBot } from "../../helpers/bots"
+import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+
+test.use({ isolatedHome: true })
+
+const chat = (page: Page): Locator => page.locator(".ai-chat")
+
+const block = (kind: string, value: unknown): string => `\n\`\`\`taskchute-${kind}\n${JSON.stringify(value)}\n\`\`\``
+
+test("the schedule is changed in a chat, once the user says so on the card", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, {
+    turns: [
+      [reply("This is how it is now. What shall I change?" + block("choices", ["Patrol", "Nothing"]))],
+      [{ ask: "Write bot.json" }, reply("I would change this." + block("schedule", { patrol: { on: true, days: [0, 1, 2, 3, 4, 5, 6], times: ["9:00"] } }))],
+      [reply("Good.")],
+    ],
+  })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  const patrol = botView(page).locator('[data-job="patrol"]')
+  await expect(patrol).toContainText("Weekdays 8, 12, 16, 20:00")
+
+  await botView(page).getByRole("button", { name: "Change the schedule" }).click()
+  await expect(chat(page).locator('[data-kind="user"]')).toHaveText("I want to change the schedule")
+  await expect(chat(page).locator(".ai-chat__name")).toHaveText("Course site")
+  await expect(chat(page).locator(".ai-chat__pickers")).not.toContainText("Mode")
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveText("This is how it is now. What shall I change?")
+  const opened = agent.received().find(({ method }) => method === "session/new")
+  expect(opened?.params).toMatchObject({ _meta: { claudeCode: { options: { tools: [] } } } })
+  expect(JSON.stringify(opened?.params)).not.toContain("persistSession")
+  const told = JSON.stringify(agent.received().find(({ method }) => method === "session/prompt")?.params)
+  expect(told).toContain("Add the FAQ")
+  expect(told).toContain("taskchute-schedule")
+
+  await chat(page).locator(".bot-choices").getByRole("button", { name: "Patrol" }).click()
+  const card = chat(page).locator(".bot-change")
+  await expect(card).toContainText("Weekdays 8, 12, 16, 20:00")
+  await expect(card).toContainText("Every morning 9:00")
+  await expect(chat(page).locator(".bot-choices")).toBeHidden()
+  expect(agent.answers()).toEqual(["reject"])
+  // Not before the user says so.
+  await expect(patrol).toContainText("Weekdays 8, 12, 16, 20:00")
+
+  await card.getByRole("button", { name: "Change to this" }).click()
+  await expect(card).toContainText("Changed to this")
+  await expect(card.locator("button")).toHaveCount(0)
+  await expect(patrol).toContainText("Every morning 9:00")
+
+  // "Talk" goes back to the chat that is open, and the Bot hears of the change with the next message.
+  await botView(page).getByRole("button", { name: "Talk" }).click()
+  await chat(page).locator("textarea").fill("Thanks")
+  await chat(page).locator("textarea").press("Enter")
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveCount(3)
+  const last = agent.received().filter(({ method }) => method === "session/prompt")
+  expect(JSON.stringify(last[last.length - 1].params)).toContain("The user applied this change")
+  await expect(chat(page).locator('[data-kind="user"]').last()).toHaveText("Thanks")
+  await expect(card).toContainText("Changed to this")
+})
+
+test("an answer is taken at once, and its task goes to the day it says", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const card = { rule: "stalled", target: "T1", question: "Shall we add the FAQ this week?", reason: "", options: ["This week", "Next week"] }
+  const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards: [card], suggestions: [] }))]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await expect(botView(page).locator(".bot-card")).toHaveCount(1)
+
+  writeFakeAgent(home!, { turns: [[{ waitMs: 500 }, reply(JSON.stringify({ answers: [{ item: "A1", reply: "It waits until spring.", date: "2099-04-01" }] }))]] })
+  await botView(page).locator(".bot-card").getByRole("button", { name: "Next week" }).click()
+  await expect(botView(page).locator(".bot-card")).toContainText("Waiting for the bot")
+  await expect(botView(page).locator(".bot-card")).toHaveCount(0)
+  await expect(botView(page).locator(".bot-run").first()).toContainText("Your answer · It waits until spring.")
+  const day = () => /target_date: "?([\d-]+)/.exec(fs.readFileSync(path.join(obsidian.vaultDir, TASK), "utf8"))?.[1]
+  await expect.poll(day).toBe("2099-04-01")
+  await page.locator(".taskchute-undo-notice button").click()
+  await expect.poll(day).toBe("2026-12-15")
+})
+
+test("the same Bot goes on from the list, told how things are now", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[reply("Hello.")], [reply("Still here.")]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).getByRole("button", { name: "Talk" }).click()
+  await chat(page).locator("textarea").fill("How are things?")
+  await chat(page).locator("textarea").press("Enter")
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveText("Hello.")
+  await page.evaluate((id) => {
+    const manager = (window.app.plugins.plugins[id] as { aiTaskManager: { getRuns(): { id: string }[]; stopRun(id: string): void } }).aiTaskManager
+    manager.getRuns().forEach((run) => manager.stopRun(run.id))
+  }, PLUGIN_ID)
+  await chat(page).locator("textarea").fill("And now?")
+  await chat(page).locator("textarea").press("Enter")
+  await expect(chat(page).locator(".ai-chat__reply").last()).toHaveText("Still here.")
+  const loaded = agent.received().find(({ method }) => method === "session/load")
+  expect(loaded?.params).toMatchObject({ _meta: { claudeCode: { options: { tools: [] } } } })
+  const prompts = agent.received().filter(({ method }) => method === "session/prompt")
+  expect(JSON.stringify(prompts[1].params)).toContain("taskchute-schedule")
+})

@@ -186,6 +186,11 @@ export class GoalTreeView extends ItemView {
     this.scheduleRefresh()
   }
 
+  /** AI was turned on or off: the ways to it come and go. */
+  onAiTaskSettingsChanged(): void {
+    this.scheduleRefresh()
+  }
+
   private scheduleRefresh(): void {
     window.clearTimeout(this.refreshTimer)
     this.refreshTimer = window.setTimeout(() => {

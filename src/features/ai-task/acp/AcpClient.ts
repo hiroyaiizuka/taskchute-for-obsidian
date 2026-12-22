@@ -243,12 +243,12 @@ export class AcpClient {
    * tells whether the agent sent what was said in it, through `onUpdate`,
    * before this resolved.
    */
-  async resumeSession(sessionId: string): Promise<{ replayed: boolean }> {
+  async resumeSession(sessionId: string, meta?: Readonly<Record<string, unknown>>): Promise<{ replayed: boolean }> {
     const replayed = Boolean(this.capabilities.loadSession)
     await this.openSession(async () => {
       const session = await this.request<LoadSessionResponse | null>(
         replayed ? 'session/load' : 'session/resume',
-        { sessionId, cwd: this.options.cwd, mcpServers: [] },
+        { sessionId, cwd: this.options.cwd, mcpServers: [], ...(meta ? { _meta: meta } : {}) },
       )
       return { id: sessionId, configOptions: session?.configOptions }
     })

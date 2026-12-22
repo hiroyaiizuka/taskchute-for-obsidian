@@ -22,7 +22,7 @@ import { targetOf, type Bot, type BotItem, type BotSuggestion } from '../botType
 import { BotHome } from './BotHome'
 import { BotMemo } from './BotMemo'
 import { openCreateBot, safeBotName } from './CreateBotModal'
-import { drawBadge } from './botButton'
+import { drawBadge, iconTextButton } from './botButton'
 
 const COLLAPSED_STORAGE_KEY = 'taskchute-plus.bot-list-closed.v1'
 const NOTES_SETTLE_MS = 300
@@ -142,6 +142,11 @@ export class BotView extends ItemView {
     this.goals = null
     this.draw()
     this.project?.onGoalFeatureSettingsChanged()
+  }
+
+  /** AI was turned on or off. */
+  onAiTaskSettingsChanged(): void {
+    this.draw()
   }
 
   private showBot(id: string): void {
@@ -378,7 +383,7 @@ export class BotView extends ItemView {
 
   private drawMain(): void {
     const bot = this.shownBot()
-    const shown = this.projectPath !== null ? `project:${this.projectPath}` : bot ? `bot:${bot.room}:${this.tab}` : 'none'
+    const shown = this.projectPath !== null ? `project:${this.projectPath}` : bot ? `bot:${bot.room}:${this.tab}:${this.service.chats.canOpen}` : 'none'
     if (shown !== this.built) {
       this.leaveMain()
       this.built = shown
@@ -440,6 +445,7 @@ export class BotView extends ItemView {
     const head = this.mainEl.createDiv({ cls: 'bot-view__bot' })
     this.openListButton(head)
     head.createEl('h2', { cls: 'bot-view__bot-name', text: `🤖 ${bot.name}`, attr: { title: bot.name } })
+    if (this.service.chats.canOpen) iconTextButton(head, 'message-circle', t('bot.talk', 'Talk'), () => this.talk(bot)).addClass('bot-view__talk')
     const tabs = this.mainEl.createDiv({
       cls: 'ai-board-view-switch project-screen__tabs bot-view__tabs',
       attr: { role: 'group', 'aria-label': t('projectScreen.tabs.label', 'What to show') },
@@ -468,7 +474,12 @@ export class BotView extends ItemView {
       goals: (shown) => this.topGoals().of(projectsOf(this.plugin, shown)),
       goalOf: (about) => this.goalOf(about),
       makeTask: (shown, suggestion) => this.makeTask(shown, suggestion),
+      talk: this.service.chats.canOpen ? (shown, send) => this.talk(shown, send) : null,
     })
+  }
+
+  private talk(bot: Bot, send?: string): void {
+    this.service.chats.open(bot, send).catch((error: unknown) => console.error('[Bot] Could not open the chat', error))
   }
 
   private topGoals(): TopGoals {

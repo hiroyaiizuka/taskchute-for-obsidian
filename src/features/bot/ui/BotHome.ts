@@ -8,8 +8,8 @@ import type { BotStore } from '../BotStore'
 import type { BotRunner } from '../BotRunner'
 import { runsOfDay } from '../botRuns'
 import type { TopGoal } from '../botScope'
-import { BOT_JOBS, type Bot, type BotItem, type BotJob, type BotRun, type BotRunStatus, type BotSuggestion } from '../botTypes'
-import { drawBadge } from './botButton'
+import { BOT_JOBS, type Bot, type BotItem, type BotJob, type BotRun, type BotRunKind, type BotRunStatus, type BotSuggestion } from '../botTypes'
+import { drawBadge, iconTextButton } from './botButton'
 import { jobName, jobText, runText } from './botText'
 
 const RUNS_SHOWN = 10
@@ -30,6 +30,8 @@ export interface BotHomeHost {
   /** The top goal of what a question or a suggestion is about. */
   goalOf(about: BotItem | BotSuggestion): string | null
   makeTask(bot: Bot, suggestion: BotSuggestion): Promise<void>
+  /** Null where no chat can be opened. */
+  talk: ((bot: Bot, send: string) => void) | null
 }
 
 /** What a Bot asks and offers, when it works, and what it did. */
@@ -160,8 +162,14 @@ export class BotHome {
   }
 
   private drawSchedule(bot: Bot, now: Date): void {
-    const { body } = this.section(t('bot.schedule.title', 'Schedule'))
-    const { runner } = this.host
+    const { head, body } = this.section(t('bot.schedule.title', 'Schedule'))
+    const { runner, talk } = this.host
+    if (talk) {
+      const change = iconTextButton(head, 'pencil', t('bot.schedule.change', 'Change the schedule'), () =>
+        talk(bot, t('bot.schedule.ask', 'I want to change the schedule')),
+      )
+      change.addClass('bot-schedule__change')
+    }
     for (const job of BOT_JOBS) {
       const row = body.createDiv({ cls: 'bot-row', attr: { 'data-job': job } })
       row.createDiv({ cls: 'bot-row__name', text: jobName(job) })
@@ -188,7 +196,9 @@ export class BotHome {
     const runs = this.host.store.runs(bot.id).slice(0, RUNS_SHOWN)
     if (runs.length === 0) this.none(body)
     // Only the last one of its kind: an earlier failure is over when a later run went well.
-    const last = new Set(BOT_JOBS.map((job) => runs.find((run) => run.kind === job)))
+    const kinds: BotRunKind[] = [...BOT_JOBS]
+    if (this.host.store.items(bot.id).some((item) => item.status === 'in_progress')) kinds.push('answer')
+    const last = new Set(kinds.map((kind) => runs.find((run) => run.kind === kind)))
     for (const run of runs) this.drawRun(body, bot, run, now, last.has(run))
   }
 
@@ -198,10 +208,8 @@ export class BotHome {
     row.createSpan({ cls: 'bot-run__text', text: runText(run, now) })
     const { runner } = this.host
     const { kind } = run
-    if (run.status !== 'failed' || !isLast || kind === 'answer' || !runner.canRun || runner.isAtWork(bot)) return
-    const again = textButton(row, '', () => void runner.run(bot, kind), 'bot-run__again')
-    createIconSpan(again, 'rotate-ccw')
-    again.createSpan({ text: t('bot.runAgain', 'Run again') })
+    if (run.status !== 'failed' || !isLast || !runner.canRun || runner.isAtWork(bot)) return
+    iconTextButton(row, 'rotate-ccw', t('bot.runAgain', 'Run again'), () => void runner.run(bot, kind))
   }
 
   private save(saving: Promise<void>): void {

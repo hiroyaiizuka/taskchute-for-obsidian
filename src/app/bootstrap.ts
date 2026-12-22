@@ -279,6 +279,7 @@ export async function bootstrapPlugin(
           if (file) void plugin.app.workspace.getLeaf("tab").openFile(file)
           else new Notice(t("aiChat.noteGone", "This note no longer exists."))
         },
+        bots: () => plugin.bots?.chats,
       }),
   )
   plugin.registerEvent(
