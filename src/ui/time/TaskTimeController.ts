@@ -289,6 +289,7 @@ export default class TaskTimeController {
       inst.comment = undefined
       inst.focusLevel = undefined
       inst.energyLevel = undefined
+      inst.estimatedMinutes = undefined
       await this.host.onInstanceResetToIdle?.(inst, { wasRunning, previousState })
 
       if (inst.instanceId) {

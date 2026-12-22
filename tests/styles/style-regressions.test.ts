@@ -950,7 +950,13 @@ describe('style regressions', () => {
       '.task-item__main {',
       '@container taskchute-list (max-width: 440px)',
     )
-    expect(stacked).toMatch(/flex-direction:\s*column;/)
+    expect(stacked).toMatch(/flex-wrap:\s*wrap;/)
+    const name = readRuleAfter(
+      css,
+      '.task-item__main > .task-name-container {',
+      '@container taskchute-list (max-width: 440px)',
+    )
+    expect(name).toMatch(/flex:\s*0 0 100%;/)
   })
 
   test('the date label keeps a fixed box so the nav controls never move', () => {

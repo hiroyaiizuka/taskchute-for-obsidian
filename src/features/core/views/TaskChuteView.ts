@@ -116,6 +116,8 @@ import {
 } from "@/features/task-actions/TaskActionAiTaskStarter"
 import { readTaskActions } from "@/features/task-actions/TaskActionsConfig"
 import { TaskActionsModal } from "@/features/task-actions/ui/TaskActionsModal"
+import { ESTIMATE_FIELD, normalizeEstimate } from "@/features/estimate/estimateMinutes"
+import { DayForecastController } from "@/features/estimate/DayForecastController"
 import { TaskGoalController } from "@/features/goal/ui/TaskGoalController"
 import { shouldOfferProUpgrade } from "@/features/license/ui/ProUpgradePrompt"
 import { ProUpgradeModal } from "@/features/license/ui/ProUpgradeModal"
@@ -233,6 +235,8 @@ export class TaskChuteView
   private readonly taskActionRunner: TaskActionRunner
   private readonly aiTaskStarter: TaskActionAiTaskStarter
   private readonly taskGoalController: TaskGoalController
+  /** LEV-500: the row estimates and the forecast line at the top of the list. */
+  private readonly dayForecastController: DayForecastController
   public readonly recipeService: RecipeService
   private readonly recipeRunPopover: RecipeRunPopover
   public sectionConfig: SectionConfigService
@@ -610,6 +614,15 @@ export class TaskChuteView
       () => this.plugin.settings,
       () => this.renderTaskList(),
     )
+    this.dayForecastController = new DayForecastController({
+      app: this.app,
+      tv: (key, fallback, vars) => this.tv(key, fallback, vars),
+      getCurrentDate: () => this.currentDate,
+      getBoardView: () => this.getAiTaskBoardView(),
+      getDesiredEndTimes: () => this.plugin.settings.desiredEndTimes,
+      renderTaskList: () => this.renderTaskList(),
+      registerDisposer: (cleanup) => this.registerManagedDisposer(cleanup),
+    })
     this.taskSettingsTooltipController = new TaskSettingsTooltipController({
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       resetTaskToIdle: (inst) => this.resetTaskToIdle(inst),
@@ -847,6 +860,8 @@ export class TaskChuteView
       showTaskActions: (inst) => view.showTaskActionsModal(inst),
       describeTaskGoal: (inst) => view.taskGoalController.describe(inst),
       showTaskGoalPicker: (inst) => view.taskGoalController.showPicker(inst),
+      editEstimate: (inst, anchor) => view.dayForecastController.edit(inst, anchor),
+      renderDayForecast: (bar, ordered) => view.dayForecastController.render(bar, ordered),
     }
   }
 
@@ -4272,6 +4287,12 @@ export class TaskChuteView
     // Only the project belongs on this persisted timer. Importing the AI
     // routine's current linkage can stop a different day's human task.
     await refreshTaskProject(this, task)
+    // The estimate it is finished with is the note's, as for a row on the list.
+    const note = this.app.vault.getAbstractFileByPath(record.taskPath)
+    const estimate = note instanceof TFile
+      ? normalizeEstimate(this.app.metadataCache.getFileCache(note)?.frontmatter?.[ESTIMATE_FIELD])
+      : null
+    if (estimate !== null) task.frontmatter = { ...task.frontmatter, [ESTIMATE_FIELD]: estimate }
     const instanceId =
       record.instanceId ??
       this.generateInstanceId(task, record.date ?? this.getCurrentDateString())

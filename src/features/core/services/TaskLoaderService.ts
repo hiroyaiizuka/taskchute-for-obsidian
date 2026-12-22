@@ -4,6 +4,7 @@ import { parseFrontmatterFromContent, readTaskFrontmatter } from '@/utils/taskFr
 import { copyTaskProject, taskProjectFields, type TaskProjectContext } from '@/features/project/taskProject'
 import RoutineService from '@/features/routine/services/RoutineService'
 import { getScheduledTime } from '@/utils/fieldMigration'
+import { normalizeEstimate } from '@/features/estimate/estimateMinutes'
 import { normalizeReminderTime } from '@/features/reminder/services/ReminderFrontmatterService'
 import {
   DayState,
@@ -47,6 +48,7 @@ interface TaskExecutionEntry {
   comment?: string
   focusLevel?: number
   energyLevel?: number
+  estimatedMinutes?: number
   [key: string]: unknown
 }
 
@@ -61,6 +63,7 @@ interface NormalizedExecution {
   executionComment?: string
   focusLevel?: number
   energyLevel?: number
+  estimatedMinutes?: number
 }
 
 interface DuplicatedRecord extends DuplicatedInstance {
@@ -391,6 +394,7 @@ async function loadTodayExecutions(context: TaskLoaderHost, dateKey: string): Pr
         executionComment,
         focusLevel,
         energyLevel,
+        estimatedMinutes: normalizeEstimate(entry.estimatedMinutes) ?? undefined,
       }
     })
   } catch (error) {
@@ -439,6 +443,7 @@ async function createTaskFromExecutions(
       ...(execution.executionComment !== undefined ? { comment: execution.executionComment } : {}),
       ...(execution.focusLevel !== undefined ? { focusLevel: execution.focusLevel } : {}),
       ...(execution.energyLevel !== undefined ? { energyLevel: execution.energyLevel } : {}),
+      ...(execution.estimatedMinutes !== undefined ? { estimatedMinutes: execution.estimatedMinutes } : {}),
     }
 
     if (isVisibleInstance(context, instance.instanceId, taskData.path, dateKey, taskData.taskId)) {
@@ -1113,6 +1118,7 @@ async function addDuplicatedInstances(
           ...(matchedExecution.executionComment !== undefined ? { comment: matchedExecution.executionComment } : {}),
           ...(matchedExecution.focusLevel !== undefined ? { focusLevel: matchedExecution.focusLevel } : {}),
           ...(matchedExecution.energyLevel !== undefined ? { energyLevel: matchedExecution.energyLevel } : {}),
+          ...(matchedExecution.estimatedMinutes !== undefined ? { estimatedMinutes: matchedExecution.estimatedMinutes } : {}),
         } : {}),
       }
 

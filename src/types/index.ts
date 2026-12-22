@@ -75,6 +75,13 @@ export interface TaskChuteSettings {
   // Section customization (undefined = default boundaries [0:00, 8:00, 12:00, 16:00])
   customSections?: SectionBoundary[]
 
+  /**
+   * LEV-500: the time the day should end by, per weekday (index 0 = Sunday,
+   * `HH:MM`, `25:00` = 1:00 the next morning, empty = not set). The forecast at
+   * the top of today's list says how far past it the estimates run.
+   */
+  desiredEndTimes?: string[]
+
   // Collapsible time slots (click header to collapse/expand)
   collapsibleTimeSlots?: boolean
 
@@ -249,6 +256,8 @@ export interface TaskInstance {
   comment?: string
   focusLevel?: number
   energyLevel?: number
+  /** The estimate when this run was completed, from its log entry. Later edits to the note's estimate do not change it. */
+  estimatedMinutes?: number
   date?: string
   projectName?: string
   /** True when this instance comes from dayState.duplicatedInstances. */

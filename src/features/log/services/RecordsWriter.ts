@@ -25,6 +25,7 @@ const RECORD_FIELDS: Array<keyof TaskLogEntry> = [
   'executionComment',
   'focusLevel',
   'energyLevel',
+  'estimatedMinutes',
   'recordedAt',
 ]
 
