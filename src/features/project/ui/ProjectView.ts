@@ -8,6 +8,7 @@ import { goalFolderForUi } from '@/features/goal/GoalLinks'
 import { goalName } from '@/features/goal/GoalConfig'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { readGoalSections } from '@/features/goal/GoalNoteSections'
+import type { TreeTaskNode } from '@/features/goal/GoalTreeModel'
 import { openGoalScreen } from '@/features/goal/registerGoalCommands'
 import { keepTouchOnGrip } from '@/features/goal/ui/dragGrip'
 import { showUndoNotice } from '@/ui/components/undoNotice'
@@ -36,6 +37,7 @@ import {
 } from '../board/taskBoardModel'
 import { cardTime, columnLabel, dayWithWeekday, tickElapsed } from './taskCardText'
 import { ProjectCommentsWindow } from './ProjectCommentsWindow'
+import { ProjectMaterialsTab } from './ProjectMaterialsTab'
 import { TaskCardDialog } from './TaskCardDialog'
 import { TaskCardDrag } from './TaskCardDrag'
 import { askTaskTimes } from './TaskTimesModal'
@@ -46,6 +48,9 @@ const DONE_FILTER_STORAGE_KEY = 'taskchute-plus.project-done-filter.v1'
 const REFRESH_MS = 250
 /** The records of a move are written a moment after it; until they are, the card stays where it was dropped. */
 const MOVE_SETTLE_MS = 15_000
+
+const TABS = ['tasks', 'materials'] as const
+type ProjectTab = (typeof TABS)[number]
 
 interface ProjectViewState {
   path?: string
@@ -76,6 +81,10 @@ export class ProjectView extends ItemView {
   private headerEl: HTMLElement | null = null
   private goalEl: HTMLElement | null = null
   private boardEl: HTMLElement | null = null
+  private materialsEl: HTMLElement | null = null
+  private materials: ProjectMaterialsTab | null = null
+  private tabsEl: HTMLElement | null = null
+  private tab: ProjectTab = 'tasks'
   private dialog: TaskCardDialog | null = null
   private comments: ProjectCommentsWindow | null = null
   private refreshTimer = 0
@@ -123,6 +132,7 @@ export class ProjectView extends ItemView {
       this.path = path
       this.cards = []
       this.moved.clear()
+      this.showTab('tasks')
     }
     await super.setState(state, result)
     await this.refresh()
@@ -136,7 +146,16 @@ export class ProjectView extends ItemView {
     this.contentEl.addClass('project-screen')
     this.headerEl = this.contentEl.createDiv({ cls: 'project-screen__header' })
     this.goalEl = this.contentEl.createDiv({ cls: 'project-screen__goal' })
+    this.renderTabs()
     this.boardEl = this.contentEl.createDiv({ cls: 'project-screen__board' })
+    this.materialsEl = this.contentEl.createDiv({ cls: 'project-materials' })
+    this.materials = new ProjectMaterialsTab(this.materialsEl, {
+      plugin: this.plugin,
+      getProject: () => this.projectFile(),
+      getTaskPaths: () => this.cards.flatMap((card) => notePaths(card.task)),
+      open: (file) => void this.openMaterial(file),
+    })
+    this.showTab('tasks')
 
     this.containerEl.addClass('project-screen-frame')
     this.comments = new ProjectCommentsWindow({
@@ -168,6 +187,18 @@ export class ProjectView extends ItemView {
     }
     this.registerEvent(this.app.vault.on('modify', recorded))
     this.registerEvent(this.app.vault.on('create', recorded))
+    const materialsChanged = () => {
+      if (this.tab === 'materials') schedule()
+    }
+    // A file that is not a note changes no metadata when it is written.
+    this.registerEvent(
+      this.app.vault.on('modify', (file) => {
+        if (this.materials?.shows(file.path)) materialsChanged()
+      }),
+    )
+    this.registerEvent(this.app.vault.on('create', materialsChanged))
+    // What a note links to is known a moment after the note.
+    this.registerEvent(this.app.metadataCache.on('resolved', materialsChanged))
     // The day may have changed while the tab was out of sight.
     this.registerEvent(
       this.app.workspace.on('active-leaf-change', (leaf) => {
@@ -225,6 +256,8 @@ export class ProjectView extends ItemView {
       this.renderHeader(null)
       void this.comments?.update()
       this.goalEl?.empty()
+      this.showTab('tasks')
+      this.tabsEl?.hide()
       if (!this.boardEl) return
       this.boardEl.empty()
       // Until the vault is read in, the note may only not be known yet.
@@ -234,6 +267,7 @@ export class ProjectView extends ItemView {
       return
     }
     this.renderHeader(file)
+    this.tabsEl?.show()
     try {
       const [cards] = await Promise.all([
         readTaskCards(this.plugin, this.logs, file.path, new Date()),
@@ -249,6 +283,7 @@ export class ProjectView extends ItemView {
       return
     }
     this.renderBoard()
+    if (this.tab === 'materials') this.materials?.render()
     void this.dialog?.update()
     void this.comments?.update()
   }
@@ -321,6 +356,43 @@ export class ProjectView extends ItemView {
 
   private async openNote(path: string): Promise<void> {
     await this.app.workspace.openLinkText(path, '', 'tab')
+  }
+
+  private renderTabs(): void {
+    const label = t('projectScreen.tabs.label', 'What to show')
+    const tabs = this.contentEl.createDiv({
+      cls: 'ai-board-view-switch project-screen__tabs',
+      attr: { role: 'group', 'aria-label': label },
+    })
+    for (const tab of TABS) {
+      const button = tabs.createEl('button', {
+        cls: 'ai-board-view-switch__segment',
+        attr: { type: 'button', 'data-tab': tab },
+        text: tab === 'tasks' ? t('projectScreen.tabs.tasks', 'Tasks') : t('projectScreen.tabs.materials', 'Materials'),
+      })
+      button.addEventListener('click', () => this.showTab(tab))
+    }
+    this.tabsEl = tabs
+  }
+
+  private showTab(tab: ProjectTab): void {
+    this.tab = tab
+    this.tabsEl?.querySelectorAll<HTMLElement>('[data-tab]').forEach((button) => {
+      const isActive = button.dataset.tab === tab
+      button.classList.toggle('is-active', isActive)
+      button.setAttribute('aria-pressed', String(isActive))
+    })
+    this.boardEl?.toggle(tab === 'tasks')
+    this.materialsEl?.toggle(tab === 'materials')
+    if (tab === 'materials') this.materials?.render()
+  }
+
+  /** Not as a link: a name with "#" in it would be cut there. */
+  private async openMaterial(file: TFile): Promise<void> {
+    const leaf = this.app.workspace.getLeaf('tab')
+    await leaf.openFile(file)
+    // A file Obsidian has no view for was handed to its app, and the tab is left with nothing in it.
+    if (leaf.view.getViewType() === 'empty') leaf.detach()
   }
 
   /** The goal the project is for, with its purpose and success line; nothing without one. */
@@ -671,6 +743,11 @@ export class ProjectView extends ItemView {
   private async changeTimer(file: TFile, change: TaskTimerChange): Promise<TaskTimerChangeOutcome> {
     return (await (this.plugin as TimerPlugin).taskChuteViews?.changeTaskTimer(file, change)) ?? 'failed'
   }
+}
+
+/** A task's note, and those of the tasks under it. */
+function notePaths(task: TreeTaskNode): string[] {
+  return [task.path, ...task.subtasks.flatMap(notePaths)]
 }
 
 function columnId(column: HTMLElement): TaskColumn | null {
