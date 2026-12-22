@@ -4,7 +4,7 @@ import { PROJECT_MEMORY_LIMIT, endOfMemory } from '@/features/ai-task/services/A
 import { inTags } from '@/utils/aiAnswer'
 import { stripFrontmatter } from '../instructions/ProjectInstructionsConfig'
 import type { ProjectInstructionsStore } from '../instructions/ProjectInstructionsStore'
-import { MAX_LINE, MAX_NEW_LINES, addLines, linesOfAi, readNewLines, readTidiedLines, replaceLines, sizeOf } from './memoryNote'
+import { MAX_LINE, MAX_NEW_LINES, addLines, linesOfAi, linesToTidy, readNewLines, readTidiedLines, replaceLines, sizeOf } from './memoryNote'
 
 /** Beside MEMORY.md: the lines the AI wrote in it. A line that is not here is the user's, and is never changed. */
 const LINES_FILE = 'memory.json'
@@ -68,18 +68,19 @@ export class ProjectMemory {
   private async tidyUp(name: string, note: TFile, ask: AskAi): Promise<void> {
     const { vault } = this.deps.app
     const content = stripFrontmatter(await vault.read(note))
-    const mine = linesOfAi(content, (await this.readWritten(note)) ?? [])
+    const written = (await this.readWritten(note)) ?? []
+    const mine = linesToTidy(content, written)
     // When it is the user's own text that is long, there is little to gain.
     if (content.length <= PROJECT_MEMORY_LIMIT || sizeOf(mine) < PROJECT_MEMORY_LIMIT / 4) return
     const next = readTidiedLines(await ask(tidyPrompt(name, content, mine)), mine, content)
     if (!next) return
     let isDone = false
-    await vault.process(note, (current) => {
+    const tidiedNote = await vault.process(note, (current) => {
       const tidied = replaceLines(current, mine, next)
       isDone = tidied !== null
       return tidied ?? current
     })
-    if (isDone) await this.keepWritten(note, next)
+    if (isDone) await this.keepWritten(note, linesOfAi(tidiedNote, [...written, ...next]))
   }
 
   /** The lines the AI wrote; null when the file cannot be read, and is left as it is. */

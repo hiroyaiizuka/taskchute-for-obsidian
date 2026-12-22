@@ -35,6 +35,13 @@ export function linesOfAi(content: string, known: readonly string[]): string[] {
   return content.split('\n').map(textOfItem).filter((line) => isKnown.has(line))
 }
 
+/** Those of them that may be put together with others: nothing is written under them. */
+export function linesToTidy(content: string, known: readonly string[]): string[] {
+  const isKnown = new Set(known)
+  const all = content.split('\n')
+  return all.flatMap((line, index) => (isKnown.has(textOfItem(line)) && endOfItem(all, index) === index ? [textOfItem(line)] : []))
+}
+
 /** Puts `lines` after what the AI wrote before, or under a heading of their own. Nothing else changes. */
 export function addLines(content: string, lines: readonly string[], known: readonly string[], locale: 'en' | 'ja'): string {
   if (lines.length === 0) return content
@@ -42,13 +49,14 @@ export function addLines(content: string, lines: readonly string[], known: reado
   const items = lines.map((line) => `- ${line}`)
   const all = content.split('\n')
   const headings = Object.values(HEADINGS)
-  const last = all.reduce((found, line, index) => (isKnown.has(textOfItem(line)) || headings.includes(line.trimEnd()) ? index : found), -1)
+  const at = all.reduce((found, line, index) => (isKnown.has(textOfItem(line)) || headings.includes(line.trimEnd()) ? index : found), -1)
   const eol = content.includes('\r\n') ? '\r\n' : '\n'
-  if (last < 0) {
+  if (at < 0) {
     const before = content.trimEnd()
     return `${before}${before ? eol + eol : ''}${[HEADINGS[locale], '', ...items].join(eol)}${eol}`
   }
-  const isHeading = headings.includes(all[last].trimEnd())
+  const isHeading = headings.includes(all[at].trimEnd())
+  const last = isHeading ? at : endOfItem(all, at)
   const before = all.slice(0, last + 1).join('\n').replace(/\r$/u, '')
   const after = all.slice(last + 1).join('\n')
   const head = `${before}${eol}${isHeading ? eol : ''}${items.join(eol)}${eol}`
@@ -59,7 +67,7 @@ export function addLines(content: string, lines: readonly string[], known: reado
 /** Puts `next` where the lines in `mine` are. Null when the note no longer has just those of the AI. */
 export function replaceLines(content: string, mine: readonly string[], next: readonly string[]): string | null {
   const isMine = new Set(mine)
-  if (linesOfAi(content, mine).join('\n') !== mine.join('\n')) return null
+  if (linesToTidy(content, mine).join('\n') !== mine.join('\n')) return null
   const eol = content.includes('\r\n') ? '\r' : ''
   let isIn = false
   return content
@@ -75,6 +83,15 @@ export function replaceLines(content: string, mine: readonly string[], next: rea
 
 export function sizeOf(lines: readonly string[]): number {
   return lines.reduce((size, line) => size + line.length, 0)
+}
+
+/** Where the item at `index` ends: the lines under it that are set in are part of it. */
+function endOfItem(all: readonly string[], index: number): number {
+  let end = index
+  for (let next = index + 1; next < all.length && (all[next].trim() === '' || /^\s/u.test(all[next])); next += 1) {
+    if (all[next].trim() !== '') end = next
+  }
+  return end
 }
 
 /** What a list item says, when it is written as the plugin writes one; else nothing. */

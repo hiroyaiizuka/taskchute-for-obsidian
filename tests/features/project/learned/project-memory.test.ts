@@ -1,6 +1,6 @@
 import type { TFile } from 'obsidian'
 import { ProjectMemory } from '@/features/project/learned/ProjectMemory'
-import { addLines, readNewLines, replaceLines } from '@/features/project/learned/memoryNote'
+import { addLines, linesToTidy, readNewLines, replaceLines } from '@/features/project/learned/memoryNote'
 import { BotVault } from '@tests/features/bot/botVault'
 
 const ROOM = 'TaskChute/AI/Projects/Course'
@@ -135,6 +135,12 @@ describe('a memory that became too long', () => {
     const { learn } = await setUp(`${'x'.repeat(5000)}\n`)
     expect(await learn(answer('One.'))).toHaveBeenCalledTimes(1)
   })
+})
+
+test('what is written under a line stays under it', () => {
+  const note = '- Prices are without tax.\n  - except for the EU page\n\n    and Norway\n'
+  expect(addLines(note, ['Two'], ['Prices are without tax.'], 'en')).toBe(`${note}- Two\n`)
+  expect(linesToTidy(`${note}- Two\n`, ['Prices are without tax.', 'Two'])).toEqual(['Two'])
 })
 
 test('a number that was corrected is new', () => {
