@@ -428,30 +428,6 @@ describe('TaskChuteView play button coupling', () => {
     expect(inst.state).toBe('idle')
   })
 
-  test('a refused restart removes only the newly materialized duplicate', async () => {
-    const { view, execution, mutation } = setUp()
-    const completed = makeInstance({})
-    completed.state = 'done'
-    const duplicate = { ...completed, instanceId: 'retry', state: 'idle' as const }
-    mutation.duplicateInstance.mockResolvedValueOnce(duplicate)
-    execution.startInstance.mockResolvedValueOnce(false)
-    await view['duplicateAndStartInstance'](completed)
-    expect(mutation.rollbackDuplicateInstance).toHaveBeenCalledWith(duplicate)
-    expect(completed.state).toBe('done')
-  })
-
-  test('reset during actions keeps the duplicate of a successful start', async () => {
-    const { view, mutation } = setUp()
-    const completed = makeInstance({})
-    completed.state = 'done'
-    const duplicate: TaskInstance = { ...completed, instanceId: 'retry', state: 'idle' }
-    mutation.duplicateInstance.mockResolvedValueOnce(duplicate)
-    view['runTaskActions'] = async inst => { inst.state = 'idle' }
-    await view['duplicateAndStartInstance'](completed)
-    expect(duplicate.state).toBe('idle')
-    expect(mutation.rollbackDuplicateInstance).not.toHaveBeenCalled()
-  })
-
   test('a failed dispatch cannot reset a timer claimed by a concurrent stop', async () => {
     const { view } = setUp()
     const inst = makeInstance()
@@ -672,7 +648,7 @@ describe('TaskChuteView play button coupling', () => {
     await view.startInstance(inst)
 
     expect(manager.startPreparedRun).toHaveBeenCalledTimes(1)
-    expect(manager.stopRun).toHaveBeenCalledWith('ai-run-1')
+    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH)
     expect(inst.state).toBe('idle')
   })
 
@@ -731,7 +707,7 @@ describe('TaskChuteView play button coupling', () => {
     resolveDispatch(makeRecord())
     await startPromise
 
-    expect(manager.stopRun).toHaveBeenCalledWith('ai-run-1')
+    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH)
     expect(inst.state).toBe('done')
   })
 
@@ -1264,10 +1240,37 @@ describe('TaskChuteView Obsidian-linked AI routine coupling', () => {
     await view.startInstance(source)
 
     expect(manager.startPreparedRun).toHaveBeenCalledTimes(1)
-    expect(manager.stopRun).toHaveBeenCalledWith('ai-run-1')
+    expect(manager.requestStopForTask).toHaveBeenCalledWith('TASKS/linked-ai.md')
     expect(mutation.rollbackDuplicateInstance).toHaveBeenCalledWith(duplicate)
     expect(duplicate.state).toBe('idle')
     expect(target.state).toBe('done')
+  })
+
+  test.each(['idle', 'running'] as const)('a failed linked dispatch rolls back the reloaded row, not one still in use (%s)', async state => {
+    const { manager, view, execution, mutation } = setUp()
+    const source = makeHumanInstance('CEO review')
+    const target = makeLinkedAiInstance('CEO review')
+    target.state = 'done'
+    const duplicate: TaskInstance = { ...target, instanceId: 'linked-ai-reloaded', state: 'idle', isDuplicate: true }
+    const reloaded: TaskInstance = { ...duplicate, state: 'running' }
+    mutation.duplicateInstance.mockImplementationOnce(async () => {
+      view.taskInstances.push(duplicate)
+      return duplicate
+    })
+    view.taskInstances = [source, target]
+    execution.startInstance.mockImplementation(async inst => {
+      inst.state = 'running'
+      if (inst === duplicate) view.taskInstances = [source, target, reloaded]
+      return true
+    })
+    manager.prepareRun = jest.fn().mockResolvedValueOnce(makePreparedRun('TASKS/linked-ai.md'))
+    manager.startPreparedRun = jest.fn().mockRejectedValueOnce(new Error('dispatch failed'))
+    view.removeRunningTaskRecord = jest.fn(async () => state === 'idle' ? 1 : 0)
+
+    await view.startInstance(source)
+
+    expect(reloaded.state).toBe(state)
+    expect(mutation.rollbackDuplicateInstance.mock.calls).toEqual(state === 'idle' ? [[reloaded]] : [])
   })
 
   test('stopping the source task stops the AI instance and its terminal run', async () => {
@@ -1290,7 +1293,9 @@ describe('TaskChuteView Obsidian-linked AI routine coupling', () => {
     expect(execution.stopInstance).toHaveBeenCalledWith(source, undefined)
     expect(execution.stopInstance).toHaveBeenCalledWith(target, undefined)
     expect(target.state).toBe('done')
-    expect(manager.requestStopForTask).not.toHaveBeenCalledWith('TASKS/linked-ai.md', expect.anything())
+    expect(manager.requestStopForTask).toHaveBeenCalledWith('TASKS/linked-ai.md', {
+      evenIfRenamed: true,
+    })
     expect(manager.stopRun).toHaveBeenCalledWith('linked-run')
   })
 
@@ -1330,23 +1335,36 @@ describe('TaskChuteView stop button coupling', () => {
     expect(manager.stopRun).toHaveBeenCalledWith('ai-run-42')
   })
 
-  test.each(['replacement', 'another instance', 'another note'])('a timer stop leaves an AI run alone (%s)', async scenario => {
+  test('a stop leaves a run that replaced its own during the timer write', async () => {
     const { manager, view, execution } = setUp()
     const inst = makeRunningInstance()
-    inst.task.taskId = 'task-A'
-    const run = makeRecord({
-      instanceId: scenario === 'another instance' ? 'inst-2' : inst.instanceId,
-      taskId: scenario === 'another note' ? 'task-B' : inst.task.taskId,
-    })
-    manager.getActiveRunForTask.mockReturnValue(run)
+    manager.getActiveRunForTask.mockReturnValue(makeRecord())
     execution.stopInstance.mockImplementationOnce(async () => {
-      if (scenario === 'replacement') manager.getActiveRunForTask.mockReturnValue({ ...run, id: 'replacement' })
+      manager.getActiveRunForTask.mockReturnValue(makeRecord({ id: 'replacement' }))
       inst.state = 'done'
       return true
     })
     await view.stopInstance(inst)
     expect(manager.requestStopForTask).not.toHaveBeenCalled()
     expect(manager.stopRun).not.toHaveBeenCalled()
+  })
+
+  test.each(['stop', 'reset', 'delete'])('a run registered during the timer write of a %s also stops', async action => {
+    const { manager, view, execution, mutation } = setUp()
+    stubResetInternals(view)
+    const inst = makeRunningInstance()
+    const register = async () => {
+      manager.getActiveRunForTask.mockReturnValue(makeRecord({ id: 'late' }))
+      inst.state = 'done'
+      return true
+    }
+    execution.stopInstance.mockImplementationOnce(register)
+    mutation.deleteInstance.mockImplementationOnce(register)
+    view.saveRunningTasksState = async () => { await register() }
+    if (action === 'stop') await view.stopInstance(inst)
+    if (action === 'reset') await view['resetTaskToIdle'](inst)
+    if (action === 'delete') await view['deleteInstance'](inst)
+    expect(manager.stopRun.mock.calls).toEqual([['late']])
   })
 
   test('a human stop without an active AI run leaves the manager alone', async () => {
@@ -2324,20 +2342,22 @@ describe('TaskChuteView duplicated-instance stop coupling', () => {
     expect(manager.stopRun).not.toHaveBeenCalled()
   })
 
-  test.each(['same', 'replacement', 'other owner', 'edited'])('the last duplicate stops only the shared run (%s)', async scenario => {
+  test.each(['same rows', 'start edited and board reloaded', 'plugin reloaded'])('the last sharing row stops the AI run (%s)', async scenario => {
     const { manager, view } = setUp()
     const owner = makeRunningDuplicate('owner')
-    const other = makeRunningDuplicate('other')
+    let other = makeRunningDuplicate('other')
     const run = makeRecord({ id: 'shared', instanceId: owner.instanceId })
     manager.getActiveRunForTask.mockReturnValue(run)
     view.taskInstances = [owner, other]
     await view.stopInstance(owner)
     expect(manager.stopRun).not.toHaveBeenCalled()
-    if (scenario === 'replacement') manager.getActiveRunForTask.mockReturnValue({ ...run, id: 'next' })
-    if (scenario === 'other owner') manager.getActiveRunForTask.mockReturnValue({ ...run, id: 'next', instanceId: other.instanceId })
-    if (scenario === 'edited') other.startTime = new Date(2000)
+    if (scenario !== 'same rows') {
+      other = { ...other, startTime: new Date(2000) }
+      view.taskInstances = [{ ...owner, state: 'idle' }, other]
+    }
+    if (scenario === 'plugin reloaded') manager.getActiveRunForTask.mockReturnValue({ ...run })
     await view.stopInstance(other)
-    expect(manager.stopRun.mock.calls).toEqual(scenario === 'same' || scenario === 'edited' ? [['shared']] : [])
+    expect(manager.stopRun.mock.calls).toEqual([['shared']])
   })
 
   test('stopping the last running duplicate stops the AI run', async () => {
@@ -2725,7 +2745,7 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
 
     expect(satisfied).toEqual({ satisfiedPaths: [], startedRuns: [] })
     expect(inst.state).toBe('idle')
-    expect(manager.stopRun).toHaveBeenCalledWith('ai-run-1')
+    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH)
   })
 
   test('does not borrow or change a view that is showing another date', async () => {
@@ -2829,18 +2849,20 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
     expect(view.currentInstance).toBe(inst)
   })
 
-  test('a mirrored timer does not own a replacement run on the same row', async () => {
+  test('stopping a mirrored row that was stopped and resumed stops its new run', async () => {
     const { manager, view } = setUp()
     prepareAmbientView(view)
     const inst = makeAmbientInstance()
     view.taskInstances = [inst]
     view.startGlobalTimer = jest.fn()
     view.restartTimerService = jest.fn()
-    const started = makeAmbientStartedRun({ instanceId: inst.instanceId })
-    view.syncAmbientAiTaskRuns([started], '2026-07-15')
-    manager.getActiveRunForTask.mockReturnValue(makeRecord({ id: 'replacement', instanceId: inst.instanceId }))
+    view.syncAmbientAiTaskRuns([makeAmbientStartedRun({ instanceId: inst.instanceId, runId: 'first' })], '2026-07-15')
+    manager.getActiveRunForTask.mockReturnValue(makeRecord({ id: 'first', instanceId: inst.instanceId }))
     await view.stopInstance(inst)
-    expect(manager.stopRun).not.toHaveBeenCalled()
+    inst.state = 'running'
+    manager.getActiveRunForTask.mockReturnValue(makeRecord({ id: 'second', instanceId: inst.instanceId }))
+    await view.stopInstance(inst)
+    expect(manager.stopRun.mock.calls).toEqual([['first'], ['second']])
   })
 
   test('opens exact Ambient runs in start order even when their timers are already mirrored', () => {

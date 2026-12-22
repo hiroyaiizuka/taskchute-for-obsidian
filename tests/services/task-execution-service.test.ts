@@ -554,17 +554,53 @@ describe('TaskExecutionService', () => {
       expect(host.startGlobalTimer).not.toHaveBeenCalled()
     })
 
-    it('refuses a cross-day start when today cannot be saved, without replacing yesterday', async () => {
+    const crossDayHost = (overrides: Partial<TaskExecutionHost>) => {
       jest.useFakeTimers().setSystemTime(new Date(2025, 0, 2, 9))
-      const host = createHost({
+      return createHost({
         getViewDate: () => new Date(2025, 0, 1),
-        handleCrossDayStart: jest.fn().mockRejectedValue(new Error('write failed')),
+        persistCrossDayRunningTasks: jest.fn().mockResolvedValue(undefined),
+        ...overrides,
       })
-      const instance = makeIdleInstance()
-      expect(await new TaskExecutionService(host).startInstance(instance)).toBe(false)
-      expect(instance.state).toBe('idle')
-      expect(host.saveRunningTasksState).not.toHaveBeenCalled()
+    }
+
+    it('refuses a cross-day start when the timer cannot be saved, leaving yesterday alone', async () => {
+      const host = crossDayHost({ persistCrossDayRunningTasks: jest.fn().mockRejectedValue(new Error('write failed')) })
+      const instance = { ...makeIdleInstance(), date: '2025-01-01' }
+      const writeDate = jest.fn()
+      expect(await new TaskExecutionService(host).startInstance(instance, writeDate)).toBe(false)
+      expect(instance).toMatchObject({ state: 'idle', date: '2025-01-01' })
+      expect(writeDate).not.toHaveBeenCalled()
+      expect(host.handleCrossDayStart).not.toHaveBeenCalled()
       expect(host.startGlobalTimer).not.toHaveBeenCalled()
+    })
+
+    it('keeps a cross-day start whose timer is saved when the day state cannot be', async () => {
+      const host = crossDayHost({ handleCrossDayStart: jest.fn().mockRejectedValue(new Error('write failed')) })
+      const instance = makeIdleInstance()
+      expect(await new TaskExecutionService(host).startInstance(instance)).toBe(true)
+      expect(instance).toMatchObject({ state: 'running', date: '2025-01-02' })
+      expect(host.removeRunningTaskRecord).not.toHaveBeenCalled()
+      expect(host.saveRunningTasksState).not.toHaveBeenCalled()
+      expect(host.startGlobalTimer).toHaveBeenCalled()
+    })
+
+    it.each([1, 0])('a refused date write removes only its own timer (%i removed)', async removed => {
+      const host = crossDayHost({})
+      const instance: TaskInstance = { ...makeIdleInstance(), date: '2025-01-01' }
+      host.removeRunningTaskRecord = jest.fn().mockResolvedValue(removed)
+      const startMs = new Date(2025, 0, 2, 9).getTime()
+      const started = await new TaskExecutionService(host).startInstance(instance, async () => {
+        // A stop that claimed the saved timer has already completed the row.
+        if (removed === 0) instance.state = 'done'
+        throw new Error('locked')
+      })
+      expect(started).toBe(false)
+      expect(host.removeRunningTaskRecord).toHaveBeenCalledWith(expect.objectContaining({
+        instanceId: 'inst-flag', stoppedTimer: { date: '2025-01-02', startMs },
+      }))
+      expect(instance.state).toBe(removed ? 'idle' : 'done')
+      expect(instance.startTime?.getTime()).toBe(removed ? undefined : startMs)
+      expect(host.handleCrossDayStart).not.toHaveBeenCalled()
     })
 
     it('startInstance returns false when the start flow throws midway', async () => {

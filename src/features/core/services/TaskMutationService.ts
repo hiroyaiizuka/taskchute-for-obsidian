@@ -192,8 +192,8 @@ export default class TaskMutationService {
     }
     try {
       if (typeof store.mutateSnapshot === 'function') {
-        if (!await this.cleanupDuplicateRunningRecord(inst)) return
         this.removeDuplicateFromMemory(inst, undefined)
+        await this.cleanupDuplicateRunningRecord(inst)
         await store.mutateSnapshot(dateKey, (dayState) => {
           this.removeDuplicateMetadataFromDayState(inst, dayState)
         })
@@ -229,8 +229,8 @@ export default class TaskMutationService {
     dateKey: string,
     dayState: MutationDayState,
   ): Promise<void> {
-    if (!await this.cleanupDuplicateRunningRecord(inst)) return
     this.removeDuplicateFromMemory(inst, dayState)
+    await this.cleanupDuplicateRunningRecord(inst)
 
     try {
       await this.host.persistDayState(dateKey)
@@ -245,19 +245,15 @@ export default class TaskMutationService {
     }
   }
 
-  private async cleanupDuplicateRunningRecord(inst: TaskInstance): Promise<boolean> {
-    if (typeof this.host.removeRunningTaskRecord !== 'function') return true
+  private async cleanupDuplicateRunningRecord(inst: TaskInstance): Promise<void> {
+    if (typeof this.host.removeRunningTaskRecord !== 'function') return
     try {
-      // A replacement or unreadable timer still needs its duplicate metadata.
-      const selector = timerSelector(inst, this.host.getCurrentDateString())
-      await this.host.removeRunningTaskRecord({ ...selector, rejectChanged: true })
-      return true
+      await this.host.removeRunningTaskRecord(timerSelector(inst, this.host.getCurrentDateString()))
     } catch (error) {
       console.warn(
         '[TaskMutationService] duplicate rollback running-state cleanup failed',
         error,
       )
-      return false
     }
   }
 

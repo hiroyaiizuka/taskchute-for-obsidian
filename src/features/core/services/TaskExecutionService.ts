@@ -10,7 +10,6 @@ export interface CrossDayStartPayload {
   instance: TaskInstance
   today: Date
   todayKey: string
-  timerSaved?: boolean
 }
 
 export interface TaskExecutionHost {
@@ -66,8 +65,7 @@ export class TaskExecutionService {
    */
   async startInstance(inst: TaskInstance, writeTargetDate?: (todayKey: string) => Promise<void>): Promise<boolean> {
     const previousDate = inst.date
-    let attemptedTimer: RunningTaskDeletion | undefined
-    let timerSaved = false
+    let savedTimer: RunningTaskDeletion | undefined
     const previousState = inst.state
     const previousStartTime = inst.startTime
     const previousSlotKey = inst.slotKey
@@ -114,9 +112,8 @@ export class TaskExecutionService {
         inst.date = todayKey
         // A refused start must not hide yesterday's row or move a duplicate.
         if (this.host.handleCrossDayStart && this.host.persistCrossDayRunningTasks) {
-          attemptedTimer = timerSelector(inst, todayKey)
           await this.host.persistCrossDayRunningTasks(todayKey, inst)
-          timerSaved = true
+          savedTimer = timerSelector(inst, todayKey)
         }
         if (!isDuplicate && writeTargetDate) {
           // A prepared AI request must roll back if its guarded date move fails.
@@ -135,7 +132,6 @@ export class TaskExecutionService {
           }
         }
         crossDayPayload = {
-          timerSaved,
           instance: inst,
           today: new Date(today),
           todayKey,
@@ -143,10 +139,15 @@ export class TaskExecutionService {
       }
 
       if (crossDayPayload && this.host.handleCrossDayStart) {
-        await this.host.handleCrossDayStart(crossDayPayload)
+        try {
+          await this.host.handleCrossDayStart(crossDayPayload)
+        } catch (error) {
+          // The timer is already saved, so the task keeps running.
+          console.error('[TaskExecutionService] handleCrossDayStart failed', error)
+          this.host.renderTaskList()
+        }
       } else {
         inst.date = crossDayPayload?.todayKey ?? this.host.getCurrentDateString()
-        attemptedTimer = timerSelector(inst, inst.date)
         await this.host.saveRunningTasksState(inst)
         this.host.renderTaskList()
       }
@@ -162,18 +163,18 @@ export class TaskExecutionService {
       return true
     } catch (error) {
       console.error('[TaskExecutionService] startInstance failed', error)
-      // Keep the attempted identity until cleanup, even when acknowledgement
-      // failed after the write. A replacement timer must survive rollback.
-      if (attemptedTimer && (timerSaved || (error instanceof TimerWriteUnconfirmedError && inst.isDuplicate))) {
+      // A caller can drop a duplicate that failed to start, so an unconfirmed
+      // timer must not outlive it.
+      const leftover = savedTimer ?? (error instanceof TimerWriteUnconfirmedError && inst.isDuplicate
+        ? timerSelector(inst, this.host.getCurrentDateString()) : undefined)
+      if (leftover) {
         try {
-          await this.host.removeRunningTaskRecord(attemptedTimer)
+          const removed = await this.host.removeRunningTaskRecord(leftover)
+          // A stop or a later start has already claimed the saved timer and the row.
+          if (savedTimer && removed === 0) return false
         } catch (cleanupError) {
           console.warn('[TaskExecutionService] failed start cleanup', cleanupError)
         }
-      }
-      if (attemptedTimer && (inst.state !== 'running' || inst.instanceId !== attemptedTimer.instanceId ||
-        inst.date !== attemptedTimer.stoppedTimer?.date || inst.startTime?.getTime() !== attemptedTimer.stoppedTimer?.startMs)) {
-        return false
       }
       inst.date = previousDate
       inst.state = previousState
