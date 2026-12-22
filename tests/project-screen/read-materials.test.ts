@@ -107,7 +107,7 @@ test("what is in the project's folder, but not what the AI is given with it", ()
     read({
       [P]: link,
       'Rooms/P/AGENTS.md': {},
-      'Rooms/P/MEMORY.md': {},
+      'Rooms/P/MEMORY.md': { links: [T] },
       'Rooms/P/draft.md': {},
       'Rooms/P/site/index.html': {},
       'Rooms/Q/draft.md': {},

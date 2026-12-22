@@ -11,7 +11,7 @@ import {
   readProjectInstructionsLink,
 } from '../instructions/ProjectInstructionsConfig'
 import { aiRoomsRoot } from '../instructions/ProjectInstructionsStore'
-import { isRoomPath } from '../instructions/roomFolder'
+import { ROOM_INSTRUCTIONS_FILE, isRoomPath } from '../instructions/roomFolder'
 
 /** The project note's list of pinned files, as links. */
 export const PINNED_KEY = 'pinned'
@@ -121,11 +121,13 @@ function ownNotes(plugin: MaterialsPlugin, project: TFile, tasks: readonly TFile
     goalFolderForUi(settings),
     // The vault itself as one of them would leave nothing.
   ].filter((folder) => folder && folder !== '/')
+  const isRoomFile = ({ name, parent }: TFile) =>
+    ROOM_FILES.has(name.toLowerCase()) && isRoomPath(aiRoomsRoot(pathManager), `${parent?.path ?? ''}/${ROOM_INSTRUCTIONS_FILE}`)
   return (file) =>
     own.has(file.path) ||
     (file.extension === 'md' &&
       (folders.some((folder) => isFileInFolder(file, folder)) ||
-        isRoomPath(aiRoomsRoot(pathManager), file.path) ||
+        isRoomFile(file) ||
         isProjectInstructionsFrontmatter(app.metadataCache.getFileCache(file)?.frontmatter)))
 }
 
@@ -134,10 +136,7 @@ function filesInRoom({ app, pathManager }: MaterialsPlugin, project: TFile): TFi
   const link = readProjectInstructionsLink(app.metadataCache.getFileCache(project)?.frontmatter)
   const instructions = link ? app.metadataCache.getFirstLinkpathDest(link, project.path) : null
   if (!instructions?.parent || !isRoomPath(aiRoomsRoot(pathManager), instructions.path)) return []
-  const room = instructions.parent
-  return listFilesInFolder(app, room.path).filter(
-    (file) => file.parent !== room || !ROOM_FILES.has(file.name.toLowerCase()),
-  )
+  return listFilesInFolder(app, instructions.parent.path)
 }
 
 function pinnedLinks(value: unknown): unknown[] {
