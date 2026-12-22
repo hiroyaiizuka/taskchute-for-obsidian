@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { cpSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { homedir, userInfo } from 'node:os'
+import { reviewFaults } from './review-faults.mjs'
 
 assert.notEqual(homedir(), userInfo().homedir)
 const root = mkdtempSync(join(homedir(), 'replay-'))
@@ -43,9 +44,9 @@ const faults = {
     'if (targets.length === 0) { await this.runningTasksService.deleteByInstanceOrPath({ taskPath: record.taskPath }); continue }'],
 }
 
-function run(id, phase) {
-  const broken = phase === 'broken'
-  const [label, title] = faults[id]
+function run(id, phase, fault) {
+  const broken = Boolean(fault)
+  const [label, title, , , , verify, verdict = 'VIOLATION'] = fault ?? []
   const report = join(root, phase + id + '.json')
   const args = ['node_modules/jest/bin/jest.js', '--runInBand', '--json', '--outputFile', report,
     '--testMatch=**/task-state-order/' + id + '.order.cjs']
@@ -60,7 +61,7 @@ function run(id, phase) {
   const summary = JSON.parse(readFileSync(report, 'utf8'))
   const assertions = summary.testResults.flatMap(t => t.assertionResults)
   const errors = assertions.filter(t => t.status === 'failed' &&
-    !t.failureMessages.every(msg => /VIOLATION \d\d-/.test(msg)))
+    !t.failureMessages.every(msg => /(?:VIOLATION|UNREACHED) \d\d-/.test(msg)))
   if (errors.length || summary.numRuntimeErrorTestSuites || !assertions.length) {
     console.error('UNEXPECTED', phase, id, result.stderr, errors)
     process.exitCode = 1
@@ -69,18 +70,29 @@ function run(id, phase) {
   assert.equal(summary.numPassedTests + summary.numFailedTests,
     names.length - Number(names.includes('03-pending-old')), 'UNREACHED test')
   if (!broken) assert.equal(summary.numPendingTests + summary.numTodoTests, 0)
-  const failed = rows.filter(r => r.verdict === 'VIOLATION').map(r => r.name).sort()
+  const failures = rows.filter(r => ['VIOLATION', 'UNREACHED'].includes(r.verdict))
+  const failed = failures.map(r => r.name).sort()
   assert.equal(rows.filter(r => r.verdict === 'PASS').length + failed.length, names.length)
-  for (const name of failed) assert.ok(assertions.some(t => t.status === 'failed' &&
-    t.failureMessages.some(message => message.includes(name))), 'Missing Jest failure for ' + name)
+  for (const row of failures) {
+    // 03 may report both pending IDs in one comma-separated Jest error.
+    const message = new RegExp(row.verdict + ' (?:[\\w-]+,)*' + row.name + '\\b')
+    assert.ok(assertions.some(t => t.status === 'failed' && t.failureMessages.some(msg => message.test(msg))),
+      'Missing Jest failure for ' + row.name)
+  }
   assert.equal(summary.numFailedTests > 0, failed.length > 0)
   assert.equal(result.status, failed.length ? 1 : 0, result.stderr)
-  if (broken) assert.deepEqual(failed, names, 'Fault escaped')
-  else if (failed.length) {
-    console.error('VIOLATION', phase, failed)
+  if (broken) {
+    assert.deepEqual(failed, names, 'Fault escaped')
+    assert.equal(rows[0].verdict, verdict)
+    verify?.(rows[0])
+  } else if (failed.length) {
+    for (const kind of ['VIOLATION', 'UNREACHED']) {
+      const group = failures.filter(row => row.verdict === kind).map(row => row.name).sort()
+      if (group.length) console.error(kind, phase, group)
+    }
     process.exitCode = 1
   }
-  return failed
+  return failures.map(row => row.verdict + ' ' + row.name).sort()
 }
 
 function check(id, stage, action) {
@@ -90,24 +102,31 @@ function check(id, stage, action) {
   }
 }
 
-for (const id of Object.keys(scenarios).sort()) {
-  const [label, , path, original, mutant] = faults[id]
+function inject(id, phase, fault, baseline) {
+  const [label, , path, original, mutant] = fault
   const file = join(root, 'src', path + '.ts')
+  const source = readFileSync('src/' + path + '.ts', 'utf8')
+  assert.equal(readFileSync(file, 'utf8'), source)
+  assert.equal(source.split(original).length, 2, 'Mutation site drift')
+  assert.ok(baseline && !baseline.some(s => s.endsWith(' ' + id + '-' + label)), 'Control must pass before mutation')
+  try {
+    writeFileSync(file, source.replace(original, mutant))
+    run(id, phase, fault)
+    console.log('CAUGHT', id, path, original, '=>', mutant)
+  } finally {
+    writeFileSync(file, source)
+    assert.equal(readFileSync(file, 'utf8'), source)
+  }
+}
+
+for (const id of Object.keys(scenarios).sort()) {
   const baseline = check(id, 'normal', () => run(id, 'normal'))
-  check(id, 'broken', () => {
-    const source = readFileSync(file, 'utf8')
-    assert.equal(source.split(original).length, 2, 'Mutation site drift')
-    assert.ok(baseline && !baseline.includes(id + '-' + label), 'Control must pass before mutation')
-    try {
-      writeFileSync(file, source.replace(original, mutant))
-      run(id, 'broken')
-      console.log('CAUGHT', id, path, original, '=>', mutant)
-    } finally {
-      writeFileSync(file, source)
-    }
+  const controls = [faults[id], ...(reviewFaults[id] ?? [])]
+  controls.forEach((fault, index) => {
+    const phase = index ? 'broken-' + index + '-' : 'broken'
+    check(id, phase, () => inject(id, phase, fault, baseline))
   })
   check(id, 'restored', () => {
-    assert.deepEqual(readFileSync(file), readFileSync('src/' + path + '.ts'))
     const restored = run(id, 'restored')
     assert.deepEqual(restored, baseline)
     console.log('RESTORED', id, restored)

@@ -12,7 +12,7 @@ description: TaskChute の同日計測、AI 終了と中断、ログ復元、複
 [Task state order](../../../.github/workflows/task-state-order.yml) は専用のスキル、スクリプト、試験、この workflow を変更する PR で動く。対象は GitHub の仮合流。ログ冒頭の HEAD と src を照合する。Actions の既存実行を再検査するときは対象の run ID を確認して `gh run rerun RUN_ID` を使う。通常 Jest は `*.order.cjs` を収集しない。全件、比較、故障注入は Actions に限る。
 
 - `models` は隔離 HOME で `nice -n 15 node scripts/task-state-order/models.mjs` を実行する。TLC 1.8.0 の jar は SHA-256、tla 0.0.24 と TypeScript 6.0.2 は checker.lock の SHA-256 と npm の SHA-512 で確認する。工具は一時領域にだけ展開する。
-- `replay` は Node 22.22.1、UTC、`npm ci --ignore-scripts` 後に隔離 HOME で `nice -n 15 node scripts/task-state-order/replay.mjs` を実行する。各番号で通常全件、正常な1例に対する製品の故障注入、復元後の全件と元ファイル一致を順に確認する。変更は一時コピー内だけ。初版は35試験で36判定。03 の旧回と次回を個別判定する。
+- `replay` は Node 22.22.1、UTC、`npm ci --ignore-scripts` 後に隔離 HOME で `nice -n 15 node scripts/task-state-order/replay.mjs` を実行する。各番号で通常全件、正常例に対する製品の故障注入、復元後の全件を順に確認する。変更は一時コピー内だけで、注入ごとに元のファイルに戻して一致を確認する。35試験で36判定。03 の旧回と次回を個別判定する。
 - 軽い追試だけなら依存のある隔離コピーで次を実行する。ほかの番号も同様に1本ずつ流す。
 
 ```sh
@@ -23,7 +23,15 @@ env -u ZDOTDIR -u HISTFILE -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME
 
 各モデルの `Mode` は正常経路に絞る control、そこに故障を入れる broken、同じ control に戻す restored、全分岐を含む normal の順に試す。各設定で両エンジンに同一の .tla と .cfg を渡す。まず Safe を外して全状態を列挙し、変数の全値、重複、件数、途中段階、終端を検査する。次に Safe を検査し、反例は初期状態から動作名と全変数の列を比較する。結果は毎回 pstack の /statechart で読み、最短の操作列を下表と `ORDER` の実測に照らす。モデルの状態数は実機での発生頻度を表さない。
 
-`MATCH` は両エンジンの一致を示す。通常の `VIOLATION` は一致しても失敗。実処理の `ORDER` は trace、actual、expected、verdict を出す。故障例は指定の正常例が違反になり `CAUGHT` が出ること、復元後は `RESTORED` と元の違反一覧が一致することを確認する。未到達は UNREACHED、試験例外は UNEXPECTED、検査器異常は ENGINE ERROR、比較差は MISMATCH。どれも通常の合格に含めない。ほかの番号は継続する。
+`MATCH` は両エンジンの一致を示す。通常の `VIOLATION` は一致しても失敗。実処理の `ORDER` は trace、actual、expected、verdict を出す。前提の未到達は比較値の代わりに reason を出す。故障例は指定の正常例で狙った失敗を検出し `CAUGHT` が出ること、復元後は `RESTORED` と元の失敗一覧が種別まで一致することを確認する。未到達は UNREACHED、試験例外は UNEXPECTED、検査器異常は ENGINE ERROR、比較差は MISMATCH。どれも通常の合格に含めない。ほかの番号は継続する。
+
+### 途中の見落としを検出する対照
+
+各番号1件の故障に加え、`scripts/task-state-order/review-faults.mjs` で次の6件を調べる。
+
+- 02 は指定削除直後とログ直後に B の ID と開始時刻を保存先から読み、最後の保存で復活しても途中で消えれば違反。モデルでも A が先の正常経路を使い、`removedOnly` と `loggedOnly` で各1状態の disk だけを空にする。全状態集合の差と最初の違反位置を照合する。
+- 09 は各呼出しの子を全件数え、子のタスク ID と回 ID、画面の起動結果、管理中の回と対象行を照合する。起動前失敗と直後の待機は各0件、初回・同日再読・翌日は順に1・0・1件。初回だけ子2件、または起動結果のパス違いで違反。
+- 10 は初回から再処理後まで各段階のログを行 ID と開始時刻で照合する。初回の同じ完了2件は違反。再処理の前に次回の AI と連携相手の行 ID・開始時刻が保存先と画面で一致し、今回開始した時刻以降であることを確認する。次回の Write が消えた対照だけは `UNREACHED` と理由 `next partner timer` を要求する。
 
 ## 対応表
 
