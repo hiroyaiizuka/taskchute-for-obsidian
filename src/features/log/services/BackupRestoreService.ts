@@ -18,6 +18,9 @@ import { isStateBackupPath, isWholeJson, stateBackupPathFor } from './MonthBacku
 import { t } from '@/i18n'
 import { isMissingPathError } from '@/utils/missingPath'
 
+// A listing may omit hidden folders, so these known access failures never count as absence.
+const ACCESS_FAILURE = /\bE(?:ACCES|PERM|IO|BUSY|AGAIN|MFILE|NFILE|TIMEDOUT)\b/
+
 export interface BackupEntry {
   path: string
   timestamp: Date
@@ -329,6 +332,8 @@ export class BackupRestoreService {
   private async isConfirmedMissing(path: string, error: unknown): Promise<boolean> {
     const adapter = this.plugin.app.vault.adapter as { exists?: (path: string) => Promise<boolean> }
     if (typeof adapter.exists !== 'function') return isMissingPathError(error)
+    const { code, message } = error as { code?: unknown; message?: unknown }
+    if (ACCESS_FAILURE.test(`${String(code)} ${String(message)}`)) return false
     if (await adapter.exists(path)) return false
     // exists() also answers false when the access itself fails, so that alone proves nothing.
     return isMissingPathError(error) || this.isGoneFromListing(path)

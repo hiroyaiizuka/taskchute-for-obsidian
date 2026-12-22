@@ -450,6 +450,14 @@ test.each([
     fault: 'masked permission with a differently cased name', at: 'LOGS/.inbox', visible: false, error: new Error('Permission denied'),
     listParent: () => Promise.resolve({ files: [], folders: ['LOGS/.Inbox'] }),
   },
+  {
+    fault: 'masked permission code that the parent listing omits', at: 'LOGS/.inbox', visible: false, error: Object.assign(new Error('denied'), { code: 'EACCES' }),
+    listParent: () => Promise.resolve({ files: [], folders: ['LOGS/inbox'] }),
+  },
+  {
+    fault: 'masked permission text that the parent listing omits', at: 'LOGS/.inbox', visible: false, error: new Error('open failed: EACCES (Permission denied)'),
+    listParent: () => Promise.resolve({ files: [], folders: ['LOGS/inbox'] }),
+  },
   { fault: 'contradicted ENOENT', at: 'LOGS/.inbox', visible: true, error: goneOnDesktop() },
 ])('a $fault failure at $at keeps every record and permits a retry', async ({ at, visible, error, listParent }) => {
   const context = await prepared()
