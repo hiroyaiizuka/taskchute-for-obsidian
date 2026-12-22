@@ -72,7 +72,7 @@ export function watchSessionTaskEnds(plugin: SessionTaskEndPlugin): void {
     if (!record.endsWithProcess || endAtCli(record) || record[CLI_ENDED_AT] !== undefined) return
     if (!ENDED.has(record.status)) return
     if (previous === undefined || !LIVE.has(previous)) return
-    end(record)
+    end(record, record.endedAt)
   })
   plugin.register?.(() => {
     dispose()

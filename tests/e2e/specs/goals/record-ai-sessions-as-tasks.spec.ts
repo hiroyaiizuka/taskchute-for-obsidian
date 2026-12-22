@@ -12,6 +12,7 @@ import {
   processAlive,
   readRunningTaskPaths,
   rowState,
+  skipOnWindows,
   taskRow,
   todayKey,
   writeNodeCli,
@@ -36,6 +37,8 @@ interface Start {
   taskId: string | null
   runId: string | null
   cwd: string
+  /** The shell the CLI runs in, which writes when the CLI ended. */
+  shell: number
 }
 
 /**
@@ -50,7 +53,7 @@ function fakeClaude(testInfo: { outputPath(name: string): string }, home: string
   const cli = writeNodeCli(dir, "claude", [
     `const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto")`,
     `const argv = process.argv.slice(2)`,
-    `fs.appendFileSync(${JSON.stringify(starts)}, JSON.stringify({ argv, taskId: process.env.TCO_TASK_ID ?? null, runId: process.env.TCO_RUN_ID ?? null, cwd: process.cwd() }) + "\\n")`,
+    `fs.appendFileSync(${JSON.stringify(starts)}, JSON.stringify({ argv, taskId: process.env.TCO_TASK_ID ?? null, runId: process.env.TCO_RUN_ID ?? null, cwd: process.cwd(), shell: process.ppid }) + "\\n")`,
     `if (!argv.includes("--resume")) {`,
     `  const file = path.join(${JSON.stringify(home)}, ".claude", "projects", "e2e", crypto.randomUUID() + ".jsonl")`,
     `  fs.mkdirSync(path.dirname(file), { recursive: true })`,
@@ -117,13 +120,14 @@ interface SessionRun {
   taskName: string
   status: string
   host: string
+  endedAt: number | null
   cliEndedAt: number | null
 }
 
 async function runs(page: Page): Promise<SessionRun[]> {
   return page.evaluate((id) => {
     const plugin = window.app.plugins.plugins[id] as {
-      aiTaskManager?: { getRuns(): Array<SessionRun & { taskId?: string; cliEndedAt?: number }> }
+      aiTaskManager?: { getRuns(): Array<SessionRun & { taskId?: string; endedAt?: number; cliEndedAt?: number }> }
     }
     return (plugin.aiTaskManager?.getRuns() ?? []).map((run) => ({
       id: run.id,
@@ -132,6 +136,7 @@ async function runs(page: Page): Promise<SessionRun[]> {
       taskName: run.taskName,
       status: run.status,
       host: run.host,
+      endedAt: run.endedAt ?? null,
       cliEndedAt: run.cliEndedAt ?? null,
     }))
   }, PLUGIN_ID)
@@ -520,6 +525,58 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     expect(await closeShell(page, reopened.runId!)).toBe("succeeded")
   })
 
+  test("Reopening a conversation past midnight, just after its terminal died, leaves the new run going and closes the old one at its end", async ({ obsidian, home }, testInfo) => {
+    skipOnWindows("The test kills the shell that would write the CLI's end; on Windows no shell writes it")
+    test.setTimeout(240_000)
+    const { page, vaultDir } = obsidian
+    const fake = fakeClaude(testInfo, home!)
+    quietShell(home!)
+    await setUp(page, fake.cli)
+    await fromTreeRow(page, "goal", "brainstorm")
+    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(1)
+    const [first] = (await runs(page)).filter((candidate) => candidate.host !== "shell")
+    expect(first?.taskPath ?? "", "the first conversation runs as an AI task").not.toBe("")
+    await openTaskChute(page)
+    await expect.poll(() => rowState(taskRow(page, first.taskPath)), { timeout: 20_000 }).toBe("running")
+
+    // The conversation began the day before, so today's list, read again, does not show its timer.
+    const dayBefore = await moveTimersToTheDayBefore(page)
+    const arrows = page.locator(".taskchute-view-root .date-nav-arrow")
+    await arrows.last().click()
+    await expect(taskRow(page, first.taskPath)).toHaveCount(0)
+    await arrows.first().click()
+    await expect.poll(() => rowState(taskRow(page, first.taskPath)), { timeout: 20_000 }).toMatch(/^(idle|missing)$/)
+
+    // Its terminal dies before the CLI's end is written, and the view that closes its task is slow to open.
+    const release = await holdNextBackgroundView(page)
+    process.kill(fake.starts()[0].shell, "SIGKILL")
+    const old = async () => (await runs(page)).find((candidate) => candidate.id === first.id)
+    await expect.poll(old, { timeout: 30_000 }).toMatchObject({ status: "failed", cliEndedAt: null, endedAt: expect.any(Number) })
+    const ended = await clockTime(page, (await old())!.endedAt!)
+    await page.waitForTimeout(2_000)
+
+    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+    const row = page.locator(".ai-session-history__row", { hasText: "Fake conversation" })
+    await expect(row).toHaveCount(1)
+    await row.locator(".ai-session-history__resume").click()
+    await expect.poll(() => fake.starts().length, { timeout: 30_000 }).toBe(2)
+    const reopened = fake.starts()[1].runId!
+    const today = await todayKey(page)
+    await expect.poll(() => timerDates(vaultDir), { timeout: 20_000 }).toEqual([dayBefore, today])
+
+    await release()
+    await expect.poll(() => stopTimes(vaultDir, first.taskPath), { timeout: 30_000 }).toEqual([ended])
+    await page.waitForTimeout(2_000)
+    expect(await stopTimes(vaultDir, first.taskPath)).toEqual([ended])
+    expect(await timerDates(vaultDir)).toEqual([today])
+    expect((await runs(page)).find((candidate) => candidate.id === reopened)).toMatchObject({ taskPath: first.taskPath, status: "running" })
+    await shootTaskList(page, testInfo, "reopened-after-its-terminal-died")
+
+    await endCli(page, fake, reopened)
+    await expect.poll(() => timerDates(vaultDir), { timeout: 20_000 }).toEqual([])
+    expect(await closeShell(page, reopened)).toBe("succeeded")
+  })
+
   test("A conversation started from the tree while TaskChute waits unloaded behind it runs as a task and ends with the AI", async ({ obsidian, home }, testInfo) => {
     test.setTimeout(240_000)
     const { page, vaultDir } = obsidian
@@ -600,6 +657,45 @@ async function moveTimersToTheDayBefore(page: Page): Promise<string> {
     await adapter.write(file, JSON.stringify(timers))
     return moved
   })
+}
+
+/** Holds the next TaskChute view the plugin opens in the background until the returned function is called. */
+async function holdNextBackgroundView(page: Page): Promise<() => Promise<void>> {
+  await page.evaluate((id) => {
+    const { taskChuteViews: views } = window.app.plugins.plugins[id] as {
+      taskChuteViews: { createBackgroundView(methods?: string[]): Promise<unknown> }
+    }
+    const open = views.createBackgroundView.bind(views)
+    const released = new Promise<void>((resolve) => {
+      Object.assign(window, { releaseBackgroundView: resolve })
+    })
+    views.createBackgroundView = async (methods) => {
+      views.createBackgroundView = open
+      await released
+      return open(methods)
+    }
+  }, PLUGIN_ID)
+  return () => page.evaluate(() => (window as unknown as { releaseBackgroundView(): void }).releaseBackgroundView())
+}
+
+/** The time of day as Obsidian writes it in the execution log. */
+async function clockTime(page: Page, at: number): Promise<string> {
+  return page.evaluate((ms) => new Date(ms).toTimeString().slice(0, 8), at)
+}
+
+/** When each finished run of the task stopped, from the execution logs. */
+async function stopTimes(vaultDir: string, taskPath: string): Promise<string[]> {
+  const dir = path.join(vaultDir, "TaskChute", "Logs")
+  const times: string[] = []
+  for (const name of fs.readdirSync(dir).filter((file) => /^\d{4}-\d{2}-tasks\.json$/.test(file))) {
+    const { taskExecutions } = await readJsonFile<{
+      taskExecutions?: Record<string, Array<{ taskPath?: string; stopTime?: string }>>
+    }>(path.join(dir, name))
+    for (const entry of Object.values(taskExecutions ?? {}).flat()) {
+      if (entry.taskPath === taskPath) times.push(String(entry.stopTime))
+    }
+  }
+  return times
 }
 
 /** The board dates of the timers in running-task.json. */
