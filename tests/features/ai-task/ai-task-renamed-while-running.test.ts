@@ -1,4 +1,5 @@
 import { Notice } from 'obsidian'
+import type { AiRunMode } from '@/features/ai-task/types'
 import { flush } from './aiRunTurnsHarness'
 import { Obsidian, TASKS } from './renamedNoteHarness'
 
@@ -10,7 +11,7 @@ const notices = () => (Notice as unknown as jest.Mock).mock.calls.map((call) => 
 describe('a task note is renamed while its AI runs (LEV-572)', () => {
   let obsidian: Obsidian
 
-  const open = (mode?: 'headless' | 'terminal') => {
+  const open = (mode?: AiRunMode) => {
     obsidian = new Obsidian(mode)
     return obsidian
   }
@@ -98,6 +99,59 @@ describe('a task note is renamed while its AI runs (LEV-572)', () => {
       expect(obsidian.children).toHaveLength(1)
       expect(notices()).toContain(REFUSED)
       expect(obsidian.children[0].killed).toEqual([])
+    })
+  })
+
+  describe('a chat', () => {
+    let note: string
+
+    beforeEach(async () => {
+      open('chat')
+      note = obsidian.aiTask('Report', 'tc-report')
+      await obsidian.openView()
+      await obsidian.play(note)
+      obsidian.wait(10)
+    })
+
+    test('goes on under the new name after its answer, until ■ ends it and logs the whole time', async () => {
+      const { since } = obsidian.rows()[0]
+      obsidian.agents[0].say('Done')
+      obsidian.agents[0].finish()
+      await flush()
+      await obsidian.vault.rename(note, RENAMED)
+
+      expect(obsidian.rows()).toEqual([{ path: RENAMED, state: 'running', since }])
+      expect(obsidian.ais()).toEqual([['Renamed', 'running']])
+
+      obsidian.wait(5)
+      await obsidian.stop(RENAMED)
+      await obsidian.views[0].reloadTasksAndRestore()
+
+      expect(obsidian.agents.map(({ stopped }) => stopped)).toEqual([true])
+      expect(obsidian.states()).toEqual({ Renamed: 'done' })
+      expect(obsidian.timers()).toEqual([])
+      expect(obsidian.log()).toEqual([{ taskPath: RENAMED, taskTitle: 'Renamed', durationSec: 900 }])
+    })
+
+    test('whose agent ends by itself keeps its timer: it can be gone on with', async () => {
+      obsidian.agents[0].die()
+      await flush()
+      expect(obsidian.states()).toEqual({ Report: 'running' })
+      expect(obsidian.ais()).toEqual([['Report', 'running']])
+    })
+
+    test('is cut off when Obsidian closes: its task waits again, its conversation and its log are kept', async () => {
+      obsidian.agents[0].say('Half')
+      const [run] = obsidian.manager.getRuns()
+      const { sessionId } = obsidian.manager.getConversation(run.id)!
+      await obsidian.reload()
+      await flush()
+
+      expect(obsidian.states()).toEqual({ Report: 'idle' })
+      expect(obsidian.timers()).toEqual([])
+      expect(obsidian.manager.getRuns()).toMatchObject([{ status: 'interrupted', sessionId, mode: 'chat' }])
+      expect(obsidian.manager.getConversation(run.id)?.items).toMatchObject([{ kind: 'user' }, { kind: 'reply', text: 'Half' }])
+      expect(Object.values(obsidian.aiLogs())).toEqual([expect.stringContaining('Half')])
     })
   })
 

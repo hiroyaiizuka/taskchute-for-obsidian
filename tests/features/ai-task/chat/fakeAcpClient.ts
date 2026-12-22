@@ -1,0 +1,148 @@
+import type { ContentBlock, SessionConfigOption, SessionUpdate, StopReason } from '@agentclientprotocol/sdk'
+import { AcpExitError, type AcpClient, type AcpClientEvents, type AcpSignInMethod } from '@/features/ai-task/acp/AcpClient'
+import type { AcpLaunch } from '@/features/ai-task/acp/acpAgents'
+import type { AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
+import { ChatConversation, type ChatConversationDeps } from '@/features/ai-task/chat/ChatConversation'
+
+export const READY: AcpSetupItem[] = [
+  { id: 'cli', state: { kind: 'ok' } },
+  { id: 'signIn', state: { kind: 'ok' } },
+]
+
+/** An agent that answers when the test says so. */
+export class FakeAcpClient {
+  readonly prompts: ContentBlock[][] = []
+  readonly launch: AcpLaunch
+  stopped = false
+  cancelled = 0
+  sessions: string[] = []
+  promptCapabilities = { image: true, embeddedContext: true }
+  signInMethods: AcpSignInMethod[] = []
+  auth: 'authenticated' | 'unauthenticated' | 'unknown' = 'authenticated'
+  configOptions: SessionConfigOption[] = []
+  replayed = true
+  isRunning = false
+  /** Set to make the start or the opening of the conversation fail. */
+  failStart: Error | null = null
+  failSession: Error | null = null
+  private turn: { resolve: (reason: StopReason) => void; reject: (error: Error) => void } | null = null
+
+  constructor(
+    { launch, events }: { launch: AcpLaunch; events: AcpClientEvents },
+    /** What the agent says of a conversation it opens again. */
+    private readonly history: readonly SessionUpdate[] = [],
+  ) {
+    this.launch = launch
+    this.events = events
+  }
+
+  readonly events: AcpClientEvents
+
+  async start(): Promise<void> {
+    if (this.failStart) throw this.failStart
+    this.isRunning = true
+  }
+
+  async newSession(): Promise<string> {
+    if (this.failSession) throw this.failSession
+    this.sessions.push('new')
+    this.events.onConfig?.(this.configOptions)
+    return 'session-1'
+  }
+
+  async resumeSession(id: string): Promise<{ replayed: boolean }> {
+    if (this.failSession) throw this.failSession
+    this.sessions.push(id)
+    if (this.replayed) this.history.forEach((update) => this.events.onUpdate(update))
+    return { replayed: this.replayed }
+  }
+
+  prompt(blocks: ContentBlock[]): Promise<StopReason> {
+    this.prompts.push(blocks)
+    return new Promise((resolve, reject) => {
+      this.turn = { resolve, reject }
+    })
+  }
+
+  cancelTurn(): void {
+    this.cancelled += 1
+    this.finish('cancelled')
+  }
+
+  async setConfigOption(id: string, value: string): Promise<void> {
+    this.configOptions = this.configOptions.map((option) =>
+      option.id === id ? ({ ...option, currentValue: value } as SessionConfigOption) : option,
+    )
+    this.events.onConfig?.(this.configOptions)
+  }
+
+  async authState(): Promise<'authenticated' | 'unauthenticated' | 'unknown'> {
+    return this.auth
+  }
+
+  async signIn(): Promise<void> {
+    this.auth = 'authenticated'
+  }
+
+  cancelSignIn(): void {}
+
+  stop(): void {
+    this.stopped = true
+    this.isRunning = false
+  }
+
+  // --- what the test makes it do ---
+
+  get lastPrompt(): string {
+    const block = this.prompts[this.prompts.length - 1]?.[0]
+    return block?.type === 'text' ? block.text : ''
+  }
+
+  say(text: string): void {
+    this.events.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+  }
+
+  finish(reason: StopReason = 'end_turn'): void {
+    this.turn?.resolve(reason)
+    this.turn = null
+  }
+
+  fail(error: Error): void {
+    this.turn?.reject(error)
+    this.turn = null
+  }
+
+  /** Its process ends by itself. */
+  die(message = 'out of memory'): void {
+    const error = new AcpExitError(message, 1)
+    this.isRunning = false
+    this.events.onExit(error)
+    this.fail(error)
+  }
+}
+
+export function fakeConversation(
+  overrides: Partial<ChatConversationDeps> & { setUp?: (client: FakeAcpClient) => void; history?: readonly SessionUpdate[] } = {},
+): { chat: ChatConversation; clients: FakeAcpClient[] } {
+  const { setUp, history, ...deps } = overrides
+  const clients: FakeAcpClient[] = []
+  const chat = new ChatConversation({
+    host: 'claude',
+    cwd: '/vault',
+    clientVersion: '1.0.0',
+    gateway: { spawnProcess: () => { throw new Error('No process in a test') } },
+    resolveLaunch: async () => ({ command: 'agent', args: [], env: {} }),
+    checkSetup: async () => READY,
+    noteUri: (path) => `file:///vault/${path}`,
+    readNote: async (path) => `text of ${path}`,
+    noticeText: (notice) => (typeof notice === 'string' ? notice : `missing ${notice.missing}`),
+    createClient: (options) => {
+      const client = new FakeAcpClient(options, history)
+      setUp?.(client)
+      clients.push(client)
+      return client as unknown as AcpClient
+    },
+    ...deps,
+  })
+  return { chat, clients }
+}

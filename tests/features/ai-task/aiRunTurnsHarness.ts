@@ -18,7 +18,8 @@ import {
   NodeProcessGateway,
   type SpawnProcessRequest,
 } from '@/features/ai-task/services/NodeProcessGateway'
-import type { AiRunRecord } from '@/features/ai-task/types'
+import type { AiRunMode, AiRunRecord } from '@/features/ai-task/types'
+import { fakeConversation, READY, type FakeAcpClient } from './chat/fakeAcpClient'
 
 export const LOGS = 'TaskChute/AI/Logs'
 export const STATE_KEY = 'taskchute-plus.ai-run-session-state.v1'
@@ -173,6 +174,8 @@ export class Device {
   app?: App
   /** Keeps terminal AIs over a reload; without it they end with their window. */
   broker?: AiTerminalDispatcher
+  /** How the runs started from a view go; chats have their agents in `Window.agents`. */
+  mode: AiRunMode = 'headless'
 
   constructor(startAt = new Date(2026, 11, 16, 9, 0, 0).getTime()) {
     this.clock = new Clock(startAt)
@@ -219,6 +222,8 @@ export class Device {
 /** One Obsidian window: a manager and the children it started. */
 export class Window {
   readonly children: Child[] = []
+  /** The agents of the chats. */
+  readonly agents: FakeAcpClient[] = []
   readonly warnings: unknown[][] = []
   readonly manager: AiTaskManager
   readonly deps: AiTaskManagerDeps
@@ -291,6 +296,17 @@ export class Window {
         getShellPath: () => '/bin/zsh',
       },
       sessionState: new AiRunSessionStateStore(device.storage()),
+      getRunMode: () => device.mode,
+      ...(device.mode === 'chat'
+        ? {
+            chat: {
+              createConversation: (options) =>
+                fakeConversation({ ...options, setUp: (client) => this.agents.push(client) }).chat,
+              checkSetup: async () => READY,
+              signIn: async () => undefined,
+            },
+          }
+        : {}),
     }
     this.manager = new AiTaskManager(this.deps)
   }

@@ -9,7 +9,7 @@ calculations belong in unit tests.
 | Folder | Screen |
 | --- | --- |
 | `today/` | The today list (TaskChute view) |
-| `ai-pane/` | The AI run pane, its terminals and session history |
+| `ai-pane/` | The AI pane: chats, the list of past ones, and what starts them |
 | `goals/` | The goals screen |
 | `tree/` | The goal tree |
 | `projects/` | The project board and project notes |

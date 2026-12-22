@@ -649,7 +649,7 @@ test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'di
       read, cachedRead: async () => '## Prompt\n\nRead task\n', adapter: { getBasePath: () => '/fake' },
     })
     const enabled = stage !== 'disabled'
-    Object.assign(host.settings, { aiTaskRunMode: 'terminal', aiTaskDefaultHost: 'claude', recipeFeatureEnabled: enabled })
+    Object.assign(host.settings, { aiTaskDefaultHost: 'claude', recipeFeatureEnabled: enabled })
     if (stage === 'custom') Object.assign(host.pathManager, { getRecipeFolderPath: () => folder })
     const service = new RecipeService(host as never)
     const recipeContextProvider = new RecipeContextProvider({
@@ -660,7 +660,7 @@ test.each(['replace', 'brainstorm', 'edit', 'appeared', 'deleted', 'lookup', 'di
       pid: 1, sessionId: 'fake', write: jest.fn(), stop: jest.fn(), forceKill: jest.fn(),
     }))
     const manager = new AiTaskManager({
-      app, modelCatalog: catalog, dispatchers: {} as never, recipeContextProvider,
+      app, modelCatalog: catalog, dispatchers: {} as never, recipeContextProvider, getRunMode: () => 'terminal',
       binaryLocator: { resolve: async () => { if (stage === 'lookup') replace(); return '/fake/program' } },
       terminal: { isSupported: () => true, makeTempFilePath: () => '/fake/log', dispatcher: { start: dispatch }, readAndDeleteFile: async () => '' },
       logWriter: { writeRunLog: async () => '', pruneOldLogs: async () => undefined },

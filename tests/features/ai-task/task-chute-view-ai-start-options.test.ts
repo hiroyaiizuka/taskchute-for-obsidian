@@ -187,7 +187,6 @@ interface ViewInternals {
   startInstance(inst: TaskInstance): Promise<void>
   startAmbientAiInstance(inst: TaskInstance, manager: unknown): Promise<unknown>
   startLinkedAiTask(inst: TaskInstance): Promise<unknown>
-  aiRunPaneController: unknown
 }
 
 function setUp(
@@ -211,7 +210,7 @@ function setUp(
 }
 
 describe('TaskChuteView startAiRun option forwarding', () => {
-  test('passes terminal mode, the originating instanceId, and the 120x30 fallback size', async () => {
+  test('starts a chat for the row it was started from', async () => {
     const { manager, internals } = setUp()
     manager.startRun.mockResolvedValueOnce(makeRecord({ instanceId: 'inst-7' }))
 
@@ -221,40 +220,12 @@ describe('TaskChuteView startAiRun option forwarding', () => {
     const [file, options] = manager.startRun.mock.calls[0]
     expect(file.path).toBe(TASK_PATH)
     expect(options).toEqual({
-      mode: 'terminal',
+      mode: 'chat',
       allowSkipPermissions: false,
       instanceId: 'inst-7',
-      cols: 120,
-      rows: 30,
     })
   })
 
-  test('passes headless mode when the setting says so', async () => {
-    const { manager, internals } = setUp({ aiTaskRunMode: 'headless' })
-    manager.startRun.mockResolvedValueOnce(makeRecord({ mode: 'headless' }))
-
-    await internals.startAiRun(makeInstance())
-
-    const options = manager.startRun.mock.calls[0][1]
-    expect(options?.mode).toBe('headless')
-  })
-
-  test('uses the pane controller size when the pane is mounted', async () => {
-    const { manager, view, internals } = setUp()
-    const openRun = jest.fn()
-    ;(view as unknown as { aiRunPaneController: unknown }).aiRunPaneController = {
-      computeTerminalSize: () => ({ cols: 96, rows: 20 }),
-      openRun,
-    }
-    manager.startRun.mockResolvedValueOnce(makeRecord())
-
-    await internals.startAiRun(makeInstance())
-
-    const options = manager.startRun.mock.calls[0][1]
-    expect(options?.cols).toBe(96)
-    expect(options?.rows).toBe(20)
-    expect(openRun).toHaveBeenCalledWith('ai-run-1')
-  })
 })
 
 // LEV-386: a note only asks for skip-permissions; this device decides. The

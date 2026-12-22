@@ -79,21 +79,14 @@ export async function activateProLicense(page: Page): Promise<void> {
   }, PLUGIN_ID)
 }
 
-export async function enableAiTasks(
-  page: Page,
-  claudePath: string,
-  runMode: "headless" | "terminal" = "headless",
-): Promise<void> {
+export async function enableAiTasks(page: Page, claudePath: string): Promise<void> {
   await page.evaluate(
-    ([id, claude, mode]) => {
+    ([id, claude]) => {
       const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
       plugin.settings.aiTaskEnabled = true
-      // Headless by default: the run is a plain child process, no terminal
-      // broker. Recordings ask for the terminal, which is what users see.
-      plugin.settings.aiTaskRunMode = mode
       plugin.settings.aiTaskClaudePath = claude
     },
-    [PLUGIN_ID, claudePath, runMode] as const,
+    [PLUGIN_ID, claudePath] as const,
   )
   await activateProLicense(page)
   await page.waitForFunction(

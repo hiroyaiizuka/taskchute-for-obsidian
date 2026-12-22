@@ -38,6 +38,19 @@ const ItemView = function () {
   this.registerDomEvent = jest.fn()
 }
 
+class Component {
+  load() {}
+  unload() {}
+  addChild(child) {
+    return child
+  }
+  removeChild(child) {
+    return child
+  }
+  register() {}
+  registerEvent() {}
+}
+
 const WorkspaceLeaf = jest.fn().mockImplementation(() => ({
   setViewState: jest.fn(),
   getViewState: jest.fn(),
@@ -493,6 +506,7 @@ const Platform = { isDesktop: true, isMobile: false }
 module.exports = {
   Platform,
   Plugin,
+  Component,
   ItemView,
   WorkspaceLeaf,
   TFile,

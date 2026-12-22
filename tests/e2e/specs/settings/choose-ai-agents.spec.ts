@@ -3,13 +3,13 @@ import path from "node:path"
 import { expect, test } from "../../fixtures"
 import {
   PLUGIN_ID,
-  aiRunLogStatuses,
   aiRuns,
   enableAiTasks,
   openTaskChute,
   taskRow,
   writeNodeCli,
 } from "../../helpers/aiTask"
+import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-509: Antigravity CLI (agy) as the 4th agent + Pro settings "使う AI"
 // toggles, collapsible path settings, default AI unification, and filtering.
@@ -20,96 +20,16 @@ test.use({ isolatedHome: true, language: "ja", processPath: "/usr/bin:/bin" })
 // detection looks for agy.exe, so this scenario cannot run there.
 test.skip(process.platform === "win32", "POSIX-only fake CLIs")
 
-/**
- * Stand-in for `agy`: records argv one per line, emits v1.5.28-shaped
- * stream-json events with chunked `text_delta` fragments, and exits 0.
- */
-function writeFakeAgy(dir: string, argvFile: string): string {
-  fs.mkdirSync(dir, { recursive: true })
-  const lines = [
-    JSON.stringify({
-      event: "init",
-      conversation_id: "e2e-agy-conv",
-      init: { model: "gemini-4-neon", cwd: dir },
-    }),
-    JSON.stringify({
-      event: "step_update",
-      step_update: {
-        conversation_id: "e2e-agy-conv",
-        step_index: 0,
-        state: "DONE",
-        step_type: "user_input",
-      },
-    }),
-    ...["Antigravity", " ", "summary ", "ready"].map((delta) =>
-      JSON.stringify({
-        event: "step_update",
-        step_update: {
-          conversation_id: "e2e-agy-conv",
-          step_index: 1,
-          state: "ACTIVE",
-          step_type: "agent_response",
-          text_delta: delta,
-        },
-      }),
-    ),
-    JSON.stringify({
-      event: "step_update",
-      step_update: {
-        conversation_id: "e2e-agy-conv",
-        step_index: 1,
-        state: "DONE",
-        step_type: "agent_response",
-        text_delta: "\n",
-      },
-    }),
-    JSON.stringify({
-      event: "result",
-      result: {
-        conversation_id: "e2e-agy-conv",
-        status: "SUCCESS",
-        response: "Antigravity summary ready\n",
-        num_turns: 1,
-      },
-    }),
-  ]
-  return writeNodeCli(
-    dir,
-    "agy",
-    [
-      `require("node:fs").writeFileSync(${JSON.stringify(argvFile)}, process.argv.slice(2).map((a) => a + "\\n").join(""))`,
-      ...lines.map((line) => `console.log(${JSON.stringify(line)})`),
-      "setTimeout(() => process.exit(0), 1_000)",
-    ].join("\n"),
-  )
-}
-
-/** Writes a minimal fake CLI executable named `name` into `dir`. */
-function writeFakeSimpleCli(dir: string, name: string): string {
-  const init = `{"type":"system","subtype":"init","session_id":"e2e-${name}","model":"fake"}`
-  const result = `{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"e2e-${name}"}`
-  return writeNodeCli(
-    dir,
-    name,
-    `console.log(${JSON.stringify(init)})\nsetTimeout(() => { console.log(${JSON.stringify(result)}); process.exit(0) }, 1_000)`,
-  )
-}
-
 test("Pro settings manages enabled AI agents and creates/runs an Antigravity task", async ({ obsidian, home }, testInfo) => {
   const { page, vaultDir } = obsidian
   expect(home).toBeTruthy()
-  const isolatedLocalBin = path.join(home as string, ".local", "bin")
-  const argvFile = testInfo.outputPath("agy-argv.txt")
 
-  // Place claude, codex, and agy under <isolatedHome>/.local/bin so auto-detection
-  // finds them cleanly; leave cursor-agent absent so Cursor reports "未検出".
-  writeFakeSimpleCli(isolatedLocalBin, "claude")
-  writeFakeSimpleCli(isolatedLocalBin, "codex")
-  writeFakeAgy(isolatedLocalBin, argvFile)
-  const manualAgyPath = writeFakeAgy(
-    testInfo.outputPath("manual-agy-bin"),
-    testInfo.outputPath("manual-agy-argv.txt"),
-  )
+  // claude, codex and agy where auto-detection finds them, in <home>/.local/bin;
+  // cursor-agent is left out, so Cursor reports "未検出".
+  writeFakeAgent(home!)
+  writeNodeCli(path.join(home!, ".local", "bin"), "codex", "")
+  const agy = writeFakeAgent(home!, { host: "antigravity", turns: [[reply("Antigravity summary ready")]] })
+  const manualAgyPath = writeNodeCli(testInfo.outputPath("manual-agy-bin"), "agy", "")
   const screenshotDir = process.env.LEV509_SCREENSHOT_DIR?.trim() || ""
 
   await enableAiTasks(page, "")
@@ -288,7 +208,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
     })
   }
 
-  // 4. Submit task, verify frontmatter, and run auto-detected fake agy CLI to succeeded.
+  // 4. Submit task, verify frontmatter, and chat with the auto-detected agy.
   await modal.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit())
   await expect(modal).toHaveCount(0)
 
@@ -298,13 +218,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   expect(note()).toMatch(/- "?--mode"?\n\s*- "?auto"?/)
 
   await taskRow(page, taskPath).locator(".play-stop-button").click()
-  await expect
-    .poll(() => aiRunLogStatuses(vaultDir), { timeout: 20_000 })
-    .toEqual({ [taskPath]: "succeeded" })
-  expect(await aiRuns(page)).toEqual([expect.objectContaining({ taskPath })])
-
-  const argv = fs.readFileSync(argvFile, "utf8").trimEnd().split("\n")
-  expect(argv[0].startsWith("-p=")).toBe(true)
-  expect(argv[0]).toContain("競合リサーチを要約して")
-  expect(argv.slice(1, 5)).toEqual(["--output-format", "stream-json", "--mode", "auto"])
+  await expect(page.locator(".ai-chat__reply")).toHaveText("Antigravity summary ready", { timeout: 20_000 })
+  expect(await aiRuns(page)).toEqual([{ taskPath, status: "running" }])
+  expect(agy.messages()).toEqual([expect.stringContaining("競合リサーチを要約して")])
 })

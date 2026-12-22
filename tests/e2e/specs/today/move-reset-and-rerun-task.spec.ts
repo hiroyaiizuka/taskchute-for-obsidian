@@ -11,8 +11,8 @@ import {
   rowState,
   taskRow,
   todayKey,
-  writeFakeClaude,
 } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { readJsonFile } from "../../helpers/readJsonFile"
 
 // A task's own instance for the day gets the same id on every load
@@ -195,9 +195,9 @@ test("a running task stays one running row after the view reloads", async ({ obs
   expect(await rowState(taskRow(page, taskPath))).toBe("running")
 })
 
-test("a linked human task started again after reset and a reload still starts its AI routine", async ({ obsidian }, testInfo) => {
+test("a linked human task started again after reset and a reload still starts its AI routine", async ({ obsidian, home }) => {
   const { page } = obsidian
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   const pair = await createLinkedPair(page)
   await openTaskChute(page)
   const human = () => taskRow(page, pair.humanPath)
