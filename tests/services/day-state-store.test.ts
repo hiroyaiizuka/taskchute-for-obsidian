@@ -487,6 +487,50 @@ describe('DayStateStoreService', () => {
     });
   });
 
+  describe('a day asked for before it is loaded', () => {
+    const KEY = '2025-10-09';
+    const hidden = (path: string) => ({ path, instanceId: null });
+
+    test.each(['before', 'while'])('gives way to the stored one when that is %s it loads', async (moment) => {
+      const { deps, saveDay } = createDeps({ [KEY]: createState({ hiddenRoutines: [hidden('TASKS/stored.md')] }) });
+      const manager = new DayStateStoreService(deps);
+
+      if (moment === 'before') manager.getStateFor(KEY);
+      const loading = manager.ensure(KEY);
+      if (moment === 'while') manager.getStateFor(KEY);
+      const day = await loading;
+      day.hiddenRoutines.push(hidden('TASKS/mine.md'));
+      await manager.persist(KEY);
+
+      expect(manager.snapshot(KEY)).toBe(day);
+      expect(saveDay.mock.calls.map(([, state]) => state.hiddenRoutines)).toEqual([[hidden('TASKS/stored.md'), hidden('TASKS/mine.md')]]);
+    });
+
+    test('is loaded once when nothing is stored for it', async () => {
+      const { deps, loadDay } = createDeps();
+      const manager = new DayStateStoreService(deps);
+
+      expect(await manager.ensure(KEY)).toBe(await manager.ensure(KEY));
+
+      expect(loadDay).toHaveBeenCalledTimes(1);
+    });
+
+    test.each(['before', 'while'])('is saved together with the stored one when it is changed %s it loads', async (moment) => {
+      const { deps, saveDay } = createDeps({ [KEY]: createState({ hiddenRoutines: [hidden('TASKS/stored.md')] }) });
+      const mergeAndSaveMonth = jest.fn<Promise<void>, [string, Map<string, DayState>]>(async () => undefined);
+      const manager = new DayStateStoreService({ ...deps, dayStateService: { ...deps.dayStateService, mergeAndSaveMonth } });
+
+      if (moment === 'before') manager.getStateFor(KEY).hiddenRoutines.push(hidden('TASKS/mine.md'));
+      const loading = manager.ensure(KEY);
+      if (moment === 'while') manager.getStateFor(KEY).hiddenRoutines.push(hidden('TASKS/mine.md'));
+      await loading;
+      await manager.persist(KEY);
+
+      expect(saveDay).not.toHaveBeenCalled();
+      expect(mergeAndSaveMonth.mock.calls.map(([month, days]) => [month, days.get(KEY)?.hiddenRoutines])).toEqual([['2025-10', [hidden('TASKS/mine.md')]]]);
+    });
+  });
+
   describe('refreshMonth', () => {
     const KEY = '2025-10-09';
     const MONTH = '2025-10';
@@ -606,10 +650,11 @@ describe('DayStateStoreService', () => {
     });
 
     test('drops a day made from nothing while the month was unreadable, with the change that was refused', async () => {
-      const { manager, file, saveDay, mergeAndSaveMonth } = await openDay();
+      const { manager, file, loadDay, saveDay, mergeAndSaveMonth } = await openDay();
       manager.clear(KEY);
+      loadDay.mockResolvedValueOnce(createState());
       saveDay.mockRejectedValueOnce(new Error('unreadable'));
-      manager.getStateFor(KEY).duplicatedInstances.push(copy('refused'));
+      (await manager.ensure(KEY)).duplicatedInstances.push(copy('refused'));
       await expect(manager.persist(KEY)).rejects.toThrow('unreadable');
 
       await manager.refreshMonth(MONTH, true);

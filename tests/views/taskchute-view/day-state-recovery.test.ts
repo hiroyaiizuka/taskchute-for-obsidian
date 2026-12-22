@@ -18,7 +18,7 @@ type Internals = {
   updateTaskScheduledTime(inst: TaskInstance, time: string): Promise<boolean>
   updateTaskReminderTime(inst: TaskInstance, time: string): Promise<void>
   restoreDeletedTaskCandidate(candidate: { entry: DeletedInstance; displayTitle: string; fileExists: boolean }): Promise<boolean>
-  taskMutationService: { moveInstanceToSlot(inst: TaskInstance, slot: string): Promise<void> }
+  taskMutationService: { moveInstanceToSlot(inst: TaskInstance, slot: string): Promise<void>; persistSlotAssignment(inst: TaskInstance): void }
   taskReloadCoordinator: { scheduleBoundaryCheck(): void }
   taskScheduleController: { moveTaskToDate(inst: TaskInstance, date: string): Promise<unknown> }
   taskTimeController: {
@@ -1334,6 +1334,153 @@ describe('a view left with an old month, whose file is whole again', () => {
 
     expect(Object.keys(saved()[TODAY].orders)).not.toEqual([])
     expect(notices().map((message) => message.slice(0, 14))).toEqual(['Completed Work'])
+  })
+
+  describe('and another day is loaded as the change ends', () => {
+    const threeFullDays = () => Object.fromEntries([[OTHER_DAY, 'copy-15'], [TODAY, 'copy-16'], [TOMORROW, 'copy-17']].map(([key, id]) => [
+      key, day(key, { duplicatedInstances: [copy(id)], hiddenRoutines: [{ path: 'TaskChute/Task/Far.md', instanceId: null, hiddenAt: 5 }] }),
+    ]))
+    const kept = (dateKey: string) => [
+      comments(dateKey), saved()[dateKey].hiddenRoutines.length, saved()[dateKey].duplicatedInstances.some(({ instanceId }) => instanceId.startsWith('copy-')),
+    ]
+    /** Files take a while, so what the change does last falls into the load of the other day. */
+    const slowly = (ms: number) => {
+      const vault = app.vault.app.vault as unknown as { read: (file: TFile) => Promise<string> }
+      const { read } = vault
+      vault.read = async (target) => {
+        const found = await read(target)
+        if (target.path === PATH) await new Promise((resolve) => setTimeout(resolve, ms))
+        return found
+      }
+    }
+    /** Runs `during` once the month is read again and drawn, before the change goes on. */
+    const onceRedrawn = (view: TaskChuteView, during: () => void) => {
+      const store = internals(view).dayStateFiles
+      const recover = store.recoverMonth.bind(store)
+      jest.spyOn(store, 'recoverMonth').mockImplementationOnce((month, redraw) => recover(month, async () => {
+        await redraw()
+        during()
+      }))
+    }
+    const pressed = {
+      'a row of a past day is started': async () => {
+        const { view } = await openOldView(threeFullDays(), { routine: true, shown: new Date(2026, 11, 15) })
+        return { view, press: () => view.startInstance(rowOf(view, false)) }
+      },
+      'a task is stopped': async () => {
+        const path = app.humanTask('Work', 'tc-work')
+        const { view, other } = await openOldView(threeFullDays(), { routine: true })
+        await app.play(path, view)
+        unreadable = true
+        other.dayStateManager.clear()
+        await other.dayStateManager.ensure(TODAY)
+        unreadable = false
+        return { view, press: () => view.stopInstance(app.row(path, view)) }
+      },
+      'a comment is edited': async () => {
+        const { view } = await openOldView(threeFullDays(), { routine: true })
+        internals(view).mountComments(document.createElement('div'), document.createElement('div'))
+        const { commentsController } = internals(view)
+        return { view, press: () => commentsController.saveEdit(day(TODAY).comments![0], TODAY) }
+      },
+    }
+
+    it.each((Object.keys(pressed) as Array<keyof typeof pressed>).flatMap((name) => [0, 2, 4, 6].map((gap) => [name, gap] as const)))(
+      'keeps all of that day through its next save when %s (%s ms)', async (name, gap) => {
+        const { view, press } = await pressed[name]()
+        slowly(3)
+        let shown: Promise<void> | undefined
+        onceRedrawn(view, () => {
+          shown = new Promise((resolve) => setTimeout(resolve, gap)).then(() => showTomorrow(view))
+        })
+
+        await press()
+        await shown
+        await flush()
+        // A start that went through has taken the view to today.
+        if (view.currentDate.getDate() !== 17) await showTomorrow(view)
+        await changes.duplicate.run(view)
+        await flush()
+
+        expect(kept(TOMORROW)).toEqual([[TOMORROW], 1, true])
+        expect(saved()[TOMORROW].duplicatedInstances).toHaveLength(2)
+      })
+
+    /** A month that is read well: nothing here waits for it to be whole again. */
+    const openWell = async () => {
+      unreadable = false
+      app.vault.put(PATH, file(threeFullDays()))
+      app.vault.note(ROUTINE, {
+        tags: ['task'], taskId: 'tc-r', isRoutine: true, routine_type: 'daily', routine_interval: 1, routine_enabled: true, routine_start: OTHER_DAY,
+      })
+      const { views: [view] } = await openViews(1)
+      slowly(3)
+      return view
+    }
+
+    it.each([0, 2, 4, 6])('keeps all of that day when every month was read well, too (%s ms)', async (gap) => {
+      const view = await openWell()
+      const moving = internals(view).taskMutationService.moveInstanceToSlot(rowOf(view, false), LATER)
+      await new Promise((resolve) => setTimeout(resolve, gap))
+      const shown = showTomorrow(view)
+      view.sortTaskInstancesByTimeOrder()
+      await moving
+      await shown
+      await flush()
+      await changes.duplicate.run(view)
+      await flush()
+
+      expect([kept(TODAY), kept(TOMORROW)]).toEqual([[[TODAY], 1, true], [[TOMORROW], 1, true]])
+    })
+
+    const whileItLoads = {
+      'a row is started': (view: TaskChuteView, row: TaskInstance) => view.startInstance(row),
+      'a comment is edited': (view: TaskChuteView) => {
+        internals(view).mountComments(document.createElement('div'), document.createElement('div'))
+        return internals(view).commentsController.saveEdit(day(TODAY).comments![0], TODAY)
+      },
+      'a row gets another time slot': (view: TaskChuteView, row: TaskInstance) => {
+        row.slotKey = LATER
+        internals(view).taskMutationService.persistSlotAssignment(row)
+        return Promise.resolve()
+      },
+      'a recipe step is checked': (view: TaskChuteView) => {
+        view.dayStateManager.setRecipeProgress('mine', { recipePath: 'R.md', checkedStepIds: ['a'], updatedAt: 9 }, TODAY)
+        return Promise.resolve()
+      },
+    }
+
+    it.each((Object.keys(whileItLoads) as Array<keyof typeof whileItLoads>).flatMap((name) => [1, 2, 4].map((gap) => [name, gap] as const)))(
+      'keeps all of a day of a month read well when %s while that day is loaded again (%s ms)', async (name, gap) => {
+        const view = await openWell()
+        const row = rowOf(view, false)
+        const loaded = view.reloadTasksAndRestore({ clearDayStateCache: 'all' })
+        await new Promise((resolve) => setTimeout(resolve, gap))
+
+        await whileItLoads[name](view, row)
+        await loaded
+        await flush()
+        await changes.duplicate.run(view)
+        await flush()
+
+        expect(kept(TODAY)).toEqual([[TODAY], 1, true])
+        expect(saved()[TODAY].duplicatedInstances).toHaveLength(2)
+      })
+
+    it('moves the duplicated row, not its note, when its own day is loaded again', async () => {
+      const { view } = await openOldView(threeFullDays(), { routine: true })
+      const note = app.vault.files.get(ROUTINE)!.text
+      slowly(3)
+      let loaded: Promise<void> | undefined
+      onceRedrawn(view, () => { loaded = view.reloadTasksAndRestore({ clearDayStateCache: 'all' }) })
+
+      await internals(view).taskScheduleController.moveTaskToDate(rowOf(view, true), '2026-12-20')
+      await loaded
+      await flush()
+
+      expect([saved()[TODAY].duplicatedInstances.length, saved()['2026-12-20'].duplicatedInstances.length]).toEqual([0, 1])
+      expect(app.vault.files.get(ROUTINE)!.text).toBe(note)
+    })
   })
 
   describe('in two months', () => {

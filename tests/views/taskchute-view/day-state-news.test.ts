@@ -276,4 +276,25 @@ describe('a view told that a month it could not read is whole again', () => {
 
     expect(textsOf(saved()[TODAY])).toEqual(['mine', 'theirs', 'today'])
   })
+
+  it.each([0, 3])('never saves a day it made from nothing over the stored one (the file is whole after %s turns)', async (lands) => {
+    reading = 4
+    unreadable = true
+    const [view] = await open(1)
+    const { dayStateManager } = internals(view)
+    const change = (dateKey: string) => {
+      dayStateManager.getStateFor(dateKey).orders['tc-mine::none'] = 1
+      return dayStateManager.persist(dateKey).catch(() => undefined)
+    }
+    const saves = [YESTERDAY, YESTERDAY, YESTERDAY, YESTERDAY, TODAY].map(change)
+    await turns(lands)
+    unreadable = false
+    arrive(TODAY)
+    while (waiting.size === 0) await turns(1)
+    letGo().forEach((run) => run())
+    await Promise.all(saves)
+    await settle()
+
+    expect(textsOf(saved()[TODAY])).toEqual(['theirs', 'today'])
+  })
 })
