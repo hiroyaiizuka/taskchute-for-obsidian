@@ -28,6 +28,7 @@ export function openCreateBot(host: CreateBotHost): void {
 /** Several projects are chosen here, with a window like Obsidian's quick switcher. */
 class ProjectsModal extends SuggestModal<Choice> {
   private countEl!: HTMLElement
+  private drawn: { choice: Exclude<Choice, { kind: 'create' }>; box: HTMLInputElement }[] = []
 
   constructor(
     private readonly host: CreateBotHost,
@@ -57,6 +58,7 @@ class ProjectsModal extends SuggestModal<Choice> {
   }
 
   getSuggestions(query: string): Choice[] {
+    this.drawn = []
     const projects = this.host.projects()
     if (projects.length === 0) return [{ kind: 'create' }]
     const wanted = query.trim().toLowerCase()
@@ -73,9 +75,9 @@ class ProjectsModal extends SuggestModal<Choice> {
       create.createSpan({ text: t('bot.create.createProject', 'Create a project') })
       return
     }
-    const isOn = choice.kind === 'all' ? this.isAll : this.isAll || this.chosen.has(choice.project.path)
     const box = el.createEl('input', { attr: { type: 'checkbox', tabindex: '-1' } })
-    box.checked = isOn
+    box.checked = this.isOn(choice)
+    this.drawn.push({ choice, box })
     setIcon(el.createSpan({ cls: 'bot-projects__icon' }), choice.kind === 'all' ? 'folders' : 'folder')
     el.createSpan({ text: choice.kind === 'all' ? t('bot.create.all', 'All projects') : choice.project.name })
   }
@@ -99,8 +101,12 @@ class ProjectsModal extends SuggestModal<Choice> {
       if (!this.chosen.delete(path)) this.chosen.add(path)
     }
     this.drawCount()
-    // Obsidian draws the choices again when something is typed.
-    this.inputEl.dispatchEvent(new Event('input'))
+    // Drawn again by Obsidian, the list would jump back to its first row.
+    for (const { choice: shown, box } of this.drawn) box.checked = this.isOn(shown)
+  }
+
+  private isOn(choice: Exclude<Choice, { kind: 'create' }>): boolean {
+    return this.isAll || (choice.kind === 'project' && this.chosen.has(choice.project.path))
   }
 
   onChooseSuggestion(): void {
