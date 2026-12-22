@@ -147,9 +147,9 @@ function ownNotes(plugin: MaterialsPlugin, project: TFile, tasks: readonly TFile
     ROOM_FILES.has(name.toLowerCase()) && isRoomPath(aiRoomsRoot(pathManager), `${parent?.path ?? ''}/${ROOM_INSTRUCTIONS_FILE}`)
   return (file) =>
     own.has(file.path) ||
+    isRoomFile(file) ||
     (file.extension === 'md' &&
       (folders.some((folder) => isFileInFolder(file, folder)) ||
-        isRoomFile(file) ||
         isProjectInstructionsFrontmatter(app.metadataCache.getFileCache(file)?.frontmatter)))
 }
 
