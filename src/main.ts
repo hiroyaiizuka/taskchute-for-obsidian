@@ -31,6 +31,7 @@ import { openSettingsModal } from "./ui/modals/PathSettingsModal"
 import { bootstrapPlugin, prepareSettings } from "./app/bootstrap"
 import type { PluginContext } from "./app/context/PluginContext"
 import { setGoalTitlePrefix } from '@/features/goal/GoalConfig'
+import { watchSessionTaskEnds } from '@/features/goal/sessionTaskEnd'
 
 export default class TaskChutePlusPlugin extends Plugin {
   settings!: TaskChuteSettings
@@ -39,6 +40,10 @@ export default class TaskChutePlusPlugin extends Plugin {
   dayStateService!: DayStatePersistenceService
   globalTimerInterval?: ReturnType<Window['setInterval']> | null
   private viewController!: TaskChuteViewController
+  /** The TaskChute views, for work that starts a task outside them (a goal or project session, LEV-607). */
+  get taskChuteViews(): TaskChuteViewController | undefined {
+    return this.viewController
+  }
   /** Reminder manager for notification scheduling (exposed for TaskChuteView) */
   reminderManager?: ReminderSystemManager
   /** AI task run manager (present only when enabled on desktop and licensed) */
@@ -117,6 +122,8 @@ export default class TaskChutePlusPlugin extends Plugin {
     // Leaf creation is reliable only after Obsidian has restored the layout.
     // If the plugin unloads first, dispose() makes the callback a no-op.
     this.app.workspace.onLayoutReady(() => {
+      // Goal and project sessions brought back with the runtime end their tasks too (LEV-607).
+      watchSessionTaskEnds(this)
       if (this.aiTaskAmbientScheduler !== ambientScheduler) return
       void ambientScheduler.start().catch((error) => {
         this._log('warn', '[AiTaskAmbientScheduler] Startup failed', error)

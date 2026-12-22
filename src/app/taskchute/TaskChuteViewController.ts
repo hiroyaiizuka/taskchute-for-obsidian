@@ -42,10 +42,15 @@ export class TaskChuteViewController {
     return null
   }
 
-  /** Every open TaskChute view, in leaf order. */
+  /**
+   * Every open TaskChute view showing rows, in leaf order. A tab Obsidian has
+   * not loaded yet (behind another since Obsidian opened) is left out: its
+   * view is a stand-in, and it reads its rows once it is shown.
+   */
   getViews(): TaskChuteView[] {
     return this.plugin.app.workspace
       .getLeavesOfType(VIEW_TYPE_TASKCHUTE)
+      .filter((leaf) => !leaf.isDeferred)
       .map((leaf) => leaf.view as TaskChuteView | undefined)
       .filter(
         (view): view is TaskChuteView =>
@@ -78,6 +83,9 @@ export class TaskChuteViewController {
     requiredMethods: Array<keyof TaskChuteView> = [],
     options: { reveal?: boolean } = {},
   ): Promise<TaskChuteView | null> {
+    // Not loaded yet, its view is a stand-in without the view's methods.
+    const first = this.plugin.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE)[0]
+    if (first?.isDeferred) await first.loadIfDeferred()
     let view = this.getView();
     const hasAll = (candidate: TaskChuteView | null): candidate is TaskChuteView =>
       Boolean(candidate && requiredMethods.every((method) => typeof candidate[method] === "function"));

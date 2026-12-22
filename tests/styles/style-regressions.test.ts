@@ -1057,4 +1057,26 @@ describe('style regressions', () => {
       css.indexOf('\n.taskchute-move-calendar {'),
     )
   })
+
+  test('autocomplete suggestions use fixed positioning and contained touch scroll', () => {
+    const css = styles()
+    const listRule = readRule(css, '.taskchute-autocomplete-suggestions {')
+    expect(listRule).toMatch(/position:\s*fixed;/)
+    expect(listRule).toMatch(/overscroll-behavior:\s*contain;/)
+    expect(listRule).toMatch(/-webkit-overflow-scrolling:\s*touch;/)
+    expect(listRule).toMatch(/touch-action:\s*pan-y;/)
+
+    const aboveRule = readRule(css, '.taskchute-autocomplete-suggestions--above {')
+    expect(aboveRule).toMatch(/transform:\s*translateY\(-100%\);/)
+  })
+
+  test('name-entry modal stays top-aligned across all mobile layouts (phone and tablet)', () => {
+    const css = styles()
+    const modalContainerRule = readRule(
+      css,
+      'body.is-mobile .modal-container.taskchute-name-modal-container {',
+    )
+    expect(modalContainerRule).toMatch(/align-items:\s*flex-start;/)
+    expect(modalContainerRule).toMatch(/safe-area-inset-top/)
+  })
 })

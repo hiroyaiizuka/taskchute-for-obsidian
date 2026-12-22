@@ -174,6 +174,14 @@ function storePathOf(file: AgentSessionFile): string {
   return `${file.path.slice(0, -'meta.json'.length)}store.db`
 }
 
+/** Every message of the conversation, in order. */
+async function conversationMessagesOf(fs: SessionFileSystem, file: AgentSessionFile): Promise<string[] | null> {
+  const chat = await readChat(fs, storePathOf(file))
+  if (!chat) return null
+  const messages = await readMessages(fs, storePathOf(file), chat.ids)
+  return messages.map(wordsOf).filter((text): text is string => text !== undefined)
+}
+
 export const cursorSessions: AgentSessionSource = {
   async listFiles(fs): Promise<AgentSessionFile[]> {
     const home = fs.homeDirectory()
@@ -210,11 +218,11 @@ export const cursorSessions: AgentSessionSource = {
   },
 
   async conversationText(fs, file): Promise<string | null> {
-    const chat = await readChat(fs, storePathOf(file))
-    if (!chat) return null
-    const messages = await readMessages(fs, storePathOf(file), chat.ids)
-    return joinMessages(messages.map(wordsOf).filter((text): text is string => text !== undefined))
+    const messages = await conversationMessagesOf(fs, file)
+    return messages ? joinMessages(messages) : null
   },
+
+  conversationMessages: conversationMessagesOf,
 
   resumeArgs: (id) => ['--resume', checkedSessionId(id)],
 }

@@ -207,6 +207,51 @@ export class AgentSessionHistory {
     return file !== null && !file.isDirectory && folder !== null && folder.isDirectory
   }
 
+  /** A listed session's whole conversation, as search reads it; null when it cannot be read. */
+  async conversationOf(session: Pick<AgentSessionSummary, 'host' | 'id' | 'path'>): Promise<string | null> {
+    const stat = await this.fs.stat(session.path)
+    if (stat === null || stat.isDirectory) return null
+    const file = { host: session.host, id: session.id, path: session.path, size: stat.size, mtimeMs: stat.mtimeMs }
+    return (await this.conversation(file))?.text ?? null
+  }
+
+  /**
+   * The message a listed session was started with, whole; null when it
+   * cannot be read. Read afresh: it is asked for only when a session is
+   * opened again.
+   */
+  async firstMessageOf(session: Pick<AgentSessionSummary, 'host' | 'id' | 'path'>): Promise<string | null> {
+    const source = this.sources.get(session.host)
+    if (!source?.conversationMessages) return null
+    const stat = await this.fs.stat(session.path)
+    if (stat === null || stat.isDirectory) return null
+    const file = { host: session.host, id: session.id, path: session.path, size: stat.size, mtimeMs: stat.mtimeMs }
+    try {
+      return (await source.conversationMessages(this.fs, file))?.[0] ?? null
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * The newest session in `folder` that was started with a message holding
+   * `needle`; null when there is none. Lists the sessions again first, and
+   * reads only the conversations that mention it somewhere.
+   */
+  async findStartedWith(folder: string, needle: string): Promise<AgentSessionListItem | null> {
+    await this.refresh()
+    for (const { file, updatedAt } of this.sessions) {
+      const summary = await this.summarize(file)
+      if (!summary || !isInsideFolder(summary.cwd, folder)) continue
+      const text = await this.conversation(file)
+      if (!text?.text.includes(needle)) continue
+      if (!(await this.firstMessageOf(file))?.includes(needle)) continue
+      const archived = this.archive.has(sessionArchiveKey(file.host, file.id))
+      return { ...summary, archived, updatedAt }
+    }
+    return null
+  }
+
   /** When the session's last message was said, read once per change of the file; null when it does not say. */
   private async lastMessageAt(file: AgentSessionFile): Promise<number | null> {
     const cached = this.messageTimes.get(file.path)

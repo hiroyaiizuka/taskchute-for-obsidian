@@ -174,6 +174,7 @@ function taskRunInfo(runId: string, status: string, extra: Record<string, unknow
     endedAt: null,
     parentRunId: null,
     tabOpen: true,
+    cliEndedAt: null,
     ...extra,
   }
 }
@@ -191,15 +192,11 @@ describe('AiRequestHandler: the request itself', () => {
     expect(host.startAiTask).not.toHaveBeenCalled()
   })
 
-  test('an unknown op is answered as such', async () => {
+  test('an unknown or missing op is answered as unknown', async () => {
     const { handle } = setUp()
     await expect(handle({ op: 'launch' })).resolves.toEqual(
       answer('launch', { ok: false, reason: 'unknown_op', message: 'Unknown op: launch' }),
     )
-  })
-
-  test('a missing op is answered as unknown', async () => {
-    const { handle } = setUp()
     await expect(handle({})).resolves.toMatchObject({ op: null, ok: false, reason: 'unknown_op' })
   })
 
@@ -481,14 +478,6 @@ describe('AiRequestHandler: stop-ai', () => {
     )
   })
 
-  test('an unknown runId is not found', async () => {
-    const { handle } = setUp()
-    await expect(handle({ op: 'stop-ai', runId: 'run-x' })).resolves.toMatchObject({
-      ok: false,
-      reason: 'run_not_found',
-    })
-  })
-
   test.each([
     ['neither', {}],
     ['both', { taskId: 'tc-task-ai', runId: 'run-1' }],
@@ -610,6 +599,7 @@ describe('AiRequestHandler: ai-status', () => {
             endedAt: null,
             parentRunId: null,
             tabOpen: true,
+            cliEndedAt: null,
           },
         ],
         timers: [

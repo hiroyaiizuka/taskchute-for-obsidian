@@ -75,6 +75,11 @@ export interface AgentSessionSource {
    * file cannot be read as a session.
    */
   conversationText?(fs: SessionFileSystem, file: AgentSessionFile): Promise<string | null>
+  /**
+   * The same messages one by one, in order (the first is what the session
+   * was started with). null when the file cannot be read as a session.
+   */
+  conversationMessages?(fs: SessionFileSystem, file: AgentSessionFile): Promise<string[] | null>
   /** The CLI arguments that resume the session in a terminal. */
   resumeArgs(id: string): string[]
 }

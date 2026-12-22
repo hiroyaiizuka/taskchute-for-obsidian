@@ -126,7 +126,6 @@ export class LogReconciler {
   private readonly snapshotWriter: LogSnapshotWriter
   private readonly recordsWriter: RecordsWriter
   private readonly backupPruner: BackupPruner
-  private lastBackupPrune = 0
   private readonly deps: LogReconcilerDeps
 
   /**
@@ -161,7 +160,7 @@ export class LogReconciler {
   }
 
   async reconcilePendingDeltas(): Promise<ReconcileStats> {
-    await this.pruneBackupsIfNeeded()
+    await this.backupPruner.pruneIfDue()
     const sources = await this.collectDeltaSources()
 
     // P2-archived-month対応: アーカイブのみの月も検出
@@ -269,15 +268,6 @@ export class LogReconciler {
     }
 
     return { processedEntries: 0 }
-  }
-
-  private async pruneBackupsIfNeeded(): Promise<void> {
-    const now = Date.now()
-    if (now - this.lastBackupPrune < 60 * 60 * 1000) {
-      return
-    }
-    this.lastBackupPrune = now
-    await this.backupPruner.prune()
   }
 
   private async collectDeltaSources(): Promise<DeltaSource[]> {

@@ -1,7 +1,3 @@
-/**
- * @jest-environment jsdom
- */
-
 import TaskSettingsTooltipController, {
   TaskSettingsTooltipHost,
 } from '@/ui/task/TaskSettingsTooltipController';

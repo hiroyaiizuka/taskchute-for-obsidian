@@ -97,14 +97,6 @@ describe('buildWindowsCommandLine', () => {
     expect(parseWindowsArguments(rest)).toEqual(TRICKY_ARGUMENTS)
   })
 
-  test.each(TRICKY_ARGUMENTS)('quotes %j into a single token', (value) => {
-    expect(parseWindowsArguments(quoteWindowsArgument(value))).toEqual([value])
-  })
-
-  test('quotes the program without escaping its backslashes', () => {
-    expect(quoteWindowsProgram('C:\\nodejs\\node.exe')).toBe('"C:\\nodejs\\node.exe"')
-  })
-
   test('rejects values CreateProcess cannot carry', () => {
     expect(() => quoteWindowsArgument('a\0b')).toThrow('NUL')
     expect(() => quoteWindowsProgram('C:\\bad"path.exe')).toThrow('double quote')

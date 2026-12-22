@@ -205,6 +205,42 @@ function summaryDbPath(home: string): string {
   return joinSessionPath(home, '.gemini', 'antigravity-cli', 'conversation_summaries.db')
 }
 
+/** Every message of the conversation, in order. */
+async function conversationMessagesOf(fs: SessionFileSystem, file: AgentSessionFile): Promise<string[] | null> {
+  let targetPath = file.path
+  let targetSize = file.size
+  if (/[\\/]transcript\.jsonl$/u.test(file.path)) {
+    const fullPath = file.path.replace(/transcript\.jsonl$/u, 'transcript_full.jsonl')
+    const fullStat = await fs.stat(fullPath).catch(() => null)
+    if (fullStat && !fullStat.isDirectory) {
+      targetPath = fullPath
+      targetSize = fullStat.size
+    }
+  }
+
+  const messages: string[] = []
+  try {
+    await forEachJsonLine(
+      fs,
+      targetPath,
+      targetSize,
+      (raw) =>
+        raw.includes('"USER_INPUT"') ||
+        raw.includes('"PLANNER_RESPONSE"') ||
+        raw.includes('"AGENT_RESPONSE"') ||
+        raw.includes('"user_input"') ||
+        raw.includes('"agent_response"'),
+      (line) => {
+        const text = userText(line) ?? assistantText(line)
+        if (text) messages.push(text)
+      },
+    )
+  } catch {
+    return null
+  }
+  return messages
+}
+
 export const antigravitySessions: AgentSessionSource = {
   async listFiles(fs: SessionFileSystem): Promise<AgentSessionFile[]> {
     const home = fs.homeDirectory()
@@ -273,39 +309,11 @@ export const antigravitySessions: AgentSessionSource = {
   },
 
   async conversationText(fs, file): Promise<string | null> {
-    let targetPath = file.path
-    let targetSize = file.size
-    if (/[\\/]transcript\.jsonl$/u.test(file.path)) {
-      const fullPath = file.path.replace(/transcript\.jsonl$/u, 'transcript_full.jsonl')
-      const fullStat = await fs.stat(fullPath).catch(() => null)
-      if (fullStat && !fullStat.isDirectory) {
-        targetPath = fullPath
-        targetSize = fullStat.size
-      }
-    }
-
-    const messages: string[] = []
-    try {
-      await forEachJsonLine(
-        fs,
-        targetPath,
-        targetSize,
-        (raw) =>
-          raw.includes('"USER_INPUT"') ||
-          raw.includes('"PLANNER_RESPONSE"') ||
-          raw.includes('"AGENT_RESPONSE"') ||
-          raw.includes('"user_input"') ||
-          raw.includes('"agent_response"'),
-        (line) => {
-          const text = userText(line) ?? assistantText(line)
-          if (text) messages.push(text)
-        },
-      )
-    } catch {
-      return null
-    }
-    return joinMessages(messages)
+    const messages = await conversationMessagesOf(fs, file)
+    return messages ? joinMessages(messages) : null
   },
+
+  conversationMessages: conversationMessagesOf,
 
   resumeArgs: (id) => [`--resume=${checkedSessionId(id)}`],
 }

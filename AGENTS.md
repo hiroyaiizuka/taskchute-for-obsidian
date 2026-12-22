@@ -146,6 +146,11 @@ npm run test:e2e         # Playwright against a real Obsidian desktop app (tests
 - E2E specs live in `tests/e2e/specs/<screen>/`, one file per use case; folders and
   naming rules are in `tests/e2e/specs/README.md`. `npm run test:e2e -- specs/<screen>`
   runs one screen.
+- Feature PRs add the tests they need and do not prune the suite. Redundant unit tests
+  are found periodically instead (once per minor release, one feature area per run) with
+  `npm run test:redundancy:coverage` / `npm run test:redundancy:mutation`; procedure and
+  how to read the result: `scripts/test-redundancy/README.md`. Removing tests goes in its
+  own PR, with the candidates and the reasons listed.
 - Jest roots: `tests/`
   - `tests/task-sort/…` – slot persistence & ordering
   - `tests/task-display/…` – display / deletion / `target_date` logic
@@ -231,6 +236,16 @@ npm run test:e2e         # Playwright against a real Obsidian desktop app (tests
 - Introduce network calls without an obvious user-facing reason and documentation.
 - Ship features requiring cloud services without clear disclosure and explicit opt-in.
 - Store or transmit vault contents unless essential and consented.
+
+## Scope of support
+
+- Files the plugin itself breaks are bugs, and get fixed.
+- Notes and data files (`*-state.json`, `*-tasks.json`, backups and the like) that the
+  user edits by hand, or that something outside the plugin breaks (a sync tool's
+  half-written or conflicting copy, an edit in another app, a crash mid-write), are out
+  of scope. The plugin need not repair, restore or work around them, beyond not
+  overwriting what it cannot read.
+- Review findings that only happen with such files are resolved as out of scope.
 
 ## Domain notes
 

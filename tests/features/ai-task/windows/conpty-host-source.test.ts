@@ -1,6 +1,7 @@
 /** The host needs Windows, so these pin its contracts instead of running it. */
 import { gunzipSync } from 'zlib'
 import { TERMINAL_EXIT_SENTINEL } from '@/features/ai-task/services/NodeProcessGateway'
+import { CLI_EXIT_FILE_ENV } from '@/features/ai-task/services/cliExit'
 import {
   CONPTY_FRAME_INPUT,
   CONPTY_FRAME_RESIZE,
@@ -129,6 +130,33 @@ describe('ConPTY host environment', () => {
     expect(source).toContain('private const int ScreenResetLimitMs = 3000;')
     // A reset that cannot start does not keep the shell from starting.
     expect(reset).toContain('catch (Exception)')
+  })
+
+  test('in a goal or project session, says when the CLI ended before the shell takes over (LEV-607)', () => {
+    const source = CONPTY_HOST_CSHARP
+    expect(source).toContain(`private const string CliExitFileEnv = "${CLI_EXIT_FILE_ENV}";`)
+    expect(source).toContain(String.raw`private const string CliExitMarker = "\u001b]6973;taskchute-cli-exit\u0007";`)
+    // Read and cleared before the CLI starts, so the CLI never sees it.
+    const read = source.indexOf('Environment.GetEnvironmentVariable(CliExitFileEnv)')
+    expect(read).toBeGreaterThan(0)
+    const cleared = source.indexOf('Environment.SetEnvironmentVariable(CliExitFileEnv, null);')
+    expect(cleared).toBeGreaterThan(read)
+    expect(cleared).toBeLessThan(source.indexOf('ClearHostEnvironment();'))
+    // Only a session's, after its CLI, before the shell.
+    expect(source).toMatch(
+      /WaitForSingleObject\(console\.Process, INFINITE\);[\s\S]*?if \(!string\.IsNullOrEmpty\(thenShell\)\)\s*\{\s*if \(!string\.IsNullOrEmpty\(cliExitFile\)\)\s*\{\s*ReportCliExit\(console, output, cliExitFile\);\s*\}/,
+    )
+
+    const report = source.slice(source.indexOf('private static void ReportCliExit('), source.indexOf('private static void WriteExitSentinel('))
+    expect(report).toContain('File.WriteAllText(path, code.ToString() + " " + seconds.ToString() + "\\n");')
+    // The marker comes after the CLI's last output, through the pump, between two of its writes.
+    // The file is written first: the plugin reads it on the marker.
+    expect(report).toMatch(/File\.WriteAllText\(path, [^\n]*\);\s*(\/\/[^\n]*\s*)*output\.WaitForQuiet\(ExitQuietMs, ExitQuietLimitMs\);\s*output\.Write\(CliExitMarker\);/)
+    expect(source).toMatch(/lock \(writeLock\)\s*\{\s*WriteAll\(destination, buffer, read\);/)
+    expect(source).toMatch(/public void Write\(string text\)[\s\S]*?lock \(writeLock\)\s*\{\s*WriteAll\(destination, bytes, bytes\.Length\);/)
+    // The shell after it is no run of the task.
+    expect(report).toContain('Environment.SetEnvironmentVariable("TCO_TASK_ID", null);')
+    expect(report).toContain('Environment.SetEnvironmentVariable("TCO_RUN_ID", null);')
   })
 
   test('lets Ctrl+C reach the CLI even when the host was started with it ignored', () => {

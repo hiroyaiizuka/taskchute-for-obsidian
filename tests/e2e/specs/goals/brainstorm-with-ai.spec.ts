@@ -11,8 +11,8 @@ import { createNotes } from "../../helpers/vault"
 
 // LEV-433, plan C: "AI ▾ → Advance with AI / Brainstorm with AI" on a goal's
 // row starts a Claude Code session about it, in a terminal under the goal
-// tree. No task is made; the screen stays on the goals. Without Pro, the
-// items open the Pro dialog.
+// tree. The screen stays on the goals; the session is a task of the day under
+// its own name (LEV-607). Without Pro, the items open the Pro dialog.
 
 const GOALS = "Goals"
 const GOAL = "Launch the course"
@@ -144,15 +144,15 @@ async function pickFromAi(page: Page, label: string): Promise<void> {
   await panel.locator('[data-ai-start="claude"]').click()
 }
 
-/** No task note, and the goal tree stays the active view with the terminal under it. */
-async function expectSessionInGoalTree(page: Page, vaultDir: string): Promise<void> {
+/** The goal tree stays the active view with the terminal under it; the one task note is the session's. */
+async function expectSessionInGoalTree(page: Page, vaultDir: string, session: string): Promise<void> {
   const view = page.locator(".workspace-leaf.mod-active .goal-tree-view")
   await expect(view).toBeVisible()
   await expect(view.locator(".goal-tree-view__ai-pane.ai-pane-container--visible")).toBeVisible()
   await expect(view.locator(".ai-run-pane:not(.is-hidden)")).toBeVisible()
   await expect(view.locator(".goal-tree")).toBeVisible()
   const tasks = path.join(vaultDir, TASK_FOLDER)
-  expect(fs.existsSync(tasks) ? fs.readdirSync(tasks).filter((name) => name.includes(GOAL)) : []).toEqual([])
+  await expect.poll(() => (fs.existsSync(tasks) ? fs.readdirSync(tasks) : [])).toEqual([`${session}.md`])
 }
 
 test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", async ({ obsidian }, testInfo) => {
@@ -165,7 +165,7 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
   await pickFromAi(page, "Brainstorm with AI")
 
   await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
-  await expectSessionInGoalTree(page, vaultDir)
+  await expectSessionInGoalTree(page, vaultDir, SESSION)
 
   // Manual mode (every write asks); the AI hands back a proposal file, like every other session.
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)
@@ -227,7 +227,7 @@ test("the goal picker defaults to Advance: advancing starts a session with the g
   await closeMenu(page)
   await pickFromAi(page, "Advance with AI")
   await expect.poll(() => sessionId(page, ADVANCE_SESSION), { timeout: 20_000 }).not.toBeNull()
-  await expectSessionInGoalTree(page, vaultDir)
+  await expectSessionInGoalTree(page, vaultDir, ADVANCE_SESSION)
 
   // The goal note and its goal path go in; the result goes back into the goal note.
   await expect.poll(() => fs.existsSync(argvFile), { timeout: 20_000 }).toBe(true)

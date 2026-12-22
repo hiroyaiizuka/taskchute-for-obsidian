@@ -1,6 +1,6 @@
 {
   "name": "taskchute-plus",
-  "version": "3.1.8",
+  "version": "3.1.10",
   "description": "TaskChute Plus Plugin for Obsidian",
   "main": "main.js",
   "scripts": {
@@ -12,6 +12,8 @@
     "test:e2e": "playwright test -c tests/e2e",
     "test:watch": "jest --watch --testPathIgnorePatterns \"/node_modules/\" \"\\.integration\\.test\\.\"",
     "test:coverage": "jest --coverage --testPathIgnorePatterns \"/node_modules/\" \"\\.integration\\.test\\.\"",
+    "test:redundancy:coverage": "node scripts/test-redundancy/run.mjs coverage",
+    "test:redundancy:mutation": "node scripts/test-redundancy/run.mjs mutation",
     "prepare": "husky",
     "lint": "eslint --config eslint.config.mjs \"src/**/*.{ts,tsx,js}\" \"tests/**/*.{ts,tsx,js}\"",
     "lint:staged": "node scripts/lint-staged.mjs",
@@ -33,6 +35,8 @@
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
     "@playwright/test": "^1.63.0",
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/jest-runner": "^10.1.1",
     "@types/jest": "^30.0.0",
     "@types/node": "^24.3.1",
     "@xterm/addon-fit": "^0.11.0",

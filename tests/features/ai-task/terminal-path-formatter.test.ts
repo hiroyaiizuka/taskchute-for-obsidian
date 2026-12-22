@@ -35,13 +35,9 @@ describe('formatWorkspacePathForTerminal', () => {
     ).toBe("'C:\\Users\\me\\read me.md' ")
   })
 
-  test('rejects NUL instead of writing a truncated path to the terminal', () => {
-    expect(() => formatWorkspacePathForTerminal('/tmp/safe\0hidden')).toThrow(
-      'control',
-    )
-  })
-
   test.each([
+    // NUL would otherwise truncate the path written to the terminal.
+    ['NUL', '\0'],
     ['ETX', '\u0003'],
     ['tab', '\t'],
     ['line feed', '\n'],
