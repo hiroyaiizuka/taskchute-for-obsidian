@@ -53,6 +53,7 @@ function run(id, phase) {
   const result = spawnSync(process.execPath, args, { cwd: root, encoding: 'utf8', timeout: 90000 })
   if (result.error) throw result.error
   console.log(phase, id, result.stdout)
+  if (result.signal) throw new Error('Interrupted Jest ' + result.signal)
   const rows = result.stdout.split(/\r?\n/).filter(line => line.startsWith('ORDER '))
     .map(line => JSON.parse(line.slice(6)))
   const names = (broken ? [label] : scenarios[id].split(' ')).map(s => id + '-' + s)
@@ -69,6 +70,9 @@ function run(id, phase) {
     names.length - Number(names.includes('03-pending-old')), 'UNREACHED test')
   if (!broken) assert.equal(summary.numPendingTests + summary.numTodoTests, 0)
   const failed = rows.filter(r => r.verdict === 'VIOLATION').map(r => r.name).sort()
+  assert.equal(rows.filter(r => r.verdict === 'PASS').length + failed.length, names.length)
+  for (const name of failed) assert.ok(assertions.some(t => t.status === 'failed' &&
+    t.failureMessages.some(message => message.includes(name))), 'Missing Jest failure for ' + name)
   assert.equal(summary.numFailedTests > 0, failed.length > 0)
   assert.equal(result.status, failed.length ? 1 : 0, result.stderr)
   if (broken) assert.deepEqual(failed, names, 'Fault escaped')
@@ -81,7 +85,7 @@ function run(id, phase) {
 
 function check(id, stage, action) {
   try { return action() } catch (error) {
-    console.error(error.message.includes('UNREACHED') ? 'UNREACHED' : 'ERROR', id, stage, error)
+    console.error(error.message.includes('UNREACHED') ? 'UNREACHED' : 'UNEXPECTED', id, stage, error)
     process.exitCode = 1
   }
 }

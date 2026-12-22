@@ -4,7 +4,7 @@ VARIABLES pc, kind, repaired, person, timer
 vars == <<pc,kind,repaired,person,timer>>
 Init ==
   /\ pc = "live" /\ kind \in (IF Mode = "normal" THEN {"solo","linked","attached","lost"} ELSE {"solo"})
-  /\ ~repaired /\ person /\ timer = "old"
+  /\ repaired = FALSE /\ person = TRUE /\ timer = "old"
 Reload ==
   /\ pc = "live" /\ pc' = IF kind = "attached" THEN "done" ELSE "interrupted"
   /\ UNCHANGED <<kind,repaired,person,timer>>

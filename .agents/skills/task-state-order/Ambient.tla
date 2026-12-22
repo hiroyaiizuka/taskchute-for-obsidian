@@ -2,7 +2,7 @@
 CONSTANT Mode
 VARIABLES pc, marked, active, launches, tomorrow
 vars == <<pc,marked,active,launches,tomorrow>>
-Init == pc = "due" /\ ~marked /\ ~active /\ launches = 0 /\ ~tomorrow
+Init == pc = "due" /\ marked = FALSE /\ active = FALSE /\ launches = 0 /\ tomorrow = FALSE
 Failure ==
   /\ pc = "due" /\ pc' = "backoff" /\ UNCHANGED <<marked,active,launches,tomorrow>>
 Accept ==
