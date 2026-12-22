@@ -35,12 +35,20 @@ export function askNewProjectTask(
   })
 }
 
-async function createProjectTask(plugin: TaskChutePluginLike, projectFile: TFile, name: string): Promise<void> {
-  try {
-    const file = await new TaskCreationService(plugin).createTaskFile(name, formatDate(new Date()))
+/** Makes a task for today, of a project when there is one. */
+export async function createTodayTask(plugin: TaskChutePluginLike, name: string, projectFile: TFile | null): Promise<TFile> {
+  const file = await new TaskCreationService(plugin).createTaskFile(name, formatDate(new Date()))
+  if (projectFile) {
     await plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
       applyProjectLink(frontmatter, projectFile.basename),
     )
+  }
+  return file
+}
+
+async function createProjectTask(plugin: TaskChutePluginLike, projectFile: TFile, name: string): Promise<void> {
+  try {
+    await createTodayTask(plugin, name, projectFile)
   } catch (error) {
     console.error('[Project] Could not add the task', error)
     new Notice(t('goals.tree.addTaskFailed', 'Could not add the task.'))

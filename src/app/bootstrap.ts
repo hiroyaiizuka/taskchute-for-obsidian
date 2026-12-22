@@ -6,7 +6,9 @@ import { registerProjectInstructionsMigration } from "@/features/project/instruc
 import { Notice } from 'obsidian'
 import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
-import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, VIEW_TYPE_AI_CHAT, type TaskChutePlugin } from "../types"
+import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, VIEW_TYPE_AI_CHAT, VIEW_TYPE_BOT, type TaskChutePlugin } from "../types"
+import { BotService } from "@/features/bot/BotService"
+import { BotView } from "@/features/bot/ui/BotView"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
 import { resumeChatTask } from "@/features/goal/resumeSessionTask"
@@ -287,6 +289,14 @@ export async function bootstrapPlugin(
       chatScreenChanged(plugin.app)
     }),
   )
+
+  // Before the views that Obsidian brings back.
+  const bots = new BotService(plugin)
+  plugin.bots = bots
+  plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots))
+  plugin.app.workspace.onLayoutReady(() => {
+    if (!unloaded) plugin.register(bots.start())
+  })
 
   const viewController = new TaskChuteViewController(plugin)
   const commandRegistrar: CommandRegistrar = createCommandRegistrar(

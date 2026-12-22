@@ -160,6 +160,11 @@ export class PathService {
     return this.join(base, PathService.GROUP, PathService.SUBDIR.recipe);
   }
 
+  /** What the AI and the Bots keep: <base>/TaskChute/AI. */
+  getAiPath(): string {
+    return this.join(this.resolveBase(), PathService.GROUP, 'AI');
+  }
+
   /** Each project's AI room: <base>/TaskChute/AI/Projects/<name>/ (AGENTS.md, CLAUDE.md, MEMORY.md, sources/). */
   getAiProjectsPath(): string {
     return this.join(this.resolveBase(), PathService.GROUP, PathService.SUBDIR.aiProjects);

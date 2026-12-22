@@ -1,5 +1,6 @@
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { viewIconId } from '@/ui/viewIcons'
+import { createBotButton } from '@/features/bot/ui/botButton'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { ItemView, Menu, Notice, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
 import { RecipeService } from '@/features/recipe/services/RecipeService'
@@ -88,6 +89,7 @@ export class GoalTreeView extends ItemView {
   private treeEl: HTMLElement | null = null
   /** The goal tree's AI sessions open in a terminal under the tree. */
   private readonly disposers = new Set<() => void>()
+  private stopBotButton = (): void => undefined
   /** A drop is being saved; the next one waits for the tree drawn from it, or it would plan against the old one. */
   private arranging = false
   /** A drop's writes are still running; unlike `arranging`, a redraw part way does not clear it. */
@@ -160,6 +162,7 @@ export class GoalTreeView extends ItemView {
     aiPickerWithin(this.contentEl)?.()
     this.drag.cancel()
     window.clearTimeout(this.refreshTimer)
+    this.stopBotButton()
     for (const dispose of [...this.disposers]) dispose()
     this.disposers.clear()
     this.containerEl.empty()
@@ -524,8 +527,11 @@ export class GoalTreeView extends ItemView {
     const heading = header.createDiv({ cls: 'taskchute-screen-heading' })
     createScreenMenuButton(heading, this.plugin, 'tree')
     heading.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Tree') })
-    if (!canCreate) return
     const actions = header.createDiv({ cls: 'goal-tree-view__actions' })
+    this.stopBotButton()
+    this.stopBotButton = () => undefined
+    createBotButton(actions, this.plugin, (stop) => (this.stopBotButton = stop))
+    if (!canCreate) return
     if (hiddenCount !== undefined) {
       renderFilterControl(actions, {
         filter: this.filter(),
