@@ -1920,7 +1920,7 @@ export class TaskChuteView
           if (timer.instanceId !== instanceId) return true
           // Two days can hold one id: the run is of the later timer it started after.
           const start = Date.parse(timer.startTime)
-          return timer.date !== date && start > startMs && start <= startedAt
+          return timer.date !== date && start <= startedAt && (start > startMs || startMs > startedAt)
         })
       }
       // requestStopForTask also queues the stop when the coupled AI start is

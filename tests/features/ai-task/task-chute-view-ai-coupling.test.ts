@@ -2638,12 +2638,14 @@ describe('TaskChuteView stop of a row whose note has an AI on another day or vie
   })
 
   test.each([
-    [YESTERDAY, TODAY, []],
-    [TODAY, YESTERDAY, [['run']]],
-  ])('two days with one row id: stopping %s while %s is timed', async (date, other, stopped) => {
+    [YESTERDAY, TODAY, TODAY, []],
+    [TODAY, YESTERDAY, TODAY, [['run']]],
+    [TODAY, YESTERDAY, YESTERDAY, []],
+    [YESTERDAY, TODAY, YESTERDAY, [['run']]],
+  ])('two days with one row id: stopping %s while %s is timed, with the AI of %s', async (date, other, owner, stopped) => {
     const { manager, view, inst } = show(
       { id: 'same', date },
-      { instanceId: 'same', startedAt: at(TODAY, 9).getTime() + 1000 },
+      { instanceId: 'same', startedAt: at(owner, 9).getTime() + 1000 },
       [saved('same', other)],
     )
     await view.stopInstance(inst)
