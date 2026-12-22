@@ -502,6 +502,7 @@ export const ja = {
       taskResetFailed: "タスクのリセットに失敗しました",
       deletedTaskRestored: '「{title}」の削除フラグを {date} 分として解除しました',
       taskStartFailed: "タスクの開始に失敗しました",
+      timerWriteUnconfirmed: "タイマーの変更を確認できませんでした。再試行する前に再読み込みしてください。",
       taskStopFailed: "タスクの停止に失敗しました",
       taskMoveFailed: "タスクの移動に失敗しました",
       taskMoveClearFailed: "タスクの移動先解除に失敗しました",
