@@ -84,7 +84,7 @@ export interface ProposalWatchOptions {
   previous?: string
   previousMtime?: number
   beforeTake?: () => Promise<void>
-  onStop?: (seen?: string, seenMtime?: number) => void
+  onStop?: (previous?: string, previousMtime?: number) => void
   intervalMs?: number
 }
 
@@ -108,7 +108,6 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
   let previous = options.previous
   let previousMtime = options.previousMtime
   let busy = false
-  let seen: [text?: string, mtime?: number] = []
   const check = async () => {
     if (stopped || busy) return
     busy = true
@@ -117,7 +116,6 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
       if (await adapter.exists(path)) {
         const text = await adapter.read(path)
         const mtime = (await adapter.stat?.(path))?.mtime
-        seen = [text, mtime]
         const retry = text === previous && previousMtime !== undefined && mtime !== undefined &&
           mtime !== previousMtime && options.canRetry?.() === true
         if (text === previous && !retry) {
@@ -148,7 +146,7 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
     if (stopped) return
     stopped = true
     window.clearInterval(timer)
-    options.onStop?.(...seen)
+    options.onStop?.(previous, previousMtime)
   }
   return stop
 }

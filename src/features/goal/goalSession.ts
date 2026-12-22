@@ -606,35 +606,37 @@ export function watchSessionProposals(
   const shared = proposalStateFor(app, proposalPath)
   // A resumed CLI can start before the previous run's final poll.
   while (shared.stopWatch) shared.stopWatch()
+  shared.runs.add(runId)
+  const anyTerminal = () => [...shared.runs].some(id => isRunAlive(manager, id, true))
   let loaded = true
   let ended = false
   const cleanups = new Set<() => void>()
   const active = () => loaded && plugin.aiTaskManager === manager
   const refresh = async () => shared.revisions.merge(await readWrittenRecord(app.vault.adapter, proposalPath))
   let processing = 0
-  let misses = 0
+  if (!inShell) shared.misses = 0
   const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
     previous,
     previousMtime,
     // Leave the proposal available for retry if its record cannot be read.
-    beforeTake: () => refresh().then(() => { misses = 0 }, error => {
-      const before = misses
+    beforeTake: () => refresh().then(() => { shared.misses = 0 }, error => {
+      const before = shared.misses
       // The next poll retries a single miss. Without one, it counts as lasting.
-      misses += isRunAlive(manager, runId, inShell) ? 1 : 2
-      if (before < 2 && misses >= 2) new Notice(t('goals.proposal.unreadable'))
+      shared.misses += anyTerminal() ? 1 : 2
+      if (before < 2 && shared.misses >= 2) new Notice(t('goals.proposal.unreadable'))
       throw error
     }),
-    isAlive: () => isRunAlive(manager, runId, inShell),
-    onStop: (seen, seenMtime) => {
+    isAlive: () => inShell ? anyTerminal() : isRunAlive(manager, runId, false),
+    onStop: (taken, takenMtime) => {
       shared.stopWatch = undefined
       ended = true
       for (const cleanup of cleanups) cleanup()
       cleanups.clear()
       // The terminal goes on as a shell, where the person may continue the conversation.
-      if (loaded && !inShell && isRunAlive(manager, runId, true)) {
-        watchSessionProposals(plugin, manager, runId, proposalPath, target, kind, hostView, seen, seenMtime, true)
+      if (loaded && !inShell && anyTerminal()) {
+        watchSessionProposals(plugin, manager, runId, proposalPath, target, kind, hostView, taken, takenMtime, true)
       }
     },
     canRetry: () => processing === 0,

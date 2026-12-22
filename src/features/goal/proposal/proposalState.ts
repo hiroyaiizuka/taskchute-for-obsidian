@@ -5,6 +5,10 @@ interface ProposalFileState {
   revisions: ReturnType<typeof proposalRevisions>
   queue: Promise<unknown>
   stopWatch?: () => void
+  /** Every run told this path. An earlier one may go on as a shell after the last one closed. */
+  runs: Set<string>
+  /** Failed reads of the record in a row, counted on when the CLI's watch hands over to the shell's. */
+  misses: number
 }
 
 const proposalStates = new WeakMap<object, Map<string, ProposalFileState>>()
@@ -20,7 +24,7 @@ export function proposalStateFor(app: App, proposalPath: string): ProposalFileSt
   }
   let state = byPath.get(proposalPath)
   if (!state) {
-    state = { revisions: proposalRevisions(), queue: Promise.resolve() }
+    state = { revisions: proposalRevisions(), queue: Promise.resolve(), runs: new Set(), misses: 0 }
     byPath.set(proposalPath, state)
   }
   return state
