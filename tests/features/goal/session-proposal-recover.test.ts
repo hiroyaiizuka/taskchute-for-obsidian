@@ -47,7 +47,13 @@ function setup(kind: 'project' | 'goal') {
         adapter: {
           exists: async (p: string) => files.has(p),
           stat: async () => ({ mtime }),
-          read: async (p: string) => files.get(p),
+          read: async (p: string) => {
+            if (p === record) {
+              if (failing.includes('CLI exit')) run.cliEndedAt = 1
+              fail('read record')
+            }
+            return files.get(p)
+          },
           write: async (p: string, data: string) => {
             if (p === record) fail('record')
             if (p === path + '.retry') fail('retry')
@@ -308,7 +314,10 @@ test.each([false, true])('a failed task and a closed review come back even when 
   expect(s.files.has(path)).toBe(false)
 })
 
-test('a note that changed during review is announced as unsaved, with how to review it again', async () => {
+test.each([
+  ['a new proposal keeps the synced line', { ...mixed, update: { content: 'Draft\n\nSynced', instructions: 'New rules' } }, 'Draft\n\nSynced\n'],
+  ['the same proposal can still be reviewed', mixed, 'Draft\n'],
+])('a note that changed during review is announced as unsaved: %s', async (_, resent, body) => {
   const s = setup('project')
   s.open()
   s.send(mixed)
@@ -316,10 +325,15 @@ test('a note that changed during review is announced as unsaved, with how to rev
   s.set(header + 'Synced\n')
   await save('content', 'instructions')
   expect(s.note()).toBe(header + 'Synced\n')
-  expect(notices()).toContainEqual(expect.stringMatching(/not saved.*changed.*same proposal/))
-  s.send(mixed)
+  expect(notices()).toContainEqual(expect.stringMatching(/not saved.*changed.*new proposal.*latest/))
+  s.send(resent)
   await poll()
   expect(fields()).toEqual(['content', 'instructions'])
+  await save('content', 'instructions')
+  expect(s.note()).toBe(header + body)
+  expect(s.rules()).toBe('New rules\n')
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md'])
+  expect(s.files.has(path)).toBe(false)
 })
 
 test('when the note and a task both fail, the notice names both and how to get them back', async () => {
@@ -344,6 +358,53 @@ test('a broken application record is reported once and never overwritten', async
   await session.end()
   expect(notices()).toEqual([expect.stringContaining('No changes were made')])
   expect(s.files.get(record)).toBe('["task:')
+  expect(s.made('Tasks')).toEqual([])
+  expect(s.files.has(path)).toBe(true)
+})
+
+const unreadable = () => notices().filter(notice => notice.includes('No changes were made'))
+
+test('a record that cannot be read just once is not announced, and the next check applies the proposal', async () => {
+  const s = setup('project')
+  s.files.set(record, '[]')
+  s.open()
+  s.fail('read record')
+  s.send({ tasks: [{ name: 'Once' }] })
+  await poll()
+  s.fail()
+  expect(s.made('Tasks')).toEqual([])
+  await poll()
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md'])
+  expect(unreadable()).toHaveLength(0)
+})
+
+test('a record that stays unreadable is announced once, and once more when it breaks again after recovering', async () => {
+  const s = setup('project')
+  s.files.set(record, '[]')
+  s.open()
+  for (const [name, told] of [['Once', 1], ['Later', 2]] as const) {
+    s.fail('read record')
+    s.send({ tasks: [{ name }] })
+    for (let n = 0; n < 4; n++) await poll()
+    expect(unreadable()).toHaveLength(told)
+    expect(s.made('Tasks')).not.toContain('Tasks/' + name + '.md')
+    s.fail()
+    await poll()
+    expect(s.made('Tasks')).toContain('Tasks/' + name + '.md')
+  }
+  expect(unreadable()).toHaveLength(2)
+})
+
+test.each(['before', 'during'])('a record that cannot be read is announced once when the CLI ends %s the check', async when => {
+  const s = setup('project')
+  s.files.set(record, '[]')
+  const session = s.open()
+  s.send({ tasks: [{ name: 'Once' }] })
+  s.fail('read record', when === 'during' ? 'CLI exit' : null)
+  if (when === 'before') await session.end()
+  for (let n = 0; n < 3; n++) await poll()
+  expect(unreadable()).toHaveLength(1)
+  expect(s.files.get(record)).toBe('[]')
   expect(s.made('Tasks')).toEqual([])
   expect(s.files.has(path)).toBe(true)
 })
