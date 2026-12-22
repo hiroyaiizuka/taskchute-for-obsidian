@@ -4,6 +4,7 @@ import { t } from '@/i18n'
 import { createIconSpan } from '@/ui/icons'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment, ChatItem, ChatToolStatus } from '@/features/ai-task/chat/ChatTranscript'
+import { splitReply, type ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
 import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
 import { copyButton, textButton, workingDots } from './chatDom'
 import { lineDiff } from './lineDiff'
@@ -62,6 +63,8 @@ export class ChatMessages extends Component {
     parent: HTMLElement,
     private readonly app: App,
     private readonly conversation: ChatConversation,
+    /** Draws what a Bot wrote for the pane; without it, it is shown as it is. */
+    private readonly drawBlock?: (el: HTMLElement, block: ReplyBlock, blockId: string) => void,
   ) {
     super()
     this.el = parent.createDiv({ cls: 'ai-chat__messages' })
@@ -127,7 +130,7 @@ export class ChatMessages extends Component {
       case 'reply':
         drawn.owner = this.addChild(new Component())
         el.createDiv({ cls: 'ai-chat__reply markdown-rendered' })
-        copyButton(el.createDiv({ cls: 'ai-chat__item-actions' }), () => (drawn.item.kind === 'reply' ? drawn.item.text : ''))
+        copyButton(el.createDiv({ cls: 'ai-chat__item-actions' }), () => (drawn.item.kind === 'reply' ? this.split(drawn.item.text).text : ''))
         this.renderReply(drawn, item.text)
         break
       case 'image':
@@ -175,11 +178,13 @@ export class ChatMessages extends Component {
   private renderReply(drawn: Drawn, text: string): void {
     const body = drawn.el.querySelector('.ai-chat__reply')
     if (!body) return
+    const { text: shown, blocks } = this.split(text)
+    this.renderBlocks(drawn, blocks)
     const before = drawn.owner
     const owner = this.addChild(new Component())
     drawn.owner = owner
     const next = createDiv()
-    void MarkdownRenderer.render(this.app, safeMarkdown(text), next, '', owner).then(() => {
+    void MarkdownRenderer.render(this.app, safeMarkdown(shown), next, '', owner).then(() => {
       if (before) this.removeChild(before)
       // A later text is being rendered, or the item is gone.
       if (drawn.owner !== owner) return
@@ -192,6 +197,23 @@ export class ChatMessages extends Component {
       }
       body.replaceChildren(...Array.from(next.childNodes))
       this.follow()
+    })
+  }
+
+  private split(text: string): ReturnType<typeof splitReply> {
+    return this.drawBlock ? splitReply(text) : { text, blocks: [] }
+  }
+
+  private renderBlocks({ el, item }: Drawn, blocks: readonly ReplyBlock[]): void {
+    const drawn = Array.from(el.querySelectorAll('.ai-chat__block'))
+    if (!this.drawBlock || drawn.length === blocks.length) return
+    drawn.forEach((block) => block.remove())
+    const { items } = this.conversation
+    // The same change can be proposed again later on: it is another block.
+    const earlier = items.slice(0, items.indexOf(item)).flatMap((each) => (each.kind === 'reply' ? splitReply(each.text).blocks : []))
+    blocks.forEach((block, index) => {
+      const same = [...earlier, ...blocks.slice(0, index)].filter(({ code }) => code === block.code).length
+      this.drawBlock?.(el.createDiv({ cls: 'ai-chat__block' }), block, `${same}:${block.code}`)
     })
   }
 

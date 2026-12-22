@@ -3,7 +3,7 @@ export function unseen(text: string): string {
   return `\n\n<taskchute-context>\n${text}\n</taskchute-context>`
 }
 
-const UNSEEN = /\s*<taskchute-context>[\s\S]*?<\/taskchute-context>/u
+const UNSEEN = /\s*<taskchute-context>[\s\S]*?<\/taskchute-context>/gu
 /** Also of a text that was cut before its end. */
 const UNSEEN_OR_CUT = /\s*<taskchute-context>[\s\S]*?(?:<\/taskchute-context>|$)/gu
 

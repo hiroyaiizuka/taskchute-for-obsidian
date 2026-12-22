@@ -155,6 +155,24 @@ test('what the reopened run proposes is written to its goal', async () => {
   }
 })
 
+test('going on from the chat list also writes what the AI proposes', async () => {
+  const { h, file } = await resumable()
+  Object.assign(h.plugin.app.vault, { getFileByPath: (path: string) => (path === file.path ? file : null) })
+  const firstMessage = (h.start.mock.calls[0][0] as { prompt: string }).prompt
+  const watch = jest.spyOn(goalSession, 'watchSessionProposals')
+  try {
+    const chat = { host: 'codex' as const, sessionId: item().id, cwd: VAULT, title: 'Brainstorm', taskPath: file.path, firstMessage }
+    const resumed = await resumeChatTask(h.plugin as never, chat)
+    expect(watch).toHaveBeenCalledTimes(1)
+    const [, , runId, proposalPath, note] = watch.mock.calls[0]
+    expect({ runId, note: note.path }).toEqual({ runId: resumed, note: h.goal.path })
+    expect(proposalPath).toMatch(/proposal-tc-task-.+\.json$/)
+  } finally {
+    watch.mockRestore()
+    h.manager.dispose()
+  }
+})
+
 const NOT_STARTED = 'Could not start working on the goal with AI.'
 
 test.each([

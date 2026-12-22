@@ -1,13 +1,9 @@
-import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, enableAiTasks, openTaskChute } from "../../helpers/aiTask"
+import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
+import { botView as view, makeBot } from "../../helpers/bots"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
-import { createNotes } from "../../helpers/vault"
 
 test.use({ isolatedHome: true })
-
-const view = (page: Page): Locator => page.locator(".bot-view")
-const PROJECT = "Projects/Course site.md"
 
 const FOUND = {
   cards: [
@@ -15,26 +11,6 @@ const FOUND = {
     { rule: "purpose", target: "P9", question: "About something there is not?", reason: "", options: ["Yes", "No"] },
   ],
   suggestions: [{ title: "Collect three voices", reason: "The page has none.", project: "P1" }],
-}
-
-async function makeBot(page: Page): Promise<void> {
-  await page.evaluate(async (id) => {
-    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
-    Object.assign(plugin.settings, { projectsFolder: "Projects" })
-    await plugin.saveSettings()
-  }, PLUGIN_ID)
-  await createNotes(page, {
-    [PROJECT]: "---\nstatus: in-progress\n---\nThe page of the course.\n",
-    "TaskChute/Task/Add the FAQ.md": '---\ntags:\n  - task\nproject: "[[Course site]]"\ntarget_date: "2026-12-15"\n---\n',
-    "TaskChute/Task/Collect questions.md": '---\ntags:\n  - task\nproject: "[[Course site]]"\nparent_task: "[[Add the FAQ]]"\n---\n',
-  })
-  await openTaskChute(page)
-  await page.locator(".taskchute-view-root .bot-button").click()
-  await view(page).locator(".bot-view__none button").click()
-  await page.locator(".bot-projects .suggestion-item", { hasText: "Course site" }).click()
-  await page.locator(".bot-projects__footer button").click()
-  await page.locator(".modal .form-button.create").click()
-  await expect(view(page).locator('[data-job="patrol"]')).toBeVisible()
 }
 
 test("a Bot looks around by itself at its time, and is not let change anything", async ({ obsidian, home }) => {
@@ -51,7 +27,7 @@ test("a Bot looks around by itself at its time, and is not let change anything",
     const at = new Date(Date.now() - 10 * 60_000)
     const pad = (value: number) => String(value).padStart(2, "0")
     await store.setJob(store.bots[0], "patrol", { on: true, days: [at.getDay()], times: [`${pad(at.getHours())}:${pad(at.getMinutes())}`] })
-    ;(window.app as unknown as { saveLocalStorage: (key: string, value: unknown) => void }).saveLocalStorage("taskchute-plus.bot-handled.v1", { [`${store.bots[0].id}:patrol`]: at.getTime() - 60_000 })
+    ;(window.app as unknown as { saveLocalStorage: (key: string, value: unknown) => void }).saveLocalStorage("taskchute-plus.bot-handled.v1", { [`${store.bots[0].id}:patrol`]: { at: at.getTime() - 60_000, times: `${at.getDay()} ${pad(at.getHours())}:${pad(at.getMinutes())}` } })
     window.dispatchEvent(new Event("focus"))
   }, PLUGIN_ID)
 

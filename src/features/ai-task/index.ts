@@ -73,6 +73,7 @@ export interface AiTaskPluginLike {
    */
   licenseManager?: { isActive: () => boolean }
   manifest?: { version: string }
+  bots?: { chats: { instructions(room: string): Promise<string | undefined> } }
   _log?: PluginLogFn
 }
 
@@ -369,6 +370,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
         const project = plugin.app.vault.getFileByPath(path)
         return project ? projectInstructionsProvider.getInstructionsOf(project) : null
       },
+      getBotInstructions: async (room) => plugin.bots?.chats.instructions(room),
     },
     chatThreads: chatThreadStoreOf(plugin.app),
     // LEV-425: only while goals are on and have a folder, like the goal UI.

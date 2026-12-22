@@ -16,6 +16,8 @@ export interface ChatOrigin {
   /** Only of a goal's own chat, not of its projects'. */
   goal?: string
   task?: string
+  /** The folder of the Bot it is with. */
+  bot?: string
   /** The project's AI instructions, when they were handed over. */
   instructions?: string
 }
@@ -36,7 +38,7 @@ export interface ChatThreadStorage {
   saveLocalStorage?: (key: string, value: unknown) => void
 }
 
-const ORIGIN_KEYS = ['project', 'goal', 'task', 'instructions'] as const
+const ORIGIN_KEYS = ['project', 'goal', 'task', 'bot', 'instructions'] as const
 
 export class ChatThreadStore {
   private readonly threads: Map<string, ChatThread>

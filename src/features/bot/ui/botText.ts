@@ -65,6 +65,11 @@ function startOfDay(at: Date): number {
   return new Date(at.getFullYear(), at.getMonth(), at.getDate()).getTime()
 }
 
+/** When a job runs, or that it is off. */
+export function stateText(schedule: JobSchedule): string {
+  return schedule.on ? scheduleText(schedule) : `${scheduleText(schedule)} · ${t('bot.schedule.off', 'Off')}`
+}
+
 /** A job's row: when it runs, and when next. */
 export function jobText(schedule: JobSchedule, now: Date): string {
   const next = schedule.on ? nextTime(schedule, now) : null

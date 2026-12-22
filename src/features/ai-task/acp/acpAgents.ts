@@ -33,7 +33,7 @@ export interface AcpAgent {
    * changes nothing by itself, and what turns its tools off. Every agent is
    * refused whatever it asks to be allowed there.
    */
-  replyOnly?: { mode: string; meta?: Readonly<Record<string, unknown>> }
+  replyOnly?: { mode: string; meta?(options: { isOnce: boolean }): Readonly<Record<string, unknown>> }
   /** Asks the CLI whether it is signed in, for an agent that cannot say so over ACP. */
   signInStatus?: {
     args: readonly string[]
@@ -56,8 +56,10 @@ const ACP_AGENTS: Record<AiTaskHost, AcpAgent> = {
     modes: { manual: 'default', auto: 'auto', 'skip-permissions': 'bypassPermissions' },
     replyOnly: {
       mode: 'default',
-      // Not kept either: nobody goes on with it.
-      meta: { claudeCode: { options: { tools: [], strictMcpConfig: true, persistSession: false } } },
+      // One that is asked once is not kept: nobody goes on with it.
+      meta: ({ isOnce }) => ({
+        claudeCode: { options: { tools: [], strictMcpConfig: true, ...(isOnce ? { persistSession: false } : {}) } },
+      }),
     },
     signInStatus: {
       args: ['auth', 'status'],

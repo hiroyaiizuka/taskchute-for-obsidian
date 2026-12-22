@@ -28,6 +28,8 @@ export interface DigestTarget {
   key: string
   /** The project a task is of, or the project itself. */
   project: string | null
+  /** Of a task: its day can be set, as it neither runs nor repeats nor is done. */
+  hasDay?: boolean
 }
 
 export interface BotDigest {
@@ -93,7 +95,7 @@ export async function readBotDigest(
     const tell = (card: DigestTask, depth: number): void => {
       const { path } = card.task
       const id = extractTaskIdFromFrontmatter(app.metadataCache.getCache(path)?.frontmatter)
-      lines.push(`${'  '.repeat(depth)}- ${name({ kind: 'task', key: id ?? path, project: file.path })} ${taskLine(card, touchedAt(app, card), now)}`)
+      lines.push(`${'  '.repeat(depth)}- ${name({ kind: 'task', key: id ?? path, project: file.path, hasDay: card.column !== 'running' && card.column !== 'done' && !card.isRoutine })} ${taskLine(card, touchedAt(app, card), now)}`)
       card.subtasks.forEach((subtask) => tell(subtask, depth + 1))
     }
     for (const card of tasksToTell(await readTaskCards(plugin, logs, file.path, now))) tell(withSubtasks(card, subtaskCard), 1)

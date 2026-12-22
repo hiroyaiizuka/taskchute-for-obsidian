@@ -1,3 +1,4 @@
+import { formatDate } from '@/utils/date'
 import { BOT_RULES, MAX_CARDS, MAX_MEMORY, MAX_OPTION, MAX_SUGGESTIONS, type BotRule } from './botPrompt'
 import type { DigestTarget } from './botDigest'
 import type { NewBotItem, NewBotSuggestion } from './BotStore'
@@ -58,6 +59,29 @@ export function readLookAround(
   return { cards, suggestions }
 }
 
+export interface TakenAnswer {
+  /** Its place in the list the Bot was given. */
+  index: number
+  reply: string
+  /** The day its task goes to. */
+  date: string | null
+}
+
+/** What the Bot says to the answers it was given; null when it is not that. */
+export function readTakenAnswers(answer: string, count: number, today: string): TakenAnswer[] | null {
+  const entries = readJsonObject(answer)?.['answers']
+  if (!Array.isArray(entries)) return null
+  const taken = new Map<number, TakenAnswer>()
+  for (const entry of listOf(entries)) {
+    const index = typeof entry['item'] === 'string' ? Number(/^A(\d+)$/u.exec(entry['item'])?.[1] ?? 0) - 1 : -1
+    const reply = shortOf(entry['reply'], MAX_TEXT)
+    if (index < 0 || index >= count || !reply || taken.has(index)) continue
+    const { date } = entry
+    taken.set(index, { index, reply, date: typeof date === 'string' && isDay(date) && date >= today ? date : null })
+  }
+  return taken.size > 0 ? [...taken.values()] : null
+}
+
 /** The new memory; null when there is none, or it is too long to be one. */
 export function readMemory(answer: string): string | null {
   const memory = readJsonObject(answer)?.['memory']
@@ -81,6 +105,11 @@ function readCard(entry: Record<string, unknown>, targets: ReadonlyMap<string, D
   return { dedupeKey: `${rule}:${found.key}`, question, options: answers, reason: textOf(entry['reason'], MAX_TEXT) ?? '' }
 }
 
+function isDay(date: string): boolean {
+  const [year, month, day] = date.split('-').map(Number)
+  return /^\d{4}-\d{2}-\d{2}$/u.test(date) && formatDate(new Date(year, month - 1, day)) === date
+}
+
 function isRule(rule: string): rule is BotRule {
   return Object.prototype.hasOwnProperty.call(BOT_RULES, rule)
 }
@@ -98,7 +127,7 @@ function textOf(value: unknown, max: number): string | null {
 
 /** One line of text, cut where it is longer than `max`. */
 function shortOf(value: unknown, max: number): string | null {
-  const line = textOf(value, MAX_TEXT)
+  const line = textOf(value, Infinity)
   return line && line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
 }
 

@@ -6,10 +6,12 @@ import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatCo
 import { chatName } from '@/features/ai-task/chat/chatName'
 import { CurrentChatScreen } from '@/features/ai-task/chat/chatScreen'
 import { threadKey, type ChatOrigin } from '@/features/ai-task/chat/ChatThreadStore'
+import { splitReply } from '@/features/ai-task/chat/replyBlocks'
 import { chatAgentName } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AiRunRecord, AiTaskHost } from '@/features/ai-task/types'
+import { replyOnlyHost, replyOnlyHosts } from '@/features/ai-task/acp/replyOnlyHost'
 import { getEnabledAiHosts, resolveDefaultAiHost } from '@/features/ai-task/config/enabledAgents'
 import { createIconSpan } from '@/ui/icons'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
@@ -18,6 +20,7 @@ import { interruptedCard, setupCard, signInCard, type ChatCardHost } from './Cha
 import { ChatComposer } from './ChatComposer'
 import { ChatList, type ActiveChat, type ChatListTab, type ChatPlace, type KnownChats } from './ChatList'
 import { ChatMessages, workingRow } from './ChatMessages'
+import type { ChatBots } from './chatBots'
 import { iconButton, textButton } from './chatDom'
 import { openMenuAt } from './chatPicker'
 
@@ -29,6 +32,8 @@ export interface PastChat {
   title: string
   /** The task it was a run of, when that is known. */
   taskPath?: string
+  /** What it began with: a goal or project session's says where its proposals go. */
+  firstMessage?: string
   /** Its row in the history; absent when only the run is known. */
   item?: AgentSessionListItem
 }
@@ -50,6 +55,17 @@ export interface ChatViewHost {
   /** Asks for a new project; `onCreated` gets its note. */
   createProject(onCreated: (path: string) => void): void
   openNote(path: string): void
+  bots?(): ChatBots | undefined
+}
+
+interface NewChat {
+  host?: AiTaskHost
+  draft?: ChatDraft
+  project?: string
+  /** The folder of the Bot it is with. */
+  bot?: string
+  /** Sent at once. */
+  send?: string
 }
 
 type Shown = { kind: 'run'; runId: string; record?: AiRunRecord } | { kind: 'past'; chat: PastChat }
@@ -159,6 +175,29 @@ export class ChatView extends ItemView {
     this.list?.render()
   }
 
+  /** The chat with a Bot that is open, or a new one. */
+  openBot(room: string): void {
+    const live = (this.manager?.getRuns() ?? [])
+      .filter((record) => record.mode === 'chat' && LIVE.has(record.status) && record.origin?.bot === room)
+      .sort((left, right) => right.startedAt - left.startedAt)[0]
+    if (live) {
+      this.openRun(live.id)
+      this.screen?.composer.focus()
+    } else this.openNew({ bot: room })
+  }
+
+  /** The Bot a chat is with; undefined when it is gone. */
+  private botOf(origin: ChatOrigin): { room: string; name: string } | undefined {
+    const name = origin.bot === undefined ? undefined : this.host.bots?.()?.name(origin.bot)
+    return origin.bot === undefined || name === undefined ? undefined : { room: origin.bot, name }
+  }
+
+  /** Of the list: whom it is with, and what about. */
+  private titleInList(origin: ChatOrigin, title: string): string {
+    const bot = this.botOf(origin)
+    return bot ? `🤖 ${bot.name} › ${title}` : title
+  }
+
   /** A new chat about the project on screen, or about none. */
   private createHere(): void {
     const project = this.currentScreen.scope()?.project
@@ -185,13 +224,17 @@ export class ChatView extends ItemView {
   }
 
   /** A new chat of no task. One that nothing was sent to yet is opened again. */
-  openNew({ host, draft, project }: { host?: AiTaskHost; draft?: ChatDraft; project?: string }): void {
+  openNew({ host, draft, project, bot, send }: NewChat): void {
     const { manager } = this
     if (!manager) return
     const settings = this.host.settings()
-    const wanted = host ?? resolveDefaultAiHost(settings)
+    const wanted = host ?? (bot === undefined ? resolveDefaultAiHost(settings) : replyOnlyHost(settings))
+    if (wanted === null) {
+      new Notice(t('bot.run.host', 'A bot needs Claude Code or Codex'))
+      return
+    }
     const unsent = this.unsentRuns()
-    const same = unsent.find((record) => (host === undefined || record.host === host) && record.origin?.project === project)
+    const same = unsent.find((record) => (host === undefined || record.host === host) && record.origin?.project === project && record.origin?.bot === bot)
     // The chat on screen is left for another: what was being written goes along.
     const leaves = this.shown?.kind === 'run' && unsent.some(({ id }) => id === this.shownRecord()?.id)
     const written = draft ?? (leaves ? this.screen?.composer.draft : undefined)
@@ -200,14 +243,18 @@ export class ChatView extends ItemView {
       if (written) this.screen?.composer.restore(written)
       this.screen?.composer.focus()
     }
+    const said = send === undefined ? undefined : { text: send, attachments: [] }
     if (same) {
       // They may have been written or changed since it was opened.
-      void manager.readInstructions(same).then(() => open(same.id))
+      void manager.readInstructions(same).then(() => {
+        open(same.id)
+        if (said) void this.send(said)
+      })
       return
     }
     const folder = manager.getSessionHistory()?.folder
     if (folder === undefined) return
-    manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: '', project }).then(
+    manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: send ?? '', project, bot }).then(
       (record) => {
         open(record.id)
         // The other empty chat is of no use any more.
@@ -230,12 +277,13 @@ export class ChatView extends ItemView {
         const conversation = manager.getConversation(record.id)
         if (!conversation || record.host === 'shell' || !hasMessages(conversation)) return []
         const { phase } = conversation
+        const origin = this.originOf(record, conversation)
         return [
           {
-            ...this.placeOf(this.originOf(record, conversation), scope),
+            ...this.placeOf(origin, scope),
             runId: record.id,
             host: record.host,
-            title: titleOf(record.taskName, conversation),
+            title: this.titleInList(origin, titleOf(record.taskName, conversation)),
             snippet: lastText(conversation),
             startedAt: record.startedAt,
             sessionId: conversation.sessionId,
@@ -264,7 +312,7 @@ export class ChatView extends ItemView {
       return known
     }
     return new Map(
-      threads.map((thread) => [threadKey(thread.host, thread.sessionId), { ...this.placeOf(thread, scope, exists), name: thread.name }]),
+      threads.map((thread) => [threadKey(thread.host, thread.sessionId), { ...this.placeOf(thread, scope, exists), name: this.titleInList(thread, thread.name) }]),
     )
   }
 
@@ -374,12 +422,39 @@ export class ChatView extends ItemView {
     iconButton(bar, 'arrow-left', t('aiChat.back', 'Back to the list'), () => this.showList()).addClass('ai-chat__back')
     const stateEl = bar.createSpan({ cls: 'ai-chat__state' })
     const nameEl = bar.createDiv({ cls: 'ai-chat__name' })
-    iconButton(bar, 'square-pen', t('aiChat.newChat', 'New chat'), () => this.createHere()).addClass('ai-chat__new')
-    const messages = this.addChild(new ChatMessages(this.chatEl, this.host.app, conversation))
+    iconButton(bar, 'square-pen', t('aiChat.newChat', 'New chat'), () => {
+      const bot = this.shownBot()?.room
+      if (bot === undefined) this.createHere()
+      else this.openNew({ bot })
+    }).addClass('ai-chat__new')
+    const drawBlock = this.shownOrigin().bot === undefined ? undefined : this.blockDrawer(conversation)
+    const messages = this.addChild(new ChatMessages(this.chatEl, this.host.app, conversation, drawBlock))
     const bottom = this.chatEl.createDiv({ cls: 'ai-chat__bottom' })
     const queueEl = bottom.createDiv({ cls: 'ai-chat__queue' })
     const composer = new ChatComposer(bottom, this.composerOptions(conversation))
     this.screen = { messages, composer, nameEl, stateEl, queueEl, drawnStart: null, drawnEnd: '' }
+  }
+
+  private shownOrigin(): ChatOrigin {
+    return this.conversation ? this.originOf(this.shownRecord(), this.conversation) : {}
+  }
+
+  private shownBot(): { room: string; name: string } | undefined {
+    return this.botOf(this.shownOrigin())
+  }
+
+  /** What a Bot wrote for the pane; gone with the Bot. */
+  private blockDrawer(conversation: ChatConversation): ConstructorParameters<typeof ChatMessages>[3] {
+    return (el, block, blockId) => {
+      const bot = this.shownBot()
+      if (!bot) return
+      this.host.bots?.()?.drawBlock(el, block, {
+        room: bot.room,
+        blockId: `${conversation.sessionId ?? ''}:${blockId}`,
+        send: (text) => void this.send({ text, attachments: [] }),
+        mention: (text) => conversation.mention(text),
+      })
+    }
   }
 
   private instructionsOf(conversation: ChatConversation): string | undefined {
@@ -393,6 +468,9 @@ export class ChatView extends ItemView {
     el.empty()
     const startedAt = record ? undefined : this.manager?.getChatThreads()?.find(conversation.host, conversation.sessionId)?.startedAt
     if (startedAt !== undefined) el.createDiv({ cls: 'ai-chat__started', text: dayAndTime(startedAt) })
+    const bot = record ? this.shownBot() : undefined
+    const lastRun = bot && this.host.bots?.()?.lastRun(bot.room)
+    if (lastRun) el.createDiv({ cls: 'ai-chat__started', text: lastRun })
     if (instructions === undefined) return
     const passed = el.createEl('button', { cls: 'clickable-icon ai-chat__instructions', attr: { type: 'button' } })
     createIconSpan(passed, 'file-text')
@@ -402,6 +480,8 @@ export class ChatView extends ItemView {
 
   /** A chat about a project has no name until something is sent. */
   private nameOf(conversation: ChatConversation, fallback: string): string {
+    const bot = this.shownBot()
+    if (bot) return bot.name
     const record = this.shownRecord()
     const project = record?.origin?.project
     const projectName = project !== undefined && !hasMessages(conversation) ? this.host.projectName(project) : undefined
@@ -410,13 +490,15 @@ export class ChatView extends ItemView {
 
   private composerOptions(conversation: ChatConversation): ConstructorParameters<typeof ChatComposer>[1] {
     const record = this.shownRecord()
+    const bot = this.shownBot()
     const fresh = record?.taskPath === '' && !hasMessages(conversation)
     return {
       app: this.host.app,
       conversation,
-      hosts: fresh ? getEnabledAiHosts(this.host.settings()) : [],
+      hosts: !fresh ? [] : bot ? replyOnlyHosts(this.host.settings()) : getEnabledAiHosts(this.host.settings()),
+      ...(bot ? { placeholder: t('aiChat.messageBot', 'Talk to the bot') } : {}),
       onSend: (draft) => void this.send(draft),
-      onHost: (host) => this.openNew({ host, draft: this.screen?.composer.draft, project: record?.origin?.project }),
+      onHost: (host) => this.openNew({ host, draft: this.screen?.composer.draft, project: record?.origin?.project, bot: record?.origin?.bot }),
     }
   }
 
@@ -436,7 +518,7 @@ export class ChatView extends ItemView {
   private draw(): void {
     const { conversation, screen } = this
     if (!conversation || !screen) return
-    const name = this.shown?.kind === 'past' ? this.shown.chat.title : this.nameOf(conversation, screen.nameEl.getText())
+    const name = this.shown?.kind === 'past' ? (this.shownBot()?.name ?? this.shown.chat.title) : this.nameOf(conversation, screen.nameEl.getText())
     if (screen.nameEl.getText() !== name) screen.nameEl.setText(name)
     const busy = conversation.phase.kind === 'working' || conversation.phase.kind === 'opening' || this.resuming
     const live = this.shown?.kind === 'run' && conversation.phase.kind !== 'ended'
@@ -518,15 +600,17 @@ export class ChatView extends ItemView {
       return
     }
     const record = this.shownRecord()
+    const first = conversation.items.find((item) => item.kind === 'user')
+    const firstMessage = first?.kind === 'user' ? first.text : ''
     const chat: PastChat =
       shown.kind === 'past'
-        ? shown.chat
-        : { host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
+        ? { ...shown.chat, firstMessage }
+        : { firstMessage,  host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
     this.resuming = true
     this.draw()
     try {
       // The task it was of runs again, with its timer; otherwise it goes on by itself.
-      const ofTask = await this.host.resumeTask(chat)
+      const ofTask = this.shownOrigin().bot === undefined ? await this.host.resumeTask(chat) : undefined
       const next = ofTask === undefined ? await this.resumeAlone(chat) : ofTask
       const started = next === null ? undefined : manager.getConversation(next)
       if (next === null || !started) {
@@ -607,7 +691,7 @@ function titleOf(name: string, conversation: ChatConversation): string {
 }
 
 function lastText(conversation: ChatConversation): string {
-  const texts = conversation.items.flatMap((item) => (item.kind === 'reply' || item.kind === 'user' ? item.text : []))
+  const texts = conversation.items.flatMap((item) => (item.kind === 'reply' ? splitReply(item.text).text : item.kind === 'user' ? item.text : []))
   return (texts[texts.length - 1] ?? '').slice(0, 300)
 }
 

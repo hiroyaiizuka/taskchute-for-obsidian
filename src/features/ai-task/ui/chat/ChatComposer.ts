@@ -18,6 +18,8 @@ export interface ChatComposerOptions {
   conversation: ChatConversation
   /** The agents to choose from before anything is sent; empty once the chat has started. */
   hosts: readonly AiTaskHost[]
+  /** Instead of "Message Claude". */
+  placeholder?: string
   onSend(draft: ChatDraft): void
   onHost(host: AiTaskHost): void
 }
@@ -170,7 +172,7 @@ export class ChatComposer {
     const agent = chatAgentName(host)
     this.input.placeholder = working
       ? t('aiChat.messageLater', 'Sent when {agent} is done', { agent })
-      : t('aiChat.message', 'Message {agent}', { agent })
+      : (this.options.placeholder ?? t('aiChat.message', 'Message {agent}', { agent }))
     const stops = this.stops()
     const label = stops ? t('aiChat.stop', 'Stop') : working ? t('aiChat.sendLater', 'Send later') : t('aiChat.send', 'Send')
     if (this.sendButton.getAttribute('aria-label') === label && this.sendButton.disabled === (this.isEmpty && !stops)) return
