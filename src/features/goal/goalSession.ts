@@ -644,7 +644,8 @@ export function watchSessionProposals(
         const retryOnly = retry ? await failures.read() : null
         const recordWrites = async (kept: AiProposal, result: AiProposalApplyResult) => {
           shared.revisions.remember(kept, result)
-          await refresh()
+          // Skipping the save after one bad read would let a restart repeat what was just made.
+          await refresh().catch(refresh)
           await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
         }
         const result = await receiveProposal(
