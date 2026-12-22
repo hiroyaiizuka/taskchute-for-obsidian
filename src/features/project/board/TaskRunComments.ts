@@ -1,6 +1,7 @@
 import type { DayComment, TaskChutePluginLike } from '@/types'
 import { DayStateStoreService } from '@/services/DayStateStoreService'
 import type { RunningCommentChange } from '@/features/comments/CommentsController'
+import { readSyncedDays } from './readSyncedDays'
 import type { CardRun } from './taskBoardModel'
 
 type CommentsPlugin = Pick<TaskChutePluginLike, 'dayStateService'>
@@ -31,6 +32,7 @@ export async function readRunComments(
   const comments = new Map<string, DayComment[]>()
   if (runs.length === 0) return comments
   const store = openStore(plugin, runs[0].date)
+  await readSyncedDays(plugin, runs.map((run) => run.date))
   for (const { instanceId, date } of runs) {
     try {
       await store.ensure(date)
@@ -84,6 +86,7 @@ export class TaskRunComments {
   }
 
   private async load(): Promise<DayStateStoreService> {
+    await readSyncedDays(this.plugin, [this.run.date])
     const store = openStore(this.plugin, this.run.date)
     await store.ensure(this.run.date)
     return store

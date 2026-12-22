@@ -6,6 +6,7 @@ import type { TreeTaskInput } from '@/features/goal/GoalTreeModel'
 import { TASK_STATUS_KEY } from '@/features/goal/taskDate'
 import { RunningTasksService, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import type { ExecutionLogService, LoggedRun } from '@/features/log/services/ExecutionLogService'
+import { readSyncedDays } from './readSyncedDays'
 import { readRunComments } from './TaskRunComments'
 import {
   REOPENED_AT_KEY,
@@ -59,6 +60,7 @@ function cardRun(facts: TaskCardFacts, column: TaskColumn, timer: RunningTaskRec
 /** Notes with an extra row on today's list; none when the day cannot be read. */
 async function extraRowsToday(plugin: TaskChutePluginLike, now: Date): Promise<Set<string>> {
   try {
+    await readSyncedDays(plugin, [formatDate(now)])
     const day = await plugin.dayStateService.loadDay(now)
     return new Set(day.duplicatedInstances.flatMap((extra) => extra.originalPath ?? []))
   } catch (error) {

@@ -6,7 +6,7 @@ const DAY = '2026-12-22'
 const copy = (state: DayState) => JSON.parse(JSON.stringify(state)) as DayState
 const run = { instanceId: 'run-1', date: DAY }
 
-function setUp(comments: DayComment[] = []) {
+function setUp(comments: DayComment[] = [], openLists = 0) {
   const days = new Map<string, DayState>()
   const emptyDay = (): DayState => ({
     hiddenRoutines: [],
@@ -19,17 +19,19 @@ function setUp(comments: DayComment[] = []) {
   days.set(DAY, { ...emptyDay(), comments })
   const key = (date: Date) =>
     `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+  const merged: string[] = []
   const dayStateService = {
+    mergeExternalChange: (month: string) => Promise.resolve(void merged.push(month)),
     loadDay: (date: Date) => Promise.resolve(copy(days.get(key(date)) ?? emptyDay())),
     saveDay: (date: Date, state: DayState) => {
       days.set(key(date), copy(state))
       return Promise.resolve()
     },
   }
-  const plugin = { dayStateService } as unknown as ConstructorParameters<typeof TaskRunComments>[0]
+  const plugin = { dayStateService, taskChuteViews: { getViews: () => Array.from({ length: openLists }) } } as unknown as ConstructorParameters<typeof TaskRunComments>[0]
   const changes: RunningCommentChange[] = []
   const it = new TaskRunComments(plugin, run, (change) => void changes.push(change))
-  return { plugin, it, changes, days }
+  return { plugin, it, changes, days, merged }
 }
 
 const texts = async (it: TaskRunComments) => (await it.list()).map((comment) => comment.text)
@@ -73,4 +75,13 @@ test('a write keeps what today\'s list saved since this was opened', async () =>
   days.set(DAY, { ...days.get(DAY)!, orders: { moved: 100 } })
   await it.add('note')
   expect(days.get(DAY)?.orders).toEqual({ moved: 100 })
+})
+
+test('what another device saved is read in before a write, unless an open list does it', async () => {
+  const alone = setUp()
+  await alone.it.add('note')
+  expect(alone.merged).toEqual(['2026-12'])
+  const beside = setUp([], 1)
+  await beside.it.add('note')
+  expect(beside.merged).toEqual([])
 })
