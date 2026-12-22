@@ -1,3 +1,4 @@
+import { plain, readJsonObject, textOf } from '@/utils/aiAnswer'
 import { formatDate } from '@/utils/date'
 import { BOT_RULES, MAX_CARDS, MAX_MEMORY, MAX_OPTION, MAX_SUGGESTIONS, type BotRule } from './botPrompt'
 import type { DigestTarget } from './botDigest'
@@ -7,21 +8,6 @@ import { targetOf, type BotItem, type BotSuggestion } from './botTypes'
 /** The same is not asked again for so long after it was answered or dismissed. */
 const COOLDOWN_MS = 7 * 86_400_000
 const MAX_TEXT = 200
-
-/** The one JSON object of an answer, with or without a fence and words around it; null when there is none. */
-export function readJsonObject(answer: string): Record<string, unknown> | null {
-  const fenced = [...answer.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/gu)].map((match) => match[1])
-  const bare = answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1)
-  for (const text of [...fenced.reverse(), bare]) {
-    try {
-      const value: unknown = JSON.parse(text)
-      if (typeof value === 'object' && value !== null && !Array.isArray(value)) return value as Record<string, unknown>
-    } catch {
-      // The next one may be it.
-    }
-  }
-  return null
-}
 
 export interface LookAroundResult {
   cards: Omit<NewBotItem, 'bot'>[]
@@ -118,19 +104,8 @@ function listOf(value: unknown): Record<string, unknown>[] {
   return Array.isArray(value) ? value.filter((entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null) : []
 }
 
-/** One line of text no longer than `max`; null when there is none, or it is longer than a line is. */
-function textOf(value: unknown, max: number): string | null {
-  if (typeof value !== 'string') return null
-  const line = value.replace(/\s+/g, ' ').trim()
-  return line !== '' && line.length <= max ? line : null
-}
-
 /** One line of text, cut where it is longer than `max`. */
 function shortOf(value: unknown, max: number): string | null {
   const line = textOf(value, Infinity)
   return line && line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
-}
-
-function plain(title: string): string {
-  return title.normalize('NFKC').toLowerCase().replace(/[\s「」『』"'。、.,!！?？]/g, '')
 }

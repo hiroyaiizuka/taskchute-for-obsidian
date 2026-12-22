@@ -86,7 +86,7 @@ import type {
 import type { AiBinaryResolution } from './BinaryLocator'
 import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
-import { buildProjectInstructionsBlock, composeAiTaskInitialPromptWithContext, type ProjectInstructionsForPrompt } from './AiTaskInitialPrompt'
+import { buildProjectInstructionsBlock, buildProjectMemoryBlock, composeAiTaskInitialPromptWithContext, type ProjectInstructionsForPrompt } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
 import {
   AiPickCancelledError, pickedLaunch, pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice, type AiSessionLaunchChoice,
@@ -400,6 +400,11 @@ export interface AiTaskManagerDeps {
       taskFile: TFile,
       frontmatter: Record<string, unknown> | undefined,
     ): Promise<{ projectName: string; text: string; notePath: string } | null>
+    /** What was learned in the project's earlier work (LEV-422). */
+    getMemory?(
+      taskFile: TFile,
+      frontmatter: Record<string, unknown> | undefined,
+    ): Promise<{ projectName: string; text: string; notePath: string } | null>
   }
   /**
    * The goal path of the task (LEV-425): its effective goal and the goals
@@ -419,6 +424,7 @@ export interface AiTaskManagerDeps {
     getOrigin(taskFile: TFile, frontmatter: Record<string, unknown> | undefined): Pick<ChatOrigin, 'project' | 'goal'>
     /** What a chat of no task hands over of its project. */
     getInstructions(project: string): Promise<ProjectInstructionsForPrompt & { notePath: string } | null>
+    getMemory?(project: string): Promise<ProjectInstructionsForPrompt & { notePath: string } | null>
     /** What a Bot is told before the first message of a chat with it. */
     getBotInstructions?(room: string): Promise<string | undefined>
   }
@@ -1359,6 +1365,8 @@ export class AiTaskManager {
         )
       : null
     this.throwIfDisposed()
+    const projectMemory = (await this.deps.projectInstructionsProvider?.getMemory?.(file, cache?.frontmatter)) ?? null
+    this.throwIfDisposed()
     const goalPath = this.deps.goalPathProvider
       ? await this.deps.goalPathProvider.getGoalPath(file, cache?.frontmatter)
       : null
@@ -1377,6 +1385,7 @@ export class AiTaskManager {
             notePath: this.toAbsoluteVaultPath(projectInstructions.notePath),
           }
         : null,
+      projectMemory: projectMemory && { ...projectMemory, notePath: this.toAbsoluteVaultPath(projectMemory.notePath) },
       taskPrompt: buildRecipeDelegationPrompt(
         extractedPrompt ?? '',
         recipeSnapshot,
@@ -1690,10 +1699,12 @@ export class AiTaskManager {
     if (origin?.bot !== undefined) return this.deps.chatOriginProvider?.getBotInstructions?.(origin.bot)
     if (origin?.project === undefined) return undefined
     const found = await this.deps.chatOriginProvider?.getInstructions(origin.project)
-    const text = (found && buildProjectInstructionsBlock(found)) ?? undefined
-    if (found && text !== undefined) origin.instructions = found.notePath
+    const instructions = (found && buildProjectInstructionsBlock(found)) ?? undefined
+    if (found && instructions !== undefined) origin.instructions = found.notePath
     else delete origin.instructions
-    return text
+    const known = await this.deps.chatOriginProvider?.getMemory?.(origin.project)
+    const memory = known ? buildProjectMemoryBlock({ ...known, notePath: this.toAbsoluteVaultPath(known.notePath) }) : null
+    return [instructions, memory].filter(Boolean).join('\n\n---\n\n') || undefined
   }
 
   /** Remembers what a chat was started from, once something was said in it. */
@@ -1708,7 +1719,7 @@ export class AiTaskManager {
       host,
       sessionId,
       name: chatName(record.taskName, items),
-      ...(isNew ? { startedAt: record.startedAt } : {}),
+      ...(isNew ? { startedAt: record.startedAt, learned: 0 } : {}),
     })
   }
 
@@ -2169,6 +2180,7 @@ export class AiTaskManager {
     this.throwIfDisposed()
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
+    if (this.isLeaving) throw new AiAskError('stopped')
     const { signal, message, ...rest } = options
     if (!getAcpAgent(rest.host).replyOnly) throw new AiAskError('host')
     const conversation = chat.createConversation({ ...rest, cwd: chat.quietFolder(), isReplyOnly: true, isOnce: true })
@@ -3419,7 +3431,11 @@ export class AiTaskManager {
    * Ends the agents of the chats without ending their runs: the next window
    * finds the runs cut off, and their conversations can be gone on with.
    */
+  /** The window goes away: nothing asked now could be answered. */
+  private isLeaving = false
+
   private leaveChats(): void {
+    this.isLeaving = true
     this.closeViewedConversation()
     for (const internal of this.runs.values()) internal.chat?.end()
   }

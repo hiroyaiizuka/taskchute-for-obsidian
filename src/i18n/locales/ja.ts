@@ -1600,6 +1600,10 @@ export const ja = {
     existingLinkedFolderHint: "{path} にあった指示です。保存するとこのプロジェクトに結び付きます。",
     changedExternally: "AGENTS.md がこの画面の外で変更されたため、上書きせずに保存を止めました。編集画面を開き直してください。",
   },
+  // LEV-422: 会話でわかったことを、プロジェクトの MEMORY.md に足す。
+  projectMemory: {
+    added: "「{name}」のメモリに {count} 行書き足しました",
+  },
   // LEV-432: AI の入口に出す「Pro へのアップグレードが必要です」。
   proUpgrade: {
     title: "Pro へのアップグレードが必要です",

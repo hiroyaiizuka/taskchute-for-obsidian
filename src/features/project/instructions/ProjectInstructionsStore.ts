@@ -129,6 +129,22 @@ export class ProjectInstructionsStore {
     return (cache.sections ?? []).some((section) => section.type !== 'yaml')
   }
 
+  /** The project's memory note, beside its AGENTS.md; null when it has none (yet), or keeps its instructions elsewhere. */
+  findMemoryNote(projectFile: TFile): TFile | null {
+    const note = this.findNote(projectFile)
+    if (!note?.parent || foldPath(note.name) !== foldPath(ROOM_INSTRUCTIONS_FILE)) return null
+    const same = note.parent.children.filter(
+      (child): child is TFile => child instanceof TFile && foldPath(child.name) === foldPath(ROOM_MEMORY_FILE),
+    )
+    return same.find(({ name }) => name === ROOM_MEMORY_FILE) ?? same[0] ?? null
+  }
+
+  /** Whether the project has a memory note, or would get one with its AI room: not beside a note of the person's own. */
+  canHaveMemory(projectFile: TFile): boolean {
+    const note = this.findNote(projectFile)
+    return !note || this.isRoomNote(note) || this.isLegacyNote(note) || this.findMemoryNote(projectFile) !== null
+  }
+
   /** The instructions as written, without any frontmatter; '' when none. */
   async read(projectFile: TFile): Promise<string> {
     const note = this.findNote(projectFile)

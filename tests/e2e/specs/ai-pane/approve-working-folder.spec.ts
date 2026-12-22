@@ -47,7 +47,7 @@ async function createAiTask(page: Page, name: string, cwd: string): Promise<stri
   return taskPath
 }
 
-test("a working folder this device has not approved is asked about on ▶, once", async ({ obsidian, home }, testInfo) => {
+test("a working folder this device has not approved is asked about on play, once", async ({ obsidian, home }, testInfo) => {
   const { page } = obsidian
   const agent = writeFakeAgent(home!)
   const folders = () => agent.starts().map((start) => start.cwd)

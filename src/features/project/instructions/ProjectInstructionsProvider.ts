@@ -1,5 +1,6 @@
 import { TFile, normalizePath, type App } from 'obsidian'
 import { readWikilinkPath } from '@/utils/wikilink'
+import { stripFrontmatter } from './ProjectInstructionsConfig'
 import { ProjectInstructionsStore } from './ProjectInstructionsStore'
 
 type ProviderApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
@@ -42,7 +43,7 @@ export class ProjectInstructionsProvider {
     this.store = new ProjectInstructionsStore(app)
   }
 
-  private displayName(project: TFile): string {
+  displayName(project: TFile): string {
     const prefix = this.titlePrefix()
     if (prefix && project.basename.startsWith(prefix)) {
       const rest = project.basename.slice(prefix.length).trimStart()
@@ -65,6 +66,22 @@ export class ProjectInstructionsProvider {
     const text = await this.store.read(project)
     if (!text) return null
     return { projectName: this.displayName(project), text, notePath: note.path }
+  }
+
+  /** What was learned in the project's earlier work (LEV-422). */
+  async getMemory(
+    taskFile: TFile,
+    frontmatter: Record<string, unknown> | undefined,
+  ): Promise<{ projectName: string; text: string; notePath: string } | null> {
+    const project = resolveTaskProjectFile(this.app, taskFile.path, frontmatter)
+    return project ? this.getMemoryOf(project) : null
+  }
+
+  async getMemoryOf(project: TFile): Promise<{ projectName: string; text: string; notePath: string } | null> {
+    const note = this.store.findMemoryNote(project)
+    if (!note) return null
+    const text = stripFrontmatter(await this.app.vault.cachedRead(note)).trim()
+    return text ? { projectName: this.displayName(project), text, notePath: note.path } : null
   }
 
   /** For the AI task settings: the project whose instructions would be sent. */

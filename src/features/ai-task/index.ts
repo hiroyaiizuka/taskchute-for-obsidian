@@ -12,6 +12,7 @@ import { buildTaskGoalPath } from '@/features/goal/GoalPath'
 import { goalFolderForUi } from '@/features/goal/GoalLinks'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { ProjectInstructionsProvider, resolveTaskProjectFile } from '@/features/project/instructions/ProjectInstructionsProvider'
+import { memoryLearner } from '@/features/project/learned/projectMemoryOf'
 import { Platform, type App } from 'obsidian'
 import type { PathManagerLike, PluginLogFn, TaskChutePluginLike, TaskChuteSettings } from '@/types'
 import { evaluateAiTaskAvailability } from './availability'
@@ -20,6 +21,7 @@ import { resolveAcpLaunch } from './acp/acpAgents'
 import { checkAcpSetup, signInToAgent, type AcpSetupDeps } from './acp/acpSetup'
 import { chatThreadStoreOf } from './chat/ChatThreadStore'
 import { ChatConversation, type ChatConversationDeps } from './chat/ChatConversation'
+import { ChatLearner } from './chat/ChatLearner'
 import { ChatRecorder } from './chat/chatRecorder'
 import type { SharedChatStore } from './chat/SharedChatStore'
 import { vaultPathOf } from './ui/chat/vaultLink'
@@ -78,6 +80,7 @@ export interface AiTaskPluginLike {
   manifest?: { version: string }
   bots?: { chats: { instructions(room: string): Promise<string | undefined> } }
   sharedChats?: SharedChatStore
+  aiTaskManager?: Pick<AiTaskManager, 'ask'>
   _log?: PluginLogFn
 }
 
@@ -301,6 +304,8 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
 
   const setupDeps = acpDeps(plugin, gateway, binaryLocator, vaultBasePath(plugin.app) ?? '')
   const projectInstructionsProvider = new ProjectInstructionsProvider(plugin.app, () => plugin.settings.projectTitlePrefix ?? '')
+  const chatThreads = chatThreadStoreOf(plugin.app)
+  const learn = memoryLearner(plugin, projectInstructionsProvider)
   const deps: AiTaskManagerDeps = {
     app: plugin.app,
     sessionHistory,
@@ -374,14 +379,27 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
         const project = plugin.app.vault.getFileByPath(path)
         return project ? projectInstructionsProvider.getInstructionsOf(project) : null
       },
+      getMemory: async (path) => {
+        const project = plugin.app.vault.getFileByPath(path)
+        return project ? projectInstructionsProvider.getMemoryOf(project) : null
+      },
       getBotInstructions: async (room) => plugin.bots?.chats.instructions(room),
     },
-    chatThreads: chatThreadStoreOf(plugin.app),
-    recordChat: (conversation, thread) =>
-      plugin.sharedChats &&
-      new ChatRecorder(plugin.sharedChats, conversation, thread, (path) =>
-        vaultPathOf(path, vaultBasePath(plugin.app), !Platform.isLinux),
-      ),
+    chatThreads,
+    recordChat: (conversation, thread) => {
+      const recorder =
+        plugin.sharedChats &&
+        new ChatRecorder(plugin.sharedChats, conversation, thread, (path) =>
+          vaultPathOf(path, vaultBasePath(plugin.app), !Platform.isLinux),
+        )
+      const learner = new ChatLearner(conversation, thread, learn, ({ host, sessionId }, count) => chatThreads.learned(host, sessionId, count))
+      return {
+        look: () => {
+          recorder?.look()
+          learner.look()
+        },
+      }
+    },
     // LEV-425: only while goals are on and have a folder, like the goal UI.
     goalPathProvider: {
       getGoalPath: async (taskFile, frontmatter) => {

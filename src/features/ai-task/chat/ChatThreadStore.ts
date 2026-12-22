@@ -31,6 +31,8 @@ export interface ChatThread extends ChatOrigin {
   name: string
   /** Unknown of one that was started before it was kept, or outside of here. */
   startedAt?: number
+  /** How many of the user's messages, and the replies to them, the project's memory was made from. */
+  learned?: number
 }
 
 export interface ChatThreadStorage {
@@ -72,6 +74,14 @@ export class ChatThreadStore {
     const thread = this.find(host, sessionId)
     if (!thread || thread.instructions === instructions) return
     thread.instructions = instructions
+    this.save()
+  }
+
+  /** The project's memory has what was said up to the user's message number `count`. */
+  learned(host: string, sessionId: string, count: number): void {
+    const thread = this.find(host, sessionId)
+    if (!thread || thread.learned === count) return
+    thread.learned = count
     this.save()
   }
 
@@ -138,7 +148,7 @@ function isThread(value: unknown): value is ChatThread {
   const thread = value as Record<string, unknown>
   return (
     ['id', 'host', 'sessionId', 'name'].every((key) => typeof thread[key] === 'string') &&
-    ['number', 'undefined'].includes(typeof thread['startedAt']) &&
+    ['startedAt', 'learned'].every((key) => ['number', 'undefined'].includes(typeof thread[key])) &&
     ORIGIN_KEYS.every((key) => thread[key] === undefined || typeof thread[key] === 'string')
   )
 }
