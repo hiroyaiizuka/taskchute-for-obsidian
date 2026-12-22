@@ -756,6 +756,21 @@ describe('TaskChute AI task settings section', () => {
       expect(status(renderAgentsRow(tab))).toBe('Not checked yet')
     })
 
+    test('a check started while the new place is saved counts', async () => {
+      const { manager, plugin, root } = setUp()
+      let saved!: () => void
+      plugin.saveSettings.mockReturnValue(new Promise((resolve) => (saved = resolve)))
+      const input = row(root).querySelector<HTMLInputElement>('input[data-ai-path-input]')!
+      input.value = '/opt/claude'
+      input.dispatchEvent(new Event('blur'))
+      manager.checkSetup.mockResolvedValue(READY)
+      checkButton(root).click()
+      saved()
+      await flushMicrotasks()
+      await flushMicrotasks()
+      expect(status(root)).toBe('Ready to use')
+    })
+
     test('says what went wrong when it cannot be checked', async () => {
       const { manager, root } = setUp()
       manager.checkSetup.mockImplementation(() => {

@@ -49,6 +49,7 @@ async function writeCliPath(
   ctx: SectionContext,
   agent: AiAgentDefinition,
   value: string,
+  setup: AgentSetupStatus,
 ): Promise<{ saved: string; rejected: boolean }> {
   const normalized = value.trim()
   const rejected = isUnsupportedWindowsCliShim(normalized)
@@ -62,10 +63,12 @@ async function writeCliPath(
   }
   const saved = rejected ? "" : normalized
   ctx.plugin.settings[agent.pathSetting.key] = saved
-  await ctx.plugin.saveSettings()
   // The locator caches the resolved binary, so a new path has to invalidate
-  // it or the next run still uses the old one.
+  // it or the next run still uses the old one. Before the save: a check
+  // started while it is written already looks at the new path.
   ctx.plugin.aiTaskManager?.invalidateBinaryCache()
+  setup.forget(agent.id)
+  await ctx.plugin.saveSettings()
   return { saved, rejected }
 }
 
@@ -227,13 +230,13 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
             ctx,
             agent,
             rawValue,
+            setup,
           )
           committed = saved
           // Only the text this commit sent is tidied: anything typed while it saved is kept.
           if (pathInput.value === rawValue && rawValue !== committed) {
             pathInput.value = committed
           }
-          setup.forget(agent.id)
           if (rejected) {
             ctx.update()
           }
@@ -269,10 +272,10 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
               ctx,
               agent,
               selected,
+              setup,
             )
             committed = saved
             pathInput.value = committed
-            setup.forget(agent.id)
             ctx.update()
           })()
         })
