@@ -155,9 +155,13 @@ export class ExecutionLogService {
     return Array.isArray(entries) ? entries.find((entry) => entry.instanceId === instanceId) ?? null : null;
   }
 
-  /** Writes a record taken out of the log back as it was. */
+  /** Writes a record taken out of the log back, as the latest change of it. */
   async restoreEntry(entry: TaskLogEntry, startTime: Date): Promise<void> {
-    await this.appendCommentDelta(this.getDateKey(startTime), entry);
+    const restored = { ...entry };
+    delete restored.entryId;
+    delete restored.deviceId;
+    delete restored.recordedAt;
+    await this.appendCommentDelta(this.getDateKey(startTime), restored);
     await this.ensureReconciled();
   }
 
