@@ -27,7 +27,7 @@ The fixture closes its browser and process group. The driver removes its scratch
 
 ## Maintenance
 
-[Scope](../../../scripts/verification/scope.mjs) selects the four regression runs for changes to these features, their shared dependencies or verification files. Check both paths of a move. Changing the PR base recalculates the scope. Editing the description only rechecks UI evidence. A skipped matrix supplies no device result.
+[Scope](../../../scripts/verification/scope.mjs) selects the four regression runs for changes to these features, their shared dependencies or verification files. Check both paths of a move. Changing the PR base recalculates the scope. Editing the title or description repeats every maintenance check without a device run, so it cannot hide an earlier failure. A release pull request into main needs no images of its own, and neither does a file that only moved. A skipped matrix supplies no device result.
 
 Run `node scripts/verification/maintenance.mjs` on a full checkout outside a PR event. Main pushes, the weekly run and verification changes check the full proposal manifest against the recorded control, review or selection stage. A normal feature PR runs regression on its test merge without a manual Sync step. Use /maintain-verification-skill for changed entries and [proposal-inbox](../proposal-inbox/SKILL.md) for save semantics. Update the map, scope and cases together.
 

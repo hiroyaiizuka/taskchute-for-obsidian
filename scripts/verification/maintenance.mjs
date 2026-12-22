@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { parser } from '@lezer/markdown'
+import { commonmarkLanguage } from '@codemirror/lang-markdown'
 import { covered, stages, syncedStage } from './profiles.mjs'
-import { git, inspect, range, scope } from './scope.mjs'
+import { git, inspect, isRelease, range, scope } from './scope.mjs'
 
 const read = path => readFileSync(path, 'utf8')
 const skills = '.agents/skills'
@@ -20,7 +20,7 @@ function evidence(body) {
   const images = []
   const text = node => node ? body.slice(node.from, node.to) : ''
   const key = label => label.trim().replace(/\s+/g, ' ').toLowerCase()
-  parser.parse(body).iterate({
+  commonmarkLanguage.parser.parse(body).iterate({
     enter(node) {
       if (node.name === 'Image' || node.name === 'LinkReference') {
         const url = text(node.node.getChild('URL')).replace(/^<|>$/g, '')
@@ -123,7 +123,7 @@ const outcomes = controls.map(([name, sample]) => {
 assert.deepEqual(outcomes, controls.map(([, , expected]) => expected))
 
 function verifyPlan(plan, changed, css, drift) {
-  if (plan.files) {
+  if (plan.files && !plan.release) {
     const result = media(plan.files, changed, plan.body, css)
     assert(!result.startsWith('fail'), result)
     if (result.startsWith('warn')) console.log('::warning::' + result)
@@ -166,7 +166,8 @@ for (const [label, event, files, regression, strict] of [
   ['review only', {}, [review], false, false],
   ['shared navigation', {}, [shared], true, false],
   ['review and shared', {}, [review, shared], true, false],
-  ['body', edit, [proposal, asset], false, false],
+  ['body', edit, [proposal], false, false],
+  ['body of a verification change', edit, [proposal, asset], false, true],
   ['base', retarget, [proposal], true, false],
   ['session start', {}, [starter], true, false],
   ['task creation', {}, ['src/features/recipe/services/TaskRecipeAssignmentService.ts'], true, false],
@@ -185,6 +186,15 @@ for (const [label, event, files, regression, strict] of [
 const editedUI = { ...scope(edit, change), files: change }
 assert.throws(() => verifyPlan({ ...editedUI, body: pair }, click, '', ''), /show the action/)
 verifyPlan({ ...editedUI, body: pair + flow }, click, '', '')
+
+const pull = (base, head, repo = 'owner/plugin') => ({
+  base: { ref: base, repo: { full_name: 'owner/plugin' } }, head: { ref: head, repo: { full_name: repo } },
+})
+assert(isRelease(pull('main', 'release/3.1.11')))
+assert(!isRelease(pull('main', 'feat/release')))
+assert(!isRelease(pull('release/3.1.11', 'release/3.1.10')))
+assert(!isRelease(pull('main', 'release/3.1.11', 'fork/plugin')))
+verifyPlan({ ...scope({}, change), files: change, body: '', release: true }, click, '', '')
 
 const plan = inspect()
 console.log('Regression:', plan.regression, 'Strict maintenance:', plan.strict)
@@ -215,5 +225,6 @@ if (plan.strict) {
   console.log('Weekly review: /maintain-verification-skill and /maintain-formal-verification-skill')
   console.log('Changed entry points', paths || 'none')
 }
-const diff = (...paths) => plan.files ? git('diff', '--no-renames', '-U0', range, '--', ...paths) : ''
+// Follow renames here, so that moving a file does not read as new UI.
+const diff = (...paths) => plan.files ? git('diff', '-M', '-U0', range, '--', ...paths) : ''
 verifyPlan(plan, diff('src', 'main.ts', ':!*.css'), diff('*.css'), drift)

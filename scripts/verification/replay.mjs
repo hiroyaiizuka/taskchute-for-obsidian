@@ -34,7 +34,7 @@ const tests = results.testResults.flatMap(suite => suite.testResults)
 const failures = tests.flatMap(test =>
   test.failureMessages.map(message => {
     const reason = message.match(/^\s*(?:Error: )?COUNTEREXAMPLE ([^\n]+)/m)?.[1]
-    assert(reason, message)
+    assert(reason, test.title + '\n' + message)
     return [test.title, reason]
   }),
 )
@@ -44,7 +44,13 @@ if (profile === 'mutated') {
 } else {
   const expected = stage === 'control' ? control : {}
   assert.equal(new Set(tests.map(test => test.title)).size, total)
-  assert.deepEqual(Object.fromEntries(failures), expected)
+  const found = Object.fromEntries(failures)
+  for (const title of new Set([...Object.keys(expected), ...Object.keys(found)])) {
+    if (found[title] !== expected[title]) {
+      console.error('Mismatch', title, '| expected', expected[title] ?? 'pass', '| found', found[title] ?? 'pass')
+    }
+  }
+  assert.deepEqual(found, expected)
   for (const [, finding] of failures) console.log('::warning::Known proposal counterexample ' + finding)
 }
-console.log(profile, 'checked', results.numPassedTests, 'passed,', failures.length, 'counterexamples')
+console.log(profile, 'as', stage, 'checked', total, 'cases,', results.numPassedTests, 'passed,', failures.length, 'counterexamples')

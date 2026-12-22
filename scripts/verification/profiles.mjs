@@ -42,6 +42,12 @@ export function product(profile) {
     assert.equal(src, git('rev-parse', stages.control[0] + ':src').trim())
     return 'strict'
   }
+  if (profile === 'current' && !has('ProjectUpdateConfirmModal') && syncedStage() === 'control') {
+    // A matching manifest is not enough once reviewed proposal code has landed and been taken out again.
+    const changed = git('log', '-1', '--first-parent', '--format=%H', stages.control[0] + '..HEAD', '--', ...covered).trim()
+    assert(!changed, 'Proposal code changed after the pinned control in ' + changed)
+    return 'control'
+  }
   for (const file of ['ProjectUpdateConfirmModal', 'proposalState', 'proposalRetry']) assert(has(file), file)
   const selection = has('UnappliedProposalImporter')
   for (const file of ['UnappliedProposalWatcher', 'UnappliedProposalModal']) assert.equal(has(file), selection, file)

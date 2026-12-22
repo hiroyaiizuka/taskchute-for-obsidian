@@ -38,22 +38,4 @@ if [[ ${1:-strict} == integrated ]]; then
     node "$root/scripts/verification/replay.mjs" mutated
   )
 fi
-if [[ ${1:-strict} == current ]]; then
-  control=0edb7751a54a7ed994716b9c9e2fc229692d8968
-  if [[ $(git rev-parse HEAD:src) == "$(git rev-parse "$control:src")" ]]; then
-    # Only an unchanged product can use the pinned control in place of a second identical replay.
-    git diff --exit-code "$control" -- src
-    test -z "$(git ls-files --others -- src)"
-    changes=$(git log -1 --format=%H --first-parent "$control..HEAD" -- src/features/goal/proposal)
-    test -z "$changes"
-    git clone --quiet --shared --no-checkout . "$work/control"
-    git -C "$work/control" checkout --quiet --detach "$control"
-    cp tests/features/goal/proposal.model.cjs "$work/control/tests/features/goal/"
-    ln -s "$root/node_modules" "$work/control/node_modules"
-    echo "Identical src at $(git rev-parse HEAD) and control $control"
-    cd "$work/control"
-    node "$root/scripts/verification/replay.mjs" control
-    exit
-  fi
-fi
 PROPOSAL_DUMP="$work/model/Receipts.dump" node scripts/verification/replay.mjs "${1:-strict}"

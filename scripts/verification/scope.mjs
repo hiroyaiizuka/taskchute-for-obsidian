@@ -34,12 +34,18 @@ const dependencies = [
 
 export function scope(event, files) {
   if (!event) return { regression: true, strict: true }
-  if (event.action === 'edited' && !event.changes?.base) return { regression: false, strict: false }
   const matches = paths => file => paths.some(path => path.endsWith('/') ? file.startsWith(path) : file === path)
   const strict = files.some(matches(verification))
+  // The edited run reports the same check name on the same commit, so it must repeat every maintenance check.
+  if (event.action === 'edited' && !event.changes?.base) return { regression: false, strict }
   const shared = files.filter(file => file !== 'src/ui/navigation/NavigationReviewController.ts')
   const regression = strict || shared.some(matches(dependencies))
   return { regression, strict }
+}
+
+// Each pull request into the release branch already showed its own images.
+export function isRelease({ base, head }) {
+  return base.ref === 'main' && head.ref.startsWith('release/') && head.repo?.full_name === base.repo.full_name
 }
 
 export function inspect() {
@@ -47,7 +53,7 @@ export function inspect() {
   const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'))
   // A move out of a watched directory must include the old path.
   const files = git('diff', '--no-renames', '--name-only', '-z', range).split('\0').filter(Boolean)
-  return { ...scope(event, files), files, body: event.pull_request.body ?? '' }
+  return { ...scope(event, files), files, body: event.pull_request.body ?? '', release: isRelease(event.pull_request) }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
