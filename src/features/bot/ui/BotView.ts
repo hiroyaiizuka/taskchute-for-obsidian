@@ -115,7 +115,10 @@ export class BotView extends ItemView {
     this.registerEvent(this.app.vault.on('delete', notesChanged))
     this.registerEvent(
       this.app.vault.on('rename', (file, oldPath) => {
-        if (this.projectPath === oldPath) this.projectPath = file.path
+        if (this.projectPath === oldPath || this.projectPath?.startsWith(`${oldPath}/`)) {
+          this.projectPath = file.path + this.projectPath.slice(oldPath.length)
+          this.app.workspace.requestSaveLayout()
+        }
         notesChanged()
       }),
     )
