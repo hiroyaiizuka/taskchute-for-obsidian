@@ -2703,7 +2703,7 @@ export class TaskChuteView
 
   private async redrawMonth(monthKey: string): Promise<void> {
     const rows = new Map(this.taskInstances.map((inst) => [inst.instanceId, inst]))
-    await this.dayStateManager.syncCacheFromService(this.cachedDaysOf(monthKey))
+    await this.dayStateManager.syncCacheFromService(this.dayStateManager.cachedDaysOf(monthKey))
     await this.reloadTasksAndRestore({ runBoundaryCheck: false, clearDayStateCache: 'none' })
     if (this.isClosingOrClosed) {
       this.cleanupTimers()
@@ -2721,10 +2721,6 @@ export class TaskChuteView
       return row
     })
     this.renderTaskList()
-  }
-
-  private cachedDaysOf(monthKey: string): string[] {
-    return [...this.dayStateCache.keys()].filter((dateKey) => dateKey.startsWith(monthKey))
   }
 
   private async ensureDayStateForDate(dateStr: string): Promise<DayState> {
@@ -2888,18 +2884,12 @@ export class TaskChuteView
       return
     }
 
-    const affectedDates = new Set<string>()
     let mergeFailed = false
 
     for (const key of pendingMonthKeys) {
       try {
         const result = await dayStateService.mergeExternalChange(key)
-        if (result && Array.isArray(result.affectedDateKeys)) {
-          for (const dateKey of result.affectedDateKeys) {
-            affectedDates.add(dateKey)
-          }
-          if (result.wasUnreadable) this.cachedDaysOf(key).forEach((dateKey) => affectedDates.add(dateKey))
-        }
+        if (result?.wasUnreadable !== undefined) await this.dayStateManager.refreshMonth(key, result.wasUnreadable)
       } catch (error) {
         mergeFailed = true
         console.warn('[TaskChuteView] barrier pending mergeExternalChange failed:', key, error)
@@ -2911,13 +2901,6 @@ export class TaskChuteView
       return
     }
 
-    if (affectedDates.size === 0) {
-      this.dayStateManager.clear()
-    } else {
-      for (const dateKey of affectedDates) {
-        this.dayStateManager.clear(dateKey)
-      }
-    }
     this.queueReloadAfterBarrier('none')
   }
 
@@ -3016,18 +2999,12 @@ export class TaskChuteView
       }
 
       void (async () => {
-        const affectedDates = new Set<string>()
         let mergeFailed = false
 
         for (const key of pendingMonthKeys) {
           try {
             const result = await dayStateService.mergeExternalChange?.(key)
-            if (result && Array.isArray(result.affectedDateKeys)) {
-              for (const dateKey of result.affectedDateKeys) {
-                affectedDates.add(dateKey)
-              }
-              if (result.wasUnreadable) this.cachedDaysOf(key).forEach((dateKey) => affectedDates.add(dateKey))
-            }
+            if (result?.wasUnreadable !== undefined) await this.dayStateManager.refreshMonth(key, result.wasUnreadable)
           } catch (error) {
             mergeFailed = true
             console.warn('[TaskChuteView] mergeExternalChange failed for month', key, error)
@@ -3040,10 +3017,6 @@ export class TaskChuteView
             clearDayStateCache: 'all',
           })
           return
-        }
-
-        for (const dateKey of affectedDates) {
-          this.dayStateManager.clear(dateKey)
         }
 
         await this.reloadTasksAndRestore({

@@ -95,8 +95,6 @@ interface SharedDayStateFiles {
   committed: Map<string, { payload: string; pendingSince?: number }>;
   /** A failed load can leave every view that already holds days of this month out of date. */
   readFailures: Map<string, number>;
-  /** Content hashes of recent local writes, keyed by file path */
-  recentLocalWriteHashes: Map<string, { hashes: Map<string, number>; timestamp: number }>;
   provisionalMonths: Map<string, MonthlyDayStateFile>;
   monthWrites: Map<string, Promise<void>>;
   /** Counts the renames written: a month read before one still holds the old name. */
@@ -111,7 +109,8 @@ export class DayStatePersistenceService {
   private plugin: TaskChutePluginLike;
   private readonly shared: SharedDayStateFiles;
   private cache: SharedDayStateFiles['cache'];
-  private recentLocalWriteHashes: SharedDayStateFiles['recentLocalWriteHashes'];
+  /** Content hashes of this view's recent writes, keyed by file path. Another view's are news to it. */
+  private readonly recentLocalWriteHashes = new Map<string, { hashes: Map<string, number>; timestamp: number }>();
   /** Only this view's own merge or reload brings its cached days up to date. */
   private readonly monthReads = new Map<string, { generation: number; lastNotice?: number }>();
   private readonly rejectedSnapshots = new WeakSet<DayState>();
@@ -133,7 +132,6 @@ export class DayStatePersistenceService {
       cache: new Map(),
       committed: new Map(),
       readFailures: new Map(),
-      recentLocalWriteHashes: new Map(),
       provisionalMonths: new Map(),
       monthWrites: new Map(),
       renames: 0,
@@ -144,7 +142,6 @@ export class DayStatePersistenceService {
     this.plugin = plugin;
     this.shared = shared;
     this.cache = shared.cache;
-    this.recentLocalWriteHashes = shared.recentLocalWriteHashes;
     this.provisionalMonths = shared.provisionalMonths;
     this.monthWrites = shared.monthWrites;
   }
