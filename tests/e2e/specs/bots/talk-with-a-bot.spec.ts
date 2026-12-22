@@ -26,7 +26,7 @@ test("the schedule is changed in a chat, once the user says so on the card", asy
   const patrol = botView(page).locator('[data-job="patrol"]')
   await expect(patrol).toContainText("Weekdays 8, 12, 16, 20:00")
 
-  await botView(page).getByRole("button", { name: "Change the schedule" }).click()
+  await botView(page).getByRole("button", { name: "Change", exact: true }).click()
   await expect(chat(page).locator('[data-kind="user"]')).toHaveText("I want to change the schedule")
   await expect(chat(page).locator(".ai-chat__name")).toHaveText("Course site")
   await expect(chat(page).locator(".ai-chat__pickers")).not.toContainText("Mode")

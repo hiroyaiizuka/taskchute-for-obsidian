@@ -1943,7 +1943,7 @@ export const en = {
     saveFailed: "Could not save it.",
     schedule: {
       ask: "I want to change the schedule",
-      change: "Change the schedule",
+      change: "Change",
       everyDay: "Every day",
       everyMorning: "Every morning",
       everyNight: "Every night",
