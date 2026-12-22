@@ -78,6 +78,8 @@ export interface ChatConversationDeps {
   /** Environment of the agent's process on top of its own. */
   env?: Readonly<Record<string, string>>
   settings?: ChatLaunchSettings
+  /** Permissions are given without asking: the user chose so, and the agent has no mode for it. */
+  allowsEverything?: boolean
   /** The conversation to go on with, by the agent's own id. */
   sessionId?: string
   /** What is on screen of it already, when it goes on from another process. */
@@ -571,7 +573,8 @@ export class ChatConversation {
       content: toolCall.content ?? tool?.content ?? [],
       options,
     })
-    const outcome = await new Promise<RequestPermissionOutcome>((resolve) => {
+    const allowed = this.deps.allowsEverything ? options.find(({ kind }) => kind === 'allow_once') : undefined
+    const outcome = allowed ? { outcome: 'selected' as const, optionId: allowed.optionId } : await new Promise<RequestPermissionOutcome>((resolve) => {
       this.questions.set(id, resolve)
       signal.addEventListener('abort', () => resolve({ outcome: 'cancelled' }))
       this.changed()

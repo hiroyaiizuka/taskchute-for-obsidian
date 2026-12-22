@@ -54,7 +54,7 @@ import {
 import type { AcpSetupItem } from '../acp/acpSetup'
 import { runHandle, type ChatConversation, type ChatConversationDeps } from '../chat/ChatConversation'
 import type { ChatItem } from '../chat/ChatTranscript'
-import { chatLaunchSettings } from '../chat/chatLaunchSettings'
+import { allowsEverything, chatLaunchSettings } from '../chat/chatLaunchSettings'
 import type { FollowUpLogInfo } from './AiTaskLogWriter'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import { getAiAgent } from '../agents'
@@ -427,7 +427,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'sessionId' | 'shown' | 'onEvent'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'sessionId' | 'shown' | 'onEvent'
 >
 
 /**
@@ -1616,6 +1616,7 @@ export class AiTaskManager {
       // A chat of no task has no run to report back for.
       env: internal.record.taskPath === '' ? {} : buildAiRunEnv(internal.record),
       settings: sessionId === undefined ? chatLaunchSettings(host, args) : undefined,
+      allowsEverything: allowsEverything(host, args),
       sessionId,
       shown: viewed,
       onEvent: (event) => this.handleEvent(internal, event),

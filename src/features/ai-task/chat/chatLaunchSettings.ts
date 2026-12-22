@@ -25,12 +25,19 @@ export function chatLaunchSettings(host: AiTaskHost, args: readonly string[]): C
       : decoded.reasoningMode === 'ultra'
         ? getAiAgent(host).reasoning?.ultraValue
         : undefined
-  const mode = getAcpAgent(host).modes?.[decoded.execModeId]
+  const { modes } = getAcpAgent(host)
+  // One without modes always asks: `allowsEverything` answers for the user, and that "auto" is missing is said.
+  const mode = modes ? modes[decoded.execModeId] : decoded.execModeId === 'auto' ? decoded.execModeId : undefined
   return {
     ...(decoded.modelId ? { model: decoded.modelId } : {}),
     ...(effort ? { thought_level: effort } : {}),
     ...(mode ? { mode } : {}),
   }
+}
+
+/** Whether the user's choice to skip permissions has to be carried out here, for an agent that has no such mode. */
+export function allowsEverything(host: AiTaskHost, args: readonly string[]): boolean {
+  return !getAcpAgent(host).modes && decodeAiTaskArgs(host, args, isSafeAiModelId).execModeId === 'skip-permissions'
 }
 
 export interface ChatChoice {
