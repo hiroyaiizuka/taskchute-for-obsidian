@@ -483,8 +483,15 @@ export class BotView extends ItemView {
   /** Today's list gets the task, in the project the suggestion is for. */
   private async makeTask(bot: Bot, suggestion: BotSuggestion): Promise<void> {
     const project: TFile | null = suggestion.project ? findTarget(this.plugin, suggestion.project) : null
-    await createTodayTask(this.plugin, suggestion.title, project)
-    await this.service.store.closeSuggestion(bot, suggestion.suggestionId, 'accepted')
+    const { store } = this.service
+    // Closed first: what fails after this is offered again, and never makes a second task.
+    await store.setSuggestion(bot, suggestion.suggestionId, 'accepted')
+    try {
+      await createTodayTask(this.plugin, suggestion.title, project)
+    } catch (error) {
+      await store.setSuggestion(bot, suggestion.suggestionId, 'open')
+      throw error
+    }
     new Notice(t('bot.taskMade', 'Added "{title}" to today', { title: suggestion.title }))
   }
 

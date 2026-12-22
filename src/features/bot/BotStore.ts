@@ -277,7 +277,7 @@ export class BotStore {
     )
   }
 
-  async closeSuggestion(bot: Bot, suggestionId: string, status: 'accepted' | 'dismissed'): Promise<void> {
+  async setSuggestion(bot: Bot, suggestionId: string, status: BotSuggestionStatus): Promise<void> {
     await this.changeNote(`${bot.room}/suggestions/${suggestionId}.md`, ({ fields, body }) => ({ fields: { ...fields, status }, body }))
     await this.reload()
   }

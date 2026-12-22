@@ -129,7 +129,7 @@ describe('what a Bot asks and offers', () => {
     await store.reload()
     const [{ suggestionId }] = store.suggestions(bot.id)
 
-    await store.closeSuggestion(bot, suggestionId, 'dismissed')
+    await store.setSuggestion(bot, suggestionId, 'dismissed')
 
     expect(store.suggestions(bot.id)).toMatchObject([{ title: 'Collect three voices', project: COURSE, status: 'dismissed' }])
   })
