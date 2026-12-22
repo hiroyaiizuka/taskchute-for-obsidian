@@ -353,7 +353,10 @@ test('a failed instructions write keeps the proposal and only the missing field 
 
 test.each([false, true])('resubmission preserves hand edits and tasks (record failed=%s)', async failed => {
   const s = setup()
-  if (failed) s.adapter.write.mockRejectedValueOnce(new Error('offline'))
+  if (failed) s.adapter.write.mockImplementation(async (p, data) => {
+    if (p === record) throw new Error('offline')
+    s.files.set(p, data)
+  })
   s.startSession()
   await poll()
   await approve('content', 'instructions')

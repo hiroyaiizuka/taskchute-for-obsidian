@@ -1,6 +1,6 @@
 import { TFile, normalizePath, type App } from 'obsidian'
 import { waitForIndexed } from '@/features/goal/GoalLinks'
-import { captureFileSnapshot, StaleTargetError, type FileSnapshot } from '@/features/goal/proposal/proposalDiff'
+import { assertInstructionsFile, captureFileSnapshot, StaleTargetError, type FileSnapshot } from '@/features/goal/proposal/proposalDiff'
 import {
   PROJECT_INSTRUCTIONS_LINK_KEY,
   isProjectInstructionsFrontmatter,
@@ -145,8 +145,8 @@ export class ProjectInstructionsStore {
     if (link.split('/').some(part => part === '..' || part === '.')) throw new StaleTargetError(project.path)
     const resolved = this.app.metadataCache.getFirstLinkpathDest(written, project.path)
     const path = resolved?.path ?? link + '.md'
-    if (!/(^|\/)AGENTS\.md$/i.test(path) || path === project.path ||
-        (!resolved && !isRoomPath(this.roomsRoot, path))) throw new StaleTargetError(path)
+    assertInstructionsFile(path)
+    if (path === project.path || (!resolved && !isRoomPath(this.roomsRoot, path))) throw new StaleTargetError(path)
     return captureFileSnapshot(this.app.vault, resolved ?? path)
   }
 

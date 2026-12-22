@@ -48,11 +48,16 @@ function setup(kind: 'project' | 'goal') {
           exists: async (p: string) => files.has(p),
           stat: async () => ({ mtime }),
           read: async (p: string) => files.get(p),
-          write: async (p: string, data: string) => void files.set(p, data),
+          write: async (p: string, data: string) => {
+            if (p === record) fail('record')
+            files.set(p, data)
+          },
           remove: async (p: string) => void files.delete(p),
         },
         getAbstractFileByPath: (p: string) => p === 'Goals' ? { children: [] } : fileAt(p),
         create: async (p: string, data: string) => {
+          // Whichever write carries the child goal's text is the one that fails.
+          if (data.includes('Done')) fail('child')
           files.set(p, data)
           return fileAt(p)!
         },
@@ -99,7 +104,7 @@ function setup(kind: 'project' | 'goal') {
   }
 }
 
-const fields = () => [...(review()?.querySelectorAll<HTMLElement>('input') ?? [])].map(input => input.dataset.field)
+const fields = () => Array.from(review()?.querySelectorAll<HTMLElement>('input') ?? [], input => input.dataset.field)
 const press = async (selector: string) => {
   document.querySelector<HTMLElement>(selector)!.click()
   await jest.advanceTimersByTimeAsync(0)
@@ -202,6 +207,7 @@ test.each(['content', 'instructions', 'purpose', 'successLine'])('%s can go from
   }
   const session = s.open()
   for (const value of ['Version A', 'Version B', 'Version A']) {
+    s.fail(value === 'Version B' ? 'record' : null)
     await propose(value)
     expect(text()).toContain(value)
   }

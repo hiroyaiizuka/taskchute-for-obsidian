@@ -1,42 +1,74 @@
 import { sha256 } from '@noble/hashes/sha2'
 import { bytesToHex } from '@noble/hashes/utils'
 import type { DataAdapter } from 'obsidian'
-import type { AiProposal, AiProposalUpdate } from './AiProposal'
+import {
+  AI_PROPOSAL_UPDATE_KEYS, type AiProposal, type AiProposalGoal, type AiProposalLog, type AiProposalTask, type AiProposalUpdateKey,
+} from './AiProposal'
 import type { AiProposalApplyResult } from './AiProposalApplier'
-import type { ProjectUpdateApproval } from './ProjectUpdateConfirmModal'
 
-const fields = ['content', 'instructions'] as const
 const digest = (text: string) => bytesToHex(sha256(text))
+const taskItem = (task: AiProposalTask) => 'task:' + task.name
+const goalItem = (goal: AiProposalGoal) => 'goal:' + goal.name
+const logItem = (line: AiProposalLog) => 'log:' + line.date + ' ' + line.text
 
-/** The success record alone cannot distinguish a failed task from an unselected one. */
+function fieldsOf(proposal: AiProposal): AiProposalUpdateKey[] {
+  return AI_PROPOSAL_UPDATE_KEYS[proposal.target.kind].filter(field => proposal.update?.[field])
+}
+
+function itemsOf(proposal: AiProposal): string[] {
+  return [...fieldsOf(proposal), ...proposal.tasks.map(taskItem), ...proposal.goals.map(goalItem), ...proposal.log.map(logItem)]
+}
+
+/** The success record alone cannot distinguish a failed or undecided item from an unselected one. */
 export function proposalRetry(adapter: DataAdapter, path: string, text: string) {
   const file = path + '.retry'
+  // The revision handled last. Quitting between polls can leave one that no session has taken.
+  const handled = path + '.handled'
   const revision = digest(text)
   const token = (item: string) => digest(JSON.stringify([revision, item]))
-  const task = (name: string) => token('task:' + name)
 
   return {
+    /** What an explicit resend may write of `kept`, or null when all of it was left out on purpose. */
     async read() {
-      if (!await adapter.exists(file)) return null
-      const failed = new Set((await adapter.read(file)).split('\n'))
-      return (kept: AiProposal) => {
-        const update: AiProposalUpdate = {}
-        for (const field of fields) {
-          if (kept.update?.[field] && failed.has(token(field))) update[field] = kept.update[field]
+      const pending = new Set(await adapter.exists(file) ? (await adapter.read(file)).split('\n') : [])
+      const last = await adapter.exists(handled) ? await adapter.read(handled) : null
+      return (proposal: AiProposal, kept: AiProposal) => {
+        const left = (item: string) => pending.has(token(item))
+        const all = itemsOf(kept)
+        const items = all.filter(left)
+        if (items.length) {
+          const rest: AiProposal = {
+            ...kept,
+            update: Object.fromEntries(fieldsOf(kept).filter(left).map(field => [field, kept.update?.[field]])),
+            tasks: kept.tasks.filter(task => left(taskItem(task))),
+            goals: kept.goals.filter(goal => left(goalItem(goal))),
+            log: kept.log.filter(line => left(logItem(line))),
+          }
+          return { proposal: rest, deferred: items.length !== all.length }
         }
-        const tasks = kept.tasks.filter(item => failed.has(task(item.name)))
-        const deferred = tasks.length !== kept.tasks.length || kept.goals.length > 0 || kept.log.length > 0 ||
-          Object.keys(update).length !== Object.keys(kept.update ?? {}).length
-        return { proposal: { ...kept, tasks, goals: [], log: [], update }, deferred }
+        // Without a marker, an earlier write from this proposal means the rest was unselected.
+        const untaken = last === null ? all.length === itemsOf(proposal).length : last !== revision
+        return untaken ? { proposal: kept, deferred: false } : null
       }
     },
-    async save(result: AiProposalApplyResult | null, selected?: ProjectUpdateApproval, interrupted?: AiProposalUpdate) {
-      const failed = (result?.failed ?? []).filter(item => item.kind === 'task').map(item => task(item.name))
-      for (const field of fields) {
-        if ((selected?.[field] || interrupted?.[field]) && !result?.updatedFields.includes(field)) failed.push(token(field))
+    /** A field missing from `decision` still waits for one. `done` leaves nothing to resend. */
+    async save(
+      kept: AiProposal, result: AiProposalApplyResult | null,
+      decision?: Partial<Record<AiProposalUpdateKey, boolean>>, done = false,
+    ) {
+      const failed = new Set(result?.failed.map(({ kind, name }) => kind + ':' + name))
+      const items = [
+        ...fieldsOf(kept).filter(field => !result?.updatedFields.includes(field) && decision?.[field] !== false),
+        ...[...kept.tasks.map(taskItem), ...kept.goals.map(goalItem)].filter(item => failed.has(item)),
+        ...(result?.logged ? [] : kept.log.map(logItem)),
+      ]
+      try {
+        if (items.length) await adapter.write(file, items.map(token).join('\n'))
+        else if (await adapter.exists(file)) await adapter.remove(file)
+        await adapter.write(handled, done ? '' : revision)
+      } catch (error) {
+        console.warn('[Goals] Could not record what is left of the proposal', file, error)
       }
-      if (failed.length) await adapter.write(file, failed.join('\n'))
-      else if (await adapter.exists(file)) await adapter.remove(file)
     },
   }
 }

@@ -1,6 +1,7 @@
 import type { App, TFile } from 'obsidian'
 import type { CreateTaskFileOptions } from '@/features/core/services/TaskCreationService'
 import { replaceBody } from '@/features/project/instructions/ProjectInstructionsStore'
+import { goalNoteTemplate } from '../GoalConfig'
 import { GoalRepository } from '../GoalRepository'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
 import { endsInOpenFence, fencedLines, headingLines } from '../MarkdownHeadings'
@@ -179,10 +180,9 @@ export async function applyAiProposal(
   const repository = new GoalRepository(app, deps.goalFolder)
   for (const goal of proposal.goals) {
     try {
-      const file = await repository.create({ name: goal.name, parent: target, due: goal.due, headings: deps.headings })
-      await app.vault.process(file, (content) =>
-        fillSection(fillSection(content, deps.headings.purpose, goal.purpose), deps.headings.successLine, goal.successLine),
-      )
+      const purpose = fillSection(goalNoteTemplate(deps.headings), deps.headings.purpose, goal.purpose)
+      const body = fillSection(purpose, deps.headings.successLine, goal.successLine)
+      const file = await repository.create({ name: goal.name, parent: target, due: goal.due, headings: deps.headings, body })
       result.created.push(file)
     } catch (error) {
       result.failed.push({ kind: 'goal', name: goal.name, reason: reason(error) })

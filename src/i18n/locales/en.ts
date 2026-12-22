@@ -1290,6 +1290,8 @@ export const en = {
       unchanged: "No changes",
       changed: "The note changed or could not be read. Review the latest version and try again.",
       failed: "Could not save all selected changes. Check the project and its instructions.",
+      undecided: "The project changes were not saved. To review them again, ask the AI in the conversation to send the same proposal.",
+      notReplaceable: "The project changes were not saved. This project keeps its AI instructions in {path}, and a proposal can only replace AGENTS.md. Edit that note yourself, or ask the AI for the project note alone.",
     },
     proposal: {
       unreadable: "Could not read the proposal, application record, or destination. No changes were made.",
