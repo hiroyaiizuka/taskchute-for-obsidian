@@ -108,6 +108,9 @@ export interface TaskChuteSettings {
   aiTaskLogRetentionDays?: number // default 30; run log notes older than this are pruned
   aiTaskAgentDefaults?: Partial<Record<AiTaskHost, AiAgentDefaults>>
   aiTaskDefaultHost?: AiTaskHost // default 'claude'; default AI for new AI tasks and goal-tree AI starts
+  /** The one computer the Bots work on (its device id), and its name for the others to show. */
+  activeRunnerMachineId?: string | null
+  activeRunnerMachineName?: string
   aiProjectTemplatePath?: string | null // the note a project made with AI starts from (null: the usual project template)
   aiGoalTemplatePath?: string | null // the note a goal made with AI starts from (null: the usual goal sections)
 

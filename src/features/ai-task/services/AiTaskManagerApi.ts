@@ -13,8 +13,9 @@
  *    as an unknown host and fall back to Claude.
  * 4: Runs are chats (getConversation, viewConversation).
  * 5: A chat knows its project (getChatThreads, startAgentSession's project).
+ * 6: ask.
  */
-export const AI_TASK_MANAGER_API_VERSION = 5
+export const AI_TASK_MANAGER_API_VERSION = 6
 
 /** Whether a retained manager satisfies this bundle's execution contract. */
 export function speaksCurrentManagerApi(manager: object): boolean {

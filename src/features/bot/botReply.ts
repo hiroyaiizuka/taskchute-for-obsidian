@@ -1,0 +1,102 @@
+import { BOT_RULES, MAX_CARDS, MAX_MEMORY, MAX_SUGGESTIONS, type BotRule } from './botPrompt'
+import type { DigestTarget } from './botDigest'
+import type { NewBotItem, NewBotSuggestion } from './BotStore'
+import { targetOf, type BotItem, type BotSuggestion } from './botTypes'
+
+/** The same is not asked again for so long after it was answered or dismissed. */
+const COOLDOWN_MS = 7 * 86_400_000
+const MAX_TEXT = 200
+const MAX_OPTION = 30
+
+/** The one JSON object of an answer, with or without a fence and words around it; null when there is none. */
+export function readJsonObject(answer: string): Record<string, unknown> | null {
+  const fenced = [...answer.matchAll(/```(?:json)?\s*\n([\s\S]*?)```/gu)].map((match) => match[1])
+  const bare = answer.slice(answer.indexOf('{'), answer.lastIndexOf('}') + 1)
+  for (const text of [...fenced.reverse(), bare]) {
+    try {
+      const value: unknown = JSON.parse(text)
+      if (typeof value === 'object' && value !== null && !Array.isArray(value)) return value as Record<string, unknown>
+    } catch {
+      // The next one may be it.
+    }
+  }
+  return null
+}
+
+export interface LookAroundResult {
+  cards: Omit<NewBotItem, 'bot'>[]
+  suggestions: NewBotSuggestion[]
+}
+
+/**
+ * What is new and in order of an answer to the look-around; null when the
+ * answer is not one. One entry that is wrong does not take the others along.
+ */
+export function readLookAround(
+  answer: string,
+  known: { targets: ReadonlyMap<string, DigestTarget>; items: readonly BotItem[]; suggestions: readonly BotSuggestion[]; now: Date },
+): LookAroundResult | null {
+  const value = readJsonObject(answer)
+  if (!value || (!Array.isArray(value['cards']) && !Array.isArray(value['suggestions']))) return null
+  const taken = new Set(known.items.filter((item) => isStillClosed(item, known.now)).map(targetOf))
+  const cards: LookAroundResult['cards'] = []
+  for (const entry of listOf(value['cards'])) {
+    const card = readCard(entry, known.targets)
+    // One question about a thing at a time, whatever the rule.
+    if (!card || taken.has(targetOf(card)) || cards.length === MAX_CARDS) continue
+    taken.add(targetOf(card))
+    cards.push(card)
+  }
+  const titles = new Set(known.suggestions.map(({ title }) => plain(title)))
+  const suggestions: NewBotSuggestion[] = []
+  for (const entry of listOf(value['suggestions'])) {
+    const title = textOf(entry['title'], MAX_TEXT)
+    if (!title || titles.has(plain(title)) || suggestions.length === MAX_SUGGESTIONS) continue
+    titles.add(plain(title))
+    const project = typeof entry['project'] === 'string' ? known.targets.get(entry['project']) : undefined
+    suggestions.push({ title, project: project?.project ?? null, reason: textOf(entry['reason'], MAX_TEXT) ?? '' })
+  }
+  return { cards, suggestions }
+}
+
+/** The new memory; null when there is none, or it is too long to be one. */
+export function readMemory(answer: string): string | null {
+  const memory = readJsonObject(answer)?.['memory']
+  return typeof memory === 'string' && memory.trim() !== '' && memory.length <= MAX_MEMORY * 2 ? `${memory.trim()}\n` : null
+}
+
+/** Whether a question keeps the same from being asked: it is open, or was closed not long ago. */
+function isStillClosed(item: BotItem, now: Date): boolean {
+  if (item.status === 'needs_you' || item.status === 'in_progress') return true
+  const closed = item.answeredAt ? Date.parse(item.answeredAt) : item.changedAt
+  return now.getTime() - closed < COOLDOWN_MS
+}
+
+function readCard(entry: Record<string, unknown>, targets: ReadonlyMap<string, DigestTarget>): Omit<NewBotItem, 'bot'> | null {
+  const { rule, target, options } = entry
+  const found = typeof target === 'string' ? targets.get(target) : undefined
+  const question = textOf(entry['question'], MAX_TEXT)
+  if (typeof rule !== 'string' || !isRule(rule) || !found || !question || !Array.isArray(options)) return null
+  const answers = [...new Set(options.flatMap((option) => textOf(option, MAX_OPTION) ?? []))].slice(0, 3)
+  if (answers.length < 2) return null
+  return { dedupeKey: `${rule}:${found.key}`, question, options: answers, reason: textOf(entry['reason'], MAX_TEXT) ?? '' }
+}
+
+function isRule(rule: string): rule is BotRule {
+  return Object.prototype.hasOwnProperty.call(BOT_RULES, rule)
+}
+
+function listOf(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter((entry): entry is Record<string, unknown> => typeof entry === 'object' && entry !== null) : []
+}
+
+/** One line of text no longer than `max`; null when there is none, or it is longer than a line is. */
+function textOf(value: unknown, max: number): string | null {
+  if (typeof value !== 'string') return null
+  const line = value.replace(/\s+/g, ' ').trim()
+  return line !== '' && line.length <= max ? line : null
+}
+
+function plain(title: string): string {
+  return title.normalize('NFKC').toLowerCase().replace(/[\s「」『』"'。、.,!！?？]/g, '')
+}

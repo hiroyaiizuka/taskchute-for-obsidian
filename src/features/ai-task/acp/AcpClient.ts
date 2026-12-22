@@ -226,9 +226,14 @@ export class AcpClient {
   }
 
   /** Opens a new conversation. The one before is ended once this one is there. */
-  async newSession(): Promise<string> {
+  /** `meta` is what only this agent understands. */
+  async newSession(meta?: Readonly<Record<string, unknown>>): Promise<string> {
     return this.openSession(async () => {
-      const session = await this.request<NewSessionResponse>('session/new', { cwd: this.options.cwd, mcpServers: [] })
+      const session = await this.request<NewSessionResponse>('session/new', {
+        cwd: this.options.cwd,
+        mcpServers: [],
+        ...(meta ? { _meta: meta } : {}),
+      })
       return { id: session.sessionId, configOptions: session.configOptions }
     })
   }

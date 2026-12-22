@@ -4,7 +4,7 @@ import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
 import type { AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import type { AiStreamEvent } from '@/features/ai-task/types'
-import { fakeConversation, READY } from './fakeAcpClient'
+import { fakeConversation, READY, type FakeAcpClient } from './fakeAcpClient'
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
 const text = (value: string) => ({ text: value, attachments: [] })
@@ -17,6 +17,12 @@ async function started(...args: Parameters<typeof fakeConversation>) {
   made.chat.start(text('first'))
   await flush()
   return made
+}
+
+const withModes = (client: FakeAcpClient) => {
+  client.configOptions = [
+    { id: 'mode', category: 'mode', name: 'Mode', type: 'select', currentValue: 'auto', options: [{ value: 'default', name: 'Manual' }, { value: 'auto', name: 'Auto' }] },
+  ]
 }
 
 describe('ChatConversation', () => {
@@ -227,6 +233,17 @@ describe('ChatConversation', () => {
     )
     await expect(answer).resolves.toEqual({ outcome: 'selected', optionId: 'yes' })
     expect(chat.items[chat.items.length - 1]).toMatchObject({ kind: 'permission', answer: 'yes' })
+  })
+
+  test('one that may only answer is refused what it asks, whatever the user chose', async () => {
+    const { clients } = await started({ isReplyOnly: true, allowsEverything: true, setUp: withModes })
+    const ask = (kinds: ('allow_once' | 'reject_once')[]) =>
+      clients[0].events.onPermission(
+        { sessionId: 's', toolCall: { toolCallId: 't', title: 'Write' }, options: kinds.map((kind) => ({ optionId: kind, name: kind, kind })) },
+        new AbortController().signal,
+      )
+    await expect(ask(['allow_once', 'reject_once'])).resolves.toEqual({ outcome: 'selected', optionId: 'reject_once' })
+    await expect(ask(['allow_once'])).resolves.toEqual({ outcome: 'cancelled' })
   })
 
   test('an empty chat whose agent ended is opened anew', async () => {

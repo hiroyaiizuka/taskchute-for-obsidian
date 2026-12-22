@@ -1,0 +1,84 @@
+import type { DigestTarget } from '@/features/bot/botDigest'
+import { readLookAround, readMemory } from '@/features/bot/botReply'
+import type { BotItem, BotSuggestion } from '@/features/bot/botTypes'
+
+const NOW = new Date('2026-12-22T12:00:00Z')
+const TASK = 'task-faq'
+const targets = new Map<string, DigestTarget>([
+  ['P1', { kind: 'project', key: 'Projects/Course.md', project: 'Projects/Course.md' }],
+  ['T1', { kind: 'task', key: TASK, project: 'Projects/Course.md' }],
+])
+const card = { rule: 'stalled', target: 'T1', question: 'Add the FAQ this week?', reason: 'Untouched.', options: ['This week', 'Next week'] }
+
+const item = (over: Partial<BotItem>): BotItem => ({
+  itemId: 'c-1',
+  status: 'done',
+  createdAt: '',
+  bot: 'bot-1',
+  dedupeKey: `note:${TASK}`,
+  question: 'q',
+  options: [],
+  answer: 'This week',
+  answeredAt: '2026-12-20T00:00:00Z',
+  answeredVia: 'ui',
+  reason: '',
+  changedAt: Date.parse('2026-12-20T00:00:00Z'),
+  ...over,
+})
+
+const read = (answer: unknown, items: BotItem[] = [], suggestions: Partial<BotSuggestion>[] = []) =>
+  readLookAround(typeof answer === 'string' ? answer : JSON.stringify(answer), {
+    targets,
+    items,
+    suggestions: suggestions as BotSuggestion[],
+    now: NOW,
+  })
+
+describe('what a Bot found', () => {
+  test('is read with words and a fence around it, and kept by what it is about', () => {
+    const answer = `I looked at {everything}.\n\`\`\`json\n${JSON.stringify({ cards: [card], suggestions: [{ title: 'Collect voices', project: 'T1' }] })}\n\`\`\`\nDone.`
+
+    expect(read(answer)).toEqual({
+      cards: [{ dedupeKey: `stalled:${TASK}`, question: card.question, reason: card.reason, options: card.options }],
+      suggestions: [{ title: 'Collect voices', project: 'Projects/Course.md', reason: '' }],
+    })
+  })
+
+  test.each([['words only'], ['{"cards": 3}'], ['[]'], ['{"cards":[']])('is nothing when the answer is %s', (answer) => {
+    expect(read(answer)).toBeNull()
+  })
+
+  test('one that is wrong does not take the others along', () => {
+    const wrong = [
+      { ...card, target: 'T9' },
+      { ...card, rule: 'toString' },
+      { ...card, options: ['Yes', 'Yes'] },
+      { ...card, question: 'long '.repeat(80) },
+      null,
+    ]
+    expect(read({ cards: [...wrong, { ...card, target: 'P1' }] })?.cards.map(({ dedupeKey }) => dedupeKey)).toEqual(['stalled:Projects/Course.md'])
+  })
+
+  test('there is one question about a thing at a time', () => {
+    expect(read({ cards: [card, { ...card, rule: 'note' }] })?.cards).toHaveLength(1)
+    expect(read({ cards: [card] }, [item({ status: 'needs_you', answeredAt: null, changedAt: 0 })])?.cards).toEqual([])
+  })
+
+  test('after an answer or a dismissal the same waits for a week', () => {
+    const weekAgo = Date.parse('2026-12-15T11:00:00Z')
+    expect(read({ cards: [card] }, [item({})])?.cards).toEqual([])
+    expect(read({ cards: [card] }, [item({ status: 'canceled', answeredAt: null })])?.cards).toEqual([])
+    expect(read({ cards: [card] }, [item({ status: 'canceled', answeredAt: null, changedAt: weekAgo })])?.cards).toHaveLength(1)
+  })
+
+  test('a suggestion is made once, however it is written', () => {
+    const suggestions = [{ title: '受講生の声を3件集める' }, { title: '台本を書く' }]
+    expect(read({ suggestions }, [], [{ title: '「受講生の声」を３件集める。', status: 'dismissed' }])?.suggestions.map(({ title }) => title)).toEqual(['台本を書く'])
+  })
+})
+
+test('the memory is taken only when there is one', () => {
+  expect(readMemory('{"memory":"  - Mondays are for writing\\n"}')).toBe('- Mondays are for writing\n')
+  expect(readMemory('{"memory":""}')).toBeNull()
+  expect(readMemory('Nothing to change.')).toBeNull()
+})

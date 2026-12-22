@@ -23,7 +23,7 @@ import {
 } from '../acp/AcpClient'
 import { AcpRequestError } from '../acp/AcpConnection'
 import { isAcpReady, type AcpSetupItem } from '../acp/acpSetup'
-import type { AcpLaunch } from '../acp/acpAgents'
+import { getAcpAgent, type AcpLaunch } from '../acp/acpAgents'
 import type { AiStreamEvent, AiTaskHost } from '../types'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
@@ -81,6 +81,8 @@ export interface ChatConversationDeps {
   settings?: ChatLaunchSettings
   /** Permissions are given without asking: the user chose so, and the agent has no mode for it. */
   allowsEverything?: boolean
+  /** It may only answer: whatever it asks to be allowed is refused. */
+  isReplyOnly?: boolean
   /** Goes along with the first message, for the agent only; read when it is sent. */
   instructions?(): Promise<string | undefined>
   /** The conversation to go on with, by the agent's own id. */
@@ -127,7 +129,8 @@ export class ChatConversation {
   constructor(private readonly deps: ChatConversationDeps) {
     this.transcript = new ChatTranscript(deps.shown)
     this.sessionId_ = deps.sessionId
-    this.wantedSettings = deps.settings ?? {}
+    const mode = deps.isReplyOnly ? getAcpAgent(deps.host).replyOnly?.mode : undefined
+    this.wantedSettings = { ...deps.settings, ...(mode ? { mode } : {}) }
     this.owesInstructions = deps.instructions !== undefined
   }
 
@@ -370,7 +373,7 @@ export class ChatConversation {
     // An agent does not keep a conversation in which nothing was said.
     if (this.sessionId_ === undefined || this.isBlank) {
       this.isBlank = true
-      this.sessionId_ = await client.newSession()
+      this.sessionId_ = await client.newSession(this.deps.isReplyOnly ? getAcpAgent(this.deps.host).replyOnly?.meta : undefined)
       this.deps.onEvent?.({ kind: 'init', sessionId: this.sessionId_ })
       return
     }
@@ -415,6 +418,7 @@ export class ChatConversation {
       ...refused,
       ...missingSettings(client.configOptions, this.wantedSettings).filter((category) => !tried.has(category)),
     ])
+    if (this.deps.isReplyOnly && missing.has('mode')) throw new Error('The agent cannot be kept from changing files')
     for (const category of missing) this.addNotice({ missing: category })
     // Said once, not each time the agent is started again.
     this.wantedSettings = Object.fromEntries(
@@ -604,8 +608,9 @@ export class ChatConversation {
       content: toolCall.content ?? tool?.content ?? [],
       options,
     })
-    const allowed = this.deps.allowsEverything ? options.find(({ kind }) => kind === 'allow_once') : undefined
-    const outcome = allowed ? { outcome: 'selected' as const, optionId: allowed.optionId } : await new Promise<RequestPermissionOutcome>((resolve) => {
+    const answer = this.deps.isReplyOnly ? 'reject_once' : this.deps.allowsEverything ? 'allow_once' : undefined
+    const chosen = answer && options.find(({ kind }) => kind === answer)
+    const outcome: RequestPermissionOutcome = chosen ? { outcome: 'selected', optionId: chosen.optionId } : this.deps.isReplyOnly ? { outcome: 'cancelled' } : await new Promise<RequestPermissionOutcome>((resolve) => {
       this.questions.set(id, resolve)
       signal.addEventListener('abort', () => resolve({ outcome: 'cancelled' }))
       this.changed()

@@ -128,6 +128,9 @@ export const en = {
       pathBrowse: "Browse",
       pathShimUnsupported:
         "Windows .cmd/.bat/.ps1 shims cannot be used as manual CLI paths. Leave this empty for auto-detection or select the actual executable/package entrypoint.",
+      botsHereName: "Bots work on this computer",
+      botsHereDesc: "Bots work on one computer, at the times of their schedule, while Obsidian is open there.",
+      botsElsewhere: "Now: {name}",
       defaultHostName: "Default AI",
       defaultHostDesc:
         "The AI chosen first when creating a new AI task or starting a human task with AI from the tree. Choose from enabled agents.",
@@ -1909,7 +1912,15 @@ export const en = {
       failed: "Stopped halfway",
       limit: "Today’s runs were used up",
       running: "At work",
+      setup: "The AI is not ready to use",
+      signIn: "The AI is signed out",
       suggestions: "suggestions {count}",
+    },
+    runAgain: "Run again",
+    runNow: "Run now",
+    runner: {
+      here: "Use this computer",
+      none: "No computer is chosen for the bots to work on.",
     },
     runs: "Runs",
     runsToday: "Runs today {count} / {limit}",

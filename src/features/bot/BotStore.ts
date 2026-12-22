@@ -107,6 +107,11 @@ export class BotStore {
     return () => this.listeners.delete(listener)
   }
 
+  /** Something that is shown with the notes changed. */
+  tell(): void {
+    for (const listener of [...this.listeners]) listener()
+  }
+
   /** Follows what other devices, or the user, write. Returns how to stop. */
   watch(): () => void {
     const { vault } = this.app
@@ -147,7 +152,7 @@ export class BotStore {
       this.runs_.set(bot.id, runs[index])
     })
     this.isLoaded = true
-    for (const listener of [...this.listeners]) listener()
+    this.tell()
   }
 
   // --- the Bots ---

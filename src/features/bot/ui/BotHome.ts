@@ -1,14 +1,16 @@
-import { Menu, Notice, ToggleComponent, type App } from 'obsidian'
+import { Menu, Notice, Platform, ToggleComponent, type App } from 'obsidian'
 import { t } from '@/i18n'
 import { createIconSpan } from '@/ui/icons'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { openMenuAt } from '@/features/ai-task/ui/chat/chatPicker'
 import { RUNS_PER_DAY } from '../BotService'
 import type { BotStore } from '../BotStore'
+import type { BotRunner } from '../BotRunner'
+import { runsOfDay } from '../botRuns'
 import type { TopGoal } from '../botScope'
 import { BOT_JOBS, type Bot, type BotItem, type BotJob, type BotRun, type BotRunStatus, type BotSuggestion } from '../botTypes'
 import { drawBadge } from './botButton'
-import { jobName, jobText, runText, runsOfDay } from './botText'
+import { jobName, jobText, runText } from './botText'
 
 const RUNS_SHOWN = 10
 
@@ -22,6 +24,7 @@ const RUN_ICONS: Record<BotRunStatus, string> = {
 export interface BotHomeHost {
   app: App
   store: BotStore
+  runner: Pick<BotRunner, 'host' | 'canRun' | 'isAtWork' | 'run' | 'runHere'>
   /** The goals above the Bot's projects. */
   goals(bot: Bot): readonly TopGoal[]
   /** The top goal of what a question or a suggestion is about. */
@@ -42,6 +45,7 @@ export class BotHome {
   draw(bot: Bot): void {
     const now = new Date()
     this.el.empty()
+    this.drawRunner()
     this.drawItems(bot, now)
     this.drawSuggestions(bot)
     this.drawSchedule(bot, now)
@@ -61,6 +65,15 @@ export class BotHome {
 
   private isOfGoal(about: BotItem | BotSuggestion): boolean {
     return this.goal === null || this.host.goalOf(about) === this.goal
+  }
+
+  /** Without a computer to work on, the schedule would say what does not happen. */
+  private drawRunner(): void {
+    const { runner } = this.host
+    if (runner.host !== 'none') return
+    const row = this.el.createDiv({ cls: 'bot-runner' })
+    row.createSpan({ text: t('bot.runner.none', 'No computer is chosen for the bots to work on.') })
+    if (Platform.isDesktopApp) textButton(row, t('bot.runner.here', 'Use this computer'), () => this.save(runner.runHere()))
   }
 
   private drawItems(bot: Bot, now: Date): void {
@@ -148,11 +161,17 @@ export class BotHome {
 
   private drawSchedule(bot: Bot, now: Date): void {
     const { body } = this.section(t('bot.schedule.title', 'Schedule'))
+    const { runner } = this.host
     for (const job of BOT_JOBS) {
       const row = body.createDiv({ cls: 'bot-row', attr: { 'data-job': job } })
       row.createDiv({ cls: 'bot-row__name', text: jobName(job) })
       row.createDiv({ cls: 'bot-row__when', text: jobText(bot.schedule[job], now) })
       const actions = row.createDiv({ cls: 'bot-row__actions' })
+      if (runner.canRun) {
+        const start = iconButton(actions, 'play', t('bot.runNow', 'Run now'), () => void runner.run(bot, job))
+        start.addClass('bot-row__run')
+        start.disabled = runner.isAtWork(bot)
+      }
       new ToggleComponent(actions)
         .setValue(bot.schedule[job].on)
         .setTooltip(jobName(job))
@@ -168,13 +187,21 @@ export class BotHome {
     const { body } = this.section(t('bot.runs', 'Runs'))
     const runs = this.host.store.runs(bot.id).slice(0, RUNS_SHOWN)
     if (runs.length === 0) this.none(body)
-    for (const run of runs) this.drawRun(body, run, now)
+    // Only the last one of its kind: an earlier failure is over when a later run went well.
+    const last = new Set(BOT_JOBS.map((job) => runs.find((run) => run.kind === job)))
+    for (const run of runs) this.drawRun(body, bot, run, now, last.has(run))
   }
 
-  private drawRun(body: HTMLElement, run: BotRun, now: Date): void {
+  private drawRun(body: HTMLElement, bot: Bot, run: BotRun, now: Date, isLast: boolean): void {
     const row = body.createDiv({ cls: `bot-run is-${run.status}`, attr: { 'data-run': run.runId } })
     createIconSpan(row, RUN_ICONS[run.status], 'bot-run__icon')
     row.createSpan({ cls: 'bot-run__text', text: runText(run, now) })
+    const { runner } = this.host
+    const { kind } = run
+    if (run.status !== 'failed' || !isLast || kind === 'answer' || !runner.canRun || runner.isAtWork(bot)) return
+    const again = textButton(row, '', () => void runner.run(bot, kind), 'bot-run__again')
+    createIconSpan(again, 'rotate-ccw')
+    again.createSpan({ text: t('bot.runAgain', 'Run again') })
   }
 
   private save(saving: Promise<void>): void {

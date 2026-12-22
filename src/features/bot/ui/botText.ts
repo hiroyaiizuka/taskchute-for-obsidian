@@ -1,5 +1,5 @@
 import { getCurrentLocale, t } from '@/i18n'
-import { formatDate, parseTime } from '@/utils/date'
+import { parseTime } from '@/utils/date'
 import { nextTime, type JobSchedule } from '../botSchedule'
 import type { BotRun, BotRunKind } from '../botTypes'
 
@@ -94,9 +94,4 @@ function runResult(run: BotRun): string[] {
         ...(run.kind === 'answer' && run.text ? [run.text] : []),
       ]
   }
-}
-
-/** The runs that count against the limit of the day. */
-export function runsOfDay(runs: readonly BotRun[], now: Date): number {
-  return runs.filter((run) => run.status !== 'skipped' && formatDate(new Date(run.startedAt)) === formatDate(now)).length
 }
