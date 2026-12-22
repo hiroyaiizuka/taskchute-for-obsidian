@@ -108,12 +108,29 @@ function compare(name, phase, graph) {
 
 for (const name of Object.keys(specs)) {
   const controls = new Map()
-  for (const phase of ['control', 'broken', 'restored', 'normal']) {
+  const transient = name === 'Timers' ? ['removedOnly', 'loggedOnly'] : []
+  for (const phase of ['control', 'broken', ...transient, 'restored', 'normal']) {
     for (const graph of [true, false]) {
       try {
         const result = compare(name, phase, graph)
         if (phase === 'control') controls.set(graph, result)
         if (phase === 'restored') assert.deepEqual(result, controls.get(graph))
+        if (transient.includes(phase)) {
+          const stage = JSON.stringify(phase.replace('Only', ''))
+          if (graph) {
+            const expected = controls.get(true).keys.map(key => {
+              const row = JSON.parse(key)
+              if (row.first === '"A"' && row.pc === stage) row.disk = []
+              return JSON.stringify(row)
+            }).sort()
+            assert.deepEqual(result.keys, expected, 'Only the specified intermediate state may change')
+          } else {
+            assert.equal(result.verdict, 'VIOLATION', 'Transient fault escaped')
+            assert.equal(result.trace.at(-1).pc, stage)
+            assert.deepEqual(result.trace.at(-1).disk, [])
+          }
+          continue
+        }
         if (graph) continue
         if (phase === 'broken') {
           assert.equal(result.verdict, 'VIOLATION', 'Fault escaped')

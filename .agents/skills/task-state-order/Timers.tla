@@ -21,15 +21,20 @@ StartA ==
   /\ pc = "start" /\ pc' = "stop" /\ disk' = Peers \cup {"A"}
   /\ UNCHANGED <<first, visible, log>>
 DeleteA ==
-  /\ pc = "stop" /\ pc' = "removed" /\ disk' = disk \ {"A"}
+  /\ pc = "stop" /\ pc' = "removed"
+  /\ disk' = IF Mode = "removedOnly" /\ first = "A" THEN {} ELSE disk \ {"A"}
   /\ UNCHANGED <<first, visible, log>>
 LogA ==
   /\ pc = "removed" /\ pc' = "logged" /\ log' = 1
-  /\ UNCHANGED <<first, visible, disk>>
+  /\ disk' = IF Mode = "loggedOnly" /\ first = "A" THEN {}
+              ELSE IF Mode = "removedOnly" THEN Peers ELSE disk
+  /\ UNCHANGED <<first, visible>>
 SaveDay ==
   /\ pc = "logged" /\ pc' = "done" /\ disk' = Peers
   /\ UNCHANGED <<first, visible, log>>
 Next == StartFirst \/ StartB \/ ReadA \/ StartA \/ DeleteA \/ LogA \/ SaveDay
         \/ (pc = "done" /\ UNCHANGED vars)
-Safe == (pc # "stop" \/ "B" \in disk) /\ (pc # "done" \/ (disk = {"B"} /\ log = 1))
+Safe == (pc # "stop" \/ "B" \in disk)
+        /\ ((pc # "removed" /\ pc # "logged" /\ pc # "done") \/ disk = {"B"})
+        /\ (pc # "done" \/ log = 1)
 ========================================================================

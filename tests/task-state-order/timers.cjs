@@ -36,6 +36,7 @@ function vault() {
     })
     const active = () => timers(rows.filter(r => r.state === 'running'))
     const noop = () => {}
+    const stages = []
     const host = {
       plugin, app: plugin.app, taskInstances: rows, runningTasksService: service,
       getCurrentDateString: () => day, getViewDate: () => new Date(),
@@ -46,8 +47,17 @@ function vault() {
       getInstanceDisplayTitle: inst => inst.task.name, hasRunningInstances: () => active().length > 0,
       tv: (_, fallback) => fallback, calculateCrossDayDuration,
       saveRunningTasksState: TaskChuteView.prototype.saveRunningTasksState,
-      removeRunningTaskRecord: TaskChuteView.prototype.removeRunningTaskRecord,
+      async removeRunningTaskRecord(params) {
+        await TaskChuteView.prototype.removeRunningTaskRecord.call(this, params)
+        stages.push(['removed', disk()])
+      },
       executionLogService: new ExecutionLogService(plugin),
+    }
+    const log = host.executionLogService
+    const save = log.saveTaskLog.bind(log)
+    log.saveTaskLog = async (...args) => {
+      await save(...args)
+      stages.push(['logged', disk()])
     }
     const execution = new TaskExecutionService(host)
     return {
@@ -59,6 +69,7 @@ function vault() {
       async stop(id) {
         expect(await execution.stopInstance(rows.find(r => r.instanceId === id), new Date(day + 'T09:05:00Z'))).toBe(true)
         await host.executionLogService.ensureReconciled()
+        return stages
       },
     }
   }

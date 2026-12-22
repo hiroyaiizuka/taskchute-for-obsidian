@@ -15,11 +15,12 @@ test.each(['refresh', 'stale'])('same day %s', async order => {
   await a.start('A', 2)
   const during = disk()
   expect(during.some(([id]) => id === 'A')).toBe(true)
-  await a.stop('A')
+  const stages = await a.stop('A')
   const after = disk()
   const views = [(await reopen()).active(), (await reopen()).active()]
   const log = logs().map(r => [r.instanceId, r.startTime, r.stopTime])
-  observe('02-' + order, { started, before }, { during, after, views, log }, {
+  observe('02-' + order, { started, before }, { during, stages, after, views, log }, {
+    stages: [['removed', started], ['logged', started]],
     during: [['A', '2026-12-16T09:02:00.000Z'], ...started],
     after: started, views: [started, started], log: [['A', '09:02:00', '09:05:00']],
   })
@@ -46,12 +47,12 @@ test.each(['visible', 'background', 'external'])('stop only %s', async order => 
   if (order === 'visible') a = await reopen()
   const before = a.active()
   expect(before.length).toBe(order === 'visible' ? 2 : 1)
-  await a.stop('A')
-  expect(writes[2]).toEqual(retained)
+  const stages = await a.stop('A')
   expect(writes[3]).toEqual(disk())
   const views = [(await reopen()).active(), (await reopen()).active()]
   const log = logs().map(r => [r.instanceId, r.startTime, r.stopTime])
-  observe('02-' + order, { before, writes }, { after: disk(), views, log }, {
+  observe('02-' + order, { before, writes }, { removedWrite: writes[2], stages, after: disk(), views, log }, {
+    removedWrite: retained, stages: [['removed', retained], ['logged', retained]],
     after: retained, views: [retained, retained], log: [['A', '09:01:00', '09:05:00']],
   })
 })
