@@ -116,9 +116,9 @@ async function runningSession(shown: boolean) {
   const time = (value: string | number) => new Date(value).toTimeString().slice(0, 8)
   return {
     board, play, run, meanwhile,
-    /** The session's process ends at 09:00:40, and all that follows from it. */
-    async end(outcome: AiRunExitOutcome = succeeded) {
-      jest.setSystemTime(ENDED)
+    /** The session's process ends, at 09:00:40 unless the device's clock says otherwise, and all that follows from it. */
+    async end(outcome: AiRunExitOutcome = succeeded, clock = ENDED) {
+      jest.setSystemTime(clock)
       h.exit(0, outcome)
       await flush()
     },
@@ -178,6 +178,13 @@ test.each([
   expect(s.status(s.run.id)).toBe(outcome.status)
   expect(s.timers()).toEqual([])
   expect(s.log()).toEqual(['iA 09:00:00-09:00:40'])
+})
+
+test('a session that ends after the clock went back past its start still closes its task, at that start', async () => {
+  const s = await runningSession(true)
+  await s.end(succeeded, at(-90))
+  expect(s.timers()).toEqual([])
+  expect(s.log()).toEqual(['iA 09:00:00-09:00:00'])
 })
 
 test.each([
