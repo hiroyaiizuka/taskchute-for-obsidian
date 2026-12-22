@@ -3940,6 +3940,7 @@ export class TaskChuteView
       addExtraRow: async (candidate) =>
         (await this.duplicateInstance(candidate, true, undefined, { suppressNotice: true })) ?? null,
       start: (row) => this.startInstance(row),
+      hasComment: (row) => this.hasCommentData(row),
       resume: (row) => this.taskTimeController.resumeDone(row),
       complete: async (row, start, stop) => {
         await this.taskTimeController.completeWithTimes(row, start, stop)

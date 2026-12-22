@@ -24,10 +24,12 @@ export interface RequestedTaskChangeHost {
   dropCandidate(candidate: TaskInstance): void
   /** Lists a one-off task's candidate today, and gives its note today's date. */
   moveCandidateToToday(candidate: TaskInstance): Promise<void>
-  /** Lists a routine that is not due today as an extra row; its rule stays as it is. */
-  addExtraRow(candidate: TaskInstance): Promise<TaskInstance | null>
+  /** Lists the row's task once more today; a routine's rule stays as it is. */
+  addExtraRow(row: TaskInstance): Promise<TaskInstance | null>
   start(row: TaskInstance): Promise<void>
-  /** Puts a finished row back to running from its own start. */
+  /** Whether anything was written about a finished row. */
+  hasComment(row: TaskInstance): Promise<boolean>
+  /** Puts a finished row back to running from its own start; its log entry goes. */
   resume(row: TaskInstance): Promise<void>
   complete(row: TaskInstance, start: string, stop: string): Promise<void>
   reset(row: TaskInstance): Promise<void>
@@ -70,7 +72,10 @@ export class RequestedTaskChange {
         const [idle] = this.rowsOf(file.path, 'idle')
         const [done] = this.lastDone(file.path)
         if (!idle && done) {
-          await this.host.resume(done)
+          // What was written about the run would go with it, so that run stays and another starts.
+          const extra = (await this.host.hasComment(done)) ? await this.host.addExtraRow(done) : null
+          if (extra) await this.host.start(extra)
+          else await this.host.resume(done)
           return this.isRunning(file.path)
         }
         const row = idle ?? (await this.listToday(file))

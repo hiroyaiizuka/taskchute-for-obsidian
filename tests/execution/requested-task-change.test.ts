@@ -15,7 +15,7 @@ function row(state: TaskInstance['state'], extra: Partial<TaskInstance> = {}, is
   }
 }
 
-function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; session?: 'opens' | 'gone' } = {}) {
+function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; commented?: boolean; session?: 'opens' | 'gone' } = {}) {
   const rows = [...(options.rows ?? [])]
   let offList = [...(options.offList ?? [])]
   const calls: string[] = []
@@ -31,6 +31,7 @@ function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null
       return extra
     },
     start: async (target) => { calls.push('start'); target.state = 'running' },
+    hasComment: async () => options.commented === true,
     resume: async (target) => { calls.push(`resume ${target.instanceId}`); target.state = 'running' },
     complete: async (target, start, stop) => { calls.push(`complete ${start}-${stop}`); target.state = 'done' },
     reset: async (target) => { calls.push(`reset ${target.instanceId}`); target.state = 'idle' },
@@ -72,6 +73,12 @@ describe('start', () => {
     const { change, calls } = setup({ rows: [early, late] })
     await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
     expect(calls).toEqual(['resume late'])
+  })
+
+  test('a finished run that was written about stays, and another starts', async () => {
+    const { change, calls } = setup({ rows: [row('done')], commented: true })
+    await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
+    expect(calls).toEqual(['extra', 'start'])
   })
 
   test('does not start a second timer for a task running on any day\'s list', async () => {
