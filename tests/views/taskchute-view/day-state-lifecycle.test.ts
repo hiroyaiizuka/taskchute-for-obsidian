@@ -99,6 +99,18 @@ function createDayState(overrides: Partial<DayState> = {}): DayState {
   };
 }
 
+/** The view holds these days, and the file then says something else about every day. */
+async function holdDaysOlderThanTheFile(
+  { view, dayStateService }: Pick<ReturnType<typeof createView>, 'view' | 'dayStateService'>,
+  ...dateKeys: string[]
+): Promise<() => Array<string[] | undefined>> {
+  for (const dateKey of dateKeys) await view.dayStateManager.ensure(dateKey);
+  dayStateService.loadDay.mockImplementation(async () =>
+    createDayState({ comments: [{ id: 'news', at: 1, text: 'news', updatedAt: 1 }] }),
+  );
+  return () => dateKeys.map((dateKey) => view.dayStateManager.snapshot(dateKey)?.comments?.map(({ text }) => text));
+}
+
 function createPluginStub() {
   const dayStateService = {
     loadDay: jest.fn(async () => createDayState()),
@@ -2866,18 +2878,18 @@ describe('TaskChuteView state file modify listener', () => {
   });
 
   test('processes multiple state file modifications within debounce window', async () => {
-    const { view, plugin } = createView();
+    const { view, plugin, dayStateService } = createView();
     const reloadSpy = jest
       .spyOn(view, 'reloadTasksAndRestore')
       .mockResolvedValue(undefined);
-    const clearSpy = jest.spyOn(view.dayStateManager, 'clear');
+    const commentsInHand = await holdDaysOlderThanTheFile({ view, dayStateService }, '2025-01-01', '2024-12-31');
 
     const mergeSpy = jest.fn(async (monthKey: string) => {
       if (monthKey === '2025-01') {
-        return { merged: {}, affectedDateKeys: ['2025-01-01'] };
+        return { merged: {}, affectedDateKeys: ['2025-01-01'], wasUnreadable: false };
       }
       if (monthKey === '2024-12') {
-        return { merged: {}, affectedDateKeys: ['2024-12-31'] };
+        return { merged: {}, affectedDateKeys: ['2024-12-31'], wasUnreadable: false };
       }
       return { merged: {}, affectedDateKeys: [] };
     });
@@ -2931,15 +2943,12 @@ describe('TaskChuteView state file modify listener', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    jest.advanceTimersByTime(500);
-    await Promise.resolve();
-    await Promise.resolve();
+    await jest.advanceTimersByTimeAsync(500);
 
     const mergedMonths = mergeSpy.mock.calls.map((call) => call[0]);
     expect(mergeSpy).toHaveBeenCalledTimes(2);
     expect(mergedMonths).toEqual(expect.arrayContaining(['2025-01', '2024-12']));
-    expect(clearSpy).toHaveBeenCalledWith('2025-01-01');
-    expect(clearSpy).toHaveBeenCalledWith('2024-12-31');
+    expect(commentsInHand()).toEqual([['news'], ['news']]);
     expect(reloadSpy).toHaveBeenCalledTimes(1);
     expect(reloadSpy).toHaveBeenCalledWith({
       runBoundaryCheck: false,
@@ -2987,12 +2996,12 @@ describe('TaskChuteView state file modify listener', () => {
   });
 
   test('queues debounced external change when barrier starts before timer fires', async () => {
-    const { view, plugin } = createView();
+    const { view, plugin, dayStateService } = createView();
     const reloadSpy = jest
       .spyOn(view, 'reloadTasksAndRestore')
       .mockResolvedValue(undefined);
-    const clearSpy = jest.spyOn(view.dayStateManager, 'clear');
-    const mergeSpy = jest.fn(async () => ({ merged: {}, affectedDateKeys: ['2025-01-01'] }));
+    const commentsInHand = await holdDaysOlderThanTheFile({ view, dayStateService }, '2025-01-01');
+    const mergeSpy = jest.fn(async () => ({ merged: {}, affectedDateKeys: ['2025-01-01'], wasUnreadable: false }));
 
     (plugin.dayStateService as unknown as {
       consumeLocalStateWrite?: (path: string, content?: string, maxRecordedAt?: number) => boolean;
@@ -3036,6 +3045,7 @@ describe('TaskChuteView state file modify listener', () => {
 
     expect(mergeSpy).not.toHaveBeenCalled();
     expect(reloadSpy).not.toHaveBeenCalled();
+    expect(commentsInHand()).toEqual([undefined]);
 
     const pending = view as unknown as {
       pendingReloadAfterBarrier: boolean;
@@ -3048,7 +3058,7 @@ describe('TaskChuteView state file modify listener', () => {
     await (view as unknown as { processBarrierPendingExternalChanges: () => Promise<void> }).processBarrierPendingExternalChanges();
 
     expect(mergeSpy).toHaveBeenCalledWith('2025-01');
-    expect(clearSpy).toHaveBeenCalledWith('2025-01-01');
+    expect(commentsInHand()).toEqual([['news']]);
     expect(reloadSpy).toHaveBeenCalledWith({
       runBoundaryCheck: false,
       clearDayStateCache: 'none',
@@ -3409,12 +3419,12 @@ describe('TaskChuteView barrier pending external changes', () => {
   });
 
   test('reloads after barrier merge even when affectedDateKeys is empty', async () => {
-    const { view, plugin } = createView();
+    const { view, plugin, dayStateService } = createView();
     const reloadSpy = jest
       .spyOn(view, 'reloadTasksAndRestore')
       .mockResolvedValue(undefined);
-    const clearSpy = jest.spyOn(view.dayStateManager, 'clear');
-    const mergeSpy = jest.fn(async () => ({ merged: {}, affectedDateKeys: [] }));
+    const commentsInHand = await holdDaysOlderThanTheFile({ view, dayStateService }, '2025-01-01');
+    const mergeSpy = jest.fn(async () => ({ merged: {}, affectedDateKeys: [], wasUnreadable: false }));
 
     (plugin.dayStateService as unknown as {
       mergeExternalChange?: (monthKey: string) => Promise<{ merged: unknown; affectedDateKeys: string[] }>;
@@ -3426,8 +3436,7 @@ describe('TaskChuteView barrier pending external changes', () => {
     await (view as unknown as { processBarrierPendingExternalChanges: () => Promise<void> }).processBarrierPendingExternalChanges();
 
     expect(mergeSpy).toHaveBeenCalledWith('2025-01');
-    expect(clearSpy).toHaveBeenCalledTimes(1);
-    expect(clearSpy.mock.calls[0]).toEqual([]);
+    expect(commentsInHand()).toEqual([['news']]);
     expect(reloadSpy).toHaveBeenCalledWith({
       runBoundaryCheck: false,
       clearDayStateCache: 'none',

@@ -1114,7 +1114,7 @@ describe('two views saving into one month at once', () => {
     })
   })
 
-  it('takes a save one view made as the plugin own write in the other view', async () => {
+  it('takes a save one view made as its own write there, and as news in the other view', async () => {
     const { plugin, store } = createPlugin()
     store.set(PATH, fullFile())
     const service = new DayStatePersistenceService(plugin)
@@ -1123,7 +1123,7 @@ describe('two views saving into one month at once', () => {
 
     await a.files.saveDay(october(2), dayWith('from a'))
 
-    expect(b.files.consumeLocalStateWrite(PATH, store.get(PATH))).toBe(true)
+    expect([b, a].map(({ files }) => files.consumeLocalStateWrite(PATH, store.get(PATH)))).toEqual([false, true])
   })
 })
 
