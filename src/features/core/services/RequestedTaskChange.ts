@@ -35,8 +35,10 @@ export interface RequestedTaskChangeHost {
   /** Timers of the note still running from the list of another day. */
   loadTimersOffList(taskPath: string): Promise<TaskInstance[]>
   resetTimerOffList(timer: TaskInstance): Promise<void>
-  /** Whether starting the row reopens an AI session, which makes the row it needs by itself. */
-  reopensSession(row: TaskInstance): boolean
+  /** Whether the note is an AI session's: starting it reopens its conversation, which makes the row it needs. */
+  isSession(file: TFile): boolean
+  /** False when the conversation could not be opened again. */
+  reopenSession(file: TFile): Promise<boolean>
 }
 
 /** Changes a task's timer the way its row on today's list would, whether or not it has one. */
@@ -64,6 +66,7 @@ export class RequestedTaskChange {
 
       case 'start': {
         if (isRunning) return 'unchanged'
+        if (this.host.isSession(file)) return (await this.host.reopenSession(file)) ? 'changed' : 'failed'
         const [idle] = this.rowsOf(file.path, 'idle')
         const [done] = this.lastDone(file.path)
         if (!idle && done) {
@@ -72,9 +75,8 @@ export class RequestedTaskChange {
         }
         const row = idle ?? (await this.listToday(file))
         if (!row) return 'not-found'
-        const reopens = this.host.reopensSession(row)
         await this.host.start(row)
-        return reopens ? 'changed' : this.isRunning(file.path)
+        return this.isRunning(file.path)
       }
 
       case 'complete': {

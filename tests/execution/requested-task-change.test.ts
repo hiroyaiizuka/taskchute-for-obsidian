@@ -15,7 +15,7 @@ function row(state: TaskInstance['state'], extra: Partial<TaskInstance> = {}, is
   }
 }
 
-function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; reopens?: boolean } = {}) {
+function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; session?: 'opens' | 'gone' } = {}) {
   const rows = [...(options.rows ?? [])]
   let offList = [...(options.offList ?? [])]
   const calls: string[] = []
@@ -30,7 +30,7 @@ function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null
       rows.push(extra)
       return extra
     },
-    start: async (target) => { calls.push('start'); if (!options.reopens) target.state = 'running' },
+    start: async (target) => { calls.push('start'); target.state = 'running' },
     resume: async (target) => { calls.push(`resume ${target.instanceId}`); target.state = 'running' },
     complete: async (target, start, stop) => { calls.push(`complete ${start}-${stop}`); target.state = 'done' },
     reset: async (target) => { calls.push(`reset ${target.instanceId}`); target.state = 'idle' },
@@ -41,7 +41,8 @@ function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null
     },
     loadTimersOffList: async () => offList,
     resetTimerOffList: async (timer) => { calls.push(`reset off list ${timer.instanceId}`) },
-    reopensSession: () => options.reopens === true,
+    isSession: () => options.session !== undefined,
+    reopenSession: async () => { calls.push('reopen'); return options.session === 'opens' },
   }
   return { change: new RequestedTaskChange(host), calls, rows }
 }
@@ -87,9 +88,11 @@ describe('start', () => {
     await expect(refused.change.apply(file, { kind: 'start' })).resolves.toBe('failed')
   })
 
-  test('a session\'s task counts as started once its conversation is being reopened', async () => {
-    const { change } = setup({ rows: [row('idle')], reopens: true })
+  test('a session\'s task reopens its conversation, also when finished today, and never runs as a task', async () => {
+    const { change, calls } = setup({ rows: [row('done')], session: 'opens' })
     await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
+    expect(calls).toEqual(['reopen'])
+    await expect(setup({ session: 'gone' }).change.apply(file, { kind: 'start' })).resolves.toBe('failed')
   })
 })
 

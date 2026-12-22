@@ -3249,14 +3249,20 @@ export class TaskChuteView
   private reopenSessionTask(inst: TaskInstance): boolean {
     const file = inst.task.file
     if (!(file instanceof TFile) || !isSessionTaskNote(inst.task.frontmatter)) return false
-    void resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE)
-      .then((runId) => {
-        if (runId) this.aiRunPaneController?.openRun(runId)
-      })
-      .catch((error: unknown) => {
-        console.error('[TaskChuteView] Could not reopen the session of the task', error)
-      })
+    void this.reopenSessionOf(file)
     return true
+  }
+
+  /** Opens the last conversation of a session's task again; false when it did not start. */
+  private async reopenSessionOf(file: TFile): Promise<boolean> {
+    try {
+      const runId = await resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE)
+      if (runId) this.aiRunPaneController?.openRun(runId)
+      return runId !== null
+    } catch (error: unknown) {
+      console.error('[TaskChuteView] Could not reopen the session of the task', error)
+      return false
+    }
   }
 
   private async duplicateAndStartInstance(inst: TaskInstance): Promise<void> {
@@ -3955,7 +3961,8 @@ export class TaskChuteView
         })
         await this.resetTaskToIdle(timer)
       },
-      reopensSession: (row) => row.task.file instanceof TFile && isSessionTaskNote(row.task.frontmatter),
+      isSession: (file) => isSessionTaskNote(this.app.metadataCache.getFileCache(file)?.frontmatter),
+      reopenSession: (file) => this.reopenSessionOf(file),
     })
   }
 
