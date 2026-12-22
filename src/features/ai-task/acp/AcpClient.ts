@@ -1,0 +1,374 @@
+/**
+ * One agent process and the conversation with it over ACP. The plugin is the
+ * client: it answers the agent's permission requests and receives what
+ * happens in the conversation. Nothing here knows how any of it is shown.
+ */
+
+import type {
+  AgentCapabilities,
+  AuthMethod,
+  AuthStatusResponse,
+  ContentBlock,
+  InitializeResponse,
+  LoadSessionResponse,
+  NewSessionResponse,
+  PromptCapabilities,
+  PromptResponse,
+  RequestPermissionOutcome,
+  RequestPermissionRequest,
+  SessionConfigOption,
+  SessionNotification,
+  SessionUpdate,
+  SetSessionConfigOptionResponse,
+  StopReason,
+} from '@agentclientprotocol/sdk'
+import { stableTimeoutSource } from '@/utils/stableTimer'
+import type { ProcessGateway, SpawnedProcessHandle } from '../services/NodeProcessGateway'
+import type { AcpLaunch } from './acpAgents'
+import { AcpConnection, AcpRequestError } from './AcpConnection'
+
+const PROTOCOL_VERSION = 1
+const AUTH_REQUIRED = -32000
+/** Not every agent uses the code for a missing sign-in. */
+const AUTH_MESSAGE = /api key is missing|not logged in|failed to authenticate/iu
+const STDERR_KEEP = 4_000
+/** How long an agent told to stop has before it is killed. */
+const STOP_GRACE_MS = 3_000
+
+export interface AcpClientEvents {
+  onUpdate(update: SessionUpdate): void
+  onPermission(request: RequestPermissionRequest): Promise<RequestPermissionOutcome>
+  /** The agent ended without being told to. */
+  onExit(error: AcpExitError): void
+  onConfig?(options: SessionConfigOption[]): void
+}
+
+/** A sign-in that a button can start: it opens the browser and needs no typing. */
+export interface AcpSignInMethod {
+  id: string
+  name: string
+  /** For a sign-in that is a command of the agent; others go through `authenticate`. */
+  command?: { args: string[]; env: Record<string, string> }
+}
+
+export class AcpAuthRequiredError extends Error {
+  constructor(
+    message: string,
+    readonly methods: readonly AcpSignInMethod[],
+  ) {
+    super(message)
+    this.name = 'AcpAuthRequiredError'
+  }
+}
+
+/** The agent's process ended, or never started. `message` is what it said last. */
+export class AcpExitError extends Error {
+  constructor(
+    message: string,
+    readonly code: number | null,
+  ) {
+    super(message)
+    this.name = 'AcpExitError'
+  }
+}
+
+export interface AcpClientOptions {
+  launch: AcpLaunch
+  cwd: string
+  clientVersion: string
+  gateway: Pick<ProcessGateway, 'spawnProcess'>
+  events: AcpClientEvents
+}
+
+export class AcpClient {
+  private process: SpawnedProcessHandle | null = null
+  private connection: AcpConnection | null = null
+  private signInProcess: SpawnedProcessHandle | null = null
+  private stderr = ''
+  private stopping = false
+  private sessionId: string | null = null
+  /** What arrived about a session whose id is not known yet. */
+  private early: SessionNotification[] | null = null
+  private readonly openPermissions = new Set<() => void>()
+  private capabilities: AgentCapabilities = {}
+  private methods: AcpSignInMethod[] = []
+  /** The settings of the session, such as its model. */
+  configOptions: SessionConfigOption[] = []
+  agentVersion: string | undefined
+
+  constructor(private readonly options: AcpClientOptions) {}
+
+  get currentSessionId(): string | null {
+    return this.sessionId
+  }
+
+  get isRunning(): boolean {
+    return this.connection !== null
+  }
+
+  /** What a message may hold besides text. */
+  get promptCapabilities(): PromptCapabilities {
+    return this.capabilities.promptCapabilities ?? {}
+  }
+
+  get signInMethods(): readonly AcpSignInMethod[] {
+    return this.methods
+  }
+
+  get canResume(): boolean {
+    return Boolean(this.capabilities.loadSession || this.capabilities.sessionCapabilities?.resume)
+  }
+
+  /** Starts the process and agrees on the protocol. No conversation is open yet. */
+  async start(): Promise<void> {
+    if (this.process) throw new Error('The agent is already started')
+    const process = this.spawn([], {})
+    const connection = new AcpConnection((line) => process.writeStdin?.(line), {
+      onRequest: (method, params) =>
+        method === 'session/request_permission'
+          ? this.askPermission(params as RequestPermissionRequest)
+          : undefined,
+      onNotification: (method, params) => {
+        if (method === 'session/update') this.receiveUpdate(params as SessionNotification)
+      },
+    })
+    this.process = process
+    this.connection = connection
+    let launchError: string | undefined
+    process.onLaunchError?.((error) => {
+      launchError = error.message
+    })
+    process.onStderr((text) => {
+      this.stderr = (this.stderr + text).slice(-STDERR_KEEP)
+    })
+    process.onStdout((text) => connection.receive(text))
+    process.onExit((code) => {
+      const error = new AcpExitError(launchError ?? this.stderr.trim(), code)
+      connection.close(error)
+      this.settlePermissions()
+      if (this.process !== process) return
+      this.process = null
+      this.connection = null
+      if (!this.stopping) this.options.events.onExit(error)
+    })
+
+    const agent = await connection.request<InitializeResponse>('initialize', {
+      protocolVersion: PROTOCOL_VERSION,
+      clientCapabilities: {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+        auth: { terminal: true },
+      },
+      clientInfo: { name: 'taskchute-plus', version: this.options.clientVersion },
+    })
+    this.capabilities = agent.agentCapabilities ?? {}
+    this.methods = signInMethods(agent.authMethods ?? [])
+    this.agentVersion = agent.agentInfo?.version
+  }
+
+  /** Whether the agent is signed in, for one that can say so. */
+  async authState(): Promise<'authenticated' | 'unauthenticated' | 'unknown'> {
+    if (!this.capabilities.auth?.status) return 'unknown'
+    const { state } = await this.request<AuthStatusResponse>('auth/status', {})
+    if (state === 'authenticated' || state === 'not_required') return 'authenticated'
+    return state === 'unauthenticated' ? 'unauthenticated' : 'unknown'
+  }
+
+  /** Runs a sign-in until the browser is done with it. */
+  async signIn(method: AcpSignInMethod): Promise<void> {
+    if (!method.command) {
+      await this.request('authenticate', { methodId: method.id })
+      return
+    }
+    this.cancelSignIn()
+    const process = this.spawn(method.command.args, method.command.env)
+    this.signInProcess = process
+    let output = ''
+    const collect = (text: string): void => {
+      output = (output + text).slice(-STDERR_KEEP)
+    }
+    process.onStdout(collect)
+    process.onStderr(collect)
+    await new Promise<void>((resolve, reject) => {
+      process.onExit((code) => {
+        if (this.signInProcess === process) this.signInProcess = null
+        if (code === 0) resolve()
+        else reject(new AcpExitError(readableEnd(output), code))
+      })
+    })
+  }
+
+  cancelSignIn(): void {
+    this.signInProcess?.kill('SIGTERM')
+    this.signInProcess = null
+  }
+
+  /** Opens a new conversation, leaving the one before. */
+  async newSession(): Promise<string> {
+    this.early = []
+    try {
+      const session = await this.request<NewSessionResponse>('session/new', { cwd: this.options.cwd, mcpServers: [] })
+      this.sessionId = session.sessionId
+      this.setConfig(session.configOptions)
+      const early = this.early
+      this.early = null
+      for (const update of early) this.receiveUpdate(update)
+      return session.sessionId
+    } finally {
+      this.early = null
+    }
+  }
+
+  /**
+   * Goes on with an earlier conversation. `replayed` tells whether the agent
+   * sent what was said in it, through `onUpdate`, before this resolved.
+   */
+  async resumeSession(sessionId: string): Promise<{ replayed: boolean }> {
+    const before = this.sessionId
+    const replayed = Boolean(this.capabilities.loadSession)
+    this.sessionId = sessionId
+    try {
+      const session = await this.request<LoadSessionResponse | null>(
+        replayed ? 'session/load' : 'session/resume',
+        { sessionId, cwd: this.options.cwd, mcpServers: [] },
+      )
+      this.setConfig(session?.configOptions)
+      return { replayed }
+    } catch (error) {
+      this.sessionId = before
+      throw error
+    }
+  }
+
+  /** Sends a message; resolves when the agent has finished its turn. */
+  async prompt(prompt: ContentBlock[]): Promise<StopReason> {
+    const sessionId = this.requireSession()
+    const { stopReason } = await this.request<PromptResponse>('session/prompt', { sessionId, prompt })
+    return stopReason
+  }
+
+  /** Ends the current turn; `prompt` then resolves with 'cancelled'. */
+  cancelTurn(): void {
+    if (!this.connection || this.sessionId === null) return
+    this.connection.notify('session/cancel', { sessionId: this.sessionId })
+    this.settlePermissions()
+  }
+
+  async setConfigOption(configId: string, value: string | boolean): Promise<void> {
+    const sessionId = this.requireSession()
+    const { configOptions } = await this.request<SetSessionConfigOptionResponse>('session/set_config_option', {
+      sessionId,
+      configId,
+      ...(typeof value === 'boolean' ? { type: 'boolean', value } : { value }),
+    })
+    this.setConfig(configOptions)
+  }
+
+  /** Ends the process. Nothing is reported through the events after this. */
+  stop(): void {
+    this.stopping = true
+    this.cancelSignIn()
+    const process = this.process
+    this.process = null
+    this.connection?.close(new AcpExitError('', null))
+    this.connection = null
+    this.settlePermissions()
+    if (!process) return
+    process.kill('SIGTERM')
+    const timer = stableTimeoutSource.setTimeout(() => process.kill('SIGKILL'), STOP_GRACE_MS)
+    process.onExit(() => stableTimeoutSource.clearTimeout(timer))
+  }
+
+  private spawn(args: string[], env: Record<string, string>): SpawnedProcessHandle {
+    const { launch, cwd, gateway } = this.options
+    return gateway.spawnProcess({
+      command: launch.command,
+      args: [...launch.args, ...args],
+      cwd,
+      env: { ...launch.env, ...env },
+      // A sign-in command too: some give up when their input is closed.
+      stdinMode: 'pipe',
+    })
+  }
+
+  private receiveUpdate(notification: SessionNotification): void {
+    if (this.early) {
+      this.early.push(notification)
+      return
+    }
+    if (this.stopping || notification.sessionId !== this.sessionId) return
+    const { update } = notification
+    if (update.sessionUpdate === 'config_option_update') this.setConfig(update.configOptions)
+    this.options.events.onUpdate(update)
+  }
+
+  private async askPermission(request: RequestPermissionRequest): Promise<{ outcome: RequestPermissionOutcome }> {
+    const cancelled: RequestPermissionOutcome = { outcome: 'cancelled' }
+    if (request.sessionId !== this.sessionId) return { outcome: cancelled }
+    let settle = (): void => undefined
+    // The agent waits for an answer also after its turn was cancelled.
+    const settled = new Promise<RequestPermissionOutcome>((resolve) => {
+      settle = () => resolve(cancelled)
+    })
+    this.openPermissions.add(settle)
+    try {
+      return { outcome: await Promise.race([this.options.events.onPermission(request), settled]) }
+    } finally {
+      this.openPermissions.delete(settle)
+    }
+  }
+
+  private settlePermissions(): void {
+    for (const settle of this.openPermissions) settle()
+  }
+
+  private setConfig(options: SessionConfigOption[] | null | undefined): void {
+    if (!options) return
+    this.configOptions = options
+    this.options.events.onConfig?.(options)
+  }
+
+  private async request<T>(method: string, params: unknown): Promise<T> {
+    if (!this.connection) throw new AcpExitError('', null)
+    try {
+      return await this.connection.request<T>(method, params)
+    } catch (error) {
+      if (error instanceof AcpRequestError && (error.code === AUTH_REQUIRED || AUTH_MESSAGE.test(error.message))) {
+        throw new AcpAuthRequiredError(error.message, this.methods)
+      }
+      throw error
+    }
+  }
+
+  private requireSession(): string {
+    if (this.sessionId === null) throw new Error('No conversation is open')
+    return this.sessionId
+  }
+}
+
+/** The sign-ins a button can run. An API key or a gateway would have to be typed. */
+function signInMethods(methods: readonly AuthMethod[]): AcpSignInMethod[] {
+  return methods.flatMap((method): AcpSignInMethod[] => {
+    if (method._meta && ('api-key' in method._meta || 'gateway' in method._meta)) return []
+    if (/api key/iu.test(`${method.name} ${method.description ?? ''}`)) return []
+    const { id, name } = method
+    // On a remote machine Claude's adapter offers its full screen CLI instead of a login command.
+    if ('type' in method && method.type === 'terminal' && !method.args?.some((arg) => arg.includes('login'))) return []
+    return 'type' in method && method.type === 'terminal'
+      ? [{ id, name, command: { args: method.args ?? [], env: method.env ?? {} } }]
+      : [{ id, name }]
+  })
+}
+
+const TERMINAL_COLOURS = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;?]*[A-Za-z]`, 'gu')
+
+/** The last lines of a command's output, without colours and one-time links. */
+function readableEnd(output: string): string {
+  return output
+    .replace(TERMINAL_COLOURS, '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/https?:\/\//u.test(line))
+    .slice(-4)
+    .join('\n')
+}
