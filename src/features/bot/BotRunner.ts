@@ -1,6 +1,7 @@
 import { Platform } from 'obsidian'
 import { t } from '@/i18n'
 import { replyOnlyHost } from '@/features/ai-task/acp/replyOnlyHost'
+import { isAiTaskSettingEnabled } from '@/features/ai-task/availability'
 import { AiAskError } from '@/features/ai-task/chat/askOnce'
 import { describeDeviceLabel } from '@/features/license'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
@@ -30,6 +31,8 @@ export class BotRunner {
   private readonly atWork = new Set<string>()
   private readonly stopping = new AbortController()
   private isTicking = false
+  /** Another computer had the Bots, or AI was off, since the last look. */
+  private isResting = false
 
   constructor(
     private readonly plugin: BotPlugin,
@@ -73,7 +76,15 @@ export class BotRunner {
     settings.activeRunnerMachineId = this.machineId ??= await this.devices.getOrCreateDeviceId()
     settings.activeRunnerMachineName = describeDeviceLabel()
     await this.plugin.saveSettings()
+    this.beginFromNow()
     this.store.tell()
+  }
+
+  /** What passed while the Bots worked elsewhere, or not at all, is not made up for. */
+  private beginFromNow(): void {
+    const now = new Date()
+    for (const bot of this.store.bots) for (const job of BOT_JOBS) this.setHandled(bot, job, now)
+    this.isResting = false
   }
 
   /** The Bots work nowhere until a computer is chosen again. */
@@ -121,7 +132,9 @@ export class BotRunner {
     this.isTicking = true
     try {
       if (this.store.bots.length > 0) await this.readChosen()
+      if (this.host !== 'here' || !isAiTaskSettingEnabled(this.plugin)) this.isResting = true
       if (!this.canRun) return
+      if (this.isResting) this.beginFromNow()
       for (const bot of this.store.bots) {
         if (!bot.archived) await this.runDue(bot)
       }
