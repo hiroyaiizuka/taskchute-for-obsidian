@@ -2648,6 +2648,7 @@ describe('TaskChuteView execution log integration', () => {
     const saveRunningSpy = jest
       .spyOn(view as unknown as { saveRunningTasksState: () => Promise<void> }, 'saveRunningTasksState')
       .mockResolvedValue(undefined);
+    const removeRunningSpy = jest.spyOn(view, 'removeRunningTaskRecord');
     const sortSpy = jest
       .spyOn(view as unknown as { sortTaskInstancesByTimeOrder: () => void }, 'sortTaskInstancesByTimeOrder')
       .mockImplementation(() => undefined);
@@ -2669,7 +2670,8 @@ describe('TaskChuteView execution log integration', () => {
     expect(instance.state).toBe('done');
     expect(instance.actualMinutes).toBe(60);
     expect(saveTaskLog).toHaveBeenCalledWith(instance, 3600);
-    expect(saveRunningSpy).toHaveBeenCalled();
+    expect(removeRunningSpy).toHaveBeenCalledWith(expect.objectContaining({ instanceId: 'running-1' }));
+    expect(saveRunningSpy).not.toHaveBeenCalled();
     expect(sortSpy).toHaveBeenCalled();
     expect(saveOrdersSpy).toHaveBeenCalled();
     expect(renderSpy).toHaveBeenCalled();

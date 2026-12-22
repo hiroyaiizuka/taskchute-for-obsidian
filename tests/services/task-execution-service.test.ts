@@ -143,6 +143,7 @@ describe('TaskExecutionService', () => {
       instanceId: 'inst-1',
       taskPath: 'TASKS/sample.md',
       taskId: 'tc-task-sample',
+      legacyTimer: { date: '2025-01-02', startMs: instance.startTime?.getTime() },
     })
     expect(host.sortTaskInstancesByTimeOrder).toHaveBeenCalled()
     expect(host.saveTaskOrders).toHaveBeenCalled()
@@ -481,7 +482,8 @@ describe('TaskExecutionService', () => {
 
     expect(instance.state).toBe('done')
     expect(host.executionLogService.saveTaskLog).toHaveBeenCalled()
-    expect(host.saveRunningTasksState).toHaveBeenCalled()
+    expect(host.removeRunningTaskRecord).toHaveBeenCalledWith(expect.objectContaining({ instanceId: 'inst-1' }))
+    expect(host.saveRunningTasksState).not.toHaveBeenCalled()
     // Timer control should NOT happen on past-date view
     expect(host.stopTimers).not.toHaveBeenCalled()
     expect(host.restartTimerService).not.toHaveBeenCalled()
