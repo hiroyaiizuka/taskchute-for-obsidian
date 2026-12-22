@@ -2712,7 +2712,8 @@ export class TaskChuteView
       this.leaving.add(row.instanceId)
       void read.then(settle, settle)
     }
-    return read.then(() => {
+    // Another reload may be reading the day shown: a row looked up before that ends is not found in it.
+    return read.then(() => this.dayStateManager.ensure()).then(() => {
       if (this.isClosingOrClosed || this.getCurrentDateString() !== shown || (wasListed && !isListed())) {
         throw new DayStateUnreadableError(shown.slice(0, 7))
       }

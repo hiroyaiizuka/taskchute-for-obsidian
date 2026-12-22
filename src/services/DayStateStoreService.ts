@@ -62,7 +62,7 @@ export class DayStateStoreService {
   async ensure(dateKey?: string): Promise<DayState> {
     const key = dateKey ?? this.options.getCurrentDateString();
     const cached = this.cache.get(key);
-    if (cached) {
+    if (cached && !this.isNotLoaded(cached)) {
       return this.setCurrent(key, cached);
     }
 
@@ -73,11 +73,15 @@ export class DayStateStoreService {
     }
     const normalized = this.normalizeState(loaded);
     this.known.set(normalized, JSON.stringify(normalized));
-    const liveState = this.cache.get(key) ?? normalized;
-    if (!this.cache.has(key)) {
-      this.cache.set(key, liveState);
-    }
+    const inHand = this.cache.get(key);
+    const liveState = inHand && !this.isNotLoaded(inHand) ? inHand : normalized;
+    this.cache.set(key, liveState);
     return this.setCurrent(key, liveState);
+  }
+
+  /** A list drawn while its day loads makes that day empty in hand: saved as it is, it would erase the stored one. */
+  private isNotLoaded(day: DayState): boolean {
+    return !this.known.has(day) && JSON.stringify(day) === JSON.stringify(this.createEmptyState());
   }
 
   /**
@@ -207,7 +211,8 @@ export class DayStateStoreService {
     await this.enqueueMonthOperation(monthKey, async () => {
       const state = this.cache.get(key) ?? requestedState;
       const saved = JSON.stringify(this.normalizeState(state));
-      if (this.behind.has(state) && this.options.dayStateService.mergeAndSaveMonth) {
+      // A day changed before it was ever loaded holds only that change.
+      if ((this.behind.has(state) || !this.known.has(state)) && this.options.dayStateService.mergeAndSaveMonth) {
         await this.options.dayStateService.mergeAndSaveMonth(monthKey, new Map([[key, this.cloneState(state)]]));
         this.behind.delete(state);
         this.known.set(state, saved);
