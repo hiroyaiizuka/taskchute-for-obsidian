@@ -12033,6 +12033,120 @@ button.goals-view__to-tree:hover {
   font-size: var(--font-ui-small);
 }
 
+.project-screen__card-counts {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 8px;
+}
+
+.project-screen__date {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.project-screen__card-time.is-running {
+  color: var(--color-blue);
+  font-weight: var(--font-semibold);
+  font-variant-numeric: tabular-nums;
+}
+
+.task-card-dialog__section {
+  padding: 12px 0;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+.task-card-dialog__section:empty {
+  display: none;
+}
+
+.task-card-dialog__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.task-card-dialog__heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+}
+
+.task-card-dialog__label {
+  color: var(--text-muted);
+}
+
+.task-card-dialog__count {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+}
+
+.task-card-dialog__edit {
+  margin-inline-start: auto;
+}
+
+.task-card-dialog__body {
+  overflow-y: auto;
+  max-height: 40vh;
+  padding: 8px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+}
+
+.task-card-dialog__body:empty {
+  display: none;
+}
+
+.task-card-dialog__open {
+  display: block;
+  margin: 8px 0 0 auto;
+}
+
+.task-card-dialog__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 32px;
+  font-size: var(--font-ui-small);
+}
+
+.task-card-dialog__facts > span {
+  display: inline-flex;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-card-dialog__stars {
+  color: var(--background-modifier-border-hover);
+}
+
+.task-card-dialog__stars > .is-filled {
+  color: var(--color-yellow);
+}
+
+.task-card-dialog__completion-text {
+  margin-top: 6px;
+  font-size: var(--font-ui-small);
+  white-space: pre-wrap;
+}
+
+.task-card-dialog__composer:not(:empty) {
+  margin-top: 8px;
+}
+
+.taskchute-undo-notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
 /* Too narrow for four columns: two by two, then one under another. */
 @container taskchute-project (max-width: 760px) {
   .project-screen__goal ~ .project-screen__board {

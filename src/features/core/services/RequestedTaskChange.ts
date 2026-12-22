@@ -5,8 +5,8 @@ import type { TaskInstance } from '@/types'
 export type TaskTimerChange =
   /** ▶: a new run today, or a run finished today going on from its own start. */
   | { kind: 'start' }
-  /** ■ on every running timer of the note. */
-  | { kind: 'stop' }
+  /** ■ on every running timer of the note. `onDone` gets the row of today's list it finished, if one did. */
+  | { kind: 'stop'; onDone?: (row: TaskInstance) => void }
   /** Back to not started: running timers and today's last finished run are undone. */
   | { kind: 'reset' }
   /** Done today without having been timed: `HH:mm` to `HH:mm`. `again` also after a run finished today. */
@@ -60,7 +60,9 @@ export class RequestedTaskChange {
         if (!isRunning) return 'unchanged'
         await this.host.stopTimers(file.path)
         if (this.rowsOf(file.path, 'running').length > 0) return 'failed'
-        return (await this.host.loadTimersOffList(file.path)).length === 0 ? 'changed' : 'failed'
+        if ((await this.host.loadTimersOffList(file.path)).length > 0) return 'failed'
+        this.reportDone(running, change.onDone)
+        return 'changed'
 
       case 'reset': {
         let saved = true
@@ -121,6 +123,13 @@ export class RequestedTaskChange {
   private lastDone(path: string): TaskInstance[] {
     const stoppedAt = (row: TaskInstance) => row.stopTime?.getTime() ?? 0
     return this.rowsOf(path, 'done').sort((a, b) => stoppedAt(b) - stoppedAt(a)).slice(0, 1)
+  }
+
+  /** Tells of the row that finished last among those that were running. */
+  private reportDone(ran: readonly TaskInstance[], onDone?: (row: TaskInstance) => void): void {
+    const ids = new Set(ran.map((row) => row.instanceId))
+    const [done] = ran.length > 0 ? this.lastDone(ran[0].task.path ?? '') : []
+    if (done && ids.has(done.instanceId)) onDone?.(done)
   }
 
   /** Puts a task that is not on today's list there, and returns its row. One not `accepted` keeps its own day. */

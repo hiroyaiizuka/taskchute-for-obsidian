@@ -173,3 +173,20 @@ describe('complete', () => {
     },
   )
 })
+
+describe('what a stop finished', () => {
+  test('is the row that was running, not one done before', async () => {
+    const before = row('done', { instanceId: 'before', stopTime: new Date(2026, 11, 22, 9) })
+    const running = row('running', { instanceId: 'running', stopTime: new Date(2026, 11, 22, 15) })
+    const onDone = jest.fn()
+    await setup({ rows: [before, running] }).change.apply(file, { kind: 'stop', onDone })
+    expect(onDone.mock.calls).toEqual([[running]])
+  })
+
+  test('is nothing when the timer was on another day\'s list', async () => {
+    const onDone = jest.fn()
+    const { change } = setup({ rows: [row('done')], offList: [row('running')] })
+    await expect(change.apply(file, { kind: 'stop', onDone })).resolves.toBe('changed')
+    expect(onDone).not.toHaveBeenCalled()
+  })
+})

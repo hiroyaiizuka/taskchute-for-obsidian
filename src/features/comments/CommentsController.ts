@@ -1,7 +1,7 @@
 import { Notice, type App } from 'obsidian'
 import type { ScopedTranslator } from '@/i18n'
 import type { DayComment, TaskInstance } from '@/types'
-import { showConfirmModal } from '@/ui/modals/ConfirmModal'
+import { confirmDeleteComment } from './ui/confirmDeleteComment'
 import { formatDate } from '@/utils/date'
 import { CommentModal } from './ui/CommentModal'
 import { DayCommentsButton, createCommentsWindow, pointAtCommentButton } from './ui/DayCommentsWindow'
@@ -681,13 +681,7 @@ export class CommentsController {
    */
   private async confirmDelete(comment: DayComment, redraw?: () => void): Promise<boolean> {
     const dateKey = this.host.getDateKey()
-    const confirmed = await showConfirmModal(this.host.app, {
-      title: this.host.tv('comments.deleteConfirmTitle', 'Delete this comment?'),
-      message: comment.text,
-      confirmText: this.host.tv('comments.delete', 'Delete'),
-      cancelText: this.host.tv('comments.cancel', 'Cancel'),
-      destructive: true,
-    })
+    const confirmed = await confirmDeleteComment(this.host.app, comment)
     if (!confirmed) return false
     const removed = this.host.store.deleteComment(comment.id, dateKey)
     this.host.rerender()
