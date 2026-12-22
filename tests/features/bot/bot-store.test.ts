@@ -129,7 +129,7 @@ describe('what a Bot asks and offers', () => {
     await store.reload()
     const [{ suggestionId }] = store.suggestions(bot.id)
 
-    await store.closeSuggestion(bot, suggestionId, 'dismissed')
+    await store.setSuggestion(bot, suggestionId, 'dismissed')
 
     expect(store.suggestions(bot.id)).toMatchObject([{ title: 'Collect three voices', project: COURSE, status: 'dismissed' }])
   })
@@ -142,5 +142,90 @@ describe('what a Bot asks and offers', () => {
     await store.endRun(bot, runId, { status: 'done', text: '', cards: 2 })
 
     expect(store.runs(bot.id)).toMatchObject([{ runId, kind: 'patrol', status: 'done', cards: 2, suggestions: 0 }])
+  })
+})
+
+describe('what can go wrong around the notes', () => {
+  const ROOM = `${BOTS}/Bot 1`
+
+  test('a Bot that could not be made leaves its name free', async () => {
+    const { vault, store } = await setUp()
+    const create = vault.app.vault.create.bind(vault.app.vault)
+    jest.spyOn(vault.app.vault, 'create').mockImplementation(async (path, text) => {
+      if (path.endsWith('bot.json')) throw new Error('disk full')
+      return create(path, text)
+    })
+    await expect(store.create('Helper', 'all')).rejects.toThrow('disk full')
+    jest.restoreAllMocks()
+
+    expect((await store.create('Helper', 'all')).name).toBe('Helper')
+  })
+
+  test('a note that cannot be read is left out, and the others are shown', async () => {
+    const { vault, store, bot } = await setUp()
+    await store.addItem({ bot: bot.id, ...question })
+    const lost = vault.add(`${ITEMS}/c-lost.md`, '---\nkind: card\n---\n')
+    const read = vault.app.vault.read.bind(vault.app.vault)
+    jest.spyOn(vault.app.vault, 'read').mockImplementation(async (file) => {
+      if (file === lost) throw new Error('not downloaded')
+      return read(file)
+    })
+    jest.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    await store.reload()
+
+    expect(store.items(bot.id)).toHaveLength(1)
+    jest.restoreAllMocks()
+  })
+
+  test('fields that cannot be read are not written over', async () => {
+    const { vault, store, bot } = await setUp()
+    const runId = await store.addRun(bot, { kind: 'patrol', status: 'running', skipped: null })
+    const half = '---\nkind: "patrol\n---\n'
+    vault.write(`${ROOM}/runs/${runId}.md`, half)
+
+    await store.endRun(bot, runId, { status: 'done', text: 'Looked' })
+
+    expect(vault.text(`${ROOM}/runs/${runId}.md`)).toBe(half)
+  })
+
+  test('questions and suggestions go on with a renamed project', async () => {
+    const { vault, store, bot } = await setUp()
+    vault.add(COURSE, '')
+    await store.addItem({ bot: bot.id, ...question })
+    await store.addSuggestion(bot, { title: 'Collect three voices', project: COURSE, reason: '' })
+    await store.reload()
+    const stop = store.watch()
+
+    vault.rename('Projects', 'Work')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await store.reload()
+    stop()
+
+    expect(store.bot(bot.id)?.projects).toEqual(['Work/Course.md'])
+    expect(store.items(bot.id)[0].dedupeKey).toBe('stalled:Work/Course.md')
+    expect(store.suggestions(bot.id)[0].project).toBe('Work/Course.md')
+  })
+
+  test('what was typed goes into the room as it is named now, and nowhere once the Bot is gone', async () => {
+    const { vault, store, bot } = await setUp()
+    await store.rename(bot, 'Manager')
+
+    expect(await store.saveTyped(bot.id, 'MEMORY.md', 'Mornings are best', '')).toBe(`${BOTS}/Manager/MEMORY.md`)
+    expect(vault.text(`${BOTS}/Manager/MEMORY.md`)).toBe('Mornings are best')
+    await store.remove(store.bot(bot.id)!)
+    expect(await store.saveTyped(bot.id, 'MEMORY.md', 'Evenings', 'Mornings are best')).toBeNull()
+    expect([...vault.texts.keys()].filter((path) => path.startsWith(BOTS))).toEqual([])
+  })
+
+  test('what was typed goes beside a note that changed meanwhile', async () => {
+    const { vault, store, bot } = await setUp()
+    vault.write(`${ROOM}/MEMORY.md`, 'From the phone')
+
+    const path = await store.saveTyped(bot.id, 'MEMORY.md', 'From here', '')
+
+    expect(path).toMatch(/\/MEMORY \(\d{4}-\d\d-\d\d \d{4}\)\.md$/)
+    expect(vault.text(path!)).toBe('From here')
+    expect(vault.text(`${ROOM}/MEMORY.md`)).toBe('From the phone')
   })
 })

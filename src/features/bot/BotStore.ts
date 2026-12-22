@@ -7,6 +7,7 @@ import { countField, readNoteParts, textField, writeNoteParts, type NoteParts } 
 import { DEFAULT_BOT_SCHEDULE, readJobSchedule, type BotSchedule, type JobSchedule } from './botSchedule'
 import {
   BOT_JOBS,
+  targetOf,
   type Bot,
   type BotItem,
   type BotItemStatus,
@@ -168,9 +169,16 @@ export class BotStore {
       archived: false,
       schedule: DEFAULT_BOT_SCHEDULE,
     }
-    await this.app.vault.create(`${room}/${SOUL_NOTE}`, defaultSoul(name))
-    await this.app.vault.create(`${room}/${MEMORY_NOTE}`, '')
-    await this.app.vault.create(`${room}/${SETTINGS_FILE}`, `${JSON.stringify(settings, null, 2)}\n`)
+    try {
+      await this.app.vault.create(`${room}/${SOUL_NOTE}`, defaultSoul(name))
+      await this.app.vault.create(`${room}/${MEMORY_NOTE}`, '')
+      await this.app.vault.create(`${room}/${SETTINGS_FILE}`, `${JSON.stringify(settings, null, 2)}\n`)
+    } catch (error) {
+      // Half a room would hold on to the name without being a Bot.
+      const half = this.app.vault.getAbstractFileByPath(room)
+      if (half) await this.app.fileManager.trashFile(half)
+      throw error
+    }
     await this.reload()
     const made = this.bot(settings.id)
     if (!made) throw new Error('The new Bot could not be read')
@@ -282,7 +290,7 @@ export class BotStore {
     )
   }
 
-  async closeSuggestion(bot: Bot, suggestionId: string, status: 'accepted' | 'dismissed'): Promise<void> {
+  async setSuggestion(bot: Bot, suggestionId: string, status: BotSuggestionStatus): Promise<void> {
     await this.changeNote(`${bot.room}/suggestions/${suggestionId}.md`, ({ fields, body }) => ({ fields: { ...fields, status }, body }))
     await this.reload()
   }
@@ -317,6 +325,32 @@ export class BotStore {
   async readNote(path: string): Promise<string> {
     const file = this.app.vault.getAbstractFileByPath(path)
     return file instanceof TFile ? this.app.vault.read(file) : ''
+  }
+
+  /**
+   * Saves what the user typed over `before` in a note of a Bot, wherever its
+   * room is by now. Changed elsewhere meanwhile, the note stays and the text
+   * goes beside it. The path that was written, or null when the Bot is gone.
+   */
+  async saveTyped(botId: string, note: string, text: string, before: string): Promise<string | null> {
+    const bot = this.bot(botId)
+    if (!bot) return null
+    const path = `${bot.room}/${note}`
+    const now = new Date()
+    const beside = `${path.slice(0, -'.md'.length)} (${formatDate(now)} ${formatTime(now).replace(':', '')}).md`
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile)) {
+      await this.writeNote(path, text)
+      return path
+    }
+    let isChanged = false
+    await this.app.vault.process(file, (current) => {
+      isChanged = current !== before && current !== text
+      return isChanged ? current : text
+    })
+    if (!isChanged) return path
+    await this.writeNote(beside, text)
+    return beside
   }
 
   async writeNote(path: string, text: string): Promise<void> {
@@ -391,13 +425,13 @@ export class BotStore {
 
   private async readItems(): Promise<BotItem[]> {
     const files = listFilesInFolder(this.app, this.itemsFolder, { markdownOnly: true, recursive: false })
-    const items = await Promise.all(files.map(async (file) => readItem(await this.partsOf(file), file)))
+    const items = await Promise.all(files.map((file) => this.partsOf(file, readItem)))
     return items.flatMap((item) => (item ? [item] : [])).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
 
   private async readSuggestions(bot: Bot): Promise<BotSuggestion[]> {
     const files = listFilesInFolder(this.app, `${bot.room}/suggestions`, { markdownOnly: true, recursive: false })
-    const found = await Promise.all(files.map(async (file) => readSuggestion(await this.partsOf(file), file)))
+    const found = await Promise.all(files.map((file) => this.partsOf(file, readSuggestion)))
     return found.flatMap((suggestion) => (suggestion ? [suggestion] : [])).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
   }
 
@@ -406,12 +440,13 @@ export class BotStore {
       // Their names begin with the time.
       .sort((a, b) => b.name.localeCompare(a.name))
       .slice(0, RUNS_READ)
-    const runs = await Promise.all(files.map(async (file) => readRun(await this.partsOf(file), file)))
+    const runs = await Promise.all(files.map((file) => this.partsOf(file, readRun)))
     return runs.flatMap((run) => (run ? [run] : [])).sort((a, b) => b.startedAt.localeCompare(a.startedAt))
   }
 
-  private async partsOf(file: TFile): Promise<NoteParts> {
-    return readNoteParts((await this.textOf(file.path)) ?? '')
+  private async partsOf<T>(file: TFile, read: (parts: NoteParts, file: TFile) => T | null): Promise<T | null> {
+    const parts = readNoteParts((await this.textOf(file.path)) ?? '')
+    return parts && read(parts, file)
   }
 
   private async textOf(path: string): Promise<string | null> {
@@ -423,9 +458,15 @@ export class BotStore {
     const known = this.read.get(path)
     if (known?.mtime === file.stat.mtime) return known.text
     const { mtime } = file.stat
-    const text = await this.app.vault.read(file)
-    this.read.set(path, { mtime, text })
-    return text
+    try {
+      const text = await this.app.vault.read(file)
+      this.read.set(path, { mtime, text })
+      return text
+    } catch (error) {
+      // One note out of reach does not take the others with it.
+      console.error('[Bot] Could not read a note', path, error)
+      return null
+    }
   }
 
   // --- writing ---
@@ -444,7 +485,8 @@ export class BotStore {
     if (!(file instanceof TFile)) return
     this.read.delete(path)
     await this.app.vault.process(file, (text) => {
-      const changed = change(readNoteParts(text))
+      const parts = readNoteParts(text)
+      const changed = parts && change(parts)
       return changed ? writeNoteParts(changed) : text
     })
   }
@@ -461,7 +503,7 @@ export class BotStore {
     await this.reload()
   }
 
-  /** A project note, or a folder of them, was renamed: the Bots go on looking after it. */
+  /** A note, or a folder of them, was renamed: the Bots go on looking after it, and asking about it. */
   private async followProject(oldPath: string, path: string): Promise<void> {
     const moved = (project: string): string =>
       project === oldPath || project.startsWith(`${oldPath}/`) ? path + project.slice(oldPath.length) : project
@@ -472,6 +514,23 @@ export class BotStore {
         return { ...settings, projects: projects === 'all' ? projects : projects.map(moved) }
       })
     }
+    let isChanged = false
+    for (const [botId, suggestions] of [...this.suggestions_]) {
+      const room = this.bot(botId)?.room
+      for (const { suggestionId, project } of suggestions) {
+        if (!room || !project || moved(project) === project) continue
+        isChanged = true
+        await this.changeNote(`${room}/suggestions/${suggestionId}.md`, ({ fields, body }) => ({ fields: { ...fields, project: moved(project) }, body }))
+      }
+    }
+    for (const item of [...this.items_]) {
+      const target = targetOf(item)
+      if (moved(target) === target) continue
+      isChanged = true
+      const dedupeKey = item.dedupeKey.slice(0, -target.length) + moved(target)
+      await this.changeNote(this.itemPath(item.itemId), ({ fields, body }) => ({ fields: { ...fields, dedupeKey }, body }))
+    }
+    if (isChanged) await this.reload()
   }
 }
 
