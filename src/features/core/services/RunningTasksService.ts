@@ -40,7 +40,8 @@ export interface RunningTaskDeletion {
   rejectChanged?: boolean
 }
 
-class TimerWriteUnconfirmedError extends Error {}
+/** The timer may be on disk after all: the file could not be read back. */
+export class TimerWriteUnconfirmedError extends Error {}
 
 /** The saved timers no longer match the row, which is not a storage failure. */
 class TimerChangedError extends Error {}
@@ -55,17 +56,29 @@ export class TimerSaveFailedError extends Error {
     readonly repeated: boolean,
   ) {
     super(error instanceof Error ? error.message : String(error))
-    this.unconfirmed = error instanceof TimerWriteUnconfirmedError
   }
-
-  /** The timer may be on disk after all: the file could not be read back. */
-  readonly unconfirmed: boolean
 }
 
-export function timerSaveFailedMessage(tv: ScopedTranslator<'taskChuteView'>, error: TimerSaveFailedError): string {
+/** What to tell the user, or undefined when the error is not about saving. */
+export function timerSaveErrorMessage(tv: ScopedTranslator<'taskChuteView'>, error: unknown): string | undefined {
+  if (error instanceof TimerWriteUnconfirmedError) {
+    return tv('notices.timerWriteUnconfirmed', 'Could not confirm the timer change. Reload before retrying.')
+  }
+  if (!(error instanceof TimerSaveFailedError)) return undefined
   return error.repeated
     ? tv('notices.timerSaveFailedAgain', 'Failed to save. Restart Obsidian.')
     : tv('notices.timerSaveFailed', 'Failed to save.')
+}
+
+function parseTimers(raw: string): unknown[] {
+  let parsed: unknown
+  try {
+    parsed = raw ? JSON.parse(raw) : [] // an empty file holds no timers
+  } catch {
+    throw new InvalidRunningTasksDataError('Invalid JSON in running-task.json')
+  }
+  if (!Array.isArray(parsed)) throw new InvalidRunningTasksDataError('running-task.json must contain an array')
+  return parsed
 }
 
 function selectTimer(records: RunningTaskRecord[], options: RunningTaskDeletion): RunningTaskRecord | undefined {
@@ -149,17 +162,14 @@ export class RunningTasksService {
 
   constructor(private plugin: TaskChutePluginLike) {}
 
-  /**
-   * After a save that could not be confirmed, the next try can find that timer
-   * already on disk. That is the same trouble going on, not a stale row.
-   */
+  /** Tells a failure to save apart from other refusals, and one that keeps happening. */
   private async trackSave(save: () => Promise<void>): Promise<void> {
     try {
       await save()
       this.lastSaveFailed = false
     } catch (error) {
-      if (error instanceof InvalidRunningTasksDataError) throw error
-      if (error instanceof TimerChangedError && !this.lastSaveFailed) throw error
+      if (error instanceof InvalidRunningTasksDataError || error instanceof TimerChangedError ||
+        error instanceof TimerWriteUnconfirmedError) throw error
       const repeated = this.lastSaveFailed
       this.lastSaveFailed = true
       throw new TimerSaveFailedError(error, repeated)
@@ -229,15 +239,7 @@ export class RunningTasksService {
     await this.trackSave(() => serializeRunningTaskMutation(adapter, dataPath, async () => {
       let existing: unknown[] = [];
       if (await adapter.exists(dataPath)) {
-        const raw = await adapter.read(dataPath);
-        let parsed: unknown
-        try {
-          parsed = raw ? JSON.parse(raw) : [] // an empty file holds no timers
-        } catch {
-          throw new InvalidRunningTasksDataError('Invalid JSON in running-task.json')
-        }
-        if (!Array.isArray(parsed)) throw new InvalidRunningTasksDataError('running-task.json must contain an array')
-        existing = parsed
+        existing = parseTimers(await adapter.read(dataPath))
       }
 
       if (mode === 'start' && existing.some(entry => this.isRunningTaskRecord(entry) &&
@@ -296,8 +298,7 @@ export class RunningTasksService {
     const path = `${this.plugin.pathManager.getLogDataPath()}/running-task.json`
     const adapter = this.plugin.app.vault.adapter
     await this.trackSave(() => serializeRunningTaskMutation(adapter, path, async () => {
-      const entries: unknown = JSON.parse(await adapter.read(path))
-      if (!Array.isArray(entries)) throw new InvalidRunningTasksDataError()
+      const entries = parseTimers(await adapter.read(path))
       const target = selectTimer(entries.filter((entry): entry is RunningTaskRecord => this.isRunningTaskRecord(entry)), selector)
       if (!target) throw new TimerChangedError('Timer changed before update')
       target.slotKey = changes.slotKey
@@ -399,6 +400,7 @@ export class RunningTasksService {
           record.date === targetDate && record.instanceId === instanceId)) return 0
         target.date = targetDate
         await this.writeAndConfirm(dataPath, parsed)
+        this.lastSaveFailed = false
         return 1
       }
 
@@ -468,7 +470,10 @@ export class RunningTasksService {
         const target = selectTimer(records, options)
         // Only the exact snapshot confirms a deletion after a late write error.
         if (!target) {
-          if (retry && raw === attemptedWrite) return 1
+          if (retry && raw === attemptedWrite) {
+            this.lastSaveFailed = false
+            return 1
+          }
           if (options.rejectChanged && records.some(record =>
             record.date === stoppedTimer.date && (record.instanceId === instanceId ||
               (!record.instanceId && record.taskPath === taskPath)),
@@ -501,6 +506,7 @@ export class RunningTasksService {
       const retained = (parsed as unknown[]).filter(entry => !this.isRunningTaskRecord(entry) || kept.has(entry))
       attemptedWrite = JSON.stringify(retained, null, 2)
       await adapter.write(dataPath, attemptedWrite)
+      this.lastSaveFailed = false
       return records.length - filtered.length
     }
     return await serializeRunningTaskMutation(adapter, dataPath, async () => {

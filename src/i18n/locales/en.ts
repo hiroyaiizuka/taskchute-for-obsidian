@@ -509,6 +509,7 @@ export const en = {
       taskResetFailed: "Failed to reset task",
       deletedTaskRestored: "Restored \"{title}\" for {date}.",
       taskStartFailed: "Failed to start task",
+      timerWriteUnconfirmed: "Could not confirm the timer change. Reload before retrying.",
       timerSaveFailed: "Failed to save.",
       timerSaveFailedAgain: "Failed to save. Restart Obsidian.",
       taskStopFailed: "Failed to stop task",

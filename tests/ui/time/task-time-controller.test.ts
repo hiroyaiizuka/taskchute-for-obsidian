@@ -1,4 +1,4 @@
-import { TimerSaveFailedError } from '@/features/core/services/RunningTasksService'
+import { TimerSaveFailedError, TimerWriteUnconfirmedError } from '@/features/core/services/RunningTasksService'
 import { Notice } from 'obsidian'
 import TaskTimeController, { TaskTimeControllerHost } from '@/ui/time/TaskTimeController'
 import type { TaskInstance } from '@/types'
@@ -210,6 +210,7 @@ describe('TaskTimeController', () => {
 
   test.each([
     [new Error('running state failed'), 'Failed to save running task'],
+    [new TimerWriteUnconfirmedError(), 'Could not confirm the timer change. Reload before retrying.'],
     [new TimerSaveFailedError(new Error('disk full'), false), 'Failed to save.'],
     [new TimerSaveFailedError(new Error('disk full'), true), 'Failed to save. Restart Obsidian.'],
   ])('failed timer persistence leaves the task idle without starting AI (%s)', async (persistenceError, notice) => {

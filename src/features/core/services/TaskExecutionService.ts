@@ -4,7 +4,7 @@ import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { ScopedTranslator } from '@/i18n'
-import { timerSaveFailedMessage, TimerSaveFailedError, timerSelector, type RunningTaskDeletion } from './RunningTasksService'
+import { timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
   instance: TaskInstance
@@ -165,7 +165,7 @@ export class TaskExecutionService {
       console.error('[TaskExecutionService] startInstance failed', error)
       // A caller can drop a duplicate that failed to start, so an unconfirmed
       // timer must not outlive it.
-      const leftover = savedTimer ?? (error instanceof TimerSaveFailedError && error.unconfirmed && inst.isDuplicate
+      const leftover = savedTimer ?? (error instanceof TimerWriteUnconfirmedError && inst.isDuplicate
         ? timerSelector(inst, this.host.getCurrentDateString()) : undefined)
       if (leftover) {
         try {
@@ -189,9 +189,8 @@ export class TaskExecutionService {
       } catch {
         /* rollback re-render is best effort */
       }
-      new Notice(error instanceof TimerSaveFailedError
-        ? timerSaveFailedMessage((key, fallback) => this.host.tv(key, fallback), error)
-        : this.host.tv('notices.taskStartFailed', 'Failed to start task'))
+      new Notice(timerSaveErrorMessage((key, fallback) => this.host.tv(key, fallback), error)
+        ?? this.host.tv('notices.taskStartFailed', 'Failed to start task'))
       return false
     }
   }
