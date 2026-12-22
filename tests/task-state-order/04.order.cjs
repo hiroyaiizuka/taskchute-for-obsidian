@@ -2,7 +2,7 @@ const { BackupRestoreService } = require('@/features/log/services/BackupRestoreS
 const { ExecutionLogDeltaWriter } = require('@/features/log/services/ExecutionLogDeltaWriter')
 const { ExecutionService } = require('@/features/core/services/ExecutionService')
 const { ExecutionLogService } = require('@/features/log/services/ExecutionLogService')
-const { fixture } = require('./views.cjs')
+const { fixture, flush } = require('./views.cjs')
 const observe = require('./observe.cjs')
 
 test.each(['after-fail', 'before-fail', 'after-success', 'before-success'])('append %s', async order => {
@@ -41,16 +41,19 @@ test.each(['after-fail', 'before-fail', 'after-success', 'before-success'])('app
     expect(ids()).toContain(id)
   }
   await append('old')
+  // A restore may hold the append until it finishes, so awaiting it in here would deadlock.
+  let added
+  const start = () => { added = append('new'); return Promise.race([added, flush()]) }
   const trash = plugin.app.fileManager.trashFile
   plugin.app.fileManager.trashFile = async file => {
     if (file.path !== delta) return trash(file)
     const copy = [...vault.files].find(([p]) => p.includes('/.restore-quarantine/'))
     expect(copy[1].text).toBe(vault.files.get(delta).text)
     trace.push('copied')
-    if (order.startsWith('before')) await append('new')
+    if (order.startsWith('before')) await start()
     await trash(file)
     trace.push('removed')
-    if (order.startsWith('after')) await append('new')
+    if (order.startsWith('after')) await start()
   }
   const fail = order.endsWith('fail')
   const modify = plugin.app.vault.modify
@@ -64,6 +67,7 @@ test.each(['after-fail', 'before-fail', 'after-success', 'before-success'])('app
   const restore = new BackupRestoreService(plugin).restoreFromBackup(month, backup)
   if (fail) await expect(restore).rejects.toThrow('snapshot rejected')
   else await restore
+  await added
   expect(trace).toContain('removed')
   expect(trace).toContain(fail ? 'reject' : 'commit')
   expect(trace.filter(t => t[0] === 'accepted')).toHaveLength(2)

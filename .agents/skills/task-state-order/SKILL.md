@@ -12,7 +12,7 @@ description: TaskChute の同日計測、AI 終了と中断、ログ復元、複
 [Task state order](../../../.github/workflows/task-state-order.yml) は専用のスキル、スクリプト、試験、この workflow を変更する PR で動く。対象は GitHub の仮合流。ログ冒頭の HEAD と src を照合する。Actions の既存実行を再検査するときは対象の run ID を確認して `gh run rerun RUN_ID` を使う。通常 Jest は `*.order.cjs` を収集しない。全件、比較、故障注入は Actions に限る。
 
 - `models` は隔離 HOME で `nice -n 15 node scripts/task-state-order/models.mjs` を実行する。TLC 1.8.0 の jar は SHA-256、tla 0.0.24 と TypeScript 6.0.2 は checker.lock の SHA-256 と npm の SHA-512 で確認する。工具は一時領域にだけ展開する。
-- `replay` は Node 22.22.1、UTC、`npm ci --ignore-scripts` 後に隔離 HOME で `nice -n 15 node scripts/task-state-order/replay.mjs` を実行する。各番号で通常全件、正常例に対する製品の故障注入、復元後の全件を順に確認する。変更は一時コピー内だけで、注入ごとに元のファイルに戻して一致を確認する。35試験で36判定。03 の旧回と次回を個別判定する。
+- `replay` は Node 22.22.1、UTC、`npm ci --ignore-scripts` 後に隔離 HOME で `nice -n 15 node scripts/task-state-order/replay.mjs` を実行する。各番号で通常全件、正常例に対する製品の故障注入、復元後の全件を順に確認する。変更は一時コピー内だけで、注入ごとに元のファイルに戻して一致を確認する。UTC 以外で始めると `Run with TZ=UTC` を示し、判定を出さずに止まる。35試験で36判定。03 の旧回と次回を個別判定する。
 - 軽い追試だけなら依存のある隔離コピーで次を実行する。ほかの番号も同様に1本ずつ流す。
 
 ```sh
@@ -27,10 +27,10 @@ env -u ZDOTDIR -u HISTFILE -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME
 
 ### 途中の見落としを検出する対照
 
-各番号1件の故障に加え、`scripts/task-state-order/review-faults.mjs` で次の6件を調べる。
+各番号1件の故障に加え、`scripts/task-state-order/review-faults.mjs` で次の6件を調べる。全13件に、狙った失敗が起きたことを保存値や起動数で確かめる関数を付ける。故障の置換箇所は、直す前と直した後の製品の両方にある行を選ぶ。
 
-- 02 は指定削除直後とログ直後に B の ID と開始時刻を保存先から読み、最後の保存で復活しても途中で消えれば違反。モデルでも A が先の正常経路を使い、`removedOnly` と `loggedOnly` で各1状態の disk だけを空にする。全状態集合の差と最初の違反位置を照合する。
-- 09 は各呼出しの子を全件数え、子のタスク ID と回 ID、画面の起動結果、管理中の回と対象行を照合する。起動前失敗と直後の待機は各0件、初回・同日再読・翌日は順に1・0・1件。初回だけ子2件、または起動結果のパス違いで違反。
+- 02 は指定削除直後とログ直後に B の ID と開始時刻を保存先から読み、最後に復活しても途中で消えれば違反。書込の回数は判定に使わない。モデルでも A が先の正常経路を使い、`removedOnly` と `loggedOnly` で各1状態の disk だけを空にする。全状態集合の差と最初の違反位置を照合する。
+- 09 は各呼出しの子を全件数え、子のタスク ID と回 ID、画面の起動結果、管理中の回と対象行を照合する。起動前失敗と直後の待機は各0件、初回・同日再読・翌日は順に1・0・1件。初回だけ子2件、または起動結果のパス違いで違反。基本の故障は実行印と稼働状態の両方を無視させ、同日再読の二重起動を起こす。途中の実行印は trace に残すだけで、起動数と最後の印で判定する。
 - 10 は初回から再処理後まで各段階のログを行 ID と開始時刻で照合する。初回の同じ完了2件は違反。再処理の前に次回の AI と連携相手の行 ID・開始時刻が保存先と画面で一致し、今回開始した時刻以降であることを確認する。次回の Write が消えた対照だけは `UNREACHED` と理由 `next partner timer` を要求する。
 
 ## 対応表
@@ -41,10 +41,10 @@ env -u ZDOTDIR -u HISTFILE -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME
 |---|---|---|
 |02 Timers 23|features/core/services/TaskExecutionService.ts 141,218–232、View 4156、同 services/RunningTasksService.ts 104–168,313–344,438|同日2画面、2行。B 開始後の A の再読有無、または A 開始後に B が両行保存。A の指定削除、ログ、同日保存の各段階で B が残る。実測は両画面の ID・開始と A の完了1件まで。|
 |03 Reconnect 11|features/ai-task/services/TerminalSessionBroker.ts 1818–1840、Manager 3288–3312,3477,3550,4012|再接続1回。CLI 7 の読取完了とシェル0の通知を入れ替える。欠落は0、有効なら CLI の時刻と失敗7を残す。同じ結果の並行読取は1回に集約。実測は重複、旧読取中の次回開始、次回終了の前後も再読する。|
-|04 Restore 12|features/log/services/BackupRestoreService.ts 127–162,296–358、同 ExecutionLogDeltaWriter.ts 60–98、ExecutionLogService.ts 100–126,493–525|既存差分1件、空の復元先、同一端末の追記1件。退避コピー後の原本除去前後に追記。失敗時は両方、成功時は新規分だけを残す。自動再集計は月ロック解放後に待ち、ExecutionService.loadTodayExecutions で再読する。|
+|04 Restore 12|features/log/services/BackupRestoreService.ts 127–162,296–358、同 ExecutionLogDeltaWriter.ts 60–98、ExecutionLogService.ts 100–126,493–525|既存差分1件、空の復元先、同一端末の追記1件。退避コピー後の原本除去前後に追記を始める。復元が追記を待たせる直し方もあるため、追記の完了は復元の後に待つ。失敗時は両方、成功時は新規分だけを残す。自動再集計は月ロック解放後に待ち、ExecutionService.loadTodayExecutions で再読する。|
 |07 Copies 10|features/core/services/TaskMutationService.ts 112–148、同 TaskLoaderService.ts 1040、RunningTasksService.ts 555–581|同一ノートの原本と複製1を計測、複製2は未着手。どちらを止めても完了と残る計測が各1行、複製2も残る。モデルは照合直前の行集合を扱い、実測は通常順と逆順も区別する。|
 |08 Recovery 8|View 925–941,4545–4599、services/DayStatePersistenceService.ts 390–451,598–616,781–810|月の読取失敗、保護、監視開始前後の回復、通知有無、手動再操作。失敗中は書込ゼロ、回復後の複製を保存する。実測は1・2画面、新画面、親サービス再作成と別日の保持を含む。|
-|09 Ambient 14|features/ai-task/services/AiTaskAmbientScheduler.ts 161–205、同 AiTaskAmbientScheduleStateStore.ts 134–153、View 1361–1436|1予定の受理と記録の間に再読。実行印または再読後の稼働状態で同日再起動を防ぐ。起動前失敗の待機は1段、翌日は前回終了済み。実測で2件目の準備待ち、受理した子、60秒後と翌日を照合する。|
+|09 Ambient 14|features/ai-task/AiTaskAmbientRuntime.ts 16–92、同 services/AiTaskAmbientScheduler.ts 161–205、同 AiTaskAmbientScheduleStateStore.ts 134–153、View 1361–1436|1予定の受理と記録の間に再読。実行印または再読後の稼働状態で同日再起動を防ぐ。起動前失敗の待機は1段、翌日は前回終了済み。実測で2件目の準備待ち、受理した子、60秒後と翌日を照合する。|
 |10 Interrupt 17|Manager 2307–2372,3926–4065、View 2002–2041,2184–2257,5255|旧回1件、独立した人の計測1件。会話単独・連携・端末再接続・端末切断。中断処理後の次回が旧回の再処理で終了しない。接続維持なら旧回を保つ。実測では再読した回 ID、修復回数、両画面で再処理後の時刻とログを確認する。|
 
 ## 境界と保守

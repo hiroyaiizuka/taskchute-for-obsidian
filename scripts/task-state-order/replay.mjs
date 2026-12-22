@@ -6,6 +6,8 @@ import { homedir, userInfo } from 'node:os'
 import { reviewFaults } from './review-faults.mjs'
 
 assert.notEqual(homedir(), userInfo().homedir)
+// The expected log times are UTC, so any other zone would report false violations.
+assert.equal(Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', 'Run with TZ=UTC')
 const root = mkdtempSync(join(homedir(), 'replay-'))
 for (const item of ['src', 'tests', '__mocks__', 'jest.config.js', 'tsconfig.json',
   'tsconfig.test.json', 'package.json', 'manifest.json']) {
@@ -23,30 +25,50 @@ const scenarios = {
   '10': 'solo linked terminal detached',
 }
 
+const { deepEqual } = assert
 const view = 'features/core/views/TaskChuteView'
+const execution = 'features/core/services/TaskExecutionService'
 const faults = {
-  '02': ['visible', 'stop only visible', view,
-    'save(runningInstances, viewDateString)',
-    'save(this.taskInstances.some(i => i.state === "done") ? [] : runningInstances, viewDateString)'],
-  '03': ['delayed', 'attach delayed', 'features/ai-task/services/AiTaskManager',
-    'if (!exit || internal.cliExitFile !== path', 'if (!exit || exit.exitCode === 7 || internal.cliExitFile !== path'],
-  '04': ['after-fail', 'append after-fail', 'features/log/services/BackupRestoreService',
-    'const mergedContent = this.mergeRollbackDeltaContent(quarantinedContent, currentContent)',
-    'const mergedContent = quarantinedContent'],
-  '07': ['base', 'stop base then reverse rows', 'features/core/services/RunningTasksService',
+  '02': ['visible', 'stop only visible', [[execution, 'const heatmap = new HeatmapService({',
+    "await this.host.app.vault.adapter.write('LOGS/running-task.json', '[]')\n      const heatmap = new HeatmapService({"]],
+  ({ actual, expected }) => deepEqual(actual, { ...expected, after: [], views: [[], []] })],
+  '03': ['delayed', 'attach delayed', [['features/ai-task/services/AiTaskManager',
+    'if (!exit || internal.cliExitFile !== path', 'if (!exit || exit.exitCode === 7 || internal.cliExitFile !== path']],
+  ({ actual: { saved, reread } }) => {
+    deepEqual([saved.cli, saved.notes[0].slice(1, 3)], [null, ['succeeded', 0]])
+    deepEqual(reread, saved)
+  }],
+  '04': ['after-fail', 'append after-fail', [['features/log/services/BackupRestoreService',
+    "${needsSeparator ? '\\n' : ''}${currentContent}", "${needsSeparator ? '\\n' : ''}"]],
+  ({ actual }) => deepEqual(actual, { pending: ['old'], auto: ['old'], loaded: ['old'], month: ['old'] })],
+  '07': ['base', 'stop base then reverse rows', [['features/core/services/RunningTasksService',
     'const sameId = instances.filter((inst) => inst.instanceId === record.instanceId)',
-    'const sameId = instances.filter((inst) => inst.state === "idle" && inst.instanceId !== record.instanceId)'],
-  '08': ['delivered', 'retry after recovery delivered', 'services/DayStatePersistenceService',
-    'month.days[dateKey] = cloneDayState(state);', 'month.days[dateKey] = { ...cloneDayState(state), duplicatedInstances: [] };'],
-  '09': ['marked', 'scheduled marked', 'features/ai-task/services/AiTaskAmbientScheduleStateStore',
-    'return this.getState().executions[normalizedIdentity]?.lastExecutedDate === dateKey', 'return false'],
-  '10': ['solo', 'late recovery solo', view, 'if (targets.length === 0) continue',
-    'if (targets.length === 0) { await this.runningTasksService.deleteByInstanceOrPath({ taskPath: record.taskPath }); continue }'],
+    'const sameId = instances.filter((inst) => inst.state === "idle" && inst.instanceId !== record.instanceId)']],
+  ({ actual, expected }) => {
+    const [[kept]] = expected.running
+    deepEqual(actual.rows.filter(([id]) => id === kept).map(([, state]) => state), ['idle', 'running'])
+    deepEqual({ ...actual, rows: null }, { ...expected, rows: null })
+  }],
+  '08': ['delivered', 'retry after recovery delivered', [['services/DayStatePersistenceService',
+    'month.days[dateKey] = cloneDayState(state);', 'month.days[dateKey] = { ...cloneDayState(state), duplicatedInstances: [] };']],
+  ({ actual, expected }) => deepEqual(actual, { ...expected, persisted: false })],
+  // Either the mark or the live run may stop a second launch, so the fault ignores both.
+  '09': ['marked', 'scheduled marked', [
+    ['features/ai-task/services/AiTaskAmbientScheduler', 'this.options.stateStore.isExecuted(', 'false && this.options.stateStore.isExecuted('],
+    [view, 'if (alreadySatisfied) {', 'if (alreadySatisfied && pathInstances.some(i => i.state !== "idle")) {'],
+  ], ({ actual }) => {
+    deepEqual(actual.stages.map(s => s.children.length), [1, 1, 1])
+    assert.equal(actual.marked, true)
+  }],
+  '10': ['solo', 'late recovery solo', [[view, 'if (targets.length === 0) continue',
+    'if (targets.length === 0) { await this.runningTasksService.deleteByInstanceOrPath({ taskPath: record.taskPath }); continue }']],
+  ({ actual, expected }) =>
+    deepEqual(actual, { ...expected, disk: [expected.personal], rows: [expected.personal] })],
 }
 
 function run(id, phase, fault) {
   const broken = Boolean(fault)
-  const [label, title, , , , verify, verdict = 'VIOLATION'] = fault ?? []
+  const [label, title, , verify, verdict = 'VIOLATION'] = fault ?? []
   const report = join(root, phase + id + '.json')
   const args = ['node_modules/jest/bin/jest.js', '--runInBand', '--json', '--outputFile', report,
     '--testMatch=**/task-state-order/' + id + '.order.cjs']
@@ -84,7 +106,7 @@ function run(id, phase, fault) {
   if (broken) {
     assert.deepEqual(failed, names, 'Fault escaped')
     assert.equal(rows[0].verdict, verdict)
-    verify?.(rows[0])
+    verify(rows[0])
   } else if (failed.length) {
     for (const kind of ['VIOLATION', 'UNREACHED']) {
       const group = failures.filter(row => row.verdict === kind).map(row => row.name).sort()
@@ -103,19 +125,24 @@ function check(id, stage, action) {
 }
 
 function inject(id, phase, fault, baseline) {
-  const [label, , path, original, mutant] = fault
-  const file = join(root, 'src', path + '.ts')
-  const source = readFileSync('src/' + path + '.ts', 'utf8')
-  assert.equal(readFileSync(file, 'utf8'), source)
-  assert.equal(source.split(original).length, 2, 'Mutation site drift')
+  const [label, , edits] = fault
+  const files = edits.map(([path, original, mutant]) => {
+    const file = join(root, 'src', path + '.ts')
+    const source = readFileSync('src/' + path + '.ts', 'utf8')
+    assert.equal(readFileSync(file, 'utf8'), source)
+    assert.equal(source.split(original).length, 2, 'Mutation site drift')
+    return { file, source, broken: source.replace(original, () => mutant) }
+  })
   assert.ok(baseline && !baseline.some(s => s.endsWith(' ' + id + '-' + label)), 'Control must pass before mutation')
   try {
-    writeFileSync(file, source.replace(original, mutant))
+    for (const { file, broken } of files) writeFileSync(file, broken)
     run(id, phase, fault)
-    console.log('CAUGHT', id, path, original, '=>', mutant)
+    console.log('CAUGHT', id, edits)
   } finally {
-    writeFileSync(file, source)
-    assert.equal(readFileSync(file, 'utf8'), source)
+    for (const { file, source } of files) {
+      writeFileSync(file, source)
+      assert.equal(readFileSync(file, 'utf8'), source)
+    }
   }
 }
 

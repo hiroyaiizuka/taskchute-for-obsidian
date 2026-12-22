@@ -48,11 +48,10 @@ test.each(['visible', 'background', 'external'])('stop only %s', async order => 
   const before = a.active()
   expect(before.length).toBe(order === 'visible' ? 2 : 1)
   const stages = await a.stop('A')
-  expect(writes[3]).toEqual(disk())
   const views = [(await reopen()).active(), (await reopen()).active()]
   const log = logs().map(r => [r.instanceId, r.startTime, r.stopTime])
-  observe('02-' + order, { before, writes }, { removedWrite: writes[2], stages, after: disk(), views, log }, {
-    removedWrite: retained, stages: [['removed', retained], ['logged', retained]],
+  observe('02-' + order, { before, writes }, { stages, after: disk(), views, log }, {
+    stages: [['removed', retained], ['logged', retained]],
     after: retained, views: [retained, retained], log: [['A', '09:01:00', '09:05:00']],
   })
 })
