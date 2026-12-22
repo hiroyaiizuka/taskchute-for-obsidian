@@ -14,7 +14,9 @@ if (process.env.FAKE_CRASH) {
   process.exit(1)
 }
 
-const SESSION = 'session-1'
+let SESSION = 'session-1'
+let sessions = 0
+const said = []
 let turn = null
 let nextRequest = 100
 const waiting = new Map()
@@ -54,6 +56,16 @@ async function prompt(id, text) {
   } else if (text === 'child') {
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
     say(String(child.pid))
+  } else if (text === 'late permission') {
+    // Asks only once it was told to stop, as when the two cross each other.
+    turn = async () => {
+      const answer = await ask('session/request_permission', { sessionId: SESSION, toolCall: { toolCallId: 't2' }, options: [] })
+      say(answer.result.outcome.outcome)
+      finish('cancelled')
+    }
+  } else if (text === 'what happened') {
+    say(said.join(', '))
+    finish('end_turn')
   } else if (text === 'crash') {
     console.error('out of memory')
     process.exit(3)
@@ -69,6 +81,7 @@ const handlers = {
     agentInfo: { name: 'fake', version: '1.2.3' },
     agentCapabilities: {
       loadSession: true,
+      sessionCapabilities: { close: {} },
       ...(process.env.FAKE_AUTH ? { auth: { status: {} } } : {}),
     },
     authMethods: [
@@ -80,6 +93,10 @@ const handlers = {
   }),
   'auth/status': () => ({ state: process.env.FAKE_AUTH }),
   authenticate: () => ({}),
+  'session/close': ({ sessionId }) => {
+    said.push(`closed ${sessionId}`)
+    return {}
+  },
   'session/load': () => {
     say('said before')
     return { configOptions: modelOption('b') }
@@ -99,10 +116,22 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       send({ id, error: { code: -32000, message: 'Authentication required' } })
       return
     }
+    if (process.env.FAKE_SECOND_FAILS && sessions === 1) {
+      say('still here')
+      send({ id, error: { code: -32603, message: 'Internal error' } })
+      return
+    }
+    sessions += 1
+    if (sessions > 1) say('still here')
+    SESSION = `session-${sessions}`
     update({ sessionUpdate: 'available_commands_update', availableCommands: [] })
     update({ sessionUpdate: 'plan', entries: [] }, 'another session')
     send({ id, result: { sessionId: SESSION, configOptions: modelOption('a') } })
   } else if (method === 'session/prompt') void prompt(id, params.prompt[0].text)
-  else if (method === 'session/cancel') turn?.('cancelled')
+  else if (method === 'session/cancel') {
+    said.push(`cancelled ${params.sessionId}`)
+    turn?.('cancelled')
+  } else if (method === 'authenticate' && process.env.FAKE_SLOW_LOGIN) said.push('sign-in started')
+  else if (method === '$/cancel_request') said.push('withdrawn')
   else send({ id, result: handlers[method](params) })
 })

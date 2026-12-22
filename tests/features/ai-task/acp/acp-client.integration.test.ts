@@ -2,7 +2,7 @@ import type { RequestPermissionOutcome, SessionUpdate } from '@agentclientprotoc
 import { tmpdir } from 'os'
 import { join } from 'path'
 
-import { AcpAuthRequiredError, AcpClient, AcpExitError, type AcpClientEvents } from '@/features/ai-task/acp/AcpClient'
+import { AcpAuthRequiredError, AcpClient, AcpExitError, AcpSignInCancelledError, type AcpClientEvents } from '@/features/ai-task/acp/AcpClient'
 import { NodeProcessGateway } from '@/features/ai-task/services/NodeProcessGateway'
 import { isAlive, waitUntil } from '../brokerTestUtils'
 
@@ -73,6 +73,49 @@ describe('AcpClient', () => {
     await expect(turn).resolves.toBe('cancelled')
     await waitUntil(() => said().length === 1, 'the permission was answered')
     expect(said()).toEqual(['{"outcome":{"outcome":"cancelled"}}'])
+  })
+
+  test('answers a permission request that crossed the stop without asking', async () => {
+    const asked = jest.fn(() => new Promise<RequestPermissionOutcome>(() => undefined))
+    const { client, said } = createClient({}, { onPermission: asked })
+    await client.start()
+    await client.newSession()
+    const turn = client.prompt(text('late permission'))
+    client.cancelTurn()
+    await expect(turn).resolves.toBe('cancelled')
+    expect(said()).toEqual(['cancelled'])
+    expect(asked).not.toHaveBeenCalled()
+  })
+
+  test('ends the conversation before when another is opened', async () => {
+    const { client, said } = createClient()
+    await client.start()
+    await client.newSession()
+    const turn = client.prompt(text('wait'))
+    await expect(client.newSession()).resolves.toBe('session-2')
+    await expect(turn).resolves.toBe('cancelled')
+    await client.prompt(text('what happened'))
+    expect(said()).toEqual(['still here', 'cancelled session-1, closed session-1'])
+  })
+
+  test('stays in the conversation, missing nothing, when another cannot be opened', async () => {
+    const { client, said } = createClient({ FAKE_SECOND_FAILS: '1' })
+    await client.start()
+    await client.newSession()
+    await expect(client.newSession()).rejects.toThrow('Internal error')
+    expect(client.currentSessionId).toBe('session-1')
+    expect(said()).toEqual(['still here'])
+  })
+
+  test('cancels a sign-in that waits for the browser', async () => {
+    const { client, said } = createClient({ FAKE_SLOW_LOGIN: '1' })
+    await client.start()
+    await client.newSession()
+    const signIn = client.signIn(client.signInMethods[0])
+    client.cancelSignIn()
+    await expect(signIn).rejects.toBeInstanceOf(AcpSignInCancelledError)
+    await client.prompt(text('what happened'))
+    expect(said()).toEqual(['sign-in started, withdrawn'])
   })
 
   test('goes on with an earlier conversation and changes a setting', async () => {

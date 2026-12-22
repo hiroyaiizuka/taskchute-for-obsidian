@@ -8,13 +8,13 @@ import type { ExecCaptureResult, SpawnedProcessHandle } from '@/features/ai-task
 
 type Programs = Partial<Record<LocatableId, string | [string, string]>>
 
-function spec(program: string | [string, string]): AiCliLaunchSpec {
+function spec(program: string | [string, string], source: AiCliLaunchSpec['source'] = 'path'): AiCliLaunchSpec {
   const [executable, ...argvPrefix] = typeof program === 'string' ? [program] : program
   return {
     executable,
     argvPrefix,
     envPatch: {},
-    source: 'path',
+    source,
     packageManager: 'unknown',
     resolvedAt: 0,
     pathFingerprint: '',
@@ -22,19 +22,20 @@ function spec(program: string | [string, string]): AiCliLaunchSpec {
   }
 }
 
-function launchDeps(programs: Programs, options: { platform?: string; files?: string[]; override?: boolean } = {}): AcpLaunchDeps {
+function launchDeps(programs: Programs, options: { platform?: string; files?: string[]; override?: boolean; runs?: boolean } = {}): AcpLaunchDeps {
   const env = options.platform === 'win32' ? { Path: 'C:\\Windows' } : { PATH: '/usr/bin' }
   return {
     locator: {
       resolve: (id) => {
         const program = programs[id]
-        return program === undefined ? Promise.reject(new AiBinaryNotFoundError(id)) : Promise.resolve(spec(program))
+        return program === undefined ? Promise.reject(new AiBinaryNotFoundError(id)) : Promise.resolve(spec(program, options.override && id === 'codex' ? 'manual-override' : 'path'))
       },
     },
     gateway: {
       getBaseEnv: () => ({ ...env, ELECTRON_RUN_AS_NODE: '1', NODE_OPTIONS: '--inspect' }),
       getPlatform: () => options.platform ?? 'darwin',
       isFile: (path) => Promise.resolve(options.files?.includes(path) ?? false),
+      execCapture: () => Promise.resolve({ code: options.runs === false ? null : 0, stdout: '', stderr: '', timedOut: false }),
     },
     hasCodexOverride: () => options.override ?? false,
   }
@@ -64,6 +65,9 @@ describe('resolveAcpLaunch', () => {
       args: ['C:\\npm\\acp\\index.js'],
       env: { Path: 'C:\\node;C:\\Windows', CLAUDE_CODE_EXECUTABLE: native },
     })
+    // npm did not run the install script: the file is there but is no program.
+    const placeholder = launchDeps(programs, { platform: 'win32', files: [native], runs: false })
+    expect((await resolveAcpLaunch('claude', placeholder)).env['CLAUDE_CODE_EXECUTABLE']).toBeUndefined()
   })
 
   test('leaves Codex to its adapter unless a CLI was chosen in the settings', async () => {
@@ -72,6 +76,11 @@ describe('resolveAcpLaunch', () => {
     expect(own.env['CODEX_PATH']).toBeUndefined()
     const chosen = await resolveAcpLaunch('codex', launchDeps(programs, { override: true }))
     expect(chosen.env['CODEX_PATH']).toBe('/my/codex')
+    // The path in the settings is not on this computer: nothing was found, or another CLI was.
+    for (const found of [{ ...programs, codex: undefined }, programs]) {
+      const deps = { ...launchDeps(found), hasCodexOverride: () => true }
+      expect((await resolveAcpLaunch('codex', deps)).env['CODEX_PATH']).toBeUndefined()
+    }
   })
 
   test('asks the CLIs that speak it themselves', async () => {
