@@ -25,6 +25,8 @@ export interface ForecastInput {
   /** The person's tasks of the day, in the order the list shows them. */
   instances: ReadonlyArray<Pick<TaskInstance, 'task' | 'state' | 'startTime'>>
   now: Date
+  /** The day the list is for; scheduled times are on it. */
+  day?: Date
   desiredEnd: Date | null
 }
 
@@ -33,7 +35,7 @@ const MINUTE = 60_000
 /** A clock time, or one past midnight written on from 24 (`25:00`, up to `29:59`). */
 export const DESIRED_END = /^([01]?\d|2\d):([0-5]\d)$/u
 
-export function computeDayForecast({ instances, now, desiredEnd }: ForecastInput): DayForecast {
+export function computeDayForecast({ instances, now, day = now, desiredEnd }: ForecastInput): DayForecast {
   let cursor = now.getTime()
   let remaining = 0
   let estimated = 0
@@ -55,7 +57,7 @@ export function computeDayForecast({ instances, now, desiredEnd }: ForecastInput
 
   for (const inst of instances) {
     if (inst.state !== 'idle') continue
-    const scheduled = scheduledAt(inst.task.scheduledTime, now)
+    const scheduled = scheduledAt(inst.task.scheduledTime, day)
     if (scheduled !== null && scheduled > cursor) cursor = scheduled
     const est = readEstimateMinutes(inst)
     if (est === null) {

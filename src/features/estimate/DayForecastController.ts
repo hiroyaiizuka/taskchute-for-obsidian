@@ -61,11 +61,16 @@ export class DayForecastController {
   /** Null when there is nothing to tell: another day, the AI board, or no estimate ahead. */
   private forecast(now: Date): DayForecast | null {
     if (this.host.getBoardView() === 'ai') return null
-    if (this.host.getCurrentDate().toDateString() !== now.toDateString()) return null
+    const day = this.host.getCurrentDate()
+    const desiredEnd = desiredEndFor(day, this.host.getDesiredEndTimes())
+    // A day wanted to end at 25:00 goes on past midnight.
+    const isLateNight = desiredEnd !== null && day < now && now < desiredEnd
+    if (day.toDateString() !== now.toDateString() && !isLateNight) return null
     const forecast = computeDayForecast({
       instances: this.tasks,
       now,
-      desiredEnd: desiredEndFor(now, this.host.getDesiredEndTimes()),
+      day,
+      desiredEnd,
     })
     return forecast.estimatedCount > 0 ? forecast : null
   }

@@ -43,6 +43,17 @@ describe('the forecast line', () => {
     expect(bar.querySelector('[data-testid="tc-forecast-overflow"]')?.textContent).toBe('20m over')
   })
 
+  it('stays past midnight until the wanted end of that day', () => {
+    const over = { getCurrentDate: () => new Date(2026, 11, 22), getDesiredEndTimes: () => Array<string>(7).fill('25:00') }
+    const task = inst({}, { estimatedMinutes: 90 }, { scheduledTime: '10:00' })
+    jest.setSystemTime(new Date(2026, 11, 23, 0, 10))
+    const bar = draw([task], over)
+    expect(bar.querySelector('[data-testid="tc-forecast-end"]')?.textContent).toBe('01:40')
+    expect(bar.querySelector('[data-testid="tc-forecast-overflow"]')?.textContent).toBe('40m over')
+    jest.setSystemTime(new Date(2026, 11, 23, 1, 0))
+    expect(draw([task], over).classList.contains('is-hidden')).toBe(true)
+  })
+
   it.each([
     ['no estimate', [inst({})], {}],
     ['nothing left', [inst({ state: 'done', estimatedMinutes: 30 }, { estimatedMinutes: 30 })], {}],
