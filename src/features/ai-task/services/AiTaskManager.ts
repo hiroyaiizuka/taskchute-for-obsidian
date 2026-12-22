@@ -3216,7 +3216,9 @@ export class AiTaskManager {
     // not become an unhandled rejection; disposeAndWait() still awaits the
     // original promise and receives the same failure after force-kill cleanup.
     void this.disposeCompletion.catch(() => undefined).then(() => {
-      if (this.deps.terminal?.dispatcher.isPersistent) this.ledger?.stopWatchingTerminals()
+      if (!this.deps.terminal?.dispatcher.isPersistent) return
+      this.ledger?.stopWatchingTerminals()
+      for (const internal of this.runs.values()) this.reportCliLog(internal)
     })
 
     this.listeners.clear()
@@ -3274,7 +3276,7 @@ export class AiTaskManager {
   /** The ledger waits for the log of a CLI that had ended before its shell was cut off. */
   private reportCliLog(internal: InternalRun): void {
     const { ledger } = this
-    if (!ledger || internal.record[CLI_ENDED_AT] === undefined) return
+    if (!ledger?.awaitsLog(currentRunId(internal.record))) return
     void internal.persistQueue.then(async () =>
       ledger.logged(currentRunId(internal.record), await this.cliLogWasSaved(internal)))
   }

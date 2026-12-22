@@ -152,6 +152,10 @@ export class RunLedger {
     this.change(withLog(this.runs, runId, saved ? 'saved' : 'failed'))
   }
 
+  awaitsLog(runId: string): boolean {
+    return this.runs.some((run) => run.runId === runId && run.log === 'saving')
+  }
+
   /** AI tasks are going off: what ends from now on was cut off, and leaves no log but that of a CLI that had ended. */
   switchOff(): void {
     this.switchedOff = true
@@ -254,7 +258,8 @@ export class RunLedger {
     }
     const { runs, updatedAt } =
       reading.kind === 'content' ? reading.content : { runs: [], updatedAt: ledgerTime(Date.now()) }
-    const unsettled = runs.filter((run) => isUnsettled(run) && !this.knows(run.runId) && !this.isAnothers(run))
+    const unsettled = runs.filter((run) =>
+      isUnsettled(run) && (run.log === 'saving' || !this.knows(run.runId)) && !this.isAnothers(run))
     const logged =
       unsettled.length === 0
         ? new Map<string, never>()
@@ -274,7 +279,8 @@ export class RunLedger {
         }
         if (!mine) return settleLeftRun(run, updatedAt, logged.get(run.runId), this.before.get(run.runId))
         if (run.endedAt === null) return this.withUnseenEnd(keepSessionExit(mine, run))
-        return run.log === 'saving' && mine.log !== null ? { ...run, log: mine.log } : run
+        if (run.log === 'saving' && mine.log !== null) return { ...run, log: mine.log }
+        return this.terminalsUnwatched ? settleLeftRun(run, updatedAt, logged.get(run.runId), undefined) : run
       }),
       ...this.runs.filter((run) => !this.left.has(run.runId)),
     ]
@@ -295,6 +301,7 @@ export class RunLedger {
   private withUnseenEnd(run: LedgerRun): LedgerRun {
     if (this.leftAt === null || run.endedAt === null) return run
     if (!this.lost.has(run.runId) || !this.left.has(run.runId)) return run
+    this.lost.delete(run.runId)
     const endedAt = endUnseen(run, this.leftAt)
     return run.endedAt === endedAt ? run : { ...run, endedAt }
   }
