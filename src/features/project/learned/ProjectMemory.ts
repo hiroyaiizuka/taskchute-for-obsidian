@@ -12,7 +12,7 @@ const VERSION = 1
 
 export interface ProjectMemoryDeps {
   app: App
-  store(): Pick<ProjectInstructionsStore, 'findMemoryNote' | 'ensureRoom'>
+  store(): Pick<ProjectInstructionsStore, 'canHaveMemory' | 'findMemoryNote' | 'ensureRoom'>
   nameOf(project: TFile): string
   /** Tells the user that `count` lines were added to `note`. */
   onAdded(project: TFile, note: TFile, count: number): void
@@ -42,6 +42,7 @@ export class ProjectMemory {
     const project = this.file(projectPath)
     if (!project) return
     const store = this.deps.store()
+    if (!store.canHaveMemory(project)) return
     const name = this.deps.nameOf(project)
     const known = store.findMemoryNote(project)
     const memory = known ? stripFrontmatter(await app.vault.read(known)) : ''

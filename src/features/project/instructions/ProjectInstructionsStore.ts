@@ -139,6 +139,12 @@ export class ProjectInstructionsStore {
     return same.find(({ name }) => name === ROOM_MEMORY_FILE) ?? same[0] ?? null
   }
 
+  /** Whether the project has a memory note, or would get one with its AI room: not beside a note of the person's own. */
+  canHaveMemory(projectFile: TFile): boolean {
+    const note = this.findNote(projectFile)
+    return !note || this.isRoomNote(note) || this.isLegacyNote(note) || this.findMemoryNote(projectFile) !== null
+  }
+
   /** The instructions as written, without any frontmatter; '' when none. */
   async read(projectFile: TFile): Promise<string> {
     const note = this.findNote(projectFile)

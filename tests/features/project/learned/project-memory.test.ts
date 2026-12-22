@@ -18,6 +18,7 @@ async function setUp(memory: string | null = '', written?: string[]) {
   const noteNow = () => vault.app.vault.getAbstractFileByPath(NOTE) as TFile | null
   const onAdded = jest.fn()
   const store = {
+    canHaveMemory: jest.fn(() => true),
     findMemoryNote: noteNow,
     ensureRoom: jest.fn(async () => {
       if (!noteNow()) vault.add(NOTE, '')
@@ -86,6 +87,12 @@ describe('what is added to the memory of a project', () => {
     expect(vault.text(NOTE)).toContain('- One.')
     expect(vault.text(LINES)).toBe('{"version":2}')
     expect(ask).toHaveBeenCalledTimes(1)
+  })
+
+  test('nothing is asked for a project that has no place for a memory', async () => {
+    const { store, learn } = await setUp(null)
+    store.canHaveMemory.mockReturnValue(false)
+    expect(await learn(answer('One.'))).not.toHaveBeenCalled()
   })
 
   test('two chats that end together are taken one after the other', async () => {
