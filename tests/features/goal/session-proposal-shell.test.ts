@@ -50,6 +50,7 @@ async function session(kind: 'goal' | 'project') {
   const target = kind === 'goal' ? h.goal : h.project
   const inbox = new Map<string, { text: string; mtime: number }>()
   const unload: (() => void)[] = []
+  const misses = new Map<string, number>()
   let reads: string[] = []
   let writes = 0
   h.files.get(target.path)!.content = NOTE
@@ -60,6 +61,9 @@ async function session(kind: 'goal' | 'project') {
     stat: async (path: string) => inbox.get(path) ?? null,
     read: async (path: string) => {
       reads.push(path)
+      const left = misses.get(path) ?? 0
+      misses.set(path, left - 1)
+      if (left > 0) throw new Error('EIO ' + path)
       const text = inbox.get(path)?.text ?? h.files.get(path)?.content
       if (text === undefined) throw new Error('ENOENT ' + path)
       return text
@@ -113,8 +117,9 @@ async function session(kind: 'goal' | 'project') {
       h.print(last(), `bye\r\n${CLI_EXIT_MARKER}$ `)
       await wait(settle)
     },
-    closeTerminal: async () => {
-      h.exit(last(), { status: 'succeeded', exitCode: 0, signal: null })
+    /** Closes the terminal opened last, or the `index`th. */
+    closeTerminal: async (index = last()) => {
+      h.exit(index, { status: 'succeeded', exitCode: 0, signal: null })
       await wait(POLL)
     },
     unloadPlugin: () => unload.splice(0).forEach(callback => callback()),
@@ -131,6 +136,8 @@ async function session(kind: 'goal' | 'project') {
     },
     rules: () => rules!.content,
     left: () => inbox.has(proposalPath),
+    /** The next read of the file fails once. */
+    missOnce: (file: 'proposal' | 'record') => void misses.set(file === 'proposal' ? proposalPath : writtenRecordPath(proposalPath), 1),
     record: (text?: string) => {
       if (text !== undefined) inbox.set(writtenRecordPath(proposalPath), { text, mtime: ++writes })
       return inbox.get(writtenRecordPath(proposalPath))?.text
@@ -225,6 +232,146 @@ test.each([
   expect(await s.readsDuring(30_000)).toBe(0)
   expect(s.tasks()).toEqual(['Task A'])
   expect(s.left()).toBe(true)
+})
+
+/** Another terminal opened on the conversation, whose CLI has ended too. */
+const openShell = async (s: Session) => { await s.resume(); await s.endCli() }
+
+test.each([
+  ['the second closed while its CLI ran', [0], async (s: Session) => { await s.resume(); await wait(3000); await s.closeTerminal(1) }],
+  ['the second closed as a shell', [0], async (s: Session) => { await openShell(s); await s.closeTerminal(1) }],
+  ['the first closed, the second in its CLI', [1], async (s: Session) => { await s.resume(); await wait(3000); await s.closeTerminal(0) }],
+  ['the first closed, the second a shell', [1], async (s: Session) => { await openShell(s); await s.closeTerminal(0) }],
+  ['both are shells', [0, 1], openShell],
+  ['of three, the last two closed', [0], async (s: Session) => { await openShell(s); await s.resume(); await wait(3000); await s.closeTerminal(2); await s.closeTerminal(1) }],
+  ['of three, only the middle one is left', [1], async (s: Session) => { await openShell(s); await openShell(s); await s.closeTerminal(0); await s.closeTerminal(2) }],
+] as const)('a conversation in several terminals is watched until the last one closes: %s', async (_, open, arrange) => {
+  const s = await inShell('goal')
+  await arrange(s)
+  s.propose(GOAL_A)
+  await wait(3000)
+  s.edit('Purpose A', 'Edited by hand')
+  s.propose(B)
+  await wait(3000)
+  s.propose(GOAL_A)
+  await wait(3000)
+  expect(s.tasks()).toEqual(['Task A', 'Task B'])
+  expect(s.note()).toContain('Edited by hand')
+  expect(told('Applied')).toBe(2)
+  expect(s.left()).toBe(false)
+  for (const index of open) {
+    s.propose({ tasks: [{ name: 'Task ' + index }] })
+    await wait(3000)
+    expect(s.tasks()).toContain('Task ' + index)
+    await s.closeTerminal(index)
+  }
+  const made = s.tasks()
+  s.propose({ tasks: [{ name: 'Task late' }] })
+  expect(await s.readsDuring(30_000)).toBe(0)
+  expect(s.tasks()).toEqual(made)
+})
+
+test.each(['while its CLI ran', 'as a shell'])('closing a second terminal %s leaves an unsaved review closed, and the first one can send it again', async how => {
+  const s = await inShell('project')
+  const before = s.note()
+  s.propose(PROJECT_A)
+  await wait(3000)
+  await closeReview()
+  await s.resume()
+  if (how === 'as a shell') await s.endCli()
+  await s.closeTerminal(1)
+  await wait(30_000)
+  expect(review()).toBeNull()
+  s.propose(PROJECT_A)
+  await wait(3000)
+  expect(fields()).toEqual(['content', 'instructions'])
+  expect(await s.readsDuring(15_000)).toBe(10)
+  expect(s.note()).toBe(before)
+  expect(s.rules()).toBe(RULES)
+  await save('content', 'instructions')
+  expect(s.note()).toContain('Body A')
+  expect(s.rules()).toContain('Rules A')
+  expect(s.tasks()).toEqual(['Task A'])
+  expect(review()).toBeNull()
+})
+
+test('terminals from before the plugin unloaded start no watch, and one opened after it writes once', async () => {
+  const s = await inShell('goal')
+  await s.resume()
+  await wait(3000)
+  s.unloadPlugin()
+  await s.closeTerminal(1)
+  s.propose(B)
+  expect(await s.readsDuring(30_000)).toBe(0)
+  s.openObsidian()
+  await s.resume()
+  await wait(3000)
+  s.propose(GOAL_A)
+  await wait(3000)
+  expect(s.tasks()).toEqual(['Task A'])
+  expect(told('Applied')).toBe(1)
+  expect(await s.readsDuring(15_000)).toBe(0)
+  await s.closeTerminal(2)
+  await s.closeTerminal(0)
+  s.propose(B)
+  expect(await s.readsDuring(30_000)).toBe(0)
+})
+
+describe('a read that fails just as the CLI ends', () => {
+  test.each(['proposal', 'record'] as const)('of the %s once does not lose the proposal or announce a failure', async file => {
+    const s = await session('goal')
+    s.record('[]')
+    s.propose(GOAL_A)
+    s.missOnce(file)
+    await s.endCli()
+    await wait(3000)
+    expect(s.tasks()).toEqual(['Task A'])
+    expect(s.note()).toContain('Purpose A')
+    expect(told('Could not read')).toBe(0)
+  })
+
+  test('of the record once as a second terminal closes is not announced: the first one is still watched', async () => {
+    const s = await inShell('goal')
+    await s.resume()
+    await wait(3000)
+    s.propose(GOAL_A)
+    s.record('[]')
+    s.missOnce('record')
+    await s.closeTerminal(1)
+    await wait(3000)
+    expect(s.tasks()).toEqual(['Task A'])
+    expect(told('Could not read')).toBe(0)
+  })
+
+  test('does not write a proposal left from before the conversation was opened again', async () => {
+    const s = await inShell('goal')
+    await s.closeTerminal()
+    s.propose(GOAL_A)
+    await s.resume()
+    s.missOnce('proposal')
+    await s.endCli()
+    await wait(30_000)
+    expect(s.tasks()).toEqual([])
+    expect(s.note()).toContain('My purpose')
+    expect(s.left()).toBe(true)
+    expect(told(LEFTOVER)).toBe(1)
+  })
+
+  test.each([1000, 2500, 6000])('and keeps failing is announced once (%i ms after the proposal)', async ms => {
+    const s = await session('goal')
+    s.record('["task:')
+    s.propose(GOAL_A)
+    await wait(ms)
+    await s.endCli()
+    await wait(30_000)
+    expect(told('Could not read')).toBe(1)
+    expect(s.tasks()).toEqual([])
+    expect(s.record()).toBe('["task:')
+    await s.resume()
+    s.propose(B)
+    await wait(6000)
+    expect(told('Could not read')).toBe(2)
+  })
 })
 
 test('a review open when the CLI ends closes unsaved and never comes back by itself, and the next proposal is still taken', async () => {
