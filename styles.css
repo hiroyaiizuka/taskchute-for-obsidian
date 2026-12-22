@@ -12170,6 +12170,10 @@ button.goals-view__to-tree:hover {
   cursor: pointer;
 }
 
+.project-materials__more {
+  margin: 8px;
+}
+
 .project-materials__icon {
   display: inline-flex;
   flex: 0 0 auto;

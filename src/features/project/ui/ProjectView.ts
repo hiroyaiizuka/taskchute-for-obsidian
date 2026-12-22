@@ -187,12 +187,17 @@ export class ProjectView extends ItemView {
     }
     this.registerEvent(this.app.vault.on('modify', recorded))
     this.registerEvent(this.app.vault.on('create', recorded))
-    // A file that is not a note changes no metadata, and links to the project are known a moment after the note.
     const materialsChanged = () => {
       if (this.tab === 'materials') schedule()
     }
-    this.registerEvent(this.app.vault.on('modify', materialsChanged))
+    // A file that is not a note changes no metadata when it is written.
+    this.registerEvent(
+      this.app.vault.on('modify', (file) => {
+        if (this.materials?.shows(file.path)) materialsChanged()
+      }),
+    )
     this.registerEvent(this.app.vault.on('create', materialsChanged))
+    // What a note links to is known a moment after the note.
     this.registerEvent(this.app.metadataCache.on('resolved', materialsChanged))
     // The day may have changed while the tab was out of sight.
     this.registerEvent(

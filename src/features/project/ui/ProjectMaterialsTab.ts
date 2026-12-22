@@ -8,6 +8,9 @@ import { dayName } from './taskCardText'
 const FILTERS = ['all', 'notes', 'files'] as const
 type MaterialFilter = (typeof FILTERS)[number]
 
+/** Rows drawn at a time: a project's folder can hold thousands of files. */
+const PAGE = 200
+
 const ICONS: Record<MaterialKind, string> = { note: 'file-text', image: 'image', code: 'file-code', file: 'file' }
 
 export interface MaterialsHost {
@@ -21,6 +24,10 @@ export interface MaterialsHost {
 /** A project's "Materials": the notes and files that go with it, the pinned ones on top. */
 export class ProjectMaterialsTab {
   private filter: MaterialFilter = 'all'
+  private limit = PAGE
+  /** What the list shows now, so that it is drawn again only when that changed. */
+  private drawn = ''
+  private paths = new Set<string>()
   private readonly headerEl: HTMLElement
   private readonly countEl: HTMLElement
   private readonly filterButton: HTMLElement
@@ -43,6 +50,11 @@ export class ProjectMaterialsTab {
     this.listEl = root.createDiv({ cls: 'project-materials__list' })
   }
 
+  /** Whether a file is among the project's materials. */
+  shows(path: string): boolean {
+    return this.paths.has(path)
+  }
+
   render(): void {
     const { plugin, getProject, getTaskPaths } = this.host
     const project = getProject()
@@ -50,6 +62,24 @@ export class ProjectMaterialsTab {
     const shown = materials.filter((material) => passesFilter(material, this.filter))
     this.countEl.setText(t('projectScreen.materials.count', '{count}', { count: shown.length }))
     this.filterButton.classList.toggle('is-narrowed', this.filter !== 'all')
+    this.paths = new Set(materials.map(({ file }) => file.path))
+
+    const now = new Date()
+    const pinned = shown.filter((material) => material.pinned)
+    const rows = [...pinned, ...shown.filter((material) => !material.pinned)].map((material) => ({
+      material,
+      section: material.pinned
+        ? t('projectScreen.materials.pinned', 'Pinned')
+        : dayName(formatDate(new Date(material.file.stat.mtime)), now),
+    }))
+    const drawn = JSON.stringify([
+      project?.path,
+      this.limit,
+      materials.length > 0,
+      rows.map(({ material: { file, from, relation }, section }) => [file.path, from?.path, relation, section]),
+    ])
+    if (drawn === this.drawn) return
+    this.drawn = drawn
 
     const list = this.listEl
     const { scrollTop } = list
@@ -67,18 +97,24 @@ export class ProjectMaterialsTab {
       })
       return
     }
-    const now = new Date()
     let heading = ''
-    const pinned = shown.filter((material) => material.pinned)
-    for (const material of [...pinned, ...shown.filter((other) => !other.pinned)]) {
-      const section = material.pinned
-        ? t('projectScreen.materials.pinned', 'Pinned')
-        : dayName(formatDate(new Date(material.file.stat.mtime)), now)
+    for (const { material, section } of rows.slice(0, this.limit)) {
       if (section !== heading) {
         heading = section
         list.createDiv({ cls: 'project-materials__day', text: section })
       }
       this.renderRow(list, project, material)
+    }
+    if (rows.length > this.limit) {
+      const more = list.createEl('button', {
+        cls: 'project-materials__more',
+        attr: { type: 'button' },
+        text: t('projectScreen.materials.more', 'Show more'),
+      })
+      more.addEventListener('click', () => {
+        this.limit += PAGE
+        this.render()
+      })
     }
     list.scrollTop = scrollTop
     if (focusedPath) {
@@ -124,6 +160,7 @@ export class ProjectMaterialsTab {
           .setChecked(filter === this.filter)
           .onClick(() => {
             this.filter = filter
+            this.limit = PAGE
             this.render()
           }),
       )

@@ -971,6 +971,7 @@ export const ja = {
       pinned: "ピン留め",
       pin: "ピン留めする",
       unpin: "ピン留めを外す",
+      more: "さらに表示",
       pinFailed: "ピン留めを変えられませんでした。",
       emptyFilter: "この種類の資料はありません。",
       projectNote: "プロジェクトノート",

@@ -976,6 +976,7 @@ export const en = {
       pinned: "Pinned",
       pin: "Pin",
       unpin: "Unpin",
+      more: "Show more",
       pinFailed: "Could not change the pin.",
       emptyFilter: "Nothing of this kind.",
       projectNote: "Project note",
