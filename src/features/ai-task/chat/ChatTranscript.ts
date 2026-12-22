@@ -51,6 +51,13 @@ export type ChatItem =
     }
   | { kind: 'notice'; id: number; tone: 'info' | 'error'; text: string }
 
+const UNSEEN = /\s*<taskchute-context>[\s\S]*?<\/taskchute-context>/u
+
+/** Text for the agent that is left out when the conversation is shown again. */
+export function unseen(text: string): string {
+  return `\n\n<taskchute-context>\n${text}\n</taskchute-context>`
+}
+
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
 export type NewChatItem = WithoutId<ChatItem>
 
@@ -142,7 +149,12 @@ export class ChatTranscript {
   }
 
   private appendUser(content: ContentBlock): boolean {
-    if (content.type === 'text') return this.appendText('user', content.text)
+    if (content.type === 'text') {
+      if (!this.appendText('user', content.text)) return false
+      const open = this.openItem()
+      if (open?.kind === 'user' && UNSEEN.test(open.text)) this.change(open.id, () => ({ ...open, text: open.text.replace(UNSEEN, '') }))
+      return true
+    }
     const uri =
       content.type === 'resource_link' ? content.uri : content.type === 'resource' ? content.resource.uri : undefined
     if (uri === undefined) return false

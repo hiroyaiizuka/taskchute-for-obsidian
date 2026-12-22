@@ -2,7 +2,7 @@ import type { App } from 'obsidian'
 import { ChatList, type ActiveChat, type ChatListHost } from '@/features/ai-task/ui/chat/ChatList'
 import { ChatMessages } from '@/features/ai-task/ui/chat/ChatMessages'
 import { interruptedCard, setupCard, signInCard } from '@/features/ai-task/ui/chat/ChatCards'
-import type { AgentSessionHistory, AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
+import type { AgentSessionHistory, AgentSessionListItem, AgentSessionPageRequest } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { ChatConversation, ChatPhase } from '@/features/ai-task/chat/ChatConversation'
 import { fakeConversation, type FakeAcpClient } from './fakeAcpClient'
 
@@ -182,11 +182,18 @@ describe('the cards', () => {
 describe('the list', () => {
   const past = (id: string, over: Partial<AgentSessionListItem> = {}) =>
     ({ id, host: 'claude', title: `Past ${id}`, cwd: '/vault', archived: false, updatedAt: Date.now() - 3 * 3_600_000, ...over }) as AgentSessionListItem
-  const running: ActiveChat = { runId: 'run', host: 'codex', title: 'Running', snippet: 'on it', startedAt: Date.now(), state: 'waiting', sessionId: 'a' }
+  const running: ActiveChat = { runId: 'run', host: 'codex', title: 'Running', snippet: 'on it', startedAt: Date.now(), state: 'waiting', sessionId: 'a', onScreen: true }
 
   function setUp(items: AgentSessionListItem[], over: Partial<ChatListHost> = {}) {
-    const page = jest.fn(({ archived }: { archived: boolean }) =>
-      Promise.resolve({ items: items.filter((item) => item.archived === archived), nextCursor: null }),
+    const folded = new Set<string>()
+    const page = jest.fn(({ archived, only, except }: AgentSessionPageRequest) =>
+      Promise.resolve({
+        items: items.filter((item) => {
+          const key = `${item.host}:${item.id}`
+          return item.archived === archived && only?.has(key) !== false && !except?.has(key)
+        }),
+        nextCursor: null,
+      }),
     )
     const history = { page, refresh: () => Promise.resolve(), prepareSearch: () => Promise.resolve(), archiveSession: jest.fn(), restoreSession: jest.fn() }
     const host: ChatListHost = {
@@ -196,20 +203,26 @@ describe('the list', () => {
       openActive: jest.fn(),
       openPast: jest.fn(),
       close: jest.fn(),
+      known: () => new Map(),
+      projectName: (path) => path.replace(/^.*\/|\.md$/gu, ''),
       create: jest.fn(),
+      createIn: jest.fn(),
+      chooseProject: jest.fn(),
+      folded: { has: (id) => folded.has(id), toggle: (id) => void (folded.delete(id) || folded.add(id)) },
       ...over,
     }
     const list = new ChatList(document.body.createDiv(), host)
+    list.showTab('all')
     const titles = () =>
       Array.from(list.el.querySelectorAll<HTMLElement>('.ai-chat__row:not(.is-hidden) .nav-file-title-content'), (el) => el.textContent)
     return { list, host, history, titles }
   }
 
   test('a chat that goes on is listed once, before the past ones', async () => {
-    const { list, titles, host } = setUp([past('a'), past('b')])
+    const { list, titles, host } = setUp([past('a', { host: 'codex' }), past('b')])
     await list.refresh()
     expect(titles()).toEqual(['Running', 'Past b'])
-    expect(list.el.querySelector('.ai-chat__state')?.classList.contains('is-waiting')).toBe(true)
+    expect(list.el.querySelector('[data-run] .ai-chat__waiting-tag')?.textContent).toBe('Needs you')
     list.el.querySelector<HTMLElement>('[data-session="b"] .nav-file-title')?.click()
     expect(host.openPast).toHaveBeenCalledWith(expect.objectContaining({ id: 'b' }))
     // Closing does not open it too.
@@ -231,6 +244,63 @@ describe('the list', () => {
     expect(titles()).toEqual(['Past c'])
     button(list.el, 'Take out of the archive').click()
     expect(history.restoreSession).toHaveBeenCalledWith('claude', 'c')
+  })
+
+  const course = 'Projects/Course.md'
+  const known = () =>
+    new Map([
+      ['claude:b', { name: 'Named by its task', project: course, onScreen: false }],
+      ['claude:c', { name: '', onScreen: true }],
+    ])
+
+  test('all chats are listed under their projects, the ones of none last', async () => {
+    const { list, titles, host } = setUp([past('b'), past('c'), past('d')], { active: () => [{ ...running, project: 'Projects/News.md' }], known })
+    await list.refresh()
+    const heads = Array.from(list.el.querySelectorAll('.ai-chat__group-name'), (el) => el.textContent)
+    expect(heads).toEqual(['News', 'Course', 'No project'])
+    expect(titles()).toEqual(['Running', 'Named by its task', 'Past c', 'Past d'])
+
+    const head = list.el.querySelector<HTMLElement>('.ai-chat__group-head')
+    button(head!, 'New chat').click()
+    expect(host.createIn).toHaveBeenCalledWith('Projects/News.md')
+    expect(head?.getAttribute('aria-expanded')).toBe('true')
+    head?.click()
+    list.render()
+    expect(head?.getAttribute('aria-expanded')).toBe('false')
+    // The one that waits is seen while it is folded away.
+    expect(head?.querySelector('.ai-chat__group-waiting')?.classList.contains('is-waiting')).toBe(true)
+  })
+
+  test('the chats of the screen are listed alone, and how many wait elsewhere is said', async () => {
+    let onScreen = false
+    const { list, titles } = setUp([past('b'), past('c'), past('d')], { active: () => [{ ...running, onScreen }], known })
+    list.showTab('screen')
+    await list.refresh()
+    expect(titles()).toEqual(['Past c'])
+    expect(list.el.querySelector('.ai-chat__badge')?.textContent).toBe('1')
+    onScreen = true
+    list.render()
+    expect(titles()).toEqual(['Running', 'Past c'])
+    expect(list.el.querySelector('.ai-chat__badge')?.textContent).toBe('')
+  })
+
+  test('another screen brings its own chats', async () => {
+    let shown = 'b'
+    const { list, titles } = setUp([past('b'), past('c')], {
+      active: () => [],
+      known: () => new Map(['b', 'c', 'x'].map((id) => [`claude:${id}`, { name: '', onScreen: id === shown }])),
+    })
+    list.showTab('screen')
+    await list.refresh()
+    expect(titles()).toEqual(['Past b'])
+    shown = 'c'
+    list.render()
+    await flush()
+    expect(titles()).toEqual(['Past c'])
+    shown = 'x'
+    list.render()
+    await flush()
+    expect(list.el.querySelector('.ai-chat__list-message')?.textContent).toBe('This screen has no chats yet.')
   })
 
   test('says that AI is off', async () => {

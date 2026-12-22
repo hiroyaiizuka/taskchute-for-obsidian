@@ -26,7 +26,7 @@ import { isAcpReady, type AcpSetupItem } from '../acp/acpSetup'
 import type { AcpLaunch } from '../acp/acpAgents'
 import type { AiStreamEvent, AiTaskHost } from '../types'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
-import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
+import { ChatTranscript, addEvents, unseen, type ChatAttachment, type ChatItem } from './ChatTranscript'
 import { missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
 
 export interface ChatDraft {
@@ -80,6 +80,8 @@ export interface ChatConversationDeps {
   settings?: ChatLaunchSettings
   /** Permissions are given without asking: the user chose so, and the agent has no mode for it. */
   allowsEverything?: boolean
+  /** Goes along with the first message, for the agent only. */
+  instructions?: string
   /** The conversation to go on with, by the agent's own id. */
   sessionId?: string
   /** What is on screen of it already, when it goes on from another process. */
@@ -468,6 +470,9 @@ export class ChatConversation {
     let reason: StopReason
     try {
       const prompt = await this.toPrompt(draft, client)
+      const { instructions } = this.deps
+      // After the user's words, which the agents name the conversation after.
+      if (wasBlank && instructions) prompt.push({ type: 'text', text: unseen(instructions) })
       this.isBlank = false
       reason = await client.prompt(prompt)
     } catch (error) {

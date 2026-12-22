@@ -35,9 +35,10 @@ async function stopTask(page: Page, taskPath: string): Promise<void> {
   await page.locator(`.taskchute-view-root .task-item[data-task-path="${taskPath}"] .play-stop-button.stop`).click()
 }
 
-/** × on the chat in the list. */
+/** × on the chat in the list of all chats, wherever its task is. */
 async function closeChat(page: Page, name: string): Promise<void> {
   await page.locator(".ai-chat__back").click()
+  await page.locator(".ai-chat__list-tab", { hasText: "All" }).click()
   await page.locator(".ai-chat__row[data-run]", { hasText: name }).getByRole("button", { name: "Stop and close" }).click()
   await page.locator(".modal-container .taskchute-confirm-modal").getByRole("button", { name: "Stop and close" }).click()
 }
@@ -45,7 +46,7 @@ async function closeChat(page: Page, name: string): Promise<void> {
 /** The conversation from the list of chats, gone on with by a message. */
 async function goOnFromList(page: Page): Promise<void> {
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
-  const row = page.locator(".ai-chat__row[data-session]", { hasText: "Fake conversation" })
+  const row = page.locator(".ai-chat__row[data-session]:visible")
   await expect(row).toHaveCount(1)
   await row.click()
   await expect(page.locator(".ai-chat__reply")).toHaveText("Done.", { timeout: 20_000 })

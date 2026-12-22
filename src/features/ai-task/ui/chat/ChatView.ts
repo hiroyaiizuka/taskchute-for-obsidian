@@ -1,18 +1,25 @@
-import { ItemView, Notice, type App, type WorkspaceLeaf } from 'obsidian'
-import { t } from '@/i18n'
+import { ItemView, Menu, Notice, type App, type WorkspaceLeaf } from 'obsidian'
+import { getCurrentLocale, t } from '@/i18n'
 import { VIEW_TYPE_AI_CHAT, type TaskChuteSettings } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
+import { chatName } from '@/features/ai-task/chat/chatName'
+import { CurrentChatScreen } from '@/features/ai-task/chat/chatScreen'
+import { threadKey, type ChatOrigin } from '@/features/ai-task/chat/ChatThreadStore'
+import { chatAgentName } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AiRunRecord, AiTaskHost } from '@/features/ai-task/types'
 import { getEnabledAiHosts, resolveDefaultAiHost } from '@/features/ai-task/config/enabledAgents'
+import { createIconSpan } from '@/ui/icons'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
+import { FoldedProjects } from './foldedProjects'
 import { interruptedCard, setupCard, signInCard, type ChatCardHost } from './ChatCards'
 import { ChatComposer } from './ChatComposer'
-import { ChatList, type ActiveChat } from './ChatList'
+import { ChatList, type ActiveChat, type ChatListTab, type ChatPlace } from './ChatList'
 import { ChatMessages, workingRow } from './ChatMessages'
 import { iconButton, textButton } from './chatDom'
+import { openMenuAt } from './chatPicker'
 
 /** A past conversation, as much of it as is needed to go on with it. */
 export interface PastChat {
@@ -36,6 +43,13 @@ export interface ChatViewHost {
   /** Ends the run, and the timer of its task as ■ does. */
   stop(record: AiRunRecord): Promise<void>
   openSettings(): void
+  /** The projects a chat can be started in. */
+  projects(): readonly { path: string; name: string }[]
+  /** Undefined when the note is gone. */
+  projectName(path: string): string | undefined
+  /** Asks for a new project; `onCreated` gets its note. */
+  createProject(onCreated: (path: string) => void): void
+  openNote(path: string): void
 }
 
 type Shown = { kind: 'run'; runId: string; record?: AiRunRecord } | { kind: 'past'; chat: PastChat }
@@ -61,6 +75,7 @@ export class ChatView extends ItemView {
   private listTimer: number | undefined
   /** The next draw of the list reads the agents' files again. */
   private rereads = false
+  private readonly currentScreen: CurrentChatScreen
   /** While a past chat is being started again. */
   private resuming = false
 
@@ -69,6 +84,7 @@ export class ChatView extends ItemView {
     private readonly host: ChatViewHost,
   ) {
     super(leaf)
+    this.currentScreen = new CurrentChatScreen(host.app)
   }
 
   getViewType(): string {
@@ -89,16 +105,22 @@ export class ChatView extends ItemView {
     this.list = new ChatList(this.contentEl, {
       active: () => this.activeChats(),
       history: () => this.manager?.getSessionHistory(),
+      known: () => this.knownChats(),
+      projectName: (path) => this.host.projectName(path) ?? '',
       selected: () => this.selected(),
       openActive: (runId) => this.openRun(runId),
       openPast: (item) => void this.openPast(item),
       close: (chat) => void this.closeChat(chat),
-      create: () => this.openNew(),
+      create: () => this.createHere(),
+      createIn: (project) => this.openNew({ project }),
+      chooseProject: (button) => this.chooseProject(button),
+      folded: new FoldedProjects(this.host.app),
     })
     this.chatEl = this.contentEl.createDiv({ cls: 'ai-chat__chat' })
     const resizing = new ResizeObserver(() => this.contentEl.toggleClass('is-wide', this.contentEl.clientWidth >= WIDE))
     resizing.observe(this.contentEl)
     this.register(() => resizing.disconnect())
+    this.register(this.currentScreen.watch(() => this.scheduleList(false)))
     this.watchManager()
     this.showList()
     await this.list.refresh()
@@ -131,19 +153,45 @@ export class ChatView extends ItemView {
   }
 
   /** The list; beside a wide chat it is there anyway. */
-  showList(): void {
+  showList(tab?: ChatListTab): void {
     this.contentEl.removeClass('is-chat')
+    if (tab) this.list?.showTab(tab)
     this.list?.render()
   }
 
+  /** A new chat about the project on screen, or about none. */
+  private createHere(): void {
+    const project = this.currentScreen.scope()?.project
+    // It is on no screen: the way back leads to where it is listed.
+    if (project === undefined) this.list?.showTab('all')
+    this.openNew({ project })
+  }
+
+  private chooseProject(button: HTMLElement): void {
+    const menu = new Menu()
+    for (const { path, name } of this.host.projects()) {
+      menu.addItem((item) => item.setTitle(name).setIcon('folder').onClick(() => this.openNew({ project: path })))
+    }
+    menu.addSeparator()
+    menu.addItem((item) => item.setTitle(t('aiChat.noProject', 'No project')).setIcon('circle').onClick(() => this.openNew({})))
+    menu.addSeparator()
+    menu.addItem((item) =>
+      item
+        .setTitle(t('aiChat.createProject', 'Create a new project'))
+        .setIcon('plus')
+        .onClick(() => this.host.createProject((path) => this.openNew({ project: path }))),
+    )
+    openMenuAt(menu, button)
+  }
+
   /** A new chat of no task. One that nothing was sent to yet is opened again. */
-  openNew(host?: AiTaskHost, draft?: ChatDraft): void {
+  openNew({ host, draft, project }: { host?: AiTaskHost; draft?: ChatDraft; project?: string }): void {
     const { manager } = this
     if (!manager) return
     const settings = this.host.settings()
     const wanted = host ?? resolveDefaultAiHost(settings)
     const unsent = this.unsentRuns()
-    const same = unsent.find((record) => host === undefined || record.host === host)
+    const same = unsent.find((record) => (host === undefined || record.host === host) && record.origin?.project === project)
     const open = (runId: string): void => {
       this.openRun(runId)
       if (draft) this.screen?.composer.restore(draft)
@@ -155,10 +203,10 @@ export class ChatView extends ItemView {
     }
     const folder = manager.getSessionHistory()?.folder
     if (folder === undefined) return
-    manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: '' }).then(
+    manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: '', project }).then(
       (record) => {
         open(record.id)
-        // The other AI's empty chat is of no use any more.
+        // The other empty chat is of no use any more.
         for (const left of unsent) manager.stopRun(left.id)
       },
       (error: unknown) => notifyFailure(error),
@@ -170,6 +218,7 @@ export class ChatView extends ItemView {
   private activeChats(): ActiveChat[] {
     const { manager } = this
     if (!manager) return []
+    const scope = this.currentScreen.scope()
     return manager
       .getRuns()
       .filter((record) => record.mode === 'chat' && (LIVE.has(record.status) || record.status === 'interrupted'))
@@ -179,6 +228,7 @@ export class ChatView extends ItemView {
         const { phase } = conversation
         return [
           {
+            ...this.placeOf(this.originOf(record, conversation), scope),
             runId: record.id,
             host: record.host,
             title: titleOf(record.taskName, conversation),
@@ -197,6 +247,27 @@ export class ChatView extends ItemView {
         ]
       })
       .sort((left, right) => right.startedAt - left.startedAt)
+  }
+
+  private knownChats(): ReadonlyMap<string, ChatPlace & { name: string }> {
+    const scope = this.currentScreen.scope()
+    const threads = this.manager?.getChatThreads()?.list() ?? []
+    return new Map(
+      threads.map((thread) => [threadKey(thread.host, thread.sessionId), { ...this.placeOf(thread, scope), name: thread.name }]),
+    )
+  }
+
+  /** What the run on screen, or in the list, was started from. */
+  private originOf(record: AiRunRecord | undefined, { host, sessionId }: ChatConversation): ChatOrigin {
+    return this.manager?.getChatThreads()?.find(host, sessionId) ?? record?.origin ?? {}
+  }
+
+  private placeOf(origin: ChatOrigin, scope: ReturnType<CurrentChatScreen['scope']>): ChatPlace {
+    const { project } = origin
+    return {
+      ...(project !== undefined && this.host.projectName(project) !== undefined ? { project } : {}),
+      onScreen: scope?.has(origin) ?? false,
+    }
   }
 
   private selected(): { runId?: string; sessionId?: string } {
@@ -222,7 +293,8 @@ export class ChatView extends ItemView {
       await this.list?.refresh()
       return
     }
-    const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title: item.title, item }
+    const title = manager.getChatThreads()?.find(item.host, item.id)?.name || item.title
+    const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title, item }
     const conversation = manager.viewConversation(chat)
     this.show({ kind: 'past', chat }, conversation)
   }
@@ -233,8 +305,11 @@ export class ChatView extends ItemView {
     if (!manager || !record) return
     if (state !== 'interrupted' || LIVE.has(record.status)) {
       const confirmed = await showConfirmModal(this.host.app, {
-        title: t('aiChat.closeConfirm', 'Stop “{name}” and close it?', { name: title }),
-        message: t('aiChat.closeKeeps', 'The conversation stays in the list of chats.'),
+        title: t('aiChat.closeConfirm', 'Stop the AI and close?'),
+        message:
+          record.taskPath === ''
+            ? t('aiChat.closeStops', 'The AI of “{name}” is still running. Closing stops it.', { name: title })
+            : t('aiChat.closeStopsTimer', 'The AI of “{name}” is still running. Closing stops it, and the timer.', { name: title }),
         confirmText: t('aiChat.close', 'Stop and close'),
         cancelText: t('aiChat.cancel', 'Cancel'),
       })
@@ -253,6 +328,7 @@ export class ChatView extends ItemView {
       this.leaveChat()
       this.conversation = conversation
       this.unwatchConversation = conversation.onChange(() => this.scheduleDraw())
+      this.shown = shown
       this.buildChat(conversation)
     }
     this.shown = shown
@@ -283,12 +359,34 @@ export class ChatView extends ItemView {
     iconButton(bar, 'arrow-left', t('aiChat.back', 'Back to the list'), () => this.showList()).addClass('ai-chat__back')
     const stateEl = bar.createSpan({ cls: 'ai-chat__state' })
     const nameEl = bar.createDiv({ cls: 'ai-chat__name' })
-    iconButton(bar, 'square-pen', t('aiChat.newChat', 'New chat'), () => this.openNew()).addClass('ai-chat__new')
+    iconButton(bar, 'square-pen', t('aiChat.newChat', 'New chat'), () => this.createHere()).addClass('ai-chat__new')
     const messages = this.addChild(new ChatMessages(this.chatEl, this.host.app, conversation))
+    this.drawStart(messages.startEl, conversation)
     const bottom = this.chatEl.createDiv({ cls: 'ai-chat__bottom' })
     const queueEl = bottom.createDiv({ cls: 'ai-chat__queue' })
     const composer = new ChatComposer(bottom, this.composerOptions(conversation))
     this.screen = { messages, composer, nameEl, stateEl, queueEl, drawnEnd: '' }
+  }
+
+  /** Over the messages: when a past chat was started, and that the project's instructions were handed over. */
+  private drawStart(el: HTMLElement, conversation: ChatConversation): void {
+    const record = this.shownRecord()
+    const { instructions } = this.originOf(record, conversation)
+    const startedAt = record ? undefined : this.manager?.getChatThreads()?.find(conversation.host, conversation.sessionId)?.startedAt
+    if (startedAt !== undefined) el.createDiv({ cls: 'ai-chat__started', text: dayAndTime(startedAt) })
+    if (instructions === undefined) return
+    const passed = el.createEl('button', { cls: 'clickable-icon ai-chat__instructions', attr: { type: 'button' } })
+    createIconSpan(passed, 'file-text')
+    passed.createSpan({ text: t('aiChat.instructionsPassed', 'Instructions passed') })
+    passed.addEventListener('click', () => this.host.openNote(instructions))
+  }
+
+  /** A chat about a project has no name until something is sent. */
+  private nameOf(conversation: ChatConversation, fallback: string): string {
+    const record = this.shownRecord()
+    const project = record?.origin?.project
+    const projectName = project !== undefined && !hasMessages(conversation) ? this.host.projectName(project) : undefined
+    return projectName === undefined ? titleOf(record?.taskName ?? fallback, conversation) : `${projectName} › ${chatAgentName(conversation.host)}`
   }
 
   private composerOptions(conversation: ChatConversation): ConstructorParameters<typeof ChatComposer>[1] {
@@ -299,7 +397,7 @@ export class ChatView extends ItemView {
       conversation,
       hosts: fresh ? getEnabledAiHosts(this.host.settings()) : [],
       onSend: (draft) => void this.send(draft),
-      onHost: (host) => this.openNew(host, this.screen?.composer.draft),
+      onHost: (host) => this.openNew({ host, draft: this.screen?.composer.draft, project: record?.origin?.project }),
     }
   }
 
@@ -319,7 +417,7 @@ export class ChatView extends ItemView {
   private draw(): void {
     const { conversation, screen } = this
     if (!conversation || !screen) return
-    const name = this.shown?.kind === 'past' ? this.shown.chat.title : titleOf(this.shownRecord()?.taskName ?? screen.nameEl.getText(), conversation)
+    const name = this.shown?.kind === 'past' ? this.shown.chat.title : this.nameOf(conversation, screen.nameEl.getText())
     if (screen.nameEl.getText() !== name) screen.nameEl.setText(name)
     const busy = conversation.phase.kind === 'working' || conversation.phase.kind === 'opening' || this.resuming
     const live = this.shown?.kind === 'run' && conversation.phase.kind !== 'ended'
@@ -480,17 +578,26 @@ function hasMessages(conversation: ChatConversation): boolean {
   return conversation.items.some(({ kind }) => kind === 'user') || conversation.queue.length > 0
 }
 
-/** A task's name, or what the chat was started with. */
 function titleOf(name: string, conversation: ChatConversation): string {
-  if (name) return name
-  const first = conversation.items.find((item) => item.kind === 'user')
-  const text = first?.kind === 'user' ? first.text.trim().split('\n')[0] : ''
-  return text || t('aiChat.newChat', 'New chat')
+  return chatName(name, conversation.items) || t('aiChat.newChat', 'New chat')
 }
 
 function lastText(conversation: ChatConversation): string {
   const texts = conversation.items.flatMap((item) => (item.kind === 'reply' || item.kind === 'user' ? item.text : []))
   return (texts[texts.length - 1] ?? '').slice(0, 300)
+}
+
+/** "Yesterday 18:40", in the language of the screens. */
+function dayAndTime(at: number): string {
+  const locale = getCurrentLocale()
+  const day = (time: number): number => new Date(time).setHours(0, 0, 0, 0)
+  const days = Math.round((day(at) - day(Date.now())) / 86_400_000)
+  const time = new Date(at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+  const date =
+    days > -2
+      ? new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(days, 'day')
+      : new Date(at).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' })
+  return `${date} ${time}`
 }
 
 function notifyFailure(error: unknown): void {

@@ -56,7 +56,10 @@ export class ProjectInstructionsProvider {
     frontmatter: Record<string, unknown> | undefined,
   ): Promise<{ projectName: string; text: string; notePath: string } | null> {
     const project = resolveTaskProjectFile(this.app, taskFile.path, frontmatter)
-    if (!project) return null
+    return project ? this.getInstructionsOf(project) : null
+  }
+
+  async getInstructionsOf(project: TFile): Promise<{ projectName: string; text: string; notePath: string } | null> {
     const note = this.store.findNote(project)
     if (!note) return null
     const text = await this.store.read(project)

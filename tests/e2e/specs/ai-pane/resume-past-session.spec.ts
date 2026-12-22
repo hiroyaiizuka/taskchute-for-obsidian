@@ -79,7 +79,7 @@ test("lists the vault's sessions of every agent, searches them, archives and res
 
   // Newest first; the session that ran elsewhere is not listed.
   await expect(rowTitles(page)).toHaveText(["引っ越しの準備", "デプロイの失敗を調べる", "README の要約", path.basename(vault)])
-  await expect(rows(page).locator(".ai-chat__row-meta > span:nth-of-type(2)")).toHaveText(["Claude", "Claude", "Codex", "Cursor"])
+  await expect(rows(page).locator(".ai-chat__row-meta > span:first-of-type")).toHaveText(["Claude", "Claude", "Codex", "Cursor"])
 
   // Search: every word, in the title or anywhere in the conversation.
   await page.locator(".ai-chat__list-search input").fill("ステージング デプロイ")
@@ -187,5 +187,6 @@ test.describe("the session talked in last comes first", () => {
     await page.locator(".ai-chat__list").screenshot({ path: testInfo.outputPath("session-list.png") })
     await expect(rowTitles(page)).toHaveText(["引っ越しの準備", "README の要約", "日報を書く"])
     await expect(page.locator(".ai-chat__row-meta > :last-child")).toHaveText(["2 時間前", "昨日", "3 日前"])
+    await expect(page.locator(".ai-chat__group-name")).toHaveText("プロジェクトなし")
   })
 })

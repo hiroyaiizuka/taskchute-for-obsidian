@@ -304,7 +304,7 @@ export class TaskChuteViewController {
       new Notice(t("notices.sessionHistoryUnavailable", "Turn on AI tasks to chat with an AI."));
       return;
     }
-    (await showAiChats(this.plugin.app))?.showList();
+    (await showAiChats(this.plugin.app))?.showList("all");
   }
 
   reorganizeIdleTasks(): void {

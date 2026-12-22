@@ -30,6 +30,10 @@ export interface AgentSessionPageRequest {
   query?: string
   /** true lists only archived sessions; false only the others. */
   archived?: boolean
+  /** Lists only these (see sessionArchiveKey), whatever folder they ran in. */
+  only?: ReadonlySet<string>
+  /** Leaves these out. */
+  except?: ReadonlySet<string>
   /** Where the previous page stopped; omit for the first page. */
   cursor?: number
   limit?: number
@@ -168,10 +172,12 @@ export class AgentSessionHistory {
     const items: AgentSessionListItem[] = []
     for (let index = request.cursor ?? 0; index < this.sessions.length; index += 1) {
       const { file, updatedAt } = this.sessions[index]
-      const archived = this.archive.has(sessionArchiveKey(file.host, file.id))
+      const key = sessionArchiveKey(file.host, file.id)
+      const archived = this.archive.has(key)
       if (archived !== (request.archived ?? false)) continue
+      if (request.except?.has(key) || request.only?.has(key) === false) continue
       const summary = await this.summarize(file)
-      if (!summary || !isInsideFolder(summary.cwd, request.folder)) continue
+      if (!summary || (!request.only && !isInsideFolder(summary.cwd, request.folder))) continue
       let matchText: string | undefined
       if (words.length > 0) {
         const match = await this.search(file, summary, words)

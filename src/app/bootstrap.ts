@@ -11,6 +11,9 @@ import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
 import { resumeChatTask } from "@/features/goal/resumeSessionTask"
 import { stopTaskOfRun } from "@/features/goal/sessionTaskEnd"
+import { openCreateProject } from "@/features/project/createProjectFromDialog"
+import { projectDisplayName } from "@/features/project/instructions/openProjectInstructionsEditor"
+import { listOpenProjects } from "@/features/project/openProjects"
 import { ChatView } from "@/features/ai-task/ui/chat/ChatView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
 import { createCommandRegistrar } from "../commands/registerTaskCommands"
@@ -260,7 +263,18 @@ export async function bootstrapPlugin(
           plugin.app.setting?.open()
           plugin.app.setting?.openTabById(plugin.manifest.id)
         },
+        projects: () =>
+          listOpenProjects(plugin.app, plugin.pathManager).map((file) => ({ path: file.path, name: projectDisplayName(plugin, file) })),
+        projectName: (path) => {
+          const file = plugin.app.vault.getFileByPath(path)
+          return file ? projectDisplayName(plugin, file) : undefined
+        },
+        createProject: (onCreated) => openCreateProject(plugin, (file) => onCreated(file.path)),
+        openNote: (path) => void plugin.app.workspace.openLinkText(path, "", "tab"),
       }),
+  )
+  plugin.registerEvent(
+    plugin.app.vault.on("rename", (file, oldPath) => plugin.aiTaskManager?.getChatThreads()?.rename(oldPath, file.path)),
   )
 
   const viewController = new TaskChuteViewController(plugin)

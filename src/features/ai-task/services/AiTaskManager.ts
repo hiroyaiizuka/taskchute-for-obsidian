@@ -54,6 +54,8 @@ import {
 import type { AcpSetupItem } from '../acp/acpSetup'
 import { runHandle, type ChatConversation, type ChatConversationDeps } from '../chat/ChatConversation'
 import type { ChatItem } from '../chat/ChatTranscript'
+import type { ChatOrigin, ChatThreadStore } from '../chat/ChatThreadStore'
+import { chatName } from '../chat/chatName'
 import { allowsEverything, chatLaunchSettings } from '../chat/chatLaunchSettings'
 import type { FollowUpLogInfo } from './AiTaskLogWriter'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
@@ -81,7 +83,7 @@ import type {
 import type { AiBinaryResolution } from './BinaryLocator'
 import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
-import { composeAiTaskInitialPromptWithContext } from './AiTaskInitialPrompt'
+import { buildProjectInstructionsBlock, composeAiTaskInitialPromptWithContext, type ProjectInstructionsForPrompt } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
 import {
   AiPickCancelledError, pickedLaunch, pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice, type AiSessionLaunchChoice,
@@ -407,6 +409,14 @@ export interface AiTaskManagerDeps {
       entries: Array<{ name: string; purpose: string; successLine: string; notePath: string }>
     } | null>
   }
+  /** The project of a task, or the goal it is of when it has none. */
+  chatOriginProvider?: {
+    getOrigin(taskFile: TFile, frontmatter: Record<string, unknown> | undefined): Pick<ChatOrigin, 'project' | 'goal'>
+    /** What a chat of no task hands over of its project. */
+    getInstructions(project: string): Promise<ProjectInstructionsForPrompt & { notePath: string } | null>
+  }
+  /** What the chats of this device were started from. */
+  chatThreads?: ChatThreadStore
   /** Optional Recipe v2 preflight. Disabled/missing recipes return null. */
   recipeContextProvider?: {
     getSnapshot(
@@ -427,7 +437,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'sessionId' | 'shown' | 'onEvent'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'instructions' | 'sessionId' | 'shown' | 'onEvent'
 >
 
 /**
@@ -521,6 +531,8 @@ export interface PreparedAiRun {
    * folder, so no working-folder consent applies, as for the sessions before.
    */
   readonly session?: true
+  /** The notes the run was started from (LEV-434). */
+  readonly origin?: ChatOrigin
   /** What the first prompt carried besides the task request (LEV-425). */
   readonly promptContext?: {
     readonly goalNotes: readonly string[]
@@ -576,6 +588,8 @@ export interface AiAgentSessionOptions {
   prompt: string
   /** Arguments before the prompt, e.g. ['--permission-mode', 'manual']. */
   extraArgs?: readonly string[]
+  /** The project note the chat is about; its AI instructions go along with the first message. */
+  project?: string
   cols?: number
   rows?: number
 }
@@ -1120,6 +1134,7 @@ export class AiTaskManager {
         recipeSnapshot: null,
         ...(session.resumeSessionId === undefined ? {} : { resumeSessionId: session.resumeSessionId }),
         session: true,
+        origin: this.chatOriginOf(file, frontmatter),
       })
     }
     await this.ensureTerminalSupportSettled('terminal')
@@ -1413,7 +1428,15 @@ export class AiTaskManager {
       terminalCommand,
       recipeSnapshot,
       ...(promptContext ? { promptContext } : {}),
+      origin: {
+        ...this.chatOriginOf(file, cache?.frontmatter),
+        ...(projectInstructions ? { instructions: projectInstructions.notePath } : {}),
+      },
     })
+  }
+
+  private chatOriginOf(file: TFile, frontmatter: Record<string, unknown> | undefined): ChatOrigin {
+    return { ...this.deps.chatOriginProvider?.getOrigin(file, frontmatter), task: file.path }
   }
 
   /**
@@ -1462,6 +1485,7 @@ export class AiTaskManager {
       startedAt: Date.now(),
       events: [],
       ...(prepared.session ? { endsWithProcess: true } : {}),
+      ...(prepared.origin && mode === 'chat' ? { origin: prepared.origin } : {}),
       ...(recipeSnapshot
         ? {
             recipePath: recipeSnapshot.recipePath,
@@ -1605,11 +1629,11 @@ export class AiTaskManager {
   /** Opens the conversation of a run. It goes on until the run is stopped. */
   private startChat(
     internal: InternalRun,
-    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string },
+    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; instructions?: string },
   ): void {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
-    const { host, args, prompt, sessionId } = options
+    const { host, args, prompt, sessionId, instructions } = options
     const viewed = sessionId === undefined ? undefined : this.takeViewed(host, sessionId)
     const conversation = chat.createConversation({
       host,
@@ -1618,6 +1642,7 @@ export class AiTaskManager {
       env: internal.record.taskPath === '' ? {} : buildAiRunEnv(internal.record),
       settings: sessionId === undefined ? chatLaunchSettings(host, args) : undefined,
       allowsEverything: allowsEverything(host, args),
+      instructions,
       sessionId,
       shown: viewed,
       onEvent: (event) => this.handleEvent(internal, event),
@@ -1629,11 +1654,32 @@ export class AiTaskManager {
     let shown = ''
     conversation.onChange(() => {
       const now = `${conversation.phase.kind} ${conversation.needsUser} ${conversation.sessionId ?? ''}`
+      this.keepThread(internal.record, conversation)
       if (now === shown || conversation.phase.kind === 'ended') return
       shown = now
       this.notifyChange(internal.record)
     })
     conversation.start(prompt.trim().length > 0 ? { text: prompt, attachments: [] } : undefined)
+  }
+
+  /** Remembers what a chat was started from, once something was said in it. */
+  private keepThread(record: AiRunRecord, conversation: ChatConversation): void {
+    const { chatThreads } = this.deps
+    const { host, sessionId, items } = conversation
+    if (!chatThreads || sessionId === undefined || chatThreads.find(host, sessionId)) return
+    if (!items.some(({ kind }) => kind === 'user')) return
+    chatThreads.keep({
+      ...record.origin,
+      id: record.id,
+      host,
+      sessionId,
+      name: chatName(record.taskName, items),
+      startedAt: record.startedAt,
+    })
+  }
+
+  getChatThreads(): ChatThreadStore | undefined {
+    return this.deps.chatThreads
   }
 
   checkSetup(...[host, onChange]: Parameters<ChatSetupCheck>): ReturnType<ChatSetupCheck> {
@@ -2045,7 +2091,15 @@ export class AiTaskManager {
   async startAgentSession(options: AiAgentSessionOptions): Promise<AiRunRecord> {
     this.throwIfDisposed()
     if (this.deps.chat) {
-      return this.launchChatSession(options, { args: options.extraArgs ?? [], prompt: options.prompt })
+      const { project } = options
+      const instructions = project === undefined ? null : await this.deps.chatOriginProvider?.getInstructions(project)
+      this.throwIfDisposed()
+      return this.launchChatSession(options, {
+        args: options.extraArgs ?? [],
+        prompt: options.prompt,
+        instructions: (instructions && buildProjectInstructionsBlock(instructions)) ?? undefined,
+        origin: { ...(project === undefined ? {} : { project }), ...(instructions ? { instructions: instructions.notePath } : {}) },
+      })
     }
     await this.ensureTerminalSupportSettled('terminal')
     if (!this.deps.terminal || !this.supportsSessionResume()) {
@@ -2069,11 +2123,12 @@ export class AiTaskManager {
   /** A conversation tied to no task: no log note, no timer. */
   private launchChatSession(
     options: { host: AiTaskHost; cwd: string; name: string },
-    chat: { args: readonly string[]; prompt: string; sessionId?: string },
+    { origin, ...chat }: { args: readonly string[]; prompt: string; sessionId?: string; instructions?: string; origin?: ChatOrigin },
   ): AiRunRecord {
     const record: AiRunRecord = {
       id: this.createRunId(),
       taskPath: '',
+      ...(origin ? { origin } : {}),
       taskName: options.name,
       cwd: options.cwd,
       host: options.host,

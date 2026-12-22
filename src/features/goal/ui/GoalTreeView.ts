@@ -1,3 +1,4 @@
+import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { ItemView, Menu, Notice, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
@@ -81,6 +82,8 @@ export class GoalTreeView extends ItemView {
   private logService: ExecutionLogService | null = null
   /** The tree as last drawn; drops are planned against it. */
   private tree: GoalTreeNode[] = []
+  /** What the filter leaves of it. */
+  private shownTree: readonly GoalTreeNode[] = []
   /** The tree's own area; refresh() redraws only this, never the terminal below. */
   private treeEl: HTMLElement | null = null
   /** The goal tree's AI sessions open in a terminal under the tree. */
@@ -161,6 +164,18 @@ export class GoalTreeView extends ItemView {
     this.disposers.clear()
     this.containerEl.empty()
     await Promise.resolve()
+  }
+
+  /** The chats about the goals and projects in the tree. */
+  chatScope(): ChatScope {
+    const paths = new Set<string>()
+    const add = ({ goal, projects, children }: GoalTreeNode): void => {
+      paths.add(goal.path)
+      projects.forEach(({ path }) => paths.add(path))
+      children.forEach(add)
+    }
+    this.shownTree.forEach(add)
+    return { has: ({ goal, project }) => paths.has(goal ?? '') || paths.has(project ?? '') }
   }
 
   /** Called when the goal setting changes (viewNotifications). */
@@ -462,6 +477,8 @@ export class GoalTreeView extends ItemView {
     const filter = this.filter()
     // Drops are still planned against the whole tree (this.tree): a hidden row keeps its place.
     const filtered = filterGoalTree(tree, filter, (path) => this.taskStateFor(path))
+    this.shownTree = filtered.nodes
+    chatScreenChanged(this.app)
     this.renderHeader(root, true, tree.length === 0 ? undefined : filtered.hiddenCount)
     if (tree.length === 0) {
       const empty = root.createDiv({ cls: 'goal-tree-view__message' })

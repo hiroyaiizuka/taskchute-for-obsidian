@@ -1,3 +1,4 @@
+import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { ItemView, Menu, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_PROJECT, type DayComment, type TaskChutePluginLike, type TaskInstance } from '@/types'
@@ -133,6 +134,7 @@ export class ProjectView extends ItemView {
       this.cards = []
       this.moved.clear()
       this.showTab('tasks')
+      chatScreenChanged(this.app)
     }
     await super.setState(state, result)
     await this.refresh()
@@ -226,6 +228,11 @@ export class ProjectView extends ItemView {
   /** Goals turned on or off, or their folder moved (viewNotifications). */
   onGoalFeatureSettingsChanged(): void {
     this.scheduleRefresh()
+  }
+
+  /** The chats about this project. */
+  chatScope(): ChatScope {
+    return { project: this.projectFile()?.path, has: ({ project }) => project !== undefined && project === this.path }
   }
 
   private projectFile(): TFile | null {
