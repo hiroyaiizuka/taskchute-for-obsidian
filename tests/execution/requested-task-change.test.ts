@@ -15,7 +15,7 @@ function row(state: TaskInstance['state'], extra: Partial<TaskInstance> = {}, is
   }
 }
 
-function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; reopens?: boolean } = {}) {
+function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; commented?: boolean; unsaved?: boolean; refused?: boolean; session?: 'opens' | 'gone' } = {}) {
   const rows = [...(options.rows ?? [])]
   let offList = [...(options.offList ?? [])]
   const calls: string[] = []
@@ -30,18 +30,21 @@ function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null
       rows.push(extra)
       return extra
     },
-    start: async (target) => { calls.push('start'); if (!options.reopens) target.state = 'running' },
+    canStart: async () => !options.refused,
+    start: async (target) => { calls.push('start'); target.state = 'running' },
+    hasComment: async () => options.commented === true,
     resume: async (target) => { calls.push(`resume ${target.instanceId}`); target.state = 'running' },
     complete: async (target, start, stop) => { calls.push(`complete ${start}-${stop}`); target.state = 'done' },
-    reset: async (target) => { calls.push(`reset ${target.instanceId}`); target.state = 'idle' },
+    reset: async (target) => { calls.push(`reset ${target.instanceId}`); target.state = 'idle'; return !options.unsaved },
     stopTimers: async () => {
       calls.push('stop')
       for (const target of rows) if (target.state === 'running') target.state = 'done'
       offList = []
     },
     loadTimersOffList: async () => offList,
-    resetTimerOffList: async (timer) => { calls.push(`reset off list ${timer.instanceId}`) },
-    reopensSession: () => options.reopens === true,
+    resetTimerOffList: async (timer) => { calls.push(`reset off list ${timer.instanceId}`); return !options.unsaved },
+    isSession: () => options.session !== undefined,
+    reopenSession: async () => { calls.push('reopen'); return options.session === 'opens' },
   }
   return { change: new RequestedTaskChange(host), calls, rows }
 }
@@ -59,6 +62,12 @@ describe('start', () => {
     expect(calls).toEqual(['move', 'drop', 'start'])
   })
 
+  test('one whose AI cannot run keeps its day', async () => {
+    const { change, calls } = setup({ candidate: row('idle'), refused: true })
+    await expect(change.apply(file, { kind: 'start' })).resolves.toBe('failed')
+    expect(calls).toEqual(['drop'])
+  })
+
   test('a routine not due today runs as an extra row, its rule untouched', async () => {
     const { change, calls } = setup({ candidate: row('idle', {}, true) })
     await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
@@ -71,6 +80,12 @@ describe('start', () => {
     const { change, calls } = setup({ rows: [early, late] })
     await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
     expect(calls).toEqual(['resume late'])
+  })
+
+  test('a finished run that was written about stays, and another starts', async () => {
+    const { change, calls } = setup({ rows: [row('done')], commented: true })
+    await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
+    expect(calls).toEqual(['extra', 'start'])
   })
 
   test('does not start a second timer for a task running on any day\'s list', async () => {
@@ -87,9 +102,11 @@ describe('start', () => {
     await expect(refused.change.apply(file, { kind: 'start' })).resolves.toBe('failed')
   })
 
-  test('a session\'s task counts as started once its conversation is being reopened', async () => {
-    const { change } = setup({ rows: [row('idle')], reopens: true })
+  test('a session\'s task reopens its conversation, also when finished today, and never runs as a task', async () => {
+    const { change, calls } = setup({ rows: [row('done')], session: 'opens' })
     await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
+    expect(calls).toEqual(['reopen'])
+    await expect(setup({ session: 'gone' }).change.apply(file, { kind: 'start' })).resolves.toBe('failed')
   })
 })
 
@@ -109,6 +126,12 @@ test('reset undoes the timers of every day, and leaves an earlier finished run a
   expect(calls).toEqual(['reset off list yesterday', 'reset here'])
 })
 
+test('a reset that could not be saved is a failure', async () => {
+  for (const rows of [{ rows: [row('done')] }, { offList: [row('running')] }]) {
+    await expect(setup({ ...rows, unsaved: true }).change.apply(file, { kind: 'reset' })).resolves.toBe('failed')
+  }
+})
+
 test('reset undoes today\'s last finished run when nothing runs', async () => {
   const { change, calls } = setup({ rows: [row('done', { instanceId: 'finished' })] })
   await expect(change.apply(file, { kind: 'reset' })).resolves.toBe('changed')
@@ -116,11 +139,31 @@ test('reset undoes today\'s last finished run when nothing runs', async () => {
   await expect(change.apply(file, { kind: 'reset' })).resolves.toBe('unchanged')
 })
 
-test('complete records the times given, but never over a running timer', async () => {
-  const listed = setup({ candidate: row('idle') })
-  await expect(listed.change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30' })).resolves.toBe('changed')
-  expect(listed.calls).toEqual(['move', 'drop', 'complete 09:00-09:30'])
-  const running = setup({ rows: [row('running')] })
-  await expect(running.change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30' })).resolves.toBe('failed')
-  expect(running.calls).toEqual([])
+describe('complete', () => {
+  beforeEach(() => jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask'] }).setSystemTime(new Date(2026, 11, 22, 14, 0)))
+  afterEach(() => jest.useRealTimers())
+
+  test('records the times given, but never over a running timer', async () => {
+    const listed = setup({ candidate: row('idle') })
+    await expect(listed.change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30' })).resolves.toBe('changed')
+    expect(listed.calls).toEqual(['move', 'drop', 'complete 09:00-09:30'])
+    const running = setup({ rows: [row('running')] })
+    await expect(running.change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30' })).resolves.toBe('failed')
+    expect(running.calls).toEqual([])
+  })
+
+  test('does not record a second run of a task finished today', async () => {
+    const { change, calls } = setup({ rows: [row('done')], candidate: row('idle') })
+    await expect(change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30' })).resolves.toBe('unchanged')
+    expect(calls).toEqual([])
+  })
+
+  test.each([['09:00', '09:00'], ['10:00', '09:00'], ['13:50', '14:10'], ['', '09:00']])(
+    'refuses %s to %s before touching the task',
+    async (start, stop) => {
+      const { change, calls } = setup({ rows: [row('idle')] })
+      await expect(change.apply(file, { kind: 'complete', start, stop })).resolves.toBe('failed')
+      expect(calls).toEqual([])
+    },
+  )
 })

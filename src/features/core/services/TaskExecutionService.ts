@@ -223,28 +223,11 @@ export class TaskExecutionService {
       )
       await this.host.executionLogService.saveTaskLog(inst, durationSec)
 
-      // Remove reminder schedule for completed task
-      this.host.plugin.reminderManager?.onTaskComplete(
-        inst.task.path,
-        this.host.isDuplicateInstance?.(inst) === true ? inst.instanceId : undefined,
-      )
+      this.endReminder(inst)
 
       await this.host.saveRunningTasksState()
 
-      const heatmap = new HeatmapService({
-        app: this.host.app,
-        pathManager: this.host.plugin.pathManager,
-        settings: this.host.plugin.settings,
-      })
-      try {
-        const start = inst.startTime || new Date()
-        const yyyy = start.getFullYear()
-        const mm = String(start.getMonth() + 1).padStart(2, '0')
-        const dd = String(start.getDate()).toString().padStart(2, '0')
-        await heatmap.updateDailyStats(`${yyyy}-${mm}-${dd}`)
-      } catch {
-        /* ignore heatmap failure */
-      }
+      await this.updateHeatmap(inst)
 
       this.host.sortTaskInstancesByTimeOrder()
       try {
@@ -282,6 +265,36 @@ export class TaskExecutionService {
       new Notice(this.host.tv('notices.taskStopFailed', 'Failed to stop task'))
       // The running -> done transition happened before anything could throw.
       return true
+    }
+  }
+
+  /** What a finished run needs besides its log, also when it was not timed. */
+  async afterCompleted(inst: TaskInstance): Promise<void> {
+    this.endReminder(inst)
+    await this.updateHeatmap(inst)
+  }
+
+  private endReminder(inst: TaskInstance): void {
+    this.host.plugin.reminderManager?.onTaskComplete(
+      inst.task.path,
+      this.host.isDuplicateInstance?.(inst) === true ? inst.instanceId : undefined,
+    )
+  }
+
+  private async updateHeatmap(inst: TaskInstance): Promise<void> {
+    const heatmap = new HeatmapService({
+      app: this.host.app,
+      pathManager: this.host.plugin.pathManager,
+      settings: this.host.plugin.settings,
+    })
+    try {
+      const start = inst.startTime || new Date()
+      const yyyy = start.getFullYear()
+      const mm = String(start.getMonth() + 1).padStart(2, '0')
+      const dd = String(start.getDate()).toString().padStart(2, '0')
+      await heatmap.updateDailyStats(`${yyyy}-${mm}-${dd}`)
+    } catch {
+      /* ignore heatmap failure */
     }
   }
 }

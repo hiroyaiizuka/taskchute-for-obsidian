@@ -25,11 +25,11 @@ export function normalizeEstimate(value: unknown): number | null {
 
 /**
  * What a person typed into the estimate box. Accepts `45`, `45m`, `1h30`,
- * `1:30` and `1h`. An empty box clears the estimate (`0`); anything else
+ * `1:30` and `1h`, full-width too. An empty box clears the estimate (`0`); anything else
  * unreadable is `null`, and the box stays open.
  */
 export function parseEstimateInput(raw: string): number | null {
-  const s = raw.trim().toLowerCase().replace(/\s+/gu, '').replace(/分/gu, 'm').replace(/時間/gu, 'h')
+  const s = raw.normalize('NFKC').trim().toLowerCase().replace(/\s+/gu, '').replace(/分/gu, 'm').replace(/時間/gu, 'h')
   if (s === '' || s === '0') return 0
   let m = /^(\d+):(\d{1,2})$/u.exec(s)
   if (m) return clamp(Number(m[1]) * 60 + Number(m[2]))

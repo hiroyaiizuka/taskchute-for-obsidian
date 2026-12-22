@@ -608,19 +608,20 @@ async function createNonRoutineTask(
  * Loads one task note as a hidden candidate for `dateKey` (LEV-338): the
  * instance it would have on that date, kept in `linkedAiTaskCandidates`
  * instead of the visible list. Resolves null when the note is not a task, is
- * a disabled routine, or is deleted/hidden on that date.
+ * a disabled routine (unless `paused` ones are asked for), or is deleted/hidden on that date.
  */
 export async function loadTaskCandidateForDate(
   context: TaskLoaderHost,
   file: TFile,
   dateKey: string,
+  { paused = false }: { paused?: boolean } = {},
 ): Promise<TaskInstance | null> {
   const frontmatter = getFrontmatter(context, file)
   if (!frontmatter) return null
   context.linkedAiTaskCandidates ??= []
   const candidates = context.linkedAiTaskCandidates
   const before = candidates.length
-  const options = { candidateOnly: true, note: await readTaskFrontmatter(context.app, file) }
+  const options = { candidateOnly: true, paused, note: await readTaskFrontmatter(context.app, file) }
   if (frontmatter.isRoutine === true) {
     await createRoutineTask(context, file, frontmatter, dateKey, options)
   } else {
@@ -729,10 +730,10 @@ async function createRoutineTask(
   file: TFile,
   metadata: TaskFrontmatterWithLegacy,
   dateKey: string,
-  options: { candidateOnly?: boolean; note?: TaskFrontmatterWithLegacy } = {},
+  options: { candidateOnly?: boolean; paused?: boolean; note?: TaskFrontmatterWithLegacy } = {},
 ): Promise<void> {
   const rule = RoutineService.parseFrontmatter(metadata)
-  if (!rule || rule.enabled === false) return
+  if (!rule || (rule.enabled === false && !options.paused)) return
 
   const dayState = await ensureDayState(context, dateKey)
   const taskData: TaskData = {
