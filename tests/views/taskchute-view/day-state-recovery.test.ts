@@ -4,7 +4,7 @@ import { flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 import { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import type { CommentStore } from '@/features/comments/CommentsController'
 import { ProjectNoteSyncService } from '@/features/project/services/ProjectNoteSyncService'
-import type { DayComment, DayState, TaskInstance } from '@/types'
+import type { DayComment, DayState, DeletedInstance, TaskInstance } from '@/types'
 
 const TODAY = '2026-12-16'
 const OTHER_DAY = '2026-12-15'
@@ -14,6 +14,9 @@ type Month = { days: Record<string, DayState>; metadata: { version: string } }
 type Internals = {
   duplicateInstance(inst: TaskInstance, quiet: boolean): Promise<TaskInstance | undefined>
   deleteTask(inst: TaskInstance): Promise<void>
+  updateTaskScheduledTime(inst: TaskInstance, time: string): Promise<boolean>
+  updateTaskReminderTime(inst: TaskInstance, time: string): Promise<void>
+  restoreDeletedTaskCandidate(candidate: { entry: DeletedInstance; displayTitle: string; fileExists: boolean }): Promise<boolean>
   taskMutationService: { moveInstanceToSlot(inst: TaskInstance, slot: string): Promise<void> }
   taskReloadCoordinator: { scheduleBoundaryCheck(): void }
   taskScheduleController: { moveTaskToDate(inst: TaskInstance, date: string): Promise<unknown> }
@@ -320,6 +323,7 @@ describe('a view left with an old month, whose file is whole again', () => {
   const LATER = '16:00-0:00'
   const ROUTINE = 'TaskChute/Task/Routine.md'
   const copy = (instanceId: string) => ({ instanceId, originalPath: ROUTINE, slotKey: 'none', timestamp: 1, createdMillis: 1, originalTaskId: 'tc-r' })
+  const GONE: DeletedInstance = { path: ROUTINE, taskId: 'tc-r', deletionType: 'temporary', instanceId: 'gone', deletedAt: 9, timestamp: 9 }
   const notices = () => (Notice as unknown as jest.Mock).mock.calls.map(([message]) => String(message))
 
   /** The view holds good days; then another one cannot read the month, once. */
@@ -411,6 +415,35 @@ describe('a view left with an old month, whose file is whole again', () => {
     expect([OTHER_DAY, TODAY, TOMORROW].map(comments)).toEqual([['other day'], ['today'], ['tomorrow']])
   })
 
+  const edits = {
+    'a scheduled time': {
+      run: (view: TaskChuteView) => internals(view).updateTaskScheduledTime(rowOf(view, true), '13:00'),
+      count: (state: DayState) => state.duplicatedInstances.filter((entry) => entry.scheduledTime === '13:00').length,
+    },
+    'a reminder': {
+      run: (view: TaskChuteView) => internals(view).updateTaskReminderTime(rowOf(view, true), '12:55'),
+      count: (state: DayState) => state.duplicatedInstances.filter((entry) => entry.reminderTime === '12:55').length,
+    },
+    'a deleted task put back': {
+      run: (view: TaskChuteView) => internals(view).restoreDeletedTaskCandidate({ entry: GONE, displayTitle: 'Routine', fileExists: true }),
+      count: (state: DayState) => state.deletedInstances.filter((entry) => entry.restoredAt).length,
+    },
+  }
+  it.each((Object.keys(edits) as Array<keyof typeof edits>).flatMap((name) => [[name, false], [name, true]] as const))(
+    'saves %s once, or on no day when another day is shown meanwhile (%s)', async (name, navigates) => {
+      const days = threeDays()
+      Object.values(days).forEach((state) => { state.deletedInstances = [GONE] })
+      const { view } = await openOldView(days, { routine: true })
+      const before = text()
+      let shown: Promise<void> | undefined
+      if (navigates) whileLoading(view, () => { shown = showTomorrow(view) })
+      await edits[name].run(view).catch(() => undefined)
+      await shown
+      await flush()
+      expect([TODAY, TOMORROW].map((key) => edits[name].count(saved()[key]))).toEqual([navigates ? 0 : 1, 0])
+      if (navigates) expect(text()).toBe(before)
+    })
+
   it('keeps the note of a duplicated row when another day is shown meanwhile', async () => {
     const path = app.humanTask('Work', 'tc-work')
     const { view } = await openOldView({
@@ -491,10 +524,22 @@ describe('a view left with an old month, whose file is whole again', () => {
     it('counts from when it was pressed', async () => {
       const { view } = await openYesterday()
       const pressed = Date.now()
-      whileLoading(view, () => app.wait(2))
+      whileLoading(view, () => app.wait(200))
       await view.startInstance(rowOf(view, true))
       await flush()
-      expect(app.timers().map((timer) => [timer.date, timer.instanceId, new Date(timer.startTime).getTime()])).toEqual([[TODAY, 'copy-15', pressed]])
+      expect(app.timers().map((timer) => [timer.date, timer.instanceId, new Date(timer.startTime).getTime(), timer.slotKey]))
+        .toEqual([[TODAY, 'copy-15', pressed, '8:00-12:00']])
+    })
+
+    it('leaves a row alone that another device started meanwhile', async () => {
+      const { view } = await openYesterday()
+      const theirs = { date: OTHER_DAY, taskTitle: 'Routine', taskPath: ROUTINE, taskId: 'tc-r', instanceId: 'copy-15', startTime: '2026-12-15T23:50:00' }
+      const before = text()
+      whileLoading(view, () => app.vault.put('TaskChute/Log/running-task.json', JSON.stringify([theirs])))
+      await view.startInstance(rowOf(view, true))
+      await flush()
+      expect([app.timers(), text()]).toEqual([[theirs], before])
+      expect(rowOf(view, true).state).toBe('running')
     })
 
     it.each([
@@ -797,6 +842,48 @@ describe('a view left with an old month, whose file is whole again', () => {
     })
 
     it.each([
+      'before the month is read', 'while the month is read', 'while the month is written',
+    ] as const)('renames a confirmed save still to be merged when that is %s and the files take a while', async (moment) => {
+      app.vault.note(FAR, { tags: ['task'], taskId: 'tc-far' })
+      const { view, other } = await openOldView({ [TODAY]: records('tc-far') }, { routine: true })
+      await changes.duplicate.run(view)
+      const theirs = saved()
+      const read = app.vault.adapter.read
+      let fail = () => undefined as void
+      app.vault.adapter.read = (path) => {
+        if (path !== PATH) return read(path)
+        app.vault.adapter.read = read
+        return new Promise((_resolve, reject) => { fail = () => reject(new Error('temporary read failure')) })
+      }
+      other.dayStateManager.clear()
+      const loading = other.dayStateManager.ensure(TODAY)
+      await flush()
+      await view.dayStateManager.addCommentTo(TODAY, { text: 'mine' })
+      await flush()
+      fail()
+      await loading
+      app.vault.put(PATH, file({ [TODAY]: { ...theirs[TODAY], comments: [...theirs[TODAY].comments!, day('remote').comments![0]] } }))
+      app.vault.put(NOVEMBER, text().split('2026-12').join('2026-11'))
+      const { modify } = vault()
+      vault().modify = async (target, written) => {
+        await pause()
+        return modify(target, written)
+      }
+      let renamed: Promise<void> | undefined
+      const rename = () => { renamed ??= app.vault.rename(FAR, NEAR) }
+      moments[moment](view, rename)
+
+      await changes.duplicate.run(view)
+      await renamed
+      await flush()
+
+      expect([text(), app.vault.files.get(NOVEMBER)!.text].join()).not.toContain('Far')
+      const today = saved()[TODAY]
+      expect([today.hiddenRoutines, today.deletedInstances, today.duplicatedInstances].map((list) => list.length)).toEqual([1, 1, 3])
+      expect(comments(TODAY)).toEqual(['mine', 'on the copy', 'remote'])
+    })
+
+    it.each([
       ['read', 'written', 1], ['read', 'refused', 1],
       ['drawn', 'written', 4], ['drawn', 'refused', 1],
     ])('draws the month again only for a rename that was written (renamed each time it is %s, names are %s)', async (step, names, count) => {
@@ -863,6 +950,18 @@ describe('a view left with an old month, whose file is whole again', () => {
       app.vault.adapter.read = read
       return view
     }
+
+    it('reads one after the other', async () => {
+      const view = await openBoth()
+      const steps: string[] = []
+      const read = (month: string) => internals(view).dayStateFiles.recoverMonth(month, async () => {
+        steps.push(month)
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        steps.push(month)
+      })
+      await Promise.all([read('2026-12'), read('2027-01')])
+      expect(steps).toEqual(['2026-12', '2026-12', '2027-01', '2027-01'])
+    })
 
     it('saves two comments, each written in one of them', async () => {
       const view = await openBoth()
