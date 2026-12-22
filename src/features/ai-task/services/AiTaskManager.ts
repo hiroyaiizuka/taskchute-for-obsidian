@@ -52,6 +52,8 @@ import {
   unloggedEventsOfEarlierRelease,
 } from './aiRunTurns'
 import type { AcpSetupItem } from '../acp/acpSetup'
+import { getAcpAgent } from '../acp/acpAgents'
+import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
 import { runHandle, type ChatConversation, type ChatConversationDeps } from '../chat/ChatConversation'
 import type { ChatItem } from '../chat/ChatTranscript'
 import { moveOrigin, type ChatOrigin, type ChatThreadStore } from '../chat/ChatThreadStore'
@@ -323,6 +325,8 @@ export interface AiTaskManagerDeps {
   /** Makes the conversation of a run (or of the past session a pane shows). Absent: no run is a chat. */
   chat?: {
     createConversation(options: ChatConversationOptions): ChatConversation
+    /** Where `ask` works: outside the vault, so that the history of its chats leaves it out. */
+    quietFolder(): string
     checkSetup: ChatSetupCheck
     /** Signs in to the agent; resolves also when `signal` ends it. */
     signIn(host: AiTaskHost, signal: AbortSignal): Promise<void>
@@ -437,7 +441,7 @@ export type ChatSetupCheck = (
 /** What a conversation is made from; the rest of its deps are the same for all. */
 export type ChatConversationOptions = Pick<
   ChatConversationDeps,
-  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'instructions' | 'sessionId' | 'shown' | 'onEvent'
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'instructions' | 'sessionId' | 'shown' | 'onEvent'
 >
 
 /**
@@ -901,6 +905,8 @@ export class AiTaskManager {
   private disposeError: Error | null = null
   /** The past conversation a pane shows. */
   private viewed: ChatConversation | null = null
+  /** See ask. */
+  private readonly asking = new Set<ChatConversation>()
   /** True only after the first broker shutdown attempt was unconfirmed. */
   private disposeShutdownFailed = false
   /** Shares one explicit retry across concurrent quit/settings callers. */
@@ -2123,6 +2129,27 @@ export class AiTaskManager {
       throw new AiShellUnavailableError()
     }
     return this.launchAgentSession(options, [...(options.extraArgs ?? [])], options.prompt)
+  }
+
+  /**
+   * Asks an agent one thing and gives its answer. It belongs to no run and no
+   * list, and the agent can change nothing. Rejects with an AiAskError when
+   * there is no answer.
+   */
+  async ask(options: AiAskOptions): Promise<string> {
+    this.throwIfDisposed()
+    const { chat } = this.deps
+    if (!chat) throw new Error('Chats are not available')
+    const { signal, message, ...rest } = options
+    if (!getAcpAgent(rest.host).replyOnly) throw new AiAskError('host')
+    const conversation = chat.createConversation({ ...rest, cwd: chat.quietFolder(), isReplyOnly: true })
+    this.asking.add(conversation)
+    try {
+      return await answerOf(conversation, message, signal)
+    } finally {
+      this.asking.delete(conversation)
+      conversation.end()
+    }
   }
 
   /** A retained runtime without this entry point cannot honor a pick. */
@@ -3370,6 +3397,7 @@ export class AiTaskManager {
 
   /** Stop every active run. Idempotent; see disposeAndWait for app quit. */
   dispose(): void {
+    for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
     this.disposed = true
     this.viewed?.end()

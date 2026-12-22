@@ -28,6 +28,12 @@ export interface AcpAgent {
   args: readonly string[]
   /** What the agent calls each execution mode; absent when it only has the one that asks. */
   modes?: Readonly<Record<AiExecModeId, string>>
+  /**
+   * How a conversation is opened that may only answer: the mode in which it
+   * changes nothing by itself, and what turns its tools off. Every agent is
+   * refused whatever it asks to be allowed there.
+   */
+  replyOnly?: { mode: string; meta?: Readonly<Record<string, unknown>> }
   /** Asks the CLI whether it is signed in, for an agent that cannot say so over ACP. */
   signInStatus?: {
     args: readonly string[]
@@ -48,6 +54,11 @@ const ACP_AGENTS: Record<AiTaskHost, AcpAgent> = {
     minCliVersion: '2.1.327',
     args: [],
     modes: { manual: 'default', auto: 'auto', 'skip-permissions': 'bypassPermissions' },
+    replyOnly: {
+      mode: 'default',
+      // Not kept either: nobody goes on with it.
+      meta: { claudeCode: { options: { tools: [], strictMcpConfig: true, persistSession: false } } },
+    },
     signInStatus: {
       args: ['auth', 'status'],
       read: ({ stdout }) => {
@@ -61,6 +72,7 @@ const ACP_AGENTS: Record<AiTaskHost, AcpAgent> = {
     needsCli: false,
     args: [],
     modes: { manual: 'workspace-write', auto: 'agent', 'skip-permissions': 'agent-full-access' },
+    replyOnly: { mode: 'read-only' },
   },
   cursor: {
     needsCli: true,

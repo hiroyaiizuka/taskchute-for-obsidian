@@ -72,6 +72,17 @@ async function writeCliPath(
   return { saved, rejected }
 }
 
+function botsHereDescription({ plugin }: SectionContext): string {
+  const about = t(
+    "settings.aiTask.botsHereDesc",
+    "Bots work on one computer, at the times of their schedule, while Obsidian is open there.",
+  )
+  const name = plugin.settings.activeRunnerMachineName
+  return plugin.bots?.runner.host === "elsewhere" && name
+    ? `${about} ${t("settings.aiTask.botsElsewhere", "Now: {name}", { name })}`
+    : about
+}
+
 /**
  * Everything a Pro license unlocks. Only reached from the Pro page, which has
  * already checked entitlement.
@@ -345,6 +356,15 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
                 defaultValue: false,
               },
             },
+            {
+              name: t("settings.aiTask.botsHereName", "Bots work on this computer"),
+              desc: botsHereDescription(ctx),
+              control: {
+                type: "toggle",
+                key: "aiBotsOnThisComputer",
+                defaultValue: false,
+              },
+            },
             agentsRow(ctx),
             {
               name: t("settings.aiTask.defaultHostName", "Default AI"),
@@ -433,6 +453,13 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
         write: async (value, ctx) => {
           await handleAiTaskEnabledToggle(ctx.plugin, guard, Boolean(value))
           setupStatus?.draw()
+        },
+      },
+      aiBotsOnThisComputer: {
+        read: (ctx) => ctx.plugin.bots?.runner.host === "here",
+        write: async (value, ctx) => {
+          const runner = ctx.plugin.bots?.runner
+          await (value ? runner?.runHere() : runner?.stopHere())
         },
       },
       // LEV-386: kept on this device, never in data.json (which a vault syncs).

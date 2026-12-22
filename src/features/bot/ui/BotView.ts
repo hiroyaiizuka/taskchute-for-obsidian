@@ -293,7 +293,10 @@ export class BotView extends ItemView {
       createProject: (onCreated) => openCreateProject(this.plugin, (file) => onCreated(file.path)),
       create: async (name, projects) => {
         try {
+          const isFirst = this.service.store.bots.length === 0
           const bot = await this.service.store.create(name, projects)
+          // The first one works where it was made. After that, none chosen means it was turned off.
+          if (isFirst && this.service.runner.host === 'none') await this.service.runner.runHere()
           this.tab = 'home'
           this.showBot(bot.id)
           return true
@@ -474,6 +477,7 @@ export class BotView extends ItemView {
     this.home = new BotHome(content, {
       app: this.app,
       store: this.service.store,
+      runner: this.service.runner,
       goals: (shown) => this.topGoals().of(projectsOf(this.plugin, shown)),
       goalOf: (about) => this.goalOf(about),
       makeTask: (shown, suggestion) => this.makeTask(shown, suggestion),

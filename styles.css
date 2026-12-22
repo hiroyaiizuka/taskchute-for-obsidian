@@ -13544,6 +13544,22 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   color: var(--interactive-accent);
 }
 
+.bot-run__again {
+  gap: 6px;
+}
+
+.bot-runner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: var(--radius-m);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+}
+
 .bot-run.is-running > .bot-run__icon svg {
   animation: taskchute-spin 1.6s linear infinite;
 }

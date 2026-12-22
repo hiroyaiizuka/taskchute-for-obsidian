@@ -108,6 +108,11 @@ export class BotStore {
     return () => this.listeners.delete(listener)
   }
 
+  /** Something that is shown with the notes changed. */
+  tell(): void {
+    for (const listener of [...this.listeners]) listener()
+  }
+
   /** Follows what other devices, or the user, write. Returns how to stop. */
   watch(): () => void {
     const { vault } = this.app
@@ -148,7 +153,7 @@ export class BotStore {
       this.runs_.set(bot.id, runs[index])
     })
     this.isLoaded = true
-    for (const listener of [...this.listeners]) listener()
+    this.tell()
   }
 
   // --- the Bots ---
@@ -267,10 +272,12 @@ export class BotStore {
   // --- the suggestions ---
 
   async addSuggestion(bot: Bot, suggestion: NewBotSuggestion): Promise<void> {
+    const room = this.roomNow(bot)
+    if (!room) return
     const suggestionId = newId('s')
-    await this.ensureFolder(`${bot.room}/suggestions`)
+    await this.ensureFolder(`${room}/suggestions`)
     await this.app.vault.create(
-      `${bot.room}/suggestions/${suggestionId}.md`,
+      `${room}/suggestions/${suggestionId}.md`,
       writeNoteParts({
         fields: {
           schemaVersion: SCHEMA_VERSION,
@@ -288,6 +295,11 @@ export class BotStore {
   async setSuggestion(bot: Bot, suggestionId: string, status: BotSuggestionStatus): Promise<void> {
     await this.changeNote(`${bot.room}/suggestions/${suggestionId}.md`, ({ fields, body }) => ({ fields: { ...fields, status }, body }))
     await this.reload()
+  }
+
+  /** The room of a Bot by the name it has now, which may have changed while it was at work. Null when it is gone. */
+  private roomNow(bot: Bot): string | null {
+    return this.bot(bot.id)?.room ?? null
   }
 
   // --- the runs ---
@@ -308,7 +320,7 @@ export class BotStore {
 
   async endRun(bot: Bot, runId: string, end: Pick<BotRun, 'status' | 'text'> & Partial<Pick<BotRun, 'cards' | 'suggestions'>>): Promise<void> {
     const { text, ...fields } = end
-    await this.changeNote(`${bot.room}/runs/${runId}.md`, (note) => ({
+    await this.changeNote(`${this.roomNow(bot) ?? bot.room}/runs/${runId}.md`, (note) => ({
       fields: { ...note.fields, ...fields, endedAt: new Date().toISOString() },
       body: text,
     }))

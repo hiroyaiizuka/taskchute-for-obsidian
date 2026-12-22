@@ -1,0 +1,297 @@
+import { Platform } from 'obsidian'
+import { t } from '@/i18n'
+import { replyOnlyHost } from '@/features/ai-task/acp/replyOnlyHost'
+import { isAiTaskSettingEnabled } from '@/features/ai-task/availability'
+import { AiAskError } from '@/features/ai-task/chat/askOnce'
+import { describeDeviceLabel } from '@/features/license'
+import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
+import { DeviceIdentityService } from '@/services/DeviceIdentityService'
+import { MEMORY_NOTE, SOUL_NOTE, type BotStore } from './BotStore'
+import { RUNS_PER_DAY, hasBots, type BotPlugin } from './BotService'
+import { readBotDigest } from './botDigest'
+import { lookAroundPrompt, memoryPrompt, type BotNotes } from './botPrompt'
+import { readLookAround, readMemory } from './botReply'
+import { lastTime } from './botSchedule'
+import { runsOfDay } from './botRuns'
+import { BOT_JOBS, type Bot, type BotJob, type BotRunKind } from './botTypes'
+
+const HANDLED_STORAGE_KEY = 'taskchute-plus.bot-handled.v1'
+const TICK_MS = 60_000
+/** A time that passed longer ago than this is not made up for: the next one comes. */
+const LATE_MS = 60 * 60_000
+const DAY_MS = 86_400_000
+
+type Outcome = { cards?: number; suggestions?: number; text?: string }
+
+/** Runs the Bots' jobs at their times, on the one computer that was chosen for it. */
+export class BotRunner {
+  private readonly devices: DeviceIdentityService
+  private logService: ExecutionLogService | null = null
+  private machineId: string | null = null
+  private readonly atWork = new Set<string>()
+  private readonly stopping = new AbortController()
+  private isTicking = false
+  /** Another computer had the Bots, or AI was off, since the last look. */
+  private isResting = false
+
+  constructor(
+    private readonly plugin: BotPlugin,
+    private readonly store: BotStore,
+  ) {
+    this.devices = new DeviceIdentityService(plugin)
+  }
+
+  /** Made when it is first needed: making it settles the logs, too early while the plugin loads. */
+  private get logs(): ExecutionLogService {
+    this.logService ??= new ExecutionLogService(this.plugin)
+    return this.logService
+  }
+
+  /** Returns how to stop. */
+  start(): () => void {
+    if (!Platform.isDesktopApp) return () => undefined
+    const tick = (): void => void this.tick().catch((error: unknown) => console.error('[Bot] Could not look for what is due', error))
+    const interval = window.setInterval(tick, TICK_MS)
+    // The clock stands still while the computer sleeps.
+    window.addEventListener('focus', tick)
+    void this.notesKnown().then(() => this.begin()).then(tick, (error: unknown) => console.error('[Bot] Could not begin', error))
+    return () => {
+      window.clearInterval(interval)
+      window.removeEventListener('focus', tick)
+      this.stopping.abort()
+    }
+  }
+
+  /** Whether a computer was chosen, and whether it is this one. */
+  get host(): 'none' | 'here' | 'elsewhere' {
+    const chosen = this.plugin.settings.activeRunnerMachineId
+    if (!chosen) return 'none'
+    return chosen === this.machineId ? 'here' : 'elsewhere'
+  }
+
+  /** Whether a job can be started by hand here. */
+  get canRun(): boolean {
+    return this.host === 'here' && this.plugin.aiTaskManager !== undefined && hasBots(this.plugin)
+  }
+
+  /** From now on the Bots work on this computer, and on no other. */
+  async runHere(): Promise<void> {
+    if (!Platform.isDesktopApp) return
+    const { settings } = this.plugin
+    settings.activeRunnerMachineId = this.machineId ??= await this.devices.getOrCreateDeviceId()
+    settings.activeRunnerMachineName = describeDeviceLabel()
+    await this.plugin.saveSettings()
+    this.beginFromNow()
+    this.store.tell()
+  }
+
+  /** What passed while the Bots worked elsewhere, or not at all, is not made up for. */
+  private beginFromNow(): void {
+    const now = new Date()
+    for (const bot of this.store.bots) for (const job of BOT_JOBS) this.setHandled(bot, job, now)
+    this.isResting = false
+  }
+
+  /** The Bots work nowhere until a computer is chosen again. */
+  async stopHere(): Promise<void> {
+    if (this.host !== 'here') return
+    this.plugin.settings.activeRunnerMachineId = null
+    delete this.plugin.settings.activeRunnerMachineName
+    await this.plugin.saveSettings()
+    this.store.tell()
+  }
+
+  isAtWork(bot: Bot): boolean {
+    return this.atWork.has(bot.id)
+  }
+
+  /** Runs a job now. A Bot does one thing at a time; what comes meanwhile waits for the next look. */
+  async run(bot: Bot, job: BotJob): Promise<void> {
+    await this.work(bot, job, () => (job === 'memory' ? this.tidyUp(bot) : this.lookAround(bot, job)))
+  }
+
+  /** Projects and tasks are read from what Obsidian knows of the notes, which takes a moment after it opens. */
+  private notesKnown(): Promise<void> {
+    const { metadataCache } = this.plugin.app
+    if ((metadataCache as unknown as { resolved?: boolean }).resolved !== false) return Promise.resolve()
+    return new Promise((resolve) => {
+      const ref = metadataCache.on('resolved', () => {
+        metadataCache.offref(ref)
+        resolve()
+      })
+    })
+  }
+
+  private async begin(): Promise<void> {
+    this.machineId = await this.devices.getOrCreateDeviceId()
+    await this.store.reload()
+    if (this.host !== 'here') return
+    // Obsidian was closed in the middle of these.
+    for (const bot of this.store.bots) {
+      for (const run of this.store.runs(bot.id)) {
+        if (run.status === 'running') await this.store.endRun(bot, run.runId, { status: 'failed', text: '' })
+      }
+    }
+  }
+
+  /** Another computer may have been chosen since: the settings are synced, and Obsidian does not read them again. */
+  private async readChosen(): Promise<void> {
+    const { settings } = this.plugin
+    const saved = (await this.plugin.loadData?.()) as Partial<typeof settings> | null | undefined
+    if (!saved || (saved.activeRunnerMachineId ?? null) === (settings.activeRunnerMachineId ?? null)) return
+    settings.activeRunnerMachineId = saved.activeRunnerMachineId
+    settings.activeRunnerMachineName = saved.activeRunnerMachineName
+    this.store.tell()
+  }
+
+  private async tick(): Promise<void> {
+    if (this.isTicking || this.stopping.signal.aborted || !this.store.loaded || this.machineId === null) return
+    this.isTicking = true
+    try {
+      if (this.store.bots.length > 0) await this.readChosen()
+      if (this.host !== 'here' || !isAiTaskSettingEnabled(this.plugin)) this.isResting = true
+      if (!this.canRun) return
+      if (this.isResting) this.beginFromNow()
+      for (const bot of this.store.bots) {
+        if (!bot.archived) await this.runDue(bot)
+      }
+    } finally {
+      this.isTicking = false
+    }
+  }
+
+  private async runDue(bot: Bot): Promise<void> {
+    if (this.isAtWork(bot)) return
+    const now = new Date()
+    for (const job of BOT_JOBS) {
+      const at = bot.schedule[job].on ? lastTime(bot.schedule[job], now) : null
+      const handled = this.handled(bot, job)
+      // A job that was just made, or turned on, begins with its next time.
+      if (!at || handled === null) {
+        this.setHandled(bot, job, now)
+        continue
+      }
+      if (at.getTime() <= handled) continue
+      this.setHandled(bot, job, at)
+      if (now.getTime() - at.getTime() > LATE_MS) {
+        await this.store.addRun(bot, { kind: job, status: 'skipped', skipped: 'closed' }, at)
+        continue
+      }
+      // Not waited for: the other Bots have their times too.
+      void this.run(bot, job)
+      return
+    }
+  }
+
+  private async work(bot: Bot, kind: BotRunKind, doIt: () => Promise<Outcome>): Promise<void> {
+    if (this.isAtWork(bot) || !this.canRun) return
+    this.atWork.add(bot.id)
+    try {
+      await this.readChosen()
+      if (!this.canRun) return
+      if (runsOfDay(this.store.runs(bot.id), new Date()) >= RUNS_PER_DAY) {
+        await this.store.addRun(bot, { kind, status: 'skipped', skipped: 'limit' })
+        return
+      }
+      const runId = await this.store.addRun(bot, { kind, status: 'running', skipped: null })
+      try {
+        const { text = '', ...counts } = await doIt()
+        await this.store.endRun(bot, runId, { status: 'done', text, ...counts })
+      } catch (error) {
+        // The plugin is being left: the next start says so.
+        if (this.stopping.signal.aborted) return
+        console.warn('[Bot] A run stopped halfway', error)
+        await this.store.endRun(bot, runId, { status: 'failed', text: problemText(error) })
+      }
+    } catch (error) {
+      console.error('[Bot] Could not keep a run', error)
+    } finally {
+      this.atWork.delete(bot.id)
+      this.store.tell()
+    }
+  }
+
+  private async lookAround(bot: Bot, job: Exclude<BotJob, 'memory'>): Promise<Outcome> {
+    const now = new Date()
+    const digest = await readBotDigest(this.plugin, this.logs, bot, now)
+    const known = { items: this.store.items(bot.id), suggestions: this.store.suggestions(bot.id) }
+    const answer = await this.ask(
+      bot,
+      lookAroundPrompt({ job, notes: await this.notesOf(bot), digest: digest.text, items: known.items.slice(0, 40), suggestions: known.suggestions.slice(0, 40) }),
+    )
+    // What the user answered while it was at work counts too.
+    await this.store.reload()
+    if (!this.store.bot(bot.id)) return {}
+    const found = readLookAround(answer, {
+      targets: digest.targets,
+      items: this.store.items(bot.id),
+      suggestions: this.store.suggestions(bot.id),
+      now,
+    })
+    if (!found) throw new Error('The answer was not in the right shape')
+    for (const card of found.cards) await this.store.addItem({ bot: bot.id, ...card })
+    for (const suggestion of found.suggestions) await this.store.addSuggestion(bot, suggestion)
+    return { cards: found.cards.length, suggestions: found.suggestions.length }
+  }
+
+  private async tidyUp(bot: Bot): Promise<Outcome> {
+    const now = new Date()
+    const notes = await this.notesOf(bot)
+    const digest = await readBotDigest(this.plugin, this.logs, bot, now)
+    const closed = this.store
+      .items(bot.id)
+      .filter((item) => (item.status === 'done' || item.status === 'canceled') && now.getTime() - item.changedAt < 7 * DAY_MS)
+    const memory = readMemory(await this.ask(bot, memoryPrompt({ notes, digest: digest.text, items: closed })))
+    if (memory === null) throw new Error('The answer was not in the right shape')
+    const room = this.store.bot(bot.id)?.room
+    if (!room) return {}
+    const path = `${room}/${MEMORY_NOTE}`
+    // Written by the user meanwhile: that stays, and tomorrow is another night.
+    if ((await this.store.readNote(path)) !== notes.memory) throw new Error('The memory was changed meanwhile')
+    if (memory.trim() === notes.memory.trim()) return {}
+    await this.store.writeNote(`${room}/memory/previous.md`, notes.memory)
+    await this.store.writeNote(path, memory)
+    return {}
+  }
+
+  private async notesOf(bot: Bot): Promise<BotNotes> {
+    return {
+      soul: await this.store.readNote(`${bot.room}/${SOUL_NOTE}`),
+      memory: await this.store.readNote(`${bot.room}/${MEMORY_NOTE}`),
+    }
+  }
+
+  private ask(bot: Bot, message: string): Promise<string> {
+    const manager = this.plugin.aiTaskManager
+    if (!manager) throw new AiAskError('setup')
+    const host = replyOnlyHost(this.plugin.settings)
+    if (!host) throw new AiAskError('host')
+    return manager.ask({
+      host,
+      message,
+      env: { TCO_BOT_ID: bot.id },
+      signal: this.stopping.signal,
+    })
+  }
+
+  private handled(bot: Bot, job: BotJob): number | null {
+    return this.handledTimes()[`${bot.id}:${job}`] ?? null
+  }
+
+  private setHandled(bot: Bot, job: BotJob, at: Date): void {
+    this.plugin.app.saveLocalStorage(HANDLED_STORAGE_KEY, { ...this.handledTimes(), [`${bot.id}:${job}`]: at.getTime() })
+  }
+
+  private handledTimes(): Record<string, number> {
+    const saved: unknown = this.plugin.app.loadLocalStorage(HANDLED_STORAGE_KEY)
+    return typeof saved === 'object' && saved !== null ? (saved as Record<string, number>) : {}
+  }
+}
+
+function problemText(error: unknown): string {
+  const problem = error instanceof AiAskError ? error.problem : 'failed'
+  if (problem === 'host') return t('bot.run.host', 'A bot needs Claude Code or Codex')
+  if (problem === 'setup') return t('bot.run.setup', 'The AI is not ready to use')
+  if (problem === 'signIn') return t('bot.run.signIn', 'The AI is signed out')
+  return ''
+}

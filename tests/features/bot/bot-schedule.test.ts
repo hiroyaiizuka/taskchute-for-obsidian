@@ -1,5 +1,6 @@
 import { DEFAULT_BOT_SCHEDULE, lastTime, nextTime, readScheduleChange } from '@/features/bot/botSchedule'
-import { jobText, runText, runsOfDay, scheduleText } from '@/features/bot/ui/botText'
+import { runsOfDay } from '@/features/bot/botRuns'
+import { jobText, runText, scheduleText } from '@/features/bot/ui/botText'
 import type { BotRun } from '@/features/bot/botTypes'
 
 const { patrol, meeting } = DEFAULT_BOT_SCHEDULE

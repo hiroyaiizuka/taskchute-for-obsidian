@@ -352,7 +352,7 @@ describe('AiTaskManager.startRun', () => {
     expect(elsewhere.trustFolder).toBe(true)
 
     // A chat does not hand the option on, so there is nothing to allow.
-    const chat = { createConversation: jest.fn(), checkSetup: jest.fn(), signIn: jest.fn() }
+    const chat = { createConversation: jest.fn(), quietFolder: jest.fn(), checkSetup: jest.fn(), signIn: jest.fn() }
     const inChat = await createHarness({ frontmatter, chat }).manager.prepareRun(makeTaskFile(), { mode: 'chat' })
     expect(inChat.mode).toBe('chat')
     expect(inChat.trustFolder).toBe(false)

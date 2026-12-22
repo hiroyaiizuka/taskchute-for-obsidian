@@ -1,3 +1,4 @@
+import type { BotService } from '@/features/bot/BotService'
 import { App, Plugin } from "obsidian"
 import { TaskChuteSettings, PathManagerLike, type PluginLogFn } from "../types"
 import type { AiTaskManager } from "../features/ai-task/services/AiTaskManager"
@@ -19,6 +20,7 @@ export interface PluginWithSettings extends Plugin {
   aiTaskLifecycleGeneration?: number
   aiTaskRuntimeLeaseGeneration?: number
   licenseManager?: LicenseManager
+  bots?: BotService
   saveSettings(): Promise<void>
   _log?: PluginLogFn
 }
