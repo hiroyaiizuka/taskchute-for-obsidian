@@ -134,6 +134,30 @@ test("a chat about a project gets its instructions, and is listed beside it and 
   await expect(list(page).locator(".ai-chat__list-message")).toHaveText("No chats match.")
 })
 
+test("a chat about a project is started from its screen", async ({ obsidian, home }, testInfo) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[reply("Two plans.")]] })
+  await enableAiTasks(page, agent.cli)
+  await seed(page)
+  await openTaskChute(page)
+  await page.locator(".taskchute-view-root .drawer-toggle").click()
+  await page.locator('.taskchute-view-root .navigation-nav-item[data-section="projects"]').click()
+  await page.locator(".project-board-card", { hasText: "Course site" }).click()
+
+  const talk = page.locator(".project-screen__header").getByRole("button", { name: "Talk" })
+  await talk.click()
+  await expect(page.locator(".ai-chat__name")).toHaveText("Course site › Claude")
+  await expect(page.locator(".ai-chat__input")).toBeFocused()
+  await page.screenshot({ path: testInfo.outputPath("talk-from-project.png") })
+  await say(page, "Think about prices")
+  await expect(page.locator(".ai-chat__reply")).toHaveText("Two plans.", { timeout: 20_000 })
+  await expect(page.locator(".ai-chat__name")).toHaveText("Think about prices")
+
+  // Another one, beside the one that goes on.
+  await talk.click()
+  await expect(page.locator(".ai-chat__name")).toHaveText("Course site › Claude")
+})
+
 test("a new chat is started from the list of all chats, in a project or in none", async ({ obsidian, home }, testInfo) => {
   const { page } = obsidian
   const agent = writeFakeAgent(home!, { turns: [[{ ask: "Publish" }, reply("Hi.")]] })

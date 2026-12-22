@@ -11725,9 +11725,20 @@ button.goals-view__to-tree:hover {
 
 .project-screen__header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+/* In a narrow tab the buttons go below, so that the name can be read. */
+.project-screen__header > .project-screen__heading {
+  flex: 1 1 320px;
+}
+
+/* A phone has only "Add task" there. */
+.is-phone .project-screen__header {
+  flex-wrap: nowrap;
 }
 
 .project-screen__title {
@@ -11737,6 +11748,10 @@ button.goals-view__to-tree:hover {
   font-weight: 600;
   line-height: 1.2;
   text-overflow: ellipsis;
+}
+
+.project-screen__talk {
+  margin-inline-start: auto;
 }
 
 .project-screen__heading > .clickable-icon,
@@ -13553,7 +13568,8 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   margin-inline-start: auto;
 }
 
-.bot-view__bot > .bot-view__talk {
+.bot-view__bot > .bot-view__talk,
+.project-screen__header > .project-screen__talk {
   border: 1px solid var(--background-modifier-border);
   background: transparent;
   box-shadow: none;

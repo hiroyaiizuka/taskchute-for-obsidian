@@ -39,6 +39,8 @@ import {
 import { cardTime, columnLabel, dayWithWeekday, tickElapsed } from './taskCardText'
 import { ProjectCommentsWindow } from './ProjectCommentsWindow'
 import { ProjectMaterialsTab } from './ProjectMaterialsTab'
+import { startProjectChat } from '@/features/ai-task/ui/chat/showAiChat'
+import { iconTextButton } from '@/features/bot/ui/botButton'
 import { TaskCardDialog } from './TaskCardDialog'
 import { TaskCardDrag } from './TaskCardDrag'
 import { askTaskTimes } from './TaskTimesModal'
@@ -241,6 +243,11 @@ export class ProjectView extends ItemView {
     this.scheduleRefresh()
   }
 
+  /** AI turned on or off (notifyAiTaskSettingsChanged). */
+  onAiTaskSettingsChanged(): void {
+    this.scheduleRefresh()
+  }
+
   /** The chats about this project. */
   chatScope(): ChatScope {
     return { project: this.projectFile()?.path, has: ({ project }) => project !== undefined && project === this.path }
@@ -313,7 +320,8 @@ export class ProjectView extends ItemView {
     // Drawn again only when it changed: the ☰ panel or a focused button would go with it.
     const now = new Date()
     const today = formatDate(now)
-    const key = file ? `${file.path}\n${name}\n${today}` : ''
+    const canTalk = this.plugin.aiTaskManager !== undefined
+    const key = file ? `${file.path}\n${name}\n${today}\n${canTalk}` : ''
     if (header.dataset.key === key) return
     header.dataset.key = key
     header.empty()
@@ -329,6 +337,9 @@ export class ProjectView extends ItemView {
       const rect = more.getBoundingClientRect()
       this.projectMenu(file, name).showAtPosition({ x: rect.left, y: rect.bottom })
     })
+    if (canTalk) {
+      iconTextButton(header, 'message-circle', t('bot.talk', 'Talk'), () => void startProjectChat(this.app, file.path)).addClass('project-screen__talk')
+    }
     const add = header.createEl('button', {
       cls: 'mod-cta project-screen__add',
       attr: { type: 'button' },
