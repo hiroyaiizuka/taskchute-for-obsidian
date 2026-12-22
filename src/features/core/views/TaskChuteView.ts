@@ -1883,10 +1883,11 @@ export class TaskChuteView
 
   /** Stops the timer a chat was started with, also one of another day. */
   async stopTaskOfRun(record: AiRunRecord): Promise<void> {
-    // It may have ended while the timers were read; one running now is another run's.
-    if (!holdsTask(record)) return
+    // Once the run has ended, another timer of its note is a later run's.
+    const isItsTimer = (timer: { instanceId?: string }) =>
+      holdsTask(record) || (record.instanceId !== undefined && timer.instanceId === record.instanceId)
     const visibleTarget = this.findRunningInstanceForAiRun(record)
-    if (visibleTarget) {
+    if (visibleTarget && isItsTimer(visibleTarget)) {
       await this.stopInstance(visibleTarget)
       return
     }
@@ -1894,7 +1895,7 @@ export class TaskChuteView
       instanceId: record.instanceId,
       taskPath: record.taskPath,
     })
-    if (persisted && holdsTask(record)) await this.stopInstance(await this.createRunningInstanceFromRecord(persisted))
+    if (persisted && isItsTimer(persisted)) await this.stopInstance(await this.createRunningInstanceFromRecord(persisted))
   }
 
   private findRunningInstanceForAiRun(record: AiRunRecord): TaskInstance | undefined {

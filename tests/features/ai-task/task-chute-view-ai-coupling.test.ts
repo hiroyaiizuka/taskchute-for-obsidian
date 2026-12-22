@@ -1359,6 +1359,18 @@ describe('closing the chat of an AI task stops its timer', () => {
     expect(next.state).toBe('running')
   })
 
+  test('still stops its own timer when the AI ended by itself meanwhile', async () => {
+    const { view, execution } = setUp()
+    const own = makeInstance()
+    own.instanceId = 'own-instance'
+    own.state = 'running'
+    view.taskInstances = [own]
+
+    await view.stopTaskOfRun(makeRecord({ instanceId: 'own-instance', taskPath: TASK_PATH, status: 'failed' }))
+
+    expect(execution.stopInstance).toHaveBeenCalledWith(own, undefined)
+  })
+
   test('leaves a timer read from the file when the run ended meanwhile', async () => {
     const { view, execution } = setUp()
     view.taskInstances = []
