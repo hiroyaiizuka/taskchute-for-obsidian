@@ -3,6 +3,7 @@ import type { ScopedTranslator } from '@/i18n'
 import type { TaskInstance } from '@/types'
 import type { AiTaskBoardView } from '@/features/ai-task/types'
 import { matchesAiTaskBoardView } from '@/features/ai-task/services/BoardViewFilter'
+import { isTaskFile } from '@/features/core/services/TaskLoaderService'
 import { computeDayForecast, desiredEndFor, type DayForecast } from './dayForecast'
 import { ESTIMATE_FIELD, readEstimateMinutes } from './estimateMinutes'
 import { renderDayForecastBar } from './ui/DayForecastBar'
@@ -88,9 +89,14 @@ export class DayForecastController {
       : this.host.app.vault.getAbstractFileByPath(inst.task.path ?? '')
     if (!(file instanceof TFile)) return
     try {
+      const content = minutes > 0 ? '' : await this.host.app.vault.cachedRead(file)
       await this.host.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
         if (minutes > 0) fm[ESTIMATE_FIELD] = minutes
-        else delete fm[ESTIMATE_FIELD]
+        else {
+          delete fm[ESTIMATE_FIELD]
+          // An old note may be known as a task by its estimate alone.
+          if (!isTaskFile(content, fm)) fm.tags = withTaskTag(fm.tags)
+        }
       })
       // The loaded copies are what the list reads until the next reload. The
       // estimate is the note's, so every row of the note shows it.
@@ -106,4 +112,9 @@ export class DayForecastController {
       new Notice(this.host.tv('estimate.saveFailed', 'Could not save the estimate'))
     }
   }
+}
+
+function withTaskTag(tags: unknown): unknown[] {
+  if (Array.isArray(tags)) return [...(tags as unknown[]), 'task']
+  return typeof tags === 'string' && tags.trim() ? [tags, 'task'] : ['task']
 }

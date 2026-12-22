@@ -1,4 +1,4 @@
-import type { App } from 'obsidian'
+import { TFile, type App } from 'obsidian'
 import { DayForecastController, type DayForecastHost } from '@/features/estimate/DayForecastController'
 import { openEstimateEditor } from '@/features/estimate/ui/EstimateEditor'
 import TaskRowController, { type TaskRowControllerHost } from '@/ui/tasklist/TaskRowController'
@@ -50,6 +50,37 @@ describe('the forecast line', () => {
     ['another day', [inst({}, { estimatedMinutes: 30 })], { getCurrentDate: () => new Date(2026, 11, 21) }],
   ])('is hidden with %s', (_name, tasks, over) => {
     expect(draw(tasks, over).classList.contains('is-hidden')).toBe(true)
+  })
+})
+
+describe('clearing an estimate', () => {
+  afterEach(() => document.body.replaceChildren())
+
+  it.each([
+    ['is all that marks the note as a task', {}, '', ['task']],
+    ['is on a note with other tags', { tags: 'home' }, '', ['home', 'task']],
+    ['is on a note tagged as a task', { tags: ['task'] }, '', ['task']],
+    ['is on a note with #task in its text', {}, '#task', undefined],
+  ])('keeps the note a task when it %s', async (_name, rest, content, tags) => {
+    const file = Object.assign(new TFile(), { path: 'a.md' })
+    const fm: Record<string, unknown> = { ...rest, estimatedMinutes: 30 }
+    const app = {
+      vault: { cachedRead: () => Promise.resolve(content) },
+      fileManager: { processFrontMatter: (_file: TFile, write: (fm: Record<string, unknown>) => void) => Promise.resolve(write(fm)) },
+    } as unknown as App
+    const renderTaskList = jest.fn()
+    const controller = new DayForecastController({
+      app, tv, getCurrentDate: () => new Date(), getBoardView: () => 'human',
+      getDesiredEndTimes: () => undefined, renderTaskList, registerDisposer: jest.fn(),
+    })
+    controller.edit(inst({}, fm, { file }), document.body.appendChild(document.createElement('span')))
+    const input = document.querySelector<HTMLInputElement>('.tc-estimate-editor__input')!
+    input.value = ''
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(renderTaskList).toHaveBeenCalled()
+    expect(fm.estimatedMinutes).toBeUndefined()
+    expect(fm.tags).toEqual(tags)
   })
 })
 
