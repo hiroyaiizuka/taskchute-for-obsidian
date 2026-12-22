@@ -442,6 +442,46 @@ describe('the log of a CLI that ended just before Obsidian died', () => {
       expect(run(session.id)).toMatchObject({ log: 'saved' })
     })
 
+    test('while its CLI runs, and Obsidian dies once the note was made, with how the stop ended the CLI still there: no second note', async () => {
+      const session = await start()
+      stop(session)
+      await flush()
+      stopEndsCli(session.exitFile)
+      device.notes.afterCreate = never
+      broker.end(session.id, STOPPED)
+      await flush()
+      const notes = device.notes.all()
+      const left = disk.temp.has(session.exitFile)
+      crash()
+
+      await reopen()
+
+      expect(notes).toMatchObject([stoppedNote(session)])
+      expect(left).toBe(true)
+      expect(device.notes.all()).toEqual(notes)
+      expect(run(session.id)).toMatchObject({ status: 'stopped', log: 'saved' })
+      expect(disk.temp.size).toBe(0)
+    })
+
+    test.each([
+      ['once its note was made: that note is kept', () => (device.notes.afterCreate = never), (session: { id: string }, end: number) => noteOf(session, end)],
+      ['before its note was made: it was stopped', () => (device.notes.beforeCreate = never), stoppedNote],
+    ])('after its CLI had ended, which no copy of the run state has, and Obsidian dies %s', async (_when, hold, expected) => {
+      const session = await start()
+      disk.localIsLate = disk.terminalsFail = true
+      hold()
+      const cliEndedAt = await cliExits(session)
+      stop(session)
+      crash()
+      broker.end(session.id, STOPPED)
+
+      await reopen()
+
+      expect(device.notes.all()).toMatchObject([expected(session, cliEndedAt)])
+      expect(run(session.id)).toMatchObject({ status: 'stopped', log: 'saved' })
+      expect(disk.temp.size).toBe(0)
+    })
+
     test.each([
       ['Obsidian dies', 'still known', 'stopped', () => crash()],
       ['Obsidian dies', 'gone', 'interrupted', () => crash()],
