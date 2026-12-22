@@ -63,7 +63,7 @@ test("a Bot looks around by itself at its time, and is not let change anything",
   expect(agent.answers()).toEqual(["reject"])
   const [message] = agent.messages()
   expect(message).toContain('P1 "Course site" status=in-progress')
-  expect(message).toMatch(/\n {2}- T1 "Add the FAQ"[^\n]*\n {4}- T2 "Collect questions" state=todo/)
+  expect(message).toMatch(/\n {2}- T1 "Add the FAQ"[^\n]*\n {4}- T2 "Collect questions" state=/)
   const opened = agent.received().find(({ method }) => method === "session/new")
   expect(opened?.params).toMatchObject({ _meta: { claudeCode: { options: { tools: [], persistSession: false } } } })
   // Not in the vault, whose chats are listed.

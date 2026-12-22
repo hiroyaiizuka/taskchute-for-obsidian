@@ -26,7 +26,7 @@ type Outcome = { cards?: number; suggestions?: number; text?: string }
 /** Runs the Bots' jobs at their times, on the one computer that was chosen for it. */
 export class BotRunner {
   private readonly devices: DeviceIdentityService
-  private readonly logs: ExecutionLogService
+  private logService: ExecutionLogService | null = null
   private machineId: string | null = null
   private readonly atWork = new Set<string>()
   private readonly stopping = new AbortController()
@@ -39,7 +39,12 @@ export class BotRunner {
     private readonly store: BotStore,
   ) {
     this.devices = new DeviceIdentityService(plugin)
-    this.logs = new ExecutionLogService(plugin)
+  }
+
+  /** Made when it is first needed: making it settles the logs, too early while the plugin loads. */
+  private get logs(): ExecutionLogService {
+    this.logService ??= new ExecutionLogService(this.plugin)
+    return this.logService
   }
 
   /** Returns how to stop. */
