@@ -1,0 +1,95 @@
+import { plain, readJsonObject, textOf } from '@/utils/aiAnswer'
+
+/** How many lines are added at once, and how long one may be. */
+export const MAX_NEW_LINES = 3
+export const MAX_LINE = 200
+
+/** The headings the AI's lines are under, in each language of the plugin: a vault can be used in both. */
+const HEADINGS = { en: '## Added by AI', ja: '## AI が書き足したこと' }
+
+/** The new lines of an answer that `memory` does not say already; null when it is not such an answer. */
+export function readNewLines(answer: string, memory: string): string[] | null {
+  const lines = readLines(answer)
+  return lines && withoutKnown(lines, memory.split('\n')).slice(0, MAX_NEW_LINES)
+}
+
+/** The shorter list for `mine`, lines of the AI; null when the answer is not one, or is no shorter. */
+export function readTidiedLines(answer: string, mine: readonly string[], memory: string): string[] | null {
+  const lines = readLines(answer)
+  if (!lines) return null
+  const isMine = new Set(mine)
+  const others = memory.split('\n').filter((line) => !isMine.has(textOfItem(line)))
+  const next = withoutKnown(lines, others)
+  return next.length > 0 && sizeOf(next) < sizeOf(mine) ? next : null
+}
+
+/** The lines of the note that the AI wrote and nobody changed since, in order. `known` are those it ever wrote. */
+export function linesOfAi(content: string, known: readonly string[]): string[] {
+  const isKnown = new Set(known)
+  return content.split('\n').map(textOfItem).filter((line) => isKnown.has(line))
+}
+
+/** Puts `lines` after what the AI wrote before, or under a heading of their own. Nothing else changes. */
+export function addLines(content: string, lines: readonly string[], known: readonly string[], locale: 'en' | 'ja'): string {
+  if (lines.length === 0) return content
+  const isKnown = new Set(known)
+  const items = lines.map((line) => `- ${line}`)
+  const all = content.split('\n')
+  const headings = Object.values(HEADINGS)
+  const last = all.reduce((found, line, index) => (isKnown.has(textOfItem(line)) || headings.includes(line.trimEnd()) ? index : found), -1)
+  const eol = content.includes('\r\n') ? '\r\n' : '\n'
+  if (last < 0) {
+    const before = content.trimEnd()
+    return `${before}${before ? eol + eol : ''}${[HEADINGS[locale], '', ...items].join(eol)}${eol}`
+  }
+  const isHeading = headings.includes(all[last].trimEnd())
+  const before = all.slice(0, last + 1).join('\n').replace(/\r$/u, '')
+  const after = all.slice(last + 1).join('\n')
+  const head = `${before}${eol}${isHeading ? eol : ''}${items.join(eol)}${eol}`
+  // Right after a heading there is an empty line already.
+  return head + (isHeading ? after.replace(/^\r?\n/u, '') : after)
+}
+
+/** Puts `next` where the lines in `mine` are. Null when the note no longer has just those of the AI. */
+export function replaceLines(content: string, mine: readonly string[], next: readonly string[]): string | null {
+  const isMine = new Set(mine)
+  if (linesOfAi(content, mine).join('\n') !== mine.join('\n')) return null
+  const eol = content.includes('\r\n') ? '\r' : ''
+  let isIn = false
+  return content
+    .split('\n')
+    .flatMap((line) => {
+      if (!isMine.has(textOfItem(line))) return [line]
+      if (isIn) return []
+      isIn = true
+      return next.map((text) => `- ${text}${eol}`)
+    })
+    .join('\n')
+}
+
+export function sizeOf(lines: readonly string[]): number {
+  return lines.reduce((size, line) => size + line.length, 0)
+}
+
+/** What a list item says, when it is written as the plugin writes one; else nothing. */
+function textOfItem(line: string): string {
+  return line.startsWith('- ') ? line.slice(2).replace(/\r$/u, '') : ''
+}
+
+/** `lines` of the answer, each as one line of text; what is no such line is left out. */
+function readLines(answer: string): string[] | null {
+  const lines = readJsonObject(answer)?.['lines']
+  if (!Array.isArray(lines)) return null
+  return lines.flatMap((line) => textOf(typeof line === 'string' ? line.replace(/^\s*(?:[-*+]|#+)\s+/u, '') : null, MAX_LINE) ?? [])
+}
+
+/** Without what `others` or an earlier one of `lines` says in the same words. */
+function withoutKnown(lines: readonly string[], others: readonly string[]): string[] {
+  const said = new Set(others.map((line) => plain(line.replace(/^\s*[-*+]\s+/u, ''))))
+  return lines.filter((line) => {
+    const words = plain(line)
+    if (words === '' || said.has(words)) return false
+    said.add(words)
+    return true
+  })
+}
