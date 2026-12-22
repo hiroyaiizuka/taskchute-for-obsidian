@@ -15,7 +15,7 @@ function row(state: TaskInstance['state'], extra: Partial<TaskInstance> = {}, is
   }
 }
 
-function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; commented?: boolean; unsaved?: boolean; session?: 'opens' | 'gone' } = {}) {
+function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; commented?: boolean; unsaved?: boolean; refused?: boolean; session?: 'opens' | 'gone' } = {}) {
   const rows = [...(options.rows ?? [])]
   let offList = [...(options.offList ?? [])]
   const calls: string[] = []
@@ -30,6 +30,7 @@ function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null
       rows.push(extra)
       return extra
     },
+    canStart: async () => !options.refused,
     start: async (target) => { calls.push('start'); target.state = 'running' },
     hasComment: async () => options.commented === true,
     resume: async (target) => { calls.push(`resume ${target.instanceId}`); target.state = 'running' },
@@ -59,6 +60,12 @@ describe('start', () => {
     const { change, calls } = setup({ candidate: row('idle') })
     await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
     expect(calls).toEqual(['move', 'drop', 'start'])
+  })
+
+  test('one whose AI cannot run keeps its day', async () => {
+    const { change, calls } = setup({ candidate: row('idle'), refused: true })
+    await expect(change.apply(file, { kind: 'start' })).resolves.toBe('failed')
+    expect(calls).toEqual(['drop'])
   })
 
   test('a routine not due today runs as an extra row, its rule untouched', async () => {

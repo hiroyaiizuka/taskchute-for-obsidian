@@ -3939,6 +3939,10 @@ export class TaskChuteView
       },
       addExtraRow: async (candidate) =>
         (await this.duplicateInstance(candidate, true, undefined, { suppressNotice: true })) ?? null,
+      canStart: async (row) => {
+        const manager = this.plugin.aiTaskManager
+        return !manager || (await this.prepareAiRunForInstance(row, manager, 'manual')).kind !== 'failed'
+      },
       start: (row) => this.startInstance(row),
       hasComment: (row) => this.hasCommentData(row),
       resume: (row) => this.taskTimeController.resumeDone(row),

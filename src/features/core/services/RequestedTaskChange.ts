@@ -26,6 +26,8 @@ export interface RequestedTaskChangeHost {
   moveCandidateToToday(candidate: TaskInstance): Promise<void>
   /** Lists the row's task once more today; a routine's rule stays as it is. */
   addExtraRow(row: TaskInstance): Promise<TaskInstance | null>
+  /** False when its AI cannot run; the person has been told why. */
+  canStart(row: TaskInstance): Promise<boolean>
   start(row: TaskInstance): Promise<void>
   /** Whether anything was written about a finished row. */
   hasComment(row: TaskInstance): Promise<boolean>
@@ -81,7 +83,8 @@ export class RequestedTaskChange {
           else await this.host.resume(done)
           return this.isRunning(file.path)
         }
-        const row = idle ?? (await this.listToday(file))
+        const row = idle ?? (await this.listToday(file, (candidate) => this.host.canStart(candidate)))
+        if (row === 'refused') return 'failed'
         if (!row) return 'not-found'
         await this.host.start(row)
         return this.isRunning(file.path)
@@ -114,11 +117,20 @@ export class RequestedTaskChange {
     return this.rowsOf(path, 'done').sort((a, b) => stoppedAt(b) - stoppedAt(a)).slice(0, 1)
   }
 
-  /** Puts a task that is not on today's list there, and returns its row. */
-  private async listToday(file: TFile): Promise<TaskInstance | null> {
+  /** Puts a task that is not on today's list there, and returns its row. One not `accepted` keeps its own day. */
+  private async listToday(file: TFile): Promise<TaskInstance | null>
+  private async listToday(
+    file: TFile,
+    accepted: (candidate: TaskInstance) => Promise<boolean>,
+  ): Promise<TaskInstance | 'refused' | null>
+  private async listToday(
+    file: TFile,
+    accepted?: (candidate: TaskInstance) => Promise<boolean>,
+  ): Promise<TaskInstance | 'refused' | null> {
     const candidate = await this.host.loadCandidate(file)
     if (!candidate) return null
     try {
+      if (accepted && !(await accepted(candidate))) return 'refused'
       if (candidate.task.isRoutine) return await this.host.addExtraRow(candidate)
       await this.host.moveCandidateToToday(candidate)
       return candidate
