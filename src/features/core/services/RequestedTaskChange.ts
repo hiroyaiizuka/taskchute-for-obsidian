@@ -74,13 +74,18 @@ export class RequestedTaskChange {
       case 'start': {
         if (isRunning) return 'unchanged'
         if (this.host.isSession(file)) return (await this.host.reopenSession(file)) ? 'changed' : 'failed'
-        const [idle] = this.rowsOf(file.path, 'idle')
+        const idle = this.rowsOf(file.path, 'idle').at(0)
         const [done] = this.lastDone(file.path)
         if (!idle && done) {
           // What was written about the run would go with it, so that run stays and another starts.
-          const extra = (await this.host.hasComment(done)) ? await this.host.addExtraRow(done) : null
-          if (extra) await this.host.start(extra)
-          else await this.host.resume(done)
+          if (await this.host.hasComment(done)) {
+            if (!(await this.host.canStart(done))) return 'failed'
+            const extra = await this.host.addExtraRow(done)
+            if (!extra) return 'failed'
+            await this.host.start(extra)
+          } else {
+            await this.host.resume(done)
+          }
           return this.isRunning(file.path)
         }
         const row = idle ?? (await this.listToday(file, (candidate) => this.host.canStart(candidate)))
@@ -93,7 +98,7 @@ export class RequestedTaskChange {
       case 'complete': {
         // A running task is stopped, never given times over its own.
         if (isRunning || !isPast(change.start, change.stop, new Date())) return 'failed'
-        const [idle] = this.rowsOf(file.path, 'idle')
+        const idle = this.rowsOf(file.path, 'idle').at(0)
         if (!idle && this.lastDone(file.path).length > 0) return 'unchanged'
         const row = idle ?? (await this.listToday(file))
         if (!row) return 'not-found'

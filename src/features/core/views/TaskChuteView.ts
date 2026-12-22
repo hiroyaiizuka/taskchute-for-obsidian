@@ -3932,7 +3932,9 @@ export class TaskChuteView
   private createRequestedTaskChange(): RequestedTaskChange {
     return new RequestedTaskChange({
       getRows: () => this.taskInstances,
-      loadCandidate: (file) => loadTaskCandidateForDate(this, file, this.getCurrentDateString()),
+      // A paused routine can still be done once by hand.
+      loadCandidate: (file) =>
+        loadTaskCandidateForDate(this, file, this.getCurrentDateString(), { paused: true }),
       dropCandidate: (candidate) => this.dropTaskCandidate(candidate),
       moveCandidateToToday: async (candidate) => {
         await this.moveTaskActionCandidateToDay(candidate)
@@ -3944,7 +3946,7 @@ export class TaskChuteView
         return !manager || (await this.prepareAiRunForInstance(row, manager, 'manual')).kind !== 'failed'
       },
       start: (row) => this.startInstance(row),
-      hasComment: (row) => this.hasCommentData(row),
+      hasComment: (row) => this.taskCompletionController.hasCommentData(row),
       resume: (row) => this.taskTimeController.resumeDone(row),
       complete: async (row, start, stop) => {
         await this.taskTimeController.completeWithTimes(row, start, stop)
