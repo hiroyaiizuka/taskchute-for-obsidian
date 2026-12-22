@@ -87,9 +87,10 @@ export function createAiRequestHost(
       const result = await inView(owner, viewController, (v) => v.stopTaskTimersForRequest(taskPath))
       if (result === 'no-view') return 'no-view'
       // Any other view still showing the row running reads the stop back in,
-      // without logging the completion a second time.
-      for (const view of views) {
-        if (view !== owner && view.hasRunningTimerOnScreen(taskPath)) {
+      // without logging the completion a second time. One opened meanwhile may
+      // still be loading what was there before the stop.
+      for (const view of viewController.getViews()) {
+        if (view !== owner && (!views.includes(view) || view.hasRunningTimerOnScreen(taskPath))) {
           await view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
         }
       }

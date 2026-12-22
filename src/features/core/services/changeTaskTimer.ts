@@ -37,9 +37,8 @@ async function changeNow(
   file: TFile,
   change: TaskTimerChange,
 ): Promise<TaskTimerChangeOutcome> {
-  const open = views.getViews()
   const today = getToday()
-  const onToday = open.find((view) => view.getCurrentDateString() === today)
+  const onToday = views.getViews().find((view) => view.getCurrentDateString() === today)
   const work = (view: TaskTimerView) => view.changeTaskTimerForRequest(file, change)
   let outcome: TaskTimerChangeOutcome | 'no-view'
   // A note written a moment ago may not be on its list yet.
@@ -52,7 +51,8 @@ async function changeNow(
   }
   if (outcome === 'no-view') return 'failed'
   if (outcome !== 'changed') return outcome
-  for (const view of open) {
+  // Asked again: one opened meanwhile may have read what was there before.
+  for (const view of views.getViews()) {
     if (view === onToday && view.getCurrentDateString() === today) continue
     try {
       await readBackIn(view)

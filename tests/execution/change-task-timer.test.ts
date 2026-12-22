@@ -41,6 +41,18 @@ test('with no view on today it works in one of its own, and leaves the dates on 
   expect(log).toEqual(['background reads', 'background stop', 'background stop done', 'closed', 'yesterday reads'])
 })
 
+test('a view opened while the background one works reads the change in', async () => {
+  const log: string[] = []
+  const source = views([], view('background', getToday(), log), log)
+  const { createBackgroundView } = source
+  source.createBackgroundView = async () => {
+    source.getViews = () => [view('new', getToday(), log)]
+    return createBackgroundView()
+  }
+  await expect(changeTaskTimer(source, file, { kind: 'stop' })).resolves.toBe('changed')
+  expect(log.slice(-2)).toEqual(['closed', 'new reads'])
+})
+
 test('nothing is read again when nothing changed, and no view at all is a failure', async () => {
   const log: string[] = []
   const open = [view('yesterday', '2020-01-01', log), view('today', getToday(), log, 'unchanged')]
