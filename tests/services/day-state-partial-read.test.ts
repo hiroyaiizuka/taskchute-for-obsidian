@@ -1963,3 +1963,129 @@ describe('two saves that read the month at the same time', () => {
     expect(store.get(PATH)).toBe(halfWritten())
   })
 })
+
+describe('a confirmed save the month still has to merge', () => {
+  const key = '2026-10-02'
+  const texts = (day?: DayState) => textsOf(day)?.sort()
+
+  it('is protected while the file stays empty, and saves resume once the whole file arrives', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, fullFile())
+    const view = openView(new DayStatePersistenceService(plugin))
+    await view.files.saveDay(october(2), dayWith('local'))
+
+    store.set(PATH, '')
+    await view.merge()
+    const whileEmpty = await outcome(view.files.saveDay(october(5), dayWith('refused')))
+    expect({ whileEmpty, file: store.get(PATH) }).toEqual({ whileEmpty: 'refused', file: '' })
+
+    store.set(PATH, syncedFile())
+    await view.merge()
+    expect(await outcome(view.files.saveDay(october(5), dayWith('later')))).toBe('saved')
+    expect(todayOnDisk(store)).toEqual({ comments: ['local', 'other device today'], deleted: ['i-t'] })
+    expect(texts(savedDays(store)['2026-10-05'])).toEqual(['later'])
+    expectOtherDayKept(store)
+  })
+
+  it('goes into the new file when the empty file is removed', async () => {
+    const { plugin, store } = createPlugin()
+    store.set(PATH, fullFile())
+    const view = openView(new DayStatePersistenceService(plugin))
+    await view.files.saveDay(october(2), dayWith('local'))
+    store.set(PATH, '')
+    await view.merge()
+
+    store.delete(PATH)
+    view.days.clear()
+    await view.merge()
+
+    expect(await outcome(view.files.saveDay(october(5), dayWith('later')))).toBe('saved')
+    expect(commentsByDay(store)).toEqual({
+      '2026-10-01': ['kept comment'],
+      '2026-10-02': ['local'],
+      '2026-10-05': ['later'],
+    })
+  })
+
+  it('is not written over by a merge that began before the save landed', async () => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const view = openView(new DayStatePersistenceService(plugin))
+    await view.files.saveDay(october(2), dayWith('first'))
+    const hold = holdOnce()
+    vault.modify.mockImplementationOnce(async (file: TFile, content: string) => {
+      await hold.wait()
+      store.set(file.path, content)
+    })
+    const saving = outcome(view.files.saveDay(october(5), dayWith('second')))
+    expect(await untilHeld(hold)).toBe(true)
+    store.set(PATH, '')
+    await view.merge()
+    store.set(PATH, syncedFile())
+
+    const merging = view.merge()
+    await settle()
+    hold.release()
+    expect(await saving).toBe('saved')
+    await merging
+
+    expect(texts(savedDays(store)['2026-10-05'])).toEqual(['second'])
+    expect(todayOnDisk(store)).toEqual({ comments: ['first', 'other device today'], deleted: ['i-t'] })
+    expectOtherDayKept(store)
+  })
+
+  /** A save lands while a background read runs, which then fails. */
+  const saveBeforeFailedRead = async (day: DayState) => {
+    const { plugin, store, vault } = createPlugin()
+    store.set(PATH, fullFile())
+    const service = new DayStatePersistenceService(plugin)
+    const a = openView(service)
+    const b = openView(service)
+    const calls = holdVault(vault)
+    const loading = b.days.ensure(key)
+    const saving = a.files.saveDay(october(2), day)
+    await settle()
+    const background = calls.shift()!
+    await letAllGo(calls, 'the earliest call first')
+    await saving
+    background.fail(new Error('background read failed'))
+    await loading
+    const finish = async <T>(pending: Promise<T>) => {
+      await letAllGo(calls, 'the earliest call first')
+      return pending
+    }
+    return { service, store, vault, a, finish }
+  }
+
+  it('survives a task rename made before the merge', async () => {
+    const { service, store, a, finish } = await saveBeforeFailedRead(dayWith('local'))
+    store.set(PATH, syncedFile())
+    await finish(service.renameTaskPath('TASKS/t.md', 'TASKS/renamed.md'))
+
+    await finish(a.merge())
+
+    expect(todayOnDisk(store)).toEqual({ comments: ['local', 'other device today'], deleted: ['i-t'] })
+    expect(savedDays(store)[key].deletedInstances[0].path).toBe('TASKS/renamed.md')
+    expectOtherDayKept(store)
+  })
+
+  it('takes the new name of a task renamed while the file cannot be read', async () => {
+    const hidden: DayState = {
+      ...dayWith('local'),
+      hiddenRoutines: [{ path: 'TASKS/r.md', instanceId: null, hiddenAt: 2000 }],
+    }
+    const { service, store, vault, a, finish } = await saveBeforeFailedRead(hidden)
+    const read = vault.read.getMockImplementation()!
+    vault.read.mockImplementation(async () => {
+      throw new Error('read failed')
+    })
+    await service.renameTaskPath('TASKS/r.md', 'TASKS/renamed.md')
+    vault.read.mockImplementation(read)
+
+    await finish(a.merge())
+
+    expect(savedDays(store)[key].hiddenRoutines).toContainEqual({ path: 'TASKS/renamed.md', instanceId: null, hiddenAt: 2000 })
+    expect(todayOnDisk(store).comments).toEqual(['local'])
+    expectOtherDayKept(store)
+  })
+})
