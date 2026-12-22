@@ -9,6 +9,8 @@ import {
 } from '@/types';
 import { WorkspaceLeaf, TFile } from 'obsidian';
 import DayStateStoreService from '@/services/DayStateStoreService';
+import DayStatePersistenceService from '@/services/DayStatePersistenceService';
+import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError';
 import RoutineManagerModal from '@/features/routine/modals/RoutineManagerModal';
 import { ReviewService } from '@/features/review/services/ReviewService';
 import { LogView } from '@/features/log/views/LogView';
@@ -95,6 +97,18 @@ function createDayState(overrides: Partial<DayState> = {}): DayState {
     orders: {},
     ...overrides,
   };
+}
+
+/** The view holds these days, and the file then says something else about every day. */
+async function holdDaysOlderThanTheFile(
+  { view, dayStateService }: Pick<ReturnType<typeof createView>, 'view' | 'dayStateService'>,
+  ...dateKeys: string[]
+): Promise<() => Array<string[] | undefined>> {
+  for (const dateKey of dateKeys) await view.dayStateManager.ensure(dateKey);
+  dayStateService.loadDay.mockImplementation(async () =>
+    createDayState({ comments: [{ id: 'news', at: 1, text: 'news', updatedAt: 1 }] }),
+  );
+  return () => dateKeys.map((dateKey) => view.dayStateManager.snapshot(dateKey)?.comments?.map(({ text }) => text));
 }
 
 function createPluginStub() {
@@ -2648,6 +2662,7 @@ describe('TaskChuteView execution log integration', () => {
     const saveRunningSpy = jest
       .spyOn(view as unknown as { saveRunningTasksState: () => Promise<void> }, 'saveRunningTasksState')
       .mockResolvedValue(undefined);
+    const removeRunningSpy = jest.spyOn(view, 'removeRunningTaskRecord').mockResolvedValue(1);
     const sortSpy = jest
       .spyOn(view as unknown as { sortTaskInstancesByTimeOrder: () => void }, 'sortTaskInstancesByTimeOrder')
       .mockImplementation(() => undefined);
@@ -2669,7 +2684,8 @@ describe('TaskChuteView execution log integration', () => {
     expect(instance.state).toBe('done');
     expect(instance.actualMinutes).toBe(60);
     expect(saveTaskLog).toHaveBeenCalledWith(instance, 3600);
-    expect(saveRunningSpy).toHaveBeenCalled();
+    expect(removeRunningSpy).toHaveBeenCalledWith(expect.objectContaining({ instanceId: 'running-1' }));
+    expect(saveRunningSpy).not.toHaveBeenCalled();
     expect(sortSpy).toHaveBeenCalled();
     expect(saveOrdersSpy).toHaveBeenCalled();
     expect(renderSpy).toHaveBeenCalled();
@@ -2864,18 +2880,18 @@ describe('TaskChuteView state file modify listener', () => {
   });
 
   test('processes multiple state file modifications within debounce window', async () => {
-    const { view, plugin } = createView();
+    const { view, plugin, dayStateService } = createView();
     const reloadSpy = jest
       .spyOn(view, 'reloadTasksAndRestore')
       .mockResolvedValue(undefined);
-    const clearSpy = jest.spyOn(view.dayStateManager, 'clear');
+    const commentsInHand = await holdDaysOlderThanTheFile({ view, dayStateService }, '2025-01-01', '2024-12-31');
 
     const mergeSpy = jest.fn(async (monthKey: string) => {
       if (monthKey === '2025-01') {
-        return { merged: {}, affectedDateKeys: ['2025-01-01'] };
+        return { merged: {}, affectedDateKeys: ['2025-01-01'], wasUnreadable: false };
       }
       if (monthKey === '2024-12') {
-        return { merged: {}, affectedDateKeys: ['2024-12-31'] };
+        return { merged: {}, affectedDateKeys: ['2024-12-31'], wasUnreadable: false };
       }
       return { merged: {}, affectedDateKeys: [] };
     });
@@ -2929,15 +2945,12 @@ describe('TaskChuteView state file modify listener', () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    jest.advanceTimersByTime(500);
-    await Promise.resolve();
-    await Promise.resolve();
+    await jest.advanceTimersByTimeAsync(500);
 
     const mergedMonths = mergeSpy.mock.calls.map((call) => call[0]);
     expect(mergeSpy).toHaveBeenCalledTimes(2);
     expect(mergedMonths).toEqual(expect.arrayContaining(['2025-01', '2024-12']));
-    expect(clearSpy).toHaveBeenCalledWith('2025-01-01');
-    expect(clearSpy).toHaveBeenCalledWith('2024-12-31');
+    expect(commentsInHand()).toEqual([['news'], ['news']]);
     expect(reloadSpy).toHaveBeenCalledTimes(1);
     expect(reloadSpy).toHaveBeenCalledWith({
       runBoundaryCheck: false,
@@ -2985,12 +2998,12 @@ describe('TaskChuteView state file modify listener', () => {
   });
 
   test('queues debounced external change when barrier starts before timer fires', async () => {
-    const { view, plugin } = createView();
+    const { view, plugin, dayStateService } = createView();
     const reloadSpy = jest
       .spyOn(view, 'reloadTasksAndRestore')
       .mockResolvedValue(undefined);
-    const clearSpy = jest.spyOn(view.dayStateManager, 'clear');
-    const mergeSpy = jest.fn(async () => ({ merged: {}, affectedDateKeys: ['2025-01-01'] }));
+    const commentsInHand = await holdDaysOlderThanTheFile({ view, dayStateService }, '2025-01-01');
+    const mergeSpy = jest.fn(async () => ({ merged: {}, affectedDateKeys: ['2025-01-01'], wasUnreadable: false }));
 
     (plugin.dayStateService as unknown as {
       consumeLocalStateWrite?: (path: string, content?: string, maxRecordedAt?: number) => boolean;
@@ -3034,6 +3047,7 @@ describe('TaskChuteView state file modify listener', () => {
 
     expect(mergeSpy).not.toHaveBeenCalled();
     expect(reloadSpy).not.toHaveBeenCalled();
+    expect(commentsInHand()).toEqual([undefined]);
 
     const pending = view as unknown as {
       pendingReloadAfterBarrier: boolean;
@@ -3046,7 +3060,7 @@ describe('TaskChuteView state file modify listener', () => {
     await (view as unknown as { processBarrierPendingExternalChanges: () => Promise<void> }).processBarrierPendingExternalChanges();
 
     expect(mergeSpy).toHaveBeenCalledWith('2025-01');
-    expect(clearSpy).toHaveBeenCalledWith('2025-01-01');
+    expect(commentsInHand()).toEqual([['news']]);
     expect(reloadSpy).toHaveBeenCalledWith({
       runBoundaryCheck: false,
       clearDayStateCache: 'none',
@@ -3407,12 +3421,12 @@ describe('TaskChuteView barrier pending external changes', () => {
   });
 
   test('reloads after barrier merge even when affectedDateKeys is empty', async () => {
-    const { view, plugin } = createView();
+    const { view, plugin, dayStateService } = createView();
     const reloadSpy = jest
       .spyOn(view, 'reloadTasksAndRestore')
       .mockResolvedValue(undefined);
-    const clearSpy = jest.spyOn(view.dayStateManager, 'clear');
-    const mergeSpy = jest.fn(async () => ({ merged: {}, affectedDateKeys: [] }));
+    const commentsInHand = await holdDaysOlderThanTheFile({ view, dayStateService }, '2025-01-01');
+    const mergeSpy = jest.fn(async () => ({ merged: {}, affectedDateKeys: [], wasUnreadable: false }));
 
     (plugin.dayStateService as unknown as {
       mergeExternalChange?: (monthKey: string) => Promise<{ merged: unknown; affectedDateKeys: string[] }>;
@@ -3424,8 +3438,7 @@ describe('TaskChuteView barrier pending external changes', () => {
     await (view as unknown as { processBarrierPendingExternalChanges: () => Promise<void> }).processBarrierPendingExternalChanges();
 
     expect(mergeSpy).toHaveBeenCalledWith('2025-01');
-    expect(clearSpy).toHaveBeenCalledTimes(1);
-    expect(clearSpy.mock.calls[0]).toEqual([]);
+    expect(commentsInHand()).toEqual([['news']]);
     expect(reloadSpy).toHaveBeenCalledWith({
       runBoundaryCheck: false,
       clearDayStateCache: 'none',
@@ -3543,6 +3556,47 @@ describe('TaskChuteView onClose cleanup', () => {
 });
 
 describe('TaskChuteView cross-day start handling', () => {
+  test.each(['2025-01-01', '2025-01-02'])('a duplicate keeps running today when the day state of %s cannot be saved', async failedDay => {
+    jest.useFakeTimers({ now: new Date(2025, 0, 2, 9) });
+    try {
+      const { view, dayStateService } = createView();
+      const task = createTaskData({ path: 'TASKS/A.md', isRoutine: true });
+      const duplicate = createTaskInstance(task, { instanceId: 'dup', isDuplicate: true, date: '2025-01-01' });
+      view.taskInstances = [createTaskInstance(task), duplicate];
+      (await view.ensureDayStateForCurrentDate()).duplicatedInstances.push({
+        instanceId: 'dup', originalPath: 'TASKS/A.md', slotKey: 'none', timestamp: 1,
+      });
+      dayStateService.saveDay.mockImplementation(async date => {
+        if (date.getDate() === Number(failedDay.slice(-2))) throw new Error('disk full');
+        return undefined;
+      });
+      const processFrontMatter = jest.fn();
+      Object.assign(view.app, { fileManager: { processFrontMatter } });
+      const file = new TFile();
+      jest.spyOn(view.app.vault, 'getAbstractFileByPath').mockReturnValue(file);
+      const { adapter } = view.app.vault;
+      let timers = '[]';
+      jest.spyOn(adapter, 'exists').mockImplementation(async path => path === 'LOGS/running-task.json');
+      jest.spyOn(adapter, 'read').mockImplementation(async () => timers);
+      jest.spyOn(adapter, 'write').mockImplementation(async (path, data) => {
+        if (path === 'LOGS/running-task.json') timers = data;
+      });
+      for (const name of ['startGlobalTimer', 'restartTimerService', 'renderTaskList'] as const) {
+        jest.spyOn(view, name).mockImplementation(() => undefined);
+      }
+
+      await view.startInstance(duplicate);
+      if (duplicate.state === 'idle') await view.startInstance(duplicate);
+
+      expect(duplicate).toMatchObject({ state: 'running', date: '2025-01-02' });
+      expect(JSON.parse(timers)).toEqual([expect.objectContaining({ instanceId: 'dup', date: '2025-01-02' })]);
+      // Moving the shared note would carry the original routine to today as well.
+      expect(processFrontMatter).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('persists existing running records alongside new routine instance', async () => {
     const { view } = createView();
     const existingRecord = {
@@ -3581,6 +3635,7 @@ describe('TaskChuteView cross-day start handling', () => {
       instanceId: 'new-inst',
     });
 
+    await view.persistCrossDayRunningTasks('2025-01-02', instance);
     await view.handleCrossDayStart({
       today: new Date(2025, 0, 2),
       todayKey: '2025-01-02',
@@ -4208,3 +4263,149 @@ describe('restoreDeletedTask - hiddenRoutines restoration', () => {
     expect(setHidden).not.toHaveBeenCalled()
   })
 })
+
+describe('TaskChuteView views reading a day state file half written', () => {
+  const STATE_PATH = 'LOGS/2025-01-state.json'
+  const dayWith = (text: string, instanceId: string): DayState =>
+    createDayState({
+      deletedInstances: [{ path: `TASKS/${instanceId}.md`, instanceId, deletionType: 'temporary', deletedAt: 1000 }],
+      comments: [{ id: `c-${instanceId}`, at: 1000, text, updatedAt: 1000 }],
+    })
+  const synced = JSON.stringify(
+    { days: { '2025-01-01': dayWith('kept', 'i-a'), '2025-01-02': dayWith('other device today', 'i-t') }, metadata: { version: '1.0' } },
+    null,
+    2,
+  )
+  const half = synced.slice(0, Math.floor(synced.length / 2))
+
+  const fileAt = (path: string) => {
+    const file = new TFile();
+    file.path = path;
+    file.basename = path.replace(/^.*\//, '').replace(/\.md$/, '');
+    Object.setPrototypeOf(file, TFile.prototype);
+    return file;
+  };
+
+  /** Views of one plugin over one vault, whose day state service is the real one. */
+  const openViews = (count: number) => {
+    const { plugin } = createPluginStub();
+    const files = new Map<string, string>([[STATE_PATH, half]]);
+    const vault = plugin.app.vault as unknown as Record<string, jest.Mock>;
+    vault.getAbstractFileByPath.mockImplementation((path: string) => (files.has(path) ? fileAt(path) : null));
+    vault.read.mockImplementation(async (file: TFile) => files.get(file.path) ?? '');
+    vault.modify.mockImplementation(async (file: TFile, content: string) => {
+      files.set(file.path, content);
+    });
+    (plugin as unknown as { dayStateService: unknown }).dayStateService = new DayStatePersistenceService(plugin);
+    const views = Array.from({ length: count }, () => {
+      const view = new TaskChuteView({ containerEl: document.createElement('div') } as unknown as WorkspaceLeaf, plugin);
+      view.containerEl = document.createElement('div');
+      view.app = plugin.app;
+      (view as Mutable<TaskChuteView>)['registerEvent'] = jest.fn();
+      (view as Mutable<TaskChuteView>)['registerDomEvent'] = jest.fn();
+      return view;
+    });
+    return { files, views };
+  };
+
+  /** Hands the view's own listener a change to the state file, as Obsidian does once a writer finishes. */
+  const listenForStateChanges = (view: TaskChuteView) => {
+    let onModify: ((file: TFile) => void) | null = null;
+    (view.app.vault.on as jest.Mock).mockImplementation((event: string, callback: (file: TFile) => void) => {
+      if (event === 'modify') onModify = callback;
+      return { detach: jest.fn() };
+    });
+    (internals(view).setupEventListeners as () => void)();
+    jest.spyOn(view, 'reloadTasksAndRestore').mockResolvedValue(undefined);
+    return async () => {
+      onModify?.(fileAt(STATE_PATH));
+      await jest.advanceTimersByTimeAsync(500);
+    };
+  };
+
+  const today = (files: Map<string, string>) => {
+    const day = (JSON.parse(files.get(STATE_PATH)!) as { days: Record<string, DayState> }).days['2025-01-02'];
+    return {
+      comments: (day.comments ?? []).map((c) => c.text).sort(),
+      deleted: day.deletedInstances.map((d) => d.instanceId),
+      duplicated: day.duplicatedInstances.map((d) => d.originalPath),
+    };
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.clearAllMocks();
+  });
+
+  test('a view opened in the background leaves the other view refusing a save over the day another device wrote', async () => {
+    const { files, views: [visible, background] } = openViews(2);
+    await visible.dayStateManager.ensure('2025-01-02');
+    files.set(STATE_PATH, synced);
+
+    background.dayStateManager.clear();
+    await background.dayStateManager.ensure('2025-01-02');
+    await visible.dayStateManager.addCommentTo('2025-01-02', { text: 'mine', at: 2000 });
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(files.get(STATE_PATH)).toBe(synced);
+  });
+
+  test('the view merges the change into its own day caches, then saves beside what the other device wrote', async () => {
+    const { files, views: [visible, background] } = openViews(2);
+    const changeOnDisk = listenForStateChanges(visible);
+    await visible.dayStateManager.ensure('2025-01-02');
+    files.set(STATE_PATH, synced);
+    background.dayStateManager.clear();
+    await background.dayStateManager.ensure('2025-01-02');
+
+    await changeOnDisk();
+    await visible.dayStateManager.addCommentTo('2025-01-02', { text: 'mine', at: 2000 });
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(today(files)).toEqual({ comments: ['mine', 'other device today'], deleted: ['i-t'], duplicated: [] });
+  });
+
+  test('the merge held back by a write barrier goes into the view own day caches too', async () => {
+    const { files, views: [visible, background] } = openViews(2);
+    const changeOnDisk = listenForStateChanges(visible);
+    await visible.dayStateManager.ensure('2025-01-02');
+    files.set(STATE_PATH, synced);
+    background.dayStateManager.clear();
+    await background.dayStateManager.ensure('2025-01-02');
+    const later = JSON.parse(synced) as { days: Record<string, DayState> };
+    later.days['2025-01-02'].comments!.push({ id: 'c-later', at: 1001, text: 'other device later', updatedAt: 1001 });
+    files.set(STATE_PATH, JSON.stringify(later, null, 2));
+
+    visible.dayStateManager.beginWriteBarrier();
+    await changeOnDisk();
+    await visible.dayStateManager.endWriteBarrier();
+    await (internals(visible).processBarrierPendingExternalChanges as () => Promise<void>).call(visible);
+    await visible.dayStateManager.addCommentTo('2025-01-02', { text: 'mine', at: 2000 });
+    await jest.advanceTimersByTimeAsync(0);
+
+    expect(today(files)).toEqual({
+      comments: ['mine', 'other device later', 'other device today'],
+      deleted: ['i-t'],
+      duplicated: [],
+    });
+  });
+
+  test('a task reused while the file was half written is reused once the view has merged the change', async () => {
+    const { files, views: [visible] } = openViews(1);
+    files.set('TASKS/x.md', '');
+    const changeOnDisk = listenForStateChanges(visible);
+
+    await expect(visible.taskReuseService.reuseTaskAtDate('TASKS/x.md', '2025-01-02')).rejects.toBeInstanceOf(
+      DayStateUnreadableError,
+    );
+    files.set(STATE_PATH, synced);
+    await changeOnDisk();
+    await visible.taskReuseService.reuseTaskAtDate('TASKS/x.md', '2025-01-02');
+
+    expect(today(files)).toEqual({ comments: ['other device today'], deleted: ['i-t'], duplicated: ['TASKS/x.md'] });
+  });
+});

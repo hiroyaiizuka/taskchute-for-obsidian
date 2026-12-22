@@ -168,6 +168,7 @@ test.each(['replaced', 'edited'])('the task date stays put if the selected candi
 
 test.each([
   'saved host', 'other host', 'missing CLI', 'write failed', 'cancelled', 'before write', 'after write', 'edited', 'replaced',
+  'replaced while the month is read again',
 ])(
   'starting a past-day row accepts only its own date write (%s)', async route => {
     const h = setup()
@@ -184,10 +185,11 @@ test.each([
       // Between the write's direct continuation and the cross-day reload.
       if (route === 'after write') void Promise.resolve().then(() => queueMicrotask(() => { target.stat.mtime++ }))
     })
+    if (route === 'replaced while the month is read again') Object.assign(view, { readyToChange: async () => h.replace() })
     if (route === 'missing CLI') h.resolve.mockRejectedValueOnce(new Error('missing'))
     Object.assign(plugin.app, { fileManager: { processFrontMatter: write } })
     Object.assign(view, {
-      taskExecutionService: new TaskExecutionService(view as never),
+      taskExecutionService: new TaskExecutionService(view as never), leaving: new Set<string>(),
       tv: (_key: string, fallback: string) => fallback, currentDate: new Date(2001, 0, 1),
       isDuplicateInstance: () => false, startGlobalTimer: jest.fn(), restartTimerService: jest.fn(),
       moveDuplicateEntryToDate: async () => false, clearTaskDeletionForDate: jest.fn(), persistCrossDayRunningTasks: jest.fn(),
@@ -202,7 +204,7 @@ test.each([
       ? { ...choice, host: 'claude', modelId: '', effort: 'automatic' } as const : choice
     try {
       await h.launch(pick)
-      const moved = !['missing CLI', 'write failed', 'cancelled', 'before write'].includes(route)
+      const moved = !['missing CLI', 'write failed', 'cancelled', 'before write', 'replaced while the month is read again'].includes(route)
       const started = route === 'saved host' || route === 'other host'
       expect(write).toHaveBeenCalledTimes(route === 'missing CLI' ? 0 : 1)
       if (moved) expect(fm.target_date).not.toBe('2001-01-01')

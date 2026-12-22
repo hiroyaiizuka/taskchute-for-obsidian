@@ -486,4 +486,198 @@ describe('DayStateStoreService', () => {
       expect(loadDay).toHaveBeenCalledTimes(2);
     });
   });
+
+  describe('a day asked for before it is loaded', () => {
+    const KEY = '2025-10-09';
+    const hidden = (path: string) => ({ path, instanceId: null });
+
+    test.each(['before', 'while'])('gives way to the stored one when that is %s it loads', async (moment) => {
+      const { deps, saveDay } = createDeps({ [KEY]: createState({ hiddenRoutines: [hidden('TASKS/stored.md')] }) });
+      const manager = new DayStateStoreService(deps);
+
+      if (moment === 'before') manager.getStateFor(KEY);
+      const loading = manager.ensure(KEY);
+      if (moment === 'while') manager.getStateFor(KEY);
+      const day = await loading;
+      day.hiddenRoutines.push(hidden('TASKS/mine.md'));
+      await manager.persist(KEY);
+
+      expect(manager.snapshot(KEY)).toBe(day);
+      expect(saveDay.mock.calls.map(([, state]) => state.hiddenRoutines)).toEqual([[hidden('TASKS/stored.md'), hidden('TASKS/mine.md')]]);
+    });
+
+    test('is loaded once when nothing is stored for it', async () => {
+      const { deps, loadDay } = createDeps();
+      const manager = new DayStateStoreService(deps);
+
+      expect(await manager.ensure(KEY)).toBe(await manager.ensure(KEY));
+
+      expect(loadDay).toHaveBeenCalledTimes(1);
+    });
+
+    test.each(['before', 'while'])('is saved together with the stored one when it is changed %s it loads', async (moment) => {
+      const { deps, saveDay } = createDeps({ [KEY]: createState({ hiddenRoutines: [hidden('TASKS/stored.md')] }) });
+      const mergeAndSaveMonth = jest.fn<Promise<void>, [string, Map<string, DayState>]>(async () => undefined);
+      const manager = new DayStateStoreService({ ...deps, dayStateService: { ...deps.dayStateService, mergeAndSaveMonth } });
+
+      if (moment === 'before') manager.getStateFor(KEY).hiddenRoutines.push(hidden('TASKS/mine.md'));
+      const loading = manager.ensure(KEY);
+      if (moment === 'while') manager.getStateFor(KEY).hiddenRoutines.push(hidden('TASKS/mine.md'));
+      await loading;
+      await manager.persist(KEY);
+
+      expect(saveDay).not.toHaveBeenCalled();
+      expect(mergeAndSaveMonth.mock.calls.map(([month, days]) => [month, days.get(KEY)?.hiddenRoutines])).toEqual([['2025-10', [hidden('TASKS/mine.md')]]]);
+    });
+
+    test('is still saved together with the stored one when the first write after a reload fails', async () => {
+      const { deps, saveDay } = createDeps({ [KEY]: createState({ hiddenRoutines: [hidden('TASKS/stored.md')] }) });
+      const mergeAndSaveMonth = jest.fn<Promise<void>, [string, Map<string, DayState>]>(async () => undefined);
+      mergeAndSaveMonth.mockRejectedValueOnce(new Error('EBUSY'));
+      const manager = new DayStateStoreService({ ...deps, dayStateService: { ...deps.dayStateService, mergeAndSaveMonth } });
+
+      manager.beginWriteBarrier();
+      manager.getStateFor(KEY).hiddenRoutines.push(hidden('TASKS/mine.md'));
+      await manager.persist(KEY);
+      await manager.endWriteBarrier();
+
+      expect(saveDay).not.toHaveBeenCalled();
+      expect(mergeAndSaveMonth).toHaveBeenCalledTimes(2);
+      expect(mergeAndSaveMonth.mock.calls[1][1].get(KEY)?.hiddenRoutines).toEqual([hidden('TASKS/mine.md')]);
+    });
+  });
+
+  describe('refreshMonth', () => {
+    const KEY = '2025-10-09';
+    const MONTH = '2025-10';
+    const copy = (instanceId: string) => ({ instanceId, originalPath: 'TASKS/ai.md' });
+    const clone = (state: DayState) => JSON.parse(JSON.stringify(state)) as DayState;
+    const idsOf = (state: DayState | null) => (state?.duplicatedInstances ?? []).map(({ instanceId }) => instanceId);
+    const holdNext = <Args extends unknown[], T>(mock: jest.Mock<Promise<T>, Args>) => {
+      const real = mock.getMockImplementation()!;
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      mock.mockImplementationOnce(async (...args) => {
+        const result = await real(...args);
+        await held;
+        return result;
+      });
+      return release;
+    };
+
+    /** A view with the day in hand, over a file that others write too. */
+    async function openDay() {
+      const file: Record<string, DayState> = { [KEY]: createState({ duplicatedInstances: [copy('first')] }) };
+      const { deps, loadDay, saveDay } = createDeps(file);
+      loadDay.mockImplementation(async () => clone(file[KEY]));
+      saveDay.mockImplementation(async (_date, state) => { file[KEY] = clone(state); });
+      const mergeAndSaveMonth = jest.fn<Promise<void>, [string, Map<string, DayState>]>(async (_month, days) => {
+        const mine = days.get(KEY)!;
+        const theirs = file[KEY].duplicatedInstances.filter(({ instanceId }) => !idsOf(mine).includes(instanceId));
+        file[KEY] = { ...clone(mine), duplicatedInstances: [...mine.duplicatedInstances, ...theirs] };
+      });
+      const manager = new DayStateStoreService({ ...deps, dayStateService: { ...deps.dayStateService, mergeAndSaveMonth } });
+      const day = await manager.ensure(KEY);
+      return { manager, day, file, loadDay, saveDay, mergeAndSaveMonth };
+    }
+
+    test('leaves a day without news in the hands of whoever holds it', async () => {
+      const { manager, day, file } = await openDay();
+
+      await manager.refreshMonth(MONTH, false);
+      day.duplicatedInstances.push(copy('mine'));
+      await manager.persist(KEY);
+
+      expect(idsOf(file[KEY])).toEqual(['first', 'mine']);
+    });
+
+    test('takes what others removed, once its own change is saved, and saves nothing for it', async () => {
+      const { manager, day, file, saveDay, mergeAndSaveMonth } = await openDay();
+      day.duplicatedInstances.push(copy('mine'));
+      await manager.persist(KEY);
+
+      for (const ids of [['mine'], ['theirs'], []]) {
+        file[KEY] = createState({ duplicatedInstances: ids.map(copy) });
+        await manager.refreshMonth(MONTH, false);
+        await manager.refreshMonth(MONTH, false);
+        expect([idsOf(manager.snapshot(KEY)), idsOf(file[KEY])]).toEqual([ids, ids]);
+      }
+      expect([saveDay.mock.calls.length, mergeAndSaveMonth.mock.calls.length]).toEqual([1, 0]);
+    });
+
+    test('waits for its own save instead of saving the same change twice', async () => {
+      const { manager, day, file, saveDay, mergeAndSaveMonth } = await openDay();
+      const release = holdNext(saveDay);
+      day.duplicatedInstances.push(copy('mine'));
+      const save = manager.persist(KEY);
+
+      const refresh = manager.refreshMonth(MONTH, false);
+      release();
+      await Promise.all([save, refresh]);
+      await manager.persist(KEY);
+
+      expect([saveDay.mock.calls.length, mergeAndSaveMonth.mock.calls.length]).toEqual([2, 0]);
+      expect(idsOf(file[KEY])).toEqual(['first', 'mine']);
+    });
+
+    test('merges a kept day with the file once: what is removed after that stays removed', async () => {
+      const { manager, day, file, mergeAndSaveMonth } = await openDay();
+      day.duplicatedInstances.push(copy('mine'));
+      await manager.refreshMonth(MONTH, false);
+      await manager.persist(KEY);
+      expect(idsOf(file[KEY])).toEqual(['first', 'mine']);
+
+      manager.getStateFor(KEY).duplicatedInstances = [];
+      await manager.persist(KEY);
+
+      expect(idsOf(file[KEY])).toEqual([]);
+      expect(mergeAndSaveMonth).toHaveBeenCalledTimes(1);
+    });
+
+    test('keeps what is added while a kept day is being merged', async () => {
+      const { manager, day, file, mergeAndSaveMonth } = await openDay();
+      const release = holdNext(mergeAndSaveMonth);
+      day.duplicatedInstances.push(copy('mine'));
+      file[KEY] = createState({ duplicatedInstances: [copy('first'), copy('theirs')] });
+      await manager.refreshMonth(MONTH, false);
+
+      day.duplicatedInstances.push(copy('mine too'));
+      release();
+      await manager.persist(KEY);
+      await manager.persist(KEY);
+
+      expect(idsOf(file[KEY]).sort()).toEqual(['first', 'mine', 'mine too', 'theirs']);
+    });
+
+    test('keeps a change to a day that was loaded anew while the news was read', async () => {
+      const { manager, file, loadDay } = await openDay();
+      file[KEY] = createState({ duplicatedInstances: [copy('first'), copy('theirs')] });
+      const release = holdNext(loadDay);
+      const refresh = manager.refreshMonth(MONTH, false);
+      while (loadDay.mock.calls.length < 2) await Promise.resolve();
+
+      manager.clear(KEY);
+      (await manager.ensure(KEY)).duplicatedInstances.push(copy('mine'));
+      release();
+      await refresh;
+      await manager.persist(KEY);
+
+      expect(idsOf(file[KEY]).sort()).toEqual(['first', 'mine', 'theirs']);
+    });
+
+    test('drops a day made from nothing while the month was unreadable, with the change that was refused', async () => {
+      const { manager, file, loadDay, saveDay, mergeAndSaveMonth } = await openDay();
+      manager.clear(KEY);
+      loadDay.mockResolvedValueOnce(createState());
+      saveDay.mockRejectedValueOnce(new Error('unreadable'));
+      (await manager.ensure(KEY)).duplicatedInstances.push(copy('refused'));
+      await expect(manager.persist(KEY)).rejects.toThrow('unreadable');
+
+      await manager.refreshMonth(MONTH, true);
+
+      expect(manager.snapshot(KEY)).toBeNull();
+      expect(mergeAndSaveMonth).not.toHaveBeenCalled();
+      expect(idsOf(file[KEY])).toEqual(['first']);
+    });
+  });
 });

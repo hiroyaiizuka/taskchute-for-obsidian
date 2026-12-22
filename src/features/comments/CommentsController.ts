@@ -19,6 +19,8 @@ export type RunningCommentChange =
   | { type: 'delete'; dateKey: string; comment: DayComment }
 
 export interface CommentStore {
+  /** Awaited before a comment is changed; undefined when it can change at once. */
+  ready?(dateKey: string): Promise<void> | undefined
   getComments(options: { instanceId?: string; dateKey?: string }): DayComment[]
   addCommentTo(dateKey: string, input: { text: string; instanceId?: string }): Promise<DayComment | null>
   /** Rewrites a comment's text; blank text deletes it. */
@@ -611,7 +613,7 @@ export class CommentsController {
       saveText: this.host.tv('comments.save', 'Save'),
       cancelText: this.host.tv('comments.cancel', 'Cancel'),
       onInput: (value) => this.drafts.set(key, value),
-      onSave: (text) => this.saveEdit(comment, text),
+      onSave: (text) => void this.saveEdit(comment, text),
       onCancel: () => this.cancelEdit(),
     })
   }
@@ -624,7 +626,13 @@ export class CommentsController {
     this.focusAfterRender(this.composeKey(this.editKey(comment.id)))
   }
 
-  private saveEdit(comment: DayComment, text: string): void {
+  /** Undefined when the comment can change at once; else what it says once its month is read again. */
+  private reread(comment: DayComment, dateKey: string): Promise<DayComment> | undefined {
+    return this.host.store.ready?.(dateKey)?.then(() =>
+      this.host.store.getComments({ instanceId: comment.instanceId, dateKey }).find(({ id }) => id === comment.id) ?? comment)
+  }
+
+  private async saveEdit(comment: DayComment, text: string): Promise<void> {
     this.editingId = null
     this.drafts.delete(this.editKey(comment.id))
     // Emptied: that is a delete, asked first like the × button. Kept, the
@@ -635,6 +643,8 @@ export class CommentsController {
       return
     }
     const dateKey = this.host.getDateKey()
+    const rereading = this.reread(comment, dateKey)
+    if (rereading) comment = await rereading
     const updated = this.host.store.updateComment(comment.id, text, dateKey)
     this.host.rerender()
     if (updated && comment.instanceId) {
@@ -661,12 +671,14 @@ export class CommentsController {
    * The completion modal's rewrite of one of them: blank text asks to delete
    * it, as anywhere else.
    */
-  updateRunningComment(comment: DayComment, text: string, redraw: () => void): void {
+  async updateRunningComment(comment: DayComment, text: string, redraw: () => void): Promise<void> {
     if (!text.trim()) {
       void this.confirmDelete(comment, redraw)
       return
     }
     const dateKey = this.host.getDateKey()
+    const rereading = this.reread(comment, dateKey)
+    if (rereading) comment = await rereading
     const updated = this.host.store.updateComment(comment.id, text, dateKey)
     this.host.rerender()
     redraw()
@@ -689,6 +701,8 @@ export class CommentsController {
       destructive: true,
     })
     if (!confirmed) return false
+    const rereading = this.reread(comment, dateKey)
+    if (rereading) comment = await rereading
     const removed = this.host.store.deleteComment(comment.id, dateKey)
     this.host.rerender()
     redraw?.()

@@ -16,6 +16,10 @@ export class DayStateStoreService {
   private currentKey: string | null = null;
   private currentState: DayState | null = null;
   private cacheGeneration = 0;
+  /** What each day in hand was when this view last loaded or saved it. */
+  private readonly known = new WeakMap<DayState, string>();
+  /** Days kept for a change not in the file yet, though the file may have news: their next save is merged with it. */
+  private readonly behind = new WeakSet<DayState>();
   /** Serializes every write targeting the same monthly persistence file. */
   private monthOperationQueues = new Map<string, Promise<void>>();
 
@@ -58,7 +62,7 @@ export class DayStateStoreService {
   async ensure(dateKey?: string): Promise<DayState> {
     const key = dateKey ?? this.options.getCurrentDateString();
     const cached = this.cache.get(key);
-    if (cached) {
+    if (cached && !this.isNotLoaded(cached)) {
       return this.setCurrent(key, cached);
     }
 
@@ -68,11 +72,16 @@ export class DayStateStoreService {
       return this.ensure(key);
     }
     const normalized = this.normalizeState(loaded);
-    const liveState = this.cache.get(key) ?? normalized;
-    if (!this.cache.has(key)) {
-      this.cache.set(key, liveState);
-    }
+    this.known.set(normalized, JSON.stringify(normalized));
+    const inHand = this.cache.get(key);
+    const liveState = inHand && !this.isNotLoaded(inHand) ? inHand : normalized;
+    this.cache.set(key, liveState);
     return this.setCurrent(key, liveState);
+  }
+
+  /** A list drawn while its day loads makes that day empty in hand: saved as it is, it would erase the stored one. */
+  private isNotLoaded(day: DayState): boolean {
+    return !this.known.has(day) && JSON.stringify(day) === JSON.stringify(this.createEmptyState());
   }
 
   /**
@@ -201,10 +210,21 @@ export class DayStateStoreService {
     const monthKey = key.substring(0, 7);
     await this.enqueueMonthOperation(monthKey, async () => {
       const state = this.cache.get(key) ?? requestedState;
+      const saved = JSON.stringify(this.normalizeState(state));
+      // A day changed before it was ever loaded holds only that change.
+      if ((this.behind.has(state) || !this.known.has(state)) && this.options.dayStateService.mergeAndSaveMonth) {
+        await this.options.dayStateService.mergeAndSaveMonth(monthKey, new Map([[key, this.cloneState(state)]]));
+        this.behind.delete(state);
+        this.known.set(state, saved);
+        await this.syncCacheFromService([key], true);
+        this.clearPendingForDateKey(key);
+        return;
+      }
       await this.options.dayStateService.saveDay(
         this.options.parseDateString(key),
         state,
       );
+      this.known.set(state, saved);
       this.clearPendingForDateKey(key);
     });
   }
@@ -218,6 +238,12 @@ export class DayStateStoreService {
 
     for (const [key, state] of this.cache.entries()) {
       if (!state) continue;
+      const known = this.known.get(state);
+      if (known !== undefined) {
+        const renamed = JSON.parse(known) as DayState;
+        renamePathsInDayState(renamed, normalizedOld, normalizedNew);
+        this.known.set(state, JSON.stringify(renamed));
+      }
       if (renamePathsInDayState(state, normalizedOld, normalizedNew)) {
         this.cache.set(key, state);
       }
@@ -226,6 +252,7 @@ export class DayStateStoreService {
     if (this.currentState) {
       renamePathsInDayState(this.currentState, normalizedOld, normalizedNew);
     }
+    this.pendingWriteSnapshots.forEach((state) => renamePathsInDayState(state, normalizedOld, normalizedNew));
 
     await this.options.dayStateService.renameTaskPath(normalizedOld, normalizedNew);
   }
@@ -361,7 +388,7 @@ export class DayStateStoreService {
     const trimmed = text.trim();
     if (!trimmed) return this.deleteComment(id, dateKey);
     return this.changeComment(id, dateKey, (comment, now) =>
-      comment.text === trimmed ? null : { ...comment, text: trimmed, updatedAt: now },
+      comment.deletedAt !== undefined || comment.text === trimmed ? null : { ...comment, text: trimmed, updatedAt: now },
     );
   }
 
@@ -498,13 +525,43 @@ export class DayStateStoreService {
     return JSON.parse(JSON.stringify(state)) as DayState;
   }
 
-  private async syncCacheFromService(dateKeys: string[]): Promise<void> {
+  cachedDaysOf(monthKey: string): string[] {
+    return [...this.cache.keys()].filter((dateKey) => dateKey.startsWith(monthKey));
+  }
+
+  /**
+   * Takes what the month now holds for the days in hand, once this view's own saves of it are done.
+   * Days of a month that was unreadable were made from nothing: they go at once, before anything is added to them.
+   */
+  async refreshMonth(monthKey: string, wasUnreadable: boolean): Promise<void> {
+    const dateKeys = this.cachedDaysOf(monthKey);
+    if (wasUnreadable) dateKeys.forEach((dateKey) => this.clear(dateKey));
+    else await this.enqueueMonthOperation(monthKey, () => this.syncCacheFromService(dateKeys, true));
+  }
+
+  /**
+   * Loads days again, keeping each one until its replacement is there.
+   * With `keepChanged`, a day holding a change not saved yet (the slot of a routine row waits
+   * for the next save) is saved together with the file instead of being replaced.
+   */
+  async syncCacheFromService(dateKeys: string[], keepChanged = false): Promise<void> {
     for (const dateKey of dateKeys) {
       try {
         const loaded = await this.options.dayStateService.loadDay(
           this.options.parseDateString(dateKey),
         );
         const syncedState = this.cloneState(this.normalizeState(loaded));
+        const text = JSON.stringify(syncedState);
+        const day = this.cache.get(dateKey);
+        if (keepChanged && day) {
+          if (JSON.stringify(this.normalizeState(day)) !== this.known.get(day)) {
+            this.behind.add(day);
+            void this.persist(dateKey).catch((error) => console.warn('[DayStateManager] Failed to save a kept day', error));
+            continue;
+          }
+          if (text === this.known.get(day)) continue;
+        }
+        this.known.set(syncedState, text);
         this.cache.set(dateKey, syncedState);
         if (this.currentKey === dateKey) {
           this.currentState = syncedState;
@@ -590,7 +647,8 @@ export class DayStateStoreService {
         for (const dateKey of monthDateKeys) {
           const state = this.pendingWriteSnapshots.get(dateKey) ?? this.cache.get(dateKey);
           if (state) {
-            localDayStates.set(dateKey, this.cloneState(state));
+            // Not a copy: a rename during the write reaches the states held here.
+            localDayStates.set(dateKey, state);
           } else {
             failedDateKeys.add(dateKey);
           }
@@ -610,10 +668,15 @@ export class DayStateStoreService {
             // Fallback: write each day individually
             for (const [dk, st] of localDayStates) {
               try {
-                await this.options.dayStateService.saveDay(this.options.parseDateString(dk), st);
+                const inHand = this.cache.get(dk);
+                // Never loaded: saved on its own it would erase the stored day.
+                if (inHand && !this.known.has(inHand)) await svc.mergeAndSaveMonth(monthKey, new Map([[dk, st]]));
+                else await this.options.dayStateService.saveDay(this.options.parseDateString(dk), st);
                 succeededDateKeys.add(dk);
               } catch (e) {
                 failedDateKeys.add(dk);
+                // The user was told this change was not saved, so it must not land with a later one.
+                if (e instanceof DayStateUnreadableError) this.clearPendingForDateKey(dk);
                 console.error('[DayStateStoreService] saveDay fallback failed:', dk, e);
               }
             }

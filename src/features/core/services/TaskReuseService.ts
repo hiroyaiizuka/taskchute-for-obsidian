@@ -1,6 +1,6 @@
 import { Notice, TFile } from 'obsidian'
 import { t } from '@/i18n'
-import type { TaskChutePluginLike } from '@/types'
+import type { DayStateServiceAPI, TaskChutePluginLike } from '@/types'
 import { TaskIdManager, extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { getEffectiveDeletedAt, isHidden } from '@/services/dayState/conflictResolver'
 import { baseInstanceId } from './TaskLoaderService'
@@ -19,7 +19,11 @@ export interface ReuseTaskAtDateResult {
 }
 
 export class TaskReuseService {
-  constructor(private readonly plugin: TaskChutePluginLike) {}
+  constructor(
+    private readonly plugin: TaskChutePluginLike,
+    private readonly dayStateService: DayStateServiceAPI = plugin.dayStateService,
+    private readonly beforeSave?: (dateStr: string) => Promise<void>,
+  ) {}
 
   async reuseTaskAtDate(
     path: string,
@@ -53,8 +57,9 @@ export class TaskReuseService {
     dateStr: string,
     options?: ReuseTaskAtDateOptions,
   ): Promise<string> {
-    const date = this.plugin.dayStateService.getDateFromKey(dateStr)
-    const dayState = (await this.plugin.dayStateService.loadDay(date))
+    await this.beforeSave?.(dateStr)
+    const date = this.dayStateService.getDateFromKey(dateStr)
+    const dayState = (await this.dayStateService.loadDay(date))
     if (!Array.isArray(dayState.duplicatedInstances)) {
       dayState.duplicatedInstances = []
     }
@@ -112,7 +117,7 @@ export class TaskReuseService {
       .filter(Boolean)
 
     if (ownInstanceWasHidden) {
-      await this.plugin.dayStateService.saveDay(date, dayState)
+      await this.dayStateService.saveDay(date, dayState)
       return baseInstanceId(file.path, dateStr)
     }
 
@@ -143,7 +148,7 @@ export class TaskReuseService {
       originalTaskId: taskId,
     })
 
-    await this.plugin.dayStateService.saveDay(date, dayState)
+    await this.dayStateService.saveDay(date, dayState)
     return instanceId
   }
 

@@ -88,6 +88,22 @@ describe('TaskReloadCoordinator', () => {
     scheduleSpy.mockRestore();
   });
 
+  test.each([[false], [true]])('the boundary moves rows once the shown month is read (has to be read again: %s)', async (unread) => {
+    const view = createViewStub();
+    let read = (): void => {};
+    view.readyToChange = () => (unread ? new Promise((resolve) => { read = resolve }) : undefined);
+    const coordinator = new TaskReloadCoordinator(view);
+    const checkSpy = jest.spyOn(coordinator, 'checkBoundaryTasks').mockResolvedValue(undefined);
+    coordinator.scheduleBoundaryCheck();
+
+    jest.runOnlyPendingTimers();
+
+    expect(checkSpy).toHaveBeenCalledTimes(unread ? 0 : 1);
+    read();
+    await Promise.resolve();
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+  });
+
   test('scheduleBoundaryCheck clears prior timeout and registers new timer', () => {
     const view = createViewStub();
     const coordinator = new TaskReloadCoordinator(view);
