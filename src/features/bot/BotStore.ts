@@ -322,6 +322,14 @@ export class BotStore {
     return file instanceof TFile ? this.app.vault.read(file) : ''
   }
 
+  /** Saves what the user typed in a note of a Bot, wherever its room is by now. False when the Bot is gone. */
+  async saveTyped(botId: string, note: string, text: string): Promise<boolean> {
+    const bot = this.bot(botId)
+    if (!bot) return false
+    await this.writeNote(`${bot.room}/${note}`, text)
+    return true
+  }
+
   async writeNote(path: string, text: string): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(path)
     if (file instanceof TFile) {

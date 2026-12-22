@@ -1887,6 +1887,7 @@ export const ja = {
       patrol: "見回り",
     },
     makeTask: "タスクにする",
+      gone: "Bot が削除されているため、メモは保存していません。",
     memo: {
       failed: "ノートを保存できませんでした。",
       memory: "この Bot が覚えていること。夜の記憶の整理で書き直します",

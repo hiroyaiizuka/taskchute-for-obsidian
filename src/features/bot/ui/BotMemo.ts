@@ -26,8 +26,7 @@ export class BotMemo {
   /** Shows what was written elsewhere, except over what is being typed here. */
   async update(): Promise<void> {
     for (const field of Array.from(this.el.querySelectorAll('textarea'))) {
-      const path = `${this.bot.room}/${field.dataset.note ?? ''}`
-      const text = await this.store.readNote(path)
+      const text = await this.store.readNote(this.pathOf(field.dataset.note ?? ''))
       if (this.disposed) return
       if (field.value !== field.dataset.saved || text === field.dataset.saved) continue
       field.value = text
@@ -35,13 +34,22 @@ export class BotMemo {
     }
   }
 
+  /** The room may have another name by now. */
+  private pathOf(name: string): string {
+    return `${(this.store.bot(this.bot.id) ?? this.bot).room}/${name}`
+  }
+
+  private async save(name: string, text: string): Promise<void> {
+    if (await this.store.saveTyped(this.bot.id, name, text)) return
+    new Notice(t('bot.memo.gone', 'The bot was deleted, so the note was not saved.'))
+  }
+
   private note(name: string, about: string): void {
-    const path = `${this.bot.room}/${name}`
     const head = this.el.createDiv({ cls: 'bot-memo__head' })
     head.createSpan({ cls: 'bot-section__title', text: name })
     head.createSpan({ cls: 'bot-memo__about', text: about })
     const open = head.createEl('button', { text: t('bot.memo.open', 'Open note'), attr: { type: 'button' } })
-    open.addEventListener('click', () => this.openNote(path))
+    open.addEventListener('click', () => this.openNote(this.pathOf(name)))
     const field = this.el.createEl('textarea', { cls: 'bot-memo__text', attr: { 'data-note': name, 'aria-label': name, spellcheck: 'false' } })
     field.dataset.saved = ''
     void this.update()
@@ -50,7 +58,7 @@ export class BotMemo {
       const before = field.dataset.saved ?? ''
       if (text === before) return
       field.dataset.saved = text
-      this.store.writeNote(path, text).catch((error: unknown) => {
+      this.save(name, text).catch((error: unknown) => {
         console.error('[Bot] Could not save the note', error)
         field.dataset.saved = before
         new Notice(t('bot.memo.failed', 'Could not save the note.'))
