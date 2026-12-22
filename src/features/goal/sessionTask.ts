@@ -100,7 +100,7 @@ export async function startSessionTask(
 }
 
 /** The note's taskId once Obsidian has read it as an AI task. */
-async function indexedTaskId(app: App, note: TFile): Promise<string | null> {
+export async function indexedTaskId(app: App, note: TFile): Promise<string | null> {
   const read = () => {
     const frontmatter = app.metadataCache.getFileCache(note)?.frontmatter
     return readAiTaskConfig(frontmatter) ? extractTaskIdFromFrontmatter(frontmatter) ?? null : null

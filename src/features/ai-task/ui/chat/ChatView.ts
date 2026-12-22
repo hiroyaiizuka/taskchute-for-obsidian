@@ -20,6 +20,8 @@ export interface PastChat {
   sessionId: string
   cwd: string
   title: string
+  /** The task it was a run of, when that is known. */
+  taskPath?: string
   /** Its row in the history; absent when only the run is known. */
   item?: AgentSessionListItem
 }
@@ -36,7 +38,7 @@ export interface ChatViewHost {
   openSettings(): void
 }
 
-type Shown = { kind: 'run'; runId: string } | { kind: 'past'; chat: PastChat }
+type Shown = { kind: 'run'; runId: string; record?: AiRunRecord } | { kind: 'past'; chat: PastChat }
 
 /** From this width on, the list and the chat are side by side. */
 const WIDE = 640
@@ -123,7 +125,7 @@ export class ChatView extends ItemView {
   openRun(runId: string): void {
     const conversation = this.manager?.getConversation(runId)
     if (!conversation) return
-    this.show({ kind: 'run', runId }, conversation)
+    this.show({ kind: 'run', runId, record: this.manager?.getRun(runId) }, conversation)
   }
 
   /** The list; beside a wide chat it is there anyway. */
@@ -296,8 +298,9 @@ export class ChatView extends ItemView {
     }
   }
 
+  /** The run on screen; what was known of it last once it was stopped, which lets go of it. */
   private shownRecord(): AiRunRecord | undefined {
-    return this.shown?.kind === 'run' ? this.manager?.getRun(this.shown.runId) : undefined
+    return this.shown?.kind === 'run' ? (this.manager?.getRun(this.shown.runId) ?? this.shown.record) : undefined
   }
 
   private scheduleDraw(): void {
@@ -386,7 +389,7 @@ export class ChatView extends ItemView {
     const chat: PastChat =
       shown.kind === 'past'
         ? shown.chat
-        : { host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation) }
+        : { host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
     this.resuming = true
     this.draw()
     try {
@@ -400,7 +403,7 @@ export class ChatView extends ItemView {
       }
       started.send(draft)
       if (record?.status === 'interrupted') manager.releaseRun(record.id)
-      if (this.conversation === conversation) this.show({ kind: 'run', runId: next }, started)
+      if (this.conversation === conversation) this.openRun(next)
     } catch (error) {
       notifyFailure(error)
       this.screen?.composer.restore(draft)

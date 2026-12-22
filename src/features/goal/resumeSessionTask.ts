@@ -7,14 +7,14 @@ import { isAgentSessionId } from '@/features/ai-task/sessions/AgentSessionTypes'
 import type { PastChat } from '@/features/ai-task/ui/chat/ChatView'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import { t } from '@/i18n'
-import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
+import { extractTaskIdFromFrontmatter, TaskIdManager } from '@/services/TaskIdManager'
 import { resolveTaskProjectFile } from '@/features/project/instructions/ProjectInstructionsProvider'
 import { findTaskFileByTaskId } from '@/features/task-actions/createTaskActionRunner'
 import { readLinkedGoal } from './EffectiveGoal'
 import { getGoalFolderPath } from './GoalConfig'
 import { watchSessionProposals, type GoalSessionPlugin } from './goalSession'
 import { findSessionProposal } from './proposal/ProposalInbox'
-import { newestRun, notifyNotStarted, runIdsOf, sessionTaskStarter, startInView, type SessionTaskManager, type SessionTaskViews } from './sessionTask'
+import { indexedTaskId, newestRun, notifyNotStarted, runIdsOf, sessionTaskStarter, startInView, type SessionTaskManager, type SessionTaskViews } from './sessionTask'
 import { watchSessionTaskEnds } from './sessionTaskEnd'
 
 interface ResumingManager {
@@ -101,14 +101,21 @@ export async function resumeChatTask(plugin: GoalSessionPlugin, chat: PastChat):
   const starter = sessionTaskStarter(plugin, manager)
   const views = plugin.taskChuteViews
   if (!manager || !starter || !views) return undefined
-  const run = starter.getRuns().find((record) => record.host === chat.host && record.sessionId === chat.sessionId && record.taskPath !== '')
-  const file = run ? plugin.app.vault.getFileByPath(run.taskPath) : null
+  const taskPath =
+    chat.taskPath ??
+    starter.getRuns().find((record) => record.host === chat.host && record.sessionId === chat.sessionId && record.taskPath !== '')?.taskPath
+  const file = taskPath ? plugin.app.vault.getFileByPath(taskPath) : null
   const frontmatter = file ? plugin.app.metadataCache.getFileCache(file)?.frontmatter : undefined
-  const taskId = extractTaskIdFromFrontmatter(frontmatter)
-  if (file && taskId && readAiTaskConfig(frontmatter) && getEnabledAiHosts(plugin.settings).includes(chat.host)) {
+  if (file && readAiTaskConfig(frontmatter) && getEnabledAiHosts(plugin.settings).includes(chat.host)) {
     const item = { host: chat.host, id: chat.sessionId, cwd: chat.cwd }
     const active = manager.getActiveRunForTask?.(file.path)
-    return active ? sameConversation(active, item) : startConversation(starter, views, file, taskId, item)
+    if (active) return sameConversation(active, item)
+    // A note written by hand has no taskId yet, and the start finds the task by it.
+    await new TaskIdManager(plugin).ensureTaskIdForFile(file)
+    const taskId = await indexedTaskId(plugin.app, file)
+    if (taskId) return startConversation(starter, views, file, taskId, item)
+    notifyNotStarted()
+    return null
   }
   return chat.item ? resumeSessionTask(plugin, chat.item) : undefined
 }
