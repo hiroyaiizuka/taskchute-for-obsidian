@@ -41,8 +41,8 @@ let views: TaskChuteView[]
 let handler: AiRequestHandler
 let run: AiRunRecord
 let childA: Child
-/** Each runs once, at the next append to the log, write of the timers, or background view. */
-let during: { append?: () => Promise<void>; write?: () => Promise<void>; background?: () => Promise<void> }
+/** Each runs once, at the next append to the log, read or write of the timers, or background view. */
+let during: { append?: () => Promise<void>; read?: () => Promise<void>; write?: () => Promise<void>; background?: () => Promise<void> }
 
 function now(seconds: number) {
   device.clock.time = at(seconds)
@@ -82,7 +82,10 @@ beforeEach(async () => {
       if (key === 'TaskChute/Task') return { path: key, children: notes }
       return files.has(key) ? taskFile(key) : (notes.find((file) => file.path === key) ?? null)
     },
-    read: async (file: TFile) => files.get(file.path) ?? '',
+    read: async (file: TFile) => {
+      if (file.path === TIMERS) await once('read')
+      return files.get(file.path) ?? ''
+    },
   })
   handler = new AiRequestHandler({
     ...createAiRequestHost(plugin(), {
@@ -424,6 +427,112 @@ describe('stop-timer with runId', () => {
     await flush()
     expect(await stopTimer()).toMatchObject({ ok: true, reason: 'not_running' })
     expect(logged()).toEqual([['iA', 90]])
+  })
+
+  describe('while the AI of the run is stopping', () => {
+    const stopAi = () => ask({ op: 'stop-ai', taskId: undefined })
+    const OK = { ok: true, timers: [{ instanceId: 'iA', startedAt: iso(0) }] }
+
+    test('its timer stops, and the AI is not told again', async () => {
+      show(timer('iD', at(0)), A)
+      now(80)
+      expect(await stopAi()).toMatchObject({ ok: true, runs: [{ status: 'stopping' }] })
+      now(90)
+      const stopRun = jest.spyOn(window.manager, 'stopRun')
+      expect(await stopTimer()).toMatchObject({ ...OK, runs: [{ runId: run.id, status: 'stopping' }] })
+      expect(stopRun).not.toHaveBeenCalled()
+      expect(childA.killed).toEqual(['SIGTERM'])
+      expect(left()).toEqual([[TODAY, 'iD', iso(0)]])
+      expect(logged()).toEqual([['iA', 90]])
+    })
+
+    test.each([
+      ['before', 'a view is prepared', 'background'], ['before', 'the timers are read', 'read'], ['while', 'a view is prepared', 'background'],
+    ] as const)('its timer stops when the AI is told to stop %s %s, and is gone by then', async (when, _what, wait) => {
+      save(A)
+      if (when === 'before') await stopAi()
+      now(90)
+      during[wait] = async () => {
+        if (when === 'while') await stopAi()
+        childA.exit(null, 'SIGTERM')
+        await flush()
+      }
+      expect(await stopTimer()).toMatchObject({ ...OK, runs: [{ runId: run.id, status: 'stopped' }] })
+      // What is left of the process is swept once it exited.
+      expect(childA.killed.filter((signal) => signal === 'SIGTERM')).toHaveLength(1)
+      expect(left()).toEqual([])
+      expect(logged()).toEqual([['iA', 90]])
+    })
+
+    test('it is not called a failed stop when ■ stops its row while a view is prepared', async () => {
+      save(A)
+      await stopAi()
+      now(90)
+      during.background = async () => {
+        const view = board(row(A))
+        await view.stopInstance(view.taskInstances[0])
+      }
+      expect(await stopTimer()).toMatchObject(REPLACED)
+      expect(left()).toEqual([])
+      expect(logged()).toEqual([['iA', 90]])
+    })
+
+    test('the next turn goes on when it starts while a view is prepared', async () => {
+      save(A)
+      childA.say({})
+      await stopAi()
+      during.background = async () => {
+        childA.exit(null, 'SIGTERM')
+        await flush()
+        await window.followUp(run, 'Next')
+      }
+      expect(await stopTimer()).toMatchObject(REPLACED)
+      expect(window.children).toHaveLength(2)
+      expect(window.last.killed).toEqual([])
+      expect(left()).toEqual([idOf(A)])
+      expect(logged()).toEqual([])
+    })
+
+    test('a run that takes over while a view is prepared goes on', async () => {
+      save(A)
+      await stopAi()
+      now(90)
+      during.background = async () => {
+        childA.exit(null, 'SIGTERM')
+        await finishA(board(row(A)))
+        now(95)
+        await playAi('iB')
+      }
+      expect(await stopTimer()).toMatchObject(REPLACED)
+      expect(window.children).toHaveLength(2)
+      expect(window.last.killed).toEqual([])
+      expect(left()).toEqual([[TODAY, 'iB', iso(95)]])
+      expect(logged()).toEqual([['iA', 90]])
+    })
+
+    test('says so when its timer could not be removed', async () => {
+      show(A)
+      await stopAi()
+      const fail = async () => { throw new Error('disk full') }
+      during.write = async () => {
+        during.write = fail
+        await fail()
+      }
+      expect(await stopTimer()).toMatchObject({ ok: false, reason: 'stop_failed' })
+      expect(left()).toEqual([idOf(A)])
+      expect(logged()).toEqual([])
+    })
+  })
+
+  test('a timer whose AI ended by itself is left to the user', async () => {
+    save(A)
+    during.background = async () => {
+      childA.exit(0)
+      await flush()
+    }
+    expect(await stopTimer()).toMatchObject(REPLACED)
+    expect(left()).toEqual([idOf(A)])
+    expect(logged()).toEqual([])
   })
 
   test('without runId it still stops every timer of the note', async () => {

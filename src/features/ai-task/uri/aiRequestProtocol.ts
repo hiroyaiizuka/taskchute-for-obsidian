@@ -3,7 +3,7 @@
  * watcher bot) asks the plugin to start, stop or close an AI task, and the
  * answer it reads back.
  *
- *   obsidian://taskchute?vault=<vault>&op=<op>&requestId=<id>&taskId=…&runId=…&scope=…
+ *   obsidian://taskchute?vault=<vault>&op=<op>&requestId=<id>&taskId=…&runId=…&instanceId=…&timerStartedAt=…&scope=…
  *
  * The query names the operation `op`, not `action`: Obsidian overwrites the
  * `action` query with the URI's host before any handler sees it. It also

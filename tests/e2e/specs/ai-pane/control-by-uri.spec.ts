@@ -240,6 +240,7 @@ test("stop-timer with the runId of an ended run leaves the run started after it 
 
   expect(await request(page, vaultDir, { ...ended, runId })).toMatchObject({ ok: true, runs: [{ runId }], timers })
   await expect.poll(() => timerPaths(page, vaultDir)).toEqual([])
+  await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: AI_TASK, status: "stopped" }, { taskPath: AI_TASK, status: "stopped" }])
 })
 
 test("a request is refused when it names no known op, and is not answered without a valid requestId", async ({ obsidian }, testInfo) => {

@@ -245,9 +245,9 @@ export class AiRequestHandler {
     if ('failure' in resolved) return resolved.failure
     const { task } = resolved
     const replaced = () => failure('run_replaced', 'That run or its timer is no longer the one at work.', task)
-    const timers = await this.timersOf(task.path)
     const stopping = run?.status === 'stopping'
-    if (!run || stopping || !holdsTask(run)) {
+    const timers = await this.timersOf(task.path)
+    if (!run || !(stopping ? timers.length > 0 : holdsTask(run))) {
       return timers.length > 0 || (!stopping && manager.hasTaskRunLifecycle(task.path))
         ? replaced()
         : { ok: true, reason: 'not_running', task: taskInfo(task), runs: [], timers: [] }
@@ -258,16 +258,19 @@ export class AiRequestHandler {
     if (!timer || (asked && (asked.instanceId !== timer.instanceId || asked.startedAt !== Date.parse(timer.startTime)))) {
       return replaced()
     }
-    const atWork = () => currentRunId(run) === runId && holdsTask(run) && run.status !== 'stopping'
+    // An AI told to stop may be gone before its timer is stopped.
+    const atWork = () => currentRunId(run) === runId && (holdsTask(run) || run.status === 'stopped')
+    const aiAtWork = () => atWork() && holdsTask(run) && run.status !== 'stopping'
     let timerStopped = false
     const stopped = () => {
       timerStopped = true
-      if (atWork()) manager.stopRun(run.id)
+      if (aiAtWork()) manager.stopRun(run.id)
     }
     if ((await this.host.stopTaskTimers(task.path, { timer, atWork, stopped })) === 'no-view') {
       return failure('view_unavailable', 'Could not open a TaskChute view.', task)
     }
-    if (atWork()) return failure('stop_failed', 'The timer or its AI is still running.', task)
+    const left = (await this.timersOf(task.path)).some((entry) => entry.date === timer.date && sameTimer(entry, timer))
+    if (aiAtWork() || (left && atWork())) return failure('stop_failed', 'The timer or its AI is still running.', task)
     if (!timerStopped || currentRunId(run) !== runId) return replaced()
     return { ok: true, task: taskInfo(task), runs: [this.runInfo(run, manager)], timers: [this.timerInfo(timer)] }
   }
