@@ -3650,8 +3650,9 @@ export class AiTaskManager {
           // made after a crash. An empty file: it never ended before the shell.
           // No file: its note was made. Once the CLI ended, the shell leaves none.
           const text = cliExitFile && files ? await files.read(cliExitFile).catch(() => null) : null
-          const exit = record.status === 'stopped' && record[CLI_ENDED_AT] === undefined ? null : parseCliExit(text ?? '')
-          if (text !== null && !exit) internal.mayHaveUnknownNote = false
+          const written = parseCliExit(text ?? '')
+          const exit = record.status === 'stopped' && record[CLI_ENDED_AT] === undefined ? null : written
+          if (text !== null && !written) internal.mayHaveUnknownNote = false
           if (exit || record[CLI_ENDED_AT] === undefined) await this.persistTerminalRunLog(internal, exit)
           this.ledger?.logged(record.id, await this.cliLogWasSaved(internal))
           await this.discardTranscript(internal)
