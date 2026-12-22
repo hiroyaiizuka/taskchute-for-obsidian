@@ -852,22 +852,83 @@ test.each([
   expect(rowsOf(context)).toEqual(rows)
 })
 
-test('a month that cannot be read again keeps its comment and its old path', async () => {
+const busy = () => new Error('Try again later.')
+
+test.each([
+  { state: 'the delta of another device is gone', path: otherDelta, error: goneOnDesktop, times: Infinity, name: 'renamed.md' },
+  { state: 'the month file is gone', path: snapshot, error: goneOnDesktop, times: Infinity, name: 'renamed.md' },
+  { state: 'the delta fails once', path: delta, error: busy, times: 1, name: 'renamed.md' },
+  { state: 'the month file fails once', path: snapshot, error: busy, times: 1, name: 'renamed.md' },
+  { state: 'the delta keeps failing', path: delta, error: busy, times: Infinity, name: 'old.md' },
+  { state: 'the month file keeps failing', path: snapshot, error: busy, times: Infinity, name: 'old.md' },
+])('a comment saved during a rename ends up under $name when $state', async ({ path, error, times, name }) => {
   const context = await prepared()
-  const { adapter, writer, reread, records } = context
+  const { plugin, adapter, deltaStore, writer, reread, records } = context
+  const { vault } = plugin.app
   const { read } = adapter
-  adapter.append = async (path, line) => adapter.write(path, (await read(path)) + line)
+  const readFile = vault.read
+  adapter.append = async (at, line) => adapter.write(at, (await read(at)) + line)
+  await adapter.write(otherDelta, deltaStore.get(delta)!)
+  let failures = 0
+  const attempt = (at: string) => {
+    if (at !== path || failures >= times) return
+    failures += 1
+    throw error()
+  }
   await renameAround(context, async () => {
     await writer.appendEntry({ monthKey, dateKey, entry: { ...entry('old'), executionComment: 'after' } })
-    adapter.read = async path => {
-      if (path === delta) throw new Error('Try again later.')
-      return read(path)
+    await nextMillisecond()
+    vault.read = async file => {
+      attempt(file.path)
+      return readFile(file)
+    }
+    adapter.read = async at => {
+      attempt(at)
+      return read(at)
     }
   })
   adapter.read = read
-  expect(records()).toHaveLength(3)
+  vault.read = readFile
+  expect(failures).toBeGreaterThan(0)
+  expect(records()).toHaveLength(name === 'old.md' ? 3 : 4)
   await reread()
-  expect(rowsOf(context)).toEqual([['old', 'after', 'old.md']])
+  expect(rowsOf(context)).toEqual([['old', 'after', name]])
+})
+
+test('a rename written only in part is finished without a second row', async () => {
+  const context = await prepared()
+  const { adapter, deltaStore, writer } = context
+  await writer.appendEntry({ monthKey, dateKey, entry: { ...entry('second'), taskPath: 'old.md' } })
+  const append = async (path: string, text: string) => { deltaStore.set(path, deltaStore.get(path)! + text) }
+  const service = await renameAround(context, () => {
+    adapter.append = async (path, text) => {
+      adapter.append = append
+      await append(path, text.slice(0, text.indexOf('\n') + 1))
+      throw new Error('Disk full.')
+    }
+  })
+  await service.ensureReconciled()
+  expect(rowsOf(context).sort()).toEqual([['old', 'before', 'renamed.md'], ['second', undefined, 'renamed.md']])
+})
+
+test.each([
+  { renames: ['b.md', 'c.md'], used: 'none', from: 'old.md', name: 'c.md' },
+  { renames: ['b.md', 'c.md'], used: 'b.md', from: 'old.md', name: 'c.md' },
+  { renames: ['b.md', 'c.md', 'old.md'], used: 'none', from: 'old.md', name: 'old.md' },
+  { renames: ['b.md', 'c.md', 'old.md'], used: 'none', from: 'b.md', name: 'old.md' },
+])('a late comment from $from follows the renames to $renames, name used by another note: $used', async ({ renames, used, from, name }) => {
+  const context = await prepared()
+  const { plugin, abstractStore, writer, reread } = context
+  const service = new ExecutionLogService(plugin)
+  for (const [index, next] of renames.entries()) {
+    await nextMillisecond()
+    await service.renameTaskPath(renames[index - 1] ?? 'old.md', next)
+  }
+  if (used !== 'none') abstractStore.set(used, abstractStore.get(delta)!)
+  await nextMillisecond()
+  await writer.appendEntry({ monthKey, dateKey, entry: { ...entry('old'), taskPath: from, executionComment: 'after' } })
+  await reread()
+  expect(rowsOf(context)).toEqual([['old', 'after', name]])
 })
 
 test.each([
