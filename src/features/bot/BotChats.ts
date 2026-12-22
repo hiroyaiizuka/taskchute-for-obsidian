@@ -27,14 +27,12 @@ interface AnsweredChange {
 
 /** The chats with the Bots: what a Bot is told, and what it can propose there. */
 export class BotChats implements ChatBots {
-  private readonly logs: ExecutionLogService
+  private logs: ExecutionLogService | null = null
 
   constructor(
     private readonly plugin: BotPlugin,
     private readonly store: BotStore,
-  ) {
-    this.logs = new ExecutionLogService(plugin)
-  }
+  ) {}
 
   /** Whether a chat can be opened here: not on phones. */
   get canOpen(): boolean {
@@ -61,6 +59,8 @@ export class BotChats implements ChatBots {
   async instructions(room: string): Promise<string | undefined> {
     const bot = this.inRoom(room)
     if (!bot) return undefined
+    // Not made while the plugin loads: making it settles the logs.
+    this.logs ??= new ExecutionLogService(this.plugin)
     const digest = await readBotDigest(this.plugin, this.logs, bot, new Date())
     return chatPrompt({
       notes: {

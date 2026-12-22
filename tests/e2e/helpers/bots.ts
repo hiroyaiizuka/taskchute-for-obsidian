@@ -16,6 +16,7 @@ export async function makeBot(page: Page): Promise<void> {
   await createNotes(page, {
     [PROJECT]: "---\nstatus: in-progress\n---\nThe page of the course.\n",
     [TASK]: '---\ntags:\n  - task\nproject: "[[Course site]]"\ntarget_date: "2026-12-15"\n---\n',
+    "TaskChute/Task/Collect questions.md": '---\ntags:\n  - task\nproject: "[[Course site]]"\nparent_task: "[[Add the FAQ]]"\n---\n',
   })
   await openTaskChute(page)
   await page.locator(".taskchute-view-root .bot-button").click()

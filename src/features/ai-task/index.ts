@@ -386,6 +386,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
       loadRecipe: (path) => recipeService.loadRecipe(path),
     }),
     chat: {
+      quietFolder: () => gateway.getTempDirectory(),
       createConversation: (options) => new ChatConversation({ ...options, ...chatDeps(plugin, gateway, binaryLocator, options) }),
       checkSetup: (host, onChange) => checkAcpSetup(host, setupDeps, onChange),
       signIn: (host, signal) => signInToAgent(host, setupDeps, signal),

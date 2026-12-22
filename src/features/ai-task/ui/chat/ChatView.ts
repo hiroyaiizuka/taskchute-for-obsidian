@@ -11,6 +11,7 @@ import { chatAgentName } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AiRunRecord, AiTaskHost } from '@/features/ai-task/types'
+import { replyOnlyHost, replyOnlyHosts } from '@/features/ai-task/acp/replyOnlyHost'
 import { getEnabledAiHosts, resolveDefaultAiHost } from '@/features/ai-task/config/enabledAgents'
 import { createIconSpan } from '@/ui/icons'
 import { AcpSetupModal } from '../setup/AcpSetupModal'
@@ -227,7 +228,11 @@ export class ChatView extends ItemView {
     const { manager } = this
     if (!manager) return
     const settings = this.host.settings()
-    const wanted = host ?? resolveDefaultAiHost(settings)
+    const wanted = host ?? (bot === undefined ? resolveDefaultAiHost(settings) : replyOnlyHost(settings))
+    if (wanted === null) {
+      new Notice(t('bot.run.host', 'A bot needs Claude Code or Codex'))
+      return
+    }
     const unsent = this.unsentRuns()
     const same = unsent.find((record) => (host === undefined || record.host === host) && record.origin?.project === project && record.origin?.bot === bot)
     // The chat on screen is left for another: what was being written goes along.
@@ -490,7 +495,7 @@ export class ChatView extends ItemView {
     return {
       app: this.host.app,
       conversation,
-      hosts: fresh ? getEnabledAiHosts(this.host.settings()) : [],
+      hosts: !fresh ? [] : bot ? replyOnlyHosts(this.host.settings()) : getEnabledAiHosts(this.host.settings()),
       ...(bot ? { placeholder: t('aiChat.messageBot', 'Talk to the bot') } : {}),
       onSend: (draft) => void this.send(draft),
       onHost: (host) => this.openNew({ host, draft: this.screen?.composer.draft, project: record?.origin?.project, bot: record?.origin?.bot }),

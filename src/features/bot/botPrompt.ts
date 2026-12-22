@@ -16,6 +16,8 @@ export type BotRule = keyof typeof BOT_RULES
 
 export const MAX_CARDS = 3
 export const MAX_SUGGESTIONS = 3
+/** As long as a button is. */
+export const MAX_OPTION = 30
 export const MAX_MEMORY = 6000
 
 export interface BotNotes {
@@ -68,7 +70,7 @@ export function lookAroundPrompt(input: {
       '- target: a short name from <state>, such as T3, P1 or G2.',
       '- question: one sentence the user can answer by pressing one of the options. Name the task or project in it.',
       '- reason: one short sentence with the fact behind it.',
-      '- options: two or three short answers, the one you would choose first.',
+      `- options: two or three answers of at most ${MAX_OPTION} characters, the one you would choose first.`,
       `- suggestions: at most ${MAX_SUGGESTIONS} next steps that are not a task yet. title is the task's name. project is a short name P….`,
       '- Do not repeat anything from <asked_before> or <suggested_before>.',
       `- Write question, reason, options and title in ${language()}, plainly, without the short names.`,

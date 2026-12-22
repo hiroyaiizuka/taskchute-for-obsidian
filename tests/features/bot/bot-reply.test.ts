@@ -48,6 +48,11 @@ describe('what a Bot found', () => {
     expect(read(answer)).toBeNull()
   })
 
+  test('an answer too long for its button is cut, not lost', () => {
+    const options = ['Split it into smaller tasks first', 'Do it this week']
+    expect(read({ cards: [{ ...card, options }] })?.cards[0].options).toEqual(['Split it into smaller tasks f…', 'Do it this week'])
+  })
+
   test('one that is wrong does not take the others along', () => {
     const wrong = [
       { ...card, target: 'T9' },
