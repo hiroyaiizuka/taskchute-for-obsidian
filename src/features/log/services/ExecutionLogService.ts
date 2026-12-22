@@ -188,7 +188,7 @@ export class ExecutionLogService {
     await MonthSyncCoordinator.withRenameLock(() => this.renameLogEntries(normalizedOld, normalizedNew));
   }
 
-  /** Skips a file it cannot read, or fails on it when asked for a single month. */
+  /** Skips a file it cannot read, or fails on it when asked for a single month, unless the file is gone. */
   private async readRenameTargets(normalizedOld: string, month?: string): Promise<Map<string, EffectiveRenameTarget[]>> {
     const snapshotsByMonth = new Map<string, MonthSnapshotSource>();
     const logBase = this.plugin.pathManager.getLogDataPath();
@@ -214,7 +214,7 @@ export class ExecutionLogService {
           snapshotsByMonth.set(monthKey, { monthKey, snapshot, hasMetaInRaw });
         }
       } catch (error) {
-        if (month) throw error;
+        if (month && !isMissingPathError(error)) throw error;
         console.warn('[ExecutionLogService] Failed to rename task path in log', file.path, error);
       }
     }
@@ -276,10 +276,12 @@ export class ExecutionLogService {
     };
 
     let appended = 0;
-    for (const monthKey of (await this.readRenameTargets(normalizedOld)).keys()) {
+    const months = [...(await this.readRenameTargets(normalizedOld)).keys()];
+    for (const [index, monthKey] of months.entries()) {
       try {
         appended += await this.deltaWriter.append(monthKey, () => readAgain(monthKey), normalizedOld);
       } catch (error) {
+        if (months.indexOf(monthKey) === index) months.push(monthKey); // Try once more after the other months.
         console.warn('[ExecutionLogService] Failed to rename task path in log', monthKey, error);
       }
     }
@@ -475,7 +477,7 @@ export class ExecutionLogService {
       }
       return records;
     } catch (error) {
-      if (strict) throw error;
+      if (strict && !isMissingPathError(error)) throw error;
       console.warn('[ExecutionLogService] Failed to read delta file', path, error);
       return [];
     }

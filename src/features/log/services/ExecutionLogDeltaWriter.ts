@@ -134,9 +134,12 @@ export class ExecutionLogDeltaWriter {
 
   private withRenamedPath({ dateKey, entry }: ExecutionLogDeltaPayload): ExecutionLogDeltaPayloadEntry {
     const saved = entry as TaskLogEntry
-    const renamed = renamedPaths.get(this.plugin)?.get(executionKey(dateKey, saved, saved.taskPath))
+    const paths = renamedPaths.get(this.plugin)
+    let renamed = saved.taskPath
+    // Ends because each rename drops the key of its new path.
+    for (let next = renamed; next; next = paths?.get(executionKey(dateKey, saved, next))) renamed = next
     // With no view open, a note gets its old name back without a rename in the log.
-    return renamed && !this.plugin.app.vault.getAbstractFileByPath(saved.taskPath ?? '') ? { ...entry, taskPath: renamed } : entry
+    return renamed !== saved.taskPath && !this.plugin.app.vault.getAbstractFileByPath(saved.taskPath ?? '') ? { ...entry, taskPath: renamed } : entry
   }
 
   private async ensureDeviceInbox(deviceId: string): Promise<string> {
