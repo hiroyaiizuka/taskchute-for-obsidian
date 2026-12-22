@@ -226,6 +226,7 @@ test.each(['content', 'instructions', 'purpose', 'successLine'])('%s can go from
     expect(text()).toContain(value)
   }
   await session.end()
+  session.quit()
   s.open()
   for (const value of ['Version B', 'Version A']) {
     await propose(value)

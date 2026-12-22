@@ -2,9 +2,11 @@ import { sha256 } from '@noble/hashes/sha2'
 import { bytesToHex } from '@noble/hashes/utils'
 import type { DataAdapter } from 'obsidian'
 import {
-  AI_PROPOSAL_UPDATE_KEYS, type AiProposal, type AiProposalGoal, type AiProposalLog, type AiProposalTask, type AiProposalUpdateKey,
+  AI_PROPOSAL_UPDATE_KEYS, parseAiProposal, type AiProposal, type AiProposalGoal, type AiProposalLog, type AiProposalTask, type AiProposalUpdateKey,
 } from './AiProposal'
 import type { AiProposalApplyResult } from './AiProposalApplier'
+import { proposalRevisions } from './openWrittenNotes'
+import { readWrittenRecord } from './ProposalInbox'
 
 const digest = (text: string) => bytesToHex(sha256(text))
 const taskItem = (task: AiProposalTask) => 'task:' + task.name
@@ -28,6 +30,12 @@ export function proposalRetry(adapter: DataAdapter, path: string, text: string) 
   const token = (item: string) => digest(JSON.stringify([revision, item]))
 
   return {
+    /** Whether some of it was neither written nor left out on purpose. */
+    async undecided() {
+      const parsed = parseAiProposal(text)
+      if (parsed.ok && !itemsOf(proposalRevisions(await readWrittenRecord(adapter, path)).keepNew(parsed.proposal)).length) return false
+      return await adapter.exists(file) || !await adapter.exists(handled) || await adapter.read(handled) !== revision
+    },
     /** What an explicit resend may write of `kept`, or null when all of it was left out on purpose. */
     async read() {
       const pending = new Set(await adapter.exists(file) ? (await adapter.read(file)).split('\n') : [])

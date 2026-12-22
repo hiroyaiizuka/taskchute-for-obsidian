@@ -1295,6 +1295,7 @@ export const en = {
     },
     proposal: {
       unreadable: "Could not read the proposal, application record, or destination. No changes were made.",
+      leftover: "Some or all of an earlier proposal is still not applied. If you need it, ask the AI in this conversation to send the same proposal again.",
       done: "Applied {count}.",
       partly: "Applied {count}. Could not apply: {names}",
       invalid: "The AI's proposal was not in the right shape, so nothing was made: {errors}",
