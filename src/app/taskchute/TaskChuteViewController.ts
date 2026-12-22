@@ -33,8 +33,9 @@ export class TaskChuteViewController {
   }
 
   isViewActive(): boolean {
-    const activeView = this.plugin.app.workspace.getMostRecentLeaf()?.view
-    if (!activeView) return false
+    const activeLeaf = this.plugin.app.workspace.getMostRecentLeaf()
+    if (!activeLeaf?.view || this.backgroundLeaves.has(activeLeaf)) return false
+    const activeView = activeLeaf.view
 
     const candidate = activeView as { getViewType?: () => string }
     if (typeof candidate.getViewType !== "function") return false
@@ -56,12 +57,14 @@ export class TaskChuteViewController {
   }
 
   /**
-   * Every TaskChute view the person has open and that shows rows, in leaf order. A tab Obsidian has
+   * Every open TaskChute view showing rows, in leaf order. The background ones
+   * too: they save the timers they hold, so they must hear of a stop. A tab Obsidian has
    * not loaded yet (behind another since Obsidian opened) is left out: its
    * view is a stand-in, and it reads its rows once it is shown.
    */
   getViews(): TaskChuteView[] {
-    return this.getUserLeaves()
+    return this.plugin.app.workspace
+      .getLeavesOfType(VIEW_TYPE_TASKCHUTE)
       .filter((leaf) => !leaf.isDeferred)
       .map((leaf) => leaf.view as TaskChuteView | undefined)
       .filter(
