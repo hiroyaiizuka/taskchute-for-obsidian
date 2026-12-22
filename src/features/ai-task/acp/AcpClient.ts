@@ -61,6 +61,13 @@ export class AcpAuthRequiredError extends Error {
   }
 }
 
+export class AcpSignInCancelledError extends Error {
+  constructor() {
+    super('The sign-in was cancelled')
+    this.name = 'AcpSignInCancelledError'
+  }
+}
+
 /** The agent's process ended, or never started. `message` is what it said last. */
 export class AcpExitError extends Error {
   constructor(
@@ -83,7 +90,7 @@ export interface AcpClientOptions {
 export class AcpClient {
   private process: SpawnedProcessHandle | null = null
   private connection: AcpConnection | null = null
-  private signInProcess: SpawnedProcessHandle | null = null
+  private signingIn: AbortController | null = null
   private stderr = ''
   private stopping = false
   private sessionId: string | null = null
@@ -174,15 +181,27 @@ export class AcpClient {
     return state === 'unauthenticated' ? 'unauthenticated' : 'unknown'
   }
 
-  /** Runs a sign-in until the browser is done with it. */
+  /** Runs a sign-in until the browser is done with it. Fails with AcpSignInCancelledError when cancelled. */
   async signIn(method: AcpSignInMethod): Promise<void> {
-    if (!method.command) {
-      await this.request('authenticate', { methodId: method.id })
-      return
-    }
     this.cancelSignIn()
-    const process = this.spawn(method.command.args, method.command.env)
-    this.signInProcess = process
+    const cancelled = new AbortController()
+    this.signingIn = cancelled
+    try {
+      await (method.command
+        ? this.runSignIn(method.command, cancelled.signal)
+        : this.request('authenticate', { methodId: method.id }, cancelled.signal))
+    } finally {
+      if (this.signingIn === cancelled) this.signingIn = null
+    }
+  }
+
+  cancelSignIn(): void {
+    this.signingIn?.abort(new AcpSignInCancelledError())
+    this.signingIn = null
+  }
+
+  private async runSignIn(command: NonNullable<AcpSignInMethod['command']>, signal: AbortSignal): Promise<void> {
+    const process = this.spawn(command.args, command.env)
     let output = ''
     const collect = (text: string): void => {
       output = (output + text).slice(-STDERR_KEEP)
@@ -190,17 +209,15 @@ export class AcpClient {
     process.onStdout(collect)
     process.onStderr(collect)
     await new Promise<void>((resolve, reject) => {
+      signal.addEventListener('abort', () => {
+        process.kill('SIGTERM')
+        reject(signal.reason as Error)
+      })
       process.onExit((code) => {
-        if (this.signInProcess === process) this.signInProcess = null
         if (code === 0) resolve()
         else reject(new AcpExitError(readableEnd(output), code))
       })
     })
-  }
-
-  cancelSignIn(): void {
-    this.signInProcess?.kill('SIGTERM')
-    this.signInProcess = null
   }
 
   /** Opens a new conversation, leaving the one before. */
@@ -328,10 +345,10 @@ export class AcpClient {
     this.options.events.onConfig?.(options)
   }
 
-  private async request<T>(method: string, params: unknown): Promise<T> {
+  private async request<T>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
     if (!this.connection) throw new AcpExitError('', null)
     try {
-      return await this.connection.request<T>(method, params)
+      return await this.connection.request<T>(method, params, signal)
     } catch (error) {
       if (error instanceof AcpRequestError && (error.code === AUTH_REQUIRED || AUTH_MESSAGE.test(error.message))) {
         throw new AcpAuthRequiredError(error.message, this.methods)

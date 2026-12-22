@@ -25,6 +25,7 @@ export interface AcpConnectionHandlers {
   onNotification(method: string, params: unknown): void
 }
 
+const CANCEL_REQUEST = '$/cancel_request'
 const METHOD_NOT_FOUND = -32601
 const INTERNAL_ERROR = -32603
 
@@ -82,13 +83,19 @@ export class AcpConnection {
     this.buffer = rest
   }
 
-  request<T>(method: string, params: unknown): Promise<T> {
+  /** Aborted, the request fails with the signal's reason and the agent is told. */
+  request<T>(method: string, params: unknown, signal?: AbortSignal): Promise<T> {
     if (this.closedWith) return Promise.reject(this.closedWith)
     const id = this.nextId
     this.nextId += 1
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve: (result) => resolve(result as T), reject })
       this.send({ id, method, params })
+      signal?.addEventListener('abort', () => {
+        if (!this.pending.delete(id)) return
+        this.notify(CANCEL_REQUEST, { requestId: id })
+        reject(signal.reason as Error)
+      })
     })
   }
 
