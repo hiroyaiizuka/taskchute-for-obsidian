@@ -95,7 +95,7 @@ export class AcpClient {
   private stderr = ''
   private stopping = false
   private sessionId: string | null = null
-  /** What arrived about a session whose id is not known yet. */
+  /** While a conversation is being opened: what arrived about others than the current one. */
   private early: SessionNotification[] | null = null
   private readonly openPermissions = new Set<AbortController>()
   /** The turn was told to stop but has not ended yet. */
@@ -225,41 +225,56 @@ export class AcpClient {
     })
   }
 
-  /** Opens a new conversation, leaving the one before. */
+  /** Opens a new conversation. The one before is ended once this one is there. */
   async newSession(): Promise<string> {
-    this.early = []
-    try {
+    return this.openSession(async () => {
       const session = await this.request<NewSessionResponse>('session/new', { cwd: this.options.cwd, mcpServers: [] })
-      this.sessionId = session.sessionId
-      this.setConfig(session.configOptions)
-      const early = this.early
+      return { id: session.sessionId, configOptions: session.configOptions }
+    })
+  }
+
+  /**
+   * Goes on with an earlier conversation, ending the one before. `replayed`
+   * tells whether the agent sent what was said in it, through `onUpdate`,
+   * before this resolved.
+   */
+  async resumeSession(sessionId: string): Promise<{ replayed: boolean }> {
+    const replayed = Boolean(this.capabilities.loadSession)
+    await this.openSession(async () => {
+      const session = await this.request<LoadSessionResponse | null>(
+        replayed ? 'session/load' : 'session/resume',
+        { sessionId, cwd: this.options.cwd, mcpServers: [] },
+      )
+      return { id: sessionId, configOptions: session?.configOptions }
+    })
+    return { replayed }
+  }
+
+  /** Until `open` is done, the conversation before goes on as it was. */
+  private async openSession(
+    open: () => Promise<{ id: string; configOptions?: SessionConfigOption[] | null }>,
+  ): Promise<string> {
+    const early: SessionNotification[] = []
+    this.early = early
+    try {
+      const { id, configOptions } = await open()
+      if (this.sessionId !== null && this.sessionId !== id) this.leaveSession(this.sessionId)
+      this.sessionId = id
+      this.setConfig(configOptions)
       this.early = null
       for (const update of early) this.receiveUpdate(update)
-      return session.sessionId
+      return id
     } finally {
       this.early = null
     }
   }
 
-  /**
-   * Goes on with an earlier conversation. `replayed` tells whether the agent
-   * sent what was said in it, through `onUpdate`, before this resolved.
-   */
-  async resumeSession(sessionId: string): Promise<{ replayed: boolean }> {
-    const before = this.sessionId
-    const replayed = Boolean(this.capabilities.loadSession)
-    this.sessionId = sessionId
-    try {
-      const session = await this.request<LoadSessionResponse | null>(
-        replayed ? 'session/load' : 'session/resume',
-        { sessionId, cwd: this.options.cwd, mcpServers: [] },
-      )
-      this.setConfig(session?.configOptions)
-      return { replayed }
-    } catch (error) {
-      this.sessionId = before
-      throw error
-    }
+  private leaveSession(sessionId: string): void {
+    if (this.turns > 0) this.cancelTurn()
+    this.cancelling = false
+    if (!this.capabilities.sessionCapabilities?.close) return
+    // It is out of sight either way.
+    this.request('session/close', { sessionId }).catch(() => undefined)
   }
 
   /** Sends a message; resolves when the agent has finished its turn. */
@@ -321,11 +336,11 @@ export class AcpClient {
   }
 
   private receiveUpdate(notification: SessionNotification): void {
-    if (this.early) {
-      this.early.push(notification)
+    if (this.stopping) return
+    if (notification.sessionId !== this.sessionId) {
+      this.early?.push(notification)
       return
     }
-    if (this.stopping || notification.sessionId !== this.sessionId) return
     const { update } = notification
     if (update.sessionUpdate === 'config_option_update') this.setConfig(update.configOptions)
     this.options.events.onUpdate(update)
