@@ -1957,6 +1957,7 @@ export const ja = {
     received: "受け取り待ち",
     rename: "名前を変更",
     run: {
+      host: "Bot には Claude Code か Codex が必要です",
       cards: "あなた待ち {count}",
       checked: "7 つ確かめた",
       closed: "Obsidian が閉じていたので動いていません",

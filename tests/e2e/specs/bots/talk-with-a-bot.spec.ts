@@ -83,6 +83,49 @@ test("an answer is taken at once, and its task goes to the day it says", async (
   await expect.poll(day).toBe("2026-12-15")
 })
 
+test("the day stays where a task was made a routine while the Bot was at work", async ({ obsidian, home }) => {
+  const { page, vaultDir } = obsidian
+  const card = { rule: "stalled", target: "T1", question: "Shall we add the FAQ this week?", reason: "", options: ["This week", "Next week"] }
+  const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards: [card], suggestions: [] }))]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await expect(botView(page).locator(".bot-card")).toHaveCount(1)
+
+  writeFakeAgent(home!, { turns: [[{ waitMs: 2_500 }, reply(JSON.stringify({ answers: [{ item: "A1", reply: "Noted.", date: "2099-04-01" }] }))]] })
+  await botView(page).locator(".bot-card").getByRole("button", { name: "Next week" }).click()
+  await expect(botView(page).locator(".bot-card")).toContainText("Waiting for the bot")
+  await page.waitForTimeout(500)
+  const note = path.join(vaultDir, TASK)
+  fs.writeFileSync(note, fs.readFileSync(note, "utf8").replace("target_date:", "isRoutine: true\nroutine_type: daily\ntarget_date:"))
+  await expect(botView(page).locator(".bot-run").first()).toContainText("Your answer · Noted.")
+  expect(fs.readFileSync(note, "utf8")).not.toContain("2099-04-01")
+})
+
+test("answers a Bot leaves out do not use up its runs", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const cards = ["T1", "T2"].map((target) => ({ rule: "stalled", target, question: `Shall we do ${target}?`, reason: "", options: ["Yes", "No"] }))
+  const agent = writeFakeAgent(home!, { turns: [[reply(JSON.stringify({ cards, suggestions: [] }))]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).locator('[data-job="patrol"] .bot-row__run').click()
+  await expect(botView(page).locator(".bot-card")).toHaveCount(2)
+
+  // Nothing to the first answer alone; of the two together only the second is taken.
+  writeFakeAgent(home!, { turns: [[{ waitMs: 1_500 }, reply(JSON.stringify({ answers: [{ item: "A2", reply: "Taken.", date: null }] }))]] })
+  await botView(page).locator(".bot-card").first().getByRole("button", { name: "Yes" }).click()
+  await expect(botView(page).locator(".bot-card").filter({ hasText: "Waiting for the bot" })).toHaveCount(1)
+  await botView(page).locator(".bot-card").getByRole("button", { name: "Yes" }).click()
+
+  // The one given meanwhile is not held up by the run that failed.
+  await expect(botView(page).locator(".bot-card")).toHaveCount(1)
+  const runs = () => botView(page).getByText(/^Runs today/)
+  await expect(runs()).toHaveText("Runs today 3 / 10")
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await page.waitForTimeout(3_000)
+  await expect(runs()).toHaveText("Runs today 3 / 10")
+})
+
 test("the same Bot goes on from the list, told how things are now", async ({ obsidian, home }) => {
   const { page } = obsidian
   const agent = writeFakeAgent(home!, { turns: [[reply("Hello.")], [reply("Still here.")]] })

@@ -48,6 +48,16 @@ describe('what a Bot found', () => {
     expect(read(answer)).toBeNull()
   })
 
+  test('what the Bot says to an answer is cut when it is long, and the day stays', () => {
+    const taken = readTakenAnswers(JSON.stringify({ answers: [{ item: 'A1', reply: 'x'.repeat(220), date: '2026-12-28' }] }), 1, '2026-12-22')
+    expect(taken).toEqual([{ index: 0, reply: `${'x'.repeat(199)}…`, date: '2026-12-28' }])
+  })
+
+  test('an answer too long for its button is cut, not lost', () => {
+    const options = ['Split it into smaller tasks first', 'Do it this week']
+    expect(read({ cards: [{ ...card, options }] })?.cards[0].options).toEqual(['Split it into smaller tasks f…', 'Do it this week'])
+  })
+
   test('one that is wrong does not take the others along', () => {
     const wrong = [
       { ...card, target: 'T9' },

@@ -1,5 +1,5 @@
 import { formatDate } from '@/utils/date'
-import { BOT_RULES, MAX_CARDS, MAX_MEMORY, MAX_SUGGESTIONS, type BotRule } from './botPrompt'
+import { BOT_RULES, MAX_CARDS, MAX_MEMORY, MAX_OPTION, MAX_SUGGESTIONS, type BotRule } from './botPrompt'
 import type { DigestTarget } from './botDigest'
 import type { NewBotItem, NewBotSuggestion } from './BotStore'
 import { targetOf, type BotItem, type BotSuggestion } from './botTypes'
@@ -7,7 +7,6 @@ import { targetOf, type BotItem, type BotSuggestion } from './botTypes'
 /** The same is not asked again for so long after it was answered or dismissed. */
 const COOLDOWN_MS = 7 * 86_400_000
 const MAX_TEXT = 200
-const MAX_OPTION = 30
 
 /** The one JSON object of an answer, with or without a fence and words around it; null when there is none. */
 export function readJsonObject(answer: string): Record<string, unknown> | null {
@@ -75,7 +74,7 @@ export function readTakenAnswers(answer: string, count: number, today: string): 
   const taken = new Map<number, TakenAnswer>()
   for (const entry of listOf(entries)) {
     const index = typeof entry['item'] === 'string' ? Number(/^A(\d+)$/u.exec(entry['item'])?.[1] ?? 0) - 1 : -1
-    const reply = textOf(entry['reply'], MAX_TEXT)
+    const reply = shortOf(entry['reply'], MAX_TEXT)
     if (index < 0 || index >= count || !reply || taken.has(index)) continue
     const { date } = entry
     taken.set(index, { index, reply, date: typeof date === 'string' && isDay(date) && date >= today ? date : null })
@@ -101,7 +100,7 @@ function readCard(entry: Record<string, unknown>, targets: ReadonlyMap<string, D
   const found = typeof target === 'string' ? targets.get(target) : undefined
   const question = textOf(entry['question'], MAX_TEXT)
   if (typeof rule !== 'string' || !isRule(rule) || !found || !question || !Array.isArray(options)) return null
-  const answers = [...new Set(options.flatMap((option) => textOf(option, MAX_OPTION) ?? []))].slice(0, 3)
+  const answers = [...new Set(options.flatMap((option) => shortOf(option, MAX_OPTION) ?? []))].slice(0, 3)
   if (answers.length < 2) return null
   return { dedupeKey: `${rule}:${found.key}`, question, options: answers, reason: textOf(entry['reason'], MAX_TEXT) ?? '' }
 }
@@ -124,6 +123,12 @@ function textOf(value: unknown, max: number): string | null {
   if (typeof value !== 'string') return null
   const line = value.replace(/\s+/g, ' ').trim()
   return line !== '' && line.length <= max ? line : null
+}
+
+/** One line of text, cut where it is longer than `max`. */
+function shortOf(value: unknown, max: number): string | null {
+  const line = textOf(value, Infinity)
+  return line && line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
 }
 
 function plain(title: string): string {

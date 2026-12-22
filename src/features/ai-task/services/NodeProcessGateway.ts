@@ -1472,6 +1472,11 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
     }
   }
 
+  /** A folder with nothing of the user's in it. */
+  getTempDirectory(): string {
+    return loadOsModule().tmpdir()
+  }
+
   /** The user's home folder (where the AI CLIs keep their sessions). */
   getHomeDirectory(): string | undefined {
     try {
