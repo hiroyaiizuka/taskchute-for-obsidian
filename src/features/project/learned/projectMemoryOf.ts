@@ -1,7 +1,7 @@
 import { Notice, type App } from 'obsidian'
 import type { PathManagerLike, TaskChuteSettings } from '@/types'
 import { t } from '@/i18n'
-import { replyOnlyHost, replyOnlyHosts } from '@/features/ai-task/acp/replyOnlyHost'
+import { replyOnlyHosts } from '@/features/ai-task/acp/replyOnlyHost'
 import { isAiTaskLicensed, isAiTaskSettingEnabled } from '@/features/ai-task/availability'
 import type { AiAskOptions } from '@/features/ai-task/chat/askOnce'
 import type { ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
@@ -31,12 +31,11 @@ export function memoryLearner(plugin: MemoryPlugin, projectNames: ProjectInstruc
   })
   return ({ project, host }, talk) => {
     if (project === undefined || !isAiTaskSettingEnabled(plugin) || !isAiTaskLicensed(plugin)) return
-    // The one that was talked with, unless it cannot be kept from changing things.
-    const asked = replyOnlyHosts(plugin.settings).includes(host) ? host : replyOnlyHost(plugin.settings)
-    if (asked === null) return
+    // What was said to one AI is not told to another.
+    if (!replyOnlyHosts(plugin.settings).includes(host)) return
     const ask = (message: string): Promise<string> => {
       const manager = plugin.aiTaskManager
-      return manager ? manager.ask({ host: asked, message, env: {} }) : Promise.reject(new Error('AI is off'))
+      return manager ? manager.ask({ host, message, env: {} }) : Promise.reject(new Error('AI is off'))
     }
     // The work itself is done: that nothing was learned from it is not for the user to put right.
     memory.learn(project, talk, ask).catch((error: unknown) => console.warn('[AiTask] Could not add to the memory of a project', error))
