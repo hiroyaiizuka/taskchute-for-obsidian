@@ -290,7 +290,7 @@ export class AcpClient {
       configId,
       ...(typeof value === 'boolean' ? { type: 'boolean', value } : { value }),
     })
-    this.setConfig(configOptions)
+    if (sessionId === this.sessionId) this.setConfig(configOptions)
   }
 
   /** Ends the process. Nothing is reported through the events after this. */
