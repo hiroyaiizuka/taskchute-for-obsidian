@@ -1205,11 +1205,12 @@ export class TaskChuteView
   private reservePreparedAiRun(
     manager: AiTaskManager,
     prepared: PreparedAiRun,
+    inst?: TaskInstance,
   ): AiTaskStartReservation | undefined {
     // A few isolated host tests inject the pre-reservation manager contract.
     // The production manager always exposes this method.
     if (typeof manager.reserveTaskStart !== 'function') return undefined
-    return manager.reserveTaskStart(prepared.taskPath, prepared.taskId)
+    return manager.reserveTaskStart(prepared.taskPath, prepared.taskId, inst?.instanceId)
   }
 
   private releasePreparedAiRunReservation(
@@ -1768,7 +1769,7 @@ export class TaskChuteView
     let reservation: AiTaskStartReservation | undefined
     if (preflight.kind === 'ready') {
       try {
-        reservation = this.reservePreparedAiRun(manager, preflight.prepared)
+        reservation = this.reservePreparedAiRun(manager, preflight.prepared, inst)
       } catch (error) {
         this.notifyAiRunError(error)
         return isHeldByAnotherNote(error) ? 'held-by-another-note' : null
@@ -1876,14 +1877,21 @@ export class TaskChuteView
     this.invalidateAiStartAttempt(target)
     const stopAi = this.captureAiStop(target, cause)
     const stopped = await this.taskExecutionService.stopInstance(target, undefined)
-    if (stopped) stopAi()
+    if (stopped) await stopAi()
     return stopped
   }
 
-  /** Play/stop coupling: a human stop also stops the task's active AI run */
-  private captureAiStop(inst: TaskInstance, cause: TimerStopCause = 'user'): () => void {
+  /** Play/stop coupling: a human stop also stops the AI run this row started or shares */
+  private captureAiStop(inst: TaskInstance, cause: TimerStopCause = 'user'): () => Promise<void> {
     const runId = this.plugin.aiTaskManager?.getActiveRunForTask(inst.task.path)?.id
-    return () => {
+    // A reset clears the row before its AI is stopped.
+    const { instanceId } = inst
+    const date = inst.date ?? this.getCurrentDateString()
+    const startMs = inst.startTime?.getTime() ?? NaN
+    return async () => {
+      if (!this.plugin.aiTaskManager) return
+      // Every day and view saves its timers here, so a row this view does not show counts too.
+      const timers = await this.runningTasksService.loadAll()
       const manager = this.plugin.aiTaskManager
       if (!manager) return
       const taskPath = inst.task.path
@@ -1895,15 +1903,30 @@ export class TaskChuteView
       const siblingStillRunning = this.taskInstances.some(
         (other) =>
           other !== inst &&
-          other.instanceId !== inst.instanceId &&
+          other.instanceId !== instanceId &&
           other.task?.path === taskPath &&
           other.state === 'running',
       )
       if (siblingStillRunning) return
+      // The run of another row goes on while that row is timed. Once its timer
+      // is gone, the last row sharing the run stops it.
+      const belongsToOtherRow = (owner: { instanceId?: string; startedAt?: number }): boolean => {
+        const { startedAt } = owner
+        if (!owner.instanceId) return false
+        // The timer of a run still starting may not be saved yet.
+        if (startedAt === undefined) return owner.instanceId !== instanceId
+        return timers.some((timer) => {
+          if (timer.instanceId !== owner.instanceId) return false
+          if (timer.instanceId !== instanceId) return true
+          // Two days can hold one id: the run is of the later timer it started after.
+          const start = Date.parse(timer.startTime)
+          return timer.date !== date && start <= startedAt && (start > startMs || startMs > startedAt)
+        })
+      }
       // requestStopForTask also queues the stop when the coupled AI start is
       // still in its async window (before the run record registers), so a
       // stop/reset/delete during that window is never silently lost.
-      manager.requestStopForTask(taskPath, { evenIfRenamed: cause === 'user' })
+      manager.requestStopForTask(taskPath, { evenIfRenamed: cause === 'user', belongsToOtherRow })
     }
   }
 
@@ -4032,7 +4055,7 @@ export class TaskChuteView
     let reservation: AiTaskStartReservation | undefined
     if (preflight.kind === 'ready' && manager) {
       try {
-        reservation = this.reservePreparedAiRun(manager, preflight.prepared)
+        reservation = this.reservePreparedAiRun(manager, preflight.prepared, inst)
       } catch (error) {
         this.notifyAiRunError(error)
         return null
@@ -4153,7 +4176,7 @@ export class TaskChuteView
     // running -> done (a no-op stop must not touch the AI run).
     if (stopped) {
       const linkedCause = cause === 'cli-ended' ? 'user' : cause
-      stopAi?.()
+      if (stopAi) await stopAi()
       await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst, (target) =>
         this.stopLinkedAiTask(target, linkedCause),
       )
@@ -5001,7 +5024,7 @@ export class TaskChuteView
     // Deleting a running instance never goes through stopInstance, so stop
     // the coupled AI run here (otherwise it would keep running orphaned).
     if (wasRunning && deleted) {
-      stopAi?.()
+      if (stopAi) await stopAi()
       await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
     }
     if (deleted) await this.aiTaskLinkSync.afterDeleted(inst, partner)
@@ -5093,7 +5116,7 @@ export class TaskChuteView
     // Same reasoning as deleteTask: a deleted running instance must not
     // leave its coupled AI run orphaned.
     if (wasRunning && deleted) {
-      stopAi?.()
+      if (stopAi) await stopAi()
       await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
     }
     if (deleted) await this.aiTaskLinkSync.afterDeleted(inst, partner)

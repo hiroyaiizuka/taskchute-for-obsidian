@@ -684,6 +684,26 @@ describe('AiTaskManager.startRun', () => {
     expect(harness.claude.last.stop).toHaveBeenCalledTimes(1)
   })
 
+  test.each(['reserved', 'dispatching'])('a stop of another row spares a start that is %s', async (stage) => {
+    const harness = createHarness()
+    const file = makeTaskFile()
+    const prepared = await harness.manager.prepareRun(file)
+    const reservation = harness.manager.reserveTaskStart(file.path, undefined, 'mine')
+    const stopFrom = (row: string) =>
+      harness.manager.requestStopForTask(file.path, { belongsToOtherRow: ({ instanceId }) => instanceId !== row })
+
+    if (stage === 'reserved') expect(stopFrom('other')).toBe(false)
+    const started = harness.manager.startPreparedRun(prepared, { instanceId: 'mine' }, reservation)
+    if (stage === 'dispatching') expect(stopFrom('other')).toBe(false)
+
+    const record = await started
+    expect(record.status).toBe('running')
+    expect(stopFrom('other')).toBe(false)
+    expect(record.status).toBe('running')
+    expect(stopFrom('mine')).toBe(true)
+    expect(record.status).toBe('stopping')
+  })
+
   test('rejects a forged or stale prepared-start reservation', async () => {
     const harness = createHarness()
     const file = makeTaskFile()

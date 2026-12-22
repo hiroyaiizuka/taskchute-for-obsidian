@@ -18,7 +18,7 @@ export interface TaskTimeControllerHost {
     saveTaskLog: (inst: TaskInstance, durationSec: number, options?: { preserveProject?: boolean }) => Promise<void>
   }
   calculateCrossDayDuration: (start?: Date, stop?: Date) => number
-  captureAiStop?: (inst: TaskInstance) => () => void
+  captureAiStop?: (inst: TaskInstance) => () => Promise<void>
   saveRunningTasksState: (next: TaskInstance | undefined, previous: TaskInstance) => Promise<void>
   stopInstance: (inst: TaskInstance, stopTime?: Date) => Promise<void>
   confirmStopNextDay: () => Promise<boolean>
@@ -292,7 +292,7 @@ export default class TaskTimeController {
       inst.comment = undefined
       inst.focusLevel = undefined
       inst.energyLevel = undefined
-      stopAi?.()
+      if (stopAi) await stopAi()
       await this.host.onInstanceResetToIdle?.(inst, { wasRunning, previousState })
 
       if (inst.instanceId) {
@@ -367,7 +367,7 @@ export default class TaskTimeController {
     let lifecycleError: unknown
     if (wasRunning) {
       try {
-        stopAi?.()
+        if (stopAi) await stopAi()
         await this.host.onInstanceStopped?.(inst)
       } catch (error) {
         lifecycleFailed = true
