@@ -3,6 +3,7 @@ import type { ScopedTranslator } from '@/i18n'
 import type { TaskInstance } from '@/types'
 import type { AiTaskBoardView } from '@/features/ai-task/types'
 import { matchesAiTaskBoardView } from '@/features/ai-task/services/BoardViewFilter'
+import { isTaskFile } from '@/features/core/services/TaskLoaderService'
 import { computeDayForecast, desiredEndFor, type DayForecast } from './dayForecast'
 import { ESTIMATE_FIELD, readEstimateMinutes } from './estimateMinutes'
 import { renderDayForecastBar } from './ui/DayForecastBar'
@@ -28,6 +29,7 @@ export class DayForecastController {
   private bar: HTMLElement | null = null
   private clock: number | null = null
   private tasks: TaskInstance[] = []
+  private closeEditor: (() => void) | null = null
 
   constructor(private readonly host: DayForecastHost) {}
 
@@ -46,6 +48,8 @@ export class DayForecastController {
     this.host.registerDisposer(() => {
       if (this.clock !== null) window.clearInterval(this.clock)
       this.clock = null
+      this.closeEditor?.()
+      this.closeEditor = null
     })
   }
 
@@ -57,36 +61,47 @@ export class DayForecastController {
   /** Null when there is nothing to tell: another day, the AI board, or no estimate ahead. */
   private forecast(now: Date): DayForecast | null {
     if (this.host.getBoardView() === 'ai') return null
-    if (this.host.getCurrentDate().toDateString() !== now.toDateString()) return null
+    const day = this.host.getCurrentDate()
+    const desiredEnd = desiredEndFor(day, this.host.getDesiredEndTimes())
+    // A day wanted to end at 25:00 goes on past midnight.
+    const isLateNight = desiredEnd !== null && day < now && now < desiredEnd
+    if (day.toDateString() !== now.toDateString() && !isLateNight) return null
     const forecast = computeDayForecast({
       instances: this.tasks,
       now,
-      desiredEnd: desiredEndFor(now, this.host.getDesiredEndTimes()),
+      day,
+      desiredEnd,
     })
     return forecast.estimatedCount > 0 ? forecast : null
   }
 
   edit(inst: TaskInstance, anchor: HTMLElement): void {
-    openEstimateEditor({
+    this.closeEditor?.()
+    this.closeEditor = openEstimateEditor({
       anchor,
       initial: readEstimateMinutes(inst),
       // A phone's number keyboard has no `h` or `:`, so it takes minutes only.
       minutesOnly: Platform.isMobile,
       placeholder: Platform.isMobile ? '45' : this.host.tv('estimate.placeholder', '45 / 1h30'),
       ariaLabel: this.host.tv('estimate.tooltip', 'Estimate'),
-      onSave: (minutes) => this.save(inst, minutes),
+      onSave: (minutes, released) => this.save(inst, minutes, released),
     })
   }
 
-  private async save(inst: TaskInstance, minutes: number): Promise<void> {
+  private async save(inst: TaskInstance, minutes: number, released: Promise<void>): Promise<void> {
     const file = inst.task.file instanceof TFile
       ? inst.task.file
       : this.host.app.vault.getAbstractFileByPath(inst.task.path ?? '')
     if (!(file instanceof TFile)) return
     try {
+      const content = minutes > 0 ? '' : await this.host.app.vault.cachedRead(file)
       await this.host.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
         if (minutes > 0) fm[ESTIMATE_FIELD] = minutes
-        else delete fm[ESTIMATE_FIELD]
+        else {
+          delete fm[ESTIMATE_FIELD]
+          // An old note may be known as a task by its estimate alone.
+          if (!isTaskFile(content, fm)) fm.tags = withTaskTag(fm.tags)
+        }
       })
       // The loaded copies are what the list reads until the next reload. The
       // estimate is the note's, so every row of the note shows it.
@@ -95,10 +110,16 @@ export class DayForecastController {
         const { [ESTIMATE_FIELD]: _previous, ...rest } = other.task.frontmatter ?? {}
         other.task.frontmatter = minutes > 0 ? { ...rest, [ESTIMATE_FIELD]: minutes } : rest
       }
+      await released
       this.host.renderTaskList()
     } catch (error) {
       console.error('[TaskChute] estimate save failed', error)
       new Notice(this.host.tv('estimate.saveFailed', 'Could not save the estimate'))
     }
   }
+}
+
+function withTaskTag(tags: unknown): unknown[] {
+  if (Array.isArray(tags)) return [...(tags as unknown[]), 'task']
+  return typeof tags === 'string' && tags.trim() ? [tags, 'task'] : ['task']
 }
