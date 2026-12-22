@@ -4,7 +4,7 @@ import type { TaskChutePluginLike } from '@/types'
 import { createNameModal } from '@/ui/components/NameModal'
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { formatDate } from '@/utils/date'
-import { applyProjectLink } from './projectLink'
+import { safeNoteName } from '@/utils/safeNoteName'
 
 /** Asks for a name and makes a task for today, linked to the project (the tree's "+", the project screen). */
 export function askNewProjectTask(
@@ -35,15 +35,14 @@ export function askNewProjectTask(
   })
 }
 
-/** Makes a task for today, of a project when there is one. */
+/** Makes a task for today, of a project when there is one. What no file name can have stays in its heading only. */
 export async function createTodayTask(plugin: TaskChutePluginLike, name: string, projectFile: TFile | null): Promise<TFile> {
-  const file = await new TaskCreationService(plugin).createTaskFile(name, formatDate(new Date()))
-  if (projectFile) {
-    await plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
-      applyProjectLink(frontmatter, projectFile.basename),
-    )
-  }
-  return file
+  const service = new TaskCreationService(plugin)
+  const basename = service.ensureUniqueBasename(safeNoteName(name) || t('taskChuteView.labels.untitledTask', 'Untitled task'))
+  return service.createTaskFile(name, formatDate(new Date()), undefined, {
+    basename,
+    ...(projectFile ? { link: { key: 'project', note: projectFile } } : {}),
+  })
 }
 
 async function createProjectTask(plugin: TaskChutePluginLike, projectFile: TFile, name: string): Promise<void> {

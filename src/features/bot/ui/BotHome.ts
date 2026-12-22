@@ -156,7 +156,7 @@ export class BotHome {
         this.save(this.host.makeTask(bot, suggestion).finally(() => (make.disabled = false)))
       })
       iconButton(actions, 'x', t('bot.dismiss', 'Dismiss'), () =>
-        this.save(this.host.store.closeSuggestion(bot, suggestion.suggestionId, 'dismissed')),
+        this.save(this.host.store.setSuggestion(bot, suggestion.suggestionId, 'dismissed')),
       )
     }
   }
