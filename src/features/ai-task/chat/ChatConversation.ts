@@ -88,6 +88,7 @@ export interface ChatConversationDeps {
 }
 
 const AUTH_REPLY = /please run \/login|not logged in|invalid api key|oauth token (?:has )?expired/iu
+const AUTH_REPLY_LENGTH = 200
 
 export class ChatConversation {
   private readonly transcript: ChatTranscript
@@ -472,7 +473,7 @@ export class ChatConversation {
     }
     if (this.client !== client) return
     // Some agents answer that nobody is signed in instead of failing.
-    if (AUTH_REPLY.test(this.transcript.lastReply() ?? '') && (await signedOut(client))) {
+    if (await this.saysSignedOut(client)) {
       if (this.client !== client) return
       this.transcript.takeLastReply()
       this.replyText = ''
@@ -490,6 +491,16 @@ export class ChatConversation {
     this.setPhase({ kind: 'idle' })
     // After a stop the waiting messages stay, so nothing goes out that the user did not mean to send.
     if (reason !== 'cancelled') this.sendQueued()
+  }
+
+  /** Whether the reply only says that nobody is signed in; one that mentions it is an answer like any other. */
+  private async saysSignedOut(client: AcpClient): Promise<boolean> {
+    const reply = this.transcript.lastReply()?.trim() ?? ''
+    if (reply.length > AUTH_REPLY_LENGTH || !AUTH_REPLY.test(reply)) return false
+    const state = await client.authState().catch(() => 'unknown')
+    if (state !== 'unknown') return state === 'unauthenticated'
+    const items = await this.deps.checkSetup(() => undefined).catch(() => [])
+    return items.some(({ id, state: { kind } }) => id === 'signIn' && kind === 'signedOut')
   }
 
   private async toPrompt(draft: ChatDraft, client: AcpClient): Promise<ContentBlock[]> {
@@ -617,14 +628,6 @@ export class ChatConversation {
 
   private changed(): void {
     for (const listener of [...this.listeners]) listener()
-  }
-}
-
-async function signedOut(client: AcpClient): Promise<boolean> {
-  try {
-    return (await client.authState()) !== 'authenticated'
-  } catch {
-    return true
   }
 }
 
