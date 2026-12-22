@@ -300,6 +300,7 @@ export class Window {
       ...(device.mode === 'chat'
         ? {
             chat: {
+              quietFolder: () => '/tmp',
               createConversation: (options) =>
                 fakeConversation({ ...options, setUp: (client) => this.agents.push(client) }).chat,
               checkSetup: async () => READY,

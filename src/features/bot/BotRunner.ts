@@ -106,10 +106,22 @@ export class BotRunner {
     }
   }
 
+  /** Another computer may have been chosen since: the settings are synced, and Obsidian does not read them again. */
+  private async readChosen(): Promise<void> {
+    const { settings } = this.plugin
+    const saved = (await this.plugin.loadData?.()) as Partial<typeof settings> | null | undefined
+    if (!saved || (saved.activeRunnerMachineId ?? null) === (settings.activeRunnerMachineId ?? null)) return
+    settings.activeRunnerMachineId = saved.activeRunnerMachineId
+    settings.activeRunnerMachineName = saved.activeRunnerMachineName
+    this.store.tell()
+  }
+
   private async tick(): Promise<void> {
-    if (this.isTicking || this.stopping.signal.aborted || !this.store.loaded || !this.canRun) return
+    if (this.isTicking || this.stopping.signal.aborted || !this.store.loaded || this.machineId === null) return
     this.isTicking = true
     try {
+      if (this.store.bots.length > 0) await this.readChosen()
+      if (!this.canRun) return
       for (const bot of this.store.bots) {
         if (!bot.archived) await this.runDue(bot)
       }
@@ -145,6 +157,8 @@ export class BotRunner {
     if (this.isAtWork(bot) || !this.canRun) return
     this.atWork.add(bot.id)
     try {
+      await this.readChosen()
+      if (!this.canRun) return
       if (runsOfDay(this.store.runs(bot.id), new Date()) >= RUNS_PER_DAY) {
         await this.store.addRun(bot, { kind, status: 'skipped', skipped: 'limit' })
         return

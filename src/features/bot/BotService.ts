@@ -6,6 +6,7 @@ import { BotStore } from './BotStore'
 export type BotPlugin = TaskChutePluginLike & {
   licenseManager?: { isActive: () => boolean }
   bots?: BotService
+  loadData?: () => Promise<unknown>
 }
 
 /** How many times a day a Bot works. */
