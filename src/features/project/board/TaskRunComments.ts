@@ -1,0 +1,91 @@
+import type { DayComment, TaskChutePluginLike } from '@/types'
+import { DayStateStoreService } from '@/services/DayStateStoreService'
+import type { RunningCommentChange } from '@/features/comments/CommentsController'
+import type { CardRun } from './taskBoardModel'
+
+type CommentsPlugin = Pick<TaskChutePluginLike, 'dayStateService'>
+
+function parseDay(key: string): Date {
+  const [year, month, day] = key.split('-').map(Number)
+  return new Date(year, month - 1, day)
+}
+
+/**
+ * A store for one reading or one write. It is not kept: the whole day is
+ * saved with a comment, and a day read earlier would undo what today's list
+ * saved since.
+ */
+function openStore(plugin: CommentsPlugin, date: string): DayStateStoreService {
+  return new DayStateStoreService({
+    dayStateService: plugin.dayStateService,
+    getCurrentDateString: () => date,
+    parseDateString: parseDay,
+  })
+}
+
+/** The comments written while each run went on, oldest first, by its instance id. */
+export async function readRunComments(
+  plugin: CommentsPlugin,
+  runs: readonly Pick<CardRun, 'instanceId' | 'date'>[],
+): Promise<Map<string, DayComment[]>> {
+  const comments = new Map<string, DayComment[]>()
+  if (runs.length === 0) return comments
+  const store = openStore(plugin, runs[0].date)
+  for (const { instanceId, date } of runs) {
+    try {
+      await store.ensure(date)
+      comments.set(instanceId, store.getComments({ instanceId, dateKey: date }).reverse())
+    } catch (error) {
+      console.warn('[ProjectScreen] Could not read the comments of', date, error)
+    }
+  }
+  return comments
+}
+
+/** Adds, deletes and brings back the comments of one run. `onChanged` is told of each once it is saved. */
+export class TaskRunComments {
+  constructor(
+    private readonly plugin: CommentsPlugin,
+    private readonly run: Pick<CardRun, 'instanceId' | 'date'>,
+    private readonly onChanged: (change: RunningCommentChange) => Promise<void> | void,
+  ) {}
+
+  async list(): Promise<DayComment[]> {
+    return (await readRunComments(this.plugin, [this.run])).get(this.run.instanceId) ?? []
+  }
+
+  async add(text: string): Promise<void> {
+    const { instanceId, date } = this.run
+    await this.write('add', (store) => store.addComment({ text, instanceId }, date))
+  }
+
+  async update(comment: DayComment, text: string): Promise<void> {
+    const store = await this.load()
+    const updated = store.updateComment(comment.id, text, this.run.date)
+    if (!updated) return
+    await store.persist(this.run.date)
+    await this.onChanged({ type: 'update', dateKey: this.run.date, previous: comment, comment: updated })
+  }
+
+  async remove(comment: DayComment): Promise<void> {
+    await this.write('delete', (store) => store.deleteComment(comment.id, this.run.date))
+  }
+
+  async restore(comment: DayComment): Promise<void> {
+    await this.write('add', (store) => store.restoreComment(comment.id, this.run.date))
+  }
+
+  private async write(type: 'add' | 'delete', change: (store: DayStateStoreService) => DayComment | null): Promise<void> {
+    const store = await this.load()
+    const comment = change(store)
+    if (!comment) return
+    await store.persist(this.run.date)
+    await this.onChanged({ type, dateKey: this.run.date, comment })
+  }
+
+  private async load(): Promise<DayStateStoreService> {
+    const store = openStore(this.plugin, this.run.date)
+    await store.ensure(this.run.date)
+    return store
+  }
+}

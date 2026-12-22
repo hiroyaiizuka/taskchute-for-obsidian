@@ -24,9 +24,21 @@ export interface TaskCardFacts {
   runs: readonly LoggedRun[]
 }
 
+/** The run a card stands for: the one going on, or the last one finished. */
+export interface CardRun {
+  instanceId: string
+  /** The day it is recorded on, which its comments are kept on too. */
+  date: string
+  /** What was written about it afterwards. */
+  comment: string
+}
+
 export interface TaskCard extends TaskCardFacts {
   task: TreeTaskNode
   column: TaskColumn
+  run: CardRun | null
+  /** Its comments, those written while it ran and the one after. */
+  commentCount: number
 }
 
 /** What the "Done" column shows: tasks started today, in the last seven days, or every one. */

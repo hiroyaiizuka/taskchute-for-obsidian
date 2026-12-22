@@ -41,6 +41,8 @@ function setUp(
     reopenedAt: null,
     runningSince: null,
     runs: [],
+    run: null,
+    commentCount: 0,
     ...over,
     column,
     task: { path: 'T.md', name: 'T', goalPath: null, goalSource: null, isToday: false, subtasks: [] },

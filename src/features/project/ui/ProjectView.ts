@@ -1,6 +1,6 @@
 import { ItemView, Menu, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
-import { VIEW_TYPE_PROJECT, type TaskChutePluginLike } from '@/types'
+import { VIEW_TYPE_PROJECT, type DayComment, type TaskChutePluginLike, type TaskInstance } from '@/types'
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { formatDate, formatTime } from '@/utils/date'
@@ -9,25 +9,31 @@ import { goalName } from '@/features/goal/GoalConfig'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { readGoalSections } from '@/features/goal/GoalNoteSections'
 import { openGoalScreen } from '@/features/goal/registerGoalCommands'
-import { formatDue } from '@/features/goal/GoalTreeModel'
 import { keepTouchOnGrip } from '@/features/goal/ui/dragGrip'
+import TaskCompletionController from '@/ui/task/TaskCompletionController'
+import { readBackIn } from '@/app/taskchute/inBackgroundView'
+import { calculateCrossDayDuration } from '@/features/core/services/TaskExecutionService'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import type { TaskTimerChange, TaskTimerChangeOutcome } from '@/features/core/services/RequestedTaskChange'
 import { askNewProjectTask } from '../addProjectTask'
 import { confirmAndDeleteProject } from '../deleteProject'
 import { openProjectInstructionsEditor, projectDisplayName } from '../instructions/openProjectInstructionsEditor'
+import { cardInstance } from '../board/cardInstance'
+import { TaskRunComments } from '../board/TaskRunComments'
+import { ProjectNoteSyncService } from '../services/ProjectNoteSyncService'
 import { canMoveTo, moveTaskCard, needsTimes } from '../board/moveTaskCard'
 import { readTaskCards } from '../board/readTaskCards'
 import {
   DONE_FILTERS,
   TASK_COLUMNS,
   cardsIn,
-  lastRun,
   passesDoneFilter,
   type DoneFilter,
   type TaskCard,
   type TaskColumn,
 } from '../board/taskBoardModel'
+import { cardTime, columnLabel } from './taskCardText'
+import { TaskCardDialog } from './TaskCardDialog'
 import { TaskCardDrag } from './TaskCardDrag'
 import { askTaskTimes } from './TaskTimesModal'
 
@@ -44,7 +50,10 @@ interface ProjectViewState {
 
 /** The plugin's own views, which the timer is changed through. */
 interface TimerPlugin {
-  taskChuteViews?: { changeTaskTimer(file: TFile, change: TaskTimerChange): Promise<TaskTimerChangeOutcome> }
+  taskChuteViews?: {
+    changeTaskTimer(file: TFile, change: TaskTimerChange): Promise<TaskTimerChangeOutcome>
+    getViews(): readonly Parameters<typeof readBackIn>[0][]
+  }
 }
 
 /**
@@ -64,6 +73,7 @@ export class ProjectView extends ItemView {
   private headerEl: HTMLElement | null = null
   private goalEl: HTMLElement | null = null
   private boardEl: HTMLElement | null = null
+  private dialog: TaskCardDialog | null = null
   private refreshTimer = 0
   private settleTimer = 0
   private loads = 0
@@ -155,6 +165,7 @@ export class ProjectView extends ItemView {
   async onClose(): Promise<void> {
     this.closed = true
     this.drag.cancel()
+    this.dialog?.close()
     window.clearTimeout(this.refreshTimer)
     window.clearTimeout(this.settleTimer)
     this.contentEl.empty()
@@ -205,6 +216,7 @@ export class ProjectView extends ItemView {
       return
     }
     this.renderBoard()
+    void this.dialog?.update()
   }
 
   private renderHeader(file: TFile | null): void {
@@ -355,7 +367,7 @@ export class ProjectView extends ItemView {
     const shown = cardsIn(cards, column).filter(
       (card) => column !== 'done' || this.moved.has(card.task.path) || passesDoneFilter(card, this.doneFilter, today),
     )
-    for (const card of shown) this.renderCard(list, card, today)
+    for (const card of shown) this.renderCard(list, card)
     if (shown.length === 0) {
       list.createDiv({
         cls: 'project-screen__empty',
@@ -388,7 +400,7 @@ export class ProjectView extends ItemView {
     button.classList.toggle('is-narrowed', this.doneFilter !== 'all')
   }
 
-  private renderCard(list: HTMLElement, card: TaskCard, today: string): void {
+  private renderCard(list: HTMLElement, card: TaskCard): void {
     const { task } = card
     const el = list.createEl('button', {
       cls: 'project-board-card project-screen__card',
@@ -408,18 +420,98 @@ export class ProjectView extends ItemView {
     if (card.isRoutine) mark('🔁', t('projectScreen.routine', 'Routine'))
     if (task.isAi) mark('🤖', t('projectScreen.aiTask', 'AI task'))
 
-    const time = cardTime(card, today)
-    if (time || task.subtasks.length > 0) {
+    const time = cardTime(card, new Date())
+    if (time || task.subtasks.length > 0 || card.commentCount > 0) {
       const bottom = body.createSpan({ cls: 'project-screen__card-bottom' })
       bottom.createSpan({ cls: 'project-screen__card-time', text: time })
+      const counts = bottom.createSpan({ cls: 'project-screen__card-counts' })
       if (task.subtasks.length > 0) {
-        bottom.createSpan({ text: t('projectScreen.subtasks', 'Subtasks {count}', { count: task.subtasks.length }) })
+        counts.createSpan({ text: t('projectScreen.subtasks', 'Subtasks {count}', { count: task.subtasks.length }) })
+      }
+      if (card.commentCount > 0) {
+        const label = t('taskChuteView.comments.count', '{count} comments', { count: card.commentCount })
+        counts.createSpan({ text: `💬 ${card.commentCount}`, attr: { 'aria-label': label, title: label } })
       }
     }
     el.addEventListener('click', (event) => {
       event.preventDefault()
-      if (!this.drag.tookClick(el)) void this.openNote(task.path)
+      if (!this.drag.tookClick(el)) this.openCard(task.path)
     })
+  }
+
+  private openCard(path: string): void {
+    const dialog = new TaskCardDialog({
+      app: this.app,
+      getCard: () => this.placedCards().find((card) => card.task.path === path),
+      move: (card, to) => this.moveCard(card, to),
+      openNote: (notePath) => void this.openNote(notePath),
+      commentsOf: (card) => this.commentsOf(card),
+      editCompletion: (card) => {
+        const row = cardInstance(this.app, card)
+        if (row) void this.showCompletion(row)
+      },
+    })
+    dialog.setCloseCallback(() => {
+      if (this.dialog === dialog) this.dialog = null
+    })
+    this.dialog = dialog
+    dialog.open()
+  }
+
+  private commentsOf(card: TaskCard): TaskRunComments | null {
+    const row = cardInstance(this.app, card)
+    return row && card.run ? this.runComments(row, card.run.date) : null
+  }
+
+  /** The comments of a run, written to the project note and shown by today's list as if written there. */
+  private runComments(row: TaskInstance, date: string): TaskRunComments {
+    return new TaskRunComments(this.plugin, { instanceId: row.instanceId, date }, async (change) => {
+      try {
+        await new ProjectNoteSyncService(this.app, this.plugin.pathManager).syncRunningTaskComment(row, change)
+      } catch (error) {
+        console.error('[ProjectScreen] Could not write the comment to the project note', error)
+        new Notice(
+          t('taskChuteView.project.noteSyncFailed', 'Failed to update project note: {message}', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        )
+      }
+      await this.reloadLists()
+      this.scheduleRefresh()
+    })
+  }
+
+  /** The completion dialog today's list opens from a finished row. */
+  private async showCompletion(row: TaskInstance): Promise<void> {
+    const comments = this.runComments(row, formatDate(row.startTime ?? new Date()))
+    let written: DayComment[] = await comments.list()
+    const then = (change: Promise<void>, redraw: () => void) =>
+      void change.then(async () => {
+        written = await comments.list()
+        redraw()
+      })
+    await new TaskCompletionController({
+      tv: (key, fallback, vars) => t(`taskChuteView.${key}`, fallback, vars),
+      renderTaskList: () => {
+        void this.reloadLists()
+        this.scheduleRefresh()
+      },
+      getInstanceDisplayTitle: (inst) => inst.task.displayTitle ?? inst.task.name,
+      calculateCrossDayDuration,
+      getCurrentDate: () => new Date(),
+      app: this.app,
+      plugin: this.plugin,
+      appendCommentDelta: (dateKey, entry) => this.logs.appendCommentDelta(dateKey, entry),
+      getRunningComments: () => written,
+      deleteRunningComment: (_row, comment, redraw) => then(comments.remove(comment), redraw),
+      updateRunningComment: (_row, comment, text, redraw) =>
+        then(text.trim() ? comments.update(comment, text) : comments.remove(comment), redraw),
+    }).showTaskCompletionModal(row)
+  }
+
+  /** The open lists read in what was written here. */
+  private async reloadLists(): Promise<void> {
+    for (const view of (this.plugin as TimerPlugin).taskChuteViews?.getViews() ?? []) await readBackIn(view)
   }
 
   private cardAt(el: HTMLElement): TaskCard | undefined {
@@ -452,6 +544,7 @@ export class ProjectView extends ItemView {
       new Notice(t('projectScreen.routineStays', 'A routine cannot be put back.'))
       return
     }
+    let finished: TaskInstance | null = null
     this.moving.add(path)
     this.moved.set(path, { column: to, until: Date.now() + MOVE_SETTLE_MS })
     this.renderBoard()
@@ -461,7 +554,12 @@ export class ProjectView extends ItemView {
         this.moved.delete(path)
         return
       }
-      await moveTaskCard({ app: this.app, changeTimer: (file, change) => this.changeTimer(file, change) }, card, to, new Date(), times)
+      const host = {
+        app: this.app,
+        changeTimer: (file: TFile, change: TaskTimerChange) =>
+          this.changeTimer(file, change.kind === 'stop' ? { ...change, onDone: (row) => (finished = row) } : change),
+      }
+      await moveTaskCard(host, card, to, new Date(), times)
     } catch (error) {
       console.error('[ProjectScreen] Could not move the task', error)
       this.moved.delete(path)
@@ -474,6 +572,7 @@ export class ProjectView extends ItemView {
         this.settleTimer = window.setTimeout(() => void this.refresh(), MOVE_SETTLE_MS)
       }
     }
+    if (finished && !this.closed) await this.showCompletion(finished)
   }
 
   private async changeTimer(file: TFile, change: TaskTimerChange): Promise<TaskTimerChangeOutcome> {
@@ -485,19 +584,6 @@ function columnId(column: HTMLElement): TaskColumn | null {
   return TASK_COLUMNS.find((id) => id === column.dataset.column) ?? null
 }
 
-function columnLabel(column: TaskColumn): string {
-  switch (column) {
-    case 'todo':
-      return t('projectScreen.column.todo', 'To do')
-    case 'today':
-      return t('projectScreen.column.today', 'Today')
-    case 'running':
-      return t('projectScreen.column.running', 'In progress')
-    case 'done':
-      return t('projectScreen.column.done', 'Done')
-  }
-}
-
 function doneFilterLabel(filter: DoneFilter): string {
   switch (filter) {
     case 'today':
@@ -507,20 +593,4 @@ function doneFilterLabel(filter: DoneFilter): string {
     case 'all':
       return t('projectScreen.filter.all', 'All')
   }
-}
-
-/** The time a card shows: since when it runs, when it was done, or the day it is set for. */
-function cardTime(card: TaskCard, today: string): string {
-  if (card.column === 'running') {
-    return card.runningSince
-      ? t('projectScreen.since', 'Since {time}', { time: formatTime(new Date(card.runningSince)) })
-      : ''
-  }
-  if (card.column === 'done') {
-    const run = lastRun(card)
-    if (!run) return ''
-    const times = [run.start, run.stop].filter(Boolean).map((time) => time.slice(0, 5)).join(' - ')
-    return run.date === today ? times : `${formatDue(run.date, new Date())} ${times}`
-  }
-  return card.column === 'todo' && card.targetDate && !card.isRoutine ? formatDue(card.targetDate, new Date()) : ''
 }

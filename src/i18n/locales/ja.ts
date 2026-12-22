@@ -2,6 +2,7 @@ import { TERMINAL_NAME, DATE_FORMAT_DISPLAY, CLAUDE_CODE_NAME } from "@/constant
 
 export const ja = {
   common: {
+    undo: "元に戻す",
     close: "閉じる",
     cancel: "キャンセル",
     yes: "はい",
@@ -944,6 +945,12 @@ export const ja = {
       today: "今日始めたタスク",
       week: "この7日",
       all: "すべて",
+    },
+    dialog: {
+      status: "状態",
+      routineStays: "{status}（ルーチンは戻せません）",
+      commentDeleted: "コメントを消しました。",
+      writeComment: "コメントを書く",
     },
     times: {
       title: "「{name}」はいつやりましたか？",

@@ -2,6 +2,7 @@ import { TERMINAL_NAME, DATE_FORMAT_DISPLAY, CLAUDE_CODE_NAME } from "@/constant
 
 export const en = {
   common: {
+    undo: "Undo",
     close: "Close",
     cancel: "Cancel",
     yes: "Yes",
@@ -949,6 +950,12 @@ export const en = {
       today: "Started today",
       week: "Last 7 days",
       all: "All",
+    },
+    dialog: {
+      status: "Status",
+      routineStays: "{status} (not for a routine)",
+      commentDeleted: "Deleted the comment.",
+      writeComment: "Write a comment",
     },
     times: {
       title: "When was \"{name}\" done?",

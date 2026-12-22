@@ -68,6 +68,8 @@ test('the done filter goes by the day of the last run', () => {
 test('running cards go oldest first, done ones newest first, the others keep the project\'s order', () => {
   const card = (name: string, column: TaskCard['column'], over: Partial<TaskCardFacts> = {}): TaskCard => ({
     ...facts(over),
+    run: null,
+    commentCount: 0,
     column,
     task: { path: name, name, goalPath: null, goalSource: null, isToday: false, subtasks: [] },
   })

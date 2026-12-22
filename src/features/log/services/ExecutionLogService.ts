@@ -57,6 +57,9 @@ export interface LoggedRun {
   start: string;
   stop: string;
   completed: boolean;
+  instanceId?: string;
+  /** What was written about it afterwards. */
+  comment?: string;
 }
 
 export class ExecutionLogService {
@@ -329,6 +332,8 @@ export class ExecutionLogService {
             start: typeof entry.startTime === 'string' ? entry.startTime : '',
             stop: typeof entry.stopTime === 'string' ? entry.stopTime : '',
             completed: isExecutionLogEntryCompleted(entry),
+            instanceId: entry.instanceId,
+            comment: typeof entry.executionComment === 'string' ? entry.executionComment.trim() : '',
           };
           const known = runs.get(entry.taskPath);
           if (known) known.push(run);

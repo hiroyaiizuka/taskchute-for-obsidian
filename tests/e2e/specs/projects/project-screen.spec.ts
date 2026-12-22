@@ -97,6 +97,12 @@ test("cards stand where today's list and the records put them, and moving one wo
   await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
   await expect(column(page, "done").locator(".project-screen__card")).toHaveText([/Write the outline.*\d\d:\d\d - \d\d:\d\d/])
 
+  // Finished, it asks how it went, as today's list does.
+  const completion = page.locator(".modal", { has: page.locator(".star-rating") })
+  await expect(completion).toBeVisible()
+  await completion.locator("button", { hasText: "Cancel" }).click()
+  await expect(page.locator(".modal")).toHaveCount(0)
+
   // Done -> To do: undone, and off today's list for good.
   await dragTo(page, "Write the outline", "todo")
   await page.mouse.up()
@@ -139,6 +145,53 @@ test("a task that was not timed is done with the times given", async ({ obsidian
   // Today's list has it done too, and the screen is the same tab when opened again.
   await openTaskChute(page)
   await expect.poll(() => rowState(taskRow(page, `${TASK_FOLDER}/Record the first lesson.md`))).toBe("done")
+})
+
+test("a card opens on its state, its note and its comments", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await seed(page)
+  const outline = `${TASK_FOLDER}/Write the outline.md`
+  fs.appendFileSync(path.join(vaultDir, outline), "\nStart from the **questions** people ask.\n")
+  await openScreen(page)
+  await card(page, "Write the outline").click()
+  const dialog = page.locator(".task-card-dialog")
+  await expect(dialog.locator(".task-card-dialog__body strong")).toHaveText("questions")
+  const input = dialog.locator(".taskchute-comment-input")
+  await expect(input).toHaveCount(0)
+
+  // Its state works its timer. Comments are written while it runs.
+  await dialog.locator("select").selectOption("running")
+  await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([outline])
+  await input.fill("Three parts are enough")
+  await dialog.locator(".taskchute-comment-composer__add").click()
+  await expect(dialog.locator(".taskchute-comment-list > li")).toHaveText([/Three parts are enough/])
+  await expect(card(page, "Write the outline")).toContainText("💬 1")
+  await expect.poll(() => fs.readFileSync(path.join(vaultDir, PROJECTS, "Course site.md"), "utf8")).toContain("Three parts are enough")
+
+  // Deleted, it can be brought back.
+  await dialog.locator(".taskchute-comment-list > li").hover()
+  await dialog.locator(".taskchute-comment-actions button").click()
+  await expect(dialog.locator(".taskchute-comment-list > li")).toHaveCount(0)
+  await page.locator(".taskchute-undo-notice button").click()
+  await expect(dialog.locator(".taskchute-comment-list > li")).toHaveCount(1)
+
+  // Done, it asks how it went; what is written there is shown and can be changed.
+  await dialog.locator("select").selectOption("done")
+  const completion = page.locator(".modal", { has: page.locator(".star-rating") })
+  await expect(completion).toContainText("Three parts are enough")
+  await completion.locator("textarea").last().fill("Went quickly")
+  await completion.locator("button", { hasText: "Save" }).click()
+  await expect(completion).toHaveCount(0)
+  await expect(dialog.locator(".task-card-dialog__completion")).toContainText("Went quickly")
+  await expect(input).toHaveCount(0)
+  await expect(card(page, "Write the outline")).toContainText("💬 2")
+  await dialog.locator('.task-card-dialog__completion button').click()
+  await expect(completion.locator("textarea").last()).toHaveValue("Went quickly")
+  await completion.locator("button", { hasText: "Cancel" }).click()
+
+  await dialog.locator("button", { hasText: "Open note" }).click()
+  await expect(dialog).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => (window.app.workspace as unknown as { getActiveFile(): { path: string } | null }).getActiveFile()?.path)).toBe(outline)
 })
 
 test("on a phone a card moves by its grip, held with a finger", async ({ obsidian }) => {
