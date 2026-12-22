@@ -1,5 +1,13 @@
 import type { TFile } from 'obsidian'
 import type { TaskInstance } from '@/types'
+import type { TaskLogEntry } from '@/types/ExecutionLog'
+
+/** A run as it was before a reset undid it. `entry` is its record, once it was finished. */
+export interface UndoneRun {
+  instanceId: string
+  startTime: Date
+  entry: TaskLogEntry | null
+}
 
 /** What a screen other than today's list asks of a task's timer (LEV-424). */
 export type TaskTimerChange =
@@ -8,7 +16,9 @@ export type TaskTimerChange =
   /** ■ on every running timer of the note. `onDone` gets the row of today's list it finished, if one did. */
   | { kind: 'stop'; onDone?: (row: TaskInstance) => void }
   /** Back to not started: running timers and today's last finished run are undone. */
-  | { kind: 'reset' }
+  | { kind: 'reset'; onUndone?: (runs: UndoneRun[]) => void }
+  /** What a reset undid, as it was. `onUndone` is not told of runs this cannot bring back. */
+  | { kind: 'restore'; runs: readonly UndoneRun[] }
   /** Done today without having been timed: `HH:mm` to `HH:mm`. `again` also after a run finished today. */
   | { kind: 'complete'; start: string; stop: string; again?: boolean }
 
@@ -36,6 +46,12 @@ export interface RequestedTaskChangeHost {
   complete(row: TaskInstance, start: string, stop: string): Promise<void>
   /** False when it could not be saved. */
   reset(row: TaskInstance): Promise<boolean>
+  /** The row's run, to bring back later; null when it could not be. */
+  remember(row: TaskInstance): Promise<UndoneRun | null>
+  /** Writes a finished run's record again and reads the list in; false when it did not come back. */
+  restoreFinished(run: UndoneRun, file: TFile): Promise<boolean>
+  /** The timer goes on from when the run started. */
+  restoreTimer(row: TaskInstance, run: UndoneRun): Promise<void>
   stopTimers(taskPath: string): Promise<void>
   /** Timers of the note still running from the list of another day. */
   loadTimersOffList(taskPath: string): Promise<TaskInstance[]>
@@ -66,11 +82,33 @@ export class RequestedTaskChange {
 
       case 'reset': {
         let saved = true
-        for (const timer of offList) saved = (await this.host.resetTimerOffList(timer)) && saved
         const rows = isRunning ? running : this.lastDone(file.path)
+        const runs = change.onUndone ? await Promise.all(rows.map((row) => this.host.remember(row))) : []
+        for (const timer of offList) saved = (await this.host.resetTimerOffList(timer)) && saved
         for (const row of rows) saved = (await this.host.reset(row)) && saved
         if (!isRunning && rows.length === 0) return 'unchanged'
-        return saved ? 'changed' : 'failed'
+        if (!saved) return 'failed'
+        const known = runs.filter((run) => run !== null)
+        if (offList.length === 0 && known.length === rows.length) change.onUndone?.(known)
+        return 'changed'
+      }
+
+      case 'restore': {
+        // Started or done again since: that run stays.
+        const ids = new Set(change.runs.map((run) => run.instanceId))
+        const again = this.host.getRows().some((row) => ids.has(row.instanceId) && row.state !== 'idle')
+        if (isRunning || again) return 'failed'
+        for (const run of change.runs) {
+          if (run.entry) {
+            if (!(await this.host.restoreFinished(run, file))) return 'failed'
+            continue
+          }
+          const idle = this.rowsOf(file.path, 'idle')
+          const row = idle.find((it) => it.instanceId === run.instanceId) ?? idle.at(0) ?? (await this.listToday(file))
+          if (!row) return 'not-found'
+          await this.host.restoreTimer(row, run)
+        }
+        return 'changed'
       }
 
       case 'start': {
