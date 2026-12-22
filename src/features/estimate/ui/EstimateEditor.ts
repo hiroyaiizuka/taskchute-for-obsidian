@@ -39,13 +39,23 @@ export function openEstimateEditor(options: EstimateEditorOptions): () => void {
   const win = doc.defaultView ?? window
   const left = Math.min(rect.left, win.innerWidth - 140)
   pop.style.setProperty('--tc-estimate-left', `${Math.max(4, left)}px`)
-  pop.style.setProperty('--tc-estimate-top', `${rect.bottom + 4}px`)
+  const place = () => {
+    // A phone's keyboard leaves less of the window than `innerHeight` says.
+    const viewport = win.visualViewport
+    const bottom = viewport ? viewport.offsetTop + viewport.height : win.innerHeight
+    const below = rect.bottom + 4
+    const fits = below + pop.offsetHeight <= bottom
+    pop.style.setProperty('--tc-estimate-top', `${fits ? below : Math.max(4, Math.min(rect.top, bottom) - pop.offsetHeight - 4)}px`)
+  }
+  place()
+  win.visualViewport?.addEventListener('resize', place)
 
   let closed = false
   const close = () => {
     if (closed) return
     closed = true
     doc.removeEventListener('pointerdown', onOutside, true)
+    win.visualViewport?.removeEventListener('resize', place)
     pop.remove()
   }
   const commit = (onInvalid: 'stay' | 'discard', released = Promise.resolve()) => {

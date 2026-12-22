@@ -149,6 +149,15 @@ describe('the estimate box', () => {
     expect(isOpen()).toBe(false)
   })
 
+  it('opens above a row at the bottom of the window', () => {
+    const anchor = document.body.appendChild(document.createElement('span'))
+    const top = window.innerHeight - 20
+    anchor.getBoundingClientRect = () => ({ left: 10, top, bottom: top + 18 }) as DOMRect
+    openEstimateEditor({ anchor, initial: null, minutesOnly: false, placeholder: '', ariaLabel: '', onSave: jest.fn() })
+    const box = document.querySelector<HTMLElement>('.tc-estimate-editor')!
+    expect(parseFloat(box.style.getPropertyValue('--tc-estimate-top'))).toBeLessThan(top)
+  })
+
   it('leaves the Enter that confirms an IME conversion alone', () => {
     const onSave = open('1時間')
     document.querySelector('.tc-estimate-editor__input')!
