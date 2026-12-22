@@ -176,6 +176,8 @@ export class Device {
   broker?: AiTerminalDispatcher
   /** Keeps a run ledger, as createAiTaskManager does (see ledger/). */
   createRunLedger?: (logWriter: AiTaskLogWriter) => RunLedger | undefined
+  /** Changes what the next window's manager is given (see crashDisk). */
+  prepare?: (deps: AiTaskManagerDeps) => void
 
   constructor(startAt = new Date(2026, 11, 16, 9, 0, 0).getTime()) {
     this.clock = new Clock(startAt)
@@ -296,6 +298,7 @@ export class Window {
       sessionState: new AiRunSessionStateStore(device.storage()),
       createRunLedger: () => device.createRunLedger?.(logWriter),
     }
+    device.prepare?.(this.deps)
     this.manager = new AiTaskManager(this.deps)
   }
 

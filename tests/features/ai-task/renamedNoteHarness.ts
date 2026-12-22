@@ -21,6 +21,7 @@ import type {
 } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
 import { resetAiTaskObsidianLinkRuntimeOwnershipForTests } from '@/features/ai-task/services/AiTaskObsidianLinkCoordinator'
 import { Child, Device, flush, type Window } from './aiRunTurnsHarness'
+import type { CrashDisk } from './crashDisk'
 
 export const TASKS = 'TaskChute/Task'
 const LOG_DATA = 'TaskChute/Log'
@@ -217,6 +218,11 @@ class Broker implements AiTerminalDispatcher {
   detach(): void {
     for (const child of this.children) child.onExit = () => undefined
   }
+
+  /** As the real one does some minutes after a terminal ended. */
+  forget(child: Child): void {
+    for (const [id, known] of this.sessions) if (known === child) this.sessions.delete(id)
+  }
 }
 
 /** What a row shows; `since` is when its timer started. */
@@ -244,13 +250,14 @@ export class Obsidian {
   plugin: TaskChutePluginLike
   views: TaskChuteView[] = []
 
-  constructor(private readonly mode: AiRunMode = 'headless') {
+  constructor(private readonly mode: AiRunMode = 'headless', disk?: CrashDisk) {
     const now = new Date(2026, 11, 16, 9, 0, 0).getTime()
     jest.useFakeTimers({ now, doNotFake: [...DATE_ONLY.doNotFake] })
     this.vault = new Vault()
     this.device = new Device(now)
     this.device.app = this.vault.app
     this.device.broker = this.broker
+    this.device.prepare = disk?.prepare
     resetAiTaskObsidianLinkRuntimeOwnershipForTests()
     this.window = this.device.openWindow()
     this.plugin = this.createPlugin()
@@ -270,6 +277,10 @@ export class Obsidian {
   get today(): string {
     const now = new Date()
     return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+  }
+
+  forgetTerminal(child: Child): void {
+    this.broker.forget(child)
   }
 
   wait(minutes: number): void {

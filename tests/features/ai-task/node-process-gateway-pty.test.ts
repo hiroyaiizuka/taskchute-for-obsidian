@@ -601,6 +601,32 @@ describe('NodeProcessGateway temp file helpers', () => {
     expect(fs.existsSync(`${target}.tty.pid`)).toBe(false)
   })
 
+  test('readTranscript returns the content and leaves the files, and reads what readAndDeleteFile may read', async () => {
+    const gateway = new NodeProcessGateway()
+    const target = gateway.makeTempFilePath('gateway-read-test')
+    const link = gateway.makeTempFilePath('gateway-read-link')
+    const foreign = path.join(os.tmpdir(), `precious-read-${process.pid}.log`)
+    const oversized = gateway.makeTempFilePath('gateway-read-oversized')
+    try {
+      fs.writeFileSync(target, 'transcript body 日本語', 'utf8')
+      fs.writeFileSync(`${target}.tty`, '/dev/ttys001\n', 'utf8')
+      fs.writeFileSync(foreign, 'keep me', 'utf8')
+      fs.rmSync(link, { force: true })
+      fs.symlinkSync(foreign, link)
+      fs.writeFileSync(oversized, 'x'.repeat(MAX_TRANSCRIPT_READ_BYTES + 1), 'utf8')
+
+      await expect(gateway.readTranscript(target)).resolves.toBe('transcript body 日本語')
+      expect(fs.existsSync(target)).toBe(true)
+      expect(fs.existsSync(`${target}.tty`)).toBe(true)
+      await expect(gateway.readTranscript(foreign)).rejects.toThrow('temp file')
+      await expect(gateway.readTranscript(link)).rejects.toThrow('regular file')
+      expect((await gateway.readTranscript(oversized)).startsWith(TRANSCRIPT_TRUNCATED_MARKER)).toBe(true)
+      expect(fs.existsSync(oversized)).toBe(true)
+    } finally {
+      for (const file of [target, `${target}.tty`, link, foreign, oversized]) fs.rmSync(file, { force: true })
+    }
+  }, 15_000)
+
   test('readAndDeleteFile reads only the tail of an oversized transcript and still deletes it', async () => {
     const gateway = new NodeProcessGateway()
     const target = gateway.makeTempFilePath('gateway-oversized-transcript')
