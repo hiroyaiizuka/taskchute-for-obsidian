@@ -138,7 +138,13 @@ export async function resolveAcpLaunch(host: AiTaskHost, deps: AcpLaunchDeps): P
   // Looked for at once, so the login shell is asked for its PATH only once.
   const lookups = {
     node: deps.locator.resolve('node'),
-    cli: host === 'claude' || (host === 'codex' && deps.hasCodexOverride()) ? deps.locator.resolve(host) : undefined,
+    cli:
+      host === 'claude'
+        ? deps.locator.resolve('claude')
+        : // The path may be from another computer; the adapter then uses its own.
+          host === 'codex' && deps.hasCodexOverride()
+          ? deps.locator.resolve('codex').catch(() => undefined)
+          : undefined,
     adapter: deps.locator.resolve(agent.adapter),
   }
   // Awaited one after another: a later one may fail before its turn.
@@ -150,7 +156,7 @@ export async function resolveAcpLaunch(host: AiTaskHost, deps: AcpLaunchDeps): P
     const executable = await singleExecutable(cli, deps)
     if (executable !== undefined) env['CLAUDE_CODE_EXECUTABLE'] = executable
   }
-  if (cli && host === 'codex' && cli.argvPrefix.length === 0) env['CODEX_PATH'] = cli.executable
+  if (cli && host === 'codex' && cli.source === 'manual-override' && cli.argvPrefix.length === 0) env['CODEX_PATH'] = cli.executable
   const adapter = await lookups.adapter
   return {
     command: adapter.executable,
