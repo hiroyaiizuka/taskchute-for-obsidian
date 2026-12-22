@@ -529,6 +529,22 @@ describe('DayStateStoreService', () => {
       expect(saveDay).not.toHaveBeenCalled();
       expect(mergeAndSaveMonth.mock.calls.map(([month, days]) => [month, days.get(KEY)?.hiddenRoutines])).toEqual([['2025-10', [hidden('TASKS/mine.md')]]]);
     });
+
+    test('is still saved together with the stored one when the first write after a reload fails', async () => {
+      const { deps, saveDay } = createDeps({ [KEY]: createState({ hiddenRoutines: [hidden('TASKS/stored.md')] }) });
+      const mergeAndSaveMonth = jest.fn<Promise<void>, [string, Map<string, DayState>]>(async () => undefined);
+      mergeAndSaveMonth.mockRejectedValueOnce(new Error('EBUSY'));
+      const manager = new DayStateStoreService({ ...deps, dayStateService: { ...deps.dayStateService, mergeAndSaveMonth } });
+
+      manager.beginWriteBarrier();
+      manager.getStateFor(KEY).hiddenRoutines.push(hidden('TASKS/mine.md'));
+      await manager.persist(KEY);
+      await manager.endWriteBarrier();
+
+      expect(saveDay).not.toHaveBeenCalled();
+      expect(mergeAndSaveMonth).toHaveBeenCalledTimes(2);
+      expect(mergeAndSaveMonth.mock.calls[1][1].get(KEY)?.hiddenRoutines).toEqual([hidden('TASKS/mine.md')]);
+    });
   });
 
   describe('refreshMonth', () => {
