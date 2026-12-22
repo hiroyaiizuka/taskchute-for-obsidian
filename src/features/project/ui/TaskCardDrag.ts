@@ -8,6 +8,8 @@ export interface TaskCardDragOptions {
   /** The column under the pointer changed; null when there is none. */
   onOver: (card: HTMLElement, column: HTMLElement | null) => void
   onDrop: (card: HTMLElement, column: HTMLElement) => void
+  /** A drag ended, dropped on a column or not. */
+  onEnd: () => void
 }
 
 interface Drag {
@@ -148,6 +150,7 @@ export class TaskCardDrag {
       if (this.swallowClickOn === drag.card) this.swallowClickOn = null
     }, 0)
     if (column) this.options.onDrop(drag.card, column)
+    if (drag.started) this.options.onEnd()
   }
 
   private end(): void {

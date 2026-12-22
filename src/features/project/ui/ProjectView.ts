@@ -73,6 +73,8 @@ export class ProjectView extends ItemView {
     columnSelector: '.project-screen__column',
     onOver: (card, column) => this.markColumn(card, column),
     onDrop: (card, column) => this.dropCard(card, column),
+    // Whatever changed while it was held.
+    onEnd: () => this.scheduleRefresh(),
   })
 
   constructor(
@@ -441,8 +443,6 @@ export class ProjectView extends ItemView {
     const card = this.cardAt(el)
     const to = columnId(column)
     if (card && to) void this.moveCard(card, to)
-    // Whatever changed while it was held.
-    this.scheduleRefresh()
   }
 
   private async moveCard(card: TaskCard, to: TaskColumn): Promise<void> {
