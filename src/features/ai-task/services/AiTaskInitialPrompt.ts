@@ -12,6 +12,7 @@
  */
 
 import { t } from '@/i18n'
+import { inTags } from '@/utils/aiAnswer'
 
 /** Longest instructions text passed inline; the rest is left in the note. */
 export const PROJECT_INSTRUCTIONS_LIMIT = 4000
@@ -77,7 +78,7 @@ export function buildProjectMemoryBlock(memory: ProjectInstructionsForPrompt): s
       memory.notePath ? `[Only the end of the memory is shown. Read the rest in: ${memory.notePath}]` : '[Only the end of the memory is shown.]',
     )
   }
-  return [...lines, '', '<project-memory>', text, '</project-memory>'].join('\n')
+  return [...lines, '', inTags('project-memory', text)].join('\n')
 }
 
 /** Longest goal path passed inline; past it, the top goals are shortened first. */

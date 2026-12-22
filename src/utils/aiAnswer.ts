@@ -20,6 +20,11 @@ export function textOf(value: unknown, max: number): string | null {
   return line !== '' && line.length <= max ? line : null
 }
 
+/** `text` between two tags, where nothing in it can close them. */
+export function inTags(tag: string, text: string): string {
+  return `<${tag}>\n${text.replace(new RegExp(`<\\s*/\\s*${tag}\\s*>`, 'giu'), `[/${tag}]`)}\n</${tag}>`
+}
+
 /** A text for comparing: width, letter case, spaces and punctuation aside. */
 export function plain(title: string): string {
   return title.normalize('NFKC').toLowerCase().replace(/[\s「」『』"'。、.,!！?？]/g, '')
