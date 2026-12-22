@@ -3,6 +3,8 @@ import type { ChatThread } from './ChatThreadStore'
 import type { ChatItem } from './ChatTranscript'
 import type { ChatOutput, SharedChatStatus, SharedChatStore } from './SharedChatStore'
 
+const OPENING: ReadonlySet<ChatPhase['kind']> = new Set(['opening', 'setup', 'signIn'])
+
 /** Writes what every device is to know of one chat: that it is there, when it was last talked in, and what it wrote. */
 export class ChatRecorder {
   /** The tool calls that were looked at, or are of before. */
@@ -25,8 +27,8 @@ export class ChatRecorder {
     const { kind } = this.conversation.phase
     const before = this.phase
     this.phase = kind
-    // An agent tells the whole history again when it opens a chat.
-    if (kind === 'opening' || before === 'opening') this.skip()
+    // An agent tells the whole history again when it opens a chat, also after a sign-in.
+    if (OPENING.has(kind) || OPENING.has(before)) this.skip()
     const written = this.written()
     if (kind === before) {
       if (written.length > 0) this.save({ written })
