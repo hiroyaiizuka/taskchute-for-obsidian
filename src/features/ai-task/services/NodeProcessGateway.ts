@@ -287,6 +287,12 @@ interface ChildProcessModuleLike {
       windowsHide?: boolean
     },
   ): string
+  execFile?(
+    command: string,
+    args: string[],
+    options: { encoding: 'utf8'; maxBuffer?: number; windowsHide?: boolean; timeout?: number },
+    callback: (error: unknown, stdout: string) => void,
+  ): { stdin: { end(): void } | null }
 }
 
 interface OsModuleLike {
@@ -474,28 +480,58 @@ function normalizeProcessIdentity(
   }
 }
 
+/** PowerShell, for it alone tells when a Windows process started. */
+function windowsBirthTokenCommand(pid: number): { command: string; args: string[] } {
+  const systemRoot =
+    process.env['SystemRoot'] ??
+    process.env['SYSTEMROOT'] ??
+    'C:\\Windows'
+  return {
+    command:
+      `${systemRoot.replace(/[\\/]+$/u, '')}` +
+      '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+    args: [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `(Get-Process -Id ${String(pid)} -ErrorAction Stop)` +
+        ".StartTime.ToUniversalTime().ToString('o')",
+    ],
+  }
+}
+
+const WINDOWS_BIRTH_TOKEN_TIMEOUT_MS = 30_000
+
+/** PowerShell takes about half a second to start, so a launch does not wait for it. */
+function requestWindowsProcessBirthToken(pid: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    try {
+      const childProcess = loadChildProcessModule()
+      if (childProcess.execFile === undefined) return resolve(null)
+      const { command, args } = windowsBirthTokenCommand(pid)
+      // Some versions of PowerShell wait for the end of an open stdin.
+      childProcess.execFile(
+        command,
+        args,
+        { encoding: 'utf8', maxBuffer: 4096, windowsHide: true, timeout: WINDOWS_BIRTH_TOKEN_TIMEOUT_MS },
+        (error, stdout) => resolve(error ? null : stdout.trim() || null),
+      ).stdin?.end()
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
 function readOsProcessBirthToken(pid: number): string | null {
   if (!Number.isSafeInteger(pid) || pid < 1) return null
   try {
     const childProcess = loadChildProcessModule()
     if (childProcess.execFileSync === undefined) return null
     if (process.platform === 'win32') {
-      const systemRoot =
-        process.env['SystemRoot'] ??
-        process.env['SYSTEMROOT'] ??
-        'C:\\Windows'
-      const powershell =
-        `${systemRoot.replace(/[\\/]+$/u, '')}` +
-        '\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'
+      const { command, args } = windowsBirthTokenCommand(pid)
       const value = childProcess.execFileSync(
-        powershell,
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-Command',
-          `(Get-Process -Id ${String(pid)} -ErrorAction Stop)` +
-            ".StartTime.ToUniversalTime().ToString('o')",
-        ],
+        command,
+        args,
         {
           encoding: 'utf8',
           maxBuffer: 4096,
@@ -994,7 +1030,8 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
       number,
       {
         child: NodeChildProcessLike
-        birthToken: string | null
+        /** Undefined until Windows has told it. */
+        birthToken: string | null | undefined
       }
     >()
   private rendererExitReaperInstalled = false
@@ -1014,6 +1051,8 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
       readOsProcessBirthToken,
     private readonly terminateWindowsTreeSync: WindowsTreeSyncTerminator =
       terminateWindowsProcessTreeSync,
+    private readonly requestProcessBirthToken: (pid: number) => Promise<string | null> =
+      requestWindowsProcessBirthToken,
   ) {}
 
   /**
@@ -1034,6 +1073,17 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
         // can exit and Windows can reuse its numeric PID while renderer exit
         // cleanup is iterating, so prove process birth identity immediately
         // before every numeric-PID signal.
+        if (birthToken === undefined) {
+          // Not known yet. Windows gives the number to no other process while
+          // Node holds the child's handle, which it does until `exit`.
+          if (this.terminateWindowsTreeSync(pid)) continue
+          try {
+            child.kill('SIGKILL')
+          } catch {
+            // The child already exited while renderer teardown was beginning.
+          }
+          continue
+        }
         if (
           birthToken === null ||
           this.readProcessBirthToken(pid) !== birthToken
@@ -1070,13 +1120,18 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
   private trackRendererOwnedProcess(child: NodeChildProcessLike): void {
     const pid = child.pid
     if (!Number.isSafeInteger(pid) || (pid ?? 0) < 1) return
-    this.rendererOwnedProcesses.set(pid as number, {
+    const isWindows = this.getPlatform() === 'win32'
+    const tracked: { child: NodeChildProcessLike; birthToken: string | null | undefined } = {
       child,
-      birthToken:
-        this.getPlatform() === 'win32'
-          ? this.readProcessBirthToken(pid as number)
-          : null,
-    })
+      birthToken: isWindows ? undefined : null,
+    }
+    this.rendererOwnedProcesses.set(pid as number, tracked)
+    if (isWindows) {
+      // An answer that comes after the child's exit reaches only this dropped record.
+      void this.requestProcessBirthToken(pid as number).then((birthToken) => {
+        tracked.birthToken = birthToken
+      })
+    }
     if (this.rendererExitReaperInstalled) return
     process.on?.('exit', this.rendererExitReaper)
     this.rendererExitReaperInstalled = true
@@ -1163,8 +1218,7 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
         this.untrackRendererOwnedProcess(child?.pid)
       })
       // Install the exit fence before the Windows StartTime lookup used by
-      // tracking. PowerShell is synchronous and a short-lived child can exit
-      // while that lookup is in progress.
+      // tracking: a short-lived child can exit while that lookup is in progress.
       this.trackRendererOwnedProcess(child)
       // Decode via Node's StringDecoder so a multibyte UTF-8 character split
       // across pipe chunks is buffered instead of degrading to U+FFFD.

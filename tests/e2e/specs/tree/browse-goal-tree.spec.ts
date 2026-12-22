@@ -585,8 +585,13 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor", "scr
     if (entry === "screen") {
       await page.locator(".taskchute-view-root .drawer-toggle").click()
       await page.locator('.taskchute-view-root .navigation-nav-item[data-section="goals"]').click()
-      await page.locator(".goals-view__brainstorm").click()
+      const button = page.locator(".goals-view__brainstorm")
+      await button.click()
       await expect(menu).toBeVisible()
+      // No room below here: the menu goes above the button, not over it.
+      const [menuBox, buttonBox] = [(await menu.boundingBox())!, (await button.boundingBox())!]
+      expect(buttonBox.y + buttonBox.height + menuBox.height).toBeGreaterThan(await page.evaluate(() => window.innerHeight))
+      expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(buttonBox.y)
       await expect(menuRow(page, "Advance")).toHaveCount(0)
     } else if (entry === "board" || entry === "editor") {
       await page.locator(".taskchute-view-root .drawer-toggle").click()
