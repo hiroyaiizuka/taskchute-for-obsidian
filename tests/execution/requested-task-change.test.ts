@@ -158,6 +158,12 @@ describe('complete', () => {
     expect(calls).toEqual([])
   })
 
+  test('records another run of a task put back after it', async () => {
+    const { change, calls } = setup({ rows: [row('done')] })
+    await expect(change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30', again: true })).resolves.toBe('changed')
+    expect(calls).toEqual(['extra', 'complete 09:00-09:30'])
+  })
+
   test.each([['09:00', '09:00'], ['10:00', '09:00'], ['13:50', '14:10'], ['', '09:00']])(
     'refuses %s to %s before touching the task',
     async (start, stop) => {

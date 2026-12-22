@@ -5667,7 +5667,8 @@ body.is-phone .taskchute-modal .modal-button-container {
 
 .is-mobile .goal-tree-view__tree,
 .is-mobile .goals-view__list,
-.is-mobile .goals-view__detail {
+.is-mobile .goals-view__detail,
+.is-mobile .project-screen__board {
   padding-bottom: var(--taskchute-mobile-bottom-obstruction);
   scroll-padding-bottom: var(--taskchute-mobile-bottom-obstruction);
 }
@@ -11872,5 +11873,185 @@ button.goals-view__to-tree:hover {
 @container taskchute-list (max-width: 640px) {
   .tc-estimate-cell {
     width: auto;
+  }
+}
+
+/* LEV-424: a project's screen. The board, its columns and cards look like the
+   project board's; what is only here follows. */
+.project-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  container: taskchute-project / inline-size;
+}
+
+.project-screen__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.project-screen__title {
+  overflow: hidden;
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+}
+
+.project-screen__heading > .clickable-icon,
+.project-screen__add {
+  flex-shrink: 0;
+}
+
+.project-screen__goal {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.project-screen__goal:empty {
+  display: none;
+}
+
+.project-screen__goal .project-screen__goal-name {
+  flex: 0 1 auto;
+  overflow: hidden;
+  height: auto;
+  padding: 2px 4px;
+  border: none;
+  background: none;
+  box-shadow: none;
+  color: var(--text-normal);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.project-screen__goal .project-screen__goal-name:hover {
+  background: var(--background-modifier-hover);
+}
+
+.project-screen__goal-part {
+  flex: 0 1 auto;
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-screen__goal-label {
+  margin-inline-end: 6px;
+  color: var(--text-faint);
+}
+
+.project-screen__board {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  min-height: 0;
+}
+
+.project-screen__board > .project-screen__column {
+  min-width: 0;
+  padding: 12px;
+  box-shadow: none;
+}
+
+.project-screen__column.is-drop-target {
+  border-color: var(--interactive-accent);
+}
+
+.project-screen__column.is-refused {
+  border-color: var(--text-error);
+  background: rgba(var(--color-red-rgb), 0.08);
+}
+
+.project-screen__column .project-board-column__header {
+  min-height: 26px;
+}
+
+.project-screen__filter.is-narrowed {
+  position: relative;
+}
+
+.project-screen__filter.is-narrowed::after {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--interactive-accent);
+  content: "";
+}
+
+.project-screen__empty {
+  padding: 16px 4px;
+  color: var(--text-faint);
+  font-size: var(--font-ui-small);
+  text-align: center;
+}
+
+.project-screen__card-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.project-screen__card-body > span {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.project-screen__card-marks {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 2px;
+}
+
+.project-screen__card-bottom {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.task-times-modal__error {
+  min-height: 1.5em;
+  margin: 0;
+  color: var(--text-error);
+  font-size: var(--font-ui-small);
+}
+
+/* Too narrow for four columns: two by two, then one under another. */
+@container taskchute-project (max-width: 760px) {
+  .project-screen__goal ~ .project-screen__board {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .project-screen__goal > .project-screen__goal-part {
+    display: none;
+  }
+}
+
+@container taskchute-project (max-width: 480px) {
+  .project-screen__header ~ .project-screen__board {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .project-screen__header ~ .project-screen__board > .project-screen__column {
+    flex: 0 0 auto;
   }
 }

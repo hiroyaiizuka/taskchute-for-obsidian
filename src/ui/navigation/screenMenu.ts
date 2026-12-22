@@ -17,13 +17,13 @@ interface TaskChuteNavigation {
  * The ☰ beside a screen's heading (goals, tree, projects): the same side panel
  * as the today list's ☰ (NavigationController), with the today list itself at
  * the top, so every screen reaches every other in one step. `current` is
- * marked as the active item. The panel and its dimmed overlay live in the
+ * marked as the active item; a screen the ☰ does not list passes null. The panel and its dimmed overlay live in the
  * screen's own content, as the today list's do.
  */
 export function createScreenMenuButton(
   parent: HTMLElement,
   plugin: ScreenMenuPlugin,
-  current: NavigationSection,
+  current: NavigationSection | null,
 ): HTMLButtonElement {
   const label = t('taskChuteView.header.openNavigation', 'Open navigation')
   const button = parent.createEl('button', {
