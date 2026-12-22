@@ -138,6 +138,11 @@ export class ChatComposer {
     this.focus()
   }
 
+  /** What is being written, to go on with it in another chat. */
+  get draft(): ChatDraft {
+    return { text: this.input.value, attachments: this.attachments }
+  }
+
   private get isEmpty(): boolean {
     return this.input.value.trim() === '' && this.attachments.length === 0
   }

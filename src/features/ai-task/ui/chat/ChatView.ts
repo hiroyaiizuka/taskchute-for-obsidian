@@ -135,24 +135,27 @@ export class ChatView extends ItemView {
   }
 
   /** A new chat of no task. One that nothing was sent to yet is opened again. */
-  openNew(host?: AiTaskHost): void {
+  openNew(host?: AiTaskHost, draft?: ChatDraft): void {
     const { manager } = this
     if (!manager) return
     const settings = this.host.settings()
     const wanted = host ?? resolveDefaultAiHost(settings)
     const unsent = this.unsentRuns()
     const same = unsent.find((record) => host === undefined || record.host === host)
-    if (same) {
-      this.openRun(same.id)
+    const open = (runId: string): void => {
+      this.openRun(runId)
+      if (draft) this.screen?.composer.restore(draft)
       this.screen?.composer.focus()
+    }
+    if (same) {
+      open(same.id)
       return
     }
     const folder = manager.getSessionHistory()?.folder
     if (folder === undefined) return
     manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: '' }).then(
       (record) => {
-        this.openRun(record.id)
-        this.screen?.composer.focus()
+        open(record.id)
         // The other AI's empty chat is of no use any more.
         for (const left of unsent) manager.stopRun(left.id)
       },
@@ -294,7 +297,7 @@ export class ChatView extends ItemView {
       conversation,
       hosts: fresh ? getEnabledAiHosts(this.host.settings()) : [],
       onSend: (draft) => void this.send(draft),
-      onHost: (host) => this.openNew(host),
+      onHost: (host) => this.openNew(host, this.screen?.composer.draft),
     }
   }
 
@@ -408,7 +411,11 @@ export class ChatView extends ItemView {
       }
       started.send(draft)
       if (record?.status === 'interrupted') manager.releaseRun(record.id)
-      if (this.conversation === conversation) this.openRun(next)
+      if (this.conversation === conversation) {
+        const typed = this.screen?.composer.draft
+        this.openRun(next)
+        if (typed) this.screen?.composer.restore(typed)
+      }
     } catch (error) {
       notifyFailure(error)
       this.screen?.composer.restore(draft)
