@@ -668,7 +668,10 @@ export class DayStateStoreService {
             // Fallback: write each day individually
             for (const [dk, st] of localDayStates) {
               try {
-                await this.options.dayStateService.saveDay(this.options.parseDateString(dk), st);
+                const inHand = this.cache.get(dk);
+                // Never loaded: saved on its own it would erase the stored day.
+                if (inHand && !this.known.has(inHand)) await svc.mergeAndSaveMonth(monthKey, new Map([[dk, st]]));
+                else await this.options.dayStateService.saveDay(this.options.parseDateString(dk), st);
                 succeededDateKeys.add(dk);
               } catch (e) {
                 failedDateKeys.add(dk);
