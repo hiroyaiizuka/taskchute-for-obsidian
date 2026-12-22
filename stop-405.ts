@@ -37,7 +37,7 @@ const make = () => {
 const noteRows = () => [...notes.values()].map((c) => ['status', 'exit_code', 'error'].map((k) => (new RegExp(`^${k}: (.*)$`, 'm').exec(c) ?? [])[0]).filter(Boolean).join(' | '))
 const tempFiles = () => fs.readdirSync(os.tmpdir()).filter((n) => /^taskchute-.*(cli-exit|\.log)$/.test(n)).map((n) => n.replace(/[0-9a-f-]{20,}/g, 'ID'))
 beforeEach(() => {
-  if (process.env.RC) fs.writeFileSync(path.join(os.homedir(), '.zshrc'), '')
+  if (process.env.RC) fs.writeFileSync(path.join(os.homedir(), '.zshenv'), 'skip_global_compinit=1\n')
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'r1-')))
   for (const n of ['vault', 'bin']) fs.mkdirSync(path.join(root, n))
   fs.writeFileSync(path.join(root, 'bin/cli.js'), CLI)
