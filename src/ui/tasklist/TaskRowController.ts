@@ -320,10 +320,11 @@ export default class TaskRowController {
       attr: { 'data-testid': 'tc-estimate' },
     })
     if (done) {
-      const actual = this.host.calculateCrossDayDuration(inst.startTime!, inst.stopTime!)
+      const actual = Math.floor(this.host.calculateCrossDayDuration(inst.startTime!, inst.stopTime!) / 60000)
+      el.classList.toggle('is-exceeded', minutes !== null && actual > minutes)
       cell.createSpan({
         cls: 'tc-estimate-actual',
-        text: `→ ${formatEstimate(Math.floor(actual / 60000))}`,
+        text: `→ ${formatEstimate(actual)}`,
         attr: { title: this.host.tv('tooltips.duration', 'Duration') },
       })
       return

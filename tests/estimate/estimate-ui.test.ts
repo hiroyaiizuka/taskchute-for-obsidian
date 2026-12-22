@@ -122,6 +122,7 @@ describe('the estimate on a row', () => {
   it('shows the estimate a run was finished with beside its time, not editable', () => {
     const main = draw(inst({ ...finished, estimatedMinutes: 20 }, { estimatedMinutes: 45 }))
     expect(main.querySelector('.tc-estimate-cell')?.textContent).toBe('20m→ 21m')
+    expect(main.querySelector('.tc-estimate')?.classList.contains('is-exceeded')).toBe(true)
     expect(main.querySelector('.task-duration')).toBeNull()
     main.querySelector<HTMLElement>('.tc-estimate')!.click()
     expect(editEstimate).not.toHaveBeenCalled()

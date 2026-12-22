@@ -3622,7 +3622,6 @@ body.is-phone .taskchute-modal .modal-button-container {
   font-weight: 600;
   padding: 6px 12px;
   margin: 8px 0 4px;
-  border-radius: var(--tc-radius-sm);
   border-left: 3px solid var(--interactive-accent);
   display: flex;
   align-items: center;
@@ -10525,11 +10524,14 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   overflow: hidden;
   /* No right padding here: the panes keep it inside, so their scrollbars sit at the screen's edge. */
   --goals-view-edge: max(24px, env(safe-area-inset-right, 0px));
-  padding: 24px 0 24px max(24px, env(safe-area-inset-left, 0px));
+  --goals-view-start: max(24px, env(safe-area-inset-left, 0px));
+  /* Nor any at the bottom: the list's grey reaches down to the screen's edge. */
+  padding: 24px 0 0 var(--goals-view-start);
 }
 
 .goals-view__ai-pane {
   margin-right: var(--goals-view-edge);
+  margin-bottom: 24px;
 }
 
 .goals-view__main {
@@ -10547,7 +10549,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   justify-content: space-between;
   gap: 12px;
   margin-right: var(--goals-view-edge);
-  margin-bottom: 20px;
+  margin-bottom: 4px;
 }
 
 .goals-view__actions,
@@ -10572,19 +10574,21 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
 .goals-view__body {
   display: flex;
   flex: 1 1 auto;
-  gap: 16px;
   min-height: 0;
+  margin-left: calc(-1 * var(--goals-view-start));
   overflow: hidden;
 }
 
 .goals-view__list {
-  flex: 0 0 clamp(220px, 30%, 290px);
+  box-sizing: border-box;
+  flex: 0 0 calc(clamp(228px, 30%, 306px) + var(--goals-view-start));
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-height: 0;
   overflow-y: auto;
-  padding-right: 8px;
+  padding: 16px 24px 24px var(--goals-view-start);
+  background: var(--background-secondary);
 }
 
 .goals-view__list-head {
@@ -10706,8 +10710,7 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding-left: 16px;
-  padding-right: var(--goals-view-edge);
+  padding: 16px var(--goals-view-edge) 24px 16px;
   border-left: 1px solid var(--background-modifier-border);
 }
 
@@ -10819,12 +10822,11 @@ button.goals-view__to-tree:hover {
   .goals-view__body > .goals-view__list {
     flex: 1 1 auto;
     padding-right: var(--goals-view-edge);
+    background: none;
   }
 
-  /* 4px of room on the left for the name's frame, which reaches 4px past the fields. */
   .goals-view__body > .goals-view__detail {
-    margin-left: -4px;
-    padding-left: 4px;
+    padding-left: var(--goals-view-start);
     border-left: none;
   }
 
@@ -11834,6 +11836,11 @@ button.goals-view__to-tree:hover {
 .tc-estimate.is-empty {
   border-color: transparent;
   color: var(--text-faint);
+}
+
+.tc-estimate.is-exceeded {
+  border-color: var(--text-error);
+  color: var(--text-error);
 }
 
 .tc-estimate[role="button"] {
