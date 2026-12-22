@@ -29,7 +29,8 @@ interface Entry {
   comment: DayComment
   /** The task a comment was written on when it was done. */
   task?: { path: string; name: string }
-  remove?: () => Promise<void>
+  /** False when it was not there any more. */
+  remove?: () => Promise<boolean | void>
   restore?: () => Promise<void>
 }
 
@@ -201,7 +202,7 @@ export class ProjectCommentsWindow {
     const { path } = project
     const own = readProjectComments(await this.host.plugin.app.vault.cachedRead(project)).map((written, index): Entry => ({
       comment: asComment(`project-${index}`, written.date, written.time, written.text),
-      remove: async () => void (await this.notes().changeProjectComment(path, 'delete', written)),
+      remove: () => this.notes().changeProjectComment(path, 'delete', written),
       restore: async () => void (await this.notes().changeProjectComment(path, 'add', written)),
     }))
     const done = this.host.getCards().flatMap(({ task, runs }) =>
@@ -274,10 +275,9 @@ export class ProjectCommentsWindow {
     })
   }
 
-  private async run(change: () => Promise<void>, saved?: () => void): Promise<void> {
+  private async run(change: () => Promise<boolean | void>, saved?: () => void): Promise<void> {
     try {
-      await change()
-      saved?.()
+      if ((await change()) !== false) saved?.()
     } catch (error) {
       this.reportFailed(error)
     }
