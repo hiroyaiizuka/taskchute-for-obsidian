@@ -13531,13 +13531,7 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 }
 
 .bot-run.is-running > .bot-run__icon svg {
-  animation: bot-run-turn 1.6s linear infinite;
-}
-
-@keyframes bot-run-turn {
-  to {
-    transform: rotate(360deg);
-  }
+  animation: taskchute-spin 1.6s linear infinite;
 }
 
 .bot-view__content.is-memo {
