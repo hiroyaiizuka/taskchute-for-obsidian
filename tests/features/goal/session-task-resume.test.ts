@@ -3,7 +3,7 @@ import type { AiRunRecord } from '@/features/ai-task/types'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import * as goalSession from '@/features/goal/goalSession'
 import { startGoalSession } from '@/features/goal/goalSession'
-import { resumeSessionOfTask, resumeSessionTask } from '@/features/goal/resumeSessionTask'
+import { resumeChatTask, resumeSessionOfTask, resumeSessionTask } from '@/features/goal/resumeSessionTask'
 import { isSessionTaskNote } from '@/features/goal/sessionTaskNote'
 import { VIEW_TYPE_GOAL_TREE } from '@/types'
 import { VAULT, frontmatterOf, harness } from './sessionTaskHarness'
@@ -108,6 +108,7 @@ async function resumable(options: { open?: boolean } = {}) {
 
 test('opening the conversation again while its task runs shows that run', async () => {
   const { h, firstRun } = await resumable({ open: true })
+  firstRun.sessionId = item().id
   try {
     await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBe(firstRun.id)
     expect(h.start).toHaveBeenCalledTimes(1)
@@ -218,4 +219,19 @@ describe('▶ or ☑️ on the row of a session\'s task (LEV-607)', () => {
     expect(h.start).toHaveBeenCalledTimes(1)
     expect(notice.mock.calls.at(-1)?.[0]).toContain('not on this device')
   })
+})
+
+test('another conversation of a task that is running is not mixed up with the one that runs', async () => {
+  const { h, firstRun, file } = await resumable({ open: true })
+  Object.assign(h.plugin.app.vault, { getFileByPath: (path: string) => (path === file.path ? file : null) })
+  try {
+    const past = { host: 'codex' as const, cwd: VAULT, title: 'Brainstorm', taskPath: file.path }
+    await expect(resumeChatTask(h.plugin as never, { ...past, sessionId: item().id })).resolves.toBeNull()
+    expect(Notice).toHaveBeenCalledWith('An AI run is already in progress for this task.')
+
+    firstRun.sessionId = item().id
+    await expect(resumeChatTask(h.plugin as never, { ...past, sessionId: item().id })).resolves.toBe(firstRun.id)
+  } finally {
+    h.manager.dispose()
+  }
 })

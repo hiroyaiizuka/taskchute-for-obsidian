@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { TASK_FOLDER, aiRunLogStatuses, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, aiRunLogStatuses, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
 
@@ -62,6 +62,46 @@ test("a task's prompt opens a chat that is talked in, stopped, and gone on with"
   await taskRow(page, TASK).locator(".play-stop-button").click()
   await expect.poll(() => rowState(taskRow(page, TASK))).toBe("done")
   await expect.poll(() => aiRunLogStatuses(vaultDir)).toEqual({ [TASK]: "stopped" })
+
+  // The chat is still on screen: going on with it runs its task again.
+  await say(page, "One more thing")
+  await expect.poll(() => agent.messages().length, { timeout: 20_000 }).toBe(4)
+  await expect(page.locator(`.taskchute-view-root .task-item[data-task-path="${TASK}"] .play-stop-button.stop`)).toHaveCount(1)
+  const [first, second] = agent.starts()
+  expect(second.cwd).toBe(first.cwd)
+  expect(second.taskId, "the note got a taskId to be started by").not.toBeNull()
+  expect(agent.received().filter(({ method }) => method === "session/new")).toHaveLength(1)
+})
+
+test("a waiting message can be taken back while a reply is written, and a reply loads nothing", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const pieces = Array.from({ length: 200 }, (_, index) => [reply(`${index} `), { waitMs: 30 }]).flat()
+  const agent = writeFakeAgent(home!, {
+    turns: [[reply("![secret](https://example.invalid/x.png) <img src='https://example.invalid/y.png'>")], [...pieces, reply("End.")]],
+  })
+  await startTask(page, agent.cli)
+  await expect(replies(page)).toHaveText("!secret <img src='https://example.invalid/y.png'>", { timeout: 20_000 })
+  await expect(replies(page).locator("img")).toHaveCount(0)
+
+  await say(page, "Write")
+  await expect(replies(page)).toHaveCount(2)
+  await say(page, "Not this")
+  await page.locator(".ai-chat__queued").getByRole("button", { name: "Remove" }).click()
+  await expect(replies(page).last()).toContainText("End.", { timeout: 30_000 })
+  expect(agent.messages()).toEqual(["Draft it.", "Write"])
+})
+
+test("what is being written stays when another AI is chosen for a new chat", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  writeFakeAgent(home!, { host: "cursor" })
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
+  await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+  await page.locator(".ai-chat__list").getByRole("button", { name: "New chat" }).click()
+  await page.locator(".ai-chat__input").fill("A long question")
+  await page.locator(".ai-chat__pickers button").first().click()
+  await page.locator(".menu .menu-item", { hasText: "Cursor" }).click()
+  await expect(page.locator(".ai-chat__input")).toHaveAttribute("placeholder", "Message Cursor")
+  await expect(page.locator(".ai-chat__input")).toHaveValue("A long question")
 })
 
 test("the AI asks in the chat before it does something, and waits for the answer", async ({ obsidian, home }) => {

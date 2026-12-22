@@ -201,6 +201,45 @@ describe('ChatConversation', () => {
     expect(shown(chat)).toEqual(['user: first'])
   })
 
+  test('an answer that mentions being signed out stays, unless the agent or its CLI says so', async () => {
+    const long = await started()
+    long.clients[0].auth = 'unauthenticated'
+    long.clients[0].say(`Your script prints "not logged in" because ${'x'.repeat(200)}`)
+    long.clients[0].finish()
+    await flush()
+    expect(long.chat.phase.kind).toBe('idle')
+
+    for (const [kind, phase] of [['ok', 'idle'], ['signedOut', 'signIn']] as const) {
+      const { chat, clients } = await started({ checkSetup: async () => [{ id: 'signIn', state: { kind } }] })
+      clients[0].auth = 'unknown'
+      clients[0].say('It says: not logged in')
+      clients[0].finish()
+      await flush()
+      expect(chat.phase.kind).toBe(phase)
+    }
+  })
+
+  test('gives permissions by itself when the user chose to skip them', async () => {
+    const { chat, clients } = await started({ allowsEverything: true })
+    const answer = clients[0].events.onPermission(
+      { sessionId: 's', toolCall: { toolCallId: 't', title: 'Write' }, options: [{ optionId: 'no', name: 'No', kind: 'reject_once' }, { optionId: 'yes', name: 'Yes', kind: 'allow_once' }] },
+      new AbortController().signal,
+    )
+    await expect(answer).resolves.toEqual({ outcome: 'selected', optionId: 'yes' })
+    expect(chat.items[chat.items.length - 1]).toMatchObject({ kind: 'permission', answer: 'yes' })
+  })
+
+  test('an empty chat whose agent ended is opened anew', async () => {
+    const { chat, clients } = fakeConversation()
+    chat.start()
+    await flush()
+    clients[0].die()
+    chat.goOn('Go on')
+    await flush()
+    expect(clients[1].sessions).toEqual(['new'])
+    expect(chat.phase.kind).toBe('idle')
+  })
+
   test('a sign-in that ran out during a turn keeps the message', async () => {
     const { chat, clients } = await started()
     clients[0].fail(new AcpAuthRequiredError('expired', []))
@@ -231,6 +270,23 @@ describe('ChatConversation', () => {
     expect(chat.options.map((option) => option.type === 'select' && option.currentValue)).toEqual(['opus[1m]', 'high'])
     expect(shown(chat)).toContain('notice: missing mode')
     expect(clients[0].lastPrompt).toBe('first')
+  })
+
+  test('asks for a model that is not listed, and says when it is refused', async () => {
+    const model = { type: 'select', id: 'm', name: 'm', category: 'model', currentValue: 'opus', options: [{ value: 'opus', name: 'opus' }] } as SessionConfigOption
+    const settings = { model: 'claude-opus-4-6' }
+    const taken = await started({ settings, setUp: (client) => { client.configOptions = [model] } })
+    expect(taken.clients[0].configOptions[0]).toMatchObject({ currentValue: 'claude-opus-4-6' })
+    expect(shown(taken.chat)).toEqual(['user: first'])
+
+    const refused = await started({
+      settings,
+      setUp: (client) => {
+        client.configOptions = [model]
+        client.setConfigOption = () => Promise.reject(new AcpRequestError(-32602, 'No such model'))
+      },
+    })
+    expect(shown(refused.chat)).toEqual(['user: first', 'notice: missing model'])
   })
 
   test('an ended conversation has no process and takes no message', async () => {
