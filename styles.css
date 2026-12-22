@@ -1347,20 +1347,6 @@ body.is-mobile .modal-container.taskchute-name-modal-container .taskchute-name-m
   font-family: inherit;
 }
 
-.ai-task-command-preview {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-}
-
-.ai-task-command-preview code {
-  font-family: var(--font-monospace);
-  color: var(--text-accent);
-}
-
 .ai-task-advanced {
   margin-top: 0;
 }
@@ -1380,49 +1366,7 @@ body.is-mobile .modal-container.taskchute-name-modal-container .taskchute-name-m
   padding: 0 10px;
 }
 
-/* Auto mode: trust the folder (opt-in), or a note for agents that ask once per folder. */
-.ai-task-trust {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.ai-task-trust.hidden,
-.ai-task-trust__option.hidden,
-.ai-task-trust__notice.hidden {
-  display: none;
-}
-
-.ai-task-trust__option {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  cursor: pointer;
-}
-
-.ai-task-trust__checkbox {
-  margin-top: 3px;
-  flex: none;
-}
-
-.ai-task-trust__text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.ai-task-trust__label {
-  color: var(--text-normal);
-}
-
-.ai-task-trust__hint {
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.4;
-}
-
-.ai-task-trust__notice {
+.ai-task-mode-note {
   display: flex;
   align-items: flex-start;
   gap: 8px;
@@ -1435,12 +1379,16 @@ body.is-mobile .modal-container.taskchute-name-modal-container .taskchute-name-m
   line-height: 1.5;
 }
 
-.ai-task-trust__notice-text {
+.ai-task-mode-note.hidden {
+  display: none;
+}
+
+.ai-task-mode-note__text {
   flex: 1;
   min-width: 0;
 }
 
-.ai-task-trust__dismiss {
+.ai-task-mode-note__dismiss {
   flex: none;
   padding: 0 4px;
   font-size: 14px;
@@ -8983,23 +8931,48 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   color: var(--text-normal);
 }
 
-.taskchute-ai-agent-row__badge {
-  font-size: 11.5px;
-  font-weight: var(--font-semibold);
-  border-radius: 999px;
-  padding: 1px 8px;
-  line-height: 1.5;
-}
-
-.taskchute-ai-agent-row__badge.is-detected {
-  color: var(--color-green);
-  background-color: color-mix(in srgb, var(--color-green) 14%, transparent);
-}
-
-.taskchute-ai-agent-row__badge.is-missing,
-.taskchute-ai-agent-row__badge.is-checking {
+.taskchute-ai-agent-row__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-2-2);
   color: var(--text-muted);
-  background-color: var(--background-modifier-hover);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+  --taskchute-icon-size: 14px;
+}
+
+.taskchute-ai-agent-row__status[data-setup-status="ready"] {
+  color: var(--text-success);
+}
+
+.taskchute-ai-agent-row__status[data-setup-status="incomplete"] {
+  color: var(--text-error);
+}
+
+.taskchute-ai-agent-row__actions > button {
+  margin-top: var(--size-4-2);
+}
+
+.taskchute-ai-agent-row__main > button[hidden] {
+  display: none;
+}
+
+.taskchute-ai-agent-row__setup {
+  font-size: var(--font-ui-small);
+  display: flex;
+  flex-direction: column;
+  gap: var(--size-4-2);
+}
+
+.taskchute-ai-agent-row__setup-heading {
+  margin-top: var(--size-4-3);
+  color: var(--text-muted);
+}
+
+.taskchute-ai-agent-row__setup .ai-setup__name {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--size-4-2);
 }
 
 .taskchute-ai-agents button.taskchute-ai-agent-row__path-toggle {
@@ -12523,6 +12496,7 @@ button.goals-view__to-tree:hover {
 }
 
 .ai-chat__tool-status.is-in_progress svg,
+.taskchute-ai-agent-row__status[data-setup-status="checking"] svg,
 .ai-setup__item.is-checking .ai-setup__state svg {
   animation: taskchute-spin 1s linear infinite;
 }

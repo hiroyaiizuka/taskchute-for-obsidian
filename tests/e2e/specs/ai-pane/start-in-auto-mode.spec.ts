@@ -21,7 +21,6 @@ test("a new AI task starts in auto mode", async ({ obsidian, home }) => {
   await modal.locator("input").first().fill("Review the PR")
   await modal.locator('.task-type-option[data-task-type="ai"]').click()
   await modal.locator(".ai-task-prompt-input").fill("Review the open pull request")
-  await expect(modal.locator(".ai-task-command-preview code")).toContainText("claude --permission-mode auto")
   await modal.locator(".ai-task-advanced > summary").click()
   await expect(modal.locator(".ai-task-exec-mode")).toHaveValue("auto")
   await expect(modal.locator(".ai-task-exec-mode option")).toHaveText(["Manual", "Auto mode", "Skip permissions"])

@@ -29,7 +29,6 @@ import {
   listModalAiAgents,
   resolveDefaultAiHost,
 } from "@/features/ai-task/config/enabledAgents"
-import { buildTerminalArgs } from "@/features/ai-task/services/TerminalArguments"
 import type {
   AiTaskEditService,
   AiTaskEditValue,
@@ -64,7 +63,7 @@ import { WorkingDirectorySelectController } from "@/features/ai-task/ui/WorkingD
 import { agentDefaults, modelEfforts } from "@/features/ai-task/config/aiLaunchChoice"
 import { AiModelCatalog } from "@/features/ai-task/models/AiModelCatalog"
 import { AiModelSelectController } from "@/features/ai-task/ui/AiModelSelectController"
-import { AiTrustFolderControl } from "@/features/ai-task/ui/AiTrustFolderControl"
+import { AiAutoModeNote } from "@/features/ai-task/ui/AiAutoModeNote"
 import { renderAiAgentIcon } from "@/features/ai-task/ui/agentIcons"
 import {
   approveFolderOnThisDevice,
@@ -134,31 +133,6 @@ type CreationMode = "reuse" | "copy"
 
 /** Human vs AI task selector state of the add-task modal (U3) */
 type TaskType = "human" | "ai"
-
-/** Longest prompt head shown inside the live command preview */
-const AI_PREVIEW_PROMPT_HEAD_LIMIT = 40
-
-/** Quote a preview token for a POSIX shell's double-quoted context. */
-function quotePreviewPrompt(value: string): string {
-  const escaped = value.replace(/[\\"$`]/g, '\\$&')
-  return `"${escaped}"`
-}
-
-/**
- * Format the final prompt token for a POSIX shell command preview.
- * When the agent attaches the prompt to a flag (`-i=<value>`), keep the flag
- * prefix unquoted and quote only the value (`-i="..."`); otherwise quote the
- * entire bare prompt token.
- */
-function formatPreviewPromptToken(token: string, rawPrompt: string): string {
-  if (token !== rawPrompt) {
-    const flagMatch = /^(-[A-Za-z0-9-]+=)([\s\S]*)$/u.exec(token)
-    if (flagMatch) {
-      return `${flagMatch[1]}${quotePreviewPrompt(flagMatch[2])}`
-    }
-  }
-  return quotePreviewPrompt(token)
-}
 
 /** Live view of the AI-mode controls; null when the feature is unavailable */
 interface AiTaskControls {
@@ -1104,17 +1078,6 @@ export default class TaskCreationController {
     )
     promptInput.value = initialValue?.prompt ?? ""
     promptField.appendChild(promptInput)
-    const preview = doc.win.createDiv()
-    preview.className = "ai-task-command-preview"
-    const previewLabel = doc.win.createSpan()
-    previewLabel.textContent = this.host.tv(
-      "addTask.aiCommandPreviewLabel",
-      "Command:",
-    )
-    const previewCode = doc.win.createEl("code")
-    preview.appendChild(previewLabel)
-    preview.appendChild(previewCode)
-    promptField.appendChild(preview)
 
     // Recipe v2 is intentionally outside Advanced settings: it is part of
     // the task request sent to the agent, not a CLI tuning option.
@@ -1313,18 +1276,12 @@ export default class TaskCreationController {
     const execModeSelect = doc.win.createEl("select")
     execModeSelect.className = "form-input ai-task-exec-mode"
     execModeField.appendChild(execModeSelect)
-    // Ticked or unticked by the user, not set from the note (LEV-390).
-    let trustTouched = false
-    const trustControl = new AiTrustFolderControl({
+    const autoModeNote = new AiAutoModeNote({
       doc,
       tv: (key, fallback, vars) => this.host.tv(key, fallback, vars),
       storage: storageApp,
-      onChange: () => {
-        trustTouched = true
-        refreshPreview()
-      },
     })
-    execModeField.appendChild(trustControl.root)
+    execModeField.appendChild(autoModeNote.root)
 
     const modelField = buildAdvancedField(
       this.withTrailingColon(this.host.tv("addTask.aiModelLabel", "AI model")),
@@ -1380,7 +1337,6 @@ export default class TaskCreationController {
         passthroughArgs = this.removeModelArgs(passthroughArgs)
         rebuildReasoningModeOptions()
         updateReasoningBudgetVisibility()
-        refreshPreview()
       },
     })
 
@@ -1478,10 +1434,10 @@ export default class TaskCreationController {
       return selected?.tokens ?? []
     }
 
-    // Offered in auto mode; a note that already had it keeps it while its mode is untouched.
+    // From when agents ran in a terminal: not offered any more, but a note that has it keeps it.
+    let keptTrust = decodedInitialArgs?.trustFolder ?? false
     const trustsFolder = (): boolean =>
-      (getAiAgent(selectedHost).trustFolderArgs ?? []).length > 0 &&
-      trustControl.isChecked() &&
+      keptTrust &&
       (execModeSelect.value === "auto" || keptExecMode !== null)
 
     /** The working folder written to the note; none for the default. */
@@ -1511,27 +1467,6 @@ export default class TaskCreationController {
       }
       args.push(...passthroughArgs)
       return args
-    }
-
-    const refreshPreview = () => {
-      trustControl.update(selectedHost, execModeSelect.value)
-      const baseArgs = buildArgs()
-      const sanitizedPrompt = promptInput.value.replace(/\r?\n+/g, " ").trim()
-      const command = getAiAgent(selectedHost).command
-      let text = [command, ...baseArgs].join(" ")
-      if (sanitizedPrompt.length > 0) {
-        const head =
-          sanitizedPrompt.length > AI_PREVIEW_PROMPT_HEAD_LIMIT
-            ? `${sanitizedPrompt.slice(0, AI_PREVIEW_PROMPT_HEAD_LIMIT)}…`
-            : sanitizedPrompt
-        const previewArgs = buildTerminalArgs(baseArgs, head, selectedHost)
-        text = [
-          command,
-          ...previewArgs.slice(0, -1),
-          formatPreviewPromptToken(previewArgs[previewArgs.length - 1], head),
-        ].join(" ")
-      }
-      previewCode.textContent = text
     }
 
     const rebuildExecModeOptions = () => {
@@ -1633,7 +1568,6 @@ export default class TaskCreationController {
       if (host !== selectedHost) return
       rebuildReasoningModeOptions()
       updateReasoningBudgetVisibility()
-      refreshPreview()
     })
 
     const updateReasoningBudgetVisibility = () => {
@@ -1657,7 +1591,7 @@ export default class TaskCreationController {
         keepSavedReasoning = false
         passthroughArgs = []
         keptExecMode = null
-        trustControl.setChecked(false)
+        keptTrust = false
         modelSelect.setHost(nextHost)
       }
       const defaults = isExistingAiTask ? null : agentDefaults(this.host.plugin.settings, nextHost, modelCatalog)
@@ -1668,7 +1602,7 @@ export default class TaskCreationController {
         reasoningBudgetSelect.value = defaults.effort
       }
       updateReasoningBudgetVisibility()
-      refreshPreview()
+      autoModeNote.update(selectedHost, execModeSelect.value)
     }
 
     const applyVisibility = () => {
@@ -1699,7 +1633,6 @@ export default class TaskCreationController {
         selectHost(cardHost)
       })
     }
-    promptInput.addEventListener("input", refreshPreview)
     reasoningModeSelect.addEventListener("change", () => {
       keepSavedReasoning = false
       rebuildReasoningModeOptions()
@@ -1708,30 +1641,27 @@ export default class TaskCreationController {
         selectedHost,
       )
       updateReasoningBudgetVisibility()
-      refreshPreview()
     })
     reasoningBudgetSelect.addEventListener("change", () => {
       keepSavedReasoning = false
       rebuildReasoningModeOptions()
       updateReasoningBudgetVisibility()
-      refreshPreview()
     })
     execModeSelect.addEventListener("change", () => {
       keptExecMode = null
-      refreshPreview()
+      autoModeNote.update(selectedHost, execModeSelect.value)
     })
 
     selectTaskType(initialValue?.initialType ?? (initialValue ? "ai" : newTaskType))
     selectHost(initialHost)
     if (decodedInitialArgs) {
       execModeSelect.value = decodedInitialArgs.execModeId
-      trustControl.setChecked(decodedInitialArgs.trustFolder)
       reasoningModeSelect.value = decodedInitialArgs.reasoningMode
       if (decodedInitialArgs.reasoningMode === "specified") {
         reasoningBudgetSelect.value = decodedInitialArgs.reasoningBudget
       }
       updateReasoningBudgetVisibility()
-      refreshPreview()
+      autoModeNote.update(selectedHost, execModeSelect.value)
     }
 
     return {
@@ -1764,8 +1694,8 @@ export default class TaskCreationController {
       getProjectPath: () => projectRow?.value?.id ?? null,
       commit: () => {
         // LEV-390: what the user chose here, on this device, needs no further
-        // approval: a folder they changed to, and trust they turned on. What
-        // the note already had is asked about on ▶ like any other note's.
+        // approval: a folder they changed to. What the note already had is
+        // asked about on ▶ like any other note's.
         const vault = this.resolveVaultWorkingDirectory() || undefined
         const keyOf = (cwd: string | undefined): string | undefined => {
           const normalized = cwd === undefined ? "" : normalizeDirectoryPath(cwd)
@@ -1786,14 +1716,9 @@ export default class TaskCreationController {
           !isFolderApprovedOnThisDevice(storageApp, folder, false) &&
           candidateDirectories.some((entry) => typeof entry === "string" && keyOf(entry) === key)
         const folderChosen = changed && !namedByNotesOnly
-        // Trust is the user's only when they ticked it here, for a folder that
-        // is theirs: chosen here, or kept and used or allowed on this device.
-        const trust =
-          trustsFolder() && trustTouched && (changed ? folderChosen : !namedByNotesOnly)
-        if (folderChosen) workingDirectorySelect.commitHistory()
-        if (folder !== undefined && (folderChosen || trust)) {
-          approveFolderOnThisDevice(storageApp, folder, trust)
-        }
+        if (!folderChosen) return
+        workingDirectorySelect.commitHistory()
+        if (folder !== undefined) approveFolderOnThisDevice(storageApp, folder, false)
       },
       destroy: () => {
         recipeLoadDisposed = true

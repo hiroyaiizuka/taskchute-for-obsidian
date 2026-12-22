@@ -1,6 +1,5 @@
 import { Modal, Platform, type App } from 'obsidian'
 import { t } from '@/i18n'
-import { createIconSpan } from '@/ui/icons'
 import { getAiAgent } from '@/features/ai-task/agents'
 import { getEnabledAiHosts } from '@/features/ai-task/config/enabledAgents'
 import { acpSetupItems, isAcpReady, type AcpSetupItem, type AcpSetupState } from '@/features/ai-task/acp/acpSetup'
@@ -11,6 +10,7 @@ import type { AiTaskHost } from '@/features/ai-task/types'
 import type { TaskChuteSettings } from '@/types'
 import { renderAiAgentIcon } from '../agentIcons'
 import { copyButton, textButton } from '../chat/chatDom'
+import { renderSetupItem } from './setupItemRow'
 import { setupItemName } from './setupWording'
 
 export interface AcpSetupModalOptions {
@@ -20,20 +20,9 @@ export interface AcpSetupModalOptions {
   signIn(host: AiTaskHost, signal: AbortSignal): Promise<void>
   host: AiTaskHost
   /** Opens the settings where the place of a program is chosen. */
-  openSettings(): void
+  openSettings(host: AiTaskHost): void
   /** Called when the window closes; `ready` tells whether `host` had everything then. */
   onDone?(host: AiTaskHost, ready: boolean): void
-}
-
-const STATE_ICONS: Record<AcpSetupState['kind'], string> = {
-  waiting: 'circle',
-  checking: 'loader',
-  ok: 'circle-check',
-  missing: 'circle-x',
-  outdated: 'circle-x',
-  failed: 'circle-x',
-  signedOut: 'circle-x',
-  unknown: 'circle-help',
 }
 
 /** What an AI needs before it can chat, checked while it is open, with the commands for this computer. */
@@ -160,13 +149,9 @@ export class AcpSetupModal extends Modal {
     button.disabled = this.checking || this.signingIn !== null
   }
 
-  private renderItem({ id, state }: AcpSetupItem): void {
-    const row = this.listEl.createDiv({ cls: `ai-setup__item is-${state.kind}`, attr: { 'data-item': id } })
-    createIconSpan(row, STATE_ICONS[state.kind], 'ai-setup__state')
-    const body = row.createDiv({ cls: 'ai-setup__body' })
-    const head = body.createDiv({ cls: 'ai-setup__name' })
-    head.createSpan({ text: setupItemName(this.host, id) })
-    if (state.kind === 'ok' && state.version) head.createSpan({ cls: 'ai-setup__version', text: `v${state.version}` })
+  private renderItem(item: AcpSetupItem): void {
+    const { id, state } = item
+    const body = renderSetupItem(this.listEl, item, setupItemName(this.host, id))
 
     const chosen = id === 'cli' ? this.chosenPath() : ''
     const detail = detailOf(state, chosen !== '')
@@ -188,7 +173,7 @@ export class AcpSetupModal extends Modal {
     if (choosable) {
       textButton(actions, t('aiSetup.choosePath', 'Choose its place'), () => {
         this.close()
-        this.options.openSettings()
+        this.options.openSettings(this.host)
       })
     }
   }

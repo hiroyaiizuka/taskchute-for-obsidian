@@ -153,8 +153,8 @@ describe('checkAcpSetup', () => {
     expect(states(items)).toEqual({
       node: { kind: 'ok', version: '26.15.1' },
       cli: { kind: 'ok', version: '2.1.327' },
-      adapter: { kind: 'ok' },
-      start: { kind: 'ok', version: '0.119.0' },
+      adapter: { kind: 'ok', version: '0.119.0' },
+      start: { kind: 'ok' },
       signIn: { kind: 'ok' },
     })
     expect(isAcpReady(items)).toBe(true)

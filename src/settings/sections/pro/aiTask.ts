@@ -5,7 +5,6 @@ import { ElectronDirectoryPicker } from "@/features/ai-task/services/ElectronDir
 import {
   listAiAgents,
   type AiAgentDefinition,
-  type AiCliPathSettingKey,
 } from "@/features/ai-task/agents"
 import {
   getEnabledAiHosts,
@@ -13,11 +12,8 @@ import {
   resolveDefaultAiHost,
   toggleEnabledAiHost,
 } from "@/features/ai-task/config/enabledAgents"
-import {
-  createAgentCliDetector,
-  type AgentCliDetector,
-} from "@/features/ai-task/services/detectAgentCli"
 import { renderAgentDefaults } from "./aiAgentDefaults"
+import { AgentSetupStatus, type AgentSetupElements } from "./aiAgentSetup"
 import { renderAiAgentIcon } from "@/features/ai-task/ui/agentIcons"
 import { applyIcon, createIconSpan } from "@/ui/icons"
 import {
@@ -45,28 +41,14 @@ function isUnsupportedWindowsCliShim(path: string): boolean {
   return /\.(?:bat|cmd|ps1)$/iu.test(path)
 }
 
-type DetectionState = "checking" | "detected" | "missing"
-
 function agentDisplayName(agent: AiAgentDefinition): string {
   return t(`taskChuteView.${agent.label.key}`, agent.label.fallback)
-}
-
-function readPathOverrides(
-  ctx: SectionContext,
-): Partial<Record<AiCliPathSettingKey, string>> {
-  return Object.fromEntries(
-    listAiAgents().map(({ pathSetting }) => [
-      pathSetting.key,
-      ctx.plugin.settings[pathSetting.key],
-    ]),
-  )
 }
 
 async function writeCliPath(
   ctx: SectionContext,
   agent: AiAgentDefinition,
   value: string,
-  detector: AgentCliDetector,
 ): Promise<{ saved: string; rejected: boolean }> {
   const normalized = value.trim()
   const rejected = isUnsupportedWindowsCliShim(normalized)
@@ -84,7 +66,6 @@ async function writeCliPath(
   // The locator caches the resolved binary, so a new path has to invalidate
   // it or the next run still uses the old one.
   ctx.plugin.aiTaskManager?.invalidateBinaryCache()
-  detector.invalidate(agent.id)
   return { saved, rejected }
 }
 
@@ -95,19 +76,13 @@ async function writeCliPath(
 export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
   /** Per-host drawer state overrides (undefined = auto-expand when a custom path is already stored). */
   const drawerOverrides = new Map<AiTaskHost, boolean>()
-  const detectionState = new Map<AiTaskHost, DetectionState>()
-  const detectionInFlight = new Map<AiTaskHost, number>()
-  let activeBadgeElements: Map<AiTaskHost, HTMLElement> | null = null
-  let activeRenderId = 0
-  let suppressQuietRefresh = false
-  let detectionGeneration = 0
-  let detector: AgentCliDetector | null = null
+  /** Opens the drawer of an agent in the rendered list, at its path. */
+  const pathOpeners = new Map<AiTaskHost, () => void>()
+  let setupStatus: AgentSetupStatus | null = null
 
-  const getDetector = (ctx: SectionContext): AgentCliDetector => {
-    if (!detector) {
-      detector = createAgentCliDetector(() => readPathOverrides(ctx))
-    }
-    return detector
+  const getSetupStatus = (ctx: SectionContext): AgentSetupStatus => {
+    setupStatus ??= new AgentSetupStatus(ctx.plugin, (host) => pathOpeners.get(host)?.())
+    return setupStatus
   }
 
   const isDrawerOpen = (ctx: SectionContext, agent: AiAgentDefinition): boolean => {
@@ -116,33 +91,13 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
     return (ctx.plugin.settings[agent.pathSetting.key]?.trim().length ?? 0) > 0
   }
 
-  const applyBadgeState = (
-    badgeEl: HTMLElement,
-    state: DetectionState,
-  ): void => {
-    badgeEl.classList.remove("is-detected", "is-missing", "is-checking")
-    if (state === "detected") {
-      badgeEl.classList.add("is-detected")
-      badgeEl.textContent = `✓ ${t("settings.aiTask.detected", "Detected")}`
-    } else if (state === "missing") {
-      badgeEl.classList.add("is-missing")
-      badgeEl.textContent = t("settings.aiTask.notDetected", "Not detected")
-    } else {
-      badgeEl.classList.add("is-checking")
-      badgeEl.textContent = t("settings.aiTask.detecting", "Checking…")
-    }
-  }
-
   const agentsRow = (ctx: SectionContext): SettingDefinitionRender => ({
     name: t("settings.aiTask.enabledAgentsName", "Enabled AI agents"),
     desc: t(
       "settings.aiTask.enabledAgentsDesc",
-      "Only enabled agents appear in the task modal, goal menus, and AI choices. Set a CLI path only when auto-detection fails.",
+      "Choose the model and effort for each agent. Only enabled agents appear in task and goal menus. Set a location only when it is not found automatically.",
     ),
     render: (setting: Setting) => {
-      const renderId = (activeRenderId += 1)
-      const shouldQuietRefresh = !suppressQuietRefresh
-      suppressQuietRefresh = false
       // Mount inside setting.controlEl (never directly onto SettingGroup),
       // turning the setting row into a full-width vertical block.
       setting.settingEl.addClass("taskchute-ai-agents-setting")
@@ -155,47 +110,10 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
         attr: { "aria-live": "polite" },
       })
 
-      const badgeElements = new Map<AiTaskHost, HTMLElement>()
-      activeBadgeElements = badgeElements
+      const setup = getSetupStatus(ctx)
+      const setupRows = new Map<AiTaskHost, AgentSetupElements>()
       const enabledHosts = getEnabledAiHosts(ctx.plugin.settings)
       const enabledSet = new Set<AiTaskHost>(enabledHosts)
-      const activeDetector = getDetector(ctx)
-
-      const runDetection = (
-        host: AiTaskHost,
-        options: { forceRefresh?: boolean; showChecking?: boolean } = {},
-      ): void => {
-        const forceRefresh = options.forceRefresh ?? false
-        const showChecking = options.showChecking ?? true
-        const token = (detectionGeneration += 1)
-        detectionInFlight.set(host, token)
-        if (showChecking) {
-          detectionState.set(host, "checking")
-          const currentBadge = activeBadgeElements?.get(host)
-          if (currentBadge) applyBadgeState(currentBadge, "checking")
-        }
-
-        void activeDetector
-          .detect(host, { forceRefresh })
-          .then((found) => {
-            if (detectionInFlight.get(host) !== token) return
-            detectionInFlight.delete(host)
-            const nextState: DetectionState = found ? "detected" : "missing"
-            detectionState.set(host, nextState)
-            const badge = activeBadgeElements?.get(host)
-            if (badge) applyBadgeState(badge, nextState)
-          })
-          .catch(() => {
-            if (detectionInFlight.get(host) !== token) return
-            detectionInFlight.delete(host)
-            const current = detectionState.get(host)
-            if (current === undefined || current === "checking") {
-              detectionState.set(host, "missing")
-              const badge = activeBadgeElements?.get(host)
-              if (badge) applyBadgeState(badge, "missing")
-            }
-          })
-      }
 
       for (const agent of listAiAgents()) {
         const isEnabled = enabledSet.has(agent.id)
@@ -223,10 +141,10 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
         const textEl = mainEl.createDiv({ cls: "taskchute-ai-agent-row__text" })
         const titleEl = textEl.createDiv({ cls: "taskchute-ai-agent-row__title" })
         titleEl.createSpan({ cls: "taskchute-ai-agent-row__name", text: name })
-        const badgeEl = titleEl.createSpan({ cls: "taskchute-ai-agent-row__badge" })
-        badgeElements.set(agent.id, badgeEl)
-        const cachedDetection = detectionState.get(agent.id)
-        applyBadgeState(badgeEl, cachedDetection ?? "checking")
+        const statusEl = titleEl.createSpan({
+          cls: "taskchute-ai-agent-row__status",
+          attr: { "aria-live": "polite" },
+        })
 
         const subEl = textEl.createDiv({ cls: "taskchute-ai-agent-row__sub" })
         subEl.createEl("code", { text: agent.command })
@@ -235,6 +153,13 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
             text: ` · ${t(agent.settingsNote.key, agent.settingsNote.fallback)}`,
           })
         }
+
+        const actionsEl = textEl.createDiv({ cls: "taskchute-ai-agent-row__actions" })
+
+        const checkButton = mainEl.createEl("button", {
+          text: t("settings.aiTask.checkSetup", "Check"),
+          attr: { type: "button", "data-ai-check": agent.id },
+        })
 
         const pathToggleLabel = t("settings.aiTask.pathSettings", "Model and path")
         const pathToggle = mainEl.createEl("button", {
@@ -275,7 +200,7 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
         const inputId = `taskchute-ai-path-${agent.id}`
         drawerRowEl.createEl("label", {
           cls: "taskchute-ai-agent-row__drawer-label",
-          text: t("settings.aiTask.pathInputLabel", "{agent} CLI path", {
+          text: t("settings.aiTask.pathInputLabel", "Location of {agent}", {
             agent: name,
           }),
           attr: { for: inputId },
@@ -302,16 +227,14 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
             ctx,
             agent,
             rawValue,
-            activeDetector,
           )
           committed = saved
           // Only the text this commit sent is tidied: anything typed while it saved is kept.
           if (pathInput.value === rawValue && rawValue !== committed) {
             pathInput.value = committed
           }
-          runDetection(agent.id, { forceRefresh: true, showChecking: true })
+          setup.forget(agent.id)
           if (rejected) {
-            suppressQuietRefresh = true
             ctx.update()
           }
         }
@@ -346,12 +269,10 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
               ctx,
               agent,
               selected,
-              activeDetector,
             )
             committed = saved
             pathInput.value = committed
-            runDetection(agent.id, { forceRefresh: true, showChecking: true })
-            suppressQuietRefresh = true
+            setup.forget(agent.id)
             ctx.update()
           })()
         })
@@ -360,13 +281,19 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
           cls: "taskchute-ai-agent-row__drawer-desc",
           text: t(agent.pathSetting.desc.key, agent.pathSetting.desc.fallback),
         })
+        const itemsEl = drawerEl.createDiv({ cls: "taskchute-ai-agent-row__setup" })
+        setupRows.set(agent.id, { statusEl, actionsEl, itemsEl, checkButton })
 
-        pathToggle.addEventListener("click", () => {
-          const nextOpen = drawerEl.hidden
+        const setDrawerOpen = (nextOpen: boolean): void => {
           drawerOverrides.set(agent.id, nextOpen)
           drawerEl.hidden = !nextOpen
           pathToggle.setAttribute("aria-expanded", nextOpen ? "true" : "false")
           applyIcon(chevronEl, nextOpen ? "chevron-down" : "chevron-right")
+        }
+        pathToggle.addEventListener("click", () => setDrawerOpen(drawerEl.hidden))
+        pathOpeners.set(agent.id, () => {
+          setDrawerOpen(true)
+          pathInput.focus()
         })
 
         toggle.onChange(() => {
@@ -384,25 +311,13 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
             ctx.plugin.settings.aiTaskEnabledHosts = result.enabledHosts
             ctx.plugin.settings.aiTaskDefaultHost = result.defaultHost
             await ctx.plugin.saveSettings()
-            suppressQuietRefresh = true
             ctx.update()
           })()
         })
-
-        if (cachedDetection === undefined || cachedDetection === "checking") {
-          if (!detectionInFlight.has(agent.id)) {
-            runDetection(agent.id, { forceRefresh: false, showChecking: true })
-          }
-        } else if (shouldQuietRefresh && !detectionInFlight.has(agent.id)) {
-          runDetection(agent.id, { forceRefresh: true, showChecking: false })
-        }
       }
 
-      return () => {
-        if (activeRenderId === renderId) {
-          activeBadgeElements = null
-        }
-      }
+      setup.show(setupRows)
+      return () => setup.hide(setupRows)
     },
   })
 
@@ -419,7 +334,7 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
               name: t("settings.aiTask.enable", "Enable AI tasks"),
               desc: t(
                 "settings.aiTask.enableDesc",
-                "Run tasks with an AI CLI inside the AI run pane (desktop only).",
+                "Hand tasks to an AI (Claude Code, Codex, Cursor, or Antigravity) and chat with it in the AI run pane (desktop only).",
               ),
               control: {
                 type: "toggle",
@@ -512,8 +427,10 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
         // Not one of the ordinary toggles: the service owns persisting, waiting
         // out any previous runtime, and dropping completions that a newer
         // toggle or a reloaded plugin has overtaken.
-        write: (value, ctx) =>
-          handleAiTaskEnabledToggle(ctx.plugin, guard, Boolean(value)),
+        write: async (value, ctx) => {
+          await handleAiTaskEnabledToggle(ctx.plugin, guard, Boolean(value))
+          setupStatus?.draw()
+        },
       },
       // LEV-386: kept on this device, never in data.json (which a vault syncs).
       aiSkipPermissionsOnThisDevice: {

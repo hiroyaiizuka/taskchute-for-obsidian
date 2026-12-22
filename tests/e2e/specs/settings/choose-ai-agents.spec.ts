@@ -25,7 +25,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   expect(home).toBeTruthy()
 
   // claude, codex and agy where auto-detection finds them, in <home>/.local/bin;
-  // cursor-agent is left out, so Cursor reports "未検出".
+  // cursor-agent is left out.
   writeFakeAgent(home!)
   writeNodeCli(path.join(home!, ".local", "bin"), "codex", "")
   const agy = writeFakeAgent(home!, { host: "antigravity", turns: [[reply("Antigravity summary ready")]] })
@@ -45,7 +45,7 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
         refreshIfNeeded: () => Promise<unknown>
       }
     }
-    // Keep all CLI paths empty so auto-detection drives the status badges.
+    // Keep all CLI paths empty so each CLI is found by itself.
     plugin.settings.aiTaskClaudePath = ""
     plugin.settings.aiTaskCodexPath = ""
     plugin.settings.aiTaskCursorPath = ""
@@ -84,26 +84,35 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   const agentsList = settingsPage.locator(".taskchute-ai-agents")
   await expect(agentsList).toBeVisible()
 
-  // All 4 agents are listed with official SVG brand logos and expected auto-detection badges.
+  // All 4 agents are listed with official SVG brand logos and the state of their setup.
   for (const host of ["claude", "codex", "cursor", "antigravity"]) {
     const row = agentsList.locator(`.taskchute-ai-agent-row[data-ai-host="${host}"]`)
     await expect(row).toBeVisible()
     await expect(row.locator(`.taskchute-ai-agent-row__icon [data-ai-icon="${host}"] svg`)).toBeVisible()
   }
-  await expect(
-    agentsList.locator('.taskchute-ai-agent-row[data-ai-host="claude"] .taskchute-ai-agent-row__badge'),
-  ).toContainText("検出済み", { timeout: 10_000 })
-  await expect(
-    agentsList.locator('.taskchute-ai-agent-row[data-ai-host="codex"] .taskchute-ai-agent-row__badge'),
-  ).toContainText("検出済み", { timeout: 10_000 })
-  await expect(
-    agentsList.locator('.taskchute-ai-agent-row[data-ai-host="cursor"] .taskchute-ai-agent-row__badge'),
-  ).toContainText("未検出", { timeout: 10_000 })
-  await expect(
-    agentsList.locator('.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge'),
-  ).toContainText("検出済み", { timeout: 10_000 })
+  // Nothing is checked until asked for; then each AI says whether it can chat.
+  const statusOf = (host: string) =>
+    agentsList.locator(`.taskchute-ai-agent-row[data-ai-host="${host}"] .taskchute-ai-agent-row__status`)
+  const check = (host: string) => agentsList.locator(`[data-ai-check="${host}"]`).click()
+  for (const host of ["claude", "codex", "cursor", "antigravity"]) {
+    await expect(statusOf(host)).toHaveText("まだ確かめていません")
+  }
+  await check("claude")
+  await check("antigravity")
+  await expect(statusOf("claude")).toHaveText("使えます", { timeout: 30_000 })
+  await expect(statusOf("antigravity")).toHaveText("使えます", { timeout: 30_000 })
 
-  // 2. Open Antigravity's collapsible "パス設定", verify manual path input + detection,
+  // Cursor is not on this computer: the window says so, with the way out.
+  await check("cursor")
+  await expect(statusOf("cursor")).toHaveText("セットアップが必要です", { timeout: 30_000 })
+  await agentsList.locator('.taskchute-ai-agent-row[data-ai-host="cursor"]').getByRole("button", { name: "セットアップを開く" }).click()
+  const setup = settingsPage.locator(".modal.ai-setup")
+  await expect(setup.locator('[data-item="cli"]')).toContainText("このパソコンに見つかりません。", { timeout: 30_000 })
+  await setup.getByRole("button", { name: "場所を選ぶ" }).click()
+  await expect(setup).toHaveCount(0)
+  await expect(agentsList.locator('input[data-ai-path-input="cursor"]')).toBeFocused()
+
+  // 2. Open Antigravity's collapsible "パス設定", verify manual path input,
   // then clear back to auto-detect (keeping drawer open with clean placeholder).
   const agyPathToggle = agentsList.locator('button[data-ai-path-toggle="antigravity"]')
   const agyDrawer = agentsList.locator('div[data-ai-path-drawer="antigravity"]')
@@ -114,17 +123,16 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   const agyPathInput = agentsList.locator('input[data-ai-path-input="antigravity"]')
   await agyPathInput.fill(manualAgyPath)
   await agyPathInput.blur()
-  await expect(
-    agentsList.locator('.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge'),
-  ).toContainText("検出済み", { timeout: 10_000 })
+  // Another program: what was found before no longer holds.
+  await expect(statusOf("antigravity")).toHaveText("まだ確かめていません")
 
   // Clear manual path so auto-detection (<home>/.local/bin/agy) takes over cleanly.
   await agyPathInput.fill("")
   await agyPathInput.blur()
   await expect(agyPathInput).toHaveValue("")
-  await expect(
-    agentsList.locator('.taskchute-ai-agent-row[data-ai-host="antigravity"] .taskchute-ai-agent-row__badge'),
-  ).toContainText("検出済み", { timeout: 10_000 })
+  await check("antigravity")
+  await expect(statusOf("antigravity")).toHaveText("使えます", { timeout: 30_000 })
+  await expect(agyDrawer.locator(".ai-setup__item.is-ok")).not.toHaveCount(0)
 
   // Test default-AI auto-fallback when disabling the current default (claude -> codex).
   const claudeSwitch = agentsList.locator('[data-ai-host-toggle="claude"]')
@@ -197,9 +205,6 @@ test("Pro settings manages enabled AI agents and creates/runs an Antigravity tas
   )
 
   await modal.locator(".ai-task-prompt-input").fill("競合リサーチを要約して")
-  await expect(modal.locator(".ai-task-command-preview code")).toHaveText(
-    'agy --mode auto -i="競合リサーチを要約して"',
-  )
 
   if (screenshotDir) {
     await page.setViewportSize({ width: 1120, height: 860 })
