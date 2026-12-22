@@ -22,6 +22,7 @@ export class TaskReuseService {
   constructor(
     private readonly plugin: TaskChutePluginLike,
     private readonly dayStateService: DayStateServiceAPI = plugin.dayStateService,
+    private readonly beforeSave?: (dateStr: string) => Promise<void>,
   ) {}
 
   async reuseTaskAtDate(
@@ -56,6 +57,7 @@ export class TaskReuseService {
     dateStr: string,
     options?: ReuseTaskAtDateOptions,
   ): Promise<string> {
+    await this.beforeSave?.(dateStr)
     const date = this.dayStateService.getDateFromKey(dateStr)
     const dayState = (await this.dayStateService.loadDay(date))
     if (!Array.isArray(dayState.duplicatedInstances)) {

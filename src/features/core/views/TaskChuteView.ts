@@ -273,6 +273,7 @@ export class TaskChuteView
   public readonly dayStateCache: Map<string, DayState> = new Map()
   /** This view's handle on the day state files; it loads, saves, and merges for `dayStateCache`. */
   private readonly dayStateFiles: DayStateServiceAPI
+  private reloadsRunning = 0
   public currentDayState: DayState | null = null
   public currentDayStateKey: string | null = null
   public readonly dayStateManager: DayStateStoreService
@@ -387,7 +388,9 @@ export class TaskChuteView
     this.runningTasksService = new RunningTasksService(this.plugin)
     this.executionLogService = new ExecutionLogService(this.plugin)
     this.taskCreationService = new TaskCreationService(this.plugin)
-    this.taskReuseService = new TaskReuseService(this.plugin, this.dayStateFiles)
+    this.taskReuseService = new TaskReuseService(this.plugin, this.dayStateFiles, (dateStr) =>
+      this.recoverUnreadMonth(dateStr),
+    )
     this.taskLoader = new TaskLoaderService()
     this.taskReloadCoordinator = new TaskReloadCoordinator(this)
     this.recipeService = new RecipeService(this.plugin)
@@ -2616,8 +2619,13 @@ export class TaskChuteView
   public async reloadTasksAndRestore(
     options: { runBoundaryCheck?: boolean; clearDayStateCache?: DayStateCacheClearMode; queueIfInProgress?: boolean } = {},
   ): Promise<void> {
-    await this.taskReloadCoordinator.reloadTasksAndRestore(options)
-    await this.reconcileInterruptedAiRunTasks()
+    this.reloadsRunning += 1
+    try {
+      await this.taskReloadCoordinator.reloadTasksAndRestore(options)
+      await this.reconcileInterruptedAiRunTasks()
+    } finally {
+      this.reloadsRunning -= 1
+    }
   }
 
   // ===========================================
@@ -2636,7 +2644,33 @@ export class TaskChuteView
     return new Date(y, (m || 1) - 1, d || 1)
   }
 
+  /** Before a change: a month this view could not read may be whole by now, though no one told it. */
+  private async recoverUnreadMonth(dateStr: string): Promise<void> {
+    // Recovering reloads the list, so a change made by a reload itself would wait for itself.
+    if (this.reloadsRunning > 0) return
+    const monthKey = dateStr.slice(0, 7)
+    await this.dayStateFiles.recoverMonth?.(monthKey, () => this.redrawMonth(monthKey))
+  }
+
+  private async redrawMonth(monthKey: string): Promise<void> {
+    const rows = new Map(this.taskInstances.map((inst) => [inst.instanceId, inst]))
+    this.cachedDaysOf(monthKey).forEach((dateKey) => this.dayStateManager.clear(dateKey))
+    await this.reloadTasksAndRestore({ runBoundaryCheck: false, clearDayStateCache: 'none' })
+    // The change waiting for this holds its row: keep that object in the list.
+    this.taskInstances = this.taskInstances.map((loaded) => {
+      const row = Object.assign(rows.get(loaded.instanceId) ?? loaded, loaded)
+      if (this.currentInstance === loaded) this.currentInstance = row
+      return row
+    })
+    this.renderTaskList()
+  }
+
+  private cachedDaysOf(monthKey: string): string[] {
+    return [...this.dayStateCache.keys()].filter((dateKey) => dateKey.startsWith(monthKey))
+  }
+
   private async ensureDayStateForDate(dateStr: string): Promise<DayState> {
+    await this.recoverUnreadMonth(dateStr)
     const state = await this.dayStateManager.ensure(dateStr)
     if (dateStr === this.getCurrentDateString()) {
       this.currentDayState = state
@@ -2654,6 +2688,7 @@ export class TaskChuteView
   }
 
   public async ensureDayStateForCurrentDate(): Promise<DayState> {
+    await this.recoverUnreadMonth(this.getCurrentDateString())
     const state = await this.dayStateManager.ensure()
     this.currentDayState = state
     this.currentDayStateKey = this.dayStateManager.getCurrentKey()
@@ -2788,6 +2823,7 @@ export class TaskChuteView
       mergeExternalChange?: (monthKey: string) => Promise<{
         merged: unknown
         affectedDateKeys: string[]
+        wasUnreadable?: boolean
       } | null>
     }
 
@@ -2806,6 +2842,7 @@ export class TaskChuteView
           for (const dateKey of result.affectedDateKeys) {
             affectedDates.add(dateKey)
           }
+          if (result.wasUnreadable) this.cachedDaysOf(key).forEach((dateKey) => affectedDates.add(dateKey))
         }
       } catch (error) {
         mergeFailed = true
@@ -2849,6 +2886,7 @@ export class TaskChuteView
       mergeExternalChange?: (monthKey: string) => Promise<{
         merged: unknown
         affectedDateKeys: string[]
+        wasUnreadable?: boolean
       } | null>
     },
   ): void {
@@ -2932,6 +2970,7 @@ export class TaskChuteView
               for (const dateKey of result.affectedDateKeys) {
                 affectedDates.add(dateKey)
               }
+              if (result.wasUnreadable) this.cachedDaysOf(key).forEach((dateKey) => affectedDates.add(dateKey))
             }
           } catch (error) {
             mergeFailed = true
@@ -3128,7 +3167,16 @@ export class TaskChuteView
     this.commentsController = new CommentsController({
       app: this.app,
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
-      store: this.dayStateManager,
+      store: {
+        getComments: (options) => this.dayStateManager.getComments(options),
+        addCommentTo: async (dateKey, input) => {
+          await this.recoverUnreadMonth(dateKey)
+          return this.dayStateManager.addCommentTo(dateKey, input)
+        },
+        updateComment: (id, text, dateKey) => this.dayStateManager.updateComment(id, text, dateKey),
+        deleteComment: (id, dateKey) => this.dayStateManager.deleteComment(id, dateKey),
+        restoreComment: (id, dateKey) => this.dayStateManager.restoreComment(id, dateKey),
+      },
       getDateKey: () => this.getCurrentDateString(),
       isViewingToday: () => {
         const today = new Date()
@@ -4573,6 +4621,7 @@ export class TaskChuteView
         mergeExternalChange?: (monthKey: string) => Promise<{
           merged: unknown
           affectedDateKeys: string[]
+          wasUnreadable?: boolean
         } | null>
       }
       const eventTimestamp = Date.now()
@@ -4771,6 +4820,7 @@ export class TaskChuteView
   }
 
   public async saveTaskOrders(): Promise<void> {
+    await this.recoverUnreadMonth(this.getCurrentDateString())
     await this.taskOrderManager.saveTaskOrders(this.taskInstances)
   }
 

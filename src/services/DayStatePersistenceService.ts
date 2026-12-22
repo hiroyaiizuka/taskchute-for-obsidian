@@ -109,6 +109,7 @@ export class DayStatePersistenceService {
   /** Only this view's own merge or reload brings its cached days up to date. */
   private readonly monthReads = new Map<string, { generation: number; lastNotice?: number }>();
   private readonly rejectedSnapshots = new WeakSet<DayState>();
+  private readonly recoveries = new Map<string, Promise<void>>();
   /**
    * The empty month handed out for a month read unreadable (or empty), shared
    * by every load until the file reads whole or a save lands, so two saves
@@ -562,10 +563,10 @@ export class DayStatePersistenceService {
    * text only when its turn comes, so a save started later is never written
    * over by an earlier one that took longer (a backup, for one).
    */
-  private writeMonth(monthKey: string, month: MonthlyDayStateFile): Promise<void> {
+  private writeMonth(monthKey: string, month: MonthlyDayStateFile, replaces?: string): Promise<void> {
     const generation = this.readGeneration(monthKey);
     const previous = this.monthWrites.get(monthKey) ?? Promise.resolve();
-    const write = previous.then(() => this.writeMonthNow(monthKey, month, generation));
+    const write = previous.then(() => this.writeMonthNow(monthKey, month, generation, replaces));
     const settled = write.then(
       () => undefined,
       () => undefined,
@@ -577,13 +578,22 @@ export class DayStatePersistenceService {
     return write;
   }
 
-  private async writeMonthNow(monthKey: string, month: MonthlyDayStateFile, generation: number): Promise<void> {
+  private async writeMonthNow(
+    monthKey: string,
+    month: MonthlyDayStateFile,
+    generation: number,
+    replaces?: string,
+  ): Promise<void> {
     if (this.needsReload(monthKey, generation)) await this.assertWritable(monthKey, generation);
     const path = this.getStatePath(monthKey);
     const file = this.plugin.app.vault.getAbstractFileByPath(path);
     const payload = JSON.stringify(month, null, 2);
     if (file && file instanceof TFile) {
       await this.backUpBeforeWrite(monthKey, file);
+    }
+    if (replaces !== undefined) {
+      const read = await this.readMonthFile(monthKey);
+      if (read.kind !== 'parsed' || read.raw !== replaces) throw new DayStateUnreadableError(monthKey);
     }
 
     this.recordLocalWrite(path, payload);
@@ -843,7 +853,10 @@ export class DayStatePersistenceService {
         await this.plugin.app.vault.modify(file, payload);
         const monthKey = this.extractMonthKeyFromPath(file.path);
         if (monthKey) {
-          this.shared.committed.set(monthKey, { payload });
+          // A save still to be merged is not in this file; its payload is renamed below.
+          if (this.shared.committed.get(monthKey)?.pendingSince === undefined) {
+            this.shared.committed.set(monthKey, { payload });
+          }
           this.cache.set(monthKey, monthly);
         }
       } catch (error) {
@@ -862,6 +875,10 @@ export class DayStatePersistenceService {
       if (renamePathsInMonthlyState(cached, normalizedOld, normalizedNew)) {
         this.cache.set(monthKey, cached);
       }
+    }
+    for (const saved of this.shared.committed.values()) {
+      const month = this.normalizeMonthlyState(JSON.parse(saved.payload));
+      if (renamePathsInMonthlyState(month, normalizedOld, normalizedNew)) saved.payload = JSON.stringify(month, null, 2);
     }
   }
 
@@ -883,23 +900,72 @@ export class DayStatePersistenceService {
   }
 
   /**
+   * Reads a month this view could not read once more, before a change the user
+   * is making. The month stays protected unless the merge and `redraw` both
+   * succeed and the file is then still the one that was merged.
+   * Returns undefined when the view is already up to date.
+   */
+  recoverMonth(monthKey: string, redraw: () => Promise<void>): Promise<void> | undefined {
+    if (!this.needsReload(monthKey)) return undefined;
+    let recovery = this.recoveries.get(monthKey);
+    if (!recovery) {
+      recovery = this.recoverMonthNow(monthKey, redraw).finally(() => this.recoveries.delete(monthKey));
+      this.recoveries.set(monthKey, recovery);
+    }
+    return recovery;
+  }
+
+  private async recoverMonthNow(monthKey: string, redraw: () => Promise<void>): Promise<void> {
+    const stale = this.monthReads.get(monthKey) ?? { generation: this.viewGeneration(monthKey) };
+    const { raw } = await this.mergeExternalChange(monthKey, true);
+    if (raw === undefined || this.needsReload(monthKey)) return;
+    const saved = () => this.shared.committed.get(monthKey)?.payload;
+    try {
+      await redraw();
+      const read = await this.readMonthFile(monthKey);
+      if (read.kind === 'parsed' && (read.raw === raw || read.raw === saved())) return;
+    } catch (error) {
+      console.warn('[DayStatePersistenceService] Failed to redraw the month read again:', monthKey, error);
+    }
+    this.shared.committed.set(monthKey, { payload: saved() ?? raw, pendingSince: stale.generation });
+    this.monthReads.set(monthKey, stale);
+  }
+
+  /**
    * Merge external changes (from Obsidian Sync) with local cache.
    * Uses OR-Set + Tombstone conflict resolution.
    * - deletedInstances: newer deletedAt/restoredAt wins
    * - hiddenRoutines: newer hiddenAt/restoredAt wins
    * - slotOverrides: newer updatedAt wins
+   *
+   * `recovering` writes back only over the file that was read. `raw` is what
+   * the file then holds, left out when it was not merged.
    */
-  async mergeExternalChange(monthKey: string): Promise<{
+  async mergeExternalChange(monthKey: string, recovering = false): Promise<{
     merged: MonthlyDayStateFile | null
     affectedDateKeys: string[]
+    wasUnreadable?: boolean
+    raw?: string
   }> {
-    // A fresh reader may already have filled the cache with the remote file.
-    const committed = this.needsReload(monthKey) ? this.shared.committed.get(monthKey) : undefined;
-    const localCached = committed ? this.normalizeMonthlyState(JSON.parse(committed.payload)) : this.cache.get(monthKey);
+    const cached = this.cache.get(monthKey);
     const generation = this.readGeneration(monthKey);
 
-    const read = await this.readMonthFile(monthKey);
-    if (read.kind === 'missing') {
+    let read: MonthFileRead;
+    let readAgain: boolean;
+    do {
+      const before = this.shared.committed.get(monthKey)?.payload;
+      read = await this.readMonthFile(monthKey);
+      readAgain = false;
+      // A save landing now is confirmed: merge it, not the one before it.
+      while (this.needsReload(monthKey) && this.monthWrites.has(monthKey)) {
+        await this.monthWrites.get(monthKey);
+        readAgain = read.kind !== 'parsed' || read.raw === before;
+      }
+    } while (readAgain);
+    // A fresh reader may already have filled the cache with the remote file.
+    const committed = this.needsReload(monthKey) ? this.shared.committed.get(monthKey) : undefined;
+    const localCached = committed ? this.normalizeMonthlyState(JSON.parse(committed.payload)) : cached;
+    if (read.kind === 'missing' && committed?.pendingSince === undefined) {
       return {
         merged: localCached ?? null,
         affectedDateKeys: [],
@@ -916,7 +982,8 @@ export class DayStatePersistenceService {
         affectedDateKeys: [],
       };
     }
-    const remoteState = read.month;
+    const remoteState = read.kind === 'parsed' ? read.month : this.normalizeMonthlyState({});
+    let raw = read.kind === 'parsed' ? read.raw : undefined;
 
     // A month read unreadable may have left the view's day caches built from
     // nothing, so the view reloads every day in the file. The month is freed
@@ -930,6 +997,8 @@ export class DayStatePersistenceService {
       return {
         merged: remoteState,
         affectedDateKeys: Object.keys(remoteState.days),
+        wasUnreadable,
+        raw,
       };
     }
 
@@ -1053,10 +1122,11 @@ export class DayStatePersistenceService {
     // Persist merged state if there were changes
     if (hasChanges) {
       try {
-        await this.writeMonth(monthKey, mergedMonthly);
+        await this.writeMonth(monthKey, mergedMonthly, recovering ? raw : undefined);
+        raw = this.shared.committed.get(monthKey)?.payload;
       } catch (error) {
         console.warn('[DayStatePersistenceService] Failed to persist merged state:', error);
-        if (committed?.pendingSince !== undefined) return { merged: null, affectedDateKeys: [] };
+        if (recovering || committed?.pendingSince !== undefined) return { merged: null, affectedDateKeys: [] };
       }
     } else if (committed && generation === this.readGeneration(monthKey)) {
       delete committed.pendingSince;
@@ -1068,6 +1138,8 @@ export class DayStatePersistenceService {
       affectedDateKeys: wasUnreadable
         ? Array.from(new Set([...affectedDateKeys, ...Object.keys(remoteState.days)]))
         : affectedDateKeys,
+      wasUnreadable,
+      raw,
     };
   }
 

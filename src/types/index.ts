@@ -398,6 +398,8 @@ export interface DayStateServiceAPI {
   mergeAndSaveMonth?(monthKey: string, localDayStates: Map<string, DayState>): Promise<void>
   /** Replace a month's day state with a backup's contents (restoring a backup set) */
   restoreMonth?(monthKey: string, raw: string): Promise<void>
+  /** Reads a month the view could not read once more; `redraw` drops its days and shows the merged ones. */
+  recoverMonth?(monthKey: string, redraw: () => Promise<void>): Promise<void> | undefined
   /** A handle for one view's day caches, keeping the months it read unreadable to itself */
   forView?(): DayStateServiceAPI
 }
