@@ -56,7 +56,7 @@ export function updateKey(field: AiProposalUpdateKey, value: string): string {
   return 'update:' + field + ':' + bytesToHex(sha256(value))
 }
 
-/** Remember only successful writes. A revised field has a different key. */
+/** Remember only successful writes, and of an updated field only the latest, so an earlier text can be proposed again. */
 export function proposalRevisions(seed: Iterable<string> = []): {
   merge: (keys: Iterable<string>) => void
   keepNew: (proposal: AiProposal) => AiProposal
@@ -64,7 +64,20 @@ export function proposalRevisions(seed: Iterable<string> = []): {
   /** What has been written so far, to keep across a restart and pass back as `seed`. */
   written: () => string[]
 } {
-  const written = new Set<string>(seed)
+  const written = new Set<string>()
+  // A record that could not be saved still names these. They must not come back from it.
+  const replaced = new Set<string>()
+  const add = (key: string) => {
+    const field = /^update:\w+:/u.exec(key)?.[0]
+    const earlier = field ? [...written].filter(old => old !== key && old.startsWith(field)) : []
+    for (const old of earlier) {
+      written.delete(old)
+      replaced.add(old)
+    }
+    replaced.delete(key)
+    written.add(key)
+  }
+  for (const key of seed) add(key)
   const taskKey = (task: AiProposalTask) => creationKey('task', task.name)
   const goalKey = (goal: AiProposalGoal) => creationKey('goal', goal.name)
   // The line as it is written into the note, so a change only in line breaks is the same line.
@@ -79,7 +92,7 @@ export function proposalRevisions(seed: Iterable<string> = []): {
     return update
   }
   return {
-    merge: keys => { for (const key of keys) written.add(key) },
+    merge: keys => { for (const key of keys) if (!replaced.has(key)) add(key) },
     keepNew: (proposal) => ({
       ...proposal,
       update: newUpdates(proposal),
@@ -92,7 +105,7 @@ export function proposalRevisions(seed: Iterable<string> = []): {
       if (result.logged > 0) for (const line of kept.log) written.add(logKey(line))
       for (const field of result.updatedFields) {
         const value = kept.update?.[field]
-        if (value) written.add(updateKey(field, value))
+        if (value) add(updateKey(field, value))
       }
     },
     written: () => [...written],

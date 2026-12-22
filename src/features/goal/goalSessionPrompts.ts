@@ -1,4 +1,5 @@
 import { getCurrentLocale } from '@/i18n'
+import { AI_PROPOSAL_LIMITS } from './proposal/AiProposal'
 
 /**
  * The words of the goal tree's AI sessions (goal "Advance" / "Brainstorm",
@@ -25,7 +26,8 @@ const EN = {
     goalLimits:
       '- For the goal’s notes section or tables, MEMORY.md or other notes, do not offer to update them. Show only a suggestion for manual editing. Do not add keys to the JSON or claim you updated them.',
     projectUpdate:
-      '- Use `update.content` for the project note (keep its headings) and `update.instructions` for the AI instructions (AGENTS.md). For both fields, include only the full body without frontmatter. Omit unchanged fields.',
+      '- Use `update.content` for the project note (keep its headings) and `update.instructions` for the AI instructions (AGENTS.md). For both fields, include only the full body without frontmatter. Omit unchanged fields. ' +
+      `If a body would be longer than ${AI_PROPOSAL_LIMITS.body} characters, leave that field out and show only a suggestion for manual editing.`,
     projectLimits:
       '- For project memory, the linked goal or other notes, do not offer to update them. Show only a suggestion for manual editing. Do not add keys to the JSON or claim you updated them.',
     proposal:
@@ -109,7 +111,8 @@ const JA: GoalSessionPrompts = {
     goalLimits:
       '- ゴールのメモ欄や表、MEMORY.md やほかのノートは、書き換えるか聞かず、手動で反映できるよう案だけを見せる。JSON にキーを足さず、更新したと言わない',
     projectUpdate:
-      '- プロジェクトのノートは見出しを保って `update.content` に、AI への指示（AGENTS.md）は `update.instructions` に入れる。どちらも frontmatter を除いた本文全体を入れる。変えない項目は入れない',
+      '- プロジェクトのノートは見出しを保って `update.content` に、AI への指示（AGENTS.md）は `update.instructions` に入れる。どちらも frontmatter を除いた本文全体を入れる。変えない項目は入れない。' +
+      `本文が ${AI_PROPOSAL_LIMITS.body} 文字を超えるときは、その項目を入れず、手動で反映できるよう案だけを見せる`,
     projectLimits:
       '- プロジェクトのメモリ、つないだゴールやほかのノートは、書き換えるか聞かず、手動で反映できるよう案だけを見せる。JSON にキーを足さず、更新したと言わない',
     proposal:

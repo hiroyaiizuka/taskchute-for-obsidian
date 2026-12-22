@@ -1,7 +1,7 @@
 import { getLanguage, TFile, type App } from 'obsidian'
 import { initializeLocaleManager } from '@/i18n'
 import { advancePrompt, brainstormPrompt, projectAdvancePrompt, projectBrainstormPrompt } from '@/features/goal/goalSession'
-import { parseAiProposal, type AiProposalTargetKind } from '@/features/goal/proposal/AiProposal'
+import { AI_PROPOSAL_LIMITS, parseAiProposal, type AiProposalTargetKind } from '@/features/goal/proposal/AiProposal'
 import { receiveProposal } from '@/features/goal/proposal/receiveProposal'
 
 const goal = { goalName: 'Launch', goalNotePath: '/Goals/Launch.md', proposalPath: '/proposal.json' }
@@ -57,6 +57,7 @@ describe.each(['ja', 'en'] as const)('prompt wording only (%s)', (locale) => {
       expect(prompt).toMatch(locale === 'ja'
         ? /`update\.content`.*AGENTS\.md.*`update\.instructions`.*どちらも frontmatter を除いた本文全体/
         : /`update\.content`.*`update\.instructions`.*AGENTS\.md.*For both fields, include only the full body without frontmatter/)
+      expect(prompt).toMatch(new RegExp(AI_PROPOSAL_LIMITS.body + (locale === 'ja' ? ' 文字を超える.*入れず.*手動' : ' characters.*leave.*out.*manual')))
     }
   })
 

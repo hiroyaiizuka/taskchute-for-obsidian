@@ -22,6 +22,7 @@ import { ProjectInstructionsStore, aiRoomsRoot, projectsFolderOf, type PickedPro
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { goalTemplateHeadings } from './registerGoalCommands'
 import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type AiProposalUpdate } from './proposal/AiProposal'
+import type { AiProposalApplyResult } from './proposal/AiProposalApplier'
 import { openWrittenNotes } from './proposal/openWrittenNotes'
 import { proposalStateFor } from './proposal/proposalState'
 import { claimSession, ensureProposalInbox, newProposalPath, readWrittenRecord, saveWrittenRecord, watchProposal } from './proposal/ProposalInbox'
@@ -612,13 +613,20 @@ export function watchSessionProposals(
   const active = () => loaded && plugin.aiTaskManager === manager
   const refresh = async () => shared.revisions.merge(await readWrittenRecord(app.vault.adapter, proposalPath))
   let processing = 0
+  let misses = 0
   const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
     previous,
     previousMtime,
     // Leave the proposal available for retry if its record cannot be read.
-    beforeTake: refresh,
+    beforeTake: () => refresh().then(() => { misses = 0 }, error => {
+      const before = misses
+      // The next poll retries a single miss. Without one, it counts as lasting.
+      misses += isRunAlive(manager, runId) ? 1 : 2
+      if (before < 2 && misses >= 2) new Notice(t('goals.proposal.unreadable'))
+      throw error
+    }),
     isAlive: () => isRunAlive(manager, runId),
     onStop: () => {
       shared.stopWatch = undefined
@@ -630,16 +638,20 @@ export function watchSessionProposals(
     canRetry: () => processing === 0,
     onProposal: (text, consume, retry) => {
       processing++
-      let selected: ProjectUpdateApproval | undefined
+      let decision: ProjectUpdateApproval | undefined
       let cancelled = false
       let deferred = false
       const pending: { kept: AiProposal | null } = { kept: null }
       shared.queue = shared.queue.then(async () => {
-        // A resumed proposal may briefly disappear while the CLI rewrites the same selection.
         const failures = proposalRetry(app.vault.adapter, proposalPath, text, previous)
-        const resubmitted = retry || failures.resumed
-        const retryOnly = resubmitted ? await failures.read() : null
-        if (resubmitted && !retryOnly) return
+        // A resumed proposal may briefly disappear while the CLI rewrites the same selection.
+        const retryOnly = retry || failures.resumed ? await failures.read() : null
+        const recordWrites = async (kept: AiProposal, result: AiProposalApplyResult) => {
+          shared.revisions.remember(kept, result)
+          // Skipping the save after one bad read would let a restart repeat what was just made.
+          await refresh().catch(refresh)
+          await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
+        }
         const result = await receiveProposal(
           {
             app,
@@ -650,8 +662,16 @@ export function watchSessionProposals(
             saveInstructions: (project, text, expected) => store.saveApproved(project, text, expected, active),
             isActive: active,
             proposalCurrent: async () => await app.vault.adapter.read(proposalPath) === text,
-            onProjectCancel: () => { cancelled = true },
-            onProjectSelection: selection => { selected = selection },
+            beforeReview: async result => {
+              if (!pending.kept) return
+              await failures.save(pending.kept, result)
+              await recordWrites(pending.kept, result)
+            },
+            onProjectCancel: () => {
+              cancelled = true
+              decision = { content: false, instructions: false }
+            },
+            onProjectSelection: selection => { decision = selection },
             registerCleanup: cleanup => {
               if (ended) cleanup()
               else cleanups.add(cleanup)
@@ -659,30 +679,24 @@ export function watchSessionProposals(
             },
             keep: proposal => {
               const kept = shared.revisions.keepNew(proposal)
-              if (retryOnly) {
-                const remaining = retryOnly(kept)
-                deferred = remaining.deferred
-                pending.kept = remaining.proposal
-              } else pending.kept = kept
-              return pending.kept
+              const remaining = retryOnly ? retryOnly(kept) : { proposal: kept, deferred: false }
+              pending.kept = remaining?.proposal ?? null
+              deferred = remaining?.deferred ?? false
+              return pending.kept ?? { ...kept, tasks: [], goals: [], log: [], update: undefined }
             },
           },
           text,
           target,
           kind,
         )
-        if (result && pending.kept) {
-          shared.revisions.remember(pending.kept, result)
-          await refresh()
-          await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
-        }
         if (!pending.kept) return
-        const interrupted = retryOnly && !selected && !cancelled ? pending.kept.update : undefined
-        await failures.save(result, selected ?? interrupted)
-        if (!active()) return
         // Only an explicit rejection can discard replacements that were never saved.
         const expectedUpdates = Object.keys(pending.kept.update ?? {}).length
-        if (!deferred && !result?.failed.length && (cancelled || (result?.updated ?? 0) === expectedUpdates)) await consume()
+        const done = !deferred && !result?.failed.length && (cancelled || (result?.updated ?? 0) === expectedUpdates)
+        await failures.save(pending.kept, result, decision, done)
+        if (result) await recordWrites(pending.kept, result)
+        if (!active()) return
+        if (done) await consume()
         if (!result || result.written.length === 0) return
         const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
         await openWrittenNotes(app.workspace, result.written, host)

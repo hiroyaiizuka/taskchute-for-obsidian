@@ -188,6 +188,7 @@ test.each([false, true])('resume after a selective save never repeats a task (re
 
 test.each(['live', 'selective'])('a failed %s record still allows remaining replacements after exit', async failed => {
   const s = setup()
+  const write = s.adapter.write.getMockImplementation()!
   if (failed === 'selective') {
     s.files.set(path, tasks('First', 'Next'))
     s.start()
@@ -198,12 +199,16 @@ test.each(['live', 'selective'])('a failed %s record still allows remaining repl
     s.startSession(s.files.get(path))
     s.files.set(path, s.text)
   } else {
-    s.adapter.write.mockRejectedValueOnce(new Error('offline'))
+    s.adapter.write.mockImplementation(async (p, data) => {
+      if (p === record) throw new Error('offline')
+      await write(p, data)
+    })
     s.startSession()
   }
   await poll()
   expect(confirmation()).toBeTruthy()
   await s.end()
+  s.adapter.write.mockImplementation(write)
   expect(s.files.has(record)).toBe(failed === 'selective')
   expect(s.files.get(path)).toBe(s.text)
   if (failed === 'live') s.start()
@@ -345,7 +350,9 @@ test.each(['failed', 'unselected'])('after selective import a resend only retrie
   expect(s.files.get(path)).toBe(s.text)
   expect(s.files.get(s.note)).toBe(header + 'Body\n')
   expect(s.files.get(rules)).toBe('Manual edit\n')
-  expect(confirmation()).toBeNull()
+  // The CLI ended before the project note was decided, so that review comes back too.
+  const waiting = Array.from(document.querySelectorAll<HTMLElement>('.taskchute-proposal-confirm input'), input => input.dataset.field)
+  expect(waiting).toEqual(reason === 'failed' ? ['content'] : [])
 })
 
 test('a failed second task can be selected from the original after a live session', async () => {
@@ -437,13 +444,13 @@ test('selective failure keeps earlier failed tasks and requires fresh project ap
   s.startSession()
   await poll()
   await s.end()
-  expect(s.files.get(path + '.retry')?.split('\n')).toHaveLength(1)
+  expect(s.files.get(path + '.retry')?.split('\n')).toHaveLength(3)
   s.start()
   await s.review()
   s.vault.process.mockRejectedValueOnce(new Error('offline'))
   check('content').click()
   await submit()
-  expect(s.files.get(path + '.retry')?.split('\n')).toHaveLength(2)
+  expect(s.files.get(path + '.retry')?.split('\n')).toHaveLength(3)
   const manual = header + 'Manual\n'
   s.files.set(s.note, manual)
   const stamp = await s.adapter.stat()
@@ -453,7 +460,7 @@ test('selective failure keeps earlier failed tasks and requires fresh project ap
   expect(s.create.mock.calls.map(([name]) => name)).toEqual(['First', 'Next', 'First'])
   expect(s.files.get(s.note)).toBe(manual)
   expect(confirmation().textContent).toContain('Manual')
-  expect(confirmation().querySelector('[data-field="instructions"]')).toBeNull()
+  expect(confirmation().querySelector<HTMLInputElement>('[data-field="instructions"]')?.checked).toBe(false)
   confirmation().querySelector<HTMLInputElement>('[data-field="content"]')!.click()
   confirmation().querySelector<HTMLButtonElement>('.mod-cta')!.click()
   await tick()

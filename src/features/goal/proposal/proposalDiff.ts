@@ -90,6 +90,17 @@ export class StaleTargetError extends Error {
   }
 }
 
+/** The project links its instructions to another note, which a proposal must not replace. */
+export class InstructionsNotReplaceableError extends StaleTargetError {
+  constructor(readonly path: string) {
+    super(path)
+  }
+}
+
+export function assertInstructionsFile(path: string): void {
+  if (!/(^|\/)AGENTS\.md$/i.test(path)) throw new InstructionsNotReplaceableError(path)
+}
+
 type SnapshotVault = Pick<Vault, 'getAbstractFileByPath' | 'read' | 'adapter'>
 
 export async function captureFileSnapshot(vault: SnapshotVault, target: TFile | string): Promise<FileSnapshot> {

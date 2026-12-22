@@ -4,7 +4,10 @@ import { formatDate } from '@/utils/date'
 import { AI_PROPOSAL_UPDATE_KEYS, parseAiProposal, type AiProposal } from './AiProposal'
 import { applyAiProposal, type AiProposalApplierDeps, type AiProposalApplyResult } from './AiProposalApplier'
 import { ProjectUpdateConfirmModal, type ProjectUpdateApproval, type ProjectUpdateConfirmRequest } from './ProjectUpdateConfirmModal'
-import { captureFileSnapshot, extractNoteBody, StaleTargetError, verifyFileSnapshot, type FileSnapshot } from './proposalDiff'
+import {
+  assertInstructionsFile, captureFileSnapshot, extractNoteBody, InstructionsNotReplaceableError, StaleTargetError, verifyFileSnapshot,
+  type FileSnapshot,
+} from './proposalDiff'
 
 export type { ProjectUpdateApproval, ProjectUpdateConfirmRequest } from './ProjectUpdateConfirmModal'
 
@@ -15,6 +18,8 @@ export interface ReceiveProposalDeps {
   headings: AiProposalApplierDeps['headings']
   saveInstructions?: (project: TFile, text: string, expected: FileSnapshot) => Promise<TFile | null | void>
   readInstructions?: (project: TFile) => Promise<{ path: string | null; raw: string | null }>
+  /** What was made before the project review opens, which may never return. */
+  beforeReview?: (result: AiProposalApplyResult) => Promise<void>
   onProjectCancel?: () => void
   onProjectSelection?: (selection: ProjectUpdateApproval) => void
   proposalCurrent?: () => Promise<boolean>
@@ -27,6 +32,10 @@ export interface ReceiveProposalDeps {
   /** What of the proposal to write (proposalRevisions().keepNew: what an earlier one did not make). */
   keep?: (proposal: AiProposal) => AiProposal
   notify?: (message: string) => void
+}
+
+function notifierOf(deps: ReceiveProposalDeps): (message: string) => void {
+  return deps.notify ?? (message => new Notice(message))
 }
 
 async function confirmChanges(deps: ReceiveProposalDeps, request: ProjectUpdateConfirmRequest): Promise<ProjectUpdateApproval | null> {
@@ -56,9 +65,10 @@ async function confirmChanges(deps: ReceiveProposalDeps, request: ProjectUpdateC
 async function instructionsSnapshot(deps: ReceiveProposalDeps, target: TFile): Promise<FileSnapshot> {
   const snapshot = await deps.readInstructions?.(target)
   if (!snapshot?.path || !deps.saveInstructions || snapshot.path === target.path ||
-      !/(^|\/)AGENTS\.md$/i.test(snapshot.path) || (snapshot.raw !== null && typeof snapshot.raw !== 'string')) {
+      (snapshot.raw !== null && typeof snapshot.raw !== 'string')) {
     throw new StaleTargetError(target.path)
   }
+  assertInstructionsFile(snapshot.path)
   return { path: snapshot.path, raw: snapshot.raw }
 }
 
@@ -90,7 +100,11 @@ async function projectChanges(
       request.instructions = { path: rules.path, before: rules.raw === null ? null : extractNoteBody(rules.raw), after: text }
     }
     const approval = await confirmChanges(deps, request)
-    if (!approval) return null
+    if (!approval) {
+      if (deps.isActive?.() !== false) notifierOf(deps)(t('goals.proposalConfirm.undecided',
+        'The project changes were not saved. To review them again, ask the AI in the conversation to send the same proposal.'))
+      return null
+    }
     if (approval.content !== true) body = undefined
     if (approval.instructions !== true) text = undefined
     if (!body && !text) {
@@ -136,7 +150,7 @@ export async function receiveProposal(
   kind: AiProposal['target']['kind'],
 ): Promise<AiProposalApplyResult | null> {
   if (deps.isActive?.() === false) return null
-  const notify = deps.notify ?? ((message: string) => new Notice(message))
+  const notify = notifierOf(deps)
   const parsed = parseAiProposal(text)
   if (!parsed.ok) {
     notify(
@@ -168,22 +182,29 @@ export async function receiveProposal(
   const result = await applyAiProposal(applier, review ? { ...kept, update: undefined } : kept, target)
   if (review && deps.isActive?.() !== false) {
     try {
+      await deps.beforeReview?.(result)
       const changes = await projectChanges(deps, kept, target, applier)
       if (changes) {
         result.updatedFields = changes.updatedFields
         result.written = changes.written
         result.failed.push(...changes.failed)
       }
-    } catch {
-      if (deps.isActive?.() !== false) notify(t('goals.proposalConfirm.changed',
-        'The note changed or could not be read. Review the latest version and try again.'))
+    } catch (error) {
+      if (deps.isActive?.() !== false) notify(error instanceof InstructionsNotReplaceableError
+        ? t('goals.proposalConfirm.notReplaceable',
+          'The project changes were not saved. This project keeps its AI instructions in {path}, and a proposal can only replace AGENTS.md. Edit that note yourself, or ask the AI for the project note alone.',
+          { path: error.path })
+        : t('goals.proposalConfirm.changed',
+          'The project changes were not saved because a note changed or could not be read. Check the project and its instructions, then ask the AI in the conversation to send a new proposal based on the latest version.'))
     }
   }
   const count = String(result.created.length + result.logged + result.updated)
   if (count === '0' && !result.failed.length) return null
   if (deps.isActive?.() === false) return result
+  const names = result.failed.map((item) => item.name).join(', ')
   if (review && result.failed.some(failure => failure.kind === 'target')) {
-    notify(t('goals.proposalConfirm.failed', 'Could not save all selected changes. Check the project and its instructions.'))
+    notify(t('goals.proposalConfirm.failed',
+      'Some changes were not saved: {names}. Check the project and its instructions, then ask the AI in the conversation to send the same proposal again.', { names }))
     return result
   }
   notify(
@@ -191,7 +212,7 @@ export async function receiveProposal(
       ? t('goals.proposal.done', 'Created {count}.', { count })
       : t('goals.proposal.partly', 'Created {count}. Could not create: {names}', {
           count,
-          names: result.failed.map((item) => item.name).join(', '),
+          names,
         }),
   )
   return result

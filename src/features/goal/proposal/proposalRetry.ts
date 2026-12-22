@@ -1,60 +1,89 @@
 import { sha256 } from '@noble/hashes/sha2'
 import { bytesToHex } from '@noble/hashes/utils'
 import type { DataAdapter } from 'obsidian'
-import { parseAiProposal, type AiProposal, type AiProposalUpdate } from './AiProposal'
+import {
+  AI_PROPOSAL_UPDATE_KEYS, parseAiProposal,
+  type AiProposal, type AiProposalGoal, type AiProposalLog, type AiProposalTask, type AiProposalUpdateKey,
+} from './AiProposal'
 import type { AiProposalApplyResult } from './AiProposalApplier'
-import type { ProjectUpdateApproval } from './ProjectUpdateConfirmModal'
 
-const fields = ['content', 'instructions'] as const
 const digest = (text: string) => bytesToHex(sha256(text))
+const taskItem = (task: AiProposalTask) => 'task:' + task.name
+const goalItem = (goal: AiProposalGoal) => 'goal:' + goal.name
+const logItem = (line: AiProposalLog) => 'log:' + line.date + ' ' + line.text
+
+function fieldsOf(proposal: AiProposal): AiProposalUpdateKey[] {
+  return AI_PROPOSAL_UPDATE_KEYS[proposal.target.kind].filter(field => proposal.update?.[field])
+}
+
+function itemsOf(proposal: AiProposal): string[] {
+  return [...fieldsOf(proposal), ...proposal.tasks.map(taskItem), ...proposal.goals.map(goalItem), ...proposal.log.map(logItem)]
+}
 
 function revisionOf(text: string): string {
   const parsed = parseAiProposal(text)
   return digest(parsed.ok ? JSON.stringify(parsed.proposal) : text)
 }
 
-/** The success record alone cannot distinguish a failed task from an unselected one. */
+/** The success record alone cannot distinguish a failed or undecided item from an unselected one. */
 export function proposalRetry(adapter: DataAdapter, path: string, text: string, previous?: string) {
   const file = path + '.retry'
+  // The revision handled last. Quitting between polls can leave one that no session has taken.
+  const handled = path + '.handled'
   const revision = revisionOf(text)
   const resumed = previous !== undefined && (previous === text || revisionOf(previous) === revision)
+  // Earlier records used the exact JSON bytes. Accept them only for this same proposal.
+  const sources = [revision, digest(text), ...(resumed ? [digest(previous)] : [])]
   const token = (item: string, source = revision) => digest(JSON.stringify([source, item]))
-  const task = (name: string) => token('task:' + name)
+  const readPending = async () => {
+    const pending = new Set(await adapter.exists(file) ? (await adapter.read(file)).split('\n') : [])
+    return (item: string) => sources.some(source => pending.has(token(item, source)))
+  }
 
   return {
     resumed,
+    /** What an explicit resend may write of `kept`, or null when all of it was left out on purpose. */
     async read() {
-      if (!await adapter.exists(file)) return null
-      const failed = new Set((await adapter.read(file)).split('\n'))
-      // Earlier records used the exact JSON bytes. Accept them only for this same proposal.
-      const sources = [revision, digest(text)]
-      if (resumed && previous !== text) sources.push(digest(previous))
-      const matches = (item: string) => sources.some(source => failed.has(token(item, source)))
+      const left = await readPending()
+      const last = await adapter.exists(handled) ? await adapter.read(handled) : null
       return (kept: AiProposal) => {
-        const update: AiProposalUpdate = {}
-        for (const field of fields) {
-          if (kept.update?.[field] && matches(field)) update[field] = kept.update[field]
+        const all = itemsOf(kept)
+        const items = all.filter(left)
+        if (items.length) {
+          const rest: AiProposal = {
+            ...kept,
+            update: Object.fromEntries(fieldsOf(kept).filter(left).map(field => [field, kept.update?.[field]])),
+            tasks: kept.tasks.filter(task => left(taskItem(task))),
+            goals: kept.goals.filter(goal => left(goalItem(goal))),
+            log: kept.log.filter(line => left(logItem(line))),
+          }
+          return { proposal: rest, deferred: items.length !== all.length }
         }
-        const tasks = kept.tasks.filter(item => matches('task:' + item.name))
-        const deferred = tasks.length !== kept.tasks.length || kept.goals.length > 0 || kept.log.length > 0 ||
-          Object.keys(update).length !== Object.keys(kept.update ?? {}).length
-        return { proposal: { ...kept, tasks, goals: [], log: [], update }, deferred }
+        return last === null || !sources.includes(last) ? { proposal: kept, deferred: false } : null
       }
     },
-    async save(result: AiProposalApplyResult | null, retryFields?: ProjectUpdateApproval | AiProposalUpdate, remaining?: AiProposal) {
-      // A selective save can leave earlier failures untouched. Keep only those still outstanding.
-      const prior = remaining && (await this.read())?.(remaining).proposal
-      const failed = new Set(prior?.tasks.map(item => task(item.name)))
-      for (const item of result?.failed ?? []) {
-        if (item.kind === 'task') failed.add(task(item.name))
+    /**
+     * A field missing from `decision` still waits for one. `done` leaves nothing to resend.
+     * After a selective save, `remaining` is all that is still unwritten: earlier leftovers in it are kept.
+     */
+    async save(
+      kept: AiProposal, result: AiProposalApplyResult | null,
+      decision?: Partial<Record<AiProposalUpdateKey, boolean>>, done = false, remaining?: AiProposal,
+    ) {
+      const failed = new Set(result?.failed.map(({ kind, name }) => kind + ':' + name))
+      const items = new Set([
+        ...fieldsOf(kept).filter(field => !result?.updatedFields.includes(field) && decision?.[field] !== false),
+        ...[...kept.tasks.map(taskItem), ...kept.goals.map(goalItem)].filter(item => failed.has(item)),
+        ...(result?.logged ? [] : kept.log.map(logItem)),
+      ])
+      try {
+        if (remaining) for (const item of itemsOf(remaining).filter(await readPending())) items.add(item)
+        if (items.size) await adapter.write(file, [...items].map(item => token(item)).join('\n'))
+        else if (await adapter.exists(file)) await adapter.remove(file)
+        await adapter.write(handled, done ? '' : revision)
+      } catch (error) {
+        console.warn('[Goals] Could not record what is left of the proposal', file, error)
       }
-      for (const field of fields) {
-        if ((prior?.update?.[field] || retryFields?.[field]) && !result?.updatedFields.includes(field)) {
-          failed.add(token(field))
-        }
-      }
-      if (failed.size) await adapter.write(file, [...failed].join('\n'))
-      else if (await adapter.exists(file)) await adapter.remove(file)
     },
   }
 }

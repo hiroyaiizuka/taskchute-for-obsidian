@@ -216,8 +216,7 @@ export class UnappliedProposalImporter {
       await this.verifyInbox(preview)
       if (successes.length) await adapter.write(this.record, record)
       const retry = proposalRetry(adapter, this.path, preview.proposalText)
-      const failedUpdate = result.failed.some(item => item.kind === 'target') ? selected.update : undefined
-      await retry.save(result, failedUpdate, revisions.keepNew(preview.proposal))
+      await retry.save(selected, result, undefined, false, revisions.keepNew(preview.proposal))
       if (!successes.length) return 'failed'
       await this.verifyInbox(preview, record)
     } catch {

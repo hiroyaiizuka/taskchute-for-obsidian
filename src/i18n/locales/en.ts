@@ -1288,8 +1288,10 @@ export const en = {
       save: "Save selected changes",
       empty: "Empty",
       unchanged: "No changes",
-      changed: "The note changed or could not be read. Review the latest version and try again.",
-      failed: "Could not save all selected changes. Check the project and its instructions.",
+      changed: "The project changes were not saved because a note changed or could not be read. Check the project and its instructions, then ask the AI in the conversation to send a new proposal based on the latest version.",
+      failed: "Some changes were not saved: {names}. Check the project and its instructions, then ask the AI in the conversation to send the same proposal again.",
+      undecided: "The project changes were not saved. To review them again, ask the AI in the conversation to send the same proposal.",
+      notReplaceable: "The project changes were not saved. This project keeps its AI instructions in {path}, and a proposal can only replace AGENTS.md. Edit that note yourself, or ask the AI for the project note alone.",
     },
     proposal: {
       review: "Review proposal",
