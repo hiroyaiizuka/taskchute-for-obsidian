@@ -10,6 +10,7 @@ import {
 import type DayStateStoreService from '@/services/DayStateStoreService'
 import { isHidden as isHiddenEntry } from '@/services/dayState/conflictResolver'
 import type { SectionConfigService } from '@/services/SectionConfigService'
+import { timerSelector, type RunningTaskDeletion, type RunningTasksService } from './RunningTasksService'
 import type { ScopedTranslator } from '@/i18n'
 
 type HiddenRoutineEntry = HiddenRoutine | string
@@ -72,7 +73,8 @@ export interface TaskMutationHost {
   sortTaskInstancesByTimeOrder: () => void
   getOrderKey: (inst: TaskInstance) => string | null
   dayStateManager: DayStateStoreService
-  removeRunningTaskRecord?: (params: { instanceId?: string; taskPath?: string; taskId?: string }) => Promise<unknown>
+  runningTasksService?: Pick<RunningTasksService, 'updateTimer'>
+  removeRunningTaskRecord?: (params: RunningTaskDeletion) => Promise<unknown>
   removeTaskLogForInstanceOnDate?: (
     instanceId: string,
     dateKey: string,
@@ -249,11 +251,7 @@ export default class TaskMutationService {
   private async cleanupDuplicateRunningRecord(inst: TaskInstance): Promise<void> {
     if (typeof this.host.removeRunningTaskRecord !== 'function') return
     try {
-      await this.host.removeRunningTaskRecord({
-        instanceId: inst.instanceId,
-        taskPath: inst.task?.path,
-        taskId: inst.task?.taskId,
-      })
+      await this.host.removeRunningTaskRecord(timerSelector(inst, this.host.getCurrentDateString()))
     } catch (error) {
       console.warn(
         '[TaskMutationService] duplicate rollback running-state cleanup failed',
@@ -407,6 +405,8 @@ export default class TaskMutationService {
   }
 
   async deleteInstance(inst: TaskInstance): Promise<boolean> {
+    const wasRunning = inst.state === 'running'
+    const selector = timerSelector(wasRunning ? inst : { ...inst, startTime: undefined }, this.host.getCurrentDateString())
     let removedIndex = -1
     let rollbackDateKey: string | undefined
     let rollbackDayState: MutationDayState | undefined
@@ -502,13 +502,8 @@ export default class TaskMutationService {
       await this.host.persistDayState(dateKey)
 
       if (typeof this.host.removeRunningTaskRecord === 'function') {
-        try {
-          await this.host.removeRunningTaskRecord({
-            instanceId: inst.instanceId,
-          })
-        } catch (error) {
-          console.warn('[TaskMutationService] delete running-state cleanup failed', error)
-        }
+        const removed = await this.host.removeRunningTaskRecord({ ...selector, rejectChanged: true })
+        if (wasRunning && removed === 0) throw new Error('Timer missing before row deletion')
       }
 
       if (!inst.task.isRoutine) {
@@ -711,6 +706,7 @@ export default class TaskMutationService {
   async moveInstanceToSlot(inst: TaskInstance, newSlot: string, stateInsertIndex?: number): Promise<void> {
     const previousSlot = inst.slotKey ?? 'none'
     const previousOrder = inst.order
+    let ordersSaved = false
     try {
       const ready = this.host.readyToChange?.(inst)
       if (ready) await ready
@@ -729,6 +725,10 @@ export default class TaskMutationService {
       inst.slotKey = targetSlot
       inst.order = this.host.calculateSimpleOrder(insertIndex, peerTasks)
       await this.host.saveTaskOrders()
+      if (inst.state === 'running') {
+        ordersSaved = true
+        await this.host.runningTasksService?.updateTimer(inst, this.host.getCurrentDateString(), { slotKey: targetSlot })
+      }
       this.persistSlotAssignment(inst)
       this.host.sortTaskInstancesByTimeOrder()
       this.safeRenderTaskList()
@@ -736,6 +736,11 @@ export default class TaskMutationService {
       console.error('[TaskMutationService] moveInstanceToSlot failed', error)
       inst.slotKey = previousSlot
       inst.order = previousOrder
+      if (ordersSaved) {
+        await this.host.saveTaskOrders().catch((cause: unknown) => {
+          console.error('[TaskMutationService] Could not restore the previous task order', cause)
+        })
+      }
       new Notice(this.host.tv('notices.taskMoveFailed', 'Failed to move task'))
     }
   }

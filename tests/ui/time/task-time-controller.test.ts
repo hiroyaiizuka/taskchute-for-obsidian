@@ -207,7 +207,7 @@ describe('TaskTimeController', () => {
     }
   })
 
-  test('transitionToRunningWithStart still runs the start hook when running-state persistence rejects', async () => {
+  test('failed timer persistence leaves the task idle without starting AI', async () => {
     const persistenceError = new Error('running state failed')
     const onInstanceStarted = jest.fn(async () => Promise.resolve())
     const host = {
@@ -236,10 +236,11 @@ describe('TaskTimeController', () => {
       ) => Promise<void>
     }).transitionToRunningWithStart.bind(controller)
 
-    await expect(transition(instance, '10:00')).rejects.toBe(persistenceError)
+    await transition(instance, '10:00')
 
-    expect(instance.state).toBe('running')
-    expect(onInstanceStarted).toHaveBeenCalledWith(instance)
+    expect(instance.state).toBe('idle')
+    expect(onInstanceStarted).not.toHaveBeenCalled()
+    expect(Notice).toHaveBeenCalledWith('Failed to save running task')
     expect(host.renderTaskList).not.toHaveBeenCalled()
   })
 

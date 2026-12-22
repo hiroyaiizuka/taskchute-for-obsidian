@@ -213,6 +213,7 @@ export default class TaskScheduleController {
         }
       }
 
+      if (runningRecordMoved) inst.date = dateStr
       structuralMoveCompleted = true
       if (options.quiet) return true
       const movedAlong = (await this.host.onInstanceMoved?.(inst, dateStr)) ?? 0
@@ -236,7 +237,7 @@ export default class TaskScheduleController {
         this.host.moveRunningTaskToDate
       ) {
         try {
-          const restored = await this.host.moveRunningTaskToDate(inst, sourceDateKey)
+          const restored = await this.host.moveRunningTaskToDate({ ...inst, date: dateStr }, sourceDateKey)
           if (restored === 0) {
             console.error(
               '[TaskScheduleController] Running-task move compensation matched no record',

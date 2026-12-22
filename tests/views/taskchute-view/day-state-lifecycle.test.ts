@@ -2662,6 +2662,7 @@ describe('TaskChuteView execution log integration', () => {
     const saveRunningSpy = jest
       .spyOn(view as unknown as { saveRunningTasksState: () => Promise<void> }, 'saveRunningTasksState')
       .mockResolvedValue(undefined);
+    const removeRunningSpy = jest.spyOn(view, 'removeRunningTaskRecord').mockResolvedValue(1);
     const sortSpy = jest
       .spyOn(view as unknown as { sortTaskInstancesByTimeOrder: () => void }, 'sortTaskInstancesByTimeOrder')
       .mockImplementation(() => undefined);
@@ -2683,7 +2684,8 @@ describe('TaskChuteView execution log integration', () => {
     expect(instance.state).toBe('done');
     expect(instance.actualMinutes).toBe(60);
     expect(saveTaskLog).toHaveBeenCalledWith(instance, 3600);
-    expect(saveRunningSpy).toHaveBeenCalled();
+    expect(removeRunningSpy).toHaveBeenCalledWith(expect.objectContaining({ instanceId: 'running-1' }));
+    expect(saveRunningSpy).not.toHaveBeenCalled();
     expect(sortSpy).toHaveBeenCalled();
     expect(saveOrdersSpy).toHaveBeenCalled();
     expect(renderSpy).toHaveBeenCalled();
@@ -3554,6 +3556,47 @@ describe('TaskChuteView onClose cleanup', () => {
 });
 
 describe('TaskChuteView cross-day start handling', () => {
+  test.each(['2025-01-01', '2025-01-02'])('a duplicate keeps running today when the day state of %s cannot be saved', async failedDay => {
+    jest.useFakeTimers({ now: new Date(2025, 0, 2, 9) });
+    try {
+      const { view, dayStateService } = createView();
+      const task = createTaskData({ path: 'TASKS/A.md', isRoutine: true });
+      const duplicate = createTaskInstance(task, { instanceId: 'dup', isDuplicate: true, date: '2025-01-01' });
+      view.taskInstances = [createTaskInstance(task), duplicate];
+      (await view.ensureDayStateForCurrentDate()).duplicatedInstances.push({
+        instanceId: 'dup', originalPath: 'TASKS/A.md', slotKey: 'none', timestamp: 1,
+      });
+      dayStateService.saveDay.mockImplementation(async date => {
+        if (date.getDate() === Number(failedDay.slice(-2))) throw new Error('disk full');
+        return undefined;
+      });
+      const processFrontMatter = jest.fn();
+      Object.assign(view.app, { fileManager: { processFrontMatter } });
+      const file = new TFile();
+      jest.spyOn(view.app.vault, 'getAbstractFileByPath').mockReturnValue(file);
+      const { adapter } = view.app.vault;
+      let timers = '[]';
+      jest.spyOn(adapter, 'exists').mockImplementation(async path => path === 'LOGS/running-task.json');
+      jest.spyOn(adapter, 'read').mockImplementation(async () => timers);
+      jest.spyOn(adapter, 'write').mockImplementation(async (path, data) => {
+        if (path === 'LOGS/running-task.json') timers = data;
+      });
+      for (const name of ['startGlobalTimer', 'restartTimerService', 'renderTaskList'] as const) {
+        jest.spyOn(view, name).mockImplementation(() => undefined);
+      }
+
+      await view.startInstance(duplicate);
+      if (duplicate.state === 'idle') await view.startInstance(duplicate);
+
+      expect(duplicate).toMatchObject({ state: 'running', date: '2025-01-02' });
+      expect(JSON.parse(timers)).toEqual([expect.objectContaining({ instanceId: 'dup', date: '2025-01-02' })]);
+      // Moving the shared note would carry the original routine to today as well.
+      expect(processFrontMatter).not.toHaveBeenCalled();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test('persists existing running records alongside new routine instance', async () => {
     const { view } = createView();
     const existingRecord = {
@@ -3592,6 +3635,7 @@ describe('TaskChuteView cross-day start handling', () => {
       instanceId: 'new-inst',
     });
 
+    await view.persistCrossDayRunningTasks('2025-01-02', instance);
     await view.handleCrossDayStart({
       today: new Date(2025, 0, 2),
       todayKey: '2025-01-02',

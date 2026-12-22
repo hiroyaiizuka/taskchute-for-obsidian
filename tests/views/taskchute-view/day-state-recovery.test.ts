@@ -1,6 +1,7 @@
 import { Notice, TFile } from 'obsidian'
 import { Obsidian } from '@tests/features/ai-task/renamedNoteHarness'
 import { flush } from '@tests/features/ai-task/aiRunTurnsHarness'
+import type { RunningTasksService } from '@/features/core/services/RunningTasksService'
 import { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import type { CommentStore } from '@/features/comments/CommentsController'
 import { ProjectNoteSyncService } from '@/features/project/services/ProjectNoteSyncService'
@@ -27,8 +28,7 @@ type Internals = {
   resetTaskToIdle(inst: TaskInstance): Promise<void>
   stopInstanceFor(cause: 'settling' | 'cli-ended', inst: TaskInstance, stopTime?: Date): Promise<void>
   stopLinkedAiTask(inst: TaskInstance, cause: 'settling' | 'user'): Promise<boolean>
-  handleCrossDayStart: unknown
-  saveRunningTasksState: unknown
+  runningTasksService: RunningTasksService
   leaving: Set<string>
   settling?: WeakSet<TaskInstance>
   commentsReady?: Promise<void>
@@ -1157,11 +1157,9 @@ describe('a view left with an old month, whose file is whole again', () => {
       theirs[OTHER_DAY].duplicatedInstances[0] = { ...copy('copy-15'), slotKey: LATER, originalSlotKey: LATER }
       app.vault.put(PATH, file(theirs))
       const row = rowOf(view, true)
-      const real = [internals(view).handleCrossDayStart, internals(view).saveRunningTasksState]
-      const fail = () => Promise.reject(new Error('not written'))
-      Object.assign(view, { handleCrossDayStart: fail, saveRunningTasksState: fail })
+      const write = jest.spyOn(internals(view).runningTasksService, 'save').mockRejectedValue(new Error('not written'))
       await view.startInstance(row)
-      Object.assign(view, { handleCrossDayStart: real[0], saveRunningTasksState: real[1] })
+      write.mockRestore()
 
       expect([row.state, row.slotKey]).toEqual(['idle', LATER])
       await internals(view).taskMutationService.moveInstanceToSlot(rowOf(view, false), '8:00-12:00')
@@ -1279,10 +1277,44 @@ describe('a view left with an old month, whose file is whole again', () => {
     })
   })
 
-  it.each([
-    ['itself', (view: TaskChuteView, row: TaskInstance) => internals(view).stopInstanceFor('settling', row)],
-    ['the task it is linked to', (view: TaskChuteView, row: TaskInstance) => internals(view).stopLinkedAiTask(row, 'settling')],
-  ])('saves the order when the user stops a task after the end of the AI of %s failed to stop it', async (_name, settle) => {
+  const endings: Array<[string, (view: TaskChuteView, row: TaskInstance) => Promise<unknown>]> = [
+    ['itself', (view, row) => internals(view).stopInstanceFor('settling', row)],
+    ['the task it is linked to', (view, row) => internals(view).stopLinkedAiTask(row, 'settling')],
+  ]
+
+  it.each(endings.flatMap((ending) => ['before', 'while'].map((when) => [...ending, when] as const)))(
+    'saves the order when the user stops a task and the end of the AI of %s could not stop its timer (%#)', async (_name, settle, when) => {
+      const { view, other } = await openOldView(threeDays(), { routine: true })
+      const path = app.humanTask('Work', 'tc-work')
+      await app.play(path, view)
+      const row = app.row(path, view)
+      unreadable = true
+      other.dayStateManager.clear()
+      await other.dayStateManager.ensure(TODAY)
+      unreadable = false
+      const timers = internals(view).runningTasksService
+      const remove = timers.deleteByInstanceOrPathStrict.bind(timers)
+      const removal = jest.spyOn(timers, 'deleteByInstanceOrPathStrict')
+      if (when === 'before') {
+        removal.mockRejectedValueOnce(new Error('timer not written'))
+        await settle(view, row)
+        expect(row.state).toBe('running')
+      } else {
+        removal.mockImplementationOnce(async (timer) => {
+          await settle(view, row)
+          return remove(timer)
+        })
+      }
+
+      await view.stopInstance(row)
+      await flush()
+
+      expect(row.state).toBe('done')
+      expect(Object.keys(saved()[TODAY].orders)).not.toEqual([])
+      expect(app.log(TODAY)).toHaveLength(1)
+    })
+
+  it.each(endings)('saves the order when the user stops a task after the end of the AI of %s failed to stop it', async (_name, settle) => {
     const { view, other } = await openOldView(threeDays(), { routine: true })
     const path = app.humanTask('Work', 'tc-work')
     await app.play(path, view)
