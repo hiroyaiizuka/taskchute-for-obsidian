@@ -10534,6 +10534,13 @@ body.is-phone .taskchute-modal .backup-confirm-buttons {
   margin-bottom: 24px;
 }
 
+/* Full screen (⤢) leaves that room too. */
+.goals-view__ai-pane.ai-pane-container--expanded {
+  height: calc(100% - 24px);
+  max-height: calc(100% - 24px);
+  flex-basis: calc(100% - 24px);
+}
+
 .goals-view__main {
   display: flex;
   flex: 1 1 auto;
