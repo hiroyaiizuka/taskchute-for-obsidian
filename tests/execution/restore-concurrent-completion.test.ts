@@ -185,27 +185,66 @@ test.each(['append first', 'restore first'])('%s during a reconciliation wait', 
   expect(await reread()).toEqual(['new'])
 })
 
-test('completion can finish while snapshot write waits and survives rollback exactly once', async () => {
-  const { plugin, writer, records, restore, reread } = await prepared()
+test.each([true, false])('saves on both sides of quarantine, rejected=%s', async reject => {
+  const { plugin, adapter, writer, records, restore, reread } = await prepared()
+  await adapter.write(backup, JSON.stringify({
+    taskExecutions: {}, dailySummary: {},
+    meta: { revision: 2, processedCursor: { one: 1 }, cursorSnapshotRevision: { one: 2 } },
+  }))
   const entered = signal()
   const resume = signal()
   const failure = new Error('commit failed')
-  jest.spyOn(plugin.app.vault, 'modify').mockImplementationOnce(async () => {
+  const modify = plugin.app.vault.modify
+  jest.spyOn(plugin.app.vault, 'modify').mockImplementationOnce(async (file, text) => {
     entered.resolve()
     await resume.promise
-    throw failure
+    if (reject) throw failure
+    await modify(file, text)
   })
+  const release = signal()
+  const busy = MonthSyncCoordinator.withMonthLock(monthKey, () => release.promise)
   const restoring = restore()
+  const first = writer.appendEntry({ monthKey, dateKey, entry: entry('first') })
+  await new Promise(resolve => setTimeout(resolve, 0))
+  release.resolve()
+  await busy
   await entered.promise
   const saved = writer.appendEntry({ monthKey, dateKey, entry: entry('new') })
   await new Promise(resolve => setTimeout(resolve, 0))
   const during = records().map(instanceId)
   resume.resolve()
-  await expect(restoring).rejects.toBe(failure)
-  await saved
-  expect(records().map(instanceId)).toEqual(['old', 'new'])
-  expect(await reread()).toEqual(['new', 'old'])
-  expect(during).toEqual(['new'])
+  if (reject) await expect(restoring).rejects.toBe(failure)
+  else await restoring
+  await Promise.all([first, saved])
+  const expected = reject ? ['old', 'first', 'new'] : ['first', 'new']
+  expect(records().map(instanceId)).toEqual(expected)
+  expect(await reread()).toEqual([...expected].sort())
+  expect(during).toEqual(['first', 'new'])
+})
+
+test('the comment timestamp precedes the wait for another append', async () => {
+  const { adapter, writer, records } = fixture()
+  const start = new Date('2026-02-26T08:00:00Z')
+  const entered = signal()
+  const release = signal()
+  const write = adapter.write
+  adapter.append = async (path, line) => {
+    entered.resolve()
+    await release.promise
+    await write(path, (await adapter.read(path)) + line)
+  }
+  jest.useFakeTimers({ now: start })
+  try {
+    const pending = writer.appendEntry({ monthKey, dateKey, entry: entry('other') })
+    await entered.promise
+    const edit = writer.appendEntry({ monthKey, dateKey, entry: { ...entry('row'), executionComment: 'A' } })
+    jest.advanceTimersByTime(6000)
+    release.resolve()
+    await Promise.all([pending, edit])
+    expect(records()[1]).toMatchObject({ recordedAt: start.toISOString(), payload: { executionComment: 'A' } })
+  } finally {
+    jest.useRealTimers()
+  }
 })
 
 test.each(['read', 'copy', 'trash'])('a failed %s rolls back earlier files and permits a retry', async fault => {

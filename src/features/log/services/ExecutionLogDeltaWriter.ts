@@ -41,7 +41,8 @@ export class ExecutionLogDeltaWriter {
     private readonly deviceIdentity: DeviceIdentityService,
   ) {}
 
-  async appendEntry(payload: ExecutionLogDeltaPayload): Promise<void> {
+  async appendEntry(payload: ExecutionLogDeltaPayload, source: 'edit' | 'rename' = 'edit'): Promise<void> {
+    const recordedAt = new Date().toISOString()
     const adapter = this.plugin.app.vault.adapter as
       | ({ append?: (path: string, data: string) => Promise<void> } & {
           read(path: string): Promise<string>
@@ -59,8 +60,7 @@ export class ExecutionLogDeltaWriter {
     const directory = await this.ensureDeviceInbox(deviceId)
     const deltaPath = normalizePath(`${directory}/${payload.monthKey}.jsonl`)
 
-    // Restore can remove the inbox file between copying it and committing the snapshot.
-    const currentWrite = MonthSyncCoordinator.withMonthLock(payload.monthKey, async () => {
+    const currentWrite = MonthSyncCoordinator.withInboxLock(payload.monthKey, async () => {
       await this.ensureFileExists(deltaPath, adapter)
 
       const record: ExecutionLogDeltaRecord = {
@@ -70,18 +70,19 @@ export class ExecutionLogDeltaWriter {
         deviceId,
         monthKey: payload.monthKey,
         dateKey: payload.dateKey,
-        recordedAt: new Date().toISOString(),
+        recordedAt,
         payload: { ...payload.entry },
       }
 
-      const line = `${JSON.stringify(record)}\n`
+      const line = JSON.stringify(record)
       if (typeof adapter.append === 'function') {
-        await adapter.append(deltaPath, line)
-        return
+        await adapter.append(deltaPath, line + '\n')
+      } else {
+        const existing = await adapter.read(deltaPath)
+        await adapter.write(deltaPath, `${existing}${line}\n`)
       }
-
-      const existing = await adapter.read(deltaPath)
-      await adapter.write(deltaPath, `${existing}${line}`)
+      // A rename of a pre-restore row is not a new completion.
+      if (source !== 'rename') MonthSyncCoordinator.recordAppend(payload.monthKey, line)
     })
 
     // Propagate error to caller while logging it
