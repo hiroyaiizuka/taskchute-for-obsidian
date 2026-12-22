@@ -196,6 +196,115 @@ test("a card opens on its state, its note and its comments", async ({ obsidian }
   await expect.poll(() => page.evaluate(() => (window.app.workspace as unknown as { getActiveFile(): { path: string } | null }).getActiveFile()?.path)).toBe(outline)
 })
 
+test("a card put back can be returned with its timer or what was written about it", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  const today = await todayKey(page)
+  await setUp(page)
+  const outline = `${TASK_FOLDER}/Write the outline.md`
+  const undo = page.locator(".taskchute-undo-notice", { hasText: "Write the outline" }).locator("button")
+  const move = async (to: string) => {
+    await dragTo(page, "Write the outline", to)
+    await page.mouse.up()
+  }
+
+  // Running -> To do, and back: the timer goes on from its own start.
+  await move("running")
+  await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([outline])
+  await page.waitForTimeout(3000)
+  await move("todo")
+  await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
+  await expect.poll(() => note(vaultDir, "Write the outline")).not.toContain(today)
+  await undo.click()
+  await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([outline])
+  await expect.poll(() => note(vaultDir, "Write the outline")).toContain(today)
+  await expect(column(page, "running").locator(".project-screen__card")).toHaveText([/Write the outline.*00:(0[3-9]|[1-5]\d)/])
+
+  // Done -> To do, and back: what was written when it was done is there again.
+  await move("done")
+  const completion = page.locator(".modal", { has: page.locator(".star-rating") })
+  await completion.locator(".star").nth(3).click()
+  await completion.locator("textarea").last().fill("Went quickly")
+  await completion.locator("button", { hasText: "Save" }).click()
+  await expect(card(page, "Write the outline")).toContainText("💬 1")
+  await move("todo")
+  await expect(column(page, "todo").locator(".project-screen__card")).toHaveCount(2)
+  await expect(card(page, "Write the outline")).not.toContainText("💬")
+  await undo.click()
+  await expect(column(page, "done").locator(".project-screen__card")).toHaveText([/Write the outline.*💬 1/])
+  await card(page, "Write the outline").click()
+  await expect(page.locator(".task-card-dialog__completion")).toContainText("Went quickly")
+  await expect(page.locator(".task-card-dialog__stars > .is-filled")).toHaveCount(4)
+  await page.keyboard.press("Escape")
+  await openTaskChute(page)
+  await expect.poll(() => rowState(taskRow(page, outline))).toBe("done")
+})
+
+test("the round button opens the comments on the project, and today's", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await seed(page)
+  const projectNote = path.join(vaultDir, PROJECTS, "Course site.md")
+  fs.appendFileSync(projectNote, "\n## Log\n- [[2026-01-05]]\n    - 💬 18:10 Opens on 1/31\n")
+  await page.evaluate(async (id) => {
+    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
+    plugin.settings.dayCommentsEnabled = true
+    await plugin.saveSettings()
+  }, PLUGIN_ID)
+  await openScreen(page)
+  const button = page.locator(".project-screen-frame > .taskchute-day-comments-button")
+  const comments = page.locator(".project-screen-frame > .taskchute-day-comments-window")
+  await button.click()
+  await expect(comments.locator(".taskchute-comment-list > li")).toHaveText([/18:10.*Opens on 1\/31/])
+  await comments.locator("textarea").fill("Three fields at most")
+  await page.keyboard.press("Enter")
+  await expect(comments.locator(".taskchute-comment-list > li")).toHaveCount(2)
+  await expect(comments.locator(".project-screen__comments-day").last()).toContainText("Today")
+  expect(fs.readFileSync(projectNote, "utf8")).toMatch(/💬 \d\d:\d\d Three fields at most/)
+
+  // Deleted, it can be brought back.
+  await comments.locator(".taskchute-comment-list > li").last().hover()
+  await comments.locator(".taskchute-comment-actions button").last().click()
+  await expect(comments.locator(".taskchute-comment-list > li")).toHaveCount(1)
+  await page.locator(".taskchute-undo-notice button").click()
+  await expect(comments.locator(".taskchute-comment-list > li")).toHaveCount(2)
+
+  // What a task was done with is among them, and opens the task.
+  await button.click()
+  await expect(comments).toHaveCount(0)
+  await dragTo(page, "Record the first lesson", "done")
+  await page.mouse.up()
+  const times = page.locator(".task-times-modal")
+  await times.locator('input[type="time"]').first().fill("00:00")
+  await times.locator('input[type="time"]').nth(1).fill("00:01")
+  await times.locator("button", { hasText: "Mark as done" }).click()
+  await card(page, "Record the first lesson").click()
+  await page.locator(".task-card-dialog button", { hasText: "Write a comment" }).click()
+  const completion = page.locator(".modal", { has: page.locator(".star-rating") })
+  await completion.locator("textarea").last().fill("One take")
+  await completion.locator("button", { hasText: "Save" }).click()
+  await expect(completion).toHaveCount(0)
+  await page.keyboard.press("Escape")
+  await button.click()
+  const about = comments.locator(".taskchute-comment-about")
+  await expect(about).toHaveText('When "Record the first lesson" was done')
+  await about.click()
+  await expect(page.locator(".task-card-dialog")).toContainText("One take")
+  await page.keyboard.press("Escape")
+  await expect(page.locator(".task-card-dialog")).toHaveCount(0)
+  await expect(comments).toBeVisible()
+
+  // Today's are those of today's list.
+  await comments.locator("button", { hasText: "Today" }).click()
+  await expect(comments).toContainText("No comments for this day yet")
+  await comments.locator("textarea").fill("Slept well")
+  await page.keyboard.press("Enter")
+  await expect(comments.locator(".taskchute-comment-list > li")).toHaveText([/Slept well/])
+  await page.keyboard.press("Escape")
+  await expect(comments).toHaveCount(0)
+  await openTaskChute(page)
+  await page.locator(".taskchute-view-root .taskchute-day-comments-button").click()
+  await expect(page.locator(".taskchute-view-root .taskchute-day-comments-window")).toContainText("Slept well")
+})
+
 test("a link in the note opens from the card", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   await seed(page)

@@ -924,6 +924,15 @@ export const en = {
     },
   },
   projectScreen: {
+    putBack: "Moved \"{title}\" to {column}",
+    undoFailed: "Could not undo the move.",
+    comments: {
+      project: "Project",
+      title: "Project comments",
+      placeholder: "Add a comment on the project…",
+      empty: "No comments on this project yet",
+      whenDone: "When \"{task}\" was done",
+    },
     openNote: "Open note",
     edit: "Edit",
     addTask: "Add task",

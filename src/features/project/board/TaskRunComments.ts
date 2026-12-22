@@ -44,16 +44,20 @@ export async function readRunComments(
   return comments
 }
 
-/** Adds, deletes and brings back the comments of one run. `onChanged` is told of each once it is saved. */
+/** Whose comments: a run's, or without one those of the day itself. */
+type CommentsOwner = Pick<CardRun, 'date'> & Partial<Pick<CardRun, 'instanceId'>>
+
+/** Adds, deletes and brings back the comments of one run or day. `onChanged` is told of each once it is saved. */
 export class TaskRunComments {
   constructor(
     private readonly plugin: CommentsPlugin,
-    private readonly run: Pick<CardRun, 'instanceId' | 'date'>,
+    private readonly run: CommentsOwner,
     private readonly onChanged: (change: RunningCommentChange) => Promise<void> | void,
   ) {}
 
   async list(): Promise<DayComment[]> {
-    return (await readRunComments(this.plugin, [this.run])).get(this.run.instanceId) ?? []
+    const { instanceId, date } = this.run
+    return (await this.load()).getComments({ instanceId, dateKey: date }).reverse()
   }
 
   async add(text: string): Promise<void> {

@@ -10,6 +10,7 @@ import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { readGoalSections } from '@/features/goal/GoalNoteSections'
 import { openGoalScreen } from '@/features/goal/registerGoalCommands'
 import { keepTouchOnGrip } from '@/features/goal/ui/dragGrip'
+import { showUndoNotice } from '@/ui/components/undoNotice'
 import { confirmDeleteComment } from '@/features/comments/ui/confirmDeleteComment'
 import TaskCompletionController from '@/ui/task/TaskCompletionController'
 import { readBackIn } from '@/app/taskchute/inBackgroundView'
@@ -34,6 +35,7 @@ import {
   type TaskColumn,
 } from '../board/taskBoardModel'
 import { cardTime, columnLabel, dayWithWeekday, tickElapsed } from './taskCardText'
+import { ProjectCommentsWindow } from './ProjectCommentsWindow'
 import { TaskCardDialog } from './TaskCardDialog'
 import { TaskCardDrag } from './TaskCardDrag'
 import { askTaskTimes } from './TaskTimesModal'
@@ -75,6 +77,7 @@ export class ProjectView extends ItemView {
   private goalEl: HTMLElement | null = null
   private boardEl: HTMLElement | null = null
   private dialog: TaskCardDialog | null = null
+  private comments: ProjectCommentsWindow | null = null
   private refreshTimer = 0
   private settleTimer = 0
   private dayTimer = 0
@@ -135,6 +138,16 @@ export class ProjectView extends ItemView {
     this.goalEl = this.contentEl.createDiv({ cls: 'project-screen__goal' })
     this.boardEl = this.contentEl.createDiv({ cls: 'project-screen__board' })
 
+    this.containerEl.addClass('project-screen-frame')
+    this.comments = new ProjectCommentsWindow({
+      root: this.containerEl,
+      plugin: this.plugin,
+      getProject: () => this.projectFile(),
+      getCards: () => this.cards,
+      openCard: (path) => this.openCard(path),
+      reloadLists: () => this.reloadLists(),
+    })
+
     const schedule = () => this.scheduleRefresh()
     this.registerEvent(this.app.metadataCache.on('changed', schedule))
     this.registerEvent(this.app.vault.on('delete', schedule))
@@ -171,6 +184,7 @@ export class ProjectView extends ItemView {
     this.closed = true
     this.drag.cancel()
     this.dialog?.close()
+    this.comments?.destroy()
     window.clearTimeout(this.refreshTimer)
     window.clearTimeout(this.settleTimer)
     window.clearTimeout(this.dayTimer)
@@ -209,6 +223,7 @@ export class ProjectView extends ItemView {
     this.refreshTomorrow()
     if (!file) {
       this.renderHeader(null)
+      void this.comments?.update()
       this.goalEl?.empty()
       if (!this.boardEl) return
       this.boardEl.empty()
@@ -235,6 +250,7 @@ export class ProjectView extends ItemView {
     }
     this.renderBoard()
     void this.dialog?.update()
+    void this.comments?.update()
   }
 
   private renderHeader(file: TFile | null): void {
@@ -587,27 +603,44 @@ export class ProjectView extends ItemView {
       return
     }
     let finished: TaskInstance | null = null
-    this.moving.add(path)
-    this.moved.set(path, { column: to, until: Date.now() + MOVE_SETTLE_MS })
-    this.renderBoard()
-    try {
+    let undo: (() => Promise<void>) | null = null
+    const failed = t('projectScreen.moveFailed', 'Could not move the task.')
+    const moved = await this.showMoved(path, to, failed, async () => {
       const times = needsTimes(card, to) ? await askTaskTimes(this.app, name, () => formatTime(new Date())) : undefined
-      if (times === null) {
-        this.moved.delete(path)
-        return
-      }
+      if (times === null) return false
       const host = {
         app: this.app,
         changeTimer: (file: TFile, change: TaskTimerChange) =>
           this.changeTimer(file, change.kind === 'stop' ? { ...change, onDone: (row) => (finished = row) } : change),
       }
-      await moveTaskCard(host, card, to, new Date(), times)
+      undo = await moveTaskCard(host, card, to, new Date(), times)
+      return true
+    })
+    if (moved && (card.column === 'running' || card.column === 'done') && to !== 'running' && to !== 'done') {
+      this.tellPutBack(card, to, undo)
+    }
+    if (finished && !this.closed) {
+      // Its comments are on the day of the list it was on, whenever it started.
+      const { date, startTime } = finished as TaskInstance
+      await this.showCompletion(finished, date ?? formatDate(startTime ?? new Date()))
+    }
+  }
+
+  /** Shows the card in a column while `write` makes it so; false when it did not. */
+  private async showMoved(path: string, to: TaskColumn, failed: string, write: () => Promise<boolean>): Promise<boolean> {
+    this.moving.add(path)
+    this.moved.set(path, { column: to, until: Date.now() + MOVE_SETTLE_MS })
+    this.renderBoard()
+    let written = false
+    try {
+      written = await write()
       // The person may have taken a while over the times.
-      this.moved.set(path, { column: to, until: Date.now() + MOVE_SETTLE_MS })
+      if (written) this.moved.set(path, { column: to, until: Date.now() + MOVE_SETTLE_MS })
+      else this.moved.delete(path)
     } catch (error) {
       console.error('[ProjectScreen] Could not move the task', error)
       this.moved.delete(path)
-      new Notice(t('projectScreen.moveFailed', 'Could not move the task.'))
+      new Notice(failed)
     } finally {
       this.moving.delete(path)
       if (!this.closed) {
@@ -616,11 +649,25 @@ export class ProjectView extends ItemView {
         this.settleTimer = window.setTimeout(() => void this.refresh(), MOVE_SETTLE_MS)
       }
     }
-    if (finished && !this.closed) {
-      // Its comments are on the day of the list it was on, whenever it started.
-      const { date, startTime } = finished as TaskInstance
-      await this.showCompletion(finished, date ?? formatDate(startTime ?? new Date()))
+    return written
+  }
+
+  /** Putting a card back takes its run off the records, so it can be taken back. */
+  private tellPutBack(card: TaskCard, to: TaskColumn, undo: (() => Promise<void>) | null): void {
+    const { path, name } = card.task
+    const message = t('projectScreen.putBack', 'Moved "{title}" to {column}', { title: name, column: columnLabel(to) })
+    if (!undo) {
+      new Notice(message)
+      return
     }
+    showUndoNotice(message, () => {
+      if (this.moving.has(path)) return
+      const failed = t('projectScreen.undoFailed', 'Could not undo the move.')
+      void this.showMoved(path, card.column, failed, async () => {
+        await undo()
+        return true
+      })
+    })
   }
 
   private async changeTimer(file: TFile, change: TaskTimerChange): Promise<TaskTimerChangeOutcome> {

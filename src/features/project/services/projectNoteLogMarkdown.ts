@@ -126,7 +126,7 @@ function isTaskSubLine(line: string): boolean {
  * Where a task's lines end, from the line after the task: blank lines in
  * between still belong to it when more of its lines follow them.
  */
-function endOfTaskSubLines(lines: string[], start: number): number {
+export function endOfTaskSubLines(lines: string[], start: number): number {
   let end = start
   for (let index = start; index < lines.length; index += 1) {
     if (isTaskSubLine(lines[index])) {
@@ -207,7 +207,7 @@ function buildDateBlock(dateString: string, taskTitle: string, commentLines: str
   return [`- [[${dateString}]]`, buildTaskLine(taskTitle), ...commentLines].join('\n')
 }
 
-function parseLogBody(logBody: string): ParsedLogBody {
+export function parseLogBody(logBody: string): ParsedLogBody {
   const leadingWhitespaceMatch = logBody.match(/^\s*/)
   const leadingWhitespace = leadingWhitespaceMatch ? leadingWhitespaceMatch[0] : ''
   const core = logBody.slice(leadingWhitespace.length).trim()
@@ -238,7 +238,7 @@ function parseLogBody(logBody: string): ParsedLogBody {
   return { leadingWhitespace, preamble, blocks }
 }
 
-function serializeLogBody(parsed: ParsedLogBody, hasAfter: boolean): string {
+export function serializeLogBody(parsed: ParsedLogBody, hasAfter: boolean): string {
   const parts: string[] = []
   if (parsed.preamble.length > 0) {
     parts.push(parsed.preamble.trimEnd())
@@ -258,7 +258,7 @@ function serializeLogBody(parsed: ParsedLogBody, hasAfter: boolean): string {
   return `${parsed.leadingWhitespace}${parts.join('\n\n')}${trailing}`
 }
 
-function insertDateBlock(blocks: ParsedDateBlock[], dateString: string, text: string): void {
+export function insertDateBlock(blocks: ParsedDateBlock[], dateString: string, text: string): void {
   let insertIndex = blocks.findIndex((block) => dateString > block.date)
   if (insertIndex < 0) {
     insertIndex = blocks.length

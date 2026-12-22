@@ -12,6 +12,8 @@ export function formatCommentTime(at: number): string {
 }
 
 export interface CommentItemOptions {
+  /** What it is about, over its text: a button that opens that. */
+  about?: { text: string; onOpen: () => void }
   editLabel?: string
   /** Rewrites it in place (LEV-413); without it there is no edit button. */
   onEdit?: (comment: DayComment) => void
@@ -37,7 +39,13 @@ export function createCommentItem(list: HTMLElement, comment: DayComment, option
   const item = list.createEl('li')
   item.setAttribute('data-comment-id', comment.id)
   item.createEl('time', { text: formatCommentTime(comment.at) })
-  item.createSpan({ cls: 'taskchute-comment-text', text: comment.text })
+  const text = item.createSpan({ cls: 'taskchute-comment-text' })
+  const { about } = options
+  if (about) {
+    const button = text.createEl('button', { cls: 'taskchute-comment-about', text: about.text, attr: { type: 'button' } })
+    button.addEventListener('click', () => about.onOpen())
+  }
+  text.appendText(comment.text)
   const { onEdit, onDelete } = options
   if (!onEdit && !onDelete) return item
   const actions = item.createDiv({ cls: 'taskchute-comment-actions' })
