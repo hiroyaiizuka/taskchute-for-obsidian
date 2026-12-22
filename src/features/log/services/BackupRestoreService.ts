@@ -18,9 +18,6 @@ import { isStateBackupPath, isWholeJson, stateBackupPathFor } from './MonthBacku
 import { t } from '@/i18n'
 import { isMissingPathError } from '@/utils/missingPath'
 
-// A failed access can also make adapter.exists() answer false, so these never count as absence.
-const ACCESS_FAILURE = /\bE(?:ACCES|PERM|IO|BUSY|AGAIN|MFILE|NFILE|TIMEDOUT)\b/
-
 export interface BackupEntry {
   path: string
   timestamp: Date
@@ -332,9 +329,22 @@ export class BackupRestoreService {
   private async isConfirmedMissing(path: string, error: unknown): Promise<boolean> {
     const adapter = this.plugin.app.vault.adapter as { exists?: (path: string) => Promise<boolean> }
     if (typeof adapter.exists !== 'function') return isMissingPathError(error)
-    const { code, message } = error as { code?: unknown; message?: unknown }
-    if (ACCESS_FAILURE.test(`${String(code)} ${String(message)}`)) return false
-    return !(await adapter.exists(path))
+    if (await adapter.exists(path)) return false
+    // exists() also answers false when the access itself fails, so that alone proves nothing.
+    return isMissingPathError(error) || this.isGoneFromListing(path)
+  }
+
+  /** Whether the nearest readable folder above `path`, up to the log folder, no longer lists it. */
+  private async isGoneFromListing(path: string): Promise<boolean> {
+    if (!path.startsWith(`${normalizePath(this.plugin.pathManager.getLogDataPath())}/`)) return false
+    const parent = path.slice(0, path.lastIndexOf('/'))
+    const nameOf = (entry: string) => entry.slice(entry.lastIndexOf('/') + 1).toLowerCase()
+    try {
+      const { files, folders } = await this.plugin.app.vault.adapter.list(parent)
+      return ![...files, ...folders].some(entry => nameOf(entry) === nameOf(path))
+    } catch {
+      return this.isGoneFromListing(parent)
+    }
   }
 
   private async trashDelta(path: string): Promise<void> {

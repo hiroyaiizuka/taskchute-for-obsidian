@@ -436,25 +436,39 @@ test.each([
   { fault: 'masked cancelled', at: 'LOGS/.inbox', visible: false, error: Object.assign(new Error('Operation cancelled'), { code: 'ECANCELED' }) },
   { fault: 'masked stale handle', at: 'LOGS/.inbox', visible: false, error: new Error('ESTALE: stale file handle') },
   { fault: 'masked device', at: 'LOGS/.inbox/two', visible: false, error: new Error('Permission denied') },
+  { fault: 'masked file', at: legacyDelta, visible: false, error: new Error('Permission denied') },
   {
     fault: 'masked permission under an unreadable parent', at: 'LOGS/.inbox', visible: false, error: new Error('Permission denied'),
     listParent: () => Promise.reject(new Error('Permission denied')),
+  },
+  {
+    fault: 'masked permission below an unreadable inbox', at: 'LOGS/.inbox/two', visible: false,
+    error: Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }),
+    listParent: () => Promise.reject(new Error('EACCES: permission denied')),
   },
   {
     fault: 'masked permission with a differently cased name', at: 'LOGS/.inbox', visible: false, error: new Error('Permission denied'),
     listParent: () => Promise.resolve({ files: [], folders: ['LOGS/.Inbox'] }),
   },
   { fault: 'contradicted ENOENT', at: 'LOGS/.inbox', visible: true, error: goneOnDesktop() },
-])('a $fault failure listing $at keeps every record and permits a retry', async ({ at, visible, error, listParent }) => {
+])('a $fault failure at $at keeps every record and permits a retry', async ({ at, visible, error, listParent }) => {
   const context = await prepared()
   const { adapter, deltaStore, store, records, restore, reread } = context
   const { exists } = useDisk(context, goneOnMobile)
   deltaStore.set(legacyDelta, deltaStore.get(delta)!)
   const original = store.get(snapshot)
-  const { list } = adapter
+  const { list, read } = adapter
+  adapter.read = async path => {
+    if (path === at) throw error
+    return read(path)
+  }
+  let failed = false
   adapter.list = async folder => {
-    if (folder === at) throw error
-    if (folder === 'LOGS' && listParent) return listParent()
+    if (folder === at) {
+      failed = true
+      throw error
+    }
+    if (failed && listParent && at === `${folder}/${at.split('/').pop()}`) return listParent()
     return list(folder)
   }
   adapter.exists = async path => (path !== at || visible) && exists(path)
@@ -462,7 +476,7 @@ test.each([
   expect(store.get(snapshot)).toBe(original)
   expect(records().map(instanceId)).toEqual(['old'])
   expect(records(legacyDelta).map(instanceId)).toEqual(['old'])
-  Object.assign(adapter, { list, exists })
+  Object.assign(adapter, { list, read, exists })
   expect(await reread()).toEqual(['old'])
   await restore()
   expect(await reread()).toEqual([])
