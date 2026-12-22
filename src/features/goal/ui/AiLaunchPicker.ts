@@ -171,8 +171,11 @@ export function pickAiLaunch(
       clickedElsewhere = !(event.target as HTMLElement).closest?.('.menu')
     }
 
-    const effortsOf = (host: AiTaskHost) => modelEfforts(host, agentDefaults(settings, host, catalog).modelId, catalog)
-    const offers = (host: AiTaskHost, level: AiEffort) => level === 'automatic' || effortsOf(host).some(other => other === level)
+    /** An effort goes to the AI with a model; without one the task note or the CLI decides both. */
+    const offers = (host: AiTaskHost, level: AiEffort) => {
+      const { modelId } = agentDefaults(settings, host, catalog)
+      return modelId !== '' && (level === 'automatic' || modelEfforts(host, modelId, catalog).some(other => other === level))
+    }
 
     const start = (host: AiTaskHost, mode: AiLaunchChoice['mode']) => {
       if (closed) return

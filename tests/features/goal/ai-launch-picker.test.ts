@@ -133,6 +133,18 @@ test('without a model to set it for, no effort is offered', async () => {
   await expect(result).resolves.toMatchObject({ host: 'claude', modelId: '', effort: 'automatic' })
 })
 
+test('an AI without a model of its own cannot take an effort, not even Automatic', async () => {
+  const host = { ...plugin, settings: { ...settings, aiTaskEnabledHosts: ['claude', 'antigravity', 'codex'] } }
+  const result = pickAiLaunch(anchor, host as never, 'task')
+  await tick()
+  pickEffort('Automatic')
+  expect([isOff(aiRow('antigravity')), isOff(aiRow('codex'))]).toEqual([false, true])
+  pickEffort('Default')
+  expect(isOff(aiRow('codex'))).toBe(false)
+  aiRow('codex').click()
+  await expect(result).resolves.toMatchObject({ host: 'codex', modelId: '' })
+})
+
 test('the same AI on its own defaults leaves a task note as it is', async () => {
   const host = { ...plugin, settings: { aiTaskEnabled: true, aiTaskEnabledHosts: ['claude', 'codex'] } }
   const result = pickAiLaunch(anchor, host as never, 'task')
