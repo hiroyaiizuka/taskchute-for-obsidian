@@ -364,7 +364,11 @@ export class BackupRestoreService {
     for (const file of files) {
       try {
         const original = await adapter.read(file.quarantinePath)
-        const current = await this.fileExists(file.originalPath) ? await adapter.read(file.originalPath) : ''
+        // exists() also answers false when the access itself fails, so it only counts once the read has failed.
+        const current = await adapter.read(file.originalPath).catch(async (error: unknown) => {
+          if (await this.fileExists(file.originalPath)) throw error
+          return ''
+        })
         // The retained rows already occur in the copy. Merge only subsequent appends.
         const tail = !current.startsWith(original) && current.startsWith(file.retained)
           ? current.slice(file.retained.length) : current

@@ -539,6 +539,33 @@ test.each([
 })
 
 test.each([
+  { state: 'readable', readable: true, found: true, kept: ['old', 'new'], copies: [] },
+  { state: 'readable but reported missing', readable: true, found: false, kept: ['old', 'new'], copies: [] },
+  { state: 'unreadable', readable: false, found: true, kept: ['new'], copies: ['old'] },
+])('a rejected restore keeps a completion saved meanwhile when its delta is $state', async ({ readable, found, kept, copies }) => {
+  const context = await prepared()
+  const { plugin, adapter, deltaStore, writer, records, restore, reread } = context
+  const { exists } = useDisk(context, goneOnMobile)
+  const { read } = adapter
+  const failure = new Error('commit failed')
+  jest.spyOn(plugin.app.vault, 'modify').mockImplementationOnce(async () => {
+    await writer.appendEntry({ monthKey, dateKey, entry: entry('new') })
+    adapter.exists = async path => (path === delta ? found : exists(path))
+    adapter.read = async path => {
+      if (path === delta && !readable) throw new Error('Try again later.')
+      return read(path)
+    }
+    throw failure
+  })
+  await expect(restore()).rejects.toBe(failure)
+  Object.assign(adapter, { read, exists })
+  expect(records().map(instanceId)).toEqual(kept)
+  const quarantined = [...deltaStore.keys()].filter(path => path.includes('/.restore-quarantine/'))
+  expect(quarantined.flatMap(path => records(path).map(instanceId))).toEqual(copies)
+  expect(await reread()).toEqual([...kept].sort())
+})
+
+test.each([
   { reject: false, saved: true, during: 'the wait' },
   { reject: false, saved: true, during: 'the write' },
   { reject: false, saved: false, during: 'the write' },
