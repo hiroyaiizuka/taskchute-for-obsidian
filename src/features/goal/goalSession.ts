@@ -25,7 +25,7 @@ import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type A
 import type { AiProposalApplyResult } from './proposal/AiProposalApplier'
 import { openWrittenNotes } from './proposal/openWrittenNotes'
 import { proposalStateFor } from './proposal/proposalState'
-import { ensureProposalInbox, newProposalPath, readWrittenRecord, saveWrittenRecord, watchProposal } from './proposal/ProposalInbox'
+import { claimSession, ensureProposalInbox, newProposalPath, readWrittenRecord, saveWrittenRecord, watchProposal } from './proposal/ProposalInbox'
 import { receiveProposal, type ProjectUpdateApproval } from './proposal/receiveProposal'
 import { proposalRetry } from './proposal/proposalRetry'
 import { sessionTaskStarter, startSessionTask, type SessionTaskPlugin, type SessionTaskStart } from './sessionTask'
@@ -593,6 +593,8 @@ export function watchSessionProposals(
   previousMtime?: number,
 ): void {
   const app = plugin.app
+  const release = claimSession(app.vault.adapter, proposalPath)
+  if (!release) return
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
   // Shared by every watcher of this proposal file, as when its conversation is
   // reopened from the history: what an earlier run wrote is not written again,
@@ -626,6 +628,7 @@ export function watchSessionProposals(
       ended = true
       for (const cleanup of cleanups) cleanup()
       cleanups.clear()
+      void shared.queue.then(release, release)
     },
     canRetry: () => processing === 0,
     onProposal: (text, consume, retry) => {
@@ -635,8 +638,9 @@ export function watchSessionProposals(
       let deferred = false
       const pending: { kept: AiProposal | null } = { kept: null }
       shared.queue = shared.queue.then(async () => {
-        const failures = proposalRetry(app.vault.adapter, proposalPath, text)
-        const retryOnly = retry ? await failures.read() : null
+        // A resumed proposal may briefly disappear while the CLI rewrites the same selection.
+        const failures = proposalRetry(app.vault.adapter, proposalPath, text, previous)
+        const retryOnly = retry || failures.resumed ? await failures.read() : null
         const recordWrites = async (kept: AiProposal, result: AiProposalApplyResult) => {
           shared.revisions.remember(kept, result)
           // Skipping the save after one bad read would let a restart repeat what was just made.

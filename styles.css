@@ -13687,6 +13687,28 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   }
 }
 
+.taskchute-proposal-notice,
+.taskchute-proposal-import .taskchute-proposal-confirm__path {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.notice .taskchute-proposal-review {
+  margin-top: 10px;
+}
+
+.taskchute-proposal-import .taskchute-proposal-confirm__hint {
+  margin-block: 8px;
+}
+
+.taskchute-proposal-import__warning {
+  margin-block: 10px;
+  padding: 8px 12px;
+  border-inline-start: 3px solid var(--text-warning);
+  background: var(--background-secondary);
+  font-size: var(--font-ui-small);
+}
+
 .modal.taskchute-proposal-confirm {
   width: min(720px, 94vw);
   max-height: 88vh;

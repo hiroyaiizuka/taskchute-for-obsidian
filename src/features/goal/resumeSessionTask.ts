@@ -13,7 +13,7 @@ import { findTaskFileByTaskId } from '@/features/task-actions/createTaskActionRu
 import { readLinkedGoal } from './EffectiveGoal'
 import { getGoalFolderPath } from './GoalConfig'
 import { watchSessionProposals, type GoalSessionPlugin } from './goalSession'
-import { findSessionProposal } from './proposal/ProposalInbox'
+import { claimSession, findSessionProposal } from './proposal/ProposalInbox'
 import { indexedTaskId, newestRun, notifyNotStarted, runIdsOf, sessionTaskStarter, startInView, type SessionTaskManager, type SessionTaskViews } from './sessionTask'
 import { watchSessionTaskEnds } from './sessionTaskEnd'
 
@@ -81,33 +81,42 @@ async function startConversation(
 ): Promise<string | null> {
   const { adapter } = plugin.app.vault
   // Leave an earlier, unfinished proposal alone when reopening the conversation.
-  let previous: string | undefined
-  let previousMtime: number | undefined
+  const release = proposalPath === undefined ? () => undefined : claimSession(adapter, proposalPath)
+  if (!release) {
+    new Notice(t('goals.proposal.savingSelection'))
+    return null
+  }
   try {
-    if (proposalPath !== undefined && (await adapter.exists(proposalPath))) {
-      previous = await adapter.read(proposalPath)
-      previousMtime = (await adapter.stat?.(proposalPath))?.mtime
+    let previous: string | undefined
+    let previousMtime: number | undefined
+    try {
+      if (proposalPath !== undefined && (await adapter.exists(proposalPath))) {
+        previous = await adapter.read(proposalPath)
+        previousMtime = (await adapter.stat?.(proposalPath))?.mtime
+      }
+    } catch {
+      new Notice(t('goals.proposal.unreadable'))
+      return null
     }
-  } catch {
-    new Notice(t('goals.proposal.unreadable'))
-    return null
+    const before = runIdsOf(starter)
+    const outcome = await startInView(views, file, taskId, {
+      host, modelId: '', effort: 'automatic', mode: 'brainstorm',
+      session: { prompt: '', cwd, resumeSessionId: id },
+    })
+    const runId = newestRun(starter, file.path, before)
+    if (!runId) {
+      // startInView without a view said so; 'not-started' is left to the start (see notifyNotStarted).
+      if (outcome === 'already-running' || outcome === 'started') notifyNotStarted()
+      return null
+    }
+    if (proposalPath === undefined) return runId
+    watchSessionTaskEnds(plugin)
+    const target = sessionTarget(plugin, file, plugin.app.metadataCache.getFileCache(file)?.frontmatter)
+    if (target) watchSessionProposals(plugin, manager, runId, proposalPath, target.note, target.kind, hostView, previous, previousMtime)
+    return runId
+  } finally {
+    release()
   }
-  const before = runIdsOf(starter)
-  const outcome = await startInView(views, file, taskId, {
-    host, modelId: '', effort: 'automatic', mode: 'brainstorm',
-    session: { prompt: '', cwd, resumeSessionId: id },
-  })
-  const runId = newestRun(starter, file.path, before)
-  if (!runId) {
-    // startInView without a view said so; 'not-started' is left to the start (see notifyNotStarted).
-    if (outcome === 'already-running' || outcome === 'started') notifyNotStarted()
-    return null
-  }
-  if (proposalPath === undefined) return runId
-  watchSessionTaskEnds(plugin)
-  const target = sessionTarget(plugin, file, plugin.app.metadataCache.getFileCache(file)?.frontmatter)
-  if (target) watchSessionProposals(plugin, manager, runId, proposalPath, target.note, target.kind, hostView, previous, previousMtime)
-  return runId
 }
 
 /**

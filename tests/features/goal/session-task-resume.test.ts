@@ -1,10 +1,11 @@
-import { Notice } from 'obsidian'
+import { getLanguage, Notice } from 'obsidian'
+import { initializeLocaleManager } from '@/i18n'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import * as goalSession from '@/features/goal/goalSession'
 import { startGoalSession } from '@/features/goal/goalSession'
 import { resumeChatTask, resumeSessionOfTask, resumeSessionTask } from '@/features/goal/resumeSessionTask'
-import { findSessionProposal, writtenRecordPath } from '@/features/goal/proposal/ProposalInbox'
+import { findSessionProposal, registerReview, writtenRecordPath } from '@/features/goal/proposal/ProposalInbox'
 import { isSessionTaskNote } from '@/features/goal/sessionTaskNote'
 import { VIEW_TYPE_GOAL_TREE } from '@/types'
 import { VAULT, frontmatterOf, harness } from './sessionTaskHarness'
@@ -218,6 +219,27 @@ test('going on from the chat list also writes what the AI proposes', async () =>
     expect(proposalPath).toMatch(/proposal-tc-task-.+\.json$/)
   } finally {
     watch.mockRestore()
+    h.manager.dispose()
+  }
+})
+
+test.each(['ja', 'en'] as const)('resume names the selective save in progress (%s)', async locale => {
+  const { h } = await resumable()
+  const { proposalPath } = findSessionProposal(h.start.mock.calls[0][0].prompt)!
+  const release = registerReview(h.plugin.app.vault.adapter, proposalPath, () => false)
+  try {
+    jest.mocked(getLanguage).mockReturnValue(locale)
+    initializeLocaleManager()
+    jest.mocked(Notice).mockClear()
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toBeNull()
+    expect(h.start).toHaveBeenCalledTimes(1)
+    expect(Notice).toHaveBeenCalledWith(locale === 'ja'
+      ? '選択した項目を保存しています。保存が終わってから会話を再開してください。'
+      : 'Saving the selected items. Resume the conversation when saving finishes.')
+  } finally {
+    release()
+    jest.mocked(getLanguage).mockReturnValue('en')
+    initializeLocaleManager()
     h.manager.dispose()
   }
 })

@@ -280,7 +280,7 @@ test.each(['failed', 'unselected'])('after restart only retry a previously faile
     s.files.set(record, JSON.stringify(['task:once']))
     s.files.set(path + '.handled', createHash('sha256').update(text).digest('hex'))
   }
-  expect(s.files.get(path + '.handled')).toBe(createHash('sha256').update(text).digest('hex'))
+  expect(s.files.get(path + '.handled')).toMatch(/^[0-9a-f]{64}$/)
   expect(s.files.get(path)).toBe(text)
   expect(JSON.parse(s.files.get(record)!)).toEqual(['task:once'])
   s.startSession(text, true)

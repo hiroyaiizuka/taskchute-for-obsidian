@@ -142,11 +142,70 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
     if (!alive) stop()
   }
   const timer = window.setInterval(() => void check(), options.intervalMs ?? 1500)
+  const paths = activeWatches.get(adapter) ?? new Map<string, number>()
+  activeWatches.set(adapter, paths)
+  paths.set(path, (paths.get(path) ?? 0) + 1)
   const stop = () => {
     if (stopped) return
     stopped = true
     window.clearInterval(timer)
+    const remaining = (paths.get(path) ?? 1) - 1
+    if (remaining) paths.set(path, remaining)
+    else paths.delete(path)
     options.onStop?.()
   }
   return stop
+}
+
+// A new plugin bundle must see the old one's claims until its last record write finishes.
+interface InboxClaims {
+  activeWatches: WeakMap<object, Map<string, number>>
+  sessions: WeakMap<object, Map<string, number>>
+  reviews: WeakMap<object, Map<string, () => boolean>>
+}
+const claimsKey = Symbol.for('taskchute-plus.proposalClaims')
+const host = window as Window & { [claimsKey]?: InboxClaims }
+const { activeWatches, sessions, reviews } = host[claimsKey] ??= {
+  activeWatches: new WeakMap<object, Map<string, number>>(),
+  sessions: new WeakMap<object, Map<string, number>>(),
+  reviews: new WeakMap<object, Map<string, () => boolean>>(),
+}
+
+export function hasProposalReview(adapter: object, path: string): boolean {
+  return reviews.get(adapter)?.has(path) ?? false
+}
+
+export function registerReview(adapter: object, path: string, dismiss: () => boolean): () => void {
+  const entries = reviews.get(adapter) ?? new Map<string, () => boolean>()
+  reviews.set(adapter, entries)
+  const review = () => dismiss()
+  entries.set(path, review)
+  return () => {
+    if (entries.get(path) === review) entries.delete(path)
+  }
+}
+
+export function claimSession(adapter: object, path: string): (() => void) | null {
+  if (reviews.get(adapter)?.get(path)?.() === false) return null
+  const paths = sessions.get(adapter) ?? new Map<string, number>()
+  sessions.set(adapter, paths)
+  paths.set(path, (paths.get(path) ?? 0) + 1)
+  return () => {
+    const remaining = (paths.get(path) ?? 1) - 1
+    if (remaining) paths.set(path, remaining)
+    else paths.delete(path)
+  }
+}
+
+export function sessionOwnsProposal(adapter: object, path: string): boolean {
+  return sessions.get(adapter)?.has(path) ?? false
+}
+
+export function isProposalWatched(adapter: object, path: string): boolean {
+  return sessionOwnsProposal(adapter, path) || activeWatches.get(adapter)?.has(path) === true
+}
+
+export function isProposalPath(path: string): boolean {
+  const prefix = PROPOSAL_INBOX_FOLDER + '/'
+  return path.startsWith(prefix) && /^proposal-(?:tc-task-[0-9A-Za-z-]+-)?\d+-[0-9a-f]{5}\.json$/u.test(path.slice(prefix.length))
 }

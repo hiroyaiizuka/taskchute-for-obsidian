@@ -6,6 +6,7 @@ import { GoalRepository } from '../GoalRepository'
 import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
 import { endsInOpenFence, fencedLines, headingLines } from '../MarkdownHeadings'
 import { AI_PROPOSAL_UPDATE_KEYS, type AiProposal, type AiProposalUpdateKey } from './AiProposal'
+import { StaleTargetError, type FileSnapshot } from './proposalDiff'
 
 type ApplierApp = Pick<App, 'vault' | 'metadataCache' | 'fileManager'>
 
@@ -23,10 +24,18 @@ export interface AiProposalApplierDeps {
   saveInstructions?: (project: TFile, text: string) => Promise<TFile | null | void>
   /** Runs inside vault.process, against the exact text about to be replaced. */
   checkProjectContent?: (current: string) => void
+  approvedGoal?: FileSnapshot
+  isActive?: () => boolean
+}
+
+export function creationKey(kind: 'task' | 'goal', name: string): string {
+  return kind + ':' + name.trim().toLowerCase()
 }
 
 export interface AiProposalApplyResult {
   created: TFile[]
+  /** Proposal identities, independent of the actual filenames and of any unattempted items. */
+  createdKeys: string[]
   /** What could not be made, by name and kind (the target note itself for its text), with why. The rest is still made. */
   failed: { kind: 'target' | 'task' | 'goal'; name: string; reason: string }[]
   /** Log lines written into the target goal's body. */
@@ -113,7 +122,7 @@ export async function applyAiProposal(
 ): Promise<AiProposalApplyResult> {
   const { app } = deps
   const result: AiProposalApplyResult = {
-    created: [], failed: [], logged: 0, written: [], updatedFields: [],
+    created: [], createdKeys: [], failed: [], logged: 0, written: [], updatedFields: [],
     get updated() { return this.updatedFields.length },
   }
   const wrote = (file: TFile | null | void) => {
@@ -130,6 +139,15 @@ export async function applyAiProposal(
   }
 
   const update = proposal.update ?? {}
+  // An approved section update and a later log append may share the same note.
+  let expected = deps.approvedGoal?.raw
+  const editGoal = (change: (text: string) => string) => app.vault.process(target, raw => {
+    if (deps.isActive?.() === false || (deps.approvedGoal && (raw !== expected || target.path !== deps.approvedGoal.path))) {
+      throw new StaleTargetError(target.path)
+    }
+    expected = change(raw)
+    return expected
+  })
   if (proposal.target.kind === 'project') {
     const { content, instructions } = update
     if (content) {
@@ -151,7 +169,7 @@ export async function applyAiProposal(
   } else if (update.purpose || update.successLine) {
     const { purpose, successLine } = update
     await write(AI_PROPOSAL_UPDATE_KEYS.goal.filter(field => update[field]), async () => {
-      await app.vault.process(target, (note) => {
+      await editGoal((note) => {
         let next = note
         if (purpose) next = replaceSection(next, PURPOSE_HEADINGS, deps.headings.purpose, purpose)
         if (successLine) next = replaceSection(next, SUCCESS_LINE_HEADINGS, deps.headings.successLine, successLine)
@@ -162,6 +180,7 @@ export async function applyAiProposal(
   }
 
   for (const task of proposal.tasks) {
+    if (deps.isActive?.() === false) return result
     try {
       const file = await deps.createTask(task.name, task.date ?? deps.today(), {
         link: proposal.target.kind === 'project'
@@ -170,6 +189,7 @@ export async function applyAiProposal(
         memo: task.memo ?? undefined,
       })
       result.created.push(file)
+      result.createdKeys.push(creationKey('task', task.name))
     } catch (error) {
       result.failed.push({ kind: 'task', name: task.name, reason: reason(error) })
     }
@@ -179,11 +199,13 @@ export async function applyAiProposal(
 
   const repository = new GoalRepository(app, deps.goalFolder)
   for (const goal of proposal.goals) {
+    if (deps.isActive?.() === false) return result
     try {
       const purpose = fillSection(goalNoteTemplate(deps.headings), deps.headings.purpose, goal.purpose)
       const body = fillSection(purpose, deps.headings.successLine, goal.successLine)
       const file = await repository.create({ name: goal.name, parent: target, due: goal.due, headings: deps.headings, body })
       result.created.push(file)
+      result.createdKeys.push(creationKey('goal', goal.name))
     } catch (error) {
       result.failed.push({ kind: 'goal', name: goal.name, reason: reason(error) })
     }
@@ -192,7 +214,7 @@ export async function applyAiProposal(
   if (proposal.log.length > 0) {
     try {
       const lines = logLines(proposal.log)
-      await app.vault.process(target, (content) => appendLog(content, deps.headings.notes, lines))
+      await editGoal((content) => appendLog(content, deps.headings.notes, lines))
       result.logged = proposal.log.length
       wrote(target)
     } catch (error) {
