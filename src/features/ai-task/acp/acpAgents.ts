@@ -7,6 +7,7 @@
  */
 
 import { windowsJoin } from '../agents/windowsPaths'
+import type { AiExecModeId } from '../config/AiTaskArgsCodec'
 import type { AiTaskHost } from '../types'
 import type { AiCliLaunchSpec, BinaryLocator, LocatableId } from '../services/BinaryLocator'
 import type { ExecCaptureResult, ProcessGateway } from '../services/NodeProcessGateway'
@@ -25,6 +26,8 @@ export interface AcpAgent {
   minCliVersion?: string
   /** Arguments that make the CLI speak ACP, for a CLI without an adapter. */
   args: readonly string[]
+  /** What the agent calls each execution mode; absent when it only has the one that asks. */
+  modes?: Readonly<Record<AiExecModeId, string>>
   /** Asks the CLI whether it is signed in, for an agent that cannot say so over ACP. */
   signInStatus?: {
     args: readonly string[]
@@ -44,6 +47,7 @@ const ACP_AGENTS: Record<AiTaskHost, AcpAgent> = {
     // Older ones cannot take a session's settings over stdin.
     minCliVersion: '2.1.327',
     args: [],
+    modes: { manual: 'default', auto: 'auto', 'skip-permissions': 'bypassPermissions' },
     signInStatus: {
       args: ['auth', 'status'],
       read: ({ stdout }) => {
@@ -52,7 +56,12 @@ const ACP_AGENTS: Record<AiTaskHost, AcpAgent> = {
       },
     },
   },
-  codex: { adapter: 'codex-acp', needsCli: false, args: [] },
+  codex: {
+    adapter: 'codex-acp',
+    needsCli: false,
+    args: [],
+    modes: { manual: 'workspace-write', auto: 'agent', 'skip-permissions': 'agent-full-access' },
+  },
   cursor: {
     needsCli: true,
     args: ['acp'],

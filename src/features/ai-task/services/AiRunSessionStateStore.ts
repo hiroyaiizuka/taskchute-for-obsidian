@@ -281,7 +281,7 @@ function normalizeRecord(value: unknown): AiRunRecord | null {
     startedAt === undefined ||
     !VALID_STATUSES.has(status) ||
     !isRunHost(host) ||
-    (mode !== 'terminal' && mode !== 'headless')
+    (mode !== 'chat' && mode !== 'terminal' && mode !== 'headless')
   ) {
     return null
   }
