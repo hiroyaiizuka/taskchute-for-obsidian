@@ -270,7 +270,11 @@ export async function bootstrapPlugin(
           return file ? projectDisplayName(plugin, file) : undefined
         },
         createProject: (onCreated) => openCreateProject(plugin, (file) => onCreated(file.path)),
-        openNote: (path) => void plugin.app.workspace.openLinkText(path, "", "tab"),
+        openNote: (path) => {
+          const file = plugin.app.vault.getFileByPath(path)
+          if (file) void plugin.app.workspace.getLeaf("tab").openFile(file)
+          else new Notice(t("aiChat.noteGone", "This note no longer exists."))
+        },
       }),
   )
   plugin.registerEvent(

@@ -1741,6 +1741,7 @@ export const ja = {
     close: "止めて閉じる",
     closeConfirm: "AI を止めて閉じますか",
     cancel: "キャンセル",
+    noteGone: "このノートはもうありません。",
     gone: "この会話はもう見つかりません（ファイルかフォルダがありません）。",
     startFailed: "会話を始められませんでした: {error}",
     you: "自分",

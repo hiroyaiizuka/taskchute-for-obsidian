@@ -1745,6 +1745,7 @@ export const en = {
     close: "Stop and close",
     closeConfirm: "Stop the AI and close?",
     cancel: "Cancel",
+    noteGone: "This note no longer exists.",
     gone: "This chat can no longer be found (its file or folder is gone).",
     startFailed: "Could not start the chat: {error}",
     you: "You",
