@@ -7,7 +7,7 @@ const observe = require('./observe.cjs')
 
 afterEach(() => jest.restoreAllMocks())
 
-test.each(['delayed', 'completed', 'missing', 'duplicate'])('attach %s', async order => {
+test.each(['delayed', 'completed', 'missing', 'duplicate', 'pending'])('attach %s', async order => {
   const device = new Device()
   const handles = new Map()
   const attach = (sessionId, callbacks) => {
@@ -20,12 +20,15 @@ test.each(['delayed', 'completed', 'missing', 'duplicate'])('attach %s', async o
   deps.app.vault.getAbstractFileByPath = () => note
   const trace = []
   const files = new Map()
+  let release
+  const pending = new Promise(resolve => { release = resolve })
   deps.terminal.cliExitFile = {
     path: id => id, create: id => { files.set(id, ''); return true },
     read: async id => {
       const value = files.get(id)
       trace.push(['read', id, value])
-      await Promise.resolve()
+      if (order === 'pending') await pending
+      else await Promise.resolve()
       trace.push(['return', value])
       if (value === undefined) throw new Error('missing')
       return value
@@ -66,13 +69,52 @@ test.each(['delayed', 'completed', 'missing', 'duplicate'])('attach %s', async o
   })
   const outcome = { status: 'succeeded', exitCode: 0, signal: null }
   const send = frame => client.handleData(JSON.stringify({ sessionId: id, ...frame }) + '\n')
-  const immediate = order === 'completed'
+  const immediate = order === 'completed' || order === 'pending'
   send({ type: 'attached', pid: 42, replay: CLI_EXIT_MARKER, status: immediate ? 'completed' : 'running',
     outcome: immediate ? outcome : undefined })
   if (order === 'duplicate') send({ type: 'data', data: CLI_EXIT_MARKER })
   if (!immediate) { await flush(); send({ type: 'exit', outcome }) }
   await flush()
   expect(trace).toContain('exit')
+  if (order === 'pending') {
+    expect(trace.some(t => t[0] === 'read')).toBe(true)
+    expect(trace.some(t => t[0] === 'return')).toBe(false)
+    const next = await start(restored)
+    expect(next.id).not.toBe(id)
+    trace.push(['started', next.id, next.status])
+    release()
+    await flush()
+    expect(trace.filter(t => t[0] === 'return')).toHaveLength(2)
+    const result = (owner, key) => {
+      const run = owner.getRun(key)
+      expect(run.id).toBe(key)
+      return [run.status, run.exitCode ?? null, run.cliEndedAt ?? null,
+        device.notes.all().filter(n => n.fields.run_id === key).map(n => [n.fields.status, n.fields.exit_code])]
+    }
+    const original = handles.get(next.id)
+    const live = await reopen(restored)
+    expect(handles.get(next.id)).not.toBe(original)
+    const prior = result(live, id)
+    const active = result(live, next.id)
+    trace.push(['before-next-exit', prior, active])
+    device.clock.advance(10000)
+    handles.get(next.id).onExit(outcome)
+    await flush()
+    const final = await reopen(live)
+    const previous = result(final, id)
+    const later = result(final, next.id)
+    final.prepareForRendererReload()
+    const failed = ['succeeded', 0, at, [['failed', 7]]]
+    const checks = [
+      ['03-pending-next', { active, later }, {
+        active: ['running', null, null, []], later: ['succeeded', 0, null, [['succeeded', 0]]],
+      }],
+      ['03-pending-old', { prior, previous }, { prior: failed, previous: failed }],
+    ]
+    const failures = checks.filter(([name, actual, expected]) => !observe.record(name, trace, actual, expected))
+    if (failures.length) throw new Error('VIOLATION ' + failures.map(check => check[0]).join(','))
+    return
+  }
   const returned = trace.findIndex(t => t[0] === 'return')
   expect(returned).toBeGreaterThan(0)
   expect(returned > trace.indexOf('exit')).toBe(immediate)
