@@ -10,6 +10,7 @@ import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
 import { readGoalSections } from '@/features/goal/GoalNoteSections'
 import { openGoalScreen } from '@/features/goal/registerGoalCommands'
 import { keepTouchOnGrip } from '@/features/goal/ui/dragGrip'
+import { confirmDeleteComment } from '@/features/comments/ui/confirmDeleteComment'
 import TaskCompletionController from '@/ui/task/TaskCompletionController'
 import { readBackIn } from '@/app/taskchute/inBackgroundView'
 import { calculateCrossDayDuration } from '@/features/core/services/TaskExecutionService'
@@ -506,6 +507,10 @@ export class ProjectView extends ItemView {
         written = await comments.list()
         redraw()
       })
+    const remove = (comment: DayComment, redraw: () => void) =>
+      void confirmDeleteComment(this.app, comment).then((confirmed) => {
+        if (confirmed) then(comments.remove(comment), redraw)
+      })
     await new TaskCompletionController({
       tv: (key, fallback, vars) => t(`taskChuteView.${key}`, fallback, vars),
       renderTaskList: () => {
@@ -519,9 +524,9 @@ export class ProjectView extends ItemView {
       plugin: this.plugin,
       appendCommentDelta: (dateKey, entry) => this.logs.appendCommentDelta(dateKey, entry),
       getRunningComments: () => written,
-      deleteRunningComment: (_row, comment, redraw) => then(comments.remove(comment), redraw),
+      deleteRunningComment: (_row, comment, redraw) => remove(comment, redraw),
       updateRunningComment: (_row, comment, text, redraw) =>
-        then(text.trim() ? comments.update(comment, text) : comments.remove(comment), redraw),
+        text.trim() ? then(comments.update(comment, text), redraw) : remove(comment, redraw),
     }).showTaskCompletionModal(row)
   }
 
