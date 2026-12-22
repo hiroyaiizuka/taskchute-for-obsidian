@@ -278,11 +278,14 @@ export class BotRunner {
     )
     if (!taken) throw new Error('The answer was not in the right shape')
     await this.store.reload()
+    // A task may have been started or done meanwhile.
+    const current = (await readBotDigest(this.plugin, this.logs, bot, now)).targets
+    const canMove = new Set([...current.values()].flatMap((target) => (target.kind === 'task' && target.hasDay ? target.key : [])))
     for (const { index, date } of taken) {
       const { item, task } = answers[index]
       // Taken back by the user meanwhile.
       if (this.store.item(item.itemId)?.status !== 'in_progress') continue
-      if (date !== null && task !== null) await this.moveTask(targetOf(item), date)
+      if (date !== null && task !== null && canMove.has(targetOf(item))) await this.moveTask(targetOf(item), date)
       await this.store.received(item.itemId)
     }
     if (taken.length === items.length) this.answersLeft.delete(bot.id)
