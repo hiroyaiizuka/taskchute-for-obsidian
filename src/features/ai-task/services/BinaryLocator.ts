@@ -307,7 +307,8 @@ export class BinaryLocator {
       throw new AiBinaryNotFoundError(host)
     }
     const stableDetected =
-      platform === WINDOWS_PLATFORM
+      // A version manager's shim picks its node by the folder it runs in: the one checked may not be the one run.
+      platform === WINDOWS_PLATFORM || host === 'node'
         ? detected
         : await this.preferStableFacade(host, detected)
     const spec = this.makeLaunchSpec(
