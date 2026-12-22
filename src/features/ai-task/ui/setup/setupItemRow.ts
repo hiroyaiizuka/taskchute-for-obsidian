@@ -8,7 +8,7 @@ const STATE_ICONS: Record<AcpSetupState['kind'], string> = {
   missing: 'circle-x',
   outdated: 'circle-x',
   failed: 'circle-x',
-  signedOut: 'circle-x',
+  signedOut: 'circle-alert',
   unknown: 'circle-help',
 }
 

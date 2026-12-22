@@ -1,12 +1,11 @@
 import type { App } from "obsidian"
 import { t } from "@/i18n"
-import { getAcpAgent } from "@/features/ai-task/acp/acpAgents"
 import { acpSetupItems, isAcpReady, type AcpSetupItem } from "@/features/ai-task/acp/acpSetup"
 import type { AiTaskManager } from "@/features/ai-task/services/AiTaskManager"
 import type { AiTaskHost } from "@/features/ai-task/types"
 import { AcpSetupModal } from "@/features/ai-task/ui/setup/AcpSetupModal"
 import { renderSetupItem } from "@/features/ai-task/ui/setup/setupItemRow"
-import { setupItemName } from "@/features/ai-task/ui/setup/setupWording"
+import { setupItemLabel } from "@/features/ai-task/ui/setup/setupWording"
 import { createIconSpan } from "@/ui/icons"
 import type { TaskChuteSettings } from "@/types"
 
@@ -144,7 +143,7 @@ export class AgentSetupStatus {
       cls: "taskchute-ai-agent-row__setup-heading",
       text: t("settings.aiTask.setupItems", "What it needs"),
     })
-    for (const item of items) renderSetupItem(itemsEl, item, itemName(host, item))
+    for (const item of items) renderSetupItem(itemsEl, item, setupItemLabel(host, item.id))
   }
 
   private openSetup(host: AiTaskHost): void {
@@ -158,14 +157,6 @@ export class AgentSetupStatus {
       openSettings: (chosen) => this.showPath(chosen),
     }).open()
   }
-}
-
-function itemName(host: AiTaskHost, { id }: AcpSetupItem): string {
-  const name = setupItemName(host, id)
-  const { adapter } = getAcpAgent(host)
-  return id === "adapter" && adapter
-    ? t("settings.aiTask.setupAdapter", "{name} ({program})", { name, program: adapter })
-    : name
 }
 
 function statusText(status: SetupStatus): string {

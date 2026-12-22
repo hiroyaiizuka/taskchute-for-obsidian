@@ -38,10 +38,16 @@ class TaskTimesModal extends Modal {
   onOpen(): void {
     this.contentEl.empty()
     this.modalEl.addClass('taskchute-modal', 'task-times-modal')
-    this.setTitle(t('projectScreen.times.title', 'When was "{name}" done?', { name: this.taskName }))
+    this.setTitle(t('projectScreen.times.title', 'Start and end'))
+    this.contentEl.createEl('p', {
+      text: t('projectScreen.times.notTimed', '"{name}" was not timed. To mark it as done, enter when you did it.', {
+        name: this.taskName,
+      }),
+    })
     const form = this.contentEl.createEl('form', { cls: 'task-form' })
+    const fields = form.createDiv({ cls: 'task-times-modal__fields' })
     const field = (label: string, value: string): HTMLInputElement => {
-      const group = form.createEl('label', { cls: 'form-group task-times-modal__field' })
+      const group = fields.createEl('label', { cls: 'form-group task-times-modal__field' })
       group.createSpan({ cls: 'form-label', text: label })
       return group.createEl('input', { cls: 'form-input', type: 'time', value })
     }

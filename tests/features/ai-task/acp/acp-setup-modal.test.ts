@@ -48,6 +48,7 @@ describe('AcpSetupModal', () => {
     const { row, el } = await opened({ cli: { kind: 'missing' }, start: { kind: 'waiting' }, signIn: { kind: 'waiting' } })
     expect(row('cli')?.querySelector('code')?.textContent).toBe(command)
     expect(el.querySelectorAll('code')).toHaveLength(1)
+    expect(row('adapter')?.textContent).toBe('ACP adapter (claude-agent-acp)')
     // What waits for the one before it has only its circle.
     expect(row('start')?.querySelector('.ai-setup__detail')).toBeNull()
   })
