@@ -1874,6 +1874,7 @@ export const en = {
       yesterday: "Yesterday",
     },
     delete: "Delete",
+    deleteForGood: "Its memory and records are deleted permanently, as set in Obsidian. Its open questions are canceled and its schedule is gone. Tasks made from it stay.",
     deleteAbout: "Its memory and records go to the trash. Its open questions are canceled and its schedule is gone. Tasks made from it stay.",
     deleteConfirm: "Delete \"{name}\"?",
     deleteTitle: "Delete the bot",

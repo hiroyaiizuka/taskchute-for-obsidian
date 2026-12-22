@@ -4,6 +4,7 @@ import { VIEW_TYPE_BOT } from '@/types'
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { iconButton, textButton } from '@/features/ai-task/ui/chat/chatDom'
 import { openMenuAt } from '@/features/ai-task/ui/chat/chatPicker'
+import { trashIsRecoverable } from '@/features/goal/ui/trashWording'
 import { createTodayTask } from '@/features/project/addProjectTask'
 import { openCreateProject } from '@/features/project/createProjectFromDialog'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
@@ -353,10 +354,15 @@ export class BotView extends ItemView {
     const confirmed = await showConfirmModal(this.app, {
       title: t('bot.deleteTitle', 'Delete the bot'),
       message: t('bot.deleteConfirm', 'Delete "{name}"?', { name: bot.name }),
-      description: t(
-        'bot.deleteAbout',
-        'Its memory and records go to the trash. Its open questions are canceled and its schedule is gone. Tasks made from it stay.',
-      ),
+      description: trashIsRecoverable(this.app)
+        ? t(
+            'bot.deleteAbout',
+            'Its memory and records go to the trash. Its open questions are canceled and its schedule is gone. Tasks made from it stay.',
+          )
+        : t(
+            'bot.deleteForGood',
+            'Its memory and records are deleted permanently, as set in Obsidian. Its open questions are canceled and its schedule is gone. Tasks made from it stay.',
+          ),
       confirmText: t('bot.delete', 'Delete'),
       cancelText: t('common.cancel', 'Cancel'),
       destructive: true,
