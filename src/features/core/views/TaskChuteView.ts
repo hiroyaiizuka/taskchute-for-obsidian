@@ -1059,7 +1059,8 @@ export class TaskChuteView
   private async startAiRunWithManager(
     inst: TaskInstance,
     manager: AiTaskManager,
-    options: { suppressAlreadyActive?: boolean } = {},
+    /** `show`: the user started it, wherever this list is. */
+    options: { suppressAlreadyActive?: boolean; show?: boolean } = {},
     prepared?: PreparedAiRun,
     reservation?: AiTaskStartReservation,
   ): Promise<AiRunRecord | null> {
@@ -1078,7 +1079,7 @@ export class TaskChuteView
             instanceId: inst.instanceId,
           })
       // One that starts by itself in a background view leaves the screen as it is.
-      if (this.app.workspace.getMostRecentLeaf?.() === this.leaf) void showAiChatRun(this.app, record.id)
+      if (options.show || this.app.workspace.getMostRecentLeaf?.() === this.leaf) void showAiChatRun(this.app, record.id)
       this.renderTaskList()
       return record
     } catch (error) {
@@ -3968,7 +3969,7 @@ export class TaskChuteView
         const record = await this.startAiRunWithManager(
           startedInstance,
           manager,
-          {},
+          { show: true },
           preflight.prepared,
           reservation,
         )
