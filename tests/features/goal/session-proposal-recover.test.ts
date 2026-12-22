@@ -1,0 +1,287 @@
+import { Notice, TFile } from 'obsidian'
+import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import { watchSessionProposals } from '@/features/goal/goalSession'
+
+const path = '.taskchute/inbox/proposal-tc-task-1-123-abcde.json'
+const record = path.replace('.json', '.written.json')
+const rules = 'AI/Site/AGENTS.md'
+const header = '---\nai_instructions: "[[AI/Site/AGENTS]]"\n---\n\n'
+const poll = () => jest.advanceTimersByTimeAsync(1600)
+const review = () => document.querySelector<HTMLElement>('.taskchute-proposal-confirm')
+const notices = () => (Notice as unknown as jest.Mock).mock.calls.map(([message]) => String(message))
+const logged = (text: string) => /^- 2026/m.test(text)
+
+/** Only `files` survives a restart. Each open() is a new app and plugin over the same disk. */
+function setup(kind: 'project' | 'goal') {
+  const note = (kind === 'project' ? 'Projects' : 'Goals') + '/Site.md'
+  const files = new Map([
+    [note, header + (kind === 'project' ? 'Body\n' : '## Purpose\n\nOld purpose\n\n## Success line\n\nOld result\n')],
+    [rules, 'Rules\n'],
+  ])
+  const notes = new Map<string, TFile>()
+  const fileAt = (p: string) => {
+    if (!files.has(p)) return null
+    if (!notes.has(p)) notes.set(p, Object.assign(new TFile(), { path: p, basename: p.replace(/^.*\/|\.md$/g, ''), extension: 'md' }))
+    return notes.get(p)!
+  }
+  let mtime = 1
+  let failing: string | null = null
+  const fail = (step: string) => { if (failing === step) throw new Error('offline') }
+  jest.spyOn(TaskCreationService.prototype, 'createTaskFile').mockImplementation(async name => {
+    fail('task')
+    let p = 'Tasks/' + name + '.md'
+    for (let n = 2; files.has(p); n++) p = 'Tasks/' + name + ' ' + n + '.md'
+    files.set(p, name)
+    return fileAt(p)!
+  })
+  const send = (parts: object) => {
+    files.set(path, JSON.stringify({ version: 1, target: { kind, name: 'Site' }, tasks: [], ...parts }))
+    mtime++
+  }
+  const open = (resumed = false) => {
+    const run: { status: string; cliEndedAt?: number } = { status: 'running' }
+    const manager = { getRun: () => run }
+    const unload: (() => void)[] = []
+    const app = {
+      vault: {
+        adapter: {
+          exists: async (p: string) => files.has(p),
+          stat: async () => ({ mtime }),
+          read: async (p: string) => files.get(p),
+          write: async (p: string, data: string) => void files.set(p, data),
+          remove: async (p: string) => void files.delete(p),
+        },
+        getAbstractFileByPath: (p: string) => p === 'Goals' ? { children: [] } : fileAt(p),
+        create: async (p: string, data: string) => {
+          files.set(p, data)
+          return fileAt(p)!
+        },
+        read: async (f: TFile) => files.get(f.path),
+        process: async (f: TFile, change: (raw: string) => string) => {
+          const before = files.get(f.path)!
+          const next = change(before)
+          fail(f.path !== note ? 'child' : logged(next) && !logged(before) ? 'log' : 'update')
+          files.set(f.path, next)
+        },
+      },
+      metadataCache: {
+        getFileCache: () => null, fileToLinktext: () => 'Site',
+        getFirstLinkpathDest: (link: string) => fileAt(link + '.md'),
+      },
+      fileManager: { processFrontMatter: async () => undefined },
+      workspace: { getLeavesOfType: () => [], getLeaf: () => ({ openFile: async () => undefined }) },
+    }
+    const plugin = {
+      app, aiTaskManager: manager, settings: { goalsFolder: 'Goals' },
+      pathManager: { getProjectFolderPath: () => 'Projects', getTaskFolderPath: () => 'Tasks' },
+      register: (fn: () => void) => unload.push(fn),
+    }
+    watchSessionProposals(plugin as never, manager, 'run', path, fileAt(note)!, kind, 'tree',
+      resumed ? files.get(path) : undefined, resumed ? mtime : undefined)
+    return {
+      end: async () => { run.cliEndedAt = 1; await poll() },
+      quit: () => unload.forEach(fn => fn()),
+    }
+  }
+  return {
+    files, send, open, note: () => files.get(note)!, rules: () => files.get(rules)!,
+    set: (text: string) => files.set(note, text),
+    fail: (step: string | null) => { failing = step },
+    made: (folder: string) => [...files.keys()].filter(p => p.startsWith(folder + '/') && p !== note),
+    /** The disk as a crash leaves it. Closing the old window afterwards must not touch it. */
+    crash: async (session: { quit: () => void }) => {
+      const disk = [...files]
+      session.quit()
+      await jest.advanceTimersByTimeAsync(0)
+      files.clear()
+      for (const [key, value] of disk) files.set(key, value)
+    },
+  }
+}
+
+const fields = () => [...(review()?.querySelectorAll<HTMLElement>('input') ?? [])].map(input => input.dataset.field)
+const press = async (selector: string) => {
+  document.querySelector<HTMLElement>(selector)!.click()
+  await jest.advanceTimersByTimeAsync(0)
+}
+const save = async (...keys: string[]) => {
+  for (const key of keys) review()!.querySelector<HTMLInputElement>('[data-field="' + key + '"]')!.click()
+  await press('.taskchute-proposal-confirm button.mod-cta')
+}
+
+beforeEach(() => {
+  jest.useFakeTimers()
+  ;(Notice as unknown as jest.Mock).mockClear()
+})
+afterEach(() => {
+  document.body.replaceChildren()
+  jest.restoreAllMocks()
+  jest.useRealTimers()
+})
+
+const mixed = { tasks: [{ name: 'Once' }], update: { content: 'Draft', instructions: 'New rules' } }
+
+test.each(['closed', 'CLI exit', 'last poll'])('an undecided review comes back when the same proposal is sent again: %s', async how => {
+  const s = setup('project')
+  const session = s.open()
+  s.send(mixed)
+  if (how !== 'last poll') await poll()
+  if (how === 'closed') await press('.modal-close-button')
+  else {
+    await session.end()
+    s.open(true)
+  }
+  expect(review()).toBeNull()
+  const told = notices()
+  await poll()
+  expect(review()).toBeNull()
+  s.send(mixed)
+  await poll()
+  expect(fields()).toEqual(['content', 'instructions'])
+  await save('content', 'instructions')
+  expect(s.note()).toBe(header + 'Draft\n')
+  expect(s.rules()).toBe('New rules\n')
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md'])
+  expect(s.files.has(path)).toBe(false)
+  expect(told).toContainEqual(expect.stringContaining('not saved'))
+})
+
+test('cancelling is a decision: nothing is left pending or announced as unsaved', async () => {
+  const s = setup('project')
+  const session = s.open()
+  s.send(mixed)
+  await poll()
+  await press('.taskchute-proposal-confirm button:not(.mod-cta)')
+  expect(s.files.has(path)).toBe(false)
+  expect(s.files.has(path + '.retry')).toBe(false)
+  expect(notices()).not.toContainEqual(expect.stringContaining('not saved'))
+  await session.end()
+  s.open(true)
+  await poll()
+  expect(review()).toBeNull()
+  expect(s.note()).toBe(header + 'Body\n')
+})
+
+test.each([
+  ['update', false], ['update', true], ['log', false], ['log', true], ['child', false], ['child', true],
+] as const)('only the failed part of a goal proposal is tried again: %s (restarted: %s)', async (step, restart) => {
+  const parts = {
+    tasks: [{ name: 'Once' }], goals: [{ name: 'Child', successLine: 'Done' }],
+    log: [{ date: '2026-12-22', text: 'Started' }], update: { purpose: 'Launch', successLine: 'Ready' },
+  }
+  const s = setup('goal')
+  const session = s.open()
+  s.fail(step)
+  s.send(parts)
+  await poll()
+  s.fail(null)
+  if (restart) {
+    await session.end()
+    s.open(true)
+    await poll()
+  }
+  s.set(s.note().replace('Launch', 'Edited by hand'))
+  s.send(parts)
+  await poll()
+  expect(s.note()).toContain(step === 'update' ? 'Launch' : 'Edited by hand')
+  expect(s.note()).toContain('Ready')
+  expect(s.note().match(/^- 2026-12-22 Started$/gm)).toHaveLength(1)
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md'])
+  expect(s.made('Goals')).toEqual(['Goals/Child.md'])
+  expect(s.files.get('Goals/Child.md')).toContain('Done')
+  expect(s.files.has(path)).toBe(false)
+})
+
+test.each(['content', 'instructions', 'purpose', 'successLine'])('%s can go from A to B and back to A, but A is not written twice', async field => {
+  const s = setup(field === 'content' || field === 'instructions' ? 'project' : 'goal')
+  const text = () => field === 'instructions' ? s.rules() : s.note()
+  const propose = async (value: string) => {
+    s.send({ update: { [field]: value } })
+    await poll()
+    if (review()) await save(field)
+  }
+  const session = s.open()
+  for (const value of ['Version A', 'Version B', 'Version A']) {
+    await propose(value)
+    expect(text()).toContain(value)
+  }
+  await session.end()
+  s.open()
+  for (const value of ['Version B', 'Version A']) {
+    await propose(value)
+    expect(text()).toContain(value)
+  }
+  const edited = text().replace('Version A', 'By hand')
+  if (field === 'instructions') s.files.set(rules, edited)
+  else s.set(edited)
+  await propose('Version A')
+  expect(text()).toBe(edited)
+})
+
+test('a crash while the review is open leaves the made tasks on record', async () => {
+  const s = setup('project')
+  const session = s.open()
+  s.send(mixed)
+  await poll()
+  expect(review()).toBeTruthy()
+  await s.crash(session)
+  s.open(true)
+  s.send({ tasks: [{ name: 'Once' }, { name: 'Later' }], update: { content: 'Revised' } })
+  await poll()
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md', 'Tasks/Later.md'])
+  expect(JSON.parse(s.files.get(record)!)).toEqual(['task:once', 'task:later'])
+  expect(fields()).toEqual(['content'])
+})
+
+test('after a crash in review, the same proposal sent again asks again without repeating tasks', async () => {
+  const s = setup('project')
+  const session = s.open()
+  s.send(mixed)
+  await poll()
+  await s.crash(session)
+  s.open(true)
+  await poll()
+  expect(review()).toBeNull()
+  s.send(mixed)
+  await poll()
+  expect(fields()).toEqual(['content', 'instructions'])
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md'])
+})
+
+test.each(['first', 'revised'])('a %s proposal no session had taken waits for an explicit resend', async which => {
+  const s = setup('project')
+  const session = s.open()
+  if (which === 'revised') {
+    s.send({ tasks: [{ name: 'Once' }] })
+    await poll()
+    expect(s.files.has(path)).toBe(false)
+  }
+  const parts = { tasks: [{ name: 'Once' }, { name: 'Later' }], update: { content: 'Draft' } }
+  s.send(parts)
+  session.quit()
+  s.open(true)
+  await poll()
+  expect(review()).toBeNull()
+  expect(s.made('Tasks')).toEqual(which === 'revised' ? ['Tasks/Once.md'] : [])
+  s.send(parts)
+  await poll()
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md', 'Tasks/Later.md'])
+  await save('content')
+  expect(s.note()).toBe(header + 'Draft\n')
+  expect(s.files.has(path)).toBe(false)
+})
+
+test('instructions kept in a note other than AGENTS.md are left alone, and the notice says why', async () => {
+  const s = setup('project')
+  const own = 'Notes/My rules.md'
+  const project = '---\nai_instructions: "[[Notes/My rules]]"\n---\n\nBody\n'
+  s.files.set(own, 'Mine\n')
+  s.set(project)
+  s.open()
+  s.send(mixed)
+  await poll()
+  expect(review()).toBeNull()
+  expect(s.files.get(own)).toBe('Mine\n')
+  expect(s.note()).toBe(project)
+  expect(notices()).toContainEqual(expect.stringMatching(/Notes\/My rules\.md.*AGENTS\.md/))
+})
