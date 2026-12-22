@@ -226,6 +226,7 @@ export class DayStateStoreService {
     if (this.currentState) {
       renamePathsInDayState(this.currentState, normalizedOld, normalizedNew);
     }
+    this.pendingWriteSnapshots.forEach((state) => renamePathsInDayState(state, normalizedOld, normalizedNew));
 
     await this.options.dayStateService.renameTaskPath(normalizedOld, normalizedNew);
   }
@@ -591,7 +592,8 @@ export class DayStateStoreService {
         for (const dateKey of monthDateKeys) {
           const state = this.pendingWriteSnapshots.get(dateKey) ?? this.cache.get(dateKey);
           if (state) {
-            localDayStates.set(dateKey, this.cloneState(state));
+            // Not a copy: a rename during the write reaches the states held here.
+            localDayStates.set(dateKey, state);
           } else {
             failedDateKeys.add(dateKey);
           }

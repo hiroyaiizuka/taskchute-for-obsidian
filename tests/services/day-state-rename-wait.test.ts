@@ -291,6 +291,83 @@ describe('a note renamed while the month itself is read or written', () => {
   })
 })
 
+describe('a note renamed around a save put off until a reload ends', () => {
+  const putOff = async (view: ReturnType<typeof setUp>['views'][number]) => {
+    view.days.beginWriteBarrier()
+    await view.days.addCommentTo(DAY, { text: 'mine' })
+  }
+  type Setup = ReturnType<typeof setUp>
+  const orders: Record<string, (setup: Setup) => Promise<unknown>> = {
+    'after the change': async ({ views: [view], rename }) => {
+      await putOff(view)
+      await rename('A', 'B')
+      await view.days.endWriteBarrier()
+    },
+    'before the change': async ({ views: [view], rename }) => {
+      await rename('A', 'B')
+      await putOff(view)
+      await view.days.endWriteBarrier()
+    },
+    'before the change, and is still being written': async ({ views: [view], rename, hold }) => {
+      const earlier = hold('write', EARLIER)
+      const renaming = rename('A', 'B')
+      await earlier.reached
+      await putOff(view)
+      await view.days.endWriteBarrier()
+      earlier.release()
+      await renaming
+    },
+    'while the month is read for it': async ({ views: [view], rename, hold }) => {
+      await putOff(view)
+      const reading = hold('read', PATH)
+      const saving = view.days.endWriteBarrier()
+      await reading.reached
+      const renaming = rename('A', 'B')
+      await settle()
+      reading.release()
+      await Promise.all([saving, renaming])
+    },
+    'while it is written': async ({ views: [view], rename, hold }) => {
+      await putOff(view)
+      const writing = hold('write', PATH)
+      const saving = view.days.endWriteBarrier()
+      await writing.reached
+      const renaming = rename('A', 'B')
+      await settle()
+      writing.release()
+      await Promise.all([saving, renaming])
+    },
+    'after it failed once': async ({ views: [view], rename, vault }) => {
+      await putOff(view)
+      const { modify } = vault
+      const write = modify.getMockImplementation()!
+      modify.mockImplementation(async () => { throw new Error('EBUSY') })
+      await view.days.endWriteBarrier().catch(() => undefined)
+      modify.mockImplementation(write)
+      await rename('A', 'B')
+      view.days.beginWriteBarrier()
+      await view.days.endWriteBarrier()
+    },
+  }
+
+  it.each(Object.keys(orders))('leaves no record under its old name when that is %s', async (order) => {
+    const setup = setUp()
+    const { store, views: [view], reopen, left } = setup
+    await reopen(view)
+    await orders[order](setup)
+    await settle()
+
+    const { days } = JSON.parse(store.get(PATH)!) as { days: Record<string, DayState> }
+    for (const day of [days[DAY], view.days.snapshot(DAY)!]) {
+      expect(names(day)).toEqual(['B'])
+      expect([day.hiddenRoutines, day.deletedInstances, day.duplicatedInstances].map((list) => list.length)).toEqual([1, 1, 1])
+      expect(day.comments?.map((entry) => entry.text)).toEqual(['mine'])
+    }
+    expect(names(days[OTHER_DAY])).toEqual(['B'])
+    expect(left()).toEqual([0, 0])
+  })
+})
+
 describe('a rename that is over', () => {
   it('is not given to a new note of the old name read later', async () => {
     const { store, views: [view], rename, reopen, left } = setUp()
