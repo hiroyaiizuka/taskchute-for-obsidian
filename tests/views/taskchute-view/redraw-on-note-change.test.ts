@@ -327,6 +327,25 @@ describe('TaskChuteView redraws on task note changes (LEV-627)', () => {
     expect(vault.frontmatter(path)).toEqual(expect.objectContaining({ reminder_time: '08:50' }))
   })
 
+  test('a task stopped while the list reloads shows as done', async () => {
+    const path = `${TASKS}/Write report.md`
+    vault.note(path, task({ scheduled_time: '09:00' }))
+    const view = await open()
+    await view.startInstance(row(view, path))
+    const log = view.executionLogService
+    const save = log.saveTaskLog.bind(log)
+    // The reload falls between the end of the timer and the entry in the log.
+    jest.spyOn(log, 'saveTaskLog').mockImplementationOnce(async (...entry) => {
+      await view.reloadTasksAndRestore()
+      expect(row(view, path).state).toBe('idle')
+      return save(...entry)
+    })
+
+    await view.stopInstance(row(view, path))
+
+    expect(row(view, path).state).toBe('done')
+  })
+
   test('starting and stopping a task writes no note and so causes no redraw of its own', async () => {
     const path = `${TASKS}/Write report.md`
     vault.note(path, task({ scheduled_time: '09:00' }))

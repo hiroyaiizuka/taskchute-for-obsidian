@@ -4043,6 +4043,7 @@ export class TaskChuteView
     // Invalidate even when TaskExecutionService later reports a no-op: an
     // idle instance can still have an asynchronous AI preflight in progress.
     this.invalidateAiStartAttempt(inst)
+    const listed = this.taskInstances.includes(inst)
     const stopped = await this.taskExecutionService.stopInstance(inst, stopTime)
     // Kill the coupled AI run only when the instance actually transitioned
     // running -> done (a no-op stop must not touch the AI run).
@@ -4058,6 +4059,10 @@ export class TaskChuteView
           this.stopInstanceFor(linkedCause, partner),
         )
       }
+    }
+    // A reload during the stop can read the log before this run is in it, and lists the task as not started.
+    if (stopped && listed && !this.isClosingOrClosed && !this.taskInstances.includes(inst)) {
+      await this.reloadTasksAndRestore({ runBoundaryCheck: false, clearDayStateCache: 'none', queueIfInProgress: true })
     }
     const viewDate = this.getViewDate()
     const today = new Date()
