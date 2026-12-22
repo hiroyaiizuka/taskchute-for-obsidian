@@ -325,6 +325,8 @@ export interface AiTaskManagerDeps {
   /** Makes the conversation of a run (or of the past session a pane shows). Absent: no run is a chat. */
   chat?: {
     createConversation(options: ChatConversationOptions): ChatConversation
+    /** Where `ask` works: outside the vault, so that the history of its chats leaves it out. */
+    quietFolder(): string
     checkSetup: ChatSetupCheck
     /** Signs in to the agent; resolves also when `signal` ends it. */
     signIn(host: AiTaskHost, signal: AbortSignal): Promise<void>
@@ -2140,7 +2142,7 @@ export class AiTaskManager {
     if (!chat) throw new Error('Chats are not available')
     const { signal, message, ...rest } = options
     if (!getAcpAgent(rest.host).replyOnly) throw new AiAskError('host')
-    const conversation = chat.createConversation({ ...rest, isReplyOnly: true })
+    const conversation = chat.createConversation({ ...rest, cwd: chat.quietFolder(), isReplyOnly: true })
     this.asking.add(conversation)
     try {
       return await answerOf(conversation, message, signal)

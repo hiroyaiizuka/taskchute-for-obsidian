@@ -216,13 +216,11 @@ export class BotRunner {
 
   private ask(bot: Bot, message: string): Promise<string> {
     const manager = this.plugin.aiTaskManager
-    const cwd = manager?.getSessionHistory()?.folder
-    if (!manager || cwd === undefined) throw new AiAskError('setup')
+    if (!manager) throw new AiAskError('setup')
     const host = replyOnlyHost(this.plugin.settings)
     if (!host) throw new AiAskError('host')
     return manager.ask({
       host,
-      cwd,
       message,
       env: { TCO_BOT_ID: bot.id },
       signal: this.stopping.signal,

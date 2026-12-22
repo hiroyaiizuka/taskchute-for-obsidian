@@ -6,7 +6,6 @@ const ANSWER_TIMEOUT_MS = 15 * 60_000
 
 export interface AiAskOptions extends Pick<ChatConversationDeps, 'env' | 'settings' | 'instructions'> {
   host: AiTaskHost
-  cwd: string
   message: string
   signal?: AbortSignal
 }
