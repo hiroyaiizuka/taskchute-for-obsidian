@@ -191,6 +191,7 @@ export class BotRunner {
     )
     // What the user answered while it was at work counts too.
     await this.store.reload()
+    if (!this.store.bot(bot.id)) return {}
     const found = readLookAround(answer, {
       targets: digest.targets,
       items: this.store.items(bot.id),
@@ -212,11 +213,13 @@ export class BotRunner {
       .filter((item) => (item.status === 'done' || item.status === 'canceled') && now.getTime() - item.changedAt < 7 * DAY_MS)
     const memory = readMemory(await this.ask(bot, memoryPrompt({ notes, digest: digest.text, items: closed })))
     if (memory === null) throw new Error('The answer was not in the right shape')
-    const path = `${bot.room}/${MEMORY_NOTE}`
+    const room = this.store.bot(bot.id)?.room
+    if (!room) return {}
+    const path = `${room}/${MEMORY_NOTE}`
     // Written by the user meanwhile: that stays, and tomorrow is another night.
     if ((await this.store.readNote(path)) !== notes.memory) throw new Error('The memory was changed meanwhile')
     if (memory.trim() === notes.memory.trim()) return {}
-    await this.store.writeNote(`${bot.room}/memory/previous.md`, notes.memory)
+    await this.store.writeNote(`${room}/memory/previous.md`, notes.memory)
     await this.store.writeNote(path, memory)
     return {}
   }
