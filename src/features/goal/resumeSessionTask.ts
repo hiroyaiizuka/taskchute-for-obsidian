@@ -55,15 +55,21 @@ export async function resumeSessionTask(
   const frontmatter = file ? app.metadataCache.getFileCache(file)?.frontmatter : undefined
   if (!file || !readAiTaskConfig(frontmatter)) return undefined
 
-  // Open already: show that run rather than start a second one.
   const active = manager.getActiveRunForTask?.(file.path)
-  if (active) return active.id
+  if (active) return sameConversation(active, item)
   const runId = await startConversation(starter, views, file, found.taskId, item)
   if (!runId) return null
   watchSessionTaskEnds(plugin)
   const target = sessionTarget(plugin, file, frontmatter)
   if (target) watchSessionProposals(plugin, manager, runId, found.proposalPath, target.note, target.kind, hostView)
   return runId
+}
+
+/** The task's run when it is this conversation, open already; null, said so, when the task is busy with another one. */
+function sameConversation(active: AiRunRecord, { host, id }: Pick<AgentSessionListItem, 'host' | 'id'>): string | null {
+  if (active.host === host && active.sessionId === id) return active.id
+  new Notice(t('taskChuteView.aiTask.notices.alreadyRunning', 'An AI run is already in progress for this task.'))
+  return null
 }
 
 /** Runs the task again with its past conversation; null when it did not start, which was said. */
@@ -100,8 +106,9 @@ export async function resumeChatTask(plugin: GoalSessionPlugin, chat: PastChat):
   const frontmatter = file ? plugin.app.metadataCache.getFileCache(file)?.frontmatter : undefined
   const taskId = extractTaskIdFromFrontmatter(frontmatter)
   if (file && taskId && readAiTaskConfig(frontmatter) && getEnabledAiHosts(plugin.settings).includes(chat.host)) {
-    return manager.getActiveRunForTask?.(file.path)?.id
-      ?? (await startConversation(starter, views, file, taskId, { host: chat.host, id: chat.sessionId, cwd: chat.cwd }))
+    const item = { host: chat.host, id: chat.sessionId, cwd: chat.cwd }
+    const active = manager.getActiveRunForTask?.(file.path)
+    return active ? sameConversation(active, item) : startConversation(starter, views, file, taskId, item)
   }
   return chat.item ? resumeSessionTask(plugin, chat.item) : undefined
 }
