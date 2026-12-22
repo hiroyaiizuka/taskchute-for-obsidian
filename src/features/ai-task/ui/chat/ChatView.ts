@@ -59,6 +59,8 @@ export class ChatView extends ItemView {
   private unwatchConversation: (() => void) | null = null
   private drawTimer: number | undefined
   private listTimer: number | undefined
+  /** The next draw of the list reads the agents' files again. */
+  private rereads = false
   /** While a past chat is being started again. */
   private resuming = false
 
@@ -463,9 +465,12 @@ export class ChatView extends ItemView {
 
   /** `reread` when a chat ended, whose row comes from the agent's own files then. */
   private scheduleList(reread: boolean): void {
+    this.rereads ||= reread
     window.clearTimeout(this.listTimer)
     this.listTimer = window.setTimeout(() => {
-      if (reread) void this.list?.refresh()
+      const { rereads } = this
+      this.rereads = false
+      if (rereads) void this.list?.refresh()
       else this.list?.render()
     }, 300)
   }
