@@ -97,6 +97,28 @@ test("AI ▾ → Brainstorm starts a session in the goal tree, not a task", asyn
   expect(prompt).toContain("The proposal file is the only file you write.")
 })
 
+test("AI ▾ works from the keyboard alone, Enter opening each list", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!)
+  await enableAiTasks(page, agent.cli)
+  await turnGoalsOn(page)
+  await createNotes(page, { [GOAL_PATH]: "---\nstatus: todo\n---\n" })
+  await openGoalTree(page)
+  await page.locator(`.goal-tree__item[data-goal-path="${GOAL_PATH}"] .goal-tree__ai`).focus()
+  await page.keyboard.press("Enter")
+  await expect(menuRow(page, "Brainstorm")).toBeVisible()
+  await expect(async () => {
+    await page.keyboard.press("ArrowDown")
+    await expect(menuRow(page, "Brainstorm")).toHaveClass(/selected/, { timeout: 100 })
+  }).toPass()
+  await page.keyboard.press("Enter")
+  await expect(menuRow(page, "Claude Code")).toHaveClass(/selected/)
+  await expect(menuRow(page, "Claude Code")).not.toHaveClass(/is-disabled/)
+  await page.keyboard.press("Enter")
+  await expect(page.locator(".menu")).toHaveCount(0)
+  await expect.poll(() => sessionId(page, SESSION), { timeout: 20_000 }).not.toBeNull()
+})
+
 test("the goal screen's Brainstorm with AI opens the session beside the goal screen", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
   const agent = writeFakeAgent(home!)

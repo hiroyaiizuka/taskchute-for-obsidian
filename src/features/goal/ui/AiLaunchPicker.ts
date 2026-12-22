@@ -53,6 +53,29 @@ export function aiPickerWithin(root: HTMLElement): ActivePicker['cancel'] | unde
   return picker && root.contains(picker.anchor) ? picker.cancel : undefined
 }
 
+interface MenuKey {
+  key: string | null
+  func: (...pressed: unknown[]) => unknown
+}
+
+/**
+ * Enter on a row that opens a list opens it, as the right arrow does. On its
+ * own Obsidian then closes the whole menu, and keeps the keys for a list that
+ * is gone. The keys of a menu are not in Obsidian's types.
+ */
+function openListsOnEnter(menu: Menu, doc: Document): void {
+  const keys = (menu as Menu & { scope?: { keys?: MenuKey[] } }).scope?.keys ?? []
+  const enter = keys.find(({ key }) => key === 'Enter')
+  const right = keys.find(({ key }) => key === 'ArrowRight')
+  if (!enter || !right) return
+  const press = enter.func
+  enter.func = (...pressed) => {
+    // The innermost open list is the last one in the page.
+    const selected = Array.from(doc.querySelectorAll('.menu-item.selected')).pop()
+    return (selected?.classList.contains('has-submenu') ? right.func : press)(...pressed)
+  }
+}
+
 /** Drawn by Obsidian on every system: a Mac's own menu shows no logos and cannot change while open. */
 function plainMenu(menu: Menu): Menu {
   return menu.setUseNativeMenu(false)
@@ -117,6 +140,7 @@ export function pickAiLaunch(
 
   return new Promise(resolve => {
     const menu = plainMenu(new Menu())
+    openListsOnEnter(menu, doc)
     const unshield = shieldDialog(anchor)
     let closed = false
     let clickedElsewhere = false
@@ -221,11 +245,15 @@ export function pickAiLaunch(
     else {
       menu.addItem((item) => {
         item.setTitle(t('goals.aiPicker.advance', 'Advance')).setIcon('play')
-        addAis(submenuOf(item), 'advance')
+        const list = submenuOf(item)
+        openListsOnEnter(list, doc)
+        addAis(list, 'advance')
       })
       menu.addItem((item) => {
         item.setTitle(t('goals.aiPicker.brainstorm', 'Brainstorm')).setIcon('message-circle')
-        addAis(submenuOf(item), 'brainstorm')
+        const list = submenuOf(item)
+        openListsOnEnter(list, doc)
+        addAis(list, 'brainstorm')
       })
     }
     update()
