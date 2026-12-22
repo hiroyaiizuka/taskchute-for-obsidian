@@ -55,7 +55,6 @@ function vault(notes: Record<string, Note>) {
           }
         },
         getFirstLinkpathDest: (link: string) => files.get(link) ?? null,
-        fileToLinktext: (file: TFile) => file.path,
         resolvedLinks: Object.fromEntries(
           Object.entries(notes).map(([path, note]) => [path, Object.fromEntries((note.links ?? []).map((link) => [link, 1]))]),
         ),
@@ -123,14 +122,19 @@ test('a pinned file is there also when nothing else leads to it', () => {
 })
 
 test('pinning keeps the other pins, and the last one takes the property with it', async () => {
-  const { plugin, file } = vault({ [P]: {}, 'a.md': {}, 'b.md': {} })
+  const { plugin, file } = vault({ [P]: {}, 'a.md': {}, 'b.md': {}, 'site/report #1.html': {} })
   const frontmatter: Record<string, unknown> = { pinned: '[[a.md]]' }
   const app = {
     ...plugin.app,
     fileManager: { processFrontMatter: (_: TFile, change: (note: typeof frontmatter) => void) => Promise.resolve().then(() => change(frontmatter)) },
   } as unknown as TaskChutePluginLike['app']
   await setPinned(app, file(P), file('b.md'), true)
-  expect(frontmatter).toEqual({ pinned: ['[[a.md]]', '[[b.md]]'] })
+  expect(frontmatter).toEqual({ pinned: ['[[a.md]]', '[[b]]'] })
+  // A name a link cannot hold is still found again.
+  await setPinned(app, file(P), file('site/report #1.html'), true)
+  await setPinned(app, file(P), file('site/report #1.html'), true)
+  expect(frontmatter).toEqual({ pinned: ['[[a.md]]', '[[b]]', '[[site/report #1.html]]'] })
+  await setPinned(app, file(P), file('site/report #1.html'), false)
   await setPinned(app, file(P), file('a.md'), false)
   await setPinned(app, file(P), file('b.md'), false)
   expect(frontmatter).toEqual({})

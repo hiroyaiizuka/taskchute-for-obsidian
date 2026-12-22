@@ -145,16 +145,27 @@ function pinnedLinks(value: unknown): unknown[] {
   return typeof value === 'string' && value ? [value] : []
 }
 
-function pinnedFiles(app: Pick<App, 'metadataCache'>, project: TFile): TFile[] {
-  return pinnedLinks(app.metadataCache.getFileCache(project)?.frontmatter?.[PINNED_KEY]).flatMap((value) => {
-    const link = readWikilinkPath(value)
-    return (link && app.metadataCache.getFirstLinkpathDest(link, project.path)) || []
-  })
+/** The file a pin names: by its whole path, whatever characters are in it, or as a link written by hand. */
+function pinnedFile(app: Pick<App, 'vault' | 'metadataCache'>, project: TFile, value: unknown): TFile | null {
+  const link = readWikilinkPath(value)
+  if (typeof value !== 'string' || !link) return null
+  const path = /^\[\[(.*)\]\]$/u.exec(value.trim())?.[1] ?? value.trim()
+  for (const exact of [path, `${path}.md`]) {
+    const file = app.vault.getAbstractFileByPath(exact)
+    if (file instanceof TFile) return file
+  }
+  return app.metadataCache.getFirstLinkpathDest(link, project.path)
+}
+
+function pinnedFiles(app: Pick<App, 'vault' | 'metadataCache'>, project: TFile): TFile[] {
+  return pinnedLinks(app.metadataCache.getFileCache(project)?.frontmatter?.[PINNED_KEY]).flatMap(
+    (value) => pinnedFile(app, project, value) ?? [],
+  )
 }
 
 /** Pins a file to the project, or takes its pin off. */
 export async function setPinned(
-  app: Pick<App, 'fileManager' | 'metadataCache'>,
+  app: Pick<App, 'vault' | 'fileManager' | 'metadataCache'>,
   project: TFile,
   file: TFile,
   pinned: boolean,
@@ -164,11 +175,9 @@ export async function setPinned(
     if (value !== undefined && value !== null && typeof value !== 'string' && !Array.isArray(value)) {
       throw new Error(`"${PINNED_KEY}" already holds something else`)
     }
-    const links = pinnedLinks(value).filter((entry) => {
-      const link = readWikilinkPath(entry)
-      return !link || app.metadataCache.getFirstLinkpathDest(link, project.path)?.path !== file.path
-    })
-    if (pinned) links.push(`[[${app.metadataCache.fileToLinktext(file, project.path, true)}]]`)
+    const links = pinnedLinks(value).filter((entry) => pinnedFile(app, project, entry)?.path !== file.path)
+    // The whole path: a file of the same name made later must not take the pin.
+    if (pinned) links.push(`[[${file.extension === 'md' ? file.path.slice(0, -'.md'.length) : file.path}]]`)
     if (links.length > 0) frontmatter[PINNED_KEY] = links
     else delete frontmatter[PINNED_KEY]
   })

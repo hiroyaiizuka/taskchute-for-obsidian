@@ -346,7 +346,7 @@ test("the materials are the files that go with the project, the pinned ones on t
   await row("form.html").locator(".project-materials__pin").click()
   await expect(page.locator(".project-materials__day")).toHaveText(["Pinned", "Today"])
   await expect(page.locator(".project-materials__row").first()).toContainText("form.html")
-  expect(fs.readFileSync(projectNote, "utf8")).toMatch(/pinned:\n\s*- "?\[\[form\.html\]\]/)
+  expect(fs.readFileSync(projectNote, "utf8")).toMatch(/pinned:\n\s*- "?\[\[Docs\/form\.html\]\]/)
 
   // One kind at a time.
   await page.locator(".project-materials__header button").click()
