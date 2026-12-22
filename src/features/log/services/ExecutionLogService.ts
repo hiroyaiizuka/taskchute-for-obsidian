@@ -309,16 +309,18 @@ export class ExecutionLogService {
     const signature = files.map((file) => `${file.path}:${file.stat?.mtime ?? 0}`).join('|');
     if (this.runsCache && this.runsCache.signature === signature) return this.runsCache.runs;
     const runs = new Map<string, LoggedRun[]>();
-    for (const file of files) await this.readLoggedRuns(file, runs);
-    this.runsCache = { signature, runs };
+    let complete = true;
+    for (const file of files) complete = (await this.readLoggedRuns(file, runs)) && complete;
+    // One that could not be read this time is tried again next time.
+    if (complete) this.runsCache = { signature, runs };
     return runs;
   }
 
-  /** Adds one log file's executions to `runs`; none when it can't be read. */
-  private async readLoggedRuns(file: TFile, runs: Map<string, LoggedRun[]>): Promise<void> {
+  /** Adds one log file's executions to `runs`; false when it can't be read. */
+  private async readLoggedRuns(file: TFile, runs: Map<string, LoggedRun[]>): Promise<boolean> {
     try {
       const raw = await this.plugin.app.vault.read(file);
-      if (!raw) return;
+      if (!raw) return true;
       const snapshot = parseTaskLogSnapshot(raw);
       for (const [date, entries] of Object.entries(snapshot.taskExecutions)) {
         if (!Array.isArray(entries)) continue;
@@ -335,8 +337,10 @@ export class ExecutionLogService {
           else runs.set(entry.taskPath, [run]);
         }
       }
+      return true;
     } catch (error) {
       console.warn('[ExecutionLogService] Failed to inspect log file', file.path, error);
+      return false;
     }
   }
 
