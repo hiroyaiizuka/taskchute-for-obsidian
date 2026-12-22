@@ -7,6 +7,7 @@ import type { ChatAttachment, ChatItem, ChatToolStatus } from '@/features/ai-tas
 import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
 import { copyButton, textButton, workingDots } from './chatDom'
 import { lineDiff } from './lineDiff'
+import { removeMarks, safeMarkdown } from './safeMarkdown'
 import { vaultPathOfLink } from './vaultLink'
 
 const TOOL_ICONS: Record<ToolKind, string> = {
@@ -175,10 +176,11 @@ export class ChatMessages extends Component {
     const owner = this.addChild(new Component())
     drawn.owner = owner
     const next = createDiv()
-    void MarkdownRenderer.render(this.app, text, next, '', owner).then(() => {
+    void MarkdownRenderer.render(this.app, safeMarkdown(text), next, '', owner).then(() => {
       if (before) this.removeChild(before)
       // A later text is being rendered, or the item is gone.
       if (drawn.owner !== owner) return
+      removeMarks(next)
       for (const pre of Array.from(next.querySelectorAll('pre'))) {
         // Obsidian's own copy button only works in a note.
         pre.querySelector('.copy-code-button')?.remove()
