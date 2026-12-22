@@ -33,8 +33,9 @@ export class TaskChuteViewController {
   }
 
   isViewActive(): boolean {
-    const activeView = this.plugin.app.workspace.getMostRecentLeaf()?.view
-    if (!activeView) return false
+    const activeLeaf = this.plugin.app.workspace.getMostRecentLeaf()
+    if (!activeLeaf?.view || this.backgroundLeaves.has(activeLeaf)) return false
+    const activeView = activeLeaf.view
 
     const candidate = activeView as { getViewType?: () => string }
     if (typeof candidate.getViewType !== "function") return false
