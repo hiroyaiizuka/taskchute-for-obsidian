@@ -26,8 +26,9 @@ import { isAcpReady, type AcpSetupItem } from '../acp/acpSetup'
 import type { AcpLaunch } from '../acp/acpAgents'
 import type { AiStreamEvent, AiTaskHost } from '../types'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
-import { ChatTranscript, addEvents, unseen, type ChatAttachment, type ChatItem } from './ChatTranscript'
+import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
 import { missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
+import { unseen } from './unseen'
 
 export interface ChatDraft {
   text: string

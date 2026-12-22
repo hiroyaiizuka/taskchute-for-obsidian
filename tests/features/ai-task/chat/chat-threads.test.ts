@@ -1,5 +1,8 @@
 import { ChatThreadStore, type ChatThread } from '@/features/ai-task/chat/ChatThreadStore'
-import { ChatTranscript, unseen } from '@/features/ai-task/chat/ChatTranscript'
+import { ChatTranscript } from '@/features/ai-task/chat/ChatTranscript'
+import { unseen } from '@/features/ai-task/chat/unseen'
+import { sessionSummary } from '@/features/ai-task/sessions/sessionSummary'
+import { joinMessages } from '@/features/ai-task/sessions/sessionText'
 import { fakeConversation } from './fakeAcpClient'
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
@@ -65,5 +68,12 @@ describe('the instructions of a project', () => {
     }
     expect(say('Hello', unseen('Rules'))).toMatchObject([{ kind: 'user', text: 'Hello' }])
     expect(say(`Hello${unseen('Rules')}`)).toMatchObject([{ kind: 'user', text: 'Hello' }])
+  })
+
+  test('are neither listed nor searched as something the user said', () => {
+    const said = `Hello${unseen('Rules')}`
+    expect(joinMessages([said, 'Hi'])).toBe('Hello\nHi')
+    const file = { host: 'claude' as const, id: 's', path: '/s.jsonl', size: 1, mtimeMs: 1 }
+    expect(sessionSummary(file, { cwd: '/vault', firstText: said, lastText: said.slice(0, 40) })).toMatchObject({ title: 'Hello', firstText: 'Hello', lastText: 'Hello' })
   })
 })
