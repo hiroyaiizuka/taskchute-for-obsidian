@@ -58,16 +58,19 @@ describe('BinaryLocator update resilience', () => {
     },
   )
 
-  test('prefers a mise stable shim over its current version directory', async () => {
-    const versioned = '/home/user/.local/share/mise/installs/codex/1/bin/codex'
-    const shim = '/home/user/.local/share/mise/shims/codex'
+  test.each([
+    ['prefers a mise stable shim over its current version directory', 'codex', 'shim'],
+    ['keeps the node it found: a shim picks another by the folder it runs in', 'node', 'versioned'],
+  ] as const)('%s', async (_name, program, expected) => {
+    const versioned = `/home/user/.local/share/mise/installs/${program}/1/bin/${program}`
+    const shim = `/home/user/.local/share/mise/shims/${program}`
     const executable = new Set([versioned, shim])
     const gateway: BinaryLocatorGateway = {
       refreshLoginShellPath: async () => undefined,
       primeLoginShellPath: async () => undefined,
       getBaseEnv: () => ({
         HOME: '/home/user',
-        PATH: '/home/user/.local/share/mise/installs/codex/1/bin:/usr/bin',
+        PATH: `/home/user/.local/share/mise/installs/${program}/1/bin:/usr/bin`,
       }),
       getPlatform: () => 'linux',
       getShellPath: () => '/bin/zsh',
@@ -80,9 +83,9 @@ describe('BinaryLocator update resilience', () => {
     }
 
     const spec = expectSpec(
-      await new BinaryLocator(gateway, () => ({})).resolve('codex'),
+      await new BinaryLocator(gateway, () => ({})).resolve(program),
     )
-    expect(spec.executable).toBe(shim)
+    expect(spec.executable).toBe(expected === 'shim' ? shim : versioned)
     expect(spec.packageManager).toBe('mise')
   })
 

@@ -119,7 +119,17 @@ export interface AiDefaultModelSource {
   join(...parts: string[]): string
 }
 
-export interface AiAgentDefinition {
+/** What it takes to find a program on this computer (BinaryLocator). */
+export interface LocatableProgram {
+  /** The command's name on PATH. A fixed value, never taken from a task. */
+  command: string
+  homeBinDirs?: readonly string[]
+  windows: AiAgentWindowsInstall
+  /** The setting that holds a path chosen by hand, when there is one. */
+  pathSetting?: { key: AiCliPathSettingKey }
+}
+
+export interface AiAgentDefinition extends LocatableProgram {
   /** The `ai_task_host` value in task notes. Never change it once released. */
   id: AiTaskHost
   label: AiAgentLabel<ScopedKey<'taskChuteView'>>

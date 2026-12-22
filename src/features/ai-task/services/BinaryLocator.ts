@@ -9,9 +9,10 @@
  * shell:false so prompts remain argv data, never cmd.exe text.
  */
 
-import type { AiTaskHost } from '../types'
+import { AI_TASK_HOSTS, type AiTaskHost } from '../types'
+import { ACP_PROGRAMS, type AcpProgramId } from '../acp/acpPrograms'
 import { getAiAgent, type AiCliPathSettingKey } from '../agents'
-import type { WindowsInstallDirs } from '../agents/AiAgentDefinition'
+import type { LocatableProgram, WindowsInstallDirs } from '../agents/AiAgentDefinition'
 import { windowsJoin } from '../agents/windowsPaths'
 import {
   POSIX_INTERACTIVE_LOGIN_SHELL_FLAG,
@@ -25,6 +26,17 @@ import {
   miseShimDirectories,
   voltaBinDirectories,
 } from './ToolInstallLocations'
+
+/** What can be looked for: an agent's CLI, or a program it needs to speak ACP. */
+export type LocatableId = AiTaskHost | AcpProgramId
+
+function isAiHost(id: LocatableId): id is AiTaskHost {
+  return (AI_TASK_HOSTS as readonly string[]).includes(id)
+}
+
+function programOf(id: LocatableId): LocatableProgram {
+  return isAiHost(id) ? getAiAgent(id) : ACP_PROGRAMS[id]
+}
 
 export const WHICH_TIMEOUT_MS = 10_000
 export const PROBE_TIMEOUT_MS = 2_000
@@ -111,9 +123,9 @@ export interface BinaryLocatorGateway extends Pick<
 }
 
 export class AiBinaryNotFoundError extends Error {
-  readonly host: AiTaskHost
+  readonly host: LocatableId
 
-  constructor(host: AiTaskHost) {
+  constructor(host: LocatableId) {
     super(`Could not locate the ${host} CLI binary`)
     this.name = 'AiBinaryNotFoundError'
     this.host = host
@@ -171,9 +183,9 @@ function dedupeWindowsPaths(paths: readonly string[]): string[] {
 }
 
 export class BinaryLocator {
-  private readonly cache = new Map<AiTaskHost, AiCliLaunchSpec>()
+  private readonly cache = new Map<LocatableId, AiCliLaunchSpec>()
   private readonly inFlight = new Map<
-    AiTaskHost,
+    LocatableId,
     { operation: Promise<AiCliLaunchSpec>; forceRefresh: boolean }
   >()
   private windowsNodePath: string | null | undefined
@@ -184,7 +196,7 @@ export class BinaryLocator {
   ) {}
 
   resolve(
-    host: AiTaskHost,
+    host: LocatableId,
     options: AiBinaryResolveOptions = {},
   ): Promise<AiCliLaunchSpec> {
     const current = this.inFlight.get(host)
@@ -212,7 +224,7 @@ export class BinaryLocator {
   }
 
   private async resolveSingle(
-    host: AiTaskHost,
+    host: LocatableId,
     options: AiBinaryResolveOptions,
   ): Promise<AiCliLaunchSpec> {
     const platform = this.gateway.getPlatform()
@@ -295,7 +307,8 @@ export class BinaryLocator {
       throw new AiBinaryNotFoundError(host)
     }
     const stableDetected =
-      platform === WINDOWS_PLATFORM
+      // A version manager's shim picks its node by the folder it runs in: the one checked may not be the one run.
+      platform === WINDOWS_PLATFORM || host === 'node'
         ? detected
         : await this.preferStableFacade(host, detected)
     const spec = this.makeLaunchSpec(
@@ -308,7 +321,7 @@ export class BinaryLocator {
     return spec
   }
 
-  invalidateCache(host?: AiTaskHost): void {
+  invalidateCache(host?: LocatableId): void {
     if (host === undefined) {
       this.cache.clear()
       this.windowsNodePath = undefined
@@ -330,7 +343,7 @@ export class BinaryLocator {
   }
 
   private makeLaunchSpec(
-    host: AiTaskHost,
+    host: LocatableId,
     resolution: AiBinaryResolution,
     source: AiCliLaunchSource,
     pathFingerprint: string,
@@ -352,7 +365,7 @@ export class BinaryLocator {
       resolvedAt: Date.now(),
       pathFingerprint,
       requiredFiles: Object.freeze(requiredFiles),
-      ...(source === 'path' || source === 'login-shell'
+      ...((source === 'path' || source === 'login-shell') && isAiHost(host)
         ? { terminalCommand: host }
         : {}),
     })
@@ -399,10 +412,10 @@ export class BinaryLocator {
   }
 
   private async preferStableFacade(
-    host: AiTaskHost,
+    host: LocatableId,
     resolution: AiBinaryResolution,
   ): Promise<AiBinaryResolution> {
-    const command = getAiAgent(host).command
+    const command = programOf(host).command
     if (typeof resolution !== 'string') return resolution
     const env = this.gateway.getBaseEnv()
     const directories: string[] = []
@@ -417,7 +430,7 @@ export class BinaryLocator {
   }
 
   private classifyPackageManager(
-    host: AiTaskHost,
+    host: LocatableId,
     executable: string,
     argvPrefix: readonly string[],
   ): AiCliPackageManager {
@@ -432,7 +445,7 @@ export class BinaryLocator {
     if (joined.includes('/pnpm/') || joined.includes('\\pnpm\\')) return 'pnpm'
     if (joined.includes('node_modules') || /[\\/]npm[\\/]/u.test(joined)) return 'npm'
     if (/^\/(?:usr|opt)\/bin\//u.test(executable)) return 'native'
-    const nativeDirs = ['.local/bin', ...(getAiAgent(host).homeBinDirs ?? [])]
+    const nativeDirs = ['.local/bin', ...(programOf(host).homeBinDirs ?? [])]
     if (
       nativeDirs.some(
         (dir) => executable.includes(`/${dir}/`) || executable.includes(`\\${dir.replace(/\//gu, '\\')}\\`),
@@ -443,14 +456,15 @@ export class BinaryLocator {
     return 'unknown'
   }
 
-  private readOverride(host: AiTaskHost): string | undefined {
-    const value = this.getOverrides()[getAiAgent(host).pathSetting.key]
+  private readOverride(host: LocatableId): string | undefined {
+    const key = programOf(host).pathSetting?.key
+    const value = key === undefined ? undefined : this.getOverrides()[key]
     const trimmed = value?.trim()
     return trimmed !== undefined && trimmed.length > 0 ? trimmed : undefined
   }
 
-  private async detectViaShell(host: AiTaskHost): Promise<string | undefined> {
-    const binaryName = getAiAgent(host).command
+  private async detectViaShell(host: LocatableId): Promise<string | undefined> {
+    const binaryName = programOf(host).command
     const command =
       `resolved="$(command -v ${binaryName} 2>/dev/null)" && ` +
       `printf '${POSIX_BINARY_PATH_MARKER}%s\\n' "$resolved"`
@@ -486,8 +500,8 @@ export class BinaryLocator {
    * sourcing user rc files a second time. This is what finds mise/nvm CLIs
    * from an OS-launched Obsidian process whose original PATH is minimal.
    */
-  private async detectViaPath(host: AiTaskHost): Promise<string | undefined> {
-    const command = getAiAgent(host).command
+  private async detectViaPath(host: LocatableId): Promise<string | undefined> {
+    const command = programOf(host).command
     const pathValue = this.gateway.getBaseEnv()['PATH']
     if (pathValue === undefined || pathValue.length === 0) return undefined
     const seen = new Set<string>()
@@ -501,8 +515,8 @@ export class BinaryLocator {
     return await this.probeExecutablePaths(candidates)
   }
 
-  private candidatePaths(host: AiTaskHost): string[] {
-    const agent = getAiAgent(host)
+  private candidatePaths(host: LocatableId): string[] {
+    const agent = programOf(host)
     const command = agent.command
     const home = this.gateway.getBaseEnv()['HOME']?.trim()
     const extraDirs =
@@ -524,7 +538,7 @@ export class BinaryLocator {
     return paths
   }
 
-  private async probeKnownPaths(host: AiTaskHost): Promise<string | undefined> {
+  private async probeKnownPaths(host: LocatableId): Promise<string | undefined> {
     return await this.probeExecutablePaths(this.candidatePaths(host))
   }
 
@@ -546,11 +560,11 @@ export class BinaryLocator {
     return undefined
   }
 
-  private async detectWindows(host: AiTaskHost): Promise<AiBinaryResolution | undefined> {
+  private async detectWindows(host: LocatableId): Promise<AiBinaryResolution | undefined> {
     try {
       const result = await this.gateway.execCapture(
         'where.exe',
-        [getAiAgent(host).command],
+        [programOf(host).command],
         WHICH_TIMEOUT_MS,
       )
       for (const candidate of parseWindowsWhereOutput(result)) {
@@ -564,7 +578,7 @@ export class BinaryLocator {
   }
 
   private async normalizeWindowsCandidate(
-    host: AiTaskHost,
+    host: LocatableId,
     candidate: string,
   ): Promise<AiBinaryResolution | undefined> {
     if (!isWindowsAbsolutePath(candidate)) return undefined
@@ -604,9 +618,9 @@ export class BinaryLocator {
   }
 
   private async probeKnownWindowsPaths(
-    host: AiTaskHost,
+    host: LocatableId,
   ): Promise<AiBinaryResolution | undefined> {
-    const agent = getAiAgent(host)
+    const agent = programOf(host)
     const env = this.gateway.getBaseEnv()
     const dirs = this.windowsInstallDirs()
 
@@ -635,10 +649,10 @@ export class BinaryLocator {
 
   /** The newest complete version inside an install that carries its own runtime. */
   private async resolveVersionedInstall(
-    host: AiTaskHost,
+    host: LocatableId,
     root: string,
   ): Promise<AiBinaryLaunchSpec | undefined> {
-    const install = getAiAgent(host).windows.versionedInstall
+    const install = programOf(host).windows.versionedInstall
     if (install === undefined || root.length === 0) return undefined
     if (this.gateway.listDirectoryNames === undefined) return undefined
     const versionsFolder = install.versionsFolder(root)
@@ -657,12 +671,12 @@ export class BinaryLocator {
 
   /** The agent's package payload under an npm-style folder: a native .exe, or a JS entrypoint run by node. */
   private async resolvePackageFromDirectory(
-    host: AiTaskHost,
+    host: LocatableId,
     npmDirectory: string,
   ): Promise<AiBinaryResolution | undefined> {
     if (npmDirectory.length === 0) return undefined
     const entrypoint = await this.firstExistingWindowsPath(
-      getAiAgent(host).windows.packageEntrypoints(npmDirectory, this.windowsInstallDirs()),
+      programOf(host).windows.packageEntrypoints(npmDirectory, this.windowsInstallDirs()),
     )
     if (entrypoint === undefined) return undefined
     if (/\.exe$/iu.test(entrypoint)) return entrypoint
