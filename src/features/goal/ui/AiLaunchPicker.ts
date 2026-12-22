@@ -211,9 +211,11 @@ export function pickAiLaunch(
     }
 
     const addEfforts = (list: Menu) => {
-      const levels = AI_REASONING_LEVELS.filter(level => hosts.some(host => offers(host, level)))
+      // Rows cannot join an open menu, so a level the models may still turn out to offer is there, off.
+      const withModel = hosts.filter(host => agentDefaults(settings, host, catalog).modelId)
+      const levels = AI_REASONING_LEVELS.filter(level => withModel.some(host => AI_REASONING_BUDGETS[host].includes(level)))
       if (!levels.length) return
-      const ownDefault = hosts.some(host => agentDefaults(settings, host, catalog).effort !== 'automatic')
+      const ownDefault = withModel.some(host => (settings.aiTaskAgentDefaults?.[host]?.effort ?? 'automatic') !== 'automatic')
       const choices: (AiEffort | null)[] = [null, ...(ownDefault ? ['automatic' as const] : []), ...levels]
       const nameOf = (level: AiEffort | null) => level === null ? t('goals.aiPicker.default', 'Default') : effortLabel(level)
       list.addSeparator()

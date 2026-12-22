@@ -101,7 +101,7 @@ test('one AI: only the efforts it offers; a click elsewhere closes, a second men
   const current = pickAiLaunch(anchor, { ...plugin, settings: { ...settings, aiTaskEnabledHosts: ['antigravity'] } } as never, 'task')
   await tick()
   expect(document.querySelectorAll('body > .menu')).toHaveLength(1)
-  expect(names(effortRows())).toEqual(['Default', 'Automatic', 'Low', 'High'])
+  expect(names(effortRows().filter(row => !isOff(row)))).toEqual(['Default', 'Automatic', 'Low', 'High'])
   expect(anchor.getAttribute('aria-expanded')).toBe('true')
   document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
   expect(menu()).toBeNull()
@@ -158,10 +158,12 @@ test('the open menu follows a catalog refresh without changing the settings', as
   await live.refresh('antigravity')
   expect(effortShown()).toBe('EffortDefault')
   expect(isOff(effortRows().find(row => row.textContent === 'High')!)).toBe(true)
-  pickEffort('Low')
+  levels = ['low', 'medium']
+  await live.refresh('antigravity')
+  pickEffort('Medium')
   aiRow('antigravity', 'brainstorm').click()
   await expect(result).resolves.toEqual({
-    host: 'antigravity', modelId: 'gemini-4-neon', effort: 'low', mode: 'brainstorm',
+    host: 'antigravity', modelId: 'gemini-4-neon', effort: 'medium', mode: 'brainstorm',
   })
   expect(JSON.stringify(settings)).toBe(before)
 })
