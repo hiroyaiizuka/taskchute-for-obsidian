@@ -1,6 +1,6 @@
 const { BackupRestoreService } = require('@/features/log/services/BackupRestoreService')
 const { ExecutionLogDeltaWriter } = require('@/features/log/services/ExecutionLogDeltaWriter')
-const { LogReconciler } = require('@/features/log/services/LogReconciler')
+const { ExecutionLogService } = require('@/features/log/services/ExecutionLogService')
 const { fixture } = require('./views.cjs')
 const observe = require('./observe.cjs')
 
@@ -14,6 +14,10 @@ test.each(['after-fail', 'before-fail', 'after-success', 'before-success'])('app
     return node && Object.setPrototypeOf(node, TFolder.prototype)
   }
   const trace = []
+  window.localStorage.setItem('taskchute-plus.device-id', 'one')
+  const service = new ExecutionLogService(plugin)
+  await service.ensureReconciled()
+  const enqueue = jest.spyOn(service, 'enqueueReconcile')
   const writer = new ExecutionLogDeltaWriter(plugin, { getOrCreateDeviceId: async () => 'one' })
   const delta = base + '/inbox/one/' + month + '.jsonl'
   const snapshot = base + '/' + month + '-tasks.json'
@@ -23,7 +27,12 @@ test.each(['after-fail', 'before-fail', 'after-success', 'before-success'])('app
   const ids = () => (vault.files.get(delta)?.text ?? '').split('\n').filter(Boolean)
     .map(line => JSON.parse(line).payload.instanceId)
   async function append(id) {
-    await writer.appendEntry({ monthKey: month, dateKey: today, entry: {
+    if (id === 'new') {
+      await service.saveTaskLog({
+        instanceId: id, task: { name: id, taskId: 'tc-' + id, path: id + '.md', frontmatter: {} },
+        startTime: new Date(today + 'T08:00:00Z'), stopTime: new Date(today + 'T08:05:00Z'),
+      }, 300)
+    } else await writer.appendEntry({ monthKey: month, dateKey: today, entry: {
       taskTitle: id, taskId: 'tc-' + id, taskPath: id + '.md', instanceId: id,
       startTime: '08:00:00', stopTime: '08:05:00', durationSec: 300, deviceId: 'one',
     } })
@@ -60,9 +69,13 @@ test.each(['after-fail', 'before-fail', 'after-success', 'before-success'])('app
   const pending = ids().sort()
   plugin.app.vault.modify = modify
   plugin.app.fileManager.trashFile = trash
-  const stats = await new LogReconciler(plugin).reconcilePendingDeltas()
-  trace.push(stats)
+  expect(enqueue).toHaveBeenCalledTimes(1)
+  await service.ensureReconciled()
+  const auto = entries().map(e => e.instanceId).sort()
+  trace.push(['automatic', auto])
+  const fresh = new ExecutionLogService(plugin)
+  await fresh.ensureReconciled()
   const wanted = fail ? ['new', 'old'] : ['new']
-  observe('04-' + order, trace, { pending, month: entries().map(e => e.instanceId).sort() },
-    { pending: wanted, month: wanted })
+  observe('04-' + order, trace, { pending, auto, month: entries().map(e => e.instanceId).sort() },
+    { pending: wanted, auto: wanted, month: wanted })
 })
