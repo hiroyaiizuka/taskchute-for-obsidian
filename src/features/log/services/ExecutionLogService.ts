@@ -189,7 +189,7 @@ export class ExecutionLogService {
   }
 
   /** Skips a file it cannot read, or fails on it when asked for a single month, unless the file is gone. */
-  private async readRenameTargets(normalizedOld: string, month?: string): Promise<Map<string, EffectiveRenameTarget[]>> {
+  private async readRenameTargets(normalizedOld: string, seen: Map<string, boolean>, month?: string): Promise<Map<string, EffectiveRenameTarget[]>> {
     const snapshotsByMonth = new Map<string, MonthSnapshotSource>();
     const logBase = this.plugin.pathManager.getLogDataPath();
     const files = this.collectLogFiles();
@@ -220,13 +220,13 @@ export class ExecutionLogService {
     }
 
     const deltasByMonth = new Map<string, DeltaFileSource[]>();
-    const deltaFiles = await this.collectDeltaFiles();
+    const deltaFiles = new Set([...(await this.collectDeltaFiles()), ...seen.keys()]);
     for (const deltaPath of deltaFiles) {
       const { monthKey, deviceId, isArchived } = parseDeltaFilePath(deltaPath);
       if (!monthKey || (month && monthKey !== month)) {
         continue;
       }
-      const records = await this.readDeltaRecords(deltaPath, !!month);
+      const records = await this.readDeltaRecords(deltaPath, seen, !!month);
       const list = deltasByMonth.get(monthKey);
       const source: DeltaFileSource = {
         filePath: deltaPath,
@@ -260,9 +260,11 @@ export class ExecutionLogService {
   }
 
   private async renameLogEntries(normalizedOld: string, normalizedNew: string): Promise<void> {
+    // Each delta, and whether every read found it missing. One that was there may hold a newer comment, so its month must wait.
+    const seen = new Map<string, boolean>();
     // Read each month again just before its rows, so that a save made since is not put back.
     const readAgain = async (monthKey: string) => {
-      const targets = (await this.readRenameTargets(normalizedOld, monthKey)).get(monthKey) ?? [];
+      const targets = (await this.readRenameTargets(normalizedOld, seen, monthKey)).get(monthKey) ?? [];
       return targets.map((target) => {
         const updatedEntry: TaskLogEntry = {
           ...target.entry,
@@ -276,7 +278,7 @@ export class ExecutionLogService {
     };
 
     let appended = 0;
-    const months = [...(await this.readRenameTargets(normalizedOld)).keys()];
+    const months = [...(await this.readRenameTargets(normalizedOld, seen)).keys()];
     for (const [index, monthKey] of months.entries()) {
       try {
         appended += await this.deltaWriter.append(monthKey, () => readAgain(monthKey), normalizedOld);
@@ -453,13 +455,15 @@ export class ExecutionLogService {
     return Array.from(files);
   }
 
-  private async readDeltaRecords(path: string, strict = false): Promise<ExecutionLogDeltaRecord[]> {
+  private async readDeltaRecords(path: string, seen: Map<string, boolean>, strict: boolean): Promise<ExecutionLogDeltaRecord[]> {
     const adapter = this.plugin.app.vault.adapter as
       | { read?: (path: string) => Promise<string> }
       | undefined;
     if (!adapter || typeof adapter.read !== 'function') {
       return [];
     }
+    const missingSoFar = seen.get(path) ?? !strict;
+    seen.set(path, false);
     try {
       const content = await adapter.read(path);
       if (!content) {
@@ -477,7 +481,8 @@ export class ExecutionLogService {
       }
       return records;
     } catch (error) {
-      if (strict && !isMissingPathError(error)) throw error;
+      if (missingSoFar && isMissingPathError(error)) seen.set(path, true);
+      else if (strict) throw error;
       console.warn('[ExecutionLogService] Failed to read delta file', path, error);
       return [];
     }
