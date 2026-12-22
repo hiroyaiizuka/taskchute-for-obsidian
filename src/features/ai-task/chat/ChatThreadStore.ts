@@ -4,6 +4,7 @@
  * its task is moved to another one later, and follows its notes' renames.
  */
 
+import type { App } from 'obsidian'
 import type { AiTaskHost } from '../types'
 
 export const CHAT_THREADS_STORAGE_KEY = 'taskchute-plus.ai-chat-threads'
@@ -101,6 +102,15 @@ export class ChatThreadStore {
       // Kept in memory until Obsidian closes.
     }
   }
+}
+
+/** The store of this vault on this device. */
+export function chatThreadStoreOf(app: App): ChatThreadStore {
+  const storage = app as unknown as ChatThreadStorage
+  return new ChatThreadStore({
+    loadLocalStorage: (key) => storage.loadLocalStorage?.(key),
+    saveLocalStorage: (key, value) => storage.saveLocalStorage?.(key, value),
+  })
 }
 
 /** Follows a rename of a note, or of a folder of notes, in place. Returns whether it was about this chat. */

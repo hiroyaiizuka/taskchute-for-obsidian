@@ -370,10 +370,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
         return project ? projectInstructionsProvider.getInstructionsOf(project) : null
       },
     },
-    chatThreads: new ChatThreadStore({
-      loadLocalStorage: (key) => localStorageApp.loadLocalStorage?.(key),
-      saveLocalStorage: (key, value) => localStorageApp.saveLocalStorage?.(key, value),
-    }),
+    chatThreads: chatThreadStoreOf(plugin.app),
     // LEV-425: only while goals are on and have a folder, like the goal UI.
     goalPathProvider: {
       getGoalPath: async (taskFile, frontmatter) => {

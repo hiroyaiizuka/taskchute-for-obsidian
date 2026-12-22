@@ -274,7 +274,12 @@ export async function bootstrapPlugin(
       }),
   )
   plugin.registerEvent(
-    plugin.app.vault.on("rename", (file, oldPath) => plugin.aiTaskManager?.getChatThreads()?.rename(oldPath, file.path)),
+    plugin.app.vault.on("rename", (file, oldPath) => {
+      // Also while AI is off: the chats are there again once it is on.
+      const threads = plugin.aiTaskManager?.getChatThreads() ?? chatThreadStoreOf(plugin.app)
+      threads.rename(oldPath, file.path)
+      chatScreenChanged(plugin.app)
+    }),
   )
 
   const viewController = new TaskChuteViewController(plugin)

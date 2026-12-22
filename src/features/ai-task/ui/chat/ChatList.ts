@@ -231,7 +231,7 @@ export class ChatList {
   }
 
   private filling(): string {
-    return JSON.stringify([...this.wanted()].map(([id, keys]) => [id, [...keys]]))
+    return JSON.stringify([...this.wanted()].map(([id, keys]) => [id, id && this.host.projectName(id), [...keys]]))
   }
 
   private clear(): void {
