@@ -1,4 +1,5 @@
 import { Notice, App, TFile } from 'obsidian'
+import { REOPENED_AT_KEY } from '@/features/project/board/taskBoardModel'
 import { HeatmapService } from '@/features/log/services/HeatmapService'
 import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
@@ -226,6 +227,7 @@ export class TaskExecutionService {
       this.endReminder(inst)
 
       await this.host.saveRunningTasksState()
+      await this.countAfterPutBack(inst)
 
       await this.updateHeatmap(inst)
 
@@ -271,7 +273,26 @@ export class TaskExecutionService {
   /** What a finished run needs besides its log, also when it was not timed. */
   async afterCompleted(inst: TaskInstance): Promise<void> {
     this.endReminder(inst)
+    await this.countAfterPutBack(inst)
     await this.updateHeatmap(inst)
+  }
+
+  /**
+   * A task put back on the project screen counts only runs after that. One done
+   * since with an earlier time given counts too, so the mark goes.
+   */
+  private async countAfterPutBack(inst: TaskInstance): Promise<void> {
+    const file = this.host.app.vault.getAbstractFileByPath(inst.task.path)
+    const reopened: unknown = inst.task.frontmatter?.[REOPENED_AT_KEY]
+    if (!(file instanceof TFile) || typeof reopened !== 'string' || !inst.stopTime) return
+    if (inst.stopTime.getTime() > Date.parse(reopened)) return
+    try {
+      await this.host.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
+        if (frontmatter[REOPENED_AT_KEY] === reopened) delete frontmatter[REOPENED_AT_KEY]
+      })
+    } catch (error) {
+      console.warn('[TaskExecutionService] Could not clear when the task was put back', error)
+    }
   }
 
   private endReminder(inst: TaskInstance): void {

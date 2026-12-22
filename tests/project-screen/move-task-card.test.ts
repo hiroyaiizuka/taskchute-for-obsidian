@@ -63,9 +63,7 @@ test('to "Done" a running task stops, another gets the times given', async () =>
 
   const idle = setUp('todo', { reopenedAt: '2026-12-22T05:00:00.000Z' }, { reopened_at: '2026-12-22T05:00:00.000Z' })
   await idle.move('done', { start: '09:00', stop: '09:30' })
-  expect(idle.changes).toEqual([{ kind: 'complete', start: '09:00', stop: '09:30' }])
-  // Or the times, before it was put back, would not count.
-  expect(idle.frontmatter).toEqual({})
+  expect(idle.changes).toEqual([{ kind: 'complete', start: '09:00', stop: '09:30', again: true }])
 })
 
 test('back to "To do" undoes today\'s run and takes the task off today', async () => {

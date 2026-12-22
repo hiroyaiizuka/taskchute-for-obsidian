@@ -44,7 +44,7 @@ export async function moveTaskCard(
     await change({ kind: 'start' })
   } else if (to === 'done') {
     if (card.column === 'running') await change({ kind: 'stop' })
-    else if (times) await change({ kind: 'complete', ...times })
+    else if (times) await change({ kind: 'complete', ...times, again: card.reopenedAt !== null })
     else throw new Error('A task that was not running needs its times')
   } else if (card.column === 'running' || lastRun(card)?.date === today) {
     await change({ kind: 'reset' })
@@ -52,13 +52,10 @@ export async function moveTaskCard(
 
   const redate = to === 'todo' || (to === 'today' && !card.isToday)
   const reopened = (to === 'todo' || to === 'today') && staysDone(card, to, today)
-  // Times given for earlier today would fall before it.
-  const finished = to === 'done' && card.reopenedAt !== null
-  if (card.handStatus === null && !reopened && !finished && !redate) return
+  if (card.handStatus === null && !reopened && !redate) return
   await host.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
     // The column says it now; a state set by hand would hold the card where it was.
     if (card.handStatus !== null) delete frontmatter[TASK_STATUS_KEY]
-    if (finished) delete frontmatter[REOPENED_AT_KEY]
     if (reopened) frontmatter[REOPENED_AT_KEY] = now.toISOString()
     if (redate) applyTaskDate(frontmatter, { kind: to === 'todo' ? 'none' : 'today' }, file.stat.ctime, today)
   })
