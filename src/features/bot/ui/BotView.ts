@@ -411,6 +411,7 @@ export class BotView extends ItemView {
       project.unload()
     }
     this.built = ''
+    this.mainEl.removeClass('is-project')
     this.mainEl.empty()
   }
 
@@ -439,6 +440,7 @@ export class BotView extends ItemView {
       },
     })
     this.project = project
+    this.mainEl.addClass('is-project')
     this.mainEl.appendChild(project.containerEl)
     project.load()
     void project.onOpen().then(() => project.show(path))

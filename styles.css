@@ -13378,6 +13378,11 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   font-weight: var(--font-semibold);
 }
 
+/* The screen of a project keeps clear of the mobile app's bar by itself. */
+.is-mobile .bot-view__main.is-project {
+  padding-bottom: 0;
+}
+
 /* A project's screen in the right side keeps its own margins out. */
 .bot-view__main > .project-screen-frame {
   position: relative;
@@ -13624,6 +13629,11 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
 
   .is-mobile .bot-view__rows {
     padding-bottom: 16px;
+  }
+
+  /* As high as the screen, so that its own button stays at the bottom of it. */
+  .bot-view__main.is-project {
+    flex: 0 0 100%;
   }
 
   .bot-view__close-list,
