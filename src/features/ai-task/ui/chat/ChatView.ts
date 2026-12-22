@@ -29,6 +29,8 @@ export interface PastChat {
   title: string
   /** The task it was a run of, when that is known. */
   taskPath?: string
+  /** What it began with: a goal or project session's says where its proposals go. */
+  firstMessage?: string
   /** Its row in the history; absent when only the run is known. */
   item?: AgentSessionListItem
 }
@@ -518,10 +520,12 @@ export class ChatView extends ItemView {
       return
     }
     const record = this.shownRecord()
+    const first = conversation.items.find((item) => item.kind === 'user')
+    const firstMessage = first?.kind === 'user' ? first.text : ''
     const chat: PastChat =
       shown.kind === 'past'
-        ? shown.chat
-        : { host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
+        ? { ...shown.chat, firstMessage }
+        : { firstMessage,  host: conversation.host, sessionId, cwd: record?.cwd ?? manager.getSessionHistory()?.folder ?? '', title: titleOf(record?.taskName ?? '', conversation), ...(record?.taskPath ? { taskPath: record.taskPath } : {}) }
     this.resuming = true
     this.draw()
     try {

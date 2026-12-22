@@ -58,11 +58,22 @@ export async function resumeSessionTask(
   const active = manager.getActiveRunForTask?.(file.path)
   if (active) return sameConversation(active, item)
   const runId = await startConversation(starter, views, file, found.taskId, item)
-  if (!runId) return null
-  watchSessionTaskEnds(plugin)
-  const target = sessionTarget(plugin, file, frontmatter)
-  if (target) watchSessionProposals(plugin, manager, runId, found.proposalPath, target.note, target.kind, hostView)
+  if (runId) watchSessionAgain(plugin, manager, runId, file, found.proposalPath, hostView)
   return runId
+}
+
+/** What the AI proposes in the conversation from now on is written, as in its first run. */
+function watchSessionAgain(
+  plugin: GoalSessionPlugin,
+  manager: ResumingManager,
+  runId: string,
+  task: TFile,
+  proposalPath: string,
+  hostView: string,
+): void {
+  watchSessionTaskEnds(plugin)
+  const target = sessionTarget(plugin, task, plugin.app.metadataCache.getFileCache(task)?.frontmatter)
+  if (target) watchSessionProposals(plugin, manager, runId, proposalPath, target.note, target.kind, hostView)
 }
 
 /** The task's run when it is this conversation, open already; null, said so, when the task is busy with another one. */
@@ -113,9 +124,14 @@ export async function resumeChatTask(plugin: GoalSessionPlugin, chat: PastChat):
     // A note written by hand has no taskId yet, and the start finds the task by it.
     await new TaskIdManager(plugin).ensureTaskIdForFile(file)
     const taskId = await indexedTaskId(plugin.app, file)
-    if (taskId) return startConversation(starter, views, file, taskId, item)
-    notifyNotStarted()
-    return null
+    if (!taskId) {
+      notifyNotStarted()
+      return null
+    }
+    const runId = await startConversation(starter, views, file, taskId, item)
+    const proposal = findSessionProposal(chat.firstMessage ?? '')
+    if (runId && proposal?.taskId === taskId) watchSessionAgain(plugin, manager, runId, file, proposal.proposalPath, VIEW_TYPE_GOAL_TREE)
+    return runId
   }
   return chat.item ? resumeSessionTask(plugin, chat.item) : undefined
 }
