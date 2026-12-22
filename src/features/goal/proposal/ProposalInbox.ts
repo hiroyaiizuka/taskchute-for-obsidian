@@ -185,8 +185,12 @@ export function registerReview(adapter: object, path: string, dismiss: () => boo
   }
 }
 
+/** What the person was last told is waiting, by path. A conversation taking it over makes that news again. */
+export const offeredProposals = new WeakMap<object, Map<string, string>>()
+
 export function claimSession(adapter: object, path: string): (() => void) | null {
   if (reviews.get(adapter)?.get(path)?.() === false) return null
+  offeredProposals.get(adapter)?.delete(path)
   const paths = sessions.get(adapter) ?? new Map<string, number>()
   sessions.set(adapter, paths)
   paths.set(path, (paths.get(path) ?? 0) + 1)

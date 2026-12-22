@@ -38,6 +38,8 @@ export interface AiProposalApplyResult {
   createdKeys: string[]
   /** What could not be made, by name and kind (the target note itself for its text), with why. The rest is still made. */
   failed: { kind: 'target' | 'task' | 'goal'; name: string; reason: string }[]
+  /** Something was refused because its destination changed after it was approved. */
+  stale?: boolean
   /** Log lines written into the target goal's body. */
   logged: number
   /** Parts of the target written from `update`. */
@@ -129,25 +131,34 @@ export async function applyAiProposal(
     if (file && !result.written.includes(file)) result.written.push(file)
   }
   const reason = (error: unknown) => (error instanceof Error ? error.message : String(error))
+  const failTarget = (error: unknown) => {
+    result.stale ||= error instanceof StaleTargetError
+    result.failed.push({ kind: 'target', name: target.basename, reason: reason(error) })
+  }
   const write = async (fields: AiProposalUpdateKey[], work: () => Promise<TFile | null | void>) => {
     try {
       wrote(await work())
       result.updatedFields.push(...fields)
     } catch (error) {
-      result.failed.push({ kind: 'target', name: target.basename, reason: reason(error) })
+      failTarget(error)
     }
   }
 
   const update = proposal.update ?? {}
   // An approved section update and a later log append may share the same note.
   let expected = deps.approvedGoal?.raw
-  const editGoal = (change: (text: string) => string) => app.vault.process(target, raw => {
-    if (deps.isActive?.() === false || (deps.approvedGoal && (raw !== expected || target.path !== deps.approvedGoal.path))) {
-      throw new StaleTargetError(target.path)
-    }
-    expected = change(raw)
-    return expected
-  })
+  const editGoal = async (change: (text: string) => string) => {
+    let next = ''
+    await app.vault.process(target, raw => {
+      if (deps.isActive?.() === false || (deps.approvedGoal && (raw !== expected || target.path !== deps.approvedGoal.path))) {
+        throw new StaleTargetError(target.path)
+      }
+      next = change(raw)
+      return next
+    })
+    // Only once saved: a failed write leaves the note as it was.
+    expected = next
+  }
   if (proposal.target.kind === 'project') {
     const { content, instructions } = update
     if (content) {
@@ -218,7 +229,7 @@ export async function applyAiProposal(
       result.logged = proposal.log.length
       wrote(target)
     } catch (error) {
-      result.failed.push({ kind: 'target', name: target.basename, reason: reason(error) })
+      failTarget(error)
     }
   }
 

@@ -2,8 +2,9 @@ import { t } from '@/i18n'
 import { includeSessionWrites } from './proposalState'
 import { parseAiProposal } from './AiProposal'
 import {
-  hasProposalReview, registerReview, sessionOwnsProposal, isProposalPath, isProposalWatched, PROPOSAL_INBOX_FOLDER,
+  hasProposalReview, offeredProposals, registerReview, sessionOwnsProposal, isProposalPath, isProposalWatched, PROPOSAL_INBOX_FOLDER,
 } from './ProposalInbox'
+import { InstructionsNotReplaceableError } from './proposalDiff'
 import {
   choicesOf, fresh, parseRecord, resolveTarget, ReviewError, UnappliedProposalImporter, type ProposalHost,
 } from './UnappliedProposalImporter'
@@ -15,6 +16,7 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
   const { adapter } = plugin.app.vault
   // Compare exact contents: a rewrite may preserve both size and mtime.
   const notified = new Map<string, string>()
+  offeredProposals.set(adapter, notified)
   let stopped = false
   let busy = false
 
@@ -30,17 +32,12 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
   }
 
   async function open(path: string): Promise<void> {
-    if (stopped || hasProposalReview(adapter, path)) return
-    if (sessionOwnsProposal(adapter, path)) {
-      notified.delete(path)
-      return
-    }
+    if (stopped || hasProposalReview(adapter, path) || sessionOwnsProposal(adapter, path)) return
     const importer = new UnappliedProposalImporter(plugin, path, () => !stopped)
     let superseded = false
     const unregister = registerReview(adapter, path, () => {
       if (modals.get(path)?.dismissForSession() === false) return false
       superseded = true
-      notified.delete(path)
       return true
     })
     const finish = (status?: ImportStatus) => {
@@ -61,7 +58,9 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
       if (!(await adapter.exists(path))) throw new ReviewError(t('goals.proposal.changed'))
       preview = await importer.preview()
     } catch (error) {
-      preview = error instanceof ReviewError ? error.message : t('goals.proposal.unreadable')
+      preview = error instanceof ReviewError ? error.message
+        : error instanceof InstructionsNotReplaceableError ? t('goals.proposalConfirm.notReplaceable', undefined, { path: error.path })
+        : t('goals.proposal.unreadable')
     }
     if (stopped || superseded) return finish()
     if (!importer.available()) preview = t('goals.proposal.busy')

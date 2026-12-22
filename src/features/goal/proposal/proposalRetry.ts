@@ -5,7 +5,7 @@ import {
   AI_PROPOSAL_UPDATE_KEYS, parseAiProposal,
   type AiProposal, type AiProposalGoal, type AiProposalLog, type AiProposalTask, type AiProposalUpdateKey,
 } from './AiProposal'
-import type { AiProposalApplyResult } from './AiProposalApplier'
+import { creationKey, type AiProposalApplyResult } from './AiProposalApplier'
 
 const digest = (text: string) => bytesToHex(sha256(text))
 const taskItem = (task: AiProposalTask) => 'task:' + task.name
@@ -62,6 +62,8 @@ export function proposalRetry(adapter: DataAdapter, path: string, text: string, 
         return last === null || !sources.includes(last) ? { proposal: kept, deferred: false } : null
       }
     },
+    /** Call before a selective save, or a resend could make what was left unselected if noting it afterwards fails. */
+    mark: () => adapter.write(handled, revision),
     /**
      * A field missing from `decision` still waits for one. `done` leaves nothing to resend.
      * After a selective save, `remaining` is all that is still unwritten: earlier leftovers in it are kept.
@@ -70,10 +72,12 @@ export function proposalRetry(adapter: DataAdapter, path: string, text: string, 
       kept: AiProposal, result: AiProposalApplyResult | null,
       decision?: Partial<Record<AiProposalUpdateKey, boolean>>, done = false, remaining?: AiProposal,
     ) {
-      const failed = new Set(result?.failed.map(({ kind, name }) => kind + ':' + name))
+      // Not only the failed ones: a plugin stopping midway never reaches the rest.
+      const created = new Set(result?.createdKeys)
       const items = new Set([
         ...fieldsOf(kept).filter(field => !result?.updatedFields.includes(field) && decision?.[field] !== false),
-        ...[...kept.tasks.map(taskItem), ...kept.goals.map(goalItem)].filter(item => failed.has(item)),
+        ...kept.tasks.filter(task => !created.has(creationKey('task', task.name))).map(taskItem),
+        ...kept.goals.filter(goal => !created.has(creationKey('goal', goal.name))).map(goalItem),
         ...(result?.logged ? [] : kept.log.map(logItem)),
       ])
       try {

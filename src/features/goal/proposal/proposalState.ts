@@ -10,9 +10,9 @@ interface ProposalFileState {
 const proposalStates = new WeakMap<object, Map<string, ProposalFileState>>()
 
 export function includeSessionWrites(app: App, path: string, recorded: Set<string>): Set<string> {
-  const state = proposalStates.get(app)?.get(path)
-  for (const key of state?.revisions.written() ?? []) recorded.add(key)
-  return recorded
+  const { revisions } = proposalStateFor(app, path)
+  revisions.merge(recorded)
+  return new Set(revisions.written())
 }
 
 /**

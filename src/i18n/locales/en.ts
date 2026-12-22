@@ -1315,6 +1315,7 @@ export const en = {
       changed: "The proposal, record, or destination changed or became unavailable. Review the latest version.",
       failed: "Could not finish applying the selection. The proposal was kept. Check your notes before retrying.",
       partial: "Some items remain. Check your notes before applying the rest.",
+      outdated: "The proposal or its destination changed while saving. Items already saved are marked as applied. Review the latest version before applying the rest.",
       imported: "Applied all remaining items.",
       unrecorded: "Some changes were made but could not be recorded safely. Check your notes before retrying to avoid duplicates.",
       unapplied: "The AI proposal for “{name}” may still be pending.\nIt was not applied automatically. Check whether you already applied it manually.\n{path}",

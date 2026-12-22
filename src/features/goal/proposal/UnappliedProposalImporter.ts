@@ -7,7 +7,7 @@ import { ProjectInstructionsStore, aiRoomsRoot, projectsFolderOf } from '@/featu
 import { getGoalFolderPath } from '../GoalConfig'
 import { goalTemplateHeadings } from '../registerGoalCommands'
 import { AI_PROPOSAL_UPDATE_KEYS, parseAiProposal, type AiProposal, type AiProposalUpdateKey } from './AiProposal'
-import { creationKey, logLines, type AiProposalApplyResult } from './AiProposalApplier'
+import { creationKey, logLines } from './AiProposalApplier'
 import { isProposalPath, isProposalWatched } from './ProposalInbox'
 import { captureFileSnapshot, StaleTargetError, verifyFileSnapshot, type FileSnapshot } from './proposalDiff'
 import { receiveProposal } from './receiveProposal'
@@ -88,16 +88,6 @@ function selectedProposal(original: AiProposal, items: Choice[]): AiProposal {
   return selected
 }
 
-function succeeded(items: Choice[], result: AiProposalApplyResult): Choice[] {
-  let logged = result.logged
-  const created = new Set(result.createdKeys)
-  return items.filter(item => {
-    if (item.kind === 'update') return result.updatedFields.includes(item.field)
-    if (item.kind === 'log') return logged-- > 0
-    return created.has(item.key)
-  })
-}
-
 export class UnappliedProposalImporter {
   private readonly record: string
   private readonly store: ProjectInstructionsStore
@@ -162,16 +152,15 @@ export class UnappliedProposalImporter {
     return { proposalText, recordText, proposal, target, note, rules, items, written, caution }
   }
 
-  // Finish recording completed writes even if the plugin stopped during creation.
-  private async verifyInbox(preview: Preview, recordText = preview.recordText): Promise<void> {
+  private async verifyInbox(preview: Preview): Promise<void> {
     const { adapter } = this.plugin.app.vault
-    if ((await this.readRecord()).recordText !== recordText) throw new StaleTargetError(this.record)
+    if ((await this.readRecord()).recordText !== preview.recordText) throw new StaleTargetError(this.record)
     this.guardRecord()
     if (await adapter.read(this.path) !== preview.proposalText) throw new StaleTargetError(this.path)
     this.guardRecord()
   }
 
-  async apply(preview: Preview, keys: Set<string>, open: () => boolean): Promise<'done' | 'partial' | 'failed' | 'unrecorded'> {
+  async apply(preview: Preview, keys: Set<string>, open: () => boolean): Promise<'done' | 'partial' | 'outdated' | 'failed' | 'unrecorded'> {
     const items = preview.items.filter(item => keys.has(item.key) && !preview.written.has(item.key))
     if (!items.length) return 'failed'
     const selected = selectedProposal(preview.proposal, items)
@@ -194,6 +183,12 @@ export class UnappliedProposalImporter {
     this.guard()
     if (!open()) throw new StaleTargetError(this.path)
     if (target.path !== note.path || resolveTarget(this.plugin, selected.target) !== target) throw new StaleTargetError(note.path)
+    const retry = proposalRetry(adapter, this.path, preview.proposalText)
+    try {
+      await retry.mark()
+    } catch {
+      return 'failed'
+    }
     const active = () => this.available() && target.path === note.path && vault.getAbstractFileByPath(note.path) === target
     const result = await receiveProposal({
       app, isActive: active, notify: () => undefined,
@@ -204,25 +199,23 @@ export class UnappliedProposalImporter {
       saveInstructions: (project, text, expected) => this.store.saveApproved(project, text, expected, active),
       approvedGoal: selected.target.kind === 'goal' ? note : undefined,
     }, JSON.stringify(selected), target, selected.target.kind)
-    if (!result) return 'failed'
-    const successes = succeeded(items, result)
-    const written = new Set([...preview.written, ...successes.map(item => item.key)])
-    // The notes exist even if the record write or readback fails.
+    // The notes exist even if the plugin stopped, the CLI rewrote the proposal or the record write fails.
     const { revisions } = proposalStateFor(app, this.path)
-    revisions.merge(written)
-    const record = JSON.stringify([...written])
-    const complete = !result.failed.length && preview.items.every(item => written.has(item.key))
+    if (result) revisions.remember(selected, result)
+    await retry.save(selected, result, undefined, false, revisions.keepNew(preview.proposal))
+    if (!result || !(result.createdKeys.length + result.updated + result.logged)) return 'failed'
     try {
-      await this.verifyInbox(preview)
-      if (successes.length) await adapter.write(this.record, record)
-      const retry = proposalRetry(adapter, this.path, preview.proposalText)
-      await retry.save(selected, result, undefined, false, revisions.keepNew(preview.proposal))
-      if (!successes.length) return 'failed'
-      await this.verifyInbox(preview, record)
+      await this.readRecord().catch(() => this.readRecord())
+      const record = JSON.stringify(revisions.written())
+      await adapter.write(this.record, record)
+      if (await adapter.read(this.record) !== record) throw new StaleTargetError(this.record)
     } catch {
       return 'unrecorded'
     }
-    if (complete && this.available()) {
+    const written = new Set(revisions.written())
+    const complete = preview.items.every(item => written.has(item.key))
+    const rewritten = await adapter.read(this.path).catch(() => null) !== preview.proposalText
+    if (complete && !rewritten && this.available()) {
       // A verified record also prevents a duplicate if cleanup fails.
       await adapter.remove(this.path).catch(() => undefined)
     }
@@ -230,6 +223,7 @@ export class UnappliedProposalImporter {
     if (this.active() && files.length) {
       await openWrittenNotes(app.workspace, files, null).catch(error => console.warn('[Goals] Opening notes failed', error))
     }
+    if (rewritten || result.stale) return 'outdated'
     return complete ? 'done' : 'partial'
   }
 }
