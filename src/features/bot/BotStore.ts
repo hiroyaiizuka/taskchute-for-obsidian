@@ -322,12 +322,30 @@ export class BotStore {
     return file instanceof TFile ? this.app.vault.read(file) : ''
   }
 
-  /** Saves what the user typed in a note of a Bot, wherever its room is by now. False when the Bot is gone. */
-  async saveTyped(botId: string, note: string, text: string): Promise<boolean> {
+  /**
+   * Saves what the user typed over `before` in a note of a Bot, wherever its
+   * room is by now. Changed elsewhere meanwhile, the note stays and the text
+   * goes beside it. The path that was written, or null when the Bot is gone.
+   */
+  async saveTyped(botId: string, note: string, text: string, before: string): Promise<string | null> {
     const bot = this.bot(botId)
-    if (!bot) return false
-    await this.writeNote(`${bot.room}/${note}`, text)
-    return true
+    if (!bot) return null
+    const path = `${bot.room}/${note}`
+    const now = new Date()
+    const beside = `${path.slice(0, -'.md'.length)} (${formatDate(now)} ${formatTime(now).replace(':', '')}).md`
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (!(file instanceof TFile)) {
+      await this.writeNote(path, text)
+      return path
+    }
+    let isChanged = false
+    await this.app.vault.process(file, (current) => {
+      isChanged = current !== before && current !== text
+      return isChanged ? current : text
+    })
+    if (!isChanged) return path
+    await this.writeNote(beside, text)
+    return beside
   }
 
   async writeNote(path: string, text: string): Promise<void> {
