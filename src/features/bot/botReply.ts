@@ -74,7 +74,7 @@ export function readTakenAnswers(answer: string, count: number, today: string): 
   const taken = new Map<number, TakenAnswer>()
   for (const entry of listOf(entries)) {
     const index = typeof entry['item'] === 'string' ? Number(/^A(\d+)$/u.exec(entry['item'])?.[1] ?? 0) - 1 : -1
-    const reply = textOf(entry['reply'], MAX_TEXT)
+    const reply = shortOf(entry['reply'], MAX_TEXT)
     if (index < 0 || index >= count || !reply || taken.has(index)) continue
     const { date } = entry
     taken.set(index, { index, reply, date: typeof date === 'string' && isDay(date) && date >= today ? date : null })
@@ -127,7 +127,7 @@ function textOf(value: unknown, max: number): string | null {
 
 /** One line of text, cut where it is longer than `max`. */
 function shortOf(value: unknown, max: number): string | null {
-  const line = textOf(value, MAX_TEXT)
+  const line = textOf(value, Infinity)
   return line && line.length > max ? `${line.slice(0, max - 1).trimEnd()}…` : line
 }
 
