@@ -33,7 +33,7 @@ import {
   type TaskCard,
   type TaskColumn,
 } from '../board/taskBoardModel'
-import { cardTime, columnLabel } from './taskCardText'
+import { cardTime, columnLabel, dayWithWeekday, tickElapsed } from './taskCardText'
 import { TaskCardDialog } from './TaskCardDialog'
 import { TaskCardDrag } from './TaskCardDrag'
 import { askTaskTimes } from './TaskTimesModal'
@@ -161,6 +161,7 @@ export class ProjectView extends ItemView {
         if (leaf === this.leaf) schedule()
       }),
     )
+    this.registerInterval(window.setInterval(() => this.boardEl && tickElapsed(this.boardEl), 1000))
     // After a restart the notes are not read in yet when the tab comes back.
     this.app.workspace.onLayoutReady(schedule)
     await Promise.resolve()
@@ -241,7 +242,9 @@ export class ProjectView extends ItemView {
     if (!header) return
     const name = file ? projectDisplayName(this.plugin, file) : null
     // Drawn again only when it changed: the ☰ panel or a focused button would go with it.
-    const key = file ? `${file.path}\n${name}` : ''
+    const now = new Date()
+    const today = formatDate(now)
+    const key = file ? `${file.path}\n${name}\n${today}` : ''
     if (header.dataset.key === key) return
     header.dataset.key = key
     header.empty()
@@ -249,6 +252,7 @@ export class ProjectView extends ItemView {
     createScreenMenuButton(heading, this.plugin, null)
     if (!file || name === null) return
     heading.createEl('h2', { cls: 'project-screen__title', text: `📁 ${name}`, attr: { title: name } })
+    heading.createSpan({ cls: 'project-screen__date', text: `${t('projectScreen.today', 'Today')} ${dayWithWeekday(today, now)}` })
     this.renderIconButton(heading, 'pencil', t('projectScreen.edit', 'Edit'), () => {
       void openProjectInstructionsEditor(this.plugin, file, { onSaved: () => this.scheduleRefresh() })
     })
@@ -441,7 +445,12 @@ export class ProjectView extends ItemView {
     const time = cardTime(card, new Date())
     if (time || task.subtasks.length > 0 || card.commentCount > 0) {
       const bottom = body.createSpan({ cls: 'project-screen__card-bottom' })
-      bottom.createSpan({ cls: 'project-screen__card-time', text: time })
+      const running = card.column === 'running' ? card.runningSince : null
+      bottom.createSpan({
+        cls: `project-screen__card-time${running ? ' is-running' : ''}`,
+        text: time,
+        attr: running ? { 'data-since': running } : {},
+      })
       const counts = bottom.createSpan({ cls: 'project-screen__card-counts' })
       if (task.subtasks.length > 0) {
         counts.createSpan({ text: t('projectScreen.subtasks', 'Subtasks {count}', { count: task.subtasks.length }) })

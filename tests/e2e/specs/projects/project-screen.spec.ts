@@ -91,11 +91,11 @@ test("cards stand where today's list and the records put them, and moving one wo
   await expect(page.locator('.project-screen__column[data-column="running"]')).toHaveClass(/is-drop-target/)
   await page.mouse.up()
   await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([outline])
-  await expect(column(page, "running").locator(".project-screen__card")).toHaveText([/Write the outline.*Since \d\d:\d\d/])
+  await expect(column(page, "running").locator(".project-screen__card")).toHaveText([/Write the outline.*\d\d:\d\d/])
   await dragTo(page, "Write the outline", "done")
   await page.mouse.up()
   await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
-  await expect(column(page, "done").locator(".project-screen__card")).toHaveText([/Write the outline.*\d\d:\d\d - \d\d:\d\d/])
+  await expect(column(page, "done").locator(".project-screen__card")).toHaveText([/Write the outline.*Started \d\d:\d\d/])
 
   // Finished, it asks how it went, as today's list does.
   const completion = page.locator(".modal", { has: page.locator(".star-rating") })
@@ -139,7 +139,7 @@ test("a task that was not timed is done with the times given", async ({ obsidian
   await modal.locator('input[type="time"]').nth(1).fill("00:01")
   await modal.locator("button", { hasText: "Mark as done" }).click()
   await expect(modal).toHaveCount(0)
-  await expect(column(page, "done").locator(".project-screen__card")).toHaveText([/Record the first lesson.*00:00 - 00:01/])
+  await expect(column(page, "done").locator(".project-screen__card")).toHaveText([/Record the first lesson.*Started 00:00/])
   expect(note(vaultDir, "Record the first lesson")).not.toContain("2099")
 
   // Today's list has it done too, and the screen is the same tab when opened again.
@@ -162,6 +162,7 @@ test("a card opens on its state, its note and its comments", async ({ obsidian }
   // Its state works its timer. Comments are written while it runs.
   await dialog.locator("select").selectOption("running")
   await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([outline])
+  await expect(dialog.locator(".task-card-dialog__record")).toContainText(/StartedToday \d\d:\d\dElapsed00:0[1-9]/)
   await input.fill("Three parts are enough")
   await dialog.locator(".taskchute-comment-composer__add").click()
   await expect(dialog.locator(".taskchute-comment-list > li")).toHaveText([/Three parts are enough/])
@@ -183,6 +184,7 @@ test("a card opens on its state, its note and its comments", async ({ obsidian }
   await completion.locator("button", { hasText: "Save" }).click()
   await expect(completion).toHaveCount(0)
   await expect(dialog.locator(".task-card-dialog__completion")).toContainText("Went quickly")
+  await expect(dialog.locator(".task-card-dialog__record")).toContainText("Time spent0 min")
   await expect(input).toHaveCount(0)
   await expect(card(page, "Write the outline")).toContainText("💬 2")
   await dialog.locator('.task-card-dialog__completion button').click()

@@ -5,8 +5,8 @@ import { createCommentItem, createCommentTextarea } from '@/features/comments/ui
 import { showUndoNotice } from '@/ui/components/undoNotice'
 import { canMoveTo } from '../board/moveTaskCard'
 import type { TaskRunComments } from '../board/TaskRunComments'
-import { TASK_COLUMNS, type TaskCard, type TaskColumn } from '../board/taskBoardModel'
-import { cardTime, columnLabel } from './taskCardText'
+import { TASK_COLUMNS, lastRun, type TaskCard, type TaskColumn } from '../board/taskBoardModel'
+import { columnLabel, dayWithWeekday, runRecord, tickElapsed } from './taskCardText'
 
 export interface TaskCardDialogHost {
   app: App
@@ -25,8 +25,11 @@ export interface TaskCardDialogHost {
 export class TaskCardDialog extends Modal {
   private readonly rendered = new Component()
   private statusEl: HTMLSelectElement | null = null
-  private timeEl: HTMLElement | null = null
   private bodyEl: HTMLElement | null = null
+  private recordEl: HTMLElement | null = null
+  /** The comments written while it ran, with their input; hidden when there is neither. */
+  private commentsEl: HTMLElement | null = null
+  private countEl: HTMLElement | null = null
   private listEl: HTMLElement | null = null
   private composerEl: HTMLElement | null = null
   private completionEl: HTMLElement | null = null
@@ -49,9 +52,10 @@ export class TaskCardDialog extends Modal {
     this.modalEl.addClass('taskchute-modal', 'task-card-dialog')
     this.setTitle([card.task.name, card.isRoutine ? '🔁' : '', card.task.isAi ? '🤖' : ''].filter(Boolean).join(' '))
 
-    const head = this.contentEl.createDiv({ cls: 'task-card-dialog__head' })
+    const head = this.contentEl.createDiv({ cls: 'task-card-dialog__section task-card-dialog__head' })
     const label = t('projectScreen.dialog.status', 'Status')
-    this.statusEl = head.createEl('select', { cls: 'dropdown task-card-dialog__status', attr: { 'aria-label': label } })
+    head.createSpan({ cls: 'task-card-dialog__label', text: label })
+    this.statusEl = head.createEl('select', { cls: 'dropdown', attr: { 'aria-label': label } })
     for (const column of TASK_COLUMNS) {
       const option = this.statusEl.createEl('option', { value: column, text: columnLabel(column) })
       if (!canMoveTo(card, column)) {
@@ -60,17 +64,10 @@ export class TaskCardDialog extends Modal {
       }
     }
     this.statusEl.addEventListener('change', () => void this.changeStatus())
-    this.timeEl = head.createSpan({ cls: 'task-card-dialog__time' })
-    const open = head.createEl('button', { cls: 'task-card-dialog__open', attr: { type: 'button' } })
-    setIcon(open.createSpan({ cls: 'task-card-dialog__open-icon' }), 'file-text')
-    open.createSpan({ text: t('projectScreen.openNote', 'Open note') })
-    open.addEventListener('click', () => {
-      const path = this.host.getCard()?.task.path
-      this.close()
-      if (path) this.host.openNote(path)
-    })
 
-    this.bodyEl = this.contentEl.createDiv({ cls: 'task-card-dialog__body markdown-rendered' })
+    const note = this.contentEl.createDiv({ cls: 'task-card-dialog__section' })
+    note.createDiv({ cls: 'task-card-dialog__heading', text: t('projectScreen.dialog.body', 'Note') })
+    this.bodyEl = note.createDiv({ cls: 'task-card-dialog__body markdown-rendered' })
     this.bodyEl.addEventListener('click', (event) => {
       const target = event.target as Node | null
       const link = target?.instanceOf(HTMLElement) ? target.closest<HTMLElement>('a.internal-link') : null
@@ -81,9 +78,26 @@ export class TaskCardDialog extends Modal {
       this.close()
       void this.app.workspace.openLinkText(href, path, 'tab')
     })
-    this.listEl = this.contentEl.createDiv({ cls: 'task-card-dialog__comments' })
-    this.completionEl = this.contentEl.createDiv({ cls: 'task-card-dialog__completion' })
-    this.composerEl = this.contentEl.createDiv({ cls: 'task-card-dialog__composer' })
+    const open = note.createEl('button', {
+      cls: 'task-card-dialog__open',
+      text: t('projectScreen.openNote', 'Open note'),
+      attr: { type: 'button' },
+    })
+    open.addEventListener('click', () => {
+      const path = this.host.getCard()?.task.path
+      this.close()
+      if (path) this.host.openNote(path)
+    })
+
+    this.recordEl = this.contentEl.createDiv({ cls: 'task-card-dialog__section task-card-dialog__record' })
+    this.completionEl = this.contentEl.createDiv({ cls: 'task-card-dialog__section task-card-dialog__completion' })
+    this.commentsEl = this.contentEl.createDiv({ cls: 'task-card-dialog__section' })
+    const heading = this.commentsEl.createDiv({ cls: 'task-card-dialog__heading' })
+    heading.createSpan({ text: t('projectScreen.dialog.comments', 'Comments while working') })
+    this.countEl = heading.createSpan({ cls: 'task-card-dialog__count' })
+    this.listEl = this.commentsEl.createDiv({ cls: 'task-card-dialog__comments' })
+    this.composerEl = this.commentsEl.createDiv({ cls: 'task-card-dialog__composer' })
+    this.rendered.registerInterval(window.setInterval(() => this.recordEl && tickElapsed(this.recordEl), 1000))
     void this.update()
   }
 
@@ -102,15 +116,16 @@ export class TaskCardDialog extends Modal {
       return
     }
     this.statusEl.value = card.column
-    this.timeEl?.setText(cardTime(card, new Date()))
+    this.renderRecord(card)
     const comments = this.host.commentsOf(card)
     const [body, written] = await Promise.all([this.readBody(card.task.path), comments?.list() ?? []])
     if (update !== this.updates) return
     await this.renderBody(card.task.path, body)
     if (update !== this.updates) return
-    this.renderComments(written, comments)
     this.renderCompletion(card)
+    this.renderComments(card, written, comments)
     this.renderComposer(card, comments)
+    this.commentsEl?.toggle(written.length > 0 || (this.composerEl?.childElementCount ?? 0) > 0)
   }
 
   private async changeStatus(): Promise<void> {
@@ -136,11 +151,31 @@ export class TaskCardDialog extends Modal {
     if (body) await MarkdownRenderer.render(this.app, body, this.bodyEl, path, this.rendered)
   }
 
-  private renderComments(written: readonly DayComment[], comments: TaskRunComments | null): void {
+  private renderRecord(card: TaskCard): void {
+    const box = this.recordEl
+    if (!box) return
+    box.empty()
+    const record = runRecord(card, new Date())
+    if (record.length === 0) return
+    box.createDiv({ cls: 'task-card-dialog__heading', text: t('projectScreen.dialog.record', 'Record') })
+    const line = box.createDiv({ cls: 'task-card-dialog__facts' })
+    for (const { label, text, since } of record) {
+      const fact = line.createSpan()
+      fact.createSpan({ cls: 'task-card-dialog__label', text: label })
+      fact.createEl('strong', { text, attr: since ? { 'data-since': since } : {} })
+    }
+  }
+
+  private renderComments(card: TaskCard, written: readonly DayComment[], comments: TaskRunComments | null): void {
     const box = this.listEl
     if (!box) return
     box.empty()
-    if (!comments || written.length === 0) return
+    if (!comments || !card.run || written.length === 0) {
+      this.countEl?.setText('')
+      return
+    }
+    const day = dayWithWeekday(card.run.date, new Date())
+    this.countEl?.setText(t('projectScreen.dialog.commentsOf', '{day} · {count}', { day, count: written.length }))
     const list = box.createEl('ul', { cls: 'taskchute-comment-list' })
     for (const comment of written) {
       createCommentItem(list, comment, {
@@ -162,23 +197,38 @@ export class TaskCardDialog extends Modal {
     if (!box) return
     box.empty()
     if (card.column !== 'done' || !card.run) return
-    if (!card.run.comment) {
+    const run = lastRun(card)
+    const ratings = [
+      { label: t('projectScreen.dialog.focus', 'Focus'), stars: run?.focusLevel ?? 0 },
+      { label: t('projectScreen.dialog.energy', 'Energy'), stars: run?.energyLevel ?? 0 },
+    ].filter(({ stars }) => stars > 0)
+    const heading = box.createDiv({ cls: 'task-card-dialog__heading' })
+    heading.createSpan({ text: t('projectScreen.dialog.completion', 'Comment when done') })
+    if (!card.run.comment && ratings.length === 0) {
       const write = box.createEl('button', {
-        cls: 'task-card-dialog__write',
         text: t('projectScreen.dialog.writeComment', 'Write a comment'),
         attr: { type: 'button' },
       })
       write.addEventListener('click', () => this.host.editCompletion(card))
       return
     }
-    box.createSpan({ cls: 'task-card-dialog__completion-text', text: `✓ ${card.run.comment}` })
     const label = t('taskChuteView.comments.editLabel', 'Edit this comment')
-    const edit = box.createEl('button', {
-      cls: 'clickable-icon',
+    const edit = heading.createEl('button', {
+      cls: 'clickable-icon task-card-dialog__edit',
       attr: { type: 'button', 'aria-label': label, title: label },
     })
     setIcon(edit, 'pencil')
     edit.addEventListener('click', () => this.host.editCompletion(card))
+    if (ratings.length > 0) {
+      const line = box.createDiv({ cls: 'task-card-dialog__facts' })
+      for (const { label: name, stars } of ratings) {
+        const fact = line.createSpan()
+        fact.createSpan({ cls: 'task-card-dialog__label', text: name })
+        const row = fact.createSpan({ cls: 'task-card-dialog__stars', attr: { role: 'img', 'aria-label': `${stars}/5` } })
+        for (let star = 1; star <= 5; star += 1) row.createSpan({ cls: star <= stars ? 'is-filled' : '', text: '★' })
+      }
+    }
+    if (card.run.comment) box.createDiv({ cls: 'task-card-dialog__completion-text', text: card.run.comment })
   }
 
   /** The input, only while the task runs: a finished one is read back. */

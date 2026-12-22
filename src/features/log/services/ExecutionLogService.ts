@@ -60,6 +60,9 @@ export interface LoggedRun {
   instanceId?: string;
   /** What was written about it afterwards. */
   comment?: string;
+  /** Its ratings, 1 to 5; 0 or none when not rated. */
+  focusLevel?: number;
+  energyLevel?: number;
 }
 
 export class ExecutionLogService {
@@ -336,6 +339,8 @@ export class ExecutionLogService {
             completed: isExecutionLogEntryCompleted(entry),
             instanceId: entry.instanceId,
             comment: typeof entry.executionComment === 'string' ? entry.executionComment.trim() : '',
+            focusLevel: entry.focusLevel,
+            energyLevel: entry.energyLevel,
           };
           const known = runs.get(entry.taskPath);
           if (known) known.push(run);
