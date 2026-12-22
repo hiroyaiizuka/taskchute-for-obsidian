@@ -856,6 +856,7 @@ test('a month that cannot be read again keeps its comment and its old path', asy
   const context = await prepared()
   const { adapter, writer, reread, records } = context
   const { read } = adapter
+  adapter.append = async (path, line) => adapter.write(path, (await read(path)) + line)
   await renameAround(context, async () => {
     await writer.appendEntry({ monthKey, dateKey, entry: { ...entry('old'), executionComment: 'after' } })
     adapter.read = async path => {
