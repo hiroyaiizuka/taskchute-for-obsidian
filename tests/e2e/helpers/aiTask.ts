@@ -1,6 +1,6 @@
 import fs from "node:fs"
 import path from "node:path"
-import { test, type Locator, type Page } from "@playwright/test"
+import { expect, test, type Locator, type Page } from "@playwright/test"
 import { readJsonFile } from "./readJsonFile"
 
 // Helpers for the AI task specs. The plugin internals they reach (license
@@ -171,7 +171,8 @@ export async function createLinkedPair(page: Page): Promise<LinkedPair> {
 
 export async function openTaskChute(page: Page): Promise<void> {
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-taskchute-view`)
-  await page.locator(".taskchute-view-root").waitFor()
+  // For a moment there can be a second one: an AI task that is due starts in a tab of its own.
+  await expect(page.locator(".taskchute-view-root")).toHaveCount(1)
 }
 
 /** The row of the task note at `taskPath` (the first instance, if several). */

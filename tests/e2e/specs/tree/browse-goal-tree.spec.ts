@@ -610,8 +610,11 @@ for (const entry of ["goal", "project", "task", "human", "board", "editor", "scr
         await expect(draft).toHaveValue("Check the outline")
         await page.locator(".project-edit-ai").click()
         await expect(menu).toBeVisible()
-        await page.mouse.click(4, 4)
-        await expect(menu).toHaveCount(0)
+        // A menu that has just opened takes no click elsewhere yet.
+        await expect(async () => {
+          await page.mouse.click(4, 4)
+          await expect(menu).toHaveCount(0, { timeout: 1_000 })
+        }).toPass()
         await expect(draft).toHaveValue("Check the outline")
         await page.locator(".project-edit-ai").click()
       }
