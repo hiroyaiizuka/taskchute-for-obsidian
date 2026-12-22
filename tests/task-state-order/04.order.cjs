@@ -1,5 +1,6 @@
 const { BackupRestoreService } = require('@/features/log/services/BackupRestoreService')
 const { ExecutionLogDeltaWriter } = require('@/features/log/services/ExecutionLogDeltaWriter')
+const { ExecutionService } = require('@/features/core/services/ExecutionService')
 const { ExecutionLogService } = require('@/features/log/services/ExecutionLogService')
 const { fixture } = require('./views.cjs')
 const observe = require('./observe.cjs')
@@ -71,11 +72,17 @@ test.each(['after-fail', 'before-fail', 'after-success', 'before-success'])('app
   plugin.app.fileManager.trashFile = trash
   expect(enqueue).toHaveBeenCalledTimes(1)
   await service.ensureReconciled()
+  expect(enqueue).toHaveBeenCalledTimes(1)
+  trace.push(['enqueued', enqueue.mock.calls.length])
   const auto = entries().map(e => e.instanceId).sort()
   trace.push(['automatic', auto])
   const fresh = new ExecutionLogService(plugin)
   await fresh.ensureReconciled()
+  const reads = jest.spyOn(plugin.app.vault, 'read')
+  const loaded = (await new ExecutionService(plugin).loadTodayExecutions(today)).map(e => e.instanceId).sort()
+  expect(reads.mock.calls.map(([f]) => f.path)).toContain(snapshot)
+  trace.push(['read', snapshot, loaded])
   const wanted = fail ? ['new', 'old'] : ['new']
-  observe('04-' + order, trace, { pending, auto, month: entries().map(e => e.instanceId).sort() },
-    { pending: wanted, auto: wanted, month: wanted })
+  observe('04-' + order, trace, { pending, auto, loaded, month: entries().map(e => e.instanceId).sort() },
+    { pending: wanted, auto: wanted, loaded: wanted, month: wanted })
 })
