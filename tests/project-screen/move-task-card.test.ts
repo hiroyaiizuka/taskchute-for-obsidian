@@ -16,6 +16,7 @@ function setUp(
   frontmatter: Record<string, unknown> = {},
   outcome: TaskTimerChangeOutcome = 'changed',
   forgotten = false,
+  restored: TaskTimerChangeOutcome = 'changed',
 ) {
   const file = Object.assign(new TFile(), { path: 'T.md', stat: { ctime: new Date(2026, 11, 1).getTime(), mtime: 0, size: 0 } })
   const changes: TaskTimerChange[] = []
@@ -34,7 +35,7 @@ function setUp(
     changeTimer: (_file: TFile, change: TaskTimerChange) => {
       changes.push(change)
       if (change.kind === 'reset' && outcome === 'changed' && !forgotten) change.onUndone?.([RUN])
-      return Promise.resolve(outcome)
+      return Promise.resolve(change.kind === 'restore' ? restored : outcome)
     },
   } as unknown as MoveTaskCardHost
   const card: TaskCard = {
@@ -146,4 +147,14 @@ test('taken back, an earlier day\'s run counts again, and what was changed since
 test('a run that cannot come back leaves nothing to take back', async () => {
   const it = setUp('running', { isToday: true }, {}, 'changed', true)
   expect(await it.move('today')).toBeNull()
+})
+
+test('a run that is refused leaves the note as the move made it', async () => {
+  const frontmatter = { target_date: TODAY, status: 'done' }
+  const it = setUp('done', { runs: [doneToday, doneBefore], handStatus: 'done' }, frontmatter, 'changed', false, 'failed')
+  const undo = await it.move('todo')
+  const moved = { reopened_at: NOW.toISOString() }
+  expect(it.frontmatter).toEqual(moved)
+  await expect(undo?.()).rejects.toThrow('restore')
+  expect(it.frontmatter).toEqual(moved)
 })

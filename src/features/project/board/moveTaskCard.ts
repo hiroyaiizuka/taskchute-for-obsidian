@@ -57,34 +57,41 @@ export async function moveTaskCard(
 
   const redate = to === 'todo' || (to === 'today' && !card.isToday)
   const reopened = (to === 'todo' || to === 'today') && staysDone(card, to, today)
-  let restoreNote = (_frontmatter: Record<string, unknown>): void => undefined
+  type Note = Record<string, unknown>
+  let [before, after]: Note[] = [{}, {}]
   const written = card.handStatus !== null || reopened || redate
   if (written) await host.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => {
-    const before = { ...frontmatter }
+    before = { ...frontmatter }
     // The column says it now; a state set by hand would hold the card where it was.
     if (card.handStatus !== null) delete frontmatter[TASK_STATUS_KEY]
     if (reopened) frontmatter[REOPENED_AT_KEY] = now.toISOString()
     if (redate) applyTaskDate(frontmatter, { kind: to === 'todo' ? 'none' : 'today' }, file.stat.ctime, today)
-    restoreNote = undoOf(before, { ...frontmatter })
+    after = { ...frontmatter }
   })
   const runs: UndoneRun[] | null = undone
   if (!runs) return null
   return async () => {
+    const rewrite = async (from: Note, to: Note) => {
+      if (written) await host.app.fileManager.processFrontMatter(file, (note: Note) => putBack(note, from, to))
+    }
     // First: the run comes back to the list the note's day puts it on.
-    if (written) await host.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) => restoreNote(frontmatter))
-    if (runs.length > 0) await change({ kind: 'restore', runs })
+    await rewrite(after, before)
+    if (runs.length === 0) return
+    try {
+      await change({ kind: 'restore', runs })
+    } catch (error) {
+      await rewrite(before, after)
+      throw error
+    }
   }
 }
 
-/** Puts back the properties that went from `before` to `after`, but for those changed again since. */
-function undoOf(before: Record<string, unknown>, after: Record<string, unknown>) {
-  const changed = [TASK_STATUS_KEY, REOPENED_AT_KEY, 'target_date'].filter((key) => before[key] !== after[key])
-  return (frontmatter: Record<string, unknown>): void => {
-    for (const key of changed) {
-      if (frontmatter[key] !== after[key]) continue
-      if (key in before) frontmatter[key] = before[key]
-      else delete frontmatter[key]
-    }
+/** Takes the properties a move writes from what they were in `from` to `to`, but for those changed since. */
+function putBack(note: Record<string, unknown>, from: Record<string, unknown>, to: Record<string, unknown>): void {
+  for (const key of [TASK_STATUS_KEY, REOPENED_AT_KEY, 'target_date']) {
+    if (from[key] === to[key] || note[key] !== from[key]) continue
+    if (key in to) note[key] = to[key]
+    else delete note[key]
   }
 }
 
