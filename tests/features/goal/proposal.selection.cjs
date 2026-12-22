@@ -27,10 +27,10 @@ test.each(['selection', 'live', 'selection record'])('Reload during %s creation 
   if (origin === 'selection record') {
     const adapter = s.host.app.vault.adapter
     const write = adapter.write
-    adapter.write = jest.fn(write).mockImplementationOnce(async (p, value) => {
-      await pause()
+    adapter.write = async (p, value) => {
+      if (!release && p.endsWith('.written.json')) await pause()
       await write(p, value)
-    })
+    }
   } else s.host.pathManager.ensureFolderExists = jest.fn().mockImplementationOnce(pause)
   let unload
   if (origin === 'live') {
@@ -55,7 +55,7 @@ test.each(['selection', 'live', 'selection record'])('Reload during %s creation 
   release()
   await tick()
   const owner = origin === 'live' ? 'live' : 'selection'
-  expect(s.snapshot('stored', owner)).toMatchObject({ ...once, source: text })
+  expect(s.snapshot('stored', owner)).toMatchObject({ ...once, source: text, retry: origin === 'live' ? ['task:Later'] : null })
   expect(s.attempts).toEqual(['Tasks/Once.md'])
   await jest.advanceTimersByTimeAsync(30000)
   await open(s)
@@ -63,6 +63,51 @@ test.each(['selection', 'live', 'selection record'])('Reload during %s creation 
   await approve('task-1')
   expect(s.snapshot('complete', owner)).toMatchObject({ ...both, source: null, retry: null })
   stop()
+})
+
+test('Reload before the selection is marked saves nothing and leaves both tasks selectable', async () => {
+  const text = project(['Once', 'Later'])
+  const s = fixture(text)
+  const adapter = s.host.app.vault.adapter
+  const write = adapter.write
+  let release
+  adapter.write = async (p, value) => {
+    if (!release && p.endsWith('.handled')) await new Promise(resolve => { release = resolve })
+    await write(p, value)
+  }
+  const stop = await scan(s)
+  await open(s)
+  await approve('task-0')
+  expect(release).toBeDefined()
+  expect(s.attempts).toEqual([])
+  stop()
+  s.reload()
+  release()
+  await tick()
+  expect(s.snapshot()).toMatchObject({ tasks: [], keys: [], source: text, retry: ['task:Once'] })
+  const finish = await scan(s)
+  await open(s)
+  await approve('task-0', 'task-1')
+  expect(s.snapshot()).toMatchObject({ ...both, source: null, retry: null })
+  finish()
+})
+
+test('A proposal rewritten during its last selected save stays, and the saved task is not offered again', async () => {
+  const s = fixture(project(['Once']))
+  const rewritten = project(['Once', 'Later'])
+  s.host.pathManager.ensureFolderExists = jest.fn().mockImplementationOnce(async () => s.write(inbox, rewritten))
+  const stop = await scan(s)
+  await open(s)
+  await approve('task-0')
+  stop()
+  expect(s.snapshot()).toMatchObject({ ...once, source: rewritten, retry: null })
+  s.reload()
+  const finish = await scan(s)
+  await open(s)
+  expect(document.querySelector('[data-field="task-0"]').disabled).toBe(true)
+  await approve('task-1')
+  expect(s.snapshot()).toMatchObject({ ...both, source: null, retry: null })
+  finish()
 })
 
 test('A gap and formatted resend preserve the unselected task and manual goal edit', async () => {
@@ -89,7 +134,7 @@ test('A gap and formatted resend preserve the unselected task and manual goal ed
   expect(s.snapshot('returned', 'selection')).toMatchObject({ ...once, note: manual, source: resent, retry: null })
   s.write(inbox, JSON.stringify({ ...proposal, tasks: [], update: { purpose: 'Revised' } }))
   await poll()
-  expect(s.snapshot()).toMatchObject({ tasks: once.tasks, note: header + '## Purpose\n\nRevised\n', source: null })
+  expect(s.snapshot()).toMatchObject({ tasks: once.tasks, note: header + '## Purpose\n\nRevised\n', source: null, retry: null })
 })
 
 test.each([[1, false], [2, false], [2, true]])('Selective task retry after %i failures preserves the deferred task (edit: %s)', async (failures, edit) => {
@@ -103,7 +148,7 @@ test.each([[1, false], [2, false], [2, true]])('Selective task retry after %i fa
   const failed = s.snapshot('failed', 'selection')
   const keys = edit ? [expect.stringMatching(/^update:instructions:[a-f0-9]{64}$/)] : []
   expect(failed).toMatchObject({
-    tasks: once.tasks, keys: [...once.keys, ...keys], source: text, retry: expect.stringMatching(/^[a-f0-9]{64}$/),
+    tasks: once.tasks, keys: [...once.keys, ...keys], source: text, retry: ['task:Later'],
   })
   if (edit) {
     expect(failed.rules).toBe('New rules\n')
@@ -119,7 +164,7 @@ test.each([[1, false], [2, false], [2, true]])('Selective task retry after %i fa
   await poll()
   if (failures === 2) {
     expect(s.snapshot('failedTwice', 'selection')).toMatchObject({
-      tasks: once.tasks, keys: failed.keys, rules: instructions, source: formatted, retry: expect.stringMatching(/^[a-f0-9]{64}$/),
+      tasks: once.tasks, keys: failed.keys, rules: instructions, source: formatted, retry: ['task:Later'],
     })
     s.write(inbox, text)
     await poll()
@@ -150,7 +195,7 @@ test('Selective instructions then body use separate approvals and preserve a lat
   await approve('instructions')
   first()
   const saved = s.snapshot()
-  expect(saved).toMatchObject({ rules: 'New rules\n', note: header + 'Original\n', source: text })
+  expect(saved).toMatchObject({ rules: 'New rules\n', note: header + 'Original\n', source: text, retry: null })
   expect(saved.keys).toEqual([expect.stringMatching(/^update:instructions:/)])
   s.write(rules, 'Manual\n')
   s.reload()
@@ -159,7 +204,7 @@ test('Selective instructions then body use separate approvals and preserve a lat
   expect(document.querySelector('[data-field="instructions"]').disabled).toBe(true)
   await approve('content')
   expect(s.snapshot()).toMatchObject({
-    rules: 'Manual\n', note: header + 'Draft\n', source: null, keys: [expect.stringMatching(/^update:content:/), ...saved.keys],
+    rules: 'Manual\n', note: header + 'Draft\n', source: null, retry: null, keys: [expect.stringMatching(/^update:content:/), ...saved.keys],
   })
   second()
 })

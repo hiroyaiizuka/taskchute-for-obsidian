@@ -10,7 +10,7 @@ test('Live partial save, reload and explicit retry write only the missing task',
   const stop = s.live()
   await poll()
   const first = s.snapshot()
-  expect(first).toMatchObject({ tasks: ['Once.md'], keys: ['task:once'], source: text, retry: expect.stringMatching(/^[a-f0-9]{64}$/) })
+  expect(first).toMatchObject({ tasks: ['Once.md'], keys: ['task:once'], source: text, retry: ['task:Later'] })
   stop()
   await tick()
   s.reload()
@@ -32,7 +32,7 @@ test('An interrupted comparison retains the task and the original for a later de
   stop()
   await tick()
   expect(s.snapshot()).toMatchObject({
-    tasks: ['Once.md'], keys: ['task:once'], note: header + 'Original\n', source: text, retry: null,
+    tasks: ['Once.md'], keys: ['task:once'], note: header + 'Original\n', source: text, retry: ['content'],
   })
 })
 
@@ -43,7 +43,7 @@ test('Live approval, manual edit, reload, identical resend and changed approval'
   await poll()
   await approve('content')
   const draft = fieldKey('content', 'Draft')
-  expect(s.snapshot('saved')).toMatchObject({ note: header + 'Draft\n', keys: [draft], source: null })
+  expect(s.snapshot('saved')).toMatchObject({ note: header + 'Draft\n', keys: [draft], source: null, retry: null })
   stop()
   await tick()
   s.reload()
@@ -51,14 +51,14 @@ test('Live approval, manual edit, reload, identical resend and changed approval'
   s.write(inbox, text)
   s.live()
   await poll()
-  expect(s.snapshot('replayed')).toMatchObject({ note: header + 'Manual\n', keys: [draft], source: null })
+  expect(s.snapshot('replayed')).toMatchObject({ note: header + 'Manual\n', keys: [draft], source: null, retry: null })
   const changed = project([], { content: 'Revised' })
   s.write(inbox, changed)
   await poll()
-  expect(s.snapshot('changed')).toMatchObject({ note: header + 'Manual\n', source: changed })
+  expect(s.snapshot('changed')).toMatchObject({ note: header + 'Manual\n', source: changed, retry: ['content'] })
   await approve('content')
   expect(s.snapshot('revised')).toMatchObject({
-    note: header + 'Revised\n', keys: [draft, fieldKey('content', 'Revised')].sort(), source: null,
+    note: header + 'Revised\n', keys: [fieldKey('content', 'Revised')], source: null, retry: null,
   })
 })
 
@@ -68,7 +68,7 @@ test('Explicit rejection discards the offer without writing the project', async 
   await poll()
   document.querySelector('.taskchute-proposal-confirm button:not(.mod-cta)').click()
   await tick()
-  expect(s.snapshot('saved')).toMatchObject({ note: header + 'Original\n', source: null, keys: [], tasks: [] })
+  expect(s.snapshot('saved')).toMatchObject({ note: header + 'Original\n', source: null, retry: null, keys: [], tasks: [] })
 })
 
 test('An edit inside process leaves the approved revision available for a fresh review', async () => {
@@ -84,7 +84,7 @@ test('An edit inside process leaves the approved revision available for a fresh 
   await poll()
   await approve('content')
   expect(s.snapshot()).toMatchObject({
-    note: header + 'Manual\n', source: text, keys: [], retry: expect.stringMatching(/^[a-f0-9]{64}$/),
+    note: header + 'Manual\n', source: text, keys: [], retry: ['content'],
   })
   s.write(inbox, text)
   await poll()
@@ -102,6 +102,6 @@ test('Instructions alone leave the body pending until a separate decision', asyn
   await poll()
   await approve('instructions')
   expect(s.snapshot()).toMatchObject({
-    rules: 'New rules\n', note: header + 'Original\n', source: text, keys: [fieldKey('instructions', 'New rules')],
+    rules: 'New rules\n', note: header + 'Original\n', source: text, retry: null, keys: [fieldKey('instructions', 'New rules')],
   })
 })

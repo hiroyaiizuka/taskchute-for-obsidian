@@ -42,9 +42,9 @@ jobs:
           - profile: current
             product: ${{ github.sha }}
           - profile: review
-            product: 432ec36b705e612c2866e018d9455c1074702707
+            product: 03473db4d86a32400aa206b485c8b013ac7ea7c7
           - profile: selection
-            product: b3a3c3d7465c0a552f214354eb4138d11490598b
+            product: da8f8cc1d1d5fa049d54735c4b856260932ef6c4
           - profile: integrated
             product: ed974f9215e3871994f1b9dec1ff74bd10b0b51b
     steps:

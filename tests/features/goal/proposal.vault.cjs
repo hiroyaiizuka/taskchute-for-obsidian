@@ -1,8 +1,10 @@
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
+const { createHash } = require('node:crypto')
 const { TFile } = require('obsidian')
 const { watchSessionProposals } = require('@/features/goal/goalSession')
+const { parseAiProposal } = require('@/features/goal/proposal/AiProposal')
 
 const graph = process.env.PROPOSAL_DUMP && fs.readFileSync(process.env.PROPOSAL_DUMP, 'utf8').split(/^State \d+:$/m).slice(1).map(block =>
   Object.fromEntries([...block.matchAll(/^\/\\ (\w+) = (.+)$/gm)].map(([, name, value]) =>
@@ -10,13 +12,30 @@ const graph = process.env.PROPOSAL_DUMP && fs.readFileSync(process.env.PROPOSAL_
   )),
 )
 
-function matchState(state, pc, origin) {
+const sha256 = value => createHash('sha256').update(value).digest('hex')
+
+// Name every line of .retry. An unknown line stays visible, so a comparison with the expected items fails.
+function waiting(marks, source) {
+  if (marks === null) return null
+  const { proposal } = parseAiProposal(source)
+  const items = [
+    ...Object.keys(proposal.update ?? {}), ...proposal.tasks.map(task => 'task:' + task.name),
+    ...proposal.goals.map(goal => 'goal:' + goal.name), ...proposal.log.map(line => 'log:' + line.date + ' ' + line.text),
+  ]
+  const names = new Map([source, JSON.stringify(proposal)].flatMap(revision =>
+    items.map(item => [sha256(JSON.stringify([sha256(revision), item])), item]),
+  ))
+  return marks.split('\n').map(mark => names.get(mark) ?? 'unknown ' + mark).sort()
+}
+
+function matchState(state, pc, origin, attempted) {
+  // .retry also names items nobody has tried or decided yet. The model only marks a failed Later.
+  const later = state.tasks.includes('Later.md') ? 'done' : attempted ? 'failed' : 'pending'
   const observed = {
-    pc, origin, file: state.source !== null, retry: state.retry !== null,
+    pc, origin, file: state.source !== null, retry: later === 'failed' && !!state.retry?.includes('task:Later'), later,
     body: state.note.trim().split('\n').at(-1).toLowerCase(),
     copies: state.tasks.filter(name => name.startsWith('Once')).length,
     recorded: origin === 'none' ? state.keys.some(key => key.startsWith('update:content:')) : state.keys.includes('task:once'),
-    later: state.retry ? 'failed' : state.tasks.includes('Later.md') ? 'done' : 'pending',
   }
   expect(graph).toContainEqual(expect.objectContaining(observed))
   process.stdout.write('Receipts state ' + JSON.stringify(observed) + '\n')
@@ -116,11 +135,11 @@ function fixture(text) {
     const tasks = fs.readdirSync(file('Tasks')).sort()
     for (const name of tasks) expect(read('Tasks/' + name)).toContain(kind + ': "[[Site]]"')
     const state = {
-      tasks, keys: JSON.parse(read(record) ?? '[]').sort(), source: read(inbox), retry: read(retry),
+      tasks, keys: JSON.parse(read(record) ?? '[]').sort(), source: read(inbox), retry: waiting(read(retry), read(inbox) ?? text),
       note: read(note), rules: read(rules),
     }
     process.stdout.write('Proposal readback ' + JSON.stringify(state) + '\n')
-    if (pc && graph) matchState(state, pc, origin)
+    if (pc && graph) matchState(state, pc, origin, attempts.includes('Tasks/Later.md'))
     return state
   }
   return { host, attempts, fail, reload, live, note, read, write, remove, snapshot }
