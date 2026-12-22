@@ -26,6 +26,7 @@ async function makeBot(page: Page): Promise<void> {
   await createNotes(page, {
     [PROJECT]: "---\nstatus: in-progress\n---\nThe page of the course.\n",
     "TaskChute/Task/Add the FAQ.md": '---\ntags:\n  - task\nproject: "[[Course site]]"\ntarget_date: "2026-12-15"\n---\n',
+    "TaskChute/Task/Collect questions.md": '---\ntags:\n  - task\nproject: "[[Course site]]"\nparent_task: "[[Add the FAQ]]"\n---\n',
   })
   await openTaskChute(page)
   await page.locator(".taskchute-view-root .bot-button").click()
@@ -37,7 +38,7 @@ async function makeBot(page: Page): Promise<void> {
 }
 
 test("a Bot looks around by itself at its time, and is not let change anything", async ({ obsidian, home }) => {
-  const { page } = obsidian
+  const { page, vaultDir } = obsidian
   const agent = writeFakeAgent(home!, { turns: [[{ ask: "Write a file" }, reply("Here it is:\n```json\n" + JSON.stringify(FOUND) + "\n```")]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
@@ -62,9 +63,11 @@ test("a Bot looks around by itself at its time, and is not let change anything",
   expect(agent.answers()).toEqual(["reject"])
   const [message] = agent.messages()
   expect(message).toContain('P1 "Course site" status=in-progress')
-  expect(message).toContain('T1 "Add the FAQ"')
+  expect(message).toMatch(/\n {2}- T1 "Add the FAQ"[^\n]*\n {4}- T2 "Collect questions" state=todo/)
   const opened = agent.received().find(({ method }) => method === "session/new")
   expect(opened?.params).toMatchObject({ _meta: { claudeCode: { options: { tools: [], persistSession: false } } } })
+  // Not in the vault, whose chats are listed.
+  expect(String(opened?.params.cwd)).not.toContain(vaultDir)
 
   // The same is not asked twice.
   await view(page).locator('[data-job="patrol"] .bot-row__run').click()

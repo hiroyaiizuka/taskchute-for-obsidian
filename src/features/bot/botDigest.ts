@@ -1,11 +1,13 @@
-import type { TFile } from 'obsidian'
+import type { App, TFile } from 'obsidian'
+import { RunningTasksService } from '@/features/core/services/RunningTasksService'
 import { goalFolderForUi } from '@/features/goal/GoalLinks'
 import { readGoalSections } from '@/features/goal/GoalNoteSections'
 import { GoalRepository, type GoalNote } from '@/features/goal/GoalRepository'
 import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
+import type { TreeTaskNode } from '@/features/goal/GoalTreeModel'
 import type { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
-import { readTaskCards } from '@/features/project/board/readTaskCards'
-import { lastRun, type TaskCard } from '@/features/project/board/taskBoardModel'
+import { readTaskCardFacts, readTaskCards } from '@/features/project/board/readTaskCards'
+import { columnOf, lastRun, type TaskCard, type TaskCardFacts } from '@/features/project/board/taskBoardModel'
 import { projectDisplayName } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import type { TaskChutePluginLike } from '@/types'
@@ -49,6 +51,12 @@ export async function readBotDigest(
     return short
   }
   const { app } = plugin
+  const runs = await logs.loggedRuns()
+  const timers = new Map((await new RunningTasksService(plugin).loadAll()).map((record) => [record.taskPath, record.startTime]))
+  const subtaskCard = (task: TreeTaskNode): DigestCard => {
+    const facts = readTaskCardFacts(app, task, timers.get(task.path) ?? null, runs)
+    return { ...facts, task, column: columnOf(facts, formatDate(now)) }
+  }
   const projects = projectsOf(plugin, bot).slice(0, MAX_PROJECTS)
   const folder = goalFolderForUi(plugin.settings)
   const goals = folder ? new GoalRepository(app, folder).list() : []
@@ -82,14 +90,33 @@ export async function readBotDigest(
         ` status=${typeof status === 'string' ? status : 'none'} goal=${goal ? goalNames.get(goal.file.path) : 'none'}`,
       `  note: ${oneLine(bodyOf(await app.vault.cachedRead(file)))}`,
     )
-    for (const card of tasksToTell(await readTaskCards(plugin, logs, file.path, now))) {
-      const task = app.vault.getFileByPath(card.task.path)
-      if (!task) continue
-      const id = extractTaskIdFromFrontmatter(app.metadataCache.getFileCache(task)?.frontmatter)
-      lines.push(`  - ${name({ kind: 'task', key: id ?? task.path, project: file.path })} ${taskLine(card, task, now)}`)
+    const tell = (card: DigestTask, depth: number): void => {
+      const { path } = card.task
+      const id = extractTaskIdFromFrontmatter(app.metadataCache.getCache(path)?.frontmatter)
+      lines.push(`${'  '.repeat(depth)}- ${name({ kind: 'task', key: id ?? path, project: file.path })} ${taskLine(card, touchedAt(app, card), now)}`)
+      card.subtasks.forEach((subtask) => tell(subtask, depth + 1))
     }
+    for (const card of tasksToTell(await readTaskCards(plugin, logs, file.path, now))) tell(withSubtasks(card, subtaskCard), 1)
   }
   return { text: lines.join('\n'), targets }
+}
+
+/** A task on its card, or under one. */
+type DigestCard = TaskCardFacts & Pick<TaskCard, 'task' | 'column'>
+type DigestTask = DigestCard & { subtasks: readonly DigestTask[] }
+
+function withSubtasks(card: DigestCard, cardOf: (task: TreeTaskNode) => DigestCard): DigestTask {
+  return { ...card, subtasks: card.task.subtasks.map((task) => withSubtasks(cardOf(task), cardOf)) }
+}
+
+/** When something last happened to a task, or to one under it. */
+function touchedAt(app: App, card: DigestTask): number {
+  const last = lastRun(card)
+  return Math.max(
+    last ? new Date(`${last.date}T00:00:00`).getTime() : 0,
+    app.vault.getFileByPath(card.task.path)?.stat.mtime ?? 0,
+    ...card.subtasks.map((subtask) => touchedAt(app, subtask)),
+  )
 }
 
 /** These goals with those above them, the highest first. */
@@ -116,10 +143,9 @@ function tasksToTell(cards: readonly TaskCard[]): TaskCard[] {
   return [...open.slice(0, MAX_TASKS), ...done.slice(0, MAX_DONE_TASKS)]
 }
 
-function taskLine(card: TaskCard, file: TFile, now: Date): string {
+function taskLine(card: DigestTask, touched: number, now: Date): string {
   const last = lastRun(card)
-  const ran = last ? new Date(`${last.date}T00:00:00`).getTime() : 0
-  const idle = Math.max(0, Math.floor((now.getTime() - Math.max(ran, file.stat.mtime)) / DAY_MS))
+  const idle = Math.max(0, Math.floor((now.getTime() - touched) / DAY_MS))
   return [
     quoted(card.task.name),
     `state=${card.column}`,
