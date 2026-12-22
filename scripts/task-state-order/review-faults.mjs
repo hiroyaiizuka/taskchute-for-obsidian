@@ -21,6 +21,11 @@ export const reviewFaults = {
       ({ actual, expected }) =>
         assert.deepEqual(actual, { ...expected, stages: [expected.stages[0], ['logged', []]], lost: [[]] })],
   ],
+  '04': [
+    ['after-fail', 'append after-fail', [['features/log/services/BackupRestoreService',
+      "${needsSeparator ? '\\n' : ''}${currentContent}", "${needsSeparator ? '\\n' : ''}"]],
+      ({ actual }) => assert.deepEqual(actual, { pending: ['old'], auto: ['old'], loaded: ['old'], month: ['old'] })],
+  ],
   '09': [
     ['marked', 'scheduled marked', [['features/ai-task/services/dispatchers/Dispatcher',
       dispatch, "if (new Date().getDate() === 16) this.gateway.spawnProcess({ command: request.binaryPath, args: [], env })\n    " + dispatch]],

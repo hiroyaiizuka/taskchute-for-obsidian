@@ -13,12 +13,13 @@ StartB ==
   /\ disk' = disk \cup {"B"} /\ UNCHANGED <<first, visible, log>>
 ReadA ==
   /\ (pc = "both" \/ (pc = "first" /\ first = "B"))
-  /\ visible' \in (IF Mode = "normal" THEN {TRUE,FALSE} ELSE {TRUE})
+  /\ visible' \in (IF Mode = "normal" THEN {TRUE,FALSE} ELSE {FALSE})
   /\ pc' = IF first = "B" THEN "start" ELSE "stop"
   /\ UNCHANGED <<first, disk, log>>
-Peers == IF visible /\ Mode # "broken" THEN {"B"} ELSE {}
+Peers == IF visible THEN {"B"} ELSE {}
 StartA ==
-  /\ pc = "start" /\ pc' = "stop" /\ disk' = Peers \cup {"A"}
+  /\ pc = "start" /\ pc' = "stop"
+  /\ disk' = (IF Mode = "broken" THEN Peers ELSE disk) \cup {"A"}
   /\ UNCHANGED <<first, visible, log>>
 DeleteA ==
   /\ pc = "stop" /\ pc' = "removed"
@@ -27,12 +28,14 @@ DeleteA ==
 LogA ==
   /\ pc = "removed" /\ pc' = "logged" /\ log' = 1
   /\ disk' = IF Mode = "loggedOnly" /\ first = "A" THEN {}
-              ELSE IF Mode = "removedOnly" THEN Peers ELSE disk
+              ELSE IF Mode = "removedOnly" THEN {"B"} ELSE disk
   /\ UNCHANGED <<first, visible>>
-SaveDay ==
-  /\ pc = "logged" /\ pc' = "done" /\ disk' = Peers
+Finish ==
+  /\ pc = "logged" /\ pc' = "done"
+  /\ disk' = IF Mode = "broken" \/ (Mode = "doneOnly" /\ first = "A") THEN Peers
+              ELSE IF Mode = "loggedOnly" THEN {"B"} ELSE disk
   /\ UNCHANGED <<first, visible, log>>
-Next == StartFirst \/ StartB \/ ReadA \/ StartA \/ DeleteA \/ LogA \/ SaveDay
+Next == StartFirst \/ StartB \/ ReadA \/ StartA \/ DeleteA \/ LogA \/ Finish
         \/ (pc = "done" /\ UNCHANGED vars)
 Safe == (pc # "stop" \/ "B" \in disk)
         /\ ((pc # "removed" /\ pc # "logged" /\ pc # "done") \/ disk = {"B"})

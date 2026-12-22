@@ -23,10 +23,11 @@ const engines = {
 }
 
 // Normal and restricted graph sizes, followed by required control path stages.
+// Where broken replays the processing before a product fix, its counterexample is fixed too.
 const specs = {
-  Timers: [23, 14, 'open first both start stop removed logged done'],
+  Timers: [23, 14, 'open first both start stop removed logged done', 'StartFirst ReadA StartA'],
   Reconnect: [11, 8, 'attached reading waiting done'],
-  Restore: [12, 7, 'old copied removed rollback committed success'],
+  Restore: [9, 8, 'old copied removed rollback committed success', 'Capture Request Append Trash Rollback'],
   Copies: [10, 5, 'both deleted logged loaded done'],
   Recovery: [8, 7, 'failed protected healthy merged done'],
   Ambient: [14, 10, 'due backoff accepted recorded reloaded checked done'],
@@ -108,7 +109,7 @@ function compare(name, phase, graph) {
 
 for (const name of Object.keys(specs)) {
   const controls = new Map()
-  const transient = name === 'Timers' ? ['removedOnly', 'loggedOnly'] : []
+  const transient = name === 'Timers' ? ['removedOnly', 'loggedOnly', 'doneOnly'] : []
   for (const phase of ['control', 'broken', ...transient, 'restored', 'normal']) {
     for (const graph of [true, false]) {
       try {
@@ -134,6 +135,8 @@ for (const name of Object.keys(specs)) {
         if (graph) continue
         if (phase === 'broken') {
           assert.equal(result.verdict, 'VIOLATION', 'Fault escaped')
+          const wanted = specs[name][3]
+          if (wanted) assert.equal(result.steps.slice(1).join(' '), wanted)
         } else if (result.verdict !== 'PASS') {
           console.error('VIOLATION', name, phase, result.steps)
           process.exitCode = 1

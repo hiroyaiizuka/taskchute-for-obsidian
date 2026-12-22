@@ -1,6 +1,6 @@
 const { vault, row } = require('./timers.cjs')
 const observe = require('./observe.cjs')
-const withoutB = writes => writes.filter(rows => !rows.some(([id]) => id === 'B'))
+const without = (writes, timer) => writes.filter(rows => !rows.some(r => String(r) === String(timer)))
 
 test.each(['refresh', 'stale'])('same day %s', async order => {
   const { open, disk, logs, writes } = vault()
@@ -19,7 +19,7 @@ test.each(['refresh', 'stale'])('same day %s', async order => {
   expect(during.some(([id]) => id === 'A')).toBe(true)
   const stages = await a.stop('A')
   const after = disk()
-  const lost = withoutB(writes.slice(seen))
+  const lost = without(writes.slice(seen), started[0])
   const views = [(await reopen()).active(), (await reopen()).active()]
   const log = logs().map(r => [r.instanceId, r.startTime, r.stopTime])
   observe('02-' + order, { started, before, writes }, { during, stages, lost, after, views, log }, {
@@ -52,7 +52,7 @@ test.each(['visible', 'background', 'external'])('stop only %s', async order => 
   expect(before.length).toBe(order === 'visible' ? 2 : 1)
   const seen = writes.length
   const stages = await a.stop('A')
-  const lost = withoutB(writes.slice(seen))
+  const lost = without(writes.slice(seen), retained[0])
   const views = [(await reopen()).active(), (await reopen()).active()]
   const log = logs().map(r => [r.instanceId, r.startTime, r.stopTime])
   observe('02-' + order, { before, writes }, { stages, lost, after: disk(), views, log }, {
