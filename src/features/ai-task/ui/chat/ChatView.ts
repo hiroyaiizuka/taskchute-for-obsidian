@@ -192,9 +192,12 @@ export class ChatView extends ItemView {
     const wanted = host ?? resolveDefaultAiHost(settings)
     const unsent = this.unsentRuns()
     const same = unsent.find((record) => (host === undefined || record.host === host) && record.origin?.project === project)
+    // The chat on screen is left for another: what was being written goes along.
+    const leaves = this.shown?.kind === 'run' && unsent.some(({ id }) => id === this.shownRecord()?.id)
+    const written = draft ?? (leaves ? this.screen?.composer.draft : undefined)
     const open = (runId: string): void => {
       this.openRun(runId)
-      if (draft) this.screen?.composer.restore(draft)
+      if (written) this.screen?.composer.restore(written)
       this.screen?.composer.focus()
     }
     if (same) {
