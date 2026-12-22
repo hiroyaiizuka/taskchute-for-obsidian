@@ -637,7 +637,7 @@ describe('TaskMutationService', () => {
     warnSpy.mockRestore()
   })
 
-  test('deleteInstance removes duplicatedRecords by path when instanceId mismatches', async () => {
+  test('deleteInstance on the original row keeps the record of its copy', async () => {
     const task = createTask('TASKS/base.md')
     const base: TaskInstance = {
       task,
@@ -647,25 +647,26 @@ describe('TaskMutationService', () => {
     }
     const duplicate: TaskInstance = {
       task,
-      instanceId: 'dup-new',
+      instanceId: 'dup-1',
       state: 'idle',
       slotKey: 'none',
     }
 
     const host = createHost({ taskInstances: [base, duplicate], tasks: [task] })
     host.dayState.duplicatedInstances.push({
-      instanceId: 'dup-old',
+      instanceId: 'dup-1',
       originalPath: task.path,
       slotKey: 'none',
       timestamp: Date.now() - 1000,
     })
     const service = new TaskMutationService(host)
 
-    await service.deleteInstance(duplicate)
+    await service.deleteInstance(base)
 
-    expect(
-      host.dayState.duplicatedInstances.find((entry) => entry.originalPath === task.path),
-    ).toBeUndefined()
+    expect(host.dayState.duplicatedInstances.map((entry) => entry.instanceId)).toEqual(['dup-1'])
+    expect(host.dayState.deletedInstances).toEqual([
+      expect.objectContaining({ instanceId: 'base-1', deletionType: 'temporary' }),
+    ])
   })
 
   test('deleteInstance keeps sibling duplicate metadata for the same original path', async () => {

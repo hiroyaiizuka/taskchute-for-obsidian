@@ -453,14 +453,8 @@ export default class TaskMutationService {
           deletedAt: timestamp,
           taskId,
         })
-        const hasExactDuplicateRecord = dayState.duplicatedInstances.some(
-          (entry) => entry.instanceId === inst.instanceId,
-        )
         dayState.duplicatedInstances = dayState.duplicatedInstances.filter(
-          (entry) =>
-            hasExactDuplicateRecord
-              ? entry.instanceId !== inst.instanceId
-              : entry.originalPath !== inst.task.path,
+          (entry) => entry.instanceId !== inst.instanceId,
         )
       } else if (!inst.task.isRoutine) {
         const hasValidPath = typeof inst.task.path === 'string' && inst.task.path.length > 0
