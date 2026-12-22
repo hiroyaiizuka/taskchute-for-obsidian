@@ -483,6 +483,8 @@ export class ProjectView extends ItemView {
   /** The comments of a run, written to the project note and shown by today's list as if written there. */
   private runComments(row: TaskInstance, date: string): TaskRunComments {
     return new TaskRunComments(this.plugin, { instanceId: row.instanceId, date }, async (change) => {
+      // First, or a list still without the change could save its day over it.
+      await this.reloadLists()
       try {
         await new ProjectNoteSyncService(this.app, this.plugin.pathManager).syncRunningTaskComment(row, change)
       } catch (error) {
@@ -493,7 +495,6 @@ export class ProjectView extends ItemView {
           }),
         )
       }
-      await this.reloadLists()
       this.scheduleRefresh()
     })
   }
@@ -532,7 +533,14 @@ export class ProjectView extends ItemView {
 
   /** The open lists read in what was written here. */
   private async reloadLists(): Promise<void> {
-    for (const view of (this.plugin as TimerPlugin).taskChuteViews?.getViews() ?? []) await readBackIn(view)
+    for (const view of (this.plugin as TimerPlugin).taskChuteViews?.getViews() ?? []) {
+      try {
+        await readBackIn(view)
+      } catch (error) {
+        // What was written is saved; the other lists still have to show it.
+        console.error('[ProjectScreen] A list could not read a change back in', error)
+      }
+    }
   }
 
   private cardAt(el: HTMLElement): TaskCard | undefined {
