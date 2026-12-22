@@ -25,10 +25,10 @@ function setup(kind: 'project' | 'goal') {
     return notes.get(p)!
   }
   let mtime = 1
-  let failing: string | null = null
-  const fail = (step: string) => { if (failing === step) throw new Error('offline') }
+  let failing: (string | null)[] = []
+  const fail = (step: string) => { if (failing.includes(step)) throw new Error('offline') }
   jest.spyOn(TaskCreationService.prototype, 'createTaskFile').mockImplementation(async name => {
-    fail('task')
+    fail(name)
     let p = 'Tasks/' + name + '.md'
     for (let n = 2; files.has(p); n++) p = 'Tasks/' + name + ' ' + n + '.md'
     files.set(p, name)
@@ -50,6 +50,7 @@ function setup(kind: 'project' | 'goal') {
           read: async (p: string) => files.get(p),
           write: async (p: string, data: string) => {
             if (p === record) fail('record')
+            if (p === path + '.retry') fail('retry')
             files.set(p, data)
           },
           remove: async (p: string) => void files.delete(p),
@@ -91,7 +92,7 @@ function setup(kind: 'project' | 'goal') {
   return {
     files, send, open, note: () => files.get(note)!, rules: () => files.get(rules)!,
     set: (text: string) => files.set(note, text),
-    fail: (step: string | null) => { failing = step },
+    fail: (...steps: (string | null)[]) => { failing = steps },
     made: (folder: string) => [...files.keys()].filter(p => p.startsWith(folder + '/') && p !== note),
     /** The disk as a crash leaves it. Closing the old window afterwards must not touch it. */
     crash: async (session: { quit: () => void }) => {
@@ -254,27 +255,97 @@ test('after a crash in review, the same proposal sent again asks again without r
   expect(s.made('Tasks')).toEqual(['Tasks/Once.md'])
 })
 
-test.each(['first', 'revised'])('a %s proposal no session had taken waits for an explicit resend', async which => {
+test.each(['first', 'revised', 'revised (older version)'])('a %s proposal no session had taken waits for an explicit resend', async which => {
   const s = setup('project')
   const session = s.open()
-  if (which === 'revised') {
+  if (which !== 'first') {
     s.send({ tasks: [{ name: 'Once' }] })
     await poll()
     expect(s.files.has(path)).toBe(false)
   }
+  if (which.includes('older')) s.files.delete(path + '.handled')
   const parts = { tasks: [{ name: 'Once' }, { name: 'Later' }], update: { content: 'Draft' } }
   s.send(parts)
   session.quit()
   s.open(true)
   await poll()
   expect(review()).toBeNull()
-  expect(s.made('Tasks')).toEqual(which === 'revised' ? ['Tasks/Once.md'] : [])
+  expect(s.made('Tasks')).toEqual(which === 'first' ? [] : ['Tasks/Once.md'])
   s.send(parts)
   await poll()
   expect(s.made('Tasks')).toEqual(['Tasks/Once.md', 'Tasks/Later.md'])
   await save('content')
   expect(s.note()).toBe(header + 'Draft\n')
   expect(s.files.has(path)).toBe(false)
+})
+
+test.each([false, true])('a failed task and a closed review come back even when neither could be noted (restarted: %s)', async restart => {
+  const parts = { ...mixed, tasks: [{ name: 'Once' }, { name: 'Later' }] }
+  const s = setup('project')
+  const session = s.open()
+  s.fail('Later', 'retry')
+  s.send(parts)
+  await poll()
+  await press('.modal-close-button')
+  expect(s.files.has(path + '.retry')).toBe(false)
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md'])
+  s.fail()
+  if (restart) {
+    await s.crash(session)
+    s.open(true)
+    await poll()
+    expect(s.made('Tasks')).toEqual(['Tasks/Once.md'])
+  }
+  s.send(parts)
+  await poll()
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md', 'Tasks/Later.md'])
+  expect(fields()).toEqual(['content', 'instructions'])
+  expect(s.note()).toBe(header + 'Body\n')
+  expect(s.rules()).toBe('Rules\n')
+  await save('content', 'instructions')
+  expect(s.note()).toBe(header + 'Draft\n')
+  expect(s.rules()).toBe('New rules\n')
+  expect(s.files.has(path)).toBe(false)
+})
+
+test('a note that changed during review is announced as unsaved, with how to review it again', async () => {
+  const s = setup('project')
+  s.open()
+  s.send(mixed)
+  await poll()
+  s.set(header + 'Synced\n')
+  await save('content', 'instructions')
+  expect(s.note()).toBe(header + 'Synced\n')
+  expect(notices()).toContainEqual(expect.stringMatching(/not saved.*changed.*same proposal/))
+  s.send(mixed)
+  await poll()
+  expect(fields()).toEqual(['content', 'instructions'])
+})
+
+test('when the note and a task both fail, the notice names both and how to get them back', async () => {
+  const s = setup('project')
+  s.open()
+  s.fail('Later', 'update')
+  s.send({ tasks: [{ name: 'Once' }, { name: 'Later' }], update: { content: 'Draft' } })
+  await poll()
+  await save('content')
+  const told = notices().filter(notice => notice.includes('Later'))
+  expect(told).toEqual([expect.stringMatching(/Site.*same proposal/)])
+  expect(told[0]).not.toContain('Once')
+})
+
+test('a broken application record is reported once and never overwritten', async () => {
+  const s = setup('project')
+  s.files.set(record, '["task:')
+  const session = s.open()
+  s.send(mixed)
+  await poll()
+  await poll()
+  await session.end()
+  expect(notices()).toEqual([expect.stringContaining('No changes were made')])
+  expect(s.files.get(record)).toBe('["task:')
+  expect(s.made('Tasks')).toEqual([])
+  expect(s.files.has(path)).toBe(true)
 })
 
 test('instructions kept in a note other than AGENTS.md are left alone, and the notice says why', async () => {
