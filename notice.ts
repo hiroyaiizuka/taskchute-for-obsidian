@@ -42,4 +42,10 @@ test("show the saved timer after an unconfirmed start", async ({obsidian}) => {
   await expect.poll(()=>rowState(taskRow(page,note))).toBe("running")
   await page.waitForTimeout(500)
   await frame(3)
+  // The sample write is intentionally rejected. Require its exact diagnostic.
+  const failure=process.env.SCENE==="before" ? "Error: Sample storage offline" : "Error"
+  expect(obsidian.errors.map(s=>s.split("\n")[0])).toEqual([
+    "[error] [TaskExecutionService] startInstance failed "+failure
+  ])
+  obsidian.errors.shift()
 })
