@@ -10,8 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 150
     env:
-      SCENE: before
-      SUBJECT: b37f2da8b6ef0d6713e0f418c52c22dddc1d8ea1
+      SCENE: after
+      SUBJECT: b63fff79723946d503800ca8d8b3df3b0e9bf6bd
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: notice-435-before
+          name: notice-435-after
           path: subject/media/*.png
           retention-days: 14
           if-no-files-found: error
