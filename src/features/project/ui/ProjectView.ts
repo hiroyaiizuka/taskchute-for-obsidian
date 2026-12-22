@@ -465,7 +465,7 @@ export class ProjectView extends ItemView {
       commentsOf: (card) => this.commentsOf(card),
       editCompletion: (card) => {
         const row = cardInstance(this.app, card)
-        if (row) void this.showCompletion(row)
+        if (row && card.run) void this.showCompletion(row, card.run.date)
       },
     })
     dialog.setCloseCallback(() => {
@@ -499,8 +499,8 @@ export class ProjectView extends ItemView {
   }
 
   /** The completion dialog today's list opens from a finished row. */
-  private async showCompletion(row: TaskInstance): Promise<void> {
-    const comments = this.runComments(row, formatDate(row.startTime ?? new Date()))
+  private async showCompletion(row: TaskInstance, date: string): Promise<void> {
+    const comments = this.runComments(row, date)
     let written: DayComment[] = await comments.list()
     const then = (change: Promise<void>, redraw: () => void) =>
       void change.then(async () => {
@@ -593,7 +593,11 @@ export class ProjectView extends ItemView {
         this.settleTimer = window.setTimeout(() => void this.refresh(), MOVE_SETTLE_MS)
       }
     }
-    if (finished && !this.closed) await this.showCompletion(finished)
+    if (finished && !this.closed) {
+      // Its comments are on the day of the list it was on, whenever it started.
+      const { date, startTime } = finished as TaskInstance
+      await this.showCompletion(finished, date ?? formatDate(startTime ?? new Date()))
+    }
   }
 
   private async changeTimer(file: TFile, change: TaskTimerChange): Promise<TaskTimerChangeOutcome> {

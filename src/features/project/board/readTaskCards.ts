@@ -42,11 +42,27 @@ export async function readTaskCards(
     return { ...facts, task, column, run: cardRun(facts, column, timers.get(task.path)), commentCount: 0 }
   })
   const comments = await readRunComments(plugin, cards.flatMap((card) => card.run ?? []))
+  // A run is logged on the day it started. Taken to the next day's list while it ran, it has its comments there.
+  const moved = cards.flatMap(({ run, column }) =>
+    run && column === 'done' && run.date < today && !comments.get(run.instanceId)?.length ? { ...run, date: dayAfter(run.date) } : [],
+  )
+  const onNextDay = await readRunComments(plugin, moved)
+  for (const card of cards) {
+    const found = card.run && onNextDay.get(card.run.instanceId)
+    if (!card.run || !found?.length) continue
+    comments.set(card.run.instanceId, found)
+    card.run = { ...card.run, date: dayAfter(card.run.date) }
+  }
   return cards.map((card) =>
     card.run
       ? { ...card, commentCount: (comments.get(card.run.instanceId)?.length ?? 0) + (card.run.comment ? 1 : 0) }
       : card,
   )
+}
+
+function dayAfter(day: string): string {
+  const [year, month, date] = day.split('-').map(Number)
+  return formatDate(new Date(year, month - 1, date + 1))
 }
 
 function cardRun(facts: TaskCardFacts, column: TaskColumn, timer: RunningTaskRecord | undefined): CardRun | null {
