@@ -98,19 +98,18 @@ function titled(title: string, note: string, shown = true): DocumentFragment {
  * Covers the dialog the button is in while the menu is open: the click that
  * closes the menu must not reach the dialog, which would close too.
  */
-function shieldDialog(anchor: HTMLElement): () => void {
+function shieldDialog(anchor: HTMLElement, win: Window): () => void {
   const shield = anchor.closest<HTMLElement>('.modal-container')?.createDiv({ cls: 'ai-launch-menu-shield' })
   let pressed = false
   shield?.addEventListener('mousedown', (event) => {
-    pressed = true
+    pressed = event.button === 0
     event.preventDefault()
   })
-  shield?.addEventListener('click', (event) => {
-    event.stopPropagation()
-    shield.remove()
-  })
+  shield?.addEventListener('click', event => event.stopPropagation())
   return () => {
     if (!pressed) shield?.remove()
+    // The click comes right after the button goes up, wherever that is; then the dialog is free again.
+    else win.addEventListener('mouseup', () => win.setTimeout(() => shield?.remove()), { capture: true, once: true })
   }
 }
 
@@ -141,7 +140,7 @@ export function pickAiLaunch(
   return new Promise(resolve => {
     const menu = plainMenu(new Menu())
     openListsOnEnter(menu, doc)
-    const unshield = shieldDialog(anchor)
+    const unshield = shieldDialog(anchor, win)
     let closed = false
     let clickedElsewhere = false
     /** For this start only; null leaves each AI on its own default. */

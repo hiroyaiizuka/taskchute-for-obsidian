@@ -186,9 +186,17 @@ test('in a dialog, the click that closes the menu does not reach the dialog', as
   const shield = modal.querySelector<HTMLElement>('.ai-launch-menu-shield')!
   shield.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
   await expect(selection).resolves.toBeNull()
+  shield.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }))
   shield.click()
   expect(reached).not.toHaveBeenCalled()
+  await new Promise(resolve => setTimeout(resolve, 0))
   expect(shield.isConnected).toBe(false)
+  // The other buttons make no click to wait for.
+  const right = pickAiLaunch(inside, plugin as never, 'project', true)
+  await tick()
+  modal.querySelector('.ai-launch-menu-shield')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }))
+  await expect(right).resolves.toBeNull()
+  expect(modal.querySelector('.ai-launch-menu-shield')).toBeNull()
   const again = pickAiLaunch(inside, plugin as never, 'project', true)
   await tick()
   document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
