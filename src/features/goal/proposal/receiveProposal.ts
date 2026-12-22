@@ -193,7 +193,7 @@ export async function receiveProposal(
           'The project changes were not saved. This project keeps its AI instructions in {path}, and a proposal can only replace AGENTS.md. Edit that note yourself, or ask the AI for the project note alone.',
           { path: error.path })
         : t('goals.proposalConfirm.changed',
-          'The project changes were not saved because a note changed or could not be read. Check the project and its instructions, then ask the AI in the conversation to send the same proposal again.'))
+          'The project changes were not saved because a note changed or could not be read. Check the project and its instructions, then ask the AI in the conversation to send a new proposal based on the latest version.'))
     }
   }
   const count = String(result.created.length + result.logged + result.updated)

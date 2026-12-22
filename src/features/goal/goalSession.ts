@@ -611,16 +611,18 @@ export function watchSessionProposals(
   const active = () => loaded && plugin.aiTaskManager === manager
   const refresh = async () => shared.revisions.merge(await readWrittenRecord(app.vault.adapter, proposalPath))
   let processing = 0
-  let unreadable = false
+  let misses = 0
   const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
     previous,
     previousMtime,
     // Leave the proposal available for retry if its record cannot be read.
-    beforeTake: () => refresh().catch(error => {
-      if (!unreadable) new Notice(t('goals.proposal.unreadable'))
-      unreadable = true
+    beforeTake: () => refresh().then(() => { misses = 0 }, error => {
+      const before = misses
+      // The next poll retries a single miss. Without one, it counts as lasting.
+      misses += isRunAlive(manager, runId) ? 1 : 2
+      if (before < 2 && misses >= 2) new Notice(t('goals.proposal.unreadable'))
       throw error
     }),
     isAlive: () => isRunAlive(manager, runId),
