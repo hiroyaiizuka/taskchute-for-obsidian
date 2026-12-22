@@ -83,27 +83,11 @@ export class SharedChatStore {
 
   /** Writes what `change` makes of the chat; null leaves it as it is. A file that cannot be read stays. */
   change(id: string, change: (chat: SharedChat | undefined) => SharedChat | null): Promise<void> {
-    return this.next(async () => {
-      const path = this.pathOf(id)
-      const file = this.app.vault.getAbstractFileByPath(path)
-      const known = file instanceof TFile ? readChat(await this.app.vault.read(file)) : undefined
-      if (known === null) return
-      const next = change(known)
-      if (!next || JSON.stringify(next) === JSON.stringify(known)) return
-      const text = `${JSON.stringify({ version: VERSION, ...next }, null, 2)}\n`
-      if (file instanceof TFile) await this.app.vault.modify(file, text)
-      else {
-        await this.ensureFolder(this.folder())
-        await this.app.vault.create(path, text)
-      }
-      this.chats.set(id, next)
-      this.tell()
-    })
+    return this.next(() => this.write(id, change))
   }
 
   /** A note, a file or a folder of them was renamed or moved. */
-  async rename(oldPath: string, path: string): Promise<void> {
-    await this.work.catch(() => undefined)
+  rename(oldPath: string, path: string): Promise<void> {
     const moved = (was: string): string => (was === oldPath || was.startsWith(`${oldPath}/`) ? path + was.slice(oldPath.length) : was)
     const next = (chat: SharedChat): SharedChat => ({
       ...chat,
@@ -111,9 +95,28 @@ export class SharedChatStore {
       ...(chat.task === undefined ? {} : { task: moved(chat.task) }),
       outputs: chat.outputs.map((output) => ({ ...output, path: moved(output.path) })),
     })
-    for (const chat of this.list()) {
-      if (JSON.stringify(next(chat)) !== JSON.stringify(chat)) await this.change(chat.id, (known) => (known ? next(known) : null))
+    return this.next(async () => {
+      for (const chat of this.list()) {
+        if (JSON.stringify(next(chat)) !== JSON.stringify(chat)) await this.write(chat.id, (known) => (known ? next(known) : null))
+      }
+    })
+  }
+
+  private async write(id: string, change: Parameters<SharedChatStore['change']>[1]): Promise<void> {
+    const path = this.pathOf(id)
+    const file = this.app.vault.getAbstractFileByPath(path)
+    const known = file instanceof TFile ? readChat(await this.app.vault.read(file)) : undefined
+    if (known === null) return
+    const next = change(known)
+    if (!next || JSON.stringify(next) === JSON.stringify(known)) return
+    const text = `${JSON.stringify({ version: VERSION, ...next }, null, 2)}\n`
+    if (file instanceof TFile) await this.app.vault.modify(file, text)
+    else {
+      await this.ensureFolder(this.folder())
+      await this.app.vault.create(path, text)
     }
+    this.chats.set(id, next)
+    this.tell()
   }
 
   private next(work: () => Promise<void>): Promise<void> {
