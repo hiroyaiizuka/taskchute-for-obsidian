@@ -32,7 +32,7 @@ export function proposalRetry(adapter: DataAdapter, path: string, text: string) 
     async read() {
       const pending = new Set(await adapter.exists(file) ? (await adapter.read(file)).split('\n') : [])
       const last = await adapter.exists(handled) ? await adapter.read(handled) : null
-      return (proposal: AiProposal, kept: AiProposal) => {
+      return (kept: AiProposal) => {
         const left = (item: string) => pending.has(token(item))
         const all = itemsOf(kept)
         const items = all.filter(left)
@@ -46,9 +46,7 @@ export function proposalRetry(adapter: DataAdapter, path: string, text: string) 
           }
           return { proposal: rest, deferred: items.length !== all.length }
         }
-        // Without a marker, an earlier write from this proposal means the rest was unselected.
-        const untaken = last === null ? all.length === itemsOf(proposal).length : last !== revision
-        return untaken ? { proposal: kept, deferred: false } : null
+        return last !== revision ? { proposal: kept, deferred: false } : null
       }
     },
     /** A field missing from `decision` still waits for one. `done` leaves nothing to resend. */

@@ -611,13 +611,18 @@ export function watchSessionProposals(
   const active = () => loaded && plugin.aiTaskManager === manager
   const refresh = async () => shared.revisions.merge(await readWrittenRecord(app.vault.adapter, proposalPath))
   let processing = 0
+  let unreadable = false
   const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
     previous,
     previousMtime,
     // Leave the proposal available for retry if its record cannot be read.
-    beforeTake: refresh,
+    beforeTake: () => refresh().catch(error => {
+      if (!unreadable) new Notice(t('goals.proposal.unreadable'))
+      unreadable = true
+      throw error
+    }),
     isAlive: () => isRunAlive(manager, runId),
     onStop: () => {
       shared.stopWatch = undefined
@@ -667,7 +672,7 @@ export function watchSessionProposals(
             },
             keep: proposal => {
               const kept = shared.revisions.keepNew(proposal)
-              const remaining = retryOnly ? retryOnly(proposal, kept) : { proposal: kept, deferred: false }
+              const remaining = retryOnly ? retryOnly(kept) : { proposal: kept, deferred: false }
               pending.kept = remaining?.proposal ?? null
               deferred = remaining?.deferred ?? false
               return pending.kept ?? { ...kept, tasks: [], goals: [], log: [], update: undefined }
