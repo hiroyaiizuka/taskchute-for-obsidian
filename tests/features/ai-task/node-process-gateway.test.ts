@@ -433,8 +433,8 @@ describe('NodeProcessGateway', () => {
       await exited
     }, 15_000)
 
-    test('a launch does not wait for the Windows start time, and quitting before it is known stops the process by its handle', async () => {
-      const terminateWindowsTreeSync = jest.fn(() => true)
+    test('a launch does not wait for the Windows start time, and quitting before it is known stops its whole tree', async () => {
+      const terminateWindowsTreeSync = jest.fn(() => false)
       const readProcessBirthToken = jest.fn(() => 'original-start-time')
       const gateway = new NodeProcessGateway(
         undefined,
@@ -455,7 +455,7 @@ describe('NodeProcessGateway', () => {
       gateway.reapRendererOwnedProcessesForExit()
       await exited
       expect(readProcessBirthToken).not.toHaveBeenCalled()
-      expect(terminateWindowsTreeSync).not.toHaveBeenCalled()
+      expect(terminateWindowsTreeSync).toHaveBeenCalledWith(handle.pid)
     }, 15_000)
 
     test('does not taskkill a Windows PID reused after the renderer-exit snapshot', async () => {

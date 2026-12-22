@@ -1071,7 +1071,9 @@ export class NodeProcessGateway implements ProcessGateway, WorkspaceFileGateway 
         // cleanup is iterating, so prove process birth identity immediately
         // before every numeric-PID signal.
         if (birthToken === undefined) {
-          // Not known yet: stop it by its own handle, which no other process can get.
+          // Not known yet. Windows gives the number to no other process while
+          // Node holds the child's handle, which it does until `exit`.
+          if (this.terminateWindowsTreeSync(pid)) continue
           try {
             child.kill('SIGKILL')
           } catch {
