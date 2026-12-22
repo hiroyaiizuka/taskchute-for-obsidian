@@ -186,7 +186,8 @@ test("a card opens on its state, its note and its comments", async ({ obsidian }
   await completion.locator("button", { hasText: "Save" }).click()
   await expect(completion).toHaveCount(0)
   await expect(dialog.locator(".task-card-dialog__completion")).toContainText("Went quickly")
-  await expect(dialog.locator(".task-card-dialog__record")).toContainText("Time spent0 min")
+  // One minute where the clock turned to the next one meanwhile.
+  await expect(dialog.locator(".task-card-dialog__record")).toContainText(/Time spent[01] min/)
   await expect(input).toHaveCount(0)
   await expect(card(page, "Write the outline")).toContainText("💬 2")
   await dialog.locator('.task-card-dialog__completion button').click()
