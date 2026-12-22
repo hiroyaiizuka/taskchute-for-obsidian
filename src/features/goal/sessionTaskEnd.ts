@@ -1,3 +1,4 @@
+import { inBackgroundView } from '@/app/taskchute/inBackgroundView'
 import type { TaskChutePluginLike } from '@/types'
 import type { AiRunRecord, AiRunStatus } from '@/features/ai-task/types'
 import type { AiRunChangeListener } from '@/features/ai-task/services/AiTaskManager'
@@ -93,14 +94,11 @@ async function stopTaskTimers(plugin: SessionTaskEndPlugin, taskPath: string, en
   if (owner) {
     await owner.stopTaskTimersForRequest(taskPath, at)
   } else {
-    const session = await views.createBackgroundView([...STOP_VIEW_METHODS])
-    if (!session) return
-    try {
-      await session.view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
-      await session.view.stopTaskTimersForRequest(taskPath, at)
-    } finally {
-      session.close()
-    }
+    const stopped = await inBackgroundView(views, [...STOP_VIEW_METHODS], async (view) => {
+      await view.stopTaskTimersForRequest(taskPath, at)
+      return 'done' as const
+    })
+    if (stopped === 'no-view') return
   }
   // Any other view still showing the row running reads the stop back in.
   for (const view of shown) {

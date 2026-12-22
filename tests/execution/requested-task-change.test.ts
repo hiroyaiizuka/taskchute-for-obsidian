@@ -1,0 +1,126 @@
+import { TFile } from 'obsidian'
+import { RequestedTaskChange, type RequestedTaskChangeHost } from '@/features/core/services/RequestedTaskChange'
+import type { TaskInstance } from '@/types'
+
+const PATH = 'Tasks/LP を書く.md'
+const file = Object.assign(new TFile(), { path: PATH, basename: 'LP を書く', extension: 'md' })
+
+function row(state: TaskInstance['state'], extra: Partial<TaskInstance> = {}, isRoutine = false): TaskInstance {
+  return {
+    task: { file, path: PATH, name: 'LP を書く', frontmatter: {}, isRoutine },
+    instanceId: `${state}-${Math.random()}`,
+    state,
+    slotKey: 'none',
+    ...extra,
+  }
+}
+
+function setup(options: { rows?: TaskInstance[]; candidate?: TaskInstance | null; offList?: TaskInstance[]; reopens?: boolean } = {}) {
+  const rows = [...(options.rows ?? [])]
+  let offList = [...(options.offList ?? [])]
+  const calls: string[] = []
+  const host: RequestedTaskChangeHost = {
+    getRows: () => rows,
+    loadCandidate: async () => options.candidate ?? null,
+    dropCandidate: () => { calls.push('drop') },
+    moveCandidateToToday: async (candidate) => { calls.push('move'); rows.push(candidate) },
+    addExtraRow: async (candidate) => {
+      calls.push('extra')
+      const extra = row('idle', {}, candidate.task.isRoutine)
+      rows.push(extra)
+      return extra
+    },
+    start: async (target) => { calls.push('start'); if (!options.reopens) target.state = 'running' },
+    resume: async (target) => { calls.push(`resume ${target.instanceId}`); target.state = 'running' },
+    complete: async (target, start, stop) => { calls.push(`complete ${start}-${stop}`); target.state = 'done' },
+    reset: async (target) => { calls.push(`reset ${target.instanceId}`); target.state = 'idle' },
+    stopTimers: async () => {
+      calls.push('stop')
+      for (const target of rows) if (target.state === 'running') target.state = 'done'
+      offList = []
+    },
+    loadTimersOffList: async () => offList,
+    resetTimerOffList: async (timer) => { calls.push(`reset off list ${timer.instanceId}`) },
+    reopensSession: () => options.reopens === true,
+  }
+  return { change: new RequestedTaskChange(host), calls, rows }
+}
+
+describe('start', () => {
+  test('starts the row waiting on today\'s list', async () => {
+    const { change, calls } = setup({ rows: [row('done', { stopTime: new Date() }), row('idle')] })
+    await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
+    expect(calls).toEqual(['start'])
+  })
+
+  test('puts a one-off task of another day on today\'s list first', async () => {
+    const { change, calls } = setup({ candidate: row('idle') })
+    await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
+    expect(calls).toEqual(['move', 'drop', 'start'])
+  })
+
+  test('a routine not due today runs as an extra row, its rule untouched', async () => {
+    const { change, calls } = setup({ candidate: row('idle', {}, true) })
+    await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
+    expect(calls).toEqual(['extra', 'drop', 'start'])
+  })
+
+  test('a task finished today goes on from its last run', async () => {
+    const early = row('done', { instanceId: 'early', stopTime: new Date(2026, 11, 22, 9) })
+    const late = row('done', { instanceId: 'late', stopTime: new Date(2026, 11, 22, 15) })
+    const { change, calls } = setup({ rows: [early, late] })
+    await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
+    expect(calls).toEqual(['resume late'])
+  })
+
+  test('does not start a second timer for a task running on any day\'s list', async () => {
+    const { change, calls } = setup({ rows: [row('idle')], offList: [row('running')] })
+    await expect(change.apply(file, { kind: 'start' })).resolves.toBe('unchanged')
+    expect(calls).toEqual([])
+  })
+
+  test('says so when the task cannot be listed today, or its start was refused', async () => {
+    await expect(setup().change.apply(file, { kind: 'start' })).resolves.toBe('not-found')
+    const refused = setup({ rows: [row('idle')] })
+    const target = refused.rows[0]
+    Object.defineProperty(target, 'state', { get: () => 'idle', set: () => undefined })
+    await expect(refused.change.apply(file, { kind: 'start' })).resolves.toBe('failed')
+  })
+
+  test('a session\'s task counts as started once its conversation is being reopened', async () => {
+    const { change } = setup({ rows: [row('idle')], reopens: true })
+    await expect(change.apply(file, { kind: 'start' })).resolves.toBe('changed')
+  })
+})
+
+test('stop ends every timer of the task, and does nothing when none runs', async () => {
+  const running = setup({ offList: [row('running')] })
+  await expect(running.change.apply(file, { kind: 'stop' })).resolves.toBe('changed')
+  expect(running.calls).toEqual(['stop'])
+  await expect(setup({ rows: [row('idle')] }).change.apply(file, { kind: 'stop' })).resolves.toBe('unchanged')
+})
+
+test('reset undoes the timers of every day, and leaves an earlier finished run alone', async () => {
+  const { change, calls } = setup({
+    rows: [row('done', { instanceId: 'finished', stopTime: new Date() }), row('running', { instanceId: 'here' })],
+    offList: [row('running', { instanceId: 'yesterday' })],
+  })
+  await expect(change.apply(file, { kind: 'reset' })).resolves.toBe('changed')
+  expect(calls).toEqual(['reset off list yesterday', 'reset here'])
+})
+
+test('reset undoes today\'s last finished run when nothing runs', async () => {
+  const { change, calls } = setup({ rows: [row('done', { instanceId: 'finished' })] })
+  await expect(change.apply(file, { kind: 'reset' })).resolves.toBe('changed')
+  expect(calls).toEqual(['reset finished'])
+  await expect(change.apply(file, { kind: 'reset' })).resolves.toBe('unchanged')
+})
+
+test('complete records the times given, but never over a running timer', async () => {
+  const listed = setup({ candidate: row('idle') })
+  await expect(listed.change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30' })).resolves.toBe('changed')
+  expect(listed.calls).toEqual(['move', 'drop', 'complete 09:00-09:30'])
+  const running = setup({ rows: [row('running')] })
+  await expect(running.change.apply(file, { kind: 'complete', start: '09:00', stop: '09:30' })).resolves.toBe('failed')
+  expect(running.calls).toEqual([])
+})

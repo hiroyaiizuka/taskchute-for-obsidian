@@ -4,8 +4,11 @@ import { Notice } from 'obsidian'
 import { t } from "@/i18n";
 import { VIEW_TYPE_TASKCHUTE } from "@/types";
 import { showLeaf } from "@/utils/showLeaf";
+import { changeTaskTimer } from "@/features/core/services/changeTaskTimer";
 
+import type { TFile } from "obsidian";
 import type { TaskChutePluginLike } from "@/types";
+import type { TaskTimerChange, TaskTimerChangeOutcome } from "@/features/core/services/RequestedTaskChange";
 import type {
   AmbientAiTaskStartedRun,
   TaskChuteView,
@@ -227,6 +230,11 @@ export class TaskChuteViewController {
         )
       }
     }
+  }
+
+  /** Changes a task's timer for a screen other than today's list (LEV-424). */
+  changeTaskTimer(file: TFile, change: TaskTimerChange): Promise<TaskTimerChangeOutcome> {
+    return changeTaskTimer(this, file, change)
   }
 
   async triggerShowTodayTasks(): Promise<void> {

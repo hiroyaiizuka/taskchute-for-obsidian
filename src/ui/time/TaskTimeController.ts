@@ -310,6 +310,22 @@ export default class TaskTimeController {
     }
   }
 
+  /** Puts a finished row back to running from its own start, as clearing its stop time does. */
+  async resumeDone(inst: TaskInstance): Promise<void> {
+    if (inst.state !== 'done' || !inst.startTime) return
+    const pad = (value: number) => String(value).padStart(2, '0')
+    await this.transitionToRunningWithStart(
+      inst,
+      `${pad(inst.startTime.getHours())}:${pad(inst.startTime.getMinutes())}`,
+    )
+  }
+
+  /** Finishes a row that was never started, with the times given. */
+  async completeWithTimes(inst: TaskInstance, startStr: string, stopStr: string): Promise<void> {
+    if (inst.state !== 'idle') return
+    await this.updateInstanceTimes(inst, startStr, stopStr)
+  }
+
   private async updateInstanceTimes(
     inst: TaskInstance,
     startStr: string,
