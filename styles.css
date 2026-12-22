@@ -5623,7 +5623,9 @@ body.is-phone .taskchute-modal .modal-button-container {
 .is-mobile .goals-view__list,
 .is-mobile .goals-view__detail,
 .is-mobile .project-screen__board,
-.is-mobile .project-materials {
+.is-mobile .project-materials,
+.is-mobile .bot-view__rows,
+.is-mobile .bot-view__main {
   padding-bottom: var(--taskchute-mobile-bottom-obstruction);
   scroll-padding-bottom: var(--taskchute-mobile-bottom-obstruction);
 }
@@ -13618,6 +13620,10 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
     flex: 1 0 auto;
     overflow: visible;
     padding: 16px;
+  }
+
+  .is-mobile .bot-view__rows {
+    padding-bottom: 16px;
   }
 
   .bot-view__close-list,
