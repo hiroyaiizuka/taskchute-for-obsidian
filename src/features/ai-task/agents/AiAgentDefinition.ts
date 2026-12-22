@@ -178,8 +178,6 @@ export interface AiAgentDefinition extends LocatableProgram {
    * its own, skip-permissions lets it do anything. Written to the task note.
    */
   execModes: Readonly<Record<AiExecModeId, readonly string[]>>
-  /** What auto mode does for this agent, when that needs saying (shown in auto mode, dismissible). */
-  autoModeNote?: AiAgentLabel<ScopedKey<'taskChuteView'>>
   /** Older spellings still found in notes, read as the mode they stand for and kept as written. */
   legacyExecModes?: readonly { mode: AiExecModeId; tokens: readonly string[] }[]
   /**

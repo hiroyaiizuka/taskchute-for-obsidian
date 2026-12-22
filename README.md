@@ -109,7 +109,7 @@ See the official docs for details: [AI tasks and the Pro license](https://obsidi
 - Needs an activated **Pro license**. Enter your activation code in `TaskChute settings` → `Pro settings` and turn on `Enable AI tasks`. The same page lists the devices currently holding a seat and lets you release one. The activation code is stored per device and is not synced. See [Network use](#network-use) for what activation sends.
 - Works on Windows, macOS, and Linux. It does not work on mobile.
 - The plugin talks to the agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) and only launches programs you installed and signed in to yourself: **Claude Code (`claude`), Node.js 22 or later and `@agentclientprotocol/claude-agent-acp` for Claude; Node.js and `@agentclientprotocol/codex-acp` for Codex; the CLI alone for Cursor (`cursor-agent`) and Antigravity (`agy`).** When something is missing, the chat says so, and its setup window shows what it is and the command that installs it on your OS. The plugin never installs anything itself. It handles no API keys. The agent talks to its provider under the account you signed in with.
-- The programs are found automatically. Only if a CLI is not found, set its absolute path in the matching CLI path (advanced fallback) field in `Pro settings`.
+- The programs are found automatically. Only if a CLI is not found, set its absolute path under `Model and path` in `Pro settings`. `Check` there tells whether an agent is ready to use.
 
 ### Network use
 
@@ -121,11 +121,11 @@ The plugin makes network requests for exactly one purpose: verifying a Pro licen
 
 ### Files outside the vault
 
-AI tasks need a few files on this device that are not in your vault. None of this happens on mobile or without a Pro license. Apart from finding the CLIs, which the `Pro settings` page also does, it happens only while AI tasks are turned on. None of these files is sent anywhere: the license check above is the plugin's only network use.
+AI tasks need a few files on this device that are not in your vault. None of this happens on mobile or without a Pro license. It happens only while AI tasks are turned on. None of these files is sent anywhere: the license check above is the plugin's only network use.
 
 - **The CLIs' session files** — to list, search, and go on with past chats, the plugin reads the files each CLI keeps in your home folder: `~/.claude/projects/` (Claude Code), `~/.codex/sessions/` and `~/.codex/session_index.jsonl` (Codex), `~/.cursor/chats/` (Cursor), and `~/.gemini/antigravity-cli/` (Antigravity). It only reads them. Cursor and Antigravity keep part of this in SQLite databases, which the plugin opens read-only. SQLite itself may then create `-shm` and `-wal` helper files next to a database. The conversations are not changed. The text the plugin extracts for search is kept in Obsidian's own storage on this device, not in the vault.
 - **The CLIs' settings files** — to show which model a CLI uses by default, the plugin reads `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.cursor/cli-config.json`, or `~/.gemini/antigravity-cli/settings.json`. Read only.
-- **Finding the CLIs, the ACP adapters, and Node.js** — the plugin looks for them in the usual install folders: Homebrew, `/usr/local/bin`, Node.js version managers in your home folder, and on Windows `%LOCALAPPDATA%`, `%APPDATA%`, `%ProgramFiles%`, `%USERPROFILE%`, and the like. In those folders it only checks that a file exists and can run. On macOS and Linux it runs your login shell to read its `PATH` and look the programs up. To list their models, it also runs Codex, Cursor, and Antigravity, which may ask their own services for the list. When the setup window is open, or an agent did not start, it runs them to read their version and whether you are signed in.
+- **Finding the CLIs, the ACP adapters, and Node.js** — the plugin looks for them in the usual install folders: Homebrew, `/usr/local/bin`, Node.js version managers in your home folder, and on Windows `%LOCALAPPDATA%`, `%APPDATA%`, `%ProgramFiles%`, `%USERPROFILE%`, and the like. In those folders it only checks that a file exists and can run. On macOS and Linux it runs your login shell to read its `PATH` and look the programs up. To list their models, it also runs Codex, Cursor, and Antigravity, which may ask their own services for the list. When you press `Check` in the settings, the setup window is open, or an agent did not start, it runs them to read their version and whether you are signed in.
 - **The working directory** — an AI task runs its agent in its working directory, which can be a folder outside the vault once you allow it on this device. What the agent reads and writes there is up to the agent, your instructions, and what you allow in the chat.
 
 ### Creating AI tasks
@@ -148,7 +148,7 @@ Summarize the open questions in this project and propose next steps.
 ```
 
 - Of `ai_task_args`, only the arguments the creation screen can set are passed to the CLI. Any others are not used, and a notice is shown instead (so a synced or shared note cannot change what the CLI does on its own).
-- "Skip permissions," and a working directory outside the vault (and, for Cursor, "Trust this folder"), need to be allowed on this device. The first ▶ run asks for confirmation, and the allowance is stored on this device only (not synced).
+- "Skip permissions," and a working directory outside the vault, need to be allowed on this device. The first ▶ run asks for confirmation, and the allowance is stored on this device only (not synced).
 
 ### Running
 

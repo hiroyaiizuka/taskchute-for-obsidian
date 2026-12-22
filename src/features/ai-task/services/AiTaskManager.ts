@@ -1396,7 +1396,8 @@ export class AiTaskManager {
       extraArgs: Object.freeze([...runArgs.args]),
       ignoredArgs: Object.freeze([...runArgs.ignoredArgs]),
       skipPermissionsDowngraded: runArgs.skipPermissionsDowngraded,
-      trustFolder: runArgs.trustFolder,
+      // Left in a note from when agents ran in a terminal; a chat passes no such option.
+      trustFolder: mode !== 'chat' && runArgs.trustFolder,
       cwdIsVault:
         cwd !== undefined &&
         vaultPath !== undefined &&

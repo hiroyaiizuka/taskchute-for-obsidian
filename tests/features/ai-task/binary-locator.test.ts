@@ -173,6 +173,27 @@ describe('BinaryLocator', () => {
     expect(execCapture).toHaveBeenCalledTimes(2)
   })
 
+  test('invalidateCache leaves a lookup still running behind', async () => {
+    const lookups: ((result: ExecCaptureResult) => void)[] = []
+    const execCapture = execCaptureMock((command) =>
+      command === '/bin/test' ? Promise.resolve(success('')) : new Promise((resolve) => lookups.push(resolve)),
+    )
+    const overrides: AiBinaryPathOverrides = {}
+    const locator = createLocator({ execCapture, overrides, isFile: isFileMock(() => Promise.resolve(true)) })
+    const before = locator.resolve('claude', { forceRefresh: true })
+    while (lookups.length === 0) await Promise.resolve()
+
+    overrides.aiTaskClaudePath = '/custom/claude'
+    locator.invalidateCache()
+    await expect(locator.resolve('claude', { forceRefresh: true })).resolves.toMatchObject({ executable: '/custom/claude' })
+
+    lookups[0](posixSuccess('/old/claude'))
+    await expect(before).resolves.toMatchObject({ executable: '/old/claude' })
+    overrides.aiTaskClaudePath = ''
+    void locator.resolve('claude')
+    while (lookups.length < 2) await Promise.resolve()
+  })
+
   test('invalidateCache forces re-detection', async () => {
     const execCapture: ExecCaptureMock = jest
       .fn()

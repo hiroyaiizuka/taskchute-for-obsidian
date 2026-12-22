@@ -115,6 +115,7 @@ interface HarnessOptions {
   /** Exercise the production root-window timer instead of the recording fake. */
   useDefaultTimer?: boolean
   isWorkingFolderAllowed?: AiTaskManagerDeps['isWorkingFolderAllowed']
+  chat?: AiTaskManagerDeps['chat']
 }
 
 function createHarness(options: HarnessOptions = {}) {
@@ -156,6 +157,7 @@ function createHarness(options: HarnessOptions = {}) {
     logWriter: { writeRunLog, pruneOldLogs },
   }
   if (!options.useDefaultTimer) deps.timer = timer
+  if (options.chat) deps.chat = options.chat
   if (options.isWorkingFolderAllowed) deps.isWorkingFolderAllowed = options.isWorkingFolderAllowed
 
   return {
@@ -338,17 +340,22 @@ describe('AiTaskManager.startRun', () => {
     expect(inVault.cwdIsVault).toBe(true)
     expect(inVault.trustFolder).toBe(false)
 
-    const elsewhere = await createHarness({
-      frontmatter: {
-        ai_task: true,
-        ai_task_host: 'cursor',
-        ai_task_cwd: '/Users/me',
-        ai_task_args: '--sandbox disabled --trust',
-      },
-    }).manager.prepareRun(makeTaskFile())
+    const frontmatter = {
+      ai_task: true,
+      ai_task_host: 'cursor',
+      ai_task_cwd: '/Users/me',
+      ai_task_args: '--sandbox disabled --trust',
+    }
+    const elsewhere = await createHarness({ frontmatter }).manager.prepareRun(makeTaskFile())
     expect(elsewhere.cwd).toBe('/Users/me')
     expect(elsewhere.cwdIsVault).toBe(false)
     expect(elsewhere.trustFolder).toBe(true)
+
+    // A chat does not hand the option on, so there is nothing to allow.
+    const chat = { createConversation: jest.fn(), checkSetup: jest.fn(), signIn: jest.fn() }
+    const inChat = await createHarness({ frontmatter, chat }).manager.prepareRun(makeTaskFile(), { mode: 'chat' })
+    expect(inChat.mode).toBe('chat')
+    expect(inChat.trustFolder).toBe(false)
   })
 
   // LEV-390: every start path ends at the spawn, which asks this device.

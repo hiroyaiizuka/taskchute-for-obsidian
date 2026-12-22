@@ -83,7 +83,7 @@ export async function checkAcpSetup(
   const found = [
     adapter === undefined || (await check('node', () => checkProgram('node', deps, MIN_NODE_VERSION))),
     !agent.needsCli || (await check('cli', () => checkProgram(host, deps, agent.minCliVersion))),
-    // Its version is not asked for: claude-agent-acp would start instead of telling it.
+    // Its version is told once it starts: claude-agent-acp does not answer --version.
     adapter === undefined ||
       (await check('adapter', async () => {
         await deps.locator.resolve(adapter, { forceRefresh: true })
@@ -93,6 +93,7 @@ export async function checkAcpSetup(
   if (found.includes(false)) return items
 
   let signIn: SignInState = 'unknown'
+  let version: string | undefined
   const started = await check('start', async () => {
     const client = await agentFor(host, deps)
     try {
@@ -101,12 +102,14 @@ export async function checkAcpSetup(
         (state) => (state === 'unknown' ? 'unknown' : state === 'authenticated' ? 'signedIn' : 'signedOut'),
         (error: unknown) => (error instanceof AcpAuthRequiredError ? 'signedOut' : 'unknown'),
       )
-      return { kind: 'ok', ...(client.agentVersion ? { version: client.agentVersion } : {}) }
+      version = client.agentVersion
+      return { kind: 'ok' }
     } finally {
       client.stop()
     }
   })
   if (!started) return items
+  if (version && adapter) set('adapter', { kind: 'ok', version })
 
   await check('signIn', async () => {
     if (signIn === 'unknown' && agent.signInStatus) {

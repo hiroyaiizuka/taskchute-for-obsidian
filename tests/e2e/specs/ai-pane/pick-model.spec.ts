@@ -98,7 +98,7 @@ test("the model picker lists the CLI's models, refreshes them, and marks the new
   // Choosing one passes it to the CLI and it is no longer new.
   await option("claude-opus-5-5-medium").click()
   await modal.locator(".ai-task-prompt-input").fill("Go")
-  await expect(modal.locator(".ai-task-command-preview code")).toContainText("--model=claude-opus-5-5-medium")
+  await expect(trigger).toContainText(/opus 5\.5/i)
   await trigger.click()
   await expect(option("claude-opus-5-5-medium").locator(".ai-model-select__new")).toHaveCount(0)
   await expect(option("gemini-4-argon-medium").locator(".ai-model-select__new")).toBeVisible()

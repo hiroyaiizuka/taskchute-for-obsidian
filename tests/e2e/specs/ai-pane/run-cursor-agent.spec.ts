@@ -29,11 +29,9 @@ test("a task made with Cursor in the add-task modal runs the Cursor CLI", async 
   await modal.locator(".ai-task-advanced > summary").click()
   // A new task starts in auto mode; nothing to choose.
   await expect(modal.locator(".ai-task-exec-mode")).toHaveValue("auto")
-  // Trusting the folder is opt-in (off by default).
-  await expect(modal.locator(".ai-task-trust__checkbox")).not.toBeChecked()
-  await modal.locator(".ai-task-trust__checkbox").check()
+  // Cursor has no modes over ACP, so it asks in the chat.
+  await expect(modal.locator(".ai-task-mode-note")).toContainText("Cursor asks for permission in the chat")
   await modal.locator(".ai-task-prompt-input").fill("Review the open pull request")
-  await expect(modal.locator(".ai-task-command-preview code")).toContainText("cursor-agent")
   await modal.locator("form").evaluate((form: HTMLFormElement) => form.requestSubmit())
   await expect(modal).toHaveCount(0)
 
