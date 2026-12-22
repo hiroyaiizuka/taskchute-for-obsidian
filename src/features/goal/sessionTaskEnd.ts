@@ -122,8 +122,9 @@ async function stopInView(
     if (stopped === 'no-view') return
   }
   // Any other view still showing the row running reads the stop back in.
-  for (const view of shown) {
-    if (view !== owner && view.hasRunningTimerOnScreen(taskPath)) {
+  // One opened meanwhile may still be loading what was there before the stop.
+  for (const view of views.getViews()) {
+    if (view !== owner && (!shown.includes(view) || view.hasRunningTimerOnScreen(taskPath))) {
       await view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
     }
   }

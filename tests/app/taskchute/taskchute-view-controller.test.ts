@@ -234,6 +234,40 @@ describe('TaskChuteViewController background activation', () => {
     expect(backgroundLeaf.detach).toHaveBeenCalledTimes(1)
   })
 
+  test('opening TaskChute while a background view works opens another tab, which stays', async () => {
+    const taskChuteLeaf = () => ({
+      view: { getViewType: () => VIEW_TYPE_TASKCHUTE },
+      setViewState: jest.fn().mockResolvedValue(undefined),
+      detach: jest.fn(),
+    })
+    const [backgroundLeaf, userLeaf] = [taskChuteLeaf(), taskChuteLeaf()]
+    const open: MockLeaf[] = []
+    const revealLeaf = jest.fn()
+    const getLeaf = jest.fn(() => {
+      const leaf = open.length === 0 ? backgroundLeaf : userLeaf
+      open.push(leaf)
+      return leaf
+    })
+    const plugin = {
+      app: {
+        workspace: { getMostRecentLeaf: () => backgroundLeaf, getLeaf, getLeavesOfType: () => open, revealLeaf },
+      },
+    } as unknown as TaskChutePluginLike
+    const controller = new TaskChuteViewController(plugin)
+    const session = await controller.createBackgroundView()
+    expect(controller.getView()).toBeNull()
+    expect(controller.isViewActive()).toBe(false)
+
+    await controller.activateView()
+
+    // Not the tab in front: that is the background view's.
+    expect(getLeaf).toHaveBeenLastCalledWith('tab')
+    expect(revealLeaf).toHaveBeenCalledWith(userLeaf)
+    expect(controller.getView()).toBe(userLeaf.view)
+    session?.close()
+    expect(userLeaf.detach).not.toHaveBeenCalled()
+  })
+
   test('restores the original leaf immediately and again if background owns focus at close', async () => {
     const originalLeaf: MockLeaf = {
       view: { getViewType: () => VIEW_TYPE_TASKCHUTE },
