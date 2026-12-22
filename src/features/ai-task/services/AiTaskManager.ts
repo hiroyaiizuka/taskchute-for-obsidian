@@ -1661,7 +1661,7 @@ export class AiTaskManager {
     let shown = ''
     conversation.onChange(() => {
       const now = `${conversation.phase.kind} ${conversation.needsUser} ${conversation.sessionId ?? ''}`
-      this.keepThread(internal.record, conversation)
+      this.keepThread(internal.record, conversation, sessionId === undefined)
       if (now === shown || conversation.phase.kind === 'ended') return
       shown = now
       this.notifyChange(internal.record)
@@ -1680,7 +1680,7 @@ export class AiTaskManager {
   }
 
   /** Remembers what a chat was started from, once something was said in it. */
-  private keepThread(record: AiRunRecord, conversation: ChatConversation): void {
+  private keepThread(record: AiRunRecord, conversation: ChatConversation, isNew: boolean): void {
     const { chatThreads } = this.deps
     const { host, sessionId, items } = conversation
     if (!chatThreads || sessionId === undefined || chatThreads.find(host, sessionId)) return
@@ -1691,7 +1691,7 @@ export class AiTaskManager {
       host,
       sessionId,
       name: chatName(record.taskName, items),
-      startedAt: record.startedAt,
+      ...(isNew ? { startedAt: record.startedAt } : {}),
     })
   }
 

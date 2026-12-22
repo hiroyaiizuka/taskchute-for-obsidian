@@ -27,7 +27,8 @@ export interface ChatThread extends ChatOrigin {
   /** The agent's own id. */
   sessionId: string
   name: string
-  startedAt: number
+  /** Unknown of one that was started before it was kept, or outside of here. */
+  startedAt?: number
 }
 
 export interface ChatThreadStorage {
@@ -135,7 +136,7 @@ function isThread(value: unknown): value is ChatThread {
   const thread = value as Record<string, unknown>
   return (
     ['id', 'host', 'sessionId', 'name'].every((key) => typeof thread[key] === 'string') &&
-    typeof thread['startedAt'] === 'number' &&
+    ['number', 'undefined'].includes(typeof thread['startedAt']) &&
     ORIGIN_KEYS.every((key) => thread[key] === undefined || typeof thread[key] === 'string')
   )
 }
