@@ -18,6 +18,9 @@ import { isStateBackupPath, isWholeJson, stateBackupPathFor } from './MonthBacku
 import { t } from '@/i18n'
 import { isMissingPathError } from '@/utils/missingPath'
 
+// A failed access can also make adapter.exists() answer false, so these never count as absence.
+const ACCESS_FAILURE = /\bE(?:ACCES|PERM|IO|BUSY|AGAIN|MFILE|NFILE|TIMEDOUT)\b/
+
 export interface BackupEntry {
   path: string
   timestamp: Date
@@ -273,7 +276,8 @@ export class BackupRestoreService {
       const inbox = normalizePath(`${base}/${folder}`)
       for (const originalPath of await this.monthDeltaPaths(inbox, monthKey)) {
         await MonthSyncCoordinator.withInboxLock(monthKey, async () => {
-          const content = await adapter.read(originalPath)
+          const content = await this.unlessMissing(originalPath, () => adapter.read(originalPath))
+          if (content === null) return
           const retained = lines.size ? content.split(/\r?\n/u).filter(line => lines.has(line)).join('\n') : ''
           const remaining = retained ? retained + '\n' : ''
           if (remaining && remaining === content) return
@@ -282,7 +286,7 @@ export class BackupRestoreService {
           await adapter.write(quarantinePath, content)
           files.push({ originalPath, quarantinePath, retained: remaining })
           if (remaining) await adapter.write(originalPath, remaining)
-          else await this.trashDelta(originalPath)
+          else await this.unlessMissing(originalPath, () => this.trashDelta(originalPath))
         })
       }
     }
@@ -307,17 +311,30 @@ export class BackupRestoreService {
     // Reconciliation also sees unindexed files, including the legacy hidden inbox.
     const { adapter } = vault
     if (typeof adapter.list !== 'function') return paths
-    let folders: string[]
-    try {
-      folders = (await adapter.list(inbox)).folders
-    } catch (error) {
-      if (isMissingPathError(error)) return paths
-      throw error
-    }
-    for (const folder of folders) {
-      for (const path of (await adapter.list(folder)).files) collect(path)
+    const listing = await this.unlessMissing(inbox, () => adapter.list(inbox))
+    for (const folder of listing?.folders ?? []) {
+      const device = await this.unlessMissing(folder, () => adapter.list(folder))
+      for (const path of device?.files ?? []) collect(path)
     }
     return paths
+  }
+
+  /** Runs `action`, or returns null when it failed because `path` is confirmed to be gone. */
+  private async unlessMissing<T>(path: string, action: () => Promise<T>): Promise<T | null> {
+    try {
+      return await action()
+    } catch (error) {
+      if (await this.isConfirmedMissing(path, error)) return null
+      throw error
+    }
+  }
+
+  private async isConfirmedMissing(path: string, error: unknown): Promise<boolean> {
+    const adapter = this.plugin.app.vault.adapter as { exists?: (path: string) => Promise<boolean> }
+    if (typeof adapter.exists !== 'function') return isMissingPathError(error)
+    const { code, message } = error as { code?: unknown; message?: unknown }
+    if (ACCESS_FAILURE.test(`${String(code)} ${String(message)}`)) return false
+    return !(await adapter.exists(path))
   }
 
   private async trashDelta(path: string): Promise<void> {

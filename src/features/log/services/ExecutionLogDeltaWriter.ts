@@ -35,6 +35,20 @@ export interface ExecutionLogDeltaPayload {
 
 const DEFAULT_SCHEMA_VERSION = 1
 
+/**
+ * Whether a rename read the latest of the `saved` rows of its execution. A rename
+ * that missed it would put the older comment back.
+ */
+function carriesLatestSave({ dateKey, payload }: ExecutionLogDeltaRecord, saved: ReadonlySet<string>): boolean {
+  const renamed = payload as TaskLogEntry
+  const latest = [...saved].map(line => JSON.parse(line) as ExecutionLogDeltaRecord & { payload: TaskLogEntry })
+    .filter(row => row.dateKey === dateKey && !!row.payload.instanceId && row.payload.instanceId === renamed.instanceId)
+    .pop()
+  if (latest?.op !== 'upsert') return false
+  return Object.entries(latest.payload).every(([field, value]) =>
+    field === 'taskPath' || field === 'deviceId' || JSON.stringify(renamed[field]) === JSON.stringify(value))
+}
+
 export class ExecutionLogDeltaWriter {
   constructor(
     private readonly plugin: TaskChutePluginLike,
@@ -82,7 +96,8 @@ export class ExecutionLogDeltaWriter {
         await adapter.write(deltaPath, `${existing}${line}\n`)
       }
       // A rename of a pre-restore row is not a new completion.
-      if (source !== 'rename') MonthSyncCoordinator.recordAppend(payload.monthKey, line)
+      MonthSyncCoordinator.recordAppend(payload.monthKey, line,
+        source === 'rename' ? saved => carriesLatestSave(record, saved) : undefined)
     })
 
     // Propagate error to caller while logging it

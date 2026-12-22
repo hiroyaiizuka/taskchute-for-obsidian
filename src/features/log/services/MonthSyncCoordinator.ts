@@ -29,9 +29,13 @@ export class MonthSyncCoordinator {
     }
   }
 
-  static recordAppend(monthKey: string, line: string): void {
+  static recordAppend(
+    monthKey: string,
+    line: string,
+    belongs: (saved: ReadonlySet<string>) => boolean = () => true,
+  ): void {
     for (const restore of this.restores) {
-      if (restore.monthKey === monthKey) restore.lines.add(line)
+      if (restore.monthKey === monthKey && belongs(restore.lines)) restore.lines.add(line)
     }
   }
 
