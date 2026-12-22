@@ -425,9 +425,15 @@ export class BotStore {
     const known = this.read.get(path)
     if (known?.mtime === file.stat.mtime) return known.text
     const { mtime } = file.stat
-    const text = await this.app.vault.read(file)
-    this.read.set(path, { mtime, text })
-    return text
+    try {
+      const text = await this.app.vault.read(file)
+      this.read.set(path, { mtime, text })
+      return text
+    } catch (error) {
+      // One note out of reach does not take the others with it.
+      console.error('[Bot] Could not read a note', path, error)
+      return null
+    }
   }
 
   // --- writing ---
