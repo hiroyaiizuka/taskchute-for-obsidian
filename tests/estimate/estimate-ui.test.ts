@@ -113,10 +113,39 @@ describe('the estimate box', () => {
   const isOpen = () => document.querySelector('.tc-estimate-editor') !== null
   afterEach(() => document.body.replaceChildren())
 
-  it.each([['1h30', [[90]]], ['soon', []]])('closes on a press outside: %s', (value, saved) => {
+  it.each([['1h30', [90]], ['soon', []]])('closes on a press outside: %s', (value, saved) => {
     const onSave = open(value)
-    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }))
-    expect(onSave.mock.calls).toEqual(saved)
+    document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    expect(onSave.mock.calls.map(([minutes]) => minutes as number)).toEqual(saved)
+    expect(isOpen()).toBe(false)
+  })
+
+  it('holds the redraw until the press that closed it is over', async () => {
+    const onSave = open('30')
+    let released = false
+    document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    void (onSave.mock.calls[0] as [number, Promise<void>])[1].then(() => { released = true })
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(released).toBe(false)
+    document.body.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(released).toBe(true)
+  })
+
+  it('closes with the view, and when another is opened', () => {
+    const cleanups: Array<() => void> = []
+    const now = new Date()
+    const controller = new DayForecastController({
+      app: {} as App, tv, getCurrentDate: () => now, getBoardView: () => 'human',
+      getDesiredEndTimes: () => undefined, renderTaskList: jest.fn(),
+      registerDisposer: (cleanup) => cleanups.push(cleanup),
+    })
+    controller.render(document.createElement('div'), [])
+    const anchor = document.body.appendChild(document.createElement('span'))
+    controller.edit(inst({}), anchor)
+    controller.edit(inst({}), anchor)
+    expect(document.querySelectorAll('.tc-estimate-editor')).toHaveLength(1)
+    cleanups.forEach((cleanup) => cleanup())
     expect(isOpen()).toBe(false)
   })
 

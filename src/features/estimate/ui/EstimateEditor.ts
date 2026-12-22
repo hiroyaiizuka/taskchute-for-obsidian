@@ -7,8 +7,12 @@ export interface EstimateEditorOptions {
   minutesOnly: boolean
   placeholder: string
   ariaLabel: string
-  /** 0 clears the estimate. */
-  onSave: (minutes: number) => void | Promise<void>
+  /**
+   * 0 clears the estimate. `released` settles once the press that closed the
+   * box is over: redrawing the row before that would take the pressed button
+   * away from under its own click.
+   */
+  onSave: (minutes: number, released: Promise<void>) => void | Promise<void>
 }
 
 /**
@@ -41,10 +45,10 @@ export function openEstimateEditor(options: EstimateEditorOptions): () => void {
   const close = () => {
     if (closed) return
     closed = true
-    doc.removeEventListener('mousedown', onOutside, true)
+    doc.removeEventListener('pointerdown', onOutside, true)
     pop.remove()
   }
-  const commit = (onInvalid: 'stay' | 'discard') => {
+  const commit = (onInvalid: 'stay' | 'discard', released = Promise.resolve()) => {
     const minutes = parseEstimateInput(input.value)
     if (minutes === null && onInvalid === 'discard') {
       close()
@@ -56,10 +60,11 @@ export function openEstimateEditor(options: EstimateEditorOptions): () => void {
       return
     }
     close()
-    void options.onSave(minutes)
+    void options.onSave(minutes, released)
   }
-  const onOutside = (e: MouseEvent) => {
-    if (!pop.contains(e.target as Node)) commit('discard')
+  // `mousedown` never comes from a row that starts a drag, nor from a phone's row buttons.
+  const onOutside = (e: Event) => {
+    if (!pop.contains(e.target as Node)) commit('discard', pressReleased(doc))
   }
 
   input.addEventListener('keydown', (e) => {
@@ -73,10 +78,24 @@ export function openEstimateEditor(options: EstimateEditorOptions): () => void {
       close()
     }
   })
-  doc.addEventListener('mousedown', onOutside, true)
+  doc.addEventListener('pointerdown', onOutside, true)
   win.setTimeout(() => {
     input.focus()
     input.select()
   }, 0)
   return close
+}
+
+/** Settles after the click of the press now going on, or when the press is given up. */
+function pressReleased(doc: Document): Promise<void> {
+  const win = doc.defaultView ?? window
+  return new Promise((resolve) => {
+    const done = () => {
+      doc.removeEventListener('pointerup', done, true)
+      doc.removeEventListener('pointercancel', done, true)
+      win.setTimeout(resolve, 0)
+    }
+    doc.addEventListener('pointerup', done, true)
+    doc.addEventListener('pointercancel', done, true)
+  })
 }

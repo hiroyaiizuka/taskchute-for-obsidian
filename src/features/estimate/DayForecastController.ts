@@ -28,6 +28,7 @@ export class DayForecastController {
   private bar: HTMLElement | null = null
   private clock: number | null = null
   private tasks: TaskInstance[] = []
+  private closeEditor: (() => void) | null = null
 
   constructor(private readonly host: DayForecastHost) {}
 
@@ -46,6 +47,8 @@ export class DayForecastController {
     this.host.registerDisposer(() => {
       if (this.clock !== null) window.clearInterval(this.clock)
       this.clock = null
+      this.closeEditor?.()
+      this.closeEditor = null
     })
   }
 
@@ -67,18 +70,19 @@ export class DayForecastController {
   }
 
   edit(inst: TaskInstance, anchor: HTMLElement): void {
-    openEstimateEditor({
+    this.closeEditor?.()
+    this.closeEditor = openEstimateEditor({
       anchor,
       initial: readEstimateMinutes(inst),
       // A phone's number keyboard has no `h` or `:`, so it takes minutes only.
       minutesOnly: Platform.isMobile,
       placeholder: Platform.isMobile ? '45' : this.host.tv('estimate.placeholder', '45 / 1h30'),
       ariaLabel: this.host.tv('estimate.tooltip', 'Estimate'),
-      onSave: (minutes) => this.save(inst, minutes),
+      onSave: (minutes, released) => this.save(inst, minutes, released),
     })
   }
 
-  private async save(inst: TaskInstance, minutes: number): Promise<void> {
+  private async save(inst: TaskInstance, minutes: number, released: Promise<void>): Promise<void> {
     const file = inst.task.file instanceof TFile
       ? inst.task.file
       : this.host.app.vault.getAbstractFileByPath(inst.task.path ?? '')
@@ -95,6 +99,7 @@ export class DayForecastController {
         const { [ESTIMATE_FIELD]: _previous, ...rest } = other.task.frontmatter ?? {}
         other.task.frontmatter = minutes > 0 ? { ...rest, [ESTIMATE_FIELD]: minutes } : rest
       }
+      await released
       this.host.renderTaskList()
     } catch (error) {
       console.error('[TaskChute] estimate save failed', error)
