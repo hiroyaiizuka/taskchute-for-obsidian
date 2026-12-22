@@ -50,8 +50,8 @@ env -u ZDOTDIR -u HISTFILE -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u XDG_STATE_HOME
 
 ## 境界と保守
 
-- Vault、画面イベントの配送、時計、AI、端末、シェルは模擬。実機の描画、OS の割込頻度、外部製品の動作は対象外。02 の裏画面は未更新一覧、外部入力は保存済み JSON。#432 の自然終了や TCO 実行を経由しない。空の running-task.json からの開始と、別の画面で止めた行の停止を断られた後の読み直しも通らない。
-- 04 は退避コピーより前の追記を扱わない。その順番は `tests/execution/restore-concurrent-completion.test.ts` が確かめる。
+- Vault、画面イベントの配送、時計、AI、端末、シェルは模擬。実機の描画、OS の割込頻度、外部製品の動作は対象外。02 の裏画面は未更新一覧、外部入力は保存済み JSON。#432 の自然終了や TCO 実行を経由しない。空の running-task.json からの開始と、別の画面で止めたタスクの停止を断られた後の読み直しも通らない。
+- 04 は退避コピーより前の追記を扱わない。その順番は `tests/execution/restore-concurrent-completion.test.ts` が確かめる。記録の置き換えや巻き戻しの後に入る追記も、モデルでは扱わない。
 - 03 の基準には外部台帳がない。シェルの生の成功0と CLI の失敗7を分ける。[#405 の別版の証拠](https://github.com/hiroyaiizuka/taskchute-for-obsidian/pull/405#issuecomment-7830821014) と照合し、現行の実測はセッションとノートまでに限る。
 - 08 は現在の assertWritable が通知や全再読まで書込を保護する。次の手動操作で復帰する目標との差をそのまま報告する。自動再試行や破損ファイル修復は求めない。日別候補 a929e6f1 は同一08で別途比較した版。#433 の検査は含めない。
 - 10 では連携相手の初回中断時の完了と、後続の人・AI の計測を区別する。再開方法は判定しない。割込の配送は画面の中断処理を再度呼んで模擬する。
