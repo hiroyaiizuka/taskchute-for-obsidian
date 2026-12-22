@@ -1,0 +1,48 @@
+import { Notice, type TFile } from 'obsidian'
+import { t } from '@/i18n'
+import type { TaskChutePluginLike } from '@/types'
+import { createNameModal } from '@/ui/components/NameModal'
+import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import { formatDate } from '@/utils/date'
+import { applyProjectLink } from './projectLink'
+
+/** Asks for a name and makes a task for today, linked to the project (the tree's "+", the project screen). */
+export function askNewProjectTask(
+  plugin: TaskChutePluginLike,
+  projectFile: TFile,
+  projectName: string,
+  /** The task was made, or could not be (told to the user already). */
+  onDone: () => void,
+): void {
+  const modal = createNameModal({
+    app: plugin.app,
+    title: t('goals.tree.addTaskTitle', 'Add a task to "{name}"', { name: projectName }),
+    label: t('taskChuteView.addTask.nameLabel', 'Task name:'),
+    placeholder: t('taskChuteView.addTask.namePlaceholder', 'Enter task name'),
+    submitText: t('taskChuteView.buttons.save', 'Save'),
+    cancelText: t('common.cancel', 'Cancel'),
+    closeLabel: t('common.close', 'Close'),
+  })
+  modal.form.addEventListener('submit', (event) => {
+    event.preventDefault()
+    const name = modal.input.value.trim()
+    if (!name) {
+      modal.input.focus()
+      return
+    }
+    modal.close()
+    void createProjectTask(plugin, projectFile, name).then(onDone)
+  })
+}
+
+async function createProjectTask(plugin: TaskChutePluginLike, projectFile: TFile, name: string): Promise<void> {
+  try {
+    const file = await new TaskCreationService(plugin).createTaskFile(name, formatDate(new Date()))
+    await plugin.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
+      applyProjectLink(frontmatter, projectFile.basename),
+    )
+  } catch (error) {
+    console.error('[Project] Could not add the task', error)
+    new Notice(t('goals.tree.addTaskFailed', 'Could not add the task.'))
+  }
+}

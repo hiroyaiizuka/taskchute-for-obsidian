@@ -1,0 +1,526 @@
+import { ItemView, Menu, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
+import { t } from '@/i18n'
+import { VIEW_TYPE_PROJECT, type TaskChutePluginLike } from '@/types'
+import { viewIconId } from '@/ui/viewIcons'
+import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
+import { formatDate, formatTime } from '@/utils/date'
+import { goalFolderForUi } from '@/features/goal/GoalLinks'
+import { goalName } from '@/features/goal/GoalConfig'
+import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
+import { readGoalSections } from '@/features/goal/GoalNoteSections'
+import { openGoalScreen } from '@/features/goal/registerGoalCommands'
+import { formatDue } from '@/features/goal/GoalTreeModel'
+import { keepTouchOnGrip } from '@/features/goal/ui/dragGrip'
+import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
+import type { TaskTimerChange, TaskTimerChangeOutcome } from '@/features/core/services/RequestedTaskChange'
+import { askNewProjectTask } from '../addProjectTask'
+import { confirmAndDeleteProject } from '../deleteProject'
+import { openProjectInstructionsEditor, projectDisplayName } from '../instructions/openProjectInstructionsEditor'
+import { canMoveTo, moveTaskCard, needsTimes } from '../board/moveTaskCard'
+import { readTaskCards } from '../board/readTaskCards'
+import {
+  DONE_FILTERS,
+  TASK_COLUMNS,
+  cardsIn,
+  lastRun,
+  passesDoneFilter,
+  type DoneFilter,
+  type TaskCard,
+  type TaskColumn,
+} from '../board/taskBoardModel'
+import { TaskCardDrag } from './TaskCardDrag'
+import { askTaskTimes } from './TaskTimesModal'
+
+/** What the "Done" column shows, kept on the device. */
+const DONE_FILTER_STORAGE_KEY = 'taskchute-plus.project-done-filter.v1'
+
+const REFRESH_MS = 250
+/** The records of a move are written a moment after it; until they are, the card stays where it was dropped. */
+const MOVE_SETTLE_MS = 15_000
+
+interface ProjectViewState {
+  path?: string
+}
+
+/** The plugin's own views, which the timer is changed through. */
+interface TimerPlugin {
+  taskChuteViews?: { changeTaskTimer(file: TFile, change: TaskTimerChange): Promise<TaskTimerChangeOutcome> }
+}
+
+/**
+ * One project's screen (LEV-424): its goal, and its tasks as cards in "To do",
+ * "Today", "In progress" and "Done". Moving a card does what today's list
+ * would: it starts, stops or undoes the task's timer.
+ */
+export class ProjectView extends ItemView {
+  private path: string | null = null
+  private cards: TaskCard[] = []
+  /** Cards just moved, and until when they are shown there whatever the records say. */
+  private readonly moved = new Map<string, { column: TaskColumn; until: number }>()
+  /** Tasks whose move is being written. */
+  private readonly moving = new Set<string>()
+  private readonly logs: ExecutionLogService
+  private doneFilter: DoneFilter = 'today'
+  private headerEl: HTMLElement | null = null
+  private goalEl: HTMLElement | null = null
+  private boardEl: HTMLElement | null = null
+  private refreshTimer = 0
+  private settleTimer = 0
+  private loads = 0
+  private closed = false
+  private readonly drag = new TaskCardDrag({
+    root: () => this.contentEl,
+    columnSelector: '.project-screen__column',
+    onOver: (card, column) => this.markColumn(card, column),
+    onDrop: (card, column) => this.dropCard(card, column),
+  })
+
+  constructor(
+    leaf: WorkspaceLeaf,
+    private readonly plugin: TaskChutePluginLike,
+  ) {
+    super(leaf)
+    this.logs = new ExecutionLogService(plugin)
+  }
+
+  getViewType(): string {
+    return VIEW_TYPE_PROJECT
+  }
+
+  getIcon(): string {
+    return viewIconId('projects')
+  }
+
+  getDisplayText(): string {
+    const file = this.projectFile()
+    return file ? projectDisplayName(this.plugin, file) : t('taskChuteView.navigation.projects', 'Projects')
+  }
+
+  getState(): Record<string, unknown> {
+    return { ...super.getState(), path: this.path ?? undefined }
+  }
+
+  async setState(state: unknown, result: ViewStateResult): Promise<void> {
+    const path = (state as ProjectViewState | null)?.path
+    if (typeof path === 'string' && path !== this.path) {
+      this.path = path
+      this.cards = []
+      this.moved.clear()
+    }
+    await super.setState(state, result)
+    await this.refresh()
+  }
+
+  async onOpen(): Promise<void> {
+    this.closed = false
+    const stored: unknown = this.app.loadLocalStorage(DONE_FILTER_STORAGE_KEY)
+    this.doneFilter = DONE_FILTERS.find((filter) => filter === stored) ?? 'today'
+    this.contentEl.empty()
+    this.contentEl.addClass('project-screen')
+    this.headerEl = this.contentEl.createDiv({ cls: 'project-screen__header' })
+    this.goalEl = this.contentEl.createDiv({ cls: 'project-screen__goal' })
+    this.boardEl = this.contentEl.createDiv({ cls: 'project-screen__board' })
+
+    const schedule = () => this.scheduleRefresh()
+    this.registerEvent(this.app.metadataCache.on('changed', schedule))
+    this.registerEvent(this.app.vault.on('delete', schedule))
+    this.registerEvent(this.app.vault.on('rename', (file, oldPath) => {
+      if (this.path === oldPath) {
+        this.path = file.path
+        this.app.workspace.requestSaveLayout()
+      } else if (this.path?.startsWith(`${oldPath}/`)) {
+        this.path = file.path + this.path.slice(oldPath.length)
+        this.app.workspace.requestSaveLayout()
+      }
+      schedule()
+    }))
+    // Timers and runs are in files of their own, which change no note.
+    const records = `${this.plugin.pathManager.getLogDataPath()}/`
+    const recorded = (file: { path: string }) => {
+      if (file.path.startsWith(records) && file.path.endsWith('.json')) schedule()
+    }
+    this.registerEvent(this.app.vault.on('modify', recorded))
+    this.registerEvent(this.app.vault.on('create', recorded))
+    // The day may have changed while the tab was out of sight.
+    this.registerEvent(
+      this.app.workspace.on('active-leaf-change', (leaf) => {
+        if (leaf === this.leaf) schedule()
+      }),
+    )
+    // After a restart the notes are not read in yet when the tab comes back.
+    this.app.workspace.onLayoutReady(schedule)
+    await Promise.resolve()
+  }
+
+  async onClose(): Promise<void> {
+    this.closed = true
+    this.drag.cancel()
+    window.clearTimeout(this.refreshTimer)
+    window.clearTimeout(this.settleTimer)
+    this.contentEl.empty()
+    await Promise.resolve()
+  }
+
+  /** Goals turned on or off, or their folder moved (viewNotifications). */
+  onGoalFeatureSettingsChanged(): void {
+    this.scheduleRefresh()
+  }
+
+  private projectFile(): TFile | null {
+    const file = this.path ? this.app.vault.getAbstractFileByPath(this.path) : null
+    return file instanceof TFile ? file : null
+  }
+
+  private scheduleRefresh(): void {
+    window.clearTimeout(this.refreshTimer)
+    this.refreshTimer = window.setTimeout(() => void this.refresh(), REFRESH_MS)
+  }
+
+  /** Reads the project again and draws it. */
+  private async refresh(): Promise<void> {
+    const load = ++this.loads
+    const file = this.projectFile()
+    if (this.closed || !this.headerEl) return
+    if (!file) {
+      this.renderHeader(null)
+      this.goalEl?.empty()
+      if (!this.boardEl) return
+      this.boardEl.empty()
+      // Until the vault is read in, the note may only not be known yet.
+      if (this.path && this.app.workspace.layoutReady) {
+        this.boardEl.createEl('p', { cls: 'project-screen__missing', text: t('projectScreen.missing', 'Project not found.') })
+      }
+      return
+    }
+    this.renderHeader(file)
+    try {
+      const [cards] = await Promise.all([
+        readTaskCards(this.plugin, this.logs, file.path, new Date()),
+        this.renderGoal(file, load),
+      ])
+      if (load !== this.loads || this.closed) return
+      this.cards = cards
+    } catch (error) {
+      console.error('[ProjectScreen] Could not read the tasks', error)
+      return
+    }
+    this.renderBoard()
+  }
+
+  private renderHeader(file: TFile | null): void {
+    const header = this.headerEl
+    if (!header) return
+    const name = file ? projectDisplayName(this.plugin, file) : null
+    // Drawn again only when it changed: the ☰ panel or a focused button would go with it.
+    const key = file ? `${file.path}\n${name}` : ''
+    if (header.dataset.key === key) return
+    header.dataset.key = key
+    header.empty()
+    const heading = header.createDiv({ cls: 'taskchute-screen-heading project-screen__heading' })
+    createScreenMenuButton(heading, this.plugin, null)
+    if (!file || name === null) return
+    heading.createEl('h2', { cls: 'project-screen__title', text: `📁 ${name}`, attr: { title: name } })
+    this.renderIconButton(heading, 'pencil', t('projectScreen.edit', 'Edit'), () => {
+      void openProjectInstructionsEditor(this.plugin, file, { onSaved: () => this.scheduleRefresh() })
+    })
+    const more = this.renderIconButton(heading, 'more-horizontal', t('projectBoard.cardMenu', 'More'), () => {
+      const rect = more.getBoundingClientRect()
+      this.projectMenu(file, name).showAtPosition({ x: rect.left, y: rect.bottom })
+    })
+    const add = header.createEl('button', {
+      cls: 'mod-cta project-screen__add',
+      attr: { type: 'button' },
+      text: t('projectScreen.addTask', 'Add task'),
+    })
+    add.addEventListener('click', () => askNewProjectTask(this.plugin, file, name, () => this.scheduleRefresh()))
+    // The tab and the line above the screen carry the project's name; Obsidian reads it only once.
+    ;(this.leaf as { updateHeader?: () => void }).updateHeader?.()
+    ;(this as { titleEl?: HTMLElement }).titleEl?.setText(name)
+  }
+
+  private renderIconButton(parent: HTMLElement, icon: string, label: string, onClick: () => void): HTMLButtonElement {
+    const button = parent.createEl('button', {
+      cls: 'clickable-icon project-screen__icon-button',
+      attr: { type: 'button', 'aria-label': label, title: label },
+    })
+    setIcon(button, icon)
+    button.addEventListener('click', onClick)
+    return button
+  }
+
+  private projectMenu(file: TFile, name: string): Menu {
+    const menu = new Menu()
+    menu.addItem((item) =>
+      item
+        .setTitle(t('projectScreen.openNote', 'Open note'))
+        .setIcon('file-text')
+        .onClick(() => void this.openNote(file.path)),
+    )
+    menu.addItem((item) =>
+      item
+        .setTitle(t('goals.tree.delete', 'Delete'))
+        .setIcon('trash-2')
+        .setWarning(true)
+        .onClick(() => {
+          void confirmAndDeleteProject(this.app, this.plugin.pathManager, file, name).then((deleted) => {
+            if (deleted) this.leaf.detach()
+          })
+        }),
+    )
+    return menu
+  }
+
+  private async openNote(path: string): Promise<void> {
+    await this.app.workspace.openLinkText(path, '', 'tab')
+  }
+
+  /** The goal the project is for, with its purpose and success line; nothing without one. */
+  private async renderGoal(file: TFile, load: number): Promise<void> {
+    const row = this.goalEl
+    if (!row) return
+    const folder = goalFolderForUi(this.plugin.settings)
+    const goal = folder
+      ? readLinkedGoal(this.app, file.path, this.app.metadataCache.getFileCache(file)?.frontmatter, folder)
+      : null
+    const sections = goal ? readGoalSections(await this.app.vault.cachedRead(goal)) : null
+    if (load !== this.loads) return
+    row.empty()
+    if (!goal || !sections) return
+    const name = goalName(goal.basename)
+    const link = row.createEl('button', {
+      cls: 'project-screen__goal-name',
+      text: `🎯 ${name}`,
+      attr: { type: 'button', 'aria-label': t('projectScreen.openGoal', 'Open the goal "{name}"', { name }) },
+    })
+    link.addEventListener('click', () => void openGoalScreen(this.plugin, goal.path))
+    const section = (label: string, text: string) => {
+      const line = text.replace(/\s+/g, ' ').trim()
+      if (!line) return
+      const box = row.createSpan({ cls: 'project-screen__goal-part', attr: { title: text.trim() } })
+      box.createSpan({ cls: 'project-screen__goal-label', text: label })
+      box.createSpan({ text: line })
+    }
+    section(t('projectScreen.purpose', 'Purpose'), sections.purpose)
+    section(t('projectScreen.successLine', 'Success line'), sections.successLine)
+  }
+
+  /** The cards, each where it was just moved to until the records say so too. */
+  private placedCards(): TaskCard[] {
+    const now = Date.now()
+    return this.cards.map((card) => {
+      const moved = this.moved.get(card.task.path)
+      if (!moved) return card
+      if (!this.moving.has(card.task.path) && (moved.column === card.column || moved.until <= now)) {
+        this.moved.delete(card.task.path)
+        return card
+      }
+      return { ...card, column: moved.column }
+    })
+  }
+
+  private renderBoard(): void {
+    const board = this.boardEl
+    // A card being dragged would go with the board; its drop draws it again.
+    if (!board || this.drag.active) return
+    this.drag.cancel()
+    const scrolled = new Map(
+      Array.from(board.querySelectorAll<HTMLElement>('.project-screen__cards')).map((list) => [list.dataset.column, list.scrollTop]),
+    )
+    const focused = board.ownerDocument.activeElement
+    const focusedPath = focused?.instanceOf(HTMLElement) && board.contains(focused) ? focused.dataset.path : undefined
+    board.empty()
+    const cards = this.placedCards()
+    for (const column of TASK_COLUMNS) {
+      const list = this.renderColumn(board, column, cards)
+      list.scrollTop = scrolled.get(column) ?? 0
+    }
+    if (focusedPath) {
+      const card = Array.from(board.querySelectorAll<HTMLElement>('.project-screen__card')).find(
+        (el) => el.dataset.path === focusedPath,
+      )
+      card?.focus({ preventScroll: true })
+    }
+  }
+
+  private renderColumn(board: HTMLElement, column: TaskColumn, cards: readonly TaskCard[]): HTMLElement {
+    const box = board.createDiv({ cls: 'project-board-column project-screen__column', attr: { 'data-column': column } })
+    const header = box.createDiv({ cls: 'project-board-column__header' })
+    header.createSpan({ cls: 'project-board-column__title', text: columnLabel(column) })
+    if (column === 'done') this.renderDoneFilter(header)
+    const list = box.createDiv({
+      cls: 'project-board-column__cards project-screen__cards',
+      attr: { 'data-column': column },
+    })
+    const today = formatDate(new Date())
+    const shown = cardsIn(cards, column).filter(
+      (card) => column !== 'done' || this.moved.has(card.task.path) || passesDoneFilter(card, this.doneFilter, today),
+    )
+    for (const card of shown) this.renderCard(list, card, today)
+    if (shown.length === 0) {
+      list.createDiv({
+        cls: 'project-screen__empty',
+        text: column === 'done' ? t('projectScreen.emptyDone', 'Nothing yet.') : t('projectScreen.empty', 'Drag here'),
+      })
+    }
+    return list
+  }
+
+  private renderDoneFilter(header: HTMLElement): void {
+    const label = t('projectScreen.filter.label', 'Tasks shown as done')
+    const button = this.renderIconButton(header, 'filter', label, () => {
+      const menu = new Menu()
+      for (const filter of DONE_FILTERS) {
+        menu.addItem((item) =>
+          item
+            .setTitle(doneFilterLabel(filter))
+            .setChecked(filter === this.doneFilter)
+            .onClick(() => {
+              this.doneFilter = filter
+              this.app.saveLocalStorage(DONE_FILTER_STORAGE_KEY, filter)
+              this.renderBoard()
+            }),
+        )
+      }
+      const rect = button.getBoundingClientRect()
+      menu.showAtPosition({ x: rect.left, y: rect.bottom })
+    })
+    button.classList.add('project-screen__filter')
+    button.classList.toggle('is-narrowed', this.doneFilter !== 'all')
+  }
+
+  private renderCard(list: HTMLElement, card: TaskCard, today: string): void {
+    const { task } = card
+    const el = list.createEl('button', {
+      cls: 'project-board-card project-screen__card',
+      attr: { type: 'button', 'data-path': task.path },
+    })
+    const gripLabel = t('projectBoard.actions.drag', 'Drag to move')
+    const grip = el.createSpan({ cls: 'project-board-card__grip', attr: { 'aria-label': gripLabel, title: gripLabel } })
+    setIcon(grip, 'grip-vertical')
+    keepTouchOnGrip(grip)
+    this.drag.attach(el, grip)
+
+    const body = el.createSpan({ cls: 'project-screen__card-body' })
+    const top = body.createSpan({ cls: 'project-screen__card-top' })
+    top.createSpan({ cls: 'project-board-card__title', text: task.name })
+    const marks = top.createSpan({ cls: 'project-screen__card-marks' })
+    const mark = (text: string, label: string) => marks.createSpan({ text, attr: { 'aria-label': label, title: label } })
+    if (card.isRoutine) mark('🔁', t('projectScreen.routine', 'Routine'))
+    if (task.isAi) mark('🤖', t('projectScreen.aiTask', 'AI task'))
+
+    const time = cardTime(card, today)
+    if (time || task.subtasks.length > 0) {
+      const bottom = body.createSpan({ cls: 'project-screen__card-bottom' })
+      bottom.createSpan({ cls: 'project-screen__card-time', text: time })
+      if (task.subtasks.length > 0) {
+        bottom.createSpan({ text: t('projectScreen.subtasks', 'Subtasks {count}', { count: task.subtasks.length }) })
+      }
+    }
+    el.addEventListener('click', (event) => {
+      event.preventDefault()
+      if (!this.drag.tookClick(el)) void this.openNote(task.path)
+    })
+  }
+
+  private cardAt(el: HTMLElement): TaskCard | undefined {
+    return this.placedCards().find((card) => card.task.path === el.dataset.path)
+  }
+
+  /** Marks the column a card is held over: where it would land, or in red where it cannot. */
+  private markColumn(el: HTMLElement, column: HTMLElement | null): void {
+    this.boardEl?.querySelectorAll('.project-screen__column').forEach((other) => {
+      other.classList.remove('is-drop-target', 'is-refused')
+    })
+    const card = this.cardAt(el)
+    const to = column ? columnId(column) : null
+    if (!card || !column || !to || to === card.column) return
+    column.classList.add(canMoveTo(card, to) ? 'is-drop-target' : 'is-refused')
+  }
+
+  private dropCard(el: HTMLElement, column: HTMLElement): void {
+    const card = this.cardAt(el)
+    const to = columnId(column)
+    if (card && to) void this.moveCard(card, to)
+    // Whatever changed while it was held.
+    this.scheduleRefresh()
+  }
+
+  private async moveCard(card: TaskCard, to: TaskColumn): Promise<void> {
+    const { path, name } = card.task
+    if (to === card.column || this.moving.has(path)) return
+    if (!canMoveTo(card, to)) {
+      new Notice(t('projectScreen.routineStays', 'A routine cannot be put back.'))
+      return
+    }
+    this.moving.add(path)
+    this.moved.set(path, { column: to, until: Date.now() + MOVE_SETTLE_MS })
+    this.renderBoard()
+    try {
+      const times = needsTimes(card, to) ? await askTaskTimes(this.app, name, () => formatTime(new Date())) : undefined
+      if (times === null) {
+        this.moved.delete(path)
+        return
+      }
+      await moveTaskCard({ app: this.app, changeTimer: (file, change) => this.changeTimer(file, change) }, card, to, new Date(), times)
+    } catch (error) {
+      console.error('[ProjectScreen] Could not move the task', error)
+      this.moved.delete(path)
+      new Notice(t('projectScreen.moveFailed', 'Could not move the task.'))
+    } finally {
+      this.moving.delete(path)
+      if (!this.closed) {
+        await this.refresh()
+        window.clearTimeout(this.settleTimer)
+        this.settleTimer = window.setTimeout(() => void this.refresh(), MOVE_SETTLE_MS)
+      }
+    }
+  }
+
+  private async changeTimer(file: TFile, change: TaskTimerChange): Promise<TaskTimerChangeOutcome> {
+    return (await (this.plugin as TimerPlugin).taskChuteViews?.changeTaskTimer(file, change)) ?? 'failed'
+  }
+}
+
+function columnId(column: HTMLElement): TaskColumn | null {
+  return TASK_COLUMNS.find((id) => id === column.dataset.column) ?? null
+}
+
+function columnLabel(column: TaskColumn): string {
+  switch (column) {
+    case 'todo':
+      return t('projectScreen.column.todo', 'To do')
+    case 'today':
+      return t('projectScreen.column.today', 'Today')
+    case 'running':
+      return t('projectScreen.column.running', 'In progress')
+    case 'done':
+      return t('projectScreen.column.done', 'Done')
+  }
+}
+
+function doneFilterLabel(filter: DoneFilter): string {
+  switch (filter) {
+    case 'today':
+      return t('projectScreen.filter.today', 'Started today')
+    case 'week':
+      return t('projectScreen.filter.week', 'Last 7 days')
+    case 'all':
+      return t('projectScreen.filter.all', 'All')
+  }
+}
+
+/** The time a card shows: since when it runs, when it was done, or the day it is set for. */
+function cardTime(card: TaskCard, today: string): string {
+  if (card.column === 'running') {
+    return card.runningSince
+      ? t('projectScreen.since', 'Since {time}', { time: formatTime(new Date(card.runningSince)) })
+      : ''
+  }
+  if (card.column === 'done') {
+    const run = lastRun(card)
+    if (!run) return ''
+    const times = [run.start, run.stop].filter(Boolean).map((time) => time.slice(0, 5)).join(' - ')
+    return run.date === today ? times : `${formatDue(run.date, new Date())} ${times}`
+  }
+  return card.column === 'todo' && card.targetDate && !card.isRoutine ? formatDue(card.targetDate, new Date()) : ''
+}

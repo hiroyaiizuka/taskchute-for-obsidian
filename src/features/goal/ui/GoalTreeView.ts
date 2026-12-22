@@ -47,16 +47,16 @@ import { prepareTaskForAiStart, type TaskAiStartTarget } from '../taskAiStart'
 import { AiRunPaneController } from '@/features/ai-task/ui/AiRunPaneController'
 import { createTerminalViewAdapter } from '@/features/ai-task/ui/TerminalViewAdapter'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
-import { createNameModal } from '@/ui/components/NameModal'
-import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
-import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
+import { ExecutionLogService, type LoggedRun } from '@/features/log/services/ExecutionLogService'
 import { currentProjectTaskNames, openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { goalStatusLabel } from './GoalFormModal'
 import { confirmAndDeleteGoal, confirmAndTrash } from './deleteGoal'
 import { TaskEditModal } from './TaskEditModal'
 import { TASK_STATUS_KEY, applyTaskDate } from '../taskDate'
-import { applyProjectLink } from '@/features/project/projectLink'
+import { askNewProjectTask } from '@/features/project/addProjectTask'
+import { readTaskCardFacts } from '@/features/project/board/readTaskCards'
+import { columnOf } from '@/features/project/board/taskBoardModel'
 import { confirmAndDeleteProject } from '@/features/project/deleteProject'
 import { GoalTreePointerDrag } from './GoalTreePointerDrag'
 import { RememberedAiRuns } from './RememberedAiRuns'
@@ -781,41 +781,12 @@ export class GoalTreeView extends ItemView {
 
   /** A project's "+": names a new task, made for today and linked to the project. */
   private addProjectTask(project: TreeProjectNode): void {
-    const modal = createNameModal({
-      app: this.app,
-      title: t('goals.tree.addTaskTitle', 'Add a task to "{name}"', { name: project.name }),
-      label: t('taskChuteView.addTask.nameLabel', 'Task name:'),
-      placeholder: t('taskChuteView.addTask.namePlaceholder', 'Enter task name'),
-      submitText: t('taskChuteView.buttons.save', 'Save'),
-      cancelText: t('common.cancel', 'Cancel'),
-      closeLabel: t('common.close', 'Close'),
-    })
-    modal.form.addEventListener('submit', (event) => {
-      event.preventDefault()
-      const name = modal.input.value.trim()
-      if (!name) {
-        modal.input.focus()
-        return
-      }
-      modal.close()
-      void this.createProjectTask(project, name)
-    })
-  }
-
-  private async createProjectTask(project: TreeProjectNode, name: string): Promise<void> {
-    const projectFile = this.app.vault.getAbstractFileByPath(project.path)
-    if (!(projectFile instanceof TFile)) return
-    try {
-      const file = await new TaskCreationService(this.plugin).createTaskFile(name, formatDate(new Date()))
-      await this.app.fileManager.processFrontMatter(file, (frontmatter: Record<string, unknown>) =>
-        applyProjectLink(frontmatter, projectFile.basename),
-      )
+    const file = this.app.vault.getAbstractFileByPath(project.path)
+    if (!(file instanceof TFile)) return
+    askNewProjectTask(this.plugin, file, project.name, () => {
       this.expanded.add(projectTreeId(project.path))
-    } catch (error) {
-      console.error('[GoalTree] Could not add the task', error)
-      new Notice(t('goals.tree.addTaskFailed', 'Could not add the task.'))
-    }
-    this.scheduleRefresh()
+      this.scheduleRefresh()
+    })
   }
 
   private async deleteProject(project: TreeProjectNode): Promise<void> {
@@ -957,9 +928,9 @@ export class GoalTreeView extends ItemView {
     const load = ++this.taskStatesLoad
     if (tasks.length === 0) return
     this.logService ??= new ExecutionLogService(this.plugin)
-    let executed: Set<string>
+    let runs: ReadonlyMap<string, readonly LoggedRun[]>
     try {
-      executed = await this.logService.executedTaskPaths()
+      runs = await this.logService.loggedRuns()
     } catch (error) {
       console.warn('[GoalTree] Could not read the task logs', error)
       return
@@ -967,11 +938,14 @@ export class GoalTreeView extends ItemView {
     const running = await this.runningTaskPaths()
     if (load !== this.taskStatesLoad) return
     const states = new Map<string, TaskState>()
+    const today = formatDate(new Date())
+    // Done by the same rule as the project screen's columns.
+    const isDone = (task: TreeTaskInput) => columnOf(readTaskCardFacts(this.app, task, null, runs), today) === 'done'
     for (const task of tasks) {
       states.set(
         task.path,
         this.statusSetByHand(task.path) ??
-          (running.has(task.path) ? 'in-progress' : executed.has(task.path) ? 'done' : 'todo'),
+          (running.has(task.path) ? 'in-progress' : isDone(task) ? 'done' : 'todo'),
       )
     }
     const previous = this.taskStates

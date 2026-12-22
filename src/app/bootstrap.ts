@@ -6,7 +6,7 @@ import { registerProjectInstructionsMigration } from "@/features/project/instruc
 import 'obsidian'
 import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
-import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, type TaskChutePlugin } from "../types"
+import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, type TaskChutePlugin } from "../types"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
@@ -18,6 +18,7 @@ import { ensureRequiredFolders, initializeServices } from "./serviceFactory"
 import { isRendererReloadRequested } from "@/features/ai-task/registerProcessCleanup"
 import { DEFAULT_SETTINGS } from "../settings"
 import type { TaskChuteSettings } from "../types"
+import { ProjectView } from "@/features/project/ui/ProjectView"
 import ProjectBoardView from "../ui/project/ProjectBoardView"
 import {
   attachPluginContext,
@@ -222,6 +223,11 @@ export async function bootstrapPlugin(
   plugin.registerView(
     VIEW_TYPE_PROJECT_BOARD,
     (leaf) => new ProjectBoardView(leaf, plugin),
+  )
+
+  plugin.registerView(
+    VIEW_TYPE_PROJECT,
+    (leaf) => new ProjectView(leaf, plugin),
   )
 
   plugin.registerView(

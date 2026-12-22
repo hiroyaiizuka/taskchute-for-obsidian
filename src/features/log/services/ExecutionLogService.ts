@@ -7,6 +7,7 @@ import { readEstimateMinutes } from '@/features/estimate/estimateMinutes';
 import { projectLogFields, refreshTaskProject } from '@/features/project/taskProject';
 import {
   createEmptyTaskLogSnapshot,
+  isExecutionLogEntryCompleted,
   parseTaskLogSnapshot,
 } from '@/utils/executionLogUtils';
 import { listFilesInFolder } from '@/utils/vaultFiles';
@@ -48,6 +49,16 @@ function summaryTotalsFor(plugin: TaskChutePluginLike): Map<string, number> {
   return totals;
 }
 
+/** One execution of a task as the logs have it. */
+export interface LoggedRun {
+  /** The day of its list, `YYYY-MM-DD`. */
+  date: string;
+  /** `HH:mm:ss`, or empty when the entry has none. */
+  start: string;
+  stop: string;
+  completed: boolean;
+}
+
 export class ExecutionLogService {
   private readonly deviceIdentity: DeviceIdentityService;
   private readonly deltaWriter: ExecutionLogDeltaWriter;
@@ -56,7 +67,7 @@ export class ExecutionLogService {
   private reconcilePromise: Promise<void> | null = null;
   private reconcilePending = false;
 
-  private executedCache: { signature: string; paths: Set<string> } | null = null;
+  private runsCache: { signature: string; runs: Map<string, LoggedRun[]> } | null = null;
 
   constructor(private plugin: TaskChutePluginLike) {
     this.deviceIdentity = new DeviceIdentityService(plugin);
@@ -286,52 +297,47 @@ export class ExecutionLogService {
     if (!taskPath || !taskPath.trim()) {
       return false;
     }
-    const normalized = taskPath.trim();
-    for (const file of this.collectLogFiles()) {
-      if ((await this.readLoggedTaskPaths(file)).has(normalized)) {
-        return true;
-      }
-    }
-    return false;
+    return (await this.loggedRuns()).has(taskPath.trim());
   }
 
   /**
-   * Every task path with at least one execution, read in one pass over the
-   * logs. Reuses the last answer while no log file has changed.
+   * Every execution by its task's path, read in one pass over the logs.
+   * Reuses the last answer while no log file has changed.
    */
-  async executedTaskPaths(): Promise<Set<string>> {
+  async loggedRuns(): Promise<ReadonlyMap<string, readonly LoggedRun[]>> {
     const files = this.collectLogFiles();
     const signature = files.map((file) => `${file.path}:${file.stat?.mtime ?? 0}`).join('|');
-    if (this.executedCache && this.executedCache.signature === signature) {
-      return new Set(this.executedCache.paths);
-    }
-    const paths = new Set<string>();
-    for (const file of files) {
-      for (const path of await this.readLoggedTaskPaths(file)) paths.add(path);
-    }
-    this.executedCache = { signature, paths };
-    return new Set(paths);
+    if (this.runsCache && this.runsCache.signature === signature) return this.runsCache.runs;
+    const runs = new Map<string, LoggedRun[]>();
+    for (const file of files) await this.readLoggedRuns(file, runs);
+    this.runsCache = { signature, runs };
+    return runs;
   }
 
-  /** The task paths one log file has executions for; empty when it can't be read. */
-  private async readLoggedTaskPaths(file: TFile): Promise<Set<string>> {
-    const paths = new Set<string>();
+  /** Adds one log file's executions to `runs`; none when it can't be read. */
+  private async readLoggedRuns(file: TFile, runs: Map<string, LoggedRun[]>): Promise<void> {
     try {
       const raw = await this.plugin.app.vault.read(file);
-      if (!raw) return paths;
+      if (!raw) return;
       const snapshot = parseTaskLogSnapshot(raw);
-      for (const entries of Object.values(snapshot.taskExecutions)) {
+      for (const [date, entries] of Object.entries(snapshot.taskExecutions)) {
         if (!Array.isArray(entries)) continue;
         for (const entry of entries) {
-          if (entry && typeof entry === 'object' && typeof entry.taskPath === 'string' && entry.taskPath) {
-            paths.add(entry.taskPath);
-          }
+          if (!entry || typeof entry !== 'object' || typeof entry.taskPath !== 'string' || !entry.taskPath) continue;
+          const run: LoggedRun = {
+            date,
+            start: typeof entry.startTime === 'string' ? entry.startTime : '',
+            stop: typeof entry.stopTime === 'string' ? entry.stopTime : '',
+            completed: isExecutionLogEntryCompleted(entry),
+          };
+          const known = runs.get(entry.taskPath);
+          if (known) known.push(run);
+          else runs.set(entry.taskPath, [run]);
         }
       }
     } catch (error) {
       console.warn('[ExecutionLogService] Failed to inspect log file', file.path, error);
     }
-    return paths;
   }
 
   async updateDailySummaryTotals(dateKey: string, totalTasks: number): Promise<void> {
