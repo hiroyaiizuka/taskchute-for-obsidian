@@ -36,6 +36,11 @@ import TaskExecutionService, {
   CrossDayStartPayload,
   calculateCrossDayDuration,
 } from "@/features/core/services/TaskExecutionService"
+import {
+  RequestedTaskChange,
+  type TaskTimerChange,
+  type TaskTimerChangeOutcome,
+} from "@/features/core/services/RequestedTaskChange"
 import type { RunningTaskRecord } from "@/features/core/services/RunningTasksService"
 import NavigationController from "@/ui/navigation/NavigationController"
 import ProjectController from "@/ui/project/ProjectController"
@@ -234,6 +239,7 @@ export class TaskChuteView
   private readonly aiTaskLinkSync: AiTaskLinkSync
   private readonly taskActionRunner: TaskActionRunner
   private readonly aiTaskStarter: TaskActionAiTaskStarter
+  private readonly requestedTaskChange: RequestedTaskChange
   private readonly taskGoalController: TaskGoalController
   /** LEV-500: the row estimates and the forecast line at the top of the list. */
   private readonly dayForecastController: DayForecastController
@@ -497,7 +503,10 @@ export class TaskChuteView
           this.maybeStopAiRunForInstance(inst)
           await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         }
-        await this.aiTaskLinkSync.afterResetToIdle(inst, previousState)
+        // The title-based partner search is scoped to the displayed day.
+        if (!inst.date || inst.date === this.getCurrentDateString()) {
+          await this.aiTaskLinkSync.afterResetToIdle(inst, previousState)
+        }
       },
       onInstanceStopped: async (inst) => {
         this.maybeStopAiRunForInstance(inst)
@@ -740,13 +749,10 @@ export class TaskChuteView
         loadTaskCandidateForDate(this, file, this.getCurrentDateString()),
       hasExecutionHistory: (taskPath) => this.hasExecutionHistory(taskPath),
       moveCandidateToDay: (candidate, current) => this.moveTaskActionCandidateToDay(candidate, current),
-      dropCandidate: (candidate) => {
-        this.linkedAiTaskCandidates = this.linkedAiTaskCandidates.filter(
-          (inst) => inst !== candidate,
-        )
-      },
+      dropCandidate: (candidate) => this.dropTaskCandidate(candidate),
       startAiTask: (target, choice) => this.startLinkedAiTask(target, choice),
     })
+    this.requestedTaskChange = this.createRequestedTaskChange()
     this.taskActionRunner = createTaskActionRunner({
       app: this.app,
       canRunAiTasks: () =>
@@ -3246,14 +3252,20 @@ export class TaskChuteView
   private reopenSessionTask(inst: TaskInstance): boolean {
     const file = inst.task.file
     if (!(file instanceof TFile) || !isSessionTaskNote(inst.task.frontmatter)) return false
-    void resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE)
-      .then((runId) => {
-        if (runId) this.aiRunPaneController?.openRun(runId)
-      })
-      .catch((error: unknown) => {
-        console.error('[TaskChuteView] Could not reopen the session of the task', error)
-      })
+    void this.reopenSessionOf(file)
     return true
+  }
+
+  /** Opens the last conversation of a session's task again; false when it did not start. */
+  private async reopenSessionOf(file: TFile): Promise<boolean> {
+    try {
+      const runId = await resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE)
+      if (runId) this.aiRunPaneController?.openRun(runId)
+      return runId !== null
+    } catch (error: unknown) {
+      console.error('[TaskChuteView] Could not reopen the session of the task', error)
+      return false
+    }
   }
 
   private async duplicateAndStartInstance(inst: TaskInstance): Promise<void> {
@@ -3907,6 +3919,68 @@ export class TaskChuteView
         !(record.instanceId !== undefined && stoppedIds.has(record.instanceId)),
     )
     for (const record of offScreen) await stop(await this.createRunningInstanceFromRecord(record))
+  }
+
+  /**
+   * Starts, stops, resets or completes the note's task as its row here would,
+   * for a screen other than today's list (LEV-424). This view must be on today.
+   */
+  async changeTaskTimerForRequest(file: TFile, change: TaskTimerChange): Promise<TaskTimerChangeOutcome> {
+    return this.requestedTaskChange.apply(file, change)
+  }
+
+  private createRequestedTaskChange(): RequestedTaskChange {
+    return new RequestedTaskChange({
+      getRows: () => this.taskInstances,
+      // A paused routine can still be done once by hand.
+      loadCandidate: (file) =>
+        loadTaskCandidateForDate(this, file, this.getCurrentDateString(), { paused: true }),
+      dropCandidate: (candidate) => this.dropTaskCandidate(candidate),
+      moveCandidateToToday: async (candidate) => {
+        await this.moveTaskActionCandidateToDay(candidate)
+      },
+      addExtraRow: async (candidate) =>
+        (await this.duplicateInstance(candidate, true, undefined, { suppressNotice: true })) ?? null,
+      canStart: async (row) => {
+        const manager = this.plugin.aiTaskManager
+        return !manager || (await this.prepareAiRunForInstance(row, manager, 'manual')).kind !== 'failed'
+      },
+      start: (row) => this.startInstance(row),
+      hasComment: (row) => this.taskCompletionController.hasCommentData(row),
+      resume: (row) => this.taskTimeController.resumeDone(row),
+      complete: async (row, start, stop) => {
+        await this.taskTimeController.completeWithTimes(row, start, stop)
+        await this.taskExecutionService.afterCompleted(row)
+      },
+      reset: (row) => this.taskTimeController.resetTaskToIdle(row),
+      stopTimers: (taskPath) => this.stopTaskTimersForRequest(taskPath),
+      loadTimersOffList: async (taskPath) => {
+        const today = this.getCurrentDateString()
+        const onList = new Set(this.taskInstances.map((inst) => inst.instanceId))
+        const records = (await this.runningTasksService.loadAll()).filter(
+          (record) =>
+            record.taskPath === taskPath &&
+            record.date !== today &&
+            !(record.instanceId && onList.has(record.instanceId)),
+        )
+        return Promise.all(records.map((record) => this.createRunningInstanceFromRecord(record)))
+      },
+      resetTimerOffList: async (timer) => {
+        // Saving this day's rows does not touch the timers of another day.
+        await this.runningTasksService.deleteByInstanceOrPathStrict({
+          instanceId: timer.instanceId,
+          taskPath: timer.task.path,
+          legacyPathFallback: true,
+        })
+        return this.taskTimeController.resetTaskToIdle(timer)
+      },
+      isSession: (file) => isSessionTaskNote(this.app.metadataCache.getFileCache(file)?.frontmatter),
+      reopenSession: (file) => this.reopenSessionOf(file),
+    })
+  }
+
+  private dropTaskCandidate(candidate: TaskInstance): void {
+    this.linkedAiTaskCandidates = this.linkedAiTaskCandidates.filter((inst) => inst !== candidate)
   }
 
   /** Whether a row of this note runs on screen here (LEV-459 `stop-timer` stops it in this view). */

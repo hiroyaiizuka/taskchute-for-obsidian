@@ -1,5 +1,6 @@
 import { TFile, type App } from 'obsidian'
 import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
+import { inBackgroundView } from '@/app/taskchute/inBackgroundView'
 import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
@@ -145,16 +146,7 @@ async function inView<T>(
   work: (view: RequestView) => Promise<T>,
 ): Promise<T | 'no-view'> {
   if (view) return work(view)
-  const session = await viewController.createBackgroundView(BACKGROUND_VIEW_METHODS)
-  if (!session) return 'no-view'
-  try {
-    // Its first load may still be on its way; acting before it lands would
-    // race the restore of the running timers.
-    await session.view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
-    return await work(session.view)
-  } finally {
-    session.close()
-  }
+  return inBackgroundView(viewController, BACKGROUND_VIEW_METHODS, work)
 }
 
 function describeTaskNote(app: App, file: TFile): AiRequestTaskNote {
