@@ -16,6 +16,9 @@ test.each(['marked', 'terminal', 'headless', 'failure'])('scheduled %s', async o
   let state = null
   let calls = 0
   const launches = []
+  const starts = []
+  const stages = []
+  const expected = []
   const store = () => new AiTaskAmbientScheduleStateStore({
     loadLocalStorage: () => JSON.parse(JSON.stringify(state)),
     saveLocalStorage: (_, data) => { state = JSON.parse(JSON.stringify(data)) },
@@ -26,13 +29,10 @@ test.each(['marked', 'terminal', 'headless', 'failure'])('scheduled %s', async o
     executeCandidates: async (_, now) => {
       calls++
       const view = await app.openView(now)
-      const count = app.children.length
       const result = await view.runDueAmbientAiTasks([path], now)
       await flush()
-      const accepted = app.children.length - count
-      const run = app.manager.getActiveRunForTask(path)
-      trace.push([app.today, 'view', result.satisfiedPaths, result.startedRuns.length, accepted, run?.id])
-      if (accepted) launches.push([app.today, run.id])
+      starts.push(...result.startedRuns.map(r => [r.runId, r.path, r.instanceId]))
+      trace.push([app.today, 'view', result.satisfiedPaths])
       if (calls === 1 && ['terminal', 'headless'].includes(order)) {
         trace.push(['dispose', marked(), app.timers().map(t => t.instanceId)])
         scheduler.dispose()
@@ -41,24 +41,36 @@ test.each(['marked', 'terminal', 'headless', 'failure'])('scheduled %s', async o
     },
   })
   let scheduler = create()
+  async function check(stage, wanted) {
+    const before = app.children.length
+    const offset = starts.length
+    await scheduler.checkNow()
+    const children = app.children.slice(before).map(c => [c.runId, c.env.TCO_TASK_ID])
+    const started = starts.slice(offset)
+    const run = app.manager.getActiveRunForTask(path)
+    const match = Boolean(run?.id && run.instanceId && run.taskPath === path && run.taskId === 'tc-daily')
+    trace.push([stage, app.today, children, started, run?.id, run?.instanceId, run?.taskPath])
+    launches.push(...children.map(() => app.today))
+    stages.push({ stage, children, started, matched: !children.length || match })
+    expected.push({ stage, children: wanted ? [[run?.id, 'tc-daily']] : [],
+      started: wanted ? [[run?.id, path, run?.instanceId]] : [], matched: true })
+  }
   if (order === 'failure') {
     jest.spyOn(app.manager, 'prepareRun').mockRejectedValueOnce(new Error('preflight refused'))
-    await scheduler.checkNow()
-    expect(launches).toHaveLength(0)
+    await check('refused', false)
     expect(marked()).toBe(false)
-    await scheduler.checkNow()
+    await check('backoff', false)
     expect(calls).toBe(1)
     app.wait(1)
   }
-  await scheduler.checkNow()
-  expect(launches).toHaveLength(1)
+  await check('first', true)
   const first = marked()
   trace.push(['first', first, calls])
   scheduler.dispose()
   await app.reload()
   trace.push(['reload', app.timers().map(t => t.instanceId), app.ais()])
   scheduler = create()
-  await scheduler.checkNow()
+  await check('same', false)
   const same = marked()
   trace.push(['same', same, calls])
   if (app.manager.getActiveRunForTask(path)) {
@@ -67,12 +79,12 @@ test.each(['marked', 'terminal', 'headless', 'failure'])('scheduled %s', async o
   }
   if (app.row(path).state === 'running') await app.stop(path)
   app.wait(24 * 60)
-  await scheduler.checkNow()
+  await check('next', true)
   trace.push(['next', marked(), calls, launches])
   scheduler.dispose()
   observe('09-' + order, trace, {
-    first, same, next: marked(), days: launches.map(([day]) => day),
-  }, { first: ['marked', 'failure'].includes(order), same: true, next: true, days: [today, app.today] })
+    first, same, next: marked(), days: launches, stages,
+  }, { first: ['marked', 'failure'].includes(order), same: true, next: true, days: [today, app.today], stages: expected })
 })
 
 
