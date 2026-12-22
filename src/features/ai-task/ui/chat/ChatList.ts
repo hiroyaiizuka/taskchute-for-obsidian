@@ -27,11 +27,13 @@ export interface ChatPlace {
   onScreen: boolean
 }
 
+export type KnownChats = ReadonlyMap<string, ChatPlace & { name: string }>
+
 export interface ChatListHost {
   active(): readonly ActiveChat[]
   history(): { history: AgentSessionHistory; folder: string } | undefined
   /** The past chats whose origin is known, by `threadKey`, with the name they were given. */
-  known(): ReadonlyMap<string, ChatPlace & { name: string }>
+  known(): KnownChats
   projectName(path: string): string
   /** What is open beside the list: a run's id or a session's. */
   selected(): { runId?: string; sessionId?: string }
@@ -218,9 +220,9 @@ export class ChatList {
   }
 
   /** The past chats each group is to show. */
-  private wanted(): Map<string, Set<string>> {
+  private wanted(known = this.host.known()): Map<string, Set<string>> {
     const wanted = new Map<string, Set<string>>()
-    for (const [key, { project, onScreen }] of this.host.known()) {
+    for (const [key, { project, onScreen }] of known) {
       if (this.tab_ === 'screen' && !onScreen) continue
       const id = this.groupOf(project)
       wanted.set(id, (wanted.get(id) ?? new Set()).add(key))
@@ -288,10 +290,10 @@ export class ChatList {
     // A first search may have to read whole conversations.
     if (this.query) this.messageEl.setText(t('aiChat.searching', 'Searching…'))
     this.filledWith = this.filling()
-    const wanted = this.wanted()
-    const request = { folder: found.folder, query: this.query, archived: this.archived }
+    const known = this.host.known()
+    const wanted = this.wanted(known)
+    const request = { folder: found.folder, query: this.query, archived: this.archived, names: namesOf(known) }
     try {
-      const known = new Set(this.host.known().keys())
       const filled = await Promise.all(
         [...wanted].map(async ([id, only]) => {
           // Those of no project are read with the ones nothing is known of.
@@ -300,14 +302,13 @@ export class ChatList {
         }),
       )
       if (generation !== this.generation) return
-      const except = new Set([...known].filter((key) => !wanted.get('')?.has(key)))
-      const rest = this.tab_ === 'all' ? await found.history.page({ ...request, except }) : { items: [], nextCursor: null }
+      const rest = this.tab_ === 'all' ? await found.history.page({ ...request, ...withoutProject(known, wanted) }) : { items: [], nextCursor: null }
       if (generation !== this.generation) return
       const { filledWith } = this
       this.clear()
       this.filledWith = filledWith
       this.nextCursor = rest.nextCursor
-      for (const { id, items } of [...filled, { id: '', items: rest.items }]) this.addPast(id, items)
+      for (const { id, items } of [...filled, { id: '', items: rest.items }]) this.addPast(id, items, known)
     } finally {
       if (generation === this.generation) this.loading = false
     }
@@ -321,27 +322,28 @@ export class ChatList {
     const { generation } = this
     this.loading = true
     try {
-      const own = this.wanted().get('')
+      const known = this.host.known()
       const page = await found.history.page({
         folder: found.folder,
         query: this.query,
         archived: this.archived,
-        except: new Set([...this.host.known().keys()].filter((key) => !own?.has(key))),
+        names: namesOf(known),
+        ...withoutProject(known, this.wanted(known)),
         cursor: this.nextCursor,
       })
       if (generation !== this.generation) return
       this.nextCursor = page.nextCursor
-      this.addPast('', page.items)
+      this.addPast('', page.items, known)
     } finally {
       if (generation === this.generation) this.loading = false
     }
     this.render()
   }
 
-  private addPast(id: string, items: readonly AgentSessionListItem[]): void {
+  private addPast(id: string, items: readonly AgentSessionListItem[], known: KnownChats): void {
     if (items.length === 0) return
     const group = this.group(id)
-    for (const item of items) this.pastRow(group.pastEl, item)
+    for (const item of items) this.pastRow(group.pastEl, item, known)
     group.latest = Math.max(group.latest, items[0].updatedAt)
   }
 
@@ -389,11 +391,11 @@ export class ChatList {
     iconButton(row.actionsEl, 'x', t('aiChat.close', 'Stop and close'), () => this.host.close(chat))
   }
 
-  private pastRow(parent: HTMLElement, item: AgentSessionListItem): void {
+  private pastRow(parent: HTMLElement, item: AgentSessionListItem, known: KnownChats): void {
     const key = threadKey(item.host, item.id)
     const row = this.row(parent, {
       host: item.host,
-      title: this.host.known().get(key)?.name || item.title,
+      title: known.get(key)?.name || item.title,
       // While searching, where the words are.
       snippet: item.matchText ?? item.lastText ?? item.firstText ?? '',
       at: item.updatedAt,
@@ -439,6 +441,16 @@ export class ChatList {
     meta.createSpan({ text: timeAgo(chat.at) })
     return { el, titleEl, tagsEl, actionsEl }
   }
+}
+
+function namesOf(known: KnownChats): ReadonlyMap<string, string> {
+  return new Map([...known].map(([key, { name }]) => [key, name]))
+}
+
+/** Those nothing is known of, and those known to have no project, wherever they ran. */
+function withoutProject(known: KnownChats, wanted: ReadonlyMap<string, ReadonlySet<string>>): { also?: ReadonlySet<string>; except: ReadonlySet<string> } {
+  const also = wanted.get('')
+  return { also, except: new Set([...known.keys()].filter((key) => !also?.has(key))) }
 }
 
 /** A click, or Enter or Space, on something that is not a button itself. */

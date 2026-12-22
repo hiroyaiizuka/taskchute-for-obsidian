@@ -253,11 +253,18 @@ export class ChatView extends ItemView {
       .sort((left, right) => right.startedAt - left.startedAt)
   }
 
-  private knownChats(): ReadonlyMap<string, ChatPlace & { name: string }> {
+  private knownChats(): KnownChats {
     const scope = this.currentScreen.scope()
     const threads = this.manager?.getChatThreads()?.list() ?? []
+    // Most of them are of the same few projects.
+    const present = new Map<string, boolean>()
+    const exists = (path: string): boolean => {
+      const known = present.get(path) ?? this.host.projectName(path) !== undefined
+      present.set(path, known)
+      return known
+    }
     return new Map(
-      threads.map((thread) => [threadKey(thread.host, thread.sessionId), { ...this.placeOf(thread, scope), name: thread.name }]),
+      threads.map((thread) => [threadKey(thread.host, thread.sessionId), { ...this.placeOf(thread, scope, exists), name: thread.name }]),
     )
   }
 
@@ -266,10 +273,14 @@ export class ChatView extends ItemView {
     return this.manager?.getChatThreads()?.find(host, sessionId) ?? record?.origin ?? {}
   }
 
-  private placeOf(origin: ChatOrigin, scope: ReturnType<CurrentChatScreen['scope']>): ChatPlace {
+  private placeOf(
+    origin: ChatOrigin,
+    scope: ReturnType<CurrentChatScreen['scope']>,
+    exists = (path: string): boolean => this.host.projectName(path) !== undefined,
+  ): ChatPlace {
     const { project } = origin
     return {
-      ...(project !== undefined && this.host.projectName(project) !== undefined ? { project } : {}),
+      ...(project !== undefined && exists(project) ? { project } : {}),
       onScreen: scope?.has(origin) ?? false,
     }
   }
