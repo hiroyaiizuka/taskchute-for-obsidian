@@ -71,6 +71,16 @@ export class TaskCardDialog extends Modal {
     })
 
     this.bodyEl = this.contentEl.createDiv({ cls: 'task-card-dialog__body markdown-rendered' })
+    this.bodyEl.addEventListener('click', (event) => {
+      const target = event.target as Node | null
+      const link = target?.instanceOf(HTMLElement) ? target.closest<HTMLElement>('a.internal-link') : null
+      const path = this.host.getCard()?.task.path
+      const href = link?.dataset.href ?? link?.getAttribute('href')
+      if (!href || !path) return
+      event.preventDefault()
+      this.close()
+      void this.app.workspace.openLinkText(href, path, 'tab')
+    })
     this.listEl = this.contentEl.createDiv({ cls: 'task-card-dialog__comments' })
     this.completionEl = this.contentEl.createDiv({ cls: 'task-card-dialog__completion' })
     this.composerEl = this.contentEl.createDiv({ cls: 'task-card-dialog__composer' })

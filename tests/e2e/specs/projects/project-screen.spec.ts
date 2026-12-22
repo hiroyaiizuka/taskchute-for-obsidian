@@ -194,6 +194,17 @@ test("a card opens on its state, its note and its comments", async ({ obsidian }
   await expect.poll(() => page.evaluate(() => (window.app.workspace as unknown as { getActiveFile(): { path: string } | null }).getActiveFile()?.path)).toBe(outline)
 })
 
+test("a link in the note opens from the card", async ({ obsidian }) => {
+  const { page, vaultDir } = obsidian
+  await seed(page)
+  fs.appendFileSync(path.join(vaultDir, TASK_FOLDER, "Write the outline.md"), "\nFor [[Open the school]].\n")
+  await openScreen(page)
+  await card(page, "Write the outline").click()
+  await page.locator(".task-card-dialog a.internal-link").click()
+  await expect(page.locator(".task-card-dialog")).toHaveCount(0)
+  await expect.poll(() => page.evaluate(() => (window.app.workspace as unknown as { getActiveFile(): { path: string } | null }).getActiveFile()?.path)).toBe("Goals/Open the school.md")
+})
+
 test("on a phone a card moves by its grip, held with a finger", async ({ obsidian }) => {
   const { page, vaultDir } = obsidian
   await seed(page)
