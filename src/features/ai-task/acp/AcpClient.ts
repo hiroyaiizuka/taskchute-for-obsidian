@@ -37,7 +37,8 @@ const STOP_GRACE_MS = 3_000
 
 export interface AcpClientEvents {
   onUpdate(update: SessionUpdate): void
-  onPermission(request: RequestPermissionRequest): Promise<RequestPermissionOutcome>
+  /** `signal` aborts when the question is over without an answer: the turn was stopped, or the agent withdrew it. */
+  onPermission(request: RequestPermissionRequest, signal: AbortSignal): Promise<RequestPermissionOutcome>
   /** The agent ended without being told to. */
   onExit(error: AcpExitError): void
   onConfig?(options: SessionConfigOption[]): void
@@ -96,7 +97,11 @@ export class AcpClient {
   private sessionId: string | null = null
   /** What arrived about a session whose id is not known yet. */
   private early: SessionNotification[] | null = null
-  private readonly openPermissions = new Set<() => void>()
+  private readonly openPermissions = new Set<AbortController>()
+  /** The turn was told to stop but has not ended yet. */
+  private cancelling = false
+  /** Messages the agent has not finished answering. */
+  private turns = 0
   private capabilities: AgentCapabilities = {}
   private methods: AcpSignInMethod[] = []
   /** The settings of the session, such as its model. */
@@ -131,9 +136,9 @@ export class AcpClient {
     if (this.process) throw new Error('The agent is already started')
     const process = this.spawn([], {})
     const connection = new AcpConnection((line) => process.writeStdin?.(line), {
-      onRequest: (method, params) =>
+      onRequest: (method, params, signal) =>
         method === 'session/request_permission'
-          ? this.askPermission(params as RequestPermissionRequest)
+          ? this.askPermission(params as RequestPermissionRequest, signal)
           : undefined,
       onNotification: (method, params) => {
         if (method === 'session/update') this.receiveUpdate(params as SessionNotification)
@@ -260,13 +265,20 @@ export class AcpClient {
   /** Sends a message; resolves when the agent has finished its turn. */
   async prompt(prompt: ContentBlock[]): Promise<StopReason> {
     const sessionId = this.requireSession()
-    const { stopReason } = await this.request<PromptResponse>('session/prompt', { sessionId, prompt })
-    return stopReason
+    this.cancelling = false
+    this.turns += 1
+    try {
+      return (await this.request<PromptResponse>('session/prompt', { sessionId, prompt })).stopReason
+    } finally {
+      this.turns -= 1
+      if (this.turns === 0) this.cancelling = false
+    }
   }
 
   /** Ends the current turn; `prompt` then resolves with 'cancelled'. */
   cancelTurn(): void {
     if (!this.connection || this.sessionId === null) return
+    this.cancelling = this.turns > 0
     this.connection.notify('session/cancel', { sessionId: this.sessionId })
     this.settlePermissions()
   }
@@ -319,24 +331,28 @@ export class AcpClient {
     this.options.events.onUpdate(update)
   }
 
-  private async askPermission(request: RequestPermissionRequest): Promise<{ outcome: RequestPermissionOutcome }> {
+  private async askPermission(
+    request: RequestPermissionRequest,
+    withdrawn: AbortSignal,
+  ): Promise<{ outcome: RequestPermissionOutcome }> {
     const cancelled: RequestPermissionOutcome = { outcome: 'cancelled' }
-    if (request.sessionId !== this.sessionId) return { outcome: cancelled }
-    let settle = (): void => undefined
+    if (this.cancelling || request.sessionId !== this.sessionId) return { outcome: cancelled }
+    const over = new AbortController()
     // The agent waits for an answer also after its turn was cancelled.
     const settled = new Promise<RequestPermissionOutcome>((resolve) => {
-      settle = () => resolve(cancelled)
+      over.signal.addEventListener('abort', () => resolve(cancelled))
     })
-    this.openPermissions.add(settle)
+    withdrawn.addEventListener('abort', () => over.abort())
+    this.openPermissions.add(over)
     try {
-      return { outcome: await Promise.race([this.options.events.onPermission(request), settled]) }
+      return { outcome: await Promise.race([this.options.events.onPermission(request, over.signal), settled]) }
     } finally {
-      this.openPermissions.delete(settle)
+      this.openPermissions.delete(over)
     }
   }
 
   private settlePermissions(): void {
-    for (const settle of this.openPermissions) settle()
+    for (const permission of this.openPermissions) permission.abort()
   }
 
   private setConfig(options: SessionConfigOption[] | null | undefined): void {

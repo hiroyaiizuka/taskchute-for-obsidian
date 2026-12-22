@@ -20,8 +20,11 @@ export class AcpRequestError extends Error {
 }
 
 export interface AcpConnectionHandlers {
-  /** Answers a request of the agent. Return undefined for a method that is not supported. */
-  onRequest(method: string, params: unknown): Promise<unknown> | undefined
+  /**
+   * Answers a request of the agent. Return undefined for a method that is not
+   * supported. `signal` aborts when the agent no longer waits for the answer.
+   */
+  onRequest(method: string, params: unknown, signal: AbortSignal): Promise<unknown> | undefined
   onNotification(method: string, params: unknown): void
 }
 
@@ -53,6 +56,8 @@ function toRequestError(error: unknown): AcpRequestError {
 
 export class AcpConnection {
   private readonly pending = new Map<number, PendingRequest>()
+  /** The agent's requests that are being answered, by their id. */
+  private readonly answering = new Map<unknown, AbortController>()
   private nextId = 0
   private buffer = ''
   private closedWith: Error | null = null
@@ -141,6 +146,10 @@ export class AcpConnection {
   }
 
   private receiveNotification(method: string, params: unknown): void {
+    if (method === CANCEL_REQUEST) {
+      if (isRecord(params)) this.answering.get(params['requestId'])?.abort()
+      return
+    }
     try {
       this.handlers.onNotification(method, params)
     } catch (error) {
@@ -150,8 +159,10 @@ export class AcpConnection {
   }
 
   private async answer(id: unknown, method: string, params: unknown): Promise<void> {
+    const withdrawn = new AbortController()
+    this.answering.set(id, withdrawn)
     try {
-      const answer = this.handlers.onRequest(method, params)
+      const answer = this.handlers.onRequest(method, params, withdrawn.signal)
       if (answer === undefined) {
         this.send({ id, error: { code: METHOD_NOT_FOUND, message: `Method not found: ${method}` } })
         return
@@ -160,6 +171,8 @@ export class AcpConnection {
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       this.send({ id, error: { code: INTERNAL_ERROR, message } })
+    } finally {
+      this.answering.delete(id)
     }
   }
 }
