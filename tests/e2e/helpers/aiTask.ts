@@ -171,8 +171,11 @@ export async function createLinkedPair(page: Page): Promise<LinkedPair> {
 
 export async function openTaskChute(page: Page): Promise<void> {
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-taskchute-view`)
-  // For a moment there can be a second one: an AI task that is due starts in a tab of its own.
-  await expect(page.locator(".taskchute-view-root")).toHaveCount(1)
+  // For a moment there can be a second one, not shown: an AI task that is due starts in a tab of its own.
+  await expect(async () => {
+    await expect(page.locator(".taskchute-view-root")).toHaveCount(1, { timeout: 1_000 })
+    await expect(page.locator(".taskchute-view-root")).toBeVisible({ timeout: 100 })
+  }).toPass({ timeout: 30_000 })
 }
 
 /** The row of the task note at `taskPath` (the first instance, if several). */

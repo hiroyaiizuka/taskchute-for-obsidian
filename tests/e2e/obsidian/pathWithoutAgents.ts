@@ -16,6 +16,10 @@ function commandsIn(dir: string): string[] {
  * `value` without the AI programs installed on this machine: the plugin looks
  * at PATH first, so a test would talk to them and not to its stand-in. A folder
  * that holds one is replaced by links to the rest of it, such as its Node.js.
+ *
+ * Not hidden: programs the plugin finds without this PATH (/usr/local/bin and
+ * /opt/homebrew/bin, what the login shell adds, npm's folder on Windows), and
+ * on Windows those beside node.exe.
  */
 export function pathWithoutAgents(value: string, linksDir: string): string {
   return value
