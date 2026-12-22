@@ -76,13 +76,9 @@ export class ChatThreadStore {
     let changed = false
     for (const [key, thread] of this.threads) {
       const next = { ...thread }
-      for (const field of ORIGIN_KEYS) {
-        const was = thread[field]
-        if (was === oldPath) next[field] = path
-        else if (was?.startsWith(`${oldPath}/`)) next[field] = path + was.slice(oldPath.length)
-        if (next[field] !== was) changed = true
-      }
+      if (!moveOrigin(next, oldPath, path)) continue
       this.threads.set(key, next)
+      changed = true
     }
     if (changed) this.save()
   }
@@ -105,6 +101,18 @@ export class ChatThreadStore {
       // Kept in memory until Obsidian closes.
     }
   }
+}
+
+/** Follows a rename of a note, or of a folder of notes, in place. Returns whether it was about this chat. */
+export function moveOrigin(origin: ChatOrigin, oldPath: string, path: string): boolean {
+  let moved = false
+  for (const key of ORIGIN_KEYS) {
+    const was = origin[key]
+    if (was !== oldPath && !was?.startsWith(`${oldPath}/`)) continue
+    origin[key] = path + was.slice(oldPath.length)
+    moved = true
+  }
+  return moved
 }
 
 /** As the archive names a session, so that one key finds both. */

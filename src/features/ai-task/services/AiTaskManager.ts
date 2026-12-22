@@ -54,7 +54,7 @@ import {
 import type { AcpSetupItem } from '../acp/acpSetup'
 import { runHandle, type ChatConversation, type ChatConversationDeps } from '../chat/ChatConversation'
 import type { ChatItem } from '../chat/ChatTranscript'
-import type { ChatOrigin, ChatThreadStore } from '../chat/ChatThreadStore'
+import { moveOrigin, type ChatOrigin, type ChatThreadStore } from '../chat/ChatThreadStore'
 import { chatName } from '../chat/chatName'
 import { allowsEverything, chatLaunchSettings } from '../chat/chatLaunchSettings'
 import type { FollowUpLogInfo } from './AiTaskLogWriter'
@@ -953,6 +953,7 @@ export class AiTaskManager {
     }
     for (const internal of this.runs.values()) {
       const { record } = internal
+      if (record.origin) moveOrigin(record.origin, from, to)
       const path = moved(internal.movedTo ?? record.taskPath)
       if (!ACTIVE_STATUSES.has(record.status)) internal.movedTo = path
       else if (path !== record.taskPath) {
