@@ -11,8 +11,8 @@ export interface AiAskOptions extends Pick<ChatConversationDeps, 'env' | 'settin
   signal?: AbortSignal
 }
 
-/** Why there is no answer. `setup` and `signIn` are for the user to put right. */
-export type AiAskProblem = 'setup' | 'signIn' | 'stopped' | 'failed'
+/** Why there is no answer. `host`, `setup` and `signIn` are for the user to put right. */
+export type AiAskProblem = 'host' | 'setup' | 'signIn' | 'stopped' | 'failed'
 
 export class AiAskError extends Error {
   constructor(

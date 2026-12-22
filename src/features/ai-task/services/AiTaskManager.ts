@@ -52,7 +52,8 @@ import {
   unloggedEventsOfEarlierRelease,
 } from './aiRunTurns'
 import type { AcpSetupItem } from '../acp/acpSetup'
-import { answerOf, type AiAskOptions } from '../chat/askOnce'
+import { getAcpAgent } from '../acp/acpAgents'
+import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
 import { runHandle, type ChatConversation, type ChatConversationDeps } from '../chat/ChatConversation'
 import type { ChatItem } from '../chat/ChatTranscript'
 import { moveOrigin, type ChatOrigin, type ChatThreadStore } from '../chat/ChatThreadStore'
@@ -2138,6 +2139,7 @@ export class AiTaskManager {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
     const { signal, message, ...rest } = options
+    if (!getAcpAgent(rest.host).replyOnly) throw new AiAskError('host')
     const conversation = chat.createConversation({ ...rest, isReplyOnly: true })
     this.asking.add(conversation)
     try {

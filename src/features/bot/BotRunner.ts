@@ -1,7 +1,7 @@
 import { Platform } from 'obsidian'
 import { t } from '@/i18n'
+import { replyOnlyHost } from '@/features/ai-task/acp/replyOnlyHost'
 import { AiAskError } from '@/features/ai-task/chat/askOnce'
-import { resolveDefaultAiHost } from '@/features/ai-task/config/enabledAgents'
 import { describeDeviceLabel } from '@/features/license'
 import { ExecutionLogService } from '@/features/log/services/ExecutionLogService'
 import { DeviceIdentityService } from '@/services/DeviceIdentityService'
@@ -218,8 +218,10 @@ export class BotRunner {
     const manager = this.plugin.aiTaskManager
     const cwd = manager?.getSessionHistory()?.folder
     if (!manager || cwd === undefined) throw new AiAskError('setup')
+    const host = replyOnlyHost(this.plugin.settings)
+    if (!host) throw new AiAskError('host')
     return manager.ask({
-      host: resolveDefaultAiHost(this.plugin.settings),
+      host,
       cwd,
       message,
       env: { TCO_BOT_ID: bot.id },
@@ -243,6 +245,7 @@ export class BotRunner {
 
 function problemText(error: unknown): string {
   const problem = error instanceof AiAskError ? error.problem : 'failed'
+  if (problem === 'host') return t('bot.run.host', 'A bot needs Claude Code or Codex')
   if (problem === 'setup') return t('bot.run.setup', 'The AI is not ready to use')
   if (problem === 'signIn') return t('bot.run.signIn', 'The AI is signed out')
   return ''

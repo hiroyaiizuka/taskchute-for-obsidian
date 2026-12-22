@@ -1909,6 +1909,7 @@ export const en = {
     received: "Waiting for the bot",
     rename: "Rename",
     run: {
+      host: "A bot needs Claude Code or Codex",
       cards: "waiting for you {count}",
       checked: "7 things checked",
       closed: "Did not run, Obsidian was closed",
