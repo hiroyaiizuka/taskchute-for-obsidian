@@ -3,7 +3,8 @@ import { Obsidian } from '@tests/features/ai-task/renamedNoteHarness'
 import { flush } from '@tests/features/ai-task/aiRunTurnsHarness'
 import { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import type { CommentStore } from '@/features/comments/CommentsController'
-import type { DayState, TaskInstance } from '@/types'
+import { ProjectNoteSyncService } from '@/features/project/services/ProjectNoteSyncService'
+import type { DayComment, DayState, TaskInstance } from '@/types'
 
 const TODAY = '2026-12-16'
 const OTHER_DAY = '2026-12-15'
@@ -14,12 +15,21 @@ type Internals = {
   duplicateInstance(inst: TaskInstance, quiet: boolean): Promise<TaskInstance | undefined>
   deleteTask(inst: TaskInstance): Promise<void>
   taskMutationService: { moveInstanceToSlot(inst: TaskInstance, slot: string): Promise<void> }
-  taskReloadCoordinator: { checkBoundaryTasks(): Promise<void> }
+  taskReloadCoordinator: { scheduleBoundaryCheck(): void }
   taskScheduleController: { moveTaskToDate(inst: TaskInstance, date: string): Promise<unknown> }
-  dayStateFiles: { recoverMonth(month: string, redraw: () => Promise<void>): Promise<void> | undefined }
+  dayStateFiles: {
+    recoverMonth(month: string, redraw: () => Promise<void>): Promise<void> | undefined
+    loadDay(date: Date): Promise<DayState>
+  }
   timerService: unknown
+  reconcileInterruptedAiRunTasks(): Promise<void>
+  completeLinkedAiRunTimers(instances: TaskInstance[]): Promise<void>
   setupEventListeners(): void
-  commentsController: { host: { store: CommentStore } }
+  commentsController: {
+    host: { store: CommentStore }
+    startEdit(comment: DayComment): void
+    saveEdit(comment: DayComment, text: string): Promise<void>
+  }
   mountComments(root: HTMLElement, list: HTMLElement): void
   taskKeyboardController: { initialize: () => void }
 }
@@ -346,7 +356,7 @@ describe('a view left with an old month, whose file is whole again', () => {
   }
 
   const rowOf = (view: TaskChuteView, duplicated: boolean) =>
-    view.taskInstances.find((inst) => inst.task.path === ROUTINE && inst.instanceId.startsWith('copy-') === duplicated)!
+    view.taskInstances.find((inst) => inst.task.path === ROUTINE && (duplicated ? inst.instanceId.startsWith('copy-') : inst.instanceId.endsWith('_base')))!
 
   const changes = {
     duplicate: {
@@ -439,20 +449,69 @@ describe('a view left with an old month, whose file is whole again', () => {
     expect([app.log(TODAY).map((entry) => entry.taskPath), app.log(TOMORROW), app.timers()]).toEqual([[path], [], []])
   })
 
-  it('starts a duplicated row of a past day today, though another day is shown meanwhile', async () => {
-    const { view } = await openOldView(
+  describe('a row of a past day is started', () => {
+    const YESTERDAY = new Date(2026, 11, 15)
+    const AI_NOTE = 'TaskChute/Task/Agent.md'
+    const openYesterday = () => openOldView(
       { [OTHER_DAY]: day('other day', { duplicatedInstances: [copy('copy-15')] }), [TODAY]: day('today'), [TOMORROW]: day('tomorrow') },
-      { routine: true, shown: new Date(2026, 11, 15) },
+      { routine: true, shown: YESTERDAY },
     )
-    let shown: Promise<void> | undefined
-    whileLoading(view, () => { shown = showTomorrow(view) })
+    const openAiYesterday = () => {
+      app.aiTask('Agent', 'tc-ai', { target_date: OTHER_DAY })
+      return openYesterday()
+    }
+    const targetDate = (path: string) => app.vault.frontmatter(path).target_date
 
-    await view.startInstance(rowOf(view, true))
-    await shown
-    await flush()
+    it.each([
+      ['a duplicated row', openYesterday, (view: TaskChuteView) => rowOf(view, true)],
+      ['a routine', openYesterday, (view: TaskChuteView) => rowOf(view, false)],
+      ['an AI task', openAiYesterday, (view: TaskChuteView) => app.row(AI_NOTE, view)],
+    ])('starts nothing for %s when another day is shown meanwhile', async (_name, open, row) => {
+      const { view } = await open()
+      const before = [text(), targetDate(ROUTINE), app.vault.files.has(AI_NOTE) && targetDate(AI_NOTE)]
+      let shown: Promise<void> | undefined
+      whileLoading(view, () => { shown = showTomorrow(view) })
 
-    expect(app.timers()).toMatchObject([{ date: TODAY, instanceId: 'copy-15' }])
-    expect([OTHER_DAY, TODAY, TOMORROW].map((key) => saved()[key].duplicatedInstances.map((d) => d.instanceId))).toEqual([[], ['copy-15'], []])
+      await view.startInstance(row(view))
+      await shown
+      await flush()
+
+      expect([text(), targetDate(ROUTINE), app.vault.files.has(AI_NOTE) && targetDate(AI_NOTE)]).toEqual(before)
+      expect([app.timers(), app.log(TODAY), app.ais(), app.children]).toEqual([[], [], [], []])
+      expect(notices()).toEqual(['Failed to start task'])
+    })
+
+    it('starts an AI task once the month is read again', async () => {
+      const { view } = await openAiYesterday()
+      await view.startInstance(app.row(AI_NOTE, view))
+      await flush()
+      expect([app.timers().map((timer) => timer.taskPath), app.ais(), targetDate(AI_NOTE)]).toEqual([[AI_NOTE], [['Agent', 'running']], TODAY])
+    })
+
+    it('counts from when it was pressed', async () => {
+      const { view } = await openYesterday()
+      const pressed = Date.now()
+      whileLoading(view, () => app.wait(2))
+      await view.startInstance(rowOf(view, true))
+      await flush()
+      expect(app.timers().map((timer) => [timer.date, timer.instanceId, new Date(timer.startTime).getTime()])).toEqual([[TODAY, 'copy-15', pressed]])
+    })
+
+    it.each([
+      ['a duplicated row', openYesterday, (view: TaskChuteView) => rowOf(view, true), 0],
+      ['an AI task', openAiYesterday, (view: TaskChuteView) => app.row(AI_NOTE, view), 1],
+    ])('starts %s once when it is pressed twice', async (_name, open, row, runs) => {
+      const { view } = await open()
+      const pressed = row(view)
+      let second: Promise<void> | undefined
+      whileLoading(view, () => { second = view.startInstance(pressed) })
+      await view.startInstance(pressed)
+      await second
+      await flush()
+      expect(app.timers().map((timer) => [timer.date, timer.instanceId])).toEqual([[TODAY, pressed.instanceId]])
+      expect(app.children).toHaveLength(runs)
+      expect(view.taskInstances.filter((inst) => inst.state === 'running')).toHaveLength(1)
+    })
   })
 
   it('leaves a duplicated row on its day when another day is shown while it is moved to a third', async () => {
@@ -466,6 +525,225 @@ describe('a view left with an old month, whose file is whole again', () => {
     await flush()
 
     expect(text()).toBe(before)
+  })
+
+  describe('and something else happens while it is read again', () => {
+    const rich = (name: string, id: string) => day(name, {
+      duplicatedInstances: [copy(id)],
+      hiddenRoutines: [{ path: 'TaskChute/Task/Far.md', instanceId: null, hiddenAt: 5 }],
+      deletedInstances: [{ path: ROUTINE, deletionType: 'temporary', instanceId: 'gone', deletedAt: 9, timestamp: 9 }],
+    })
+    const richDays = () => ({ [OTHER_DAY]: rich('other day', 'copy-15'), [TODAY]: rich('today', 'copy-16'), [TOMORROW]: rich('tomorrow', 'copy-17') })
+    const mount = (view: TaskChuteView) => {
+      internals(view).mountComments(document.createElement('div'), document.createElement('div'))
+      return internals(view).commentsController
+    }
+    /** Runs `during` once, before the redraw first reads a day. */
+    const beforeDayIsRead = (view: TaskChuteView, during: () => void) => {
+      const store = internals(view).dayStateFiles
+      const loadDay = store.loadDay.bind(store)
+      jest.spyOn(store, 'recoverMonth').mockImplementationOnce((month, redraw) =>
+        Object.getPrototypeOf(store).recoverMonth.call(store, month, async () => {
+          jest.spyOn(store, 'loadDay').mockImplementationOnce(async (date) => { during(); return loadDay(date) })
+          await redraw()
+        }))
+    }
+    const events = {
+      'the list is drawn': (view: TaskChuteView) => void view.sortTaskInstancesByTimeOrder(),
+      'a comment is opened': (view: TaskChuteView) => mount(view).startEdit(day('today').comments![0]),
+      'another row is started': (view: TaskChuteView) => view.startInstance(rowOf(view, false)),
+      'another row is duplicated': (view: TaskChuteView) => changes.duplicate.run(view),
+      'a comment is edited': (view: TaskChuteView) => mount(view).saveEdit(day('today').comments![0], 'edited'),
+    }
+    const eventNames = Object.keys(events) as Array<keyof typeof events>
+
+    it.each(eventNames.flatMap((name) => [
+      [name, 'before a day is read', beforeDayIsRead], [name, 'before the list is', whileLoading],
+    ] as const))('keeps every record when %s %s', async (name, _when, meanwhile) => {
+      const { view } = await openOldView(richDays(), { routine: true })
+      let other: unknown
+      meanwhile(view, () => { other = events[name](view) })
+
+      await changes['delete a duplicated row'].run(view)
+      await other
+      await flush()
+
+      const again = name === 'another row is duplicated' ? 1 : 0
+      expect(saved()[TODAY].duplicatedInstances).toHaveLength(again)
+      expect(saved()[TODAY].hiddenRoutines).toHaveLength(2)
+      expect(saved()[TODAY].deletedInstances.map((entry) => entry.instanceId)).toEqual(['gone', 'copy-16'])
+      expect(comments(TODAY)).toEqual([name === 'a comment is edited' ? 'edited' : 'today'])
+      expect(app.timers()).toHaveLength(name === 'another row is started' ? 1 : 0)
+      expect(view.taskInstances.filter((inst) => inst.state === 'running')).toHaveLength(app.timers().length)
+      expect([OTHER_DAY, TOMORROW].map((key) => saved()[key])).toEqual([rich('other day', 'copy-15'), rich('tomorrow', 'copy-17')].map((state) => expect.objectContaining(state) as DayState))
+    })
+
+    it('changes the day on screen after a comment went to the day it was written on', async () => {
+      const { view } = await openOldView(richDays(), { routine: true })
+      let shown: Promise<void> | undefined
+      whileLoading(view, () => { shown = showTomorrow(view) })
+      await mount(view).host.store.addCommentTo(TODAY, { text: 'added' })
+      await shown
+
+      await internals(view).taskScheduleController.moveTaskToDate(rowOf(view, true), '2026-12-20')
+      await flush()
+
+      expect(comments(TODAY)).toEqual(['added', 'today'])
+      expect([TODAY, TOMORROW, '2026-12-20'].map((key) => saved()[key]?.duplicatedInstances.length)).toEqual([1, 0, 1])
+      expect(app.vault.frontmatter(ROUTINE).target_date).toBeUndefined()
+    })
+
+    it.each(['idle', 'running'])('leaves the note and the timer of an %s routine when its move is refused', async (state) => {
+      const { view, other } = await openOldView(richDays(), { routine: true })
+      if (state === 'running') {
+        await view.startInstance(rowOf(view, false))
+        unreadable = true
+        other.dayStateManager.clear()
+        await other.dayStateManager.ensure(TODAY)
+        unreadable = false
+      }
+      const before = [text(), app.vault.files.get(ROUTINE)!.text, app.timers()]
+      let shown: Promise<void> | undefined
+      whileLoading(view, () => { shown = showTomorrow(view) })
+
+      expect(await internals(view).taskScheduleController.moveTaskToDate(rowOf(view, false), '2026-12-20')).toBe(false)
+      await shown
+      await flush()
+
+      expect([text(), app.vault.files.get(ROUTINE)!.text, app.timers()]).toEqual(before)
+    })
+
+    it.each([
+      ['deleted', (view: TaskChuteView, row: TaskInstance) => internals(view).deleteTask(row)],
+      ['moved', (view: TaskChuteView, row: TaskInstance) => internals(view).taskScheduleController.moveTaskToDate(row, '2026-12-20')],
+    ])('leaves the routine alone when a duplicated row gone from the file is %s', async (_name, change) => {
+      const { view } = await openOldView(richDays(), { routine: true })
+      const row = rowOf(view, true)
+      app.vault.put(PATH, file({ ...richDays(), [TODAY]: { ...rich('today', 'copy-16'), duplicatedInstances: [] } }))
+      const before = text()
+      await change(view, row)
+      await flush()
+      expect([text(), app.vault.frontmatter(ROUTINE).target_date]).toEqual([before, undefined])
+    })
+
+    it.each(['stopped', 'stopped while another change waits'])('says how long a task took when it is %s', async (how) => {
+      const path = app.humanTask('Work', 'tc-work')
+      const { view, other } = await openOldView(richDays(), { routine: true })
+      await app.play(path, view)
+      app.wait(25)
+      unreadable = true
+      other.dayStateManager.clear()
+      await other.dayStateManager.ensure(TODAY)
+      unreadable = false
+      ;(Notice as unknown as jest.Mock).mockClear()
+      const row = app.row(path, view)
+      if (how === 'stopped') await view.stopInstance(row)
+      else {
+        let stopped: Promise<void> | undefined
+        whileLoading(view, () => { stopped = view.stopInstance(row) })
+        await changes.duplicate.run(view)
+        await stopped
+      }
+      await flush()
+      expect(notices()).toContain('Completed Work (25 min)')
+      expect([app.log(TODAY).map((entry) => entry.durationSec), app.timers()]).toEqual([[1500], []])
+      expect(app.row(path, view)).toMatchObject({ state: 'done' })
+    })
+
+    it('finishes when the list also stops a row whose AI has ended', async () => {
+      const path = app.humanTask('Work', 'tc-work')
+      const { view, other } = await openOldView(richDays(), { routine: true })
+      await app.play(path, view)
+      app.wait(25)
+      unreadable = true
+      other.dayStateManager.clear()
+      await other.dayStateManager.ensure(TODAY)
+      unreadable = false
+      jest.spyOn(internals(view), 'reconcileInterruptedAiRunTasks').mockImplementationOnce(() =>
+        internals(view).completeLinkedAiRunTimers([app.row(path, view)]))
+      await changes.duplicate.run(view)
+      await flush()
+      expect(saved()[TODAY].duplicatedInstances).toHaveLength(2)
+      expect([app.log(TODAY).map((entry) => entry.durationSec), app.timers()]).toEqual([[1500], []])
+    })
+
+    it('updates the project once when the comment of a running row is edited, though another day is shown', async () => {
+      const path = app.humanTask('Work', 'tc-work')
+      const { view, other } = await openOldView(richDays(), { routine: true })
+      await app.play(path, view)
+      const row = app.row(path, view)
+      const controller = mount(view)
+      const comment = (await controller.host.store.addCommentTo(TODAY, { text: 'note', instanceId: row.instanceId }))!
+      unreadable = true
+      other.dayStateManager.clear()
+      await other.dayStateManager.ensure(TODAY)
+      unreadable = false
+      const sync = jest.spyOn(ProjectNoteSyncService.prototype, 'syncRunningTaskComment').mockResolvedValue(true)
+      let shown: Promise<void> | undefined
+      whileLoading(view, () => { shown = showTomorrow(view) })
+      await controller.saveEdit(comment, 'rewritten')
+      await shown
+      await flush()
+      expect(comments(TODAY)).toEqual(['rewritten', 'today'])
+      expect(sync.mock.calls.map(([inst, change]) => [inst.task.path, change.type, change.comment.text])).toEqual([[path, 'update', 'rewritten']])
+    })
+  })
+
+  describe('in two months', () => {
+    const JANUARY = 'TaskChute/Log/2027-01-state.json'
+    const january = () => (JSON.parse(app.vault.files.get(JANUARY)!.text) as Month).days
+    /** Neither month could be read; both are whole again. */
+    const openBoth = async () => {
+      app.vault.put(JANUARY, file({ '2027-01-05': day('january', { duplicatedInstances: [copy('copy-05')] }) }))
+      const { view, other } = await openOldView(threeDays(), { routine: true })
+      await view.dayStateManager.ensure('2027-01-05')
+      await view.dayStateManager.ensure()
+      const read = app.vault.adapter.read
+      app.vault.adapter.read = async (path) => {
+        if (path === JANUARY) throw new Error('temporary read failure')
+        return read(path)
+      }
+      other.dayStateManager.clear()
+      await other.dayStateManager.ensure('2027-01-05')
+      app.vault.adapter.read = read
+      return view
+    }
+
+    it('saves two comments, each written in one of them', async () => {
+      const view = await openBoth()
+      internals(view).mountComments(document.createElement('div'), document.createElement('div'))
+      const { store } = internals(view).commentsController.host
+      const edit = async (dateKey: string, id: string) => {
+        await store.ready?.(dateKey)
+        store.updateComment(id, 'mine', dateKey)
+      }
+      await Promise.all([edit(TODAY, 'today'), edit('2027-01-05', 'january')])
+      await flush()
+      expect([comments(TODAY), january()['2027-01-05'].comments!.map((c) => c.text)]).toEqual([['mine'], ['mine']])
+    })
+
+    it.each([false, true])('moves a duplicated row from one to the other, or leaves both (another day shown: %s)', async (refused) => {
+      const view = await openBoth()
+      const before = [text(), app.vault.files.get(JANUARY)!.text]
+      let shown: Promise<void> | undefined
+      whileLoading(view, () => { if (refused) shown = showTomorrow(view) })
+      expect(await internals(view).taskScheduleController.moveTaskToDate(rowOf(view, true), '2027-01-05')).toBe(!refused)
+      await shown
+      await flush()
+      if (refused) expect([text(), app.vault.files.get(JANUARY)!.text]).toEqual(before)
+      else expect([saved()[TODAY], january()['2027-01-05']].map((state) => state.duplicatedInstances.length)).toEqual([0, 2])
+      expect(app.vault.frontmatter(ROUTINE).target_date).toBeUndefined()
+    })
+  })
+
+  it('has nothing to wait for while every month was read, and starts the change at once', async () => {
+    unreadable = false
+    const path = app.humanTask('Work', 'tc-work')
+    const { views: [view] } = await openViews(2)
+    const row = app.row(path, view)
+    expect([view.readyToChange(row, TOMORROW, '2027-01-05'), view.readyToOrder(row)]).toEqual([undefined, undefined])
+    void view.taskExecutionService.startInstance(row)
+    expect(row.state).toBe('running')
   })
 
   it('shows a row that another device put back without its old start', async () => {
@@ -498,6 +776,16 @@ describe('a view left with an old month, whose file is whole again', () => {
     expect([view.boundaryCheckTimeout, internals(view).timerService]).toEqual([null, null])
   })
 
+  const passBoundary = async (view: TaskChuteView) => {
+    const timers = jest.spyOn(activeWindow, 'setTimeout').mockReturnValue(1)
+    internals(view).taskReloadCoordinator.scheduleBoundaryCheck()
+    const [onBoundary] = timers.mock.calls[0] as unknown as [() => void]
+    onBoundary()
+    timers.mockRestore()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await flush()
+  }
+
   const planned = (slot: string) => day('today', {
     slotOverrides: { 'tc-work': slot }, slotOverridesMeta: { 'tc-work': { slotKey: slot, updatedAt: 1 } },
     orders: { [`tc-work::${slot}`]: 300 }, ordersMeta: { [`tc-work::${slot}`]: { order: 300, updatedAt: 1 } },
@@ -508,8 +796,7 @@ describe('a view left with an old month, whose file is whole again', () => {
     const { view, other } = await openOldView({ [OTHER_DAY]: day('other day'), [TODAY]: planned('8:00-12:00') })
     for (const [hour, slot] of [[12, '12:00-16:00'], [16, LATER]] as const) {
       jest.setSystemTime(new Date(2026, 11, 16, hour, 0, 1))
-      await internals(view).taskReloadCoordinator.checkBoundaryTasks()
-      await flush()
+      await passBoundary(view)
       expect(app.row(path, view).slotKey).toBe(slot)
       expect(saved()[TODAY].slotOverrides).toEqual({ 'tc-work': slot })
       expect(Object.keys(saved()[TODAY].orders)).toEqual([`tc-work::${slot}`])
@@ -527,8 +814,7 @@ describe('a view left with an old month, whose file is whole again', () => {
     const before = text()
     unreadable = true
     jest.setSystemTime(new Date(2026, 11, 16, 12, 0, 1))
-    await internals(view).taskReloadCoordinator.checkBoundaryTasks()
-    await flush()
+    await passBoundary(view)
     expect(app.row(path, view).slotKey).toBe('12:00-16:00')
     expect(text()).toBe(before)
   })

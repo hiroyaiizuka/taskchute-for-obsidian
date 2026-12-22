@@ -17,7 +17,7 @@ interface TaskReloadCoordinatorHost {
   persistSlotAssignment: (inst: TaskInstance) => void
   sortTaskInstancesByTimeOrder: () => void
   saveTaskOrders: () => Promise<void>
-  ensureDayStateForCurrentDate?: () => Promise<unknown>
+  readyToChange?: () => Promise<void> | undefined
   getCurrentDateString?: () => string
   getSectionConfig: () => SectionConfigService
 }
@@ -125,7 +125,9 @@ export class TaskReloadCoordinator {
 
     view.boundaryCheckWindow = timeoutWindow
     view.boundaryCheckTimeout = timeoutWindow.setTimeout(() => {
-      this.checkBoundaryTasks().catch((error) => {
+      // Reading an unread month again replaces the rows, so it comes before anything looks at them.
+      const ready = view.readyToChange?.()
+      void (ready ? ready.then(() => this.checkBoundaryTasks()) : this.checkBoundaryTasks()).catch((error) => {
         console.error('[TaskReloadCoordinator] boundary check failed', error)
       })
       this.scheduleBoundaryCheck()
@@ -135,8 +137,6 @@ export class TaskReloadCoordinator {
   async checkBoundaryTasks(): Promise<void> {
     const { view } = this
     try {
-      // Reading an unread month again replaces the rows, so it comes before anything looks at them.
-      await view.ensureDayStateForCurrentDate?.()
       const todayKey = this.formatDateKey(new Date())
       const viewDateKey = view.getCurrentDateString
         ? view.getCurrentDateString()

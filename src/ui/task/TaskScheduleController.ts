@@ -12,6 +12,8 @@ export interface TaskScheduleControllerHost {
   getInstanceDisplayTitle: (inst: TaskInstance) => string
   reloadTasksAndRestore: (options?: { runBoundaryCheck?: boolean }) => Promise<void>
   removeDuplicateInstanceFromCurrentDate?: (inst: TaskInstance) => Promise<void>
+  /** Awaited before a move reads or writes anything; rejects when it must not go on */
+  readyToChange?: (inst: TaskInstance, ...days: string[]) => Promise<void> | undefined
   /** Check if the instance is a duplicate (exists in dayState.duplicatedInstances) */
   isDuplicateInstance?: (inst: TaskInstance) => boolean
   /** Move a duplicate instance to a different date without modifying the original file */
@@ -134,6 +136,9 @@ export default class TaskScheduleController {
     let structuralMoveCompleted = false
 
     try {
+      const oldTarget = this.parseTargetDateString((inst.task?.frontmatter as Record<string, unknown> | undefined)?.target_date)
+      const ready = this.host.readyToChange?.(inst, dateStr, oldTarget ?? dateStr)
+      if (ready) await ready
       // Check if this is a duplicate instance
       const isDuplicate = this.host.isDuplicateInstance?.(inst) ?? false
 

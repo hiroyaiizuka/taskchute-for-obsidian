@@ -274,9 +274,11 @@ export class TaskChuteView
   public readonly dayStateCache: Map<string, DayState> = new Map()
   /** This view's handle on the day state files; it loads, saves, and merges for `dayStateCache`. */
   private readonly dayStateFiles: DayStateServiceAPI
-  private reloadsRunning = 0
   /** The last comment change still waiting for its month to be read again. */
   private commentsReady: Promise<void> | undefined
+  /** Rows a waiting comment change may belong to, though another day is shown by then. */
+  private readonly commentedRows = new Map<string, TaskInstance>()
+  private readonly settling = new WeakSet<TaskInstance>()
   public currentDayState: DayState | null = null
   public currentDayStateKey: string | null = null
   public readonly dayStateManager: DayStateStoreService
@@ -577,6 +579,7 @@ export class TaskChuteView
       reloadTasksAndRestore: (options) => this.reloadTasksAndRestore(options),
       app: this.app,
       getCurrentDate: () => new Date(this.currentDate),
+      readyToChange: (inst, ...days) => this.readyToChange(inst, ...days),
       registerDisposer: (cleanup) => this.registerManagedDisposer(cleanup),
       removeDuplicateInstanceFromCurrentDate: (inst) =>
         this.removeDuplicateInstanceFromCurrentDate(inst),
@@ -1877,6 +1880,7 @@ export class TaskChuteView
 
   private async stopLinkedAiTask(target: TaskInstance, cause: TimerStopCause): Promise<boolean> {
     this.invalidateAiStartAttempt(target)
+    if (cause === 'settling') this.settling.add(target)
     const stopped = await this.taskExecutionService.stopInstance(target, undefined)
     if (stopped) this.maybeStopAiRunForInstance(target, cause)
     return stopped
@@ -2622,13 +2626,8 @@ export class TaskChuteView
   public async reloadTasksAndRestore(
     options: { runBoundaryCheck?: boolean; clearDayStateCache?: DayStateCacheClearMode; queueIfInProgress?: boolean } = {},
   ): Promise<void> {
-    this.reloadsRunning += 1
-    try {
-      await this.taskReloadCoordinator.reloadTasksAndRestore(options)
-      await this.reconcileInterruptedAiRunTasks()
-    } finally {
-      this.reloadsRunning -= 1
-    }
+    await this.taskReloadCoordinator.reloadTasksAndRestore(options)
+    await this.reconcileInterruptedAiRunTasks()
   }
 
   // ===========================================
@@ -2649,23 +2648,37 @@ export class TaskChuteView
 
   /** Before a change: a month this view could not read may be whole by now, though no one told it. */
   private recoverUnreadMonth(dateStr: string): Promise<void> | undefined {
-    // Recovering reloads the list, so a change made by a reload itself would wait for itself.
-    if (this.reloadsRunning > 0) return undefined
     const monthKey = dateStr.slice(0, 7)
-    return this.dayStateFiles.recoverMonth?.(monthKey, () => this.redrawMonth(monthKey))
+    return this.dayStateFiles?.recoverMonth?.(monthKey, () => this.redrawMonth(monthKey))
   }
 
-  /** The same, for a change to the day on screen: showing another day meanwhile refuses it. */
-  private async recoverShownDay(dateStr: string): Promise<void> {
+  /**
+   * Awaited once where a change by the user begins, before it reads or writes anything; never by
+   * a reload, for the wait itself reloads the list. Rejects when another day is shown or `row` is gone by then.
+   */
+  public readyToChange(row?: TaskInstance, ...otherDays: string[]): Promise<void> | undefined {
     const shown = this.getCurrentDateString()
-    await this.recoverUnreadMonth(dateStr)
-    if (this.getCurrentDateString() !== shown) throw new DayStateUnreadableError(dateStr.slice(0, 7))
+    const isListed = () => row !== undefined && this.taskInstances.some((inst) => inst.instanceId === row.instanceId)
+    const wasListed = isListed()
+    const waits = [shown, ...otherDays].flatMap((dateStr) => this.recoverUnreadMonth(dateStr) ?? [])
+    if (waits.length === 0) return undefined
+    return Promise.all(waits).then(() => {
+      if (this.getCurrentDateString() !== shown || (wasListed && !isListed())) {
+        throw new DayStateUnreadableError(shown.slice(0, 7))
+      }
+    })
+  }
+
+  /** The same before a stop saves the order. A reload stops the rows of an ended AI, and must not wait for itself. */
+  public readyToOrder(stopped: TaskInstance): Promise<void> | undefined {
+    return this.settling.delete(stopped) ? undefined : this.readyToChange()
   }
 
   /** Before a comment is changed. Changes made during the wait follow in order. */
   private readyForComment(dateKey: string): Promise<void> | undefined {
-    const before = this.commentsReady ?? this.recoverUnreadMonth(dateKey)
+    const before = this.commentsReady?.then(() => this.recoverUnreadMonth(dateKey)) ?? this.recoverUnreadMonth(dateKey)
     if (!before) return undefined
+    this.taskInstances.forEach((inst) => this.commentedRows.set(inst.instanceId, inst))
     const ready = before
       .catch((error: unknown) => console.warn('[TaskChuteView] Failed to read the month again', error))
       .then(() => this.dayStateManager.ensure(dateKey))
@@ -2680,7 +2693,7 @@ export class TaskChuteView
 
   private async redrawMonth(monthKey: string): Promise<void> {
     const rows = new Map(this.taskInstances.map((inst) => [inst.instanceId, inst]))
-    this.cachedDaysOf(monthKey).forEach((dateKey) => this.dayStateManager.clear(dateKey))
+    await this.dayStateManager.syncCacheFromService(this.cachedDaysOf(monthKey))
     await this.reloadTasksAndRestore({ runBoundaryCheck: false, clearDayStateCache: 'none' })
     if (this.isClosingOrClosed) {
       this.cleanupTimers()
@@ -2705,7 +2718,6 @@ export class TaskChuteView
   }
 
   private async ensureDayStateForDate(dateStr: string): Promise<DayState> {
-    await this.recoverUnreadMonth(dateStr)
     const state = await this.dayStateManager.ensure(dateStr)
     if (dateStr === this.getCurrentDateString()) {
       this.currentDayState = state
@@ -2723,7 +2735,6 @@ export class TaskChuteView
   }
 
   public async ensureDayStateForCurrentDate(): Promise<DayState> {
-    await this.recoverShownDay(this.getCurrentDateString())
     const state = await this.dayStateManager.ensure()
     this.currentDayState = state
     this.currentDayStateKey = this.dayStateManager.getCurrentKey()
@@ -3206,8 +3217,11 @@ export class TaskChuteView
         ready: (dateKey) => this.readyForComment(dateKey),
         getComments: (options) => this.dayStateManager.getComments(options),
         addCommentTo: async (dateKey, input) => {
-          await this.recoverUnreadMonth(dateKey)
-          return this.dayStateManager.addCommentTo(dateKey, input)
+          const ready = this.readyForComment(dateKey)
+          await ready
+          const added = await this.dayStateManager.addCommentTo(dateKey, input)
+          if (ready) void this.dayStateManager.ensure()
+          return added
         },
         updateComment: (id, text, dateKey) => this.dayStateManager.updateComment(id, text, dateKey),
         deleteComment: (id, dateKey) => this.dayStateManager.deleteComment(id, dateKey),
@@ -3252,7 +3266,7 @@ export class TaskChuteView
   private async syncRunningCommentToProject(change: RunningCommentChange): Promise<void> {
     const instanceId = change.comment.instanceId
     if (!instanceId) return
-    const inst = this.taskInstances.find((candidate) => candidate.instanceId === instanceId)
+    const inst = this.taskInstances.find((candidate) => candidate.instanceId === instanceId) ?? this.commentedRows.get(instanceId)
     if (!inst) return
     try {
       const syncService = new ProjectNoteSyncService(this.app, this.plugin.pathManager)
@@ -3565,8 +3579,6 @@ export class TaskChuteView
       ) {
         return
       }
-      // The row is also taken off the day on screen.
-      await this.recoverShownDay(dateStr)
       // Ensure dayState for target date exists
       await this.ensureDayStateForDate(dateStr)
       const targetDayState = this.dayStateManager.getStateFor(dateStr)
@@ -4064,6 +4076,7 @@ export class TaskChuteView
 
   /** Resolves the running instance the start produced, or null when it did not start. */
   private async startInstanceCore(inst: TaskInstance): Promise<TaskInstance | null> {
+    if (this.taskExecutionService.waiting?.has(inst)) return null
     const startGeneration = this.beginAiStartAttempt(inst)
     const manager = this.plugin.aiTaskManager
     const preflight = manager
@@ -4187,6 +4200,7 @@ export class TaskChuteView
     // Invalidate even when TaskExecutionService later reports a no-op: an
     // idle instance can still have an asynchronous AI preflight in progress.
     this.invalidateAiStartAttempt(inst)
+    if (cause === 'settling') this.settling.add(inst)
     const stopped = await this.taskExecutionService.stopInstance(inst, stopTime)
     // Kill the coupled AI run only when the instance actually transitioned
     // running -> done (a no-op stop must not touch the AI run).
@@ -4483,6 +4497,8 @@ export class TaskChuteView
     inst: TaskInstance,
     time: string | undefined,
   ): Promise<boolean> {
+    const ready = this.readyToChange(inst)
+    if (ready) await ready
     await this.ensureDayStateForCurrentDate()
     const dateKey = this.getCurrentDateString()
     const duplicateEntry = this.findDuplicateEntryForDate(inst, dateKey)
@@ -4499,6 +4515,8 @@ export class TaskChuteView
 
   private async updateTaskReminderTime(inst: TaskInstance, time: string | null): Promise<void> {
     try {
+      const ready = this.readyToChange(inst)
+      if (ready) await ready
       await this.ensureDayStateForCurrentDate()
       const dateKey = this.getCurrentDateString()
       const duplicateEntry = this.findDuplicateEntryForDate(inst, dateKey)
@@ -4858,7 +4876,6 @@ export class TaskChuteView
   }
 
   public async saveTaskOrders(): Promise<void> {
-    await this.recoverShownDay(this.getCurrentDateString())
     await this.taskOrderManager.saveTaskOrders(this.taskInstances)
   }
 
@@ -5216,6 +5233,8 @@ export class TaskChuteView
   }
 
   private async restoreDeletedTaskCandidate(candidate: DeletedTaskRestoreCandidate): Promise<boolean> {
+    const ready = this.readyToChange()
+    if (ready) await ready
     await this.ensureDayStateForCurrentDate()
     const dateKey = this.getCurrentDateString()
     const restored = await this.restoreDeletedTask(candidate.entry, dateKey)

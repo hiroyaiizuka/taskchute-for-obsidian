@@ -61,6 +61,7 @@ export interface TaskMutationHost {
   renderTaskList: () => void
   generateInstanceId: (task: TaskData, dateKey: string) => string
   getInstanceDisplayTitle: (inst: TaskInstance) => string
+  readyToChange?: (inst: TaskInstance) => Promise<void> | undefined
   ensureDayStateForCurrentDate: () => Promise<unknown>
   getCurrentDayState: () => MutationDayState
   persistDayState: (dateKey: string) => Promise<void>
@@ -101,6 +102,8 @@ export default class TaskMutationService {
         }
       | undefined
     try {
+      const ready = this.host.readyToChange?.(inst)
+      if (ready) await ready
       await this.host.ensureDayStateForCurrentDate()
       const dateKey = this.host.getCurrentDateString()
       const dayState = this.host.getCurrentDayState()
@@ -391,6 +394,8 @@ export default class TaskMutationService {
   async deleteTask(inst: TaskInstance): Promise<boolean> {
     if (!inst) return false
     try {
+      const ready = this.host.readyToChange?.(inst)
+      if (ready) await ready
       return inst.task.isRoutine
         ? await this.deleteRoutineTask(inst)
         : await this.deleteNonRoutineTask(inst)
@@ -707,6 +712,8 @@ export default class TaskMutationService {
     const previousSlot = inst.slotKey ?? 'none'
     const previousOrder = inst.order
     try {
+      const ready = this.host.readyToChange?.(inst)
+      if (ready) await ready
       await this.host.ensureDayStateForCurrentDate()
       const targetSlot = newSlot || 'none'
       const normalizedState = this.host.normalizeState(inst.state)

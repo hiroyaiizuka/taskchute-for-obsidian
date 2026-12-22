@@ -498,7 +498,8 @@ export class DayStateStoreService {
     return JSON.parse(JSON.stringify(state)) as DayState;
   }
 
-  private async syncCacheFromService(dateKeys: string[]): Promise<void> {
+  /** Loads days again, keeping each one until its replacement is there. */
+  async syncCacheFromService(dateKeys: string[]): Promise<void> {
     for (const dateKey of dateKeys) {
       try {
         const loaded = await this.options.dayStateService.loadDay(

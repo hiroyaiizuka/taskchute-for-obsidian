@@ -4,6 +4,7 @@ import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { ScopedTranslator } from '@/i18n'
+import { formatDate } from '@/utils/date'
 
 export interface CrossDayStartPayload {
   instance: TaskInstance
@@ -26,6 +27,8 @@ export interface TaskExecutionHost {
   removeRunningTaskRecord: (params: { instanceId?: string; taskPath?: string; taskId?: string }) => Promise<void>
   sortTaskInstancesByTimeOrder(): void
   saveTaskOrders(): Promise<void>
+  readyToChange?: (inst: TaskInstance, ...days: string[]) => Promise<void> | undefined
+  readyToOrder?: (stopped: TaskInstance) => Promise<void> | undefined
   executionLogService: {
     saveTaskLog: (inst: TaskInstance, durationSec: number) => Promise<void>
   }
@@ -49,6 +52,9 @@ export const calculateCrossDayDuration = (startTime?: Date, stopTime?: Date): nu
 }
 
 export class TaskExecutionService {
+  /** Rows whose start still waits for the day state: pressing again must neither start nor cancel them. */
+  readonly waiting = new Set<TaskInstance>()
+
   constructor(private readonly host: TaskExecutionHost) {}
 
   /**
@@ -66,7 +72,8 @@ export class TaskExecutionService {
     const previousOriginalSlotKey = inst.originalSlotKey
     const previousCurrentInstance = this.host.getCurrentInstance()
     try {
-      const today = new Date()
+      const pressedAt = new Date()
+      const today = new Date(pressedAt)
       today.setHours(0, 0, 0, 0)
       const viewDate = new Date(this.host.getViewDate())
       viewDate.setHours(0, 0, 0, 0)
@@ -80,9 +87,17 @@ export class TaskExecutionService {
         )
         return false
       }
+      // A row of today keeps nothing in the day state when it starts.
+      const isCrossDayStart = viewDate.getTime() !== today.getTime()
+      const ready = isCrossDayStart ? this.host.readyToChange?.(inst, formatDate(today)) : undefined
+      if (ready) {
+        this.waiting.add(inst)
+        await ready.finally(() => this.waiting.delete(inst))
+        if (inst.state !== previousState) return false
+      }
 
       try {
-        const currentSlot = this.host.getSectionConfig().getCurrentTimeSlot(new Date())
+        const currentSlot = this.host.getSectionConfig().getCurrentTimeSlot(pressedAt)
         if (inst.slotKey !== currentSlot) {
           if (!inst.originalSlotKey) inst.originalSlotKey = inst.slotKey
           inst.slotKey = currentSlot
@@ -92,10 +107,9 @@ export class TaskExecutionService {
       }
 
       inst.state = 'running'
-      inst.startTime = new Date()
+      inst.startTime = pressedAt
       this.host.setCurrentInstance(inst)
 
-      const isCrossDayStart = viewDate.getTime() !== today.getTime()
       let crossDayPayload: CrossDayStartPayload | null = null
       if (isCrossDayStart) {
         const y = today.getFullYear()
@@ -246,8 +260,10 @@ export class TaskExecutionService {
         /* ignore heatmap failure */
       }
 
-      this.host.sortTaskInstancesByTimeOrder()
       try {
+        const ready = this.host.readyToOrder?.(inst)
+        if (ready) await ready
+        this.host.sortTaskInstancesByTimeOrder()
         await this.host.saveTaskOrders()
       } catch (error) {
         // The task is stopped and logged; the skipped day state save is reported where it was skipped.
@@ -273,7 +289,7 @@ export class TaskExecutionService {
       new Notice(
         this.host.tv('notices.taskCompleted', 'Completed {name} ({minutes} min)', {
           name: inst.task.name,
-          minutes: inst.actualMinutes ?? 0,
+          minutes: Math.floor(durationSec / 60),
         }),
       )
       return true

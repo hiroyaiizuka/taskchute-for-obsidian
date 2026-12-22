@@ -109,7 +109,8 @@ export class DayStatePersistenceService {
   /** Only this view's own merge or reload brings its cached days up to date. */
   private readonly monthReads = new Map<string, { generation: number; lastNotice?: number }>();
   private readonly rejectedSnapshots = new WeakSet<DayState>();
-  private readonly recoveries = new Map<string, Promise<void>>();
+  /** The month now read again; it redraws the list, so any other change waits for it too. */
+  private recovery: Promise<void> | undefined;
   /**
    * The empty month handed out for a month read unreadable (or empty), shared
    * by every load until the file reads whole or a save lands, so two saves
@@ -906,12 +907,13 @@ export class DayStatePersistenceService {
    * Returns undefined when the view is already up to date.
    */
   recoverMonth(monthKey: string, redraw: () => Promise<void>): Promise<void> | undefined {
-    if (!this.needsReload(monthKey)) return undefined;
-    let recovery = this.recoveries.get(monthKey);
-    if (!recovery) {
-      recovery = this.recoverMonthNow(monthKey, redraw).finally(() => this.recoveries.delete(monthKey));
-      this.recoveries.set(monthKey, recovery);
-    }
+    if (!this.recovery && !this.needsReload(monthKey)) return undefined;
+    const recovery = (this.recovery ?? Promise.resolve())
+      .then(() => (this.needsReload(monthKey) ? this.recoverMonthNow(monthKey, redraw) : undefined))
+      .finally(() => {
+        if (this.recovery === recovery) this.recovery = undefined;
+      });
+    this.recovery = recovery;
     return recovery;
   }
 
