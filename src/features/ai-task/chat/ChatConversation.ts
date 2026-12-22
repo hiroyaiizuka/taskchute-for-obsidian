@@ -102,6 +102,8 @@ export class ChatConversation {
   /** Sent, but the agent never got to see it: it goes first once the agent can. */
   private unsent: ChatDraft | null = null
   private sessionId_: string | undefined
+  /** Opened here, and nothing was sent to the agent in it. */
+  private isBlank = false
   private commands_: readonly AvailableCommand[] = []
   private options_: readonly SessionConfigOption[] = []
   /** Answers of the questions that are open, by the item that shows them. */
@@ -359,7 +361,9 @@ export class ChatConversation {
   private async openSession(): Promise<void> {
     const { client } = this
     if (!client) return
-    if (this.sessionId_ === undefined) {
+    // An agent does not keep a conversation in which nothing was said.
+    if (this.sessionId_ === undefined || this.isBlank) {
+      this.isBlank = true
       this.sessionId_ = await client.newSession()
       this.deps.onEvent?.({ kind: 'init', sessionId: this.sessionId_ })
       return
@@ -460,14 +464,18 @@ export class ChatConversation {
     this.transcript.endPlan()
     this.replyText = ''
     this.setPhase({ kind: 'working' })
+    const wasBlank = this.isBlank
     let reason: StopReason
     try {
-      reason = await client.prompt(await this.toPrompt(draft, client))
+      const prompt = await this.toPrompt(draft, client)
+      this.isBlank = false
+      reason = await client.prompt(prompt)
     } catch (error) {
       // The process ended: agentGone has said so.
       if (this.client !== client || error instanceof AcpExitError) return
       this.finishReply()
       if (error instanceof AcpAuthRequiredError) {
+        this.isBlank = wasBlank
         this.askSignIn(error, false)
         return
       }
