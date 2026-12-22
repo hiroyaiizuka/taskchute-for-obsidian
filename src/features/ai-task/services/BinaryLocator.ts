@@ -188,6 +188,8 @@ export class BinaryLocator {
     LocatableId,
     { operation: Promise<AiCliLaunchSpec>; forceRefresh: boolean }
   >()
+  /** Bumped by an invalidation: what a lookup from before it finds is not kept. */
+  private generation = 0
   private windowsNodePath: string | null | undefined
 
   constructor(
@@ -227,6 +229,7 @@ export class BinaryLocator {
     host: LocatableId,
     options: AiBinaryResolveOptions,
   ): Promise<AiCliLaunchSpec> {
+    const { generation } = this
     const platform = this.gateway.getPlatform()
     // Refresh for every new launch. GUI apps otherwise keep the PATH captured
     // before a package-manager update for their whole renderer lifetime.
@@ -317,17 +320,21 @@ export class BinaryLocator {
       source,
       pathFingerprint,
     )
-    this.cache.set(host, spec)
+    if (generation === this.generation) this.cache.set(host, spec)
     return spec
   }
 
+  /** Also of lookups still running: the next one starts anew, with the paths of then. */
   invalidateCache(host?: LocatableId): void {
+    this.generation += 1
     if (host === undefined) {
       this.cache.clear()
+      this.inFlight.clear()
       this.windowsNodePath = undefined
       return
     }
     this.cache.delete(host)
+    this.inFlight.delete(host)
     // node.exe is shared, but validating it on the next Windows resolution
     // is inexpensive and avoids retaining a replaced version-manager image.
     this.windowsNodePath = undefined
