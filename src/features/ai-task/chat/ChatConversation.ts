@@ -28,6 +28,7 @@ import type { AiStreamEvent, AiTaskHost } from '../types'
 import type { AiRunExitOutcome, AiRunProcessHandle } from '../services/dispatchers/Dispatcher'
 import { ChatTranscript, addEvents, type ChatAttachment, type ChatItem } from './ChatTranscript'
 import { missingSettings, nextSetting, type ChatLaunchSettings, type ChatSettingCategory } from './chatLaunchSettings'
+import { unseen } from './unseen'
 
 export interface ChatDraft {
   text: string
@@ -80,6 +81,8 @@ export interface ChatConversationDeps {
   settings?: ChatLaunchSettings
   /** Permissions are given without asking: the user chose so, and the agent has no mode for it. */
   allowsEverything?: boolean
+  /** Goes along with the first message, for the agent only; read when it is sent. */
+  instructions?(): Promise<string | undefined>
   /** The conversation to go on with, by the agent's own id. */
   sessionId?: string
   /** What is on screen of it already, when it goes on from another process. */
@@ -104,6 +107,8 @@ export class ChatConversation {
   private sessionId_: string | undefined
   /** Opened here, and nothing was sent to the agent in it. */
   private isBlank = false
+  /** The instructions have not gone out yet. */
+  private owesInstructions = false
   private commands_: readonly AvailableCommand[] = []
   private options_: readonly SessionConfigOption[] = []
   /** Answers of the questions that are open, by the item that shows them. */
@@ -123,6 +128,7 @@ export class ChatConversation {
     this.transcript = new ChatTranscript(deps.shown)
     this.sessionId_ = deps.sessionId
     this.wantedSettings = deps.settings ?? {}
+    this.owesInstructions = deps.instructions !== undefined
   }
 
   get host(): AiTaskHost {
@@ -456,6 +462,11 @@ export class ChatConversation {
 
   // --- a turn ---
 
+  private isCommand({ text }: ChatDraft): boolean {
+    const name = /^\s*\/(\S+)/u.exec(text)?.[1]
+    return name !== undefined && this.commands_.some((command) => command.name === name)
+  }
+
   /** Sends a message that is on screen already. */
   private async run(draft: ChatDraft): Promise<void> {
     const { client } = this
@@ -465,9 +476,17 @@ export class ChatConversation {
     this.replyText = ''
     this.setPhase({ kind: 'working' })
     const wasBlank = this.isBlank
+    // A command only runs when nothing follows it: they wait for the next message.
+    const owed = this.owesInstructions && !this.isCommand(draft)
     let reason: StopReason
     try {
       const prompt = await this.toPrompt(draft, client)
+      if (owed) {
+        const instructions = await this.deps.instructions?.()
+        // After the user's words, which the agents name the conversation after.
+        if (instructions) prompt.push({ type: 'text', text: unseen(instructions) })
+        this.owesInstructions = false
+      }
       this.isBlank = false
       reason = await client.prompt(prompt)
     } catch (error) {
@@ -476,6 +495,7 @@ export class ChatConversation {
       this.finishReply()
       if (error instanceof AcpAuthRequiredError) {
         this.isBlank = wasBlank
+        this.owesInstructions ||= owed
         this.askSignIn(error, false)
         return
       }

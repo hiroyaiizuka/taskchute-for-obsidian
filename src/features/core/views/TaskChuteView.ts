@@ -86,6 +86,7 @@ import { resumeSessionOfTask } from "@/features/goal/resumeSessionTask"
 import { isSessionTaskNote } from "@/features/goal/sessionTaskNote"
 import { watchSessionTaskEnds } from "@/features/goal/sessionTaskEnd"
 import { evaluateAiTaskAvailability, isAiTaskFeatureAvailable } from "@/features/ai-task/availability"
+import { chatScreenChanged, type ChatScope } from "@/features/ai-task/chat/chatScreen"
 import { showAiChatRun } from "@/features/ai-task/ui/chat/showAiChat"
 import {
   AiPromptNotFoundError,
@@ -2966,7 +2967,14 @@ export class TaskChuteView
   // Task Rendering Methods
   // ===========================================
 
+  /** The chats of the tasks on the list. */
+  chatScope(): ChatScope {
+    const paths = new Set(this.taskInstances.map(({ task }) => task.path))
+    return { has: ({ task }) => task !== undefined && paths.has(task) }
+  }
+
   renderTaskList(): void {
+    chatScreenChanged(this.app)
     // Rebuilding replaces the comment inputs; keep the one being typed in.
     preserveCommentFocus(this.taskListElement?.closest<HTMLElement>(".taskchute-view-root"), () => {
       this.taskListRenderer.render()

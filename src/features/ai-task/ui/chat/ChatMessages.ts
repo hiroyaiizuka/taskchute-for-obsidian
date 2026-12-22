@@ -49,6 +49,8 @@ interface Drawn {
 /** What was said, drawn again only where it changed. */
 export class ChatMessages extends Component {
   readonly el: HTMLElement
+  /** Above the items. */
+  readonly startEl: HTMLElement
   private readonly itemsEl: HTMLElement
   /** Below the items: that the agent is working, or a card. */
   readonly endEl: HTMLElement
@@ -63,6 +65,7 @@ export class ChatMessages extends Component {
   ) {
     super()
     this.el = parent.createDiv({ cls: 'ai-chat__messages' })
+    this.startEl = this.el.createDiv({ cls: 'ai-chat__start' })
     this.itemsEl = this.el.createDiv({ cls: 'ai-chat__items', attr: { role: 'log', 'aria-live': 'off' } })
     this.endEl = this.el.createDiv({ cls: 'ai-chat__end' })
     this.el.addEventListener('scroll', () => {

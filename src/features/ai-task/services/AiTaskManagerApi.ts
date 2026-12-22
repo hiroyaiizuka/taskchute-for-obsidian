@@ -12,8 +12,9 @@
  * 3: Route Antigravity tasks to agy. A v2 manager can treat Antigravity
  *    as an unknown host and fall back to Claude.
  * 4: Runs are chats (getConversation, viewConversation).
+ * 5: A chat knows its project (getChatThreads, startAgentSession's project).
  */
-export const AI_TASK_MANAGER_API_VERSION = 4
+export const AI_TASK_MANAGER_API_VERSION = 5
 
 /** Whether a retained manager satisfies this bundle's execution contract. */
 export function speaksCurrentManagerApi(manager: object): boolean {

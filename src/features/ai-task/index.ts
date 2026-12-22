@@ -10,13 +10,15 @@
 
 import { buildTaskGoalPath } from '@/features/goal/GoalPath'
 import { goalFolderForUi } from '@/features/goal/GoalLinks'
-import { ProjectInstructionsProvider } from '@/features/project/instructions/ProjectInstructionsProvider'
+import { readLinkedGoal } from '@/features/goal/EffectiveGoal'
+import { ProjectInstructionsProvider, resolveTaskProjectFile } from '@/features/project/instructions/ProjectInstructionsProvider'
 import type { App } from 'obsidian'
 import type { PathManagerLike, PluginLogFn, TaskChutePluginLike, TaskChuteSettings } from '@/types'
 import { evaluateAiTaskAvailability } from './availability'
 import { joinVaultPath } from '@/utils/vaultPath'
 import { resolveAcpLaunch } from './acp/acpAgents'
 import { checkAcpSetup, signInToAgent, type AcpSetupDeps } from './acp/acpSetup'
+import { chatThreadStoreOf } from './chat/ChatThreadStore'
 import { ChatConversation, type ChatConversationDeps } from './chat/ChatConversation'
 import { chatNoticeText } from './chat/chatWording'
 import type { AiRunMode, AiTaskHost } from './types'
@@ -293,6 +295,7 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
   )
 
   const setupDeps = acpDeps(plugin, gateway, binaryLocator, vaultBasePath(plugin.app) ?? '')
+  const projectInstructionsProvider = new ProjectInstructionsProvider(plugin.app, () => plugin.settings.projectTitlePrefix ?? '')
   const deps: AiTaskManagerDeps = {
     app: plugin.app,
     sessionHistory,
@@ -353,10 +356,21 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
           }),
     },
     workspaceFiles: new WorkspaceFileService(gateway),
-    projectInstructionsProvider: new ProjectInstructionsProvider(
-      plugin.app,
-      () => plugin.settings.projectTitlePrefix ?? '',
-    ),
+    projectInstructionsProvider,
+    chatOriginProvider: {
+      getOrigin: (taskFile, frontmatter) => {
+        const project = resolveTaskProjectFile(plugin.app, taskFile.path, frontmatter)
+        if (project) return { project: project.path }
+        const folder = goalFolderForUi(plugin.settings)
+        const goal = folder ? readLinkedGoal(plugin.app, taskFile.path, frontmatter, folder) : null
+        return goal ? { goal: goal.path } : {}
+      },
+      getInstructions: async (path) => {
+        const project = plugin.app.vault.getFileByPath(path)
+        return project ? projectInstructionsProvider.getInstructionsOf(project) : null
+      },
+    },
+    chatThreads: chatThreadStoreOf(plugin.app),
     // LEV-425: only while goals are on and have a folder, like the goal UI.
     goalPathProvider: {
       getGoalPath: async (taskFile, frontmatter) => {

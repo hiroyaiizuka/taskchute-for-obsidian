@@ -1,3 +1,4 @@
+import type { ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { aiPickerWithin, deferPickerRedraw } from '@/features/goal/ui/AiLaunchPicker'
@@ -149,6 +150,11 @@ export class ProjectBoardView extends ItemView {
     this.loadData()
     this.render()
     await Promise.resolve()
+  }
+
+  /** The chats about any project. */
+  chatScope(): ChatScope {
+    return { has: ({ project }) => project !== undefined }
   }
 
   /** Goals turned on or off, or their folder moved: draw the board again. */

@@ -96,7 +96,7 @@ test("what is being written stays when another AI is chosen for a new chat", asy
   writeFakeAgent(home!, { host: "cursor" })
   await enableAiTasks(page, writeFakeAgent(home!).cli)
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
-  await page.locator(".ai-chat__list").getByRole("button", { name: "New chat" }).click()
+  await page.locator(".ai-chat__list").getByRole("button", { name: "New chat" }).first().click()
   await page.locator(".ai-chat__input").fill("A long question")
   await page.locator(".ai-chat__pickers button").first().click()
   await page.locator(".menu .menu-item", { hasText: "Cursor" }).click()

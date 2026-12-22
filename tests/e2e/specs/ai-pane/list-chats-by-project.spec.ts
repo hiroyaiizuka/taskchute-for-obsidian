@@ -1,0 +1,180 @@
+import type { Page } from "@playwright/test"
+import { expect, test } from "../../fixtures"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
+import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
+
+// LEV-434: the list of chats shows those of the screen beside it, or all of
+// them under their projects, and a chat about a project is handed its AI
+// instructions.
+test.use({ isolatedHome: true })
+
+const TASK = `${TASK_FOLDER}/Write the outline.md`
+
+async function seed(page: Page): Promise<void> {
+  const today = await todayKey(page)
+  await page.evaluate(
+    async ([id, tasks, day]) => {
+      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
+      Object.assign(plugin.settings, { projectsFolder: "Projects", projectBoardView: "board" })
+      await plugin.saveSettings()
+      const vault = window.app.vault as unknown as {
+        createFolder(path: string): Promise<unknown>
+        create(path: string, data: string): Promise<unknown>
+      }
+      for (const folder of ["Projects", "Rooms", tasks]) await vault.createFolder(folder).catch(() => undefined)
+      await vault.create("Rooms/AGENTS.md", "Answer in one line.\n")
+      await vault.create("Projects/Course site.md", '---\nstatus: todo\nai_instructions: "[[Rooms/AGENTS]]"\n---\n')
+      await vault.create("Projects/Newsletter.md", "---\nstatus: todo\n---\n")
+      await vault.create(
+        `${tasks}/Write the outline.md`,
+        `---\ntags:\n  - task\nai_task: true\nproject: "[[Newsletter]]"\ntarget_date: "${day}"\n---\n## Prompt\n\nDraft it.\n`,
+      )
+    },
+    [PLUGIN_ID, TASK_FOLDER, today] as const,
+  )
+  await page.waitForFunction(
+    (paths) => {
+      const app = window.app as unknown as { metadataCache: { getCache(path: string): { frontmatter?: unknown } | null } }
+      return paths.every((path) => !!app.metadataCache.getCache(path)?.frontmatter)
+    },
+    [TASK, "Projects/Course site.md", "Projects/Newsletter.md"],
+  )
+}
+
+const list = (page: Page) => page.locator(".ai-chat__list")
+const titles = (page: Page) => list(page).locator(".ai-chat__row:visible .nav-file-title-content")
+const projects = (page: Page) => list(page).locator(".ai-chat__group-name:visible")
+const tab = (page: Page, name: string) => list(page).locator(".ai-chat__list-tabs button", { hasText: name })
+
+async function say(page: Page, text: string): Promise<void> {
+  await page.locator(".ai-chat__input").fill(text)
+  await page.locator(".ai-chat__input").press("Enter")
+}
+
+test("a chat about a project gets its instructions, and is listed beside it and under it", async ({ obsidian, home }, testInfo) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[reply("Two plans.")]] })
+  await enableAiTasks(page, agent.cli)
+  await seed(page)
+  await openTaskChute(page)
+  await page.locator(".taskchute-view-root .drawer-toggle").click()
+  await page.locator('.taskchute-view-root .navigation-nav-item[data-section="projects"]').click()
+  await page.locator(".project-board-card", { hasText: "Course site" }).click()
+  await expect(page.locator(".project-screen__title")).toHaveText("📁 Course site")
+
+  await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+  await tab(page, "This screen").click()
+  await expect(list(page).locator(".ai-chat__list-message")).toHaveText("This screen has no chats yet.")
+  await list(page).getByRole("button", { name: "New chat" }).first().click()
+  await expect(page.locator(".ai-chat__name")).toHaveText("Course site › Claude")
+  await expect(page.locator(".ai-chat__instructions")).toHaveText("Instructions passed")
+  await page.screenshot({ path: testInfo.outputPath("new-project-chat.png") })
+
+  await say(page, "Think about prices")
+  await expect(page.locator(".ai-chat__reply")).toHaveText("Two plans.", { timeout: 20_000 })
+  await expect(page.locator(".ai-chat__name")).toHaveText("Think about prices")
+  const [prompt] = agent.received().filter(({ method }) => method === "session/prompt")
+  expect(JSON.stringify(prompt.params)).toContain("Answer in one line.")
+  // What went along is not part of what the user said.
+  await expect(page.locator('.ai-chat__item[data-kind="user"]')).toHaveText("Think about prices")
+
+  await page.locator(".ai-chat__back").click()
+  await expect(titles(page)).toHaveText(["Think about prices"])
+  await page.screenshot({ path: testInfo.outputPath("project-screen-chats.png") })
+
+  // Today's list is about today's tasks.
+  await openTaskChute(page)
+  await expect(list(page).locator(".ai-chat__list-message")).toHaveText("This screen has no chats yet.")
+  await taskRow(page, TASK).locator(".play-stop-button").click()
+  await expect(page.locator(".ai-chat__reply")).toHaveText("Two plans.", { timeout: 20_000 })
+  await page.locator(".ai-chat__back").click()
+  await expect(titles(page)).toHaveText(["Write the outline"])
+
+  await tab(page, "All").click()
+  await expect(projects(page)).toHaveText(["Newsletter", "Course site"])
+  await expect(titles(page)).toHaveText(["Write the outline", "Think about prices"])
+  await page.screenshot({ path: testInfo.outputPath("all-chats.png") })
+
+  // Folded, it stays so; a renamed project keeps its chats.
+  await projects(page).filter({ hasText: "Newsletter" }).click()
+  await expect(titles(page)).toHaveText(["Think about prices"])
+  await page.evaluate(async () => {
+    const app = window.app as unknown as {
+      vault: { getAbstractFileByPath(path: string): unknown }
+      fileManager: { renameFile(file: unknown, path: string): Promise<void> }
+    }
+    await app.fileManager.renameFile(app.vault.getAbstractFileByPath("Projects/Course site.md"), "Projects/Lessons.md")
+  })
+
+  await expect(projects(page)).toHaveText(["Newsletter", "Lessons"])
+
+  // Closed, the chat is a past one, under the project it was started in.
+  await list(page).locator(".ai-chat__row", { hasText: "Think about prices" }).hover()
+  await list(page).locator(".ai-chat__row", { hasText: "Think about prices" }).getByRole("button", { name: "Stop and close" }).click()
+  await page.locator(".modal-container .taskchute-confirm-modal").getByRole("button", { name: "Stop and close" }).click()
+  await expect(list(page).locator('[data-project="Projects/Lessons.md"] .ai-chat__row[data-session]')).toContainText("Think about prices", { timeout: 20_000 })
+  await expect(projects(page)).toHaveText(["Newsletter", "Lessons"])
+  await list(page).locator(".ai-chat__row[data-session]", { hasText: "Think about prices" }).click()
+  await expect(page.locator(".ai-chat__started")).toContainText("today", { timeout: 20_000 })
+  // The note the instructions were in is gone, and is not made again.
+  await page.evaluate(async () => {
+    const vault = window.app.vault as unknown as { getAbstractFileByPath(path: string): unknown; delete(file: unknown): Promise<void> }
+    await vault.delete(vault.getAbstractFileByPath("Rooms/AGENTS.md"))
+  })
+  await page.locator(".ai-chat__instructions").click()
+  await expect(page.locator(".notice", { hasText: "This note no longer exists." })).toBeVisible()
+  expect(await page.evaluate(() => (window.app.vault as unknown as { getAbstractFileByPath(path: string): unknown }).getAbstractFileByPath("Rooms/AGENTS.md"))).toBeNull()
+
+  // Found by a word of the user's, not by one of the instructions.
+  await page.locator(".ai-chat__back").click()
+  const search = list(page).locator('.ai-chat__list-search input')
+  await search.fill("prices")
+  await expect(titles(page)).toHaveText(["Think about prices"])
+  await search.fill("line.")
+  await expect(list(page).locator(".ai-chat__list-message")).toHaveText("No chats match.")
+})
+
+test("a new chat is started from the list of all chats, in a project or in none", async ({ obsidian, home }, testInfo) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[{ ask: "Publish" }, reply("Hi.")]] })
+  await enableAiTasks(page, agent.cli)
+  await seed(page)
+  await openTaskChute(page)
+  await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+  const plus = list(page).locator(".ai-chat__list-heading").getByRole("button", { name: "New chat" })
+
+  await plus.click()
+  await expect(page.locator(".menu .menu-item-title")).toHaveText(["Course site", "Newsletter", "No project", "Create a new project"])
+  await page.screenshot({ path: testInfo.outputPath("choose-project.png") })
+  await page.locator(".menu .menu-item", { hasText: "Newsletter" }).click()
+  await expect(page.locator(".ai-chat__name")).toHaveText("Newsletter › Claude")
+  // It has no instructions to hand over.
+  await expect(page.locator(".ai-chat__instructions")).toHaveCount(0)
+
+  // Nothing was said in that one, so it is not kept in the list.
+  await page.locator(".ai-chat__input").fill("Half a thought")
+  await page.locator(".ai-chat__back").click()
+  await expect(titles(page)).toHaveCount(0)
+  await plus.click()
+  await page.locator(".menu .menu-item", { hasText: "No project" }).click()
+  await expect(page.locator(".ai-chat__name")).toHaveText("New chat")
+  await expect(page.locator(".ai-chat__input")).toHaveValue("Half a thought")
+  await say(page, "Look back at the week")
+  await expect(page.locator(".ai-chat__permission")).toBeVisible({ timeout: 20_000 })
+  await page.locator(".ai-chat__back").click()
+  await expect(projects(page)).toHaveText(["No project"])
+  await expect(list(page).locator(".ai-chat__waiting-tag")).toHaveText("Needs you")
+  // It waits, but not on this screen.
+  await tab(page, "This screen").click()
+  await expect(titles(page)).toHaveCount(0)
+  await expect(list(page).locator(".ai-chat__badge")).toHaveText("1")
+  await page.screenshot({ path: testInfo.outputPath("waits-elsewhere.png") })
+  await tab(page, "All").click()
+
+  await plus.click()
+  await page.locator(".menu .menu-item", { hasText: "Create a new project" }).click()
+  const dialog = page.locator(".modal.project-edit-modal")
+  await dialog.locator("input").first().fill("Lesson videos")
+  await dialog.locator("button.mod-cta, .form-button.create").first().click()
+  await expect(page.locator(".ai-chat__name")).toHaveText("Lesson videos › Claude", { timeout: 20_000 })
+})

@@ -5,6 +5,8 @@
  * No runtime dependencies; safe to import from tests and every layer.
  */
 
+import type { ChatOrigin } from './chat/ChatThreadStore'
+
 /**
  * The AI CLIs a task can run, in the order the UI lists them. Each has a
  * definition in `agents/`. These are the `ai_task_host` values in task notes.
@@ -166,6 +168,8 @@ export interface AiRunRecord {
   taskPath: string
   /** The task note's taskId when the run started; unset when it had none. */
   taskId?: string
+  /** Chats only: the notes it was started from (see ChatThreadStore). */
+  origin?: ChatOrigin
   /** Display name of the task (or the localized shell-session label) */
   taskName: string
   /** Resolved absolute workspace root used by the process and Files view. */

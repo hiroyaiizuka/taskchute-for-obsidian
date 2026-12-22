@@ -14,6 +14,7 @@ import type {
   ToolKind,
 } from '@agentclientprotocol/sdk'
 import type { AiStreamEvent } from '../types'
+import { withoutUnseen } from './unseen'
 
 /** Something sent along with a message. */
 export type ChatAttachment =
@@ -142,7 +143,14 @@ export class ChatTranscript {
   }
 
   private appendUser(content: ContentBlock): boolean {
-    if (content.type === 'text') return this.appendText('user', content.text)
+    if (content.type === 'text') {
+      if (!this.appendText('user', content.text)) return false
+      const open = this.openItem()
+      if (open?.kind !== 'user') return true
+      const text = withoutUnseen(open.text)
+      if (text !== open.text) this.change(open.id, () => ({ ...open, text }))
+      return true
+    }
     const uri =
       content.type === 'resource_link' ? content.uri : content.type === 'resource' ? content.resource.uri : undefined
     if (uri === undefined) return false

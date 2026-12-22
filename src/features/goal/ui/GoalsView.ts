@@ -1,3 +1,4 @@
+import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { viewIconId } from '@/ui/viewIcons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { ItemView, Menu, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
@@ -172,6 +173,11 @@ export class GoalsView extends ItemView {
     await Promise.resolve()
   }
 
+  /** The chats about the goal shown. */
+  chatScope(): ChatScope {
+    return { has: ({ goal }) => goal !== undefined && goal === this.drawnPath }
+  }
+
   /** Called when the goal setting changes (viewNotifications). */
   onGoalFeatureSettingsChanged(): void {
     this.scheduleRefresh()
@@ -260,7 +266,10 @@ export class GoalsView extends ItemView {
     this.detailEl = detail
     // The same goal keeps its place on the right; another starts at its top.
     const keepDetail = selected.file.path === this.drawnPath ? detailScroll : 0
-    this.drawnPath = selected.file.path
+    if (this.drawnPath !== selected.file.path) {
+      this.drawnPath = selected.file.path
+      chatScreenChanged(this.app)
+    }
     void this.renderDetail(detail, repository, goals, selected, token).then(() => {
       if (token !== this.renderToken || this.closed) return
       detail.scrollTop = keepDetail

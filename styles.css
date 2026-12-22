@@ -12184,6 +12184,9 @@ button.goals-view__to-tree:hover {
 }
 
 .ai-chat__row.is-hidden,
+.ai-chat__list-heading.is-hidden,
+.ai-chat__group.is-hidden,
+.ai-chat__group.is-folded > .ai-chat__group-rows,
 .ai-chat__attachments.is-hidden,
 .ai-chat__composer.is-hidden,
 .ai-chat__slash.is-hidden {
@@ -12214,9 +12217,119 @@ button.goals-view__to-tree:hover {
 
 /* The list */
 
+.ai-chat__list-tabs {
+  display: flex;
+  flex: none;
+  margin: var(--size-4-2) var(--size-4-2) 0;
+  padding: 2px;
+  border-radius: var(--radius-m);
+  background-color: var(--background-modifier-hover);
+}
+
+.ai-chat__list-tabs > button.ai-chat__list-tab {
+  flex: 1 1 0;
+  gap: var(--size-2-2);
+  height: 26px;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+}
+
+.ai-chat__list-tabs > button.ai-chat__list-tab.is-active {
+  background-color: var(--background-primary);
+  box-shadow: var(--shadow-s);
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+}
+
+.ai-chat__badge {
+  min-width: 16px;
+  padding: 0 var(--size-2-2);
+  border-radius: 8px;
+  background-color: var(--color-red);
+  color: var(--text-on-accent);
+  font-size: var(--font-ui-smaller);
+  line-height: 16px;
+}
+
+.ai-chat__badge:empty {
+  display: none;
+}
+
+.ai-chat__list-search {
+  flex: none;
+  padding: var(--size-4-2) var(--size-4-3);
+}
+
 .ai-chat__list-search .search-input-container {
   width: 100%;
-  margin: var(--size-4-2) 0 0;
+  margin: 0;
+}
+
+.ai-chat__list-heading {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 var(--size-4-3);
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.ai-chat__group-head.tree-item-self {
+  display: flex;
+  align-items: center;
+  gap: var(--size-2-2);
+  padding-inline: var(--size-2-2) 0;
+  color: var(--text-normal);
+  font-weight: var(--font-semibold);
+}
+
+.ai-chat__group-chevron {
+  color: var(--icon-color);
+  transition: transform 100ms ease-in-out;
+}
+
+.ai-chat__group.is-folded .ai-chat__group-chevron {
+  transform: rotate(-90deg);
+}
+
+.ai-chat__group-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-chat__group.is-folded .ai-chat__group-waiting.is-waiting {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--color-orange);
+}
+
+.ai-chat__group-head + .ai-chat__group-rows {
+  padding-inline-start: var(--size-4-8);
+}
+
+/* The tree's rows show what they can do when pointed at. */
+.ai-chat__group-head + .ai-chat__group-rows .ai-chat__row:not(:hover, :focus-within) .ai-chat__row-actions {
+  opacity: 0;
+}
+
+.ai-chat__group-head + .ai-chat__group-rows .ai-chat__row-meta > :last-child::before {
+  content: "· ";
+}
+
+.ai-chat__waiting-tag {
+  padding: 0 var(--size-4-2);
+  border: 1px solid var(--color-orange);
+  border-radius: 10px;
+  color: var(--color-orange);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-semibold);
 }
 
 .ai-chat__list-rows {
@@ -12292,8 +12405,20 @@ button.goals-view__to-tree:hover {
   font-size: var(--font-ui-smaller);
 }
 
-.ai-chat__row-meta > :last-child {
-  margin-inline-start: auto;
+/* Over the messages */
+
+.ai-chat__started {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  text-align: center;
+}
+
+.ai-chat__start > button.ai-chat__instructions {
+  gap: var(--size-2-2);
+  height: auto;
+  padding: var(--size-2-1) var(--size-2-2);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
 }
 
 /* The bar over a chat */
