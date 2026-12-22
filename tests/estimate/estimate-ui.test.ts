@@ -120,6 +120,14 @@ describe('the estimate box', () => {
     expect(isOpen()).toBe(false)
   })
 
+  it('leaves the Enter that confirms an IME conversion alone', () => {
+    const onSave = open('1時間')
+    document.querySelector('.tc-estimate-editor__input')!
+      .dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true }))
+    expect(onSave).not.toHaveBeenCalled()
+    expect(isOpen()).toBe(true)
+  })
+
   it('stays open on Enter when the text cannot be read', () => {
     const onSave = open('soon')
     document.querySelector('.tc-estimate-editor__input')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))

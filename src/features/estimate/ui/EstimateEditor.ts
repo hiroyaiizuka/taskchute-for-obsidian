@@ -63,6 +63,8 @@ export function openEstimateEditor(options: EstimateEditorOptions): () => void {
   }
 
   input.addEventListener('keydown', (e) => {
+    // The Enter that confirms an IME conversion is not the one that saves.
+    if (e.isComposing) return
     if (e.key === 'Enter') {
       e.preventDefault()
       commit('stay')
