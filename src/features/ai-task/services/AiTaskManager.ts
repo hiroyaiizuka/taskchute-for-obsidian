@@ -958,7 +958,7 @@ export class AiTaskManager {
     const taskPath = file.path
     const taskId = this.readTaskId(file)
     this.assertCanStart({ taskPath, taskId })
-    this.pendingStarts.set(taskPath, { taskPath, taskId })
+    this.pendingStarts.set(taskPath, { taskPath, taskId, instanceId: options?.instanceId })
     try {
       const prepared = await this.prepareRunCore(
         file,
@@ -1104,10 +1104,10 @@ export class AiTaskManager {
    * persists it. The returned object is an identity token: only that exact
    * token can consume or release the reservation.
    */
-  reserveTaskStart(taskPath: string, taskId?: string): AiTaskStartReservation {
+  reserveTaskStart(taskPath: string, taskId?: string, instanceId?: string): AiTaskStartReservation {
     this.throwIfDisposed()
     this.assertCanStart({ taskPath, taskId })
-    const reservation = { taskPath, taskId, reservationId: Symbol(taskPath) }
+    const reservation = { taskPath, taskId, instanceId, reservationId: Symbol(taskPath) }
     this.preparedStartReservations.set(taskPath, reservation)
     return reservation
   }
@@ -1140,7 +1140,7 @@ export class AiTaskManager {
     this.throwIfDisposed()
     const { taskPath, taskId } = prepared
     this.assertCanStart({ taskPath, taskId }, reservation)
-    this.pendingStarts.set(taskPath, { taskPath, taskId })
+    this.pendingStarts.set(taskPath, { taskPath, taskId, instanceId: options?.instanceId })
     if (reservation) {
       this.preparedStartReservations.delete(prepared.taskPath)
     }
@@ -2460,8 +2460,17 @@ export class AiTaskManager {
    * `evenIfRenamed` also reaches an AI whose note got this name outside
    * Obsidian. Only for a stop the user asked for: such a note can lose its
    * timer, and clearing that up must not end the AI.
+   *
+   * `belongsToOtherRow` spares the AI that another row of the note started.
+   * `startedAt` is absent while that AI is still starting.
    */
-  requestStopForTask(taskPath: string, { evenIfRenamed = false } = {}): boolean {
+  requestStopForTask(
+    taskPath: string,
+    { evenIfRenamed = false, belongsToOtherRow }: {
+      evenIfRenamed?: boolean
+      belongsToOtherRow?: (owner: { instanceId?: string; startedAt?: number }) => boolean
+    } = {},
+  ): boolean {
     const isOwn = (owner: TaskRunOwner) =>
       owner.taskPath === taskPath ||
       (evenIfRenamed && this.deps.isOwnedByTaskNote?.(owner, taskPath) === true)
@@ -2471,6 +2480,7 @@ export class AiTaskManager {
         (record) => record.host !== 'shell' && holdsTask(record) && isOwn(record),
       )
     if (activeRun) {
+      if (belongsToOtherRow?.(activeRun)) return false
       this.stopRun(activeRun.id)
       return true
     }
@@ -2478,6 +2488,7 @@ export class AiTaskManager {
       ...this.pendingStarts.values(),
       ...this.preparedStartReservations.values(),
     ].find(isOwn)
+    if (starting && belongsToOtherRow?.({ instanceId: starting.instanceId })) return false
     // The start looks for the request under the path it began with.
     if (starting) this.stopRequestedDuringStart.add(starting.taskPath)
     return starting !== undefined

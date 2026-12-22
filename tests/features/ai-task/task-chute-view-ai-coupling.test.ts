@@ -21,6 +21,7 @@ import {
 } from '@/features/core/views/TaskChuteView'
 import {
   AiRunAlreadyActiveError,
+  type AiTaskManager,
   type AiTaskStartReservation,
   type PreparedAiRun,
 } from '@/features/ai-task/services/AiTaskManager'
@@ -71,7 +72,7 @@ interface ManagerStub {
       () => Promise<void>,
     ]
   >
-  requestStopForTask: jest.Mock<boolean, [string]>
+  requestStopForTask: jest.Mock<boolean, Parameters<AiTaskManager['requestStopForTask']>>
   onChange: jest.Mock<() => void, [(record: AiRunRecord) => void]>
   invalidateBinaryCache: jest.Mock
   dispose: jest.Mock
@@ -124,8 +125,9 @@ function createManagerStub(): ManagerStub {
   // Real-contract mirror: stop the task's active run when one is registered.
   // (Queueing the stop during a pending start is AiTaskManager behavior,
   // covered by its own unit tests.)
-  stub.requestStopForTask.mockImplementation((taskPath: string) => {
+  stub.requestStopForTask.mockImplementation((taskPath, options) => {
     const active = stub.getActiveRunForTask(taskPath) as AiRunRecord | undefined
+    if (active && options?.belongsToOtherRow?.(active)) return false
     if (active) stub.stopRun(active.id)
     return active !== undefined
   })
@@ -526,7 +528,7 @@ describe('TaskChuteView play button coupling', () => {
 
     await view.startInstance(original)
 
-    expect(manager.reserveTaskStart).toHaveBeenCalledWith(TASK_PATH, 'tc-task-1')
+    expect(manager.reserveTaskStart).toHaveBeenCalledWith(TASK_PATH, 'tc-task-1', expect.any(String))
     expect(manager.claimOrphanedTaskStateReconciliation).toHaveBeenCalled()
     expect(runningDelete).not.toHaveBeenCalled()
     expect(rematerialized.state).toBe('running')
@@ -967,7 +969,7 @@ describe('TaskChuteView Obsidian-linked AI routine coupling', () => {
 
     await view.startInstance(source)
 
-    expect(manager.reserveTaskStart).toHaveBeenCalledWith(target.task.path, 'tc-task-1')
+    expect(manager.reserveTaskStart).toHaveBeenCalledWith(target.task.path, 'tc-task-1', undefined)
     expect(manager.claimOrphanedTaskStateReconciliation).toHaveBeenCalled()
     expect(runningDelete).not.toHaveBeenCalled()
     expect(rematerialized.state).toBe('running')
@@ -1329,9 +1331,7 @@ describe('TaskChuteView Obsidian-linked AI routine coupling', () => {
     expect(execution.stopInstance).toHaveBeenCalledWith(source, undefined)
     expect(execution.stopInstance).toHaveBeenCalledWith(target, undefined)
     expect(target.state).toBe('done')
-    expect(manager.requestStopForTask).toHaveBeenCalledWith('TASKS/linked-ai.md', {
-      evenIfRenamed: true,
-    })
+    expect(manager.requestStopForTask).toHaveBeenCalledWith('TASKS/linked-ai.md', expect.objectContaining({ evenIfRenamed: true }))
     expect(manager.stopRun).toHaveBeenCalledWith('linked-run')
   })
 
@@ -2496,7 +2496,7 @@ describe('TaskChuteView stop coupling during the AI start window', () => {
 
     await view.stopInstance(inst)
 
-    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH, { evenIfRenamed: true })
+    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH, expect.objectContaining({ evenIfRenamed: true }))
   })
 
   test('resetting a running instance also routes through requestStopForTask', async () => {
@@ -2510,7 +2510,7 @@ describe('TaskChuteView stop coupling during the AI start window', () => {
       view as unknown as { resetTaskToIdle(inst: TaskInstance): Promise<void> }
     ).resetTaskToIdle(inst)
 
-    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH, { evenIfRenamed: true })
+    expect(manager.requestStopForTask).toHaveBeenCalledWith(TASK_PATH, expect.objectContaining({ evenIfRenamed: true }))
   })
 })
 
@@ -2581,6 +2581,73 @@ describe('TaskChuteView duplicated-instance stop coupling', () => {
 
     expect(manager.requestStopForTask).not.toHaveBeenCalled()
     expect(manager.stopRun).not.toHaveBeenCalled()
+  })
+})
+
+describe('TaskChuteView stop of a row whose note has an AI on another day or view', () => {
+  const YESTERDAY = '2026-12-15'
+  const TODAY = '2026-12-16'
+  const at = (date: string, hour: number) => new Date(`${date}T0${hour}:00:00`)
+  const saved = (instanceId: string, date: string, hour = 9) => ({
+    date, instanceId, taskPath: TASK_PATH, taskTitle: 'ai-task', startTime: at(date, hour).toISOString(),
+  })
+
+  /** Shows one running row; the timers of the others are only in running-task.json. */
+  function show(row: { id: string; date: string }, run: Partial<AiRunRecord>, others: ReturnType<typeof saved>[]) {
+    const context = setUp()
+    const { manager, view } = context
+    stubResetInternals(view)
+    const inst = makeInstance()
+    Object.assign(inst, { instanceId: row.id, date: row.date, state: 'running', startTime: at(row.date, 9) })
+    view.taskInstances = [inst]
+    manager.getActiveRunForTask.mockReturnValue(makeRecord({ id: 'run', ...run }))
+    jest.spyOn(view.runningTasksService, 'loadAll').mockResolvedValue(others)
+    return { ...context, inst }
+  }
+
+  const act = async (view: TaskChuteView, inst: TaskInstance, action: string) => {
+    if (action === 'stop') await view.stopInstance(inst)
+    if (action === 'reset') await view['resetTaskToIdle'](inst)
+    if (action === 'delete') await view['deleteInstance'](inst)
+  }
+
+  test.each(['stop', 'reset', 'delete'])('a %s leaves the AI another row started', async (action) => {
+    const { manager, view, inst } = show(
+      { id: 'yesterday', date: YESTERDAY },
+      { instanceId: 'today', startedAt: at(TODAY, 9).getTime() },
+      [saved('today', TODAY)],
+    )
+    await act(view, inst, action)
+    expect(manager.stopRun).not.toHaveBeenCalled()
+  })
+
+  test.each(['stop', 'reset', 'delete'])('a %s ends its own AI while another row is timed', async (action) => {
+    const { manager, view, inst } = show(
+      { id: 'today', date: TODAY },
+      { instanceId: 'today', startedAt: at(TODAY, 9).getTime() },
+      [saved('yesterday', YESTERDAY)],
+    )
+    await act(view, inst, action)
+    expect(manager.stopRun.mock.calls).toEqual([['run']])
+  })
+
+  test.each([undefined, 'gone'])('a stop ends an AI whose own row (%s) is no longer timed', async (instanceId) => {
+    const { manager, view, inst } = show({ id: 'today', date: TODAY }, { instanceId }, [saved('yesterday', YESTERDAY)])
+    await view.stopInstance(inst)
+    expect(manager.stopRun.mock.calls).toEqual([['run']])
+  })
+
+  test.each([
+    [YESTERDAY, TODAY, []],
+    [TODAY, YESTERDAY, [['run']]],
+  ])('two days with one row id: stopping %s while %s is timed', async (date, other, stopped) => {
+    const { manager, view, inst } = show(
+      { id: 'same', date },
+      { instanceId: 'same', startedAt: at(TODAY, 9).getTime() + 1000 },
+      [saved('same', other)],
+    )
+    await view.stopInstance(inst)
+    expect(manager.stopRun.mock.calls).toEqual(stopped)
   })
 })
 
@@ -3304,7 +3371,7 @@ describe('TaskChuteView with a real AI manager', () => {
 
       await settle()
 
-      expect(stop.mock.calls).toContainEqual([RENAMED, { evenIfRenamed: false }])
+      expect(stop.mock.calls).toContainEqual([RENAMED, expect.objectContaining({ evenIfRenamed: false })])
     })
   })
 
