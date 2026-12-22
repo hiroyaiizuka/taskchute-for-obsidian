@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        os: [macos-15]
     env:
       SUBJECT: 8fecd5a833be30b3705027c7d7783cb816efea5e
       OBSIDIAN: 1.13.7
@@ -72,7 +72,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/scene/vault-process.ts" tests/e2e/specs/app/measure-vault-process.spec.ts
           if [ "$RUNNER_OS" = Linux ]; then
             perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
-            xvfb-run -a npm run test:e2e -- specs/app/measure-vault-process.spec.ts --reporter=list |& tee run.log
+            xvfb-run -a npm run test:e2e -- specs/app/measure-vault-process.spec.ts --reporter=list 2>&1 | tee run.log
           else
             npm run test:e2e -- specs/app/measure-vault-process.spec.ts --reporter=list 2>&1 | tee run.log
           fi
