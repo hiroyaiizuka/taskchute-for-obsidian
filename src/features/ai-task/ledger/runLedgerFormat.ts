@@ -187,7 +187,7 @@ export function withRunSwitchedOff(
           ...run,
           status: run.startedAt === null ? 'stopped' : 'interrupted',
           endedAt: ledgerTime(endedAt),
-          log: 'none',
+          log: run.cliEndedAt === undefined ? 'none' : 'saving',
         },
   )
 }

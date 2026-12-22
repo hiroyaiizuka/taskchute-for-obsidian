@@ -3268,6 +3268,15 @@ export class AiTaskManager {
     const ended = [...this.runs.values()].filter(({ record }) =>
       sessionIds.includes(record.terminalSessionId ?? ''))
     this.ledger?.ended(ended.map(({ record }) => currentRunId(record)))
+    for (const internal of ended) this.reportCliLog(internal)
+  }
+
+  /** The ledger waits for the log of a CLI that had ended before its shell was cut off. */
+  private reportCliLog(internal: InternalRun): void {
+    const { ledger } = this
+    if (!ledger || internal.record[CLI_ENDED_AT] === undefined) return
+    void internal.persistQueue.then(async () =>
+      ledger.logged(currentRunId(internal.record), await this.cliLogWasSaved(internal)))
   }
 
   private retryTerminalShutdown(): Promise<void> {
@@ -3553,6 +3562,7 @@ export class AiTaskManager {
     if (internal.exited) return
     internal.redraw?.finish()
     internal.exited = true
+    internal.relaunching = false
     internal.exitPersisted = false
 
     const record = internal.record
@@ -3607,6 +3617,7 @@ export class AiTaskManager {
     }
     if (this.disposed) {
       this.cleanUpTranscript(internal)
+      this.reportCliLog(internal)
       return
     }
     if (record.host === 'shell') {
