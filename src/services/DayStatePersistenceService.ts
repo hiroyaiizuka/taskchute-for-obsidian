@@ -99,6 +99,8 @@ interface SharedDayStateFiles {
   recentLocalWriteHashes: Map<string, { hashes: Map<string, number>; timestamp: number }>;
   provisionalMonths: Map<string, MonthlyDayStateFile>;
   monthWrites: Map<string, Promise<void>>;
+  /** Counts the renames written: a month read before one still holds the old name. */
+  renames: number;
 }
 
 export class DayStatePersistenceService {
@@ -130,6 +132,7 @@ export class DayStatePersistenceService {
       recentLocalWriteHashes: new Map(),
       provisionalMonths: new Map(),
       monthWrites: new Map(),
+      renames: 0,
     },
   ) {
     this.plugin = plugin;
@@ -566,8 +569,12 @@ export class DayStatePersistenceService {
    */
   private writeMonth(monthKey: string, month: MonthlyDayStateFile, replaces?: string): Promise<void> {
     const generation = this.readGeneration(monthKey);
+    return this.inTurn(monthKey, () => this.writeMonthNow(monthKey, month, generation, replaces));
+  }
+
+  private inTurn(monthKey: string, change: () => Promise<void>): Promise<void> {
     const previous = this.monthWrites.get(monthKey) ?? Promise.resolve();
-    const write = previous.then(() => this.writeMonthNow(monthKey, month, generation, replaces));
+    const write = previous.then(change);
     const settled = write.then(
       () => undefined,
       () => undefined,
@@ -836,8 +843,14 @@ export class DayStatePersistenceService {
       return;
     }
 
+    // A month read again meanwhile takes these, so they are renamed at once; the files take their turn among the writes.
+    this.cache.forEach((month) => renamePathsInMonthlyState(month, normalizedOld, normalizedNew));
+    for (const saved of this.shared.committed.values()) {
+      const month = this.normalizeMonthlyState(JSON.parse(saved.payload));
+      if (renamePathsInMonthlyState(month, normalizedOld, normalizedNew)) saved.payload = JSON.stringify(month, null, 2);
+    }
     const files = this.collectStateFiles();
-    for (const file of files) {
+    for (const file of files) await this.inTurn(this.extractMonthKeyFromPath(file.path) ?? file.path, async () => {
       let recordedPayload: string | null = null;
       try {
         const raw = await this.plugin.app.vault.read(file);
@@ -845,16 +858,17 @@ export class DayStatePersistenceService {
         const monthly = this.normalizeMonthlyState(parsed);
         const mutated = renamePathsInMonthlyState(monthly, normalizedOld, normalizedNew);
         if (!mutated) {
-          continue;
+          return;
         }
         this.ensureMetadata(monthly);
         const payload = JSON.stringify(monthly, null, 2);
         recordedPayload = payload;
         this.recordLocalWrite(file.path, payload);
         await this.plugin.app.vault.modify(file, payload);
+        this.shared.renames += 1;
         const monthKey = this.extractMonthKeyFromPath(file.path);
         if (monthKey) {
-          // A save still to be merged is not in this file; its payload is renamed below.
+          // A save still to be merged is not in this file; its payload was renamed above.
           if (this.shared.committed.get(monthKey)?.pendingSince === undefined) {
             this.shared.committed.set(monthKey, { payload });
           }
@@ -869,17 +883,13 @@ export class DayStatePersistenceService {
         }
         console.warn('[DayStatePersistenceService] Failed to rename task path', file.path, error);
       }
-    }
+    });
 
     for (const [monthKey, cached] of this.cache.entries()) {
       if (!cached) continue;
       if (renamePathsInMonthlyState(cached, normalizedOld, normalizedNew)) {
         this.cache.set(monthKey, cached);
       }
-    }
-    for (const saved of this.shared.committed.values()) {
-      const month = this.normalizeMonthlyState(JSON.parse(saved.payload));
-      if (renamePathsInMonthlyState(month, normalizedOld, normalizedNew)) saved.payload = JSON.stringify(month, null, 2);
     }
   }
 
@@ -918,6 +928,7 @@ export class DayStatePersistenceService {
   }
 
   private async recoverMonthNow(monthKey: string, redraw: () => Promise<void>): Promise<void> {
+    const { renames } = this.shared;
     const stale = this.monthReads.get(monthKey) ?? { generation: this.viewGeneration(monthKey) };
     const { raw } = await this.mergeExternalChange(monthKey, true);
     if (raw === undefined || this.needsReload(monthKey)) return;
@@ -929,8 +940,10 @@ export class DayStatePersistenceService {
     } catch (error) {
       console.warn('[DayStatePersistenceService] Failed to redraw the month read again:', monthKey, error);
     }
-    this.shared.committed.set(monthKey, { payload: saved() ?? raw, pendingSince: stale.generation });
     this.monthReads.set(monthKey, stale);
+    // Renamed meanwhile: the file has the new name, and `raw` still the old one.
+    if (renames !== this.shared.renames) return this.recoverMonthNow(monthKey, redraw);
+    this.shared.committed.set(monthKey, { payload: saved() ?? raw, pendingSince: stale.generation });
   }
 
   /**
@@ -955,6 +968,7 @@ export class DayStatePersistenceService {
     let read: MonthFileRead;
     let readAgain: boolean;
     do {
+      const { renames } = this.shared;
       const before = this.shared.committed.get(monthKey)?.payload;
       read = await this.readMonthFile(monthKey);
       readAgain = false;
@@ -963,6 +977,7 @@ export class DayStatePersistenceService {
         await this.monthWrites.get(monthKey);
         readAgain = read.kind !== 'parsed' || read.raw === before;
       }
+      if (this.needsReload(monthKey) && renames !== this.shared.renames) readAgain = true;
     } while (readAgain);
     // A fresh reader may already have filled the cache with the remote file.
     const committed = this.needsReload(monthKey) ? this.shared.committed.get(monthKey) : undefined;

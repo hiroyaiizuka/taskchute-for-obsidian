@@ -689,6 +689,161 @@ describe('a view left with an old month, whose file is whole again', () => {
     })
   })
 
+  describe('and a note is renamed', () => {
+    const FAR = 'TaskChute/Task/Far.md'
+    const NEAR = 'TaskChute/Task/Near.md'
+    const NOVEMBER = 'TaskChute/Log/2026-11-state.json'
+    const records = (taskId: string | undefined) => {
+      const key = taskId ?? FAR
+      return day('today', {
+        hiddenRoutines: [{ path: FAR, instanceId: 'gone-hidden', hiddenAt: 5 }],
+        deletedInstances: [{ path: FAR, taskId, deletionType: 'temporary', instanceId: 'gone', deletedAt: 9, timestamp: 9 }],
+        duplicatedInstances: [{ ...copy('copy-far'), originalPath: FAR, originalTaskId: taskId }],
+        slotOverrides: { [key]: LATER }, slotOverridesMeta: { [key]: { slotKey: LATER, updatedAt: 1 } },
+        orders: { [`${key}::${LATER}`]: 300 }, ordersMeta: { [`${key}::${LATER}`]: { order: 300, updatedAt: 1 } },
+        comments: [{ id: 'on-copy', at: 1000, text: 'on the copy', updatedAt: 1000, instanceId: 'copy-far' }],
+      })
+    }
+    const pause = () => new Promise((resolve) => setTimeout(resolve, 20))
+    const vault = () => app.vault.app.vault as unknown as { modify: (file: TFile, text: string) => Promise<TFile> }
+    const moments = {
+      'before the month is read': (_view: TaskChuteView, rename: () => void) => rename(),
+      'while the month is read': (_view: TaskChuteView, rename: () => void) => {
+        const { read } = app.vault.adapter
+        app.vault.adapter.read = async (path) => {
+          const found = await read(path)
+          if (path === PATH) {
+            app.vault.adapter.read = read
+            rename()
+            await pause()
+          }
+          return found
+        }
+      },
+      'while the month is written': (_view: TaskChuteView, rename: () => void) => {
+        const { modify } = vault()
+        vault().modify = async (target, written) => {
+          if (target.path === PATH) {
+            vault().modify = modify
+            rename()
+            await pause()
+          }
+          return modify(target, written)
+        }
+      },
+      'while an earlier month is written': (_view: TaskChuteView, rename: () => void) => {
+        app.vault.put(NOVEMBER, app.vault.files.get(PATH)!.text.split('2026-12').join('2026-11'))
+        const { modify } = vault()
+        vault().modify = async (target, written) => {
+          if (target.path === NOVEMBER) await pause()
+          return modify(target, written)
+        }
+        rename()
+      },
+      'while the list is loaded': (view: TaskChuteView, rename: () => void) => whileLoading(view, rename),
+      'right after': () => undefined,
+    }
+    const cases = Object.keys(moments).flatMap((moment) =>
+      ['tc-far', undefined].flatMap((taskId) => ['idle', 'running'].map((state) => [moment as keyof typeof moments, taskId, state] as const)))
+
+    it.each(cases)('has its new name everywhere when that is %s (id %s, %s)', async (moment, taskId, state) => {
+      app.vault.note(FAR, {
+        tags: ['task'], ...(taskId ? { taskId } : {}), isRoutine: true, routine_type: 'daily', routine_interval: 1, routine_enabled: true, routine_start: OTHER_DAY,
+      })
+      const { view, other } = await openOldView({ [OTHER_DAY]: day('other day'), [TODAY]: records(taskId) }, { routine: true })
+      if (state === 'running') {
+        await view.startInstance(view.taskInstances.find((inst) => inst.instanceId === 'copy-far')!)
+        unreadable = true
+        other.dayStateManager.clear()
+        await other.dayStateManager.ensure(TODAY)
+        unreadable = false
+      }
+      // Another device wrote too, so reading the month again also writes it.
+      const days = saved()
+      app.vault.put(PATH, file({ ...days, [TOMORROW]: day('other device'), [TODAY]: { ...days[TODAY], comments: [...days[TODAY].comments!, day('remote').comments![0]] } }))
+      let renamed: Promise<void> | undefined
+      const rename = () => { renamed ??= app.vault.rename(FAR, NEAR) }
+      moments[moment](view, rename)
+      await changes.duplicate.run(view)
+      rename()
+      await renamed
+      await flush()
+      // The file changed once more while it was read again: refused, said so, and taken the next time.
+      if (notices().some((message) => message.includes('this change was not saved'))) {
+        expect(saved()[TODAY].duplicatedInstances).toHaveLength(1)
+        await changes.duplicate.run(view)
+      }
+
+      for (const save of [undefined, () => view.dayStateManager.addCommentTo(TODAY, { text: 'next' })]) {
+        await save?.()
+        await flush()
+        expect([text(), app.vault.files.get(NOVEMBER)?.text].join()).not.toContain('Far')
+        const today = saved()[TODAY]
+        expect([today.hiddenRoutines[0].path, today.deletedInstances[0].path, today.duplicatedInstances[0].originalPath]).toEqual([NEAR, NEAR, NEAR])
+        expect([today.hiddenRoutines, today.deletedInstances].map((list) => list.length)).toEqual([1, 1])
+        expect(today.duplicatedInstances).toHaveLength(2)
+        expect(comments(TODAY)).toEqual([...(save ? ['next'] : []), 'on the copy', 'remote'])
+        await view.reloadTasksAndRestore({ clearDayStateCache: 'all' })
+        const rows = view.taskInstances.filter((inst) => ![ROUTINE, 'TaskChute/Task/Work.md'].includes(inst.task.path))
+        expect(rows.map((inst) => [inst.task.path, inst.instanceId === 'copy-far', inst.state]).sort()).toEqual([[NEAR, false, 'idle'], [NEAR, true, state]])
+        expect(rows.find((inst) => inst.state === 'idle' && inst.instanceId !== 'copy-far')!.slotKey).toBe(LATER)
+      }
+      if (state === 'running') {
+        app.wait(5)
+        await view.stopInstance(view.taskInstances.find((inst) => inst.instanceId === 'copy-far')!)
+        expect(app.log(TODAY).map((entry) => entry.taskPath)).toEqual([NEAR])
+      }
+      expect(app.timers()).toEqual([])
+    })
+
+    it.each([
+      ['read', 'written', 1], ['read', 'refused', 1],
+      ['drawn', 'written', 4], ['drawn', 'refused', 1],
+    ])('draws the month again only for a rename that was written (renamed each time it is %s, names are %s)', async (step, names, count) => {
+      app.vault.note(FAR, { tags: ['task'], taskId: 'tc-far' })
+      const { view } = await openOldView({ [TODAY]: records('tc-far') }, { routine: true })
+      const days = saved()
+      app.vault.put(PATH, file({ ...days, [TODAY]: { ...days[TODAY], comments: [...days[TODAY].comments!, day('remote').comments![0]] } }))
+      const { modify } = vault()
+      if (names === 'refused') {
+        vault().modify = async (target, written) => {
+          if (target.path === PATH) throw new Error('EBUSY')
+          return modify(target, written)
+        }
+      }
+      const renames: Array<Promise<void>> = []
+      const renameAgain = async () => {
+        if (renames.length === 3) return
+        const paths = [FAR, NEAR]
+        renames.push(app.vault.rename(paths[renames.length % 2], paths[(renames.length + 1) % 2]))
+        await pause()
+      }
+      const readMonth = app.vault.adapter.read
+      app.vault.adapter.read = async (path) => {
+        const found = await readMonth(path)
+        if (path === PATH && step === 'read') await renameAgain()
+        return found
+      }
+      const draw = jest.fn(async () => { if (step === 'drawn') await renameAgain() })
+
+      await internals(view).dayStateFiles.recoverMonth('2026-12', draw)
+
+      expect(draw).toHaveBeenCalledTimes(count)
+      while (renames.length < 3) await renameAgain()
+      await Promise.all(renames)
+      await view.reloadTasksAndRestore({ runBoundaryCheck: false })
+      vault().modify = modify
+      app.vault.adapter.read = readMonth
+      await changes.duplicate.run(view)
+      await flush()
+      const today = saved()[TODAY]
+      expect(comments(TODAY)).toEqual(['on the copy', 'remote'])
+      expect(today.duplicatedInstances.map((entry) => entry.instanceId === 'copy-far')).toEqual([true, false])
+      if (names === 'written') expect(text()).not.toContain('Far')
+      expect([today.hiddenRoutines, today.deletedInstances].map((list) => list.length)).toEqual([1, 1])
+    })
+  })
+
   describe('in two months', () => {
     const JANUARY = 'TaskChute/Log/2027-01-state.json'
     const january = () => (JSON.parse(app.vault.files.get(JANUARY)!.text) as Month).days
