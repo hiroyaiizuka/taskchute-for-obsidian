@@ -251,11 +251,16 @@ export class ChatList {
     return group
   }
 
+  /** A search shows what it found. */
+  private isFolded(id: string): boolean {
+    return !this.query && this.host.folded.has(id)
+  }
+
   /** A project's name, that folds its chats; returns the mark of one that waits, for while they are folded. */
   private groupHead(el: HTMLElement, id: string): HTMLElement {
     const head = el.createDiv({ cls: 'ai-chat__group-head tree-item-self is-clickable', attr: { role: 'button', tabindex: '0' } })
     const mark = (): void => {
-      const folded = this.host.folded.has(id)
+      const folded = this.isFolded(id)
       el.toggleClass('is-folded', folded)
       head.setAttr('aria-expanded', String(!folded))
     }
@@ -265,6 +270,7 @@ export class ChatList {
     const waitingEl = head.createSpan({ cls: 'ai-chat__group-waiting' })
     if (id) iconButton(head, 'plus', t('aiChat.newChat', 'New chat'), () => this.host.createIn(id))
     onPress(head, () => {
+      if (this.query) return
       this.host.folded.toggle(id)
       mark()
     })
@@ -318,7 +324,7 @@ export class ChatList {
   /** More of the chats of no project, which are the last ones. */
   private async loadMore(): Promise<void> {
     const found = this.host.history()
-    if (!found || this.loading || this.nextCursor === null || this.host.folded.has('')) return
+    if (!found || this.loading || this.nextCursor === null || this.isFolded('')) return
     const { generation } = this
     this.loading = true
     try {
