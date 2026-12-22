@@ -1,5 +1,5 @@
 import { App } from "obsidian"
-import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_TASKCHUTE } from "@/types"
+import { VIEW_TYPE_BOT, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_TASKCHUTE } from "@/types"
 
 /**
  * The AI variant lives with the feature, because a background license refresh
@@ -59,7 +59,7 @@ export function notifyGoalFeatureSettingsChanged(app: App): void {
   notifyOrRerender(app, "onGoalFeatureSettingsChanged")
   // The goal tree (LEV-426) explains itself when goals are turned off; the
   // project board and a project's screen show or hide its goal.
-  for (const type of [VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_PROJECT]) {
+  for (const type of [VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_PROJECT, VIEW_TYPE_BOT]) {
     app.workspace.getLeavesOfType(type).forEach((leaf) => {
       const view = leaf.view as { onGoalFeatureSettingsChanged?: () => void }
       view.onGoalFeatureSettingsChanged?.()

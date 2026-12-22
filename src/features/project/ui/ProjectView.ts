@@ -105,6 +105,8 @@ export class ProjectView extends ItemView {
   constructor(
     leaf: WorkspaceLeaf,
     private readonly plugin: TaskChutePluginLike,
+    /** Shown inside another screen, which has the ☰ and the tab. */
+    private readonly within?: { onDeleted: () => void },
   ) {
     super(leaf)
     this.logs = new ExecutionLogService(plugin)
@@ -129,15 +131,24 @@ export class ProjectView extends ItemView {
 
   async setState(state: unknown, result: ViewStateResult): Promise<void> {
     const path = (state as ProjectViewState | null)?.path
-    if (typeof path === 'string' && path !== this.path) {
-      this.path = path
-      this.cards = []
-      this.moved.clear()
-      this.showTab('tasks')
-      chatScreenChanged(this.app)
-    }
+    if (typeof path === 'string') this.choose(path)
     await super.setState(state, result)
     await this.refresh()
+  }
+
+  /** Shows a project, when this is inside another screen. */
+  async show(path: string): Promise<void> {
+    this.choose(path)
+    await this.refresh()
+  }
+
+  private choose(path: string): void {
+    if (path === this.path) return
+    this.path = path
+    this.cards = []
+    this.moved.clear()
+    this.showTab('tasks')
+    chatScreenChanged(this.app)
   }
 
   async onOpen(): Promise<void> {
@@ -307,7 +318,7 @@ export class ProjectView extends ItemView {
     header.dataset.key = key
     header.empty()
     const heading = header.createDiv({ cls: 'taskchute-screen-heading project-screen__heading' })
-    createScreenMenuButton(heading, this.plugin, null)
+    if (!this.within) createScreenMenuButton(heading, this.plugin, null)
     if (!file || name === null) return
     heading.createEl('h2', { cls: 'project-screen__title', text: `📁 ${name}`, attr: { title: name } })
     heading.createSpan({ cls: 'project-screen__date', text: `${t('projectScreen.today', 'Today')} ${dayWithWeekday(today, now)}` })
@@ -324,6 +335,7 @@ export class ProjectView extends ItemView {
       text: t('projectScreen.addTask', 'Add task'),
     })
     add.addEventListener('click', () => askNewProjectTask(this.plugin, file, name, () => this.scheduleRefresh()))
+    if (this.within) return
     // The tab and the line above the screen carry the project's name; Obsidian reads it only once.
     ;(this.leaf as { updateHeader?: () => void }).updateHeader?.()
     ;(this as { titleEl?: HTMLElement }).titleEl?.setText(name)
@@ -354,7 +366,9 @@ export class ProjectView extends ItemView {
         .setWarning(true)
         .onClick(() => {
           void confirmAndDeleteProject(this.app, this.plugin.pathManager, file, name).then((deleted) => {
-            if (deleted) this.leaf.detach()
+            if (!deleted) return
+            if (this.within) this.within.onDeleted()
+            else this.leaf.detach()
           })
         }),
     )

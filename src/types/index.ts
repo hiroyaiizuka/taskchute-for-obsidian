@@ -5,6 +5,7 @@ import type { FolderNameChoices } from "../services/folderNames"
 import type { AiTaskManager } from "../features/ai-task/services/AiTaskManager"
 import type { AiAgentDefaults } from "../features/ai-task/config/aiLaunchChoice"
 import type { AiTaskHost } from "../features/ai-task/types"
+import type { BotService } from "../features/bot/BotService"
 import type { LicenseManager } from "../features/license/services/LicenseManager"
 import type { GoalTreeFilter } from "../features/goal/GoalTreeFilter"
 
@@ -132,6 +133,8 @@ export const VIEW_TYPE_GOALS = "taskchute-goals" as const
 export const VIEW_TYPE_PROJECT = "taskchute-project" as const
 /** LEV-508: the chats with the AIs, in the right sidebar. */
 export const VIEW_TYPE_AI_CHAT = "taskchute-ai-chat" as const
+/** The Bots (LEV-505). */
+export const VIEW_TYPE_BOT = "taskchute-bot" as const
 
 /**
  * Calling convention for `plugin._log?.(...)`.
@@ -161,6 +164,8 @@ type TaskChutePluginAugment = {
   aiTaskManager?: AiTaskManager
   /** Entitlement state. Always created; gates the AI task feature. */
   licenseManager?: LicenseManager
+  /** The Bots; what they need to work is checked where they are used (hasBots). */
+  bots?: BotService
   /** False as soon as plugin unload begins; fences async settings callbacks. */
   aiTaskLifecycleActive?: boolean
   /** Changes on every load/unload transition to reject stale callbacks. */
@@ -392,6 +397,7 @@ export type PathManagerLike = Pick<
   getAiLogsPath?: () => string
   getAiLogsMonthPath?: (yearMonth: string) => string
   getAiProjectsPath?: () => string
+  getAiPath?: () => string
 }
 
 export interface DayStateServiceAPI {
