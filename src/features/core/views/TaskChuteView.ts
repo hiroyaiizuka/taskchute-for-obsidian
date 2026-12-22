@@ -503,7 +503,10 @@ export class TaskChuteView
           this.maybeStopAiRunForInstance(inst)
           await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         }
-        await this.aiTaskLinkSync.afterResetToIdle(inst, previousState)
+        // The title-based partner search is scoped to the displayed day.
+        if (!inst.date || inst.date === this.getCurrentDateString()) {
+          await this.aiTaskLinkSync.afterResetToIdle(inst, previousState)
+        }
       },
       onInstanceStopped: async (inst) => {
         this.maybeStopAiRunForInstance(inst)
