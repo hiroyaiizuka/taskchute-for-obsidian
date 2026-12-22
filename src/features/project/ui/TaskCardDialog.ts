@@ -1,4 +1,4 @@
-import { Component, MarkdownRenderer, Modal, Notice, TFile, setIcon, type App } from 'obsidian'
+import { Component, MarkdownRenderer, Modal, Notice, Platform, TFile, setIcon, type App } from 'obsidian'
 import { t } from '@/i18n'
 import type { DayComment } from '@/types'
 import { createCommentItem, createCommentTextarea } from '@/features/comments/ui/commentDom'
@@ -201,6 +201,8 @@ export class TaskCardDialog extends Modal {
       cls: 'taskchute-comment-input',
       focusKey: 'task-card-dialog',
       value: this.draft,
+      // A phone has no Shift: Enter is a new line there.
+      submitOnEnter: !Platform.isPhone,
       placeholder: t('taskChuteView.comments.taskPlaceholder', 'Add a comment while working…'),
       onInput: (value) => {
         this.draft = value
