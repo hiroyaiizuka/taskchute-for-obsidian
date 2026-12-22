@@ -174,6 +174,63 @@ test.each([
   expect(s.made('Tasks')).toHaveLength(2)
 })
 
+test('a child goal not reached before a reload comes back when the same proposal is sent again', async () => {
+  const s = proposalDisk('goal')
+  const parts = { goals: [{ name: 'Child', successLine: 'Done' }, { name: 'Other', successLine: 'Done' }], update: { purpose: 'Draft' } }
+  s.send(parts)
+  await s.watch()
+  await s.review()
+  const release = hold(s, step => step.path === 'Goals/Child.md')
+  await save('import', 'goal-0', 'goal-1')
+  await s.reload()
+  await release()
+  await s.restart()
+  s.open(true)
+  s.send(parts)
+  await poll()
+  expect(s.made('Goals')).toEqual(['Goals/Child.md', 'Goals/Other.md'])
+  expect(s.note()).toContain('Old purpose')
+})
+
+test('a purpose that failed in the conversation still comes back once after another item was imported', async () => {
+  const s = proposalDisk('goal')
+  const parts = { ...two, update: { purpose: 'Draft' } }
+  s.hook.on = ({ path: p, text }) => { if (p === 'Tasks/Later.md' || text?.includes('Draft')) throw new Error('offline') }
+  const session = s.open()
+  s.send(parts)
+  await poll()
+  await session.end()
+  s.hook.on = undefined
+  await s.watch()
+  await s.review()
+  await save('import', 'task-1')
+  expect(s.note()).toContain('Old purpose')
+  s.open(true)
+  s.send(parts)
+  await poll()
+  expect(s.note()).toContain('Draft')
+  s.edit(s.note().replace('Draft', 'Edited by hand'))
+  s.send(parts)
+  await poll()
+  expect(s.note()).toContain('Edited by hand')
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md', 'Tasks/Later.md'])
+})
+
+test('a new proposal that arrives while the last item is saved is not removed with the old one', async () => {
+  const s = proposalDisk('goal')
+  s.send({ tasks: [{ name: 'Once' }] })
+  await s.watch()
+  await s.review()
+  const release = hold(s, step => step.path === 'Tasks/Once.md')
+  await save('import', 'task-0')
+  s.send({ tasks: [{ name: 'New' }] })
+  await release()
+  await s.review()
+  await save('import', 'task-0')
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md', 'Tasks/New.md'])
+  expect(s.files.has(path)).toBe(false)
+})
+
 test('the record is read again before giving up on saving what was imported', async () => {
   const s = proposalDisk('goal')
   s.files.set(record, '["task:other"]')
