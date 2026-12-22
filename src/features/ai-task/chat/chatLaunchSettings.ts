@@ -62,9 +62,13 @@ export function nextSetting(
     const value = wanted[category]
     if (value === undefined || tried.has(category)) continue
     const setting = findSetting(options, category, value)
-    if (setting && setting.option.currentValue !== setting.value) {
-      return { category, id: setting.option.id, value: setting.value }
+    if (setting) {
+      if (setting.option.currentValue !== setting.value) return { category, id: setting.option.id, value: setting.value }
+      continue
     }
+    // An agent may take the full id of a model that it does not list.
+    const model = category === 'model' ? options.find((option) => option.category === category) : undefined
+    if (model) return { category, id: model.id, value }
   }
   return null
 }

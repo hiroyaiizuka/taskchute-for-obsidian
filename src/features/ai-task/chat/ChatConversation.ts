@@ -388,6 +388,7 @@ export class ChatConversation {
   private async applySettings(): Promise<void> {
     const { client } = this
     const tried = new Set<ChatSettingCategory>()
+    const refused = new Set<ChatSettingCategory>()
     let next = client ? nextSetting(client.configOptions, this.wantedSettings, tried) : null
     while (next && client && this.client === client) {
       tried.add(next.category)
@@ -395,17 +396,19 @@ export class ChatConversation {
         await client.setConfigOption(next.id, next.value)
       } catch (error) {
         if (!(error instanceof AcpRequestError)) throw error
-        this.addNotice({ missing: next.category })
+        refused.add(next.category)
       }
       next = nextSetting(client.configOptions, this.wantedSettings, tried)
     }
     if (!client || this.client !== client) return
-    for (const category of missingSettings(client.configOptions, this.wantedSettings)) this.addNotice({ missing: category })
+    const missing = new Set([
+      ...refused,
+      ...missingSettings(client.configOptions, this.wantedSettings).filter((category) => !tried.has(category)),
+    ])
+    for (const category of missing) this.addNotice({ missing: category })
     // Said once, not each time the agent is started again.
     this.wantedSettings = Object.fromEntries(
-      Object.entries(this.wantedSettings).filter(
-        ([category]) => !missingSettings(client.configOptions, this.wantedSettings).includes(category as ChatSettingCategory),
-      ),
+      Object.entries(this.wantedSettings).filter(([category]) => !missing.has(category as ChatSettingCategory)),
     )
   }
 
