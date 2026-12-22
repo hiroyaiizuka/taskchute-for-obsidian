@@ -1434,12 +1434,6 @@ export default class TaskCreationController {
       return selected?.tokens ?? []
     }
 
-    // From when agents ran in a terminal: not offered any more, but a note that has it keeps it.
-    let keptTrust = decodedInitialArgs?.trustFolder ?? false
-    const trustsFolder = (): boolean =>
-      keptTrust &&
-      (execModeSelect.value === "auto" || keptExecMode !== null)
-
     /** The working folder written to the note; none for the default. */
     const savedCwd = (): string | undefined => {
       const cwd = normalizeDirectoryPath(workingDirectorySelect.getValue())
@@ -1452,9 +1446,6 @@ export default class TaskCreationController {
 
     const buildArgs = (): string[] => {
       const args = [...currentVariantTokens()]
-      if (trustsFolder()) {
-        args.push(...(getAiAgent(selectedHost).trustFolderArgs ?? []))
-      }
       const model = modelSelect.getValue().modelId ?? ""
       if (model.length > 0 && isSafeAiModelId(model)) {
         args.push(`--model=${model}`)
@@ -1591,7 +1582,6 @@ export default class TaskCreationController {
         keepSavedReasoning = false
         passthroughArgs = []
         keptExecMode = null
-        keptTrust = false
         modelSelect.setHost(nextHost)
       }
       const defaults = isExistingAiTask ? null : agentDefaults(this.host.plugin.settings, nextHost, modelCatalog)

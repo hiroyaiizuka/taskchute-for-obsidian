@@ -1834,11 +1834,7 @@ describe('an AI that asks in auto mode too', () => {
     expect(shown(modal)).toBe(false)
   })
 
-  test.each([
-    ['kept when saved', () => undefined, ['--sandbox', 'disabled', '--trust']],
-    ['gone with another mode', (modal: HTMLElement) => selectExecMode(modal, 'manual'), []],
-    ['gone with another AI', (modal: HTMLElement) => agentCard(modal, 'codex').click(), ['--approve-for-me']],
-  ])('the trust an older note has is %s', async (_name, change, args) => {
+  test('the trust an older note has is gone once saved', async () => {
     const { host, aiTaskEditService } = createHost()
     const file = new TFile()
     file.path = 'TASKS/Existing AI task.md'
@@ -1846,9 +1842,10 @@ describe('an AI that asks in auto mode too', () => {
       file, taskName: 'Existing AI task', host: 'cursor' as const, args: ['--sandbox', 'disabled', '--trust'], prompt: 'Review',
     })
     const modal = await openEditModal(host, createAiTaskInstance(file))
-    change(modal)
     await submit(modal)
-    expect(aiTaskEditService.save).toHaveBeenCalledWith(file, undefined, expect.objectContaining({ args }))
+    expect(aiTaskEditService.save).toHaveBeenCalledWith(
+      file, undefined, expect.objectContaining({ args: ['--sandbox', 'disabled'] }),
+    )
   })
 })
 
@@ -1956,7 +1953,7 @@ describe('approving the working folder on this device', () => {
     expect(saved(saveLocalStorage, HISTORY)).toEqual([])
   })
 
-  test("trust the note had is not approved when only the folder changes, even to the default", async () => {
+  test("a folder reset to the default is approved, but not trusted because the note did", async () => {
     const { host, aiTaskEditService, saveLocalStorage } = createHost({}, { defaultWorkingDirectory: '/vault' })
     const { file, inst } = editedTask()
     aiTaskEditService.load.mockResolvedValue({
@@ -1973,9 +1970,8 @@ describe('approving the working folder on this device', () => {
     expect(aiTaskEditService.save).toHaveBeenCalledWith(
       file,
       '08:45',
-      expect.objectContaining({ cwd: undefined, args: ['--sandbox', 'disabled', '--trust'] }),
+      expect.objectContaining({ cwd: undefined, args: ['--sandbox', 'disabled'] }),
     )
-    // The folder the user reset to is theirs; the trust is still the note's.
     expect(saved(saveLocalStorage, APPROVED)).toEqual([['/vault']])
     expect(saved(saveLocalStorage, TRUSTED)).toEqual([])
   })
@@ -1999,7 +1995,7 @@ describe('approving the working folder on this device', () => {
     expect(saved(saveLocalStorage, APPROVED)).toEqual([['/Users/me/mine']])
   })
 
-  test('trust the note already had is not approved by saving it', async () => {
+  test('the folder and trust the note already had are not approved by saving it', async () => {
     const { host, aiTaskEditService, saveLocalStorage } = createHost({}, { defaultWorkingDirectory: '/vault' })
     const { file, inst } = editedTask()
     aiTaskEditService.load.mockResolvedValue({
@@ -2015,7 +2011,7 @@ describe('approving the working folder on this device', () => {
     expect(aiTaskEditService.save).toHaveBeenCalledWith(
       file,
       '08:45',
-      expect.objectContaining({ cwd: '/srv/repo', args: ['--sandbox', 'disabled', '--trust'] }),
+      expect.objectContaining({ cwd: '/srv/repo', args: ['--sandbox', 'disabled'] }),
     )
     expect(saved(saveLocalStorage, APPROVED)).toEqual([])
     expect(saved(saveLocalStorage, TRUSTED)).toEqual([])
