@@ -1,3 +1,4 @@
+const { findAiTaskAmbientCandidates } = require('@/features/ai-task/services/AiTaskAmbientCandidateFinder')
 const { AiTaskAmbientScheduler } = require('@/features/ai-task/services/AiTaskAmbientScheduler')
 const { AiTaskAmbientScheduleStateStore } = require('@/features/ai-task/services/AiTaskAmbientScheduleStateStore')
 const { fixture, flush } = require('./views.cjs')
@@ -72,4 +73,67 @@ test.each(['marked', 'terminal', 'headless', 'failure'])('scheduled %s', async o
   observe('09-' + order, trace, {
     first, same, next: marked(), days: launches.map(([day]) => day),
   }, { first: ['marked', 'failure'].includes(order), same: true, next: true, days: [today, app.today] })
+})
+
+
+test.each(['headless', 'terminal'])('reload during second preflight %s', async mode => {
+  const { app } = fixture(mode)
+  for (const name of ['One', 'Two']) app.aiTask(name, 'tc-' + name, { scheduled_time: '08:00' })
+  const findCandidates = now => findAiTaskAmbientCandidates(app.plugin.app, app.plugin.pathManager.getTaskFolderPath(), now)
+  const candidates = findCandidates(new Date())
+  expect(candidates).toHaveLength(2)
+  const [first, second] = candidates
+  const trace = []
+  const storage = new Map()
+  const store = () => new AiTaskAmbientScheduleStateStore({
+    loadLocalStorage: key => storage.get(key) && JSON.parse(storage.get(key)),
+    saveLocalStorage: (key, data) => storage.set(key, JSON.stringify(data)),
+  })
+  const marked = () => store().isExecuted(first.identity, first.dateKey)
+  const starts = []
+  const create = () => new AiTaskAmbientScheduler({
+    stateStore: store(), findCandidates,
+    executeCandidates: async (items, now) => {
+      const view = await app.openView(now)
+      const result = await view.runDueAmbientAiTasks(items.map(c => c.path), now)
+      starts.push(...result.startedRuns.map(r => r.path))
+      trace.push(['returned', result.satisfiedPaths, result.startedRuns.map(r => r.path)])
+      return items.filter(c => result.satisfiedPaths.includes(c.path)).map(c => c.identity)
+    },
+  })
+  let enter, release
+  const reached = new Promise(resolve => { enter = resolve })
+  const blocked = new Promise(resolve => { release = resolve })
+  const prepare = app.manager.prepareRun.bind(app.manager)
+  jest.spyOn(app.manager, 'prepareRun').mockImplementation(async (file, ...args) => {
+    if (file.path !== second.path) return prepare(file, ...args)
+    enter()
+    await blocked
+    throw new Error('second preparation cancelled')
+  })
+  const scheduler = create()
+  const scan = scheduler.checkNow()
+  await Promise.race([reached, scan.then(() => { throw new Error('UNREACHED second preflight') })])
+  const old = app.manager.getActiveRunForTask(first.path)
+  expect(app.children).toHaveLength(1)
+  expect(marked()).toBe(false)
+  trace.push(['waiting', second.path, first.path, old.id, app.children.length, marked()])
+  scheduler.dispose()
+  await app.reload()
+  trace.push(['reopened', app.ais(), app.timers().map(t => t.taskPath), marked()])
+  release()
+  await scan
+  expect(marked()).toBe(false)
+  const before = app.children.length
+  const current = create()
+  const results = await current.checkNow()
+  expect(results.map(c => c.path).sort()).toEqual([first.path, second.path].sort())
+  const next = app.manager.getActiveRunForTask(first.path)
+  const other = app.manager.getActiveRunForTask(second.path)
+  expect(other).toBeDefined()
+  trace.push(['accepted', next.id, other.id, app.children.length - before])
+  current.dispose()
+  observe('09-wait-' + mode, trace, {
+    firstAccepts: starts.filter(p => p === first.path).length, newChildren: app.children.length - before, sameId: next.id === old.id, marked: marked(),
+  }, { firstAccepts: 1, newChildren: 1, sameId: true, marked: true })
 })
