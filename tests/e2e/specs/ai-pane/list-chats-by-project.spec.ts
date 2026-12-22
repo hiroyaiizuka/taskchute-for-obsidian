@@ -149,6 +149,11 @@ test("a chat about a project is started from its screen", async ({ obsidian, hom
   await expect(page.locator(".ai-chat__name")).toHaveText("Course site › Claude")
   await expect(page.locator(".ai-chat__input")).toBeFocused()
   await page.screenshot({ path: testInfo.outputPath("talk-from-project.png") })
+  // Pressed again, the same chat is there with what was typed, once.
+  await page.locator(".ai-chat__input").fill("Think")
+  await talk.click()
+  await expect(page.locator(".ai-chat__input")).toBeFocused()
+  await expect(page.locator(".ai-chat__input")).toHaveValue("Think")
   await say(page, "Think about prices")
   await expect(page.locator(".ai-chat__reply")).toHaveText("Two plans.", { timeout: 20_000 })
   await expect(page.locator(".ai-chat__name")).toHaveText("Think about prices")
