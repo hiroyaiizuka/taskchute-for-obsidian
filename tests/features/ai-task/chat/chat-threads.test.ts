@@ -89,11 +89,11 @@ describe('the instructions of a project', () => {
   })
 
   test('are the ones there when the message is sent', async () => {
-    let rules: string | undefined
-    const { chat, clients } = fakeConversation({ instructions: () => Promise.resolve(rules) })
+    const project: { rules?: string } = {}
+    const { chat, clients } = fakeConversation({ instructions: () => Promise.resolve(project.rules) })
     chat.start()
     await flush()
-    rules = 'Written since'
+    project.rules = 'Written since'
     chat.send({ text: 'Hello', attachments: [] })
     await flush()
     expect(clients[0].prompts[0]).toContainEqual({ type: 'text', text: unseen('Written since') })
