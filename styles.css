@@ -12015,12 +12015,6 @@ button.goals-view__to-tree:hover {
   gap: 8px;
 }
 
-.project-screen__card-marks {
-  display: inline-flex;
-  flex: 0 0 auto;
-  gap: 2px;
-}
-
 .project-screen__card-bottom {
   color: var(--text-muted);
   font-size: var(--font-ui-smaller);

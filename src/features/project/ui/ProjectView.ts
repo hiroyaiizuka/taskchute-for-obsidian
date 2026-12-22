@@ -451,15 +451,10 @@ export class ProjectView extends ItemView {
     this.drag.attach(el, grip)
 
     const body = el.createSpan({ cls: 'project-screen__card-body' })
-    const top = body.createSpan({ cls: 'project-screen__card-top' })
-    top.createSpan({ cls: 'project-board-card__title', text: task.name })
-    const marks = top.createSpan({ cls: 'project-screen__card-marks' })
-    const mark = (text: string, label: string) => marks.createSpan({ text, attr: { 'aria-label': label, title: label } })
-    if (card.isRoutine) mark('🔁', t('projectScreen.routine', 'Routine'))
-    if (task.isAi) mark('🤖', t('projectScreen.aiTask', 'AI task'))
+    body.createSpan({ cls: 'project-board-card__title', text: task.name })
 
     const time = cardTime(card, new Date())
-    if (time || task.subtasks.length > 0 || card.commentCount > 0) {
+    if (time || card.isRoutine || task.isAi || task.subtasks.length > 0 || card.commentCount > 0) {
       const bottom = body.createSpan({ cls: 'project-screen__card-bottom' })
       const running = card.column === 'running' ? card.runningSince : null
       bottom.createSpan({
@@ -468,12 +463,15 @@ export class ProjectView extends ItemView {
         attr: running ? { 'data-since': running } : {},
       })
       const counts = bottom.createSpan({ cls: 'project-screen__card-counts' })
+      const mark = (text: string, label: string) => counts.createSpan({ text, attr: { 'aria-label': label, title: label } })
+      if (card.isRoutine) mark('🔁', t('projectScreen.routine', 'Routine'))
+      if (task.isAi) mark('🤖', t('projectScreen.aiTask', 'AI task'))
       if (task.subtasks.length > 0) {
         counts.createSpan({ text: t('projectScreen.subtasks', 'Subtasks {count}', { count: task.subtasks.length }) })
       }
       if (card.commentCount > 0) {
         const label = t('taskChuteView.comments.count', '{count} comments', { count: card.commentCount })
-        counts.createSpan({ text: `💬 ${card.commentCount}`, attr: { 'aria-label': label, title: label } })
+        mark(`💬 ${card.commentCount}`, label)
       }
     }
     el.addEventListener('click', (event) => {
