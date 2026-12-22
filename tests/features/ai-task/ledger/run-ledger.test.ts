@@ -149,6 +149,27 @@ describe('RunLedger (LEV-563)', () => {
       expect(disk.runs[1]).toEqual(entry({ runId: 'gone', status: 'interrupted', endedAt: at(-60_000), log: 'saved' }))
     })
 
+    test('the end of a terminal that is gone stays as first written, also after the lock was lost', async () => {
+      const disk = new MemoryDisk()
+      disk.put([entry({ runId: 'gone' })])
+      const { ledger, lock } = makeLedger({ disk })
+      ledger.begin([])
+      ledger.observe(run({ runId: 'gone' }))
+      await settle()
+      ledger.observe(run({ runId: 'gone', status: 'interrupted', endedAt: START }), true)
+      ledger.logged('gone', true)
+      const ended = disk.runs[0]
+      ledger.observe(run({ runId: 'other' }))
+      lock.holder = 'other'
+      await beats(1)
+      disk.put(disk.runs, at(3_600_000))
+      lock.holder = null
+      await beats(1)
+      ledger.observe(run({ runId: 'other', status: 'stopping' }))
+      expect(disk.runs.map((r) => `${r.runId} ${r.status}`)).toEqual(['gone interrupted', 'other stopping'])
+      expect(disk.runs[0]).toEqual(ended)
+    })
+
     test('one that waits long for the vault to be listed is not taken for another', async () => {
       const disk = new MemoryDisk()
       disk.put([entry()])

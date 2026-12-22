@@ -16,7 +16,7 @@ import type {
   AiTerminalDispatcher,
   TerminalRunCallbacks,
 } from '@/features/ai-task/services/dispatchers/TerminalDispatcher'
-import { Device, flush, taskFile, TASK_ID, type Window } from '@tests/features/ai-task/aiRunTurnsHarness'
+import { Device, flush, STATE_KEY, taskFile, TASK_ID, type Window } from '@tests/features/ai-task/aiRunTurnsHarness'
 
 const SECRET_TASK = 'Secret-Task-Name'
 const NOTE = `TaskChute/Task/${SECRET_TASK}.md`
@@ -547,6 +547,57 @@ describe('the run ledger of a manager (LEV-563)', () => {
         window.manager.dispose()
         await flush()
         expect(runs()[0]).toMatchObject({ runId: id, status: 'interrupted', log: 'saved' })
+      })
+
+      test.each([
+        ['Obsidian died before the session store had it', 'its broker names it'],
+        ['Obsidian died before the session store had it', 'the shell reports its own end'],
+        ['the session store could not be written', 'its broker names it'],
+      ] as const)('only the ledger knows that the CLI had ended, as %s: it is settled once %s', async (why, ending) => {
+        const { id } = await start()
+        const sessionState = window.deps.sessionState!
+        sessionState.flush()
+        const stored = device.stored.get(STATE_KEY)
+        if (why === 'the session store could not be written') {
+          jest.spyOn(sessionState, 'saveNow').mockImplementation(() => {
+            throw new Error('QuotaExceededError')
+          })
+        }
+        const cliEndedAt = await exitCli(id)
+        window.manager.prepareForRendererReload()
+        device.stored.set(STATE_KEY, stored)
+        window = await open()
+        broker.only.onAttached?.(42)
+        await flush()
+        expect(window.manager.getRun(id)?.cliEndedAt).toBeUndefined()
+        expect(runs()[0]).toMatchObject({ status: 'running', cliEndedAt })
+        window.manager.dispose()
+        endings[ending]()
+        await flush()
+        expect(runs()).toMatchObject([{ runId: id, status: 'interrupted', cliEndedAt, log: 'saved' }])
+        expect(said(id)).toEqual(['starting/null', 'running/null', 'interrupted/saving', 'interrupted/saved'])
+        expect(device.notes.all()).toHaveLength(1)
+        expect(isLocked()).toBe(false)
+      })
+
+      test('off while its log is saved, on again, and off before its terminal is found gone', async () => {
+        let settle!: () => void
+        device.notes.beforeCreate = () => new Promise((resolve) => { settle = resolve })
+        const { id } = await start()
+        await exitCli(id)
+        window.manager.dispose()
+        await flush()
+        const next = open()
+        settle()
+        window = await next
+        await flush()
+        expect(runs()[0]).toMatchObject({ status: 'interrupted', log: 'saving' })
+        broker.names = []
+        await window.manager.disposeAndWait()
+        await flush()
+        expect(runs()).toMatchObject([{ runId: id, status: 'interrupted', log: 'saved' }])
+        expect(device.notes.all()).toHaveLength(1)
+        expect(isLocked()).toBe(false)
       })
 
       test('the CLI was still at work: there is no log', async () => {
