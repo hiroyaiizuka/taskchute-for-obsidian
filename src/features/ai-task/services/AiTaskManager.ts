@@ -1629,20 +1629,26 @@ export class AiTaskManager {
   /** Opens the conversation of a run. It goes on until the run is stopped. */
   private startChat(
     internal: InternalRun,
-    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; instructions?: string },
+    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean },
   ): void {
     const { chat } = this.deps
     if (!chat) throw new Error('Chats are not available')
-    const { host, args, prompt, sessionId, instructions } = options
+    const { host, args, prompt, sessionId, withInstructions } = options
     const viewed = sessionId === undefined ? undefined : this.takeViewed(host, sessionId)
-    const conversation = chat.createConversation({
+    const conversation: ChatConversation = chat.createConversation({
       host,
       cwd: internal.cwd ?? this.getVaultBasePath() ?? '',
       // A chat of no task has no run to report back for.
       env: internal.record.taskPath === '' ? {} : buildAiRunEnv(internal.record),
       settings: sessionId === undefined ? chatLaunchSettings(host, args) : undefined,
       allowsEverything: allowsEverything(host, args),
-      instructions,
+      instructions: withInstructions
+        ? async () => {
+            const text = await this.readInstructions(internal.record)
+            this.deps.chatThreads?.passed(host, conversation.sessionId, internal.record.origin?.instructions)
+            return text
+          }
+        : undefined,
       sessionId,
       shown: viewed,
       onEvent: (event) => this.handleEvent(internal, event),
@@ -1660,6 +1666,16 @@ export class AiTaskManager {
       this.notifyChange(internal.record)
     })
     conversation.start(prompt.trim().length > 0 ? { text: prompt, attachments: [] } : undefined)
+  }
+
+  /** What a chat hands over of its project now; its origin says from which note. */
+  async readInstructions({ origin }: AiRunRecord): Promise<string | undefined> {
+    if (origin?.project === undefined) return undefined
+    const found = await this.deps.chatOriginProvider?.getInstructions(origin.project)
+    const text = (found && buildProjectInstructionsBlock(found)) ?? undefined
+    if (found && text !== undefined) origin.instructions = found.notePath
+    else delete origin.instructions
+    return text
   }
 
   /** Remembers what a chat was started from, once something was said in it. */
@@ -2092,14 +2108,14 @@ export class AiTaskManager {
     this.throwIfDisposed()
     if (this.deps.chat) {
       const { project } = options
-      const instructions = project === undefined ? null : await this.deps.chatOriginProvider?.getInstructions(project)
-      this.throwIfDisposed()
-      return this.launchChatSession(options, {
+      const record = this.launchChatSession(options, {
         args: options.extraArgs ?? [],
         prompt: options.prompt,
-        instructions: (instructions && buildProjectInstructionsBlock(instructions)) ?? undefined,
-        origin: { ...(project === undefined ? {} : { project }), ...(instructions ? { instructions: instructions.notePath } : {}) },
+        withInstructions: project !== undefined,
+        origin: project === undefined ? {} : { project },
       })
+      await this.readInstructions(record)
+      return record
     }
     await this.ensureTerminalSupportSettled('terminal')
     if (!this.deps.terminal || !this.supportsSessionResume()) {
@@ -2123,7 +2139,7 @@ export class AiTaskManager {
   /** A conversation tied to no task: no log note, no timer. */
   private launchChatSession(
     options: { host: AiTaskHost; cwd: string; name: string },
-    { origin, ...chat }: { args: readonly string[]; prompt: string; sessionId?: string; instructions?: string; origin?: ChatOrigin },
+    { origin, ...chat }: { args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean; origin?: ChatOrigin },
   ): AiRunRecord {
     const record: AiRunRecord = {
       id: this.createRunId(),

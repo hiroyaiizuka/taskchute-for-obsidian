@@ -44,7 +44,7 @@ describe('what a chat was started from', () => {
 
 describe('the instructions of a project', () => {
   test('go along with the first message only, after what the user wrote', async () => {
-    const { chat, clients } = fakeConversation({ instructions: 'Answer in Japanese.' })
+    const { chat, clients } = fakeConversation({ instructions: () => Promise.resolve('Answer in Japanese.') })
     chat.start()
     await flush()
     chat.send({ text: 'Hello', attachments: [] })
@@ -58,6 +58,34 @@ describe('the instructions of a project', () => {
     chat.send({ text: 'Again', attachments: [] })
     await flush()
     expect(clients[0].prompts[1]).toEqual([{ type: 'text', text: 'Again' }])
+  })
+
+  test('wait for the message after a command, which runs only by itself', async () => {
+    const { chat, clients } = fakeConversation({ instructions: () => Promise.resolve('Rules') })
+    chat.start()
+    await flush()
+    clients[0].events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'review', description: '' }] })
+    for (const text of ['/review now', '/tmp is a folder']) {
+      chat.send({ text, attachments: [] })
+      await flush()
+      clients[0].finish()
+      await flush()
+    }
+    expect(clients[0].prompts).toEqual([
+      [{ type: 'text', text: '/review now' }],
+      [{ type: 'text', text: '/tmp is a folder' }, { type: 'text', text: unseen('Rules') }],
+    ])
+  })
+
+  test('are the ones there when the message is sent', async () => {
+    let rules: string | undefined
+    const { chat, clients } = fakeConversation({ instructions: () => Promise.resolve(rules) })
+    chat.start()
+    await flush()
+    rules = 'Written since'
+    chat.send({ text: 'Hello', attachments: [] })
+    await flush()
+    expect(clients[0].prompts[0]).toContainEqual({ type: 'text', text: unseen('Written since') })
   })
 
   test('are not shown when the chat is read again, sent back whole or in pieces', () => {

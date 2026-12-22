@@ -63,6 +63,14 @@ export class ChatThreadStore {
     this.save()
   }
 
+  /** The note whose instructions were handed over in the end; undefined for none. */
+  passed(host: string, sessionId: string | undefined, instructions: string | undefined): void {
+    const thread = this.find(host, sessionId)
+    if (!thread || thread.instructions === instructions) return
+    thread.instructions = instructions
+    this.save()
+  }
+
   /** A note, or a folder of notes, was renamed or moved. */
   rename(oldPath: string, path: string): void {
     let changed = false

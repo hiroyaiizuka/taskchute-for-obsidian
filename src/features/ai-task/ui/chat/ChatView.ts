@@ -67,7 +67,7 @@ export class ChatView extends ItemView {
   private shown: Shown | null = null
   private conversation: ChatConversation | null = null
   /** What is on screen of `conversation`. */
-  private screen: { messages: ChatMessages; composer: ChatComposer; nameEl: HTMLElement; stateEl: HTMLElement; queueEl: HTMLElement; drawnEnd: string } | null = null
+  private screen: { messages: ChatMessages; composer: ChatComposer; nameEl: HTMLElement; stateEl: HTMLElement; queueEl: HTMLElement; drawnStart: string | null; drawnEnd: string } | null = null
   private manager: AiTaskManager | undefined
   private unwatchManager: (() => void) | null = null
   private unwatchConversation: (() => void) | null = null
@@ -198,7 +198,8 @@ export class ChatView extends ItemView {
       this.screen?.composer.focus()
     }
     if (same) {
-      open(same.id)
+      // They may have been written or changed since it was opened.
+      void manager.readInstructions(same).then(() => open(same.id))
       return
     }
     const folder = manager.getSessionHistory()?.folder
@@ -361,17 +362,21 @@ export class ChatView extends ItemView {
     const nameEl = bar.createDiv({ cls: 'ai-chat__name' })
     iconButton(bar, 'square-pen', t('aiChat.newChat', 'New chat'), () => this.createHere()).addClass('ai-chat__new')
     const messages = this.addChild(new ChatMessages(this.chatEl, this.host.app, conversation))
-    this.drawStart(messages.startEl, conversation)
     const bottom = this.chatEl.createDiv({ cls: 'ai-chat__bottom' })
     const queueEl = bottom.createDiv({ cls: 'ai-chat__queue' })
     const composer = new ChatComposer(bottom, this.composerOptions(conversation))
-    this.screen = { messages, composer, nameEl, stateEl, queueEl, drawnEnd: '' }
+    this.screen = { messages, composer, nameEl, stateEl, queueEl, drawnStart: null, drawnEnd: '' }
+  }
+
+  private instructionsOf(conversation: ChatConversation): string | undefined {
+    return this.originOf(this.shownRecord(), conversation).instructions
   }
 
   /** Over the messages: when a past chat was started, and that the project's instructions were handed over. */
   private drawStart(el: HTMLElement, conversation: ChatConversation): void {
     const record = this.shownRecord()
-    const { instructions } = this.originOf(record, conversation)
+    const instructions = this.instructionsOf(conversation)
+    el.empty()
     const startedAt = record ? undefined : this.manager?.getChatThreads()?.find(conversation.host, conversation.sessionId)?.startedAt
     if (startedAt !== undefined) el.createDiv({ cls: 'ai-chat__started', text: dayAndTime(startedAt) })
     if (instructions === undefined) return
@@ -422,6 +427,11 @@ export class ChatView extends ItemView {
     const busy = conversation.phase.kind === 'working' || conversation.phase.kind === 'opening' || this.resuming
     const live = this.shown?.kind === 'run' && conversation.phase.kind !== 'ended'
     screen.stateEl.className = `ai-chat__state is-${conversation.needsUser ? 'waiting' : busy ? 'working' : live ? 'idle' : 'none'}`
+    const instructions = this.instructionsOf(conversation) ?? ''
+    if (screen.drawnStart !== instructions) {
+      screen.drawnStart = instructions
+      this.drawStart(screen.messages.startEl, conversation)
+    }
     screen.messages.render()
     this.drawQueue(conversation, screen.queueEl)
     this.drawEnd(conversation)
