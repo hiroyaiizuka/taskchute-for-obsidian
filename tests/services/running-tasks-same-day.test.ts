@@ -1,4 +1,5 @@
-import { RunningTasksService, timerSelector, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
+import { Notice } from 'obsidian'
+import { InvalidRunningTasksDataError, RunningTasksService, timerSelector, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 import { ExecutionService } from '@/features/core/services/ExecutionService'
 import { TaskExecutionService, calculateCrossDayDuration, type TaskExecutionHost } from '@/features/core/services/TaskExecutionService'
 import { TaskChuteView } from '@/features/core/views/TaskChuteView'
@@ -6,6 +7,13 @@ import { ExecutionLogService } from '@/features/log/services/ExecutionLogService
 import { SectionConfigService } from '@/services/SectionConfigService'
 import type { TaskInstance } from '@/types'
 import { createPluginStub, seedVaultFile } from '@tests/execution/logTestUtils'
+
+jest.mock('obsidian', () => ({ ...jest.requireActual<object>('obsidian'), Notice: jest.fn() }))
+const mockSleep = jest.fn(async () => {})
+jest.mock('@/utils/stableTimer', () => ({
+  ...jest.requireActual<object>('@/utils/stableTimer'),
+  sleepWithStableTimer: () => mockSleep(),
+}))
 
 const day = '2026-12-16'
 const path = 'LOGS/running-task.json'
@@ -227,6 +235,103 @@ test('a failed start rolls back and a retry preserves the other timer', async ()
   adapter.write = write
   expect(await a.start('A', 3)).toBe(true)
   expect(disk()).toEqual([timer('A', 3), timer('B', 1)])
+})
+
+describe('the notice of a failed timer save', () => {
+  const lastNotice = () => jest.mocked(Notice).mock.lastCall?.[0]
+  const failed = 'Failed to save.'
+  const failedAgain = 'Failed to save. Restart Obsidian.'
+
+  test('asks for a restart only when saving keeps failing', async () => {
+    const { open, adapter } = vault()
+    const view = await open()
+    const { write } = adapter
+    const fail = async () => { throw new Error('disk full') }
+    adapter.write = fail
+    expect(await view.start('A', 1)).toBe(false)
+    expect(lastNotice()).toBe(failed)
+    expect(await view.start('A', 2)).toBe(false)
+    expect(lastNotice()).toBe(failedAgain)
+    adapter.write = write
+    expect(await view.start('A', 3)).toBe(true)
+    adapter.write = fail
+    expect(await view.start('B', 4)).toBe(false)
+    expect(lastNotice()).toBe(failed)
+  })
+
+  test('stays away when a second look finds the timer saved', async () => {
+    const { open, adapter, disk } = vault()
+    const view = await open()
+    const { read, write } = adapter
+    adapter.write = async (file, data) => {
+      await write(file, data)
+      adapter.read = async () => { throw new Error('in use') }
+      throw new Error('late failure')
+    }
+    mockSleep.mockImplementationOnce(async () => { adapter.read = read })
+    expect(await view.start('A', 1)).toBe(true)
+    expect(disk()).toEqual([timer('A', 1)])
+    expect(lastNotice()).not.toContain('Failed')
+  })
+
+  test('says a save is unconfirmed, not failed, when the file cannot be read back', async () => {
+    const { open, adapter, disk } = vault()
+    const view = await open()
+    const { read, write } = adapter
+    adapter.write = async (file, data) => {
+      await write(file, data)
+      adapter.read = async () => { throw new Error('in use') }
+      throw new Error('late failure')
+    }
+    expect(await view.start('A', 1)).toBe(false)
+    expect(lastNotice()).toBe('Could not confirm the timer change. Reload before retrying.')
+    expect(disk()).toEqual([timer('A', 1)])
+    adapter.read = read
+    adapter.write = async () => { throw new Error('disk full') }
+    expect(await view.start('B', 2)).toBe(false)
+    expect(lastNotice()).toBe(failed)
+  })
+
+  test.each([false, true])('is not used for a timer another view already runs (after a failure: %s)', async failedBefore => {
+    const { open, adapter } = vault()
+    const view = await open()
+    const { write } = adapter
+    if (failedBefore) {
+      adapter.write = async () => { throw new Error('disk full') }
+      expect(await view.start('A', 1)).toBe(false)
+      adapter.write = write
+    }
+    await (await open()).start('B', 2)
+    expect(await view.start('B', 3)).toBe(false)
+    expect(lastNotice()).toBe('Failed to start task')
+  })
+
+  test('starts counting again after a stop is saved', async () => {
+    const { open, adapter } = vault()
+    const view = await open()
+    const { write } = adapter
+    const fail = async () => { throw new Error('disk full') }
+    await view.start('A', 1)
+    adapter.write = fail
+    expect(await view.start('B', 2)).toBe(false)
+    adapter.write = write
+    expect(await view.stop('A')).toBe(true)
+    adapter.write = fail
+    expect(await view.start('B', 6)).toBe(false)
+    expect(lastNotice()).toBe(failed)
+  })
+
+  test.each(['[broken', '{}'])('does not count a time edit refused by an invalid file (%s)', async raw => {
+    const { open, deltaStore } = vault()
+    const view = await open()
+    await view.start('A', 1)
+    deltaStore.set(path, raw)
+    const row = view.row('A')
+    for (const minute of [2, 3]) {
+      await expect(view.change(row, { ...row, startTime: at(minute) })).rejects.toThrow(InvalidRunningTasksDataError)
+    }
+    expect(deltaStore.get(path)).toBe(raw)
+  })
 })
 
 test.each(['committed', 'duplicate', 'different start', 'different task', 'unreadable'])(

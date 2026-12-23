@@ -4,7 +4,7 @@ import type { TaskInstance, TaskChutePluginLike } from '@/types'
 import type { SectionConfigService } from '@/services/SectionConfigService'
 import { DayStateUnreadableError } from '@/services/dayState/DayStateUnreadableError'
 import type { ScopedTranslator } from '@/i18n'
-import { timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
+import { timerSaveErrorMessage, timerSelector, TimerWriteUnconfirmedError, type RunningTaskDeletion } from './RunningTasksService'
 
 export interface CrossDayStartPayload {
   instance: TaskInstance
@@ -189,9 +189,8 @@ export class TaskExecutionService {
       } catch {
         /* rollback re-render is best effort */
       }
-      new Notice(error instanceof TimerWriteUnconfirmedError
-        ? this.host.tv('notices.timerWriteUnconfirmed', 'Could not confirm the timer change. Reload before retrying.')
-        : this.host.tv('notices.taskStartFailed', 'Failed to start task'))
+      new Notice(timerSaveErrorMessage((key, fallback) => this.host.tv(key, fallback), error)
+        ?? this.host.tv('notices.taskStartFailed', 'Failed to start task'))
       return false
     }
   }
