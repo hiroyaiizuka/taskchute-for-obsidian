@@ -21,7 +21,7 @@ jobs:
         side: [before, after]
     env:
       SUBJECT: 8fecd5a833be30b3705027c7d7783cb816efea5e
-      STORE: src/features/core/services/DayStateStoreService.ts
+      STORE: src/services/DayStateStoreService.ts
       BLOB_BEFORE: ba830702c0117cf7cb4d61177b99544dd324e843
       BLOB_AFTER: 677ceee8e619991673f56436bdd9761156720dce
       E1_LOAD: ${{ matrix.load }}
