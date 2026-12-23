@@ -1,6 +1,7 @@
-name: Home179 LEV-674 test environment on Windows
-# The unit and integration tests without and with the LEV-674 change, on Windows.
-# Only counts and the names of failing tests are printed. No secrets.
+name: Home179 LEV-674 test environment
+# What a failed test prints before the change, at its first version and now (Linux),
+# and the unit and integration tests without and with it (Windows).
+# Only verdicts, counts and the names of failing tests are printed. No secrets.
 on:
   push:
     branches: [ci/home179-obsidian]
@@ -8,6 +9,44 @@ on:
 permissions:
   contents: read
 jobs:
+  output:
+    name: output ${{ matrix.side }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [base, old, new]
+    env:
+      SIDE: ${{ matrix.side }}
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+        working-directory: subject
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: tool
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 43d440556ba69b67711f9ca10e70c473a89ecc2d
+          path: subject
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Put the version on
+        run: |
+          case "$SIDE" in
+            old) git apply ../tool/lev674/env.patch ;;
+            new) git apply ../tool/lev674/new.patch ;;
+          esac
+      - name: Install
+        run: npm ci
+      - name: Fail tests on purpose and look at what they print
+        run: bash ../tool/lev674/check.sh "$SIDE"
   windows:
     name: ${{ matrix.kind }} ${{ matrix.side }}
     runs-on: windows-latest
@@ -40,7 +79,7 @@ jobs:
       - name: Put the change on
         if: matrix.side == 'after'
         working-directory: subject
-        run: git apply --ignore-whitespace ../tool/lev674/env.patch
+        run: git apply --ignore-whitespace ../tool/lev674/new.patch
       - name: Install
         working-directory: subject
         run: npm ci

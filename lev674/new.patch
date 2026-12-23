@@ -1,0 +1,102 @@
+diff --git a/jest.config.js b/jest.config.js
+index 1053f776..7a80b347 100644
+--- a/jest.config.js
++++ b/jest.config.js
+@@ -46,7 +46,7 @@ module.exports = {
+   },
+   // The agent logos are imported straight from this package's .svg files.
+   transformIgnorePatterns: ['/node_modules/(?!@lobehub/icons-static-svg/)'],
+-  setupFiles: ['<rootDir>/tests/setup/isolated-home.ts'],
++  setupFiles: ['<rootDir>/tests/setup/isolated-home.ts', '<rootDir>/tests/setup/needed-env-only.ts'],
+   setupFilesAfterEnv: [
+     '<rootDir>/tests/setup/web-platform-globals.ts',
+     '<rootDir>/tests/setup/obsidian-dom-globals.ts',
+diff --git a/tests/features/ai-task/aiRunTurnsHarness.ts b/tests/features/ai-task/aiRunTurnsHarness.ts
+index 6b9db8d2..4dc717f1 100644
+--- a/tests/features/ai-task/aiRunTurnsHarness.ts
++++ b/tests/features/ai-task/aiRunTurnsHarness.ts
+@@ -41,14 +41,15 @@ export interface Answer {
+ }
+ 
+ export class Child {
+-  readonly env: Record<string, string | undefined>
++  /** Only what the tests read: a failed assertion on the children prints it. */
++  readonly env: { TCO_TASK_ID?: string; TCO_RUN_ID?: string }
+   killed: string[] = []
+   onExit: (code: number | null, signal: string | null) => void = () => undefined
+   onStdout: (text: string) => void = () => undefined
+   onLaunchError: (error: { code?: string; message: string }) => void = () => undefined
+ 
+-  constructor(readonly request: SpawnProcessRequest) {
+-    this.env = request.env ?? {}
++  constructor({ env }: SpawnProcessRequest) {
++    this.env = { TCO_TASK_ID: env?.TCO_TASK_ID, TCO_RUN_ID: env?.TCO_RUN_ID }
+   }
+ 
+   get runId(): string | undefined {
+diff --git a/tests/guardrails/jest-own-home.test.ts b/tests/guardrails/jest-own-home.test.ts
+index 460475c3..7b42f873 100644
+--- a/tests/guardrails/jest-own-home.test.ts
++++ b/tests/guardrails/jest-own-home.test.ts
+@@ -3,6 +3,7 @@ import fs from 'node:fs'
+ import os from 'node:os'
+ import path from 'node:path'
+ import { assertIsolatedHome } from '@tests/setup/isolated-home'
++import { keepNeededEnvOnly } from '@tests/setup/needed-env-only'
+ 
+ const JEST_CONFIG = path.resolve(__dirname, '../../jest.config.js')
+ const GUARDED = ['ZDOTDIR', 'HISTFILE', 'XDG_DATA_HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']
+@@ -112,12 +113,22 @@ it('jest.config.js moves HOME into a temp folder it removes on exit, and runs th
+   expect(seen).toEqual({
+     HOME: expect.stringMatching(/taskchute-jest-home-/),
+     USERPROFILE: seen.HOME,
+-    setupFiles: ['<rootDir>/tests/setup/isolated-home.ts'],
++    setupFiles: ['<rootDir>/tests/setup/isolated-home.ts', '<rootDir>/tests/setup/needed-env-only.ts'],
+   })
+   expect(path.dirname(String(seen.HOME))).toBe(scratch)
+   expect(fs.readdirSync(scratch)).toEqual([])
+ })
+ 
++it('a test file sees only the variables a run needs, so a failure cannot print the others', () => {
++  Object.assign(process.env, { SAMPLE_CREDENTIALS: 'sample', ProgramW6432: 'sample' })
++
++  keepNeededEnvOnly()
++
++  const names = Object.keys(process.env)
++  expect(names).not.toContain('SAMPLE_CREDENTIALS')
++  expect(names).toEqual(expect.arrayContaining(['HOME', 'ProgramW6432']))
++})
++
+ it('stops the run when HOME is the real home folder, written another way', () => {
+   jest.spyOn(os, 'userInfo').mockReturnValue({ ...os.userInfo(), homedir: `${os.homedir()}/` })
+ 
+diff --git a/tests/setup/needed-env-only.ts b/tests/setup/needed-env-only.ts
+new file mode 100644
+index 00000000..9e0343dc
+--- /dev/null
++++ b/tests/setup/needed-env-only.ts
+@@ -0,0 +1,24 @@
++// A failed assertion prints what it compared, often with the copy of process.env
++// a child process was started with. So a test file sees only the variables a run
++// needs. This lists what stays, because a secret can have any name. Only the test
++// file's own copy changes; Jest itself still has them all.
++const NEEDED = new Set([
++  'PATH', 'HOME', 'USERPROFILE', 'SHELL', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'TZ',
++  'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATHEXT', 'PSMODULEPATH', 'APPDATA', 'LOCALAPPDATA',
++  'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432',
++  'NODE_ENV', 'JEST_WORKER_ID', '__STRYKER_ACTIVE_MUTANT__',
++  // Jest colours a failure by these.
++  'FORCE_COLOR', 'NO_COLOR', 'TERM', 'COLORTERM', 'CI',
++  // test.yml says to set this one when an integration run fails.
++  'TASKCHUTE_OWNER_WATCH_TRACE',
++])
++const NEEDED_PREFIX = /^(LC_|TASKCHUTE_TEST_)/i
++
++export function keepNeededEnvOnly(): void {
++  for (const name of Object.keys(process.env)) {
++    // Windows spells the names in any case.
++    if (!NEEDED.has(name.toUpperCase()) && !NEEDED_PREFIX.test(name)) delete process.env[name]
++  }
++}
++
++keepNeededEnvOnly()
