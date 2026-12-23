@@ -26,6 +26,7 @@ export interface ReceiveProposalDeps {
   confirmProjectUpdate?: (request: ProjectUpdateConfirmRequest) => Promise<ProjectUpdateApproval>
   /** Snapshots from an external preview. Only the fields included here were approved. */
   approvedProjectUpdates?: { content?: FileSnapshot; instructions?: FileSnapshot }
+  approvedGoal?: FileSnapshot
   isActive?: () => boolean
   registerCleanup?: (cleanup: () => void) => () => void
   /** What of the proposal to write (proposalRevisions().keepNew: what an earlier one did not make). */
@@ -174,6 +175,7 @@ export async function receiveProposal(
 
   const applier = {
     app: deps.app, createTask: deps.createTask, goalFolder: deps.goalFolder, headings: deps.headings,
+    approvedGoal: deps.approvedGoal, isActive: deps.isActive,
     today: () => formatDate(new Date()),
   }
   const review = kind === 'project' && hasUpdates
@@ -186,8 +188,10 @@ export async function receiveProposal(
         result.updatedFields = changes.updatedFields
         result.written = changes.written
         result.failed.push(...changes.failed)
+        result.stale = changes.stale
       }
     } catch (error) {
+      result.stale = error instanceof StaleTargetError
       if (deps.isActive?.() !== false) notify(error instanceof InstructionsNotReplaceableError
         ? t('goals.proposalConfirm.notReplaceable',
           'The project changes were not saved. This project keeps its AI instructions in {path}, and a proposal can only replace AGENTS.md. Edit that note yourself, or ask the AI for the project note alone.',

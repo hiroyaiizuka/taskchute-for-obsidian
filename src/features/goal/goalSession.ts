@@ -25,7 +25,7 @@ import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type A
 import type { AiProposalApplyResult } from './proposal/AiProposalApplier'
 import { openWrittenNotes } from './proposal/openWrittenNotes'
 import { proposalStateFor } from './proposal/proposalState'
-import { ensureProposalInbox, newProposalPath, readWrittenRecord, saveWrittenRecord, watchProposal } from './proposal/ProposalInbox'
+import { claimSession, ensureProposalInbox, newProposalPath, readWrittenRecord, saveWrittenRecord, watchProposal } from './proposal/ProposalInbox'
 import { receiveProposal, type ProjectUpdateApproval } from './proposal/receiveProposal'
 import { proposalRetry } from './proposal/proposalRetry'
 import { sessionTaskStarter, startSessionTask, type SessionTaskPlugin, type SessionTaskStart } from './sessionTask'
@@ -599,6 +599,11 @@ export function watchSessionProposals(
   inShell = false,
 ): void {
   const app = plugin.app
+  const claim = () => claimSession(app.vault.adapter, proposalPath)
+  // The list offers what is left once the CLI ended, so the shell's watch claims only what it takes.
+  const release = inShell ? undefined : claim()
+  if (release === null) return
+  let taking: (() => void) | null = null
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
   // Shared by every watcher of this proposal file, as when its conversation is
   // reopened from the history: what an earlier run wrote is not written again,
@@ -607,6 +612,7 @@ export function watchSessionProposals(
   // A resumed CLI can start before the previous run's final poll.
   while (shared.stopWatch) shared.stopWatch()
   shared.runs.add(runId)
+  shared.taken = previous
   const anyTerminal = () => [...shared.runs].some(id => isRunAlive(manager, id, true))
   let loaded = true
   let ended = false
@@ -620,8 +626,14 @@ export function watchSessionProposals(
     path: proposalPath,
     previous,
     previousMtime,
+    exclusive: !inShell,
     // Leave the proposal available for retry if its record cannot be read.
-    beforeTake: () => refresh().then(() => { shared.misses = 0 }, error => {
+    beforeTake: () => refresh().then(() => {
+      shared.misses = 0
+      if (!inShell || ended) return
+      taking = claim()
+      if (!taking) throw new Error('The list is saving this proposal')
+    }, error => {
       const before = shared.misses
       // The next poll retries a single miss. Without one, it counts as lasting.
       shared.misses += anyTerminal() ? 1 : 2
@@ -634,6 +646,8 @@ export function watchSessionProposals(
       ended = true
       for (const cleanup of cleanups) cleanup()
       cleanups.clear()
+      if (release) void shared.queue.then(release, release)
+      taking?.()
       // The terminal goes on as a shell, where the person may continue the conversation.
       if (loaded && !inShell && anyTerminal()) {
         watchSessionProposals(plugin, manager, runId, proposalPath, target, kind, hostView, taken, takenMtime, true)
@@ -641,14 +655,18 @@ export function watchSessionProposals(
     },
     canRetry: () => processing === 0,
     onProposal: (text, consume, retry) => {
+      const free = taking
+      taking = null
+      shared.taken = text
       processing++
       let decision: ProjectUpdateApproval | undefined
       let cancelled = false
       let deferred = false
       const pending: { kept: AiProposal | null } = { kept: null }
       shared.queue = shared.queue.then(async () => {
-        const failures = proposalRetry(app.vault.adapter, proposalPath, text)
-        const retryOnly = retry ? await failures.read() : null
+        const failures = proposalRetry(app.vault.adapter, proposalPath, text, previous)
+        // A resumed proposal may briefly disappear while the CLI rewrites the same selection.
+        const retryOnly = retry || failures.resumed ? await failures.read() : null
         const recordWrites = async (kept: AiProposal, result: AiProposalApplyResult) => {
           shared.revisions.remember(kept, result)
           // Skipping the save after one bad read would let a restart repeat what was just made.
@@ -704,7 +722,10 @@ export function watchSessionProposals(
         const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
         await openWrittenNotes(app.workspace, result.written, host)
       }).catch((error) => console.error('[Goals] Could not make the proposed notes', error))
-        .finally(() => { processing-- })
+        .finally(() => {
+          processing--
+          free?.()
+        })
     },
   })
   shared.stopWatch = stopWatch

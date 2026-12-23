@@ -1,7 +1,10 @@
+import { sha256 } from '@noble/hashes/sha2'
+import { bytesToHex } from '@noble/hashes/utils'
 import { Notice, type TFile } from 'obsidian'
 import { CLI_EXIT_MARKER } from '@/features/ai-task/services/cliExit'
 import { startGoalSession, startProjectSession } from '@/features/goal/goalSession'
 import { findSessionProposal, writtenRecordPath } from '@/features/goal/proposal/ProposalInbox'
+import { watchUnappliedProposals } from '@/features/goal/proposal/UnappliedProposalWatcher'
 import { resumeSessionTask } from '@/features/goal/resumeSessionTask'
 import { VAULT, frontmatterOf, harness } from './sessionTaskHarness'
 
@@ -29,6 +32,8 @@ const wait = (ms: number) => jest.advanceTimersByTimeAsync(ms)
 const told = (text: string) => (Notice as unknown as jest.Mock).mock.calls.filter(([message]) => String(message).includes(text)).length
 const review = () => document.querySelector<HTMLElement>('.taskchute-proposal-confirm')
 const fields = () => Array.from(review()?.querySelectorAll<HTMLElement>('input') ?? [], input => input.dataset.field)
+/** The items a screen still lets the person choose. */
+const choices = () => Array.from(review()?.querySelectorAll<HTMLInputElement>('input:enabled') ?? [], input => input.dataset.field)
 const press = async (selector: string) => {
   document.querySelector<HTMLElement>(selector)!.click()
   await wait(0)
@@ -53,6 +58,8 @@ async function session(kind: 'goal' | 'project') {
   const misses = new Map<string, number>()
   let reads: string[] = []
   let writes = 0
+  const offers: DocumentFragment[] = []
+  let gate: Promise<void> | undefined
   h.files.get(target.path)!.content = NOTE
   const { vault, fileManager } = h.plugin.app
   const fileAt = vault.getAbstractFileByPath
@@ -70,6 +77,7 @@ async function session(kind: 'goal' | 'project') {
     },
     write: async (path: string, text: string) => void inbox.set(path, { text, mtime: ++writes }),
     remove: async (path: string) => void inbox.delete(path),
+    list: async () => ({ files: [...inbox.keys()], folders: [] }),
   })
   Object.assign(vault, {
     getAbstractFileByPath: (path: string) => path === 'Goals' || path === 'Projects'
@@ -77,6 +85,7 @@ async function session(kind: 'goal' | 'project') {
       : fileAt(path),
     createFolder: async () => undefined,
     process: async (file: TFile, change: (text: string) => string) => {
+      await gate
       const entry = h.files.get(file.path)!
       return (entry.content = change(entry.content))
     },
@@ -104,6 +113,9 @@ async function session(kind: 'goal' | 'project') {
   const rules = [...h.files.values()].find(({ file }) => file.path.endsWith('AGENTS.md'))
   if (rules) rules.content = RULES
   await wait(3000)
+  Object.assign(h.plugin, {
+    _notify: (message: string | DocumentFragment) => { if (typeof message !== 'string') offers.push(message) },
+  })
   const last = () => h.start.mock.calls.length - 1
   return {
     /** The AI writes its proposal file, from whichever terminal the conversation is open in. */
@@ -136,6 +148,27 @@ async function session(kind: 'goal' | 'project') {
     },
     rules: () => rules!.content,
     left: () => inbox.has(proposalPath),
+    /** Starts the plugin's list of what is left in the inbox, as it does when it loads. */
+    watchList: async () => {
+      unload.push(watchUnappliedProposals(h.plugin as never))
+      await wait(0)
+    },
+    /** How often the list told the person that a proposal is waiting. */
+    offers: () => offers.length,
+    openList: async () => {
+      offers.at(-1)!.querySelector('button')!.click()
+      await wait(0)
+    },
+    /** Writes to a note wait until the returned function is called. */
+    holdNotes: () => {
+      let open!: () => void
+      gate = new Promise<void>(resolve => { open = resolve })
+      return async () => { gate = undefined; open(); await wait(0) }
+    },
+    /** An earlier version marked the proposal it had handled with the hash of the exact file. */
+    markHandledAsBefore: () => {
+      inbox.set(proposalPath + '.handled', { text: bytesToHex(sha256(inbox.get(proposalPath)!.text)), mtime: ++writes })
+    },
     /** The next read of the file fails once. */
     missOnce: (file: 'proposal' | 'record') => void misses.set(file === 'proposal' ? proposalPath : writtenRecordPath(proposalPath), 1),
     record: (text?: string) => {
@@ -506,4 +539,203 @@ test.each([
   expect(review()).toBeNull()
   expect(told('not saved')).toBe(1)
   expect(s.tasks()).toEqual(['Task B', 'Task A'])
+})
+
+const SCAN = 30_000
+
+/** The conversation is over: its CLI ended, and maybe every terminal it was opened in closed too. */
+const over = {
+  'its terminal goes on as a shell': (s: Session) => s.endCli(),
+  'every terminal closed': async (s: Session, terminals = 1) => { while (terminals--) await s.closeTerminal(terminals) },
+}
+const endings = Object.keys(over) as (keyof typeof over)[]
+
+describe('what is left is offered in the list once the conversation is over', () => {
+  test.each(endings)('a proposal nobody had looked at when the conversation was opened again: %s', async ending => {
+    const s = await inShell('project')
+    await s.watchList()
+    s.propose(PROJECT_A)
+    await s.resume()
+    await wait(SCAN)
+    expect(s.tasks()).toEqual([])
+    expect(told(LEFTOVER)).toBe(1)
+    expect(s.offers()).toBe(0)
+    await over[ending](s, 2)
+    await wait(SCAN)
+    expect(s.offers()).toBe(1)
+    await s.openList()
+    expect(choices()).toEqual(['content', 'instructions', 'task-0'])
+    await save('content', 'task-0')
+    expect(s.tasks()).toEqual(['Task A'])
+    expect(s.note()).toContain('Body A')
+    expect(s.rules()).toBe(RULES)
+  })
+
+  test.each(endings)('the note and instructions of a review the CLI ended, not the task already made: %s', async ending => {
+    const s = await session('project')
+    await s.watchList()
+    s.propose(PROJECT_A)
+    await wait(SCAN)
+    expect(fields()).toEqual(['content', 'instructions'])
+    expect(s.offers()).toBe(0)
+    await over[ending](s)
+    expect(told('not saved')).toBe(1)
+    await wait(SCAN)
+    expect(s.offers()).toBe(1)
+    await s.openList()
+    expect(fields()).toEqual(['content', 'instructions', 'task-0'])
+    expect(choices()).toEqual(['content', 'instructions'])
+    expect(review()!.textContent).toContain('Already applied')
+    await save('content', 'instructions')
+    expect(s.note()).toContain('Body A')
+    expect(s.rules()).toContain('Rules A')
+    expect(s.tasks()).toEqual(['Task A'])
+    expect(s.left()).toBe(false)
+  })
+
+  test('but not while the CLI runs, and again each time it ended', async () => {
+    const s = await inShell('project')
+    await s.watchList()
+    s.propose(PROJECT_A)
+    await wait(3000)
+    await closeReview()
+    await wait(SCAN * 2)
+    expect(s.offers()).toBe(1)
+    await s.resume()
+    await wait(SCAN * 2)
+    expect(s.offers()).toBe(1)
+    await s.endCli()
+    await wait(SCAN * 2)
+    expect(s.offers()).toBe(2)
+  })
+
+  test('but not a proposal the shell has just sent, which is written at the next look', async () => {
+    const s = await inShell('goal')
+    // The list then looks between two looks of the shell's watch.
+    await wait(POLL / 2)
+    await s.watchList()
+    await wait(SCAN - 1)
+    s.propose(GOAL_A)
+    await wait(1)
+    expect(s.tasks()).toEqual([])
+    await wait(SCAN)
+    expect(s.tasks()).toEqual(['Task A'])
+    expect(s.offers()).toBe(0)
+  })
+
+  test('but not one that waits behind an open review in the shell', async () => {
+    const s = await inShell('project')
+    await s.watchList()
+    s.propose(PROJECT_A)
+    await wait(3000)
+    s.propose(B)
+    await wait(SCAN)
+    expect(s.offers()).toBe(0)
+    await closeReview()
+    await wait(SCAN)
+    expect(s.tasks()).toEqual(['Task A', 'Task B'])
+    expect(s.offers()).toBe(0)
+  })
+
+  test('but not one the next proposal replaced', async () => {
+    const s = await inShell('project')
+    const before = s.note()
+    await s.watchList()
+    s.propose(PROJECT_A)
+    await wait(3000)
+    await closeReview()
+    await wait(SCAN)
+    expect(s.offers()).toBe(1)
+    s.propose(B)
+    await wait(SCAN * 2)
+    expect(s.tasks()).toEqual(['Task A', 'Task B'])
+    expect(s.offers()).toBe(1)
+    await s.openList()
+    expect(fields()).toEqual([])
+    expect(s.note()).toBe(before)
+  })
+})
+
+describe('the list and the shell never write the same item twice', () => {
+  /** A project proposal whose review was closed in the shell and which the list now offers. */
+  const offered = async () => {
+    const s = await inShell('project')
+    await s.watchList()
+    s.propose(PROJECT_A)
+    await wait(3000)
+    await closeReview()
+    await wait(SCAN)
+    return s
+  }
+
+  test('the list first, then the same proposal from the shell', async () => {
+    const s = await offered()
+    await s.openList()
+    await save('content')
+    s.edit('Body A', 'Edited by hand')
+    s.propose(PROJECT_A)
+    await wait(3000)
+    expect(fields()).toEqual(['instructions'])
+    await save('instructions')
+    expect(s.rules()).toContain('Rules A')
+    expect(s.note()).toContain('Edited by hand')
+    expect(s.tasks()).toEqual(['Task A'])
+  })
+
+  test('the shell first, then the list', async () => {
+    const s = await inShell('project')
+    await s.watchList()
+    s.propose(PROJECT_A)
+    await wait(3000)
+    await save('content')
+    s.edit('Body A', 'Edited by hand')
+    await wait(SCAN)
+    await s.openList()
+    expect(choices()).toEqual(['instructions'])
+    await save('instructions')
+    expect(s.rules()).toContain('Rules A')
+    expect(s.note()).toContain('Edited by hand')
+    expect(s.tasks()).toEqual(['Task A'])
+  })
+
+  test('the same proposal from the shell while the list saves', async () => {
+    const s = await offered()
+    await s.openList()
+    const release = s.holdNotes()
+    await save('content')
+    s.propose(PROJECT_A)
+    await wait(5000)
+    expect(choices()).toEqual([])
+    await release()
+    s.edit('Body A', 'Edited by hand')
+    await wait(3000)
+    expect(fields()).toEqual(['instructions'])
+    await save('instructions')
+    expect(s.rules()).toContain('Rules A')
+    expect(s.note()).toContain('Edited by hand')
+    expect(s.tasks()).toEqual(['Task A'])
+    expect(s.left()).toBe(false)
+  })
+
+  test('the same proposal from the shell closes the list that is open', async () => {
+    const s = await offered()
+    await s.openList()
+    expect(fields()).toEqual(['content', 'instructions', 'task-0'])
+    s.propose(PROJECT_A)
+    await wait(3000)
+    expect(document.querySelectorAll('.taskchute-proposal-confirm')).toHaveLength(1)
+    expect(fields()).toEqual(['content', 'instructions'])
+  })
+})
+
+test('a proposal an earlier version marked as decided is not said to be left', async () => {
+  const s = await inShell('project')
+  s.propose(PROJECT_A)
+  await wait(3000)
+  await save('content')
+  s.markHandledAsBefore()
+  await s.closeTerminal()
+  await s.resume()
+  await wait(3000)
+  expect(told(LEFTOVER)).toBe(0)
 })

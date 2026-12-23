@@ -2,9 +2,10 @@ import { sha256 } from '@noble/hashes/sha2'
 import { bytesToHex } from '@noble/hashes/utils'
 import type { DataAdapter } from 'obsidian'
 import {
-  AI_PROPOSAL_UPDATE_KEYS, parseAiProposal, type AiProposal, type AiProposalGoal, type AiProposalLog, type AiProposalTask, type AiProposalUpdateKey,
+  AI_PROPOSAL_UPDATE_KEYS, parseAiProposal,
+  type AiProposal, type AiProposalGoal, type AiProposalLog, type AiProposalTask, type AiProposalUpdateKey,
 } from './AiProposal'
-import type { AiProposalApplyResult } from './AiProposalApplier'
+import { creationKey, type AiProposalApplyResult } from './AiProposalApplier'
 import { proposalRevisions } from './openWrittenNotes'
 import { readWrittenRecord } from './ProposalInbox'
 
@@ -21,27 +22,39 @@ function itemsOf(proposal: AiProposal): string[] {
   return [...fieldsOf(proposal), ...proposal.tasks.map(taskItem), ...proposal.goals.map(goalItem), ...proposal.log.map(logItem)]
 }
 
+function revisionOf(text: string): string {
+  const parsed = parseAiProposal(text)
+  return digest(parsed.ok ? JSON.stringify(parsed.proposal) : text)
+}
+
 /** The success record alone cannot distinguish a failed or undecided item from an unselected one. */
-export function proposalRetry(adapter: DataAdapter, path: string, text: string) {
+export function proposalRetry(adapter: DataAdapter, path: string, text: string, previous?: string) {
   const file = path + '.retry'
   // The revision handled last. Quitting between polls can leave one that no session has taken.
   const handled = path + '.handled'
-  const revision = digest(text)
-  const token = (item: string) => digest(JSON.stringify([revision, item]))
+  const revision = revisionOf(text)
+  const resumed = previous !== undefined && (previous === text || revisionOf(previous) === revision)
+  // Earlier records used the exact JSON bytes. Accept them only for this same proposal.
+  const sources = [revision, digest(text), ...(resumed ? [digest(previous)] : [])]
+  const token = (item: string, source = revision) => digest(JSON.stringify([source, item]))
+  const readPending = async () => {
+    const pending = new Set(await adapter.exists(file) ? (await adapter.read(file)).split('\n') : [])
+    return (item: string) => sources.some(source => pending.has(token(item, source)))
+  }
 
   return {
+    resumed,
     /** Whether some of it was neither written nor left out on purpose. */
     async undecided() {
       const parsed = parseAiProposal(text)
       if (parsed.ok && !itemsOf(proposalRevisions(await readWrittenRecord(adapter, path)).keepNew(parsed.proposal)).length) return false
-      return await adapter.exists(file) || !await adapter.exists(handled) || await adapter.read(handled) !== revision
+      return await adapter.exists(file) || !await adapter.exists(handled) || !sources.includes(await adapter.read(handled))
     },
     /** What an explicit resend may write of `kept`, or null when all of it was left out on purpose. */
     async read() {
-      const pending = new Set(await adapter.exists(file) ? (await adapter.read(file)).split('\n') : [])
+      const left = await readPending()
       const last = await adapter.exists(handled) ? await adapter.read(handled) : null
       return (kept: AiProposal) => {
-        const left = (item: string) => pending.has(token(item))
         const all = itemsOf(kept)
         const items = all.filter(left)
         if (items.length) {
@@ -54,22 +67,40 @@ export function proposalRetry(adapter: DataAdapter, path: string, text: string) 
           }
           return { proposal: rest, deferred: items.length !== all.length }
         }
-        return last !== revision ? { proposal: kept, deferred: false } : null
+        return last === null || !sources.includes(last) ? { proposal: kept, deferred: false } : null
       }
     },
-    /** A field missing from `decision` still waits for one. `done` leaves nothing to resend. */
+    /** Call before a selective save, or a resend could make what was left unselected if noting it afterwards fails. */
+    mark: () => adapter.write(handled, revision),
+    /** Forget the choices made so far, so that asking for a discarded proposal again shows all that is unwritten. */
+    async clear() {
+      for (const name of [file, handled]) {
+        try {
+          if (await adapter.exists(name)) await adapter.remove(name)
+        } catch (error) {
+          console.warn('[Goals] Could not clear the choices made for the proposal', name, error)
+        }
+      }
+    },
+    /**
+     * A field missing from `decision` still waits for one. `done` leaves nothing to resend.
+     * After a selective save, `remaining` is all that is still unwritten: earlier leftovers in it are kept.
+     */
     async save(
       kept: AiProposal, result: AiProposalApplyResult | null,
-      decision?: Partial<Record<AiProposalUpdateKey, boolean>>, done = false,
+      decision?: Partial<Record<AiProposalUpdateKey, boolean>>, done = false, remaining?: AiProposal,
     ) {
-      const failed = new Set(result?.failed.map(({ kind, name }) => kind + ':' + name))
-      const items = [
+      // Not only the failed ones: a plugin stopping midway never reaches the rest.
+      const created = new Set(result?.createdKeys)
+      const items = new Set([
         ...fieldsOf(kept).filter(field => !result?.updatedFields.includes(field) && decision?.[field] !== false),
-        ...[...kept.tasks.map(taskItem), ...kept.goals.map(goalItem)].filter(item => failed.has(item)),
+        ...kept.tasks.filter(task => !created.has(creationKey('task', task.name))).map(taskItem),
+        ...kept.goals.filter(goal => !created.has(creationKey('goal', goal.name))).map(goalItem),
         ...(result?.logged ? [] : kept.log.map(logItem)),
-      ]
+      ])
       try {
-        if (items.length) await adapter.write(file, items.map(token).join('\n'))
+        if (remaining) for (const item of itemsOf(remaining).filter(await readPending())) items.add(item)
+        if (items.size) await adapter.write(file, [...items].map(item => token(item)).join('\n'))
         else if (await adapter.exists(file)) await adapter.remove(file)
         await adapter.write(handled, done ? '' : revision)
       } catch (error) {
