@@ -475,6 +475,22 @@ body.is-phone {
   color: var(--text-muted);
 }
 
+.taskchute-confirm-modal .modal-checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0 0;
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.taskchute-confirm-modal .modal-checkbox input[type="checkbox"] {
+  flex: none;
+  margin: 3px 0 0;
+}
+
 .taskchute-confirm-modal .form-button:focus-visible,
 .taskchute-reminder-modal .form-button:focus-visible {
   outline: 2px solid var(--interactive-accent);

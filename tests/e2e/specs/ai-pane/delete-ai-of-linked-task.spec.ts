@@ -105,22 +105,33 @@ async function openPairIn(state: State, humanIsRoutine: boolean, page: Page, vau
   return pair
 }
 
-async function deleteAiFromSettings(page: Page, testInfo: TestInfo): Promise<void> {
+async function deleteAiFromSettings(page: Page, testInfo: TestInfo, alsoHuman?: boolean): Promise<void> {
   await taskRow(page, AI).locator(".settings-task-button").click()
   await page.locator(".task-settings-tooltip .tooltip-item", { hasText: "Delete task" }).click()
+  await answerQuestion(page, testInfo, alsoHuman)
+}
+
+/** The checkbox starts as the pair is handled without an answer: a human routine goes, another human task stays. */
+async function answerQuestion(page: Page, testInfo: TestInfo, alsoHuman?: boolean): Promise<void> {
   const confirm = page.locator(".modal-container .mod-warning")
   await expect(confirm).toBeVisible()
   await picture(page, testInfo, "1-question")
+  if (alsoHuman !== undefined) {
+    const checkbox = page.locator(".modal-container").getByRole("checkbox", { name: /Also delete the linked "Write report"/ })
+    await expect(checkbox).toBeChecked({ checked: !alsoHuman })
+    await checkbox.click()
+    await picture(page, testInfo, "1-question-answered")
+  }
   await confirm.click()
 }
 
-/** The right-click menu deletes without a question. */
-async function deleteAiByRightClick(page: Page, testInfo: TestInfo): Promise<void> {
+async function deleteAiByRightClick(page: Page, testInfo: TestInfo, alsoHuman?: boolean): Promise<void> {
   await taskRow(page, AI).click({ button: "right" })
   const item = page.locator(".menu .menu-item", { hasText: "Delete task" })
   await expect(item).toBeVisible()
   await picture(page, testInfo, "1-right-click-menu")
   await item.click()
+  await answerQuestion(page, testInfo, alsoHuman)
 }
 
 /** The pair after the deletion, and after the list is opened again. Judged by the caller, once both pictures are there. */
@@ -188,6 +199,31 @@ test.describe("Delete the AI task linked to a human task", () => {
     await deleteAiFromSettings(page, testInfo)
 
     const left = { ...before, rows: [`${HUMAN} done`], records: [HUMAN] }
+    expect(await afterDeletion(page, vaultDir, testInfo)).toEqual({ deleted: left, openedAgain: left })
+  })
+
+  for (const [how, deleteAi] of [
+    ["from its settings", deleteAiFromSettings],
+    ["by right click", deleteAiByRightClick],
+  ] as const) {
+    test(`checking the linked human task while deleting the AI task ${how} takes both, and the human note`, async ({ obsidian }, testInfo) => {
+      const { page, vaultDir } = obsidian
+      const before = await openPairIn("running", false, page, vaultDir, testInfo)
+
+      await deleteAi(page, testInfo, true)
+
+      const left = { ...before, rows: [], timers: [], humanNoteKept: false, ...STOPPED_AI }
+      expect(await afterDeletion(page, vaultDir, testInfo)).toEqual({ deleted: left, openedAgain: left })
+    })
+  }
+
+  test("unchecking a human routine while deleting the AI task leaves its row of today", async ({ obsidian }, testInfo) => {
+    const { page, vaultDir } = obsidian
+    const before = await openPairIn("idle", true, page, vaultDir, testInfo)
+
+    await deleteAiFromSettings(page, testInfo, false)
+
+    const left = { ...before, rows: [`${HUMAN} idle`] }
     expect(await afterDeletion(page, vaultDir, testInfo)).toEqual({ deleted: left, openedAgain: left })
   })
 
