@@ -14,8 +14,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: emptied-day
-            subject: f6fa29538893925e266bd3ff6f77a2a66c88e48b
+          - name: linked-copy
+            subject: a3e8b4289d6b7eacebc939d9fc910a127a2962c5
+          - name: keep-human
+            subject: 11ec406886beb1ba7e54d90867cc78912d8f2eaa
     env:
       SUBJECT: ${{ matrix.subject }}
       TZ: Asia/Tokyo
