@@ -1,0 +1,20 @@
+--- a/src/features/ai-task/services/AiTaskLinkSync.ts	2026-12-23 03:02:09
++++ b/src/features/ai-task/services/AiTaskLinkSync.ts	2026-12-23 11:04:36
+@@ -168,7 +168,7 @@
+     partner: TaskInstance | undefined,
+   ): Promise<void> {
+     this.forgetPair(inst, partner)
+-    if (!partner || this.isSyncing(inst)) return
++    if (!partner || this.isSyncing(inst) || (partner.state === 'done' && inst.state === 'idle')) return
+     await this.applyToPartner(inst, partner, () =>
+       this.host.deleteInstance(partner),
+     )
+@@ -181,7 +181,7 @@
+   async afterMoved(inst: TaskInstance, dateStr: string): Promise<number> {
+     if (this.isSyncing(inst)) return 0
+     const partner = this.partnerOf(inst)
+-    if (!partner) return 0
++    if (!partner || (partner.state === 'done' && inst.state === 'idle')) return 0
+     const moved = await this.applyToPartner(inst, partner, () =>
+       this.host.moveToDate(partner, dateStr),
+     )

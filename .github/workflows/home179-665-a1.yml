@@ -1,0 +1,98 @@
+name: Home179 LEV-665 a1 linked AI copy
+# Deletes or moves a not-started copy beside a finished or running linked AI row.
+# Fake claude and a throwaway vault only: no secrets, no real AI.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-665-a1.yml, a1/**]
+permissions:
+  contents: read
+jobs:
+  scenes:
+    name: ${{ matrix.side }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { side: before, patch: "", heads: "" }
+          - { side: r1, patch: r1, heads: "" }
+          - { side: r2, patch: r2, heads: "" }
+          # With the drafts #465, #467 and #466 merged on the runner.
+          - side: all-before
+            patch: ""
+            heads: c22a2a31f8b2c1f159351828e511c0869e3b174c f6fa29538893925e266bd3ff6f77a2a66c88e48b cfaec5fa60e6d38baa84e14c3bfae0fdbca54729
+          - side: all-r2
+            patch: r2
+            heads: c22a2a31f8b2c1f159351828e511c0869e3b174c f6fa29538893925e266bd3ff6f77a2a66c88e48b cfaec5fa60e6d38baa84e14c3bfae0fdbca54729
+    env:
+      SUBJECT: 8fecd5a833be30b3705027c7d7783cb816efea5e
+      A1_SIDE: ${{ matrix.side }}
+      PATCH: ${{ matrix.patch }}
+      HEADS: ${{ matrix.heads }}
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.SUBJECT }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Build the side
+        working-directory: subject
+        env:
+          GIT_AUTHOR_NAME: ci
+          GIT_AUTHOR_EMAIL: ci@example.invalid
+          GIT_COMMITTER_NAME: ci
+          GIT_COMMITTER_EMAIL: ci@example.invalid
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          for head in $HEADS; do git merge --no-ff --no-edit "$head"; done
+          if [ -n "$PATCH" ]; then
+            git apply "$GITHUB_WORKSPACE/scene/a1/$PATCH.patch"
+            test "$(git diff --numstat)" = "$(printf '2\t2\tsrc/features/ai-task/services/AiTaskLinkSync.ts')"
+          else
+            test -z "$(git diff --numstat)"
+          fi
+          echo "A1_SUBJECT side=$A1_SIDE tree=$(git rev-parse 'HEAD^{tree}') sync=$(git hash-object src/features/ai-task/services/AiTaskLinkSync.ts)"
+      - name: Run the scenes
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME USERPROFILE="$HOME" SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          cp "$GITHUB_WORKSPACE/scene/a1/a1-linked-ai-copy.spec.ts" tests/e2e/specs/today/a1-linked-ai-copy.spec.ts
+          perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          xvfb-run -a npm run test:e2e -- specs/today/a1-linked-ai-copy.spec.ts --reporter=list |& tee run.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: home179-665-a1-${{ matrix.side }}
+          path: |
+            subject/run.log
+            subject/e2e-results/output/**/*.png
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 30
+          if-no-files-found: warn
