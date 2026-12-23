@@ -1,0 +1,24 @@
+diff --git a/src/features/core/services/TaskLoaderService.ts b/src/features/core/services/TaskLoaderService.ts
+index 4407e56..d722d77 100644
+--- a/src/features/core/services/TaskLoaderService.ts
++++ b/src/features/core/services/TaskLoaderService.ts
+@@ -281,6 +281,8 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
+       else groups.set(key, [execution])
+     }
+ 
++    const { duplicatedInstances } = await ensureDayState(context, dateKey)
++    const copies = new Set(duplicatedInstances.map(({ instanceId }) => instanceId))
+     for (const group of groups.values()) {
+       const { taskPath, taskTitle, taskId } = group[0]
+       const matchedFile = filesByPath.get(taskPath) ??
+@@ -288,7 +290,9 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
+       const hadVisibleInstance = await createTaskFromExecutions(context, group, matchedFile, dateKey)
+       // Even if the path has been reused, another base row for that path
+       // would share the completed instanceId and overwrite its execution.
+-      if (hadVisibleInstance && matchedFile) {
++      // Runs of its copies leave the base row to do; an unknown run may be its own.
++      const onlyCopies = group.every(({ instanceId }) => instanceId && copies.has(instanceId))
++      if (hadVisibleInstance && matchedFile && !onlyCopies) {
+         processedPaths.add(matchedFile.path)
+       }
+     }
