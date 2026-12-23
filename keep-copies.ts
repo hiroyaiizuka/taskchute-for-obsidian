@@ -37,10 +37,7 @@ async function savedDay(vaultDir: string, dateKey: string): Promise<{ copies: st
 }
 
 async function attachList(page: Page, testInfo: TestInfo, name: string): Promise<void> {
-  await testInfo.attach(name, {
-    body: await page.locator(".taskchute-view-root").screenshot(),
-    contentType: "image/png",
-  })
+  await page.locator(".taskchute-view-root").screenshot({ path: testInfo.outputPath(`${name}.png`) })
 }
 
 test.describe("Duplicate a task and delete the original", () => {
@@ -62,6 +59,7 @@ test.describe("Duplicate a task and delete the original", () => {
     expect(copies).toHaveLength(2)
     await expect.poll(async () => (await savedDay(vaultDir, today)).copies).toEqual(copies)
 
+    await attachList(page, testInfo, "0-duplicated")
     await menuItem(page, rowOf(page, original), "Delete task")
     await page.locator(".modal-container .mod-warning").click()
     await expect(rowOf(page, original)).toHaveCount(0)
