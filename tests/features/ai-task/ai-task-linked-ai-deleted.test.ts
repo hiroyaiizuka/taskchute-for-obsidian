@@ -71,13 +71,7 @@ describe('one row of a linked pair is deleted (LEV-673)', () => {
   /** The pair in that state, and the row of the AI that is in it. */
   const pairIn = async (state: State, { routine = false, copy = false } = {}) => {
     obsidian = new Obsidian()
-    obsidian.humanTask('Write', 'tc-write')
-    if (routine) {
-      obsidian.vault.note(HUMAN, {
-        tags: ['task'], taskId: 'tc-write', isRoutine: true, routine_type: 'daily', routine_interval: 1,
-        routine_enabled: true, routine_start: TODAY,
-      })
-    }
+    obsidian[routine ? 'humanRoutine' : 'humanTask']('Write', 'tc-write')
     obsidian.linkedRoutine('Review', 'tc-review', 'Write')
     await obsidian.openView()
     const { instanceId } = copy ? await obsidian.duplicate(AI) : obsidian.row(AI)
@@ -207,5 +201,21 @@ describe('one row of a linked pair is deleted (LEV-673)', () => {
       await openTomorrow()
       expect(statesOf('AI')).toEqual(['idle'])
     })
+  })
+
+  test('the human row is deleted after its AI at work was made a task of its own: the AI still stops and goes too', async () => {
+    await pairIn('running')
+    const renamed = `${TASKS}/New write.md`
+    await obsidian.vault.rename(HUMAN, renamed)
+    const { isRoutine, ...note } = obsidian.vault.frontmatter(AI)
+    expect(isRoutine).toBe(true)
+    obsidian.vault.note(AI, note)
+    await obsidian.views[0].reloadTasksAndRestore()
+    expect(obsidian.states()).toEqual({ 'New write': 'running', Review: 'running' })
+
+    await remove(obsidian.row(renamed))
+
+    expect(obsidian.rows()).toEqual([])
+    expect(obsidian.children[0].killed).toEqual(['SIGTERM'])
   })
 })

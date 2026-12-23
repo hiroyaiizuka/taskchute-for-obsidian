@@ -170,7 +170,8 @@ export class AiTaskLinkSync {
     // A row that never started has no part in what its partner does or did, nor in the pair it is in.
     if (partner && partner.state !== 'idle' && inst.state === 'idle') return
     this.forgetPair(inst, partner)
-    if (!partner || this.isSyncing(inst)) return
+    // A human task that is not a routine loses its note with its row, so only its own deletion takes it.
+    if (!partner || (isAiTask(inst) && !partner.task.isRoutine) || this.isSyncing(inst)) return
     await this.applyToPartner(inst, partner, () =>
       this.host.deleteInstance(partner),
     )

@@ -292,7 +292,7 @@ export class Obsidian {
   /** An AI routine linked to the human task of that title, as `obsidian_sync` does it. */
   linkedRoutine(name: string, taskId: string, taskTitle: string): string {
     return this.aiTask(name, taskId, {
-      isRoutine: true, routine_type: 'daily', routine_interval: 1, routine_enabled: true, routine_start: this.today,
+      ...this.daily,
       obsidian_sync: { enabled: true, taskTitle, matchType: 'exact' },
     })
   }
@@ -301,6 +301,16 @@ export class Obsidian {
     const path = `${TASKS}/${name}.md`
     this.vault.note(path, { tags: ['task'], target_date: this.today, taskId })
     return path
+  }
+
+  humanRoutine(name: string, taskId: string): string {
+    const path = `${TASKS}/${name}.md`
+    this.vault.note(path, { tags: ['task'], taskId, ...this.daily })
+    return path
+  }
+
+  private get daily() {
+    return { isRoutine: true, routine_type: 'daily', routine_interval: 1, routine_enabled: true, routine_start: this.today }
   }
 
   async openView(date = new Date()): Promise<TaskChuteView> {
