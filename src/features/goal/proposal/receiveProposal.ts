@@ -1,11 +1,12 @@
 import { Notice, type App, type TFile } from 'obsidian'
 import { t } from '@/i18n'
 import { formatDate } from '@/utils/date'
-import { AI_PROPOSAL_UPDATE_KEYS, parseAiProposal, type AiProposal } from './AiProposal'
+import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
+import { AI_PROPOSAL_UPDATE_KEYS, parseAiProposal, type AiProposal, type AiProposalUpdate } from './AiProposal'
 import { applyAiProposal, type AiProposalApplierDeps, type AiProposalApplyResult } from './AiProposalApplier'
 import { ProjectUpdateConfirmModal, type ProjectUpdateApproval, type ProjectUpdateConfirmRequest } from './ProjectUpdateConfirmModal'
 import {
-  assertInstructionsFile, captureFileSnapshot, extractNoteBody, InstructionsNotReplaceableError, StaleTargetError, verifyFileSnapshot,
+  assertInstructionsFile, captureFileSnapshot, extractGoalSection, extractNoteBody, InstructionsNotReplaceableError, StaleTargetError, verifyFileSnapshot,
   type FileSnapshot,
 } from './proposalDiff'
 
@@ -18,9 +19,11 @@ export interface ReceiveProposalDeps {
   headings: AiProposalApplierDeps['headings']
   saveInstructions?: (project: TFile, text: string, expected: FileSnapshot) => Promise<TFile | null | void>
   readInstructions?: (project: TFile) => Promise<{ path: string | null; raw: string | null }>
-  /** What was made before the project review opens, which may never return. */
+  /** What was made before the review opens, which may never return. */
   beforeReview?: (result: AiProposalApplyResult) => Promise<void>
+  /** Nothing in the review was selected. */
   onProjectCancel?: () => void
+  /** Every decided review, also one with nothing selected. */
   onProjectSelection?: (selection: ProjectUpdateApproval) => void
   proposalCurrent?: () => Promise<boolean>
   confirmProjectUpdate?: (request: ProjectUpdateConfirmRequest) => Promise<ProjectUpdateApproval>
@@ -72,6 +75,71 @@ async function instructionsSnapshot(deps: ReceiveProposalDeps, target: TFile): P
   return { path: snapshot.path, raw: snapshot.raw }
 }
 
+/** The fields chosen in the review, or null when none is to be saved. */
+async function reviewed(
+  deps: ReceiveProposalDeps, request: ProjectUpdateConfirmRequest, undecided: () => string, path: string,
+): Promise<ProjectUpdateApproval | null> {
+  const approval = await confirmChanges(deps, request)
+  if (!approval) {
+    if (deps.isActive?.() !== false) notifierOf(deps)(undecided())
+    return null
+  }
+  deps.onProjectSelection?.(approval)
+  if (!Object.values(approval).includes(true)) {
+    deps.onProjectCancel?.()
+    return null
+  }
+  if (deps.proposalCurrent && !await deps.proposalCurrent()) throw new StaleTargetError(path)
+  return approval
+}
+
+const GOAL_FIELDS = ['purpose', 'successLine'] as const
+const GOAL_HEADINGS = { purpose: PURPOSE_HEADINGS, successLine: SUCCESS_LINE_HEADINGS }
+
+/** Whether saving `update` would replace something the person can still read in the goal note. */
+function replacesGoalText(raw: string, update: AiProposalUpdate): boolean {
+  return GOAL_FIELDS.some(field => {
+    const current = extractGoalSection(raw, GOAL_HEADINGS[field])
+    const value = update[field]
+    return !!value && current !== '' && current !== value.trim()
+  })
+}
+
+/** Splits a goal's update into what fills a blank section and what replaces text, which needs a review. */
+async function splitGoalUpdate(app: App, target: TFile, update: AiProposalUpdate) {
+  // An unreadable note counts as written: the review then reports it and nothing is replaced.
+  const raw = await app.vault.read(target).catch(() => null)
+  const blank: AiProposalUpdate = {}
+  const replacing: AiProposalUpdate = {}
+  for (const field of GOAL_FIELDS) {
+    const value = update[field]
+    if (!value) continue
+    const part = raw === null || replacesGoalText(raw, { [field]: value }) ? replacing : blank
+    part[field] = value
+  }
+  return { blank, replacing }
+}
+
+/** Taken after the tasks and log lines were written, so the snapshot includes them. */
+async function goalChanges(
+  deps: ReceiveProposalDeps, kept: AiProposal, replacing: AiProposalUpdate, target: TFile, applier: AiProposalApplierDeps,
+): Promise<AiProposalApplyResult | null> {
+  const { vault } = deps.app
+  const goal = await captureFileSnapshot(vault, target)
+  const request: ProjectUpdateConfirmRequest = {}
+  for (const field of GOAL_FIELDS) {
+    const after = replacing[field]
+    if (after) request[field] = { path: goal.path, before: extractGoalSection(goal.raw ?? '', GOAL_HEADINGS[field]), after }
+  }
+  const approval = await reviewed(deps, request, () => t('goals.proposalConfirm.goalUndecided',
+    'The goal changes were not saved. To review them again, ask the AI in the conversation to send the same proposal.'), goal.path)
+  if (!approval) return null
+  if (target.path !== goal.path) throw new StaleTargetError(goal.path)
+  await verifyFileSnapshot(vault, goal)
+  const update = Object.fromEntries(GOAL_FIELDS.filter(field => approval[field] === true).map(field => [field, replacing[field]]))
+  return applyAiProposal({ ...applier, approvedGoal: goal }, { ...kept, tasks: [], goals: [], log: [], update }, target)
+}
+
 /** Check all selected destinations before the first write, then guard each write again. */
 async function projectChanges(
   deps: ReceiveProposalDeps, kept: AiProposal, target: TFile, applier: AiProposalApplierDeps,
@@ -99,20 +167,11 @@ async function projectChanges(
     if (text && rules) {
       request.instructions = { path: rules.path, before: rules.raw === null ? null : extractNoteBody(rules.raw), after: text }
     }
-    const approval = await confirmChanges(deps, request)
-    if (!approval) {
-      if (deps.isActive?.() !== false) notifierOf(deps)(t('goals.proposalConfirm.undecided',
-        'The project changes were not saved. To review them again, ask the AI in the conversation to send the same proposal.'))
-      return null
-    }
+    const approval = await reviewed(deps, request, () => t('goals.proposalConfirm.undecided',
+      'The project changes were not saved. To review them again, ask the AI in the conversation to send the same proposal.'), projectPath)
+    if (!approval) return null
     if (approval.content !== true) body = undefined
     if (approval.instructions !== true) text = undefined
-    if (!body && !text) {
-      deps.onProjectCancel?.()
-      return null
-    }
-    deps.onProjectSelection?.(approval)
-    if (deps.proposalCurrent && !await deps.proposalCurrent()) throw new StaleTargetError(projectPath)
   }
   assertCurrent()
   const verifyRules = async () => {
@@ -142,7 +201,7 @@ async function projectChanges(
   }, { ...kept, tasks: [], update: { content: body, instructions: text } }, target)
 }
 
-/** Goals and tasks apply immediately. Only project replacements wait for a decision. */
+/** New notes, log lines and blank goal sections apply immediately. Project text and written goal sections wait for a decision. */
 export async function receiveProposal(
   deps: ReceiveProposalDeps,
   text: string,
@@ -178,17 +237,25 @@ export async function receiveProposal(
     approvedGoal: deps.approvedGoal, isActive: deps.isActive,
     today: () => formatDate(new Date()),
   }
-  const review = kind === 'project' && hasUpdates
-  const result = await applyAiProposal(applier, review ? { ...kept, update: undefined } : kept, target)
+  // The list of leftover proposals has shown the goal's differences already.
+  const goal = kind === 'goal' && hasUpdates && !deps.approvedGoal
+    ? await splitGoalUpdate(deps.app, target, kept.update ?? {}) : undefined
+  const review = goal ? Object.keys(goal.replacing).length > 0 : kind === 'project' && hasUpdates
+  const result = await applyAiProposal({
+    ...applier,
+    // Text typed since the read above must not be replaced without a review.
+    checkGoalContent: goal && (raw => { if (replacesGoalText(raw, goal.blank)) throw new StaleTargetError(target.path) }),
+  }, goal ? { ...kept, update: goal.blank } : review ? { ...kept, update: undefined } : kept, target)
   if (review && deps.isActive?.() !== false) {
     try {
       await deps.beforeReview?.(result)
-      const changes = await projectChanges(deps, kept, target, applier)
+      const changes = goal ? await goalChanges(deps, kept, goal.replacing, target, applier)
+        : await projectChanges(deps, kept, target, applier)
       if (changes) {
-        result.updatedFields = changes.updatedFields
-        result.written = changes.written
+        result.updatedFields.push(...changes.updatedFields)
+        result.written = [...new Set([...result.written, ...changes.written])]
         result.failed.push(...changes.failed)
-        result.stale = changes.stale
+        result.stale ||= changes.stale
       }
     } catch (error) {
       result.stale = error instanceof StaleTargetError
@@ -196,6 +263,8 @@ export async function receiveProposal(
         ? t('goals.proposalConfirm.notReplaceable',
           'The project changes were not saved. This project keeps its AI instructions in {path}, and a proposal can only replace AGENTS.md. Edit that note yourself, or ask the AI for the project note alone.',
           { path: error.path })
+        : goal ? t('goals.proposalConfirm.goalChanged',
+          'The goal changes were not saved because the note changed or could not be read. Check the goal, then ask the AI in the conversation to send a new proposal based on the latest version.')
         : t('goals.proposalConfirm.changed',
           'The project changes were not saved because a note changed or could not be read. Check the project and its instructions, then ask the AI in the conversation to send a new proposal based on the latest version.'))
     }
@@ -205,7 +274,9 @@ export async function receiveProposal(
   if (deps.isActive?.() === false) return result
   const names = result.failed.map((item) => item.name).join(', ')
   if (review && result.failed.some(failure => failure.kind === 'target')) {
-    notify(t('goals.proposalConfirm.failed',
+    notify(goal ? t('goals.proposalConfirm.goalFailed',
+      'Some changes were not saved: {names}. Check the goal, then ask the AI in the conversation to send the same proposal again.', { names })
+      : t('goals.proposalConfirm.failed',
       'Some changes were not saved: {names}. Check the project and its instructions, then ask the AI in the conversation to send the same proposal again.', { names }))
     return result
   }

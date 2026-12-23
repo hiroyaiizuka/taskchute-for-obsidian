@@ -56,7 +56,7 @@ async function endedSession(page: Page, vaultDir: string, home: string, testInfo
     })
   }, PLUGIN_ID)
   await createNotes(page, {
-    [GOAL_PATH]: "---\nstatus: in-progress\n---\n\n## Purpose\n\nMy purpose\n\n## Success line\n\n30 sign-ups\n",
+    [GOAL_PATH]: "---\nstatus: in-progress\n---\n\n## Purpose\n\nMy purpose\n\n## Success line\n\n",
     [PROJECT_PATH]: `---\nstatus: in-progress\ngoal: "[[${GOAL}]]"\n---\n\nMy body\n`,
   })
   await openTaskChute(page)
@@ -119,12 +119,16 @@ async function proposeFromShell(page: Page, session: Session, testInfo: Output, 
 /** Keeps the text of every notice: each one is gone after a few seconds. */
 async function collectNotices(page: Page): Promise<() => Promise<string[]>> {
   await page.evaluate(() => {
+    // The first notice arrives twice: in its container, and by itself.
+    const counted = new Set<Element>()
     const seen: string[] = ((window as unknown as { e2eNotices: string[] }).e2eNotices = [])
     new MutationObserver((records) => {
       for (const node of records.flatMap((record) => Array.from(record.addedNodes))) {
         if (!(node instanceof HTMLElement)) continue
         const notice = node.matches(".notice") ? node : node.querySelector(".notice")
-        if (notice) seen.push(notice.textContent ?? "")
+        if (!notice || counted.has(notice)) continue
+        counted.add(notice)
+        seen.push(notice.textContent ?? "")
       }
     }).observe(document.body, { childList: true, subtree: true })
   })
@@ -142,13 +146,15 @@ async function showNote(page: Page, note: string): Promise<void> {
 const bodyOf = (file: string) => fs.readFileSync(file, "utf8").replace(/^---\n[\s\S]*?\n---\n/, "").trim()
 
 test.describe("Continue a conversation in its terminal after the AI ended", () => {
-  test("What the AI proposes for a goal from the shell is written to the goal", async ({ obsidian, home }, testInfo) => {
+  test("What the AI proposes for a goal from the shell is written to its empty sections, and replaces a written one only once selected", async ({ obsidian, home }, testInfo) => {
     test.setTimeout(180_000)
     const { page, vaultDir } = obsidian
     const session = await endedSession(page, vaultDir, home!, testInfo, `.goal-tree__item[data-goal-path="${GOAL_PATH}"] > .goal-tree__row`)
     const notices = await collectNotices(page)
     await showNote(page, GOAL_PATH)
+    const review = page.locator(".taskchute-proposal-confirm")
     const values = async () => ({
+      review: await review.locator("input").evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).dataset.field ?? "")),
       goal: bodyOf(path.join(vaultDir, GOAL_PATH)),
       taskMade: fs.existsSync(path.join(vaultDir, TASK_FOLDER, "Task A.md")),
       notices: await notices(),
@@ -158,20 +164,31 @@ test.describe("Continue a conversation in its terminal after the AI ended", () =
     await page.screenshot({ path: testInfo.outputPath("goal-1-cli-ended.png") })
 
     await proposeFromShell(page, session, testInfo, {
-      target: { kind: "goal", name: GOAL }, tasks: [{ name: "Task A" }], update: { purpose: "Purpose from the shell" },
+      target: { kind: "goal", name: GOAL }, tasks: [{ name: "Task A" }], update: { purpose: "Purpose from the shell", successLine: "50 sign-ups" },
     })
-    await page.waitForTimeout(4_000)
+    await page.waitForTimeout(8_000)
+    const proposed = await values()
     await page.screenshot({ path: testInfo.outputPath("goal-2-proposed-from-shell.png") })
-    await page.waitForTimeout(4_000)
-    const after = await values()
-    fs.writeFileSync(testInfo.outputPath("goal-values.json"), JSON.stringify({ before, after }, null, 2))
+    if (proposed.review.includes("purpose")) {
+      await review.locator('[data-field="purpose"]').check()
+      await page.screenshot({ path: testInfo.outputPath("goal-3-selected.png") })
+      await review.locator("button.mod-cta").click()
+      await expect(review).toHaveCount(0)
+      await page.waitForTimeout(2_000)
+    }
+    const saved = await values()
+    await page.screenshot({ path: testInfo.outputPath("goal-4-end.png") })
+    fs.writeFileSync(testInfo.outputPath("goal-values.json"), JSON.stringify({ before, proposed, saved }, null, 2))
 
+    expect(before).toMatchObject({ taskMade: false, review: [] })
     expect(before.goal).toContain("My purpose")
-    expect(before.taskMade).toBe(false)
-    expect.soft(after.goal).toContain("Purpose from the shell")
-    expect.soft(after.taskMade).toBe(true)
-    expect.soft(after.notices.filter((text) => text.includes("Applied 2."))).toHaveLength(1)
-    expect.soft(after.proposalLeft).toBe(false)
+    expect.soft(proposed).toMatchObject({ taskMade: true, review: ["purpose"] })
+    expect.soft(proposed.goal).toContain("My purpose")
+    expect.soft(proposed.goal).toContain("50 sign-ups")
+    expect.soft(saved.goal).toContain("Purpose from the shell")
+    expect.soft(saved.goal).not.toContain("My purpose")
+    expect.soft(saved.notices.filter((text) => text.includes("Applied 3."))).toHaveLength(1)
+    expect.soft(saved.proposalLeft).toBe(false)
   })
 
   test("What the AI proposes for a project note and its instructions from the shell waits until it is selected and saved", async ({ obsidian, home }, testInfo) => {

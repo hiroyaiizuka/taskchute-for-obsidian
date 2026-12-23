@@ -20,6 +20,8 @@ jest.mock('obsidian', () => ({
  */
 
 const NOTE = '---\nstatus: doing\n---\n\n## Purpose\n\nMy purpose\n\n## Success line\n\nMy result\n'
+/** A purpose still to be written, which a proposal fills at once. */
+const GOAL_NOTE = NOTE.replace('My purpose\n\n', '')
 const RULES = '---\ntype: guide\n---\n\nMy rules\n'
 const GOAL_A = { tasks: [{ name: 'Task A' }], update: { purpose: 'Purpose A' } }
 const PROJECT_A = { tasks: [{ name: 'Task A' }], update: { content: 'Body A', instructions: 'Rules A' } }
@@ -60,7 +62,7 @@ async function session(kind: 'goal' | 'project') {
   let writes = 0
   const offers: DocumentFragment[] = []
   let gate: Promise<void> | undefined
-  h.files.get(target.path)!.content = NOTE
+  h.files.get(target.path)!.content = kind === 'goal' ? GOAL_NOTE : NOTE
   const { vault, fileManager } = h.plugin.app
   const fileAt = vault.getAbstractFileByPath
   Object.assign(vault.adapter, {
@@ -203,7 +205,7 @@ afterEach(() => {
 })
 
 describe('a proposal from the shell after the CLI ended', () => {
-  test('of a goal is written at once, and said so', async () => {
+  test('of a goal with no purpose yet is written at once, and said so', async () => {
     const s = await inShell('goal')
     s.propose(GOAL_A)
     await wait(3000)
@@ -385,7 +387,7 @@ describe('a read that fails just as the CLI ends', () => {
     await s.endCli()
     await wait(30_000)
     expect(s.tasks()).toEqual([])
-    expect(s.note()).toContain('My purpose')
+    expect(s.note()).toBe(GOAL_NOTE)
     expect(s.left()).toBe(true)
     expect(told(LEFTOVER)).toBe(1)
   })

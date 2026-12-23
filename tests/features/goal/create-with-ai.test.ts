@@ -205,7 +205,7 @@ describe('prompts for things made with AI', () => {
     const prompt = goalCreatePrompt({ goalName: '講座を出す', goalNotePath: '/v/Goals/講座を出す.md', proposalPath: '/v/p.json' })
     expect(prompt).toContain('Brainstorm the new TaskChute goal "講座を出す" with me.')
     expect(prompt).toContain('`update.purpose`')
-    expect(prompt).toContain('TaskChute writes it at once')
+    expect(prompt).toContain('a purpose or success line that is still empty at once')
     expect(json(prompt)).toMatchObject({ target: { kind: 'goal', name: '講座を出す' }, update: { purpose: '…', successLine: '…' } })
   })
 })

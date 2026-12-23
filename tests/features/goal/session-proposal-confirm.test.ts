@@ -378,6 +378,7 @@ test.each([false, true])('resubmission preserves hand edits and tasks (record fa
 
 test.each([false, true])('a log and a goal update are recorded independently (failed update=%s)', async failed => {
   const s = setup(false)
+  s.files.set(s.note, header + '## Purpose\n\n## Success line\n')
   const text = JSON.stringify({
     version: 1, target: { kind: 'goal', name: 'Site' }, tasks: [],
     update: { purpose: 'Launch', successLine: 'Ready' }, log: [{ date: '2026-12-20', text: 'Started' }],

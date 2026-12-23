@@ -404,6 +404,10 @@ test.each(['gap', 'formatted', 'both'])('a resumed partial selection survives a 
   expect(s.create).toHaveBeenCalledTimes(1)
   s.files.set(path, JSON.stringify({ ...proposal, tasks: [], update: { purpose: 'Revised' } }))
   await poll()
+  const review = document.querySelector('.taskchute-proposal-confirm')!
+  review.querySelector<HTMLInputElement>('[data-field="purpose"]')!.click()
+  review.querySelector<HTMLButtonElement>('button.mod-cta')!.click()
+  await tick()
   expect(s.files.get(s.note)).toContain('Revised')
   expect(s.files.has(path)).toBe(false)
 })

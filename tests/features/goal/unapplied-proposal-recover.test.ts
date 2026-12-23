@@ -194,6 +194,7 @@ test('a child goal not reached before a reload comes back when the same proposal
 
 test('a purpose that failed in the conversation still comes back once after another item was imported', async () => {
   const s = proposalDisk('goal')
+  s.edit(header + '## Purpose\n')
   const parts = { ...two, update: { purpose: 'Draft' } }
   s.hook.on = ({ path: p, text }) => { if (p === 'Tasks/Later.md' || text?.includes('Draft')) throw new Error('offline') }
   const session = s.open()
@@ -204,7 +205,7 @@ test('a purpose that failed in the conversation still comes back once after anot
   await s.watch()
   await s.review()
   await save('import', 'task-1')
-  expect(s.note()).toContain('Old purpose')
+  expect(s.note()).not.toContain('Draft')
   s.open(true)
   s.send(parts)
   await poll()

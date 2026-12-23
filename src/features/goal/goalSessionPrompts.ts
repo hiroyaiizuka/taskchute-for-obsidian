@@ -31,7 +31,7 @@ const EN = {
     projectLimits:
       '- For project memory, the linked goal or other notes, do not offer to update them. Show only a suggestion for manual editing. Do not add keys to the JSON or claim you updated them.',
     proposal:
-      '- When I say OK, write it to {proposalPath} as JSON in the form below. TaskChute writes it at once: new tasks and child goals appear in the tree, and a note whose text it writes opens in a tab. If I want changes, write the file again: the text is written again, and only tasks, child goals and log lines not made yet are added (ones already made stay).',
+      '- When I say OK, write it to {proposalPath} as JSON in the form below. TaskChute writes new tasks, child goals, log lines and a purpose or success line that is still empty at once. When a purpose or success line already has text, TaskChute asks me to review and select the changes before saving them. If I want changes, write the file again: only tasks, child goals and log lines not made yet are added (ones already made stay).',
     projectProposal:
       '- When I say OK, write it to {proposalPath} as JSON in the form below. New tasks appear in the tree immediately. TaskChute asks me to review and select changes to the project note and AI instructions before saving them. If I want changes, write the file again. Only new tasks are added.',
     keepFiles: '- Do not make, rewrite or delete notes or other files yourself. The proposal file is the only file you write.',
@@ -116,7 +116,7 @@ const JA: GoalSessionPrompts = {
     projectLimits:
       '- プロジェクトのメモリ、つないだゴールやほかのノートは、書き換えるか聞かず、手動で反映できるよう案だけを見せる。JSON にキーを足さず、更新したと言わない',
     proposal:
-      '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。TaskChute がすぐ書く。新しいタスクと子ゴールはツリーに並び、中身を書いたノートはタブで開く。直したいと言われたら、同じファイルに書き直す。中身は書き直され、タスク・子ゴール・記録はまだ作っていないものだけが足される（作ったものは残る）',
+      '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。新しいタスク・子ゴール・記録と、まだ空の目的・達成ラインは、TaskChute がすぐ書く。すでに文がある目的・達成ラインは、TaskChute で私が差分を確認し、選んだ変更だけを保存する。直したいと言われたら、同じファイルに書き直す。タスク・子ゴール・記録はまだ作っていないものだけが足される（作ったものは残る）',
     projectProposal:
       '- 私が OK したら、下の形の JSON にして {proposalPath} に書く。新しいタスクはすぐツリーに並ぶ。プロジェクトの本文と AI への指示は、TaskChute で私が差分を確認し、選んだ変更だけを保存する。直したいと言われたら、同じファイルに書き直す。タスクはまだ作っていないものだけが足される',
     keepFiles: '- ノートやほかのファイルは自分で作らない・書き換えない・消さない。書いてよいのは案のファイルだけ',
