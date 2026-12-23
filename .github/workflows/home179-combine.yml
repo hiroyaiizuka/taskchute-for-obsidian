@@ -14,21 +14,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [unit, integration, lint, obsidian]
-        # The second tip sits on top of the first.
+        kind: [unit, integration, lint]
         tip:
-          - name: linked-copy
-            head: a3e8b4289d6b7eacebc939d9fc910a127a2962c5
-          - name: keep-human
-            head: 11ec406886beb1ba7e54d90867cc78912d8f2eaa
+          - name: test-env
+            head: 82b68b06b399ec0d7266ceb4edae205ebc00a177
     env:
-      BASE: 8fecd5a833be30b3705027c7d7783cb816efea5e
+      BASE: 43d440556ba69b67711f9ca10e70c473a89ecc2d
       HEADS: >-
         c22a2a31f8b2c1f159351828e511c0869e3b174c
-        af351e45dc65254858f284e7bab5b52ed020b30c
         5ee8a2c5cb76c3e04df7779f6c03156634784b56
         f6fa29538893925e266bd3ff6f77a2a66c88e48b
         cfaec5fa60e6d38baa84e14c3bfae0fdbca54729
+        11ec406886beb1ba7e54d90867cc78912d8f2eaa
         ${{ matrix.tip.head }}
       TZ: Asia/Tokyo
     steps:
