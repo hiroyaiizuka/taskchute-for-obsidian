@@ -1,0 +1,88 @@
+name: Home179 LEV-665 e1 fixed
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths:
+      - .github/workflows/home179-665-e1-fixed.yml
+permissions:
+  contents: read
+jobs:
+  measure:
+    name: ${{ matrix.part }} ${{ matrix.load }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [small, large]
+        part: [b2-proof, b2-pair, b2-burst, b2-open, a-ambient, a2-ambient, a-goal, b-open, b-burst, c-fast, c-hand, c-own, c-flip]
+    env:
+      SUBJECT: 8fecd5a833be30b3705027c7d7783cb816efea5e
+      STORE: src/services/DayStateStoreService.ts
+      BLOB_BEFORE: ba830702c0117cf7cb4d61177b99544dd324e843
+      BLOB_AFTER: 677ceee8e619991673f56436bdd9761156720dce
+      TZ: Asia/Tokyo
+      E1_LOAD: ${{ matrix.load }}
+      E1_PART: ${{ matrix.part }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.SUBJECT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Measure
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SUBJECT"
+          test "$(git hash-object "$STORE")" = "$BLOB_BEFORE"
+          git apply "$GITHUB_WORKSPACE/scene/e1/saf.patch"
+          test "$(git hash-object "$STORE")" = "$BLOB_AFTER"
+          test "$(git status --porcelain)" = " M $STORE"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME USERPROFILE="$HOME" LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          cp "$GITHUB_WORKSPACE/scene/e1/e1.ts" tests/e2e/helpers/e1.ts
+          perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -q -- '--use-mock-keychain' tests/e2e/obsidian/launch.ts
+          case "$E1_PART" in
+            b2-*) spec=e1-b2; tests="$E1_PART" ;;
+            a2-ambient) spec=e1-a2; tests="$E1_PART" ;;
+            a-*) spec=e1-a; tests="$E1_PART" ;;
+            b-open) spec=e1-b; tests='b-proof|b-open' ;;
+            b-burst) spec=e1-b; tests='b-state|b-burst|b-work' ;;
+            c-flip) spec=e1-c; tests='c-proof|c-flip|c-today' ;;
+            c-*) spec=e1-c; tests="$E1_PART" ;;
+            *) exit 1 ;;
+          esac
+          cp "$GITHUB_WORKSPACE/scene/e1/$spec.spec.ts" tests/e2e/specs/app/
+          echo "E1_SUBJECT side=after store=$(git hash-object "$STORE")" | tee run.log
+          xvfb-run -a npm run test:e2e -- "specs/app/$spec.spec.ts" --grep "$tests" --reporter=list 2>&1 | tee -a run.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: home179-665-e1-fixed-${{ matrix.part }}-${{ matrix.load }}
+          path: |
+            subject/run.log
+            subject/e2e-results/output/**/error-context.md
+            subject/e2e-results/output/**/attachments/**
+          retention-days: 14
+          if-no-files-found: warn
