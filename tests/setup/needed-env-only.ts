@@ -7,6 +7,10 @@ const NEEDED = new Set([
   'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATHEXT', 'PSMODULEPATH', 'APPDATA', 'LOCALAPPDATA',
   'PROGRAMDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)', 'PROGRAMW6432',
   'NODE_ENV', 'JEST_WORKER_ID', '__STRYKER_ACTIVE_MUTANT__',
+  // Jest colours a failure by these.
+  'FORCE_COLOR', 'NO_COLOR', 'TERM', 'COLORTERM', 'CI',
+  // test.yml says to set this one when an integration run fails.
+  'TASKCHUTE_OWNER_WATCH_TRACE',
 ])
 const NEEDED_PREFIX = /^(LC_|TASKCHUTE_TEST_)/i
 
