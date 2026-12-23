@@ -525,9 +525,10 @@ export async function startGoalCreateSession(
 
 /**
  * Runs a session that hands back a proposal file for `target`. Project text
- * changes wait for confirmation in Obsidian. Other items apply at once:
- * new tasks and child goals show in the goal tree, and the notes whose text
- * was written open in tabs beside `hostView`, the view whose terminal shows it.
+ * and changes to a goal's written sections wait for confirmation in Obsidian.
+ * Other items apply at once: new tasks and child goals show in the goal tree,
+ * and the notes whose text was written open in tabs beside `hostView`, the view
+ * whose terminal shows it.
  */
 async function startProposalSession(
   plugin: GoalSessionPlugin,
@@ -581,10 +582,11 @@ async function startProposalSession(
 }
 
 /**
- * Writes each proposal the session `runId` hands back at `proposalPath`, at
- * once (the person said OK in the terminal): new tasks and child goals show
- * in the goal tree, and the notes whose text was written open in tabs beside
- * `hostView`. Watches until the session ends, or the plugin unloads.
+ * Writes each proposal the session `runId` hands back at `proposalPath` (the
+ * person said OK in the terminal; receiveProposal asks before replacing text):
+ * new tasks and child goals show in the goal tree, and the notes whose text was
+ * written open in tabs beside `hostView`. Watches until the session ends, or the
+ * plugin unloads.
  */
 export function watchSessionProposals(
   plugin: GoalSessionPlugin,
@@ -688,10 +690,7 @@ export function watchSessionProposals(
               await failures.save(pending.kept, result)
               await recordWrites(pending.kept, result)
             },
-            onProjectCancel: () => {
-              cancelled = true
-              decision = { content: false, instructions: false }
-            },
+            onProjectCancel: () => { cancelled = true },
             onProjectSelection: selection => { decision = selection },
             registerCleanup: cleanup => {
               if (ended) cleanup()

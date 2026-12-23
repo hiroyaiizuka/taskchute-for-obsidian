@@ -59,7 +59,7 @@ describe('goal sessions (LEV-433, plan C)', () => {
     for (const build of [advancePrompt, brainstormPrompt]) {
       const prompt = build(input)
       expect(prompt).toContain('write it to /v/.taskchute/inbox/proposal-1.json as JSON')
-      expect(prompt).toContain('new tasks and child goals appear in the tree, and a note whose text it writes opens in a tab')
+      expect(prompt).toContain('When a purpose or success line already has text, TaskChute asks me to review and select the changes before saving them')
       expect(prompt).toContain('The proposal file is the only file you write.')
       expect(prompt).toContain('`update.purpose`')
       expect(prompt).toContain('here in this terminal')

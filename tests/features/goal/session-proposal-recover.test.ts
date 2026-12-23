@@ -189,6 +189,7 @@ test.each([
     log: [{ date: '2026-12-22', text: 'Started' }], update: { purpose: 'Launch', successLine: 'Ready' },
   }
   const s = setup('goal')
+  s.set(header + '## Purpose\n\n## Success line\n')
   const session = s.open()
   s.fail(step)
   s.send(parts)

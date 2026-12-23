@@ -24,6 +24,8 @@ export interface AiProposalApplierDeps {
   saveInstructions?: (project: TFile, text: string) => Promise<TFile | null | void>
   /** Runs inside vault.process, against the exact text about to be replaced. */
   checkProjectContent?: (current: string) => void
+  /** The same for a goal's sections. */
+  checkGoalContent?: (current: string) => void
   approvedGoal?: FileSnapshot
   isActive?: () => boolean
 }
@@ -181,6 +183,7 @@ export async function applyAiProposal(
     const { purpose, successLine } = update
     await write(AI_PROPOSAL_UPDATE_KEYS.goal.filter(field => update[field]), async () => {
       await editGoal((note) => {
+        deps.checkGoalContent?.(note)
         let next = note
         if (purpose) next = replaceSection(next, PURPOSE_HEADINGS, deps.headings.purpose, purpose)
         if (successLine) next = replaceSection(next, SUCCESS_LINE_HEADINGS, deps.headings.successLine, successLine)
