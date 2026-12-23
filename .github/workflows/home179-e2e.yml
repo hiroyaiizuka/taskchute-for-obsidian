@@ -7,10 +7,17 @@ permissions:
   contents: read
 jobs:
   obsidian:
+    name: ${{ matrix.name }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: finished-copy
+            subject: cfaec5fa60e6d38baa84e14c3bfae0fdbca54729
     env:
-      SUBJECT: 5ee8a2c5cb76c3e04df7779f6c03156634784b56
+      SUBJECT: ${{ matrix.subject }}
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -43,7 +50,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: home179-e2e
+          name: home179-e2e-${{ matrix.name }}
           path: |
             e2e.log
             e2e-results/output/**/error-context.md
