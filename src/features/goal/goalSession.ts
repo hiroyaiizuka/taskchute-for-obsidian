@@ -596,6 +596,7 @@ export function watchSessionProposals(
   hostView: string,
   previous?: string,
   previousMtime?: number,
+  inShell = false,
 ): void {
   const app = plugin.app
   const release = claimSession(app.vault.adapter, proposalPath)
@@ -606,34 +607,40 @@ export function watchSessionProposals(
   // and one proposal at a time is written, a revised one after the last.
   const shared = proposalStateFor(app, proposalPath)
   // A resumed CLI can start before the previous run's final poll.
-  shared.stopWatch?.()
+  while (shared.stopWatch) shared.stopWatch()
+  shared.runs.add(runId)
+  const anyTerminal = () => [...shared.runs].some(id => isRunAlive(manager, id, true))
   let loaded = true
   let ended = false
   const cleanups = new Set<() => void>()
   const active = () => loaded && plugin.aiTaskManager === manager
   const refresh = async () => shared.revisions.merge(await readWrittenRecord(app.vault.adapter, proposalPath))
   let processing = 0
-  let misses = 0
+  if (!inShell) shared.misses = 0
   const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
     previous,
     previousMtime,
     // Leave the proposal available for retry if its record cannot be read.
-    beforeTake: () => refresh().then(() => { misses = 0 }, error => {
-      const before = misses
+    beforeTake: () => refresh().then(() => { shared.misses = 0 }, error => {
+      const before = shared.misses
       // The next poll retries a single miss. Without one, it counts as lasting.
-      misses += isRunAlive(manager, runId) ? 1 : 2
-      if (before < 2 && misses >= 2) new Notice(t('goals.proposal.unreadable'))
+      shared.misses += anyTerminal() ? 1 : 2
+      if (before < 2 && shared.misses >= 2) new Notice(t('goals.proposal.unreadable'))
       throw error
     }),
-    isAlive: () => isRunAlive(manager, runId),
-    onStop: () => {
+    isAlive: () => inShell ? anyTerminal() : isRunAlive(manager, runId, false),
+    onStop: (taken, takenMtime) => {
       shared.stopWatch = undefined
       ended = true
       for (const cleanup of cleanups) cleanup()
       cleanups.clear()
       void shared.queue.then(release, release)
+      // The terminal goes on as a shell, where the person may continue the conversation.
+      if (loaded && !inShell && anyTerminal()) {
+        watchSessionProposals(plugin, manager, runId, proposalPath, target, kind, hostView, taken, takenMtime, true)
+      }
     },
     canRetry: () => processing === 0,
     onProposal: (text, consume, retry) => {
@@ -712,10 +719,10 @@ export function watchSessionProposals(
 }
 
 /** Whether the session is still going; true when the manager cannot tell (the watch then ends with the plugin). */
-function isRunAlive(manager: Pick<SessionStarter, 'getRun'>, runId: string): boolean {
+function isRunAlive(manager: Pick<SessionStarter, 'getRun'>, runId: string, inShell: boolean): boolean {
   if (typeof manager.getRun !== 'function') return true
   const run = manager.getRun(runId)
-  if (run?.cliEndedAt != null) return false
+  if (!inShell && run?.cliEndedAt != null) return false
   const status = run?.status
   return status === 'starting' || status === 'running' || status === 'stopping'
 }

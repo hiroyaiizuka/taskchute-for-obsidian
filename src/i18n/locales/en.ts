@@ -1320,6 +1320,7 @@ export const en = {
       unrecorded: "Some changes were made but could not be recorded safely. Check your notes before retrying to avoid duplicates.",
       unapplied: "The AI proposal for “{name}” may still be pending.\nIt was not applied automatically. Check whether you already applied it manually.\n{path}",
       uncertain: "Could not determine whether the AI proposal for “{name}” was applied.\nCompare the proposal with your notes to see what was already applied.\n{path}",
+      leftover: "Some or all of an earlier proposal is still not applied. If you need it, ask the AI in this conversation to send the same proposal again.",
       done: "Applied {count}.",
       partly: "Applied {count}. Could not apply: {names}",
       invalid: "The AI's proposal was not in the right shape, so nothing was made: {errors}",

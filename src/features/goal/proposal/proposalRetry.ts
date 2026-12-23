@@ -6,6 +6,8 @@ import {
   type AiProposal, type AiProposalGoal, type AiProposalLog, type AiProposalTask, type AiProposalUpdateKey,
 } from './AiProposal'
 import { creationKey, type AiProposalApplyResult } from './AiProposalApplier'
+import { proposalRevisions } from './openWrittenNotes'
+import { readWrittenRecord } from './ProposalInbox'
 
 const digest = (text: string) => bytesToHex(sha256(text))
 const taskItem = (task: AiProposalTask) => 'task:' + task.name
@@ -42,6 +44,12 @@ export function proposalRetry(adapter: DataAdapter, path: string, text: string, 
 
   return {
     resumed,
+    /** Whether some of it was neither written nor left out on purpose. */
+    async undecided() {
+      const parsed = parseAiProposal(text)
+      if (parsed.ok && !itemsOf(proposalRevisions(await readWrittenRecord(adapter, path)).keepNew(parsed.proposal)).length) return false
+      return await adapter.exists(file) || !await adapter.exists(handled) || await adapter.read(handled) !== revision
+    },
     /** What an explicit resend may write of `kept`, or null when all of it was left out on purpose. */
     async read() {
       const left = await readPending()

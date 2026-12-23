@@ -84,7 +84,7 @@ export interface ProposalWatchOptions {
   previous?: string
   previousMtime?: number
   beforeTake?: () => Promise<void>
-  onStop?: () => void
+  onStop?: (previous?: string, previousMtime?: number) => void
   intervalMs?: number
 }
 
@@ -152,7 +152,7 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
     const remaining = (paths.get(path) ?? 1) - 1
     if (remaining) paths.set(path, remaining)
     else paths.delete(path)
-    options.onStop?.()
+    options.onStop?.(previous, previousMtime)
   }
   return stop
 }
