@@ -143,7 +143,7 @@ describe('one row of a linked pair is deleted (LEV-673)', () => {
     })
 
     test.each([
-      ['at once', async () => undefined],
+      ['at once', async (): Promise<void> => undefined],
       ['after the list is opened again', () => openAgain()],
       ['after a look at tomorrow, where the AI has its row', async () => {
         await openTomorrow()
