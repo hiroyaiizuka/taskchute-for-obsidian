@@ -4,7 +4,7 @@
  */
 import { Obsidian } from '@tests/features/ai-task/renamedNoteHarness'
 import { flush } from '@tests/features/ai-task/aiRunTurnsHarness'
-import type { TaskInstance } from '@/types'
+import type { DayState, TaskInstance } from '@/types'
 
 const LOG_FOLDER = 'TaskChute/Log/'
 
@@ -107,4 +107,37 @@ test('a run of the original under an id of its own, as older versions gave it, g
   await app.reload()
 
   expect(rows()).toEqual([`${old} done`, `${first} done`, `${second} idle`].sort())
+})
+
+/** Saves the original beside its copies, as a later version may. */
+function recordOriginal(original: string): void {
+  const path = `${LOG_FOLDER}${app.today.slice(0, 7)}-state.json`
+  const state = JSON.parse(app.vault.files.get(path)!.text) as { days: Record<string, DayState> }
+  state.days[app.today].duplicatedInstances.unshift({ instanceId: original, originalPath: note, originalTaskId: 'tc-work' })
+  app.vault.put(path, JSON.stringify(state))
+}
+
+test('an original saved among the copies gets no second row once it is finished', async () => {
+  const { original, first, second } = await originalWithCopies()
+  recordOriginal(original)
+  await app.reload()
+  expect(rows()).toEqual([`${original} idle`, `${first} idle`, `${second} idle`].sort())
+
+  await run(original)
+  expect(await rowsLater()).toEqual(always(`${original} done`, `${first} idle`, `${second} idle`))
+
+  await run(first)
+  expect(await rowsLater()).toEqual(always(`${original} done`, `${first} done`, `${second} idle`))
+})
+
+test('a finished original saved among the copies gets no second row after its note is renamed', async () => {
+  const { original, first, second } = await originalWithCopies()
+  recordOriginal(original)
+  await app.reload()
+  await run(original)
+
+  await app.vault.rename(note, 'TaskChute/Task/Renamed.md')
+  await flush()
+
+  expect(await rowsLater()).toEqual(always(`${original} done`, `${first} idle`, `${second} idle`))
 })
