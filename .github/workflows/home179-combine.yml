@@ -21,6 +21,8 @@ jobs:
         c22a2a31f8b2c1f159351828e511c0869e3b174c
         af351e45dc65254858f284e7bab5b52ed020b30c
         5ee8a2c5cb76c3e04df7779f6c03156634784b56
+        f6fa29538893925e266bd3ff6f77a2a66c88e48b
+        cfaec5fa60e6d38baa84e14c3bfae0fdbca54729
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -45,6 +47,8 @@ jobs:
           done
           echo "COMBINED tree $(git rev-parse HEAD^{tree})"
           git diff --shortstat "$BASE" HEAD
+          # Holds only with the deleted-original fix and the finished-copy fix together.
+          git show "$GITHUB_SHA:finish-copy-with-465.ts" > tests/services/deleted-original-beside-finished-copy.test.ts
       - name: Install dependencies
         run: npm ci --no-fund --no-audit --ignore-scripts
       - name: Type check and unit tests
