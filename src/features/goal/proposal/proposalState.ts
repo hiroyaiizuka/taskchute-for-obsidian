@@ -5,6 +5,8 @@ interface ProposalFileState {
   revisions: ReturnType<typeof proposalRevisions>
   queue: Promise<unknown>
   stopWatch?: () => void
+  /** The text a watch took last. The list leaves any other one to the watch. */
+  taken?: string
   /** Every run told this path. An earlier one may go on as a shell after the last one closed. */
   runs: Set<string>
   /** Failed reads of the record in a row, counted on when the CLI's watch hands over to the shell's. */

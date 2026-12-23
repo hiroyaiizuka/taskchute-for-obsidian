@@ -84,6 +84,8 @@ export interface ProposalWatchOptions {
   previous?: string
   previousMtime?: number
   beforeTake?: () => Promise<void>
+  /** False when others may handle what this watch has left alone. */
+  exclusive?: boolean
   onStop?: (previous?: string, previousMtime?: number) => void
   intervalMs?: number
 }
@@ -103,7 +105,7 @@ function isCompleteJson(text: string): boolean {
  * file waits for the next poll unless the session has ended.
  */
 export function watchProposal(options: ProposalWatchOptions): () => void {
-  const { adapter, path, isAlive, onProposal } = options
+  const { adapter, path, isAlive, onProposal, exclusive = true } = options
   let stopped = false
   let previous = options.previous
   let previousMtime = options.previousMtime
@@ -144,14 +146,16 @@ export function watchProposal(options: ProposalWatchOptions): () => void {
   const timer = window.setInterval(() => void check(), options.intervalMs ?? 1500)
   const paths = activeWatches.get(adapter) ?? new Map<string, number>()
   activeWatches.set(adapter, paths)
-  paths.set(path, (paths.get(path) ?? 0) + 1)
+  if (exclusive) paths.set(path, (paths.get(path) ?? 0) + 1)
   const stop = () => {
     if (stopped) return
     stopped = true
     window.clearInterval(timer)
-    const remaining = (paths.get(path) ?? 1) - 1
-    if (remaining) paths.set(path, remaining)
-    else paths.delete(path)
+    if (exclusive) {
+      const remaining = (paths.get(path) ?? 1) - 1
+      if (remaining) paths.set(path, remaining)
+      else paths.delete(path)
+    }
     options.onStop?.(previous, previousMtime)
   }
   return stop

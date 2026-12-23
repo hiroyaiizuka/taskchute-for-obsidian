@@ -48,7 +48,7 @@ export function proposalRetry(adapter: DataAdapter, path: string, text: string, 
     async undecided() {
       const parsed = parseAiProposal(text)
       if (parsed.ok && !itemsOf(proposalRevisions(await readWrittenRecord(adapter, path)).keepNew(parsed.proposal)).length) return false
-      return await adapter.exists(file) || !await adapter.exists(handled) || await adapter.read(handled) !== revision
+      return await adapter.exists(file) || !await adapter.exists(handled) || !sources.includes(await adapter.read(handled))
     },
     /** What an explicit resend may write of `kept`, or null when all of it was left out on purpose. */
     async read() {

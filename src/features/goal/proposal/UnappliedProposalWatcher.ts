@@ -1,5 +1,5 @@
 import { t } from '@/i18n'
-import { includeSessionWrites } from './proposalState'
+import { includeSessionWrites, proposalStateFor } from './proposalState'
 import { parseAiProposal } from './AiProposal'
 import {
   hasProposalReview, offeredProposals, registerReview, sessionOwnsProposal, isProposalPath, isProposalWatched, PROPOSAL_INBOX_FOLDER,
@@ -73,7 +73,8 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
     const skip = () => stopped || hasProposalReview(adapter, path) || isProposalWatched(adapter, path)
     if (skip()) return
     const text = await adapter.read(path)
-    if (skip() || notified.get(path) === text) return
+    const { stopWatch, taken } = proposalStateFor(plugin.app, path)
+    if (skip() || notified.get(path) === text || (stopWatch && taken !== text)) return
     // Leave incomplete JSON alone and try again on the next tick.
     const parsed = parseAiProposal(text)
     if (!parsed.ok) return
