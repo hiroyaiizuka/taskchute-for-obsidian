@@ -1,7 +1,6 @@
 name: Home179 LEV-665 a1 linked AI copy
-# The linked-copy fix (LEV-665): judged scenes, a row deleted while the AI gets
-# ready, and the earlier printed scenes. The V scenes are left out: they press a
-# button that desktop hides. before-judged has to fail three times.
+# Deleting the AI of a linked pair (LEV-673), before and after the fix. Before it,
+# the four scenes whose human task is not a routine have to fail, the other three pass.
 # Fake claude and a throwaway vault only: no secrets, no real AI.
 on:
   push:
@@ -18,42 +17,31 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - side: before-judged
-            patch: ""
-            heads: ""
-            specs: delete-copy-of-linked-task
-            failures: "3"
-          - side: before
-            patch: ""
-            heads: ""
-            specs: b1-row-deleted-while-ai-gets-ready
-            failures: ""
-          - side: r5
-            patch: i4r5
-            heads: ""
-            specs: b1-row-deleted-while-ai-gets-ready
-            failures: ""
-          - side: final
+          - side: keep-before
             patch: i4
             heads: ""
-            specs: delete-copy-of-linked-task b1-row-deleted-while-ai-gets-ready
-            failures: ""
-          - side: final-scenes
-            patch: i4
+            specs: delete-ai-of-linked-task
+            failures: "4"
+            passes: "3"
+          - side: keep-after
+            patch: i5
             heads: ""
-            specs: a1-linked-ai-copy a2-linked-ai-copy-undone
+            specs: delete-ai-of-linked-task
             failures: ""
-          - side: all-final
-            patch: i4
-            heads: c22a2a31f8b2c1f159351828e511c0869e3b174c f6fa29538893925e266bd3ff6f77a2a66c88e48b cfaec5fa60e6d38baa84e14c3bfae0fdbca54729
-            specs: delete-copy-of-linked-task b1-row-deleted-while-ai-gets-ready a1-linked-ai-copy a2-linked-ai-copy-undone
+            passes: ""
+          - side: keep-all
+            patch: i5
+            heads: c22a2a31f8b2c1f159351828e511c0869e3b174c af351e45dc65254858f284e7bab5b52ed020b30c 5ee8a2c5cb76c3e04df7779f6c03156634784b56 f6fa29538893925e266bd3ff6f77a2a66c88e48b cfaec5fa60e6d38baa84e14c3bfae0fdbca54729
+            specs: delete-ai-of-linked-task
             failures: ""
+            passes: ""
     env:
       SPECS: ${{ matrix.specs }}
       SUBJECT: 8fecd5a833be30b3705027c7d7783cb816efea5e
       A1_SIDE: ${{ matrix.side }}
       B1_SIDE: ${{ matrix.side }}
       FAILURES: ${{ matrix.failures }}
+      PASSES: ${{ matrix.passes }}
       PATCH: ${{ matrix.patch }}
       HEADS: ${{ matrix.heads }}
       TZ: Asia/Tokyo
@@ -119,7 +107,8 @@ jobs:
           if [ -n "$FAILURES" ]; then
             test "$rc" -ne 0
             grep -E "^ +$FAILURES failed" run.log
-            if grep -E "^ +[0-9]+ passed" run.log; then exit 1; fi
+            if [ -n "$PASSES" ]; then grep -E "^ +$PASSES passed" run.log
+            elif grep -E "^ +[0-9]+ passed" run.log; then exit 1; fi
           else
             exit "$rc"
           fi
