@@ -20,7 +20,7 @@ jobs:
       HEADS: >-
         c22a2a31f8b2c1f159351828e511c0869e3b174c
         af351e45dc65254858f284e7bab5b52ed020b30c
-        d6ade6f7254eae6fe2da111117c3e450067e726f
+        5ee8a2c5cb76c3e04df7779f6c03156634784b56
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7

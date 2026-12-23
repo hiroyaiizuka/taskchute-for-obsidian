@@ -14,9 +14,9 @@ jobs:
       matrix:
         include:
           - scene: before
-            subject: 03473db4d86a32400aa206b485c8b013ac7ea7c7
+            subject: d6ade6f7254eae6fe2da111117c3e450067e726f
           - scene: after
-            subject: da8f8cc1d1d5fa049d54735c4b856260932ef6c4
+            subject: 5ee8a2c5cb76c3e04df7779f6c03156634784b56
     env:
       SCENE: ${{ matrix.scene }}
       SUBJECT: ${{ matrix.subject }}

@@ -24,9 +24,10 @@ function sendTasks(s: Scene, tasks: string[]) {
 const count = (vaultDir: string, name: string) =>
   fs.readdirSync(path.join(vaultDir, TASK_FOLDER)).filter((file) => file.startsWith(name)).length
 
-/** The conversation is over and nothing watches its proposal file any more. */
+/** The conversation is over and its shell is closed, so nothing watches its proposal file any more. */
 async function finishSession(page: Page, s: Scene) {
   await endCli(page, s.fake, s.start.runId!)
+  await closeShell(page, s.start.runId!)
   await page.waitForTimeout(6_000)
 }
 
@@ -57,7 +58,8 @@ for (const lang of ["ja", "en"] as const) {
       const s = await begin(obsidian, home!, testInfo, lang, "1")
       s.send({ content: s.words.newBody, instructions: s.words.newRules })
       await expect(s.modal).toBeVisible({ timeout: 15_000 })
-      s.fake.stop()
+      // The CLI ends and its terminal goes on as a shell.
+      expect(await endCli(page, s.fake, s.start.runId!)).toMatchObject({ status: "running" })
       await expect(s.modal).toHaveCount(0, { timeout: 40_000 })
       await page.waitForTimeout(500)
       await s.clearNotices()
@@ -67,6 +69,7 @@ for (const lang of ["ja", "en"] as const) {
       } else await expect(entry(page)).toBeVisible({ timeout: NEXT_SCAN })
       expect(s.note()).toContain(s.words.body.trim())
       expect(s.rules()).toBe(s.words.rules)
+      expect((await runs(page)).find((run) => run.id === s.start.runId)).toMatchObject({ status: "running" })
       await s.shot(300)
     })
   })
@@ -182,6 +185,36 @@ if (!BEFORE) test.describe("ja only", () => {
     await expect(pick(s, "task-0")).toBeDisabled()
     await expect(pick(s, "task-2")).toBeEnabled()
     await s.shot()
+  })
+
+  test("7 the conversation is resumed right after the proposal", async ({ obsidian, home }, testInfo) => {
+    const { page } = obsidian
+    const s = await begin(obsidian, home!, testInfo, "ja", "7")
+    await endCli(page, s.fake, s.start.runId!)
+    await page.waitForTimeout(6_000)
+    await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+    const resume = page.locator(".ai-session-history__row", { hasText: "Fake conversation" }).locator(".ai-session-history__resume")
+    await expect(resume).toBeVisible()
+    const before = s.fake.starts().length
+    // The watch looks every 1.5 seconds, so the proposal is written just before the press.
+    s.send({ content: s.words.newBody, instructions: s.words.newRules })
+    await resume.click()
+    await expect.poll(() => s.fake.starts().length, { timeout: 30_000 }).toBe(before + 1)
+    await page.waitForTimeout(4_000)
+    await expect(s.modal).toHaveCount(0)
+    expect(s.note()).toContain(s.words.body.trim())
+    await s.shot()
+    s.fake.stop()
+    await s.clearNotices()
+    await expect(entry(page)).toBeVisible({ timeout: 90_000 })
+    await s.shot(300)
+    await openEntry(page, s)
+    for (const field of ["content", "instructions"]) await pick(s, field).check()
+    await s.save()
+    await s.notice("残りの項目をすべて反映しました")
+    expect(s.note()).toContain("定員: 8名")
+    expect(s.rules()).toContain("持ち物を書く")
+    await s.shot(300)
   })
 
   test("6 the instructions are not in AGENTS.md", async ({ obsidian, home }, testInfo) => {
