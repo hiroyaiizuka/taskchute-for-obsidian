@@ -134,11 +134,17 @@ describe('a row of a linked pair is deleted or moved (LEV-665)', () => {
   })
 
   describe('rows in the same state still go together', () => {
-    test.each(['human', 'AI'] as const)('neither was started and the %s row is deleted', async (side) => {
+    // Deleting the AI takes the human task along only when that is a routine (LEV-673).
+    const openPair = async (deleted: Side) => {
       obsidian = new Obsidian()
-      create.human()
+      if (deleted === 'AI') obsidian.humanRoutine('Write', 'tc-write')
+      else create.human()
       create.AI()
       await obsidian.openView()
+    }
+
+    test.each(['human', 'AI'] as const)('neither was started and the %s row is deleted', async (side) => {
+      await openPair(side)
 
       await remove('deleted', obsidian.row(pathOf[side]))
 
@@ -146,7 +152,9 @@ describe('a row of a linked pair is deleted or moved (LEV-665)', () => {
     })
 
     test.each(['human', 'AI'] as const)('both are at work and the %s row is deleted', async (side) => {
-      await start('human', 'AI')
+      await openPair(side)
+      await obsidian.play(HUMAN)
+      obsidian.wait(10)
 
       await remove('deleted', obsidian.row(pathOf[side]))
 

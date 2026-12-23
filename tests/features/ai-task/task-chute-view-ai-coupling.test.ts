@@ -2215,15 +2215,29 @@ describe('TaskChuteView two-way link sync (#183)', () => {
   test.each([
     ['the AI task', 'target', 'source'],
     ['the human task', 'source', 'target'],
-  ] as const)('deleting %s deletes the other as well', async (_label, side, other) => {
+  ] as const)('of two routines, deleting %s deletes the other as well', async (_label, side, other) => {
     const { view, mutation } = setUp()
     const pair = linkedPair('done')
+    pair.source.task.isRoutine = true
     view.taskInstances = [pair.source, pair.target]
 
     await asCapable(view).deleteTask(pair[side])
 
     expect(mutation.deleteTask).toHaveBeenCalledWith(pair[side])
     expect(mutation.deleteTask).toHaveBeenCalledWith(pair[other])
+  })
+
+  test.each([
+    ['the AI task leaves the human task', 'target', ['target']],
+    ['the human task deletes the AI task as well', 'source', ['source', 'target']],
+  ] as const)('of a human task that is not a routine and its AI, deleting %s', async (_label, side, deleted) => {
+    const { view, mutation } = setUp()
+    const pair = linkedPair('done')
+    view.taskInstances = [pair.source, pair.target]
+
+    await asCapable(view).deleteTask(pair[side])
+
+    expect(mutation.deleteTask.mock.calls).toEqual(deleted.map((name) => [pair[name]]))
   })
 
   test('an interrupted linked run finishes both tasks instead of resetting them', async () => {
