@@ -605,7 +605,7 @@ export interface AiAgentSessionOptions {
   extraArgs?: readonly string[]
   /** The project note the chat is about; its AI instructions go along with the first message. */
   project?: string
-  /** The folder of the Bot the chat is with. It answers, and changes nothing. */
+  /** The folder of the Bot the chat is with; what it knows goes along with the first message. */
   bot?: string
   cols?: number
   rows?: number
@@ -1665,7 +1665,6 @@ export class AiTaskManager {
       env: internal.record.taskPath === '' ? {} : buildAiRunEnv(internal.record),
       settings: sessionId === undefined ? chatLaunchSettings(host, args) : undefined,
       allowsEverything: allowsEverything(host, args),
-      isReplyOnly: internal.record.origin?.bot !== undefined,
       instructions: withInstructions
         ? async () => {
             const text = await this.readInstructions(internal.record)
