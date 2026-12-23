@@ -8,19 +8,39 @@ permissions:
   contents: read
 jobs:
   measure:
-    name: ${{ matrix.part }} ${{ matrix.load }}
+    name: ${{ matrix.part }} ${{ matrix.load }} ${{ matrix.round }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         load: [small, large]
-        part: [b2-proof, b2-pair, b2-burst, b2-open, a-ambient, a2-ambient, a-goal, b-open, b-burst, c-fast, c-hand, c-own, c-flip]
+        part: [b2-proof, b2-pair, b2-burst, b2-open, a-ambient, a2-ambient, a-goal, a-two, b-open, b-burst, c-fast, c-hand, c-own, c-flip]
+        round: [1, 2, 3]
+        exclude:
+          # Forms with many overlaps, or none to look for, are measured once.
+          - {part: b2-proof, round: 2}
+          - {part: b2-proof, round: 3}
+          - {part: b2-open, round: 2}
+          - {part: b2-open, round: 3}
+          - {part: a-two, round: 2}
+          - {part: a-two, round: 3}
+          - {part: b-open, round: 3}
+          - {part: b-burst, round: 2}
+          - {part: b-burst, round: 3}
+          - {part: c-hand, round: 2}
+          - {part: c-hand, round: 3}
+          - {part: c-own, round: 2}
+          - {part: c-own, round: 3}
+          - {part: c-flip, round: 2}
+          - {part: c-flip, round: 3}
+          - {part: b2-pair, round: 3}
+          - {part: a-ambient, round: 3}
     env:
       SUBJECT: 8fecd5a833be30b3705027c7d7783cb816efea5e
       STORE: src/services/DayStateStoreService.ts
       BLOB_BEFORE: ba830702c0117cf7cb4d61177b99544dd324e843
-      BLOB_AFTER: 677ceee8e619991673f56436bdd9761156720dce
+      BLOB_AFTER: e83a4cb2c0b1c2362bc2a35004aa5963bf9412c8
       TZ: Asia/Tokyo
       E1_LOAD: ${{ matrix.load }}
       E1_PART: ${{ matrix.part }}
@@ -51,7 +71,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$SUBJECT"
           test "$(git hash-object "$STORE")" = "$BLOB_BEFORE"
-          git apply "$GITHUB_WORKSPACE/scene/e1/saf.patch"
+          git apply "$GITHUB_WORKSPACE/scene/e1/final.patch"
           test "$(git hash-object "$STORE")" = "$BLOB_AFTER"
           test "$(git status --porcelain)" = " M $STORE"
           export REAL_HOME="$HOME"
@@ -79,7 +99,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: home179-665-e1-fixed-${{ matrix.part }}-${{ matrix.load }}
+          name: home179-665-e1-fixed-${{ matrix.part }}-${{ matrix.load }}-${{ matrix.round }}
           path: |
             subject/run.log
             subject/e2e-results/output/**/error-context.md

@@ -5,7 +5,7 @@ on:
     paths:
       - .github/workflows/home179-665-e1-d.yml
       - e1/e1-d.spec.ts
-      - e1/saf.patch
+      - e1/final.patch
 permissions:
   contents: read
 jobs:
@@ -18,12 +18,12 @@ jobs:
       matrix:
         part: [d3-carry, d1-note, d2-open]
         load: [small, large]
-        side: [before, after]
+        side: [after]
     env:
       SUBJECT: 8fecd5a833be30b3705027c7d7783cb816efea5e
       STORE: src/services/DayStateStoreService.ts
       BLOB_BEFORE: ba830702c0117cf7cb4d61177b99544dd324e843
-      BLOB_AFTER: 677ceee8e619991673f56436bdd9761156720dce
+      BLOB_AFTER: e83a4cb2c0b1c2362bc2a35004aa5963bf9412c8
       E1_LOAD: ${{ matrix.load }}
       E1_PART: ${{ matrix.part }}
       E1_SIDE: ${{ matrix.side }}
@@ -60,7 +60,7 @@ jobs:
               want="$BLOB_BEFORE"
               ;;
             after)
-              git apply "$GITHUB_WORKSPACE/scene/e1/saf.patch"
+              git apply "$GITHUB_WORKSPACE/scene/e1/final.patch"
               want="$BLOB_AFTER"
               test "$(git status --porcelain)" = " M $STORE"
               ;;
