@@ -19,7 +19,7 @@ jobs:
           - version: before
             sha: 03473db4d86a32400aa206b485c8b013ac7ea7c7
           - version: after
-            sha: 2d8df32d691adec771375d67b41a09f2d55c7d4b
+            sha: d6ade6f7254eae6fe2da111117c3e450067e726f
     env:
       SUBJECT: ${{ matrix.sha }}
       TZ: Asia/Tokyo

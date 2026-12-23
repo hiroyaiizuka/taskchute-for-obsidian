@@ -3,6 +3,7 @@ import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, writeNodeCli } from "../../helpers/aiTask"
+import { readJsonFile } from "../../helpers/readJsonFile"
 import { createNotes } from "../../helpers/vault"
 
 // LEV-648: the AI's CLI ends, its terminal goes on as a shell, and the person
@@ -32,7 +33,7 @@ function fakeClaude(testInfo: Output) {
     `console.log("fake claude ready")`,
     `setInterval(() => { if (fs.existsSync(${JSON.stringify(stop)})) process.exit(0) }, 200)`,
   ].join("\n"))
-  const prompt = () => (fs.existsSync(started) ? (JSON.parse(fs.readFileSync(started, "utf8")) as string[]).at(-1) ?? "" : "")
+  const prompt = async () => (fs.existsSync(started) ? (await readJsonFile<string[]>(started)).at(-1) ?? "" : "")
   return { cli, prompt, stop: () => fs.writeFileSync(stop, "") }
 }
 
@@ -70,7 +71,7 @@ async function endedSession(page: Page, vaultDir: string, home: string, testInfo
   await picker.locator('[data-ai-start="claude"]').click()
 
   await expect.poll(fake.prompt, { timeout: 30_000 }).toMatch(/proposal-tc-task-[\w-]+\.json/)
-  const name = fake.prompt().match(/proposal-tc-task-[\w-]+\.json/)![0]
+  const name = (await fake.prompt()).match(/proposal-tc-task-[\w-]+\.json/)![0]
   const run = () => page.evaluate((id) => {
     const plugin = window.app.plugins.plugins[id] as {
       aiTaskManager: { getRuns(): Array<{ id: string; host: string; status: string; cliEndedAt?: number }> }
