@@ -282,7 +282,11 @@ export async function loadTasksForContext(context: TaskLoaderHost): Promise<void
     }
 
     const { duplicatedInstances } = await ensureDayState(context, dateKey)
-    const copies = new Set(duplicatedInstances.map(({ instanceId }) => instanceId))
+    // The original may be saved among its copies, under the id it was given before any rename.
+    const originalSuffix = baseInstanceId('', dateKey)
+    const copies = new Set(duplicatedInstances
+      .map(({ instanceId }) => instanceId)
+      .filter((instanceId) => !instanceId?.endsWith(originalSuffix)))
     for (const group of groups.values()) {
       const { taskPath, taskTitle, taskId } = group[0]
       const matchedFile = filesByPath.get(taskPath) ??
