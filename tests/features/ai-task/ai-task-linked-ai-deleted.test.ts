@@ -28,7 +28,7 @@ jest.mock('obsidian', () => ({
 }))
 
 interface ViewInternals {
-  showDeleteConfirmDialog(inst: TaskInstance): Promise<boolean>
+  showDeleteConfirmDialog(inst: TaskInstance): Promise<object | null>
   taskSelectionController: { select(inst: TaskInstance, row: HTMLElement): void; deleteSelectedTask(): Promise<void> }
   taskContextMenuController: { show(event: MouseEvent, inst: TaskInstance): void }
 }
@@ -53,18 +53,20 @@ describe('one row of a linked pair is deleted (LEV-673)', () => {
   const openTomorrow = () => openAgain(new Date(2026, 11, 17))
 
   const remove = async (row: TaskInstance) => {
-    const ask = jest.spyOn(view(), 'showDeleteConfirmDialog').mockResolvedValue(true)
+    const ask = jest.spyOn(view(), 'showDeleteConfirmDialog').mockResolvedValue({})
     view().taskSelectionController.select(row, document.createElement('div'))
     await view().taskSelectionController.deleteSelectedTask()
     expect(ask).toHaveBeenCalledTimes(1)
     await flush()
   }
   const removeByRightClick = async (row: TaskInstance) => {
+    const ask = jest.spyOn(view(), 'showDeleteConfirmDialog').mockResolvedValue({})
     mockMenu.clear()
     view().taskContextMenuController.show(new MouseEvent('contextmenu'), row)
     const items = [...mockMenu]
     // "Delete task" is the last item in every language.
     items[items.length - 1][1]()
+    expect(ask).toHaveBeenCalledTimes(1)
     await flush()
   }
 

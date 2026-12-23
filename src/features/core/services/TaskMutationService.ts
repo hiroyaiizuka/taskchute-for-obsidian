@@ -657,6 +657,16 @@ export default class TaskMutationService {
     return dayState.duplicatedInstances.some((entry) => entry.instanceId === inst.instanceId)
   }
 
+  /** Whether deleting this row also moves its note to the trash. */
+  deletionTrashesNote(inst: TaskInstance): boolean {
+    return (
+      !inst.task.isRoutine &&
+      inst.task.file instanceof TFile &&
+      !this.isDuplicatedTask(inst) &&
+      !this.host.taskInstances.some((row) => row !== inst && row.task?.path === inst.task.path)
+    )
+  }
+
   async syncDuplicateSlotWithScheduledTime(
     inst: TaskInstance,
     params: { previousScheduledTime?: string; nextScheduledTime?: string },

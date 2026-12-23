@@ -68,6 +68,8 @@ import AccentContrastController from "@/ui/tasklist/AccentContrastController"
 import RoutineController from "@/features/routine/controllers/RoutineController"
 import TaskHeaderController from "@/ui/header/TaskHeaderController"
 import { showConfirmModal, type ConfirmModalOptions } from "@/ui/modals/ConfirmModal"
+import type { DeleteChoice } from "@/ui/task/deleteChoice"
+import { permanentDeleteWarning, trashIsRecoverable } from "@/features/goal/ui/trashWording"
 import { showDisambiguateStopTimeDateModal } from "@/ui/modals/DisambiguateStopTimeDateModal"
 import TaskViewLayout from "@/ui/layout/TaskViewLayout"
 import { ReminderSettingsModal } from "@/features/reminder/modals/ReminderSettingsModal"
@@ -450,15 +452,17 @@ export class TaskChuteView
       stopInstance: (instance) => this.stopInstance(instance),
       resetTaskToIdle: (instance) => this.resetTaskToIdle(instance),
       duplicateInstance: (instance) => this.duplicateInstance(instance),
-      deleteRoutineTask: (instance) => this.deleteRoutineTask(instance),
-      deleteNonRoutineTask: (instance) => this.deleteNonRoutineTask(instance),
+      deleteRoutineTask: (instance, choice) => this.deleteRoutineTask(instance, choice),
+      deleteNonRoutineTask: (instance, choice) => this.deleteNonRoutineTask(instance, choice),
+      showDeleteConfirmDialog: (instance) =>
+        this.showDeleteConfirmDialog(instance),
       hasExecutionHistory: (path) => this.hasExecutionHistory(path),
     })
     this.taskSelectionController = new TaskSelectionController({
       tv: (key, fallback, vars) => this.tv(key, fallback, vars),
       getContainer: () => this.containerEl,
       duplicateInstance: (instance) => this.duplicateInstance(instance),
-      deleteTask: (instance) => this.deleteTask(instance),
+      deleteTask: (instance, choice) => this.deleteTask(instance, choice),
       resetTaskToIdle: (instance) => this.resetTaskToIdle(instance),
       showDeleteConfirmDialog: (instance) =>
         this.showDeleteConfirmDialog(instance),
@@ -631,8 +635,8 @@ export class TaskChuteView
       showTaskMoveDatePicker: (inst, anchor) =>
         this.taskScheduleController.showTaskMoveDatePicker(inst, anchor),
       duplicateInstance: (inst) => this.duplicateInstance(inst, true),
-      deleteRoutineTask: (inst) => this.deleteRoutineTask(inst),
-      deleteNonRoutineTask: (inst) => this.deleteNonRoutineTask(inst),
+      deleteRoutineTask: (inst, choice) => this.deleteRoutineTask(inst, choice),
+      deleteNonRoutineTask: (inst, choice) => this.deleteNonRoutineTask(inst, choice),
       hasExecutionHistory: (path) => this.hasExecutionHistory(path),
       showDeleteConfirmDialog: (inst) => this.showDeleteConfirmDialog(inst),
       showReminderSettingsDialog: (inst) => this.showReminderSettingsDialog(inst),
@@ -5015,40 +5019,89 @@ export class TaskChuteView
 
   // Styles are provided by styles.css; dynamic CSS injection removed
 
-  private async deleteTask(inst: TaskInstance): Promise<void> {
+  private async deleteTask(inst: TaskInstance, choice: DeleteChoice = {}): Promise<void> {
     const wasRunning = inst.state === 'running'
     const stopAi = wasRunning ? this.captureAiStop(inst) : undefined
     // Found before the deletion takes `inst` out of the view.
-    const partner = this.aiTaskLinkSync.partnerOf(inst)
+    // The answer is about the row the dialog named, not one that took its place since.
+    const { linked } = choice
+    const partner = linked
+      ? this.taskInstances.find((row) => row.instanceId === linked.instanceId)
+      : this.aiTaskLinkSync.partnerOf(inst)
     const deleted = await this.taskMutationService.deleteTask(inst)
     // Deleting a running instance never goes through stopInstance, so stop
     // the coupled AI run here (otherwise it would keep running orphaned).
     if (wasRunning && deleted) {
       if (stopAi) await stopAi()
-      await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
+      // An AI that is kept goes on running, no longer tied to the deleted row.
+      await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(
+        inst,
+        linked?.take === false ? () => Promise.resolve(true) : undefined,
+      )
     }
-    if (deleted) await this.aiTaskLinkSync.afterDeleted(inst, partner)
+    if (deleted) await this.aiTaskLinkSync.afterDeleted(inst, partner, linked?.take)
   }
 
-  private showDeleteConfirmDialog(inst: TaskInstance): Promise<boolean> {
-    const displayTitle = this.getInstanceDisplayTitle(inst)
-    return showConfirmModal(this.app, {
-      title: this.tv("forms.deleteConfirmTitle", "Confirm task deletion"),
-      message: this.tv("forms.deleteConfirmBody", 'Delete "{task}"?', {
-        task: displayTitle,
+  private async showDeleteConfirmDialog(inst: TaskInstance): Promise<DeleteChoice | null> {
+    const trashesNote = this.taskMutationService.deletionTrashesNote(inst)
+    const choice: DeleteChoice = {}
+    const checkbox = this.linkedDeletionCheckbox(inst, choice)
+    const message = [
+      this.tv("forms.deleteConfirmBody", 'Delete "{task}"?', {
+        task: this.getInstanceDisplayTitle(inst),
       }),
+    ]
+    if (trashesNote) {
+      message.push(
+        permanentDeleteWarning(this.app) ??
+          this.tv("forms.deleteConfirmNote", "Its note also goes to the trash."),
+      )
+    }
+    const confirmed = await showConfirmModal(this.app, {
+      title: this.tv("forms.deleteConfirmTitle", "Confirm task deletion"),
+      message: message.join("\n"),
+      checkbox,
       confirmText: t("common.delete", "Delete"),
       cancelText: t("common.cancel", "Cancel"),
       destructive: true,
     })
+    return confirmed ? choice : null
   }
 
-  private async deleteNonRoutineTask(inst: TaskInstance): Promise<void> {
-    await this.deleteTask(inst)
+  /** Asks about the linked row too, when it is on screen and this deletion can take it. */
+  private linkedDeletionCheckbox(
+    inst: TaskInstance,
+    choice: DeleteChoice,
+  ): ConfirmModalOptions["checkbox"] {
+    const partner = this.aiTaskLinkSync.partnerOf(inst)
+    if (!partner || !this.taskInstances.includes(partner)) return undefined
+    const checked = this.aiTaskLinkSync.deletionTakesPartner(inst, partner)
+    if (checked === undefined) return undefined
+    choice.linked = { instanceId: partner.instanceId, take: checked }
+    const vars = { task: this.getInstanceDisplayTitle(partner) }
+    let label: string
+    if (!this.taskMutationService.deletionTrashesNote(partner)) {
+      label = this.tv("forms.deleteLinkedRow", 'Also delete the linked "{task}" (this day only)', vars)
+    } else if (trashIsRecoverable(this.app)) {
+      label = this.tv("forms.deleteLinkedNote", 'Also delete the linked "{task}" (its note goes to the trash)', vars)
+    } else {
+      label = this.tv("forms.deleteLinkedNoteForever", 'Also delete the linked "{task}" (its note is deleted permanently)', vars)
+    }
+    return {
+      label,
+      checked,
+      onChange: (take) => {
+        choice.linked = { instanceId: partner.instanceId, take }
+      },
+    }
   }
 
-  private async deleteRoutineTask(inst: TaskInstance): Promise<void> {
-    await this.deleteTask(inst)
+  private async deleteNonRoutineTask(inst: TaskInstance, choice?: DeleteChoice): Promise<void> {
+    await this.deleteTask(inst, choice)
+  }
+
+  private async deleteRoutineTask(inst: TaskInstance, choice?: DeleteChoice): Promise<void> {
+    await this.deleteTask(inst, choice)
   }
 
   private showTaskContextMenu(event: MouseEvent, inst: TaskInstance): void {
