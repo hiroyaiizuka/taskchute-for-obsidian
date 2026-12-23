@@ -1,7 +1,6 @@
 name: Home179 LEV-665 a1 linked AI copy
-# The final tip of the linked-copy fix (LEV-665): judged scenes, what can be done about
-# an AI left without a row, and the earlier printed scenes. The V scenes are left out:
-# they press a button that desktop hides. before-judged has to fail three times.
+# Deleting the AI of a linked pair (LEV-673), on the final tip of the linked-copy fix.
+# keep-before has to fail four times and pass three times.
 # Fake claude and a throwaway vault only: no secrets, no real AI.
 on:
   push:
@@ -18,36 +17,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - side: before-judged
-            patch: ""
-            heads: ""
-            specs: delete-copy-of-linked-task
-            failures: "3"
-            passes: ""
-          - side: before-left
-            patch: ""
-            heads: ""
-            specs: c1-stop-ai-left-without-a-row
-            failures: ""
-            passes: ""
-          - side: final
+          - side: keep-before
             patch: i4r5
             heads: ""
-            specs: delete-copy-of-linked-task c1-stop-ai-left-without-a-row
-            failures: ""
-            passes: ""
-          - side: final-scenes
-            patch: i4r5
+            specs: delete-ai-of-linked-task
+            failures: "4"
+            passes: "3"
+          - side: keep-after
+            patch: i7
             heads: ""
-            specs: a1-linked-ai-copy a2-linked-ai-copy-undone
+            specs: delete-ai-of-linked-task
             failures: ""
-            passes: ""
-          - side: all-final
-            patch: i4r5
-            heads: c22a2a31f8b2c1f159351828e511c0869e3b174c af351e45dc65254858f284e7bab5b52ed020b30c 5ee8a2c5cb76c3e04df7779f6c03156634784b56 f6fa29538893925e266bd3ff6f77a2a66c88e48b cfaec5fa60e6d38baa84e14c3bfae0fdbca54729
-            specs: delete-copy-of-linked-task c1-stop-ai-left-without-a-row a1-linked-ai-copy a2-linked-ai-copy-undone
-            failures: ""
-            passes: ""
+            passes: "7"
     env:
       SPECS: ${{ matrix.specs }}
       SUBJECT: 8fecd5a833be30b3705027c7d7783cb816efea5e
