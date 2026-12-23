@@ -77,18 +77,17 @@ test.describe("Duplicate a task and finish one copy", () => {
 
       await page.evaluate(() => window.app.workspace.detachLeavesOfType("taskchute-view"))
       await openTaskChute(page)
-      // Soft, so a build without the fix also gets its pictures.
-      await expect.soft(rows(page)).toHaveCount(3)
+      // Soft, so a build without the fix also gets its pictures. Polled, since
+      // the rows are drawn before their timers are restored.
+      await expect.soft.poll(() => rowStates(page)).toEqual(expected)
       await attachList(page, testInfo, "2-opened-again")
-      expect.soft(await rowStates(page)).toEqual(expected)
 
       await page.reload()
       await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
       await page.waitForFunction((id) => !!window.app.plugins.plugins[id], PLUGIN_ID, { timeout: 60_000 })
       await openTaskChute(page)
-      await expect.soft(rows(page)).toHaveCount(3)
+      await expect.soft.poll(() => rowStates(page)).toEqual(expected)
       await attachList(page, testInfo, "3-obsidian-reloaded")
-      expect(await rowStates(page)).toEqual(expected)
     })
   }
 })
