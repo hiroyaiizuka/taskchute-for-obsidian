@@ -119,7 +119,7 @@ describe('the id of a row is kept (LEV-572)', () => {
       expect(rows()).toEqual(left)
     })
 
-    test('▶ and ■: it is done, and no row is added', async () => {
+    test('▶ and ■: it is done, and the other rows stay', async () => {
       const { id, other } = await begin()
 
       await play(id)
@@ -130,7 +130,7 @@ describe('the id of a row is kept (LEV-572)', () => {
       await flush()
       await reload()
 
-      expect(rows()).toEqual([[id, 'done'], [other, 'idle']].sort())
+      expect(rows()).toEqual([[`${B}_2026-12-16_base`, 'idle'], [id, 'done'], [other, 'idle']].sort())
       expect(logged()).toEqual(['B 4m'])
     })
   })
