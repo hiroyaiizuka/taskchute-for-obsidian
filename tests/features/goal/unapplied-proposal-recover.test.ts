@@ -308,6 +308,24 @@ test.each(['missed', 'cancelled'])('a proposal still waiting is offered again af
   expect(choices('import')).toEqual(['task-0', 'task-1'])
 })
 
+test('a proposal the shell was still reading when its conversation was resumed is offered once that ended', async () => {
+  const s = proposalDisk('goal')
+  s.files.set(record, '[]')
+  const session = s.open()
+  await session.end()
+  s.send(two)
+  const release = hold(s, step => step.op === 'read' && step.path === record)
+  await poll()
+  const resumed = s.open(true)
+  await release()
+  await resumed.end()
+  await s.watch()
+  expect(offers(s)).toHaveLength(1)
+  await s.review()
+  await save('import', 'task-0', 'task-1')
+  expect(s.made('Tasks')).toEqual(['Tasks/Once.md', 'Tasks/Later.md'])
+})
+
 test('instructions kept outside AGENTS.md are named when they stop the import', async () => {
   const s = proposalDisk('project')
   s.files.set('Notes/My rules.md', 'Mine\n')
