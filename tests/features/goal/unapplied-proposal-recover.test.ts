@@ -308,22 +308,29 @@ test.each(['missed', 'cancelled'])('a proposal still waiting is offered again af
   expect(choices('import')).toEqual(['task-0', 'task-1'])
 })
 
-test('a proposal the shell was still reading when its conversation was resumed is offered once that ended', async () => {
-  const s = proposalDisk('goal')
-  s.files.set(record, '[]')
-  const session = s.open()
-  await session.end()
-  s.send(two)
-  const release = hold(s, step => step.op === 'read' && step.path === record)
-  await poll()
-  const resumed = s.open(true)
-  await release()
-  await resumed.end()
-  await s.watch()
-  expect(offers(s)).toHaveLength(1)
-  await s.review()
-  await save('import', 'task-0', 'task-1')
-  expect(s.made('Tasks')).toEqual(['Tasks/Once.md', 'Tasks/Later.md'])
+test('a proposal the shell was taking when its conversation was resumed is offered once that ended', async () => {
+  // Wherever the shell's watch had got to, the proposal is either written or offered.
+  for (let steps = 0; steps < 12; steps++) {
+    const s = proposalDisk('goal')
+    s.files.set(record, '[]')
+    await s.open().end()
+    s.send(two)
+    let resumed: ReturnType<typeof s.open> | undefined
+    let reads = 0
+    s.hook.on = ({ op, path: p }) => {
+      if (op !== 'read' || p !== record || reads++) return
+      void (async () => {
+        for (let i = 0; i < steps; i++) await Promise.resolve()
+        resumed = s.open(true)
+      })()
+    }
+    await poll()
+    await resumed!.end()
+    await s.watch()
+    expect([steps, offers(s).length]).toEqual([steps, s.files.has(path) ? 1 : 0])
+    expect(s.made('Tasks')).toHaveLength(s.files.has(path) ? 0 : 2)
+    await s.reload()
+  }
 })
 
 test('instructions kept outside AGENTS.md are named when they stop the import', async () => {
