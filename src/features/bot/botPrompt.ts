@@ -92,7 +92,7 @@ export function chatPrompt(input: {
   return [
     ...aboutTheBot(
       notes,
-      'You are talking with the user in a chat. You have no tools and change nothing yourself: say what the user can do in TaskChute, or propose a change of your schedule as below.',
+      'You are talking with the user in a chat. Here you can use your tools, such as commands and the MCP servers the user has set up, to do what the user asks. The user is asked when one has to be allowed. Change nothing the user did not ask for, and change your schedule only as below.',
     ),
     `<state>\n${digest}\n</state>`,
     `<waiting_for_the_user>\n${items.map((item) => `- ${item.question}${item.answer ? ` → ${item.answer}` : ''}`).join('\n') || '(none)'}\n</waiting_for_the_user>`,

@@ -17,7 +17,7 @@ test("the schedule is changed in a chat, once the user says so on the card", asy
   const agent = writeFakeAgent(home!, {
     turns: [
       [reply("This is how it is now. What shall I change?" + block("choices", ["Patrol", "Nothing"]))],
-      [{ ask: "Write bot.json" }, reply("I would change this." + block("schedule", { patrol: { on: true, days: [0, 1, 2, 3, 4, 5, 6], times: ["9:00"] } }))],
+      [reply("I would change this." + block("schedule", { patrol: { on: true, days: [0, 1, 2, 3, 4, 5, 6], times: ["9:00"] } }))],
       [reply("Good.")],
     ],
   })
@@ -29,11 +29,7 @@ test("the schedule is changed in a chat, once the user says so on the card", asy
   await botView(page).getByRole("button", { name: "Change", exact: true }).click()
   await expect(chat(page).locator('[data-kind="user"]')).toHaveText("I want to change the schedule")
   await expect(chat(page).locator(".ai-chat__name")).toHaveText("Course site")
-  await expect(chat(page).locator(".ai-chat__pickers")).not.toContainText("Mode")
   await expect(chat(page).locator(".ai-chat__reply")).toHaveText("This is how it is now. What shall I change?")
-  const opened = agent.received().find(({ method }) => method === "session/new")
-  expect(opened?.params).toMatchObject({ _meta: { claudeCode: { options: { tools: [] } } } })
-  expect(JSON.stringify(opened?.params)).not.toContain("persistSession")
   const told = JSON.stringify(agent.received().find(({ method }) => method === "session/prompt")?.params)
   expect(told).toContain("Add the FAQ")
   expect(told).toContain("taskchute-schedule")
@@ -43,7 +39,6 @@ test("the schedule is changed in a chat, once the user says so on the card", asy
   await expect(card).toContainText("Weekdays 8, 12, 16, 20:00")
   await expect(card).toContainText("Every morning 9:00")
   await expect(chat(page).locator(".bot-choices")).toBeHidden()
-  expect(agent.answers()).toEqual(["reject"])
   // Not before the user says so.
   await expect(patrol).toContainText("Weekdays 8, 12, 16, 20:00")
 
@@ -61,6 +56,25 @@ test("the schedule is changed in a chat, once the user says so on the card", asy
   expect(JSON.stringify(last[last.length - 1].params)).toContain("The user applied this change")
   await expect(chat(page).locator('[data-kind="user"]').last()).toHaveText("Thanks")
   await expect(card).toContainText("Changed to this")
+})
+
+test("a Bot uses its tools for what the user asks, once the user allows it", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[{ ask: "tco list" }, reply("You have two tasks.")]] })
+  await enableAiTasks(page, agent.cli)
+  await makeBot(page)
+  await botView(page).getByRole("button", { name: "Talk" }).click()
+  await expect(chat(page).locator(".ai-chat__pickers")).toContainText("Mode")
+  await chat(page).locator("textarea").fill("Show me my tasks with tco")
+  await chat(page).locator("textarea").press("Enter")
+  const card = page.locator(".ai-chat__card", { hasText: "tco list" })
+  await expect(card).toBeVisible()
+  expect(agent.answers()).toEqual([])
+  await card.getByRole("button", { name: "Allow", exact: true }).click()
+  await expect(chat(page).locator(".ai-chat__reply")).toHaveText("You have two tasks.")
+  expect(agent.answers()).toEqual(["allow"])
+  const opened = agent.received().find(({ method }) => method === "session/new")
+  expect(JSON.stringify(opened?.params)).not.toContain('"tools"')
 })
 
 test("an answer is taken at once, and its task goes to the day it says", async ({ obsidian, home }) => {
@@ -143,7 +157,7 @@ test("the same Bot goes on from the list, told how things are now", async ({ obs
   await chat(page).locator("textarea").press("Enter")
   await expect(chat(page).locator(".ai-chat__reply").last()).toHaveText("Still here.")
   const loaded = agent.received().find(({ method }) => method === "session/load")
-  expect(loaded?.params).toMatchObject({ _meta: { claudeCode: { options: { tools: [] } } } })
+  expect(JSON.stringify(loaded?.params)).not.toContain('"tools"')
   const prompts = agent.received().filter(({ method }) => method === "session/prompt")
   expect(JSON.stringify(prompts[1].params)).toContain("taskchute-schedule")
 })
