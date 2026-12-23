@@ -1,5 +1,7 @@
 name: Home179 LEV-665 a1 linked AI copy
-# Deletes a linked AI row beside a human row that has not been started.
+# The linked-copy fix (LEV-665): judged scenes, a row deleted while the AI gets
+# ready, and the earlier printed scenes. The V scenes are left out: they press a
+# button that desktop hides. before-judged has to fail three times.
 # Fake claude and a throwaway vault only: no secrets, no real AI.
 on:
   push:
@@ -16,12 +18,42 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { side: before, patch: "", heads: "", specs: a3-linked-ai-not-started }
-          - { side: r5, patch: r5, heads: "", specs: a3-linked-ai-not-started }
+          - side: before-judged
+            patch: ""
+            heads: ""
+            specs: delete-copy-of-linked-task
+            failures: "3"
+          - side: before
+            patch: ""
+            heads: ""
+            specs: b1-row-deleted-while-ai-gets-ready
+            failures: ""
+          - side: r5
+            patch: i4r5
+            heads: ""
+            specs: b1-row-deleted-while-ai-gets-ready
+            failures: ""
+          - side: final
+            patch: i4
+            heads: ""
+            specs: delete-copy-of-linked-task b1-row-deleted-while-ai-gets-ready
+            failures: ""
+          - side: final-scenes
+            patch: i4
+            heads: ""
+            specs: a1-linked-ai-copy a2-linked-ai-copy-undone
+            failures: ""
+          - side: all-final
+            patch: i4
+            heads: c22a2a31f8b2c1f159351828e511c0869e3b174c f6fa29538893925e266bd3ff6f77a2a66c88e48b cfaec5fa60e6d38baa84e14c3bfae0fdbca54729
+            specs: delete-copy-of-linked-task b1-row-deleted-while-ai-gets-ready a1-linked-ai-copy a2-linked-ai-copy-undone
+            failures: ""
     env:
       SPECS: ${{ matrix.specs }}
       SUBJECT: 8fecd5a833be30b3705027c7d7783cb816efea5e
       A1_SIDE: ${{ matrix.side }}
+      B1_SIDE: ${{ matrix.side }}
+      FAILURES: ${{ matrix.failures }}
       PATCH: ${{ matrix.patch }}
       HEADS: ${{ matrix.heads }}
       TZ: Asia/Tokyo
@@ -60,11 +92,11 @@ jobs:
           for head in $HEADS; do git merge --no-ff --no-edit "$head"; done
           if [ -n "$PATCH" ]; then
             git apply "$GITHUB_WORKSPACE/scene/a1/$PATCH.patch"
-            test "$(git diff --name-only)" = src/features/ai-task/services/AiTaskLinkSync.ts
+            test "$(git diff --name-only)" = "$(grep "^+++ b/" "$GITHUB_WORKSPACE/scene/a1/$PATCH.patch" | cut -c7-)"
           else
             test -z "$(git diff --numstat)"
           fi
-          echo "A1_SUBJECT side=$A1_SIDE tree=$(git rev-parse 'HEAD^{tree}') sync=$(git hash-object src/features/ai-task/services/AiTaskLinkSync.ts)"
+          echo "A1_SUBJECT side=$A1_SIDE tree=$(git rev-parse 'HEAD^{tree}') sync=$(git hash-object src/features/ai-task/services/AiTaskLinkSync.ts) view=$(git hash-object src/features/core/views/TaskChuteView.ts)"
       - name: Run the scenes
         working-directory: subject
         run: |
@@ -82,7 +114,15 @@ jobs:
           done
           perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
-          xvfb-run -a npm run test:e2e -- "${files[@]}" --reporter=list |& tee run.log
+          rc=0
+          xvfb-run -a npm run test:e2e -- "${files[@]}" --grep-invert "V AI copy" --reporter=list |& tee run.log || rc=$?
+          if [ -n "$FAILURES" ]; then
+            test "$rc" -ne 0
+            grep -E "^ +$FAILURES failed" run.log
+            if grep -E "^ +[0-9]+ passed" run.log; then exit 1; fi
+          else
+            exit "$rc"
+          fi
       - uses: actions/upload-artifact@v7
         if: always()
         with:

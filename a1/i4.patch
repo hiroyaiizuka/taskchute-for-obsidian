@@ -1,0 +1,42 @@
+diff --git a/src/features/ai-task/services/AiTaskLinkSync.ts b/src/features/ai-task/services/AiTaskLinkSync.ts
+index 4ec71b2b..9b096663 100644
+--- a/src/features/ai-task/services/AiTaskLinkSync.ts
++++ b/src/features/ai-task/services/AiTaskLinkSync.ts
+@@ -167,6 +167,8 @@ export class AiTaskLinkSync {
+     inst: TaskInstance,
+     partner: TaskInstance | undefined,
+   ): Promise<void> {
++    // A row that never started has no part in what its partner does or did, nor in the pair it is in.
++    if (partner && partner.state !== 'idle' && inst.state === 'idle') return
+     this.forgetPair(inst, partner)
+     if (!partner || this.isSyncing(inst)) return
+     await this.applyToPartner(inst, partner, () =>
+@@ -181,7 +183,7 @@ export class AiTaskLinkSync {
+   async afterMoved(inst: TaskInstance, dateStr: string): Promise<number> {
+     if (this.isSyncing(inst)) return 0
+     const partner = this.partnerOf(inst)
+-    if (!partner) return 0
++    if (!partner || (partner.state !== 'idle' && inst.state === 'idle')) return 0
+     const moved = await this.applyToPartner(inst, partner, () =>
+       this.host.moveToDate(partner, dateStr),
+     )
+diff --git a/src/features/core/views/TaskChuteView.ts b/src/features/core/views/TaskChuteView.ts
+index 5601756d..96513abd 100644
+--- a/src/features/core/views/TaskChuteView.ts
++++ b/src/features/core/views/TaskChuteView.ts
+@@ -5021,6 +5021,7 @@ export class TaskChuteView
+     // Found before the deletion takes `inst` out of the view.
+     const partner = this.aiTaskLinkSync.partnerOf(inst)
+     const deleted = await this.taskMutationService.deleteTask(inst)
++    if (deleted) this.invalidateAiStartAttempt(inst)
+     // Deleting a running instance never goes through stopInstance, so stop
+     // the coupled AI run here (otherwise it would keep running orphaned).
+     if (wasRunning && deleted) {
+@@ -5113,6 +5114,7 @@ export class TaskChuteView
+     const stopAi = wasRunning ? this.captureAiStop(inst) : undefined
+     const partner = this.aiTaskLinkSync.partnerOf(inst)
+     const deleted = await this.taskMutationService.deleteInstance(inst)
++    if (deleted) this.invalidateAiStartAttempt(inst)
+     // Same reasoning as deleteTask: a deleted running instance must not
+     // leave its coupled AI run orphaned.
+     if (wasRunning && deleted) {
