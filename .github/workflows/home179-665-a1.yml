@@ -1,5 +1,5 @@
 name: Home179 LEV-665 a1 linked AI copy
-# Deletes or moves a not-started copy beside a finished or running linked AI row.
+# Deletes a linked AI row beside a human row that has not been started.
 # Fake claude and a throwaway vault only: no secrets, no real AI.
 on:
   push:
@@ -16,14 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { side: before, patch: "", heads: "", specs: a2-linked-ai-copy-undone }
-          - { side: r2, patch: r2, heads: "", specs: a2-linked-ai-copy-undone }
-          - { side: r5, patch: r5, heads: "", specs: a1-linked-ai-copy a2-linked-ai-copy-undone }
-          # With the drafts #465, #467 and #466 merged on the runner.
-          - side: all-r5
-            patch: r5
-            heads: c22a2a31f8b2c1f159351828e511c0869e3b174c f6fa29538893925e266bd3ff6f77a2a66c88e48b cfaec5fa60e6d38baa84e14c3bfae0fdbca54729
-            specs: a1-linked-ai-copy a2-linked-ai-copy-undone
+          - { side: before, patch: "", heads: "", specs: a3-linked-ai-not-started }
+          - { side: r5, patch: r5, heads: "", specs: a3-linked-ai-not-started }
     env:
       SPECS: ${{ matrix.specs }}
       SUBJECT: 8fecd5a833be30b3705027c7d7783cb816efea5e
