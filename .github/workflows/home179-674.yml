@@ -45,10 +45,12 @@ jobs:
           esac
       - name: Install
         run: npm ci
-      - name: Fail tests on purpose and look at what they print
-        run: bash ../tool/lev674/check.sh "$SIDE"
+      - name: Count the colour codes of failing tests
+        run: bash ../tool/lev674/colour.sh "$SIDE"
   windows:
     name: ${{ matrix.kind }} ${{ matrix.side }}
+    # Done in run 51249989787.
+    if: false
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
