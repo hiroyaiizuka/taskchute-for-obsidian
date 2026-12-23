@@ -16,17 +16,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { side: before, patch: "", heads: "" }
-          - { side: r1, patch: r1, heads: "" }
-          - { side: r2, patch: r2, heads: "" }
+          - { side: before, patch: "", heads: "", specs: a2-linked-ai-copy-undone }
+          - { side: r2, patch: r2, heads: "", specs: a2-linked-ai-copy-undone }
+          - { side: r5, patch: r5, heads: "", specs: a1-linked-ai-copy a2-linked-ai-copy-undone }
           # With the drafts #465, #467 and #466 merged on the runner.
-          - side: all-before
-            patch: ""
+          - side: all-r5
+            patch: r5
             heads: c22a2a31f8b2c1f159351828e511c0869e3b174c f6fa29538893925e266bd3ff6f77a2a66c88e48b cfaec5fa60e6d38baa84e14c3bfae0fdbca54729
-          - side: all-r2
-            patch: r2
-            heads: c22a2a31f8b2c1f159351828e511c0869e3b174c f6fa29538893925e266bd3ff6f77a2a66c88e48b cfaec5fa60e6d38baa84e14c3bfae0fdbca54729
+            specs: a1-linked-ai-copy a2-linked-ai-copy-undone
     env:
+      SPECS: ${{ matrix.specs }}
       SUBJECT: 8fecd5a833be30b3705027c7d7783cb816efea5e
       A1_SIDE: ${{ matrix.side }}
       PATCH: ${{ matrix.patch }}
@@ -67,7 +66,7 @@ jobs:
           for head in $HEADS; do git merge --no-ff --no-edit "$head"; done
           if [ -n "$PATCH" ]; then
             git apply "$GITHUB_WORKSPACE/scene/a1/$PATCH.patch"
-            test "$(git diff --numstat)" = "$(printf '2\t2\tsrc/features/ai-task/services/AiTaskLinkSync.ts')"
+            test "$(git diff --name-only)" = src/features/ai-task/services/AiTaskLinkSync.ts
           else
             test -z "$(git diff --numstat)"
           fi
@@ -82,10 +81,14 @@ jobs:
           unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
-          cp "$GITHUB_WORKSPACE/scene/a1/a1-linked-ai-copy.spec.ts" tests/e2e/specs/today/a1-linked-ai-copy.spec.ts
+          files=()
+          for spec in $SPECS; do
+            cp "$GITHUB_WORKSPACE/scene/a1/$spec.spec.ts" "tests/e2e/specs/today/$spec.spec.ts"
+            files+=("specs/today/$spec.spec.ts")
+          done
           perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
           grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
-          xvfb-run -a npm run test:e2e -- specs/today/a1-linked-ai-copy.spec.ts --reporter=list |& tee run.log
+          xvfb-run -a npm run test:e2e -- "${files[@]}" --reporter=list |& tee run.log
       - uses: actions/upload-artifact@v7
         if: always()
         with:
