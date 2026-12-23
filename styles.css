@@ -11782,6 +11782,11 @@ button.goals-view__to-tree:hover {
   font-size: var(--font-ui-small);
 }
 
+.taskchute-proposal-import__discard {
+  order: -1;
+  margin-inline-end: auto;
+}
+
 .modal.taskchute-proposal-confirm {
   width: min(720px, 94vw);
   max-height: 88vh;

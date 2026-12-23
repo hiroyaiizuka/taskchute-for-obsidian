@@ -44,9 +44,9 @@ export function watchUnappliedProposals(plugin: ProposalHost): () => void {
       unregister()
       modals.delete(path)
       if (stopped || !status) return
-      if (status === 'unrecorded') notified.delete(path)
-      if (status === 'done' || status === 'unrecorded') {
-        plugin._notify(t(status === 'done' ? 'goals.proposal.imported' : 'goals.proposal.unrecorded'), NOTICE_MS)
+      if (status === 'unrecorded' || status === 'discarded') notified.delete(path)
+      if (status === 'done' || status === 'unrecorded' || status === 'discarded') {
+        plugin._notify(t(`goals.proposal.${status === 'done' ? 'imported' : status}`), NOTICE_MS)
       } else {
         const message = status instanceof ReviewError ? status.message : t(`goals.proposal.${status}`)
         offer(path, message + '\n' + path)

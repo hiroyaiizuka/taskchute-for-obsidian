@@ -72,6 +72,16 @@ export function proposalRetry(adapter: DataAdapter, path: string, text: string, 
     },
     /** Call before a selective save, or a resend could make what was left unselected if noting it afterwards fails. */
     mark: () => adapter.write(handled, revision),
+    /** Forget the choices made so far, so that asking for a discarded proposal again shows all that is unwritten. */
+    async clear() {
+      for (const name of [file, handled]) {
+        try {
+          if (await adapter.exists(name)) await adapter.remove(name)
+        } catch (error) {
+          console.warn('[Goals] Could not clear the choices made for the proposal', name, error)
+        }
+      }
+    },
     /**
      * A field missing from `decision` still waits for one. `done` leaves nothing to resend.
      * After a selective save, `remaining` is all that is still unwritten: earlier leftovers in it are kept.

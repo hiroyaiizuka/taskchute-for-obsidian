@@ -91,6 +91,8 @@ function selectedProposal(original: AiProposal, items: Choice[]): AiProposal {
 export class UnappliedProposalImporter {
   private readonly record: string
   private readonly store: ProjectInstructionsStore
+  /** The proposal as the person was shown it, kept even when it cannot be imported. */
+  private shown?: string
 
   constructor(readonly plugin: ProposalHost, readonly path: string, private readonly active: () => boolean) {
     this.record = path.replace(/\.json$/u, '.written.json')
@@ -134,6 +136,7 @@ export class UnappliedProposalImporter {
     this.guard()
     const parsed = parseAiProposal(proposalText)
     if (!parsed.ok) throw new ReviewError(t('goals.proposal.badData'))
+    this.shown = proposalText
     const { proposal } = parsed
     const items = choicesOf(proposal)
     if (!items.length || new Set(items.map(item => item.key)).size !== items.length) {
@@ -158,6 +161,27 @@ export class UnappliedProposalImporter {
     this.guardRecord()
     if (await adapter.read(this.path) !== preview.proposalText) throw new StaleTargetError(this.path)
     this.guardRecord()
+  }
+
+  canDiscard(): boolean {
+    return this.shown !== undefined && this.available()
+  }
+
+  /** The record of what was written stays, so the same proposal sent again does not repeat it. */
+  async discard(open: () => boolean): Promise<'discarded' | 'notDiscarded'> {
+    const { adapter } = this.plugin.app.vault
+    this.guard()
+    const text = this.shown
+    if (text === undefined || await adapter.read(this.path) !== text) throw new StaleTargetError(this.path)
+    this.guard()
+    if (!open()) throw new StaleTargetError(this.path)
+    try {
+      await adapter.remove(this.path)
+    } catch {
+      return 'notDiscarded'
+    }
+    await proposalRetry(adapter, this.path, text).clear()
+    return 'discarded'
   }
 
   async apply(preview: Preview, keys: Set<string>, open: () => boolean): Promise<'done' | 'partial' | 'outdated' | 'failed' | 'unrecorded'> {

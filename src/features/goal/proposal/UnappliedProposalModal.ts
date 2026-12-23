@@ -4,7 +4,7 @@ import { PURPOSE_HEADINGS, SUCCESS_LINE_HEADINGS } from '../GoalPath'
 import { extractGoalSection, extractNoteBody, renderDiffPreview } from './proposalDiff'
 import { ReviewError, type Choice, type Preview, type UnappliedProposalImporter } from './UnappliedProposalImporter'
 
-export type ImportStatus = Awaited<ReturnType<UnappliedProposalImporter['apply']>> | 'changed' | ReviewError
+export type ImportStatus = Awaited<ReturnType<UnappliedProposalImporter['apply' | 'discard']>> | 'changed' | ReviewError
 
 export class UnappliedProposalModal extends Modal {
   private saving = false
@@ -37,6 +37,17 @@ export class UnappliedProposalModal extends Modal {
     const save = footer.createEl('button', { cls: 'mod-cta', text: t('goals.proposal.importSelected') })
     save.disabled = true
     cancel.addEventListener('click', () => this.close())
+    const discard = footer.createEl('button', { cls: 'taskchute-proposal-import__discard', text: t('goals.proposal.discard') })
+    discard.disabled = !this.importer.canDiscard()
+    const start = (run: () => Promise<ImportStatus>) => {
+      this.saving = true
+      for (const button of [save, cancel, discard]) button.disabled = true
+      void this.submit(run)
+    }
+    discard.addEventListener('click', () => {
+      if (this.closed || this.saving || discard.disabled) return
+      start(() => this.importer.discard(() => !this.closed))
+    })
     const path = (text: string) => list.createDiv({ cls: 'taskchute-proposal-confirm__path', text })
     if (typeof data !== 'string') path(data.note.path)
     path(this.importer.path)
@@ -58,6 +69,7 @@ export class UnappliedProposalModal extends Modal {
         list.empty()
         warning(t('goals.proposal.busy'))
         save.disabled = true
+        discard.disabled = true
         return
       }
       save.disabled = this.saving || !selected().size
@@ -70,19 +82,16 @@ export class UnappliedProposalModal extends Modal {
     this.timer = window.setInterval(refresh, 1000)
     save.addEventListener('click', () => {
       if (this.closed || this.saving || save.disabled || !selected().size) return
-      this.saving = true
-      save.disabled = true
-      cancel.disabled = true
       const keys = selected()
       for (const input of checks.values()) input.disabled = true
-      void this.submit(data, keys)
+      start(() => this.importer.apply(data, keys, () => !this.closed))
     })
   }
 
-  private async submit(data: Preview, keys: Set<string>): Promise<void> {
+  private async submit(run: () => Promise<ImportStatus>): Promise<void> {
     let status: ImportStatus
     try {
-      status = await this.importer.apply(data, keys, () => !this.closed)
+      status = await run()
     } catch (error) {
       status = error instanceof ReviewError ? error : 'changed'
     }
