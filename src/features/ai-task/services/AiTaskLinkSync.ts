@@ -167,6 +167,8 @@ export class AiTaskLinkSync {
     inst: TaskInstance,
     partner: TaskInstance | undefined,
   ): Promise<void> {
+    // A row that never started has no part in what its partner does or did, nor in the pair it is in.
+    if (partner && partner.state !== 'idle' && inst.state === 'idle') return
     this.forgetPair(inst, partner)
     if (!partner || this.isSyncing(inst)) return
     await this.applyToPartner(inst, partner, () =>
@@ -181,7 +183,7 @@ export class AiTaskLinkSync {
   async afterMoved(inst: TaskInstance, dateStr: string): Promise<number> {
     if (this.isSyncing(inst)) return 0
     const partner = this.partnerOf(inst)
-    if (!partner) return 0
+    if (!partner || (partner.state !== 'idle' && inst.state === 'idle')) return 0
     const moved = await this.applyToPartner(inst, partner, () =>
       this.host.moveToDate(partner, dateStr),
     )
