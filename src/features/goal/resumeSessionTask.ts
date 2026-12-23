@@ -14,6 +14,7 @@ import { readLinkedGoal } from './EffectiveGoal'
 import { getGoalFolderPath } from './GoalConfig'
 import { watchSessionProposals, type GoalSessionPlugin } from './goalSession'
 import { findSessionProposal } from './proposal/ProposalInbox'
+import { proposalRetry } from './proposal/proposalRetry'
 import { newestRun, notifyNotStarted, runIdsOf, sessionTaskStarter, startInView } from './sessionTask'
 import { watchSessionTaskEnds } from './sessionTaskEnd'
 
@@ -60,6 +61,19 @@ export async function resumeSessionTask(
   // Open already: show that run rather than start a second one.
   const active = manager.getActiveRunForTask?.(file.path)
   if (active) return active.id
+  // Leave an earlier, unfinished proposal alone when reopening the conversation.
+  const { adapter } = app.vault
+  let previous: string | undefined
+  let previousMtime: number | undefined
+  try {
+    if (await adapter.exists(found.proposalPath)) {
+      previous = await adapter.read(found.proposalPath)
+      previousMtime = (await adapter.stat?.(found.proposalPath))?.mtime
+    }
+  } catch {
+    new Notice(t('goals.proposal.unreadable'))
+    return null
+  }
   const before = runIdsOf(starter)
   const outcome = await startInView(views, file, found.taskId, {
     host: item.host, modelId: '', effort: 'automatic', mode: 'brainstorm',
@@ -73,7 +87,10 @@ export async function resumeSessionTask(
   }
   watchSessionTaskEnds(plugin)
   const target = sessionTarget(plugin, file, frontmatter)
-  if (target) watchSessionProposals(plugin, manager, runId, found.proposalPath, target.note, target.kind, hostView)
+  if (target) watchSessionProposals(plugin, manager, runId, found.proposalPath, target.note, target.kind, hostView, previous, previousMtime)
+  // The next proposal replaces this file, so say now that something in it is still open.
+  const left = target && previous !== undefined && await proposalRetry(adapter, found.proposalPath, previous).undecided().catch(() => true)
+  if (left) new Notice(t('goals.proposal.leftover'))
   return runId
 }
 

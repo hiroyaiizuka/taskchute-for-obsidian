@@ -22,9 +22,12 @@ import { ProjectInstructionsStore, aiRoomsRoot, projectsFolderOf, type PickedPro
 import { TaskCreationService } from '@/features/core/services/TaskCreationService'
 import { goalTemplateHeadings } from './registerGoalCommands'
 import { AI_PROPOSAL_VERSION, type AiProposal, type AiProposalTargetKind, type AiProposalUpdate } from './proposal/AiProposal'
-import { openWrittenNotes, proposalRevisions } from './proposal/openWrittenNotes'
+import type { AiProposalApplyResult } from './proposal/AiProposalApplier'
+import { openWrittenNotes } from './proposal/openWrittenNotes'
+import { proposalStateFor } from './proposal/proposalState'
 import { ensureProposalInbox, newProposalPath, readWrittenRecord, saveWrittenRecord, watchProposal } from './proposal/ProposalInbox'
-import { receiveProposal } from './proposal/receiveProposal'
+import { receiveProposal, type ProjectUpdateApproval } from './proposal/receiveProposal'
+import { proposalRetry } from './proposal/proposalRetry'
 import { sessionTaskStarter, startSessionTask, type SessionTaskPlugin, type SessionTaskStart } from './sessionTask'
 import { generateTaskId } from '@/services/TaskIdManager'
 
@@ -50,7 +53,7 @@ interface SessionStarter {
     prompt: string
     extraArgs?: readonly string[]
   }): Promise<{ id: string }>
-  getRun?(runId: string): { status: string } | undefined
+  getRun?(runId: string): { status: string; cliEndedAt?: number } | undefined
 }
 
 function sessionStarter(manager: unknown): SessionStarter | null {
@@ -114,7 +117,7 @@ function goalPrompt(input: GoalPromptInput, mode: GoalSessionMode): string {
   const v = { name: input.goalName, path: input.goalNotePath, proposalPath: input.proposalPath }
   const steps =
     mode === 'advance'
-      ? [prompts.advance.split, prompts.advance.tasks, prompts.advance.log, prompts.advance.done]
+      ? [prompts.advance.split, prompts.advance.tasks, prompts.advance.done]
       : [prompts.brainstorm.questions, prompts.brainstorm.children, prompts.brainstorm.write, prompts.brainstorm.today]
   return compose(input.goalPath, [
     fillPrompt(own.intro, v),
@@ -122,7 +125,10 @@ function goalPrompt(input: GoalPromptInput, mode: GoalSessionMode): string {
     '',
     fillPrompt(session.readGoal, { then: own.readThen }),
     ...steps,
+    session.confirmNotes,
+    session.approvedNotes,
     session.goalUpdate,
+    session.goalLimits,
     fillPrompt(session.proposal, v),
     session.keepFiles,
     session.ask,
@@ -340,12 +346,16 @@ export function projectAdvancePrompt(input: ProjectAdvancePromptInput): string {
     ...(input.sourcesPath ? [p.readSources] : []),
     p.split,
     p.dates,
-    fillPrompt(p.proposal, v),
+    session.confirmNotes,
+    session.approvedNotes,
+    session.projectUpdate,
+    session.projectLimits,
+    fillPrompt(session.projectProposal, v),
     session.keepFiles,
     session.ask,
     ...existingTaskLines(input.existingTasks),
     '',
-    ...proposalForm(proposalExample('project', input.projectName)),
+    ...proposalForm(proposalExample('project', input.projectName, { content: '…', instructions: '…' })),
   ])
 }
 
@@ -366,8 +376,11 @@ export function projectBrainstormPrompt(input: ProjectBrainstormPromptInput): st
     ...(input.memoryPath ? [p.readMemory] : []),
     ...(input.sourcesPath ? [p.readSources] : []),
     b.questions,
-    b.content,
     b.tasks,
+    session.confirmNotes,
+    session.approvedNotes,
+    session.projectUpdate,
+    session.projectLimits,
     fillPrompt(session.projectProposal, v),
     session.keepFiles,
     session.ask,
@@ -511,8 +524,8 @@ export async function startGoalCreateSession(
 }
 
 /**
- * Runs a session that hands back a proposal file for `target`, and writes
- * each proposal it hands back at once (the person said OK in the terminal):
+ * Runs a session that hands back a proposal file for `target`. Project text
+ * changes wait for confirmation in Obsidian. Other items apply at once:
  * new tasks and child goals show in the goal tree, and the notes whose text
  * was written open in tabs beside `hostView`, the view whose terminal shows it.
  */
@@ -581,6 +594,9 @@ export function watchSessionProposals(
   target: TFile,
   kind: AiProposalTargetKind,
   hostView: string,
+  previous?: string,
+  previousMtime?: number,
+  inShell = false,
 ): void {
   const app = plugin.app
   const store = new ProjectInstructionsStore(app, aiRoomsRoot(plugin.pathManager), projectsFolderOf(plugin.pathManager))
@@ -588,77 +604,122 @@ export function watchSessionProposals(
   // reopened from the history: what an earlier run wrote is not written again,
   // and one proposal at a time is written, a revised one after the last.
   const shared = proposalStateFor(app, proposalPath)
+  // A resumed CLI can start before the previous run's final poll.
+  while (shared.stopWatch) shared.stopWatch()
+  shared.runs.add(runId)
+  const anyTerminal = () => [...shared.runs].some(id => isRunAlive(manager, id, true))
+  let loaded = true
+  let ended = false
+  const cleanups = new Set<() => void>()
+  const active = () => loaded && plugin.aiTaskManager === manager
+  const refresh = async () => shared.revisions.merge(await readWrittenRecord(app.vault.adapter, proposalPath))
+  let processing = 0
+  if (!inShell) shared.misses = 0
   const stopWatch = watchProposal({
     adapter: app.vault.adapter,
     path: proposalPath,
-    isAlive: () => isRunAlive(manager, runId),
-    onProposal: (text) => {
-      // What this proposal kept, for `remember` once it is written.
+    previous,
+    previousMtime,
+    // Leave the proposal available for retry if its record cannot be read.
+    beforeTake: () => refresh().then(() => { shared.misses = 0 }, error => {
+      const before = shared.misses
+      // The next poll retries a single miss. Without one, it counts as lasting.
+      shared.misses += anyTerminal() ? 1 : 2
+      if (before < 2 && shared.misses >= 2) new Notice(t('goals.proposal.unreadable'))
+      throw error
+    }),
+    isAlive: () => inShell ? anyTerminal() : isRunAlive(manager, runId, false),
+    onStop: (taken, takenMtime) => {
+      shared.stopWatch = undefined
+      ended = true
+      for (const cleanup of cleanups) cleanup()
+      cleanups.clear()
+      // The terminal goes on as a shell, where the person may continue the conversation.
+      if (loaded && !inShell && anyTerminal()) {
+        watchSessionProposals(plugin, manager, runId, proposalPath, target, kind, hostView, taken, takenMtime, true)
+      }
+    },
+    canRetry: () => processing === 0,
+    onProposal: (text, consume, retry) => {
+      processing++
+      let decision: ProjectUpdateApproval | undefined
+      let cancelled = false
+      let deferred = false
       const pending: { kept: AiProposal | null } = { kept: null }
-      shared.queue = shared.queue.then(() =>
-        receiveProposal(
+      shared.queue = shared.queue.then(async () => {
+        const failures = proposalRetry(app.vault.adapter, proposalPath, text)
+        const retryOnly = retry ? await failures.read() : null
+        const recordWrites = async (kept: AiProposal, result: AiProposalApplyResult) => {
+          shared.revisions.remember(kept, result)
+          // Skipping the save after one bad read would let a restart repeat what was just made.
+          await refresh().catch(refresh)
+          await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
+        }
+        const result = await receiveProposal(
           {
             app,
-            createTask: (taskName, date) => new TaskCreationService(plugin).createTaskFile(taskName, date),
+            createTask: (taskName, date, options) => new TaskCreationService(plugin).createTaskFile(taskName, date, undefined, options),
             goalFolder: getGoalFolderPath(plugin.settings) ?? '',
             headings: goalTemplateHeadings(),
-            saveInstructions: (project, instructions) => store.save(project, instructions),
-            keep: (proposal) => (pending.kept = shared.revisions.keepNew(proposal)),
+            readInstructions: project => store.readProposalTarget(project),
+            saveInstructions: (project, text, expected) => store.saveApproved(project, text, expected, active),
+            isActive: active,
+            proposalCurrent: async () => await app.vault.adapter.read(proposalPath) === text,
+            beforeReview: async result => {
+              if (!pending.kept) return
+              await failures.save(pending.kept, result)
+              await recordWrites(pending.kept, result)
+            },
+            onProjectCancel: () => {
+              cancelled = true
+              decision = { content: false, instructions: false }
+            },
+            onProjectSelection: selection => { decision = selection },
+            registerCleanup: cleanup => {
+              if (ended) cleanup()
+              else cleanups.add(cleanup)
+              return () => cleanups.delete(cleanup)
+            },
+            keep: proposal => {
+              const kept = shared.revisions.keepNew(proposal)
+              const remaining = retryOnly ? retryOnly(kept) : { proposal: kept, deferred: false }
+              pending.kept = remaining?.proposal ?? null
+              deferred = remaining?.deferred ?? false
+              return pending.kept ?? { ...kept, tasks: [], goals: [], log: [], update: undefined }
+            },
           },
           text,
           target,
           kind,
         )
-          .then(async (result) => {
-            if (!result || !pending.kept) return
-            shared.revisions.remember(pending.kept, result)
-            await saveWrittenRecord(app.vault.adapter, proposalPath, shared.revisions.written())
-            if (result.written.length === 0) return
-            const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
-            await openWrittenNotes(app.workspace, result.written, host)
-          })
-          .catch((error) => console.error('[Goals] Could not make the proposed notes', error)),
-      )
+        if (!pending.kept) return
+        // Only an explicit rejection can discard replacements that were never saved.
+        const expectedUpdates = Object.keys(pending.kept.update ?? {}).length
+        const done = !deferred && !result?.failed.length && (cancelled || (result?.updated ?? 0) === expectedUpdates)
+        await failures.save(pending.kept, result, decision, done)
+        if (result) await recordWrites(pending.kept, result)
+        if (!active()) return
+        if (done) await consume()
+        if (!result || result.written.length === 0) return
+        const host = app.workspace.getLeavesOfType(hostView)[0] ?? null
+        await openWrittenNotes(app.workspace, result.written, host)
+      }).catch((error) => console.error('[Goals] Could not make the proposed notes', error))
+        .finally(() => { processing-- })
     },
   })
-  // An old plugin instance must not keep watching (and writing notes) after unload.
-  plugin.register?.(stopWatch)
-}
-
-interface ProposalFileState {
-  revisions: ReturnType<typeof proposalRevisions>
-  queue: Promise<unknown>
-}
-
-const proposalStates = new WeakMap<object, Map<string, ProposalFileState>>()
-
-/**
- * What has been written from a proposal file, and its write queue, per vault.
- * The first write waits for the record an earlier Obsidian left beside the
- * file (writtenRecordPath), so a reopened conversation adds only what is new.
- */
-function proposalStateFor(app: App, proposalPath: string): ProposalFileState {
-  let byPath = proposalStates.get(app)
-  if (!byPath) {
-    byPath = new Map()
-    proposalStates.set(app, byPath)
-  }
-  let state = byPath.get(proposalPath)
-  if (!state) {
-    const created: ProposalFileState = { revisions: proposalRevisions(), queue: Promise.resolve() }
-    created.queue = readWrittenRecord(app.vault.adapter, proposalPath).then((keys) => {
-      if (keys.length > 0) created.revisions = proposalRevisions(keys)
-    })
-    state = created
-    byPath.set(proposalPath, state)
-  }
-  return state
+  shared.stopWatch = stopWatch
+  plugin.register?.(() => {
+    loaded = false
+    stopWatch()
+  })
 }
 
 /** Whether the session is still going; true when the manager cannot tell (the watch then ends with the plugin). */
-function isRunAlive(manager: Pick<SessionStarter, 'getRun'>, runId: string): boolean {
+function isRunAlive(manager: Pick<SessionStarter, 'getRun'>, runId: string, inShell: boolean): boolean {
   if (typeof manager.getRun !== 'function') return true
-  const status = manager.getRun(runId)?.status
+  const run = manager.getRun(runId)
+  if (!inShell && run?.cliEndedAt != null) return false
+  const status = run?.status
   return status === 'starting' || status === 'running' || status === 'stopping'
 }
 

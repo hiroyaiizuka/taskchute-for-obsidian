@@ -4,6 +4,7 @@ import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSess
 import * as goalSession from '@/features/goal/goalSession'
 import { startGoalSession } from '@/features/goal/goalSession'
 import { resumeSessionOfTask, resumeSessionTask } from '@/features/goal/resumeSessionTask'
+import { findSessionProposal, writtenRecordPath } from '@/features/goal/proposal/ProposalInbox'
 import { isSessionTaskNote } from '@/features/goal/sessionTaskNote'
 import { VIEW_TYPE_GOAL_TREE } from '@/types'
 import { VAULT, frontmatterOf, harness } from './sessionTaskHarness'
@@ -104,6 +105,54 @@ async function resumable(options: { open?: boolean } = {}) {
   prompt = (started.h.start.mock.calls[0][0] as { prompt: string }).prompt
   return started
 }
+
+test.each(['immediate', 'later', 'unchanged'])('resume and retry of a failed task (%s)', async timing => {
+  jest.useFakeTimers()
+  const { h } = await resumable({ open: true })
+  try {
+    const prompt = (h.start.mock.calls[0][0] as { prompt: string }).prompt
+    const { proposalPath } = findSessionProposal(prompt)!
+    const record = writtenRecordPath(proposalPath)
+    const text = JSON.stringify({
+      version: 1, target: { kind: 'goal', name: h.goal.basename }, tasks: [{ name: 'First' }, { name: 'Next' }],
+    })
+    const files = new Map([[proposalPath, text]])
+    let mtime = 101
+    Object.assign(h.plugin.app.vault.adapter, {
+      exists: async (path: string) => files.has(path),
+      stat: async () => ({ mtime }),
+      read: async (path: string) => files.get(path),
+      write: async (path: string, data: string) => void files.set(path, data),
+      remove: async (path: string) => void files.delete(path),
+    })
+    const vault = h.plugin.app.vault
+    const create = jest.spyOn(vault, 'create')
+    create.mockImplementationOnce(create.getMockImplementation()!).mockRejectedValueOnce(new Error('offline'))
+    const poll = () => jest.advanceTimersByTimeAsync(1600)
+    await poll()
+    expect(JSON.parse(files.get(record)!)).toEqual(['task:first'])
+    expect(files.get(proposalPath)).toBe(text)
+    h.exit(0, { status: 'succeeded', exitCode: 0, signal: null })
+    await poll()
+    await expect(resumeSessionTask(h.plugin as never, item())).resolves.toEqual(expect.any(String))
+    if (timing === 'later') await poll()
+    if (timing !== 'unchanged') {
+      files.set(proposalPath, text)
+      mtime++
+    }
+    await poll()
+    await poll()
+    const retried = timing !== 'unchanged'
+    expect(create.mock.calls.map(([p]) => p)).toEqual([
+      'Tasks/First.md', 'Tasks/Next.md', ...(retried ? ['Tasks/Next.md'] : []),
+    ])
+    expect(JSON.parse(files.get(record)!)).toEqual(retried ? ['task:first', 'task:next'] : ['task:first'])
+    expect(files.has(proposalPath)).toBe(!retried)
+  } finally {
+    h.manager.dispose()
+    jest.useRealTimers()
+  }
+})
 
 test('opening the conversation again while its task runs shows that run', async () => {
   const { h, firstRun } = await resumable({ open: true })

@@ -115,7 +115,7 @@ describe('project advance', () => {
     expect(prompt).toContain('show me the list first')
     expect(prompt).toContain('When I say OK')
     expect(prompt).toContain('  - LP の見出しを決める')
-    expect(prompt).toContain('write the list to /v/.taskchute/inbox/proposal-1.json as JSON')
+    expect(prompt).toContain('write it to /v/.taskchute/inbox/proposal-1.json as JSON')
     expect(prompt).toContain('The proposal file is the only file you write.')
     // The AI no longer writes task notes, so it is not told their format.
     expect(prompt).not.toContain('tc-task-')
