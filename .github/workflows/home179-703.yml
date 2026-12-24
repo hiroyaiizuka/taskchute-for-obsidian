@@ -9,7 +9,7 @@ permissions:
   contents: read
 env:
   # The release branch the fix is for.
-  BASE: 7e49d6aac7621a476ea1ff05a6801b814b3f8160
+  BASE: 37022418824be0baec2b27136d945a30f6d5ba34
 jobs:
   ubuntu:
     name: ${{ matrix.piece }} ${{ matrix.obsidian }}
