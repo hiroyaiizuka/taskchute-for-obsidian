@@ -23,6 +23,7 @@ import type { BotPlugin, BotService } from '../BotService'
 import { BotNameTakenError } from '../BotStore'
 import { TopGoals, findTarget, projectsOf } from '../botScope'
 import { targetOf, type Bot, type BotItem, type BotSuggestion } from '../botTypes'
+import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import { BotHome } from './BotHome'
 import { BotMemo } from './BotMemo'
 import { openCreateBot } from './CreateBotModal'
@@ -152,6 +153,7 @@ export class BotView extends ItemView {
         notesChanged()
       }),
     )
+    this.register(getAiQuotas(this.app).onChange(() => this.draw()))
     this.registerInterval(window.setInterval(() => this.draw(), CLOCK_MS))
     this.app.workspace.onLayoutReady(notesChanged)
     this.draw()

@@ -758,7 +758,7 @@ function readRun({ fields, body }: NoteParts, file: TFile): BotRun | null {
     endedAt: textField(fields, 'endedAt'),
     cards: countField(fields, 'cards'),
     suggestions: countField(fields, 'suggestions'),
-    skipped: skipped === 'closed' || skipped === 'limit' ? skipped : null,
+    skipped: skipped === 'closed' || skipped === 'limit' || skipped === 'quota' ? skipped : null,
     text: body,
   }
 }

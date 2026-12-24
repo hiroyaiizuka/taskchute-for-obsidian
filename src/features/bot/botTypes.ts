@@ -86,8 +86,8 @@ export interface BotRun {
   /** Questions and suggestions it left. */
   cards: number
   suggestions: number
-  /** Why it was skipped. */
-  skipped: 'closed' | 'limit' | null
+  /** Why it was skipped: Obsidian was closed, the runs of the day or the AI's plan were used up. */
+  skipped: 'closed' | 'limit' | 'quota' | null
   /** What it said, or why it failed. */
   text: string
 }
