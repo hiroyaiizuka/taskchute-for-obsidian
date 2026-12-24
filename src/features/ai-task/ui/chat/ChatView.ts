@@ -795,6 +795,12 @@ export class ChatView extends ItemView {
       return false
     }
     if (!isShown) return true
+    // Its AI may have been started meanwhile.
+    const live = manager.getRuns().find(({ id, mode, status, host }) => mode === 'chat' && LIVE.has(status) && host === item.host && manager.getConversation(id)?.sessionId === item.id)
+    if (live) {
+      this.openRun(live.id)
+      return true
+    }
     const title = manager.getChatThreads()?.find(item.host, item.id)?.name || item.title
     const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title, item }
     const conversation = manager.viewConversation(chat, past)

@@ -227,7 +227,7 @@ describe('a message to a past chat is in one place, whatever happens until its A
     for (const step of order === 'before' ? [actions[action], end] : [end, actions[action]]) await step()
 
     const places = (): number[] => [pane.talk.filter((text) => text === 'for A').length, pane.input.value === 'for A' ? 1 : 0]
-    if (pane.isOpen && pane.screen === 'chat A' && !(outcome === 'starts' && order === 'after')) expect(places().sort()).toEqual([0, 1])
+    if (pane.isOpen && pane.screen === 'chat A') expect(places().sort()).toEqual([0, 1])
     if (!pane.manager) await pane.turnOn()
     if (!pane.isOpen) await pane.open()
     const run = pane.talks.has('run of A')
@@ -242,6 +242,42 @@ describe('a message to a past chat is in one place, whatever happens until its A
     const sawIt = isOnScreen && (outcome === 'fails' || outcome === 'is busy')
     const told = said().filter((text) => text === 'Your message to “A” was not sent. It is still there when you open the chat again.')
     expect(told).toHaveLength(inInput === 1 && !sawIt ? 1 : 0)
+  })
+})
+
+describe('a chat whose AI starts while the chat is opened again', () => {
+  test.each([
+    ['its file is looked for', 'A'],
+    ['it is read', 'read A'],
+  ])('goes on there, when that is while %s', async (_when, wait) => {
+    await pane.openPast('A')
+    const start = pane.waits.hold('resume A')
+    await pane.send('for A')
+    await pane.openPast('B')
+    const looked = pane.looked.length
+    const load = pane.waits.hold(wait)
+    await pane.press('A')
+    await start()
+    await load()
+    expect(pane.screen).toBe('chat A')
+    expect(pane.talk).toContain('for A')
+    expect(pane.looked).toHaveLength(looked)
+
+    await pane.send('more')
+    expect(Array.from(pane.talks, ([run, { sent }]) => [run, sent])).toEqual([['run of A', ['for A', 'more']]])
+  })
+
+  test('leaves on screen what was pressed since', async () => {
+    await pane.openPast('A')
+    const start = pane.waits.hold('resume A')
+    await pane.send('for A')
+    await pane.openPast('B')
+    const load = pane.waits.hold('A')
+    await pane.press('A')
+    await pane.press('B')
+    await start()
+    await load()
+    expect(pane.screen).toBe('chat B')
   })
 })
 
