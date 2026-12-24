@@ -1,0 +1,267 @@
+/**
+ * What is shown of a conversation, in order. Built from what the agent sends
+ * over ACP, or from the events kept of a run that is over.
+ */
+
+import type {
+  ContentBlock,
+  PermissionOption,
+  PlanEntry,
+  SessionUpdate,
+  ToolCall,
+  ToolCallContent,
+  ToolCallUpdate,
+  ToolKind,
+} from '@agentclientprotocol/sdk'
+import type { AiStreamEvent } from '../types'
+import { withoutUnseen } from './unseen'
+
+/** Something sent along with a message. */
+export type ChatAttachment =
+  /** A note, another file or a folder; `path` is in the vault. */
+  | { kind: 'note'; path: string; name: string; folder?: true }
+  /** `data` is base64. */
+  | { kind: 'image'; name: string; mimeType: string; data: string }
+
+export type ChatToolStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
+
+export type ChatItem =
+  | { kind: 'user'; id: number; text: string; attachments: readonly ChatAttachment[] }
+  | { kind: 'reply'; id: number; text: string }
+  | { kind: 'image'; id: number; mimeType: string; data: string }
+  | { kind: 'thought'; id: number; text: string }
+  | {
+      kind: 'tool'
+      id: number
+      callId: string
+      title: string
+      toolKind: ToolKind
+      status: ChatToolStatus
+      content: readonly ToolCallContent[]
+      input?: unknown
+    }
+  | { kind: 'plan'; id: number; entries: readonly PlanEntry[] }
+  | {
+      kind: 'permission'
+      id: number
+      title: string
+      content: readonly ToolCallContent[]
+      options: readonly PermissionOption[]
+      /** The chosen option's id; null when the question went away without an answer. */
+      answer?: string | null
+    }
+  | { kind: 'notice'; id: number; tone: 'info' | 'error'; text: string }
+
+type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
+export type NewChatItem = WithoutId<ChatItem>
+
+export class ChatTranscript {
+  private list: ChatItem[] = []
+  private nextId = 1
+  /** Text that arrives next is added to this item rather than to a new one. */
+  private open: number | null = null
+  private planId: number | null = null
+
+  constructor(shown: readonly ChatItem[] = []) {
+    // A question of the process before can no longer be answered.
+    this.list = shown.map((item) => (item.kind === 'permission' && item.answer === undefined ? { ...item, answer: null } : item))
+    this.nextId = Math.max(0, ...shown.map((item) => item.id)) + 1
+  }
+
+  /** A new array after each change; an item that did not change stays the same object. */
+  get items(): readonly ChatItem[] {
+    return this.list
+  }
+
+  clear(): void {
+    this.list = []
+    this.open = null
+    this.planId = null
+  }
+
+  add(item: NewChatItem): number {
+    const id = this.nextId++
+    this.list = [...this.list, { ...item, id }]
+    this.open = null
+    return id
+  }
+
+  /** Text that arrives after this starts a new item. */
+  endText(): void {
+    this.open = null
+  }
+
+  /** The next plan is a new one instead of the last one's next state. */
+  endPlan(): void {
+    this.planId = null
+  }
+
+  answerPermission(id: number, answer: string | null): void {
+    this.change(id, (item) => (item.kind === 'permission' ? { ...item, answer } : item))
+  }
+
+  /** Tool calls the agent will not report on any more. */
+  failOpenTools(): void {
+    this.list = this.list.map((item) =>
+      item.kind === 'tool' && (item.status === 'pending' || item.status === 'in_progress')
+        ? { ...item, status: 'failed' }
+        : item,
+    )
+  }
+
+  /** The text of the last reply, when nothing came after it. */
+  lastReply(): string | undefined {
+    const last = this.list[this.list.length - 1]
+    return last?.kind === 'reply' ? last.text : undefined
+  }
+
+  /** Removes the last reply, when nothing came after it. */
+  takeLastReply(): void {
+    if (this.lastReply() === undefined) return
+    this.list = this.list.slice(0, -1)
+    this.open = null
+  }
+
+  /** False when the update shows nothing. */
+  apply(update: SessionUpdate): boolean {
+    switch (update.sessionUpdate) {
+      case 'user_message_chunk':
+        return this.appendUser(update.content)
+      case 'agent_message_chunk':
+        return this.appendReply(update.content)
+      case 'agent_thought_chunk':
+        return update.content.type === 'text' && this.appendText('thought', update.content.text)
+      case 'tool_call':
+      case 'tool_call_update':
+        this.setTool(update)
+        return true
+      case 'plan':
+        return this.setPlan(update.entries)
+      default:
+        return false
+    }
+  }
+
+  private appendUser(content: ContentBlock): boolean {
+    if (content.type === 'text') {
+      if (!this.appendText('user', content.text)) return false
+      const open = this.openItem()
+      if (open?.kind !== 'user') return true
+      const text = withoutUnseen(open.text)
+      if (text !== open.text) this.change(open.id, () => ({ ...open, text }))
+      return true
+    }
+    const uri =
+      content.type === 'resource_link' ? content.uri : content.type === 'resource' ? content.resource.uri : undefined
+    if (uri === undefined) return false
+    const path = decodedPath(uri)
+    const attachment: ChatAttachment = { kind: 'note', path, name: path.slice(path.lastIndexOf('/') + 1).replace(/\.md$/u, '') }
+    const open = this.openItem()
+    if (open?.kind === 'user') {
+      this.change(open.id, () => ({ ...open, attachments: [...open.attachments, attachment] }))
+    } else {
+      this.open = this.add({ kind: 'user', text: '', attachments: [attachment] })
+    }
+    return true
+  }
+
+  private appendReply(content: ContentBlock): boolean {
+    if (content.type === 'text') return this.appendText('reply', content.text)
+    if (content.type === 'resource_link') return this.appendText('reply', `[${content.title ?? content.name}](${content.uri})`)
+    if (content.type !== 'image') return false
+    this.add({ kind: 'image', mimeType: content.mimeType, data: content.data })
+    return true
+  }
+
+  private appendText(kind: 'user' | 'reply' | 'thought', text: string): boolean {
+    if (text.length === 0) return false
+    const open = this.openItem()
+    if (open?.kind === kind) {
+      this.change(open.id, () => ({ ...open, text: open.text + text }))
+      return true
+    }
+    const id = this.add(kind === 'user' ? { kind, text, attachments: [] } : { kind, text })
+    this.open = id
+    return true
+  }
+
+  private setTool(update: ToolCall | ToolCallUpdate): void {
+    const known = this.list.find((item) => item.kind === 'tool' && item.callId === update.toolCallId)
+    if (known?.kind !== 'tool') {
+      this.add({
+        kind: 'tool',
+        callId: update.toolCallId,
+        title: update.title ?? '',
+        toolKind: update.kind ?? 'other',
+        status: update.status ?? 'pending',
+        content: update.content ?? [],
+        ...(update.rawInput === undefined ? {} : { input: update.rawInput }),
+      })
+      return
+    }
+    this.change(known.id, () => ({
+      ...known,
+      title: update.title ?? known.title,
+      toolKind: update.kind ?? known.toolKind,
+      status: update.status ?? known.status,
+      content: update.content ?? known.content,
+      ...(update.rawInput === undefined ? {} : { input: update.rawInput }),
+    }))
+  }
+
+  private setPlan(entries: readonly PlanEntry[]): boolean {
+    const known = this.list.find((item) => item.id === this.planId)
+    if (known?.kind === 'plan') {
+      this.change(known.id, () => ({ ...known, entries }))
+      return true
+    }
+    if (entries.length === 0) return false
+    this.planId = this.add({ kind: 'plan', entries })
+    return true
+  }
+
+  private openItem(): ChatItem | undefined {
+    return this.open === null ? undefined : this.list.find((item) => item.id === this.open)
+  }
+
+  private change(id: number, next: (item: ChatItem) => ChatItem): void {
+    this.list = this.list.map((item) => (item.id === id ? next(item) : item))
+  }
+}
+
+function decodedPath(uri: string): string {
+  try {
+    return decodeURIComponent(uri.replace(/^file:\/\//u, ''))
+  } catch {
+    return uri
+  }
+}
+
+/** What a run left behind when its process is gone, for reading it again. */
+export function addEvents(transcript: ChatTranscript, events: readonly AiStreamEvent[]): void {
+  for (const event of events) {
+    switch (event.kind) {
+      case 'user-text':
+        transcript.add({ kind: 'user', text: event.text, attachments: [] })
+        break
+      case 'assistant-text':
+        transcript.add({ kind: 'reply', text: event.text })
+        break
+      case 'tool-use':
+        transcript.add({
+          kind: 'tool',
+          callId: '',
+          title: event.toolName,
+          toolKind: 'other',
+          status: 'completed',
+          content: [],
+        })
+        break
+      case 'stderr':
+        transcript.add({ kind: 'notice', tone: 'error', text: event.text })
+        break
+      default:
+        break
+    }
+  }
+}

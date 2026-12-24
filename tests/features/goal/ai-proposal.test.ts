@@ -1,6 +1,7 @@
 import { TFile, TFolder, type App } from 'obsidian'
 import { parseAiProposal, AI_PROPOSAL_LIMITS, type AiProposal } from '@/features/goal/proposal/AiProposal'
-import { applyAiProposal, fillSection } from '@/features/goal/proposal/AiProposalApplier'
+import { TaskCreationService } from '@/features/core/services/TaskCreationService'
+import { applyAiProposal, fillSection, type AiProposalApplierDeps } from '@/features/goal/proposal/AiProposalApplier'
 
 const headings = { purpose: '目的', successLine: '達成ライン', notes: 'メモ' }
 
@@ -118,13 +119,12 @@ function createVault() {
 
 describe('applyAiProposal', () => {
   function deps(vault: ReturnType<typeof createVault>) {
+    const service = new TaskCreationService({ app: vault.app, pathManager: { getTaskFolderPath: () => 'Tasks' } })
+    const createTask: AiProposalApplierDeps['createTask'] = (name, date, options) =>
+      service.createTaskFile(name, date, undefined, options)
     return {
       app: vault.app,
-      createTask: jest.fn(async (name: string, date: string) => {
-        const file = vault.add(`Tasks/${name}.md`, `# ${name}\n`)
-        vault.note(file).frontmatter.target_date = date
-        return file
-      }),
+      createTask: jest.fn(createTask),
       goalFolder: 'Goals',
       headings,
       today: () => '2026-12-04',
@@ -150,9 +150,10 @@ describe('applyAiProposal', () => {
     expect(result.failed).toEqual([])
     expect(result.created.map((f) => f.basename)).toEqual(['スライドを作る', '告知文を書く'])
     const slide = vault.notes.get('Tasks/スライドを作る.md')!
-    expect(slide.frontmatter).toEqual({ target_date: '2026-12-05', project: '[[講座の準備]]' })
-    expect(slide.content).toBe('# スライドを作る\n\n第1回だけ\n')
-    expect(vault.notes.get('Tasks/告知文を書く.md')!.frontmatter.target_date).toBe('2026-12-04')
+    expect(slide.content).toContain('target_date: "2026-12-05"')
+    expect(slide.content).toContain('project: "[[講座の準備]]"')
+    expect(slide.content.endsWith('# スライドを作る\n\n第1回だけ\n')).toBe(true)
+    expect(vault.notes.get('Tasks/告知文を書く.md')!.content).toContain('target_date: "2026-12-04"')
   })
 
   test('a goal proposal makes child goals and tasks under the goal and logs into its body', async () => {
@@ -170,7 +171,7 @@ describe('applyAiProposal', () => {
 
     expect(result.failed).toEqual([])
     expect(result.logged).toBe(1)
-    expect(vault.notes.get('Tasks/構成を考える.md')!.frontmatter.goal).toBe('[[講座を出す]]')
+    expect(vault.notes.get('Tasks/構成を考える.md')!.content).toContain('goal: "[[講座を出す]]"')
     const child = vault.notes.get('Goals/台本を固める.md')!
     expect(child.frontmatter).toMatchObject({ parent_goal: '[[講座を出す]]', status: 'todo', due: '2026-12-20' })
     expect(child.content).toContain('## 目的\n\n話す順を決める\n')

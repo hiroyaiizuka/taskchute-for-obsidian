@@ -43,11 +43,6 @@ const TEXT = {
   },
 } as const
 
-const ESC = String.fromCharCode(27)
-const BEL = String.fromCharCode(7)
-const OSC_SEQUENCE = new RegExp(`${ESC}\\][^${BEL}]*${BEL}`, "g")
-const CSI_SEQUENCE = new RegExp(`${ESC}\\[[0-9;?<>=]*[A-Za-z]`, "g")
-
 function writeClaude(dir: string, lang: "ja" | "en"): string {
   fs.mkdirSync(dir, { recursive: true })
   const file = path.join(dir, "claude")
@@ -58,20 +53,6 @@ function writeClaude(dir: string, lang: "ja" | "en"): string {
     { mode: 0o755 },
   )
   return file
-}
-
-async function terminalText(page: Page, taskPath: string): Promise<string> {
-  const transcript = await page.evaluate(
-    ([id, task]) => {
-      const plugin = window.app.plugins.plugins[id] as {
-        aiTaskManager?: { getRuns(): Array<{ taskPath: string; transcriptPath?: string }> }
-      }
-      return (plugin.aiTaskManager?.getRuns() ?? []).filter((run) => run.taskPath === task).pop()?.transcriptPath ?? null
-    },
-    [PLUGIN_ID, taskPath] as const,
-  )
-  if (!transcript || !fs.existsSync(transcript)) return ""
-  return fs.readFileSync(transcript, "utf8").replace(OSC_SEQUENCE, "").replace(CSI_SEQUENCE, "").replace(/\s+/g, "")
 }
 
 /**
@@ -149,7 +130,7 @@ for (const lang of ["ja", "en"] as const) {
 
       await sizeWindow(page)
       await applyAppearance(page, vault)
-      await enableAiTasks(page, writeClaude(testInfo.outputPath("bin"), lang), "terminal")
+      await enableAiTasks(page, writeClaude(testInfo.outputPath("bin"), lang))
       await page.evaluate((id) => {
         const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
         plugin.settings.recipeFeatureEnabled = true
@@ -198,9 +179,7 @@ for (const lang of ["ja", "en"] as const) {
       await expect.poll(() => rowState(taskRow(page, p(t.headings))), { timeout: 30_000 }).toBe("idle")
       // The first session-history listing reads every local session; do it before any shot.
       await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
-      await expect(page.locator(".ai-session-history__message")).toBeVisible({ timeout: 300_000 })
-      await expect(page.locator(".ai-session-history__list .ai-session-history__message")).not.toHaveText(/…|\.\.\./, { timeout: 300_000 })
-      await page.locator(".ai-run-pane__sidebar-history").click()
+      await expect(page.locator(".ai-chat__list-message")).toHaveText("", { timeout: 300_000 })
 
       // 9. A comment on the running task.
       const plan = taskRow(page, p(t.plan))
@@ -255,19 +234,16 @@ for (const lang of ["ja", "en"] as const) {
       // 4. The AI pane with the real Claude Code.
       await research.locator(".play-stop-button").click()
       await expect.poll(() => rowState(research)).toBe("running")
-      await page.locator(".ai-run-pane .xterm").first().waitFor()
-      await expect.poll(async () => (await terminalText(page, p(t.research))).length, { timeout: 120_000 }).toBeGreaterThan(400)
+      await expect(page.locator(".ai-chat__reply").first()).not.toBeEmpty({ timeout: 120_000 })
       await page.waitForTimeout(12_000)
       await page.screenshot({ path: path.join(OUT, lang, "04-ai-run-pane.png") })
 
       // 5. Session history, searched.
       await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
-      const history = page.locator(".ai-run-pane__sidebar-history-view")
-      await expect(history.locator(".ai-session-history__row").first()).toBeVisible({ timeout: 90_000 })
-      await history.locator(".ai-session-history__search").fill(t.search)
-      await expect(history.locator(".ai-session-history__row").first()).toBeVisible({ timeout: 60_000 })
-      await shot(page, lang, "05-session-history", [page.locator(".ai-run-pane")], 0)
-      await page.locator(".ai-run-pane__sidebar-history").click()
+      const list = page.locator(".ai-chat__list")
+      await list.locator(".ai-chat__list-search input").fill(t.search)
+      await expect(list.locator(".ai-chat__row:visible").first()).toBeVisible({ timeout: 90_000 })
+      await shot(page, lang, "05-session-history", [page.locator(".ai-chat")], 0)
 
       // 7. A recipe opened from its icon.
       const headings = taskRow(page, p(t.headings))

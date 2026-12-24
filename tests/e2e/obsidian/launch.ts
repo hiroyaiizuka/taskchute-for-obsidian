@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { type Browser, type Page, chromium } from "@playwright/test"
 import { shutDownAiRuntime } from "./broker"
+import { pathWithoutAgents } from "./pathWithoutAgents"
 import { PLUGIN_ID, REPO_ROOT, pluginArtifactsDir } from "./paths"
 
 export type ObsidianLanguage = "en" | "ja"
@@ -283,6 +284,9 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
   seedVaultFiles(vaultDir, options.seedVault ?? {})
   linkUserFonts(home.HOME)
   const port = await freePort()
+  const ownPath = options.processPath ?? process.env.PATH ?? ""
+  // The tests with the real Claude Code need the programs of this machine.
+  const usesRealAgent = process.env.TASKCHUTE_E2E_REAL_CLAUDE === "1"
 
   const child = spawn(
     options.obsidianExecutable,
@@ -295,7 +299,7 @@ async function launchOnce(options: LaunchOptions): Promise<ObsidianSession> {
         ...localeEnv(process.env),
         LD_LIBRARY_PATH: options.ldLibraryPath,
         ...homeEnv(options.home),
-        ...(options.processPath !== undefined ? { PATH: options.processPath } : {}),
+        PATH: usesRealAgent ? ownPath : pathWithoutAgents(ownPath, path.join(options.workDir, "path")),
       },
     },
   )

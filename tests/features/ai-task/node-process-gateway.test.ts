@@ -411,6 +411,7 @@ describe('NodeProcessGateway', () => {
         terminateWindowsTree,
         readProcessBirthToken,
         terminateWindowsTreeSync,
+        () => Promise.resolve('original-start-time'),
       )
       const handle = gateway.spawnProcess({
         command: process.execPath,
@@ -419,6 +420,7 @@ describe('NodeProcessGateway', () => {
       })
       expect(handle.pid).toBeGreaterThan(0)
 
+      await Promise.resolve()
       gateway.reapRendererOwnedProcessesForExit()
       expect(terminateWindowsTreeSync).toHaveBeenCalledWith(handle.pid)
 
@@ -431,12 +433,36 @@ describe('NodeProcessGateway', () => {
       await exited
     }, 15_000)
 
+    test('a launch does not wait for the Windows start time, and quitting before it is known stops its whole tree', async () => {
+      const terminateWindowsTreeSync = jest.fn(() => false)
+      const readProcessBirthToken = jest.fn(() => 'original-start-time')
+      const gateway = new NodeProcessGateway(
+        undefined,
+        'win32',
+        () => false,
+        readProcessBirthToken,
+        terminateWindowsTreeSync,
+        () => new Promise(() => undefined),
+      )
+      const handle = gateway.spawnProcess({
+        command: process.execPath,
+        args: ['-e', 'setInterval(function () {}, 1000)'],
+        env: gateway.getBaseEnv(),
+      })
+      const exited = new Promise<void>((resolve) =>
+        handle.onExit(() => resolve()),
+      )
+      gateway.reapRendererOwnedProcessesForExit()
+      await exited
+      expect(readProcessBirthToken).not.toHaveBeenCalled()
+      expect(terminateWindowsTreeSync).toHaveBeenCalledWith(handle.pid)
+    }, 15_000)
+
     test('does not taskkill a Windows PID reused after the renderer-exit snapshot', async () => {
       const terminateWindowsTree = jest.fn(() => false)
       const terminateWindowsTreeSync = jest.fn(() => true)
       const readProcessBirthToken = jest
         .fn<string | null, []>()
-        .mockReturnValueOnce('original-start-time')
         .mockReturnValue('replacement-start-time')
       const gateway = new NodeProcessGateway(
         undefined,
@@ -444,6 +470,7 @@ describe('NodeProcessGateway', () => {
         terminateWindowsTree,
         readProcessBirthToken,
         terminateWindowsTreeSync,
+        () => Promise.resolve('original-start-time'),
       )
       const handle = gateway.spawnProcess({
         command: process.execPath,
@@ -452,12 +479,12 @@ describe('NodeProcessGateway', () => {
       })
       expect(handle.pid).toBeGreaterThan(0)
 
-      // The first token is captured at spawn. The second represents the same
-      // numeric PID after the reaper took its Map snapshot but before it
-      // reached taskkill.
+      // The token asked for at spawn differs from the one of the same numeric
+      // PID after the reaper took its Map snapshot but before it reached taskkill.
+      await Promise.resolve()
       gateway.reapRendererOwnedProcessesForExit()
 
-      expect(readProcessBirthToken).toHaveBeenCalledTimes(2)
+      expect(readProcessBirthToken).toHaveBeenCalledTimes(1)
       expect(terminateWindowsTreeSync).not.toHaveBeenCalled()
 
       // The reaper correctly skipped the synthetic replacement; clean up the

@@ -1,10 +1,9 @@
-import { isProjectInstructionsFrontmatter } from '@/features/project/instructions/ProjectInstructionsConfig'
+import { listOpenProjects } from '@/features/project/openProjects'
 import { Notice, TFile } from 'obsidian'
 import { applyProjectLink } from '@/features/project/projectLink'
 import { rememberTaskProject } from '@/features/project/taskProject'
-import { TaskData, TaskInstance, TaskChutePluginLike, ProjectBoardStatus } from '@/types'
+import { TaskData, TaskInstance, TaskChutePluginLike } from '@/types'
 import ProjectPickerModal from '../modals/ProjectPickerModal'
-import { listFilesInFolder } from '@/utils/vaultFiles'
 import { ProjectBoardService } from '@/services/projects'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import { t, type ScopedTranslator } from '@/i18n'
@@ -125,22 +124,7 @@ export default class ProjectController {
   }
 
   getProjectFiles(): TFile[] {
-    const projectFolderPath = this.host.plugin.pathManager.getProjectFolderPath()
-    if (!projectFolderPath) return []
-
-    const inScope = listFilesInFolder(this.host.app, projectFolderPath, { markdownOnly: true })
-
-    const filtered = inScope.filter((file) => {
-      const cache = this.host.app.metadataCache.getFileCache(file)
-      if (isProjectInstructionsFrontmatter(cache?.frontmatter)) return false
-      const statusValue = cache?.frontmatter?.status as unknown
-      const status = normalizeProjectModalStatus(statusValue)
-      return status === 'todo' || status === 'in-progress'
-    })
-
-    return filtered.sort((a, b) =>
-      a.path.localeCompare(b.path, undefined, { sensitivity: 'base' }),
-    )
+    return listOpenProjects(this.host.app, this.host.plugin.pathManager)
   }
 
   private async writeProject(task: TaskData, file: TFile, project: TFile | null, fallback = ''): Promise<void> {
@@ -261,19 +245,4 @@ export default class ProjectController {
       new Notice(this.host.tv('notices.projectOpenFailed', 'Failed to open project file'))
     }
   }
-}
-function normalizeProjectModalStatus(value: unknown): ProjectBoardStatus {
-  if (typeof value === 'string') {
-    const normalized = value.trim().toLowerCase()
-    if (normalized === 'done' || normalized === 'completed') {
-      return 'done'
-    }
-    if (normalized === 'in-progress' || normalized === 'in_progress' || normalized === 'in progress') {
-      return 'in-progress'
-    }
-    if (normalized === 'todo' || normalized === 'to-do' || normalized === 'not started') {
-      return 'todo'
-    }
-  }
-  return 'todo'
 }

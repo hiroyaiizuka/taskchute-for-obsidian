@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey, writeFakeClaude } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-421: tasks and projects link to a goal. A task takes its project's
 // goal unless it has its own; the row shows which, and the ⚙ menu picks it.
@@ -186,9 +187,9 @@ test("a task's goal can be picked in the phone layout", async ({ obsidian }) => 
   await expect.poll(async () => (await frontmatterOf(page, ALONE))?.["goal"]).toBe("[[Get students]]")
 })
 
-test("a new AI task picks its goal, then one of that goal's projects, from rows (plan C)", async ({ obsidian }, testInfo) => {
+test("a new AI task picks its goal, then one of that goal's projects, from rows (plan C)", async ({ obsidian, home }) => {
   const { page } = obsidian
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   await setUp(page, {
     [`${PROJECTS}/Ad campaign.md`]: ["---", "status: todo", 'goal: "[[Get students]]"', "---", ""],
   })
@@ -261,9 +262,9 @@ test("a new AI task picks its goal, then one of that goal's projects, from rows 
   await expect(badge(page, created)).toHaveAttribute("title", 'Goal: Get students (from the project "Ad campaign")')
 })
 
-test("a goal alone is written to the task, and changing the goal clears the project", async ({ obsidian }, testInfo) => {
+test("a goal alone is written to the task, and changing the goal clears the project", async ({ obsidian, home }) => {
   const { page } = obsidian
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   await setUp(page, {
     [`${PROJECTS}/Ad campaign.md`]: ["---", "status: todo", 'goal: "[[Get students]]"', "---", ""],
   })
@@ -296,9 +297,9 @@ test("a goal alone is written to the task, and changing the goal clears the proj
   expect((await frontmatterOf(page, created))?.["project"]).toBeUndefined()
 })
 
-test("the add-task dialog has no goal or project row while goals are off", async ({ obsidian }, testInfo) => {
+test("the add-task dialog has no goal or project row while goals are off", async ({ obsidian, home }) => {
   const { page } = obsidian
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   await setGoals(page, false)
   await openTaskChute(page)
   await page.locator(".taskchute-view-root .add-task-button").click()
@@ -309,9 +310,9 @@ test("the add-task dialog has no goal or project row while goals are off", async
   await expect(modal.locator(".ai-task-link-row--project")).toHaveCount(0)
 })
 
-test("LEV-396: from the AI list, + opens a new task as an AI task; from the mixed list, as a human task", async ({ obsidian }, testInfo) => {
+test("LEV-396: from the AI list, + opens a new task as an AI task; from the mixed list, as a human task", async ({ obsidian, home }) => {
   const { page } = obsidian
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   await openTaskChute(page)
   const view = page.locator(".taskchute-view-root")
   const modal = page.locator(".modal-container")

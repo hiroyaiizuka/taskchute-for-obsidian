@@ -26,7 +26,7 @@ and keep a reliable log of what actually happened.
 - Comment on a running task, and leave comments for the day (today's comments).
 - Assign a recipe to a task — a reusable way of working: definition of done, steps, quality checks, and constraints.
 - Export tasks to Google Calendar URL scheme.
-- AI tasks (Pro): hand off work to Claude Code, Codex, or Cursor and run it in a terminal (desktop only).
+- AI tasks (Pro): hand off work to Claude Code, Codex, Cursor, or Antigravity and talk with it in a chat (desktop only).
 - Japanese/English UI (follows Obsidian's language setting).
 
 ## Commands
@@ -102,14 +102,14 @@ A vault an earlier version set up keeps its singular folders (`Task`, `Log`, `Re
 
 ## AI tasks (Pro, desktop only)
 
-Hand a task off to an AI agent (Claude Code / Codex / Cursor) and run it in a real terminal embedded in the "AI runs" pane below the task list. The interactive TUI renders there, the task's instructions are submitted automatically, and you can type into the session directly at any time — exactly as if you had launched the CLI in your own terminal.
+Hand a task off to an AI agent (Claude Code / Codex / Cursor / Antigravity) and talk with it in a chat in the right sidebar. The task's instructions are sent automatically; you can write more at any time, answer what the agent asks for permission to do, and stop a reply.
 
 See the official docs for details: [AI tasks and the Pro license](https://obsidian.levers.co.jp/howto/pro-license)
 
 - Needs an activated **Pro license**. Enter your activation code in `TaskChute settings` → `Pro settings` and turn on `Enable AI tasks`. The same page lists the devices currently holding a seat and lets you release one. The activation code is stored per device and is not synced. See [Network use](#network-use) for what activation sends.
-- Works on Windows (Windows 10 version 1809 or later), macOS, and Linux. It does not work on mobile. On macOS and Linux, the terminal runs on Node.js.
-- The plugin only launches the CLI you already have: **Claude Code (`claude`), Codex (`codex`), and Cursor (`cursor-agent`) must be installed and authenticated separately by you.** The plugin itself handles no API keys. The CLI talks to its provider under the account you authenticated it with.
-- The CLI is auto-detected. Only if detection fails, set the absolute path in the matching CLI path (advanced fallback) field in `Pro settings`.
+- Works on Windows, macOS, and Linux. It does not work on mobile.
+- The plugin talks to the agents over the [Agent Client Protocol](https://agentclientprotocol.com) (ACP) and only launches programs you installed and signed in to yourself: **Claude Code (`claude`), Node.js 22 or later and `@agentclientprotocol/claude-agent-acp` for Claude; Node.js and `@agentclientprotocol/codex-acp` for Codex; the CLI alone for Cursor (`cursor-agent`) and Antigravity (`agy`).** When something is missing, the chat says so, and its setup window shows what it is and the command that installs it on your OS. The plugin never installs anything itself. It handles no API keys. The agent talks to its provider under the account you signed in with.
+- The programs are found automatically. Only if a CLI is not found, set its absolute path under `Model and path` in `Pro settings`. `Check` there tells whether an agent is ready to use.
 
 ### Network use
 
@@ -121,15 +121,12 @@ The plugin makes network requests for exactly one purpose: verifying a Pro licen
 
 ### Files outside the vault
 
-AI tasks need a few files on this device that are not in your vault. None of this happens on mobile or without a Pro license. Apart from finding the CLIs, which the `Pro settings` page also does, it happens only while AI tasks are turned on. None of these files is sent anywhere: the license check above is the plugin's only network use.
+AI tasks need a few files on this device that are not in your vault. None of this happens on mobile or without a Pro license. It happens only while AI tasks are turned on. None of these files is sent anywhere: the license check above is the plugin's only network use.
 
-- **The CLIs' session files** — to list, search, and resume past conversations (session history), the plugin reads the files each CLI keeps in your home folder: `~/.claude/projects/` (Claude Code), `~/.codex/sessions/` and `~/.codex/session_index.jsonl` (Codex), `~/.cursor/chats/` (Cursor), and `~/.gemini/antigravity-cli/` (Antigravity). It only reads them. Cursor and Antigravity keep part of this in SQLite databases, which the plugin opens read-only. SQLite itself may then create `-shm` and `-wal` helper files next to a database. The conversations are not changed. The text the plugin extracts for search is kept in Obsidian's own storage on this device, not in the vault.
+- **The CLIs' session files** — to list, search, and go on with past chats, the plugin reads the files each CLI keeps in your home folder: `~/.claude/projects/` (Claude Code), `~/.codex/sessions/` and `~/.codex/session_index.jsonl` (Codex), `~/.cursor/chats/` (Cursor), and `~/.gemini/antigravity-cli/` (Antigravity). It only reads them. Cursor and Antigravity keep part of this in SQLite databases, which the plugin opens read-only. SQLite itself may then create `-shm` and `-wal` helper files next to a database. The conversations are not changed. The text the plugin extracts for search is kept in Obsidian's own storage on this device, not in the vault.
 - **The CLIs' settings files** — to show which model a CLI uses by default, the plugin reads `~/.claude/settings.json`, `~/.codex/config.toml`, `~/.cursor/cli-config.json`, or `~/.gemini/antigravity-cli/settings.json`. Read only.
-- **Finding the CLIs and Node.js** — so that it can start the CLIs and the terminal, the plugin looks for the CLIs and for the Node.js the terminal runs on in the usual install folders: Homebrew, `/usr/local/bin`, Node.js version managers in your home folder, and on Windows `%LOCALAPPDATA%`, `%APPDATA%`, `%ProgramFiles%`, `%USERPROFILE%`, and the like. In those folders it only checks that a file exists and can run. On macOS and Linux it runs your login shell to read its `PATH` and look the CLIs up. To list their models, it also runs Codex, Cursor, and Antigravity, which may ask their own services for the list.
-- **Terminal broker files** — terminals run in a separate process, the broker, so that they keep running when Obsidian reloads. The broker keeps small files in the system's temporary folder (`$TMPDIR` on macOS, usually `/tmp` on Linux, `%TEMP%` on Windows), named `taskchute-plus-ai-broker-<hash>.json` and similar, where the hash comes from the vault's path. They hold the broker's local address and access token, the terminals it still has to stop, a record of the processes each terminal started (their ids and command names), and small Node.js and Python start-up hooks that let it stop every one of those processes. Node.js and Python programs that run in a terminal load these hooks (through `NODE_OPTIONS` and `PYTHONPATH`). The plugin creates and deletes these files. On macOS and Linux only your user account can read them. The broker accepts connections only from this device (`127.0.0.1`).
-- **Terminal transcripts** — while a terminal is running, whether for an AI run or a plain terminal (+), its output is recorded in a transcript file in the same temporary folder. Small helper files sit next to it. On macOS and Linux, `.tty` and `.tty.pid` hold the terminal's device name and a process id. On Windows, `.fg` holds the process id, start time, and full command line (arguments included) of the newest program the terminal started. On macOS and Linux only your user account can read the transcript itself. An AI run's log note is made from what the terminal shows; the transcript is used only when that cannot be read. A plain terminal's transcript is not saved anywhere. When the terminal ends, the plugin deletes all of these files.
-- **CLI exit markers** — for goal and project AI sessions (whose task ends when the AI CLI exits even if the terminal stays open as a shell), the plugin creates a small file named `taskchute-<runId>.cli-exit` in the same temporary folder. When the CLI exits, the terminal writes only the CLI's exit code and exit time (in Unix seconds) to it. On macOS and Linux only your user account can read it. The plugin deletes the file once read, or when the terminal ends.
-- **The working directory** — an AI task runs its CLI in its working directory, which can be a folder outside the vault once you allow it on this device. What the CLI reads and writes there is up to the CLI and your instructions. The pane's file list reads that folder when you browse it, and writes a file only when you save an edit to it. It does not follow links that lead out of the folder. A plain terminal (+) opens your shell in that folder.
+- **Finding the CLIs, the ACP adapters, and Node.js** — the plugin looks for them in the usual install folders: Homebrew, `/usr/local/bin`, Node.js version managers in your home folder, and on Windows `%LOCALAPPDATA%`, `%APPDATA%`, `%ProgramFiles%`, `%USERPROFILE%`, and the like. In those folders it only checks that a file exists and can run. On macOS and Linux it runs your login shell to read its `PATH` and look the programs up. To list their models, it also runs Codex, Cursor, and Antigravity, which may ask their own services for the list. When you press `Check` in the settings, the setup window is open, or an agent did not start, it runs them to read their version and whether you are signed in.
+- **The working directory** — an AI task runs its agent in its working directory, which can be a folder outside the vault once you allow it on this device. What the agent reads and writes there is up to the agent, your instructions, and what you allow in the chat.
 
 ### Creating AI tasks
 
@@ -151,22 +148,21 @@ Summarize the open questions in this project and propose next steps.
 ```
 
 - Of `ai_task_args`, only the arguments the creation screen can set are passed to the CLI. Any others are not used, and a notice is shown instead (so a synced or shared note cannot change what the CLI does on its own).
-- "Skip permissions," and a working directory outside the vault (and, for Cursor, "Trust this folder"), need to be allowed on this device. The first ▶ run asks for confirmation, and the allowance is stored on this device only (not synced).
+- "Skip permissions," and a working directory outside the vault, need to be allowed on this device. The first ▶ run asks for confirmation, and the allowance is stored on this device only (not synced).
 
 ### Running
 
-- Starting a task row with ▶ opens a terminal tab in the "AI runs" pane. + opens a plain terminal, ◫ splits the pane, and the file list lets you open files in the working directory.
-- Each run saves a log note (the terminal transcript, colors stripped) under `TaskChute/AI/Logs/YYYY-MM/`, and log notes older than `Run log retention (days)` (default 30) are moved to the trash automatically. In conversation mode, every follow-up gets a log note of its own that links to the one before it; an earlier note past the retention period goes to the trash even while the conversation goes on, and the link to it then leads nowhere. `cost_usd` in a log note is the cost of that turn alone, and is left out when it cannot be told for sure. The pane shows the cost and the number of turns that Claude reports only for the first turn; for a follow-up, see `cost_usd` and `num_turns` in its log note.
-- **Session history**: list and full-text search past Claude Code / Codex / Cursor conversations that ran in a vault folder, and resume one (command `Open AI session history`).
+- Starting a task row with ▶ opens its chat in the right sidebar. The chat stays open after a reply, so that you can go on; ■ on the task ends it. `New chat` starts one that belongs to no task.
+- Each run of a task saves a log note under `TaskChute/AI/Logs/YYYY-MM/`, and log notes older than `Run log retention (days)` (default 30) are moved to the trash automatically. The conversation itself stays in the agent's own files.
+- **Past chats**: the list shows and searches the Claude Code / Codex / Cursor / Antigravity conversations that ran in a vault folder (command `Open AI chats`). Open one to read it; send a message to go on with it.
 - **Automatic start**: an AI task that is a routine starts automatically at its scheduled time (checked once a minute, once a day). Because an automatic start cannot ask for confirmation, "Skip permissions" runs in auto mode unless it has already been allowed, and the task will not start in a working directory that has not been allowed.
-- **Linking to a human task**: in the routine settings' "Obsidian integration" section, you can make an AI task start whenever a human task with a chosen name starts. Stopping, resetting, deleting, and moving the date stay linked too.
+- **Linking to a human task**: in the routine settings' "Obsidian integration" section, you can make an AI task start whenever a human task with a chosen name starts. Stopping, resetting, and moving the date stay linked too. When you delete one of the two, a checkbox in the confirmation dialog decides whether the linked one goes too. It starts checked, except when you delete the AI task and the human task is not a routine, because the human task's note would go to the trash.
 - **Recipes**: assign a recipe to an AI task and its definition of done, steps, quality checks, and constraints are attached to the first instructions sent to it.
 
-### When the terminal is unavailable
+### When a chat stops
 
-- The terminal is used everywhere by default. Where it isn't available, the run uses conversation mode instead — the CLI runs non-interactively, events render as text in the pane, and follow-up instructions are sent from the pane's input box — and a notice says why.
-- **Windows** runs the terminal inside a Windows pseudo console (ConPTY) hosted by the built-in Windows PowerShell, so nothing extra has to be installed. It needs Windows 10 version 1809 or later. The first terminal run checks that the pseudo console works on the machine; where it cannot (an older build, or PowerShell locked down by policy), it runs in conversation mode instead. On Windows the pane does not offer plain shell sessions (+ or split), and a terminal session ends when the CLI exits.
-- **When a terminal will not start**: terminals run in a separate process (the broker) that keeps running across Obsidian reloads and updates. If the broker can no longer start terminals — after a Node.js upgrade, for example — and no other terminal is running, TaskChute starts a new broker and tries once more by itself. While terminals are running, use the "Restart terminals" button on the failure notice or the command `Restart AI terminals` (running terminals end).
+- **Something is missing, or you are signed out**: the chat shows a card with `Open setup` or `Sign in`. Once it is solved, the message you sent goes out by itself.
+- **The agent ended, or Obsidian was closed or reloaded**: the conversation so far is kept, and `Continue` goes on from there.
 
 ## Development
 

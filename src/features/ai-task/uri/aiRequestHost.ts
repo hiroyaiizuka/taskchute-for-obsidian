@@ -1,5 +1,6 @@
 import { TFile, type App } from 'obsidian'
-import { VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
+import type { TaskChutePluginLike } from '@/types'
+import { inBackgroundView } from '@/app/taskchute/inBackgroundView'
 import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import { RunningTasksService } from '@/features/core/services/RunningTasksService'
@@ -32,11 +33,6 @@ const BACKGROUND_VIEW_METHODS: Array<keyof TaskChuteView> = [
   'stopTaskTimersForRequest',
   'hasRunningTimerOnScreen',
 ]
-
-/** What a view in the workspace offers for `close-ai-tabs`: the TaskChute view and the goal tree. */
-interface FinishedRunTabCloser {
-  closeFinishedAiRunTab(runId: string): boolean
-}
 
 /** The Obsidian side of an obsidian://taskchute request: the vault, the views, the AI manager. */
 export function createAiRequestHost(
@@ -91,25 +87,17 @@ export function createAiRequestHost(
       const result = await inView(owner, viewController, (v) => v.stopTaskTimersForRequest(taskPath))
       if (result === 'no-view') return 'no-view'
       // Any other view still showing the row running reads the stop back in,
-      // without logging the completion a second time.
-      for (const view of views) {
-        if (view !== owner && view.hasRunningTimerOnScreen(taskPath)) {
+      // without logging the completion a second time. One opened meanwhile may
+      // still be loading what was there before the stop.
+      for (const view of viewController.getViews()) {
+        if (view !== owner && (!views.includes(view) || view.hasRunningTimerOnScreen(taskPath))) {
           await view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
         }
       }
       return 'done'
     },
     closeRunTabs: (runIds) => {
-      const closers = [VIEW_TYPE_TASKCHUTE, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS]
-        .flatMap((type) => plugin.app.workspace.getLeavesOfType(type))
-        .map((leaf) => leaf.view as Partial<FinishedRunTabCloser> | undefined)
-        .filter((view): view is FinishedRunTabCloser => typeof view?.closeFinishedAiRunTab === 'function')
-      for (const runId of runIds) {
-        let shown = false
-        for (const closer of closers) shown = closer.closeFinishedAiRunTab(runId) || shown
-        // Shown nowhere: the manager's record is the tab, back on the next pane mount.
-        if (!shown) plugin.aiTaskManager?.releaseRun(runId)
-      }
+      for (const runId of runIds) plugin.aiTaskManager?.releaseRun(runId)
     },
   }
 }
@@ -145,16 +133,7 @@ async function inView<T>(
   work: (view: RequestView) => Promise<T>,
 ): Promise<T | 'no-view'> {
   if (view) return work(view)
-  const session = await viewController.createBackgroundView(BACKGROUND_VIEW_METHODS)
-  if (!session) return 'no-view'
-  try {
-    // Its first load may still be on its way; acting before it lands would
-    // race the restore of the running timers.
-    await session.view.reloadTasksAndRestore({ runBoundaryCheck: false, queueIfInProgress: true })
-    return await work(session.view)
-  } finally {
-    session.close()
-  }
+  return inBackgroundView(viewController, BACKGROUND_VIEW_METHODS, work)
 }
 
 function describeTaskNote(app: App, file: TFile): AiRequestTaskNote {

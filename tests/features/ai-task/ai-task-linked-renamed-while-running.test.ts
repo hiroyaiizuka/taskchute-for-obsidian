@@ -4,6 +4,7 @@ import { Obsidian, TASKS } from './renamedNoteHarness'
 const HUMAN = `${TASKS}/Write.md`
 const AI = `${TASKS}/Review.md`
 
+type HumanIs = 'humanTask' | 'humanRoutine'
 type Renamed = 'nothing' | 'the AI' | 'the human task' | 'both' | 'the human task twice' | 'the human task and back'
 
 describe('one note of a linked pair is renamed while its AI runs (LEV-572)', () => {
@@ -43,9 +44,9 @@ describe('one note of a linked pair is renamed while its AI runs (LEV-572)', () 
     obsidian.children[0].exit(0)
     await flush()
   }
-  const begin = async (startedFrom: 'human' | 'ai', mode?: 'headless' | 'terminal') => {
+  const begin = async (startedFrom: 'human' | 'ai', mode?: 'headless' | 'terminal', humanIs: HumanIs = 'humanTask') => {
     obsidian = new Obsidian(mode)
-    human = obsidian.humanTask('Write', 'tc-write')
+    human = obsidian[humanIs]('Write', 'tc-write')
     ai = obsidian.linkedRoutine('Review', 'tc-review', 'Write')
     await obsidian.openView()
     await obsidian.play(startedFrom === 'human' ? human : ai)
@@ -67,14 +68,14 @@ describe('one note of a linked pair is renamed while its AI runs (LEV-572)', () 
     ['the human task goes back to idle', () => obsidian.reset(human), { human: 'idle', ai: 'idle' }, ['SIGTERM']],
     ['the AI goes back to idle', () => obsidian.reset(ai), { human: 'idle', ai: 'idle' }, ['SIGTERM']],
     ['the human task is deleted', () => obsidian.delete(human), { human: 'gone', ai: 'gone' }, ['SIGTERM']],
-    ['the AI is deleted', () => obsidian.delete(ai), { human: 'gone', ai: 'gone' }, ['SIGTERM']],
+    ['the AI is deleted', () => obsidian.delete(ai), { human: 'running', ai: 'gone' }, ['SIGTERM']],
     ['the human task moves to tomorrow', () => obsidian.moveToDate(human, '2026-12-17'), { human: 'gone', ai: 'gone' }, []],
     ['the AI moves to tomorrow', () => obsidian.moveToDate(ai, '2026-12-17'), { human: 'gone', ai: 'gone' }, []],
   ]
 
   describe.each(['human', 'ai'] as const)('started from the %s row', (startedFrom) => {
     describe.each(Object.keys(renames) as Renamed[])('%s renamed', (renamed) => {
-      test.each(ends)('%s: both sides go the same way', async (_name, end, expected, killed) => {
+      test.each(ends)('%s: each side ends as it should', async (_name, end, expected, killed) => {
         await begin(startedFrom)
         await renames[renamed]()
         expect(states()).toEqual({ human: 'running', ai: 'running' })
@@ -86,6 +87,33 @@ describe('one note of a linked pair is renamed while its AI runs (LEV-572)', () 
         expect(obsidian.children[0].killed).toEqual(killed)
         await obsidian.views[0].reloadTasksAndRestore()
         expect(states()).toEqual(expected)
+      })
+
+      test('the AI is deleted, and ■ then finishes the human task', async () => {
+        await begin(startedFrom)
+        await renames[renamed]()
+        await obsidian.delete(ai)
+        obsidian.children[0].exit(null, 'SIGTERM')
+        await flush()
+
+        await obsidian.stop(human)
+
+        expect(states()).toEqual({ human: 'done', ai: 'gone' })
+        expect(obsidian.log().map((entry) => entry.taskPath)).toEqual([human])
+        expect(obsidian.timers()).toEqual([])
+      })
+
+      test('the AI is deleted and the human task is a routine: both rows go, and the note stays', async () => {
+        await begin(startedFrom, undefined, 'humanRoutine')
+        await renames[renamed]()
+
+        await obsidian.delete(ai)
+
+        expect(states()).toEqual({ human: 'gone', ai: 'gone' })
+        expect(obsidian.children[0].killed).toEqual(['SIGTERM'])
+        expect(obsidian.vault.files.has(human)).toBe(true)
+        await obsidian.views[0].reloadTasksAndRestore()
+        expect(states()).toEqual({ human: 'gone', ai: 'gone' })
       })
     })
   })
@@ -285,9 +313,9 @@ describe('one note of a linked pair is renamed while its AI runs (LEV-572)', () 
 
   describe('renamed while the AI is still getting ready', () => {
     /** ▶ on the human task; the AI gets no further than reading its prompt until it may. */
-    const beginSlowly = async () => {
+    const beginSlowly = async (humanIs: HumanIs = 'humanTask') => {
       obsidian = new Obsidian()
-      human = obsidian.humanTask('Write', 'tc-write')
+      human = obsidian[humanIs]('Write', 'tc-write')
       ai = obsidian.linkedRoutine('Review', 'tc-review', 'Write')
       await obsidian.openView()
       const { vault } = obsidian.vault.app
@@ -308,7 +336,7 @@ describe('one note of a linked pair is renamed while its AI runs (LEV-572)', () 
     describe.each(['the AI', 'the human task', 'both', 'the human task twice', 'the human task and back'] as const)(
       '%s renamed',
       (renamed) => {
-        test.each(ends.slice(0, 7))('%s: both sides go the same way', async (_name, end, expected, killed) => {
+        test.each(ends.slice(0, 7))('%s: each side ends as it should', async (_name, end, expected, killed) => {
           const slow = await beginSlowly()
           slow.goOn()
           await renames[renamed]()
@@ -320,6 +348,19 @@ describe('one note of a linked pair is renamed while its AI runs (LEV-572)', () 
 
           expect(states()).toEqual(expected)
           expect(obsidian.children[0].killed).toEqual(killed)
+          expect(remembered().filter(Boolean)).toEqual([])
+        })
+
+        test('the AI is deleted and the human task is a routine: both rows go', async () => {
+          const slow = await beginSlowly('humanRoutine')
+          slow.goOn()
+          await renames[renamed]()
+          await slow.started()
+
+          await obsidian.delete(ai)
+
+          expect(states()).toEqual({ human: 'gone', ai: 'gone' })
+          expect(obsidian.children[0].killed).toEqual(['SIGTERM'])
           expect(remembered().filter(Boolean)).toEqual([])
         })
       },

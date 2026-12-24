@@ -66,6 +66,15 @@ async function releasedMainJs(version: string): Promise<string> {
   return file
 }
 
+/** AI tasks, in terminals where the release still has them. */
+async function enableTerminals(page: Page, claudePath: string): Promise<void> {
+  await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+    plugin.settings.aiTaskRunMode = "terminal"
+  }, PLUGIN_ID)
+  await enableAiTasks(page, claudePath)
+}
+
 /** Replace the installed main.js and load the plugin again, as an update does. */
 async function installAndReload(page: Page, vaultDir: string, mainJs: string): Promise<void> {
   fs.copyFileSync(mainJs, path.join(vaultDir, ".obsidian", "plugins", PLUGIN_ID, "main.js"))
@@ -225,7 +234,7 @@ async function runOldReleaseWithTerminal(
   const vault = await page.evaluate(() => (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath())
   forgetLeftoverDescriptor(vault)
   await installAndReload(page, vaultDir, await releasedMainJs(OLD_RELEASE))
-  await enableAiTasks(page, claude, "terminal")
+  await enableTerminals(page, claude)
   await openTaskChute(page)
   await startShell(page, "OLD")
 
@@ -296,7 +305,7 @@ async function updateToThisBuild(
       }
     })
     await installAndReload(page, vaultDir, thisBuild)
-    await enableAiTasks(page, claude, "terminal")
+    await enableTerminals(page, claude)
     await openTaskChute(page)
     await expect.poll(() => page.evaluate(() => window.__lev391ReloadRequested === true)).toBe(true)
     return
@@ -316,8 +325,13 @@ async function updateToThisBuild(
     { timeout: 30_000 },
   )
   // A new window: the license stub and settings are set again.
-  await enableAiTasks(page, claude, "terminal")
+  await enableTerminals(page, claude)
   await openTaskChute(page)
+}
+
+async function openChats(page: Page): Promise<void> {
+  await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+  await page.locator(".ai-chat__list").waitFor()
 }
 
 async function shutDown(page: Page, pids: number[]): Promise<void> {
@@ -337,12 +351,11 @@ async function shutDown(page: Page, pids: number[]): Promise<void> {
   }
 }
 
-test(`updating from ${OLD_RELEASE} with a live terminal moves to a new broker without trusting the old one`, async ({ obsidian, home }, testInfo) => {
+test(`updating from ${OLD_RELEASE} with a live terminal lets the old broker go`, async ({ obsidian, home }, testInfo) => {
   skipOnWindows(OLD_RELEASE_HAD_NO_WINDOWS_BROKER)
   const { page, vaultDir } = obsidian
   const claude = writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed")
   const { vault, old } = await runOldReleaseWithTerminal(page, vaultDir, home!, claude)
-  let fresh: Descriptor | null = null
   try {
     await updateToThisBuild(page, vaultDir, claude)
 
@@ -354,18 +367,16 @@ test(`updating from ${OLD_RELEASE} with a live terminal moves to a new broker wi
     }, PLUGIN_ID)
     expect(protocol).toBe(2)
 
-    // A terminal opened after the update runs on a fresh broker that proves itself.
-    await startShell(page, "NEW")
-    fresh = readDescriptor(vault)
-    expect(fresh?.version).toBe(2)
-    expect(fresh?.pid).not.toBe(old.pid)
+    // Conversations are chats now: nothing runs a broker of this build.
+    await openChats(page)
+    expect(readDescriptor(vault)?.pid).toBe(old.pid)
 
     // Nothing in Obsidian is connected to the old broker any more, and it was
     // not signalled: it stops itself, and its sessions, after its idle TTL.
     await expect.poll(() => connectionsTo(old.port), { timeout: 10_000 }).toBe(0)
     expect(isAlive(old.pid)).toBe(true)
   } finally {
-    await shutDown(page, [old.pid, ...(fresh ? [fresh.pid] : [])])
+    await shutDown(page, [old.pid])
   }
 })
 
@@ -373,15 +384,14 @@ test(`after updating from ${OLD_RELEASE}, a process that takes the old broker's 
   skipOnWindows(OLD_RELEASE_HAD_NO_WINDOWS_BROKER)
   const { page, vaultDir } = obsidian
   const claude = writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed")
-  const { vault, old } = await runOldReleaseWithTerminal(page, vaultDir, home!, claude)
+  const { old } = await runOldReleaseWithTerminal(page, vaultDir, home!, claude)
   let impostor: Impostor | null = null
-  let fresh: Descriptor | null = null
   try {
     // A hot reload within the old release first. Its manager is adopted with
     // a new broker client, while the terminal's handle keeps the first one,
     // out of this build's reach.
     await installAndReload(page, vaultDir, await releasedMainJs(OLD_RELEASE))
-    await enableAiTasks(page, claude, "terminal")
+    await enableTerminals(page, claude)
     await openTaskChute(page)
     expect(
       await page.evaluate(
@@ -398,11 +408,8 @@ test(`after updating from ${OLD_RELEASE}, a process that takes the old broker's 
     await expect.poll(() => isAlive(old.pid)).toBe(false)
     impostor = await startImpostor(old.port)
 
-    // Use the plugin after the takeover: open a terminal and type into it.
-    await startShell(page, "AFTER")
-    fresh = readDescriptor(vault)
-    expect(fresh?.version).toBe(2)
-    expect(fresh?.port).not.toBe(old.port)
+    // Use the plugin after the takeover.
+    await openChats(page)
     // Give any reconnect loop time to fire.
     await page.waitForTimeout(3_000)
 
@@ -410,7 +417,7 @@ test(`after updating from ${OLD_RELEASE}, a process that takes the old broker's 
     expect(impostor.connections()).toBe(0)
   } finally {
     await impostor?.close()
-    await shutDown(page, [old.pid, ...(fresh ? [fresh.pid] : [])])
+    await shutDown(page, [old.pid])
   }
 })
 
@@ -423,7 +430,7 @@ test(`an AI task ${OLD_RELEASE} was starting when the update landed never dispat
   const vault = await page.evaluate(() => (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath())
   forgetLeftoverDescriptor(vault)
   await installAndReload(page, vaultDir, await releasedMainJs(OLD_RELEASE))
-  await enableAiTasks(page, claude, "terminal")
+  await enableTerminals(page, claude)
   const { aiPath } = await createLinkedPair(page)
   await openTaskChute(page)
 
@@ -554,7 +561,7 @@ test(`a ${OLD_RELEASE} runtime whose shutdown failed is not retried after the up
     // A hot reload within the old release first: the terminal's handle keeps
     // the first broker client, out of reach of anything this build can fence.
     await installAndReload(page, vaultDir, await releasedMainJs(OLD_RELEASE))
-    await enableAiTasks(page, claude, "terminal")
+    await enableTerminals(page, claude)
     await openTaskChute(page)
     expect(
       await page.evaluate(
@@ -661,7 +668,7 @@ test(`a ${OLD_RELEASE} runtime whose handoff expired while the plugin was off st
     // A hot reload within the old release first: the terminal's handle keeps
     // the first broker client, out of reach of anything this build can fence.
     await installAndReload(page, vaultDir, await releasedMainJs(OLD_RELEASE))
-    await enableAiTasks(page, claude, "terminal")
+    await enableTerminals(page, claude)
     await openTaskChute(page)
 
     // The plugin is turned off while the broker is frozen, for longer than

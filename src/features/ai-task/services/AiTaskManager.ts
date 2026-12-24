@@ -51,6 +51,15 @@ import {
   turnLogRecord,
   unloggedEventsOfEarlierRelease,
 } from './aiRunTurns'
+import type { AcpSetupItem } from '../acp/acpSetup'
+import { getAcpAgent } from '../acp/acpAgents'
+import { AiAskError, answerOf, type AiAskOptions } from '../chat/askOnce'
+import { runHandle, type ChatConversation, type ChatConversationDeps } from '../chat/ChatConversation'
+import type { ChatItem } from '../chat/ChatTranscript'
+import { moveOrigin, type ChatOrigin, type ChatThread, type PassedNote, type ChatThreadStore } from '../chat/ChatThreadStore'
+import type { ChatRecorder } from '../chat/chatRecorder'
+import { chatName } from '../chat/chatName'
+import { allowsEverything, chatLaunchSettings } from '../chat/chatLaunchSettings'
 import type { FollowUpLogInfo } from './AiTaskLogWriter'
 import { readAiTaskConfig } from './AiTaskFrontmatterReader'
 import { getAiAgent } from '../agents'
@@ -77,7 +86,7 @@ import type {
 import type { AiBinaryResolution } from './BinaryLocator'
 import type { RecipeContextSnapshot } from '@/features/recipe/services/RecipeDelegationContextBuilder'
 import { buildRecipeDelegationPrompt } from '@/features/recipe/services/RecipeDelegationContextBuilder'
-import { composeAiTaskInitialPromptWithContext } from './AiTaskInitialPrompt'
+import { buildGoalPathBlock, buildProjectInstructionsBlock, buildProjectMemoryBlock, composeAiTaskInitialPromptWithContext, type ProjectInstructionsForPrompt } from './AiTaskInitialPrompt'
 import { assertAiRunLaunchSize } from './AiRunLaunchSizeGuard'
 import {
   AiPickCancelledError, pickedLaunch, pickedTaskConfig, supportsPickedEffort, type AiLaunchChoice, type AiSessionLaunchChoice,
@@ -314,6 +323,17 @@ export interface AiTaskManagerDeps {
     writeTerminalRunLog?(record: AiRunRecord, transcript: string): Promise<unknown>
     pruneOldLogs(): Promise<void>
   }
+  /** Makes the conversation of a run (or of the past session a pane shows). Absent: no run is a chat. */
+  chat?: {
+    createConversation(options: ChatConversationOptions): ChatConversation
+    /** Where `ask` works: outside the vault, so that the history of its chats leaves it out. */
+    quietFolder(): string
+    checkSetup: ChatSetupCheck
+    /** Signs in to the agent; resolves also when `signal` ends it. */
+    signIn(host: AiTaskHost, signal: AbortSignal): Promise<void>
+  }
+  /** Runs it once notes can be written. Absent = at once. */
+  whenVaultReady?(callback: () => void): void
   /**
    * Terminal-mode capabilities. When absent (or isSupported() is false,
    * e.g. Windows without a working ConPTY) every run is forced to headless.
@@ -380,6 +400,11 @@ export interface AiTaskManagerDeps {
       taskFile: TFile,
       frontmatter: Record<string, unknown> | undefined,
     ): Promise<{ projectName: string; text: string; notePath: string } | null>
+    /** What was learned in the project's earlier work (LEV-422). */
+    getMemory?(
+      taskFile: TFile,
+      frontmatter: Record<string, unknown> | undefined,
+    ): Promise<{ projectName: string; text: string; notePath: string } | null>
   }
   /**
    * The goal path of the task (LEV-425): its effective goal and the goals
@@ -394,6 +419,21 @@ export interface AiTaskManagerDeps {
       entries: Array<{ name: string; purpose: string; successLine: string; notePath: string }>
     } | null>
   }
+  /** The project of a task, or the goal it is of when it has none. */
+  chatOriginProvider?: {
+    getOrigin(taskFile: TFile, frontmatter: Record<string, unknown> | undefined): Pick<ChatOrigin, 'project' | 'goal'>
+    /** What a chat of no task hands over of its project. */
+    getInstructions(project: string): Promise<ProjectInstructionsForPrompt & { notePath: string } | null>
+    getMemory?(project: string): Promise<ProjectInstructionsForPrompt & { notePath: string } | null>
+    /** The goals the project serves, from the top. */
+    getGoalPath?(project: string): Promise<ReadonlyArray<{ name: string; purpose: string; successLine: string; notePath: string }>>
+    /** What a Bot is told before the first message of a chat with it. */
+    getBotInstructions?(room: string): Promise<string | undefined>
+  }
+  /** What the chats of this device were started from. */
+  chatThreads?: ChatThreadStore
+  /** Writes down a chat for the other devices of the vault. */
+  recordChat?(conversation: ChatConversation, thread: () => ChatThread | undefined): Pick<ChatRecorder, 'look'> | undefined
   /** Optional Recipe v2 preflight. Disabled/missing recipes return null. */
   recipeContextProvider?: {
     getSnapshot(
@@ -404,6 +444,18 @@ export interface AiTaskManagerDeps {
   timer?: AiGraceTimer
   log?(level: 'warn' | 'error' | 'debug', ...args: unknown[]): void
 }
+
+/** Looks at everything `host` needs before it can chat; `onChange` hears of each step. */
+export type ChatSetupCheck = (
+  host: AiTaskHost,
+  onChange: (items: readonly AcpSetupItem[]) => void,
+) => Promise<readonly AcpSetupItem[]>
+
+/** What a conversation is made from; the rest of its deps are the same for all. */
+export type ChatConversationOptions = Pick<
+  ChatConversationDeps,
+  'host' | 'cwd' | 'env' | 'settings' | 'allowsEverything' | 'isReplyOnly' | 'isOnce' | 'instructions' | 'sessionId' | 'shown' | 'onEvent'
+>
 
 /**
  * Discriminates onChange notifications: 'update' for status/event mutations,
@@ -489,11 +541,15 @@ export interface PreparedAiRun {
   readonly binaryEnvPatch?: Readonly<Record<string, string | undefined>>
   readonly terminalCommand?: AiTaskHost
   readonly recipeSnapshot: RecipeContextSnapshot | null
+  /** The past conversation a chat goes on with. */
+  readonly resumeSessionId?: string
   /**
    * A goal or project session (LEV-607): the plugin chose its prompt and
    * folder, so no working-folder consent applies, as for the sessions before.
    */
   readonly session?: true
+  /** The notes the run was started from (LEV-434). */
+  readonly origin?: ChatOrigin
   /** What the first prompt carried besides the task request (LEV-425). */
   readonly promptContext?: {
     readonly goalNotes: readonly string[]
@@ -549,6 +605,10 @@ export interface AiAgentSessionOptions {
   prompt: string
   /** Arguments before the prompt, e.g. ['--permission-mode', 'manual']. */
   extraArgs?: readonly string[]
+  /** The project note the chat is about; its AI instructions go along with the first message. */
+  project?: string
+  /** The folder of the Bot the chat is with; what it knows goes along with the first message. */
+  bot?: string
   cols?: number
   rows?: number
 }
@@ -570,6 +630,8 @@ interface InternalRun {
   /** The shell a + / split session runs (its own title is not a program's). */
   shellPath?: string
   handle: AiRunProcessHandle | null
+  /** The conversation of a chat run; also of one that is over, for reading it. */
+  chat?: ChatConversation
   /** Set alongside handle for terminal runs; carries the write() capability */
   terminalHandle: TerminalRunHandle | null
   /**
@@ -649,12 +711,34 @@ interface BoundedEventBuffer {
   omittedCount: number
 }
 
+/** A run without a process. */
+function finishedRun(record: AiRunRecord, extraArgs: readonly string[]): InternalRun {
+  return {
+    record,
+    handle: null,
+    terminalHandle: null,
+    exited: true,
+    terminalData: null,
+    terminalListeners: new Set(),
+    cwd: record.cwd,
+    extraArgs: [...extraArgs],
+    unlogged: bufferOf([]),
+    mayHaveUnknownNote: false,
+    persistQueue: Promise.resolve(),
+    consumedTranscriptPaths: new Set(),
+    exitPersisted: true,
+    needsTaskStateReconciliation: false,
+    taskStateReconciliationClaimed: false,
+    taskStateReconciliationOperation: null,
+  }
+}
+
 /**
  * Whether a run cut off now leaves a TaskChute timer of its own to settle. A
  * session whose CLI ended has none: its task ended then (LEV-607).
  */
 function leavesTaskTimer(record: AiRunRecord): boolean {
-  return record.host !== 'shell' && record[CLI_ENDED_AT] === undefined
+  return record.taskPath !== '' && record.host !== 'shell' && record[CLI_ENDED_AT] === undefined
 }
 
 function bufferOf(events: readonly AiStreamEvent[]): BoundedEventBuffer {
@@ -779,6 +863,17 @@ function isStoppingRun(record: AiRunRecord): boolean {
   return record.status === 'stopping'
 }
 
+type NoteOnDisk = { notePath: string } | null | undefined
+
+function passedNotes(goals: readonly { notePath: string }[], instructions: NoteOnDisk, memory: NoteOnDisk): PassedNote[] | undefined {
+  const notes = [
+    ...goals.map(({ notePath }): PassedNote => ({ kind: 'goal', path: notePath })),
+    ...(instructions ? [{ kind: 'instructions' as const, path: instructions.notePath }] : []),
+    ...(memory ? [{ kind: 'memory' as const, path: memory.notePath }] : []),
+  ]
+  return notes.length > 0 ? notes : undefined
+}
+
 export class AiTaskManager {
   /**
    * Read by the runtime lease on plugin hot reload. A retained manager from a
@@ -834,6 +929,10 @@ export class AiTaskManager {
    */
   private nonPersistentTransitionCleanup: Promise<void> | null = null
   private disposeError: Error | null = null
+  /** The past conversation a pane shows. */
+  private viewed: ChatConversation | null = null
+  /** See ask. */
+  private readonly asking = new Set<ChatConversation>()
   /** True only after the first broker shutdown attempt was unconfirmed. */
   private disposeShutdownFailed = false
   /** Shares one explicit retry across concurrent quit/settings callers. */
@@ -886,6 +985,7 @@ export class AiTaskManager {
     }
     for (const internal of this.runs.values()) {
       const { record } = internal
+      if (record.origin) moveOrigin(record.origin, from, to)
       const path = moved(internal.movedTo ?? record.taskPath)
       if (!ACTIVE_STATUSES.has(record.status)) internal.movedTo = path
       else if (path !== record.taskPath) {
@@ -958,7 +1058,7 @@ export class AiTaskManager {
     const taskPath = file.path
     const taskId = this.readTaskId(file)
     this.assertCanStart({ taskPath, taskId })
-    this.pendingStarts.set(taskPath, { taskPath, taskId })
+    this.pendingStarts.set(taskPath, { taskPath, taskId, instanceId: options?.instanceId })
     try {
       const prepared = await this.prepareRunCore(
         file,
@@ -1051,6 +1151,25 @@ export class AiTaskManager {
     const { session } = choice
     const frontmatter = this.deps.app.metadataCache.getFileCache(file)?.frontmatter
     if (!readAiTaskConfig(frontmatter)) throw new AiTaskNotConfiguredError(file.path)
+    if (this.deps.chat) {
+      const vaultPath = this.getVaultBasePath()
+      return Object.freeze({
+        get taskPath() { return file.path },
+        taskId: extractTaskIdFromFrontmatter(frontmatter),
+        taskName: file.basename,
+        host: choice.host,
+        mode: 'chat',
+        prompt: session.prompt,
+        cwd: session.cwd,
+        extraArgs: Object.freeze(pickedLaunch(choice).args),
+        cwdIsVault: vaultPath !== undefined && folderKey(session.cwd) === folderKey(vaultPath),
+        binaryPath: '',
+        recipeSnapshot: null,
+        ...(session.resumeSessionId === undefined ? {} : { resumeSessionId: session.resumeSessionId }),
+        session: true,
+        origin: this.chatOriginOf(file, frontmatter),
+      })
+    }
     await this.ensureTerminalSupportSettled('terminal')
     this.throwIfDisposed()
     if (!this.deps.terminal || !this.supportsSessionResume() || this.resolveRunMode('terminal') !== 'terminal') {
@@ -1104,10 +1223,10 @@ export class AiTaskManager {
    * persists it. The returned object is an identity token: only that exact
    * token can consume or release the reservation.
    */
-  reserveTaskStart(taskPath: string, taskId?: string): AiTaskStartReservation {
+  reserveTaskStart(taskPath: string, taskId?: string, instanceId?: string): AiTaskStartReservation {
     this.throwIfDisposed()
     this.assertCanStart({ taskPath, taskId })
-    const reservation = { taskPath, taskId, reservationId: Symbol(taskPath) }
+    const reservation = { taskPath, taskId, instanceId, reservationId: Symbol(taskPath) }
     this.preparedStartReservations.set(taskPath, reservation)
     return reservation
   }
@@ -1140,7 +1259,7 @@ export class AiTaskManager {
     this.throwIfDisposed()
     const { taskPath, taskId } = prepared
     this.assertCanStart({ taskPath, taskId }, reservation)
-    this.pendingStarts.set(taskPath, { taskPath, taskId })
+    this.pendingStarts.set(taskPath, { taskPath, taskId, instanceId: options?.instanceId })
     if (reservation) {
       this.preparedStartReservations.delete(prepared.taskPath)
     }
@@ -1249,7 +1368,7 @@ export class AiTaskManager {
     this.throwIfDisposed()
     const brainstorm = choice ? choice.mode === 'brainstorm' : this.brainstormStarts.has(taskPath)
     // A brainstorm has a request of its own, so it needs no Prompt section.
-    if (extractedPrompt === null && mode !== 'terminal' && recipeSnapshot === null && !brainstorm) {
+    if (extractedPrompt === null && mode === 'headless' && recipeSnapshot === null && !brainstorm) {
       throw new AiPromptNotFoundError(taskPath)
     }
     const projectInstructions = this.deps.projectInstructionsProvider
@@ -1258,6 +1377,8 @@ export class AiTaskManager {
           cache?.frontmatter,
         )
       : null
+    this.throwIfDisposed()
+    const projectMemory = (await this.deps.projectInstructionsProvider?.getMemory?.(file, cache?.frontmatter)) ?? null
     this.throwIfDisposed()
     const goalPath = this.deps.goalPathProvider
       ? await this.deps.goalPathProvider.getGoalPath(file, cache?.frontmatter)
@@ -1277,6 +1398,7 @@ export class AiTaskManager {
             notePath: this.toAbsoluteVaultPath(projectInstructions.notePath),
           }
         : null,
+      projectMemory: projectMemory && { ...projectMemory, notePath: this.toAbsoluteVaultPath(projectMemory.notePath) },
       taskPrompt: buildRecipeDelegationPrompt(
         extractedPrompt ?? '',
         recipeSnapshot,
@@ -1303,20 +1425,15 @@ export class AiTaskManager {
 
     const cwd = this.resolveCwd(config.cwd)
     const vaultPath = this.getVaultBasePath()
-    const binaryResolution = await this.deps.binaryLocator.resolve(config.host)
-    const {
-      binaryPath,
-      binaryArgsPrefix,
-      binaryEnvPatch,
-      terminalCommand,
-    } = normalizeBinaryResolution(binaryResolution)
+    // A chat looks for its programs itself and shows what is missing.
+    const { binaryPath, binaryArgsPrefix, binaryEnvPatch, terminalCommand }: NormalizedBinaryLaunch =
+      mode === 'chat'
+        ? { binaryPath: '' }
+        : normalizeBinaryResolution(await this.deps.binaryLocator.resolve(config.host))
     this.throwIfDisposed()
-    assertAiRunLaunchSize({
-      binaryPath,
-      binaryArgsPrefix,
-      extraArgs: runArgs.args,
-      prompt,
-    })
+    if (mode !== 'chat') {
+      assertAiRunLaunchSize({ binaryPath, binaryArgsPrefix, extraArgs: runArgs.args, prompt })
+    }
 
     return Object.freeze({
       // The note may be renamed before the run starts.
@@ -1330,7 +1447,8 @@ export class AiTaskManager {
       extraArgs: Object.freeze([...runArgs.args]),
       ignoredArgs: Object.freeze([...runArgs.ignoredArgs]),
       skipPermissionsDowngraded: runArgs.skipPermissionsDowngraded,
-      trustFolder: runArgs.trustFolder,
+      // Left in a note from when agents ran in a terminal; a chat passes no such option.
+      trustFolder: mode !== 'chat' && runArgs.trustFolder,
       cwdIsVault:
         cwd !== undefined &&
         vaultPath !== undefined &&
@@ -1346,7 +1464,15 @@ export class AiTaskManager {
       terminalCommand,
       recipeSnapshot,
       ...(promptContext ? { promptContext } : {}),
+      origin: {
+        ...this.chatOriginOf(file, cache?.frontmatter),
+        passed: passedNotes(goalPath?.entries ?? [], projectInstructions, projectMemory),
+      },
     })
+  }
+
+  private chatOriginOf(file: TFile, frontmatter: Record<string, unknown> | undefined): ChatOrigin {
+    return { ...this.deps.chatOriginProvider?.getOrigin(file, frontmatter), task: file.path }
   }
 
   /**
@@ -1395,6 +1521,7 @@ export class AiTaskManager {
       startedAt: Date.now(),
       events: [],
       ...(prepared.session ? { endsWithProcess: true } : {}),
+      ...(prepared.origin && mode === 'chat' ? { origin: prepared.origin } : {}),
       ...(recipeSnapshot
         ? {
             recipePath: recipeSnapshot.recipePath,
@@ -1443,7 +1570,14 @@ export class AiTaskManager {
     this.notifyChange(record)
 
     try {
-      if (terminal) {
+      if (mode === 'chat') {
+        this.startChat(internal, {
+          host,
+          args: extraArgs,
+          prompt,
+          sessionId: prepared.resumeSessionId,
+        })
+      } else if (terminal) {
         const cliExitFile = record.endsWithProcess ? this.createCliExitFile(record.id) : undefined
         if (cliExitFile) internal.cliExitFile = cliExitFile
         const terminalHandle = terminal.dispatcher.start(
@@ -1518,7 +1652,7 @@ export class AiTaskManager {
     }
 
     if (!internal.exited && record.status === 'starting') {
-      record.pid = internal.handle.pid
+      record.pid = internal.handle?.pid
       record.status = 'running'
       this.notifyChange(record)
     }
@@ -1526,6 +1660,149 @@ export class AiTaskManager {
       this.stopRun(record.id)
     }
     return record
+  }
+
+  /** Opens the conversation of a run. It goes on until the run is stopped. */
+  private startChat(
+    internal: InternalRun,
+    options: { host: AiTaskHost; args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean },
+  ): void {
+    const { chat } = this.deps
+    if (!chat) throw new Error('Chats are not available')
+    const { host, args, prompt, sessionId, withInstructions } = options
+    const viewed = sessionId === undefined ? undefined : this.takeViewed(host, sessionId)
+    const conversation: ChatConversation = chat.createConversation({
+      host,
+      cwd: internal.cwd ?? this.getVaultBasePath() ?? '',
+      // A chat of no task has no run to report back for.
+      env: internal.record.taskPath === '' ? {} : buildAiRunEnv(internal.record),
+      settings: sessionId === undefined ? chatLaunchSettings(host, args) : undefined,
+      allowsEverything: allowsEverything(host, args),
+      instructions: withInstructions
+        ? async () => {
+            const text = await this.readInstructions(internal.record)
+            this.deps.chatThreads?.passed(host, conversation.sessionId, internal.record.origin?.passed)
+            return text
+          }
+        : undefined,
+      sessionId,
+      shown: viewed,
+      onEvent: (event) => this.handleEvent(internal, event),
+    })
+    if (sessionId !== undefined) internal.record.sessionId = sessionId
+    internal.chat = conversation
+    internal.handle = runHandle(conversation, (outcome) => this.handleExit(internal, outcome))
+    // Whoever lists the runs hears when one starts or stops waiting for the user.
+    let shown = ''
+    const recorder = this.deps.recordChat?.(conversation, () => this.deps.chatThreads?.find(host, conversation.sessionId))
+    conversation.onChange(() => {
+      const now = `${conversation.phase.kind} ${conversation.needsUser} ${conversation.sessionId ?? ''}`
+      this.keepThread(internal.record, conversation, sessionId === undefined)
+      recorder?.look()
+      if (now === shown || conversation.phase.kind === 'ended') return
+      shown = now
+      this.notifyChange(internal.record)
+    })
+    conversation.start(prompt.trim().length > 0 ? { text: prompt, attachments: [] } : undefined)
+  }
+
+  /** What a chat hands over of its project now; its origin says from which notes. */
+  async readInstructions({ origin }: AiRunRecord): Promise<string | undefined> {
+    if (origin?.bot !== undefined) return this.deps.chatOriginProvider?.getBotInstructions?.(origin.bot)
+    if (origin?.project === undefined) return undefined
+    const goals = (await this.deps.chatOriginProvider?.getGoalPath?.(origin.project)) ?? []
+    const goalPath = buildGoalPathBlock(
+      goals.map((goal) => ({ ...goal, notePath: this.toAbsoluteVaultPath(goal.notePath) })),
+      { subject: 'project' },
+    )
+    const found = await this.deps.chatOriginProvider?.getInstructions(origin.project)
+    const instructions = found ? buildProjectInstructionsBlock({ ...found, notePath: this.toAbsoluteVaultPath(found.notePath) }) : null
+    const known = await this.deps.chatOriginProvider?.getMemory?.(origin.project)
+    const memory = known ? buildProjectMemoryBlock({ ...known, notePath: this.toAbsoluteVaultPath(known.notePath) }) : null
+    origin.passed = passedNotes(goals, instructions === null ? null : found, memory === null ? null : known)
+    return [goalPath?.text, instructions, memory].filter(Boolean).join('\n\n---\n\n') || undefined
+  }
+
+  /** Remembers what a chat was started from, once something was said in it. */
+  private keepThread(record: AiRunRecord, conversation: ChatConversation, isNew: boolean): void {
+    const { chatThreads } = this.deps
+    const { host, sessionId, items } = conversation
+    if (!chatThreads || sessionId === undefined || chatThreads.find(host, sessionId)) return
+    if (!items.some(({ kind }) => kind === 'user')) return
+    chatThreads.keep({
+      ...record.origin,
+      id: record.id,
+      host,
+      sessionId,
+      name: chatName(record.taskName, items),
+      ...(isNew ? { startedAt: record.startedAt, learned: 0 } : {}),
+    })
+  }
+
+  getChatThreads(): ChatThreadStore | undefined {
+    return this.deps.chatThreads
+  }
+
+  /** The run that goes on with a chat now, by the chat's id. */
+  liveRunOf(threadId: string): AiRunRecord | undefined {
+    for (const { record, chat, exited } of this.runs.values()) {
+      if (!exited && chat && this.deps.chatThreads?.find(chat.host, chat.sessionId)?.id === threadId) return record
+    }
+    return undefined
+  }
+
+  checkSetup(...[host, onChange]: Parameters<ChatSetupCheck>): ReturnType<ChatSetupCheck> {
+    const { chat } = this.deps
+    if (!chat) throw new Error('Chats are not available')
+    return chat.checkSetup(host, onChange)
+  }
+
+  async signInToAgent(host: AiTaskHost, signal: AbortSignal): Promise<void> {
+    await this.deps.chat?.signIn(host, signal)
+  }
+
+  /** The conversation of a chat run; undefined for one an earlier release ran. */
+  getConversation(runId: string): ChatConversation | undefined {
+    const internal = this.runs.get(runId)
+    if (!internal || internal.record.mode !== 'chat') return undefined
+    if (!internal.chat && this.deps.chat && internal.record.host !== 'shell') {
+      // Restored after Obsidian closed: only what was kept of it.
+      internal.chat = this.deps.chat.createConversation({
+        host: internal.record.host,
+        cwd: internal.cwd ?? '',
+        sessionId: internal.record.sessionId,
+      })
+      internal.chat.showEvents(internal.record.events)
+    }
+    return internal.chat
+  }
+
+  /**
+   * A past conversation to read. It belongs to no run: a run is started when
+   * something is sent. One is open at a time.
+   */
+  viewConversation(options: { host: AiTaskHost; sessionId: string; cwd: string }): ChatConversation {
+    this.throwIfDisposed()
+    const { chat } = this.deps
+    if (!chat) throw new Error('Chats are not available')
+    if (this.viewed?.host === options.host && this.viewed.sessionId === options.sessionId) return this.viewed
+    this.viewed?.end()
+    this.viewed = chat.createConversation(options)
+    this.viewed.start()
+    return this.viewed
+  }
+
+  closeViewedConversation(): void {
+    this.viewed?.end()
+    this.viewed = null
+  }
+
+  /** What the viewed conversation shows, when the run that starts goes on with it. */
+  private takeViewed(host: AiTaskHost, sessionId: string): readonly ChatItem[] | undefined {
+    const { viewed } = this
+    if (viewed?.host !== host || viewed.sessionId !== sessionId) return undefined
+    this.closeViewedConversation()
+    return viewed.items
   }
 
   /**
@@ -1841,7 +2118,7 @@ export class AiTaskManager {
 
   /** Whether a past agent session can be resumed here: it always opens in a terminal. */
   supportsSessionResume(): boolean {
-    return this.deps.terminal !== undefined && this.deps.terminal.isSupported()
+    return this.deps.chat !== undefined || this.deps.terminal !== undefined && this.deps.terminal.isSupported()
   }
 
   /** Waits for the Windows ConPTY probe, so supportsSessionResume() gives its real answer. */
@@ -1865,6 +2142,16 @@ export class AiTaskManager {
    */
   async resumeAgentSession(options: AiSessionResumeOptions): Promise<AiRunRecord> {
     this.throwIfDisposed()
+    if (this.deps.chat) {
+      const bot = this.deps.chatThreads?.find(options.host, options.sessionId)?.bot
+      return this.launchChatSession(options, {
+        args: [],
+        prompt: '',
+        sessionId: options.sessionId,
+        // A Bot is told how things are now.
+        ...(bot === undefined ? {} : { withInstructions: true, origin: { bot } }),
+      })
+    }
     const terminal = this.deps.terminal
     const resumeArgs = getAiAgent(options.host).sessions?.resumeArgs(options.sessionId)
     await this.ensureTerminalSupportSettled('terminal')
@@ -1881,6 +2168,18 @@ export class AiTaskManager {
    */
   async startAgentSession(options: AiAgentSessionOptions): Promise<AiRunRecord> {
     this.throwIfDisposed()
+    if (this.deps.chat) {
+      const { project, bot } = options
+      const record = this.launchChatSession(options, {
+        args: options.extraArgs ?? [],
+        prompt: options.prompt,
+        withInstructions: project !== undefined || bot !== undefined,
+        origin: { ...(project === undefined ? {} : { project }), ...(bot === undefined ? {} : { bot }) },
+      })
+      // Which note they are from is shown before the first message.
+      if (project !== undefined) await this.readInstructions(record)
+      return record
+    }
     await this.ensureTerminalSupportSettled('terminal')
     if (!this.deps.terminal || !this.supportsSessionResume()) {
       throw new AiShellUnavailableError()
@@ -1888,12 +2187,66 @@ export class AiTaskManager {
     return this.launchAgentSession(options, [...(options.extraArgs ?? [])], options.prompt)
   }
 
+  /**
+   * Asks an agent one thing and gives its answer. It belongs to no run and no
+   * list, and the agent can change nothing. Rejects with an AiAskError when
+   * there is no answer.
+   */
+  async ask(options: AiAskOptions): Promise<string> {
+    this.throwIfDisposed()
+    const { chat } = this.deps
+    if (!chat) throw new Error('Chats are not available')
+    if (this.isLeaving) throw new AiAskError('stopped')
+    const { signal, message, ...rest } = options
+    if (!getAcpAgent(rest.host).replyOnly) throw new AiAskError('host')
+    const conversation = chat.createConversation({ ...rest, cwd: chat.quietFolder(), isReplyOnly: true, isOnce: true })
+    this.asking.add(conversation)
+    try {
+      return await answerOf(conversation, message, signal)
+    } finally {
+      this.asking.delete(conversation)
+      conversation.end()
+    }
+  }
+
   /** A retained runtime without this entry point cannot honor a pick. */
   async startPickedAgentSession(options: AiAgentSessionOptions & { current: () => boolean }): Promise<AiRunRecord> {
     this.throwIfDisposed()
+    if (this.deps.chat) {
+      if (!options.current()) throw new AiPickCancelledError()
+      return this.launchChatSession(options, { args: options.extraArgs ?? [], prompt: options.prompt })
+    }
     await this.ensureTerminalSupportSettled('terminal')
     if (!this.deps.terminal || !this.supportsSessionResume()) throw new AiShellUnavailableError()
     return this.launchAgentSession(options, [...(options.extraArgs ?? [])], options.prompt, options.current)
+  }
+
+  /** A conversation tied to no task: no log note, no timer. */
+  private launchChatSession(
+    options: { host: AiTaskHost; cwd: string; name: string },
+    { origin, ...chat }: { args: readonly string[]; prompt: string; sessionId?: string; withInstructions?: boolean; origin?: ChatOrigin },
+  ): AiRunRecord {
+    const record: AiRunRecord = {
+      id: this.createRunId(),
+      taskPath: '',
+      ...(origin ? { origin } : {}),
+      taskName: options.name,
+      cwd: options.cwd,
+      host: options.host,
+      status: 'starting',
+      mode: 'chat',
+      startedAt: Date.now(),
+      events: [],
+    }
+    const internal = finishedRun(record, chat.args)
+    internal.exited = false
+    internal.exitPersisted = false
+    this.runs.set(record.id, internal)
+    this.startChat(internal, { host: options.host, ...chat })
+    record.status = 'running'
+    this.persistSessionStateNow()
+    this.notifyChange(record)
+    return record
   }
 
   /** Starts the agent CLI for a session tied to no task (resumed or new). */
@@ -2025,7 +2378,7 @@ export class AiTaskManager {
     if (!internal) throw new AiRunNotFoundError(runId)
     const record = internal.record
     const host = record.host
-    if (record.mode === 'terminal' || host === 'shell') {
+    if (record.mode !== 'headless' || host === 'shell') {
       // Terminal sessions (shell sessions are always terminal-mode) take
       // input directly (sendTerminalInput); there is no headless resume
       // path for them. The host check also narrows `host` to the CLI hosts
@@ -2166,6 +2519,7 @@ export class AiTaskManager {
   canRestartTerminals(): boolean {
     return (
       !this.disposed &&
+      this.deps.chat === undefined &&
       typeof this.deps.terminal?.dispatcher.replaceBroker === 'function'
     )
   }
@@ -2460,8 +2814,17 @@ export class AiTaskManager {
    * `evenIfRenamed` also reaches an AI whose note got this name outside
    * Obsidian. Only for a stop the user asked for: such a note can lose its
    * timer, and clearing that up must not end the AI.
+   *
+   * `belongsToOtherRow` spares the AI that another row of the note started.
+   * `startedAt` is absent while that AI is still starting.
    */
-  requestStopForTask(taskPath: string, { evenIfRenamed = false } = {}): boolean {
+  requestStopForTask(
+    taskPath: string,
+    { evenIfRenamed = false, belongsToOtherRow }: {
+      evenIfRenamed?: boolean
+      belongsToOtherRow?: (owner: { instanceId?: string; startedAt?: number }) => boolean
+    } = {},
+  ): boolean {
     const isOwn = (owner: TaskRunOwner) =>
       owner.taskPath === taskPath ||
       (evenIfRenamed && this.deps.isOwnedByTaskNote?.(owner, taskPath) === true)
@@ -2471,6 +2834,7 @@ export class AiTaskManager {
         (record) => record.host !== 'shell' && holdsTask(record) && isOwn(record),
       )
     if (activeRun) {
+      if (belongsToOtherRow?.(activeRun)) return false
       this.stopRun(activeRun.id)
       return true
     }
@@ -2478,6 +2842,7 @@ export class AiTaskManager {
       ...this.pendingStarts.values(),
       ...this.preparedStartReservations.values(),
     ].find(isOwn)
+    if (starting && belongsToOtherRow?.({ instanceId: starting.instanceId })) return false
     // The start looks for the request under the path it began with.
     if (starting) this.stopRequestedDuringStart.add(starting.taskPath)
     return starting !== undefined
@@ -2969,6 +3334,8 @@ export class AiTaskManager {
       return this.nonPersistentTransitionCleanup
     }
 
+    // First, so that what a chat was just saying is kept too.
+    this.leaveChats()
     this.persistSessionStateNow()
     const persistentTerminal =
       this.deps.terminal?.dispatcher.isPersistent === true
@@ -2976,6 +3343,7 @@ export class AiTaskManager {
       (internal) =>
         !internal.exited &&
         internal.handle !== null &&
+        internal.record.mode !== 'chat' &&
         !(internal.record.mode === 'terminal' && persistentTerminal),
     )
     if (targets.length === 0) return Promise.resolve()
@@ -3054,13 +3422,14 @@ export class AiTaskManager {
 
   prepareForRendererReload(): void {
     if (this.disposed) return
+    this.leaveChats()
     this.persistSessionStateNow()
     const persistentTerminal =
       this.deps.terminal?.dispatcher.isPersistent === true
     for (const internal of this.runs.values()) {
       internal.redraw?.finish()
       internal.terminalListeners.clear()
-      if (internal.exited || !internal.handle) continue
+      if (internal.exited || !internal.handle || internal.record.mode === 'chat') continue
       if (internal.record.mode === 'terminal' && persistentTerminal) continue
       try {
         internal.handle.stop()
@@ -3085,10 +3454,25 @@ export class AiTaskManager {
     this.terminalSnapshotProviders.length = 0
   }
 
+  /**
+   * Ends the agents of the chats without ending their runs: the next window
+   * finds the runs cut off, and their conversations can be gone on with.
+   */
+  /** The window goes away: nothing asked now could be answered. */
+  private isLeaving = false
+
+  private leaveChats(): void {
+    this.isLeaving = true
+    this.closeViewedConversation()
+    for (const internal of this.runs.values()) internal.chat?.end()
+  }
+
   /** Stop every active run. Idempotent; see disposeAndWait for app quit. */
   dispose(): void {
+    for (const conversation of [...this.asking]) conversation.end()
     if (this.disposed) return
     this.disposed = true
+    this.viewed?.end()
     if (this.renameRef) this.deps.app.vault.offref?.(this.renameRef)
     this.preparedStartReservations.clear()
     this.stopRequestedDuringStart.clear()
@@ -3556,8 +3940,8 @@ export class AiTaskManager {
       this.cleanUpTranscript(internal)
       return
     }
-    if (record.host === 'shell') {
-      // Shell sessions leave NO note and never prune; only the PTY
+    if (record.host === 'shell' || record.taskPath === '') {
+      // Shell sessions (and conversations of no task) leave NO note and never prune; only the PTY
       // transcript temp file is consumed before the closing notification.
       internal.persistQueue = internal.persistQueue
         .then(() => this.discardTranscript(internal))
@@ -3608,6 +3992,8 @@ export class AiTaskManager {
     if (this.disposed) return
     internal.exitPersisted = true
     this.notifyChange(internal.record, 'persisted')
+    // The conversation itself stays in the agent's own history.
+    if (internal.record.mode === 'chat' && internal.record.status === 'stopped') this.releaseRun(internal.record.id)
   }
 
   /**
@@ -3934,6 +4320,7 @@ export class AiTaskManager {
     }
 
     let normalizedActiveState = false
+    let endsTerminals = false
     for (const snapshot of snapshots) {
       const record: AiRunRecord = {
         ...snapshot.record,
@@ -3941,7 +4328,9 @@ export class AiTaskManager {
       }
       const wasActive = wasActiveBeforeRestore(record.status)
       const dispatcher = this.deps.terminal?.dispatcher
+      // Runs are chats now: a terminal an earlier release left has no screen to show it.
       const canAttachLiveTerminal =
+        this.deps.chat === undefined &&
         wasActive &&
         record.mode === 'terminal' &&
         typeof record.terminalSessionId === 'string' &&
@@ -3955,6 +4344,7 @@ export class AiTaskManager {
         record.errorMessage = INTERRUPTED_RUN_ERROR_MESSAGE
         normalizedActiveState = true
       }
+      if (this.deps.chat && wasActive && record.mode === 'terminal') endsTerminals = true
       // Only a session that is still running has something running in it.
       if (!canAttachLiveTerminal) clearShellTerminalName(record, this.shellTitles)
       // Never trust a stale pid. Persistent attach reports the broker-owned
@@ -4015,6 +4405,7 @@ export class AiTaskManager {
       }
       this.runs.set(record.id, internal)
       this.runSequence += 1
+      if (record.mode === 'chat' && wasActive && record.taskPath !== '') this.logCutOffChat(internal)
       if (canAttachLiveTerminal) {
         // Until the broker confirms the reattach, anything wrong is about a
         // run restored at startup: show it on the run, but pop no Notice for
@@ -4083,6 +4474,22 @@ export class AiTaskManager {
       }
     }
     if (normalizedActiveState) this.persistSessionStateNow()
+    if (endsTerminals) {
+      void Promise.resolve(this.deps.terminal?.dispatcher.shutdown?.()).catch((error: unknown) => {
+        this.deps.log?.('warn', '[AiTaskManager] Failed to end the terminals of an earlier release', error)
+      })
+    }
+  }
+
+  /** The log of a chat that Obsidian closed on, which had no time to write it. */
+  private logCutOffChat(internal: InternalRun): void {
+    internal.unlogged = bufferOf(internal.record.events)
+    const write = (): void => {
+      if (this.disposed) return
+      internal.persistQueue = internal.persistQueue.then(() => this.persistTurnLog(internal))
+    }
+    if (this.deps.whenVaultReady) this.deps.whenVaultReady(write)
+    else write()
   }
 
   /**
@@ -4265,7 +4672,9 @@ export class AiTaskManager {
    * capability is missing or unproven (Windows without a working ConPTY).
    */
   private resolveRunMode(requested?: AiRunMode): AiRunMode {
-    const mode = requested ?? this.deps.getRunMode?.() ?? 'headless'
+    if (requested === 'chat' && this.deps.chat) return 'chat'
+    const mode = (requested === 'chat' ? undefined : requested) ?? this.deps.getRunMode?.() ?? 'headless'
+    if (mode === 'chat' && this.deps.chat) return 'chat'
     if (mode !== 'terminal') return 'headless'
     if (!this.deps.terminal || !this.deps.terminal.isSupported()) return 'headless'
     return 'terminal'

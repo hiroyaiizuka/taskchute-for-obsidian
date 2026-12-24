@@ -212,7 +212,7 @@ describe('TaskScheduleController', () => {
 
     expect(moveRunningTaskToDate.mock.calls).toEqual([
       [instance, '2025-10-10'],
-      [instance, '2025-10-09'],
+      [{ ...instance, date: '2025-10-10' }, '2025-10-09'],
     ])
     expect(host.reloadTasksAndRestore).not.toHaveBeenCalled()
     errorSpy.mockRestore()
@@ -401,7 +401,7 @@ describe('TaskScheduleController', () => {
 
       expect(moveRunningTaskToDate.mock.calls).toEqual([
         [instance, '2025-10-10'],
-        [instance, '2025-10-09'],
+        [{ ...instance, date: '2025-10-10' }, '2025-10-09'],
       ])
       expect(removeDuplicateInstanceFromCurrentDate).not.toHaveBeenCalled()
       expect(host.reloadTasksAndRestore).not.toHaveBeenCalled()

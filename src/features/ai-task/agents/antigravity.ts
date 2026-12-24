@@ -161,6 +161,8 @@ export const antigravityAgent: AiAgentDefinition = {
     nativeExecutables: (dirs) => [
       windowsJoin(dirs.userProfile, '.local', 'bin', 'agy.exe'),
       windowsJoin(dirs.userProfile, '.gemini', 'bin', 'agy.exe'),
+      // Where https://antigravity.google/cli/install.ps1 puts it.
+      windowsJoin(dirs.localAppData, 'agy', 'bin', 'agy.exe'),
       windowsJoin(dirs.localAppData, 'Programs', 'Antigravity', 'agy.exe'),
       windowsJoin(dirs.localAppData, 'Antigravity', 'agy.exe'),
       windowsJoin(dirs.programFiles, 'Antigravity', 'agy.exe'),

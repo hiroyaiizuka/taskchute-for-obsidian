@@ -1,4 +1,4 @@
-import { Notice, TFile, type App } from 'obsidian'
+import { Notice, TFile, type App, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { listFilesInFolder } from '@/utils/vaultFiles'
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
@@ -9,9 +9,12 @@ import {
 } from './TaskActionAiTaskStarter'
 import { resolveTaskActionOpener, type TaskAction } from './TaskActionsConfig'
 import { openInDefaultBrowser } from './openInDefaultBrowser'
+import { isWebViewerOn, openUrlBeside } from './openUrlBeside'
 
 export interface TaskActionRunnerDeps {
   app: App
+  /** The TaskChute view's leaf: URLs set to open in a split go to its right. */
+  leaf: WorkspaceLeaf
   canRunAiTasks: () => boolean
   /** Shared with the obsidian://taskchute entry, which starts AI tasks too (LEV-459). */
   starter: TaskActionAiTaskStarter
@@ -21,14 +24,19 @@ export interface TaskActionRunnerDeps {
 export function createTaskActionRunner(deps: TaskActionRunnerDeps): TaskActionRunner {
   const { starter } = deps
   return new TaskActionRunner({
-    openUrl: async (url, openIn) => {
+    openUrl: async (url, openIn, shown) => {
       // With the Web viewer on, Obsidian keeps what window.open gets for
       // itself; resolveTaskActionOpener says when to go to the OS instead.
       const openWithObsidian = (target: string) => {
         activeWindow.open(target)
       }
-      if (resolveTaskActionOpener(url, openIn) === 'os') {
+      const opener = resolveTaskActionOpener(url, openIn)
+      if (opener === 'os') {
         await openInDefaultBrowser(url, openWithObsidian)
+        return
+      }
+      if (opener === 'right' && isWebViewerOn(deps.app)) {
+        await openUrlBeside(deps.app.workspace, url, deps.leaf, shown)
         return
       }
       openWithObsidian(url)

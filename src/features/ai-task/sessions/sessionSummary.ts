@@ -6,6 +6,7 @@
  */
 
 import type { AgentSessionFile, AgentSessionSummary } from './AgentSessionTypes'
+import { withoutUnseenOrCut } from '../chat/unseen'
 import { preview, type JsonRecord } from './jsonLines'
 
 /** The last folder name of a path, for a session with nothing better to call it. */
@@ -42,8 +43,8 @@ export function sessionSummary(
     fallbackTitle?: string
   },
 ): AgentSessionSummary | null {
-  const name = parts.name?.trim()
-  const title = name || (parts.firstText ? preview(parts.firstText, 80) : parts.fallbackTitle)
+  const [name, firstText, lastText] = [parts.name, parts.firstText, parts.lastText].map((text) => withoutUnseenOrCut(text ?? '').trim())
+  const title = name || (firstText ? preview(firstText, 80) : parts.fallbackTitle)
   if (!title) return null
   return {
     host: file.host,
@@ -51,7 +52,7 @@ export function sessionSummary(
     path: file.path,
     cwd: parts.cwd,
     title,
-    ...(parts.firstText ? { firstText: preview(parts.firstText) } : {}),
-    ...(parts.lastText ? { lastText: preview(parts.lastText) } : {}),
+    ...(firstText ? { firstText: preview(firstText) } : {}),
+    ...(lastText ? { lastText: preview(lastText) } : {}),
   }
 }

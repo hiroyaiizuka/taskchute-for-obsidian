@@ -50,7 +50,7 @@ export function generateTaskId(): string {
 }
 
 export class TaskIdManager {
-  constructor(private readonly plugin: TaskChutePluginLike) {}
+  constructor(private readonly plugin: Pick<TaskChutePluginLike, 'app' | 'pathManager' | '_log'>) {}
 
   async ensureAllTaskIds(): Promise<void> {
     try {

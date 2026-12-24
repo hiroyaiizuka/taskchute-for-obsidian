@@ -122,8 +122,6 @@ function createPluginStub(): TaskChutePluginLike {
 
 interface ViewInternals {
   startAiRun(inst: TaskInstance): Promise<void>
-  mountAiRunPane(): void
-  aiPaneContainer: HTMLElement | null
 }
 
 function createView(plugin: TaskChutePluginLike): {
@@ -263,93 +261,15 @@ describe('TaskChuteView AI run notices', () => {
     expect(view.renderTaskList).toHaveBeenCalled()
   })
 
-  test('announces a terminal-to-conversation fallback once, with the reason', async () => {
-    const { manager, internals } = setUp()
-    Object.assign(manager, {
-      getTerminalUnavailableReason: () => 'the ConPTY probe exited with code 65',
-    })
-    manager.startRun.mockResolvedValue(makeRecord({ mode: 'headless' }))
-
-    await internals.startAiRun(makeInstance())
-    await internals.startAiRun(makeInstance())
-
-    const messages = noticeMessages()
-    expect(messages).toHaveLength(1)
-    expect(messages[0]).toContain('conversation mode')
-    expect(messages[0]).toContain('the ConPTY probe exited with code 65')
-    expect(manager.startRun).toHaveBeenCalledTimes(2)
-  })
-
-  test('stays quiet when the run started in the terminal it asked for', async () => {
-    const { manager, internals } = setUp()
-    Object.assign(manager, {
-      getTerminalUnavailableReason: () => 'stale reason',
-    })
-    manager.startRun.mockResolvedValueOnce(makeRecord({ mode: 'terminal' }))
-
-    await internals.startAiRun(makeInstance())
-
-    expect(noticeMessages()).toEqual([])
-  })
 })
 
-describe('TaskChuteView AI pane lifecycle on settings changes', () => {
-  test('disabling the feature mid-run unmounts the pane and unsubscribes', () => {
-    const plugin = createPluginStub()
-    const { manager, unsubscribe } = createManagerStub()
-    manager.getRuns.mockReturnValue([makeRecord()])
-    ;(plugin as { aiTaskManager?: unknown }).aiTaskManager = manager
-    const { view, internals } = createView(plugin)
+test('turning the AI feature on or off draws the rows again', () => {
+  const plugin = createPluginStub()
+  const { view } = createView(plugin)
 
-    const paneContainer = document.body.createDiv()
-    internals.aiPaneContainer = paneContainer
-    internals.mountAiRunPane()
+  view.onAiTaskSettingsChanged()
+  Object.assign(plugin, { aiTaskManager: createManagerStub().manager })
+  view.onAiTaskSettingsChanged()
 
-    expect(paneContainer.querySelector('.ai-run-pane')).not.toBeNull()
-    // The pane owns the only run-status subscription. Task rows keep the
-    // same robot control while running and need no status refresher.
-    expect(manager.onChange).toHaveBeenCalledTimes(1)
-
-    // Settings toggle OFF: the SettingsTab disposes the manager and clears
-    // plugin.aiTaskManager before notifying open views.
-    ;(plugin as { aiTaskManager?: unknown }).aiTaskManager = undefined
-    view.onAiTaskSettingsChanged()
-
-    expect(paneContainer.querySelector('.ai-run-pane')).toBeNull()
-    expect(unsubscribe).toHaveBeenCalledTimes(1)
-    expect(view.renderTaskList).toHaveBeenCalled()
-    paneContainer.remove()
-  })
-
-  test('re-enabling the feature mounts the pane again', () => {
-    const plugin = createPluginStub()
-    const { manager } = createManagerStub()
-    const { view, internals } = createView(plugin)
-
-    const paneContainer = document.body.createDiv()
-    internals.aiPaneContainer = paneContainer
-
-    // Disabled at open time: nothing mounts.
-    internals.mountAiRunPane()
-    expect(paneContainer.querySelector('.ai-run-pane')).toBeNull()
-
-    ;(plugin as { aiTaskManager?: unknown }).aiTaskManager =
-      manager
-    view.onAiTaskSettingsChanged()
-
-    expect(paneContainer.querySelector('.ai-run-pane')).not.toBeNull()
-    paneContainer.remove()
-  })
-
-  test('onAiTaskSettingsChanged while disabled is a safe no-op', () => {
-    const plugin = createPluginStub()
-    const { view, internals } = createView(plugin)
-    internals.aiPaneContainer = null
-
-    expect(() => {
-      view.onAiTaskSettingsChanged()
-      view.onAiTaskSettingsChanged()
-    }).not.toThrow()
-    expect(view.renderTaskList).toHaveBeenCalledTimes(2)
-  })
+  expect(view.renderTaskList).toHaveBeenCalledTimes(2)
 })

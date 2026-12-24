@@ -1,13 +1,15 @@
 import { setIcon } from 'obsidian'
 import { t } from '@/i18n'
-import { VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
+import { VIEW_TYPE_TASKCHUTE } from '@/types'
 import { revealView } from '@/utils/showLeaf'
 import { VIEW_EMOJI } from '@/ui/viewIcons'
 import { openGoalScreen, openGoalTree } from '@/features/goal/registerGoalCommands'
+import { hasBots, type BotPlugin } from '@/features/bot/BotService'
+import { openBotScreen } from '@/features/bot/openBotScreen'
 import { navigationItems } from './navigationItems'
 import type { NavigationSection } from './NavigationSectionController'
 
-type ScreenMenuPlugin = Pick<TaskChutePluginLike, 'app' | 'settings'>
+type ScreenMenuPlugin = Pick<BotPlugin, 'app' | 'settings' | 'licenseManager' | 'bots'>
 
 interface TaskChuteNavigation {
   navigationController?: { handleNavigationItemClick(section: NavigationSection): Promise<void> }
@@ -17,13 +19,13 @@ interface TaskChuteNavigation {
  * The ☰ beside a screen's heading (goals, tree, projects): the same side panel
  * as the today list's ☰ (NavigationController), with the today list itself at
  * the top, so every screen reaches every other in one step. `current` is
- * marked as the active item. The panel and its dimmed overlay live in the
+ * marked as the active item; a screen the ☰ does not list passes null. The panel and its dimmed overlay live in the
  * screen's own content, as the today list's do.
  */
 export function createScreenMenuButton(
   parent: HTMLElement,
   plugin: ScreenMenuPlugin,
-  current: NavigationSection,
+  current: NavigationSection | null,
 ): HTMLButtonElement {
   const label = t('taskChuteView.header.openNavigation', 'Open navigation')
   const button = parent.createEl('button', {
@@ -73,7 +75,7 @@ export function createScreenMenuButton(
     addItem(VIEW_EMOJI.today, t('taskChuteView.navigation.today', 'Today'), false, () =>
       revealView(plugin.app.workspace, VIEW_TYPE_TASKCHUTE),
     )
-    for (const place of navigationItems(plugin.settings, (key, fallback) => t(`taskChuteView.${key}`, fallback))) {
+    for (const place of navigationItems(plugin.settings, (key, fallback) => t(`taskChuteView.${key}`, fallback), hasBots(plugin))) {
       addItem(place.icon, place.label, place.key === current, () => openPlace(plugin, place.key))
     }
     panel.addEventListener('keydown', (event: KeyboardEvent) => {
@@ -105,6 +107,7 @@ function removeStalePanels(host: HTMLElement): void {
 async function openPlace(plugin: ScreenMenuPlugin, section: NavigationSection): Promise<void> {
   try {
     if (section === 'goals') return await openGoalScreen(plugin)
+    if (section === 'bots') return await openBotScreen(plugin)
     if (section === 'tree') return await openGoalTree(plugin)
     // Everything else is the today list's own ☰ item (dialogs, settings, the project board or base).
     const leaf = await revealView(plugin.app.workspace, VIEW_TYPE_TASKCHUTE)

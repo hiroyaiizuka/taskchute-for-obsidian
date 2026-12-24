@@ -1,0 +1,408 @@
+import type { SessionConfigOption } from '@agentclientprotocol/sdk'
+import { AcpAuthRequiredError, AcpExitError } from '@/features/ai-task/acp/AcpClient'
+import { AcpRequestError } from '@/features/ai-task/acp/AcpConnection'
+import type { AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
+import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
+import type { AiStreamEvent } from '@/features/ai-task/types'
+import { fakeConversation, READY, type FakeAcpClient } from './fakeAcpClient'
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
+const text = (value: string) => ({ text: value, attachments: [] })
+/** What is on screen, one line for each item. */
+const shown = (chat: ChatConversation) =>
+  chat.items.map((item) => ('text' in item ? `${item.kind}: ${item.text}` : item.kind === 'tool' ? `tool: ${item.title} ${item.status}` : item.kind))
+
+async function started(...args: Parameters<typeof fakeConversation>) {
+  const made = fakeConversation(...args)
+  made.chat.start(text('first'))
+  await flush()
+  return made
+}
+
+const withModes = (client: FakeAcpClient) => {
+  client.configOptions = [
+    { id: 'mode', category: 'mode', name: 'Mode', type: 'select', currentValue: 'auto', options: [{ value: 'default', name: 'Manual' }, { value: 'auto', name: 'Auto' }] },
+  ]
+}
+
+describe('ChatConversation', () => {
+  test('shows the message at once, sends it when the agent is up, and logs what was said', async () => {
+    const events: AiStreamEvent[] = []
+    const { chat, clients } = fakeConversation({ onEvent: (event) => events.push(event) })
+    chat.start(text('first'))
+    expect(shown(chat)).toEqual(['user: first'])
+    expect(chat.phase.kind).toBe('opening')
+    await flush()
+    expect(chat.phase.kind).toBe('working')
+    expect(clients[0].lastPrompt).toBe('first')
+
+    clients[0].say('Hel')
+    clients[0].say('lo')
+    clients[0].finish()
+    await flush()
+    expect(chat.phase.kind).toBe('idle')
+    expect(shown(chat)).toEqual(['user: first', 'reply: Hello'])
+    expect(events).toEqual([
+      { kind: 'user-text', text: 'first' },
+      { kind: 'init', sessionId: 'session-1' },
+      { kind: 'assistant-text', text: 'Hello' },
+      { kind: 'result', subtype: 'end_turn', isError: false },
+    ])
+  })
+
+  test('messages written while the agent works wait their turn, and can be taken back', async () => {
+    const { chat, clients } = await started()
+    chat.send(text('second'))
+    chat.send(text('third'))
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['second', 'third'])
+    expect(chat.unqueue(chat.queue[0].id)?.text).toBe('second')
+    clients[0].finish()
+    await flush()
+    expect(clients[0].lastPrompt).toBe('third')
+    expect(chat.queue).toEqual([])
+  })
+
+  test('a waiting message goes to the agent while it works, once the user says so', async () => {
+    const { chat, clients } = await started({ setUp: (client) => (client.steering = async () => true) })
+    clients[0].say('Looking')
+    chat.send(text('second'))
+    chat.send(text('third'))
+    await chat.sendNow(chat.queue[0].id)
+    clients[0].say('Both, then.')
+    expect(clients[0].steered).toEqual([[{ type: 'text', text: 'second' }]])
+    expect(clients[0].cancelled).toBe(0)
+    expect(shown(chat)).toEqual(['user: first', 'reply: Looking', 'user: second', 'reply: Both, then.'])
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['third'])
+
+    // After a stop the agent hears of it again: it may not have come to it.
+    chat.stopReply()
+    await flush()
+    chat.sendQueued()
+    await flush()
+    expect(JSON.stringify(clients[0].prompts[1])).toContain('second')
+  })
+
+  test('a message that was on its way when the reply was stopped is told of again', async () => {
+    const { chat, clients } = await started({
+      setUp: (client) => (client.steering = async () => {
+        chat.stopReply()
+        await flush()
+        return true
+      }),
+    })
+    chat.send(text('second'))
+    await chat.sendNow(chat.queue[0].id)
+    chat.send(text('third'))
+    await flush()
+    expect(JSON.stringify(clients[0].prompts[1])).toContain('second')
+  })
+
+  test('a message that comes too late for the turn is sent after it, and one that fails waits', async () => {
+    const { chat, clients } = await started()
+    const [client] = clients
+    chat.send(text('second'))
+    // An agent that cannot, and a command, which runs only by itself.
+    expect(chat.canSendNow(chat.queue[0])).toBe(false)
+    client.steering = async () => {
+      client.finish()
+      await flush()
+      return false
+    }
+    client.events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: '' }] })
+    expect(chat.canSendNow(text('/compact'))).toBe(false)
+    await chat.sendNow(chat.queue[0].id)
+    await flush()
+    expect(client.prompts).toHaveLength(2)
+    expect(client.lastPrompt).toBe('second')
+    expect(shown(chat)).toEqual(['user: first', 'user: second'])
+
+    client.steering = async () => Promise.reject(new Error('No pictures'))
+    chat.send(text('third'))
+    await chat.sendNow(chat.queue[0].id)
+    expect(chat.queue.map((draft) => draft.text)).toEqual(['third'])
+    expect(shown(chat).slice(-1)).toEqual(['notice: No pictures'])
+  })
+
+  test('a stopped reply leaves the waiting messages for the user to send', async () => {
+    const { chat, clients } = await started()
+    chat.send(text('second'))
+    chat.stopReply()
+    await flush()
+    expect(chat.phase.kind).toBe('idle')
+    expect(shown(chat)).toEqual(['user: first', 'notice: stopped'])
+    expect(clients[0].prompts).toHaveLength(1)
+    chat.sendQueued()
+    await flush()
+    expect(clients[0].lastPrompt).toBe('second')
+  })
+
+  test('notes and images go along as the agent takes them', async () => {
+    const { chat, clients } = await started()
+    clients[0].finish()
+    await flush()
+    clients[0].promptCapabilities = { image: false, embeddedContext: false }
+    chat.send({
+      text: '',
+      attachments: [
+        { kind: 'note', path: 'Notes/a b.md', name: 'a b' },
+        { kind: 'image', name: 'x.png', mimeType: 'image/png', data: 'AA' },
+      ],
+    })
+    await flush()
+    expect(clients[0].prompts[1]).toEqual([
+      { type: 'resource_link', name: 'a b.md', uri: 'file:///vault/Notes/a b.md', mimeType: 'text/markdown' },
+    ])
+    expect(shown(chat)).toContain('notice: noImages')
+  })
+
+  test('of a file that is no note, and of a folder, the agent only gets the place', async () => {
+    const { chat, clients } = await started()
+    clients[0].finish()
+    await flush()
+    clients[0].promptCapabilities = { image: false, embeddedContext: true }
+    chat.send({
+      text: '',
+      attachments: [
+        { kind: 'note', path: 'Data/july.csv', name: 'july.csv' },
+        { kind: 'note', path: 'Data.md', name: 'Data.md', folder: true },
+      ],
+    })
+    await flush()
+    expect(clients[0].prompts[1]).toMatchObject([
+      { type: 'resource_link', uri: 'file:///vault/Data/july.csv' },
+      { type: 'resource_link', uri: 'file:///vault/Data.md' },
+    ])
+  })
+
+  test('a question waits for its answer; one the agent withdrew is over', async () => {
+    const { chat, clients } = await started()
+    const ask = (signal = new AbortController().signal) =>
+      clients[0].events.onPermission(
+        { sessionId: 's', toolCall: { toolCallId: 't', title: 'Write' }, options: [{ optionId: 'yes', name: 'Allow', kind: 'allow_once' }] },
+        signal,
+      )
+    const answered = ask()
+    expect(chat.needsUser).toBe(true)
+    const question = chat.items[chat.items.length - 1]
+    chat.answer(question.id, 'yes')
+    await expect(answered).resolves.toEqual({ outcome: 'selected', optionId: 'yes' })
+    expect(chat.needsUser).toBe(false)
+
+    const withdrawn = new AbortController()
+    const second = ask(withdrawn.signal)
+    withdrawn.abort()
+    await expect(second).resolves.toEqual({ outcome: 'cancelled' })
+    expect(chat.items[chat.items.length - 1]).toMatchObject({ kind: 'permission', answer: null })
+  })
+
+  test('an agent that ended in the middle of a reply is started again and asked to go on', async () => {
+    const { chat, clients } = await started({ history: [{ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Half' } }] })
+    clients[0].say('Half')
+    clients[0].die()
+    await flush()
+    expect(chat.phase).toEqual({ kind: 'interrupted', message: 'out of memory' })
+    expect(chat.needsUser).toBe(true)
+
+    chat.goOn('Go on')
+    await flush()
+    expect(clients[1].sessions).toEqual(['session-1'])
+    expect(clients[1].lastPrompt).toBe('Go on')
+    // What the agent says again of the conversation is on screen already.
+    expect(shown(chat)).toEqual(['user: first', 'reply: Half', 'user: Go on'])
+  })
+
+  test('a past conversation shows what the agent says of it', async () => {
+    const { chat, clients } = fakeConversation({
+      sessionId: 'old',
+      history: [
+        { sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'asked' } },
+        { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answered' } },
+      ],
+    })
+    chat.start(text('and now?'))
+    await flush()
+    expect(shown(chat)).toEqual(['user: asked', 'reply: answered', 'user: and now?'])
+    expect(clients[0].lastPrompt).toBe('and now?')
+  })
+
+  test('an agent that cannot show the past conversation says so', async () => {
+    const { chat } = fakeConversation({ sessionId: 'old', setUp: (client) => { client.replayed = false } })
+    chat.start()
+    await flush()
+    expect(shown(chat)).toEqual(['notice: notReplayed'])
+    expect(chat.phase.kind).toBe('idle')
+  })
+
+  test('what is missing is shown, and the message goes out once it is there', async () => {
+    let found: AcpSetupItem[] = [{ id: 'cli', state: { kind: 'missing' } }]
+    let installed = false
+    const { chat, clients } = await started({
+      checkSetup: async () => found,
+      setUp: (client) => { if (!installed) client.failStart = new AcpExitError('not found', null) },
+    })
+    expect(chat.phase).toEqual({ kind: 'setup', items: found, checking: false })
+
+    found = READY
+    installed = true
+    await chat.recheckSetup()
+    await flush()
+    expect(chat.phase.kind).toBe('working')
+    expect(clients[1].lastPrompt).toBe('first')
+    expect(shown(chat)).toEqual(['user: first'])
+  })
+
+  test('an agent that will not start though nothing is missing says why, once', async () => {
+    const { chat, clients } = await started({ setUp: (client) => { client.failStart = new AcpExitError('bad build', 1) } })
+    expect(chat.phase).toEqual({ kind: 'interrupted', message: 'bad build' })
+    expect(clients).toHaveLength(1)
+  })
+
+  test('asks for the sign-in and sends the message after it', async () => {
+    const method = { id: 'browser', name: 'Sign in' }
+    let auth: 'authenticated' | 'unauthenticated' = 'unauthenticated'
+    const { chat, clients } = await started({
+      setUp: (client) => {
+        client.auth = auth
+        client.signInMethods = [method]
+      },
+    })
+    expect(chat.phase).toEqual({ kind: 'signIn', methods: [method], state: 'choosing' })
+    await chat.signIn(method)
+    // Still signed out for the agent that is started anew.
+    expect(chat.phase).toMatchObject({ kind: 'signIn', problem: { kind: 'stillSignedOut' } })
+
+    auth = 'authenticated'
+    await chat.recheckSignIn()
+    await flush()
+    expect(clients[clients.length - 1].lastPrompt).toBe('first')
+  })
+
+  test('a reply that only says nobody is signed in becomes the sign-in card', async () => {
+    const { chat, clients } = await started()
+    clients[0].auth = 'unauthenticated'
+    clients[0].say('Invalid API key · Please run /login')
+    clients[0].finish()
+    await flush()
+    expect(chat.phase.kind).toBe('signIn')
+    expect(shown(chat)).toEqual(['user: first'])
+  })
+
+  test('an answer that mentions being signed out stays, unless the agent or its CLI says so', async () => {
+    const long = await started()
+    long.clients[0].auth = 'unauthenticated'
+    long.clients[0].say(`Your script prints "not logged in" because ${'x'.repeat(200)}`)
+    long.clients[0].finish()
+    await flush()
+    expect(long.chat.phase.kind).toBe('idle')
+
+    for (const [kind, phase] of [['ok', 'idle'], ['signedOut', 'signIn']] as const) {
+      const { chat, clients } = await started({ checkSetup: async () => [{ id: 'signIn', state: { kind } }] })
+      clients[0].auth = 'unknown'
+      clients[0].say('It says: not logged in')
+      clients[0].finish()
+      await flush()
+      expect(chat.phase.kind).toBe(phase)
+    }
+  })
+
+  test('gives permissions by itself when the user chose to skip them', async () => {
+    const { chat, clients } = await started({ allowsEverything: true })
+    const answer = clients[0].events.onPermission(
+      { sessionId: 's', toolCall: { toolCallId: 't', title: 'Write' }, options: [{ optionId: 'no', name: 'No', kind: 'reject_once' }, { optionId: 'yes', name: 'Yes', kind: 'allow_once' }] },
+      new AbortController().signal,
+    )
+    await expect(answer).resolves.toEqual({ outcome: 'selected', optionId: 'yes' })
+    expect(chat.items[chat.items.length - 1]).toMatchObject({ kind: 'permission', answer: 'yes' })
+  })
+
+  test('one that may only answer is refused what it asks, whatever the user chose', async () => {
+    const { clients } = await started({ isReplyOnly: true, allowsEverything: true, setUp: withModes })
+    const ask = (kinds: ('allow_once' | 'reject_once')[]) =>
+      clients[0].events.onPermission(
+        { sessionId: 's', toolCall: { toolCallId: 't', title: 'Write' }, options: kinds.map((kind) => ({ optionId: kind, name: kind, kind })) },
+        new AbortController().signal,
+      )
+    await expect(ask(['allow_once', 'reject_once'])).resolves.toEqual({ outcome: 'selected', optionId: 'reject_once' })
+    await expect(ask(['allow_once'])).resolves.toEqual({ outcome: 'cancelled' })
+  })
+
+  test('an empty chat whose agent ended is opened anew', async () => {
+    const { chat, clients } = fakeConversation()
+    chat.start()
+    await flush()
+    clients[0].die()
+    chat.goOn('Go on')
+    await flush()
+    expect(clients[1].sessions).toEqual(['new'])
+    expect(chat.phase.kind).toBe('idle')
+  })
+
+  test('a sign-in that ran out during a turn keeps the message', async () => {
+    const { chat, clients } = await started()
+    clients[0].fail(new AcpAuthRequiredError('expired', []))
+    await flush()
+    expect(chat.phase.kind).toBe('signIn')
+    await chat.recheckSignIn()
+    await flush()
+    expect(clients[1].lastPrompt).toBe('first')
+  })
+
+  test('an error of one turn is shown and the conversation goes on', async () => {
+    const { chat, clients } = await started()
+    clients[0].fail(new AcpRequestError(-32603, 'Overloaded'))
+    await flush()
+    expect(shown(chat)).toEqual(['user: first', 'notice: Overloaded'])
+    expect(chat.phase.kind).toBe('idle')
+  })
+
+  test('sets the model, the effort and the mode, and says which it could not', async () => {
+    const select = (id: string, category: string, values: string[]) =>
+      ({ type: 'select', id, name: id, category, currentValue: values[0], options: values.map((value) => ({ value, name: value })) }) as SessionConfigOption
+    const { chat, clients } = await started({
+      settings: { model: 'opus', thought_level: 'high', mode: 'plan' },
+      setUp: (client) => {
+        client.configOptions = [select('m', 'model', ['sonnet', 'opus[1m]']), select('t', 'thought_level', ['low', 'high'])]
+      },
+    })
+    expect(chat.options.map((option) => option.type === 'select' && option.currentValue)).toEqual(['opus[1m]', 'high'])
+    expect(shown(chat)).toContain('notice: missing mode')
+    expect(clients[0].lastPrompt).toBe('first')
+  })
+
+  test('asks for a model that is not listed, and says when it is refused', async () => {
+    const model = { type: 'select', id: 'm', name: 'm', category: 'model', currentValue: 'opus', options: [{ value: 'opus', name: 'opus' }] } as SessionConfigOption
+    const settings = { model: 'claude-opus-4-6' }
+    const taken = await started({ settings, setUp: (client) => { client.configOptions = [model] } })
+    expect(taken.clients[0].configOptions[0]).toMatchObject({ currentValue: 'claude-opus-4-6' })
+    expect(shown(taken.chat)).toEqual(['user: first'])
+
+    const refused = await started({
+      settings,
+      setUp: (client) => {
+        client.configOptions = [model]
+        client.setConfigOption = () => Promise.reject(new AcpRequestError(-32602, 'No such model'))
+      },
+    })
+    expect(shown(refused.chat)).toEqual(['user: first', 'notice: missing model'])
+  })
+
+  test('an ended conversation has no process and takes no message', async () => {
+    const { chat, clients } = await started()
+    chat.end()
+    chat.send(text('late'))
+    expect(clients[0].stopped).toBe(true)
+    expect(chat.queue).toEqual([])
+    expect(chat.phase.kind).toBe('ended')
+    clients[0].say('after')
+    expect(shown(chat)).toEqual(['user: first'])
+  })
+
+  test('ended while the agent is still starting: nothing is left running', async () => {
+    const { chat, clients } = fakeConversation()
+    chat.start(text('first'))
+    chat.end()
+    await flush()
+    expect(clients.filter((client) => !client.stopped)).toEqual([])
+    expect(chat.phase.kind).toBe('ended')
+  })
+})

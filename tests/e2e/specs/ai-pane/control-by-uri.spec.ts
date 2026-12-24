@@ -3,7 +3,8 @@ import os from "node:os"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey, writeFakeClaude } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { writeFakeAgent } from "../../helpers/fakeAgent"
 import { readJsonFile } from "../../helpers/readJsonFile"
 
 // LEV-459: obsidian://taskchute lets another program start, stop and close an
@@ -149,9 +150,9 @@ async function taskChuteViewCount(page: Page): Promise<number> {
   return page.evaluate(() => window.app.workspace.getLeavesOfType("taskchute-view").length)
 }
 
-test("with no TaskChute view open, a request starts an AI task, stops its AI, then its timer", async ({ obsidian }, testInfo) => {
+test("with no TaskChute view open, a request starts an AI task, stops its AI, then its timer", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   await createTasks(page)
   expect(await taskChuteViewCount(page)).toBe(0)
   expect(await logFolder(page)).toBe("TaskChute/Logs")
@@ -179,7 +180,8 @@ test("with no TaskChute view open, a request starts an AI task, stops its AI, th
 
   const aiStopped = await request(page, vaultDir, { op: "stop-ai", taskId: AI_TASK_ID })
   expect(aiStopped).toMatchObject({ ok: true, task: { taskId: AI_TASK_ID } })
-  await expect.poll(() => aiRuns(page)).toEqual([{ taskPath: AI_TASK, status: "stopped" }])
+  // A chat that was stopped is a past one: nothing is left of its run.
+  await expect.poll(() => aiRuns(page)).toEqual([])
   expect(await timerPaths(page, vaultDir), "stop-ai leaves the timer running").toEqual([AI_TASK])
 
   const timerStopped = await request(page, vaultDir, { op: "stop-timer" })
@@ -190,9 +192,9 @@ test("with no TaskChute view open, a request starts an AI task, stops its AI, th
   expect(await taskChuteViewCount(page)).toBe(0)
 })
 
-test("a request is refused when it names no known op, and is not answered without a valid requestId", async ({ obsidian }, testInfo) => {
+test("a request is refused when it names no known op, and is not answered without a valid requestId", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   const vault = await page.evaluate(() => window.app.vault.getName())
 
   expect(await request(page, vaultDir, { op: "launch-rocket" })).toMatchObject({ op: "launch-rocket", ok: false, reason: "unknown_op", runs: [] })
@@ -206,13 +208,9 @@ test("a request is refused when it names no known op, and is not answered withou
   expect(fs.existsSync(path.join(vaultDir, await logFolder(page), "escape.json"))).toBe(false)
 })
 
-test("close-ai-tabs closes finished task tabs, and a goal session's tab only with scope=all", async ({ obsidian, home }, testInfo) => {
+test("close-ai-tabs refuses a chat that goes on, and finds nothing to close once it was stopped", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
-  // A quiet login shell, so `exit` reaches a prompt and not a first-run wizard.
-  fs.writeFileSync(path.join(home!, ".zshrc"), "PROMPT='e2e$ '\n")
-  fs.writeFileSync(path.join(home!, ".bashrc"), "PS1='e2e$ '\n")
-  fs.writeFileSync(path.join(home!, ".bash_profile"), "PS1='e2e$ '\n")
-  await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "finishes-on-its-own"))
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
   await createTasks(page)
   await openTaskChute(page)
 
@@ -222,37 +220,8 @@ test("close-ai-tabs closes finished task tabs, and a goal session's tab only wit
   await expect.poll(() => rowState(taskRow(page, AI_TASK))).toBe("running")
   expect(await request(page, vaultDir, { op: "close-ai-tabs", runId: taskRunId })).toMatchObject({ ok: false, reason: "run_active" })
 
-  const sessionRunId = await page.evaluate((id) => {
-    const plugin = window.app.plugins.plugins[id] as { aiTaskManager: { startShellSession(options: { name: string }): { id: string } } }
-    return plugin.aiTaskManager.startShellSession({ name: "Goal session" }).id
-  }, PLUGIN_ID)
-  await expect(page.locator(`.ai-run-pane__run[data-run-id="${sessionRunId}"]`)).toBeVisible()
-  await expect(page.locator(`.ai-run-pane__run[data-run-id="${taskRunId}"]`)).toBeVisible()
-
-  await expect.poll(() => aiRuns(page), { timeout: 30_000 }).toEqual([{ taskPath: AI_TASK, status: "succeeded" }])
-  await page.evaluate(
-    ([id, run]) => {
-      const plugin = window.app.plugins.plugins[id] as { aiTaskManager: { sendTerminalInput(runId: string, data: string): void } }
-      plugin.aiTaskManager.sendTerminalInput(run, "exit\r")
-    },
-    [PLUGIN_ID, sessionRunId] as const,
-  )
-  const sessionStatus = () =>
-    page.evaluate(
-      ([id, run]) => (window.app.plugins.plugins[id] as { aiTaskManager: { getRun(runId: string): { status: string } | undefined } }).aiTaskManager.getRun(run)?.status ?? "gone",
-      [PLUGIN_ID, sessionRunId] as const,
-    )
-  await expect.poll(sessionStatus, { timeout: 30_000 }).not.toMatch(/^(starting|running|stopping)$/)
-
-  const byDefault = await request(page, vaultDir, { op: "close-ai-tabs" })
-  expect(byDefault).toMatchObject({ ok: true })
-  expect(byDefault.runs.map((run) => [run.runId, run.kind, run.status, run.tabOpen])).toEqual([[taskRunId, "task", "succeeded", false]])
-  await expect(page.locator(`[data-run-id="${taskRunId}"]`)).toHaveCount(0)
-  await expect(page.locator(`.ai-run-pane__run[data-run-id="${sessionRunId}"]`)).toBeVisible()
-
-  const all = await request(page, vaultDir, { op: "close-ai-tabs", scope: "all" })
-  expect(all.runs.map((run) => [run.runId, run.kind, run.tabOpen])).toEqual([[sessionRunId, "session", false]])
-  await expect(page.locator(`[data-run-id="${sessionRunId}"]`)).toHaveCount(0)
+  expect(await request(page, vaultDir, { op: "stop-ai", taskId: AI_TASK_ID })).toMatchObject({ ok: true })
+  await expect.poll(() => aiRuns(page)).toEqual([])
   expect(await request(page, vaultDir, { op: "close-ai-tabs", scope: "all" })).toMatchObject({ ok: true, runs: [] })
 })
 

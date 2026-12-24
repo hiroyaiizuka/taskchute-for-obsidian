@@ -14,6 +14,10 @@ const ALLOWED_RAW_JSON_READS: Record<string, { reads: number; why: string }> = {
     reads: 1,
     why: 'the broker descriptor is read inside page.evaluate, where readJsonFile cannot run; it is written once, before a terminal runs on that broker',
   },
+  'helpers/fakeAgent.ts': {
+    reads: 2,
+    why: 'both run in the stand-in agent, which has only Node.js; it writes these files itself, and one conversation is held by one process',
+  },
   'obsidian/launch.ts': {
     reads: 1,
     why: 'app.json is written by the launcher itself, before Obsidian starts',
@@ -21,10 +25,6 @@ const ALLOWED_RAW_JSON_READS: Record<string, { reads: number; why: string }> = {
   'specs/ai-pane/control-by-uri.spec.ts': {
     reads: 1,
     why: 'the ai-requests answer is written to a .partial file and renamed, so it is never seen cut short',
-  },
-  'specs/ai-pane/open-terminal.spec.ts': {
-    reads: 1,
-    why: 'the broker descriptor is written once, by one writeFileSync outside Obsidian, and is read after a terminal runs on that broker',
   },
   'specs/upgrade/hand-over-terminals-on-update.spec.ts': {
     reads: 1,

@@ -2,7 +2,7 @@ import { DayComment, DayState, DeletedInstance, HiddenRoutine, DayStateServiceAP
 import { generateCommentId, visibleComments } from './dayState/comments';
 import { renamePathsInDayState } from './dayState/pathRename';
 import { DayStateUnreadableError } from './dayState/DayStateUnreadableError';
-import { getEffectiveDeletedAt, isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry } from './dayState/conflictResolver';
+import { getEffectiveDeletedAt, isDeleted as isDeletedEntry, isHidden as isHiddenEntry, isLegacyDeletionEntry, mergeDeletedInstances } from './dayState/conflictResolver';
 
 export interface DayStateStoreServiceOptions {
   dayStateService: DayStateServiceAPI;
@@ -13,6 +13,8 @@ export interface DayStateStoreServiceOptions {
 
 export class DayStateStoreService {
   private cache: Map<string, DayState>;
+  /** Days made up before the file was read, never taken for the stored day; see `ensure`. */
+  private unread = new Map<string, DayState>();
   private currentKey: string | null = null;
   private currentState: DayState | null = null;
   private cacheGeneration = 0;
@@ -55,24 +57,40 @@ export class DayStateStoreService {
     }
   }
 
-  async ensure(dateKey?: string): Promise<DayState> {
+  async ensure(dateKey?: string, makeCurrent = true): Promise<DayState> {
     const key = dateKey ?? this.options.getCurrentDateString();
     const cached = this.cache.get(key);
-    if (cached) {
-      return this.setCurrent(key, cached);
+    if (cached && !this.unread.has(key)) {
+      return makeCurrent ? this.setCurrent(key, cached) : cached;
     }
 
     const generation = this.cacheGeneration;
-    const loaded = await this.options.dayStateService.loadDay(this.options.parseDateString(key));
+    const loaded = cached ?? (await this.options.dayStateService.loadDay(this.options.parseDateString(key)));
     if (generation !== this.cacheGeneration) {
-      return this.ensure(key);
+      return this.ensure(key, makeCurrent);
     }
     const normalized = this.normalizeState(loaded);
-    const liveState = this.cache.get(key) ?? normalized;
-    if (!this.cache.has(key)) {
-      this.cache.set(key, liveState);
-    }
-    return this.setCurrent(key, liveState);
+    const liveState = this.withUnread(key, this.cache.get(key) ?? normalized);
+    this.cache.set(key, liveState);
+    return makeCurrent ? this.setCurrent(key, liveState) : liveState;
+  }
+
+  /** The stored day with what was added to it before it was read, as the object already handed out for the day. */
+  private withUnread(key: string, stored: DayState): DayState {
+    const made = this.unread.get(key);
+    this.unread.delete(key);
+    if (!made) return stored;
+    return Object.assign(this.cache.get(key) ?? made, this.normalizeState({
+      hiddenRoutines: [...stored.hiddenRoutines, ...made.hiddenRoutines],
+      deletedInstances: mergeDeletedInstances(made.deletedInstances, stored.deletedInstances).merged,
+      duplicatedInstances: [...stored.duplicatedInstances, ...made.duplicatedInstances],
+      slotOverrides: { ...Object.fromEntries(Object.entries(stored.slotOverrides).filter(([task]) => !made.slotOverridesMeta?.[task])), ...made.slotOverrides },
+      slotOverridesMeta: made.slotOverridesMeta ? { ...stored.slotOverridesMeta, ...made.slotOverridesMeta } : stored.slotOverridesMeta,
+      orders: { ...stored.orders, ...made.orders },
+      ordersMeta: made.ordersMeta ? { ...stored.ordersMeta, ...made.ordersMeta } : stored.ordersMeta,
+      recipeProgress: { ...stored.recipeProgress, ...made.recipeProgress },
+      comments: [...(stored.comments ?? []), ...(made.comments ?? [])],
+    }));
   }
 
   /**
@@ -153,9 +171,7 @@ export class DayStateStoreService {
     if (cached) {
       return this.setCurrent(key, cached);
     }
-    const emptyState = this.createEmptyState();
-    this.cache.set(key, emptyState);
-    return this.setCurrent(key, emptyState);
+    return this.getStateFor(key);
   }
 
   clear(dateKey?: string): void {
@@ -186,7 +202,7 @@ export class DayStateStoreService {
 
   async persist(dateKey?: string): Promise<void> {
     const key = dateKey ?? this.options.getCurrentDateString();
-    const requestedState = this.cache.get(key);
+    const requestedState = this.unread.has(key) ? await this.ensure(key, false) : this.cache.get(key);
     if (!requestedState) return;
 
     // When barrier is active, defer the write
@@ -216,11 +232,9 @@ export class DayStateStoreService {
       return;
     }
 
-    for (const [key, state] of this.cache.entries()) {
+    for (const state of [...this.cache.values(), ...this.unread.values()]) {
       if (!state) continue;
-      if (renamePathsInDayState(state, normalizedOld, normalizedNew)) {
-        this.cache.set(key, state);
-      }
+      renamePathsInDayState(state, normalizedOld, normalizedNew);
     }
 
     if (this.currentState) {
@@ -424,15 +438,12 @@ export class DayStateStoreService {
 
   getStateFor(dateKey?: string): DayState {
     const key = dateKey ?? this.options.getCurrentDateString();
-    const state = this.cache.get(key);
+    const state = this.cache.get(key) ?? this.unread.get(key);
     if (state) {
       return state;
     }
     const emptyState = this.createEmptyState();
-    this.cache.set(key, emptyState);
-    if (!dateKey) {
-      this.setCurrent(key, emptyState);
-    }
+    this.unread.set(key, emptyState);
     return emptyState;
   }
 

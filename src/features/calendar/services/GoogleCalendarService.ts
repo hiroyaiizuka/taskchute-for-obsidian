@@ -1,5 +1,6 @@
 import { App } from 'obsidian'
 import type { GoogleCalendarSettings, TaskInstance } from "@/types"
+import { readEstimateMinutes } from "@/features/estimate/estimateMinutes"
 import { ensureFrontmatterObject } from "@/utils/frontmatter"
 import { isTimeString } from "@/types/TaskFields"
 import type { SectionConfigService } from "@/services/SectionConfigService"
@@ -209,10 +210,8 @@ export class GoogleCalendarService {
       }
       return Math.round(overrideDurationMinutes)
     }
-    if (typeof inst.task.estimatedMinutes === "number") {
-      const normalized = Math.max(1, Math.round(inst.task.estimatedMinutes))
-      return normalized
-    }
+    const estimate = readEstimateMinutes(inst)
+    if (estimate !== null) return estimate
     const normalizedDefault = Number.isFinite(defaultDurationMinutes)
       ? Math.max(1, Math.round(defaultDurationMinutes))
       : 60

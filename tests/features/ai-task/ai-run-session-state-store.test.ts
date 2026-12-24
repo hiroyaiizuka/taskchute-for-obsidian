@@ -1,4 +1,5 @@
 import {
+  AI_RUN_SESSION_CHAT_TEXT_LIMIT,
   AI_RUN_SESSION_EVENT_LIMIT,
   AI_RUN_SESSION_REPLAY_LIMIT,
   AI_RUN_SESSION_SAVE_DELAY_MS,
@@ -560,6 +561,22 @@ describe('AiRunSessionStateStore', () => {
     expect(saveLocalStorage.mock.calls[0]?.[1]).toMatchObject({
       runs: [{ terminalReplay: 'shutdown snapshot' }],
     })
+  })
+
+  test('keeps what a chat said whole, and the beginning of what is too long', () => {
+    const saveLocalStorage = jest.fn()
+    const store = new AiRunSessionStateStore({ loadLocalStorage: () => null, saveLocalStorage }, { timer: createTimer() })
+    const text = `Report ${'x'.repeat(10_000)}`
+    const events = [{ kind: 'user-text', text: `Old ${'y'.repeat(200_000)}` }, { kind: 'stderr', text: 'z' }, { kind: 'assistant-text', text }] as const
+    const { record } = createSnapshot()
+    store.saveNow([createSnapshot({ record: { ...record, mode: 'chat', events: [...events] } })])
+
+    const [{ record: saved }] = (saveLocalStorage.mock.calls[0]?.[1] as { runs: AiRunSessionSnapshot[] }).runs
+    expect(saved.events[2]).toEqual({ kind: 'assistant-text', text })
+    const [first] = saved.events
+    expect(first.kind === 'user-text' && [first.text.slice(0, 5), first.text.slice(-2), first.text.length + text.length]).toEqual([
+      'Old y', 'y…', AI_RUN_SESSION_CHAT_TEXT_LIMIT + 1,
+    ])
   })
 
   test('rejects corrupt entries and clamps untrusted replay/events before UI restore', () => {

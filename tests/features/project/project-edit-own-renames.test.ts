@@ -9,16 +9,12 @@ import { parse, stringify } from 'yaml'
 import { AiTaskManager, type AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
 import { ProjectEditModal } from '@/features/project/instructions/ui/ProjectEditModal'
+import { aiRow, pickEffort } from '@tests/support/obsidianMenu'
 
 jest.mock('obsidian', () => ({
   ...jest.requireActual('obsidian'),
   FileSystemAdapter: class {},
-  Scope: class {
-    escape?: () => boolean
-    register(_modifiers: string[], key: string, run: () => boolean) {
-      if (key === 'Escape') this.escape = run
-    }
-  },
+  Menu: jest.requireActual('@tests/support/obsidianMenu').FakeMenu,
 }))
 jest.mock('@/features/ai-task/services/detectAgentCli', () => ({
   createAgentCliDetector: () => ({ detect: async () => true }),
@@ -108,7 +104,6 @@ function world(notes: Record<string, string>, { goals = false, settings = {} }: 
     return at(name) ?? named.find(file => folderOf(file.path) === folderOf(source)) ?? named[0] ?? null
   }
   const app = {
-    keymap: { pushScope: jest.fn(), popScope: jest.fn() },
     workspace: { getLeavesOfType: () => [{ view: {} }] },
     vault: {
       getAbstractFileByPath: (path: string) => files.get(path) ?? folders.get(path) ?? null,
@@ -226,7 +221,6 @@ async function openEditor(w: World) {
   const names = new Map(rows.map(row => [row.value, row]))
   const title = modal.contentEl.querySelector<HTMLInputElement>('.project-edit-title')!
   const draft = modal.contentEl.querySelector<HTMLTextAreaElement>('.project-instructions-input')!
-  const click = (selector: string) => document.querySelector<HTMLButtonElement>(selector)?.click()
   const openPicker = async () => {
     modal.contentEl.querySelector<HTMLButtonElement>('.project-edit-ai')!.click()
     await settle()
@@ -250,10 +244,9 @@ async function openEditor(w: World) {
     brainstorm: async (effort?: string) => {
       await openPicker()
       if (effort) {
-        click('[data-ai-effort="antigravity"]')
-        click('[data-effort="' + effort + '"]')
+        pickEffort(effort)
       }
-      click('[data-ai-start="antigravity"]')
+      aiRow('antigravity').click()
       await settle()
     },
     save: async () => {
@@ -544,7 +537,7 @@ describe('the window that picks the AI', () => {
     const w = world(projectNotes(), { settings: neon })
     const editor = await openEditor(w)
     editor.rename('Draft', 'Script')
-    await editor.brainstorm('low')
+    await editor.brainstorm('Low')
     expect(editor.isOpen()).toBe(false)
     expect(w.file('Tasks/Script.md')).toBeDefined()
     expect(w.dispatch).toHaveBeenCalledTimes(1)
@@ -564,14 +557,14 @@ describe('the window that picks the AI', () => {
     editor.renameProject('New')
     editor.typeAbove('Typed first. ')
     await editor.openPicker()
-    expect(document.querySelector('.ai-launch-picker')).not.toBeNull()
-    if (route === 'Escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(document.querySelector('body > .menu')).not.toBeNull()
+    if (route === 'Escape') document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     else {
-      const shield = document.querySelector<HTMLElement>('.ai-launch-picker-shield')!
+      const shield = document.querySelector<HTMLElement>('.ai-launch-menu-shield')!
       for (const type of ['mousedown', 'click']) shield.dispatchEvent(new MouseEvent(type, { bubbles: true }))
     }
     await settle()
-    expect(document.querySelector('.ai-launch-picker')).toBeNull()
+    expect(document.querySelector('body > .menu')).toBeNull()
     expect(editor.isOpen()).toBe(true)
     expect(editor.title.value).toBe('New')
     expect(editor.draft.value).toBe('Typed first. Rules')

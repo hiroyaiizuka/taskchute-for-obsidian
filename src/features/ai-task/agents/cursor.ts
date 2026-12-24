@@ -123,11 +123,6 @@ export const cursorAgent: AiAgentDefinition = {
     auto: ['--sandbox', 'disabled'],
     'skip-permissions': ['--force'],
   },
-  autoModeNote: {
-    key: 'addTask.aiAutoNoteCursor',
-    fallback:
-      "In auto mode Cursor runs only the commands on its allowlist (permissions.allow in ~/.cursor/cli-config.json) without asking. Other commands ask first in the terminal and are not run in conversation mode.",
-  },
   legacyExecModes: [{ mode: 'skip-permissions', tokens: ['--yolo'] }],
   // Cursor's models change often, so none are built in: the list comes from
   // `cursor-agent models` (asks the account; a few seconds).

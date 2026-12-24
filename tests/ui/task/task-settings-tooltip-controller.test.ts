@@ -79,7 +79,7 @@ describe('TaskSettingsTooltipController', () => {
     deleteRoutineTask: jest.fn().mockResolvedValue(undefined),
     deleteNonRoutineTask: jest.fn().mockResolvedValue(undefined),
     hasExecutionHistory: jest.fn().mockResolvedValue(false),
-    showDeleteConfirmDialog: jest.fn().mockResolvedValue(true),
+    showDeleteConfirmDialog: jest.fn().mockResolvedValue({}),
     ...overrides,
   })
 
@@ -185,7 +185,7 @@ const createTimeController = () => {
 
     expect(host.showDeleteConfirmDialog).toHaveBeenCalledWith(instance)
     expect(host.deleteRoutineTask).toHaveBeenCalledTimes(1)
-    expect(host.deleteRoutineTask).toHaveBeenCalledWith(instance)
+    expect(host.deleteRoutineTask).toHaveBeenCalledWith(instance, {})
     expect(host.deleteNonRoutineTask).not.toHaveBeenCalled()
   })
 
@@ -521,7 +521,7 @@ const createTimeController = () => {
     const { controller: timeController, saveRunningTasksState, removeTaskLog, host: timeHost } =
       createTimeController()
     const host = createHost({
-      resetTaskToIdle: (inst) => timeController.resetTaskToIdle(inst),
+      resetTaskToIdle: async (inst) => { await timeController.resetTaskToIdle(inst) },
       showScheduledTimeEditModal: (inst) => timeController.showScheduledTimeEditModal(inst),
     })
     const controller = new TaskSettingsTooltipController(host)

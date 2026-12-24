@@ -12,6 +12,7 @@ const {
   ExtraButtonComponent,
   Modal,
   Setting,
+  FuzzySuggestModal,
   SuggestModal,
   TextAreaComponent,
   TextComponent,
@@ -36,6 +37,19 @@ const ItemView = function () {
   this.onClose = jest.fn()
   this.registerEvent = jest.fn()
   this.registerDomEvent = jest.fn()
+}
+
+class Component {
+  load() {}
+  unload() {}
+  addChild(child) {
+    return child
+  }
+  removeChild(child) {
+    return child
+  }
+  register() {}
+  registerEvent() {}
 }
 
 const WorkspaceLeaf = jest.fn().mockImplementation(() => ({
@@ -493,11 +507,13 @@ const Platform = { isDesktop: true, isMobile: false }
 module.exports = {
   Platform,
   Plugin,
+  Component,
   ItemView,
   WorkspaceLeaf,
   TFile,
   TFolder,
   Modal,
+  FuzzySuggestModal,
   SuggestModal,
   TextComponent,
   ButtonComponent,
@@ -522,6 +538,7 @@ module.exports = {
   addIcon,
   normalizePath,
   getFrontMatterInfo,
+  getLinkpath: (link) => link.split('#')[0].split('|')[0],
   parseYaml,
   requireApiVersion,
   mockApp,

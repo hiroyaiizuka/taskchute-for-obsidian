@@ -2,8 +2,10 @@ import { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
 import { AiModelCatalog } from '@/features/ai-task/models/AiModelCatalog'
 import { Notice, TFile } from 'obsidian'
+import { showAiChatRun } from '@/features/ai-task/ui/chat/showAiChat'
 import { startGoalCreateSession, startGoalSession, startProjectSession } from '@/features/goal/goalSession'
 
+jest.mock('@/features/ai-task/ui/chat/showAiChat', () => ({ showAiChatRun: jest.fn() }))
 jest.mock('obsidian', () => ({
   ...jest.requireActual('obsidian'),
   FileSystemAdapter: class {},
@@ -51,9 +53,6 @@ describe('startGoalSession', () => {
   ] as const)('the %s %s prompt goes to the selected agent once, named "%s"', async (target, mode, name) => {
     const startAgentSession = jest.fn(async () => ({ id: 'picked' }))
     const host = plugin({ startAgentSession, preparePickedRun: jest.fn(), startPickedAgentSession: startAgentSession })
-    const showAgentRun = jest.fn()
-    const getLeavesOfType = jest.fn(() => [{ view: { showAgentRun } }])
-    Object.assign(host.app.workspace, { getLeavesOfType })
     Object.assign(host.app, { metadataCache: { getFileCache: () => ({ frontmatter: {} }) } })
     Object.assign(host.app.vault, { cachedRead: async () => '' })
     Object.assign(host.app.vault.adapter, {
@@ -71,15 +70,14 @@ describe('startGoalSession', () => {
         instructionsNote: Object.assign(new TFile(), { path: 'Room/AGENTS.md' }),
       })
     expect(result).toBe('picked')
-    expect(showAgentRun).toHaveBeenCalledWith('picked')
+    expect(showAiChatRun).toHaveBeenCalledWith(host.app, 'picked')
     expect(startAgentSession).toHaveBeenCalledTimes(1)
     const intro = mode === 'brainstorm' ? 'Brainstorm' : 'Move'
     expect(startAgentSession).toHaveBeenCalledWith(expect.objectContaining({
       host: 'antigravity', extraArgs: ['--mode', 'auto', '--model=gemini-4-neon', '--effort', 'low'], name,
       prompt: expect.stringContaining(`${intro} the TaskChute ${target} "Draft"`),
     }))
-    if (target === 'goal') expect(getLeavesOfType).toHaveBeenCalledWith('goal-screen')
-    else expect(startAgentSession).toHaveBeenCalledWith(expect.objectContaining({
+    if (target === 'project') expect(startAgentSession).toHaveBeenCalledWith(expect.objectContaining({
       prompt: expect.stringContaining('Room/AGENTS.md'),
     }))
   })
@@ -99,19 +97,18 @@ describe('startGoalSession', () => {
     expect(startAgentSession).toHaveBeenCalledWith(expect.objectContaining({ name: 'Brainstorm goal - 講座を出す' }))
   })
 
-  test.each(['catalog', 'target'])('a %s change during view activation cancels a stale launch', async change => {
+  test.each(['catalog', 'target'])('a %s change while the prompt is built cancels a stale launch', async change => {
     const startAgentSession = jest.fn(async () => ({ id: 'stale' }))
     let levels = ['low', 'high']
     let current = goal
     const getModelCatalog = () => ({ find: () => ({ reasoningLevels: levels }) })
     const host = plugin({ startAgentSession, startPickedAgentSession: startAgentSession, preparePickedRun: jest.fn(), getModelCatalog })
-    Object.assign(host.app.workspace, { getLeavesOfType: () => {
+    Object.assign(host.app, { metadataCache: { getFileCache: () => ({ frontmatter: {} }) } })
+    Object.assign(host.app.vault, { cachedRead: async () => {
       if (change === 'catalog') levels = ['low']
       else current = Object.assign(new TFile(), { path: goal.path, basename: goal.basename })
-      return [{ view: {} }]
+      return ''
     } })
-    Object.assign(host.app, { metadataCache: { getFileCache: () => ({ frontmatter: {} }) } })
-    Object.assign(host.app.vault, { cachedRead: async () => '' })
     Object.assign(host.app.vault.adapter, {
       exists: async (path: string) => path.endsWith('inbox'),
       list: async () => ({ files: [], folders: [] }),

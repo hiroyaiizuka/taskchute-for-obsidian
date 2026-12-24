@@ -89,6 +89,17 @@ describe('AgentSessionHistory', () => {
     expect(titles(await history.page({ folder: VAULT, query: 'nothing like it' }))).toEqual([])
   })
 
+  test('sessions asked for by name are found by it, and listed wherever they ran', async () => {
+    const elsewhere = '/home/me/OtherProject'
+    const { history } = setup({ ...claudeFile('a', elsewhere, 'Draft', 2), ...claudeFile('b', elsewhere, 'Unknown', 1) }, [VAULT, elsewhere])
+    await history.refresh()
+    const key = `claude:${sessionId('a')}`
+    const request = { folder: VAULT, also: new Set([key]), names: new Map([[key, 'Write the outline']]) }
+    expect(titles(await history.page(request))).toEqual(['Draft'])
+    expect(titles(await history.page({ ...request, query: 'outline' }))).toEqual(['Draft'])
+    expect(titles(await history.page({ ...request, query: 'nothing' }))).toEqual([])
+  })
+
   test('pages continue from where the last stopped', async () => {
     const files = Object.assign({}, ...Array.from({ length: 5 }, (_, i) => claudeFile(`s${i}`, VAULT, `Session ${i}`, i)))
     const { history } = setup(files)

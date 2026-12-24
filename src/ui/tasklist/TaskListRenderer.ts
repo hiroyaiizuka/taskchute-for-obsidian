@@ -44,6 +44,12 @@ export type TaskListRendererHost = {
   showTaskSettingsTooltip: (inst: TaskInstance, element: HTMLElement) => void
   showTaskContextMenu: (e: MouseEvent, inst: TaskInstance) => void
   calculateCrossDayDuration: (start: Date, stop: Date) => number
+  /** LEV-500: the estimate box for a row. */
+  editEstimate?: (inst: TaskInstance, anchor: HTMLElement) => void
+  /** On when left out. */
+  isEstimateEnabled?: () => boolean
+  /** LEV-500: draws the forecast line into `bar`, from the rows in the order they are drawn. */
+  renderDayForecast?: (bar: HTMLElement, orderedInstances: TaskInstance[]) => void
   showStartTimePopup: (inst: TaskInstance, anchor: HTMLElement) => void
   showStopTimePopup: (inst: TaskInstance, anchor: HTMLElement) => void
   showReminderSettingsModal: (inst: TaskInstance) => void
@@ -148,6 +154,10 @@ export default class TaskListRenderer {
         ? () => this.host.isRecipeFeatureEnabled!()
         : undefined,
       calculateCrossDayDuration: (start, stop) => this.host.calculateCrossDayDuration(start, stop),
+      editEstimate: this.host.editEstimate
+        ? (inst, anchor) => this.host.editEstimate!(inst, anchor)
+        : undefined,
+      isEstimateEnabled: () => this.showsEstimates(),
       app: this.host.app,
     })
     if (this.host.isAiTaskFeatureEnabled && this.host.editAiTask) {
@@ -189,6 +199,10 @@ export default class TaskListRenderer {
     return this.isDragging
   }
 
+  private showsEstimates(): boolean {
+    return this.host.isEstimateEnabled?.() ?? true
+  }
+
   render(): void {
     const { taskList, taskInstances } = this.host
     const scrollTop = taskList.scrollTop
@@ -221,6 +235,11 @@ export default class TaskListRenderer {
       this.collapsedSlots.clear()
     }
 
+    if (this.host.renderDayForecast && this.showsEstimates()) {
+      const bar = taskList.createDiv({ cls: 'tc-forecast', attr: { 'data-testid': 'tc-forecast' } })
+      this.host.renderDayForecast(bar, this.inDisplayOrder(taskInstances, validSlotKeys))
+    }
+
     this.renderNoTimeGroup(noTimeInstances)
     this.host.getTimeSlotKeys().forEach((slot) => {
       this.renderTimeSlotGroup(slot, timeSlots[slot] || [])
@@ -229,6 +248,15 @@ export default class TaskListRenderer {
     taskList.scrollTop = scrollTop
     taskList.scrollLeft = scrollLeft
     this.host.updateTotalTasksCount()
+  }
+
+  /** Every row, whatever the board view shows, from the top of the list down. */
+  private inDisplayOrder(instances: TaskInstance[], validSlotKeys: Set<string>): TaskInstance[] {
+    const slotOf = (inst: TaskInstance) =>
+      inst.slotKey && validSlotKeys.has(inst.slotKey) ? inst.slotKey : 'none'
+    return ['none', ...this.host.getTimeSlotKeys()].flatMap((slot) =>
+      this.host.sortByOrder(instances.filter((inst) => slotOf(inst) === slot)),
+    )
   }
 
   updateTimerDisplay(timerEl: HTMLElement, inst: TaskInstance): void {
@@ -358,6 +386,7 @@ export default class TaskListRenderer {
     this.actions.renderProject(main, inst)
     this.rowController.renderTimeRangeDisplay(main, inst)
     this.rowController.renderDurationDisplay(main, inst)
+    this.rowController.renderEstimate(main, inst)
     this.actions.renderCommentButton(taskItem, inst)
     this.actions.renderRoutineButton(taskItem, inst)
     this.actions.renderSettingsButton(taskItem, inst)

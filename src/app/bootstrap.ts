@@ -3,21 +3,33 @@ import { registerGoalCommands } from "@/features/goal/registerGoalCommands"
 import { registerProjectInstructionsSync } from "@/features/project/instructions/registerProjectInstructionsSync"
 import { registerProjectInstructionsCommand } from "@/features/project/instructions/registerProjectInstructionsCommand"
 import { registerProjectInstructionsMigration } from "@/features/project/instructions/migrateProjectInstructions"
-import 'obsidian'
+import { Notice } from 'obsidian'
 import { TaskChuteView } from "../features/core/views/TaskChuteView"
 import { TaskChuteSettingTab } from "../settings"
-import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, type TaskChutePlugin } from "../types"
+import { VIEW_TYPE_TASKCHUTE, VIEW_TYPE_PROJECT_BOARD, VIEW_TYPE_GOAL_TREE, VIEW_TYPE_GOALS, VIEW_TYPE_PROJECT, VIEW_TYPE_AI_CHAT, VIEW_TYPE_BOT, type TaskChutePlugin } from "../types"
+import { BotService } from "@/features/bot/BotService"
+import { BotView } from "@/features/bot/ui/BotView"
 import { GoalTreeView } from "@/features/goal/ui/GoalTreeView"
 import { GoalsView } from "@/features/goal/ui/GoalsView"
+import { resumeChatTask } from "@/features/goal/resumeSessionTask"
+import { stopTaskOfRun } from "@/features/goal/sessionTaskEnd"
+import { openCreateProject } from "@/features/project/createProjectFromDialog"
+import { openProjectInstructionsEditor, projectDisplayName } from "@/features/project/instructions/openProjectInstructionsEditor"
+import { listOpenProjects } from "@/features/project/openProjects"
+import { chatScreenChanged } from "@/features/ai-task/chat/chatScreen"
+import { chatThreadStoreOf } from "@/features/ai-task/chat/ChatThreadStore"
+import { SharedChatStore } from "@/features/ai-task/chat/SharedChatStore"
+import { ChatView, type ChatViewHost } from "@/features/ai-task/ui/chat/ChatView"
 import { TaskChuteViewController } from "./taskchute/TaskChuteViewController"
 import { createCommandRegistrar } from "../commands/registerTaskCommands"
 import type { CommandRegistrar } from "../types/Commands"
 import { RibbonManager } from "./ribbon/RibbonManager"
-import { initializeLocaleManager } from "../i18n"
+import { initializeLocaleManager, t } from "../i18n"
 import { ensureRequiredFolders, initializeServices } from "./serviceFactory"
 import { isRendererReloadRequested } from "@/features/ai-task/registerProcessCleanup"
 import { DEFAULT_SETTINGS } from "../settings"
 import type { TaskChuteSettings } from "../types"
+import { ProjectView } from "@/features/project/ui/ProjectView"
 import ProjectBoardView from "../ui/project/ProjectBoardView"
 import {
   attachPluginContext,
@@ -50,6 +62,10 @@ export async function prepareSettings(
   Reflect.deleteProperty(settings, "languageOverride")
   if (typeof settings.showTaskCreationAdvancedSettings !== "boolean") {
     settings.showTaskCreationAdvancedSettings = false
+  }
+  if (typeof loaded.estimateEnabled !== "boolean") {
+    // Always on until 3.2.0-beta.14: who set a time to end by goes on using it.
+    settings.estimateEnabled = Array.isArray(settings.desiredEndTimes) && settings.desiredEndTimes.some(Boolean)
   }
   if (!Number.isFinite(settings.defaultReminderMinutes)) {
     settings.defaultReminderMinutes = 5
@@ -225,6 +241,11 @@ export async function bootstrapPlugin(
   )
 
   plugin.registerView(
+    VIEW_TYPE_PROJECT,
+    (leaf) => new ProjectView(leaf, plugin),
+  )
+
+  plugin.registerView(
     VIEW_TYPE_GOAL_TREE,
     (leaf) => new GoalTreeView(leaf, plugin),
   )
@@ -233,6 +254,67 @@ export async function bootstrapPlugin(
     VIEW_TYPE_GOALS,
     (leaf) => new GoalsView(leaf, plugin),
   )
+
+  const chatHost: ChatViewHost = {
+    app: plugin.app,
+    manager: () => plugin.aiTaskManager,
+    settings: () => plugin.settings,
+    resumeTask: (chat) => resumeChatTask(plugin, chat),
+    stop: async (record) => {
+      // ■ on its task ends the chat with it; one without a timer is ended here.
+      if (record.taskPath !== "") await stopTaskOfRun(plugin, record)
+      plugin.aiTaskManager?.stopRun(record.id)
+    },
+    openSettings: () => {
+      plugin.app.setting?.open()
+      plugin.app.setting?.openTabById(plugin.manifest.id)
+    },
+    projects: () =>
+      listOpenProjects(plugin.app, plugin.pathManager).map((file) => ({ path: file.path, name: projectDisplayName(plugin, file) })),
+    projectName: (path) => {
+      const file = plugin.app.vault.getFileByPath(path)
+      return file ? projectDisplayName(plugin, file) : undefined
+    },
+    createProject: (onCreated) => openCreateProject(plugin, (file) => onCreated(file.path)),
+    openNote: (path) => {
+      const file = plugin.app.vault.getFileByPath(path)
+      if (file) void plugin.app.workspace.getLeaf("tab").openFile(file)
+      else new Notice(t("aiChat.noteGone", "This note no longer exists."))
+    },
+    editProject: (path) => {
+      const file = plugin.app.vault.getFileByPath(path)
+      if (file) void openProjectInstructionsEditor(plugin, file)
+    },
+    bots: () => plugin.bots?.chats,
+    sharedChats: () => plugin.sharedChats,
+  }
+  plugin.registerView(VIEW_TYPE_AI_CHAT, (leaf) => new ChatView(leaf, chatHost))
+  const sharedChats = new SharedChatStore(
+    plugin.app,
+    () => `${plugin.pathManager.getAiPath?.() ?? "TaskChute/AI"}/Chats`,
+    (path) => plugin.pathManager.ensureFolderExists(path),
+  )
+  plugin.sharedChats = sharedChats
+  plugin.app.workspace.onLayoutReady(() => {
+    if (!unloaded) plugin.register(sharedChats.watch())
+  })
+  plugin.registerEvent(
+    plugin.app.vault.on("rename", (file, oldPath) => {
+      // Also while AI is off: the chats are there again once it is on.
+      const threads = plugin.aiTaskManager?.getChatThreads() ?? chatThreadStoreOf(plugin.app)
+      threads.rename(oldPath, file.path)
+      sharedChats.rename(oldPath, file.path).catch((error: unknown) => console.error("[AiTask] Could not follow a rename in the chats", error))
+      chatScreenChanged(plugin.app)
+    }),
+  )
+
+  // Before the views that Obsidian brings back.
+  const bots = new BotService(plugin)
+  plugin.bots = bots
+  plugin.registerView(VIEW_TYPE_BOT, (leaf) => new BotView(leaf, plugin, bots, (chatLeaf, bot) => new ChatView(chatLeaf, chatHost, bot)))
+  plugin.app.workspace.onLayoutReady(() => {
+    if (!unloaded) plugin.register(bots.start())
+  })
 
   const viewController = new TaskChuteViewController(plugin)
   const commandRegistrar: CommandRegistrar = createCommandRegistrar(
