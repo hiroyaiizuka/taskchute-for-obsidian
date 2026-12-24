@@ -18,6 +18,8 @@ const isFixed = PIECE === "fix"
 const AI = `${TASK_FOLDER}/朝の下調べ.md`
 const AI_ID = "tc-task-e2e-morning"
 const HUMAN = `${TASK_FOLDER}/週報を書く.md`
+/** Named otherwise than its title, which is what the list shows and the AI is linked to. */
+const HUMAN_WITH_TITLE = `${TASK_FOLDER}/週報-2026.md`
 
 /** What ▶ said before the change, whatever the reason. */
 const BEFORE = "「朝の下調べ」は始めていません。前の日の会話が開いたままです。終わっていたら × で閉じて、もう一度 ▶ を押してください。"
@@ -28,6 +30,8 @@ const NEEDED = {
   human: "「朝の下調べ」は始めていません。前の日の「週報を書く」がまだ計測中です。前の日の一覧で ■ を押すと、両方の計測が終わります。",
 }
 const HELD = "「朝の下調べ」は、前の会話が開いたままなので、今日の分をまだ始めていません。前の会話を × で閉じると、1分以内に始まります。"
+const HELD_WORKING =
+  "「朝の下調べ」は、前の日の AI がまだ動いているので、今日の分をまだ始めていません。返事が最後まで終わるか、会話を × で閉じると、1分以内に始まります。"
 
 test.use({ language: "ja" })
 
@@ -58,7 +62,7 @@ class Scene {
     return this.agent.messages().length
   }
 
-  async setUp({ startTime = "", isLinked = false } = {}): Promise<void> {
+  async setUp({ startTime = "", human = "" } = {}): Promise<void> {
     const { page } = this
     await page.setViewportSize({ width: 1360, height: 820 })
     await this.clock.set(page)
@@ -66,12 +70,12 @@ class Scene {
     this.firstDay = await todayKey(page)
     const daily = ["tags: [task]", "isRoutine: true", "routine_type: daily", "routine_interval: 1", "routine_enabled: true", `routine_start: "${this.firstDay}"`]
     const time = startTime ? [`scheduled_time: "${startTime}"`] : []
-    const link = isLinked ? ["obsidian_sync:", "  enabled: true", '  taskTitle: "週報を書く"', "  matchType: exact"] : []
+    const link = human ? ["obsidian_sync:", "  enabled: true", '  taskTitle: "週報を書く"', "  matchType: exact"] : []
     await createNotes(page, {
       [AI]: ["---", ...daily, `taskId: ${AI_ID}`, ...time, "ai_task: true", "ai_task_host: claude", ...link, "---", "", "## Prompt", "", "今日の材料を集めてください。", ""].join("\n"),
-      ...(isLinked ? { [HUMAN]: ["---", ...daily, "---", ""].join("\n") } : {}),
+      ...(human ? { [human]: ["---", ...daily, ...(human === HUMAN ? [] : ['title: "週報を書く"']), "---", ""].join("\n") } : {}),
     })
-    if (isLinked) await showBoard(page, "human")
+    if (human) await showBoard(page, "human")
     await openTaskChute(page)
   }
 
@@ -271,7 +275,44 @@ test("b-gone-on-with", async ({ obsidian, home }) => {
   else await page.waitForTimeout(65_000)
   const later = await scene.look("closed", { secondsAfterClosing: Math.round((Date.now() - closed) / 1000) })
   expect(later).toMatchObject(isFixed ? { asked: 3, timers: [`朝の下調べ ${later.today}`] } : { row: "idle", asked: 2, timers: [] })
+  // Pressed away before, and hidden once more as the AI of the new day started.
+  expect(later.notices.join()).not.toContain("いません")
   await expect.poll(() => rowState(taskRow(page, AI))).toBe(isFixed ? "running" : "idle")
+})
+
+test("b-replying", async ({ obsidian, home }) => {
+  test.setTimeout(240_000)
+  // The fake writes on for a minute of the real clock, over the change of the day.
+  const turn: FakeStep[] = [reply("材料は3つあります。"), { waitMs: 60_000 }, reply("まとめ終わりました。")]
+  const scene = new Scene(obsidian, writeFakeAgent(home!, { turns: [turn] }), "b-replying")
+  await scene.setUp({ startTime: "00:00" })
+  const { page } = scene
+  await scene.check()
+  await expect.poll(() => rowState(taskRow(page, AI)), { timeout: 20_000 }).toBe("running")
+  await scene.openChat()
+  await scene.noticesGone()
+  await scene.nextDay()
+  await scene.check()
+  if (isFixed) await expect(page.locator(".notice")).toHaveCount(1)
+  await page.waitForTimeout(2_000)
+  const held = await scene.look("start-time")
+  await expect(page.locator(".ai-chat__reply").last()).not.toContainText("まとめ終わりました。")
+  expect(held).toMatchObject({ row: "idle", asked: 1, timers: [`朝の下調べ ${scene.firstDay}`], logged: [], notices: isFixed ? [HELD_WORKING] : [] })
+
+  await expect(page.locator(".ai-chat__reply").last()).toContainText("まとめ終わりました。", { timeout: 80_000 })
+  await page.waitForTimeout(1_000)
+  await scene.check()
+  if (isFixed) await expect.poll(() => scene.asked, { timeout: 20_000 }).toBe(2)
+  await page.waitForTimeout(3_000)
+  // Nobody pressed the notice.
+  const later = await scene.look("reply-over")
+  expect(later.notices.join()).not.toContain("いません")
+  if (isFixed) {
+    expect(later).toMatchObject({ row: "running", asked: 2, timers: [`朝の下調べ ${later.today}`] })
+    expect(later.logged).toHaveLength(1)
+  } else {
+    expect(later).toMatchObject({ row: "idle", asked: 1, timers: held.timers, logged: [] })
+  }
 })
 
 const LEFT: [name: string, turn: FakeStep[], said: string | null][] = [
@@ -280,18 +321,19 @@ const LEFT: [name: string, turn: FakeStep[], said: string | null][] = [
   ["c-asking", [reply("材料は3つあります。"), { ask: "メモに書き込む" }], NEEDED.asking],
   ["c-unsent", [reply("材料は3つあります。"), "until-stopped"], NEEDED.unsent],
   ["c-human", DONE, NEEDED.human],
+  ["c-human-title", DONE, NEEDED.human],
 ]
 
 for (const [name, turn, said] of LEFT) {
   test(name, async ({ obsidian, home }) => {
     test.setTimeout(150_000)
     const scene = new Scene(obsidian, writeFakeAgent(home!, { turns: [turn] }), name)
-    const isLinked = name === "c-human"
-    await scene.setUp({ isLinked })
+    const human = { "c-human": HUMAN, "c-human-title": HUMAN_WITH_TITLE }[name] ?? ""
+    await scene.setUp({ human })
     const { page } = scene
-    await scene.press(isLinked ? HUMAN : AI)
+    await scene.press(human || AI)
     await scene.replied("材料は3つあります。")
-    await expect.poll(async () => (await scene.timers()).length).toBe(isLinked ? 2 : 1)
+    await expect.poll(async () => (await scene.timers()).length).toBe(human ? 2 : 1)
     if (name === "c-unsent") {
       await scene.say("4つ目も探して")
       await expect(page.locator(".ai-chat__queued-text")).toHaveText("4つ目も探して")
@@ -300,7 +342,7 @@ for (const [name, turn, said] of LEFT) {
     }
     // Not on screen, to see whether the press brings it back.
     await page.locator(".ai-chat__back").click()
-    if (isLinked) await showBoard(page, "ai")
+    if (human) await showBoard(page, "ai")
     await scene.nextDay()
     await expect.poll(() => rowState(taskRow(page, AI))).toBe("idle")
     await scene.noticesGone()

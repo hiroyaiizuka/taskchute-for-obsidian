@@ -25,7 +25,7 @@ index 8b7119a8..3bf9d2e7 100644
  - **Recipes**: assign a recipe to an AI task and its definition of done, steps, quality checks, and constraints are attached to the first instructions sent to it.
  
 diff --git a/src/features/ai-task/AiTaskAmbientRuntime.ts b/src/features/ai-task/AiTaskAmbientRuntime.ts
-index 552ee064..5518c7c4 100644
+index 552ee064..c985825a 100644
 --- a/src/features/ai-task/AiTaskAmbientRuntime.ts
 +++ b/src/features/ai-task/AiTaskAmbientRuntime.ts
 @@ -1,3 +1,6 @@
@@ -35,17 +35,18 @@ index 552ee064..5518c7c4 100644
  import type { TaskChutePluginLike } from '@/types'
  import type { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
  import { isAiTaskFeatureAvailable } from './availability'
-@@ -18,6 +21,9 @@ export function createAiTaskAmbientScheduler(
+@@ -18,6 +21,10 @@ export function createAiTaskAmbientScheduler(
    viewController: TaskChuteViewController,
  ): AiTaskAmbientScheduler {
    const stateStore = getSharedAiTaskAmbientScheduleStateStore(plugin.app)
 +  /** What holds back a task, by its identity, and the day that was told. */
 +  const waiting = new Map<string, EarlierChatHold>()
 +  const toldOn = new Map<string, string>()
++  const notices: Array<{ identity: string; runId: string; notice: Notice }> = []
  
    return new AiTaskAmbientScheduler({
      stateStore,
-@@ -27,9 +33,14 @@ export function createAiTaskAmbientScheduler(
+@@ -27,9 +34,14 @@ export function createAiTaskAmbientScheduler(
          plugin.app,
          plugin.pathManager.getTaskFolderPath(),
          now,
@@ -61,7 +62,7 @@ index 552ee064..5518c7c4 100644
        if (!plugin.aiTaskManager || candidates.length === 0) {
          return []
        }
-@@ -47,6 +58,14 @@ export function createAiTaskAmbientScheduler(
+@@ -47,6 +59,21 @@ export function createAiTaskAmbientScheduler(
            now,
          )
          const satisfiedPaths = new Set(result.satisfiedPaths)
@@ -70,8 +71,15 @@ index 552ee064..5518c7c4 100644
 +            waiting.set(identity, hold)
 +            if (toldOn.get(identity) === dateKey) continue
 +            toldOn.set(identity, dateKey)
-+            new Notice(t(`taskChuteView.aiTask.notices.todayHeld.${hold.reason}`, undefined, { name: hold.name, human: hold.human ?? '' }), 0)
++            const text = t(`taskChuteView.aiTask.notices.todayHeld.${hold.reason}`, undefined, { name: hold.name, human: hold.human ?? '' })
++            notices.push({ identity, runId: hold.runId, notice: new Notice(text, 0) })
 +          }
++        }
++        for (const { identity, runId, notice } of notices) {
++          const path = candidates.find((candidate) => candidate.identity === identity)?.path
++          const run = path === undefined ? undefined : plugin.aiTaskManager?.getActiveRunForTask(path)
++          // With today's row deleted, the chat that held it back may be the one still open.
++          if (run && run.id !== runId) notice.hide()
 +        }
  
          // All finder candidates currently belong to local "today", but group
@@ -344,7 +352,7 @@ index 493ded7c..a19eefec 100644
    timers?: AiRequestTimerInfo[]
    /** ambiguous: the tasks to choose from. */
 diff --git a/src/features/core/views/TaskChuteView.ts b/src/features/core/views/TaskChuteView.ts
-index 11d525cb..7e3982ac 100644
+index 11d525cb..8f91c671 100644
 --- a/src/features/core/views/TaskChuteView.ts
 +++ b/src/features/core/views/TaskChuteView.ts
 @@ -97,6 +97,7 @@ import { watchSessionTaskEnds } from "@/features/goal/sessionTaskEnd"
@@ -373,11 +381,12 @@ index 11d525cb..7e3982ac 100644
  }
  
  /** Authoritative timer state produced by the background Ambient view. */
-@@ -528,6 +531,12 @@ export class TaskChuteView
+@@ -528,6 +531,13 @@ export class TaskChuteView
          await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
          await this.aiTaskLinkSync.afterStopped(inst)
        },
 +      canStart: async (inst) => {
++        if (isSessionTaskNote(inst.task.frontmatter)) return true
 +        const run = readAiTaskConfig(inst.task.frontmatter) && this.plugin.aiTaskManager?.getActiveRunForTask(inst.task.path)
 +        // On the list of an earlier day the timer is of that day, as its AI is.
 +        return !run || this.getCurrentDateString() !== this.formatDateKey(new Date()) ||
@@ -386,7 +395,7 @@ index 11d525cb..7e3982ac 100644
        onInstanceStarted: async (inst) => {
          this.maybeStartAiRunForInstance(inst)
          await this.aiTaskObsidianLinkCoordinator.handleSourceStarted(inst)
-@@ -1142,8 +1151,7 @@ export class TaskChuteView
+@@ -1142,8 +1152,7 @@ export class TaskChuteView
      const active = manager.getActiveRunForTask(inst.task.path)
      if (active) {
        if (!(await this.isRunOfEarlierDay(active))) return { kind: 'not-needed' }
@@ -396,7 +405,7 @@ index 11d525cb..7e3982ac 100644
      }
  
      // Older injected test doubles intentionally implement only startRun.
-@@ -1237,17 +1245,22 @@ export class TaskChuteView
+@@ -1237,17 +1246,22 @@ export class TaskChuteView
      return (days.pop() ?? this.formatDateKey(new Date(run.startedAt))) < today
    }
  
@@ -422,7 +431,7 @@ index 11d525cb..7e3982ac 100644
    }
  
    private reservePreparedAiRun(
-@@ -1399,7 +1412,8 @@ export class TaskChuteView
+@@ -1399,7 +1413,8 @@ export class TaskChuteView
     *
     * Returned satisfied paths are safe for the scheduler to persist for the day
     * (newly launched, already running/completed, intentionally hidden, or
@@ -432,7 +441,7 @@ index 11d525cb..7e3982ac 100644
     * Newly launched runs also carry the exact timer snapshot for visible-view
     * mirroring. Transient failures and candidates that became linked/ineligible
     * are omitted so a later tick may retry or re-evaluate them.
-@@ -1436,6 +1450,7 @@ export class TaskChuteView
+@@ -1436,6 +1451,7 @@ export class TaskChuteView
  
      const satisfied: string[] = []
      const startedRuns: AmbientAiTaskStartedRun[] = []
@@ -440,7 +449,7 @@ index 11d525cb..7e3982ac 100644
      for (const path of uniquePaths) {
        const pathInstances = this.taskInstances.filter(
          (instance) => instance.task?.path === path,
-@@ -1458,9 +1473,10 @@ export class TaskChuteView
+@@ -1458,9 +1474,10 @@ export class TaskChuteView
        const manager = this.plugin.aiTaskManager
        if (!manager || this.plugin.aiTaskLifecycleActive === false) break
  
@@ -452,17 +461,18 @@ index 11d525cb..7e3982ac 100644
        if (alreadySatisfied) {
          satisfied.push(path)
          continue
-@@ -1475,11 +1491,17 @@ export class TaskChuteView
+@@ -1475,11 +1492,17 @@ export class TaskChuteView
          continue
        }
  
+-      const startedRun = await this.startAmbientAiInstance(target, manager)
 +      const earlier = await endEarlierDayRuns(this.plugin, path, active)
 +      if (earlier !== 'ended') {
 +        if (earlier !== 'failed') waiting.push({ ...earlier, path, name: this.getInstanceDisplayTitle(target) })
 +        continue
 +      }
 +
-       const startedRun = await this.startAmbientAiInstance(target, manager)
++      const startedRun = await whileStarting(() => this.startAmbientAiInstance(target, manager))
        if (startedRun) satisfied.push(path)
        if (startedRun && startedRun !== 'held-by-another-note') startedRuns.push(startedRun)
      }
@@ -471,7 +481,7 @@ index 11d525cb..7e3982ac 100644
    }
  
    /** Mirror newly auto-started timers into an already-open visible view. */
-@@ -1969,11 +1991,11 @@ export class TaskChuteView
+@@ -1969,11 +1992,11 @@ export class TaskChuteView
      }
    }
  
@@ -487,7 +497,7 @@ index 11d525cb..7e3982ac 100644
      const visibleTarget = this.findRunningInstanceForAiRun(record)
      if (visibleTarget) {
        await this.stopInstance(visibleTarget)
-@@ -2903,7 +2925,7 @@ export class TaskChuteView
+@@ -2903,7 +2926,7 @@ export class TaskChuteView
    /** Opens the last conversation of a session's task again; false when it did not start. */
    private async reopenSessionOf(file: TFile): Promise<boolean> {
      try {
@@ -496,7 +506,7 @@ index 11d525cb..7e3982ac 100644
        if (runId) void showAiChatRun(this.app, runId)
        return runId !== null
      } catch (error: unknown) {
-@@ -3484,7 +3506,7 @@ export class TaskChuteView
+@@ -3484,7 +3507,7 @@ export class TaskChuteView
      // A start mirrored from a linked AI routine (AiTaskLinkSync) is not the
      // user's own start, so it does not run the task's actions (LEV-338).
      const isMirroredStart = this.aiTaskLinkSync.isSyncing(inst)
@@ -505,7 +515,7 @@ index 11d525cb..7e3982ac 100644
      if (startedInstance && !isMirroredStart) {
        await this.runTaskActions(startedInstance)
      }
-@@ -3539,6 +3561,7 @@ export class TaskChuteView
+@@ -3539,6 +3562,7 @@ export class TaskChuteView
      // ■ may have been pressed meanwhile.
      if (preflight.kind !== 'ready' || !await this.isTimerSaved(row)) return 'not-started'
      const record = await this.startAiRunWithManager(row, manager, { show: true }, preflight.prepared)
@@ -515,10 +525,10 @@ index 11d525cb..7e3982ac 100644
    }
 diff --git a/src/features/goal/endEarlierDayRuns.ts b/src/features/goal/endEarlierDayRuns.ts
 new file mode 100644
-index 00000000..5e631905
+index 00000000..fb6348a6
 --- /dev/null
 +++ b/src/features/goal/endEarlierDayRuns.ts
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,119 @@
 +import { TFile } from 'obsidian'
 +import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 +import { readAiTaskConfig } from '@/features/ai-task/services/AiTaskFrontmatterReader'
@@ -528,6 +538,7 @@ index 00000000..5e631905
 +import { RunningTasksService, type RunningTaskRecord } from '@/features/core/services/RunningTasksService'
 +import type { TaskChutePluginLike } from '@/types'
 +import { formatDate } from '@/utils/date'
++import { resolveTaskDisplayTitle } from '@/utils/taskDisplayTitle'
 +import { stopTaskOfRun, type SessionTaskEndPlugin } from './sessionTaskEnd'
 +
 +/** Why the chat of an earlier day is left as it is, and today's AI with it. */
@@ -574,6 +585,7 @@ index 00000000..5e631905
 +    const file = plugin.app.vault.getAbstractFileByPath(path)
 +    return file instanceof TFile ? plugin.app.metadataCache.getFileCache(file)?.frontmatter : undefined
 +  }
++  const titleOf = (path: string, name: string) => resolveTaskDisplayTitle(frontmatterOf(path), name) ?? name
 +  const readTimers = async (): Promise<RunningTaskRecord[]> => {
 +    // loadAll() takes a file it cannot read for one without timers; this throws.
 +    await service.findByInstanceOrPathStrict({ taskPath: run.taskPath })
@@ -584,9 +596,9 @@ index 00000000..5e631905
 +    const link = readObsidianTaskLinkConfig(frontmatterOf(run.taskPath))
 +    const human = timers.find(({ instanceId, date, taskPath, taskTitle }) =>
 +      (instanceId !== undefined && instanceId === run.linkedInstanceId) ||
-+      (link !== null && own.some((timer) => timer.date === date) && matchesObsidianTaskTitle(taskTitle, link) &&
++      (link !== null && own.some((timer) => timer.date === date) && matchesObsidianTaskTitle(titleOf(taskPath, taskTitle), link) &&
 +        readAiTaskConfig(frontmatterOf(taskPath)) === null))
-+    if (human) return { runId: run.id, reason: 'human', human: human.taskTitle }
++    if (human) return { runId: run.id, reason: 'human', human: titleOf(human.taskPath, human.taskTitle) }
 +    const reply = lastReplyOf(run, manager, evenIfUsedToday)
 +    if (typeof reply === 'string') return { runId: run.id, reason: reply }
 +    const isKnown = own.length < 2 && own.every(({ startTime }) => Date.parse(startTime) <= reply)
@@ -692,7 +704,7 @@ index 360c9131..3c1a9a14 100644
  
  /** Runs `stop` in the view that shows the note's timer, in any other one, or in the background. */
 diff --git a/src/i18n/locales/en.ts b/src/i18n/locales/en.ts
-index c840d99f..ff70b5b7 100644
+index c840d99f..1c3bbdf7 100644
 --- a/src/i18n/locales/en.ts
 +++ b/src/i18n/locales/en.ts
 @@ -474,6 +474,26 @@ export const en = {
@@ -711,7 +723,7 @@ index c840d99f..ff70b5b7 100644
 +        todayHeld: {
 +          open: 'Today\'s run of "{name}" has not started, because its earlier chat is still open. Close that chat with × and it starts within a minute.',
 +          working:
-+            'Today\'s run of "{name}" has not started, because its AI from an earlier day is still working. It starts within a minute after that is done.',
++            'Today\'s run of "{name}" has not started, because its AI from an earlier day is still working. It starts within a minute once its reply is complete or you close that chat with ×.',
 +          asking:
 +            'Today\'s run of "{name}" has not started, because its chat from an earlier day is waiting for your answer. Close that chat with × and it starts within a minute.',
 +          unsent:
@@ -723,7 +735,7 @@ index c840d99f..ff70b5b7 100644
          followUpFailed: "Failed to send follow-up: {message}",
          sessionUnavailable: "This run has no session to resume.",
 diff --git a/src/i18n/locales/ja.ts b/src/i18n/locales/ja.ts
-index 49c10d20..2c2b3860 100644
+index 49c10d20..fddabecd 100644
 --- a/src/i18n/locales/ja.ts
 +++ b/src/i18n/locales/ja.ts
 @@ -468,6 +468,23 @@ export const ja = {
@@ -739,7 +751,7 @@ index 49c10d20..2c2b3860 100644
 +        },
 +        todayHeld: {
 +          open: "「{name}」は、前の会話が開いたままなので、今日の分をまだ始めていません。前の会話を × で閉じると、1分以内に始まります。",
-+          working: "「{name}」は、前の日の AI がまだ動いているので、今日の分をまだ始めていません。終わると、1分以内に始まります。",
++          working: "「{name}」は、前の日の AI がまだ動いているので、今日の分をまだ始めていません。返事が最後まで終わるか、会話を × で閉じると、1分以内に始まります。",
 +          asking:
 +            "「{name}」は、前の日の会話が答えを待っているので、今日の分をまだ始めていません。その会話を × で閉じると、1分以内に始まります。",
 +          unsent:
@@ -1032,10 +1044,10 @@ index e588c4e5..d23a0d1f 100644
    const until = {
 diff --git a/tests/features/ai-task/ai-task-next-day.test.ts b/tests/features/ai-task/ai-task-next-day.test.ts
 new file mode 100644
-index 00000000..846e8ec9
+index 00000000..4ff0def3
 --- /dev/null
 +++ b/tests/features/ai-task/ai-task-next-day.test.ts
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,476 @@
 +/**
 + * An AI task with a start time whose chat of an earlier day was left open
 + * (LEV-706). The numbers are those of the lines the change is held to.
@@ -1084,7 +1096,7 @@ index 00000000..846e8ec9
 +/** Why today's run has not started, by what is said of it. */
 +const WHY = {
 +  open: 'because its earlier chat is still open. Close that chat with × and it starts within a minute.',
-+  working: 'because its AI from an earlier day is still working. It starts within a minute after that is done.',
++  working: 'because its AI from an earlier day is still working. It starts within a minute once its reply is complete or you close that chat with ×.',
 +  asking: 'because its chat from an earlier day is waiting for your answer. Close that chat with × and it starts within a minute.',
 +  unsent:
 +    'because its chat from an earlier day has a message that was not sent yet. Close that chat with × and it starts within a minute, but that message is not sent.',
@@ -1211,6 +1223,26 @@ index 00000000..846e8ec9
 +      expect(days.timers()).toEqual(['Report 17 09:11'])
 +    })
 +
++  test('2. its reply is stopped today: it goes on, and today’s starts once it is closed', async () => {
++    const earlier = await firstDay('in the middle of a reply')
++    await days.nextDay()
++    await days.check()
++    days.chat().stopReply()
++    await flush()
++    for (let minute = 0; minute < 3; minute += 1) {
++      days.app.wait(1)
++      await days.check()
++    }
++    expect(days.chat().phase.kind).toBe('idle')
++    expectHeld(earlier, [1], 'working')
++
++    await days.close(earlier)
++    days.app.wait(1)
++    await days.check()
++    expect(days.prompts()).toEqual([1, 1])
++    expect(days.timers()).toEqual(['Report 17 09:14'])
++  })
++
 +  test('2. a message that waits in it is not lost', async () => {
 +    const earlier = await firstDay('in the middle of a reply')
 +    days.chat().send({ text: 'And then this', attachments: [] })
@@ -1228,7 +1260,7 @@ index 00000000..846e8ec9
 +    setObsidianLanguage('ja')
 +    await days.check()
 +    expect(days.notices()).toEqual([
-+      '「Report」は、前の日の AI がまだ動いているので、今日の分をまだ始めていません。終わると、1分以内に始まります。',
++      '「Report」は、前の日の AI がまだ動いているので、今日の分をまだ始めていません。返事が最後まで終わるか、会話を × で閉じると、1分以内に始まります。',
 +    ])
 +  })
 +
@@ -1246,6 +1278,58 @@ index 00000000..846e8ec9
 +    days.app.wait(DAY)
 +    await days.check()
 +    expect(held()).toHaveLength(2)
++  })
++
++  describe('3. what was told stays on screen', () => {
++    /** Told on two days in a row, of this task and of another one. */
++    const toldTwice = async () => {
++      days.app.aiTask('Other', 'tc-other', days.daily({ scheduled_time: '08:30' }))
++      await days.app.openView()
++      await days.check()
++      for (let day = 2; day <= 3; day += 1) {
++        await days.nextDay()
++        await days.check()
++      }
++      const other = told('working').replace('Report', 'Other')
++      expect(days.onScreen()).toEqual([other, other, told('working'), told('working')])
++      return { report: days.live().find(({ taskPath }) => taskPath === REPORT)!, other }
++    }
++    const reply = (run: AiRunRecord) => {
++      const agent = days.app.agents[days.app.manager.getRuns().indexOf(run)]
++      agent.say('Here it is.')
++      agent.finish()
++      return flush()
++    }
++
++    test('until today’s AI starts at its time, and that of another task stays', async () => {
++      const { report, other } = await toldTwice()
++      await reply(report)
++      expect(days.onScreen()).toHaveLength(4)
++      days.app.wait(1)
++      await days.check()
++      expect(days.app.row(REPORT).state).toBe('running')
++      expect(days.onScreen()).toEqual([other, other])
++    })
++
++    test.each(['▶', 'a start time typed into its row'])('until the next check after %s started today’s AI', async (how) => {
++      const { report, other } = await toldTwice()
++      days.app.manager.getConversation(report.id)!.stopReply()
++      await flush()
++      if (how === '▶') await days.app.play(REPORT)
++      else await days.app.type(days.app.row(REPORT), '08:40')
++      days.app.wait(1)
++      await days.check()
++      expect(days.onScreen()).toEqual([other, other])
++    })
++
++    test('when today’s row was deleted, as nothing starts then', async () => {
++      const { report } = await toldTwice()
++      await days.app.delete(REPORT)
++      await reply(report)
++      days.app.wait(1)
++      await days.check()
++      expect(days.onScreen()).toHaveLength(4)
++    })
 +  })
 +
 +  test('4. the human task it is linked to is still timed', async () => {
@@ -1306,6 +1390,18 @@ index 00000000..846e8ec9
 +    await days.check()
 +    expect(days.logged()).toEqual([])
 +    expect(days.timers()).toEqual(['Report 16 09:00', 'Report 17 09:10'])
++    expect(held()).toEqual([])
++  })
++
++  test('7. when a second reply was not over, the first one does not say when the timer ended', async () => {
++    await firstDay()
++    days.app.wait(HOUR)
++    days.chat().send({ text: 'And the rest?', attachments: [] })
++    await flush()
++    await days.reopen()
++    await days.check()
++    expect(days.logged()).toEqual([])
++    expect(days.timers()).toEqual(['Report 16 09:00', 'Report 17 10:10'])
 +    expect(held()).toEqual([])
 +  })
 +
@@ -1393,6 +1489,27 @@ index 00000000..846e8ec9
 +    expect(days.prompts()).toEqual([1, 1])
 +  })
 +
++  test('the timers can be read but not saved: the chat goes on with its timer, and it is tried again', async () => {
++    const earlier = await firstDay()
++    await days.nextDay()
++    const { adapter } = days.app.vault
++    const { write } = adapter
++    adapter.write = async (path, text) => {
++      if (path === TIMERS) throw new Error('disk full')
++      await write(path, text)
++    }
++    await days.check()
++    expect(days.live().map(({ id }) => id)).toEqual([earlier.id])
++    expect(days.timers()).toEqual(['Report 16 09:00'])
++    expect(days.prompts()).toEqual([1])
++    adapter.write = write
++    days.app.wait(1)
++    await days.check()
++    expect(days.logged()).toEqual(['Report 16 09:00-09:10'])
++    expect(days.timers()).toEqual(['Report 17 09:11'])
++    expect(days.prompts()).toEqual([1, 1])
++  })
++
 +  test('a message is sent while its timer ends: the chat goes on', async () => {
 +    const earlier = await firstDay()
 +    await days.nextDay()
@@ -1454,10 +1571,10 @@ index d0ca4488..38d316de 100644
    const presses = {
 diff --git a/tests/features/ai-task/earlierChatHarness.ts b/tests/features/ai-task/earlierChatHarness.ts
 new file mode 100644
-index 00000000..d3bebed9
+index 00000000..29955800
 --- /dev/null
 +++ b/tests/features/ai-task/earlierChatHarness.ts
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,211 @@
 +/**
 + * A daily AI task whose chat is left open over days, for LEV-726 and LEV-706:
 + * the vault of renamedNoteHarness with a chat pane, a background view, the
@@ -1491,12 +1608,19 @@ index 00000000..d3bebed9
 +  views!: TaskChuteViewController
 +  /** The runs whose chat was brought to the front, in order. */
 +  readonly fronted: string[] = []
++  /** The notices that stay until they are pressed, or hidden. */
++  private readonly shown = new Set<{ text: string }>()
 +  /** What localStorage keeps of the start times. */
 +  private readonly kept = new Map<string, unknown>()
 +  private scheduler!: ReturnType<typeof createAiTaskAmbientScheduler>
 +
 +  constructor() {
 +    jest.spyOn(console, 'warn').mockImplementation(() => undefined)
++    jest.mocked(Notice).mockImplementation((text, duration) => {
++      const notice = { text: text as string, hide: () => void this.shown.delete(notice) }
++      if (duration === 0) this.shown.add(notice)
++      return notice as unknown as Notice
++    })
 +    this.ready()
 +  }
 +
@@ -1582,6 +1706,10 @@ index 00000000..d3bebed9
 +    return jest.mocked(Notice).mock.calls.map(([text]) => text as string)
 +  }
 +
++  onScreen(): string[] {
++    return [...this.shown].map(({ text }) => text).sort()
++  }
++
 +  /** How many messages each AI was sent. */
 +  prompts(): number[] {
 +    return this.app.agents.map((agent) => agent.prompts.length)
@@ -1659,10 +1787,10 @@ index 00000000..d3bebed9
 +  }
 +}
 diff --git a/tests/features/ai-task/play-with-earlier-chat-open.test.ts b/tests/features/ai-task/play-with-earlier-chat-open.test.ts
-index dab4a9a3..2fe251d9 100644
+index dab4a9a3..e98a360f 100644
 --- a/tests/features/ai-task/play-with-earlier-chat-open.test.ts
 +++ b/tests/features/ai-task/play-with-earlier-chat-open.test.ts
-@@ -3,320 +3,303 @@
+@@ -3,320 +3,318 @@
   * open (LEV-726). The numbers are those of the lines the change is held to.
   */
  import { Notice } from 'obsidian'
@@ -1673,7 +1801,6 @@ index dab4a9a3..2fe251d9 100644
 -import { closeChatRun } from '@/features/goal/closeChatRun'
 -import { resumeChatTask } from '@/features/goal/resumeSessionTask'
 -import { VIEW_TYPE_AI_CHAT, VIEW_TYPE_TASKCHUTE, type TaskChutePluginLike } from '@/types'
-+import type { TaskInstance } from '@/types'
  import { setObsidianLanguage } from '@tests/utils/locale'
  import { flush } from './aiRunTurnsHarness'
 -import { Obsidian, TASKS } from './renamedNoteHarness'
@@ -1758,29 +1885,14 @@ index dab4a9a3..2fe251d9 100644
 +const refused = () => days.notices().filter((text) => text.includes('was not started'))
  const files = () => Object.fromEntries([...app.vault.files].map(([path, { text }]) => [path, text]))
 -const prompts = () => app.agents.map((agent) => agent.prompts.length)
- 
+-
 -function forget(): void {
 -  jest.mocked(Notice).mockClear()
 -  fronted.length = 0
-+/** Written to today, after its reply. */
-+async function writeToday(): Promise<void> {
-+  days.chat().send({ text: 'And the rest?', attachments: [] })
-+  await flush()
-+  await days.leave('after the reply')
-+  days.forget()
- }
+-}
  
 -type Left = 'after the reply' | 'in the middle of a reply' | 'waiting for a permission'
-+describe('▶ today while the chat of an earlier day waits since its reply', () => {
-+  test('its timer ends as of the reply, its AI ends, and the AI of today starts', async () => {
-+    await app.openView()
-+    await app.play(REPORT)
-+    app.wait(10)
-+    await days.leave('after the reply')
-+    const [earlier] = days.live()
-+    await days.nextDay()
-+    await app.play(REPORT)
- 
+-
 -async function startAndLeave(left: Left = 'after the reply', path = REPORT): Promise<AiRunRecord> {
 -  await app.openView()
 -  await app.play(path)
@@ -1794,52 +1906,35 @@ index dab4a9a3..2fe251d9 100644
 -      new AbortController().signal,
 -    )
 -  }
--  await flush()
++/** Written to today, after its reply. */
++async function writeToday(): Promise<void> {
++  days.chat().send({ text: 'And the rest?', attachments: [] })
+   await flush()
 -  return live()[0]
 -}
-+    expect(days.logged()).toEqual(['Report 16 09:00-09:10'])
-+    expect(days.timers()).toEqual(['Report 17 09:10'])
-+    expect(app.states()).toEqual({ Report: 'running' })
-+    expect(days.prompts()).toEqual([1, 1])
-+    expect(days.live()).toHaveLength(1)
-+    expect(days.live()[0].id).not.toBe(earlier.id)
-+    expect(days.fronted).toEqual([days.live()[0].id])
-+    expect(refused()).toEqual([])
-+  })
- 
+-
 -async function nextDay(): Promise<void> {
 -  app.wait(DAY)
 -  app.closeViews()
 -  await app.openView()
 -  forget()
--}
-+  test('the same from the list of the day before, still on screen', async () => {
-+    await days.startAndLeave()
-+    const copy = await app.duplicate(REPORT)
-+    app.wait(DAY)
-+    days.forget()
-+    await app.views[0].startInstance(copy)
-+    await flush()
-+    expect(days.logged()).toEqual(['Report 16 09:00-09:00'])
-+    expect(days.timers()).toEqual(['Report 17 09:00'])
-+    expect(days.prompts()).toEqual([1, 1])
-+    expect(refused()).toEqual([])
-+  })
++  await days.leave('after the reply')
++  days.forget()
+ }
  
 -async function close(run: AiRunRecord): Promise<void> {
 -  await closeChatRun(app.plugin, run.id)
 -  await new Promise((resolve) => setTimeout(resolve, 50))
 -}
-+  test('the same when it was written to today', async () => {
-+    await days.startAndLeave()
-+    await days.nextDay()
-+    await writeToday()
-+    app.wait(5)
++describe('▶ today while the chat of an earlier day waits since its reply', () => {
++  test('its timer ends as of the reply, its AI ends, and the AI of today starts', async () => {
++    await app.openView()
 +    await app.play(REPORT)
-+    expect(days.logged()).toHaveLength(1)
-+    expect(days.timers()).toEqual(['Report 17 09:05'])
-+    expect(days.prompts()).toEqual([2, 1])
-+  })
++    app.wait(10)
++    await days.leave('after the reply')
++    const [earlier] = days.live()
++    await days.nextDay()
++    await app.play(REPORT)
  
 -/** Obsidian closes, and opens on the next day. */
 -async function reopenNextDay(): Promise<void> {
@@ -1851,15 +1946,14 @@ index dab4a9a3..2fe251d9 100644
 -  await app.openView()
 -  forget()
 -}
-+  test('the same when Obsidian cut it off, and it was gone on with today', async () => {
-+    await days.startAndLeave()
-+    await days.reopen()
-+    const goneOnWith = await days.goOn()
-+    await app.play(REPORT)
-+    expect(days.logged()).toHaveLength(1)
-+    expect(days.timers()).toEqual(['Report 17 09:00'])
++    expect(days.logged()).toEqual(['Report 16 09:00-09:10'])
++    expect(days.timers()).toEqual(['Report 17 09:10'])
++    expect(app.states()).toEqual({ Report: 'running' })
++    expect(days.prompts()).toEqual([1, 1])
 +    expect(days.live()).toHaveLength(1)
-+    expect(days.live()[0].id).not.toBe(goneOnWith)
++    expect(days.live()[0].id).not.toBe(earlier.id)
++    expect(days.fronted).toEqual([days.live()[0].id])
++    expect(refused()).toEqual([])
 +  })
  
 -/** The check of every minute, which keeps what it did today. */
@@ -1874,9 +1968,49 @@ index dab4a9a3..2fe251d9 100644
 -  } as unknown as TaskChutePluginLike, views)
 -  return async () => {
 -    await scheduler.checkNow(new Date())
--    await flush()
++  test('the same from the list of the day before, still on screen', async () => {
++    await days.startAndLeave()
++    const copy = await app.duplicate(REPORT)
++    app.wait(DAY)
++    days.forget()
++    await app.views[0].startInstance(copy)
+     await flush()
 -  }
 -}
++    expect(days.logged()).toEqual(['Report 16 09:00-09:00'])
++    expect(days.timers()).toEqual(['Report 17 09:00'])
++    expect(days.prompts()).toEqual([1, 1])
++    expect(refused()).toEqual([])
++  })
++
++  test('the same when it was written to today', async () => {
++    await days.startAndLeave()
++    await days.nextDay()
++    await writeToday()
++    app.wait(5)
++    await app.play(REPORT)
++    expect(days.logged()).toHaveLength(1)
++    expect(days.timers()).toEqual(['Report 17 09:05'])
++    expect(days.prompts()).toEqual([2, 1])
++  })
+ 
+-describe('▶ today while the chat of an earlier day is open', () => {
+-  test.each<[Left]>([['after the reply'], ['in the middle of a reply'], ['waiting for a permission']])(
+-    '1. left %s: nothing is timed or saved, a notice says so, and that chat comes to the front', async (left) => {
+-      const earlier = await startAndLeave(left)
+-      await nextDay()
+-      const before = { files: files(), prompts: prompts(), row: { ...app.row(REPORT) } }
++  test('the same when Obsidian cut it off, and it was gone on with today', async () => {
++    await days.startAndLeave()
++    await days.reopen()
++    const goneOnWith = await days.goOn()
++    await app.play(REPORT)
++    expect(days.logged()).toHaveLength(1)
++    expect(days.timers()).toEqual(['Report 17 09:00'])
++    expect(days.live()).toHaveLength(1)
++    expect(days.live()[0].id).not.toBe(goneOnWith)
++  })
++
 +  test('pressed twice, one AI starts', async () => {
 +    await days.startAndLeave()
 +    await days.nextDay()
@@ -1886,13 +2020,7 @@ index dab4a9a3..2fe251d9 100644
 +    expect(days.live()).toHaveLength(1)
 +  })
 +})
- 
--describe('▶ today while the chat of an earlier day is open', () => {
--  test.each<[Left]>([['after the reply'], ['in the middle of a reply'], ['waiting for a permission']])(
--    '1. left %s: nothing is timed or saved, a notice says so, and that chat comes to the front', async (left) => {
--      const earlier = await startAndLeave(left)
--      await nextDay()
--      const before = { files: files(), prompts: prompts(), row: { ...app.row(REPORT) } }
++
 +describe('▶ today while the chat of an earlier day cannot be ended', () => {
 +  /** What it is left with on the day before, and what is said of it. */
 +  const needs: Array<[string, () => Promise<void>, string]> = [
@@ -1969,10 +2097,14 @@ index dab4a9a3..2fe251d9 100644
 -    app.manager.releaseRun(cutOff.id)
 -    await flush()
 -    forget()
-+  test('1. the human task it is linked to is still timed: that one goes on', async () => {
-+    app.humanRoutine('Write', 'tc-write')
++  test.each([
++    ['its note is named so', 'Write', {}],
++    ['its note has a title', 'weekly', { title: 'Write' }],
++  ])('1. the human task it is linked to is still timed, and %s: that one goes on', async (_why, name, more) => {
++    const human = `${TASKS}/${name}.md`
++    app.vault.note(human, { tags: ['task'], taskId: 'tc-write', ...days.daily(more) })
 +    app.linkedRoutine('Report', 'tc-report', 'Write')
-+    const earlier = await days.startAndLeave('after the reply', WRITE)
++    const earlier = await days.startAndLeave('after the reply', human)
 +    await days.nextDay()
      await app.play(REPORT)
 -    expect(live().map(({ id }) => id)).toEqual([goneOnWith])
@@ -1980,8 +2112,8 @@ index dab4a9a3..2fe251d9 100644
 -    expect(app.states()).toEqual({ Report: 'idle' })
 -    expect(notices()).toEqual([NOT_STARTED])
 -    expect(fronted).toEqual([goneOnWith])
-+    expect(days.timers()).toEqual(['Report 16 09:00', 'Write 16 09:00'])
-+    expect(app.states()).toEqual({ Report: 'idle', Write: 'idle' })
++    expect(days.timers()).toEqual(['Report 16 09:00', `${name} 16 09:00`])
++    expect(app.states()).toEqual({ Report: 'idle', [name]: 'idle' })
 +    expect(days.logged()).toEqual([])
 +    expect(days.notices()).toEqual([WRITE_TIMED])
 +    expect(days.fronted).toEqual([earlier.id])
@@ -2030,13 +2162,7 @@ index dab4a9a3..2fe251d9 100644
 +})
 +
 +describe('a start time typed into a row, while the chat of an earlier day is open', () => {
-+  const type = async (time: string, row = app.row(REPORT)): Promise<void> => {
-+    const { taskTimeController } = app.views[0] as unknown as {
-+      taskTimeController: { transitionToRunningWithStart(inst: TaskInstance, time: string): Promise<void> }
-+    }
-+    await taskTimeController.transitionToRunningWithStart(row, time)
-+    await flush()
-+  }
++  const type = (time: string, row = app.row(REPORT)) => app.type(row, time)
 +
 +  test('that chat waits since its reply: it ends, and the AI of today starts with the timer', async () => {
 +    await days.startAndLeave()
@@ -2056,6 +2182,24 @@ index dab4a9a3..2fe251d9 100644
 +    expect(app.states()).toEqual({ Report: 'idle' })
 +    expect(days.notices()).toEqual([WORKING])
 +    expect(days.fronted).toEqual([earlier.id])
++  })
++
++  test('that chat is of a goal or project session, whose note has no prompt of its own: it goes on, as before', async () => {
++    app.aiTask('Report', 'tc-report', days.daily({ ai_task_session: true }))
++    await app.openView()
++    const { instanceId, task } = app.row(REPORT)
++    await app.startElsewhere(REPORT)
++    await app.manager.startRun(task.file!, { mode: 'chat', instanceId })
++    await flush()
++    await days.leave('after the reply')
++    const [session] = days.live()
++    await days.nextDay()
++    await type('08:40')
++    expect(days.live().map(({ id }) => id)).toEqual([session.id])
++    expect(days.prompts()).toEqual([1])
++    expect(days.timers()).toEqual(['Report 16 09:00', 'Report 17 08:40'])
++    expect(days.logged()).toEqual([])
++    expect(refused()).toEqual([])
 +  })
 +
 +  test('on the list of that day, a second row shares its AI as before', async () => {
@@ -2187,7 +2331,7 @@ index dab4a9a3..2fe251d9 100644
    })
  })
  
-@@ -324,20 +307,20 @@ describe('the human task an AI is linked to', () => {
+@@ -324,20 +322,20 @@ describe('the human task an AI is linked to', () => {
    test('4. ▶ times the human task only, and the notice about its AI comes once', async () => {
      app.humanRoutine('Write', 'tc-write')
      app.linkedRoutine('Report', 'tc-report', 'Write')
@@ -2217,13 +2361,27 @@ index dab4a9a3..2fe251d9 100644
      expect(app.states()).toEqual({ Report: 'done', Write: 'done' })
    })
 diff --git a/tests/features/ai-task/renamedNoteHarness.ts b/tests/features/ai-task/renamedNoteHarness.ts
-index 8f44a9ff..5f7c33ef 100644
+index 8f44a9ff..8f088730 100644
 --- a/tests/features/ai-task/renamedNoteHarness.ts
 +++ b/tests/features/ai-task/renamedNoteHarness.ts
-@@ -415,6 +415,17 @@ export class Obsidian {
+@@ -233,6 +233,7 @@ interface ViewInternals {
+   duplicateInstance(inst: TaskInstance, quiet: boolean): Promise<TaskInstance | undefined>
+   resetTaskToIdle(inst: TaskInstance): Promise<void>
+   deleteTask(inst: TaskInstance): Promise<void>
++  taskTimeController: { transitionToRunningWithStart(inst: TaskInstance, time: string): Promise<void> }
+   taskScheduleController: { moveTaskToDate(inst: TaskInstance, date: string): Promise<boolean> }
+ }
+ 
+@@ -415,6 +416,23 @@ export class Obsidian {
      await flush()
    }
  
++  /** A start time is typed into the row. */
++  async type(row: TaskInstance, time: string): Promise<void> {
++    await (this.views[0] as unknown as ViewInternals).taskTimeController.transitionToRunningWithStart(row, time)
++    await flush()
++  }
++
 +  /** Another device starts the timer of the row, whose AI is not on this one. */
 +  async startElsewhere(path: string, view = this.views[0], start = new Date()): Promise<void> {
 +    const { instanceId, task } = this.row(path, view)
@@ -2240,10 +2398,10 @@ index 8f44a9ff..5f7c33ef 100644
      await flush()
 diff --git a/tests/features/ai-task/uri/start-ai-left-timer.test.ts b/tests/features/ai-task/uri/start-ai-left-timer.test.ts
 new file mode 100644
-index 00000000..bb7ef362
+index 00000000..60ce3a82
 --- /dev/null
 +++ b/tests/features/ai-task/uri/start-ai-left-timer.test.ts
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,132 @@
 +/**
 + * What `start-ai` answers for a task whose timer of today is on (LEV-706):
 + * `aiRunning: false` only when it is certain that its AI is over.
@@ -2269,6 +2427,31 @@ index 00000000..bb7ef362
 +  return answer!
 +}
 +
++/** Asks at every step from now on until the AI is there, and once more. */
++async function askUntilAtWork() {
++  const asked: Array<ReturnType<typeof startAi>> = []
++  for (let step = 1; days.live().length === 0 && step < 2000; step += 1) {
++    asked.push(startAi())
++    await (step % 20 === 0 ? new Promise((resolve) => setTimeout(resolve, 0)) : undefined)
++  }
++  expect(days.live()).toHaveLength(1)
++  return Promise.all([...asked, startAi()])
++}
++
++/** The same, from the moment that timer is saved: before the one of today is, asking starts the AI. */
++function askOnceTimed(timer: string) {
++  const { adapter } = days.app.vault
++  const { write } = adapter
++  return new Promise<Awaited<ReturnType<typeof askUntilAtWork>>>((resolve) => {
++    adapter.write = async (path, text) => {
++      await write(path, text)
++      if (path !== TIMERS || !days.timers().includes(timer)) return
++      adapter.write = write
++      resolve(askUntilAtWork())
++    }
++  })
++}
++
 +test('Obsidian was closed and opened with the timer on: the AI does not run', async () => {
 +  await days.startAndLeave()
 +  await days.reopen(10)
@@ -2284,27 +2467,55 @@ index 00000000..bb7ef362
 +    expect(answer).not.toHaveProperty('aiRunning')
 +  })
 +
-+  test('while the chat that was cut off is on its way to go on', async () => {
++  test.each(['Continue', 'a message'])('at any step while %s goes on with the chat that was cut off', async (how) => {
 +    await days.startAndLeave()
 +    await days.reopen(10)
-+    const goesOn = days.goOn()
-+    const answers = []
-+    for (let look = 0; look < 40 && days.live().length === 0; look += 1) answers.push(await startAi())
++    expect(await startAi()).toHaveProperty('aiRunning', false)
++    const goesOn = days.goOn().then(async () => {
++      if (how === 'a message') days.chat().send({ text: 'And the rest?', attachments: [] })
++      await flush()
++    })
++    const answers = await askUntilAtWork()
 +    await goesOn
-+    answers.push(await startAi())
-+    expect(answers.length).toBeGreaterThan(1)
++    expect(answers.length).toBeGreaterThan(20)
++    for (const answer of [...answers, await startAi()]) expect(answer).not.toHaveProperty('aiRunning')
++  })
++
++  test.each(['▶', 'its start time'])('at any step while %s starts today’s AI beside a timer that was left the day before', async (how) => {
++    days.app.aiTask('Report', 'tc-report', days.daily({ scheduled_time: '08:30' }))
++    await days.startAndLeave('in the middle of a reply')
++    await days.reopen()
++    const asked = askOnceTimed('Report 17 09:00')
++    if (how === '▶') await days.app.play(REPORT)
++    else await days.check()
++    const answers = await asked
++    expect(days.timers()).toEqual(['Report 16 09:00', 'Report 17 09:00'])
++    expect(answers.length).toBeGreaterThan(5)
 +    for (const answer of answers) expect(answer).not.toHaveProperty('aiRunning')
 +  })
 +
-+  test('while another row of the task is on its way to start', async () => {
++  test('at any step while its start time starts the AI of a copy of the note, which has the same taskId', async () => {
++    await days.startAndLeave()
++    await days.reopen(10)
++    days.app.aiTask('Copy', 'tc-report', days.daily({ scheduled_time: '08:30' }))
++    const asked = askOnceTimed('Copy 16 09:10')
++    await days.check()
++    const answers = await asked
++    expect(days.timers()).toEqual(['Copy 16 09:10', 'Report 16 09:00'])
++    expect(answers.length).toBeGreaterThan(5)
++    for (const answer of answers) expect(answer).not.toHaveProperty('aiRunning')
++  })
++
++  test('at any step while another row of the task is on its way to start', async () => {
 +    await days.startAndLeave()
 +    await days.reopen(10)
 +    const copy = await days.app.duplicate(REPORT)
 +    const starts = days.app.views[0].startInstance(copy)
-+    const answer = await startAi()
++    const answers = await askUntilAtWork()
 +    await starts
 +    await flush()
-+    expect(answer).not.toHaveProperty('aiRunning')
++    expect(answers.length).toBeGreaterThan(20)
++    for (const answer of answers) expect(answer).not.toHaveProperty('aiRunning')
 +  })
 +
 +  test('for a timer that another device started in the same row while Obsidian was closed', async () => {
