@@ -486,7 +486,7 @@ export const en = {
         todayHeld: {
           open: 'Today\'s run of "{name}" has not started, because its earlier chat is still open. Close that chat with × and it starts within a minute.',
           working:
-            'Today\'s run of "{name}" has not started, because its AI from an earlier day is still working. It starts within a minute after that is done.',
+            'Today\'s run of "{name}" has not started, because its AI from an earlier day is still working. It starts within a minute once its reply is complete or you close that chat with ×.',
           asking:
             'Today\'s run of "{name}" has not started, because its chat from an earlier day is waiting for your answer. Close that chat with × and it starts within a minute.',
           unsent:

@@ -46,7 +46,7 @@ async function talk(): Promise<void> {
 /** Why today's run has not started, by what is said of it. */
 const WHY = {
   open: 'because its earlier chat is still open. Close that chat with × and it starts within a minute.',
-  working: 'because its AI from an earlier day is still working. It starts within a minute after that is done.',
+  working: 'because its AI from an earlier day is still working. It starts within a minute once its reply is complete or you close that chat with ×.',
   asking: 'because its chat from an earlier day is waiting for your answer. Close that chat with × and it starts within a minute.',
   unsent:
     'because its chat from an earlier day has a message that was not sent yet. Close that chat with × and it starts within a minute, but that message is not sent.',
@@ -173,6 +173,26 @@ describe('a chat that is still needed', () => {
       expect(days.timers()).toEqual(['Report 17 09:11'])
     })
 
+  test('2. its reply is stopped today: it goes on, and today’s starts once it is closed', async () => {
+    const earlier = await firstDay('in the middle of a reply')
+    await days.nextDay()
+    await days.check()
+    days.chat().stopReply()
+    await flush()
+    for (let minute = 0; minute < 3; minute += 1) {
+      days.app.wait(1)
+      await days.check()
+    }
+    expect(days.chat().phase.kind).toBe('idle')
+    expectHeld(earlier, [1], 'working')
+
+    await days.close(earlier)
+    days.app.wait(1)
+    await days.check()
+    expect(days.prompts()).toEqual([1, 1])
+    expect(days.timers()).toEqual(['Report 17 09:14'])
+  })
+
   test('2. a message that waits in it is not lost', async () => {
     const earlier = await firstDay('in the middle of a reply')
     days.chat().send({ text: 'And then this', attachments: [] })
@@ -190,7 +210,7 @@ describe('a chat that is still needed', () => {
     setObsidianLanguage('ja')
     await days.check()
     expect(days.notices()).toEqual([
-      '「Report」は、前の日の AI がまだ動いているので、今日の分をまだ始めていません。終わると、1分以内に始まります。',
+      '「Report」は、前の日の AI がまだ動いているので、今日の分をまだ始めていません。返事が最後まで終わるか、会話を × で閉じると、1分以内に始まります。',
     ])
   })
 
