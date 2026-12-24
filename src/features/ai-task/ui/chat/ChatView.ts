@@ -1473,7 +1473,7 @@ export class ChatView extends ItemView {
   }
 
   /** The message that was not sent is in its own chat again. */
-  private giveBack(tab: PaneChat, draft: ChatDraft | undefined, isClosedElsewhere = false): void {
+  private giveBack(tab: PaneChat, draft: ChatDraft | undefined): void {
     if (!draft) return
     if (tab.resuming?.draft === draft) tab.resuming = undefined
     // One that nothing was sent in is only known by its run.
@@ -1489,7 +1489,7 @@ export class ChatView extends ItemView {
       return
     }
     // Where a new chat is started, nothing is seen of what waits for it.
-    if (!isClosedElsewhere && id && this.openTabs?.ids.includes(id)) return
+    if (id && this.openTabs?.ids.includes(id)) return
     notifyNotSent(tab)
   }
 
@@ -1498,12 +1498,14 @@ export class ChatView extends ItemView {
     const views = [...openViews]
     const conversation = this.manager?.getConversation(record.id)
     const bot = conversation && this.originOf(record, conversation).bot
-    // One that is open nowhere is for its Bot in the middle, or for the list, which is on the right.
+    const id = conversation && this.chatIdOf(record, conversation)
+    // Where it is on screen, was closed, or has a tab; otherwise on the right, which shows a tab for it, or with its Bot.
     const pane =
       views.find(({ chatTab }) => chatTab?.runId === record.id) ??
-      views.find((view) => view.chatTabOf(record.id)) ??
-      views.find(({ onlyBot }) => onlyBot && onlyBot.room === bot) ??
-      (this.onlyBot ? undefined : this)
+      views.find(({ closedRun }) => closedRun === record.id) ??
+      views.find((view) => (view.openTabs ? id && view.openTabs.ids.includes(id) : view.chatTabOf(record.id))) ??
+      views.find(({ onlyBot }) => !onlyBot) ??
+      views.find(({ onlyBot }) => onlyBot && onlyBot.room === bot)
     if (pane !== this) {
       pane?.keepUndelivered(record)
       return
@@ -1520,7 +1522,7 @@ export class ChatView extends ItemView {
     const tab = this.tabOf({ kind: 'run', runId: record.id, record }, conversation)
     tab.title ||= this.botOf(tab.origin ?? {})?.name ?? titleOf(record.taskName, conversation)
     if (conversation.isBlank) tab.sessionId = undefined
-    this.giveBack(tab, draft, closer !== undefined)
+    this.giveBack(tab, draft)
   }
 
   private async resumeAlone(chat: PastChat): Promise<string | null> {

@@ -55,6 +55,7 @@ class Run {
   private readonly told = new Set<string>()
   /** The tab that is asked about before it is closed. */
   private closing: string | null = null
+  private closingPane: Pane | undefined
   private aliveBefore: AgentProcess[] = []
   /** Something was still waited for before the action. */
   private wasWaiting = false
@@ -220,7 +221,7 @@ class Run {
       this.wanted.set(at, isMade ? { tab: at.shown } : wanted)
       this.wantedBy.set(at, name)
     }
-    if (closed !== undefined) this.closing = closed
+    if (closed !== undefined) Object.assign(this, { closing: closed, closingPane: pane })
     // The list, or the tab beside it, is what comes then.
     if (name === 'yes') this.wanted.set(pane, null)
     const isClosed = closed === undefined ? name === 'yes' : !world.confirm || !pane.tabs.some(({ id }) => id === closed)
@@ -229,7 +230,13 @@ class Run {
       this.wanted.set(pane, null)
       // One that was sent, but that its AI never got, is not closed with its row.
       const isRow = name === 'row:close' || name === 'yes' || pane.isMiddle
-      for (const draft of this.drafts) if (this.isSame(draft.tab, this.closing) && draft.pane.isMiddle === pane.isMiddle) draft.isGone = !(isRow && draft.isSent)
+      const at = this.closingPane ?? pane
+      for (const draft of this.drafts) {
+        if (!this.isSame(draft.tab, this.closing)) continue
+        if (draft.pane.isMiddle === at.isMiddle) draft.isGone = !(isRow && draft.isSent)
+        // It is looked for where the chat was closed, wherever it was sent.
+        else if (isRow && draft.isSent) draft.pane = at
+      }
       this.closing = null
     }
     if (command !== undefined) this.commands.push({ text: command, at: Date.now() })

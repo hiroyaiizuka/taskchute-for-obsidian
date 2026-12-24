@@ -71,6 +71,8 @@ const KEPT: readonly (readonly Step[])[] = [
   ['files', 'middle', 'past', 'past:first', 'write', '~send', 'close', 'middle', 'disk:no'],
   // A tab in the middle that was not opened since its pane was made.
   ['files', 'close', 'middle', 'past', 'past:first', 'write', 'send', 'write', 'send', 'new', 'reload', 'x:0'],
+  // A chat with the Bot is closed on the right, while another one is open in the middle.
+  ['files', 'middle', 'new', 'pane:other', 'row:bot', 'write', 'send', 'write', 'send', 'row:close', 'yes'],
   // A chat that is over goes on in both panes.
   ['files', 'middle', 'past', 'past:first', 'write', 'send', 'pane:other', 'reload', 'row:live', 'write', 'send', 'pane:other', 'write', 'send'],
 ]
@@ -99,6 +101,7 @@ const FAMILIES: Record<string, { first: Step[]; actions: Step[] }> = {
   'a tab in the middle that was not opened since': { first: ['files', 'close', 'middle', 'past', 'past:first', 'write', 'send', 'write', 'send', 'new', 'close', 'middle'], actions: ['x:0', 'yes', 'reload', 'tab:0', 'reply', 'open'] },
   'a chat that is over, in both': { first: ['files', 'row:bot', 'middle', 'past', 'past:first', 'write', 'send', 'pane:other', 'row:close', 'yes', 'row:bot', 'write', 'pane:other', 'write', 'pane:other'], actions: ['send', 'pane:other', 'reply', 'x:0', 'row:live', 'reload'] },
   'a message that is handed over in the middle of a reply': { first: ['row:a', 'write', 'send', 'write', 'send', '~now'], actions: ['row:close', 'yes', 'off', 'x:0', 'agent ends', 'reply', 'disk', 'disk:no'] },
+  'a chat with the Bot that is closed on the right': { first: ['files', 'middle', 'new', 'pane:other', 'row:bot', 'write', 'send', 'write', 'send'], actions: ['row:close', 'yes', 'reply', 'x:0', 'pane:other', 'tab:0', 'row:bot'] },
   'AIs that go on': { first: ['new', 'write', 'send'], actions: ['reply', 'x:0', 'row:live', 'row:close', 'yes', 'row:b', 'close', 'open'] },
 }
 

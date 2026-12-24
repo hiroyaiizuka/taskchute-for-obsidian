@@ -1221,12 +1221,10 @@ describe('the chats with a Bot, in the middle', () => {
       await settle(500)
     }
 
-    test.each(['on screen', 'under another tab'])('in the list, while it is %s in the middle: it is there, and that is said once', async (where) => {
+    test('in the list, while it is on screen in the middle: it is there, and that is said once', async () => {
       await both()
-      if (where === 'under another tab') await tab('B')
       await closeInList('A')
       expect(notices()).toEqual([notSent])
-      if (where === 'under another tab') await tab('A')
       expect(at(middle).words.filter((text) => text === 'two')).toEqual(['two'])
     })
 
@@ -1245,6 +1243,81 @@ describe('the chats with a Bot, in the middle', () => {
       await settle(500)
       await closeInList('A')
       expect(notices()).toEqual([])
+    })
+  })
+
+  describe('one that is over, with a message its AI never got: it is there when the chat is opened again where it was closed', () => {
+    const rights = ['closed', 'on it', 'under another tab', 'without its tab'] as const
+    const middles = ['closed', 'on it', 'under another tab', 'not opened since', 'without its tab', 'with another Bot'] as const
+    const ways = ['closed in the list', 'closed with its tab in the middle', 'stopped elsewhere'] as const
+    type Case = { way: (typeof ways)[number]; isRight: (typeof rights)[number]; isMiddle: (typeof middles)[number]; wasCutOff: boolean }
+    const hasIt = (where: string): boolean => !['closed', 'without its tab', 'with another Bot'].includes(where)
+    const canBe = ({ way, isRight, isMiddle, wasCutOff }: Case): boolean => {
+      if (way === 'closed in the list') return isRight !== 'closed'
+      if (way === 'closed with its tab in the middle') return hasIt(isMiddle)
+      // Nothing runs of one that was cut off.
+      return !wasCutOff
+    }
+    // No pane is open that the chat belongs to, so nobody hears that it was stopped, and the message is lost.
+    const lost = [
+      { way: 'stopped elsewhere', isRight: 'closed', isMiddle: 'closed' },
+      { way: 'stopped elsewhere', isRight: 'closed', isMiddle: 'with another Bot' },
+    ]
+    const isKept = ({ way, isRight, isMiddle }: Case): boolean => !lost.some((each) => each.way === way && each.isRight === isRight && each.isMiddle === isMiddle)
+    const cases = [false, true].flatMap((wasCutOff) => ways.flatMap((way) => rights.flatMap((isRight) => middles.map((isMiddle): Case => ({ way, isRight, isMiddle, wasCutOff }))))).filter((each) => canBe(each) && isKept(each))
+
+    test.each(cases)('$way, the right pane $isRight, the middle $isMiddle, cut off before: $wasCutOff', async ({ way, isRight, isMiddle, wasCutOff }) => {
+      await pane.meetBot('A', 'B', 'Closed')
+      right = pane.view
+      await pane.openPast('A')
+      for (const text of sent) await pane.send(text)
+      await settle(300)
+      if (wasCutOff) {
+        await pane.turnOff()
+        await pane.turnOn()
+      }
+      const run = pane.runOf('A') ?? ''
+      await pane.openRun(run)
+      if (isRight === 'under another tab') await pane.openPast('B')
+      if (isRight === 'without its tab') right.contentEl.querySelector<HTMLElement>('.ai-chat__open-tab-close')?.click()
+      if (isRight === 'closed') await right.onClose()
+      if (isMiddle === 'with another Bot') await pane.open([], { id: 'another', room: 'Bots/Another' })
+      else if (isMiddle !== 'closed') await pane.open({ 'without its tab': ['B'], 'not opened since': ['B', 'A'] }[isMiddle as string] ?? ['A', 'B'])
+      middle = pane.view
+      await settle(500)
+      if (isMiddle === 'under another tab') await tab('B')
+
+      if (way === 'closed in the list') list().close({ runId: run, title: '' })
+      else if (way === 'closed with its tab in the middle') await tab('A', 'close')
+      else pane.manager?.stopRun(run)
+      await settle(500)
+      const said = notices().length
+
+      if (isRight === 'closed') right = (await pane.open()).view
+      if (!hasIt(isMiddle) && isMiddle !== 'without its tab') {
+        if (isMiddle === 'with another Bot') await middle.onClose()
+        middle = (await pane.open(['B'])).view
+        await settle(500)
+      }
+      const places: string[] = []
+      for (const name of ['A', 'B'] as const) {
+        at(right)
+        await pane.openPast(name)
+        if (found().includes('two')) places.push(`${name} on the right`)
+        at(middle)
+        await openInMiddle(name)
+        if (found().includes('two')) places.push(`${name} in the middle`)
+      }
+      const both = [['A on the right', isRight], ['A in the middle', isMiddle]] as const
+      const onScreen = both.filter(([, where]) => where === 'on it')
+      const closedIn = both.filter((_, index) => way === ways[index])
+      const withTab = both.filter(([, where]) => hasIt(where))
+      // On the right, a tab for it is there again.
+      const others = both.filter(([, where]) => where === 'without its tab').slice(0, 1)
+      const [allowed] = [onScreen, closedIn, withTab, others].filter(({ length }) => length > 0)
+      expect(places).toHaveLength(1)
+      expect(allowed.map(([place]) => place)).toContain(places[0])
+      if (closedIn.length > 0) expect(said).toBe(1)
     })
   })
 

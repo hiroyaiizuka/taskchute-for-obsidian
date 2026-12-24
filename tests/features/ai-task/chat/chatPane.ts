@@ -119,10 +119,10 @@ export class ChatPane {
     })
   }
 
-  /** With `openTabs`, the chats with the Bot in the middle, of which these are open. */
-  async open(openTabs?: string[]): Promise<this> {
-    if (openTabs && !stored.has(BOT_TABS)) stored.set(BOT_TABS, { [this.bot]: { ids: openTabs, active: openTabs[0] } })
-    this.view = new ChatView({ app: this.app } as unknown as WorkspaceLeaf, this.host(), openTabs && { id: this.bot, room: BOT })
+  /** With `openTabs`, the chats with the Bot in the middle, of which these are open; or those with another Bot. */
+  async open(openTabs?: string[], other?: { id: string; room: string }): Promise<this> {
+    if (openTabs && !other && !stored.has(BOT_TABS)) stored.set(BOT_TABS, { [this.bot]: { ids: openTabs, active: openTabs[0] } })
+    this.view = new ChatView({ app: this.app } as unknown as WorkspaceLeaf, this.host(), openTabs && (other ?? { id: this.bot, room: BOT }))
     this.isOpen = true
     void this.view.onOpen()
     await settle()
