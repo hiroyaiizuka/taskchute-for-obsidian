@@ -2,7 +2,7 @@ name: LEV-554 update crash check
 
 # Measures how often Obsidian's page crashes on the update from 3.1.12 to 3.2.0.
 # Lives on this branch only. .github/lev-554-ci/JUDGE.md says what is measured;
-# "stage" in plan.json says how much of it this push runs.
+# "stage" in plan.json says how much of it this push runs, and "run" on which systems.
 on:
   push:
     branches: [ci/lev-554-update-crash]
@@ -11,9 +11,10 @@ on:
 permissions:
   contents: read
 
-# A push never cuts a measurement short; it waits.
+# A push never cuts a measurement short; it waits. The group is named after "run"
+# in plan.json, so that Linux does not wait for a free macOS machine.
 concurrency:
-  group: lev-554-update-crash
+  group: lev-554-update-crash-linux
   cancel-in-progress: false
 
 env:
@@ -41,8 +42,8 @@ jobs:
         name: Read the plan
         run: |
           set -euo pipefail
-          jq -r '.stages[.stage] | to_entries[] | .key as $os | .value |
-            "\($os)=\([range(1; .jobs + 1)] | tojson)", "\($os)_turns=\(.turns | tojson)", "\($os)_forced=\(.forced)"' \
+          jq -r '.run as $run | .stages[.stage] | to_entries[] | .key as $os | .value |
+            "\($os)=\([range(1; .jobs + 1) | select($run | index($os))] | tojson)", "\($os)_turns=\(.turns | tojson)", "\($os)_forced=\(.forced)"' \
             .github/lev-554-ci/plan.json | tee -a "$GITHUB_OUTPUT"
 
   build:
@@ -91,6 +92,7 @@ jobs:
 
   linux:
     needs: [plan, build]
+    if: needs.plan.outputs.linux != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:

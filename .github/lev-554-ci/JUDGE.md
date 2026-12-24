@@ -6,7 +6,7 @@
 
 - `current`：`release/3.2.0` の `b234fbaf3bd81d5564710822327e2aaa208385a5`（ツリーは `f9159b35020ec8f25b10f3c9df12dd5f865f928c`）。製品はそのまま。
 - `closed`：同じコミットに `closed.patch` を当てた物。読み込み直しの前の待ち（`finishObsidianConfigSaves`）に入る直前で、設定画面を閉じる。
-- どちらも、build の job で1回だけ作り、全部の job が同じファイルを使う。
+- Linux と macOS は、別の run で流す（macOS の空き待ちで Linux を止めないため）。どちらの版も、run ごとに build の job で1回だけ作り、その run の全部の job が同じファイルを使う。2つの run のファイルが同じかは、build の job が出す SHA-256 で確かめる。
 - 1つの job の中で、2つの版を1回ずつ交互に流す。順番は毎回入れ替える（AB、BA、AB…）。
 
 | | 1 job の回数 | job | 合計 |

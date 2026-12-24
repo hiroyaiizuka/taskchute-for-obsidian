@@ -1,5 +1,6 @@
 {
-  "stage": "trial",
+  "stage": "full",
+  "run": ["linux"],
   "stages": {
     "first": {
       "linux": { "jobs": 1, "turns": { "current": 1, "closed": 0 }, "forced": 0 },
