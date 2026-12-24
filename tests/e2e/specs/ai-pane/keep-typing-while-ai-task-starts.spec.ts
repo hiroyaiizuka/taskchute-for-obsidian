@@ -171,4 +171,39 @@ test.describe("Go on writing in a note while an AI task starts at its time", () 
     expect(claude.starts()).toBe(2)
     expect(await started(page)).toEqual([DUE_BEFORE, DUE])
   })
+
+  test("every key typed in a file open beside the AI terminals is in the file", async ({ obsidian, home }) => {
+    const { page } = obsidian
+    const claude = writeCountedClaude(home!)
+    await enableAiTasks(page, claude.cli, "terminal")
+    await createNotes(page, { "Notes/List.md": "" })
+    await openTaskChute(page)
+    await addDue(page, DUE_BEFORE)
+    await check(page)
+    await expect.poll(() => claude.starts()).toBe(1)
+    await page.locator(".ai-run-pane__sidebar-files").click()
+    await page.locator(".ai-run-pane__file", { hasText: "Notes" }).click()
+    await page.locator(".ai-run-pane__file", { hasText: "List.md" }).click()
+    await page.locator(".ai-run-pane__file-edit").click()
+    const file = page.locator(".ai-run-pane__file-editor .cm-content")
+    await file.click()
+
+    let typed = ""
+    const type = async (word: string) => {
+      await page.keyboard.type(word, { delay: 40 })
+      typed += word
+    }
+    await type("before ")
+    await addDue(page, DUE)
+    await check(page)
+    for (let i = 0; i < 100 && (await started(page)).length === 1; i++) await type(`${i} `)
+    await expect(page.locator(".ai-run-pane__tab", { hasText: "Morning summary" })).toBeVisible()
+    for (let i = 0; i < 10; i++) await type(`after${i} `)
+
+    expect(await started(page)).toEqual([DUE_BEFORE, DUE])
+    await expect.poll(() => file.textContent()).toBe(typed)
+    await expect(file).toBeFocused()
+    await expect.poll(() => claude.starts()).toBe(2)
+    expect([claude.typedTo(1), claude.typedTo(2)]).toEqual(["", ""])
+  })
 })

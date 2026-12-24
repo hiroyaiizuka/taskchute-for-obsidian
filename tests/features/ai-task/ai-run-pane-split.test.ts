@@ -900,6 +900,45 @@ describe('AiRunPaneController split panels', () => {
       })
     })
 
+    test.each([
+      ['a field of the pane', () => container.querySelector<HTMLElement>('.ai-session-history__search')?.focus()],
+      ['nothing', () => note.blur()],
+    ])('leaves the keyboard in %s', (_where, focus) => {
+      manager.emit(createRun({ id: 'run-a' }))
+      manager.emit(createRun({ id: 'run-b', taskPath: 'TASKS/b.md' }))
+      focus()
+      const keyboard = document.activeElement
+      expect(keyboard).not.toBe(note)
+
+      controller.openStartedRun('run-b')
+
+      expect(panelTab(panels()[0])?.getAttribute('data-run-id')).toBe('run-b')
+      expect(adapters.flatMap(({ focus }) => focus.mock.calls)).toEqual([])
+      expect(document.activeElement).toBe(keyboard)
+    })
+
+    test('leaves the keyboard in a field of the pane when it is the first in it', () => {
+      container.querySelector<HTMLElement>('.ai-session-history__search')?.focus()
+
+      manager.emit(createRun({ id: 'run-a' }))
+
+      expect(adapters).toHaveLength(1)
+      expect(adapters[0].focus).not.toHaveBeenCalled()
+    })
+
+    test('leaves the follow-up being written to another run where it is', () => {
+      manager.emit(createRun({ id: 'run-a', mode: 'headless', status: 'succeeded', sessionId: 'session-a' }))
+      const followUp = container.querySelector<HTMLInputElement>('.ai-run-pane__composer-input')
+      followUp?.focus()
+      expect(document.activeElement).toBe(followUp)
+      manager.emit(createRun({ id: 'run-b', taskPath: 'TASKS/b.md' }))
+
+      controller.openStartedRun('run-b')
+
+      expect(panelTab(panels()[0])?.getAttribute('data-run-id')).toBe('run-a')
+      expect(followUp?.disabled).toBe(false)
+    })
+
     test('takes the keyboard when the person started it', () => {
       manager.emit(createRun({ id: 'run-a' }))
 
