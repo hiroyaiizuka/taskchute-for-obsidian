@@ -142,13 +142,14 @@ export const OLD_PLUGIN = process.env.TF_OLD_PLUGIN_DIR ?? ""
 /** Prompts that are quick and easy to wait for. */
 export function writePlainPrompts(home: string): void {
   for (const file of [".zshrc", ".zprofile", ".bashrc", ".bash_profile"]) fs.writeFileSync(path.join(home, file), "PS1='~ $ '\n")
+  fs.writeFileSync(path.join(home, ".zshenv"), "skip_global_compinit=1\n")
   const fish = path.join(home, ".config", "fish")
   fs.mkdirSync(fish, { recursive: true })
   fs.writeFileSync(path.join(fish, "config.fish"), "set -g fish_greeting\nfunction fish_prompt; echo -n '~ $ '; end\n")
 }
 
-export function makePlace(plugin: string, shell?: string): Place {
-  const root = test.info().outputPath("place")
+export function makePlace(plugin: string, shell?: string, name = "place"): Place {
+  const root = test.info().outputPath(name)
   const place: Place = {
     configDir: path.join(root, "config"),
     vaultDir: path.join(root, "vault"),
@@ -244,6 +245,8 @@ async function openOnce(place: Place): Promise<Rig> {
       }
       expect(page).toBeDefined()
     }).toPass({ timeout: 40_000 })
+    // Nothing waits for ever: a step that cannot be done is written down, and the test goes on.
+    page!.setDefaultTimeout(20_000)
     const errors: string[] = []
     page!.on("console", (message) => {
       if (message.type() === "error") errors.push(clean(message.text()).slice(0, 300))
@@ -266,9 +269,16 @@ async function openOnce(place: Place): Promise<Rig> {
             window.setTimeout(() => remote.app.quit(), 0)
           })
           .catch(() => undefined)
-        const isGone = await Promise.race([gone.then(() => true), sleep(30_000).then(() => false)])
+        const isGoneWithin = (ms: number) => Promise.race([gone.then(() => true), sleep(ms).then(() => false)])
+        let isGone = await isGoneWithin(8_000)
+        if (!isGone) {
+          // The system asks an app to end with this signal, too, and the app then quits in its own way.
+          fact("Obsidian was still there 8 s after it was told to quit; its window was closed", page!.isClosed())
+          if (!isWindows) child.kill("SIGTERM")
+          isGone = await isGoneWithin(8_000)
+          fact("it ended once asked by the system", isGone)
+        }
         const took = Date.now() - from
-        if (!isGone) fact("Obsidian did not quit by itself within 30 s", true)
         await end()
         return took
       },
@@ -368,6 +378,7 @@ interface Notes {
   /** The names of the tabs each time they changed, and what was pressed. */
   seen: { at: number; tabs?: string[]; pressed?: string }[]
   stop: (() => void)[]
+  watching?: (() => void)[]
 }
 
 declare global {
@@ -463,12 +474,19 @@ export const probe = (page: Page, run: string): Promise<string> =>
 export const count = (text: string, part: string): number => text.split(part).length - 1
 
 /** Prints `<mark>_<a+b>`: what comes back is told from what was typed. */
-export const sum = (mark: string, a: number, b: number): string => (isWindows ? `echo "${mark}_$(${a}+${b})"` : `echo ${mark}_$((${a}+${b}))`)
+export const sum = (mark: string, a: number, b: number): string =>
+  isWindows ? `echo "${mark}_$(${a}+${b})"` : isFish ? `echo ${mark}_(math ${a}+${b})` : `echo ${mark}_$((${a}+${b}))`
 
-const PID_COMMAND = isWindows ? 'echo "PID_$($PID)_"' : "echo PID_$$_"
+let isFish = false
+/** The shell of the test; fish counts in its own way. */
+export function speak(shell: string | undefined): void {
+  isFish = shell?.endsWith("fish") === true
+}
+
+const pidCommand = () => (isWindows ? 'echo "PID_$($PID)_"' : isFish ? 'echo "PID_"$fish_pid"_"' : "echo PID_$$_")
 
 /** The pid of the shell, asked of the shell itself. */
-export async function pidOf(page: Page, run: string, command = PID_COMMAND): Promise<number> {
+export async function pidOf(page: Page, run: string, command = pidCommand()): Promise<number> {
   await listen(page, run)
   let pid = 0
   await expect(async () => {
@@ -480,7 +498,84 @@ export async function pidOf(page: Page, run: string, command = PID_COMMAND): Pro
   return pid
 }
 
+// --- programs to run in a terminal ---
+
+/** A program that writes the time down ten times a second, so that a stop, or a pause, can be seen from outside. */
+export function writeWorker(place: Place, name: string, isStubborn = false): { command: string; ticks: () => number[] } {
+  const log = path.join(place.home, `${name}.ticks`)
+  const script = path.join(place.home, `${name}.js`)
+  fs.writeFileSync(
+    script,
+    [
+      isStubborn ? 'for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"]) process.on(signal, () => {})' : "",
+      `require("node:fs").writeFileSync(${JSON.stringify(`${log}.pids`)}, process.pid + " " + process.ppid)`,
+      `console.log("WORK_" + process.pid + "_")`,
+      `setInterval(() => require("node:fs").appendFileSync(${JSON.stringify(log)}, Date.now() + "\\n"), 100)`,
+    ].join("\n"),
+  )
+  const line = `'${process.execPath}' '${script}'`
+  return {
+    command: isWindows ? `& ${line}` : line,
+    ticks: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map(Number) : []),
+  }
+}
+
+export async function startWorker(page: Page, run: string, command: string): Promise<number> {
+  await listen(page, run)
+  const before = count(await wrote(page, run), "WORK_")
+  await send(page, run, `${command}\r`)
+  let pid = 0
+  await expect
+    .poll(
+      async () => {
+        const found = [...(await wrote(page, run)).matchAll(/WORK_(\d+)_/g)]
+        pid = found.length > before ? Number(found.at(-1)![1]) : 0
+        return pid
+      },
+      { timeout: 20_000 },
+    )
+    .toBeGreaterThan(0)
+  return pid
+}
+
 // --- the pane of chats and terminals ---
+
+/** Everything in the screen of a terminal and above it, in the n-th pane. */
+export const buffer = (page: Page, run: string, pane = 0): Promise<string> =>
+  page.evaluate(
+    ([of, nth]) => {
+      interface View {
+        terminals?: Map<string, { adapter: { snapshotText(): string } }>
+      }
+      const leaf = window.app.workspace.getLeavesOfType("taskchute-ai-chat")[nth] as unknown as { view: View } | undefined
+      return leaf?.view.terminals?.get(of)?.adapter.snapshotText().replace(/\u00a0/g, " ") ?? ""
+    },
+    [run, pane] as const,
+  )
+
+/** The connection to the broker breaks; the broker and its shells go on. */
+export const cutBroker = (page: Page): Promise<boolean> =>
+  page.evaluate((id) => {
+    interface Deps {
+      deps: { terminal?: { dispatcher?: { broker?: { socket: { destroy(): void } | null } } } }
+    }
+    const { aiTaskManager: manager } = window.app.plugins.plugins[id] as unknown as { aiTaskManager: Deps }
+    const socket = manager.deps.terminal?.dispatcher?.broker?.socket
+    socket?.destroy()
+    return Boolean(socket)
+  }, PLUGIN_ID)
+
+/** A shell without the pane, the same way in every version. */
+export const startShell = (page: Page, name: string): Promise<string> =>
+  page.evaluate(
+    async ([id, called]) => {
+      const { aiTaskManager: manager } = window.app.plugins.plugins[id] as { aiTaskManager: Manager }
+      await manager.settleShellSessionSupport?.()
+      return manager.startShellSession({ name: called }).id
+    },
+    [PLUGIN_ID, name] as const,
+  )
+
 
 export async function openPane(page: Page): Promise<void> {
   await page.evaluate(async () => {
@@ -531,8 +626,12 @@ export async function addMenu(page: Page): Promise<string[]> {
 /** A new terminal, the way a person opens one; its run. */
 export async function newTerminal(page: Page): Promise<string> {
   const before = new Set((await shells(page)).map(({ id }) => id))
-  await addMenu(page)
-  await page.locator(".menu .menu-item", { hasText: "New terminal" }).click()
+  const item = page.locator(".menu .menu-item", { hasText: /New terminal|新しいターミナル/ })
+  await expect(async () => {
+    await addMenu(page)
+    if ((await item.count()) === 0) await page.keyboard.press("Escape")
+    await item.click({ timeout: 1_000 })
+  }).toPass({ timeout: 40_000 })
   let run = ""
   await expect
     .poll(async () => {
@@ -565,6 +664,8 @@ export const question = (page: Page) => page.locator(".taskchute-confirm-modal")
 export async function watchTabs(page: Page): Promise<void> {
   await page.evaluate(() => {
     const notes = window.__tf!
+    for (const stop of notes.watching ?? []) stop()
+    notes.watching = []
     notes.seen = []
     const row = document.querySelector(".ai-chat__open-tabs")
     if (!row) return
@@ -584,7 +685,7 @@ export async function watchTabs(page: Page): Promise<void> {
       if (button) notes.seen.push({ at: performance.now(), pressed: button.getAttribute("aria-label") ?? button.textContent ?? "" })
     }
     document.addEventListener("click", press, true)
-    notes.stop.push(() => {
+    notes.watching.push(() => {
       observer.disconnect()
       document.removeEventListener("click", press, true)
     })
@@ -635,7 +736,7 @@ export async function close(
   if (asked) {
     closing.title = await titleOf(page)
     await onAsked?.()
-    await question(page).getByRole("button", { name: "Stop and close" }).click()
+    await question(page).getByRole("button", { name: /Stop and close|止めて閉じる/ }).click()
   }
   await onStopping?.()
   await tabOf(page, run)
@@ -656,7 +757,7 @@ export async function askOnly(page: Page, run: string, picture?: string): Promis
   if (!asked) return { asked }
   const title = await titleOf(page)
   if (picture) await shot(page, picture)
-  await question(page).getByRole("button", { name: "Cancel" }).click()
+  await question(page).getByRole("button", { name: /Cancel|キャンセル/ }).click()
   await expect(question(page)).toHaveCount(0)
   return { asked, title }
 }

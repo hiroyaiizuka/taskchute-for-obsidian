@@ -1,0 +1,191 @@
+name: Home179 terminals beside the chats, second set
+# PR 479: commands put in real shells, what counts as a free terminal, a broken
+# connection, the pane opened again, and what is left after a quit or a crash.
+# A throwaway vault with made-up notes, and a stand-in for the AI. No secrets.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-479-facts-2.yml]
+permissions:
+  contents: read
+env:
+  # The version under test, here only.
+  SUBJECT: aa473b454dc9e8221199f0e85beac3ff57b1378d
+  # The pull request before it was fixed, and what it is compared with.
+  BEFORE: 269a3564216226014d6a4e044d8d6c501e4687f8
+  BASE: e5458af8a822ca17a0e35e53b253e02ec57709d4
+  OLD_RELEASE: 3.1.11
+  OBSIDIAN: 1.13.7
+  TZ: Asia/Tokyo
+jobs:
+  facts:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: put linux bash, os: ubuntu-latest, shell: bash, parts: "(P1|F1) " }
+          - { name: put linux zsh, os: ubuntu-latest, shell: zsh, parts: "(P1|F1) " }
+          - { name: put linux fish, os: ubuntu-latest, shell: fish, parts: "(P1|F1) " }
+          - { name: put mac zsh, os: macos-15-intel, shell: zsh, parts: "(P1|F1) " }
+          - { name: put mac bash, os: macos-15-intel, shell: bash, parts: "(P1|F1) " }
+          - { name: put windows, os: windows-latest, shell: powershell, parts: "P1 " }
+          - { name: free linux bash, os: ubuntu-latest, shell: bash, parts: "C1 " }
+          - { name: free linux zsh, os: ubuntu-latest, shell: zsh, parts: "C1 " }
+          - { name: free linux fish, os: ubuntu-latest, shell: fish, parts: "C1 " }
+          - { name: free mac zsh, os: macos-15-intel, shell: zsh, parts: "C1 " }
+          - { name: free windows, os: windows-latest, shell: powershell, parts: "C1 " }
+          - { name: again linux bash, os: ubuntu-latest, shell: bash, parts: "(S7|S8|T1|I1) " }
+          - { name: again linux zsh, os: ubuntu-latest, shell: zsh, parts: "S8 " }
+          - { name: again linux fish, os: ubuntu-latest, shell: fish, parts: "S8 " }
+          - { name: again mac zsh, os: macos-15-intel, shell: zsh, parts: "(S7|S8|T1|I1) " }
+          - { name: again windows, os: windows-latest, shell: powershell, parts: "(S7|T1) " }
+          - { name: left linux, os: ubuntu-latest, shell: bash, parts: "(H1|M7) " }
+          - { name: left mac, os: macos-15-intel, shell: zsh, parts: "(H1|M7|M1) " }
+          - { name: left windows, os: windows-latest, shell: powershell, parts: "(H1|M7) " }
+          - { name: crash linux, os: ubuntu-latest, shell: bash, parts: "R1 " }
+          - { name: crash mac, os: macos-15-intel, shell: zsh, parts: "R1 " }
+          - { name: crash windows, os: windows-latest, shell: powershell, parts: "R1 " }
+          - { name: before put linux bash, os: ubuntu-latest, shell: bash, parts: "(P1|F1) ", version: before }
+          - { name: before free linux bash, os: ubuntu-latest, shell: bash, parts: "C1 ", version: before }
+          - { name: base left linux, os: ubuntu-latest, shell: bash, parts: "H1 ", version: base }
+          - { name: bots, os: ubuntu-latest, shell: bash, parts: bots }
+          - { name: base bots, os: ubuntu-latest, shell: bash, parts: bots, version: base }
+    env:
+      PARTS: ${{ matrix.parts }}
+      TF_SHELL_NAME: ${{ matrix.shell }}
+      VERSION: ${{ matrix.version }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ matrix.version == 'base' && env.BASE || matrix.version == 'before' && env.BEFORE || env.SUBJECT }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display, libraries and shells
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 zsh fish vim less procps
+      - name: Install Obsidian
+        if: runner.os != 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir installer
+          cd installer
+          if [ "$RUNNER_OS" = macOS ]; then
+            gh release download "v$OBSIDIAN" --repo obsidianmd/obsidian-releases --pattern "Obsidian-$OBSIDIAN.dmg"
+            hdiutil attach -nobrowse -mountpoint "$PWD/image" "Obsidian-$OBSIDIAN.dmg"
+            cp -R "image/Obsidian.app" /Applications/
+          else
+            gh release download "v$OBSIDIAN" --repo obsidianmd/obsidian-releases --pattern "Obsidian-$OBSIDIAN.exe"
+            MSYS_NO_PATHCONV=1 "./Obsidian-$OBSIDIAN.exe" /S
+          fi
+      - name: The release people have now
+        if: startsWith(matrix.name, 'left')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir old
+          gh release download "$OLD_RELEASE" --repo hiroyaiizuka/taskchute-for-obsidian --dir old --pattern main.js --pattern manifest.json --pattern styles.css
+          cd old
+          printf '%s  %s\n' \
+            77c721317004723a38234d1290ec2644aae073951893a4d78ef487d056289ed9 main.js \
+            24a89034164c4b82fc61b57c534261b072e53d8f1c0395e6a04cf2a9161d06aa manifest.json \
+            de64b54567a8ddf5cc42a83451a450f24c6f9156e30dae73295a8155e5e4a21c styles.css > sums
+          if command -v sha256sum > /dev/null; then sha256sum -c sums; else shasum -a 256 -c sums; fi
+      - name: Run
+        working-directory: subject
+        run: |
+          set -euo pipefail
+          case "$VERSION" in base) wanted="$BASE" ;; before) wanted="$BEFORE" ;; *) wanted="$SUBJECT" ;; esac
+          test "$(git rev-parse HEAD)" = "$wanted"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          native() { if [ "$RUNNER_OS" = Windows ]; then cygpath -w "$1"; else echo "$1"; fi; }
+          HOME=$(native "$HOME")
+          export HOME USERPROFILE="$HOME" LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          mkdir -p ../out
+          if [ "$RUNNER_OS" = Linux ]; then screen=(xvfb-run -a --server-args="-screen 0 1600x1000x24"); else screen=(env); fi
+          if [ "$PARTS" = bots ]; then
+            sed -n 80p tests/e2e/specs/bots/look-after-bots.spec.ts | grep -q "a Bot is renamed"
+            "${screen[@]}" npm run test:e2e -- specs/bots/look-after-bots.spec.ts:80 --repeat-each=10 --reporter=list 2>&1 | tee ../out/run.log
+            exit
+          fi
+          cp ../scene/e479/e2e/terminalRig.ts tests/e2e/helpers/
+          cp ../scene/e479/e2e/terminal-facts.spec.ts ../scene/e479/e2e/terminal-facts-2.spec.ts tests/e2e/specs/ai-pane/
+          TF_OUT=$(native "$GITHUB_WORKSPACE/out")
+          export TF_OUT
+          if [ -d ../old ]; then TF_OLD_PLUGIN_DIR=$(native "$GITHUB_WORKSPACE/old"); export TF_OLD_PLUGIN_DIR; fi
+          "${screen[@]}" npm run test:e2e -- specs/ai-pane/terminal-facts --grep "$PARTS" --reporter=list 2>&1 | tee ../out/run.log
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; grep -E "^RULE .* BROKEN" out/facts.txt; echo; grep -E "^FACT" out/facts.txt; tail -30 out/run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY" || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: home179-479-2-${{ matrix.name }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
+
+  # Six tests of the terminal broker fail "in the cloud" and pass in CI. The one
+  # difference tried here: whether process 1 takes in the dead children of others.
+  broker:
+    name: broker ${{ matrix.version }}, process 1 ${{ matrix.init }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [subject, base]
+        init: [takes in the dead, leaves them]
+    env:
+      VERSION: ${{ matrix.version }}
+      INIT: ${{ matrix.init }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.version == 'base' && env.BASE || env.SUBJECT }}
+          persist-credentials: false
+      - name: Run in a container
+        run: |
+          set -euo pipefail
+          if [ "$VERSION" = base ]; then test "$(git rev-parse HEAD)" = "$BASE"; else test "$(git rev-parse HEAD)" = "$SUBJECT"; fi
+          mkdir -p out
+          options=()
+          if [ "$INIT" = "takes in the dead" ]; then options=(--init); fi
+          # node, not a shell, as process 1: a shell would take them in.
+          docker run -d --name box "${options[@]}" -v "$PWD:/work" -w /work -e TZ node:22-bookworm node -e 'setInterval(() => {}, 1000)'
+          docker exec box sh -c 'cat /proc/1/comm; id -un; for b in /bin/ps /bin/sh /bin/stty /usr/bin/script /usr/bin/python3; do test -x "$b" || echo "missing $b"; done' | tee out/box.txt
+          docker exec box npm ci --no-fund --no-audit --ignore-scripts > out/install.log 2>&1
+          docker exec -e TASKCHUTE_TEST_REQUIRE_BINARIES=1 box npx jest --runInBand --verbose tests/features/ai-task/terminal-session-broker.integration.test.ts 2>&1 | tee out/run.log || echo "some failed"
+          docker exec box ps -axo pid,ppid,stat,comm | awk '$3 ~ /^Z/' | tee out/zombies.txt
+          { echo '```'; cat out/box.txt; grep -E "✓|✕|^Tests:" out/run.log; echo "zombies: $(wc -l < out/zombies.txt)"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: home179-479-2-broker-${{ matrix.version }}-${{ matrix.init }}
+          path: out/**
+          retention-days: 14

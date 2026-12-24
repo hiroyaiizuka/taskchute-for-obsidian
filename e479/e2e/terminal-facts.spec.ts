@@ -41,12 +41,14 @@ import {
   shot,
   showTab,
   sleep,
+  startWorker,
   sum,
   tabNames,
   tabOf,
   terminalTabs,
   tidy,
   turnOn,
+  writeWorker,
   wrote,
 } from "../../helpers/terminalRig"
 import { createNotes } from "../../helpers/vault"
@@ -57,45 +59,6 @@ import { createNotes } from "../../helpers/vault"
 
 const TASK = `${TASK_FOLDER}/Tidy the shelf.md`
 const SHELL = isWindows ? undefined : (process.env.TF_SHELL ?? (isMac ? "/bin/zsh" : "/bin/bash"))
-
-// --- programs to run in a terminal ---
-
-/** A program that writes the time down ten times a second, so that a stop, or a pause, can be seen from outside. */
-function writeWorker(place: Place, name: string, isStubborn = false): { command: string; ticks: () => number[] } {
-  const log = path.join(place.home, `${name}.ticks`)
-  const script = path.join(place.home, `${name}.js`)
-  fs.writeFileSync(
-    script,
-    [
-      isStubborn ? 'for (const signal of ["SIGHUP", "SIGTERM", "SIGINT"]) process.on(signal, () => {})' : "",
-      `console.log("WORK_" + process.pid + "_")`,
-      `setInterval(() => require("node:fs").appendFileSync(${JSON.stringify(log)}, Date.now() + "\\n"), 100)`,
-    ].join("\n"),
-  )
-  const line = `'${process.execPath}' '${script}'`
-  return {
-    command: isWindows ? `& ${line}` : line,
-    ticks: () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").map(Number) : []),
-  }
-}
-
-async function startWorker(page: Page, run: string, command: string): Promise<number> {
-  await listen(page, run)
-  const before = count(await wrote(page, run), "WORK_")
-  await send(page, run, `${command}\r`)
-  let pid = 0
-  await expect
-    .poll(
-      async () => {
-        const found = [...(await wrote(page, run)).matchAll(/WORK_(\d+)_/g)]
-        pid = found.length > before ? Number(found.at(-1)![1]) : 0
-        return pid
-      },
-      { timeout: 20_000 },
-    )
-    .toBeGreaterThan(0)
-  return pid
-}
 
 const longestPause = (ticks: number[]): number => Math.max(0, ...ticks.slice(1).map((at, index) => at - ticks[index]))
 
@@ -442,7 +405,7 @@ test("M7 from the press to when the tab is gone, and its name meanwhile", async 
   ]
   if (!isWindows) {
     kinds.push(
-      { kind: "sleep", times: 5, start: async (run) => (await send(page, run, "sleep 300\r"), 0) },
+      { kind: "sleep", times: 12, start: async (run) => (await send(page, run, "sleep 300\r"), 0) },
       { kind: "sleep that ignores SIGHUP", times: 3, start: async (run) => (await send(page, run, "nohup sleep 300\r"), 0) },
       { kind: "sleep in the background", times: 3, start: async (run) => (await send(page, run, "sleep 300 &\r"), 0) },
     )
@@ -463,8 +426,9 @@ test("M7 from the press to when the tab is gone, and its name meanwhile", async 
           pids.push(shell)
           const program = (await start?.(run)) ?? 0
           if (program > 0) pids.push(program)
-          // Long enough for the name of the program to be on the tab, also on Windows.
-          await sleep(3_000)
+          // Long enough for the name of the program to be on the tab, also on Windows. The
+          // product looks at the names every two seconds: each press comes at another moment of that.
+          await sleep(3_000 + ((i * 370) % 2_000))
           const name = (await tabNames(page)).at(-1)
           let programGone: Promise<number | null> = Promise.resolve(null)
           let shellGone: Promise<number | null> = Promise.resolve(null)
@@ -475,7 +439,7 @@ test("M7 from the press to when the tab is gone, and its name meanwhile", async 
               if (i === 0) await shot(page, `m7-stopping-${kind.replace(/[^a-z]+/gi, "-").toLowerCase()}`)
             },
           })
-          const meanwhile = closing.names.slice(0, -1).map((names) => names.at(-1))
+          const meanwhile = closing.names.slice(0, -1)
           seen.push({ name, asked: closing.asked, title: closing.title, tabGoneMs: closing.tabGoneMs, namesMeanwhile: meanwhile, programGoneMs: program > 0 ? await programGone : undefined, shellGoneMs: await shellGone })
           const left = programs("sleep 300")
           rule(1, `M7 ${kind}: nothing runs on without a tab`, closing.tabGoneMs !== null && !isAlive(shell) && (program === 0 || !isAlive(program)) && left.length === 0, left.length)
