@@ -10,7 +10,14 @@ import type { ChatConversation, ChatConversationDeps } from './ChatConversation'
 import { threadKey } from './ChatThreadStore'
 import { pastItems, type ChatItem } from './ChatTranscript'
 
-type PastSession = Pick<AgentSessionSummary, 'host' | 'id' | 'path' | 'cwd'>
+export type PastSession = Pick<AgentSessionSummary, 'host' | 'id' | 'path' | 'cwd'>
+
+/** What was found of a past conversation; `items` is null when only its agent can tell. */
+export interface PastRecord {
+  session: PastSession
+  version: string
+  items: readonly ChatItem[] | null
+}
 
 /** Conversations kept in memory: only those of which the file cannot be read. */
 const KEPT = 20
@@ -18,54 +25,51 @@ const KEPT = 20
 export class PastChats {
   private readonly kept = new Map<string, { version: string; items: readonly ChatItem[] }>()
   /** What the items on screen were read from. */
-  private readonly sources = new WeakMap<ChatConversation, { session: PastSession; version: string }>()
+  private readonly sources = new WeakMap<ChatConversation, PastRecord>()
 
-  constructor(private readonly history: Pick<AgentSessionHistory, 'recordOf' | 'recordVersion'>) {}
+  constructor(private readonly history: () => Pick<AgentSessionHistory, 'recordOf' | 'recordVersion'> | undefined) {}
 
-  /** Resolves when it is on screen, or its agent is starting. */
-  async open(conversation: ChatConversation, session: PastSession): Promise<void> {
-    const found = await this.read(session)
-    // Another one was opened meanwhile.
-    if (conversation.phase.kind === 'ended') return
+  /** Null when it is not known where its file is, or the file is gone. */
+  async read(session: PastSession): Promise<PastRecord | null> {
+    const record = await this.history()?.recordOf(session).catch(() => null)
+    if (!record) return null
+    const { version, updates } = record
+    if (updates) return { session, version, items: pastItems(updates) }
+    const kept = this.kept.get(threadKey(session.host, session.id))
+    return { session, version, items: kept?.version === version ? kept.items : null }
+  }
+
+  /** Puts it on screen, or has its agent say it. */
+  open(conversation: ChatConversation, found: PastRecord | null): void {
     if (found?.items) {
-      this.sources.set(conversation, { session, version: found.version })
+      this.sources.set(conversation, found)
       conversation.showItems(found.items)
       return
     }
     conversation.start()
-    if (found) this.keepOnceShown(conversation, session, found.version)
+    if (found) this.keepOnceShown(conversation, found)
   }
 
   /** For whoever goes on with the conversation: whether it is still what `conversation` shows. */
   recheckOf(conversation: ChatConversation): ChatConversationDeps['recheckShown'] {
     const source = this.sources.get(conversation)
     return source && (async () => {
-      const version = await this.history.recordVersion(source.session).catch(() => null)
+      const version = await this.history()?.recordVersion(source.session).catch(() => null)
       return version === source.version ? undefined : ((await this.read(source.session))?.items ?? null)
     })
   }
 
-  /** `items` is null when only the agent can tell. */
-  private async read(session: PastSession): Promise<{ version: string; items: readonly ChatItem[] | null } | null> {
-    const record = await this.history.recordOf(session).catch(() => null)
-    if (!record) return null
-    const { version, updates } = record
-    if (updates) return { version, items: pastItems(updates) }
-    const kept = this.kept.get(threadKey(session.host, session.id))
-    return { version, items: kept?.version === version ? kept.items : null }
-  }
-
-  private keepOnceShown(conversation: ChatConversation, session: PastSession, version: string): void {
+  private keepOnceShown(conversation: ChatConversation, found: PastRecord): void {
     const stop = conversation.onChange(() => {
       const { kind } = conversation.phase
       if (kind === 'ended') stop()
       if (kind !== 'idle') return
       stop()
       // By the version from before the agent read it: one that changed meanwhile is read again.
-      this.sources.set(conversation, { session, version })
-      const key = threadKey(session.host, session.id)
+      this.sources.set(conversation, found)
+      const key = threadKey(found.session.host, found.session.id)
       this.kept.delete(key)
-      this.kept.set(key, { version, items: conversation.items })
+      this.kept.set(key, { version: found.version, items: conversation.items })
       for (const oldest of [...this.kept.keys()].slice(0, -KEPT)) this.kept.delete(oldest)
     })
   }

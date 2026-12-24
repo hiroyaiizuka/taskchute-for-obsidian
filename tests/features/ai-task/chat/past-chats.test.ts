@@ -35,7 +35,8 @@ function device() {
   ) as Record<string, { content: string; mtimeMs: number }>
   const memory = memorySessionFs('/home/u', files)
   const sources = new Map([['claude', claudeSessions], ['cursor', cursorSessions]] as const)
-  const pastChats = new PastChats(new AgentSessionHistory(memory.fs, sources, new SessionArchiveStore({})))
+  const history = new AgentSessionHistory(memory.fs, sources, new SessionArchiveStore({}))
+  const pastChats = new PastChats(() => history)
   const started: FakeAcpClient[] = []
   const make = (host: 'claude' | 'cursor', n: number, more: Parameters<typeof fakeConversation>[0] = {}) =>
     fakeConversation({ host, sessionId: idOf(n), history: replay, setUp: (client) => started.push(client), ...more }).chat
@@ -45,15 +46,7 @@ function device() {
     /** Opens a chat to read it. */
     async view(host: 'claude' | 'cursor', n = 0): Promise<ChatConversation> {
       const chat = make(host, n)
-      await pastChats.open(chat, { host, id: idOf(n), cwd: '/vault', path: pathOf(host, n) })
-      await flush()
-      return chat
-    },
-    async leaveAtOnce(host: 'claude' | 'cursor', n = 0): Promise<ChatConversation> {
-      const chat = make(host, n)
-      const opening = pastChats.open(chat, { host, id: idOf(n), cwd: '/vault', path: pathOf(host, n) })
-      chat.end()
-      await opening
+      pastChats.open(chat, await pastChats.read({ host, id: idOf(n), cwd: '/vault', path: pathOf(host, n) }))
       await flush()
       return chat
     },
@@ -117,14 +110,6 @@ describe('past chats', () => {
     expect(started).toHaveLength(21)
     await view('cursor', 0)
     expect(started).toHaveLength(22)
-  })
-
-  test('start no agent when they are left before they are read', async () => {
-    const { leaveAtOnce, started, append } = device()
-    append(pathOf('claude', 0), jsonl({ type: 'brand-new' }), 2)
-    expect((await leaveAtOnce('claude')).items).toEqual([])
-    expect((await leaveAtOnce('claude', 1)).items).toEqual([])
-    expect(started).toHaveLength(0)
   })
 })
 
