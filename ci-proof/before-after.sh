@@ -39,6 +39,17 @@ case "$JOB" in
       run "after-$round" specs/ai-pane/link-ai-and-human-task.spec.ts:38 specs/ai-pane/terminal-tabs.spec.ts:126 --repeat-each=5
     done
     ;;
+  in-order-1 | in-order-2)
+    # The whole run up to the linked-task spec, before and after in turn.
+    FILES=(approve-working-folder chat-with-ai control-by-uri delete-ai-of-linked-task delete-copy-of-linked-task
+      keep-typing-while-ai-task-starts leave-nothing-after-background-start link-ai-and-human-task)
+    for round in 1 2 3; do
+      for side in before after; do
+        if [ "$side" = before ]; then product "$BASE" "$side-$round"; else product "$TIP" "$side-$round"; fi
+        run "$side-$round" "${FILES[@]/#/specs/ai-pane/}"
+      done
+    done
+    ;;
   whole-1 | whole-2)
     product "$TIP" after
     run "$JOB" --shard="${JOB#whole-}/2"

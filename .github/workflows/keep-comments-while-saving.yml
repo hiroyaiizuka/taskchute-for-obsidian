@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        job: [before-after, whole-1, whole-2, repeat-20, others]
+        job: [in-order-1, in-order-2]
     env:
       JOB: ${{ matrix.job }}
     steps:
