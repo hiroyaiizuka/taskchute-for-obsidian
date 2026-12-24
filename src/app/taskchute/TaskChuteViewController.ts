@@ -1,10 +1,11 @@
-import { Notice } from 'obsidian'
+import { Notice, WorkspaceSplit } from 'obsidian'
 ;
 
 import { t } from "@/i18n";
 import { VIEW_TYPE_TASKCHUTE } from "@/types";
 import { showLeaf } from "@/utils/showLeaf";
 
+import type { Workspace, WorkspaceLeaf } from "obsidian";
 import type { TaskChutePluginLike } from "@/types";
 import type {
   AmbientAiTaskStartedRun,
@@ -16,8 +17,40 @@ export interface TaskChuteBackgroundViewSession {
   close(): void
 }
 
+/** Obsidian's typings leave the constructor out. */
+type SplitConstructor = new (workspace: Workspace, direction: 'vertical') => WorkspaceSplit
+
+/**
+ * A leaf that is on no screen. A new tab always comes to the front, which takes
+ * the keyboard from the note the person is typing in (LEV-689).
+ */
+function createOffScreenLeaf(workspace: Workspace): WorkspaceLeaf | null {
+  try {
+    const split = new (WorkspaceSplit as unknown as SplitConstructor)(workspace, 'vertical')
+    return workspace.createLeafInParent(split, 0)
+  } catch {
+    return null
+  }
+}
+
 export class TaskChuteViewController {
+  /** The leaves of createBackgroundView, which close by themselves in a moment, each with its close once it is open. */
+  private readonly backgroundLeaves = new Map<WorkspaceLeaf, (() => void) | null>()
+  private disposed = false
+
   constructor(private readonly plugin: TaskChutePluginLike) {}
+
+  /** Those on screen first, then the background ones, which Obsidian does not list. */
+  private getAllLeaves(): WorkspaceLeaf[] {
+    const listed = this.plugin.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE)
+    return [...new Set([...listed, ...this.backgroundLeaves.keys()])]
+  }
+
+  /** As the plugin unloads: Obsidian does not know of a leaf that is on no screen. */
+  dispose(): void {
+    this.disposed = true
+    for (const close of [...this.backgroundLeaves.values()]) close?.()
+  }
 
   isViewActive(): boolean {
     const activeView = this.plugin.app.workspace.getMostRecentLeaf()?.view
@@ -48,8 +81,7 @@ export class TaskChuteViewController {
    * view is a stand-in, and it reads its rows once it is shown.
    */
   getViews(): TaskChuteView[] {
-    return this.plugin.app.workspace
-      .getLeavesOfType(VIEW_TYPE_TASKCHUTE)
+    return this.getAllLeaves()
       .filter((leaf) => !leaf.isDeferred)
       .map((leaf) => leaf.view as TaskChuteView | undefined)
       .filter(
@@ -116,7 +148,8 @@ export class TaskChuteViewController {
   ): Promise<TaskChuteBackgroundViewSession | null> {
     const { workspace } = this.plugin.app
     const originalActiveLeaf = workspace.getMostRecentLeaf()
-    const leaf = workspace.getLeaf('tab')
+    const leaf = createOffScreenLeaf(workspace) ?? workspace.getLeaf('tab')
+    this.backgroundLeaves.set(leaf, null)
     let closed = false
     const restoreOriginalIfBackgroundActive = (): void => {
       if (
@@ -154,6 +187,8 @@ export class TaskChuteViewController {
           '[TaskChute] Failed to detach Ambient background view',
           error,
         )
+      } finally {
+        this.backgroundLeaves.delete(leaf)
       }
     }
 
@@ -162,6 +197,8 @@ export class TaskChuteViewController {
         type: VIEW_TYPE_TASKCHUTE,
         active: false,
       })
+      // Out of sight, it may be left as a stand-in without the view's methods.
+      if (leaf.isDeferred) await leaf.loadIfDeferred()
       // Obsidian still activates a newly-created 'tab' leaf even when the
       // requested view state says active:false. Restore immediately so the
       // user's visible TaskChute pane receives and displays the new run while
@@ -177,10 +214,11 @@ export class TaskChuteViewController {
             (method) => typeof candidate[method] === 'function',
           ),
       )
-      if (!usable || !candidate) {
+      if (this.disposed || !usable || !candidate) {
         close()
         return null
       }
+      this.backgroundLeaves.set(leaf, close)
       return { view: candidate, close }
     } catch (error) {
       close()
@@ -207,8 +245,7 @@ export class TaskChuteViewController {
     if (startedRuns.length === 0) return
 
     const visited = new Set<TaskChuteView>()
-    const leaves = this.plugin.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE)
-    for (const leaf of leaves) {
+    for (const leaf of this.getAllLeaves()) {
       const candidate = leaf.view as TaskChuteView | undefined
       if (!candidate || candidate === sourceView || visited.has(candidate)) {
         continue
