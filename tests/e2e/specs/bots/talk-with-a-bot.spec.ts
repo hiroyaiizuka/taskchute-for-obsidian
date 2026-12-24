@@ -3,8 +3,9 @@ import path from "node:path"
 import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks } from "../../helpers/aiTask"
-import { TASK, botView, makeBot, runNotes, runNow } from "../../helpers/bots"
+import { TASK, botView, createBot, makeBot, runNotes, runNow } from "../../helpers/bots"
 import { reply, writeFakeAgent, writes, type FakeStep } from "../../helpers/fakeAgent"
+import { createNotes } from "../../helpers/vault"
 
 test.use({ isolatedHome: true })
 
@@ -396,4 +397,44 @@ test("no agent starts before the user wants to talk, and the chats on the right 
   await right.locator("textarea").press("Enter")
   await expect(right.locator(".ai-chat__reply")).toHaveText("Hello.")
   await expect(middle.locator('[data-kind="user"]')).toHaveText("How are things?")
+})
+
+test("what is half written to a Bot is still there after a new chat on the right", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  await enableAiTasks(page, writeFakeAgent(home!).cli)
+  await makeBot(page)
+  await page.setViewportSize({ width: 1920, height: 900 })
+  const middle = botView(page).locator(".ai-chat")
+  const input = middle.locator("textarea")
+  await startChat(page)
+  await input.fill("Half written to the first one")
+  await middle.locator('input[type="file"]').setInputFiles({
+    name: "plan.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"),
+  })
+  await expect(middle.getByRole("img", { name: "plan.png" })).toBeVisible()
+
+  await createNotes(page, { "Projects/Newsletter.md": "---\nstatus: in-progress\n---\n" })
+  await botView(page).getByRole("button", { name: "Create a bot" }).click()
+  await createBot(page, "Newsletter")
+  await expect(botView(page).locator(".bot-view__bot-name")).toHaveText("🤖 Newsletter")
+  // A chat with it begins by itself.
+  await expect(middle.locator('[data-kind="user"]')).toHaveText("Let’s settle your role")
+  await expect(input).toHaveValue("")
+
+  await page.evaluate(async () => {
+    const { workspace } = window.app as unknown as { workspace: { getRightLeaf(split: boolean): { setViewState(state: object): Promise<void> }; revealLeaf(leaf: object): Promise<void> } }
+    const leaf = workspace.getRightLeaf(false)
+    await leaf.setViewState({ type: "taskchute-ai-chat", active: true })
+    await workspace.revealLeaf(leaf)
+  })
+  const right = page.locator(".mod-right-split .ai-chat")
+  await right.locator(".ai-chat__list-nav").getByRole("button", { name: "New chat" }).click()
+  await expect(right.locator("textarea")).toHaveValue("")
+
+  await botView(page).locator(".bot-view__row", { hasText: "Course site" }).first().getByRole("button").first().click()
+  await expect(botView(page).locator(".bot-view__bot-name")).toHaveText("🤖 Course site")
+  await expect(input).toHaveValue("Half written to the first one")
+  await expect(middle.getByRole("img", { name: "plan.png" })).toBeVisible()
 })

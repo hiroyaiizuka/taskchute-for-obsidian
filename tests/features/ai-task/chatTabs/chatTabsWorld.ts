@@ -409,7 +409,10 @@ export class World {
           await this.wait('instructions')
           return { projectName: 'Course', text: 'Be brief.', notePath: COURSE }
         },
-        getBotInstructions: () => Promise.resolve('You are a coach.'),
+        getBotInstructions: async () => {
+          await this.wait('instructions')
+          return 'You are a coach.'
+        },
       },
     }
     return new AiTaskManager(deps)
