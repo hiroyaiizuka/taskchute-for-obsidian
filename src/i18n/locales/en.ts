@@ -144,6 +144,9 @@ export const en = {
         "When on, every AI task set to skip permissions runs without asking, including ones that start automatically. This setting belongs to this device and is not synced. When off, starting such a task with ▶ asks first, and an automatic start runs it in auto mode.",
       previousRuntimeShutdownFailed:
         "The previous AI runtime could not be stopped safely. AI tasks remain disabled; please try again.",
+      disableConfirm: "Stop the terminals and turn AI off?",
+      disableStops: "Something is still running in a terminal. Turning AI off stops it.",
+      disableConfirmButton: "Stop and turn off",
     },
     taskCreation: {
       heading: "Task creation",

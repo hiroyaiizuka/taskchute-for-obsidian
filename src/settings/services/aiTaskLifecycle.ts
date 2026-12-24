@@ -1,7 +1,10 @@
 import { App, Notice } from "obsidian"
 import { t } from "@/i18n"
 import { createAiTaskManager } from "@/features/ai-task"
+import type { AiTaskManager } from "@/features/ai-task/services/AiTaskManager"
+import type { AiRunRecord } from "@/features/ai-task/types"
 import { disposeAiTaskManagerTracked } from "@/features/ai-task/registerProcessCleanup"
+import { showConfirmModal } from "@/ui/modals/ConfirmModal"
 import type { PluginWithSettings } from "../pluginWithSettings"
 import { notifyAiTaskSettingsChanged } from "./viewNotifications"
 
@@ -34,11 +37,17 @@ export class AiTaskToggleGuard {
     }
   }
 
-  isCurrent(plugin: PluginWithSettings, request: AiTaskToggleRequest): boolean {
+  isNewest(plugin: PluginWithSettings, request: AiTaskToggleRequest): boolean {
     return (
       this.operation === request.operation &&
-      plugin.settings.aiTaskEnabled === request.enabled &&
       isCurrentPluginInstance(plugin, request.lifecycleGeneration)
+    )
+  }
+
+  isCurrent(plugin: PluginWithSettings, request: AiTaskToggleRequest): boolean {
+    return (
+      plugin.settings.aiTaskEnabled === request.enabled &&
+      this.isNewest(plugin, request)
     )
   }
 }
@@ -118,23 +127,60 @@ export async function applyAiTaskEnabledChange(
   return true
 }
 
+function runningTerminals(manager: AiTaskManager): AiRunRecord[] {
+  return manager.getRuns().filter(
+    ({ host, mode, status }) =>
+      host === "shell" && mode === "terminal" && (status === "running" || status === "starting"),
+  )
+}
+
+/** Whether something runs in a terminal, or that cannot be told. */
+async function runsInTerminals(manager: AiTaskManager): Promise<boolean> {
+  const asked = runningTerminals(manager)
+  const samples = await Promise.all(asked.map(({ id }) => manager.probeShell(id)))
+  return runningTerminals(manager).some((run) => {
+    const sample = samples[asked.indexOf(run)]
+    return !sample || sample.program !== null || sample.background !== undefined
+  })
+}
+
 /**
  * The whole toggle: persist, then bring the runtime in line, dropping out at
  * every point where a newer toggle or a replaced plugin instance has won.
+ * False when AI stays on, for what runs in a terminal.
  */
 export async function handleAiTaskEnabledToggle(
   plugin: PluginWithSettings,
   guard: AiTaskToggleGuard,
   enabled: boolean,
-): Promise<void> {
+): Promise<boolean> {
   const request = guard.begin(plugin, enabled)
+  const { aiTaskManager } = plugin
+  if (!enabled && aiTaskManager && runningTerminals(aiTaskManager).length > 0) {
+    const isBusy = await runsInTerminals(aiTaskManager)
+    if (!guard.isNewest(plugin, request)) return true
+    if (isBusy) {
+      const confirmed = await showConfirmModal(plugin.app, {
+        title: t("settings.aiTask.disableConfirm", "Stop the terminals and turn AI off?"),
+        message: t(
+          "settings.aiTask.disableStops",
+          "Something is still running in a terminal. Turning AI off stops it.",
+        ),
+        confirmText: t("settings.aiTask.disableConfirmButton", "Stop and turn off"),
+        cancelText: t("common.cancel", "Cancel"),
+      })
+      if (!confirmed) return false
+      if (!guard.isNewest(plugin, request)) return true
+    }
+  }
   plugin.settings.aiTaskEnabled = enabled
   await plugin.saveSettings()
   // Settings tabs belong to one Plugin instance. A hot reload can replace that
   // instance while saveSettings is pending; the old callback must never
   // dispose or re-adopt the new owner's manager.
-  if (!guard.isCurrent(plugin, request)) return
+  if (!guard.isCurrent(plugin, request)) return true
   const applied = await applyAiTaskEnabledChange(plugin, guard, request)
-  if (!applied || !guard.isCurrent(plugin, request)) return
+  if (!applied || !guard.isCurrent(plugin, request)) return true
   notifyAiTaskSettingsChanged(plugin.app)
+  return true
 }

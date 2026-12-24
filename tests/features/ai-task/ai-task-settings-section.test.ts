@@ -13,6 +13,7 @@ import { TaskChuteSettingTab } from '@/settings/SettingsTab'
 import { createAiTaskManager } from '@/features/ai-task'
 import type { ChatSetupCheck } from '@/features/ai-task/services/AiTaskManager'
 import type { AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
+import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { createFakeLicenseManager } from '../license/fakeLicenseManager'
 import {
   findByKey,
@@ -25,6 +26,8 @@ import {
 jest.mock('@/features/ai-task', () => ({
   createAiTaskManager: jest.fn(),
 }))
+
+jest.mock('@/ui/modals/ConfirmModal', () => ({ showConfirmModal: jest.fn() }))
 
 const selectFileMock = jest.fn<Promise<string | null>, [unknown?]>()
 jest.mock(
@@ -40,6 +43,8 @@ type FakeManager = {
   invalidateBinaryCache: jest.Mock
   checkSetup: jest.Mock<ReturnType<ChatSetupCheck>, Parameters<ChatSetupCheck>>
   signInToAgent: jest.Mock
+  getRuns: () => { id: string; host: string; mode: string; status: string }[]
+  probeShell: jest.Mock<Promise<unknown>, [string]>
 }
 
 function createFakeManager(): FakeManager {
@@ -54,6 +59,8 @@ function createFakeManager(): FakeManager {
     invalidateBinaryCache: jest.fn(),
     checkSetup: jest.fn<ReturnType<ChatSetupCheck>, Parameters<ChatSetupCheck>>(),
     signInToAgent: jest.fn(),
+    getRuns: () => [],
+    probeShell: jest.fn(),
   }
 }
 
@@ -290,6 +297,89 @@ describe('TaskChute AI task settings section', () => {
       expect(manager.disposeAndWait).toHaveBeenCalledTimes(1)
       expect(plugin.aiTaskManager).toBeUndefined()
       expect(view.onAiTaskSettingsChanged).toHaveBeenCalledTimes(1)
+    })
+
+    describe('turned off while there are terminals', () => {
+      const asked = jest.mocked(showConfirmModal)
+      const atPrompt = { program: null }
+      const busy = { program: { pid: 7, name: 'sleep' } }
+      let manager: FakeManager
+      let tab: TaskChuteSettingTab
+      let plugin: FakePlugin
+
+      /** One terminal for each of what runs in them. */
+      const open = (samples: readonly unknown[], status = 'running'): void => {
+        const runs = samples.map((_sample, index) => ({ id: `shell ${index}`, host: 'shell', mode: 'terminal', status }))
+        manager.getRuns = () => runs
+        manager.probeShell.mockImplementation((id) => Promise.resolve(samples[Number(id.slice(-1))]))
+      }
+
+      beforeEach(() => {
+        manager = createFakeManager()
+        ;({ tab, plugin } = createTab())
+        plugin.settings.aiTaskEnabled = true
+        plugin.aiTaskManager = manager
+        asked.mockReset()
+      })
+
+      test.each([
+        ['a program runs in one of them', [atPrompt, busy, busy]],
+        ['a job runs behind the prompt', [{ program: null, background: { pid: 7 } }]],
+        ['it cannot be told what runs', [null]],
+      ])('asks once when %s, and stays as it is when that is cancelled', async (_what, samples) => {
+        open(samples)
+        const update = jest.spyOn(tab, 'update')
+        asked.mockResolvedValueOnce(false)
+        await tab.setControlValue('aiTaskEnabled', false)
+        expect(asked).toHaveBeenCalledTimes(1)
+        expect(tab.getControlValue('aiTaskEnabled')).toBe(true)
+        expect(plugin.saveSettings).not.toHaveBeenCalled()
+        expect(manager.dispose).not.toHaveBeenCalled()
+        // The switch was drawn as off when it was pressed.
+        expect(update).toHaveBeenCalledTimes(1)
+
+        asked.mockResolvedValueOnce(true)
+        await tab.setControlValue('aiTaskEnabled', false)
+        expect(plugin.settings.aiTaskEnabled).toBe(false)
+        expect(manager.dispose).toHaveBeenCalledTimes(1)
+      })
+
+      test.each([
+        ['they are at their prompt', [atPrompt, atPrompt], 'running'],
+        ['they are being stopped', [busy], 'stopping'],
+        ['they have ended', [null], 'succeeded'],
+      ])('does not ask when %s', async (_what, samples, status) => {
+        open(samples, status)
+        await tab.setControlValue('aiTaskEnabled', false)
+        expect(asked).not.toHaveBeenCalled()
+        expect(plugin.settings.aiTaskEnabled).toBe(false)
+        expect(manager.dispose).toHaveBeenCalledTimes(1)
+      })
+
+      test('does not ask about one that ends while it is found out', async () => {
+        open([null])
+        const [run] = manager.getRuns()
+        manager.probeShell.mockImplementation(() => {
+          run.status = 'succeeded'
+          return Promise.resolve(null)
+        })
+        await tab.setControlValue('aiTaskEnabled', false)
+        expect(asked).not.toHaveBeenCalled()
+        expect(plugin.settings.aiTaskEnabled).toBe(false)
+      })
+
+      test('does not ask when it was turned on again meanwhile', async () => {
+        open([busy])
+        let answer: (sample: unknown) => void = () => undefined
+        manager.probeShell.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+        const off = tab.setControlValue('aiTaskEnabled', false)
+        await tab.setControlValue('aiTaskEnabled', true)
+        answer(busy)
+        await off
+        expect(asked).not.toHaveBeenCalled()
+        expect(plugin.settings.aiTaskEnabled).toBe(true)
+        expect(manager.dispose).not.toHaveBeenCalled()
+      })
     })
 
     test('re-enabling waits for the previous broker shutdown', async () => {

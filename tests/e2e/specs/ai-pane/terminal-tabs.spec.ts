@@ -1,8 +1,8 @@
 import fs from "node:fs"
 import path from "node:path"
-import type { Page } from "@playwright/test"
+import type { Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
 
@@ -93,6 +93,43 @@ test("closing a chat's tab leaves its AI task going, and closing a terminal that
   expect(await rowState(taskRow(page, TASK))).toBe("running")
   await page.locator(".ai-chat__row:not(.is-hidden)", { hasText: "Install tco" }).click()
   await expect(tab(page, "Install tco")).toBeVisible()
+})
+
+test("turning AI off asks first while something runs in a terminal, and AI stays on when that is cancelled", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  await startTask(page, home!, ONE_LINE)
+  await choose(page, "New terminal")
+  await expect.poll(() => screen(page), { timeout: 20_000 }).toContain("$")
+  await page.keyboard.type("sleep 300\n")
+  await expect(tab(page, "sleep")).toBeVisible({ timeout: 15_000 })
+
+  // The settings can be a window of their own.
+  const ownWindow = page.context().waitForEvent("page", { timeout: 5_000 }).catch(() => null)
+  await page.evaluate((id) => {
+    const { licenseManager } = window.app.plugins.plugins[id] as { licenseManager: { syncFromServer: () => Promise<unknown> } }
+    licenseManager.syncFromServer = () => Promise.resolve({ status: "active" })
+    window.app.setting.open()
+    window.app.setting.openTabById(id)
+  }, PLUGIN_ID)
+  const settings = (await ownWindow) ?? page
+  await settings.locator(".setting-item", { hasText: "Pro settings" }).first().click()
+  const enabled = settings.locator(".setting-item", { hasText: "Enable AI tasks" }).locator(".checkbox-container")
+  await expect(enabled).toHaveClass(/is-enabled/)
+  const question = async (): Promise<Locator> => {
+    const places = [page, settings].map((each) => each.locator(".taskchute-confirm-modal"))
+    await expect.poll(async () => (await Promise.all(places.map((place) => place.count()))).some(Boolean), { timeout: 10_000 }).toBe(true)
+    return (await places[0].count()) > 0 ? places[0] : places[1]
+  }
+
+  await enabled.click()
+  await (await question()).getByRole("button", { name: "Cancel" }).click()
+  await expect(enabled, "the switch is on again").toHaveClass(/is-enabled/)
+  await expect(tab(page, "sleep")).toBeVisible()
+
+  await enabled.click()
+  await (await question()).getByRole("button", { name: "Stop and turn off" }).click()
+  await expect(enabled).not.toHaveClass(/is-enabled/)
+  await expect(page.locator(".ai-chat__open-tab")).toHaveCount(0)
 })
 
 test("a terminal goes on after Obsidian reloads", async ({ obsidian, home }) => {

@@ -451,7 +451,8 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
         // out any previous runtime, and dropping completions that a newer
         // toggle or a reloaded plugin has overtaken.
         write: async (value, ctx) => {
-          await handleAiTaskEnabledToggle(ctx.plugin, guard, Boolean(value))
+          // The switch shows the new value already.
+          if (!(await handleAiTaskEnabledToggle(ctx.plugin, guard, Boolean(value)))) ctx.update()
           setupStatus?.draw()
         },
       },
