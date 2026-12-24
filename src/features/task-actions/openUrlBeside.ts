@@ -58,9 +58,11 @@ export function openUrlBeside(
       }
       openedFor.set(leaf, href)
       // Every time: a new tab comes to the front, and a page hidden too early never loads.
-      await workspace.revealLeaf([...shown].find((tab) => tab.parent === leaf.parent) ?? leaf)
+      const front = [...shown].find((tab) => tab.parent === leaf.parent) ?? leaf
+      await workspace.revealLeaf(front)
       // Going back to a tab of this very group would hide the page.
       if (from?.parent !== leaf.parent) goBack()
+      else if ([from, ...shown].includes(currentLeaf(workspace))) workspace.setActiveLeaf(front, { focus: false })
     } catch (error) {
       goBack()
       shown.delete(leaf)

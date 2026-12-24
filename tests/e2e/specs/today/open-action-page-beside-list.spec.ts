@@ -8,6 +8,7 @@ import { PLUGIN_ID, TASK_FOLDER, openTaskChute, rowState, taskRow, todayKey } fr
 // Obsidian's own Web viewer. The pages are served here; nothing goes outside.
 
 const LIST = "taskchute-view"
+const PROJECT_SCREEN = "taskchute-project"
 
 interface Leaf {
   parent: { containerEl: HTMLElement }
@@ -28,6 +29,7 @@ interface Workspace {
   iterateRootLeaves(callback: (leaf: Leaf) => void): void
   getRightLeaf(split: boolean): Leaf
   createLeafBySplit(leaf: Leaf, direction: "vertical", before: boolean): Leaf
+  createLeafInParent(parent: Leaf["parent"], index: number): Leaf
   setActiveLeaf(leaf: Leaf, params: { focus: boolean }): void
   revealLeaf(leaf: Leaf): Promise<void>
   requestSaveLayout: { (): void; run(): Promise<void> }
@@ -298,6 +300,42 @@ test.describe("Open the page of a task's action beside today's list", () => {
     await press(page, task)
     await expect.poll(() => mainArea(page), { timeout: 15_000 }).toBe(`/a* | ${LIST}* | /a*`)
     expect(await whereThePersonIs(page)).toEqual({ leaf: LIST, typingInPage: false })
+  })
+
+  test("started from the project screen in front of the page, the page comes to the front with the person on it", async ({
+    obsidian,
+  }) => {
+    const { page } = obsidian
+    await setWebViewer(page, true)
+    const first = await createTask(page, "First", [`${server.base}/a`], "right")
+    const again = await createTask(page, "Again", [`${server.base}/a`], "right")
+    await openTaskChute(page)
+    await press(page, first)
+    await expect.poll(() => pageInFront(page), { timeout: 15_000 }).toBe("/a")
+    await page.evaluate(async (type) => {
+      const workspace = window.app.workspace as unknown as Workspace
+      const [viewer] = window.app.workspace.getLeavesOfType("webviewer") as Leaf[]
+      const screen = workspace.createLeafInParent(viewer.parent, 1)
+      await screen.setViewState({ type, active: true })
+      workspace.setActiveLeaf(screen, { focus: true })
+    }, PROJECT_SCREEN)
+    await expect.poll(() => mainArea(page)).toBe(`${LIST}* | /a ${PROJECT_SCREEN}*`)
+    expect((await whereThePersonIs(page)).leaf).toBe(PROJECT_SCREEN)
+
+    // What moving a card to "In progress" on that screen calls.
+    const outcome = await page.evaluate(
+      async ([id, path]) => {
+        const plugin = window.app.plugins.plugins[id] as {
+          taskChuteViews: { changeTaskTimer(file: unknown, change: { kind: "start" }): Promise<string> }
+        }
+        const vault = window.app.vault as unknown as { getAbstractFileByPath(path: string): unknown }
+        return plugin.taskChuteViews.changeTaskTimer(vault.getAbstractFileByPath(path), { kind: "start" })
+      },
+      [PLUGIN_ID, again] as const,
+    )
+    expect(outcome).toBe("changed")
+    await expect.poll(() => mainArea(page), { timeout: 15_000 }).toBe(`${LIST}* | /a* ${PROJECT_SCREEN}`)
+    await expect.poll(async () => (await whereThePersonIs(page)).leaf).toBe("webviewer")
   })
 
   test("with the list in the right sidebar, the page opens in the main area", async ({ obsidian }) => {
