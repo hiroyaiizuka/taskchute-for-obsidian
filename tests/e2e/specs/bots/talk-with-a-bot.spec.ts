@@ -275,6 +275,13 @@ test("the chats with a Bot are tabs: a new one, back to the first, closed and op
   await expect(input).toHaveValue("Half written")
   await expect(chat(page).locator('[data-kind="user"]')).toHaveText("How are things?")
 
+  // Also after a look at something else.
+  const row = botView(page).locator(".bot-view__row", { hasText: "Course site" })
+  await row.last().getByRole("button").first().click()
+  await expect(chat(page)).toHaveCount(0)
+  await row.first().getByRole("button").first().click()
+  await expect(input).toHaveValue("Half written")
+
   // Its AI is at work: that is asked first, and stops with the tab.
   await tabs.last().hover()
   await tabs.last().getByRole("button", { name: "Close" }).click()

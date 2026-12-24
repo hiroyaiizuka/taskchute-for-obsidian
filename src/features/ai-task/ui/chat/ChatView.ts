@@ -96,6 +96,8 @@ const LIVE = new Set<AiRunRecord['status']>(['starting', 'running', 'stopping'])
 
 /** Those that are open, to leave alone the empty chat another one shows. */
 const openViews = new Set<ChatView>()
+/** By the Bot's id: another Bot can be looked at in between. */
+const draftsOf = new Map<string, Map<string, ChatDraft>>()
 
 /**
  * The chats with the AIs, in the right sidebar: the list, and one chat. As a
@@ -125,7 +127,7 @@ export class ChatView extends ItemView {
   private tabs: ChatTabs | null = null
   private readonly openTabs: OpenChatTabs | null
   /** What was written in the tabs that are not on screen. */
-  private readonly drafts = new Map<string, ChatDraft>()
+  private readonly drafts: Map<string, ChatDraft>
 
   constructor(
     leaf: WorkspaceLeaf,
@@ -134,6 +136,8 @@ export class ChatView extends ItemView {
   ) {
     super(leaf)
     this.openTabs = onlyBot ? new OpenChatTabs(host.app, onlyBot.id) : null
+    this.drafts = (onlyBot && draftsOf.get(onlyBot.id)) ?? new Map<string, ChatDraft>()
+    if (onlyBot) draftsOf.set(onlyBot.id, this.drafts)
     this.currentScreen = new CurrentChatScreen(host.app)
   }
 
