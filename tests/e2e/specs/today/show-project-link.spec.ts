@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test"
+import type { CDPSession, Locator, Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, TASK_FOLDER, openTaskChute, taskRow, todayKey } from "../../helpers/aiTask"
 
@@ -64,6 +64,69 @@ test("a long project name leaves the link icon clear of the start time", async (
   expect(layout).toEqual({ linkInsideBox: true, linkBeforeTime: true, hitIsLink: true, nameEllipsised: true })
 })
 
+const PROJECT = "Project - 架空の講座サイトを作り直す、とても長い名前の大きなプロジェクト"
+
+/** Opens today's list, `width` wide, in the mobile layout with a finger; `tasks` are paths and their extra frontmatter. */
+async function openOnTouch(
+  page: Page,
+  { width, height }: { width: number; height: number },
+  tasks: Record<string, string[]>,
+): Promise<CDPSession> {
+  const cdp = await page.context().newCDPSession(page)
+  const resize = (viewport: number) =>
+    cdp.send("Emulation.setDeviceMetricsOverride", { width: viewport, height, deviceScaleFactor: 1, mobile: false })
+  await resize(width)
+  await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 })
+  await page.evaluate(() => (window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true))
+  // Turning the emulation on reloads the plugins.
+  await page.waitForFunction(
+    (id) =>
+      document.body.classList.contains("is-mobile") &&
+      window.app.workspace.layoutReady &&
+      !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+    PLUGIN_ID,
+  )
+  await page.evaluate((id) => {
+    const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
+    Object.assign(plugin.settings, { projectsFolder: "Projects", goalFeatureEnabled: true, goalsFolder: "Goals" })
+  }, PLUGIN_ID)
+  await createNote(page, `Projects/${PROJECT}.md`, "---\nstatus: todo\n---\n")
+  await createNote(page, "Goals/架空の目標.md", "---\nstatus: in-progress\n---\n")
+  const today = await todayKey(page)
+  for (const [file, extra] of Object.entries(tasks)) {
+    await createNote(page, file, ["---", "tags:", "  - task", `target_date: "${today}"`, ...extra, "---", ""].join("\n"))
+  }
+  await openTaskChute(page)
+  for (const file of Object.keys(tasks)) await expect(taskRow(page, file)).toBeVisible()
+
+  // The list, not the window, is what has to be this wide.
+  const list = page.locator(".taskchute-view-root .task-list")
+  let viewport = width
+  await expect(async () => {
+    const now = await list.evaluate((el) => el.clientWidth)
+    viewport += width - now
+    if (now !== width) await resize(viewport)
+    expect(now).toBe(width)
+  }).toPass({ timeout: 15_000 })
+  expect(await page.evaluate(() => window.matchMedia("(hover: none)").matches)).toBe(true)
+  return cdp
+}
+
+/** Where the row's link icon is, and whether all of it can be seen and pressed. */
+function linkIcon(row: Locator) {
+  return row.evaluate((el) => {
+    const rect = (sel: string) => el.querySelector(sel)!.getBoundingClientRect()
+    const icon = rect(".taskchute-external-link")
+    const at = { x: icon.left + icon.width / 2, y: icon.top + icon.height / 2 }
+    return {
+      at,
+      insideBox: icon.right <= rect(".taskchute-project-display").right + 0.5,
+      beforeTime: icon.right <= rect(".task-time-range").left,
+      onTop: !!document.elementFromPoint(at.x, at.y)?.closest(".taskchute-external-link"),
+    }
+  })
+}
+
 // LEV-658: on a foldable's inner screen held sideways the list is about 840px
 // wide, and the row dropped the project at 900px and under. Which of its two
 // mobile layouts Obsidian picks there is not documented, so 840px runs in both;
@@ -80,47 +143,10 @@ for (const { width, height, layout, shown } of [
   const where = `on a touch screen with a ${width}px list${layout && ` (${layout})`}`
   test(`${where} ${shown ? "the project shows and its note opens" : "the project is left out"}`, async ({ obsidian }) => {
     const { page } = obsidian
-    const cdp = await page.context().newCDPSession(page)
-    const resize = (viewport: number) =>
-      cdp.send("Emulation.setDeviceMetricsOverride", { width: viewport, height, deviceScaleFactor: 1, mobile: false })
-    await resize(width)
-    await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 })
-    await page.evaluate(() => (window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true))
-    // Turning the emulation on reloads the plugins.
-    await page.waitForFunction(
-      (id) =>
-        document.body.classList.contains("is-mobile") &&
-        window.app.workspace.layoutReady &&
-        !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
-      PLUGIN_ID,
-    )
-    await page.evaluate((id) => {
-      const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown> }
-      plugin.settings.projectsFolder = "Projects"
-    }, PLUGIN_ID)
-    const project = "Project - 架空の講座サイトを作り直す、とても長い名前の大きなプロジェクト"
-    const projectPath = `Projects/${project}.md`
-    await createNote(page, projectPath, "---\nstatus: todo\n---\n")
-    const due = `tags:\n  - task\ntarget_date: "${await todayKey(page)}"\n`
     const assigned = `${TASK_FOLDER}/資料を読む.md`
     const unassigned = `${TASK_FOLDER}/机を片付ける.md`
-    await createNote(page, assigned, `---\n${due}project: "[[${project}]]"\n---\n`)
-    await createNote(page, unassigned, `---\n${due}---\n`)
-    await openTaskChute(page)
-    await expect(taskRow(page, assigned)).toBeVisible()
-    await expect(taskRow(page, unassigned)).toBeVisible()
-
-    // The list, not the window, is what has to be this wide.
-    const list = page.locator(".taskchute-view-root .task-list")
-    let viewport = width
-    await expect(async () => {
-      const now = await list.evaluate((el) => el.clientWidth)
-      viewport += width - now
-      if (now !== width) await resize(viewport)
-      expect(now).toBe(width)
-    }).toPass({ timeout: 15_000 })
+    const cdp = await openOnTouch(page, { width, height }, { [assigned]: [`project: "[[${PROJECT}]]"`], [unassigned]: [] })
     if (layout) await expect(page.locator("body")).toHaveClass(new RegExp(layout))
-    expect(await page.evaluate(() => window.matchMedia("(hover: none)").matches)).toBe(true)
 
     const row = taskRow(page, assigned)
     await expect(row.locator(".taskchute-project-button")).toBeVisible({ visible: shown })
@@ -154,19 +180,33 @@ for (const { width, height, layout, shown } of [
     }
     if (!shown) return
 
-    const link = await row.evaluate((el) => {
-      const rect = (sel: string) => el.querySelector(sel)!.getBoundingClientRect()
-      const icon = rect(".taskchute-external-link")
-      const at = { x: icon.left + icon.width / 2, y: icon.top + icon.height / 2 }
-      return {
-        at,
-        insideBox: icon.right <= rect(".taskchute-project-display").right + 0.5,
-        beforeTime: icon.right <= rect(".task-time-range").left,
-        onTop: !!document.elementFromPoint(at.x, at.y)?.closest(".taskchute-external-link"),
-      }
-    })
+    const link = await linkIcon(row)
     expect(link).toMatchObject({ insideBox: true, beforeTime: true, onTop: true })
     await tap(link.at)
-    await expect.poll(activeFile).toBe(projectPath)
+    await expect.poll(activeFile).toBe(`Projects/${PROJECT}.md`)
   })
 }
+
+test("on a touch screen with a 840px list a running task's crowded row keeps its name and the link", async ({ obsidian }) => {
+  const { page } = obsidian
+  const task = `${TASK_FOLDER}/来月の講座で使う資料を読み直して足りない所をまとめて書き出す.md`
+  await openOnTouch(page, { width: 840, height: 900 }, {
+    [task]: [
+      `project: "[[${PROJECT}]]"`,
+      "estimatedMinutes: 90",
+      'goal: "[[架空の目標]]"',
+      'reminder_time: "23:59"',
+      "task_actions:",
+      "  - type: open_url",
+      "    url: https://example.com/",
+    ],
+  })
+  const row = taskRow(page, task)
+  await row.locator(".play-stop-button").click()
+  await expect(row.locator(".task-timer-display")).toBeVisible()
+  await expect(row.locator(".tc-estimate")).toHaveText("1h30m")
+  await expect(row.locator(".reminder-icon, .task-actions-badge, .task-goal-badge")).toHaveCount(3)
+
+  expect(await row.locator(".task-name").evaluate((el) => el.getBoundingClientRect().width)).toBeGreaterThanOrEqual(40)
+  expect(await linkIcon(row)).toMatchObject({ insideBox: true, beforeTime: true, onTop: true })
+})
