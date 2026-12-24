@@ -1088,6 +1088,8 @@ export class TaskChuteView
     prepared?: PreparedAiRun,
     reservation?: AiTaskStartReservation,
   ): Promise<AiRunRecord | null> {
+    // The next copy of the plugin takes the AI over. Started from here it can fail and leave its timer behind.
+    if (this.plugin.aiTaskLifecycleActive === false) return null
     const file = inst.task.file
     if (!file) {
       this.notifyAiRunError(new Error(inst.task.path))
@@ -1199,6 +1201,8 @@ export class TaskChuteView
           if (!prepared) return { kind: 'failed' }
         }
       }
+      // A timer saved now would have the next copy of the plugin take the task for started.
+      if (this.plugin.aiTaskLifecycleActive === false) return { kind: 'failed' }
       this.notifyAiRunArgs(prepared, trigger)
       return { kind: 'ready', prepared }
     } catch (error) {
@@ -1413,7 +1417,7 @@ export class TaskChuteView
       }
 
       const manager = this.plugin.aiTaskManager
-      if (!manager) break
+      if (!manager || this.plugin.aiTaskLifecycleActive === false) break
 
       const alreadySatisfied = pathInstances.some(
         (instance) => instance.state !== 'idle',
