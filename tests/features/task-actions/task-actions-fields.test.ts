@@ -83,7 +83,7 @@ describe('TaskActionsFields', () => {
   test('offers the split to the right between the two, and keeps it once saved', () => {
     const { parent, fields } = mount({ task_actions: [{ type: 'open_url', url: 'https://a.example' }] })
     const select = parent.querySelector<HTMLSelectElement>('.task-actions-open-in')!
-    expect([...select.options].map((option) => option.text)).toEqual([
+    expect(Array.from(select.options, (option) => option.text)).toEqual([
       'Open in Obsidian',
       'Open in Obsidian (split right)',
       'Open in default browser',
