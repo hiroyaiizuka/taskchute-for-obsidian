@@ -1,0 +1,59 @@
+name: Home179 LEV-706 the AI of the new day with the chat of the day before left open
+# The start time, the start button and start-ai before and after the change, in a real Obsidian.
+# A throwaway vault with made-up notes and a fake AI only: no secrets, no real AI.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-706.yml, lev706/**]
+permissions:
+  contents: read
+env:
+  # The tip of LEV-726.
+  BASE: edb4ba7e0a86462bade99ec407af012b817a8537
+jobs:
+  ubuntu:
+    name: ${{ matrix.piece }} ${{ matrix.obsidian }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        piece: [base, fix]
+        obsidian: ["1.13.7", "1.16.2"]
+    env:
+      PIECE: ${{ matrix.piece }}
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: ${{ matrix.obsidian }}
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        run: bash scene/lev706/run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev706-${{ matrix.piece }}-${{ matrix.obsidian }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/*.png
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
