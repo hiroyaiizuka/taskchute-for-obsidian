@@ -39,6 +39,18 @@ case "$JOB" in
       run "after-$round" specs/ai-pane/link-ai-and-human-task.spec.ts:38 specs/ai-pane/terminal-tabs.spec.ts:126 --repeat-each=5
     done
     ;;
+  linked-1 | linked-2)
+    # The linked-task test, noting when the finished run is in the log and how often a day
+    # was read (not in hand) while a save of its month was under way.
+    node ci-proof/linked-probe.mjs
+    for round in 1 2 3 4; do
+      for side in before after; do
+        if [ "$side" = before ]; then product "$BASE" "$side-$round"; else product "$TIP" "$side-$round"; fi
+        SIDE="$side" run "$side-$round" specs/ai-pane/linked-probe.spec.ts -g "starting and stopping the human task" --repeat-each=12
+      done
+    done
+    sort "$PROOF/linked.txt" | uniq -c
+    ;;
   in-order-1 | in-order-2)
     # The whole run up to the linked-task spec, before and after in turn.
     FILES=(approve-working-folder chat-with-ai control-by-uri delete-ai-of-linked-task delete-copy-of-linked-task
