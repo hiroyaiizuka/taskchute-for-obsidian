@@ -1,3 +1,5 @@
+import fs from "node:fs"
+import path from "node:path"
 import { expect, type Locator, type Page } from "@playwright/test"
 import { PLUGIN_ID, openTaskChute } from "./aiTask"
 import { createNotes } from "./vault"
@@ -8,6 +10,8 @@ export const TASK = "TaskChute/Task/Add the FAQ.md"
 
 /** A Bot that looks after one project, which has a task nothing has happened to since 12/15. */
 export async function makeBot(page: Page): Promise<void> {
+  // Wide enough for the chat beside what the Bot does.
+  await page.setViewportSize({ width: 1440, height: 900 })
   await page.evaluate(async (id) => {
     const plugin = window.app.plugins.plugins[id] as { settings: Record<string, unknown>; saveSettings(): Promise<void> }
     Object.assign(plugin.settings, { projectsFolder: "Projects" })
@@ -25,4 +29,27 @@ export async function makeBot(page: Page): Promise<void> {
   await page.locator(".bot-projects__footer button").click()
   await page.locator(".modal .form-button.create").click()
   await expect(botView(page).locator('[data-job="patrol"]')).toBeVisible()
+}
+
+/** The first Bot's patrol had its time ten minutes ago, and Obsidian was open. */
+export async function makePatrolDue(page: Page): Promise<void> {
+  await page.evaluate(async (id) => {
+    const { store } = (window.app.plugins.plugins[id] as {
+      bots: { store: { bots: { id: string; jobs: unknown[] }[]; changeJob: (...args: unknown[]) => Promise<void> } }
+    }).bots
+    const at = new Date(Date.now() - 10 * 60_000)
+    const pad = (value: number) => String(value).padStart(2, "0")
+    await store.changeJob(store.bots[0], store.bots[0].jobs[0], { on: true, days: [at.getDay()], times: [`${pad(at.getHours())}:${pad(at.getMinutes())}`] })
+    ;(window.app as unknown as { saveLocalStorage: (key: string, value: unknown) => void }).saveLocalStorage("taskchute-plus.bot-handled.v1", { [`${store.bots[0].id}:patrol`]: { at: at.getTime() - 60_000, times: `${at.getDay()} ${pad(at.getHours())}:${pad(at.getMinutes())}` } })
+    window.dispatchEvent(new Event("focus"))
+  }, PLUGIN_ID)
+}
+
+/** How many times it worked: only the last one is on the screen. */
+export const runNotes = (vaultDir: string): number => fs.readdirSync(path.join(vaultDir, "TaskChute/AI/Bots/Course site/runs")).length
+
+/** Starts the patrol from its menu. */
+export async function runNow(page: Page): Promise<void> {
+  await botView(page).locator('[data-job="patrol"]').getByRole("button", { name: "More" }).click()
+  await page.locator(".menu-item", { hasText: "Run now" }).click()
 }

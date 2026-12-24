@@ -404,6 +404,35 @@ describe('AiTaskManager persisted session restore', () => {
     ])
   })
 
+  test.each([
+    { host: 'shell', status: 'running', ended: [] },
+    { host: 'claude', status: 'interrupted', ended: ['restored-run'] },
+  ] as const)('where runs are chats, a $host terminal comes back as $status', ({ host, status, ended }) => {
+    const snapshot = restoredSnapshot()
+    snapshot.record = { ...snapshot.record, host, terminalSessionId: 'restored-run' }
+    const deps = createDeps([snapshot])
+    deps.chat = { createConversation: jest.fn(), quietFolder: jest.fn(), checkSetup: jest.fn(), signIn: jest.fn() }
+    const shutdown = jest.fn(async () => undefined)
+    const stopped: string[] = []
+    deps.terminal = {
+      dispatcher: {
+        isPersistent: true,
+        start: jest.fn(),
+        attach: jest.fn((sessionId: string) => ({ sessionId, resize: jest.fn(), write: jest.fn(), stop: () => void stopped.push(sessionId) })),
+        shutdown,
+      },
+      isSupported: () => true,
+      makeTempFilePath: jest.fn(),
+      readAndDeleteFile: jest.fn(),
+    }
+    const manager = new AiTaskManager(deps)
+
+    expect(manager.getRun('restored-run')?.status).toBe(status)
+    expect(stopped).toEqual(ended)
+    expect(shutdown).not.toHaveBeenCalled()
+    manager.prepareForRendererReload()
+  })
+
   test('a shell restored as interrupted drops the name of the program that ran in it (LEV-376)', () => {
     const snapshot = restoredSnapshot()
     const deps = createDeps([

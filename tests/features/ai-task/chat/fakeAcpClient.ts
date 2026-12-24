@@ -1,4 +1,5 @@
 import type { ContentBlock, SessionConfigOption, SessionUpdate, StopReason } from '@agentclientprotocol/sdk'
+import type { QuotaStatusResponse } from '@agentclientprotocol/sdk/unstable'
 import { AcpExitError, type AcpClient, type AcpClientEvents, type AcpSignInMethod } from '@/features/ai-task/acp/AcpClient'
 import type { AcpLaunch } from '@/features/ai-task/acp/acpAgents'
 import type { AcpSetupItem } from '@/features/ai-task/acp/acpSetup'
@@ -20,11 +21,16 @@ export class FakeAcpClient {
   signInMethods: AcpSignInMethod[] = []
   auth: 'authenticated' | 'unauthenticated' | 'unknown' = 'authenticated'
   configOptions: SessionConfigOption[] = []
+  /** What is left of the plan; undefined when the agent cannot say so. */
+  quota: QuotaStatusResponse | undefined
   replayed = true
   isRunning = false
   /** Set to make the start or the opening of the conversation fail. */
   failStart: Error | null = null
   failSession: Error | null = null
+  /** What it says to a message in the middle of a turn; undefined when it takes none. */
+  steering: (() => Promise<boolean>) | undefined
+  readonly steered: ContentBlock[][] = []
   private turn: { resolve: (reason: StopReason) => void; reject: (error: Error) => void } | null = null
 
   constructor(
@@ -64,6 +70,15 @@ export class FakeAcpClient {
     })
   }
 
+  get canSteer(): boolean {
+    return this.steering !== undefined
+  }
+
+  async steer(blocks: ContentBlock[]): Promise<boolean> {
+    this.steered.push(blocks)
+    return (await this.steering?.()) ?? false
+  }
+
   cancelTurn(): void {
     this.cancelled += 1
     this.finish('cancelled')
@@ -78,6 +93,10 @@ export class FakeAcpClient {
 
   async authState(): Promise<'authenticated' | 'unauthenticated' | 'unknown'> {
     return this.auth
+  }
+
+  async readQuota(): Promise<QuotaStatusResponse | undefined> {
+    return this.quota
   }
 
   async signIn(): Promise<void> {

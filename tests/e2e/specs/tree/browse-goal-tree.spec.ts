@@ -281,10 +281,10 @@ test("dragging a goal's row reorders it, or moves it under another goal", async 
   const line = page.locator(".goal-tree__drop-line")
   const framed = page.locator(".goal-tree__row.is-drop-inside")
   const drag = async (name: string, onto: string, at: number, allowed = true) => {
-    // With a mouse the row itself drags; the grip (for a finger) stays hidden even on hover.
+    // With a mouse the row itself drags; the grip (for a finger) is not there even on hover.
     await row(name).hover()
-    await expect(row(name).locator(".goal-tree__grip")).toHaveCSS("visibility", "hidden")
-    const from = (await row(name).locator(".goal-tree__grip").boundingBox())!
+    await expect(row(name).locator(".goal-tree__grip")).toBeHidden()
+    const from = (await row(name).locator(".goal-tree__name").boundingBox())!
     const to = (await row(onto).boundingBox())!
     await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
     await page.mouse.down()
@@ -316,6 +316,12 @@ test("dragging a goal's row reorders it, or moves it under another goal", async 
     )
   await page.waitForTimeout(300)
   expect(await openNotes()).toBe(0)
+
+  // The room above a goal is before it.
+  await drag("Alpha", "Bravo", -0.2)
+  await expect.poll(topLevel).toEqual(["Goals/Alpha.md", "Goals/Bravo.md", "Goals/Charlie.md"])
+  await drag("Alpha", "Charlie", 0.9)
+  await expect.poll(topLevel).toEqual(["Goals/Bravo.md", "Goals/Charlie.md", "Goals/Alpha.md"])
 
   // The middle of a row: under it, and it opens to show the goal.
   await drag("Charlie", "Bravo", 0.5)

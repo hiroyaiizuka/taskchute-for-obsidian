@@ -45,12 +45,9 @@ function clamp(n: number): number | null {
   return Math.min(MAX_ESTIMATE_MINUTES, n)
 }
 
-/** `45` → `45m`, `90` → `1h30m` (both locales read these). */
+/** `45` → `00:45`, `90` → `01:30`, as a measured time is shown. */
 export function formatEstimate(minutes: number): string {
-  const h = Math.floor(minutes / 60)
-  const m = minutes % 60
-  if (h === 0) return `${m}m`
-  return m === 0 ? `${h}h` : `${h}h${m}m`
+  return [Math.floor(minutes / 60), minutes % 60].map((part) => String(part).padStart(2, '0')).join(':')
 }
 
 export function formatClock(date: Date): string {

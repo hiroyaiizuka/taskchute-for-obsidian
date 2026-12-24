@@ -45,6 +45,8 @@ async function chooseFromMenu(page: Page, name: string, item: string): Promise<v
 test("a Bot is made for a project, and its question is answered", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
   await enableAiTasks(page, writeFakeAgent(home!).cli)
+  // Wide enough for what the Bot does beside the chat.
+  await page.setViewportSize({ width: 1440, height: 900 })
   await seedProjects(page)
   await openTaskChute(page)
   await page.locator(".taskchute-view-root .bot-button").click()
@@ -67,6 +69,7 @@ test("a Bot is made for a project, and its question is answered", async ({ obsid
   await view(page).locator(".bot-goal").click()
   await page.locator(".menu-item", { hasText: "Publish the course" }).click()
   await expect(card).toBeVisible()
+  await expect(view(page).locator(".bot-goal__name")).toHaveText("🎯 Publish the course")
 
   await card.getByRole("button", { name: "This week" }).click()
   await expect(card.locator(".bot-card__state")).toBeVisible()
@@ -80,6 +83,8 @@ test("a Bot is made for a project, and its question is answered", async ({ obsid
 test("a Bot is renamed, archived and deleted, and a project is shown in its place", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
   await enableAiTasks(page, writeFakeAgent(home!).cli)
+  // Wide enough for what the Bot does beside the chat.
+  await page.setViewportSize({ width: 1440, height: 900 })
   await seedProjects(page)
   await openTaskChute(page)
   await page.locator(".taskchute-view-root .bot-button").click()

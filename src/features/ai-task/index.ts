@@ -19,6 +19,7 @@ import { evaluateAiTaskAvailability } from './availability'
 import { joinVaultPath } from '@/utils/vaultPath'
 import { resolveAcpLaunch } from './acp/acpAgents'
 import { checkAcpSetup, signInToAgent, type AcpSetupDeps } from './acp/acpSetup'
+import { getAiQuotas } from './quota/AiQuotas'
 import { chatThreadStoreOf } from './chat/ChatThreadStore'
 import { ChatConversation, type ChatConversationDeps } from './chat/ChatConversation'
 import { ChatLearner } from './chat/ChatLearner'
@@ -27,6 +28,7 @@ import type { SharedChatStore } from './chat/SharedChatStore'
 import { vaultPathOf } from './ui/chat/vaultLink'
 import { chatNoticeText } from './chat/chatWording'
 import type { AiRunMode, AiTaskHost } from './types'
+import { createRunLedger } from './ledger/createRunLedger'
 import { AiTaskLogWriter } from './services/AiTaskLogWriter'
 import {
   AiTaskManager,
@@ -86,7 +88,7 @@ export interface AiTaskPluginLike {
 
 const DEFAULT_LOG_RETENTION_DAYS = 30
 
-function getVaultBrokerIdentity(app: App): string | undefined {
+function getVaultBasePath(app: App): string | undefined {
   const adapter = app.vault.adapter as unknown as
     | { getBasePath?: () => unknown }
     | undefined
@@ -94,7 +96,7 @@ function getVaultBrokerIdentity(app: App): string | undefined {
   if (typeof basePath !== 'string' || basePath.trim().length === 0) {
     return undefined
   }
-  return `taskchute-plus:${basePath}`
+  return basePath
 }
 
 /** What every conversation of this vault needs. */
@@ -105,6 +107,7 @@ function acpDeps(plugin: AiTaskPluginLike, gateway: NodeProcessGateway, locator:
     hasCodexOverride: () => Boolean(plugin.settings.aiTaskCodexPath?.trim()),
     cwd,
     clientVersion: plugin.manifest?.version ?? '',
+    onQuota: (host, status) => getAiQuotas(plugin.app).set(host, status),
   }
 }
 
@@ -128,6 +131,7 @@ function chatDeps(
       return vault.cachedRead(file)
     },
     noticeText: (notice) => chatNoticeText(host, notice),
+    onQuota: (status) => deps.onQuota?.(host, status),
   }
 }
 
@@ -233,7 +237,8 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
           },
         }
       : undefined
-  const brokerIdentity = getVaultBrokerIdentity(plugin.app)
+  const vaultPath = getVaultBasePath(plugin.app)
+  const brokerIdentity = vaultPath === undefined ? undefined : `taskchute-plus:${vaultPath}`
   // Reserve before constructing the client. AiTaskManager's constructor can
   // synchronously restore terminal sessions; no temporary random owner may
   // ever reach the broker before the runtime slot is retained.
@@ -383,6 +388,13 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
         const project = plugin.app.vault.getFileByPath(path)
         return project ? projectInstructionsProvider.getMemoryOf(project) : null
       },
+      getGoalPath: async (path) => {
+        const folder = goalFolderForUi(plugin.settings)
+        const project = plugin.app.vault.getFileByPath(path)
+        if (!folder || !project) return []
+        const frontmatter = plugin.app.metadataCache.getFileCache(project)?.frontmatter
+        return (await buildTaskGoalPath(plugin.app, path, frontmatter, folder))?.entries ?? []
+      },
       getBotInstructions: async (room) => plugin.bots?.chats.instructions(room),
     },
     chatThreads,
@@ -425,6 +437,14 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
     // A folder (or trust) this device has not approved never spawns (LEV-390).
     isWorkingFolderAllowed: (run) => folderConsentNeeded(localStorageApp, run) === null,
     sessionState,
+    createRunLedger: () =>
+      createRunLedger({
+        app: plugin.app,
+        home: gateway.getHomeDirectory(),
+        vaultPath,
+        listLogFiles: () => logWriter.listLogFiles(),
+        log,
+      }),
     log,
   }
 

@@ -22,12 +22,15 @@ import type {
   SetSessionConfigOptionResponse,
   StopReason,
 } from '@agentclientprotocol/sdk'
+import type { AgentCapabilities as UnstableCapabilities, QuotaStatusResponse } from '@agentclientprotocol/sdk/unstable'
 import { stableTimeoutSource } from '@/utils/stableTimer'
 import type { ProcessGateway, SpawnedProcessHandle } from '../services/NodeProcessGateway'
 import type { AcpLaunch } from './acpAgents'
 import { AcpConnection, AcpRequestError } from './AcpConnection'
 
 const PROTOCOL_VERSION = 1
+/** Not of the protocol itself: Claude's and Codex's adapters offer it. */
+const STEER_METHOD = '_session/steering'
 const AUTH_REQUIRED = -32000
 /** Not every agent uses the code for a missing sign-in. */
 const AUTH_MESSAGE = /api key is missing|not logged in|failed to authenticate/iu
@@ -42,6 +45,8 @@ export interface AcpClientEvents {
   /** The agent ended without being told to. */
   onExit(error: AcpExitError): void
   onConfig?(options: SessionConfigOption[]): void
+  /** What is left of the account's plan changed. */
+  onQuota?(status: QuotaStatusResponse): void
 }
 
 /** A sign-in that a button can start: it opens the browser and needs no typing. */
@@ -88,6 +93,12 @@ export interface AcpClientOptions {
   events: AcpClientEvents
 }
 
+/** Its specification is not final: an agent of another version may answer in another shape. */
+function isQuotaStatus(value: unknown): value is QuotaStatusResponse {
+  const pools = (value as Partial<QuotaStatusResponse> | null | undefined)?.pools
+  return Array.isArray(pools) && pools.every((pool) => typeof pool?.poolId === 'string' && Array.isArray(pool.meters))
+}
+
 export class AcpClient {
   private process: SpawnedProcessHandle | null = null
   private connection: AcpConnection | null = null
@@ -102,8 +113,9 @@ export class AcpClient {
   private cancelling = false
   /** Messages the agent has not finished answering. */
   private turns = 0
-  private capabilities: AgentCapabilities = {}
+  private capabilities: AgentCapabilities & Pick<UnstableCapabilities, 'quota'> = {}
   private methods: AcpSignInMethod[] = []
+  private steers = false
   /** The settings of the session, such as its model. */
   configOptions: SessionConfigOption[] = []
   agentVersion: string | undefined
@@ -131,6 +143,11 @@ export class AcpClient {
     return Boolean(this.capabilities.loadSession || this.capabilities.sessionCapabilities?.resume)
   }
 
+  /** Whether it takes a message in the middle of a turn. */
+  get canSteer(): boolean {
+    return this.steers
+  }
+
   /** Starts the process and agrees on the protocol. No conversation is open yet. */
   async start(): Promise<void> {
     if (this.process) throw new Error('The agent is already started')
@@ -142,6 +159,7 @@ export class AcpClient {
           : undefined,
       onNotification: (method, params) => {
         if (method === 'session/update') this.receiveUpdate(params as SessionNotification)
+        else if (method === 'quota/status_update' && !this.stopping && isQuotaStatus(params)) this.options.events.onQuota?.(params)
       },
     })
     this.process = process
@@ -176,6 +194,7 @@ export class AcpClient {
     this.capabilities = agent.agentCapabilities ?? {}
     this.methods = signInMethods(agent.authMethods ?? [])
     this.agentVersion = agent.agentInfo?.version
+    this.steers = (agent._meta?.['steering'] as { supported?: unknown } | undefined)?.supported === true
   }
 
   /** Whether the agent is signed in, for one that can say so. */
@@ -184,6 +203,17 @@ export class AcpClient {
     const { state } = await this.request<AuthStatusResponse>('auth/status', {})
     if (state === 'authenticated' || state === 'not_required') return 'authenticated'
     return state === 'unauthenticated' ? 'unauthenticated' : 'unknown'
+  }
+
+  /**
+   * What is left of the account's plan; undefined for an agent that cannot say
+   * so. Claude Code only knows once a conversation is open: before that, there
+   * is nothing in it.
+   */
+  async readQuota(): Promise<QuotaStatusResponse | undefined> {
+    if (!this.capabilities.quota) return undefined
+    const status = await this.request<unknown>('quota/status', {})
+    return isQuotaStatus(status) ? status : undefined
   }
 
   /** Runs a sign-in until the browser is done with it. Fails with AcpSignInCancelledError when cancelled. */
@@ -293,6 +323,20 @@ export class AcpClient {
       this.turns -= 1
       if (this.turns === 0) this.cancelling = false
     }
+  }
+
+  /**
+   * Hands a message over to the turn that is running, which reads it at its next
+   * step and does not stop for it. False when no turn is running any more: the
+   * message is not taken then.
+   */
+  async steer(prompt: ContentBlock[]): Promise<boolean> {
+    const { outcome } = await this.request<{ outcome: string }>(STEER_METHOD, {
+      sessionId: this.requireSession(),
+      prompt,
+      _meta: { steering: { idleBehavior: 'promptRequired' } },
+    })
+    return outcome !== 'promptRequired'
   }
 
   /** Ends the current turn; `prompt` then resolves with 'cancelled'. */

@@ -73,6 +73,73 @@ test("a task's prompt opens a chat that is talked in, stopped, and gone on with"
   expect(agent.received().filter(({ method }) => method === "session/new")).toHaveLength(1)
 })
 
+test("a waiting message reaches the AI while it works", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { steers: true, turns: [[reply("Adding up."), "until-stopped", reply("Compared with last week too.")]] })
+  await startTask(page, agent.cli)
+  await expect(replies(page)).toHaveText("Adding up.", { timeout: 20_000 })
+  await say(page, "Compare with last week")
+  await page.locator(".ai-chat__queued").getByRole("button", { name: "Send now" }).click()
+  await expect(replies(page).last()).toHaveText("Compared with last week too.")
+  await expect(page.locator(".ai-chat__queued")).toHaveCount(0)
+  await expect(page.locator(".ai-chat__user-text").last()).toHaveText("Compare with last week")
+  await expect(page.locator(".ai-chat__working")).toHaveCount(0)
+  expect(agent.received().filter(({ method }) => method === "session/cancel")).toEqual([])
+  expect(agent.messages()).toEqual(["Draft it."])
+})
+
+test("a file and a folder are named with @ in the middle of a message, with the keys only", async ({ obsidian, home }) => {
+  const { page } = obsidian
+  const agent = writeFakeAgent(home!, { turns: [[reply("Drafted.")], [reply("Compared.")]] })
+  await startTask(page, agent.cli)
+  await expect(replies(page)).toHaveText("Drafted.", { timeout: 20_000 })
+  await page.evaluate(async () => {
+    const vault = window.app.vault as unknown as {
+      createFolder(path: string): Promise<unknown>
+      create(path: string, data: string): Promise<unknown>
+    }
+    await vault.createFolder("Sales data")
+    await vault.create("Sales data/july.csv", "a,b")
+  })
+
+  const input = page.locator(".ai-chat__input")
+  const menu = page.locator(".ai-chat__slash:not(.is-hidden)")
+  await input.fill("")
+  await input.pressSequentially("mail me@sales")
+  await expect(menu, "an address names no file").toHaveCount(0)
+
+  // Files TaskChute wrote are not what the user opened last.
+  await input.fill("")
+  await input.pressSequentially("@")
+  await expect(menu).toContainText("july.csv")
+  await expect(menu).not.toContainText(".json")
+
+  await input.fill("")
+  await input.pressSequentially("この表を@sales")
+  await expect(menu.locator(".is-selected .ai-chat__slash-title")).toHaveText("Sales data")
+  await input.press("Tab")
+  await expect(menu.locator(".ai-chat__slash-title")).toHaveText(["july.csv"])
+  await input.press("Enter")
+  await expect(input).toHaveValue("この表を@july.csv ")
+  await input.pressSequentially("with @sales")
+  await input.press("Enter")
+  await expect(menu).toHaveCount(0)
+  await expect(page.locator(".ai-chat__attachments .ai-chat__attachment-name")).toHaveText(["july.csv", "Sales data"])
+
+  // The list closes for good with Escape, and Enter sends.
+  await input.pressSequentially("and @sales")
+  await expect(menu).toBeVisible()
+  await input.press("Escape")
+  await input.pressSequentially(" d")
+  await expect(menu).toHaveCount(0)
+  await input.press("Enter")
+  await expect(replies(page).last()).toHaveText("Compared.")
+  const prompt = agent.received().filter(({ method }) => method === "session/prompt").at(-1)!.params as {
+    prompt: Array<{ type: string; name?: string; uri?: string }>
+  }
+  expect(prompt.prompt.filter(({ type }) => type === "resource_link").map(({ name }) => name)).toEqual(["july.csv", "Sales data"])
+})
+
 test("a waiting message can be taken back while a reply is written, and a reply loads nothing", async ({ obsidian, home }) => {
   const { page } = obsidian
   const pieces = Array.from({ length: 200 }, (_, index) => [reply(`${index} `), { waitMs: 30 }]).flat()

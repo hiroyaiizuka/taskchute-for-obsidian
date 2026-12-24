@@ -1,15 +1,19 @@
-import { DEFAULT_BOT_SCHEDULE, lastTime, nextTime, readScheduleChange } from '@/features/bot/botSchedule'
+import { DEFAULT_BOT_SCHEDULE, lastTime, nextTime } from '@/features/bot/botSchedule'
+import { readJobChanges } from '@/features/bot/botJobChange'
+import { originalJobs } from '@/features/bot/botJobs'
 import { runsOfDay } from '@/features/bot/botRuns'
 import { jobText, runText, scheduleText } from '@/features/bot/ui/botText'
 import type { BotRun } from '@/features/bot/botTypes'
 
 const { patrol, meeting } = DEFAULT_BOT_SCHEDULE
+const jobs = originalJobs()
 // A Tuesday.
 const NOW = new Date(2026, 11, 22, 12, 30)
 
 const run = (over: Partial<BotRun>): BotRun => ({
   runId: 'r',
   kind: 'patrol',
+  name: null,
   status: 'done',
   startedAt: new Date(2026, 11, 22, 8).toISOString(),
   endedAt: null,
@@ -37,38 +41,52 @@ describe('when a job runs', () => {
   })
 
   test('in words', () => {
-    expect(jobText(patrol, NOW)).toBe('Weekdays 8, 12, 16, 20:00 · next Today 16:00')
-    expect(jobText({ ...meeting, on: false }, NOW)).toBe('Monday 9:00 · Off')
+    expect(jobText({ ...patrol, problem: null })).toBe('Weekdays 8, 12, 16, 20:00')
+    expect(jobText({ ...meeting, on: false, problem: null })).toBe('Monday 9:00 · Off')
     expect(scheduleText({ days: [0, 1, 2, 3, 4, 5, 6], times: ['09:30'] })).toBe('Every morning 9:30')
     expect(scheduleText({ days: [0, 3], times: ['09:00'] })).toBe('Wed, Sun 9:00')
   })
 })
 
 describe('a change an AI offers', () => {
-  test('changes only the jobs it has, in order and each once', () => {
-    expect(readScheduleChange({ patrol: { on: true, days: [3, 1, 3], times: ['17:00', '9:00'] } }, DEFAULT_BOT_SCHEDULE)).toEqual({
-      ...DEFAULT_BOT_SCHEDULE,
-      patrol: { on: true, days: [1, 3], times: ['09:00', '17:00'] },
-    })
+  test('changes only what it has, in order and each once', () => {
+    const [change] = readJobChanges({ patrol: { days: [3, 1, 3], times: ['17:00', '9:00'] } }, jobs) ?? []
+    expect(change.before).toMatchObject(patrol)
+    expect(change.after).toEqual({ name: jobs[0].name, prompt: jobs[0].prompt, on: true, days: [1, 3], times: ['09:00', '17:00'] })
+    expect(readJobChanges({ meeting: { ...meeting } }, jobs)).toEqual([])
+  })
+
+  test('deletes a job, gives one another task, and makes a new one', () => {
+    const made = { name: 'Friday review', task: 'Write what was done this week.', days: [5], times: ['17:00'] }
+    const changes = readJobChanges({ memory: { delete: true }, meeting: { task: 'Ask what comes first.' }, new: [made] }, jobs)
+    expect(changes?.map(({ id, after }) => [id, after?.prompt])).toEqual([
+      ['memory', undefined],
+      ['meeting', 'Ask what comes first.'],
+      [null, 'Write what was done this week.'],
+    ])
+    expect(changes?.[2].after).toMatchObject({ name: 'Friday review', on: true })
   })
 
   test.each([
     ['no job', {}],
-    ['a day there is not', { patrol: { on: true, days: [7], times: ['09:00'] } }],
-    ['a time there is not', { patrol: { on: true, days: [1], times: ['25:00'] } }],
-    ['no time', { patrol: { on: true, days: [1], times: [] } }],
-    ['one of two jobs broken', { patrol: patrol, meeting: { on: 'yes', days: [1], times: ['09:00'] } }],
+    ['a job there is not', { evening: { on: false } }],
+    ['a day there is not', { patrol: { days: [7] } }],
+    ['a time there is not', { patrol: { times: ['25:00'] } }],
+    ['no time', { patrol: { times: [] } }],
+    ['a new one without a task', { new: [{ name: 'Evening', days: [1], times: ['18:00'] }] }],
+    ['one of two jobs broken', { patrol, meeting: { on: 'yes' } }],
   ])('is not taken with %s', (_what, value) => {
-    expect(readScheduleChange(value, DEFAULT_BOT_SCHEDULE)).toBeNull()
+    expect(readJobChanges(value, jobs)).toBeNull()
   })
 })
 
 describe('what came of a run', () => {
   test('in words', () => {
-    expect(runText(run({ cards: 2 }), NOW)).toBe('Today 8:00 Patrol · 7 things checked · waiting for you 2')
+    expect(runText(run({ cards: 2 }), NOW)).toBe('Today 8:00 Patrol · waiting for you 2')
     expect(runText(run({ status: 'skipped', skipped: 'closed', startedAt: new Date(2026, 11, 21, 16).toISOString() }), NOW)).toBe(
       'Yesterday 16:00 Patrol · Did not run, Obsidian was closed',
     )
+    expect(runText(run({ status: 'skipped', skipped: 'quota' }), NOW)).toBe('Today 8:00 Patrol · Did not run, nothing was left of the AI’s plan')
   })
 
   test('only runs of today that ran count against the limit', () => {

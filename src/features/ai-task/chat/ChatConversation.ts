@@ -13,6 +13,7 @@ import type {
   SessionUpdate,
   StopReason,
 } from '@agentclientprotocol/sdk'
+import type { QuotaStatusResponse } from '@agentclientprotocol/sdk/unstable'
 import {
   AcpAuthRequiredError,
   AcpClient,
@@ -93,6 +94,8 @@ export interface ChatConversationDeps {
   shown?: readonly ChatItem[]
   /** What was said, for the log. */
   onEvent?(event: AiStreamEvent): void
+  /** What is left of the account's plan, each time the agent says so. */
+  onQuota?(status: QuotaStatusResponse): void
   createClient?: (options: { launch: AcpLaunch; events: AcpClientEvents }) => AcpClient
 }
 
@@ -115,6 +118,8 @@ export class ChatConversation {
   private owesInstructions = false
   /** What happened beside the chat since the last message. */
   private mentions: string[] = []
+  /** What was handed over in the middle of this turn: after a stop nobody knows whether the agent read it. */
+  private steered: { texts: string[]; stopped?: true } = { texts: [] }
   private commands_: readonly AvailableCommand[] = []
   private options_: readonly SessionConfigOption[] = []
   /** Answers of the questions that are open, by the item that shows them. */
@@ -224,6 +229,45 @@ export class ChatConversation {
     this.queue_ = rest
     this.show(next)
     void this.run(next)
+  }
+
+  /** Whether a waiting message can go out while the agent works. A command runs only by itself. */
+  canSendNow(draft: ChatDraft): boolean {
+    return this.phase_.kind === 'working' && this.client?.canSteer === true && !this.isCommand(draft)
+  }
+
+  /** Hands a waiting message to the agent without stopping it. */
+  async sendNow(id: number): Promise<void> {
+    const { client } = this
+    const draft = this.queue_.find((queued) => queued.id === id)
+    if (!client || !draft || !this.canSendNow(draft)) return
+    const turn = this.steered
+    // Out of the queue at once: the turn may end meanwhile, and would send it too.
+    this.unqueue(id)
+    let taken: boolean | undefined
+    try {
+      taken = await client.steer(await this.toPrompt(draft, client))
+    } catch (error) {
+      if (this.client === client) this.addError(error)
+    }
+    if (this.ended) return
+    if (taken) {
+      this.finishReply()
+      this.show(draft)
+      // Stopped before the agent said that it has the message.
+      if (turn.stopped) this.mentionUnread([draft.text])
+      else turn.texts.push(draft.text)
+      return
+    }
+    this.queue_ = [draft, ...this.queue_]
+    this.changed()
+    // The turn ended just before: it goes out as the next message.
+    if (taken === false) this.sendQueued()
+  }
+
+  private mentionUnread(texts: readonly string[]): void {
+    const unread = texts.filter(Boolean)
+    if (unread.length > 0) this.mention(`Before stopping you, the user also wrote this, which you may not have read:\n${unread.join('\n')}`)
   }
 
   /** Stops the reply that is being written; the conversation goes on. */
@@ -342,12 +386,20 @@ export class ChatConversation {
       return
     }
     if (!current()) return
+    void this.readQuota()
     const first = this.unsent
     if (first) void this.run(first)
     else {
       this.setPhase({ kind: 'idle' })
       this.sendQueued()
     }
+  }
+
+  /** The conversation does not wait for it, and goes on without it. */
+  private async readQuota(): Promise<void> {
+    const status = await this.client?.readQuota().catch(() => undefined)
+    // Nothing in it: the agent could not find out this time.
+    if (status && status.pools.length > 0) this.deps.onQuota?.(status)
   }
 
   private async startClient(): Promise<void> {
@@ -363,6 +415,7 @@ export class ChatConversation {
       },
       onPermission: (request, signal) => this.ask(client, request, signal),
       onExit: (error) => this.agentGone(client, error),
+      onQuota: (status) => this.deps.onQuota?.(status),
     }
     const options = { launch: { ...launch, env: { ...launch.env, ...this.deps.env } }, events }
     const client: AcpClient =
@@ -490,6 +543,7 @@ export class ChatConversation {
     this.unsent = draft
     this.transcript.endPlan()
     this.replyText = ''
+    this.steered = { texts: [] }
     this.setPhase({ kind: 'working' })
     const wasBlank = this.isBlank
     // A command only runs when nothing follows it: they wait for the next message.
@@ -539,8 +593,11 @@ export class ChatConversation {
     this.finishReply()
     this.transcript.failOpenTools()
     this.deps.onEvent?.({ kind: 'result', subtype: reason, isError: false })
-    if (reason === 'cancelled') this.addNotice('stopped')
-    else if (reason === 'refusal') this.addNotice('refused')
+    if (reason === 'cancelled') {
+      this.addNotice('stopped')
+      this.steered.stopped = true
+      this.mentionUnread(this.steered.texts)
+    } else if (reason === 'refusal') this.addNotice('refused')
     else if (reason === 'max_tokens' || reason === 'max_turn_requests') this.addNotice('limit')
     this.setPhase({ kind: 'idle' })
     // After a stop the waiting messages stay, so nothing goes out that the user did not mean to send.
@@ -567,13 +624,16 @@ export class ChatConversation {
       }
       const uri = this.deps.noteUri(attachment.path)
       const name = attachment.path.slice(attachment.path.lastIndexOf('/') + 1)
-      const text = client.promptCapabilities.embeddedContext
+      // Notes go along with their text. Another file may be large or no text: the AI reads what it needs of it.
+      const isNote = !attachment.folder && /\.md$/iu.test(name)
+      const mimeType = isNote ? 'text/markdown' : undefined
+      const text = isNote && client.promptCapabilities.embeddedContext
         ? await this.deps.readNote(attachment.path).catch(() => undefined)
         : undefined
       blocks.push(
         text === undefined
-          ? { type: 'resource_link', name, uri, mimeType: 'text/markdown' }
-          : { type: 'resource', resource: { uri, text, mimeType: 'text/markdown' } },
+          ? { type: 'resource_link', name, uri, mimeType }
+          : { type: 'resource', resource: { uri, text, mimeType } },
       )
     }
     return blocks

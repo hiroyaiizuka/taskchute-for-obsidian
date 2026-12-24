@@ -3,19 +3,16 @@ import { t } from '@/i18n'
 import type { SharedChat } from '@/features/ai-task/chat/SharedChatStore'
 import { createIconSpan } from '@/ui/icons'
 import { cardWith } from './ChatCards'
-import { iconButton } from './chatDom'
 
 export interface SharedChatPaneHost {
   app: App
-  back: () => void
   openFile: (path: string) => void
   startedText: string
 }
 
 /** A chat of another device: what it wrote is in the vault, what was said is not. */
-export function drawSharedChat(parent: HTMLElement, chat: SharedChat, { app, back, openFile, startedText }: SharedChatPaneHost): void {
+export function drawSharedChat(parent: HTMLElement, chat: SharedChat, { app, openFile, startedText }: SharedChatPaneHost): void {
   const bar = parent.createDiv({ cls: 'ai-chat__bar' })
-  iconButton(bar, 'arrow-left', t('aiChat.back', 'Back to the list'), back).addClass('ai-chat__back')
   bar.createDiv({ cls: 'ai-chat__name', text: chat.name })
   const messages = parent.createDiv({ cls: 'ai-chat__messages' })
   messages.createDiv({ cls: 'ai-chat__started', text: startedText })

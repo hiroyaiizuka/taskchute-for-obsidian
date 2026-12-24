@@ -179,6 +179,8 @@ export async function resolveAcpLaunch(host: AiTaskHost, deps: AcpLaunchDeps): P
   for (const lookup of Object.values(lookups)) lookup?.catch(() => undefined)
   const node = await lookups.node
   const env = childEnv(deps.gateway, node.executable)
+  // Run by an adapter, Claude Code has its Artifact tool off unless this is set. The user's own value counts.
+  if (host === 'claude') env['CLAUDE_CODE_ARTIFACT'] ??= '1'
   const cli = await lookups.cli
   if (cli && host === 'claude') {
     const executable = await singleExecutable(cli, deps)

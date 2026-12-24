@@ -20,6 +20,7 @@ export interface TaskRowControllerHost {
   calculateCrossDayDuration: (start: Date, stop: Date) => number
   /** LEV-500: opens the estimate box for the row; absent hosts draw no estimate. */
   editEstimate?: (inst: TaskInstance, anchor: HTMLElement) => void
+  isEstimateEnabled?: () => boolean
   app: {
     workspace: {
       openLinkText: (path: string, sourcePath: string, newLeaf?: boolean) => Promise<void> | void
@@ -307,7 +308,7 @@ export default class TaskRowController {
    * @param parent the row's `.task-item__main` column.
    */
   renderEstimate(parent: HTMLElement, inst: TaskInstance): void {
-    const edit = this.host.editEstimate
+    const edit = this.estimateEditor()
     if (!edit || !matchesAiTaskBoardView(inst, 'human')) return
     const done = inst.state === 'done'
     if (done && !this.showsEstimateWithActual(inst)) return
@@ -347,9 +348,14 @@ export default class TaskRowController {
     })
   }
 
+  /** Undefined while estimates are off. */
+  private estimateEditor(): TaskRowControllerHost['editEstimate'] {
+    return this.host.isEstimateEnabled?.() === false ? undefined : this.host.editEstimate
+  }
+
   /** A finished row whose estimate was kept: its measured time is drawn beside the estimate. */
   private showsEstimateWithActual(inst: TaskInstance): boolean {
-    return Boolean(this.host.editEstimate)
+    return Boolean(this.estimateEditor())
       && inst.estimatedMinutes !== undefined
       && Boolean(inst.startTime && inst.stopTime)
       && matchesAiTaskBoardView(inst, 'human')
