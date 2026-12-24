@@ -140,7 +140,8 @@ jobs:
 
       - name: Merge the results
         env:
-          E2E_COMMIT: ${{ github.sha }}
+          # The pull request's own commit; github.sha is its merge into the base.
+          E2E_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
           mkdir -p e2e-results/blobs

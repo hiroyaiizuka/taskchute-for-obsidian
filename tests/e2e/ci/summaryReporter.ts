@@ -103,6 +103,11 @@ function cell(text: string): string {
   return escapeHtml(text.split("\n")[0].slice(0, 200)).replace(/\|/g, "\\|")
 }
 
+/** What failed and what was expected; Playwright's call log stays in the page of failures. */
+function shortError(error = ""): string {
+  return error.split("\n").filter((line) => line.trim()).slice(0, 4).map(cell).join("<br>")
+}
+
 function summary(tests: TestRecord[], failures: TestRecord[], outsideTests: string[], passed: boolean): string {
   const count = (outcome: Outcome) => tests.filter((test) => test.outcome === outcome).length
   const name = (test: TestRecord) => cell(test.titlePath.join(" › "))
@@ -117,7 +122,7 @@ function summary(tests: TestRecord[], failures: TestRecord[], outsideTests: stri
   if (failures.length > 0) {
     lines.push("| Failed test | Error |", "| --- | --- |")
     for (const test of failures.slice(0, MAX_FAILURES_IN_SUMMARY)) {
-      lines.push(`| ${name(test)}<br><code>${cell(test.spec)}:${test.line}</code> | ${cell(test.error ?? "")} |`)
+      lines.push(`| ${name(test)}<br><code>${cell(test.spec)}:${test.line}</code> | ${shortError(test.error)} |`)
     }
     const more = failures.length - MAX_FAILURES_IN_SUMMARY
     if (more > 0) lines.push(`| … and ${more} more | |`)
