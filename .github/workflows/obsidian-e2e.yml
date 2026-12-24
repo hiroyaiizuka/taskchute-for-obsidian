@@ -1,0 +1,190 @@
+name: Obsidian E2E
+
+# Runs `npm run test:e2e` against a real Obsidian on Linux. How to read a red
+# run: tests/e2e/specs/README.md.
+#
+# Not a merge gate yet, and the check names say so. A failure still shows red.
+# If it ever becomes required, drop `paths` first: a pull request that changes
+# only documents has no check at all, and a required one would wait forever.
+on:
+  # No branch filter: stacked pull requests run too.
+  pull_request:
+    paths: &paths
+      - '**'
+      - '!**/*.md'
+      - '!LICENSE'
+      # The vault the tests open. Its notes are test input, not documents.
+      - 'tests/e2e/fixtures/**'
+  push:
+    branches: [main, 'release/**']
+    paths: *paths
+
+permissions:
+  contents: read
+
+# A newer push to a pull request stops the older run. On main and release
+# branches the run in progress finishes, so its commit keeps a result, and only
+# the newest commit waits behind it: a burst of merges never holds more than one
+# run's worth of runners.
+concurrency:
+  group: obsidian-e2e-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SHARDS: 4
+
+jobs:
+  e2e:
+    name: Obsidian E2E ${{ matrix.shard }} of 4 (not required)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install deps
+        run: npm ci --ignore-scripts
+
+      - name: Install a display and Japanese fonts
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+
+      # Pull requests only read this cache. They see the one of their base
+      # branch, and saving 140 MB for each of them would push the other
+      # workflows' caches out of the repository's limit.
+      - name: Restore Obsidian
+        id: obsidian
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/taskchute-e2e
+          key: obsidian-e2e-${{ runner.os }}-${{ hashFiles('tests/e2e/obsidian/paths.ts', 'tests/e2e/obsidian/install.ts') }}
+
+      # The home folder is a throwaway one, and the step stops if it is not.
+      # --global-timeout ends a stuck run while it can still report.
+      - name: Run the suite
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHELL: /bin/bash
+          LANG: C.UTF-8
+          TZ: Asia/Tokyo
+          PLAYWRIGHT_BLOB_OUTPUT_DIR: ${{ github.workspace }}/e2e-results/blob
+        run: |
+          set -euo pipefail
+          export TASKCHUTE_E2E_CACHE="$HOME/.cache/taskchute-e2e"
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os = require("node:os"); const home = os.homedir(); if (home !== process.env.HOME || home === process.env.REAL_HOME || home === os.userInfo().homedir) throw new Error("the tests would use the real home folder")'
+          xvfb-run -a npm run test:e2e -- --shard="$SHARD/$SHARDS" --reporter=list,blob --global-timeout=1200000
+
+      # Holds the results and the attachments of the tests, no vault or home.
+      - name: Keep the results for the job below
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: obsidian-e2e-shard-${{ matrix.shard }}
+          path: e2e-results/blob
+          retention-days: 1
+
+      - name: Save Obsidian
+        if: ${{ !cancelled() && github.event_name == 'push' && matrix.shard == 1 && steps.obsidian.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/taskchute-e2e
+          key: ${{ steps.obsidian.outputs.cache-primary-key }}
+
+  # One summary, one JSON file and one page of failures for the whole suite.
+  result:
+    name: Obsidian E2E result (not required)
+    needs: e2e
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install deps
+        run: npm ci --ignore-scripts
+
+      - name: Download the results of the shards
+        uses: actions/download-artifact@v8
+        with:
+          pattern: obsidian-e2e-shard-*
+          path: e2e-results/blobs
+          merge-multiple: true
+
+      - name: Merge the results
+        env:
+          E2E_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p e2e-results/blobs
+          found=$(find e2e-results/blobs -name '*.zip' | wc -l)
+          if [ "$found" -ne "$SHARDS" ]; then
+            echo "⚠️ Only $found of $SHARDS shards left results. The numbers below miss the others." >> "$GITHUB_STEP_SUMMARY"
+            echo >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$found" -gt 0 ]; then
+            npx --no-install playwright merge-reports --reporter=github,./tests/e2e/ci/summaryReporter.ts e2e-results/blobs
+          fi
+
+      - name: Keep the results, screenshots and error-context.md
+        id: results
+        if: ${{ !cancelled() && hashFiles('e2e-results/ci/results.json') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: obsidian-e2e-results
+          path: |
+            e2e-results/ci/results.json
+            e2e-results/ci/failures
+          retention-days: 14
+
+      # Not zipped, so the link opens it in the browser.
+      - name: Keep the page of failures
+        id: page
+        if: ${{ !cancelled() && hashFiles('e2e-results/ci/obsidian-e2e-failures.html') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          path: e2e-results/ci/obsidian-e2e-failures.html
+          archive: false
+          retention-days: 14
+
+      - name: Link the artifacts and report the outcome
+        if: ${{ !cancelled() }}
+        env:
+          RESULTS_URL: ${{ steps.results.outputs.artifact-url }}
+          PAGE_URL: ${{ steps.page.outputs.artifact-url }}
+          SHARDS_RESULT: ${{ needs.e2e.result }}
+        run: |
+          set -euo pipefail
+          {
+            if [ -n "$PAGE_URL" ]; then echo "- [Screenshots of the failures on one page]($PAGE_URL)"; fi
+            if [ -n "$RESULTS_URL" ]; then echo "- [results.json, screenshots and error-context.md (zip)]($RESULTS_URL)"; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Shards: $SHARDS_RESULT"
+          test "$SHARDS_RESULT" = success

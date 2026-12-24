@@ -44,3 +44,24 @@ npm run test:e2e                         # every screen
 npm run test:e2e -- specs/today          # one screen
 npm run test:e2e -- specs/goals/edit-goal.spec.ts
 ```
+
+## On pull requests
+
+`.github/workflows/obsidian-e2e.yml` runs every screen on Linux for each pull request,
+stacked ones included, and for each push to `main` and `release/**`. A change that touches
+only documents (`*.md` outside `tests/e2e/fixtures/`, `LICENSE`) does not start it. The
+checks are named `(not required)`: red means a test failed, and does not block the merge.
+
+When it is red, open the run's **Summary** page from the check:
+
+- The table names the failed tests, with the spec and line to run them again.
+- "Screenshots of the failures on one page" opens in the browser: screenshot, console and
+  `error-context.md` for each failure.
+- `obsidian-e2e-results` (zip) holds the same as files, and `results.json`: every test with
+  `spec`, `titlePath` and `outcome` (`passed`, `failed`, `flaky`, `skipped` or `notRun`).
+
+The vault and home folder of a test are not kept. The real AI (`real-ai/`), the
+documentation screenshots (`docs/`), and the Windows-only tests show as skipped there.
+
+The Obsidian version is `PINNED_OBSIDIAN` in `tests/e2e/obsidian/paths.ts`. Raising it needs
+the new version and the SHA-256 of its AppImage together.

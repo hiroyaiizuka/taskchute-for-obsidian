@@ -1,11 +1,20 @@
 import { execFileSync } from "node:child_process"
+import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { Readable } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import zlib from "node:zlib"
 import type { ReadableStream } from "node:stream/web"
-import { OBSIDIAN_VERSION, cacheRoot } from "./paths"
+import { OBSIDIAN_VERSION, PINNED_OBSIDIAN, cacheRoot } from "./paths"
+
+async function assertSha256(file: string, expected: string): Promise<void> {
+  const hash = crypto.createHash("sha256")
+  await pipeline(fs.createReadStream(file), hash)
+  const actual = hash.digest("hex")
+  if (actual !== expected) throw new Error(`${file} has SHA-256 ${actual}, not the pinned ${expected}`)
+  console.log(`[e2e] SHA-256 matches the pin: ${actual}`)
+}
 
 /**
  * Returns the path of an extracted Obsidian executable, downloading the
@@ -37,6 +46,10 @@ export async function ensureObsidian(): Promise<string> {
     Readable.fromWeb(response.body as ReadableStream<Uint8Array>),
     fs.createWriteStream(partial),
   )
+  // Checked before it is run, below. Another version has no checksum here.
+  if (OBSIDIAN_VERSION === PINNED_OBSIDIAN.version) {
+    await assertSha256(partial, PINNED_OBSIDIAN.appImageSha256)
+  }
   fs.renameSync(partial, appImage)
   fs.chmodSync(appImage, 0o755)
 
