@@ -121,7 +121,7 @@ export class ChatView extends ItemView {
   private terminal: string | null = null
   private lastTerminal: string | null = null
   /** What was pressed last, until it is on screen; `tab` when it was one. */
-  private opening: { tab?: ChatTab } | null = null
+  private opening: { tab?: ChatTab; runId?: string } | null = null
   private shown: Shown | null = null
   private conversation: ChatConversation | null = null
   /** The chat of another device on screen, instead of `shown`. */
@@ -313,8 +313,7 @@ export class ChatView extends ItemView {
   // --- the tabs ---
 
   /** Before what was pressed is loaded. Returns what tells, once, whether it is to be shown then: nothing else was pressed since. */
-  private press(tab?: ChatTab): () => boolean {
-    const pressed = { tab }
+  private press(pressed: { tab?: ChatTab; runId?: string } = {}): () => boolean {
     this.opening = pressed
     return () => {
       if (this.opening !== pressed) return false
@@ -363,7 +362,7 @@ export class ChatView extends ItemView {
       this.openRun(tab.runId)
       return
     }
-    const isLast = this.press(tab)
+    const isLast = this.press({ tab })
     const opened = tab.item
       ? await this.openPast(tab.item, isLast)
       : tab.sessionId !== undefined && (await this.openFromHistory(new Set([threadKey(tab.host, tab.sessionId)]), isLast))
@@ -394,6 +393,10 @@ export class ChatView extends ItemView {
     }
     // The tab stays until it has ended, for × to be pressed again when it does not.
     this.manager?.stopRun(id)
+  }
+
+  private chatTabOf(runId: string): ChatTab | undefined {
+    return [...this.tabs, ...this.closed].find((tab): tab is ChatTab => tab.kind === 'chat' && tab.runId === runId)
   }
 
   /** Off the row; what was on screen makes room for the chat under it, or the tab beside it. */
@@ -628,7 +631,7 @@ export class ChatView extends ItemView {
     const shownId = this.shown?.kind === 'run' ? this.shownRecord()?.id : undefined
     const leaves = same?.id !== shownId && unsent.some(({ id }) => id === shownId)
     const left = this.chatTab
-    const isLast = this.press()
+    const isLast = this.press({ runId: same?.id })
     const open = (runId: string): void => {
       this.openRun(runId)
       const written = leaves ? left?.draft : draft
@@ -652,15 +655,17 @@ export class ChatView extends ItemView {
     manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: send ?? '', project, bot }).then(
       (record) => {
         if (!isLast()) {
-          // An empty chat that nobody sees is of no use.
-          if (send === undefined) manager.stopRun(record.id)
+          // An empty chat that nobody sees is of no use. It may have been asked for twice.
+          const isWanted = this.opening?.runId === record.id || this.chatTabOf(record.id)
+          if (send === undefined && !isWanted) manager.stopRun(record.id)
           return
         }
         open(record.id)
         // The other empty chat is of no use any more.
         for (const { id } of unsent) {
+          const tab = this.chatTabOf(id)
+          if (tab?.draft) continue
           manager.stopRun(id)
-          const tab = this.tabs.find((each) => each.kind === 'chat' && each.runId === id)
           if (tab) this.dropTab(tab)
         }
       },

@@ -214,6 +214,17 @@ describe('what was pressed last is on screen', () => {
     expect(pane.stopAsked).toHaveLength(1)
   })
 
+  test.each(['first', 'second'])('a new chat that was pressed twice, when the %s press is done first', async (first) => {
+    const start = pane.waits.hold('start')
+    const read = pane.waits.hold('instructions')
+    await pane.pick('Claude')
+    await pane.pick('Claude')
+    for (const go of first === 'first' ? [start, read] : [read, start]) await go()
+    expect(pane.screen).toBe('chat New chat')
+    expect(pane.tabs).toEqual(['Terminal', 'A', 'New chat'])
+    expect(pane.stopAsked).toEqual([])
+  })
+
   test('a terminal, though a chat was begun with a message; that one goes on', async () => {
     const start = pane.waits.hold('start')
     pane.view.openNew({ send: 'Good morning' })
@@ -609,6 +620,18 @@ describe('what was being written', () => {
     await pane.pick('Claude')
     expect(pane.input.value).toBe('half a question')
     expect(pane.tabs).toEqual(['A', 'New chat'])
+  })
+
+  test('stays in an empty chat while another one is started from a chat', async () => {
+    await pane.pick('Claude')
+    pane.write('half a question')
+    await pane.press('A')
+    pane.view.openNew({ project: 'Course.md' })
+    await settle()
+    expect(pane.input.value).toBe('')
+    expect(pane.tabs).toEqual(['A', 'New chat', 'New chat'])
+    await pane.press('New chat')
+    expect(pane.input.value).toBe('half a question')
   })
 
   test('stays while a chat of another device is looked at', async () => {

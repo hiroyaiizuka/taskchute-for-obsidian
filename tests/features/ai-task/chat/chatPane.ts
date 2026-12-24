@@ -281,11 +281,12 @@ export class ChatPane {
         if (viewed?.sessionId === sessionId) endViewed()
         return this.runs.get(`run of ${sessionId}`)
       },
-      startAgentSession: async ({ prompt }: { prompt: string }) => {
+      startAgentSession: async ({ prompt, project }: { prompt: string; project?: string }) => {
         this.count += 1
         const id = `new ${this.count}`
-        await this.waits.of('start')
         this.addRun(id, '')
+        Object.assign(this.runs.get(id) ?? {}, { origin: { project } })
+        await this.waits.of('start')
         if (prompt) (this.talks.get(id) as unknown as ChatConversation).send({ text: prompt, attachments: [] })
         return this.runs.get(id)
       },
