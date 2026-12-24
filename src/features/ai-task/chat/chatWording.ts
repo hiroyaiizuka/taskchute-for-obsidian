@@ -113,3 +113,16 @@ export function permissionText(option: PermissionOption, options: readonly Permi
   if (/^(?:no|reject|deny)$/iu.test(option.name)) return t('aiChat.permission.reject', 'Do not allow')
   return agentText(option.name)
 }
+
+/** "today 14:05". */
+export function dayAndTime(at: number): string {
+  const locale = getCurrentLocale()
+  const day = (time: number): number => new Date(time).setHours(0, 0, 0, 0)
+  const days = Math.round((day(at) - day(Date.now())) / 86_400_000)
+  const time = new Date(at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
+  const date =
+    days > -2
+      ? new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(days, 'day')
+      : new Date(at).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' })
+  return `${date} ${time}`
+}

@@ -32,7 +32,7 @@ Preconditions: goals are on and the goal folder is `Goals`. Each spec sets both 
 - **Scroll the list.** Run `npm run test:e2e -- specs/goals/edit-goal.spec.ts -g "scroll apart"`. With 40 goals the list moves and the details stay.
 - **Delete.** Use ⋯ and right-click in the list, then ⋯ in the details. Run `npm run test:e2e -- specs/goals/edit-goal.spec.ts -g "deleted from the list"`. A dialog asks first and Cancel keeps the goal. After Delete the note is gone, the child loses its parent and another goal is shown.
 - **Go to the tree and back.** Press `Show the tree`, then ⋯ and `Goal details` on another goal. Run `npm run test:e2e -- specs/goals/edit-goal.spec.ts -g "lead to each other"`. The tree has the goal in view, and the goals screen comes back at the other goal.
-- **Move between screens.** Use ☰ beside each heading. Run `npm run test:e2e -- specs/goals/edit-goal.spec.ts -g "beside each screen"`. Goals is marked in the menu, then Projects, Tree and Today open in turn.
+- **Move between screens.** Use ☰ beside each heading. Run `npm run test:e2e -- specs/goals/edit-goal.spec.ts -g "beside each screen"`. Goals is marked in the menu, and Projects and Today open from it. The tree and today's list then lead to each other by the icons at the top right.
 - **On a phone.** Open a goal far down the list and press `List`. Run `npm run test:e2e -- specs/goals/edit-goal.spec.ts -g "list keeps its place"`. The list is where it was. Run `npm run test:e2e -- specs/goals/edit-goal.spec.ts -g "keeps its label"`. The parent field of an open goal shows its label.
 - **Not covered yet: `Create goal` on the goals screen, and what opens after creating.** The specs use the command, or the button in the tree. None checks that the new goal is shown.
 - **Not covered yet: the command `Open goals`, saving `Change parent goal`, `Open the note`, and the goal's name on the project screen.** One spec only checks that the commands exist, and one opens the parent dialog and cancels.
@@ -43,6 +43,6 @@ Preconditions: goals are on and the goal folder is `Goals`. Each spec sets both 
 
 - New notes get the file name prefix `Goal - `. The screens show the name without it.
 - Text is saved when the field is left, dates and parents at once. Leave the field, then poll the note.
-- A wide screen shows the first goal before anything is clicked. Under 560px of screen width the list and the details take turns, and both stay in the page. Check what is visible.
+- A wide pane shows the first goal before anything is clicked. When the pane, not the window, is 560px wide or less, the list and the details take turns, and both stay in the page. Check what is visible.
 - The specs set the goal settings in memory only. The switch to the phone layout reloads the plugin, so set them after it.
 - After a rename the test vault asks whether to update links. Press `Just once`, or the other notes keep the old name.

@@ -19,7 +19,7 @@ A person opens one note per day to look back on it. TaskChute makes the note the
 
 Preconditions: today's list is open. Click `.drawer-toggle`, then `.navigation-nav-item[data-section="review"]`. No spec does the second click, so only the first bullet has a command.
 
-- **Find it in the menu.** Open today's list. Run `npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts -g "the menu reads Routine"`. `Review` is the second item, after `Routine`, with goals off and on. The spec never presses it.
+- **Find it in the menu.** Open today's list. Run `npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts -g "the menu and the way to the tree follow"`. `Review` is the third item, after `Today` and `Routine`, with goals off and on. The spec never presses it.
 - **Not covered yet: make the note of the day.** Press `Review`. `TaskChute/Reviews/Review - <YYYY-MM-DD>.md` should be in the vault, empty when no template is set. It should open in a new pane beside the list and be the active one, and the menu should close.
 - **Not covered yet: the review of another day.** [Go to another day](./dates.md), then press `Review`. The date in the file name should be the day the list shows, not today.
 - **Not covered yet: open an existing one.** Write a line in the note, go back to the list and press `Review` again. The same file should open with the line still in it, and no second file should appear. A template set in between should change nothing.

@@ -13,7 +13,7 @@ A recipe is a reusable way to do a task: when it is done, its steps, its quality
 ## How to get to it (user POV)
 
 - First turn on `Enable recipe feature` in the plugin's settings, on the page `Advanced settings`, under `Recipes`. It is off by default, and nothing below shows without it.
-- Press ☰ on today's list and choose `Recipes`. `New` makes one (`Create recipe` when there is none), the pencil (`Edit`) and the trash icon (`Delete recipe`) sit on each card, and the arrow (`Open recipe source`) opens the note.
+- Press ☰ on today's list and choose `Recipes`. `Create recipe` makes one, the pencil (`Edit`) and the trash icon (`Delete recipe`) sit on each card, and the arrow (`Open recipe source`) opens the note.
 - Press ⋯ (`Task settings`) on a row: `🍽 Set recipe` on a task without a recipe, `🍽 Change or remove recipe` on a task with one.
 - Press the recipe icon beside the task's name (`Open recipe`) to see the steps and tick them. Its pencil is `Edit recipe`.
 - In the add-task dialog with `AI task` chosen, and in `Edit AI task`, press the `Recipe` row. What the AI then gets is in [AI tasks](./ai-tasks.md).
@@ -24,7 +24,8 @@ A recipe is a reusable way to do a task: when it is done, its steps, its quality
 Preconditions: both specs turn the feature on by writing the setting, and make the recipe note and the tasks they need. No AI runs.
 
 - **Reorder steps on a phone.** In the phone layout, open ☰, `Recipes`, then the pencil. Drag a step by its grip with a finger, up and back down, then swipe over the step boxes. Run `npm run test:e2e -- specs/recipes/reorder-steps.spec.ts`. Step 4 moves to place 2 and back to place 4, and the dialog does not scroll. The swipe scrolls the dialog and leaves the order alone. Nothing is saved.
-- **Edit the recipe of a task.** Choose `Change or remove recipe` in ⋯, press `+ add step`, type a step and press `Save`. Run `npm run test:e2e -- specs/today/set-recipe-on-task.spec.ts -g "saving rewrites the recipe"`. The dialog `Edit recipe` opens with the name, the definition of done and both steps, and the buttons `Remove recipe`, `Cancel`, `Save`. The recipe note then holds the new step.
+- **See where `Add step` stands.** Open the editor from the pencil. Run `npm run test:e2e -- specs/app/add-row-to-list.spec.ts -g "in the Actions dialog and in the recipe editor"`. It is as wide and as high as the step boxes above it. The same test looks at the [Actions](./actions.md) dialog.
+- **Edit the recipe of a task.** Choose `Change or remove recipe` in ⋯, press `Add step`, type a step and press `Save`. Run `npm run test:e2e -- specs/today/set-recipe-on-task.spec.ts -g "saving rewrites the recipe"`. The dialog `Edit recipe` opens with the name, the definition of done and both steps, and the buttons `Remove recipe`, `Cancel`, `Save`. The recipe note then holds the new step.
 - **Take the recipe off a task.** Press `Remove recipe` in that dialog. Run `npm run test:e2e -- specs/today/set-recipe-on-task.spec.ts -g "takes the recipe off the task"`. The dialog closes, the icon leaves the row and `recipe` leaves the task note. The recipe note is still there.
 - **Edit from the row's icon.** Press the recipe icon, then the pencil in the popover. Run `npm run test:e2e -- specs/today/set-recipe-on-task.spec.ts -g "opens the same dialog without Remove recipe"`. The dialog `Edit recipe` has only `Cancel` and `Save`.
 - **Open the picker.** Choose `Set recipe` in ⋯ on a task without a recipe. Run `npm run test:e2e -- specs/today/set-recipe-on-task.spec.ts -g "still opens the picker"`. The dialog `Set recipe` has the search box and no `Remove recipe`. The spec stops there.

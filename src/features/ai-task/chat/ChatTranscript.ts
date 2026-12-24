@@ -34,6 +34,8 @@ export type ChatItem =
       kind: 'tool'
       id: number
       callId: string
+      /** What the agent calls the tool, where it says so. */
+      name?: string
       title: string
       toolKind: ToolKind
       status: ChatToolStatus
@@ -186,6 +188,7 @@ export class ChatTranscript {
   }
 
   private setTool(update: ToolCall | ToolCallUpdate): void {
+    const name = toolNameOf(update)
     const known = this.list.find((item) => item.kind === 'tool' && item.callId === update.toolCallId)
     if (known?.kind !== 'tool') {
       this.add({
@@ -195,6 +198,7 @@ export class ChatTranscript {
         toolKind: update.kind ?? 'other',
         status: update.status ?? 'pending',
         content: update.content ?? [],
+        ...(name === undefined ? {} : { name }),
         ...(update.rawInput === undefined ? {} : { input: update.rawInput }),
       })
       return
@@ -205,6 +209,7 @@ export class ChatTranscript {
       toolKind: update.kind ?? known.toolKind,
       status: update.status ?? known.status,
       content: update.content ?? known.content,
+      ...(name === undefined ? {} : { name }),
       ...(update.rawInput === undefined ? {} : { input: update.rawInput }),
     }))
   }
@@ -227,6 +232,12 @@ export class ChatTranscript {
   private change(id: number, next: (item: ChatItem) => ChatItem): void {
     this.list = this.list.map((item) => (item.id === id ? next(item) : item))
   }
+}
+
+/** Claude's adapter tells it beside the title, which is for people. */
+function toolNameOf({ _meta }: ToolCall | ToolCallUpdate): string | undefined {
+  const name = (_meta?.['claudeCode'] as { toolName?: unknown } | undefined)?.toolName
+  return typeof name === 'string' ? name : undefined
 }
 
 function decodedPath(uri: string): string {

@@ -1,12 +1,12 @@
 # Today's list
 
-The main screen: the tasks of the day in time slots, with a menu that leads to the other screens. It opens as a tab in Obsidian.
+The main screen: the tasks of the day in time slots, with a menu and icons that lead to the other screens. It opens as a tab in Obsidian.
 
 ## Sub-features
 
 - Open the list, and come back to the same tab later.
 - Slots of the day, with `No time` on top. A row moves by drag, or is selected for a command.
-- The menu (☰) to the other screens.
+- The menu (☰) and the icons at the top right to the other screens.
 - The project of a task, with a link to its note.
 - Leave Obsidian's own look and speed alone.
 
@@ -14,8 +14,9 @@ The main screen: the tasks of the day in time slots, with a menu that leads to t
 
 - Press the check mark in the left ribbon (`Open TaskChute`), or run the command `Open TaskChute`.
 - Run `Show today's tasks` to set the list back to today, or `Reorganize idle tasks to current slot`.
-- On the goal, tree, project and Bot screens, press ☰ (`Open navigation`) and choose `Today`.
-- On the list, ☰ shows `Routine`, `Review`, `Log`, `Projects` and `Settings`. `Goals` and `Tree` need `Enable goal feature`, `Recipes` needs `Enable recipe feature`, and `Bot` needs AI tasks and Pro.
+- On the goal, tree, project and Bot screens, press ☰ (`Open navigation`) and choose `Today`. The tree and the Bots have the icon `Today` at the top right too.
+- On the list, ☰ shows `Today`, `Routine`, `Review`, `Log`, `Projects` and `Settings`. `Goals` needs `Enable goal feature`, and `Recipes` needs `Enable recipe feature`.
+- At the top right, the icon `Command center` needs AI tasks and Pro, and the icon `Tree` needs `Enable goal feature`. With AI tasks on, `Human` and `AI` beside them choose [whose tasks show](./ai-tasks.md).
 - Drag a row by its grip (`Drag to move`), or with a mouse by the row itself. Click a row to select it for `Duplicate selected task`, `Delete selected task` or `Reset selected task`.
 - Press 🔗 (`Open project note`) beside the project name of a row.
 - Under `Advanced settings`, `Section` changes the slots, and `Collapsible time slots` lets a click on a slot's heading fold it.
@@ -29,8 +30,8 @@ Preconditions: none. Each spec opens the list and makes the notes and settings i
 - **Open the list.** Run the command `Open TaskChute`. Run `npm run test:e2e -- specs/app/load-plugin.spec.ts -g "opens the TaskChute view"`. One tab shows the slots 0:00-8:00, 8:00-12:00, 12:00-16:00 and 16:00-0:00, though there are no tasks.
 - **Open it in English and Japanese.** Run the same command in both languages. Run `npm run test:e2e -- specs/app/load-plugin.spec.ts -g "localizes commands and the view"`. The command's name and the word for today on the list follow Obsidian's language.
 - **Go between the list and a note.** Press the ribbon's daily note and TaskChute buttons in turn, several times. Run `npm run test:e2e -- specs/app/return-from-ribbon.spec.ts`. Each press puts its own screen in front, and TaskChute is then Obsidian's current tab.
-- **Read the menu.** Turn `Enable goal feature` on and off in the settings while the list is open. Run `npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts -g "the menu reads Routine"`. `Goals` and `Tree` come in between `Log` and `Projects`, and go away again.
-- **Go round by the menu.** Press ☰ on the goal screen, the project board and the tree. Run `npm run test:e2e -- specs/goals/edit-goal.spec.ts -g "the menu icon beside each screen"`. The current screen is marked, a click outside closes the menu, and `Today` shows the list.
+- **Read the menu.** Turn `Enable goal feature` on and off in the settings while the list is open. Run `npm run test:e2e -- specs/tree/browse-goal-tree.spec.ts -g "the menu and the way to the tree follow"`. `Goals` comes in between `Log` and `Projects`, the icon `Tree` comes to the top right, and both go away again.
+- **Go round the screens.** Press ☰ on the goal screen and the project board, then the icons `Tree` and `Today` at the top right. Run `npm run test:e2e -- specs/goals/edit-goal.spec.ts -g "the menu icon beside each screen"`. The goal screen is marked in its menu, a click outside closes the menu, and `Today` shows the list both ways.
 - **See the project link.** Start a task whose project has a long name. Run `npm run test:e2e -- specs/today/show-project-link.spec.ts`. The name is cut short, and 🔗 stays in its box, left of the start time, with nothing over it. The spec does not press it.
 - **Show the list inside another plugin's screen.** Partly by code: the spec builds a host that makes the list again whenever Obsidian has read the notes. Run `npm run test:e2e -- specs/app/settle-on-view-rebuild.spec.ts`. After 3 seconds one list is shown, made at most 3 times, with at most 3 file changes.
 - **Keep Obsidian's styles.** Partly by code: the spec adds an empty `is-hidden` element and turns the plugin off by a call. Run `npm run test:e2e -- specs/app/keep-obsidian-styles.spec.ts`. The element's `display` is the same with the plugin on and off. No other style is compared.
@@ -39,7 +40,7 @@ Preconditions: none. Each spec opens the list and makes the notes and settings i
 - **Not covered yet: `Reorganize idle tasks to current slot`.** Only its registration is checked. In the code it moves nothing and shows two notices, one saying it is under construction.
 - **Not covered yet: select a row and run a command on it.** The three commands for the selected task are only checked as registered.
 - **Not covered yet: come back on the next day.** No spec moves the clock or runs `Show today's tasks`. In the code, a list left open past midnight stays on its old day.
-- **Not covered yet: the other ways out.** No spec presses 🔗, or `Routine`, `Review` or `Bot` in the menu.
+- **Not covered yet: the other ways out.** No spec presses 🔗, or `Routine` or `Review` in the menu.
 
 ## Gotchas
 

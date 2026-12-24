@@ -13,6 +13,7 @@ A person opens a chat with an AI about one goal or project, to move it forward o
 - Everywhere: a computer, Pro, `Enable AI tasks`, `Enable goal feature` and a folder in `Goal files location`.
 - In [the tree](./goal-tree.md): the `AI` ▾ button on a goal, project or task. Choose `Advance` or `Brainstorm`, then the AI. `Effort` is at the end of the list of AIs.
 - On [the goals screen](./goals.md): `Brainstorm with AI` under the goal's details. On [the project board](./project-board.md): the robot on a card. Neither offers `Advance`.
+- In [the list of chats](./ai-history.md), under `All`: the ＋ beside a goal's name, with the same two choices and the default AI.
 - In the project's edit dialog: `Brainstorm with AI`, which saves first. Open the dialog with ⋯ and `Edit` on the board or in the tree, `Edit` on the [project screen](./project-screen.md), or `Edit project AI instructions` in the command palette or the project note's menu.
 - `Create with AI` in the dialogs `Create goal` and `Create project`. It asks nothing more and starts the default AI.
 - Go on: run the command `Open AI chats` and open the chat, or press the button of its finished row on today's list.
@@ -45,4 +46,4 @@ Preconditions: each spec makes its goal and project notes, turns goals and AI on
 - An AI in the menu is off until its program is found. Wait until its row is enabled before you click it.
 - Let Obsidian index the seeded notes first. If the note changes while the menu is open, the pick is refused with `The selected note or AI changed. Choose again.`
 - After a reload the specs' settings and license are gone. Set them again, and redraw a tree that was open.
-- The test that begins `with the real Claude Code` is skipped unless `TASKCHUTE_E2E_REAL_CLAUDE=1`. It then uses the installed Claude Code and its account.
+- The test that begins `with the real Claude Code` is skipped unless `TASKCHUTE_E2E_REAL_CLAUDE=1`. It then uses the installed Claude Code, which finds no sign-in in the empty home folder of a test. See the last command in [AI tasks](./ai-tasks.md) for what else it needs.

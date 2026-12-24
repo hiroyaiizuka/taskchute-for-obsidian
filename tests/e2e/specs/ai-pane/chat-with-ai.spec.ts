@@ -108,6 +108,12 @@ test("a file and a folder are named with @ in the middle of a message, with the 
   await input.pressSequentially("mail me@sales")
   await expect(menu, "an address names no file").toHaveCount(0)
 
+  // Files TaskChute wrote are not what the user opened last.
+  await input.fill("")
+  await input.pressSequentially("@")
+  await expect(menu).toContainText("july.csv")
+  await expect(menu).not.toContainText(".json")
+
   await input.fill("")
   await input.pressSequentially("この表を@sales")
   await expect(menu.locator(".is-selected .ai-chat__slash-title")).toHaveText("Sales data")
@@ -255,7 +261,7 @@ test("narrow, the pane shows the list or a chat; wide, both side by side", async
   await expect(list).toBeHidden()
   await back.click()
   await expect(chat).toBeHidden()
-  await list.locator(".ai-chat__row", { hasText: "Draft the page" }).click()
+  await list.locator(".ai-chat__row:visible", { hasText: "Draft the page" }).click()
   await expect(chat).toBeVisible()
 
   await resize(720)

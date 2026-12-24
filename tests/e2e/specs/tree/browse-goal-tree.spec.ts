@@ -53,22 +53,21 @@ async function navSections(page: Page): Promise<string[]> {
     .evaluateAll((items) => items.map((item) => item.getAttribute("data-section") ?? ""))
 }
 
-/** ☰ → 🌳 Tree (LEV-507): the tree, under the name "Tree". */
+/** The tree's icon at the top right (LEV-507): the tree, under the name "Tree". */
 async function openGoalsFromMenu(page: Page): Promise<void> {
   const view = page.locator(".taskchute-view-root")
-  await view.locator(".drawer-toggle").click()
-  await view.locator('.navigation-nav-item[data-section="tree"]').click()
+  await view.locator('.taskchute-screen-buttons [data-screen="tree"]').click()
   await expect(page.locator(".goal-tree-view")).toBeVisible()
   await expect(page.locator(".goal-tree-view__title")).toHaveText("Tree")
 }
 
-test("the menu reads Routine, Review, Log, Goals, Tree, Projects, Recipes, Settings, and follows the setting at once", async ({ obsidian }) => {
+test("the menu and the way to the tree follow the setting at once", async ({ obsidian }) => {
   const { page } = obsidian
   await page.evaluate((id) => {
     ;(window.app.plugins.plugins[id] as { settings: Record<string, unknown> }).settings.recipeFeatureEnabled = true
   }, PLUGIN_ID)
   await openTaskChute(page)
-  expect(await navSections(page)).toEqual(["routine", "review", "log", "projects", "recipes", "settings"])
+  expect(await navSections(page)).toEqual(["today", "routine", "review", "log", "projects", "recipes", "settings"])
 
   // Turned on in the settings window, the open menu gains Goals.
   const view = page.locator(".taskchute-view-root")
@@ -80,10 +79,12 @@ test("the menu reads Routine, Review, Log, Goals, Tree, Projects, Recipes, Setti
   const toggle = settings.locator(".setting-item", { hasText: "Enable goal feature" }).locator(".checkbox-container")
   await toggle.scrollIntoViewIfNeeded()
   await toggle.click()
-  await expect.poll(() => navSections(page)).toEqual(["routine", "review", "log", "goals", "tree", "projects", "recipes", "settings"])
+  await expect.poll(() => navSections(page)).toEqual(["today", "routine", "review", "log", "goals", "projects", "recipes", "settings"])
+  const tree = view.locator('.taskchute-screen-buttons [data-screen="tree"]')
+  await expect(tree).toBeVisible()
   await toggle.click()
   await expect.poll(() => navSections(page)).not.toContain("goals")
-  await expect.poll(() => navSections(page)).not.toContain("tree")
+  await expect(tree).toHaveCount(0)
   await settings.close()
 })
 

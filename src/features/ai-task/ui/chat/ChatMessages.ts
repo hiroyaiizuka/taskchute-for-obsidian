@@ -4,12 +4,14 @@ import { t } from '@/i18n'
 import { createIconSpan } from '@/ui/icons'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment, ChatItem, ChatToolStatus } from '@/features/ai-task/chat/ChatTranscript'
-import { splitReply, type ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
+import { productsByTurn } from '@/features/ai-task/chat/chatProducts'
+import { replyBlocksOf, splitReply, type ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
 import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
-import { copyButton, textButton, workingDots } from './chatDom'
+import { copyButton, iconButton, textButton, workingDots } from './chatDom'
 import { lineDiff } from './lineDiff'
 import { removeMarks, safeMarkdown } from './safeMarkdown'
-import { vaultPathOfLink } from './vaultLink'
+import { productKind, productRow } from './productRow'
+import { vaultPathOf, vaultPathOfLink } from './vaultLink'
 
 const TOOL_ICONS: Record<ToolKind, string> = {
   read: 'file-text',
@@ -39,6 +41,34 @@ const PLAN_ICONS: Record<PlanEntry['status'], string> = {
 
 /** The user has scrolled away from the end when it is further than this. */
 const END_DISTANCE = 40
+/** Code blocks in these are for a terminal. */
+const COMMAND_LANGUAGES = new Set(['bash', 'sh', 'zsh', 'shell', 'console', 'fish', 'powershell'].map((name) => `language-${name}`))
+
+/** Comments, and what a backslash or quotes take the meaning of. */
+const QUOTED = /(?:^|\s)#.*|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`[^`]*`/g
+/** A quote, document, group, pipe or loop whose end is still to come. */
+const UNFINISHED = /['"`]|(?:^|[^<])<<[^<]|[({][^)}]*$|(?:[|\\]|&&)\s*$|(?:^|[;&|(])\s*(?:for|while|until|if|case|select)\b(?![\s\S]*\b(?:done|fi|esac)\b)/
+
+/**
+ * A console shows what was answered, too: the commands are what follows its
+ * prompt, and the lines a backslash goes on in. Empty when a command goes on
+ * in a way that cannot be told from an answer.
+ */
+function commandOf(code: HTMLElement): string {
+  const text = code.textContent ?? ''
+  if (!code.hasClass('language-console')) return text
+  const typed: string[] = []
+  let goesOn = false
+  for (const line of text.replace(/\n$/, '').split('\n')) {
+    if (goesOn) {
+      if (/^(?:\$ |>)/.test(line)) return ''
+      typed[typed.length - 1] += `\n${line}`
+    } else if (line.startsWith('$ ')) typed.push(line.slice(2))
+    else continue
+    goesOn = typed[typed.length - 1].replace(QUOTED, '_').endsWith('\\')
+  }
+  return typed.some((command) => UNFINISHED.test(command.replace(QUOTED, '_'))) ? '' : typed.join('\n')
+}
 
 interface Drawn {
   item: ChatItem
@@ -56,6 +86,8 @@ export class ChatMessages extends Component {
   /** Below the items: that the agent is working, or a card. */
   readonly endEl: HTMLElement
   private readonly drawn = new Map<number, Drawn>()
+  /** What was made in a reply, by the item it is below. */
+  private readonly products = new Map<number, { el: HTMLElement; drawn: string }>()
   private readonly unfolded = new Set<number>()
   private atEnd = true
 
@@ -65,6 +97,8 @@ export class ChatMessages extends Component {
     private readonly conversation: ChatConversation,
     /** Draws what a Bot wrote for the pane; without it, it is shown as it is. */
     private readonly drawBlock?: (el: HTMLElement, block: ReplyBlock, blockId: string) => void,
+    /** Puts a command in a terminal, for the person to run; undefined where there is no terminal. */
+    private toTerminal?: (command: string) => void,
   ) {
     super()
     this.el = parent.createDiv({ cls: 'ai-chat__messages' })
@@ -89,6 +123,7 @@ export class ChatMessages extends Component {
       this.drawn.delete(id)
     }
     for (const item of items) this.draw(item)
+    this.drawProducts()
     this.follow()
   }
 
@@ -100,6 +135,37 @@ export class ChatMessages extends Component {
   showEnd(): void {
     this.atEnd = true
     this.follow()
+  }
+
+  /** Below each reply what was made in it, once the reply is over. */
+  private drawProducts(): void {
+    const { items, phase } = this.conversation
+    const turns = productsByTurn(items, (path) => vaultPathOf(path, this.vaultFolder, !Platform.isLinux))
+    const lastId = items[items.length - 1]?.id
+    const shown = phase.kind === 'working' ? turns.filter(({ after }) => after !== lastId) : turns
+    const wanted = new Set(shown.map(({ after }) => after))
+    for (const [after, { el }] of this.products) {
+      if (wanted.has(after)) continue
+      el.remove()
+      this.products.delete(after)
+    }
+    for (const { after, products } of shown) {
+      const drawn = JSON.stringify(products)
+      const known = this.products.get(after)
+      if (known?.drawn === drawn && known.el.previousElementSibling === this.drawn.get(after)?.el) continue
+      known?.el.remove()
+      const el = createDiv({ cls: 'ai-chat__products' })
+      for (const product of products) {
+        const again = product.times > 1 ? t('aiChat.product.again', 'Updated, version {count}', { count: product.times }) : ''
+        productRow(el, this.app, product, [productKind(product), again].filter(Boolean).join(' · '))
+      }
+      this.drawn.get(after)?.el.after(el)
+      this.products.set(after, { el, drawn })
+    }
+  }
+
+  private get vaultFolder(): string | undefined {
+    return (this.app.vault.adapter as unknown as { getBasePath?(): string }).getBasePath?.()
   }
 
   private draw(item: ChatItem): void {
@@ -194,10 +260,29 @@ export class ChatMessages extends Component {
         pre.querySelector('.copy-code-button')?.remove()
         pre.addClass('ai-chat__code')
         copyButton(pre, () => pre.querySelector('code')?.textContent ?? '')
+        this.terminalButton(pre)
       }
       body.replaceChildren(...Array.from(next.childNodes))
       this.follow()
     })
+  }
+
+  /** Terminals turned out to work here after some of it was drawn. */
+  offerTerminal(toTerminal: (command: string) => void): void {
+    this.toTerminal = toTerminal
+    for (const pre of Array.from(this.itemsEl.querySelectorAll<HTMLElement>('.ai-chat__code'))) this.terminalButton(pre)
+  }
+
+  private terminalButton(pre: HTMLElement): void {
+    const { toTerminal } = this
+    const code = pre.querySelector('code')
+    if (!toTerminal || !code || !Array.from(code.classList).some((name) => COMMAND_LANGUAGES.has(name))) return
+    const command = commandOf(code)
+    if (command === '') return
+    pre.addClass('has-command')
+    const button = iconButton(pre, 'square-terminal', t('aiChat.toTerminalHint', 'Put in the terminal. Enter runs it.'), () => toTerminal(command))
+    button.addClass('ai-chat__to-terminal')
+    button.createSpan({ text: t('aiChat.toTerminal', 'Put in terminal') })
   }
 
   private split(text: string): ReturnType<typeof splitReply> {
@@ -208,13 +293,9 @@ export class ChatMessages extends Component {
     const drawn = Array.from(el.querySelectorAll('.ai-chat__block'))
     if (!this.drawBlock || drawn.length === blocks.length) return
     drawn.forEach((block) => block.remove())
-    const { items } = this.conversation
-    // The same change can be proposed again later on: it is another block.
-    const earlier = items.slice(0, items.indexOf(item)).flatMap((each) => (each.kind === 'reply' ? splitReply(each.text).blocks : []))
-    blocks.forEach((block, index) => {
-      const same = [...earlier, ...blocks.slice(0, index)].filter(({ code }) => code === block.code).length
-      this.drawBlock?.(el.createDiv({ cls: 'ai-chat__block' }), block, `${same}:${block.code}`)
-    })
+    for (const { item: of, block, id } of replyBlocksOf(this.conversation.items)) {
+      if (of === item) this.drawBlock(el.createDiv({ cls: 'ai-chat__block' }), block, id)
+    }
   }
 
   private fillTool(el: HTMLElement, item: Extract<ChatItem, { kind: 'tool' }>): void {
@@ -292,9 +373,7 @@ export class ChatMessages extends Component {
     const target = event.target as Partial<Element> | null
     const link = typeof target?.closest === 'function' ? target.closest('a') : null
     if (!link) return
-    const { adapter } = this.app.vault
-    const folder = (adapter as unknown as { getBasePath?(): string }).getBasePath?.()
-    const path = vaultPathOfLink(link.getAttribute('data-href') ?? link.getAttribute('href') ?? '', folder, !Platform.isLinux)
+    const path = vaultPathOfLink(link.getAttribute('data-href') ?? link.getAttribute('href') ?? '', this.vaultFolder, !Platform.isLinux)
     if (path === null) return
     const file = this.app.metadataCache.getFirstLinkpathDest(path, '')
     if (!file) return

@@ -89,8 +89,8 @@ test("a chat of another computer is listed, and shows the files it wrote", async
   await openTaskChute(page)
   await openProject(page)
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
-  await page.locator(".ai-chat__list-tab", { hasText: "This screen" }).click()
-  await expect(page.locator(".ai-chat__list-message")).toHaveText("This screen has no chats yet.")
+  await page.locator(".ai-chat__list-tab", { hasText: "📁 Course site" }).click()
+  await expect(page.locator(".ai-chat__list-message")).toHaveText("“📁 Course site” has no chats yet.")
 
   // As a sync puts it there.
   fs.mkdirSync(path.join(vaultDir, CHATS), { recursive: true })
@@ -121,7 +121,8 @@ test("a chat of another computer is listed, and shows the files it wrote", async
   await expect(page.locator(".ai-chat__row:visible", { hasText: "Count the seats" })).toBeVisible({ timeout: 20_000 })
   await expect(row).toBeVisible()
   await page.locator(".ai-chat__list-tab", { hasText: "All" }).click()
-  await expect(page.locator('.ai-chat__group[data-project="Projects/Course site.md"]')).toContainText("Compare the prices")
+  await expect(page.locator('.ai-chat__group[data-note="Projects/Course site.md"]')).toContainText("Compare the prices")
+  await page.locator(".ai-chat__list-nav").getByRole("button", { name: "Search" }).click()
   await page.locator(".ai-chat__list-search input").fill("prices")
   await expect(row).toBeVisible()
   await page.locator(".ai-chat__list-search input").fill("nothing like it")

@@ -28,7 +28,7 @@ const TEXT = {
     steps: ["読者と伝えたいことを1行で書く", "見出しを3つ決める", "見出しごとに本文を書く"],
     checks: ["見出しだけで内容がわかる", "2000字以内"], constraint: "公開はしない（下書きまで）",
     headingsPrompt: "タスクシュートについてのブログ記事の見出し案を3つ出して",
-    changeType: "種別を変更", recipesNav: "レシピ", newRecipe: "新規",
+    changeType: "種別を変更", recipesNav: "レシピ", newRecipe: "レシピを作成",
   },
   en: {
     plan: "Write the proposal", research: "Research TaskChute", blog: "Write a blog post", weekly: "Weekly review",
@@ -39,7 +39,7 @@ const TEXT = {
     steps: ["Write the reader and the message in one line", "Decide three headings", "Write the body for each heading"],
     checks: ["The headings alone tell the content", "Under 800 words"], constraint: "Do not publish (draft only)",
     headingsPrompt: "Suggest three headings for a blog post about TaskChute",
-    changeType: "Change task type", recipesNav: "Recipes", newRecipe: "New",
+    changeType: "Change task type", recipesNav: "Recipes", newRecipe: "Create recipe",
   },
 } as const
 
@@ -241,6 +241,7 @@ for (const lang of ["ja", "en"] as const) {
       // 5. Session history, searched.
       await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
       const list = page.locator(".ai-chat__list")
+      await list.locator(".ai-chat__list-nav button").nth(1).click()
       await list.locator(".ai-chat__list-search input").fill(t.search)
       await expect(list.locator(".ai-chat__row:visible").first()).toBeVisible({ timeout: 90_000 })
       await shot(page, lang, "05-session-history", [page.locator(".ai-chat")], 0)

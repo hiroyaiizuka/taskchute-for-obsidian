@@ -1,38 +1,41 @@
 # Terminals
 
-TaskChute Plus no longer opens terminals of its own: every AI runs in a [chat](./ai-chat.md). What is left is one optional button that opens the terminal of another Obsidian plugin.
+A person opens a plain shell as a tab beside the [chats](./ai-chat.md) in the right sidebar, or sends a command from an AI's answer to one. The AIs themselves run in chats, never in these terminals.
 
 ## Sub-features
 
-- Show a 🤖 button over today's list that opens the Terminal plugin.
-- Gone, though code and unit tests remain: the pane with AI terminals, its `Session history` and `Files`, and restarting the terminals.
+- Open, name and close terminals as tabs, and find them again after Obsidian reloads.
+- Put a command of the AI on the command line. The person presses Enter.
+- Be asked before something that still runs is stopped.
+- Apart from these, one optional button opens the terminal of another Obsidian plugin.
 
 ## How to get to it (user POV)
 
-- The button: on a computer, turn on Settings → TaskChute Plus → `Advanced settings` → `External tools` → `Show Terminal button`. It is off by default. Open today's list again, then press 🤖 (`Open Terminal`) at the top, before the add button. It needs the Terminal plugin, which is not part of TaskChute Plus. It needs neither Pro nor AI tasks.
-- Commands to type yourself: the [setup window](./ai-setup.md) shows install, update and sign-in commands to copy. You paste them into a terminal of your own. `Sign in` there or in the chat runs in the background and opens no terminal.
+- On a computer, with Pro active and `Enable AI tasks` on: run the command `Open AI chats`, press ＋ (`New chat or terminal`) at the end of the row of tabs, then `New terminal`. It starts in the vault's folder.
+- In a chat, press `Put in terminal` on a block of shell code. A chat with a [Bot](./bots.md) has the button too, and the terminal opens on the right.
+- Close a terminal with the × on its tab, or type `exit`. Turning `Enable AI tasks` off in the [settings](./ai-setup.md) closes all of them.
+- The other plugin: turn on Settings → TaskChute Plus → `Advanced settings` → `External tools` → `Show Terminal button`. It is off by default. Open today's list again, then press 🤖 (`Open Terminal`) at the top. It needs the Terminal plugin, which is not part of TaskChute Plus, but neither Pro nor AI tasks.
 
-What nobody can reach any more, and where to go instead:
-
-- The pane with AI terminals, its tabs and `Split the run pane`. An AI task, a goal and a project open a [chat](./ai-chat.md).
-- `New terminal session`, a plain shell. Nothing took its place.
-- The pane's `Session history` with `Resume`. The command `Open AI chats` lists [past chats](./ai-history.md).
-- The pane's `Files` with its file editor. Nothing took its place.
-- The command `Restart AI terminals`. It is still registered, but the command palette never offers it, because it is only for a version that runs terminals. The button `Restart terminals` was in the old pane.
-- A setting that picks terminal or chat. A stored choice is dropped when the settings load.
-
-Terminals still running from an older version are let go when the plugin is updated. That is in [Update the plugin](./updates.md).
+Nobody can reach the older pane of AI terminals any more, with its `Session history`, its `Files` and `Split the run pane`. [Past chats](./ai-history.md) took the place of the history. The command `Restart AI terminals` is registered, but the palette never offers it. Terminals left by an older version are let go in [Update the plugin](./updates.md).
 
 ## Driving it with Playwright
 
-Preconditions: none. No spec drives a terminal of this version, so there is no command to run here.
+Preconditions: the spec writes a plain prompt into the shell's startup files in the throwaway home folder. AI is turned on with a stubbed license, and the synthetic Claude CLI gives the answers. The shell is a real one.
 
-- **Not covered yet: the 🤖 button and its setting.** No spec turns on `Show Terminal button` or presses 🤖. Without the Terminal plugin, a press should give the notice `Terminal plugin not found. Please install it.` That can be checked in the test vault. With the plugin, its terminal should open, but the test vault does not have that plugin. Only the unit test `tests/ui/header/task-header-controller.test.ts` presses the button.
-- **Not covered yet: `Restart AI terminals` stays out of the command palette.** `specs/app/load-plugin.spec.ts` only checks that the command is registered, see [Today's list](./today-list.md). No spec looks for it in the palette.
+- **Put a command in a terminal.** Press `Put in terminal` on a block of one line, then Enter. Go back to the chat and do the same with two lines. Run `npm run test:e2e -- specs/ai-pane/terminal-tabs.spec.ts -g "is put in a terminal, and runs once"`. The command stands on the line and runs only after Enter. A block of JSON has no button. What was half written in the chat is still there, and the idle terminal is used again.
+- **Do it from a Bot's chat.** Run `npm run test:e2e -- specs/ai-pane/terminal-tabs.spec.ts -g "a command of a Bot in the middle"`. The terminal opens in the right sidebar with the cursor in it. The Bot's chat keeps its messages and the half-written one.
+- **Close tabs.** Start `sleep 300`, put a command in a terminal, close the busy one, type `exit` in the other, then close the chat's tab. Run `npm run test:e2e -- specs/ai-pane/terminal-tabs.spec.ts -g "closing a terminal that runs something asks first"`. The busy terminal is named `sleep` and left alone: the command goes to a new one. Its × asks, and it goes after `Stop and close`. `exit` takes the tab along. The chat's task still runs, and its row in the list opens the tab again.
+- **Turn AI off while something runs.** Partly by code: the spec opens the settings by code. Press `Enable AI tasks`, then `Cancel`. Press it again, then `Stop and turn off`. Run `npm run test:e2e -- specs/ai-pane/terminal-tabs.spec.ts -g "turning AI off asks first"`. After `Cancel` the switch is on again and both tabs stay. After the second press it is off, no tab is left, and it is still off when the settings are opened again.
+- **Reload Obsidian.** Partly by code: the spec opens the pane by code. Set a variable in a terminal, then reload. Run `npm run test:e2e -- specs/ai-pane/terminal-tabs.spec.ts -g "a terminal goes on after Obsidian reloads"`. The tab is back with its old text, and the same shell still knows the variable.
+- **Not covered yet: the rest of the tabs and of `Put in terminal`.** No spec opens a second terminal from ＋, cancels the question of the ×, or uses a `console` block with a prompt in it. Nor does one see the notices for lines that were copied instead or for characters that were removed.
+- **Not covered yet: a shell that does not start or is cut off, and Windows.** In the code a notice gives the reason. Where terminals do not work, `New terminal` and `Put in terminal` are missing. The spec types the commands of a Unix shell.
+- **Not covered yet: the button of the other plugin.** No spec turns on `Show Terminal button` or presses 🤖. Without the Terminal plugin, a press should give the notice `Terminal plugin not found. Please install it.` Only the unit test `tests/ui/header/task-header-controller.test.ts` presses it.
+- **Not covered yet: `Restart AI terminals` stays out of the command palette.** `specs/app/load-plugin.spec.ts` only checks that the command is registered, see [Today's list](./today-list.md).
 
 ## Gotchas
 
-- Three buttons show 🤖. Over the list, 🤖 alone (`Open Terminal`) opens the Terminal plugin and 🤖 `Bot` opens the [Bots](./bots.md). On a task row it is `Edit AI task`.
-- The button is drawn when the list opens. A list that was open while the setting changed does not show it yet.
-- Unit tests of the old pane (`tests/features/ai-task/ai-run-pane-*.test.ts`) and of the restart command still exist. They prove no screen. Do not look for `.ai-run-pane` in Obsidian.
-- Words such as "terminal under the goal tree" in comments of the source are old. A chat is what opens.
+- A tab takes the name of the program in front, so `Terminal` turns into `sleep` while that runs. Look for the tab by the name it has at that moment.
+- A shell needs a moment before its prompt shows. Wait for the prompt before you type, up to 20 seconds the first time.
+- 🤖 (`Open Terminal`) over the list opens the other plugin. On a task row 🤖 is `Edit AI task`.
+- The button of the other plugin is drawn when the list opens. A list that was open while the setting changed does not show it yet.
+- Unit tests of the older pane (`tests/features/ai-task/ai-run-pane-*.test.ts`) still exist. They prove no screen.

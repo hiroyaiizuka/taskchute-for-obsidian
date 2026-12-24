@@ -21,8 +21,9 @@ npm ci
 
 - Read the operator's rules before you start Obsidian on a personal machine. Where that is
   not allowed, run the same commands on a disposable Linux runner under `xvfb-run -a`.
-- Every command in the map builds the plugin first. After the first one, set
-  `TASKCHUTE_E2E_SKIP_BUILD=1` to reuse a `main.js` built from the same commit.
+- Every command in the map builds the plugin first. For the next ones you may set
+  `TASKCHUTE_E2E_SKIP_BUILD=1`, but only until you change `src/`, `styles.css`, a
+  dependency or the build settings, committed or not. Nothing warns you that an old `main.js` is being tested. Unset it after an edit.
 
 ## Doctor
 
@@ -43,6 +44,9 @@ If it fails, fix the setup before you judge any feature.
 4. For a line marked `Not covered yet`, no test proves the behavior. Say so in your report,
    or add the spec. Never count it as passed.
 
+These commands are for looking at one feature. They do not replace the full
+`npm run test:e2e` that the repository asks for before a change is reported as done.
+
 ## Evidence
 
 - Report the passed, failed and skipped counts of the `list` reporter for each command. A
@@ -62,8 +66,9 @@ The next run replaces `e2e-results/`. Copy what you want to keep before that.
 ## Helper
 
 `check-map.mjs` compares the map with the repository. It fails when a feature file is not in
-the index (or the reverse), a section is missing, a spec has no place in the map, or a
-command names a spec or title that does not exist. It starts no Obsidian.
+the index (or the reverse), a section is missing, a relative link or a `specs/` path the text names is gone, a spec
+has no place in the map, or a command names a spec or title that does not exist. It starts no Obsidian. It looks at whole
+spec files, so it does not notice a new test in a spec that the map already runs.
 
 ```bash
 node .claude/skills/verify/check-map.mjs              # check the map
