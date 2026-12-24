@@ -6,7 +6,7 @@ import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment, ChatItem, ChatToolStatus } from '@/features/ai-task/chat/ChatTranscript'
 import { splitReply, type ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
 import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
-import { copyButton, textButton, workingDots } from './chatDom'
+import { copyButton, iconButton, textButton, workingDots } from './chatDom'
 import { lineDiff } from './lineDiff'
 import { removeMarks, safeMarkdown } from './safeMarkdown'
 import { vaultPathOfLink } from './vaultLink'
@@ -39,6 +39,34 @@ const PLAN_ICONS: Record<PlanEntry['status'], string> = {
 
 /** The user has scrolled away from the end when it is further than this. */
 const END_DISTANCE = 40
+/** Code blocks in these are for a terminal. */
+const COMMAND_LANGUAGES = new Set(['bash', 'sh', 'zsh', 'shell', 'console', 'fish', 'powershell'].map((name) => `language-${name}`))
+
+/** Comments, and what a backslash or quotes take the meaning of. */
+const QUOTED = /(?:^|\s)#.*|\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|`[^`]*`/g
+/** A quote, document, group, pipe or loop whose end is still to come. */
+const UNFINISHED = /['"`]|(?:^|[^<])<<[^<]|[({][^)}]*$|(?:[|\\]|&&)\s*$|(?:^|[;&|(])\s*(?:for|while|until|if|case|select)\b(?![\s\S]*\b(?:done|fi|esac)\b)/
+
+/**
+ * A console shows what was answered, too: the commands are what follows its
+ * prompt, and the lines a backslash goes on in. Empty when a command goes on
+ * in a way that cannot be told from an answer.
+ */
+function commandOf(code: HTMLElement): string {
+  const text = code.textContent ?? ''
+  if (!code.hasClass('language-console')) return text
+  const typed: string[] = []
+  let goesOn = false
+  for (const line of text.replace(/\n$/, '').split('\n')) {
+    if (goesOn) {
+      if (/^(?:\$ |>)/.test(line)) return ''
+      typed[typed.length - 1] += `\n${line}`
+    } else if (line.startsWith('$ ')) typed.push(line.slice(2))
+    else continue
+    goesOn = typed[typed.length - 1].replace(QUOTED, '_').endsWith('\\')
+  }
+  return typed.some((command) => UNFINISHED.test(command.replace(QUOTED, '_'))) ? '' : typed.join('\n')
+}
 
 interface Drawn {
   item: ChatItem
@@ -65,6 +93,8 @@ export class ChatMessages extends Component {
     private readonly conversation: ChatConversation,
     /** Draws what a Bot wrote for the pane; without it, it is shown as it is. */
     private readonly drawBlock?: (el: HTMLElement, block: ReplyBlock, blockId: string) => void,
+    /** Puts a command in a terminal, for the person to run; undefined where there is no terminal. */
+    private toTerminal?: (command: string) => void,
   ) {
     super()
     this.el = parent.createDiv({ cls: 'ai-chat__messages' })
@@ -194,10 +224,29 @@ export class ChatMessages extends Component {
         pre.querySelector('.copy-code-button')?.remove()
         pre.addClass('ai-chat__code')
         copyButton(pre, () => pre.querySelector('code')?.textContent ?? '')
+        this.terminalButton(pre)
       }
       body.replaceChildren(...Array.from(next.childNodes))
       this.follow()
     })
+  }
+
+  /** Terminals turned out to work here after some of it was drawn. */
+  offerTerminal(toTerminal: (command: string) => void): void {
+    this.toTerminal = toTerminal
+    for (const pre of Array.from(this.itemsEl.querySelectorAll<HTMLElement>('.ai-chat__code'))) this.terminalButton(pre)
+  }
+
+  private terminalButton(pre: HTMLElement): void {
+    const { toTerminal } = this
+    const code = pre.querySelector('code')
+    if (!toTerminal || !code || !Array.from(code.classList).some((name) => COMMAND_LANGUAGES.has(name))) return
+    const command = commandOf(code)
+    if (command === '') return
+    pre.addClass('has-command')
+    const button = iconButton(pre, 'square-terminal', t('aiChat.toTerminalHint', 'Put in the terminal. Enter runs it.'), () => toTerminal(command))
+    button.addClass('ai-chat__to-terminal')
+    button.createSpan({ text: t('aiChat.toTerminal', 'Put in terminal') })
   }
 
   private split(text: string): ReturnType<typeof splitReply> {

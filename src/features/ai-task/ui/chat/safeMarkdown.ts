@@ -17,7 +17,7 @@ const MARKS = new RegExp(MARK, 'gu')
 const LANGUAGES = new Set(
   (
     'text txt plaintext md markdown js javascript jsx mjs cjs ts typescript tsx json json5 jsonc yaml yml toml ini xml html css scss less ' +
-    'sh bash zsh shell console powershell ps1 bat python py ruby rb go rust rs java kotlin kt swift c cpp h hpp cs csharp php perl lua r ' +
+    'sh bash zsh fish shell console powershell ps1 bat python py ruby rb go rust rs java kotlin kt swift c cpp h hpp cs csharp php perl lua r ' +
     'sql graphql diff patch dockerfile makefile regex latex tex vue svelte dart scala haskell elixir'
   ).split(' '),
 )
