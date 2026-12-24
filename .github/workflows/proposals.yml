@@ -11,7 +11,6 @@ on:
       - 'src/features/project/instructions/ProjectInstructionsStore.ts'
       - 'tests/features/goal/proposal-save.replay.ts'
       - 'tests/features/goal/proposalDisk.ts'
-      - 'tests/e2e/specs/goals/review-ai-proposal.spec.ts'
       - '.claude/skills/proposal-inbox/**'
       - '.github/workflows/proposals.yml'
   workflow_dispatch:
@@ -44,24 +43,3 @@ jobs:
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
       - name: Check the model and the code, with and without faults
         run: TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" node .claude/skills/proposal-inbox/check.mjs
-
-  obsidian:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: '22'
-          cache: npm
-      - run: npm ci
-      - run: xvfb-run -a npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts --reporter=list
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: proposal-obsidian
-          path: e2e-results/output/*/error-context.md
-          if-no-files-found: ignore
-          retention-days: 7

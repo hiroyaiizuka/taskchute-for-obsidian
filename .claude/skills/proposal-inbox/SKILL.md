@@ -22,8 +22,8 @@ TLA2TOOLS=<tla2tools.jar> node .claude/skills/proposal-inbox/check.mjs   # and t
 npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts           # in Obsidian
 ```
 
-`.github/workflows/proposals.yml` runs all three on a pull request that changes these files, and
-on no other. It is not a required check. It holds the version and checksum of TLC.
+`.github/workflows/proposals.yml` runs the second on a pull request that changes how a proposal is
+saved, and on no other. It is not a required check. It holds the version and checksum of TLC.
 
 - [The replay](../../../tests/features/goal/proposal-save.replay.ts) runs the real code on a vault in
   memory. It saves one proposal over and over, each time disturbed one read or write later: the
