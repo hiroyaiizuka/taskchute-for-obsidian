@@ -382,7 +382,7 @@ export function fakeTerminalScreen(): unknown {
         putText: (text: string) => {
           screen.puts.push(text)
           // As xterm does with a text that is pasted.
-          screen.type(text.replace(/\n/gu, '\r'))
+          screen.type(`\x1b[200~${text.trim().replace(/\n/gu, '\r')}\x1b[201~`)
           return true
         },
       }

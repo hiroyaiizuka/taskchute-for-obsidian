@@ -616,6 +616,27 @@ describe('a command after another one', () => {
     expect(lines()).toEqual([['npm install\n', 'cd site\nnpm test\n'], ['npm install\n']])
   })
 
+  test.each([['Ctrl+C', '\x03'], ['Ctrl+U', '\x15']])('goes to the same terminal once the first was taken away with %s', async (_what, key) => {
+    screens[0].type(key)
+    await put(1)
+    expect(lines()).toEqual([['npm install\n', 'cd site\nnpm test\n']])
+  })
+
+  test.each([
+    ['of the last of its lines', 1, []],
+    ['before the cursor', 0, ['\x1b[D']],
+  ] as const)('goes to a new terminal when Ctrl+U took only the part %s away', async (_what, first, keys) => {
+    screens[0].type('\r')
+    await put(first)
+    for (const key of [...keys, '\x15']) screens[0].type(key)
+    await put(0)
+    expect(lines()).toHaveLength(2)
+
+    screens[0].type('\x03')
+    await put(0)
+    expect(lines()).toHaveLength(2)
+  })
+
   test('that is pressed before the first has arrived does not join it on its line', async () => {
     screens[0].type('\r')
     await pane.press('A')

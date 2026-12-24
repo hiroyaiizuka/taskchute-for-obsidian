@@ -6,11 +6,17 @@ import { createTerminalViewAdapter, type TerminalViewAdapterLike } from '../Term
 const QUIET_MS = 150
 /** A shell that writes nothing gets the text anyway. */
 const READY_AFTER_MS = 4000
+const CTRL_C = '\x03'
+const CTRL_U = '\x15'
+/** One line, typed or pasted, with the cursor behind it. */
+const ONE_LINE = /^(?:\p{Cc}\[200~)?[^\p{Cc}]*(?:\p{Cc}\[201~)?$/u
 
 /** A terminal with a plain shell. Its screen stays, hidden, while another tab is open. */
 export class TerminalPane {
-  /** A command was put on its line, or is about to be, and Enter was not pressed since. */
+  /** A command was put on its line, or is about to be, and it was neither run nor taken away since. */
   holdsCommand = false
+  /** Ctrl+U takes only one line away, and some shells only what is before the cursor. */
+  private isErasable = true
   private readonly el: HTMLElement
   private readonly adapter: TerminalViewAdapterLike
   private readonly unwatch: (() => void)[]
@@ -36,7 +42,7 @@ export class TerminalPane {
         quiet = window.setTimeout(isReady, QUIET_MS)
       }),
       adapter.onData((data) => {
-        if (data.endsWith('\r')) this.holdsCommand = false
+        this.follow(data)
         manager.sendTerminalInput(id, data)
       }),
       () => window.clearTimeout(quiet),
@@ -58,6 +64,12 @@ export class TerminalPane {
     this.holdsCommand = put
     if (!this.el.hasClass('is-hidden')) this.adapter.focus()
     return put
+  }
+
+  private follow(data: string): void {
+    const isEmpty = data.endsWith('\r') || data === CTRL_C || (data === CTRL_U && this.isErasable)
+    if (isEmpty) this.holdsCommand = false
+    this.isErasable = isEmpty || (this.isErasable && ONE_LINE.test(data))
   }
 
   destroy(): void {
