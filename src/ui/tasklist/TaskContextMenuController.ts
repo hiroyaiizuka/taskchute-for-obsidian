@@ -1,6 +1,7 @@
 import { Menu, type App } from 'obsidian'
 import type { TaskInstance } from '@/types'
 import type { ScopedTranslator } from '@/i18n'
+import type { DeleteChoice } from '../task/deleteChoice'
 
 type AsyncValue<T> = Promise<T> | T
 
@@ -11,8 +12,9 @@ export interface TaskContextMenuHost {
   stopInstance: (inst: TaskInstance) => AsyncValue<void>
   resetTaskToIdle: (inst: TaskInstance) => AsyncValue<void>
   duplicateInstance: (inst: TaskInstance) => AsyncValue<TaskInstance | void>
-  deleteRoutineTask: (inst: TaskInstance) => AsyncValue<void>
-  deleteNonRoutineTask: (inst: TaskInstance) => AsyncValue<void>
+  deleteRoutineTask: (inst: TaskInstance, choice: DeleteChoice) => AsyncValue<void>
+  deleteNonRoutineTask: (inst: TaskInstance, choice: DeleteChoice) => AsyncValue<void>
+  showDeleteConfirmDialog: (inst: TaskInstance) => Promise<DeleteChoice | null>
   hasExecutionHistory: (path: string) => AsyncValue<boolean>
 }
 
@@ -50,12 +52,14 @@ export default class TaskContextMenuController {
     }, 'copy')
 
     this.addAsyncItem(menu, this.host.tv('buttons.deleteTask', 'Delete task'), async () => {
+      const choice = await this.host.showDeleteConfirmDialog(inst)
+      if (!choice) return
       const path = inst.task.path ?? ''
       const hasHistory = path ? await this.host.hasExecutionHistory(path) : false
       if (inst.task.isRoutine || hasHistory) {
-        await this.host.deleteRoutineTask(inst)
+        await this.host.deleteRoutineTask(inst, choice)
       } else {
-        await this.host.deleteNonRoutineTask(inst)
+        await this.host.deleteNonRoutineTask(inst, choice)
       }
     }, 'trash-2')
 

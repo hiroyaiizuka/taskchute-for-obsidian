@@ -91,4 +91,22 @@ describe('ConfirmModal', () => {
     await expect(promise).resolves.toBe(false)
     expect(document.querySelector('.taskchute-confirm-modal')).toBeNull()
   })
+
+  test('tells the caller each change of the checkbox', async () => {
+    const onChange = jest.fn()
+    const promise = showConfirmModal(new App(), {
+      title: 'Delete task',
+      message: 'Delete "Sample"?',
+      checkbox: { label: 'Also delete "Linked"', checked: true, onChange },
+    })
+
+    const input = document.querySelector<HTMLInputElement>('.taskchute-confirm-modal .modal-checkbox input')
+    expect(input?.checked).toBe(true)
+    expect(input?.closest('label')?.textContent).toBe('Also delete "Linked"')
+    input?.click()
+    expect(onChange.mock.calls).toEqual([[false]])
+
+    document.querySelector<HTMLElement>('.taskchute-confirm-modal .form-button.cancel')?.click()
+    await expect(promise).resolves.toBe(false)
+  })
 })

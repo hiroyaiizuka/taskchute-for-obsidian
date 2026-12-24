@@ -36,7 +36,7 @@ describe('watchProposal', () => {
     const adapter = fakeAdapter()
     let alive = true
     const seen: string[] = []
-    watchProposal({ adapter, path: 'p.json', isAlive: () => alive, onProposal: (text) => seen.push(text), intervalMs: 100 })
+    watchProposal({ adapter, path: 'p.json', isAlive: () => alive, onProposal: (text, consume) => { seen.push(text); void consume() }, intervalMs: 100 })
 
     jest.advanceTimersByTime(100)
     await flush()
@@ -65,7 +65,7 @@ describe('watchProposal', () => {
     const adapter = fakeAdapter()
     let alive = true
     const seen: string[] = []
-    watchProposal({ adapter, path: 'p.json', isAlive: () => alive, onProposal: (text) => seen.push(text), intervalMs: 100 })
+    watchProposal({ adapter, path: 'p.json', isAlive: () => alive, onProposal: (text, consume) => { seen.push(text); void consume() }, intervalMs: 100 })
 
     adapter.files.set('p.json', '{"version": 1, "tas')
     jest.advanceTimersByTime(100)
@@ -90,7 +90,7 @@ describe('watchProposal', () => {
   test('stops looking once the returned stop is called', async () => {
     const adapter = fakeAdapter()
     const seen: string[] = []
-    const stop = watchProposal({ adapter, path: 'p.json', isAlive: () => true, onProposal: (text) => seen.push(text), intervalMs: 100 })
+    const stop = watchProposal({ adapter, path: 'p.json', isAlive: () => true, onProposal: (text, consume) => { seen.push(text); void consume() }, intervalMs: 100 })
     stop()
     adapter.files.set('p.json', '{}')
     jest.advanceTimersByTime(500)
@@ -104,7 +104,7 @@ describe('watchProposal', () => {
     let finishRead: (text: string) => void = () => undefined
     adapter.read.mockImplementationOnce(() => new Promise<string>((resolve) => (finishRead = resolve)))
     const seen: string[] = []
-    const stop = watchProposal({ adapter, path: 'p.json', isAlive: () => true, onProposal: (text) => seen.push(text), intervalMs: 100 })
+    const stop = watchProposal({ adapter, path: 'p.json', isAlive: () => true, onProposal: (text, consume) => { seen.push(text); void consume() }, intervalMs: 100 })
 
     jest.advanceTimersByTime(100)
     await flush()
@@ -129,22 +129,23 @@ describe('receiveProposal', () => {
     return {
       app: {
         fileManager: { processFrontMatter: jest.fn(async () => undefined) },
-        vault: { process: jest.fn(async () => '') },
+        vault: { process: jest.fn(async () => ''), read: async () => '', getAbstractFileByPath: () => project },
         metadataCache: {},
       } as unknown as App,
       createTask: jest.fn(async () => created),
       goalFolder: 'Goals',
       headings: { purpose: '目的', successLine: '達成ライン', notes: 'メモ' },
       keep: jest.fn(keep),
+      confirmProjectUpdate: jest.fn(async () => ({ content: true, instructions: false })),
       notify: jest.fn(),
     }
   }
 
-  // No confirm screen (12/5): the person said OK in the terminal before the AI wrote it.
-  test('makes the notes the proposal asks for at once', async () => {
+  test('creates tasks immediately without reviewing project text', async () => {
     const d = deps()
     const result = await receiveProposal(d, proposal(), project, 'project')
-    expect(d.createTask).toHaveBeenCalledWith('LP を作る', '2026-12-05')
+    expect(d.createTask).toHaveBeenCalledWith('LP を作る', '2026-12-05', { link: { key: 'project', basename: '告知と集客' } })
+    expect(d.confirmProjectUpdate).not.toHaveBeenCalled()
     expect(result?.created).toHaveLength(1)
     expect(d.notify).toHaveBeenCalledWith(expect.stringMatching(/1/))
   })
