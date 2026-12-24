@@ -1,0 +1,36 @@
+name: Home179 how Codex writes down commands
+# Records and replays shell commands with the pinned Codex, against a fake API on 127.0.0.1. Dummy keys only: no secrets.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [codex-commands/run.mjs, .github/workflows/home179-codex-commands.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      # Fails when a file that is uploaded below is missing.
+      - run: node codex-commands/run.mjs "$RUNNER_TEMP/codex-commands"
+      - if: always()
+        run: cat "$RUNNER_TEMP/codex-commands/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: codex-commands
+          path: |
+            ${{ runner.temp }}/codex-commands/summary.md
+            ${{ runner.temp }}/codex-commands/forms.json
+            ${{ runner.temp }}/codex-commands/golden
+          # The record is in .codex, which is left out as a hidden file otherwise.
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
