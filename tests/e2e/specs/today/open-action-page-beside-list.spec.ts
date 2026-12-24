@@ -2,7 +2,7 @@ import http from "node:http"
 import type { AddressInfo } from "node:net"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, showBoard, taskRow, todayKey } from "../../helpers/aiTask"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // LEV-676: the page of a task's action opens to the right of today's list, in
@@ -436,6 +436,7 @@ test.describe("Open the page of a task's action beside today's list", () => {
       }) => {
         const { page } = obsidian
         await enableAiTasks(page, writeFakeAgent(home!).cli)
+        await showBoard(page, "human")
         const task = await createTask(page, "Read the page", [`${server.base}/a`])
         await openTaskChute(page)
 
@@ -443,7 +444,7 @@ test.describe("Open the page of a task's action beside today's list", () => {
         const row = page.locator(".modal.task-actions-modal .task-actions-row")
         await expect(row.locator('.task-actions-type option[value="run_ai_task"]')).toBeEnabled()
         const middles = await row
-          .locator(".task-actions-type, .task-actions-url, .task-actions-open-in, .task-actions-row-button")
+          .locator(".task-actions-type, .task-actions-url, .task-actions-open-in, .taskchute-remove-row")
           .evaluateAll((elements) =>
             elements.map((element) => {
               const { top, height } = element.getBoundingClientRect()
