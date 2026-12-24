@@ -75,6 +75,18 @@ describe('ChatConversation', () => {
     expect(clients[0].lastPrompt).toBe('second')
   })
 
+  test('what the agent never got is told once when the chat is over, with what goes along', async () => {
+    const { chat } = await started()
+    const image = { kind: 'image', name: 'x.png', mimeType: 'image/png', data: 'AA' } as const
+    const note = { kind: 'note', path: 'Notes/a.md', name: 'a' } as const
+    chat.send({ text: 'second', attachments: [image] })
+    chat.send({ text: 'third', attachments: [note] })
+    chat.end()
+    expect(chat.takeUndelivered()).toEqual({ text: 'second\nthird', attachments: [image, note] })
+    expect(chat.takeUndelivered()).toBeUndefined()
+    expect(chat.queue).toEqual([])
+  })
+
   test('notes and images go along as the agent takes them', async () => {
     const { chat, clients } = await started()
     clients[0].finish()
@@ -367,6 +379,47 @@ describe('ChatConversation', () => {
     await chat.recheckSignIn()
     await flush()
     expect(clients[1].lastPrompt).toBe('first')
+  })
+
+  test('a message that was refused for the sign-in is not one the agent has', async () => {
+    const { chat, clients } = await started()
+    clients[0].fail(new AcpAuthRequiredError('expired', []))
+    await flush()
+    chat.end()
+    expect(chat.takeUndelivered()?.text).toBe('first')
+  })
+
+  test.each(['its note', 'the instructions'])('a message is not one the agent has while %s is read', async (what) => {
+    const note = { kind: 'note', path: 'a.md', name: 'a' } as const
+    const reads: (() => void)[] = []
+    const read = (which: string) => (): Promise<string> => (which === what ? new Promise((resolve) => reads.push(() => resolve(which))) : Promise.resolve(which))
+    const open = async () => {
+      const made = fakeConversation({ readNote: read('its note'), instructions: read('the instructions') })
+      made.chat.start()
+      await flush()
+      made.chat.send({ text: 'first', attachments: [note] })
+      await flush()
+      return made
+    }
+
+    const ended = await open()
+    ended.chat.end()
+    reads.splice(0).forEach((done) => done())
+    await flush()
+    expect(ended.chat.takeUndelivered()).toEqual({ text: 'first', attachments: [note] })
+    expect(ended.clients[0].prompts).toHaveLength(0)
+
+    const { chat, clients } = await open()
+    clients[0].die()
+    reads.splice(0).forEach((done) => done())
+    await flush()
+    chat.goOn('Go on')
+    await flush()
+    reads.splice(0).forEach((done) => done())
+    await flush()
+    expect(shown(chat)).toEqual(['user: first'])
+    expect(clients.map(({ prompts }) => prompts.length)).toEqual([0, 1])
+    expect(JSON.stringify(clients[1].prompts)).toMatch(/first.*its note.*the instructions/u)
   })
 
   test('an error of one turn is shown and the conversation goes on', async () => {

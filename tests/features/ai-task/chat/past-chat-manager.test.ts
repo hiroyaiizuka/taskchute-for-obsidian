@@ -27,6 +27,7 @@ function pastChats() {
   return {
     ...memory,
     agents,
+    manager,
     sendOnly,
     more: (runId: string, text: string) => manager.getConversation(runId)?.send({ text, attachments: [] }),
     leave: {
@@ -80,6 +81,19 @@ describe('the manager and past chats', () => {
       const runId = await sendOnly(IDS[0], 'go on')
       more(runId, 'and on')
       expect(said(leave[how]().getConversation(runId))).toEqual(['go on', 'and on'])
+    })
+
+    test('knows which of them the agent never got, with their notes', async () => {
+      const { view, sendOnly, leave, manager } = pastChats()
+      await view(IDS[0])
+      const runId = await sendOnly(IDS[0], 'go on')
+      await flush()
+      const note = { kind: 'note', path: 'Plan.md', name: 'Plan' } as const
+      const image = { kind: 'image', name: 'a.png', mimeType: 'image/png', data: 'AAAA' } as const
+      manager.getConversation(runId)?.send({ text: 'second', attachments: [note, image] })
+      manager.getConversation(runId)?.send({ text: '', attachments: [image] })
+      const next = leave[how]()
+      expect(JSON.stringify(next.getConversation(runId)?.takeUndelivered())).toBe(JSON.stringify({ text: 'second', attachments: [note] }))
     })
 
     test('keeps what waited behind a reply', async () => {

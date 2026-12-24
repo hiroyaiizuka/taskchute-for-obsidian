@@ -58,6 +58,7 @@ export class FakeAcpClient {
   }
 
   prompt(blocks: ContentBlock[]): Promise<StopReason> {
+    if (!this.isRunning) return Promise.reject(new AcpExitError('It has ended', null))
     this.prompts.push(blocks)
     return new Promise((resolve, reject) => {
       this.turn = { resolve, reject }

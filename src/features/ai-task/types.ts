@@ -5,6 +5,7 @@
  * No runtime dependencies; safe to import from tests and every layer.
  */
 
+import type { ChatDraft } from './chat/ChatConversation'
 import type { ChatOrigin } from './chat/ChatThreadStore'
 
 /**
@@ -239,6 +240,8 @@ export interface AiRunRecord {
   logNotePath?: string
   /** Bounded event buffer (head + tail with omission marker) */
   events: AiStreamEvent[]
+  /** Chats only: what was sent, but its agent never got before AI went away. */
+  undelivered?: ChatDraft
   /** Number of events dropped from the middle of the buffer */
   omittedEventCount?: number
   /** Child process exit code (null when terminated by signal) */

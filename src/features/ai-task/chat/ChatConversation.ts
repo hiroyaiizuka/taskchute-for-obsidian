@@ -39,6 +39,13 @@ export interface QueuedDraft extends ChatDraft {
   id: number
 }
 
+/** The messages as one, in their order; undefined when there is nothing in them. */
+export function joinDrafts(drafts: readonly (ChatDraft | null | undefined)[]): ChatDraft | undefined {
+  const text = drafts.map((draft) => draft?.text).filter(Boolean).join('\n')
+  const attachments = drafts.flatMap((draft) => draft?.attachments ?? [])
+  return text || attachments.length > 0 ? { text, attachments } : undefined
+}
+
 /** What the conversation is doing. */
 export type ChatPhase =
   /** The agent is starting, or the conversation is being opened. */
@@ -117,6 +124,10 @@ export class ChatConversation {
   private nextDraftId = 1
   /** Sent, but the agent never got to see it: it goes first once the agent can. */
   private unsent: ChatDraft | null = null
+  /** Handed to the agent, which has it in its own history. */
+  private given: ChatDraft | null = null
+  /** On screen, but the agent never got it before the chat was over. */
+  private left: ChatDraft | undefined
   private sessionId_: string | undefined
   /** Opened here, and nothing was sent to the agent in it. */
   private isBlank = false
@@ -193,7 +204,8 @@ export class ChatConversation {
   }
 
   /** Shows what a run whose process is gone left behind. */
-  showEvents(events: readonly AiStreamEvent[]): void {
+  showEvents(events: readonly AiStreamEvent[], left?: ChatDraft): void {
+    this.left = left
     addEvents(this.transcript, events)
     this.phase_ = { kind: 'ended' }
     this.changed()
@@ -253,11 +265,21 @@ export class ChatConversation {
     void this.run(next)
   }
 
-  /** AI goes away: what still waits is said in the chat, which is what is kept of it. */
-  keepQueued(): void {
+  /** AI goes away: what still waits is said in the chat, which is what is kept of it. Returns what the agent never got. */
+  keepQueued(): ChatDraft | undefined {
     const waiting = this.queue_
-    this.queue_ = []
+    this.left = this.takeUndelivered()
     for (const draft of waiting) this.show(draft)
+    return this.left
+  }
+
+  /** What the agent never got, and so does not know of when the chat is gone on with. It is given once. */
+  takeUndelivered(): ChatDraft | undefined {
+    const undelivered = joinDrafts([this.left, this.unsent === this.given ? null : this.unsent, ...this.queue_])
+    this.left = undefined
+    this.unsent = null
+    this.queue_ = []
+    return undelivered
   }
 
   /** Stops the reply that is being written; the conversation goes on. */
@@ -491,6 +513,7 @@ export class ChatConversation {
   }
 
   private askSignIn(error: AcpAuthRequiredError, stillSignedOut: boolean): void {
+    this.given = null
     this.setPhase({
       kind: 'signIn',
       methods: error.methods,
@@ -549,8 +572,9 @@ export class ChatConversation {
     let reason: StopReason
     try {
       const prompt = await this.toPrompt(draft, client)
+      const instructions = owed ? await this.deps.instructions?.() : undefined
+      if (this.client !== client) return
       if (owed) {
-        const instructions = await this.deps.instructions?.()
         // After the user's words, which the agents name the conversation after.
         if (instructions) prompt.push({ type: 'text', text: unseen(instructions) })
         this.owesInstructions = false
@@ -560,6 +584,7 @@ export class ChatConversation {
         this.mentions = []
       }
       this.isBlank = false
+      this.given = draft
       reason = await client.prompt(prompt)
     } catch (error) {
       // The process ended: agentGone has said so.
@@ -697,9 +722,9 @@ export class ChatConversation {
     const { kind } = this.phase_
     // While opening, `open` hears of it and looks for what is missing.
     if (kind === 'opening' || kind === 'signIn') return
-    this.wasCutOff = kind === 'working'
-    // The message reached the agent: going on asks it to continue instead.
-    this.unsent = null
+    // A message that reached the agent is not sent again: going on asks it to continue instead.
+    this.wasCutOff = kind === 'working' && this.unsent === this.given
+    if (this.unsent === this.given) this.unsent = null
     this.finishReply()
     this.leaveClient()
     this.transcript.failOpenTools()
