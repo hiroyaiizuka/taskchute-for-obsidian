@@ -1891,6 +1891,7 @@ export const en = {
     stop: "Stop",
     sendLater: "Send later",
     sendNow: "Send now",
+    held: "Not sent",
     edit: "Edit",
     remove: "Remove",
     add: "Add",

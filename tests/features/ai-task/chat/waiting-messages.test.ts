@@ -209,7 +209,7 @@ describe('after ■, the messages that waited', () => {
       expect(now()).toEqual({ sent: ['one', 'two'], waiting: ['waits 1', 'waits 2'] })
     })
 
-    test('stay when its run was stopped before it could be written to', async () => {
+    test('stay, and the new one is back in the box, when its run was stopped before it could be written to', async () => {
       const { manager } = world
       if (!manager) throw new Error('No manager')
       const resume = manager.resumeAgentSession.bind(manager)

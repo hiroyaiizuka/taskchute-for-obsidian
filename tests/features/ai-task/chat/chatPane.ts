@@ -51,6 +51,7 @@ function talk(sessionId: string, items: readonly unknown[]): FakeTalk {
     host: 'claude', sessionId, items: [...items], phase: { kind: 'idle' }, queue: [], options: [], commands: [], needsUser: false,
     sent: [] as string[], isAlive: true,
     onChange: (listener: () => void) => (changed.add(listener), () => changed.delete(listener)),
+    takeQueue: () => undefined,
     send(draft: ChatDraft) {
       made.sent.push(draft.text)
       made.items.push({ id: made.items.length + 1, kind: 'user', text: draft.text, attachments: [] })
