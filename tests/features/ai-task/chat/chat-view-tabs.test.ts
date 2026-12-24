@@ -637,6 +637,20 @@ describe('a command after another one', () => {
     expect(lines()).toHaveLength(2)
   })
 
+  test.each([
+    ['joins nothing that was typed in a terminal and not run', ['rm -rf '], 2],
+    ['goes to the same terminal once what was typed was run', ['l', 's', '\r'], 1],
+    ['goes to the same terminal once what was typed was taken away', ['l', 's', '\x15'], 1],
+    ['goes to the same terminal after its screen was cleared', ['\x0c'], 1],
+    ['goes to the same terminal after it answered a program', ['\x1b[?1;2c'], 1],
+  ] as const)('%s', async (_what, keys, terminals) => {
+    screens[0].type('\r')
+    for (const key of keys) screens[0].type(key)
+    await put(1)
+    expect(lines()).toHaveLength(terminals)
+    expect(lines()[terminals - 1]).toContain('cd site\nnpm test\n')
+  })
+
   test('that is pressed before the first has arrived does not join it on its line', async () => {
     screens[0].type('\r')
     await pane.press('A')

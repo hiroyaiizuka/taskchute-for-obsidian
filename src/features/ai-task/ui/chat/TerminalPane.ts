@@ -8,12 +8,16 @@ const QUIET_MS = 150
 const READY_AFTER_MS = 4000
 const CTRL_C = '\x03'
 const CTRL_U = '\x15'
+/** Clears the screen, and leaves the line as it is. */
+const CTRL_L = '\x0c'
+/** What xterm itself sends: answers to what a program asks for, and that the terminal was entered or left. */
+const ANSWER = /^\p{Cc}(?:\[(?:[?>]?[\d;]*[cnRt]|[?\d;]*\$y|[IO])|[P\]][\s\S]*\p{Cc}\\)$/u
 /** One line, typed or pasted, with the cursor behind it. */
 const ONE_LINE = /^(?:\p{Cc}\[200~)?[^\p{Cc}]*(?:\p{Cc}\[201~)?$/u
 
 /** A terminal with a plain shell. Its screen stays, hidden, while another tab is open. */
 export class TerminalPane {
-  /** A command was put on its line, or is about to be, and it was neither run nor taken away since. */
+  /** Something was typed or put on its line, or is about to be, and it was neither run nor taken away since. */
   holdsCommand = false
   /** Ctrl+U takes only one line away, and some shells only what is before the cursor. */
   private isErasable = true
@@ -67,8 +71,9 @@ export class TerminalPane {
   }
 
   private follow(data: string): void {
+    if (data === CTRL_L || ANSWER.test(data)) return
     const isEmpty = data.endsWith('\r') || data === CTRL_C || (data === CTRL_U && this.isErasable)
-    if (isEmpty) this.holdsCommand = false
+    this.holdsCommand = !isEmpty
     this.isErasable = isEmpty || (this.isErasable && ONE_LINE.test(data))
   }
 
