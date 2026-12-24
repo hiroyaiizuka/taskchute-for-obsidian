@@ -261,7 +261,7 @@ test("narrow, the pane shows the list or a chat; wide, both side by side", async
   await expect(list).toBeHidden()
   await back.click()
   await expect(chat).toBeHidden()
-  await list.locator(".ai-chat__row", { hasText: "Draft the page" }).click()
+  await list.locator(".ai-chat__row:visible", { hasText: "Draft the page" }).click()
   await expect(chat).toBeVisible()
 
   await resize(720)

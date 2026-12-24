@@ -28,6 +28,7 @@ jest.mock('obsidian', () => {
     removeChild = <T>(child: T): T => child
     register = (): void => undefined
     registerEvent = (): void => undefined
+    registerDomEvent = (): void => undefined
   }
   class Menu {
     constructor() {
@@ -57,6 +58,7 @@ jest.mock('obsidian', () => {
 })
 jest.mock('@/features/ai-task/ui/chat/ChatList', () => ({
   ChatList: class {
+    el = { isShown: () => false }
     render = (): void => undefined
     refresh = (): Promise<void> => Promise.resolve()
     destroy = (): void => undefined

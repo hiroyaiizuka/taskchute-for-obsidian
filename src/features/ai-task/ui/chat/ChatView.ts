@@ -67,6 +67,9 @@ export interface ChatViewHost {
   projects(): readonly { path: string; name: string }[]
   /** Undefined when the note is gone. */
   projectName(path: string): string | undefined
+  /** Undefined when the note is gone. */
+  goalName(path: string): string | undefined
+  startGoalChat(path: string, mode: 'advance' | 'brainstorm'): void
   /** Asks for a new project; `onCreated` gets its note. */
   createProject(onCreated: (path: string) => void): void
   openNote(path: string): void
@@ -233,6 +236,8 @@ export class ChatView extends ItemView {
       known: () => this.knownChats(),
       elsewhere: () => this.elsewhereChats(),
       projectName: (path) => this.host.projectName(path) ?? '',
+      goalName: (path) => this.host.goalName(path) ?? '',
+      screenName: () => this.currentScreen.scope()?.title,
       selected: () => this.selected(),
       openActive: (runId) => this.openRun(runId),
       openPast: (item) => void this.openPast(item).then((opened) => opened || this.fillScreen()),
@@ -240,15 +245,24 @@ export class ChatView extends ItemView {
       close: (chat) => void this.closeChat(chat),
       create: () => this.createHere(),
       createIn: (project) => this.openNew({ project }),
+      createForGoal: (goal, button) => this.chooseForGoal(goal, button),
       chooseProject: (button) => this.chooseProject(button),
       folded: new FoldedProjects(this.host.app),
     })
     const chat = this.contentEl.createDiv({ cls: 'ai-chat__chat' })
     this.chatEl = chat.createDiv({ cls: 'ai-chat__body' })
     this.terminalsEl = chat.createDiv({ cls: 'ai-chat__terminals' })
-    const resizing = new ResizeObserver(() => this.contentEl.toggleClass('is-wide', this.contentEl.clientWidth >= WIDE))
+    let wasShown = true
+    const resizing = new ResizeObserver(() => {
+      const { clientWidth } = this.contentEl
+      this.contentEl.toggleClass('is-wide', clientWidth >= WIDE)
+      if (clientWidth > 0 && !wasShown) this.refreshShownList()
+      wasShown = clientWidth > 0
+    })
     resizing.observe(this.contentEl)
     this.register(() => resizing.disconnect())
+    // The AIs may have been talked with outside of Obsidian.
+    this.registerDomEvent(this.contentEl.win, 'focus', () => this.refreshShownList())
     this.register(this.currentScreen.watch(() => this.scheduleList(false)))
     const unwatchShared = this.host.sharedChats?.()?.onChange(() => {
       this.scheduleList(false)
@@ -391,6 +405,11 @@ export class ChatView extends ItemView {
     this.contentEl.removeClass('is-chat')
     this.drawTabs()
     this.list?.render()
+    this.refreshShownList()
+  }
+
+  private refreshShownList(): void {
+    if (this.list?.el.isShown()) void this.list.refresh()
   }
 
   // --- the tabs ---
@@ -849,13 +868,22 @@ export class ChatView extends ItemView {
       menu.addItem((item) => item.setTitle(name).setIcon('folder').onClick(() => this.openNew({ project: path })))
     }
     menu.addSeparator()
-    menu.addItem((item) => item.setTitle(t('aiChat.noProject', 'No project')).setIcon('circle').onClick(() => this.openNew({})))
-    menu.addSeparator()
     menu.addItem((item) =>
       item
         .setTitle(t('aiChat.createProject', 'Create a new project'))
         .setIcon('plus')
         .onClick(() => this.host.createProject((path) => this.openNew({ project: path }))),
+    )
+    openMenuAt(menu, button)
+  }
+
+  private chooseForGoal(goal: string, button: HTMLElement): void {
+    const menu = new Menu()
+    menu.addItem((item) =>
+      item.setTitle(t('goals.aiPicker.brainstorm', 'Brainstorm')).setIcon('message-circle').onClick(() => this.host.startGoalChat(goal, 'brainstorm')),
+    )
+    menu.addItem((item) =>
+      item.setTitle(t('goals.aiPicker.advance', 'Advance')).setIcon('play').onClick(() => this.host.startGoalChat(goal, 'advance')),
     )
     openMenuAt(menu, button)
   }
@@ -990,9 +1018,11 @@ export class ChatView extends ItemView {
     scope: ReturnType<CurrentChatScreen['scope']>,
     exists = (path: string): boolean => this.host.projectName(path) !== undefined,
   ): ChatPlace {
-    const { project } = origin
+    const { project, goal, task } = origin
     return {
       ...(project !== undefined && exists(project) ? { project } : {}),
+      ...(goal !== undefined && exists(goal) ? { goal } : {}),
+      ...(task === undefined ? {} : { isTask: true }),
       onScreen: scope?.has(origin) ?? false,
     }
   }
