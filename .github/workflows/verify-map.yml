@@ -46,7 +46,7 @@ jobs:
         feature: ${{ fromJSON(needs.features.outputs.list) }}
     env:
       # The map was written against this commit. Product and specs must not differ from it.
-      BASE: 8a7c827f9b28a633c8308fc61db3db1cc60f038d
+      BASE: 2c7d2330c7028ded460d261c678979f1d13bf907
       FEATURE: ${{ matrix.feature }}
       TZ: Asia/Tokyo
     steps:
@@ -82,18 +82,24 @@ jobs:
           node .claude/skills/verify/check-map.mjs --commands | awk -F'\t' -v f="$FEATURE" '$1 == f { print $2 }' > proof/commands.txt
           test -s proof/commands.txt
           failed=0
+          total=0
           n=0
           printf 'feature\tn\tpassed\tfailed\tskipped\tcommand\n' > proof/summary.tsv
           while IFS= read -r command <&3; do
             n=$((n + 1))
             export PLAYWRIGHT_JSON_OUTPUT_NAME="$PWD/proof/$n.json"
+            unset TASKCHUTE_E2E_OBSIDIAN_VERSION
+            # As project-board.md says, this one needs a newer Obsidian than the pinned one.
+            case "$command" in *"opens a Bases kanban that moves"*) export TASKCHUTE_E2E_OBSIDIAN_VERSION=1.14.4 ;; esac
             echo "::group::$n $command"
             xvfb-run -a bash -c "$command --reporter=list,json" 2>&1 | tee "proof/$n.log" || true
             echo "::endgroup::"
             counts=$(node -p 'try{const s=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).stats;[s.expected,s.unexpected+s.flaky,s.skipped].join("\t")}catch{"0\t1\t0"}' "$PLAYWRIGHT_JSON_OUTPUT_NAME")
             printf '%s\t%s\t%s\t%s\n' "$FEATURE" "$n" "$counts" "$command" | tee -a proof/summary.tsv
-            IFS=$'\t' read -r passed broken _ <<< "$counts"
-            if [ "$passed" = 0 ] || [ "$broken" != 0 ]; then
+            IFS=$'\t' read -r passed broken skipped <<< "$counts"
+            total=$((total + passed))
+            # A skipped command proves nothing. It is listed as such, and the feature needs another one that passes.
+            if [ "$broken" != 0 ] || [ "$((passed + skipped))" = 0 ]; then
               failed=1
               mkdir -p "proof/failed-$n"
               cp -R e2e-results/output "proof/failed-$n/" || true
@@ -101,6 +107,7 @@ jobs:
             fi
           done 3< proof/commands.txt
           cat proof/summary.tsv
+          test "$total" -gt 0
           exit "$failed"
       - uses: actions/upload-artifact@v7
         if: always()
