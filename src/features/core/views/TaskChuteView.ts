@@ -105,7 +105,7 @@ import {
 } from "@/features/ai-task/services/AiTaskManager"
 import { AiBinaryNotFoundError } from "@/features/ai-task/services/BinaryLocator"
 import { readAiTaskConfig } from "@/features/ai-task/services/AiTaskFrontmatterReader"
-import { holdsTask, isTimerOfRun, isTimerTakenOver } from "@/features/ai-task/services/taskRunOwner"
+import { holdsTask, isTimerOfRun, isTimerTakenOver, whileStarting } from "@/features/ai-task/services/taskRunOwner"
 import {
   isSkipPermissionsAllowedOnThisDevice,
   resolveSkipPermissionsForRun,
@@ -2925,7 +2925,7 @@ export class TaskChuteView
   /** Opens the last conversation of a session's task again; false when it did not start. */
   private async reopenSessionOf(file: TFile): Promise<boolean> {
     try {
-      const runId = await resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE)
+      const runId = await whileStarting(() => resumeSessionOfTask(this.plugin, file, VIEW_TYPE_TASKCHUTE))
       if (runId) void showAiChatRun(this.app, runId)
       return runId !== null
     } catch (error: unknown) {
@@ -3506,7 +3506,7 @@ export class TaskChuteView
     // A start mirrored from a linked AI routine (AiTaskLinkSync) is not the
     // user's own start, so it does not run the task's actions (LEV-338).
     const isMirroredStart = this.aiTaskLinkSync.isSyncing(inst)
-    const startedInstance = await this.startInstanceCore(inst)
+    const startedInstance = await whileStarting(() => this.startInstanceCore(inst))
     if (startedInstance && !isMirroredStart) {
       await this.runTaskActions(startedInstance)
     }
