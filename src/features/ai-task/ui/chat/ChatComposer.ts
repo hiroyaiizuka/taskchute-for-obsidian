@@ -15,6 +15,7 @@ import { chatPicker, openMenuAt } from './chatPicker'
 
 export interface ChatComposerOptions {
   app: App
+  recordsFolder(): string
   conversation: ChatConversation
   /** The agents to choose from before anything is sent; empty once the chat has started. */
   hosts: readonly AiTaskHost[]
@@ -57,6 +58,7 @@ export class ChatComposer {
     })
     this.mention = new ChatMentionMenu(this.boxEl, {
       app: this.options.app,
+      recordsFolder: () => this.options.recordsFolder(),
       write: (from, text) => this.replaceBeforeCursor(from, text),
       attach: (file) => {
         if (this.attachments.some((added) => added.kind === 'note' && added.path === file.path)) return

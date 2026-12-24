@@ -45,9 +45,14 @@ test("a schedule is added, edited, turned off and deleted, each a note of its ow
   await modal.getByRole("button", { name: "Save" }).click()
   const renamed = section(page).locator(".bot-row", { hasText: "Weekly report" })
   await expect(renamed).toContainText("Friday 17:00")
-  await renamed.locator(".checkbox-container").click()
+  await renamed.getByRole("button", { name: "More" }).click()
+  await page.locator(".menu-item", { hasText: "Pause" }).click()
   await expect(renamed).toContainText("Off")
   expect(text("Weekly report.md")).toContain("enabled: false")
+  await renamed.getByRole("button", { name: "More" }).click()
+  await page.locator(".menu-item", { hasText: "Resume" }).click()
+  await expect(renamed).not.toContainText("Off")
+  expect(text("Weekly report.md")).toContain("enabled: true")
 
   // One of the first three can go too.
   await section(page).locator('[data-job="patrol"]').getByRole("button", { name: "More" }).click()
@@ -75,5 +80,11 @@ test("a text a Bot was asked for is read from its run, and a folded part stays f
   await expect(suggestions.locator(".bot-section__body")).toBeHidden()
 
   await run.getByRole("button", { name: "Read" }).click()
+  await expect(page.locator(".workspace-leaf.mod-active")).toContainText("Two things were done.")
+
+  // Also once something else has run since.
+  await page.locator(".workspace-tab-header", { hasText: "Bot" }).first().click()
+  await botView(page).locator('[data-job="patrol"]').getByRole("button", { name: "More" }).click()
+  await page.locator(".menu-item", { hasText: "Read the last result" }).click()
   await expect(page.locator(".workspace-leaf.mod-active")).toContainText("Two things were done.")
 })

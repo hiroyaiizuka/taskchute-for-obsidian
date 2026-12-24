@@ -322,6 +322,7 @@ export class World {
     const settings = { aiTaskEnabled: true, aiTaskEnabledHosts: HOSTS, aiTaskDefaultHost: 'claude' } as unknown as TaskChuteSettings
     return {
       app,
+      recordsFolder: () => 'TaskChute/Log',
       manager: () => this.manager,
       settings: () => settings,
       resumeTask: async () => ((await this.wait('task start')) ? undefined : null),
