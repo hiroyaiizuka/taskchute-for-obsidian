@@ -8,6 +8,7 @@ import {
   enableAiTasks,
   openTaskChute,
   rowState,
+  showBoard,
   taskRow,
 } from "../../helpers/aiTask"
 import { reply, writeFakeAgent } from "../../helpers/fakeAgent"
@@ -18,10 +19,11 @@ import { readJsonFile } from "../../helpers/readJsonFile"
 
 test.describe("Keep the timer of an AI task when Obsidian closes", () => {
   for (const [how, killed] of [["closed", false], ["killed", true]] as const) {
-    test(`Obsidian ${how} and opened again still times the task and its AI, and the human stop ends both`, async ({ obsidian, home }) => {
+    test(`Obsidian ${how} in the middle of a reply and opened again still times the task and its AI, and the human stop ends both`, async ({ obsidian, home }) => {
       test.setTimeout(180_000)
-      const agent = writeFakeAgent(home!, { turns: [[reply("One.")], [reply("Two.")]] })
+      const agent = writeFakeAgent(home!, { turns: [[reply("One."), "until-stopped"], [reply("Two.")]] })
       await enableAiTasks(obsidian.page, agent.cli)
+      await showBoard(obsidian.page, "mixed")
       const { humanPath, aiPath } = await createLinkedPair(obsidian.page)
       const starts = async () => {
         const timers = await readJsonFile<{ taskPath: string; startTime: string }[]>(
@@ -39,6 +41,7 @@ test.describe("Keep the timer of an AI task when Obsidian closes", () => {
       await obsidian.reopen({ killed })
       const { page } = obsidian
       await enableAiTasks(page, agent.cli)
+      await showBoard(page, "mixed")
       await openTaskChute(page)
       await expect.poll(states, { timeout: 20_000 }).toEqual(["running", "running"])
       expect(await starts()).toEqual(before)

@@ -3,10 +3,9 @@ import type { TaskChutePluginLike } from '@/types'
 
 jest.mock('@/features/goal/registerGoalCommands', () => ({
   openGoalScreen: jest.fn(async () => undefined),
-  openGoalTree: jest.fn(async () => undefined),
 }))
 
-import { openGoalTree } from '@/features/goal/registerGoalCommands'
+import { openGoalScreen } from '@/features/goal/registerGoalCommands'
 
 describe('the ☰ beside a screen heading', () => {
   const plugin = {
@@ -27,17 +26,17 @@ describe('the ☰ beside a screen heading', () => {
 
   test('its places are reached by Tab and taken with Enter or Space, and Escape closes it', () => {
     const { content, head } = screen()
-    const button = createScreenMenuButton(head, plugin, 'goals')
+    const button = createScreenMenuButton(head, plugin, 'projects')
     button.click()
     const items = Array.from(content.querySelectorAll<HTMLElement>('.taskchute-screen-menu__panel .navigation-nav-item'))
     expect(items.length).toBeGreaterThan(1)
     for (const item of items) expect(item.getAttribute('tabindex')).toBe('0')
     expect(document.activeElement).toBe(items[0])
 
-    const tree = items.find((item) => item.textContent?.includes('🌳'))
-    expect(tree).toBeDefined()
-    tree?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
-    expect(openGoalTree).toHaveBeenCalled()
+    const goals = items.find((item) => item.textContent?.includes('🎯'))
+    expect(goals).toBeDefined()
+    goals?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(openGoalScreen).toHaveBeenCalled()
     expect(content.querySelector('.taskchute-screen-menu__panel')).toBeNull()
 
     button.click()

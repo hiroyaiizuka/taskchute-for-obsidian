@@ -6,6 +6,7 @@ import {
   enableAiTasks,
   openTaskChute,
   rowState,
+  showBoard,
   taskRow,
   todayKey,
 } from "../../helpers/aiTask"
@@ -82,6 +83,7 @@ test("starting a human task opens its URL and starts its AI task, which keeps ru
 }) => {
   const { page } = obsidian
   await enableAiTasks(page, writeFakeAgent(home!).cli)
+  await showBoard(page, "mixed")
   const today = await todayKey(page)
   // The AI task belongs to tomorrow, so the action has to bring it to today.
   await createNotes(page, [

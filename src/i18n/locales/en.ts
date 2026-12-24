@@ -312,7 +312,6 @@ export const en = {
       tree: "Tree",
       routine: "Routine",
       projects: "Projects",
-      bots: "Bot",
       recipes: "Recipes",
       review: "Review",
       log: "Log",
@@ -434,10 +433,8 @@ export const en = {
         label: "Board view",
         human: "Human",
         ai: "AI",
-        mixed: "Mixed",
         humanAria: "Show human tasks only",
         aiAria: "Show AI tasks only",
-        mixedAria: "Show all tasks",
       },
       events: {
         omitted: "{count} events omitted",

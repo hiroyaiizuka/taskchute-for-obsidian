@@ -2,7 +2,7 @@ import fs from "node:fs"
 import path from "node:path"
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { TASK_FOLDER, enableAiTasks, openTaskChute, rowState, showBoard, taskRow, todayKey } from "../../helpers/aiTask"
 import { writeFakeAgent } from "../../helpers/fakeAgent"
 
 // #182: a task switches between human and AI from the ⚙️ menu.
@@ -44,6 +44,8 @@ async function changeType(page: Page, taskPath: string, to: "human" | "ai", prom
 test("a task switches to AI and back from the settings menu", async ({ obsidian, home }) => {
   const { page, vaultDir } = obsidian
   await enableAiTasks(page, writeFakeAgent(home!).cli)
+  // The row goes to the other list as it is switched.
+  await showBoard(page, "mixed")
   const taskPath = await createHumanTask(page, "Write report")
   await openTaskChute(page)
   const row = taskRow(page, taskPath)
