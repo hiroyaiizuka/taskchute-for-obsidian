@@ -201,8 +201,8 @@ export async function openProjectInstructionsEditor(
       }
       // A failure below keeps the dialog open: its next save starts from what this one wrote.
       if (next !== null && !unlinked) shown.text = next
-      if (target || taskRenames.length > 0) shown.linksMoved = true
       await saveProjectGoal(app, plugin.settings, projectFile, goalPath)
+      if (target || taskRenames.length > 0) shown.linksMoved = true
     } catch (error) {
       if (error instanceof InstructionsChangedError) {
         new Notice(

@@ -7,6 +7,7 @@
  */
 import { Notice } from 'obsidian'
 import { openProjectInstructionsEditor } from '@/features/project/instructions/openProjectInstructionsEditor'
+import { saveProjectGoal } from '@/features/project/instructions/projectGoalField'
 import { startProjectSession } from '@/features/goal/goalSession'
 import { aiRow } from '@tests/support/obsidianMenu'
 import { laggingVault } from './instructions/laggingVault'
@@ -23,6 +24,10 @@ jest.mock('@/features/goal/goalSession', () => ({
   ...jest.requireActual('@/features/goal/goalSession'),
   startProjectSession: jest.fn(async () => 'run-1'),
 }))
+jest.mock('@/features/project/instructions/projectGoalField', () => {
+  const actual = jest.requireActual('@/features/project/instructions/projectGoalField')
+  return { ...actual, saveProjectGoal: jest.fn(actual.saveProjectGoal) }
+})
 jest.mock('@/features/goal/createWithAi', () => ({
   ...jest.requireActual('@/features/goal/createWithAi'),
   offersCreateWithAi: () => true,
@@ -274,16 +279,98 @@ describe('what does not count as a change from elsewhere', () => {
     expect(edit.isOpen()).toBe(false)
   })
 
-  test('the project was written a moment ago and Obsidian has not read it back', async () => {
+  test.each([
+    ['what was typed is saved', 'Rule three.', 'Rule three.\n'],
+    ['the instructions are emptied', '', ''],
+  ])('the project was written a moment ago and Obsidian has not read it back: %s', async (_what, typed, saved) => {
     const edit = await openEdit()
     const { metadataCache } = edit.vault.app
     const read = metadataCache.getFileCache.bind(metadataCache)
     jest.spyOn(metadataCache, 'getFileCache').mockImplementation((file) => (file.path === PROJECT ? null : read(file)))
-    edit.write('Rule three.')
+    edit.write(typed)
     await edit.save()
-    expect(edit.vault.text(AGENTS)).toBe('Rule three.\n')
+    expect(edit.vault.text(AGENTS)).toBe(saved)
     expect(edit.isOpen()).toBe(false)
   })
+})
+
+// Between two `---` lines at the top of a file is where its properties go, but the text can start like that too.
+describe('the instructions start with a part between two --- lines', () => {
+  const TEXT = '---\nIntro\n---\nRules'
+  const TYPED = '---\nIntro\n---\nRules, clearer'
+  const PROPERTIES = '---\ntags: [ai]\n---\n\n'
+  const OLD_PROPERTIES = '---\ntaskchute_kind: project-instructions\n---\n\n'
+
+  test.each([
+    ['under properties', `${PROPERTIES}${TEXT}\n`, `${PROPERTIES}${TYPED}\n`],
+    ['under a blank line, without properties', `\n${TEXT}\n`, `${TYPED}\n`],
+  ])('%s: what was typed is saved', async (_where, now, saved) => {
+    const edit = await openEdit({ [AGENTS]: now })
+    expect(edit.instructions()!.value).toBe(TEXT)
+    edit.write(TYPED)
+    await edit.save()
+    expect(edit.isOpen()).toBe(false)
+    expect(edit.vault.text(AGENTS)).toBe(saved)
+  })
+
+  test('in an old instructions note: it moves into the AI room with what was typed', async () => {
+    const edit = await openEdit({ [PROJECT]: linkedTo(OLD_NOTE), [OLD_NOTE]: `${OLD_PROPERTIES}${TEXT}\n`, [AGENTS]: '' })
+    expect(edit.instructions()!.value).toBe(TEXT)
+    edit.write(TYPED)
+    await edit.save()
+    expect(edit.isOpen()).toBe(false)
+    expect(edit.vault.text(AGENTS)).toBe(`${TYPED}\n`)
+    expect(edit.vault.text(OLD_NOTE)).toBeNull()
+  })
+
+  test.each([
+    ['in AGENTS.md', AGENTS, PROPERTIES],
+    ['in an old instructions note', OLD_NOTE, OLD_PROPERTIES],
+  ])('only that part is taken out elsewhere, %s: Save stops', async (_where, path, properties) => {
+    const edit = await openEdit({ [PROJECT]: linkedTo(path), [path]: `${properties}${TEXT}\n` })
+    edit.changeOutside(path, `${properties}Rules\n`)
+    edit.write(TYPED)
+    await edit.save()
+    expect(edit.isOpen()).toBe(true)
+    expect(edit.vault.text(path)).toBe(`${properties}Rules\n`)
+    expect(notices()).toEqual([expect.stringContaining(CHANGED)])
+  })
+
+  /** The instructions are saved, then renaming the project fails once. */
+  async function halfSaved(properties: string) {
+    const edit = await openEdit({ [AGENTS]: `${properties}Rule one.\n` })
+    jest.spyOn(edit.vault.app.fileManager, 'renameFile').mockRejectedValueOnce(new Error('disk busy'))
+    edit.write(TEXT)
+    edit.rename('Shop')
+    await edit.save()
+    expect(edit.isOpen()).toBe(true)
+    expect(edit.vault.text(AGENTS)).toBe(`${properties}${TEXT}\n`)
+    return edit
+  }
+
+  test.each([
+    ['with properties, with nothing more typed', PROPERTIES, TEXT],
+    ['with properties, with more typed', PROPERTIES, TYPED],
+    ['without properties, with nothing more typed', '', TEXT],
+    ['without properties, with more typed', '', TYPED],
+  ])('Save again after a save that stopped halfway, %s', async (_what, properties, typed) => {
+    const edit = await halfSaved(properties)
+    edit.write(typed)
+    await edit.save()
+    expect(edit.isOpen()).toBe(false)
+    expect(edit.vault.text(`${ROOT}/Shop/AGENTS.md`)).toBe(`${properties}${typed}\n`)
+  })
+
+  test.each([['with properties', PROPERTIES], ['without properties', '']])(
+    'Save again still stops when only that part was taken out in between, %s', async (_what, properties) => {
+      const edit = await halfSaved(properties)
+      edit.changeOutside(AGENTS, `${properties}Rules\n`)
+      edit.write(TYPED)
+      await edit.save()
+      expect(edit.isOpen()).toBe(true)
+      expect(edit.vault.text(AGENTS)).toBe(`${properties}Rules\n`)
+    },
+  )
 })
 
 describe('Save again after a save that stopped halfway', () => {
@@ -329,6 +416,23 @@ describe('Save again after a save that stopped halfway', () => {
     await edit.save()
     expect(edit.isOpen()).toBe(false)
     expect(edit.vault.text(SHOP_AGENTS)).toBe(`${now}\nRule three.\n`)
+  })
+
+  test('stopped before anything was renamed, a link changed elsewhere still stops it', async () => {
+    const edit = await openEdit({ [AGENTS]: 'See [[Draft]] first.\n' })
+    ;(saveProjectGoal as jest.Mock).mockRejectedValueOnce(new Error('disk busy'))
+    edit.write('See [[Draft]] first.\nRule two.')
+    edit.renameTask('Script')
+    await edit.save()
+    expect(edit.isOpen()).toBe(true)
+    expect(edit.vault.text(TASK)).not.toBeNull()
+    const changed = 'See [[Other]] first.\nRule two.\n'
+    edit.changeOutside(AGENTS, changed)
+    edit.write('See [[Draft]] first.\nRule three.')
+    await edit.save()
+    expect(edit.isOpen()).toBe(true)
+    expect(edit.vault.text(AGENTS)).toBe(changed)
+    expect(notices().slice(-1)).toEqual([expect.stringContaining(CHANGED)])
   })
 
   test('with more typed, a change from elsewhere still stops it', async () => {
