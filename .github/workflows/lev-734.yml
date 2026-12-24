@@ -54,6 +54,17 @@ jobs:
           PICTURE_SPEC=specs/projects/lev-734-pictures.spec.ts
           count() { node -p 'const s=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).stats; `passed ${s.expected} failed ${s.unexpected} flaky ${s.flaky} skipped ${s.skipped}`' "$1"; }
           failed=0
+          # The one failure of run 51598674642: does it depend on the change, or on the clock?
+          for side in before after; do
+            if [ "$side" = before ]; then git checkout -q "$BASE" -- src; else git checkout -q HEAD -- src; fi
+            npm run build
+            for zone in Asia/Tokyo UTC; do
+              date
+              TZ="$zone" PLAYWRIGHT_JSON_OUTPUT_NAME="$PROOF/$side.json" xvfb-run -a npm run test:e2e -- specs/today/estimate-task-and-see-day-end.spec.ts --repeat-each=3 --reporter=list,json 2>&1 | tee -a "$PROOF/clock.log" || true
+              echo "$side $(TZ="$zone" date '+%H:%M %Z'): $(count "$PROOF/$side.json")" | tee -a "$PROOF/summary.txt"
+            done
+          done
+          exit 0
           if [ "$MODE" = all ]; then
             rm "tests/e2e/$PICTURE_SPEC"
             npm run build
