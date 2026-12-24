@@ -1,108 +1,66 @@
-name: Proposal verification
+name: Proposal save
+
+# Not a required check. It runs only when a pull request changes how a proposal
+# from the AI is saved, or this check itself. See .claude/skills/proposal-inbox/SKILL.md.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
-  push:
-    branches: [main]
-  schedule:
-    - cron: '17 23 * * 0'
+    paths:
+      - 'src/features/goal/proposal/**'
+      - 'src/features/goal/goalSession.ts'
+      - 'src/features/goal/resumeSessionTask.ts'
+      - 'src/features/project/instructions/ProjectInstructionsStore.ts'
+      - 'tests/features/goal/proposal-save.replay.ts'
+      - 'tests/features/goal/proposalDisk.ts'
+      - 'tests/e2e/specs/goals/review-ai-proposal.spec.ts'
+      - '.claude/skills/proposal-inbox/**'
+      - '.github/workflows/proposals.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A description edit starts no device run, so it must not cancel the one already going.
 concurrency:
-  group: proposals-${{ github.event.pull_request.number || github.run_id }}-${{ github.event.action == 'edited' && !github.event.changes.base && 'edit' || 'full' }}
+  group: proposal-save-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  maintenance:
+  every-step:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      regression: ${{ steps.scope.outputs.regression }}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-          package-manager-cache: false
-      - id: scope
-        run: node scripts/verification/scope.mjs >> "$GITHUB_OUTPUT"
+          cache: npm
       - run: npm ci --ignore-scripts
-      - run: node scripts/verification/maintenance.mjs
+      - name: Get TLC
+        run: |
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          echo "b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7  $RUNNER_TEMP/tla2tools.jar" | sha256sum -c -
+      - name: Check the model and the code, with and without faults
+        run: TLA2TOOLS="$RUNNER_TEMP/tla2tools.jar" node .claude/skills/proposal-inbox/check.mjs
 
-  proposals:
-    needs: maintenance
-    if: "!cancelled() && needs.maintenance.outputs.regression != 'false'"
+  obsidian:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - profile: current
-            product: ${{ github.sha }}
-          - profile: review
-            product: 03473db4d86a32400aa206b485c8b013ac7ea7c7
-          - profile: selection
-            product: da8f8cc1d1d5fa049d54735c4b856260932ef6c4
-          - profile: integrated
-            product: ed974f9215e3871994f1b9dec1ff74bd10b0b51b
     steps:
       - uses: actions/checkout@v7
         with:
-          path: harness
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ matrix.product }}
-          path: product
-          fetch-depth: ${{ matrix.profile == 'current' && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: '22'
-          package-manager-cache: false
-      - name: Install verification files only
-        env:
-          PRODUCT: ${{ matrix.product }}
-        run: |
-          set -eu
-          [[ "$PRODUCT" =~ ^[0-9a-f]{40}$ ]]
-          test "$(git -C product rev-parse HEAD)" = "$PRODUCT"
-          git -C harness rev-parse HEAD
-          git -C product rev-parse HEAD HEAD:src
-          cd harness
-          cp --parents -R .agents/skills/proposal-inbox scripts/verification \
-            tests/features/goal/proposal.{model,saves,selection,vault}.cjs tests/e2e/helpers/proposalProof.ts tests/e2e/obsidian/version.ts \
-            tests/e2e/specs/goals/receive-proposal.spec.ts tests/e2e/specs/today/time-new-task.spec.ts ../product/
-      - id: deps
-        run: npm ci
-        working-directory: product
-      - name: Check model and replay real functions
-        working-directory: product
-        env:
-          PROFILE: ${{ matrix.profile }}
-        run: |
-          set -eo pipefail
-          [[ "$PROFILE" =~ ^(current|review|selection|integrated)$ ]]
-          scripts/verification/check.sh "$PROFILE" 2>&1 | tee verification.log
-      - name: Drive Linux Obsidian
-        if: "!cancelled() && steps.deps.outcome == 'success'"
-        working-directory: product
-        run: scripts/verification/drive.sh
+          cache: npm
+      - run: npm ci
+      - run: xvfb-run -a npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts --reporter=list
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: failure()
         with:
-          name: proposal-${{ matrix.profile }}
-          path: |
-            product/verification.log
-            product/e2e-results/report/
-            product/e2e-results/output/*/proof/
-            product/e2e-results/build.txt
-          if-no-files-found: error
-          retention-days: 14
+          name: proposal-obsidian
+          path: e2e-results/output/*/error-context.md
+          if-no-files-found: ignore
+          retention-days: 7
