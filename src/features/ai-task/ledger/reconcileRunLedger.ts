@@ -72,17 +72,22 @@ export function endUnseen(run: LedgerRun, lastUpdatedAt: string): string {
 
 /**
  * `before` is the run as the session store had it, before restoring changed it:
- * a restored run says it was interrupted, now.
+ * a restored run says it was interrupted, now. `savesLog`: this window writes
+ * the note of the run, which says so too.
  */
 export function settleLeftRun(
   run: LedgerRun,
   lastUpdatedAt: string,
   logged: LoggedEnd | undefined,
   before: RunState | undefined,
+  savesLog = false,
 ): LedgerRun {
+  // AI tasks went off on it, and are on again.
+  if (run.log === 'none' && savesLog) return { ...run, log: 'saving' }
   if (!isUnsettled(run)) return run
-  if (run.log === 'saving') return { ...run, log: logged ? 'saved' : 'failed' }
+  if (run.log === 'saving') return { ...run, log: logged ? 'saved' : savesLog ? 'saving' : 'failed' }
   const unseen = endUnseen(run, lastUpdatedAt)
+  if (savesLog) return { ...run, status: 'interrupted', endedAt: unseen, log: 'saving' }
   if (logged) {
     return {
       ...run,

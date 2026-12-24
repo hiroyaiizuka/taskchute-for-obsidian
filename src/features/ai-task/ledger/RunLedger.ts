@@ -23,6 +23,7 @@ import {
   withoutOldRuns,
   withRunState,
   withRunSwitchedOff,
+  type LedgerLog,
   type LedgerRun,
   type RunState,
 } from './runLedgerFormat'
@@ -88,6 +89,8 @@ export class RunLedger {
   private opening: Promise<void> | null = null
   private beat: unknown
   private readonly saving = new Set<string>()
+  /** Chats an earlier window was cut off in whose log this one writes, and how that goes. */
+  private readonly lateLogs = new Map<string, LedgerLog>()
   /** Once retired: the runs that were cut off and not yet seen to end. */
   private readonly ending = new Set<string>()
   private onSettled: () => void = () => undefined
@@ -148,8 +151,16 @@ export class RunLedger {
 
   /** Whether the log note of a run that ended could be written. */
   logged(runId: string, saved: boolean): void {
+    const log = saved ? 'saved' : 'failed'
+    if (this.lateLogs.has(runId)) this.lateLogs.set(runId, log)
     this.arrived(this.saving, [runId])
-    this.change(withLog(this.runs, runId, saved ? 'saved' : 'failed'))
+    this.change(withLog(this.runs, runId, log))
+  }
+
+  /** This window writes the log of a chat an earlier one was cut off in. It says how that went (logged), also when it gives up. */
+  savesLogOf(runId: string): void {
+    this.lateLogs.set(runId, 'saving')
+    this.saving.add(runId)
   }
 
   awaitsLog(runId: string): boolean {
@@ -277,13 +288,18 @@ export class RunLedger {
           this.anothers.add(run.runId)
           return run
         }
-        if (!mine) return settleLeftRun(run, updatedAt, logged.get(run.runId), this.before.get(run.runId))
+        if (!mine) {
+          const { runId } = run
+          return settleLeftRun(run, updatedAt, logged.get(runId), this.before.get(runId), this.lateLogs.has(runId))
+        }
         if (run.endedAt === null) return this.withUnseenEnd(keepSessionExit(mine, run))
         if (run.log === 'saving' && mine.log !== null) return { ...run, log: mine.log }
         return this.terminalsUnwatched ? settleLeftRun(run, updatedAt, logged.get(run.runId), undefined) : run
       }),
       ...this.runs.filter((run) => !this.left.has(run.runId)),
     ]
+    // They may have been written, or not, before this was open.
+    for (const [runId, log] of this.lateLogs) this.runs = withLog(this.runs, runId, log)
     this.lastUpdatedAt = updatedAt
     this.isOpen = true
     this.write()

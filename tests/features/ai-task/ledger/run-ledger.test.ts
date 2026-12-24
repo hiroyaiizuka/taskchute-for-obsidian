@@ -69,6 +69,19 @@ describe('RunLedger (LEV-563)', () => {
       expect(lock.touches).toBe(22)
     })
 
+    test('the time since a chat waits stays, however often the ledger says it is alive', async () => {
+      const { ledger, disk } = await opened()
+      ledger.observe(run({ mode: 'chat', activity: 'working' }))
+      await beats(1)
+      ledger.observe(run({ mode: 'chat', activity: 'waiting' }))
+      await beats(3)
+      ledger.observe(run({ mode: 'chat', activity: 'waiting' }))
+      expect(disk.updatedAt).toBe(at(120_000))
+      expect(disk.runs).toEqual([
+        entry({ mode: 'chat', startedAt: at(0), activity: 'waiting', activityAt: at(30_000) }),
+      ])
+    })
+
     test('keeps a run for 7 days, and all of them when the clock jumps', async () => {
       const disk = new MemoryDisk()
       disk.put([entry({ status: 'succeeded', endedAt: at(-7 * DAY + 10_000), log: 'saved' })])
@@ -114,6 +127,21 @@ describe('RunLedger (LEV-563)', () => {
       const fresh = await opened({ name: 'next' })
       expect(fresh.disk.runs).toEqual([])
       expect(fresh.disk.history).toHaveLength(1)
+    })
+
+    test('what a chat was doing is forgotten with the window that saw it', async () => {
+      const disk = new MemoryDisk()
+      disk.put([
+        entry({ runId: 'left', mode: 'chat', activity: 'working', activityAt: at(-90_000) }),
+        { ...entry({ runId: 'later version', mode: 'chat', activityAt: at(-90_000) }), activity: 'dreaming' },
+        entry({ runId: 'over', mode: 'chat', status: 'stopped', endedAt: at(-80_000), log: 'saved', activity: 'idle', activityAt: at(-90_000) }),
+      ])
+      await opened({ disk })
+      expect(disk.runs).toEqual([
+        entry({ runId: 'left', mode: 'chat', status: 'interrupted', endedAt: at(-60_000), log: 'none' }),
+        entry({ runId: 'later version', mode: 'chat', status: 'interrupted', endedAt: at(-60_000), log: 'none' }),
+        entry({ runId: 'over', mode: 'chat', status: 'stopped', endedAt: at(-80_000), log: 'saved' }),
+      ])
     })
 
     test('settles what was left from the log notes and the session store', async () => {

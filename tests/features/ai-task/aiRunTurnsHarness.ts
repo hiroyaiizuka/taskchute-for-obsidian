@@ -177,6 +177,8 @@ export class Device {
   broker?: AiTerminalDispatcher
   /** Keeps a run ledger, as createAiTaskManager does (see ledger/). */
   createRunLedger?: (logWriter: AiTaskLogWriter) => RunLedger | undefined
+  /** When notes can be written; without it, at once. */
+  whenVaultReady?: (callback: () => void) => void
   /** How the runs started from a view go; chats have their agents in `Window.agents`. */
   mode: AiRunMode = 'headless'
 
@@ -300,6 +302,7 @@ export class Window {
       },
       sessionState: new AiRunSessionStateStore(device.storage()),
       createRunLedger: () => device.createRunLedger?.(logWriter),
+      whenVaultReady: device.whenVaultReady,
       getRunMode: () => device.mode,
       ...(device.mode === 'chat'
         ? {

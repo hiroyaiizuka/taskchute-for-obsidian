@@ -49,6 +49,13 @@ describe('run ledger format (LEV-563)', () => {
     expect(withRunState(saved, run({ runId: 'other', status: 'failed', endedAt: START }))).toBe(saved)
   })
 
+  test.each([
+    ['saved', 'failed'], ['failed', 'saved'], ['none', 'saved'],
+  ] as const)('a log that is settled as %s does not become %s', (log, later) => {
+    const settled = [entry({ mode: 'chat', status: 'interrupted', endedAt: at(0), log })]
+    expect(withLog(settled, 'run-1', later)).toBe(settled)
+  })
+
   test('fills in a session on an old running entry and keeps the first known CLI exit for that run', () => {
     const session = { ...run(), endsWithProcess: true } as const
     const marked = withRunState([entry()], session)

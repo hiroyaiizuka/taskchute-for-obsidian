@@ -6,6 +6,7 @@
  * Other programs depend on these keys and values. No I/O here.
  */
 
+import type { ChatActivity } from '../chat/chatActivity'
 import type { AiRunMode, AiRunStatus } from '../types'
 
 export const LEDGER_SCHEMA_VERSION = 1
@@ -26,6 +27,10 @@ export interface LedgerRun {
   readonly endsWithProcess?: true
   readonly cliEndedAt?: string
   readonly log: LedgerLog | null
+  /** Only of a chat that is not over; absent = not known. */
+  readonly activity?: ChatActivity
+  /** Since when; `updatedAt` moves while nothing changes. */
+  readonly activityAt?: string
 }
 
 export interface LedgerContent {
@@ -50,9 +55,11 @@ export interface RunState {
   endedAt?: number
   endsWithProcess?: true
   cliEndedAt?: number
+  activity?: ChatActivity
 }
 
-const MODES: readonly unknown[] = ['headless', 'terminal'] satisfies AiRunMode[]
+// An object, so that a mode that is left out does not compile.
+const MODES: readonly unknown[] = Object.keys({ chat: true, headless: true, terminal: true } satisfies Record<AiRunMode, true>)
 const ENDED: readonly unknown[] = ['interrupted', 'succeeded', 'failed', 'stopped'] satisfies AiRunStatus[]
 const ACTIVE: readonly unknown[] = ['starting', 'running', 'stopping'] satisfies AiRunStatus[]
 const LOGS: readonly unknown[] = ['saving', 'saved', 'failed', 'none'] satisfies LedgerLog[]
@@ -102,7 +109,8 @@ export function parseLedger(text: string): LedgerReading {
   if (schemaVersion !== LEDGER_SCHEMA_VERSION || !isLedgerTime(updatedAt) || !Array.isArray(runs)) {
     return { kind: 'broken' }
   }
-  return { kind: 'content', content: { updatedAt, runs: runs.filter(isLedgerRun) } }
+  // What a chat was doing is only known to the window that has it.
+  return { kind: 'content', content: { updatedAt, runs: runs.filter(isLedgerRun).map(withoutActivity) } }
 }
 
 export function composeLedger({ updatedAt, runs }: LedgerContent): string {
@@ -112,6 +120,11 @@ export function composeLedger({ updatedAt, runs }: LedgerContent): string {
 /** Whether the file must keep showing that its writer is alive. */
 export function isUnsettled(run: LedgerRun): boolean {
   return run.endedAt === null || run.log === 'saving'
+}
+
+function withoutActivity(run: LedgerRun): LedgerRun {
+  const { activity: _activity, activityAt: _activityAt, ...rest } = run
+  return rest
 }
 
 function replaceRun(
@@ -155,14 +168,16 @@ export function withRunState(
     ...(state.endsWithProcess ? { endsWithProcess: true } : {}),
     ...(state.endsWithProcess && state.cliEndedAt !== undefined ? { cliEndedAt: ledgerTime(state.cliEndedAt) } : {}),
     log: ended ? 'saving' : null,
+    ...(ended || state.activity === undefined ? {} : { activity: state.activity, activityAt: ledgerTime(Date.now()) }),
   }
   if (!runs.some((run) => run.runId === state.runId)) return ended ? runs : [...runs, next]
   return replaceRun(runs, state.runId, (run) => {
     if (run.endedAt !== null) return run
     const updated = keepSessionExit(next, run)
     if (run.status === updated.status && run.endsWithProcess === updated.endsWithProcess &&
-      run.cliEndedAt === updated.cliEndedAt) return run
-    return updated
+      run.cliEndedAt === updated.cliEndedAt && run.activity === updated.activity) return run
+    const isSame = updated.activity !== undefined && updated.activity === run.activity
+    return isSame ? { ...updated, activityAt: run.activityAt } : updated
   })
 }
 
@@ -184,7 +199,7 @@ export function withRunSwitchedOff(
     run.endedAt !== null
       ? run
       : {
-          ...run,
+          ...withoutActivity(run),
           status: run.startedAt === null ? 'stopped' : 'interrupted',
           endedAt: ledgerTime(endedAt),
           log: run.cliEndedAt === undefined ? 'none' : 'saving',

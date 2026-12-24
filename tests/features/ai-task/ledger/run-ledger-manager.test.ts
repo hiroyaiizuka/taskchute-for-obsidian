@@ -246,6 +246,17 @@ describe('the run ledger of a manager (LEV-563)', () => {
       expect(runs().map((run) => run.log)).toEqual(['saved', 'saved'])
     })
 
+    test.each(['terminal', 'headless'] as const)('a %s run has no keys of a chat, at work or over', async (mode) => {
+      const record = await window.manager.startRun(taskFile(NOTE), { mode })
+      const keys = ['runId', 'taskId', 'mode', 'status', 'startedAt', 'endedAt', 'log']
+      expect(Object.keys(runs()[0])).toEqual(keys)
+      if (mode === 'terminal') broker.only.onExit({ status: 'succeeded', exitCode: 0 } as never)
+      else window.last.exit(0)
+      await flush()
+      expect(runs()[0]).toMatchObject({ runId: record.id, mode, log: 'saved' })
+      expect(Object.keys(runs()[0])).toEqual(keys)
+    })
+
     test('a plain terminal is no run of a task', () => {
       window.manager.startShellSession()
       expect(broker.terminals.size).toBe(1)

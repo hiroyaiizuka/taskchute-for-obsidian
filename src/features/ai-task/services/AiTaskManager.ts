@@ -42,6 +42,7 @@ import type {
 import { extractTaskIdFromFrontmatter } from '@/services/TaskIdManager'
 import type { RunLedger } from '../ledger/RunLedger'
 import type { RunState } from '../ledger/runLedgerFormat'
+import { chatActivity } from '../chat/chatActivity'
 import { buildAiRunEnv } from './AiRunEnv'
 import { followUpCost, reportOfEndedTurn } from './aiRunTurnCost'
 import {
@@ -870,7 +871,7 @@ function toLaunchFailureOutcome(error: unknown): AiRunExitOutcome {
   }
 }
 
-function ledgerStateOf(record: AiRunRecord): RunState {
+function ledgerStateOf(record: AiRunRecord, chat?: ChatConversation): RunState {
   const { taskId, mode, status, endedAt } = record
   return {
     runId: currentRunId(record),
@@ -879,8 +880,10 @@ function ledgerStateOf(record: AiRunRecord): RunState {
     status,
     startedAt: currentTurnStartedAt(record),
     endedAt,
-    endsWithProcess: record.endsWithProcess,
-    cliEndedAt: record[CLI_ENDED_AT],
+    // The CLI of a chat can be started again within the run: its end says nothing.
+    ...(mode === 'chat'
+      ? { activity: chat && chatActivity(chat) }
+      : { endsWithProcess: record.endsWithProcess, cliEndedAt: record[CLI_ENDED_AT] }),
   }
 }
 
@@ -4362,9 +4365,10 @@ export class AiTaskManager {
     }
   }
 
-  /** Every change of a run's status passes here. A plain terminal is no run of a task. */
+  /** Every change of a run's status passes here. A plain terminal and a chat of no task are no runs of a task. */
   private recordInLedger(record: AiRunRecord, lost = false): void {
-    if (this.ledger && record.host !== 'shell') this.ledger.observe(ledgerStateOf(record), lost)
+    if (!this.ledger || record.host === 'shell' || record.taskPath === '') return
+    this.ledger.observe(ledgerStateOf(record, this.runs.get(record.id)?.chat), lost)
   }
 
   /**
@@ -4550,9 +4554,11 @@ export class AiTaskManager {
   /** The log of a chat that Obsidian closed on, which had no time to write it. */
   private logCutOffChat(internal: InternalRun): void {
     internal.unlogged = bufferOf(internal.record.events)
+    const { id } = internal.record
+    this.ledger?.savesLogOf(id)
     const write = (): void => {
-      if (this.disposed) return
-      internal.persistQueue = internal.persistQueue.then(() => this.persistTurnLog(internal))
+      if (this.disposed) this.ledger?.logged(id, false)
+      else internal.persistQueue = internal.persistQueue.then(() => this.persistTurnLog(internal))
     }
     if (this.deps.whenVaultReady) this.deps.whenVaultReady(write)
     else write()
