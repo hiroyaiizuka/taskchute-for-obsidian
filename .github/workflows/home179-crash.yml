@@ -1,0 +1,37 @@
+name: Home179 what stays after the app is killed
+# Kills a stand-in for the app while the pinned AI programs run against a fake API on 127.0.0.1. Dummy keys only: no secrets.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-crash.yml, 'crash/**']
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - run: node crash/run.mjs "$RUNNER_TEMP/crash-probe"
+      - if: always()
+        run: cat "$RUNNER_TEMP/crash-probe/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: crash-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/crash-probe/*.json
+            ${{ runner.temp }}/crash-probe/summary.md
+            ${{ runner.temp }}/crash-probe/work-*/*/parent.err
+          retention-days: 14
