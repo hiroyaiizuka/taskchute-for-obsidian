@@ -6,6 +6,7 @@ import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
 import { createAiRequestHost } from '@/features/ai-task/uri/aiRequestHost'
 import { flush } from '../aiRunTurnsHarness'
 import { EarlierChat, REPORT, TIMERS } from '../earlierChatHarness'
+import { TASKS } from '../renamedNoteHarness'
 
 let days: EarlierChat
 
@@ -90,12 +91,13 @@ describe('it is not said', () => {
     for (const answer of answers) expect(answer).not.toHaveProperty('aiRunning')
   })
 
-  test('at any step while its start time starts the AI of a copy of the note, which has the same taskId', async () => {
+  test.each(['▶', 'its start time'])('at any step while %s starts the AI of a copy of the note, which has the same taskId', async (how) => {
     await days.startAndLeave()
-    await days.reopen(10)
     days.app.aiTask('Copy', 'tc-report', days.daily({ scheduled_time: '08:30' }))
+    await days.reopen(10)
     const asked = askOnceTimed('Copy 16 09:10')
-    await days.check()
+    if (how === '▶') await days.app.play(`${TASKS}/Copy.md`)
+    else await days.check()
     const answers = await asked
     expect(days.timers()).toEqual(['Copy 16 09:10', 'Report 16 09:00'])
     expect(answers.length).toBeGreaterThan(5)
