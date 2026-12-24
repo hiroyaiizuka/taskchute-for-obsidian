@@ -1201,6 +1201,8 @@ export class TaskChuteView
           if (!prepared) return { kind: 'failed' }
         }
       }
+      // A timer saved now would have the next copy of the plugin take the task for started.
+      if (this.plugin.aiTaskLifecycleActive === false) return { kind: 'failed' }
       this.notifyAiRunArgs(prepared, trigger)
       return { kind: 'ready', prepared }
     } catch (error) {
