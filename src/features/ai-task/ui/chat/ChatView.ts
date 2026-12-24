@@ -377,7 +377,9 @@ export class ChatView extends ItemView {
       this.dropTab(tab)
       return
     }
-    const sample = await this.manager?.probeShell(id)
+    // It was asked about before.
+    const isStopping = this.manager?.getRun(id)?.status === 'stopping'
+    const sample = isStopping ? { program: null } : await this.manager?.probeShell(id)
     const program = sample ? (sample.program ?? sample.background) : { name: undefined }
     if (program) {
       // The label is of what is, or was a moment ago, in the foreground.
@@ -390,8 +392,8 @@ export class ChatView extends ItemView {
       })
       if (!confirmed) return
     }
+    // The tab stays until it has ended, for × to be pressed again when it does not.
     this.manager?.stopRun(id)
-    this.dropTab(tab)
   }
 
   /** Off the row; what was on screen makes room for the chat under it, or the tab beside it. */
@@ -449,7 +451,7 @@ export class ChatView extends ItemView {
   /** A terminal is there while its shell runs, also one that ran on while Obsidian was closed. */
   private followTerminals(): void {
     const shells = (this.manager?.getRuns() ?? []).filter(({ host, mode }) => host === 'shell' && mode === 'terminal')
-    const running = new Set(shells.filter(({ status }) => status === 'starting' || status === 'running').map(({ id }) => id))
+    const running = new Set(shells.filter(({ status }) => LIVE.has(status)).map(({ id }) => id))
     for (const tab of this.tabs.filter(({ kind, id }) => kind === 'terminal' && !running.has(id))) this.dropTab(tab)
     for (const id of running) if (!this.tabs.some((tab) => tab.id === id)) this.tabs.push({ kind: 'terminal', id })
     // What one that ended wrote is shown nowhere.

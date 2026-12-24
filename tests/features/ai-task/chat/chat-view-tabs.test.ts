@@ -360,3 +360,61 @@ describe('what runs in a terminal', () => {
     expect(pane.screen).toBe(into === 0 ? 'terminal Terminal' : 'terminal Terminal 2')
   })
 })
+
+describe('a terminal that is being stopped', () => {
+  beforeEach(async () => {
+    await pane.openPast('A')
+    await pane.pick('New terminal')
+  })
+
+  test('has its tab until it has ended', async () => {
+    await pane.press('Terminal', 'close')
+    expect(pane.aliveShells).toEqual(['shell 1'])
+    expect(pane.tabs).toEqual(['A', 'Terminal'])
+
+    await settle(1000)
+    expect(pane.aliveShells).toEqual([])
+    expect(pane.tabs).toEqual(['A'])
+    expect(pane.screen).toBe('chat A')
+    expect(said()).toEqual([])
+  })
+
+  test('that does not end keeps it, and × can be pressed again', async () => {
+    pane.stubborn.add('shell 1')
+    pane.programs.set('shell 1', { name: 'make' })
+    await pane.press('Terminal', 'close')
+    await settle(60_000)
+    expect(pane.aliveShells).toEqual(['shell 1'])
+    expect(pane.tabs).toEqual(['A', 'Terminal'])
+
+    pane.stubborn.clear()
+    await pane.press('Terminal', 'close')
+    await settle(1000)
+    expect(asked).toHaveBeenCalledTimes(1)
+    expect(pane.stopAsked).toEqual(['shell 1', 'shell 1'])
+    expect(pane.aliveShells).toEqual([])
+    expect(pane.tabs).toEqual(['A'])
+  })
+})
+
+test('a terminal goes on while the pane is closed, has its tab again when it is opened, and stops with ×', async () => {
+  await pane.pick('New terminal')
+  await pane.pick('New terminal')
+  pane.stubborn.add('shell 2')
+  await pane.press('Terminal 2', 'close')
+  await pane.close()
+  await settle(60_000)
+  expect(pane.aliveShells).toEqual(['shell 1', 'shell 2'])
+
+  await pane.open()
+  expect(pane.tabs).toEqual(['Terminal', 'Terminal 2'])
+  await pane.press('Terminal')
+  expect(pane.screen).toBe('terminal Terminal')
+  pane.stubborn.clear()
+  await pane.press('Terminal', 'close')
+  await pane.press('Terminal 2', 'close')
+  await settle(1000)
+  expect(pane.aliveShells).toEqual([])
+  expect(pane.tabs).toEqual([])
+  expect(pane.screen).toBe('list')
+})
