@@ -1,0 +1,142 @@
+/** Obsidian's own parts the chats need, over what the shared mock has. Imports nothing of `src`, as it is made before that is loaded. */
+
+type Item = { title: string; isLabel: boolean; press: () => void }
+
+/** A menu that is open; the last one opened is the one on screen. */
+class Menu {
+  static last: Menu | null = null
+  readonly items: Item[] = []
+
+  addItem(fill: (item: unknown) => void): this {
+    const made: Item = { title: '', isLabel: false, press: () => undefined }
+    const item = {
+      setTitle: (title: string) => ((made.title = title), item),
+      setIcon: () => item,
+      setChecked: () => item,
+      setIsLabel: (isLabel: boolean) => ((made.isLabel = isLabel), item),
+      onClick: (press: () => void) => ((made.press = press), item),
+    }
+    fill(item)
+    this.items.push(made)
+    return this
+  }
+
+  addSeparator(): this {
+    return this
+  }
+
+  showAtPosition(): this {
+    Menu.last = this
+    return this
+  }
+}
+
+class ItemView {
+  readonly contentEl = document.body.createDiv()
+  readonly app: unknown
+  private readonly cleanups: (() => void)[] = []
+
+  constructor(readonly leaf: { app: unknown }) {
+    this.app = leaf.app
+  }
+
+  register(cleanup: () => void): void {
+    this.cleanups.push(cleanup)
+  }
+
+  addChild<T extends { load?(): void }>(child: T): T {
+    child.load?.()
+    return child
+  }
+
+  removeChild<T extends { unload?(): void }>(child: T): T {
+    child.unload?.()
+    return child
+  }
+
+  /** What Obsidian does with a pane that is closed. */
+  unload(): void {
+    for (const cleanup of this.cleanups.splice(0)) cleanup()
+    this.contentEl.remove()
+  }
+}
+
+class SearchComponent {
+  setPlaceholder(): this {
+    return this
+  }
+  onChange(): this {
+    return this
+  }
+  getValue(): string {
+    return ''
+  }
+}
+
+/** Paragraphs and fenced code, which is all the chats of the test hold. */
+function renderMarkdown(_app: unknown, text: string, el: HTMLElement): Promise<void> {
+  text.split('```').forEach((part, index) => {
+    if (index % 2 === 0) {
+      if (part.trim()) el.createEl('p', { text: part.trim() })
+      return
+    }
+    const [language, ...lines] = part.split('\n')
+    el.createEl('pre').createEl('code', { cls: `language-${language}`, text: lines.join('\n') })
+  })
+  return Promise.resolve()
+}
+
+/** Panes whose width is looked at, so that the test can change it. */
+const observed = new Map<Element, () => void>()
+
+export function forgetElements(): void {
+  observed.clear()
+  closeMenu()
+}
+
+/** Of the menu that was opened last. */
+export function itemsOfMenu(): readonly Item[] {
+  return Menu.last?.items ?? []
+}
+
+export function closeMenu(): void {
+  Menu.last = null
+}
+
+export function resized(el: Element): void {
+  observed.get(el)?.()
+}
+
+/** What Obsidian adds to elements, and Chromium has and jsdom does not. */
+function addToElements(): void {
+  Object.assign(Element.prototype, {
+    hasClass(this: Element, name: string) {
+      return this.classList.contains(name)
+    },
+    addClasses(this: Element, names: string[]) {
+      this.classList.add(...names)
+      return this
+    },
+    getText(this: Element) {
+      return this.textContent ?? ''
+    },
+    scrollIntoView: () => undefined,
+  })
+  window.ResizeObserver = class {
+    private readonly changed: () => void
+    constructor(changed: ResizeObserverCallback) {
+      this.changed = () => changed([], this)
+    }
+    observe(el: Element): void {
+      observed.set(el, this.changed)
+      this.changed()
+    }
+    unobserve = (): void => undefined
+    disconnect = (): void => undefined
+  }
+}
+
+export function fakeObsidian(shared: Record<string, unknown>): Record<string, unknown> {
+  addToElements()
+  return { ...shared, Menu, ItemView, SearchComponent, MarkdownRenderer: { render: renderMarkdown }, Keymap: { isModEvent: () => false } }
+}

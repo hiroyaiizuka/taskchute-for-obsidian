@@ -1,0 +1,404 @@
+/**
+ * A window of Obsidian with the real ChatView and AiTaskManager, and what is
+ * outside of them made up: the shells, the agents, the agents' files and the
+ * disk. The person's actions press what is on screen.
+ */
+import type { SessionUpdate, ContentBlock, StopReason } from '@agentclientprotocol/sdk'
+import type { App, WorkspaceLeaf } from 'obsidian'
+import type { AcpClient } from '@/features/ai-task/acp/AcpClient'
+import { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
+import { CHAT_THREADS_STORAGE_KEY, ChatThreadStore } from '@/features/ai-task/chat/ChatThreadStore'
+import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
+import { AiRunSessionStateStore } from '@/features/ai-task/services/AiRunSessionStateStore'
+import { AiTaskManager, type AiTaskManagerDeps } from '@/features/ai-task/services/AiTaskManager'
+import { AgentSessionHistory } from '@/features/ai-task/sessions/AgentSessionHistory'
+import type { AgentSessionSource, SessionFileSystem } from '@/features/ai-task/sessions/AgentSessionTypes'
+import { SessionArchiveStore } from '@/features/ai-task/sessions/SessionArchiveStore'
+import type { AiTaskHost } from '@/features/ai-task/types'
+import { ChatView, type ChatViewHost } from '@/features/ai-task/ui/chat/ChatView'
+import type { TaskChuteSettings } from '@/types'
+import { FakeAcpClient, READY } from '../chat/fakeAcpClient'
+import { forgetElements } from './fakeObsidian'
+import { FakeBroker, xtermIn, type FakeShell, type FakeXterm } from './fakeShells'
+
+const VAULT = '/vault'
+export const COURSE = 'Projects/Course.md'
+export const BOT = 'Bots/Coach'
+const NOW = new Date('2026-01-05T09:00:00Z').getTime()
+const STEP_MS = 50
+const HOSTS: readonly AiTaskHost[] = ['claude', 'codex']
+
+interface Session {
+  id: string
+  host: AiTaskHost
+  said: { by: 'user' | 'agent'; text: string }[]
+  at: number
+}
+
+/** The process of one agent. */
+export class AgentProcess extends FakeAcpClient {
+  /** The conversation it opened; a new one has no messages yet. */
+  session: Session | undefined
+  isNew = false
+  isWorking = false
+  /** What the person sent to this process. */
+  readonly sent: string[] = []
+
+  constructor(
+    private readonly world: World,
+    readonly host: AiTaskHost,
+    options: ConstructorParameters<typeof FakeAcpClient>[0],
+  ) {
+    super(options)
+  }
+
+  get isAlive(): boolean {
+    return this.isRunning && !this.stopped
+  }
+
+  async newSession(): Promise<string> {
+    await super.newSession()
+    this.isNew = true
+    this.session = { id: `new-${this.world.processes.length}`, host: this.host, said: [], at: Date.now() }
+    this.world.sessions.set(this.session.id, this.session)
+    return this.session.id
+  }
+
+  async resumeSession(id: string): Promise<{ replayed: boolean }> {
+    this.session = this.world.sessions.get(id)
+    for (const { by, text } of this.session?.said ?? []) {
+      const update = { sessionUpdate: by === 'user' ? 'user_message_chunk' : 'agent_message_chunk', content: { type: 'text', text } }
+      this.events.onUpdate(update as SessionUpdate)
+    }
+    return super.resumeSession(id)
+  }
+
+  prompt(blocks: ContentBlock[]): Promise<StopReason> {
+    const text = blocks.map((block) => (block.type === 'text' ? block.text : '')).join('\n')
+    this.sent.push(text)
+    this.session?.said.push({ by: 'user', text })
+    this.isWorking = true
+    return super.prompt(blocks)
+  }
+
+  reply(): void {
+    if (!this.isWorking || !this.isAlive) return
+    const text = `Reply ${this.sent.length}`
+    this.session?.said.push({ by: 'agent', text })
+    this.say(text)
+    this.isWorking = false
+    this.finish()
+  }
+}
+
+/** One pane with the chats. */
+export class Pane {
+  private readonly view: ChatView & { unload(): void }
+
+  constructor(world: World, host: ChatViewHost) {
+    this.view = new ChatView({ app: host.app } as unknown as WorkspaceLeaf, host)
+    Object.defineProperty(this.el, 'clientWidth', { get: () => (world.isNarrow ? 400 : 800) })
+    void this.view.onOpen()
+    // "This screen" lists nothing beside a screen that is not of TaskChute.
+    this.el.querySelectorAll<HTMLElement>('.ai-chat__list-tab')[1]?.click()
+  }
+
+  get el(): HTMLElement {
+    return this.view.contentEl
+  }
+
+  close(): void {
+    void this.view.onClose()
+    this.view.unload()
+  }
+
+  settingsChanged(): void {
+    this.view.onAiTaskSettingsChanged()
+  }
+
+  openBot(): void {
+    this.view.openBot(BOT)
+  }
+
+  find<T extends HTMLElement = HTMLElement>(selector: string): T | undefined {
+    return this.el.querySelector<T>(selector) ?? undefined
+  }
+
+  get tabs(): { id: string; name: string; isTerminal: boolean; el: HTMLElement }[] {
+    return Array.from(this.el.querySelectorAll<HTMLElement>('.ai-chat__open-tab'), (el) => ({
+      id: el.dataset['tab'] ?? '',
+      name: el.querySelector('.ai-chat__open-tab-name')?.textContent ?? '',
+      isTerminal: el.querySelector('.ai-chat__open-tab-icon') !== null,
+      el,
+    }))
+  }
+
+  /** The id of the tab on screen, or what is there without one. */
+  get shown(): string {
+    if (!this.el.classList.contains('is-chat')) return 'list'
+    return this.find('.ai-chat__open-tab.is-active')?.dataset['tab'] ?? 'far'
+  }
+
+  get showsTerminal(): boolean {
+    return this.shown !== 'list' && this.el.classList.contains('is-terminal')
+  }
+
+  get xterm(): FakeXterm | undefined {
+    return this.showsTerminal ? xtermIn(this.find('.ai-chat__terminal:not(.is-hidden) .ai-run-pane__terminal-host')) : undefined
+  }
+
+  /** What a message is written in, when it is there to be written in. */
+  get input(): HTMLTextAreaElement | undefined {
+    return this.shown === 'list' || this.showsTerminal ? undefined : this.find<HTMLTextAreaElement>('.ai-chat__input')
+  }
+}
+
+/** An answer the disk, or a timer that is saved, still owes. */
+export interface Wait {
+  what: 'file' | 'instructions' | 'task start' | 'task stop'
+  during: string
+  answer(works: boolean): void
+}
+
+const clone = (value: unknown): unknown => (value === undefined || value === null ? null : JSON.parse(JSON.stringify(value)))
+
+export class World {
+  readonly broker = new FakeBroker()
+  readonly processes: AgentProcess[] = []
+  readonly sessions = new Map<string, Session>()
+  readonly waits: Wait[] = []
+  readonly copied: string[] = []
+  /** The last of these is the one the person is at. */
+  readonly panes: Pane[] = []
+  manager: AiTaskManager | undefined
+  isNarrow = false
+  /** The action whose waits are kept until they are answered. */
+  holding: string | null = null
+  private readonly storage = new Map<string, unknown>()
+  private readonly leaving: AiTaskManager[] = []
+  private readonly far: SharedChat = {
+    id: 'far-run',
+    host: 'claude',
+    name: 'Of another computer',
+    startedAt: NOW - 9e6,
+    updatedAt: NOW - 8e6,
+    project: COURSE,
+    outputs: [],
+  }
+
+  constructor() {
+    jest.clearAllTimers()
+    jest.setSystemTime(NOW)
+    // The shared mock of `setIcon` remembers every element it was given.
+    jest.clearAllMocks()
+    forgetElements()
+    document.body.empty()
+    for (const [index, id] of ['past-a', 'past-b'].entries()) {
+      const command = index === 0 ? '```bash\nnpm test\n```' : '```bash\ncd site\nnpm run build\n```'
+      const said: Session['said'] = [
+        { by: 'user', text: `Question of ${id}` },
+        { by: 'agent', text: `Do this:\n${command}\n` },
+      ]
+      this.sessions.set(id, { id, host: 'claude', said, at: NOW - (index + 1) * 1e6 })
+    }
+    this.storage.set(CHAT_THREADS_STORAGE_KEY, {
+      version: 1,
+      threads: [{ id: 'old-run', host: 'claude', sessionId: 'past-b', name: 'past-b', project: COURSE, startedAt: NOW - 2e6 }],
+    })
+    Object.defineProperty(window.navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: (text: string) => Promise.resolve(void this.copied.push(text.trim())) },
+    })
+    this.manager = this.newManager()
+  }
+
+  get pane(): Pane | undefined {
+    return this.panes[this.panes.length - 1]
+  }
+
+  get confirm(): HTMLElement | undefined {
+    const open = document.querySelectorAll<HTMLElement>('.taskchute-confirm-modal')
+    return open[open.length - 1]
+  }
+
+  /** Lets time pass, for the broker too, and everything that waits for it. */
+  async pass(ms: number): Promise<void> {
+    await this.settle()
+    for (let passed = 0; passed < ms; passed += STEP_MS) {
+      jest.advanceTimersByTime(STEP_MS)
+      this.broker.tick()
+      await this.settle()
+    }
+  }
+
+  /** Runs what is ready to run, without time passing. */
+  async settle(): Promise<void> {
+    for (let turn = 0; turn < 40; turn += 1) await Promise.resolve()
+  }
+
+  openPane(): void {
+    this.panes.push(new Pane(this, this.host()))
+  }
+
+  closePane(): void {
+    this.panes.pop()?.close()
+  }
+
+  /** Obsidian loads its window again: nothing of the old one goes on, the broker does. */
+  reload(): void {
+    this.manager?.prepareForRendererReload()
+    const count = this.panes.length
+    while (this.panes.length > 0) this.closePane()
+    jest.clearAllTimers()
+    for (const process of this.processes) process.stop()
+    this.waits.length = 0
+    this.leaving.length = 0
+    document.body.empty()
+    // AI that is off stays off.
+    if (this.manager) this.manager = this.newManager()
+    while (this.panes.length < count) this.openPane()
+  }
+
+  turnOff(): void {
+    if (!this.manager) return
+    this.leaving.push(this.manager)
+    // A past chat that is found now is refused by the manager, which nothing on screen shows.
+    this.waits.splice(0, this.waits.length, ...this.waits.filter(({ what }) => what !== 'file'))
+    this.manager.dispose()
+    this.manager = undefined
+    for (const pane of this.panes) pane.settingsChanged()
+  }
+
+  async turnOn(): Promise<void> {
+    if (this.manager) return
+    const left = Promise.all(this.leaving.splice(0).map((manager) => manager.disposeAndWait()))
+    let isDone = false
+    void left.then(() => (isDone = true))
+    while (!isDone) await this.pass(STEP_MS)
+    this.manager = this.newManager()
+    for (const pane of this.panes) pane.settingsChanged()
+  }
+
+  shellOf(tabId: string): FakeShell | undefined {
+    return this.broker.shells.find(({ id }) => id === tabId)
+  }
+
+  private wait(what: Wait['what']): Promise<boolean> {
+    const during = this.holding
+    if (during === null) return Promise.resolve(true)
+    return new Promise((answer) => this.waits.push({ what, during, answer }))
+  }
+
+  private host(): ChatViewHost {
+    const app = {
+      vault: { adapter: {} },
+      workspace: { on: () => ({}), offref: () => undefined, getMostRecentLeaf: () => null, iterateAllLeaves: () => undefined },
+      loadLocalStorage: (key: string) => clone(this.storage.get(key)),
+      saveLocalStorage: (key: string, value: unknown) => this.storage.set(key, clone(value)),
+    } as unknown as App
+    const settings = { aiTaskEnabled: true, aiTaskEnabledHosts: HOSTS, aiTaskDefaultHost: 'claude' } as unknown as TaskChuteSettings
+    return {
+      app,
+      manager: () => this.manager,
+      settings: () => settings,
+      resumeTask: async () => ((await this.wait('task start')) ? undefined : null),
+      stop: async (record) => {
+        await this.wait('task stop')
+        this.manager?.stopRun(record.id)
+      },
+      openSettings: () => undefined,
+      projects: () => [{ path: COURSE, name: 'Course' }],
+      projectName: (path) => (path === COURSE ? 'Course' : undefined),
+      createProject: () => undefined,
+      openNote: () => undefined,
+      bots: () => ({ name: (room) => (room === BOT ? 'Coach' : undefined), lastRun: () => '', drawBlock: () => undefined }),
+      sharedChats: () => ({ list: () => [this.far], onChange: () => () => undefined }) as unknown as SharedChatStore,
+    }
+  }
+
+  private newManager(): AiTaskManager {
+    const storage = {
+      loadLocalStorage: (key: string) => clone(this.storage.get(key)),
+      saveLocalStorage: (key: string, value: unknown) => void this.storage.set(key, clone(value)),
+    }
+    const unused = { start: () => { throw new Error('Not of this test') } }
+    const deps: AiTaskManagerDeps = {
+      app: {
+        vault: { cachedRead: () => Promise.resolve(''), adapter: { getBasePath: () => VAULT } },
+        metadataCache: { getFileCache: () => null },
+      },
+      dispatchers: { claude: unused, codex: unused, cursor: unused, antigravity: unused },
+      binaryLocator: { resolve: (host) => Promise.resolve(`/bin/${host}`) },
+      logWriter: { writeRunLog: () => Promise.resolve(''), pruneOldLogs: () => Promise.resolve() },
+      chat: {
+        createConversation: (options) => new ChatConversation({
+          clientVersion: '1.0.0',
+          gateway: unused as never,
+          resolveLaunch: () => Promise.resolve({ command: 'agent', args: [], env: {} }),
+          checkSetup: () => Promise.resolve(READY),
+          noteUri: (path) => `file://${VAULT}/${path}`,
+          readNote: () => Promise.resolve(''),
+          noticeText: () => '',
+          ...options,
+          createClient: (client) => {
+            const process = new AgentProcess(this, options.host, client)
+            this.processes.push(process)
+            return process as unknown as AcpClient
+          },
+        }),
+        quietFolder: () => '/quiet',
+        checkSetup: () => Promise.resolve(READY),
+        signIn: () => Promise.resolve(),
+      },
+      terminal: {
+        dispatcher: this.broker.connect(),
+        isSupported: () => true,
+        makeTempFilePath: (prefix) => `/temp/${prefix}.log`,
+        readAndDeleteFile: () => Promise.resolve(''),
+        getShellPath: () => '/bin/zsh',
+        probeShellForeground: this.broker.probe,
+      },
+      sessionHistory: new AgentSessionHistory(this.disk(), new Map(HOSTS.map((host) => [host, this.sourceOf(host)])), new SessionArchiveStore(storage)),
+      sessionState: new AiRunSessionStateStore(storage),
+      chatThreads: new ChatThreadStore(storage),
+      chatOriginProvider: {
+        getOrigin: () => ({}),
+        getInstructions: async () => {
+          await this.wait('instructions')
+          return { projectName: 'Course', text: 'Be brief.', notePath: COURSE }
+        },
+        getBotInstructions: () => Promise.resolve('You are a coach.'),
+      },
+    }
+    return new AiTaskManager(deps)
+  }
+
+  private disk(): SessionFileSystem {
+    return {
+      homeDirectory: () => '/home/person',
+      listEntries: () => Promise.resolve([]),
+      stat: async (path) => {
+        const isFile = path.endsWith('.jsonl')
+        // Asked of a file only right before its chat is opened.
+        if (isFile && !(await this.wait('file'))) return null
+        return { size: 1, mtimeMs: 1, isDirectory: !isFile }
+      },
+      readRange: () => Promise.resolve(''),
+    }
+  }
+
+  private sourceOf(host: AiTaskHost): AgentSessionSource {
+    const pathOf = (id: string): string => `/sessions/${id}.jsonl`
+    return {
+      listFiles: () =>
+        Promise.resolve(
+          Array.from(this.sessions.values())
+            .filter((session) => session.host === host && session.said.length > 0)
+            .map(({ id, said, at }) => ({ host, id, path: pathOf(id), size: said.length, mtimeMs: at })),
+        ),
+      lastMessageAt: (_fs, file) => Promise.resolve(file.mtimeMs),
+      summarize: (_fs, { id, path }) => Promise.resolve({ host, id, path, cwd: VAULT, title: this.sessions.get(id)?.said[0]?.text ?? id }),
+      resumeArgs: () => [],
+    }
+  }
+}
