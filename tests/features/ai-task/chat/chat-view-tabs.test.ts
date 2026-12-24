@@ -1,4 +1,5 @@
 import { Notice } from 'obsidian'
+import type { SharedChat } from '@/features/ai-task/chat/SharedChatStore'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import { ChatPane, screens, settle } from './chatPane'
 
@@ -159,6 +160,155 @@ describe('a message that starts a past chat again', () => {
     await start()
     expect(sentTo('run of A')).toEqual(['for A'])
     await pane.open()
+  })
+})
+
+describe('what was pressed last is on screen', () => {
+  const far = (updatedAt: number): SharedChat => ({ id: 'far', host: 'claude', name: 'Far', startedAt: 1, updatedAt, project: 'Course.md', outputs: [] })
+
+  beforeEach(async () => {
+    await pane.changeShared([far(1)])
+    await pane.pick('New terminal')
+    await pane.openPast('A')
+  })
+
+  /** What the person presses while a chat is being opened, and what is on screen then. */
+  const presses: Record<string, [() => Promise<void>, string]> = {
+    'a terminal': [() => pane.press('Terminal'), 'terminal Terminal'],
+    'the chat on screen': [() => pane.press('A'), 'chat A'],
+    'the list': [() => pane.showList(), 'list'],
+    'a chat of another device': [() => pane.openElsewhere('far'), 'elsewhere'],
+    'a new terminal': [() => pane.pick('New terminal'), 'terminal Terminal 2'],
+    'a new chat': [() => pane.pick('Claude'), 'chat New chat'],
+  }
+
+  test.each(Object.keys(presses))('%s, though a past chat that was pressed before has loaded since', async (name) => {
+    const [press, screen] = presses[name]
+    const load = pane.waits.hold('B')
+    await pane.openPast('B')
+    await press()
+    expect(pane.screen).toBe(screen)
+    const looked = pane.looked.length
+    await load()
+    expect(pane.screen).toBe(screen)
+    expect(pane.looked).toHaveLength(looked)
+  })
+
+  test.each([['B', 'C'], ['C', 'B']])('of two past chats, whichever loads first (%s)', async (first, second) => {
+    const loads = { B: pane.waits.hold('B'), C: pane.waits.hold('C') }
+    await pane.openPast('B')
+    await pane.openPast('C')
+    await loads[first as 'B' | 'C']()
+    await loads[second as 'B' | 'C']()
+    expect(pane.screen).toBe('chat C')
+    expect(pane.looked.filter(({ isAlive }) => isAlive).map(({ sessionId }) => sessionId)).toEqual(['C'])
+  })
+
+  test('a terminal, though a new chat has started since; the empty chat is not kept', async () => {
+    const start = pane.waits.hold('start')
+    await pane.pick('Claude')
+    await pane.press('Terminal')
+    await start()
+    expect(pane.screen).toBe('terminal Terminal')
+    expect(pane.tabs).toEqual(['Terminal', 'A'])
+    expect(pane.stopAsked).toHaveLength(1)
+  })
+
+  test('a terminal, though a chat was begun with a message; that one goes on', async () => {
+    const start = pane.waits.hold('start')
+    pane.view.openNew({ send: 'Good morning' })
+    await pane.press('Terminal')
+    await start()
+    expect(pane.screen).toBe('terminal Terminal')
+    expect(Array.from(pane.talks.values(), ({ sent }) => sent)).toEqual([['Good morning']])
+    expect(pane.stopAsked).toEqual([])
+  })
+
+  test('a message for a chat that is open already does not go to the one pressed since', async () => {
+    await pane.pick('Claude')
+    const empty = Array.from(pane.talks.values())[0]
+    await pane.press('A')
+    const read = pane.waits.hold('instructions')
+    pane.view.openNew({ send: 'Good morning' })
+    await pane.press('A')
+    pane.write('half for A')
+    await read()
+    expect(pane.screen).toBe('chat A')
+    expect(pane.input.value).toBe('half for A')
+    expect(empty.sent).toEqual(['Good morning'])
+    expect(pane.looked.flatMap(({ sent }) => sent)).toEqual([])
+  })
+
+  test('a new chat, with all that was written in the empty one it is started from', async () => {
+    await pane.pick('Claude')
+    pane.write('half')
+    const start = pane.waits.hold('start')
+    pane.view.openNew({ project: 'Course.md' })
+    pane.write('half a message')
+    await start()
+    expect(pane.tabs).toEqual(['Terminal', 'A', 'New chat'])
+    expect(pane.input.value).toBe('half a message')
+  })
+
+  test('another tab, though a command was on its way to a terminal; it is there', async () => {
+    pane.replies.set('B', '```sh\nnpm test\n```')
+    await pane.openPast('B')
+    const answer = pane.waits.hold('probe shell 1')
+    pane.putButtons[0].click()
+    await pane.press('A')
+    pane.input.focus()
+    await answer()
+    await settle(5000)
+    expect(pane.screen).toBe('chat A')
+    expect(screens[0].puts).toEqual(['npm test\n'])
+    expect(document.activeElement).toBe(pane.input)
+  })
+
+  test.each(['Terminal', 'list'])('%s, though the chat of another device under it changed or is gone', async (over) => {
+    await pane.openElsewhere('far')
+    await (over === 'list' ? pane.showList() : pane.press(over))
+    const { screen } = pane
+    const { activeElement } = document
+    await pane.changeShared([far(2)])
+    expect(pane.screen).toBe(screen)
+    await pane.changeShared([])
+    expect(pane.screen).toBe(screen)
+    expect(document.activeElement).toBe(activeElement)
+  })
+
+  test('the list, once the chat of another device on screen is gone', async () => {
+    await pane.openElsewhere('far')
+    await pane.changeShared([far(2)])
+    expect(pane.screen).toBe('elsewhere')
+    await pane.changeShared([])
+    expect(pane.screen).toBe('list')
+  })
+
+  test('a tab that is closed while its chat loads stays closed', async () => {
+    await pane.openPast('B')
+    const load = pane.waits.hold('A')
+    await pane.press('A')
+    await pane.press('A', 'close')
+    await load()
+    expect(pane.tabs).toEqual(['Terminal', 'B'])
+    expect(pane.screen).toBe('chat B')
+  })
+
+  test('closing the tab on screen does not take the place of a chat that loads', async () => {
+    const load = pane.waits.hold('B')
+    await pane.openPast('B')
+    await pane.press('A', 'close')
+    await load()
+    expect(pane.screen).toBe('chat B')
+  })
+
+  test('something is on screen when a chat that was pressed is gone, and the one before was closed', async () => {
+    const load = pane.waits.hold('B')
+    pane.gone.add('B')
+    await pane.openPast('B')
+    await pane.press('A', 'close')
+    await load()
+    expect(pane.screen).toBe('terminal Terminal')
   })
 })
 

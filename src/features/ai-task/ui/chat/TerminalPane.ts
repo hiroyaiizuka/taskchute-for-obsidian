@@ -49,7 +49,7 @@ export class TerminalPane {
   async put(command: string): Promise<boolean> {
     await this.ready
     const put = this.adapter.putText?.(command) ?? false
-    this.adapter.focus()
+    if (!this.el.hasClass('is-hidden')) this.adapter.focus()
     return put
   }
 

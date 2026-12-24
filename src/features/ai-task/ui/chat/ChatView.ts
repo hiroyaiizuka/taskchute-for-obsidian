@@ -120,6 +120,8 @@ export class ChatView extends ItemView {
   /** The terminal on screen, over the chat. */
   private terminal: string | null = null
   private lastTerminal: string | null = null
+  /** What was pressed last, until it is on screen; `tab` when it was one. */
+  private opening: { tab?: ChatTab } | null = null
   private shown: Shown | null = null
   private conversation: ChatConversation | null = null
   /** The chat of another device on screen, instead of `shown`. */
@@ -172,7 +174,7 @@ export class ChatView extends ItemView {
       projectName: (path) => this.host.projectName(path) ?? '',
       selected: () => this.selected(),
       openActive: (runId) => this.openRun(runId),
-      openPast: (item) => void this.openPast(item),
+      openPast: (item) => void this.openPast(item).then((opened) => opened || this.fillScreen()),
       openElsewhere: (id) => this.openElsewhere(id),
       close: (chat) => void this.closeChat(chat),
       create: () => this.createHere(),
@@ -189,8 +191,7 @@ export class ChatView extends ItemView {
     this.register(this.currentScreen.watch(() => this.scheduleList(false)))
     const unwatchShared = this.host.sharedChats?.()?.onChange(() => {
       this.scheduleList(false)
-      const { elsewhere } = this
-      if (elsewhere && this.sharedChat(elsewhere.id) !== elsewhere) this.openElsewhere(elsewhere.id)
+      this.followElsewhere()
     })
     if (unwatchShared) this.register(unwatchShared)
     this.watchManager()
@@ -238,38 +239,57 @@ export class ChatView extends ItemView {
       this.openRun(live.id)
       return
     }
-    await this.openFromHistory(new Set(threads.map(({ host, sessionId }) => threadKey(host, sessionId))))
+    if (!(await this.openFromHistory(new Set(threads.map(({ host, sessionId }) => threadKey(host, sessionId)))))) this.fillScreen()
   }
 
   /** False when none of them is there any more. */
-  private async openFromHistory(only: ReadonlySet<string>): Promise<boolean> {
+  private async openFromHistory(only: ReadonlySet<string>, isLast = this.press()): Promise<boolean> {
     const found = this.manager?.getSessionHistory()
     await found?.history.refresh()
     for (const archived of [false, true]) {
       const page = await found?.history.page({ folder: found.folder, only, archived, limit: 1 })
-      if (page?.items[0]) return this.openPast(page.items[0])
+      if (page?.items[0]) return this.openPast(page.items[0], isLast)
     }
+    isLast()
     notifyGone()
     return false
   }
 
   private openElsewhere(id: string): void {
     const chat = this.sharedChat(id)
-    this.leaveChat()
     if (!chat) {
+      this.leaveChat()
       this.showList()
       return
     }
-    this.elsewhere = chat
+    this.opening = null
+    this.fillElsewhere(chat)
     this.hideTerminal()
+    this.contentEl.addClass('is-chat')
+    this.drawTabs()
+    this.list?.render()
+  }
+
+  private fillElsewhere(chat: SharedChat): void {
+    this.leaveChat()
+    this.elsewhere = chat
     drawSharedChat(this.chatEl, chat, {
       app: this.host.app,
       openFile: (path) => this.host.openNote(path),
       startedText: dayAndTime(chat.startedAt),
     })
-    this.contentEl.addClass('is-chat')
-    this.drawTabs()
-    this.list?.render()
+  }
+
+  /** It may have changed on its own device; what is on screen stays. */
+  private followElsewhere(): void {
+    const { elsewhere } = this
+    const chat = elsewhere && this.sharedChat(elsewhere.id)
+    if (!elsewhere || chat === elsewhere) return
+    if (chat) this.fillElsewhere(chat)
+    else {
+      this.leaveChat()
+      if (this.terminal === null) this.toList()
+    }
   }
 
   private sharedChat(id: string): SharedChat | undefined {
@@ -278,14 +298,30 @@ export class ChatView extends ItemView {
 
   /** The list; beside a wide chat it is there anyway. */
   showList(tab?: ChatListTab): void {
+    this.opening = null
+    if (tab) this.list?.showTab(tab)
+    this.toList()
+  }
+
+  private toList(): void {
     if (this.elsewhere) this.leaveChat()
     this.contentEl.removeClass('is-chat')
-    if (tab) this.list?.showTab(tab)
     this.drawTabs()
     this.list?.render()
   }
 
   // --- the tabs ---
+
+  /** Before what was pressed is loaded. Returns what tells, once, whether it is to be shown then: nothing else was pressed since. */
+  private press(tab?: ChatTab): () => boolean {
+    const pressed = { tab }
+    this.opening = pressed
+    return () => {
+      if (this.opening !== pressed) return false
+      this.opening = null
+      return true
+    }
+  }
 
   /** What can be opened: a chat with one of the AIs, or a terminal. */
   private openAddMenu(button: HTMLElement): void {
@@ -327,9 +363,10 @@ export class ChatView extends ItemView {
       this.openRun(tab.runId)
       return
     }
+    const isLast = this.press(tab)
     const opened = tab.item
-      ? await this.openPast(tab.item)
-      : tab.sessionId !== undefined && (await this.openFromHistory(new Set([threadKey(tab.host, tab.sessionId)])))
+      ? await this.openPast(tab.item, isLast)
+      : tab.sessionId !== undefined && (await this.openFromHistory(new Set([threadKey(tab.host, tab.sessionId)]), isLast))
     if (!opened) this.dropTab(tab)
   }
 
@@ -361,22 +398,26 @@ export class ChatView extends ItemView {
   private dropTab(tab: ChatTab | TerminalTab): void {
     const at = this.tabs.indexOf(tab)
     if (at < 0) return
-    const onScreen = this.selectedTab() === tab.id
     this.tabs.splice(at, 1)
     if (tab.kind === 'terminal') {
       this.terminals.get(tab.id)?.destroy()
       this.terminals.delete(tab.id)
       if (this.terminal === tab.id) this.hideTerminal()
-    } else if (tab === this.chatTab) {
-      const covered = this.terminal !== null
-      this.leaveChat()
-      if (covered) this.contentEl.addClass('is-chat')
+    } else {
+      if (this.opening?.tab === tab) this.opening = null
+      if (tab === this.chatTab) this.leaveChat()
+      if (tab.resuming) this.closed.push(tab)
     }
-    if (tab.kind === 'chat' && tab.resuming) this.closed.push(tab)
-    const next = this.chatTab ?? this.tabs[at] ?? this.tabs[at - 1]
-    if (!onScreen) this.drawTabs()
+    this.fillScreen(at)
+  }
+
+  /** Where nothing is left on screen, and nothing is about to be: the tab at this place, or the list. */
+  private fillScreen(at = this.tabs.length): void {
+    const next = this.tabs[at] ?? this.tabs[at - 1]
+    const isEmpty = this.contentEl.hasClass('is-chat') && !this.terminal && !this.conversation && !this.elsewhere
+    if (!isEmpty || this.opening) this.drawTabs()
     else if (next) void this.openTab(next.id)
-    else this.showList()
+    else this.toList()
   }
 
   private forgetTabs(): void {
@@ -384,6 +425,7 @@ export class ChatView extends ItemView {
     this.terminals.clear()
     this.tabs = []
     this.closed = []
+    this.opening = null
     this.hideTerminal()
   }
 
@@ -441,8 +483,13 @@ export class ChatView extends ItemView {
 
   // --- the terminals ---
 
-  /** Starts a terminal in the folder of the vault, and shows it. */
-  private openTerminal(): string | undefined {
+  private openTerminal(): void {
+    const id = this.startTerminal()
+    if (id !== undefined) this.showTerminal(id)
+  }
+
+  /** Starts a terminal in the folder of the vault. */
+  private startTerminal(): string | undefined {
     const { manager } = this
     if (!manager) return undefined
     const name = t('aiChat.terminal', 'Terminal')
@@ -452,7 +499,6 @@ export class ChatView extends ItemView {
     try {
       const { id } = manager.startShellSession({ name: count === 1 ? name : `${name} ${count}` })
       this.followTerminals()
-      this.showTerminal(id)
       return id
     } catch (error) {
       console.error('[ChatView] Could not start a terminal', error)
@@ -461,15 +507,25 @@ export class ChatView extends ItemView {
     }
   }
 
-  private showTerminal(id: string): void {
+  /** Hidden until it is shown; undefined when it has ended. */
+  private terminalPane(id: string): TerminalPane | undefined {
     const { manager } = this
     const record = manager?.getRun(id)
-    if (!manager || !record) return
+    const known = this.terminals.get(id)
+    if (known || !manager || !record) return known
+    const pane = new TerminalPane(this.terminalsEl, manager, record)
+    pane.show(false)
+    this.terminals.set(id, pane)
+    return pane
+  }
+
+  private showTerminal(id: string): void {
+    if (!this.terminalPane(id)) return
+    this.opening = null
     this.terminal = id
     this.lastTerminal = id
     this.contentEl.addClasses(['is-chat', 'is-terminal'])
     this.chatEl.toggleAttribute('inert', true)
-    if (!this.terminals.has(id)) this.terminals.set(id, new TerminalPane(this.terminalsEl, manager, record))
     for (const [each, pane] of this.terminals) pane.show(each === id)
     this.drawTabs()
     this.list?.render()
@@ -494,11 +550,12 @@ export class ChatView extends ItemView {
 
   /** Puts the command in a terminal that is free, or a new one. */
   private async toTerminal(command: string): Promise<void> {
-    const used = await this.freeTerminal()
-    if (used !== undefined) this.showTerminal(used)
-    const id = used ?? this.openTerminal()
+    const isLast = this.press()
+    const id = (await this.freeTerminal()) ?? this.startTerminal()
+    const isShown = isLast()
     if (id === undefined) return
-    if ((await this.terminals.get(id)?.put(command)) !== false) return
+    if (isShown) this.showTerminal(id)
+    if ((await this.terminalPane(id)?.put(command)) !== false) return
     await this.contentEl.win.navigator.clipboard.writeText(command)
     new Notice(t('aiChat.severalLines', 'This shell would run the lines at once, so they were copied instead. Paste them when you are ready.'))
   }
@@ -562,27 +619,35 @@ export class ChatView extends ItemView {
     // The chat on screen is left for another: what was being written goes along.
     const shownId = this.shown?.kind === 'run' ? this.shownRecord()?.id : undefined
     const leaves = same?.id !== shownId && unsent.some(({ id }) => id === shownId)
-    const written = draft ?? (leaves ? this.screen?.composer.draft : undefined)
     const left = this.chatTab
+    const isLast = this.press()
     const open = (runId: string): void => {
       this.openRun(runId)
+      const written = leaves ? left?.draft : draft
       if (leaves && left) left.draft = undefined
       if (written) this.screen?.composer.restore(written)
       this.screen?.composer.focus()
     }
-    const said = send === undefined ? undefined : { text: send, attachments: [] }
     if (same) {
       // They may have been written or changed since it was opened.
       void manager.readInstructions(same).then(() => {
-        open(same.id)
-        if (said) void this.send(said)
+        if (isLast()) open(same.id)
+        if (send !== undefined) manager.getConversation(same.id)?.send({ text: send, attachments: [] })
       })
       return
     }
     const folder = manager.getSessionHistory()?.folder
-    if (folder === undefined) return
+    if (folder === undefined) {
+      isLast()
+      return
+    }
     manager.startAgentSession({ host: wanted, cwd: folder, name: '', prompt: send ?? '', project, bot }).then(
       (record) => {
+        if (!isLast()) {
+          // An empty chat that nobody sees is of no use.
+          if (send === undefined) manager.stopRun(record.id)
+          return
+        }
         open(record.id)
         // The other empty chat is of no use any more.
         for (const { id } of unsent) {
@@ -591,7 +656,11 @@ export class ChatView extends ItemView {
           if (tab) this.dropTab(tab)
         }
       },
-      (error: unknown) => notifyFailure(error),
+      (error: unknown) => {
+        isLast()
+        notifyFailure(error)
+        this.fillScreen()
+      },
     )
   }
 
@@ -688,15 +757,19 @@ export class ChatView extends ItemView {
     })
   }
 
-  private async openPast(item: AgentSessionListItem): Promise<boolean> {
+  /** False when it is gone; it is not opened either when something else was pressed meanwhile. */
+  private async openPast(item: AgentSessionListItem, isLast = this.press()): Promise<boolean> {
     const { manager } = this
     const found = manager?.getSessionHistory()
+    const isThere = manager && found && (await found.history.canResume(item))
+    const isShown = isLast()
     if (!manager || !found) return false
-    if (!(await found.history.canResume(item))) {
+    if (!isThere) {
       notifyGone()
       await this.list?.refresh()
       return false
     }
+    if (!isShown) return true
     const title = manager.getChatThreads()?.find(item.host, item.id)?.name || item.title
     const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title, item }
     const conversation = manager.viewConversation(chat)
@@ -723,14 +796,16 @@ export class ChatView extends ItemView {
     const tab = this.tabs.find((each) => each.kind === 'chat' && each.runId === runId)
     if (tab) this.dropTab(tab)
     if (this.shown?.kind === 'run' && this.shown.runId === runId) this.leaveChat()
-    if (LIVE.has(record.status)) await this.host.stop(record)
-    else manager.releaseRun(runId)
+    const isLive = LIVE.has(record.status)
+    if (!isLive) manager.releaseRun(runId)
     this.showList()
+    if (isLive) await this.host.stop(record)
   }
 
   // --- the chat ---
 
   private show(shown: Shown, conversation: ChatConversation): void {
+    this.opening = null
     const tab = this.tabOf(shown, conversation)
     const isBeingWritten = tab.draft !== undefined
     this.fill(tab, shown, conversation)
