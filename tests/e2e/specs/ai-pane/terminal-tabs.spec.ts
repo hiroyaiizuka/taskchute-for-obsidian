@@ -103,17 +103,31 @@ test("turning AI off asks first while something runs in a terminal, and AI stays
   await page.keyboard.type("sleep 300\n")
   await expect(tab(page, "sleep")).toBeVisible({ timeout: 15_000 })
 
-  // The settings can be a window of their own.
-  const ownWindow = page.context().waitForEvent("page", { timeout: 5_000 }).catch(() => null)
-  await page.evaluate((id) => {
-    const { licenseManager } = window.app.plugins.plugins[id] as { licenseManager: { syncFromServer: () => Promise<unknown> } }
-    licenseManager.syncFromServer = () => Promise.resolve({ status: "active" })
-    window.app.setting.open()
-    window.app.setting.openTabById(id)
-  }, PLUGIN_ID)
-  const settings = (await ownWindow) ?? page
-  await settings.locator(".setting-item", { hasText: "Pro settings" }).first().click()
-  const enabled = settings.locator(".setting-item", { hasText: "Enable AI tasks" }).locator(".checkbox-container")
+  let settings = page
+  let enabled = page.locator(".checkbox-container")
+  const openSettings = async (): Promise<void> => {
+    // They can be a window of their own.
+    const ownWindow = page.context().waitForEvent("page", { timeout: 5_000 }).catch(() => null)
+    await page.evaluate((id) => {
+      const { licenseManager } = window.app.plugins.plugins[id] as { licenseManager: { syncFromServer: () => Promise<unknown> } }
+      licenseManager.syncFromServer = () => Promise.resolve({ status: "active" })
+      window.app.setting.open()
+      window.app.setting.openTabById(id)
+    }, PLUGIN_ID)
+    settings = (await ownWindow) ?? page
+    enabled = settings.locator(".setting-item", { hasText: "Enable AI tasks" }).locator(".checkbox-container")
+    const pro = settings.locator(".setting-item", { hasText: "Pro settings" }).first()
+    await expect(enabled.or(pro).first()).toBeVisible()
+    // Opened again, they may be on the page they were left on.
+    if (!(await enabled.isVisible())) await pro.click()
+  }
+  const openSettingsAgain = async (): Promise<void> => {
+    await page.evaluate(() => window.app.setting.close())
+    await expect.poll(async () => settings.isClosed() || !(await enabled.isVisible().catch(() => false))).toBe(true)
+    await openSettings()
+  }
+  const isAiThere = () => page.evaluate((id) => Boolean((window.app.plugins.plugins[id] as { aiTaskManager?: unknown }).aiTaskManager), PLUGIN_ID)
+  await openSettings()
   await expect(enabled).toHaveClass(/is-enabled/)
   const question = async (): Promise<Locator> => {
     const places = [page, settings].map((each) => each.locator(".taskchute-confirm-modal"))
@@ -124,11 +138,19 @@ test("turning AI off asks first while something runs in a terminal, and AI stays
   await enabled.click()
   await (await question()).getByRole("button", { name: "Cancel" }).click()
   await expect(enabled, "the switch is on again").toHaveClass(/is-enabled/)
+  await openSettingsAgain()
+  await expect(enabled, "it is still on when the settings are opened again").toHaveClass(/is-enabled/)
+  expect(await isAiThere()).toBe(true)
   await expect(tab(page, "sleep")).toBeVisible()
+  await expect(tab(page, "Install tco")).toBeVisible()
 
   await enabled.click()
   await (await question()).getByRole("button", { name: "Stop and turn off" }).click()
   await expect(enabled).not.toHaveClass(/is-enabled/)
+  await expect(page.locator(".ai-chat__open-tab")).toHaveCount(0)
+  await openSettingsAgain()
+  await expect(enabled, "it is still off when the settings are opened again").not.toHaveClass(/is-enabled/)
+  expect(await isAiThere()).toBe(false)
   await expect(page.locator(".ai-chat__open-tab")).toHaveCount(0)
 })
 

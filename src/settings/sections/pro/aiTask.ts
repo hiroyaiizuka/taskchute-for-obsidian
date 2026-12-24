@@ -93,10 +93,21 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
   /** Opens the drawer of an agent in the rendered list, at its path. */
   const pathOpeners = new Map<AiTaskHost, () => void>()
   let setupStatus: AgentSetupStatus | null = null
+  let enabledToggle: ToggleComponent | undefined
+  let isShowingEnabled = false
 
   const getSetupStatus = (ctx: SectionContext): AgentSetupStatus => {
     setupStatus ??= new AgentSetupStatus(ctx.plugin, (host) => pathOpeners.get(host)?.())
     return setupStatus
+  }
+
+  const setEnabled = async (ctx: SectionContext, value: boolean): Promise<void> => {
+    await handleAiTaskEnabledToggle(ctx.plugin, guard, value)
+    // The switch turned when it was pressed; the setting may have stayed. Setting it can report a change too.
+    isShowingEnabled = true
+    enabledToggle?.setValue(ctx.plugin.settings.aiTaskEnabled ?? false)
+    isShowingEnabled = false
+    setupStatus?.draw()
   }
 
   const isDrawerOpen = (ctx: SectionContext, agent: AiAgentDefinition): boolean => {
@@ -350,10 +361,14 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
                 "settings.aiTask.enableDesc",
                 "Hand tasks to an AI (Claude Code, Codex, Cursor, or Antigravity) and chat with it in the AI run pane (desktop only).",
               ),
-              control: {
-                type: "toggle",
-                key: "aiTaskEnabled",
-                defaultValue: false,
+              render: (setting) => {
+                setting.addToggle((toggle) => {
+                  enabledToggle = toggle
+                    .setValue(ctx.plugin.settings.aiTaskEnabled ?? false)
+                    .onChange((value) => {
+                      if (!isShowingEnabled) void setEnabled(ctx, value)
+                    })
+                })
               },
             },
             {
@@ -450,11 +465,7 @@ export function aiTaskSection(guard: AiTaskToggleGuard): SectionModule {
         // Not one of the ordinary toggles: the service owns persisting, waiting
         // out any previous runtime, and dropping completions that a newer
         // toggle or a reloaded plugin has overtaken.
-        write: async (value, ctx) => {
-          // The switch shows the new value already.
-          if (!(await handleAiTaskEnabledToggle(ctx.plugin, guard, Boolean(value)))) ctx.update()
-          setupStatus?.draw()
-        },
+        write: (value, ctx) => setEnabled(ctx, Boolean(value)),
       },
       aiBotsOnThisComputer: {
         read: (ctx) => ctx.plugin.bots?.runner.host === "here",
