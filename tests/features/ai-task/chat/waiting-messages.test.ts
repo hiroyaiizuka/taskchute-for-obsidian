@@ -285,7 +285,6 @@ describe('after ■, the messages that waited', () => {
       ['before it has started', 'removes the first one', { sent: ['one', 'two'], waiting: ['waits 2'], box: '' }],
       ['before it has started', 'sends one more', { sent: ['one', 'two'], waiting: both, box: 'three' }],
       ['once it has started, before its AI has opened it', 'goes to another chat and comes back', { sent: ['one', 'two'], waiting: both, box: '' }],
-      ['once it has started, before its AI has opened it', 'closes its tab and opens it from the list', { sent: ['one', 'two'], waiting: both, box: '' }],
       ['once it has started, before its AI has opened it', 'takes the first one into the box', { sent: ['one', 'two'], waiting: ['waits 2'], box: 'waits 1' }],
       ['once it has started, before its AI has opened it', 'removes the first one', { sent: ['one', 'two'], waiting: ['waits 2'], box: '' }],
       ['once it has started, before its AI has opened it', 'sends one more', { sent: ['one', 'two', 'three'], waiting: both, box: '' }],
@@ -301,6 +300,17 @@ describe('after ■, the messages that waited', () => {
       opened()
       await finish()
       expect({ ...now(), box: box() }).toEqual(expected)
+    })
+
+    // × may end the AI that has started: then what it did not get can also be in the box.
+    test('once it has started, before its AI has opened it, the person closes its tab and opens it from the list: each is there once', async () => {
+      await does('disk')
+      await ACTS['closes its tab and opens it from the list']()
+      opened()
+      await finish()
+      const { sent, waiting: left } = now()
+      expect([...sent, ...left, ...box().split('\n').filter(Boolean)].sort()).toEqual(['one', 'two', ...both])
+      expect(sent.filter((text) => both.includes(text))).toEqual([])
     })
 
     test('the new one is sent when the chat was pressed just before it started, and came up after', async () => {

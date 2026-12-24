@@ -63,6 +63,11 @@ export class TaskReloadCoordinator {
     }
   }
 
+  /** Resolves once no reload is under way: until then the rows are being replaced. */
+  async settled(): Promise<void> {
+    while (this.reloadPromise) await this.reloadPromise.catch(() => undefined)
+  }
+
   private async runReloadCycle(options: ReloadOptions): Promise<void> {
     let current: ReloadOptions | null = options
     while (current) {
