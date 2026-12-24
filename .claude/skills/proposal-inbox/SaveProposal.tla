@@ -7,10 +7,11 @@ VARIABLES plan, alive, taken, file, revised, task, new, text, edited, seen, wrot
 vars == <<plan, alive, taken, file, revised, task, new, text, edited, seen, wrote, noted, runs, spoiled>>
 
 Conversation == <<"make", "note", "ask", "replace", "note", "remove">>
-List == <<"ask", "replace", "make", "note", "remove">>
+\* A goal's text goes before its tasks, a project's after. A run may mix the two, which only adds orders.
+List == {<<"ask", "replace", "make", "note", "remove">>, <<"ask", "make", "replace", "note", "remove">>}
 Wanted == {"task", "text"} \cup (IF taken = "second" THEN {"new"} ELSE {})
 
-Init == /\ plan \in {Conversation, List} /\ alive = TRUE /\ taken = "first"
+Init == /\ plan \in {Conversation} \cup List /\ alive = TRUE /\ taken = "first"
         /\ file = (IF Fault = "removeFirst" THEN "none" ELSE "first") /\ revised = FALSE
         /\ task = 0 /\ new = 0 /\ text = "old" /\ edited = FALSE /\ seen = "nothing"
         /\ wrote = {} /\ noted = {} /\ runs = 1 /\ spoiled = FALSE
@@ -45,8 +46,9 @@ Remove == /\ At("remove")
 
 Stop == /\ alive /\ plan # <<>> /\ alive' = FALSE
         /\ UNCHANGED <<plan, taken, file, revised, task, new, text, edited, seen, wrote, noted, runs, spoiled>>
-\* Nothing finishes: a task just made is not on record.
-QuitObsidian == /\ Quits /\ alive /\ plan # <<>> /\ alive' = FALSE /\ plan' = <<>> /\ wrote' = {}
+\* Nothing finishes. "any": also while a task just made is not on record.
+QuitObsidian == /\ Quits = "any" \/ (Quits = "recorded" /\ wrote \subseteq {"text"})
+                /\ alive /\ plan # <<>> /\ alive' = FALSE /\ plan' = <<>> /\ wrote' = {}
                 /\ UNCHANGED <<taken, file, revised, task, new, text, edited, seen, noted, runs, spoiled>>
 EditByHand == /\ ~edited /\ edited' = TRUE /\ text' = "hand"
               /\ UNCHANGED <<plan, alive, taken, file, revised, task, new, seen, wrote, noted, runs, spoiled>>
@@ -54,7 +56,7 @@ SendRevised == /\ ~revised /\ plan # <<>> /\ revised' = TRUE /\ file' = "second"
                /\ UNCHANGED <<plan, alive, taken, task, new, text, edited, seen, wrote, noted, runs, spoiled>>
 \* The list offers what is left only once the earlier save has ended.
 SaveLeftovers == /\ plan = <<>> /\ file # "none" /\ runs < 3 /\ runs' = runs + 1
-                 /\ plan' = List /\ alive' = TRUE /\ taken' = file /\ seen' = "nothing"
+                 /\ plan' \in List /\ alive' = TRUE /\ taken' = file /\ seen' = "nothing"
                  /\ UNCHANGED <<file, revised, task, new, text, edited, wrote, noted, spoiled>>
 End == plan = <<>> /\ UNCHANGED vars
 

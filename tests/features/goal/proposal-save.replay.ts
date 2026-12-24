@@ -12,6 +12,7 @@ const proposal = { tasks: [{ name: 'Once' }, { name: 'Later' }], update: { conte
 const revised = { ...proposal, tasks: [...proposal.tasks, { name: 'New' }] }
 
 const tasks = (disk: Disk) => disk.made('Tasks').map(name => name.replace(/^Tasks\/|\.md$/g, '')).sort()
+const key = (name: string) => `task:${name.toLowerCase()}`
 const body = (disk: Disk) => disk.note().trim().split('\n').at(-1)
 const editByHand = (disk: Disk) => disk.edit(disk.note().replace(/(Body|Draft)\n$/, 'Manual\n'))
 
@@ -52,20 +53,27 @@ async function clear(disk: Disk) {
   document.body.replaceChildren()
 }
 
-/** Holds the save just before each read or write in turn. `disturb` decides when it goes on. */
-async function atEveryStep<T>(from: From, disturb: (disk: Disk, goOn: () => Promise<void>) => Promise<T>): Promise<T[]> {
+// Holds the save just before each read or write in turn. `disturb` decides when it goes on.
+// `noted` is all that was on record until then, even if the record is gone again.
+async function atEveryStep<T>(
+  from: From, disturb: (disk: Disk, goOn: () => Promise<void>, noted: Set<string>) => Promise<T>,
+): Promise<T[]> {
   const results: T[] = []
   for (;;) {
     const disk = proposalDisk('project')
     let step = 0
     let release: (() => void) | undefined
-    disk.hook.on = () => step++ === results.length ? new Promise<void>(resolve => { release = resolve }) : undefined
+    const noted = new Set<string>()
+    disk.hook.on = () => {
+      disk.recorded().forEach(item => noted.add(item))
+      return step++ === results.length ? new Promise<void>(resolve => { release = resolve }) : undefined
+    }
     await propose(disk, from)
     await approve(from)
     if (!release) break
     const held = release
     disk.hook.on = undefined
-    results.push(await disturb(disk, async () => { held(); await advance() }))
+    results.push(await disturb(disk, async () => { held(); await advance() }, noted))
     await clear(disk)
   }
   expect(results.length).toBeGreaterThan(8)
@@ -81,22 +89,28 @@ describe.each(['conversation', 'list'] as const)('a proposal saved from the %s',
       await disk.watch()
       await saveLeftovers(disk)
       await goOn()
+      const noted = tasks(disk).every(name => disk.recorded().includes(key(name)))
       const edited = body(disk) === 'Draft'
       if (edited) editByHand(disk)
       if (again) await resend(disk)
       await saveLeftovers(disk)
-      return { tasks: tasks(disk), body: body(disk) === (edited ? 'Manual' : 'Draft') }
-    }), { tasks: ['Later', 'Once'], body: true })
+      return { noted, tasks: tasks(disk), body: body(disk) === (edited ? 'Manual' : 'Draft') }
+    }), { noted: true, tasks: ['Later', 'Once'], body: true })
   })
 
-  test.each([false, true])('is not lost when Obsidian quits at any step (sent again: %s)', async again => {
-    each(await atEveryStep(from, async disk => {
+  test.each([false, true])('is not lost, nor repeated once on record, when Obsidian quits at any step (sent again: %s)', async again => {
+    let repeated = 0
+    each(await atEveryStep(from, async (disk, _goOn, noted) => {
+      // SKILL.md, "Known gap": what was made and not yet noted may be made a second time.
+      const gap = tasks(disk).filter(name => !noted.has(key(name))).map(name => name + ' 2')
       await disk.restart()
       if (again) await resend(disk)
       await disk.watch()
       await saveLeftovers(disk)
-      return { tasks: ['Later', 'Once'].every(name => tasks(disk).includes(name)), body: body(disk) }
-    }), { tasks: true, body: 'Draft' })
+      repeated += tasks(disk).filter(name => gap.includes(name)).length
+      return { tasks: tasks(disk).filter(name => !gap.includes(name)), body: body(disk) }
+    }), { tasks: ['Later', 'Once'], body: 'Draft' })
+    expect(repeated).toBeGreaterThan(0) // 0: the known gap is gone. Ask for each task once, and update SKILL.md.
   })
 
   test.each([false, true])('is saved once when Obsidian quits outside a save (saved before: %s)', async before => {

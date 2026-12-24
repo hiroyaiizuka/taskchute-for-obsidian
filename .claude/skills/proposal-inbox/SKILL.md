@@ -41,6 +41,7 @@ saved, and on no other. It is not a required check. It holds the version and che
 2. `point the fault … at the same step again`: the line a fault replaces was edited. Update `from`
    and `to` in `check.mjs` so that the fault does the same harm to the new code.
 3. `The replay no longer finds …`: the replay lost its use. Fix it before trusting a pass.
+   `The known gap is gone`, or `repeated` is 0: the gap below was closed. Follow the message.
 4. The model failed: read the path with `/statechart` and repeat it on the code before calling it a bug.
 
 ## Which code a step stands for
@@ -61,12 +62,16 @@ After a change here, confirm each row, then move the commit above forward.
 ## Known gap
 
 `Once` does not hold when Obsidian itself quits, or its window reloads, after a task is made and before
-`.written.json` is saved. The task is offered again, and saving it makes a second note. The model
-shows the path when `Quits` is `TRUE`. The replay therefore asks only for `Kept` when Obsidian quits
-during a save, and for `Once` too when it quits with the review open or after the save.
+`.written.json` is saved. The task is offered again, and saving it makes a second note. It happens in a
+save from the conversation and from the list. The model shows the path when `Quits` is `"any"`. Both
+checks let only such a task be made twice, and fail when it no longer is.
 
 ## Not covered
 
+- A failed write of `.written.json`: both checks take it to succeed. The save then goes on, and
+  after a restart a task may be made twice.
+- A proposal the person turns down: "Discard" in the list, or a review in the conversation saved with
+  nothing chosen, removes the file with what is not saved.
 - Child goals, log lines and the sections of a goal. The unit tests in `tests/features/goal/` cover them.
 - Two plugin bundles at once (`proposal-reload.test.ts`), and the shell after the AI's CLI ended
   (`session-proposal-shell.test.ts`).

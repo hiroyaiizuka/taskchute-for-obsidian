@@ -14,20 +14,25 @@ const here = path.dirname(fileURLToPath(import.meta.url))
 const repo = path.resolve(here, "../../..")
 const inbox = "src/features/goal/proposal/ProposalInbox.ts"
 const applier = "src/features/goal/proposal/AiProposalApplier.ts"
+const importer = "src/features/goal/proposal/UnappliedProposalImporter.ts"
 
-// The same four faults in the model and in the code. `from` has to be in the file exactly once.
+// The same four faults in the model and in the code. `from` has to be in the file exactly once. `list` does the
+// same harm in `importer`, which saves from the list with code of its own.
 const FAULTS = [
   {
-    name: "removeFirst", rule: "Kept", test: /is not lost when Obsidian quits/,
+    name: "removeFirst", rule: "Kept", test: /is not lost/,
     file: inbox, from: "        previous = text\n", to: "        previous = text\n        await adapter.remove(path)\n",
+    list: ["      await retry.mark()\n", "      await retry.mark()\n      await adapter.remove(this.path)\n"],
   },
   {
     name: "noCompare", rule: "Kept", test: /leaves a revised one/,
     file: inbox, from: "          if (previous !== text || await adapter.read(path) !== text) return\n", to: "",
+    list: ["complete && !rewritten &&", "complete &&"],
   },
   {
     name: "noRecord", rule: "Once", test: /is saved once when Obsidian quits outside a save/,
     file: inbox, from: "    await adapter.write(path, JSON.stringify(keys))\n", to: "",
+    list: ["      await adapter.write(this.record, record)\n", ""],
   },
   {
     name: "noCheck", rule: "ByHand", test: /never replaces what is edited by hand/,
@@ -56,7 +61,7 @@ function runModel(name, config) {
   return { broken, trace: stdout }
 }
 
-/** The titles that failed in a copy of the code with `fault` in it. */
+/** The title and message of each test that failed in a copy of the code with `fault` in it. */
 function runCode(name, fault) {
   const dir = path.join(work, `code-${name}`)
   fs.mkdirSync(dir)
@@ -64,11 +69,13 @@ function runCode(name, fault) {
     fs.cpSync(path.join(repo, entry), path.join(dir, entry), { recursive: true })
   }
   fs.symlinkSync(path.join(repo, "node_modules"), path.join(dir, "node_modules"), "dir")
-  if (fault) {
-    const file = path.join(dir, fault.file)
+  const edits = fault ? [[fault.file, fault.from, fault.to]] : []
+  if (fault?.list) edits.push([importer, ...fault.list])
+  for (const [source, from, to] of edits) {
+    const file = path.join(dir, source)
     const text = fs.readFileSync(file, "utf8")
-    assert.equal(text.split(fault.from).length, 2, `${fault.file} changed: point the fault "${name}" at the same step again`)
-    fs.writeFileSync(file, text.replace(fault.from, () => fault.to))
+    assert.equal(text.split(from).length, 2, `${source} changed: point the fault "${name}" at the same step again`)
+    fs.writeFileSync(file, text.replace(from, () => to))
   }
   const out = path.join(dir, "result.json")
   const { stderr } = spawnSync(
@@ -80,7 +87,7 @@ function runCode(name, fault) {
   const { testResults } = JSON.parse(fs.readFileSync(out, "utf8"))
   const tests = testResults.flatMap((suite) => suite.assertionResults)
   assert(tests.length > 0, stderr)
-  const failed = tests.filter((test) => test.status !== "passed").map((test) => test.fullName)
+  const failed = tests.filter((test) => test.status !== "passed").map((test) => [test.fullName, ...test.failureMessages].join("\n"))
   console.log(`code ${name}: ${failed.length} of ${tests.length} failed`)
   if (!fault && failed.length) console.log(stderr)
   return failed
@@ -91,16 +98,23 @@ if (!process.argv.includes("--code")) {
   const config = fs.readFileSync(path.join(here, "SaveProposal.cfg"), "utf8")
   assert.equal(runModel("as it is", config).broken, null)
   for (const { name, rule } of FAULTS) assert.equal(runModel(name, config.replace('"none"', `"${name}"`)).broken, rule)
-  // Quitting: nothing is lost or replaced, but a task can be made twice (SKILL.md, "Known gap").
-  const quits = config.replace("Quits = FALSE", "Quits = TRUE")
+  // Quitting: nothing is lost or replaced, but a task not yet on record can be made twice (SKILL.md, "Known gap").
+  assert.equal(runModel("quits, on record", config.replace('"never"', '"recorded"')).broken, null)
+  const quits = config.replace('"never"', '"any"')
   assert.equal(runModel("quits", quits.replace("Kept Once ByHand", "Kept ByHand")).broken, null)
   const gap = runModel("quits, known gap", quits)
-  if (gap.broken) console.log(gap.trace.slice(gap.trace.indexOf("Error: Invariant")))
+  assert.equal(gap.broken, "Once", 'The known gap is gone: ask for Once at every quit, here and in the replay, and update "Known gap" in SKILL.md')
+  console.log(gap.trace.slice(gap.trace.indexOf("Error: Invariant")))
 }
 
 assert.deepEqual(runCode("as it is"), [])
 for (const fault of FAULTS) {
   const failed = runCode(fault.name, fault)
-  assert(failed.some((title) => fault.test.test(title)), `The replay no longer finds "${fault.name}"`)
+  for (const from of ["conversation", "list"]) {
+    // A comparison that differs, not a timeout or a crash.
+    const found = failed.find((test) => test.includes(`from the ${from}`) && fault.test.test(test) && test.includes(".toEqual("))
+    assert(found, `The replay no longer finds "${fault.name}" in a save from the ${from}`)
+    console.log(found.split("\n").filter((line, i) => !i || /^\s*[-+] /.test(line)).slice(0, 9).join("\n"))
+  }
 }
 console.log("The save keeps its rules, and every fault was found.")

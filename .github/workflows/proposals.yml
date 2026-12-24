@@ -11,6 +11,11 @@ on:
       - 'src/features/project/instructions/ProjectInstructionsStore.ts'
       - 'tests/features/goal/proposal-save.replay.ts'
       - 'tests/features/goal/proposalDisk.ts'
+      # What the check copies to run the code. Not package.json, which every release changes.
+      - 'tests/setup/**'
+      - '__mocks__/**'
+      - 'jest.config.js'
+      - 'tsconfig*.json'
       - '.claude/skills/proposal-inbox/**'
       - '.github/workflows/proposals.yml'
   workflow_dispatch:
