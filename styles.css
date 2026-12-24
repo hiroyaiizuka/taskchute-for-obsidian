@@ -4682,11 +4682,27 @@ body.is-phone .taskchute-modal .modal-button-container {
    responds to the pane it is in rather than to the window. */
 @container taskchute-list (max-width: 900px) {
   /* The project is the first thing to give way: it is context for the name, and
-     the name is what the row is for. Every pixel the list is short of 901 comes
-     off the project's 220 (901 - 220 = 681), so the name keeps the room it has
-     there. At 760px that leaves the folder and the link. */
+     the name is what the row is for. The name asks for its full width, and the
+     project gives up practically all that is missing, down to the folder, a
+     letter and the link. */
+  .task-item__main > .task-name-container {
+    flex-basis: auto;
+  }
+
   .task-item .taskchute-project-display {
-    max-width: min(160px, 100cqi - 681px);
+    flex-shrink: 99999;
+    min-width: min-content;
+    max-width: 160px;
+  }
+
+  /* Unwrapped text counts whole towards that min-content. One clamped line that
+     may break after any letter counts as a letter, and still ends in "…". */
+  .task-item .taskchute-project-name {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 1;
+    white-space: normal;
+    line-break: anywhere;
   }
 
   /* Unseen without a hover, but a finger would still press it. */
