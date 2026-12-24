@@ -218,9 +218,12 @@ describe('ChatConversation', () => {
     expect(chat.queue.map((draft) => draft.text)).toEqual(['and then?'])
 
     refuses = false
+    const before = chat.items.map(({ id }) => id)
     chat.goOn('Go on')
     await flush()
     expect(shown(chat)).toEqual(['reply: said again', 'user: and now?'])
+    // They are drawn as new ones, after one another.
+    expect(chat.items.filter(({ id }) => before.includes(id))).toEqual([])
     clients[1].finish()
     await flush()
     expect(clients.flatMap(({ prompts }) => prompts).map(([block]) => block)).toEqual([{ type: 'text', text: 'and now?' }, { type: 'text', text: 'and then?' }])
