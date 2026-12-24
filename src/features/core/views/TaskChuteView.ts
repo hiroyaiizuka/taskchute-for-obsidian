@@ -164,7 +164,6 @@ import type {
  */
 export const AI_TASK_BOARD_VIEW_STORAGE_KEY = 'taskchute-plus.ai-task-board-view'
 
-
 /**
  * Why a timer stops. 'settling': its AI ended, or was lost sight of (a renamed
  * note), so an AI still at work under the old name is left alone.

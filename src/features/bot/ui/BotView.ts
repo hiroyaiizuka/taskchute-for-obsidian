@@ -116,7 +116,7 @@ export class BotView extends ItemView {
     const heading = this.contentEl.createDiv({ cls: 'taskchute-screen-heading bot-view__header' })
     createScreenMenuButton(heading, this.plugin, null)
     heading.createEl('h2', { cls: 'bot-view__title', text: t('bot.title', 'Bot') })
-    createScreenButtons(heading, this.plugin, 'bots', () => undefined)
+    this.drawScreenButtons(heading)
     this.bodyEl = this.contentEl.createDiv({ cls: 'bot-view__body' })
     this.listEl = this.bodyEl.createDiv({ cls: 'bot-view__list' })
     this.resizeHandle(this.bodyEl, 'list')
@@ -176,8 +176,16 @@ export class BotView extends ItemView {
     return project === null ? { has: () => true } : { project, has: (origin) => origin.project === project }
   }
 
+  /** The ways to the other screens; the tree comes and goes with goals. */
+  private drawScreenButtons(heading: HTMLElement): void {
+    heading.querySelector('.taskchute-screen-buttons')?.remove()
+    createScreenButtons(heading, this.plugin, 'bots', () => undefined)
+  }
+
   /** Goals were turned on or off (viewNotifications). */
   onGoalFeatureSettingsChanged(): void {
+    const heading = this.contentEl.querySelector<HTMLElement>('.bot-view__header')
+    if (heading) this.drawScreenButtons(heading)
     this.goals = null
     this.draw()
     this.project?.onGoalFeatureSettingsChanged()
