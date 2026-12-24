@@ -1,3 +1,4 @@
+import type { TaskInstance } from '@/types'
 import { flush } from './aiRunTurnsHarness'
 import { Obsidian, TASKS } from './renamedNoteHarness'
 
@@ -30,6 +31,16 @@ describe('the day after the human task of a linked pair was renamed', () => {
       routine_start: '2026-12-16',
     })
 
+  /** Yesterday's AI is still at work, and only the timers of today are made: that of the AI with a start time typed in. */
+  const startOnlyTodaysTimers = async (view = obsidian.views[0]): Promise<void> => {
+    await obsidian.play(WRITE, view)
+    const { taskTimeController } = view as unknown as {
+      taskTimeController: { transitionToRunningWithStart(inst: TaskInstance, time: string): Promise<void> }
+    }
+    await taskTimeController.transitionToRunningWithStart(obsidian.row(REVIEW, view), new Date().toTimeString().slice(0, 5))
+    await flush()
+  }
+
   const until = {
     yesterdayIsOver: async (how: How) => {
       obsidian = new Obsidian('terminal')
@@ -52,7 +63,7 @@ describe('the day after the human task of a linked pair was renamed', () => {
         obsidian.closeViews()
         await obsidian.openView()
       }
-      await obsidian.play(WRITE)
+      await startOnlyTodaysTimers()
       obsidian.wait(3)
       expect(today()).toEqual({ human: 'running', ai: 'running' })
     },
@@ -108,7 +119,7 @@ describe('the day after the human task of a linked pair was renamed', () => {
         obsidian.closeViews()
         const before = await obsidian.openView(new Date(2026, 11, 16))
         const now = await obsidian.openView()
-        await obsidian.play(WRITE, now)
+        await startOnlyTodaysTimers(now)
 
         await end(how)
         await before.reloadTasksAndRestore()

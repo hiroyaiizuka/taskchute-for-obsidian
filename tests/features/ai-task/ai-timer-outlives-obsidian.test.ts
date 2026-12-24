@@ -133,6 +133,15 @@ async function startedLater(minutes: number, path = REPORT): Promise<void> {
   await app.views[0].saveRunningTasksState(row, previous)
 }
 
+/** Yesterday's AI is still at work, and only the timer of today is made: with a start time typed in. */
+async function startOnlyTodaysTimer(time: string): Promise<void> {
+  const { taskTimeController } = app.views[0] as unknown as {
+    taskTimeController: { transitionToRunningWithStart(inst: TaskInstance, time: string): Promise<void> }
+  }
+  await taskTimeController.transitionToRunningWithStart(app.row(REPORT), time)
+  await flush()
+}
+
 const clock = (time: string | number) => new Date(time).toTimeString().slice(0, 5)
 const nameOf = (path: string) => path.slice(TASKS.length + 1, -3)
 /** The running timers: whose, of which day, since when. */
@@ -552,7 +561,7 @@ describe('× on a chat', () => {
     app.wait(40)
     await reopen(DAY)
     const next = await goOn()
-    await app.play(REPORT)
+    await startOnlyTodaysTimer('09:40')
     expect(timers()).toEqual(['Report 16 09:00', 'Report 17 09:40'])
     app.wait(10)
     await closeChat(next!)
