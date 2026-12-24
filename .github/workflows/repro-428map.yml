@@ -1,0 +1,108 @@
+name: Reproduce the bugs found while mapping
+# Shows whether three suspected bugs happen, on Jest and on a real Obsidian.
+# Lives on ci/lev-repro-428map only, and changes nothing of the product.
+on:
+  push:
+    branches: [ci/lev-repro-428map]
+permissions:
+  contents: read
+concurrency:
+  group: repro-428map
+  cancel-in-progress: false
+jobs:
+  repro:
+    name: ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        version: [release-3.2.0, 3.1.13]
+    env:
+      VERSION: ${{ matrix.version }}
+      ROUNDS: "5"
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Reproduce
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          PROOF="$PWD/proof"
+          export REPRO_PROOF="$PROOF" REPRO_VERSION="$VERSION"
+          DIALOG_JEST=tests/features/project/instructions/edit-dialog-outside-change.repro.test.ts
+          CHAT_JEST=tests/features/ai-task/waiting-messages.repro.test.ts
+          DIALOG_E2E=specs/projects/edit-dialog-outside-change.repro.spec.ts
+          CHAT_E2E=specs/ai-pane/waiting-messages.repro.spec.ts
+          if [ "$VERSION" = 3.1.13 ]; then
+            BASE=af9ccf03f60cd68bf530e72046856792d91b1314
+            JEST=("$DIALOG_JEST")
+            E2E=("$DIALOG_E2E")
+            FROM="$PWD"
+            git worktree add --detach "$RUNNER_TEMP/old" "$BASE"
+            cp "$FROM/$DIALOG_JEST" "$RUNNER_TEMP/old/$DIALOG_JEST"
+            cp "$FROM/tests/e2e/$DIALOG_E2E" "$RUNNER_TEMP/old/tests/e2e/$DIALOG_E2E"
+            cp "$FROM/tests/e2e/helpers/repro.ts" "$RUNNER_TEMP/old/tests/e2e/helpers/repro.ts"
+            cd "$RUNNER_TEMP/old"
+          else
+            BASE=7ffd273d1d23dfecf156c4e585f7de1ef7c8a7e2
+            JEST=("$DIALOG_JEST" "$CHAT_JEST")
+            E2E=("$DIALOG_E2E" "$CHAT_E2E")
+          fi
+          git rev-parse HEAD
+          # The product is the one that is asked about; of the tests, only new files were added.
+          git diff --exit-code --stat "$BASE" -- src package.json package-lock.json esbuild.config.mjs styles.css manifest.json
+          git diff --exit-code --stat --diff-filter=a "$BASE" -- tests
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          npx jest --runInBand --coverage=false --verbose "${JEST[@]}" 2>&1 | tee "$PROOF/jest.log" || true
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          # Red is what a reproduced bug looks like. What counts is in outcomes.jsonl.
+          xvfb-run -a npm run test:e2e -- "${E2E[@]}" --repeat-each="$ROUNDS" --reporter=list 2>&1 | tee "$PROOF/e2e.log" || true
+          if [ "$VERSION" != 3.1.13 ]; then
+            REPRO_RECOVERY=1 xvfb-run -a npm run test:e2e -- "$DIALOG_E2E" -g "file recovery" --reporter=list 2>&1 | tee "$PROOF/recovery.log" || true
+          fi
+          echo "=== outcomes"
+          cat "$PROOF/outcomes.jsonl"
+          # Every test got to its end in every round.
+          node -e '
+            const lines = require("node:fs").readFileSync(process.argv[1], "utf8").trim().split("\n").map((line) => JSON.parse(line))
+            const all = new Map()
+            for (const { test, result } of lines.filter((line) => !line.recovery)) {
+              const row = all.get(test) ?? { bug: 0, ok: 0 }
+              row[result] += 1
+              all.set(test, row)
+            }
+            console.table(Object.fromEntries(all))
+            const rounds = Number(process.env.ROUNDS)
+            const wanted = process.env.VERSION === "3.1.13" ? 5 : 11
+            const short = Array.from(all.values()).filter(({ bug, ok }) => bug + ok !== rounds)
+            process.exit(all.size === wanted && short.length === 0 ? 0 : 1)
+          ' "$PROOF/outcomes.jsonl"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: repro-${{ matrix.version }}
+          path: proof/
+          retention-days: 90
+          if-no-files-found: error
