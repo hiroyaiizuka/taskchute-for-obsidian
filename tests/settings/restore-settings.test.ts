@@ -672,13 +672,13 @@ test('9. what is read while saves wait is what the last of them wrote', async ()
 
 describe('9. the computer for the Bots, chosen while they read the settings to see which it is', () => {
   const HERE = { id: 'example-this', name: 'Example this' }
+  const storeOf = (bot: object) => ({ bots: [bot], bot: () => bot, loaded: true, reload: async () => undefined, settleJobs: async () => undefined, runs: () => [], items: () => [], tell: () => undefined, onChange: () => () => undefined })
 
   test.each([['turned on', false], ['turned off', true]])('%s, it stays so', async (_, before) => {
     const chosen = { activeRunnerMachineId: before ? HERE.id : null, activeRunnerMachineName: before ? HERE.name : undefined }
     window.localStorage.setItem('taskchute-plus.device-id', HERE.id)
     const { plugin, readable } = await start({ [FILE]: text({ ...own(), ...chosen }) })
-    const store = { bots: [{ id: 'example', archived: true, jobs: [] }], loaded: true, reload: async () => undefined, runs: () => [], tell: () => undefined, onChange: () => () => undefined }
-    const bots = new BotRunner(plugin, store as never)
+    const bots = new BotRunner(plugin, storeOf({ id: 'example', archived: true, jobs: [] }) as never)
     const stop = bots.start()
     await wait(10)
     expect(bots.host).toBe(before ? 'here' : 'none')
@@ -693,6 +693,37 @@ describe('9. the computer for the Bots, chosen while they read the settings to s
     expect(bots.host).toBe(before ? 'none' : 'here')
     const names = [settingsOf(plugin), readable(FILE), readable(COPY)].map((one) => [Boolean(one?.activeRunnerMachineId), Boolean(one?.activeRunnerMachineName)])
     expect(names).toEqual(Array.from({ length: 3 }, () => [!before, !before]))
+  })
+
+  test('turned on during the first look, a job that passed while another computer had them is not made up for', async () => {
+    jest.setSystemTime(new Date(2026, 0, 14, 9, 30))
+    window.localStorage.setItem('taskchute-plus.device-id', HERE.id)
+    const { plugin } = await start({ [FILE]: text({ ...own(), activeRunnerMachineId: 'example-other' }) })
+    const job = { id: 'job', name: 'job', on: true, problem: null, kind: 'look', days: [0, 1, 2, 3, 4, 5, 6], times: ['09:00'] }
+    // This computer had them until yesterday.
+    plugin.app.saveLocalStorage('taskchute-plus.bot-handled.v1', { 'example:job': { at: new Date(2026, 0, 13, 9, 0).getTime(), times: '0,1,2,3,4,5,6 09:00' } })
+    const bots = new BotRunner(plugin, storeOf({ id: 'example', archived: false, jobs: [job], host: null }) as never)
+    Object.defineProperty(bots, 'canRun', { get: () => bots.host === 'here' })
+    const run = jest.spyOn(bots, 'run').mockResolvedValue()
+    const load = plugin.loadData.bind(plugin)
+    let pressed: Promise<void> | undefined
+    plugin.loadData = () => {
+      const read = load()
+      pressed ??= bots.runHere()
+      return read
+    }
+    const stop = bots.start()
+    await wait(10)
+    await pressed
+    expect(bots.host).toBe('here')
+    expect(run).not.toHaveBeenCalled()
+
+    // The next time comes.
+    jest.setSystemTime(new Date(2026, 0, 15, 9, 5))
+    window.dispatchEvent(new Event('focus'))
+    await wait(10)
+    stop()
+    expect(run).toHaveBeenCalledTimes(1)
   })
 })
 

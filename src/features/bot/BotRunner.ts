@@ -175,8 +175,11 @@ export class BotRunner {
     const { settings } = this.plugin
     const before = settings.activeRunnerMachineId
     const saved = (await this.plugin.loadData?.()) as Partial<typeof settings> | null | undefined
-    // Chosen here meanwhile, which what was read does not know of.
-    if (settings.activeRunnerMachineId !== before) return
+    // Chosen here meanwhile, which what was read does not know of. What passed before that is not made up for.
+    if (settings.activeRunnerMachineId !== before) {
+      this.isResting = true
+      return
+    }
     if (!saved || (saved.activeRunnerMachineId ?? null) === (settings.activeRunnerMachineId ?? null)) return
     settings.activeRunnerMachineId = saved.activeRunnerMachineId
     settings.activeRunnerMachineName = saved.activeRunnerMachineName

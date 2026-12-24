@@ -68,7 +68,7 @@ export class SettingsFile {
     }
     this.loadedFrom = 'file'
     if (stored !== undefined) {
-      // Neither the start nor a save waits for the copy, which iCloud may have to fetch first.
+      // The start does not wait for the copy, which iCloud may have to fetch first.
       if (stored !== null) void this.readCopy().then(() => this.inTurn(() => this.renewCopy()))
       return stored
     }
