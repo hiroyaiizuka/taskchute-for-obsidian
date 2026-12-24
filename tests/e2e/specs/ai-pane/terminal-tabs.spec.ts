@@ -105,15 +105,18 @@ test("turning AI off asks first while something runs in a terminal, and AI stays
 
   let settings = page
   let enabled = page.locator(".checkbox-container")
-  const openSettings = async (): Promise<void> => {
+  const openSettings = async (isFirst = false): Promise<void> => {
     // They can be a window of their own.
     const ownWindow = page.context().waitForEvent("page", { timeout: 5_000 }).catch(() => null)
-    await page.evaluate((id) => {
+    await page.evaluate(([id, isFirst]) => {
       const { licenseManager } = window.app.plugins.plugins[id] as { licenseManager: { syncFromServer: () => Promise<unknown> } }
       licenseManager.syncFromServer = () => Promise.resolve({ status: "active" })
       window.app.setting.open()
       window.app.setting.openTabById(id)
-    }, PLUGIN_ID)
+      // The rows were made as the plugin loaded, before the stubbed license.
+      const tab = window.app.setting.activeTab as { update?: () => void } | undefined
+      if (isFirst) tab?.update?.()
+    }, [PLUGIN_ID, isFirst] as const)
     settings = (await ownWindow) ?? page
     enabled = settings.locator(".setting-item", { hasText: "Enable AI tasks" }).locator(".checkbox-container")
     const pro = settings.locator(".setting-item", { hasText: "Pro settings" }).first()
@@ -127,7 +130,7 @@ test("turning AI off asks first while something runs in a terminal, and AI stays
     await openSettings()
   }
   const isAiThere = () => page.evaluate((id) => Boolean((window.app.plugins.plugins[id] as { aiTaskManager?: unknown }).aiTaskManager), PLUGIN_ID)
-  await openSettings()
+  await openSettings(true)
   await expect(enabled).toHaveClass(/is-enabled/)
   const question = async (): Promise<Locator> => {
     const places = [page, settings].map((each) => each.locator(".taskchute-confirm-modal"))
