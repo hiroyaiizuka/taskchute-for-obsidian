@@ -882,7 +882,8 @@ function ledgerStateOf(record: AiRunRecord, chat?: ChatConversation): RunState {
     endedAt,
     // The CLI of a chat can be started again within the run: its end says nothing.
     ...(mode === 'chat'
-      ? { activity: chat && chatActivity(chat) }
+      // Until it is running, its conversation is not opened yet and looks idle.
+      ? { activity: chat && status !== 'starting' ? chatActivity(chat) : undefined }
       : { endsWithProcess: record.endsWithProcess, cliEndedAt: record[CLI_ENDED_AT] }),
   }
 }

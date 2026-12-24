@@ -173,6 +173,11 @@ describe('chats in the run ledger (LEV-563)', () => {
       expect(row().activityAt).not.toBe(idleSince)
     })
 
+    test('a chat that starts is never said to be idle', async () => {
+      await start()
+      expect(told().map(({ status, activity }) => `${status} ${activity}`)).toEqual(['starting undefined', 'running working'])
+    })
+
     test('1,000 pieces of output write nothing', async () => {
       await start()
       const before = row()
