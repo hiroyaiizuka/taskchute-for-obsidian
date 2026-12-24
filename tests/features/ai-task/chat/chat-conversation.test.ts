@@ -182,6 +182,24 @@ describe('ChatConversation', () => {
     expect(events.filter(({ kind }) => kind === 'user-text')).toHaveLength(1)
   })
 
+  test('a command goes out alone, also when it is chosen before the agent has named its commands', async () => {
+    const commands = [{ name: 'review', description: 'Review' }]
+    const { clients: [other] } = await started()
+    other.events.onUpdate({ sessionUpdate: 'available_commands_update', availableCommands: commands })
+
+    const { chat, clients } = fakeConversation({ instructions: async () => 'Rules' })
+    chat.start()
+    expect(chat.commands).toEqual(commands)
+    chat.send(text('/review'))
+    await flush()
+    expect(clients[0].prompts).toEqual([[{ type: 'text', text: '/review' }]])
+    clients[0].finish()
+    await flush()
+    chat.send(text('and now?'))
+    await flush()
+    expect(JSON.stringify(clients[0].prompts[1])).toContain('Rules')
+  })
+
   test('a message sent in the middle of the replay waits for its end', async () => {
     const { chat, clients } = fakeConversation({
       sessionId: 'old',

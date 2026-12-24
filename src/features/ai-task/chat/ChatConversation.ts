@@ -532,7 +532,7 @@ export class ChatConversation {
 
   private isCommand({ text }: ChatDraft): boolean {
     const name = /^\s*\/(\S+)/u.exec(text)?.[1]
-    return name !== undefined && this.commands_ !== null && this.commands_.some((command) => command.name === name)
+    return name !== undefined && this.commands.some((command) => command.name === name)
   }
 
   /** Sends a message that is on screen already. */
