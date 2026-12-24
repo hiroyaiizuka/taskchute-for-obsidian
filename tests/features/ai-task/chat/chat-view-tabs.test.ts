@@ -414,6 +414,28 @@ test('a terminal is on screen when the chat was closed that wanted a new one, wh
   expect(pane.screen).toBe('terminal Terminal')
 })
 
+describe('while it is found out what runs in a terminal', () => {
+  let answer: () => Promise<void>
+
+  beforeEach(async () => {
+    await pane.pick('New terminal')
+    pane.programs.set('shell 1', { name: 'make' })
+    answer = pane.waits.hold('probe shell 1')
+    await pane.press('Terminal', 'close')
+  })
+
+  test('another × does not ask twice; a later one asks again', async () => {
+    asked.mockResolvedValue(false)
+    await pane.press('Terminal', 'close')
+    await answer()
+    expect(asked).toHaveBeenCalledTimes(1)
+    expect(pane.stopAsked).toEqual([])
+    await pane.press('Terminal', 'close')
+    expect(asked).toHaveBeenCalledTimes(2)
+  })
+
+})
+
 describe('a terminal that is being stopped', () => {
   beforeEach(async () => {
     await pane.openPast('A')

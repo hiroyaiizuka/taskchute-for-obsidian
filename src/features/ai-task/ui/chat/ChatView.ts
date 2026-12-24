@@ -120,6 +120,8 @@ export class ChatView extends ItemView {
   /** The terminal on screen, over the chat. */
   private terminal: string | null = null
   private lastTerminal: string | null = null
+  /** Terminals whose × was pressed, until it is known whether they are to be stopped. */
+  private readonly closing = new Set<string>()
   /** What was pressed last, until it is on screen; `tab` when it was one. */
   private opening: { tab?: ChatTab; runId?: string } | null = null
   private shown: Shown | null = null
@@ -376,23 +378,28 @@ export class ChatView extends ItemView {
       this.dropTab(tab)
       return
     }
+    if (this.closing.has(id)) return
+    this.closing.add(id)
+    const isWanted = await this.askToStop(id).finally(() => this.closing.delete(id))
+    // The tab stays until it has ended, for × to be pressed again when it does not.
+    if (isWanted) this.manager?.stopRun(id)
+  }
+
+  /** Asks when something runs in the terminal; false when it is to go on. */
+  private async askToStop(id: string): Promise<boolean> {
     // It was asked about before.
     const isStopping = this.manager?.getRun(id)?.status === 'stopping'
     const sample = isStopping ? { program: null } : await this.manager?.probeShell(id)
     const program = sample ? (sample.program ?? sample.background) : { name: undefined }
-    if (program) {
-      // The label is of what is, or was a moment ago, in the foreground.
-      const label = sample?.background ? undefined : this.manager?.getRun(id)?.terminalLabel?.trim()
-      const confirmed = await showConfirmModal(this.host.app, {
-        title: t('aiChat.closeTerminalConfirm', 'Stop “{name}” and close?', { name: label || program.name || this.drawnTerminal(id).title }),
-        message: t('aiChat.closeTerminalStops', 'It is still running in this terminal. Closing stops it.'),
-        confirmText: t('aiChat.close', 'Stop and close'),
-        cancelText: t('aiChat.cancel', 'Cancel'),
-      })
-      if (!confirmed) return
-    }
-    // The tab stays until it has ended, for × to be pressed again when it does not.
-    this.manager?.stopRun(id)
+    if (!program) return true
+    // The label is of what is, or was a moment ago, in the foreground.
+    const label = sample?.background ? undefined : this.manager?.getRun(id)?.terminalLabel?.trim()
+    return showConfirmModal(this.host.app, {
+      title: t('aiChat.closeTerminalConfirm', 'Stop “{name}” and close?', { name: label || program.name || this.drawnTerminal(id).title }),
+      message: t('aiChat.closeTerminalStops', 'It is still running in this terminal. Closing stops it.'),
+      confirmText: t('aiChat.close', 'Stop and close'),
+      cancelText: t('aiChat.cancel', 'Cancel'),
+    })
   }
 
   private chatTabOf(runId: string): ChatTab | undefined {
