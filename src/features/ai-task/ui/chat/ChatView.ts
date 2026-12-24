@@ -45,6 +45,8 @@ export interface PastChat {
 
 export interface ChatViewHost {
   app: App
+  /** Where TaskChute writes what it recorded. */
+  recordsFolder(): string
   /** Undefined while AI is off. Replaced when it is turned off and on. */
   manager(): AiTaskManager | undefined
   settings(): TaskChuteSettings
@@ -804,6 +806,7 @@ export class ChatView extends ItemView {
     const fresh = record?.taskPath === '' && !hasMessages(conversation)
     return {
       app: this.host.app,
+      recordsFolder: () => this.host.recordsFolder(),
       conversation,
       hosts: fresh ? getEnabledAiHosts(this.host.settings()) : [],
       ...(bot ? { placeholder: t('aiChat.messageBot', 'Talk to the bot') } : {}),
