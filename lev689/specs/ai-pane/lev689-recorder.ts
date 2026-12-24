@@ -17,6 +17,8 @@ export interface Moment {
   right: boolean
   left: boolean
   scroll: number
+  /** Line and column of the caret, from 1. */
+  caret: string
   /** The due task shows as running in the TaskChute the person has open. */
   row: boolean
   /** The day that TaskChute is on. */
@@ -34,6 +36,8 @@ export interface BackgroundView {
   got: boolean
   /** Right after it was made. */
   inPage: boolean
+  /** Obsidian left a stand-in in it, before anything asked for the real view. */
+  standIn: boolean | null
   deferred: boolean
   listed: number
   inLayout: number
@@ -56,11 +60,14 @@ export interface Recording {
   composition: { t: number; name: string; data: string; to: string }[]
   background: BackgroundView[]
   listeners: Record<string, number>
+  /** What the plugin warned about. */
+  warnings: string[]
 }
 
 interface Leaf {
   view: { containerEl: HTMLElement; getViewType(): string; getCurrentDateString?(): string; isClosingOrClosed?: boolean; editor?: Editor }
   isDeferred?: boolean
+  setViewState(...args: unknown[]): Promise<void>
   parent?: unknown
 }
 interface Editor {
@@ -81,6 +88,8 @@ interface Host {
       getLeavesOfType(type: string): Leaf[]
       iterateAllLeaves(run: (leaf: Leaf) => void): void
       getLayout(): unknown
+      getLeaf(...args: unknown[]): Leaf
+      createLeafInParent(...args: unknown[]): Leaf
       on(name: string, run: (arg: Leaf | null) => void): unknown
       rightSplit: { collapsed: boolean }
       leftSplit: { collapsed: boolean }
@@ -121,7 +130,7 @@ export async function startRecording(page: Page, note: string, due: string): Pro
       }
       const rec: Recording = {
         start: now(), end: 0, frames: 0, longestFrame: 0, moments: [], checks: [], events: [], keys: [], composition: [], background: [],
-        listeners: {},
+        listeners: {}, warnings: [],
       }
       const look = (): Omit<Moment, "t"> => ({
         note: drawn(noteLeaf.view.containerEl),
@@ -132,6 +141,7 @@ export async function startRecording(page: Page, note: string, due: string): Pro
         right: !workspace.rightSplit.collapsed,
         left: !workspace.leftSplit.collapsed,
         scroll: Math.round(noteLeaf.view.containerEl.querySelector(".cm-scroller")?.scrollTop ?? -1),
+        caret: (({ line, ch }) => `${line + 1}:${ch + 1}`)(noteLeaf.view.editor!.getCursor()),
         row: !!user?.view.containerEl.querySelector(`.task-item[data-task-path="${CSS.escape(duePath)}"] .play-stop-button.stop`),
         day: user?.view.getCurrentDateString?.() ?? "",
         views: document.querySelectorAll(".taskchute-view-root").length,
@@ -174,6 +184,12 @@ export async function startRecording(page: Page, note: string, due: string): Pro
       const plugin = plugins.plugins[id] as {
         aiTaskAmbientScheduler?: { checkNow(...args: unknown[]): unknown }
         taskChuteViews: { createBackgroundView(...args: unknown[]): Promise<Session | null> }
+        _log?(level?: string, ...args: unknown[]): void
+      }
+      const log = plugin._log?.bind(plugin)
+      plugin._log = (level, ...args) => {
+        if (level === "warn" || level === "error") rec.warnings.push(args.map(String).join(" ").slice(0, 200))
+        log?.(level, ...args)
       }
       const scheduler = plugin.aiTaskAmbientScheduler
       if (scheduler) {
@@ -183,15 +199,34 @@ export async function startRecording(page: Page, note: string, due: string): Pro
           return check(...args)
         }
       }
+      let beingMade: BackgroundView | null = null
+      const watch = (leaf: Leaf): Leaf => {
+        const entry = beingMade
+        if (!entry || entry.standIn !== null) return leaf
+        const set = leaf.setViewState.bind(leaf)
+        leaf.setViewState = async (...args) => {
+          await set(...args)
+          entry.standIn ??= leaf.isDeferred === true
+        }
+        return leaf
+      }
+      const getLeaf = workspace.getLeaf.bind(workspace)
+      workspace.getLeaf = (...args) => watch(getLeaf(...args))
+      const createLeafInParent = workspace.createLeafInParent.bind(workspace)
+      workspace.createLeafInParent = (...args) => watch(createLeafInParent(...args))
       const views = plugin.taskChuteViews
       const create = views.createBackgroundView.bind(views)
       views.createBackgroundView = async (...args) => {
         const entry: BackgroundView = {
-          askedAt: now(), openedAt: 0, closedAt: 0, got: false, inPage: false, deferred: false, listed: 0, inLayout: 0,
+          askedAt: now(), openedAt: 0, closedAt: 0, got: false, inPage: false, standIn: null, deferred: false, listed: 0, inLayout: 0,
           closing: null, stillInPage: false, stillAttached: false,
         }
         rec.background.push(entry)
-        const session = await create(...args)
+        // The leaf is made before the first await.
+        beingMade = entry
+        const making = create(...args)
+        beingMade = null
+        const session = await making
         entry.openedAt = now()
         if (!session) return session
         const { leaf } = session.view

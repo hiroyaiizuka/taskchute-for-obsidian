@@ -9,14 +9,20 @@ cd "$GITHUB_WORKSPACE/subject"
 
 case "$PIECE" in
   v3111) sha="$V3111"; patch="" ;;
+  v3112) sha="$V3112"; patch="" ;;
   beta14) sha="$BETA14"; patch="" ;;
   base) sha="$BASE"; patch="" ;;
   hidden | beside) sha="$BASE"; patch="$scene/$PIECE.patch" ;;
+  # The tests of the fix on the code without it.
+  reverted) sha="$BASE"; patch="$scene/hidden.patch" ;;
   *) echo "unknown piece" >&2; exit 1 ;;
 esac
 git checkout --quiet --detach "$sha"
 test "$(git rev-parse HEAD)" = "$sha"
-if [ -n "$patch" ]; then git apply --verbose "$patch"; fi
+only=()
+if [ "$PIECE" = reverted ]; then only=(--exclude='src/*'); fi
+if [ -n "$patch" ]; then git apply --verbose ${only[@]+"${only[@]}"} "$patch"; fi
+if [ "$PIECE" = reverted ]; then git diff --quiet -- src; fi
 git diff --stat
 
 export REAL_HOME="$HOME"
@@ -42,8 +48,12 @@ case "$GROUP" in
   list) grep=(--grep 'scene taskchute-(tab|split)( |$)') ;;
   callers) grep=(--grep 'scene (callers|phone)( |$)') ;;
   pictures) grep=(--grep 'pictures( |$)') ;;
-  # What the starts and stops write down, as before. The first test of start-at-scheduled-time
-  # looks for the tab of the background view, which is what goes away here.
+  repeat) grep=(--grep 'scene repeat-') ;;
+  wide) grep=(--grep 'scene wide( |$)') ;;
+  away) grep=(--grep 'scene away( |$)') ;;
+  # The tests that ship with the fix.
+  product) files=(specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts specs/ai-pane/start-at-scheduled-time.spec.ts) ;;
+  # What the starts and stops write down, as before.
   existing-1) files=(specs/ai-pane/control-by-uri.spec.ts specs/today/run-task-from-another-screen.spec.ts specs/ai-pane/start-at-scheduled-time.spec.ts) ;;
   existing-2) files=(specs/goals/record-ai-sessions-as-tasks.spec.ts) ;;
   *) echo "unknown group" >&2; exit 1 ;;

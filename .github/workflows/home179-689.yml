@@ -8,8 +8,9 @@ on:
 permissions:
   contents: read
 env:
-  # What the released 3.1.11 and 3.2.0-beta.14 were built from, and the release branch the fix goes on.
+  # What the released 3.1.11, 3.1.12 and 3.2.0-beta.14 were built from, and the release branch.
   V3111: 671a02adee69209d6f50bc013fdda3e776a2bf1b
+  V3112: 264d1fef8c00cc48c8ae1e950265eecf2fbfba13
   BETA14: 1433be69e1e098ca05e6de7ff4a77caaa8ba5a45
   BASE: e5458af8a822ca17a0e35e53b253e02ec57709d4
 jobs:
@@ -20,23 +21,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        piece: [v3111, beta14, hidden]
-        group: [typing, tabs, busy, list]
+        # Run 2: the versions people have now. Where the keys went, and what run 1 did not measure.
+        piece: [v3112, beta14]
+        group: [typing, wide, list, repeat]
         obsidian: ["1.13.7"]
         include:
-          - { piece: base, group: typing, obsidian: "1.13.7" }
-          - { piece: beside, group: typing, obsidian: "1.13.7" }
-          - { piece: beside, group: list, obsidian: "1.13.7" }
-          - { piece: base, group: callers, obsidian: "1.13.7" }
-          - { piece: hidden, group: callers, obsidian: "1.13.7" }
-          - { piece: beside, group: callers, obsidian: "1.13.7" }
-          - { piece: beta14, group: pictures, obsidian: "1.13.7" }
-          - { piece: hidden, group: pictures, obsidian: "1.13.7" }
-          - { piece: hidden, group: typing, obsidian: "1.13.4" }
-          - { piece: hidden, group: typing, obsidian: "1.16.2" }
-          - { piece: hidden, group: callers, obsidian: "1.16.2" }
-          - { piece: hidden, group: existing-1, obsidian: "1.13.7" }
-          - { piece: hidden, group: existing-2, obsidian: "1.13.7" }
+          - { piece: v3112, group: busy, obsidian: "1.13.7" }
+          - { piece: v3112, group: away, obsidian: "1.13.7" }
+          - { piece: v3112, group: pictures, obsidian: "1.13.7" }
     env:
       PIECE: ${{ matrix.piece }}
       GROUP: ${{ matrix.group }}
@@ -70,62 +62,6 @@ jobs:
         if: always()
         with:
           name: lev689-${{ matrix.piece }}-${{ matrix.group }}-${{ matrix.obsidian }}
-          path: |
-            out/**
-            subject/e2e-results/output/**/*.png
-            subject/e2e-results/output/**/error-context.md
-          retention-days: 14
-          if-no-files-found: warn
-
-  # Extra: nothing waits for it, and what is decided is decided on ubuntu.
-  macos:
-    name: macOS ${{ matrix.piece }} typing
-    runs-on: macos-15
-    continue-on-error: true
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        piece: [beta14, hidden]
-    env:
-      PIECE: ${{ matrix.piece }}
-      GROUP: typing
-      TASKCHUTE_E2E_OBSIDIAN_VERSION: "1.13.7"
-      TZ: Asia/Tokyo
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          path: scene
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          path: subject
-          ref: ${{ env.BASE }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          package-manager-cache: false
-      - name: Install Obsidian
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          mkdir installer
-          cd installer
-          gh release download "v$TASKCHUTE_E2E_OBSIDIAN_VERSION" --repo obsidianmd/obsidian-releases --pattern "Obsidian-$TASKCHUTE_E2E_OBSIDIAN_VERSION.dmg"
-          hdiutil attach -nobrowse -mountpoint "$PWD/image" "Obsidian-$TASKCHUTE_E2E_OBSIDIAN_VERSION.dmg"
-          cp -R "image/Obsidian.app" /Applications/
-      - name: Run
-        run: bash scene/lev689/run.sh
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: lev689-macos-${{ matrix.piece }}
           path: |
             out/**
             subject/e2e-results/output/**/*.png
