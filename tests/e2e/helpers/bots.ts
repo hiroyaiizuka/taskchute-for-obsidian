@@ -27,7 +27,7 @@ export async function makeBot(page: Page): Promise<void> {
   // Not in the window: that begins a chat as well.
   await page.evaluate(
     async ({ id, project }) => {
-      const { bots } = window.app.plugins.plugins[id] as unknown as {
+      const { bots } = window.app.plugins.plugins[id] as {
         bots: { store: { create: (name: string, projects: string[]) => Promise<unknown> }; runner: { runHere: () => Promise<void> } }
       }
       await bots.store.create("Course site", [project])
