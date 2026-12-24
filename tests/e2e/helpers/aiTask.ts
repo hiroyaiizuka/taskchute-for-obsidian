@@ -96,8 +96,12 @@ export async function enableAiTasks(page: Page, claudePath: string): Promise<voi
   await showBoard(page, "ai")
 }
 
-/** Shows the list of the AI's tasks or of the user's, in the views that are open and in those opened later. */
-export async function showBoard(page: Page, board: "human" | "ai"): Promise<void> {
+/**
+ * Shows the list of the AI's tasks or of the user's, in the views that are open
+ * and in those opened later. "mixed", which only shows while AI is off, lets a
+ * test about linked tasks read both rows at once.
+ */
+export async function showBoard(page: Page, board: "human" | "ai" | "mixed"): Promise<void> {
   await page.evaluate((wanted) => {
     const app = window.app as unknown as {
       saveLocalStorage(key: string, value: unknown): void
@@ -183,12 +187,14 @@ export async function createLinkedPair(page: Page): Promise<LinkedPair> {
 }
 
 export async function openTaskChute(page: Page): Promise<void> {
+  const board = await page.evaluate(() => (window.app as unknown as { loadLocalStorage(key: string): unknown }).loadLocalStorage("taskchute-plus.ai-task-board-view"))
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-taskchute-view`)
   // For a moment there can be a second one, not shown: an AI task that is due starts in a tab of its own.
   await expect(async () => {
     await expect(page.locator(".taskchute-view-root")).toHaveCount(1, { timeout: 1_000 })
     await expect(page.locator(".taskchute-view-root")).toBeVisible({ timeout: 100 })
   }).toPass({ timeout: 30_000 })
+  if (board === "mixed") await showBoard(page, board)
 }
 
 /** The row of the task note at `taskPath` (the first instance, if several). */
