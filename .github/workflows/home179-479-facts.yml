@@ -21,10 +21,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15-intel, windows-latest]
-        part: [M1, M9, M7, D2]
-        exclude:
-          - { os: windows-latest, part: D2 }
+        # Second take of the update on Windows only: the first one pressed + before it offered a new terminal.
+        os: [windows-latest]
+        part: [M1]
     env:
       PART: ${{ matrix.part }}
     defaults:
