@@ -41,6 +41,11 @@ export interface BotHomeHost {
   openNote: (path: string) => void
 }
 
+/** Whether it left a text to read. */
+function hasReport(run: BotRun): boolean {
+  return run.status === 'done' && run.kind !== 'answer' && run.text !== ''
+}
+
 /** What a Bot asks and offers, when it works, and what it did. */
 export class BotHome {
   /** Null for all of them. */
@@ -259,8 +264,14 @@ export class BotHome {
           .onClick(() => this.save(store.changeJob(bot, job, { on: !job.on }))),
       )
     }
+    const told = store.runs(bot.id).find((run) => run.kind === job.id && hasReport(run))
+    if (told) {
+      menu.addItem((item) =>
+        item.setTitle(t('bot.run.openLast', 'Read the last result')).setIcon('file-text').onClick(() => this.openRun(bot, told)),
+      )
+    }
     menu.addItem((item) => item.setTitle(t('bot.edit', 'Edit')).setIcon('pencil').onClick(() => this.editJob(bot, job)))
-    if (path !== null) menu.addItem((item) => item.setTitle(t('bot.memo.open', 'Open the note')).setIcon('file-text').onClick(() => openNote(path)))
+    if (path !== null) menu.addItem((item) => item.setTitle(t('bot.memo.open', 'Open the note')).setIcon('file').onClick(() => openNote(path)))
     menu.addSeparator()
     menu.addItem((item) =>
       item
@@ -326,12 +337,14 @@ export class BotHome {
     const row = body.createDiv({ cls: `bot-run is-${run.status}`, attr: { 'data-run': run.runId } })
     createIconSpan(row, RUN_ICONS[run.status], 'bot-run__icon')
     row.createSpan({ cls: 'bot-run__text', text: runText(run, now) })
-    const { runner, openNote } = this.host
-    if (run.status === 'done' && run.kind !== 'answer' && run.text !== '') {
-      iconTextButton(row, 'file-text', t('bot.run.open', 'Read'), () => openNote(`${bot.room}/runs/${run.runId}.md`))
-    }
+    const { runner } = this.host
+    if (hasReport(run)) iconTextButton(row, 'file-text', t('bot.run.open', 'Read'), () => this.openRun(bot, run))
     if (run.status !== 'failed' || !job || !runner.canRun || runner.isAtWork(bot)) return
     iconTextButton(row, 'rotate-ccw', t('bot.runAgain', 'Run again'), () => void runner.run(bot, job))
+  }
+
+  private openRun(bot: Bot, run: BotRun): void {
+    this.host.openNote(`${bot.room}/runs/${run.runId}.md`)
   }
 
   private save(saving: Promise<void>): void {

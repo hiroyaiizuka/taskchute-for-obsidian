@@ -2027,6 +2027,7 @@ export const ja = {
     received: "受け取り待ち",
     rename: "名前を変更",
     run: {
+      openLast: "前回の結果を読む",
       open: "読む",
       host: "Bot には Claude Code か Codex が必要です",
       cards: "あなた待ち {count}",

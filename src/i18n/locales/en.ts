@@ -2031,6 +2031,7 @@ export const en = {
     received: "Waiting for the bot",
     rename: "Rename",
     run: {
+      openLast: "Read the last result",
       open: "Read",
       host: "A bot needs Claude Code or Codex",
       cards: "waiting for you {count}",

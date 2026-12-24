@@ -81,4 +81,10 @@ test("a text a Bot was asked for is read from its run, and a folded part stays f
 
   await run.getByRole("button", { name: "Read" }).click()
   await expect(page.locator(".workspace-leaf.mod-active")).toContainText("Two things were done.")
+
+  // Also once something else has run since.
+  await page.locator(".workspace-tab-header", { hasText: "Bot" }).first().click()
+  await botView(page).locator('[data-job="patrol"]').getByRole("button", { name: "More" }).click()
+  await page.locator(".menu-item", { hasText: "Read the last result" }).click()
+  await expect(page.locator(".workspace-leaf.mod-active")).toContainText("Two things were done.")
 })
