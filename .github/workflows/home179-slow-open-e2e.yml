@@ -15,12 +15,31 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        name: [none]
+        name: [claude, codex, length, contents, one-scroll, profile]
+        # claude, codex: medians on ubuntu-latest (run 51502543449). `updates` and `load` count from session/load.
+        # The others are about the page alone: the agent answers at once.
         include:
-          - name: none
-            waits: "{}"
+          - name: claude
+            tests: opening a past conversation
+            waits: '{"boot":274,"initialize":7,"auth":54,"short":{"updates":13,"load":108},"long":{"updates":87,"load":155}}'
+          - name: codex
+            tests: opening a past conversation
+            waits: '{"boot":149,"initialize":103,"auth":6,"short":{"updates":66,"load":68},"long":{"updates":138,"load":227}}'
+          - name: length
+            tests: by its length$
+            waits: '{}'
+          - name: contents
+            tests: by what is in it$
+            waits: '{}'
+          - name: one-scroll
+            tests: scrolled once a frame$
+            waits: '{}'
+          - name: profile
+            tests: where the time goes$
+            waits: '{}'
     env:
       SUBJECT: e5458af8a822ca17a0e35e53b253e02ec57709d4
+      SLOW_OPEN_TESTS: ${{ matrix.tests }}
       SLOW_OPEN_WAITS: ${{ matrix.waits }}
       SLOW_OPEN_ROUNDS: "10"
       TZ: Asia/Tokyo
@@ -57,9 +76,9 @@ jobs:
           node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
           npm ci --no-fund --no-audit --ignore-scripts
           cp ../scene/slow-open-e2e/slow-open.spec.ts tests/e2e/specs/ai-pane/slow-open.spec.ts
-          xvfb-run -a --server-args="-screen 0 1600x1000x24" npm run test:e2e -- specs/ai-pane/slow-open --reporter=list 2>&1 | tee run.log
+          xvfb-run -a --server-args="-screen 0 1600x1000x24" npm run test:e2e -- specs/ai-pane/slow-open --grep "$SLOW_OPEN_TESTS" --reporter=list 2>&1 | tee run.log
       - if: always()
-        run: grep -E "slow-open (short|long|five)|passed|failed" subject/run.log >> "$GITHUB_STEP_SUMMARY" || true
+        run: grep -E "slow-open (short|long|five|screen)|passed|failed" subject/run.log >> "$GITHUB_STEP_SUMMARY" || true
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -67,6 +86,7 @@ jobs:
           path: |
             subject/run.log
             subject/e2e-results/output/**/slow-open*.json
+            subject/e2e-results/output/**/slow-open.cpuprofile
             subject/e2e-results/output/**/frames/*.jpg
             subject/e2e-results/output/**/*.png
             subject/e2e-results/output/**/error-context.md

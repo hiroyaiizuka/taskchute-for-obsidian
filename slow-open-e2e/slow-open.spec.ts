@@ -1,7 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import type { SessionUpdate } from "@agentclientprotocol/sdk"
-import type { Page, TestInfo } from "@playwright/test"
+import type { CDPSession, Page, TestInfo } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, enableAiTasks, openTaskChute, skipOnWindows } from "../../helpers/aiTask"
 import { type FakeAgent, writeFakeAgent } from "../../helpers/fakeAgent"
@@ -35,7 +35,7 @@ interface Talk {
   turns: { ask: string; command?: string; output?: string; reply: string }[]
 }
 
-const talkId = (n: number) => `${String(n).repeat(8)}-1111-4111-8111-111111111111`
+const talkId = (n: number | string) => `${String(n).repeat(8)}-1111-4111-8111-111111111111`
 const shortTalk = (n: number): Talk => ({
   id: talkId(n),
   title: `品書きの相談 ${n}`,
@@ -47,17 +47,37 @@ const shortTalk = (n: number): Talk => ({
   ],
 })
 const SHORT = [1, 2, 3, 4, 5].map(shortTalk)
-const LONG: Talk = {
-  id: talkId(9),
-  title: "長い仕入れの記録",
-  mark: "長い会話の",
-  turns: Array.from({ length: LONG_TURNS }, (_, i) => ({
-    ask: `長い会話の第${i + 1}回です。記録を見てください。`,
-    command: `cat notes/log-${i % 20}.txt`,
-    output: Array.from({ length: 110 }, (_line, line) => `- ${line} 深煎りを ${((line * 7 + i) % 40) + 1} 袋。担当は架空の店員${(line + i) % 9}。棚は A-${line % 20}。`).join("\n"),
-    reply: `長い会話の第${i + 1}回の答えです。\n\n${Array.from({ length: 8 }, (_line, line) => `${line + 1}. 棚の ${line + 1} 段目は、**差が ${(line * i) % 5} 袋**でした。`).join("\n")}`,
-  })),
+/** What a long conversation leaves out, to see what the time goes to. */
+interface Without {
+  tools?: boolean
+  output?: boolean
+  markdown?: boolean
 }
+const longTalk = (id: string, title: string, mark: string, turns: number, without: Without = {}): Talk => ({
+  id: talkId(id),
+  title,
+  mark,
+  turns: Array.from({ length: turns }, (_, i) => {
+    const said = `${mark}第${i + 1}回の答えです。`
+    const shelves = Array.from({ length: 8 }, (_line, line) => ({ shelf: line + 1, bags: (line * i) % 5 }))
+    return {
+      ask: `${mark}第${i + 1}回です。記録を見てください。`,
+      ...(without.tools
+        ? {}
+        : {
+            command: `cat notes/log-${i % 20}.txt`,
+            output: without.output
+              ? ""
+              : Array.from({ length: 110 }, (_line, line) => `- ${line} 深煎りを ${((line * 7 + i) % 40) + 1} 袋。担当は架空の店員${(line + i) % 9}。棚は A-${line % 20}。`).join("\n"),
+          }),
+      reply: without.markdown
+        ? `${said}${shelves.map(({ shelf, bags }) => `棚の ${shelf} 段目は、差が ${bags} 袋でした。`).join("")}`
+        : `${said}\n\n${shelves.map(({ shelf, bags }) => `${shelf}. 棚の ${shelf} 段目は、**差が ${bags} 袋**でした。`).join("\n")}`,
+    }
+  }),
+})
+const LONG = longTalk("9", "長い仕入れの記録", "長い会話の", LONG_TURNS)
+const TALKS = [...SHORT, LONG]
 
 /** What the adapter replays of it. */
 const updatesOf = ({ turns }: Talk): SessionUpdate[] =>
@@ -72,7 +92,7 @@ const updatesOf = ({ turns }: Talk): SessionUpdate[] =>
             title: command,
             kind: "execute" as const,
             status: "completed" as const,
-            content: [{ type: "content" as const, content: { type: "text" as const, text: output ?? "" } }],
+            content: output ? [{ type: "content" as const, content: { type: "text" as const, text: output } }] : [],
           },
         ]),
     { sessionUpdate: "agent_message_chunk", content: { type: "text", text: reply } },
@@ -168,8 +188,8 @@ const HOLD_BACK = String.raw`
 }
 `
 
-function slowAgent(home: string): FakeAgent {
-  const agent = writeFakeAgent(home, { past: Object.fromEntries([...SHORT, LONG].map((talk) => [talk.id, updatesOf(talk)])) })
+function slowAgent(home: string, talks: Talk[]): FakeAgent {
+  const agent = writeFakeAgent(home, { past: Object.fromEntries(talks.map((talk) => [talk.id, updatesOf(talk)])) })
   const file = path.join(home, ".local", "bin", "claude-agent-acp.js")
   const source = fs.readFileSync(file, "utf8")
   fs.writeFileSync(file, `const WAITS = ${JSON.stringify(WAITS)}\nconst LONG_IDS = ${JSON.stringify([LONG.id])}\n${HOLD_BACK}\n${source}`)
@@ -189,8 +209,8 @@ interface Opening {
 type Watching = typeof window & { slowOpen: Opening[] }
 
 /** Looks at every frame, so that a time is when the user could see it. */
-async function watch(page: Page): Promise<void> {
-  const talks = [...SHORT, LONG].map(({ title, mark, turns }) => ({ title, mark, end: turns[turns.length - 1].reply.split("\n")[0] }))
+async function watch(page: Page, all: Talk[]): Promise<void> {
+  const talks = all.map(({ title, mark, turns }) => ({ title, mark, end: turns[turns.length - 1].reply.split("\n")[0] }))
   await page.evaluate((known) => {
     const openings: Opening[] = []
     ;(window as Watching).slowOpen = openings
@@ -242,10 +262,10 @@ async function press(page: Page, talk: Talk): Promise<void> {
 }
 
 /** Waits for the end of the conversation pressed last, and checks that it is all there and nothing else is. */
-async function appeared(page: Page, talk: Talk): Promise<Opening> {
+async function appeared(page: Page, talk: Talk, all = TALKS): Promise<Opening> {
   await page.waitForFunction(() => (window as Watching).slowOpen.at(-1)?.last != null, undefined, { timeout: 60_000 })
   await expect(page.locator(".ai-chat__reply").last()).toContainText(talk.turns[talk.turns.length - 1].reply.split("\n")[0])
-  const others = [...SHORT, LONG].filter(({ id }) => id !== talk.id).map(({ mark }) => mark)
+  const others = all.filter(({ id }) => id !== talk.id).map(({ mark }) => mark)
   const strangers = await page.evaluate(
     (marks) => Array.from(document.querySelectorAll(".ai-chat__user-text, .ai-chat__reply")).filter((el) => marks.some((mark) => el.textContent?.includes(mark))).length,
     others,
@@ -256,16 +276,15 @@ async function appeared(page: Page, talk: Talk): Promise<Opening> {
   return opening as Opening
 }
 
-async function ready(page: Page, home: string): Promise<FakeAgent> {
+async function ready(page: Page, home: string, talks = TALKS): Promise<FakeAgent> {
   const vault = await page.evaluate(() => (window.app.vault.adapter as unknown as { getBasePath(): string }).getBasePath())
-  const talks = [...SHORT, LONG]
   talks.forEach((talk, i) => writeRecord(home, vault, talk, (i + 1) * 3_600_000))
-  const agent = slowAgent(home)
+  const agent = slowAgent(home, talks)
   await enableAiTasks(page, agent.cli)
   await openTaskChute(page)
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
   await expect(page.locator(".ai-chat__row[data-session]")).toHaveCount(talks.length)
-  await watch(page)
+  await watch(page, talks)
   return agent
 }
 
@@ -369,5 +388,271 @@ test.describe("opening a past conversation", () => {
       await film
     }
     expect(fs.readdirSync(dir).length).toBeGreaterThan(5)
+  })
+})
+
+/** What the page did between the press and the last reply, in milliseconds since the press. */
+interface Marks {
+  /** The first and the last thing said that came from the agent, and the answer to `session/load` after them. */
+  firstUpdate?: number
+  lastUpdate?: number
+  answer?: number
+  /** The first and the last item put into the page, without the Markdown of the replies. */
+  firstItem?: number
+  lastItem?: number
+  items: number
+  /** The replies as Markdown. */
+  firstReply?: number
+  lastReply?: number
+  replies: number
+  /** Asking for the height of the messages and scrolling them, which has the page lay them out at once. */
+  scrolls: number
+  scrollMs: number
+}
+type Probed = typeof window & { slowMarks: Marks; slowOneScroll: boolean }
+
+/** Times what the plugin does from outside of it. */
+async function probe(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const probed = window as unknown as Probed & Watching
+    const empty = (): Marks => ({ items: 0, replies: 0, scrolls: 0, scrollMs: 0 })
+    probed.slowMarks = empty()
+    probed.slowOneScroll = false
+    document.addEventListener(
+      "click",
+      (event) => {
+        if ((event.target as Element).closest(".ai-chat__row")) probed.slowMarks = empty()
+      },
+      { capture: true },
+    )
+    const now = (): number => performance.now() - (probed.slowOpen[probed.slowOpen.length - 1]?.clickedAt ?? 0)
+
+    const parse = JSON.parse.bind(JSON)
+    JSON.parse = (text, reviver) => {
+      const value: unknown = parse(text, reviver)
+      if (typeof text === "string" && text.startsWith('{"jsonrpc"')) {
+        const marks = probed.slowMarks
+        const message = value as { method?: string; result?: unknown }
+        if (message.method === "session/update") {
+          marks.firstUpdate ??= now()
+          marks.lastUpdate = now()
+        } else if (message.result !== undefined && marks.lastUpdate !== undefined) marks.answer ??= now()
+      }
+      return value
+    }
+
+    const owner = [Node.prototype, Element.prototype, HTMLElement.prototype].find((each) => Object.prototype.hasOwnProperty.call(each, "createDiv"))
+    if (!owner) throw new Error("createDiv is not where it was")
+    const divs = owner as unknown as { createDiv: (this: Node, options?: { cls?: string } | string, done?: (el: HTMLElement) => void) => HTMLElement }
+    const createDiv = divs.createDiv
+    divs.createDiv = function (options, done) {
+      if (typeof options === "object" && options?.cls === "ai-chat__item") {
+        const marks = probed.slowMarks
+        marks.firstItem ??= now()
+        marks.lastItem = now()
+        marks.items += 1
+      }
+      return createDiv.call(this, options, done)
+    }
+
+    const { value: replaceChildren } = Object.getOwnPropertyDescriptor(Element.prototype, "replaceChildren") as { value: (this: Element, ...nodes: (Node | string)[]) => void }
+    Element.prototype.replaceChildren = function (...nodes) {
+      replaceChildren.apply(this, nodes)
+      if (!this.classList.contains("ai-chat__reply")) return
+      const marks = probed.slowMarks
+      marks.firstReply ??= now()
+      marks.lastReply = now()
+      marks.replies += 1
+    }
+
+    const height = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight") as { get(this: Element): number }
+    const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop") as { get(this: Element): number; set(this: Element, value: number): void }
+    const timed = <T>(el: Element, work: () => T): T => {
+      if (!el.classList.contains("ai-chat__messages")) return work()
+      const started = performance.now()
+      const result = work()
+      probed.slowMarks.scrolls += 1
+      probed.slowMarks.scrollMs += performance.now() - started
+      return result
+    }
+    const waiting = new Set<Element>()
+    /** With `slowOneScroll`, the messages are scrolled to their end once a frame instead of after every reply. */
+    const later = (el: Element): boolean => probed.slowOneScroll && el.classList.contains("ai-chat__messages") && window.event?.type !== "scroll"
+    Object.defineProperty(Element.prototype, "scrollHeight", {
+      ...height,
+      get(this: Element) {
+        return later(this) ? 10_000_000 : timed(this, () => height.get.call(this))
+      },
+    })
+    Object.defineProperty(Element.prototype, "scrollTop", {
+      ...top,
+      set(this: Element, value: number) {
+        if (!later(this)) {
+          timed(this, () => top.set.call(this, value))
+          return
+        }
+        if (waiting.has(this)) return
+        waiting.add(this)
+        requestAnimationFrame(() => {
+          waiting.delete(this)
+          timed(this, () => top.set.call(this, height.get.call(this)))
+        })
+      },
+    })
+  })
+}
+
+/** Seconds and times the page spent, by Chromium's own count. */
+const COUNTED = ["LayoutCount", "RecalcStyleCount", "LayoutDuration", "RecalcStyleDuration", "ScriptDuration", "TaskDuration"]
+async function counted(cdp: CDPSession): Promise<Record<string, number>> {
+  const { metrics } = await cdp.send("Performance.getMetrics")
+  return Object.fromEntries(metrics.filter(({ name }) => COUNTED.includes(name)).map(({ name, value }) => [name, value]))
+}
+
+interface Looked {
+  talk: string
+  round: number
+  opening: Opening
+  marks: Marks
+  spent: Record<string, number>
+}
+
+/** Opens each of them in turn, and keeps what the page did for each. */
+async function lookAt(page: Page, talks: Talk[], oneScroll: boolean): Promise<Looked[]> {
+  await probe(page)
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send("Performance.enable")
+  await page.evaluate((on) => {
+    ;(window as unknown as Probed).slowOneScroll = on
+  }, oneScroll)
+  const looked: Looked[] = []
+  for (let round = 0; round < ROUNDS; round += 1) {
+    for (const talk of talks) {
+      const before = await counted(cdp)
+      await press(page, talk)
+      const opening = await appeared(page, talk, talks)
+      const after = await counted(cdp)
+      const marks = await page.evaluate(() => (window as unknown as Probed).slowMarks)
+      const spent = Object.fromEntries(Object.entries(after).map(([name, value]) => [name, value - (before[name] ?? 0)]))
+      expect(marks.replies, "replies as Markdown").toBeGreaterThanOrEqual(talk.turns.length)
+      looked.push({ talk: talk.title, round, opening, marks, spent })
+    }
+  }
+  await cdp.detach()
+  return looked
+}
+
+function report(name: string, talks: Talk[], looked: Looked[]): void {
+  for (const { title } of talks) {
+    const of = looked.filter(({ talk }) => talk === title)
+    const middle = (value: (each: Looked) => number | null | undefined): string =>
+      of.some((each) => value(each) != null) ? spread(of.map((each) => value(each) ?? null)).replace(/ ms, n=.*/, "") : "-"
+    console.log(
+      `slow-open screen ${name} | ${title} | there ${middle(({ opening }) => opening.last)} | ` +
+        `updates ${middle(({ marks }) => marks.firstUpdate)} .. ${middle(({ marks }) => marks.lastUpdate)} | answer ${middle(({ marks }) => marks.answer)} | ` +
+        `items ${middle(({ marks }) => marks.firstItem)} .. ${middle(({ marks }) => marks.lastItem)} | ` +
+        `replies ${middle(({ marks }) => marks.firstReply)} .. ${middle(({ marks }) => marks.lastReply)} | ` +
+        `scrolling ${middle(({ marks }) => marks.scrollMs)}, ${of[0].marks.scrolls} times | ` +
+        `layout ${middle(({ spent }) => spent.LayoutDuration * 1000)}, ${of[0].spent.LayoutCount} times | ` +
+        `style ${middle(({ spent }) => spent.RecalcStyleDuration * 1000)} | script ${middle(({ spent }) => spent.ScriptDuration * 1000)}`,
+    )
+  }
+}
+
+interface ProfileNode {
+  id: number
+  callFrame: { functionName: string; url: string; lineNumber: number; columnNumber: number }
+  children?: number[]
+}
+interface Profile {
+  nodes: ProfileNode[]
+  samples?: number[]
+  timeDeltas?: number[]
+}
+interface Busy {
+  name: string
+  ms: number
+}
+/** The functions most of the time went to: in themselves, and with all they called. */
+function busiest({ nodes, samples = [], timeDeltas = [] }: Profile): { self: Busy[]; total: Busy[] } {
+  const byId = new Map(nodes.map((node) => [node.id, node]))
+  const parents = new Map(nodes.flatMap((node) => (node.children ?? []).map((child) => [child, node.id] as const)))
+  const nameOf = ({ callFrame: { functionName, url, lineNumber, columnNumber } }: ProfileNode): string =>
+    `${functionName || "(anonymous)"} ${url.split("/").pop() ?? ""}:${lineNumber + 1}:${columnNumber + 1}`
+  const self = new Map<string, number>()
+  const total = new Map<string, number>()
+  samples.forEach((id, i) => {
+    const ms = (timeDeltas[i] ?? 0) / 1000
+    const seen = new Set<string>()
+    for (let at: number | undefined = id; at !== undefined; at = parents.get(at)) {
+      const node = byId.get(at)
+      if (!node) break
+      const name = nameOf(node)
+      if (at === id) self.set(name, (self.get(name) ?? 0) + ms)
+      if (!seen.has(name)) total.set(name, (total.get(name) ?? 0) + ms)
+      seen.add(name)
+    }
+  })
+  const top = (map: Map<string, number>): Busy[] =>
+    [...map]
+      .filter(([name]) => !name.startsWith("(root)") && !name.startsWith("(idle)"))
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 20)
+      .map(([name, ms]) => ({ name, ms: Math.round(ms) }))
+  return { self: top(self), total: top(total) }
+}
+
+const LENGTHS = [
+  longTalk("a", "試し 甲（25往復）", "試し甲の", 25),
+  longTalk("b", "試し 乙（50往復）", "試し乙の", 50),
+  longTalk("c", "試し 丙（100往復）", "試し丙の", 100),
+  longTalk("d", "試し 丁（200往復）", "試し丁の", 200),
+]
+const CONTENTS = [
+  longTalk("a", "試し 甲（全部入り）", "試し甲の", 200),
+  longTalk("b", "試し 乙（出力が空）", "試し乙の", 200, { output: true }),
+  longTalk("c", "試し 丙（返事が素の文）", "試し丙の", 200, { markdown: true }),
+  longTalk("d", "試し 丁（道具なし）", "試し丁の", 200, { tools: true }),
+]
+
+test.describe("what the page does with a long one", () => {
+  test.beforeEach(() => skipOnWindows("The fake agent is slowed down in the launcher of macOS and Linux."))
+
+  for (const { name, file, talks, oneScroll } of [
+    { name: "by its length", file: "slow-open-length", talks: LENGTHS, oneScroll: false },
+    { name: "by what is in it", file: "slow-open-contents", talks: CONTENTS, oneScroll: false },
+    { name: "by its length, scrolled once a frame", file: "slow-open-one-scroll", talks: LENGTHS, oneScroll: true },
+  ]) {
+    test(name, async ({ obsidian, home }, testInfo) => {
+      test.setTimeout(600_000)
+      const { page } = obsidian
+      await ready(page, home!, talks)
+      const looked = await lookAt(page, talks, oneScroll)
+      await save(testInfo, file, { oneScroll, looked })
+      report(name, talks, looked)
+    })
+  }
+
+  // Once, and not timed: the profiler slows the page down.
+  test("where the time goes", async ({ obsidian, home }, testInfo) => {
+    test.setTimeout(300_000)
+    const { page } = obsidian
+    await ready(page, home!, LENGTHS)
+    const longest = LENGTHS[LENGTHS.length - 1]
+    await press(page, LENGTHS[0])
+    await appeared(page, LENGTHS[0], LENGTHS)
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send("Profiler.enable")
+    await cdp.send("Profiler.setSamplingInterval", { interval: 500 })
+    await cdp.send("Profiler.start")
+    await press(page, longest)
+    const opening = await appeared(page, longest, LENGTHS)
+    const { profile } = await cdp.send("Profiler.stop")
+    const top = busiest(profile)
+    fs.writeFileSync(testInfo.outputPath("slow-open.cpuprofile"), JSON.stringify(profile))
+    await save(testInfo, "slow-open-profile", { last: opening.last, ...top })
+    for (const [kind, list] of Object.entries(top)) {
+      console.log(`slow-open screen profile, ${kind} (there ${Math.round(opening.last ?? 0)} ms): ${list.map(({ name, ms }) => `${ms} ${name}`).join(" | ")}`)
+    }
   })
 })
