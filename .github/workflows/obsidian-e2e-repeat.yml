@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  SUBJECT: 8f0fed99
+  SUBJECT: 82cdfd2f
 
 jobs:
   repeat:
@@ -58,6 +58,7 @@ jobs:
             (cd e2e-results/output && find . -path '*/run/vault/TaskChute/Logs/*' -type f -print0 | tar --null -czf "../../$folder/logs.tgz" -T -) || true
           }
           repeat 1 specs/ai-pane/link-ai-and-human-task.spec.ts "starting and stopping the human task drives" 200
+          repeat 2 specs/ai-pane/link-ai-and-human-task.spec.ts "starting the AI routine and closing its run drives" 50
           exit "$failed"
 
       - name: Keep the results
