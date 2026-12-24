@@ -44,12 +44,15 @@ const html = `<!doctype html><meta charset=utf8><style>${root}</style><style>${f
           d: Math.round(d.width), pn: pn ? Math.round(pn.width) : '-', ph: pn ? Math.round(pn.height) : '-',
           l: !shown ? '' : l.right <= d.right + 0.5 && l.right <= q('.task-time-range').left + 0.5 ? '🔗' : '🔗はみ出し',
           over: shown && last.right > d.left + 0.5 ? '!印が重なる' : '',
+          gap: Math.round(q('.task-time-range').left - d.right),
         }]
       })), Object.keys(rows))
       if (check && w >= 760 && w <= 900) {
         for (const [k, v] of Object.entries(o)) if (k !== "unset" && v.l !== "🔗") wrong.push(`${w} ${k}: the link is not whole`)
         if (o.unset.d !== 0) wrong.push(`${w}: a row with no project holds ${o.unset.d}px`)
+        for (const [k, v] of Object.entries(o)) if (v.gap !== 8) wrong.push(`${w} ${k}: the project is ${v.gap}px off the clock`)
         if (w === 840 && o.full.n < 40) wrong.push(`840 full: ${o.full.n}px of the name`)
+        if (w === 840 && (o.idle.pn < 60 || o.idle.n < 200)) wrong.push(`840 idle: ${o.idle.pn}px of the project's name, ${o.idle.n}px of the task's`)
       }
       console.log(engine, touch ? '指' : 'マウス', w, Object.entries(o).map(([k, v]) => `${k}:${v.n}${v.cut}/${v.d}(${v.pn}x${v.ph})${v.l}${v.over}`).join(' '))
     }

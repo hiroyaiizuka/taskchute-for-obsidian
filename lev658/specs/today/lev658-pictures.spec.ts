@@ -166,9 +166,9 @@ test("the rows with a finger", async ({ obsidian }) => {
   await page.evaluate(() => (window.app as unknown as { emulateMobile(on: boolean): void }).emulateMobile(true))
   await page.waitForFunction(
     (id) =>
-      document.body.classList.contains("is-mobile") &&
-      window.app.workspace.layoutReady &&
-      !!(window.app.plugins.plugins[id] as { settings?: unknown } | undefined)?.settings,
+      document.body?.classList.contains("is-mobile") &&
+      window.app?.workspace?.layoutReady &&
+      !!(window.app.plugins?.plugins?.[id] as { settings?: unknown } | undefined)?.settings,
     PLUGIN_ID,
   )
   await seed(page)

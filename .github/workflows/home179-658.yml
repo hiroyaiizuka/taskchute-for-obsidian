@@ -1,5 +1,5 @@
 name: Home179 LEV-658 project on a narrow list
-# The row's project at each list width in a real Obsidian, before and after, and whether a simulator has an iPhone Duo.
+# The row's project at each list width in a real Obsidian, before and after.
 # A throwaway vault with made-up notes and a fake claude only: no secrets, no real AI.
 on:
   push:
@@ -8,10 +8,11 @@ on:
 permissions:
   contents: read
 env:
-  # The release branch, the crowded-row test on the first fix, and the fix.
+  # The release branch, the first fix, the second one, and the finished one.
   BASE: e5458af8a822ca17a0e35e53b253e02ec57709d4
-  TESTS_ONLY: df7fa37a6b67a28d0cb0f65c22892572ebaea67d
-  FIXED: 3cb0710a6aaf50c9bb943123a2afa55672080fc0
+  FIRST: 269393947c7f20d7a3d22f0aff2fc63dd452a67f
+  PREVIOUS: 3cb0710a6aaf50c9bb943123a2afa55672080fc0
+  FIXED: a77e357251d75a79bda32a4f5924bf59e63c3402
 jobs:
   obsidian:
     name: ${{ matrix.job }} ${{ matrix.piece }}
@@ -24,8 +25,10 @@ jobs:
           - { job: spec, piece: before }
           - { job: spec, piece: after }
           - { job: spec, piece: fault-name }
+          - { job: spec, piece: previous }
           - { job: spec, piece: fault-tap }
           - { job: pictures, piece: before }
+          - { job: pictures, piece: previous }
           - { job: pictures, piece: after }
           - { job: today, piece: after }
     env:
@@ -43,7 +46,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           path: subject
-          ref: ${{ matrix.piece == 'fault-name' && env.TESTS_ONLY || env.FIXED }}
+          ref: ${{ env.FIXED }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v7
@@ -58,8 +61,7 @@ jobs:
         working-directory: subject
         run: |
           set -euo pipefail
-          if [ "$PIECE" = fault-name ]; then want="$TESTS_ONLY"; else want="$FIXED"; fi
-          test "$(git rev-parse HEAD)" = "$want"
+          test "$(git rev-parse HEAD)" = "$FIXED"
           export REAL_HOME="$HOME"
           HOME=$(mktemp -d)
           export HOME USERPROFILE="$HOME" SHELL=/bin/bash LANG=C.UTF-8
@@ -70,6 +72,8 @@ jobs:
           grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
           case "$PIECE" in
             before) git show "$BASE:styles.css" > styles.css ;;
+            fault-name) git show "$FIRST:styles.css" > styles.css ;;
+            previous) git show "$PREVIOUS:styles.css" > styles.css ;;
             fault-tap) node "$GITHUB_WORKSPACE/scene/lev658/fault.mjs" styles.css ;;
           esac
           git diff --stat
@@ -156,43 +160,3 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-  duo:
-    name: iPhone Duo simulator (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, macos-26]
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          path: scene
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          path: subject
-          ref: ${{ env.FIXED }}
-          persist-credentials: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          package-manager-cache: false
-      - name: Install deps
-        working-directory: subject
-        run: npm ci --no-fund --no-audit --ignore-scripts
-      - name: Look for the device and measure it
-        run: bash scene/lev658/duo-sim.sh "$GITHUB_WORKSPACE/subject" "$GITHUB_WORKSPACE/out"
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with:
-          name: lev658-duo-${{ matrix.os }}
-          path: |
-            out/summary.txt
-            out/logs/**
-            out/screenshots/**
-          retention-days: 14
-          if-no-files-found: warn
