@@ -1,5 +1,5 @@
 name: Home179 LEV-677 on macOS
-# The AI task an action starts, 20 times on the base and on the tip: its row was idle once.
+# The AI task an action starts, 20 times on release/3.1.11: on release/3.2.0 its row is idle in 4 of 20.
 # A throwaway vault with made-up notes and a local page only: no secrets.
 on:
   push:
@@ -16,10 +16,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-15-intel]
-        side: [before, after]
+        side: [r3111]
     env:
       SIDE: ${{ matrix.side }}
-      SUBJECT: ${{ matrix.side == 'before' && 'e5458af8a822ca17a0e35e53b253e02ec57709d4' || '29f89c1b55bc3b21900883d695e577b9d878401d' }}
+      SUBJECT: e696a88897706b783de22aa8f20cfe49dea255bc
       TZ: Asia/Tokyo
     defaults:
       run:
