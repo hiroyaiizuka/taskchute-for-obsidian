@@ -1,6 +1,6 @@
 import { Notice, Platform } from 'obsidian'
 import { t } from '@/i18n'
-import { replyOnlyHost } from '@/features/ai-task/acp/replyOnlyHost'
+import { replyOnlyHost, replyOnlyHosts } from '@/features/ai-task/acp/replyOnlyHost'
 import { isAiTaskSettingEnabled } from '@/features/ai-task/availability'
 import { AiAskError } from '@/features/ai-task/chat/askOnce'
 import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
@@ -11,10 +11,11 @@ import { ExecutionLogService } from '@/features/log/services/ExecutionLogService
 import { DeviceIdentityService } from '@/services/DeviceIdentityService'
 import { showUndoNotice } from '@/ui/components/undoNotice'
 import { formatDate } from '@/utils/date'
-import { MEMORY_NOTE, SOUL_NOTE, type BotStore } from './BotStore'
+import type { BotStore } from './BotStore'
+import { MEMORY_NOTE } from './botNoteNames'
 import { RUNS_PER_DAY, hasBots, type BotPlugin } from './BotService'
 import { readBotDigest } from './botDigest'
-import { answerPrompt, lookAroundPrompt, memoryPrompt, type BotNotes } from './botPrompt'
+import { answerPrompt, lookAroundPrompt, memoryPrompt } from './botPrompt'
 import { readLookAround, readMemory, readTakenAnswers } from './botReply'
 import { lastTime } from './botSchedule'
 import { runsOfDay } from './botRuns'
@@ -89,16 +90,22 @@ export class BotRunner {
     return this.host === 'here' && this.plugin.aiTaskManager !== undefined && hasBots(this.plugin)
   }
 
-  /** The AI the Bots work with, when little is left of its plan. */
-  lowQuota(now: Date): { host: AiTaskHost; limit: AiQuotaLimit } | null {
-    const host = replyOnlyHost(this.plugin.settings)
+  /** The AI a Bot works with: its own, unless that is off or cannot be kept from changing anything. */
+  private aiOf(bot: Bot): AiTaskHost | null {
+    const { settings } = this.plugin
+    return bot.host !== null && replyOnlyHosts(settings).includes(bot.host) ? bot.host : replyOnlyHost(settings)
+  }
+
+  /** The AI a Bot works with, when little is left of its plan. */
+  lowQuota(bot: Bot, now: Date): { host: AiTaskHost; limit: AiQuotaLimit } | null {
+    const host = this.aiOf(bot)
     const limit = host && lowLimit(getAiQuotas(this.plugin.app).get(host), now)
     return host && limit ? { host, limit } : null
   }
 
   /** What is started by hand is tried all the same: it also shows when there is something left again. */
-  private isOutOfQuota(now: Date): boolean {
-    const host = replyOnlyHost(this.plugin.settings)
+  private isOutOfQuota(bot: Bot, now: Date): boolean {
+    const host = this.aiOf(bot)
     return host !== null && isUsedUp(getAiQuotas(this.plugin.app).get(host), now)
   }
 
@@ -209,7 +216,7 @@ export class BotRunner {
         await this.store.addRun(bot, { kind: job.id, name: job.name, status: 'skipped', skipped: 'closed' }, at)
         continue
       }
-      if (this.isOutOfQuota(now)) {
+      if (this.isOutOfQuota(bot, now)) {
         await this.store.addRun(bot, { kind: job.id, name: job.name, status: 'skipped', skipped: 'quota' }, at)
         continue
       }
@@ -223,7 +230,7 @@ export class BotRunner {
   private hasNewAnswers(bot: Bot, now: Date): boolean {
     const answered = this.store.items(bot.id).filter((item) => item.status === 'in_progress')
     // Over a limit they wait until it is over, without a record of it each time.
-    if (answered.length === 0 || runsOfDay(this.store.runs(bot.id), now) >= RUNS_PER_DAY || this.isOutOfQuota(now)) return false
+    if (answered.length === 0 || runsOfDay(this.store.runs(bot.id), now) >= RUNS_PER_DAY || this.isOutOfQuota(bot, now)) return false
     const left = this.answersLeft.get(bot.id)
     return (
       left === undefined ||
@@ -266,7 +273,7 @@ export class BotRunner {
     const known = { items: this.store.items(bot.id), suggestions: this.store.suggestions(bot.id) }
     const answer = await this.ask(
       bot,
-      lookAroundPrompt({ prompt: job.prompt, notes: await this.notesOf(bot), digest: digest.text, items: known.items.slice(0, 40), suggestions: known.suggestions.slice(0, 40) }),
+      lookAroundPrompt({ prompt: job.prompt, notes: await this.store.notesOf(bot.room), digest: digest.text, items: known.items.slice(0, 40), suggestions: known.suggestions.slice(0, 40) }),
     )
     // What the user answered while it was at work counts too.
     await this.store.reload()
@@ -295,7 +302,7 @@ export class BotRunner {
       [...digest.targets].find(([, target]) => target.kind === 'task' && target.hasDay && target.key === targetOf(item))?.[0] ?? null
     const answers = items.map((item) => ({ item, task: taskOf(item) }))
     const taken = readTakenAnswers(
-      await this.ask(bot, answerPrompt({ notes: await this.notesOf(bot), digest: digest.text, answers })),
+      await this.ask(bot, answerPrompt({ notes: await this.store.notesOf(bot.room), digest: digest.text, answers })),
       items.length,
       formatDate(now),
     )
@@ -345,7 +352,7 @@ export class BotRunner {
 
   private async tidyUp(bot: Bot, job: BotJob): Promise<Outcome> {
     const now = new Date()
-    const notes = await this.notesOf(bot)
+    const notes = await this.store.notesOf(bot.room)
     const digest = await readBotDigest(this.plugin, this.logs, bot, now)
     const closed = this.store
       .items(bot.id)
@@ -363,17 +370,10 @@ export class BotRunner {
     return {}
   }
 
-  private async notesOf(bot: Bot): Promise<BotNotes> {
-    return {
-      soul: await this.store.readNote(`${bot.room}/${SOUL_NOTE}`),
-      memory: await this.store.readNote(`${bot.room}/${MEMORY_NOTE}`),
-    }
-  }
-
   private ask(bot: Bot, message: string): Promise<string> {
     const manager = this.plugin.aiTaskManager
     if (!manager) throw new AiAskError('setup')
-    const host = replyOnlyHost(this.plugin.settings)
+    const host = this.aiOf(bot)
     if (!host) throw new AiAskError('host')
     return manager.ask({
       host,

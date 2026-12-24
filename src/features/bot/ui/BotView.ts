@@ -20,6 +20,9 @@ import { createScreenButtons } from '@/ui/navigation/screenButtons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { viewIconId } from '@/ui/viewIcons'
 import { safeNoteName } from '@/utils/safeNoteName'
+import { replyOnlyHost, replyOnlyHosts } from '@/features/ai-task/acp/replyOnlyHost'
+import { agentLabel } from '@/features/ai-task/chat/chatWording'
+import type { AiTaskHost } from '@/features/ai-task/types'
 import { chatsToShow } from '@/features/ai-task/chat/chatsToShow'
 import type { BotPlugin, BotService } from '../BotService'
 import { BotNameTakenError } from '../BotStore'
@@ -95,7 +98,7 @@ export class BotView extends ItemView {
   }
 
   getDisplayText(): string {
-    return t('bot.title', 'Bot')
+    return t('bot.screen', 'Command center')
   }
 
   getIcon(): string {
@@ -119,7 +122,7 @@ export class BotView extends ItemView {
     this.contentEl.addClass('bot-view')
     const heading = this.contentEl.createDiv({ cls: 'taskchute-screen-heading bot-view__header' })
     createScreenMenuButton(heading, this.plugin, null)
-    heading.createEl('h2', { cls: 'bot-view__title', text: t('bot.title', 'Bot') })
+    heading.createEl('h2', { cls: 'bot-view__title', text: t('bot.screen', 'Command center') })
     this.drawScreenButtons(heading)
     this.bodyEl = this.contentEl.createDiv({ cls: 'bot-view__body' })
     this.listEl = this.bodyEl.createDiv({ cls: 'bot-view__list' })
@@ -312,6 +315,20 @@ export class BotView extends ItemView {
     const menu = new Menu()
     menu.addItem((item) => item.setTitle(t('bot.rename', 'Rename')).setIcon('pencil').onClick(() => this.renameBot(bot)))
     menu.addSeparator()
+    const hosts = this.hosts()
+    if (hosts.length > 1) {
+      const used = hosts.find((host) => host === bot.host) ?? hosts[0]
+      menu.addItem((item) => item.setTitle(t('bot.ai', 'AI to use')).setIsLabel(true))
+      for (const host of hosts) {
+        menu.addItem((item) =>
+          item
+            .setTitle(agentLabel(host))
+            .setChecked(host === used)
+            .onClick(() => this.save(this.service.store.setHost(bot, host))),
+        )
+      }
+      menu.addSeparator()
+    }
     menu.addItem((item) => item.setTitle(t('bot.archive', 'Archive')).setIcon('archive').onClick(() => void this.archiveBot(bot)))
     this.addDelete(menu, bot)
     return menu
@@ -347,14 +364,17 @@ export class BotView extends ItemView {
       projects: () =>
         listOpenProjects(this.app, this.plugin.pathManager).map((file) => ({ path: file.path, name: projectDisplayName(this.plugin, file) })),
       createProject: (onCreated) => openCreateProject(this.plugin, (file) => onCreated(file.path)),
-      create: async (name, projects) => {
+      hosts: this.hosts(),
+      create: async ({ name, about, host, projects }) => {
         try {
           const isFirst = this.service.store.bots.length === 0
-          const bot = await this.service.store.create(name, projects)
+          const bot = await this.service.store.create(name, projects, { about, host })
           // The first one works where it was made. After that, none chosen means it was turned off.
           if (isFirst && this.service.runner.host === 'none') await this.service.runner.runHere()
-          this.tab = 'home'
           this.showBot(bot.id)
+          // Where what is settled in the chat can be seen.
+          this.showTab('memo')
+          this.chat?.openNew({ bot: bot.room, send: t('bot.create.firstWords', 'Let’s settle your role') })
           return true
         } catch (error) {
           return this.nameTaken(error)
@@ -367,6 +387,13 @@ export class BotView extends ItemView {
         return `Bot ${number}`
       },
     })
+  }
+
+  /** The AI a Bot can work with, the usual one first. */
+  private hosts(): AiTaskHost[] {
+    const { settings } = this.plugin
+    const usual = replyOnlyHost(settings)
+    return replyOnlyHosts(settings).sort((left, right) => Number(right === usual) - Number(left === usual))
   }
 
   /** Says that the name is taken, and returns false; any other error goes on. */

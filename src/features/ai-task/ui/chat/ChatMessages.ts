@@ -5,7 +5,7 @@ import { createIconSpan } from '@/ui/icons'
 import type { ChatConversation } from '@/features/ai-task/chat/ChatConversation'
 import type { ChatAttachment, ChatItem, ChatToolStatus } from '@/features/ai-task/chat/ChatTranscript'
 import { productsByTurn } from '@/features/ai-task/chat/chatProducts'
-import { splitReply, type ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
+import { replyBlocksOf, splitReply, type ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
 import { chatAgentName, permissionText, toolTitle } from '@/features/ai-task/chat/chatWording'
 import { copyButton, textButton, workingDots } from './chatDom'
 import { lineDiff } from './lineDiff'
@@ -244,13 +244,9 @@ export class ChatMessages extends Component {
     const drawn = Array.from(el.querySelectorAll('.ai-chat__block'))
     if (!this.drawBlock || drawn.length === blocks.length) return
     drawn.forEach((block) => block.remove())
-    const { items } = this.conversation
-    // The same change can be proposed again later on: it is another block.
-    const earlier = items.slice(0, items.indexOf(item)).flatMap((each) => (each.kind === 'reply' ? splitReply(each.text).blocks : []))
-    blocks.forEach((block, index) => {
-      const same = [...earlier, ...blocks.slice(0, index)].filter(({ code }) => code === block.code).length
-      this.drawBlock?.(el.createDiv({ cls: 'ai-chat__block' }), block, `${same}:${block.code}`)
-    })
+    for (const { item: of, block, id } of replyBlocksOf(this.conversation.items)) {
+      if (of === item) this.drawBlock(el.createDiv({ cls: 'ai-chat__block' }), block, id)
+    }
   }
 
   private fillTool(el: HTMLElement, item: Extract<ChatItem, { kind: 'tool' }>): void {

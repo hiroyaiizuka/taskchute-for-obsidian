@@ -517,7 +517,8 @@ export class ChatView extends ItemView {
     const { manager } = this
     if (!manager) return
     const settings = this.host.settings()
-    const wanted = host ?? resolveDefaultAiHost(settings)
+    const ofBot = bot === undefined ? undefined : this.host.bots?.()?.host(bot)
+    const wanted = host ?? ofBot ?? resolveDefaultAiHost(settings)
     const unsent = this.unsentRuns()
     const same = unsent.find((record) => (host === undefined || record.host === host) && record.origin?.project === project && record.origin?.bot === bot)
     // The chat on screen is left for another: what was being written goes along.

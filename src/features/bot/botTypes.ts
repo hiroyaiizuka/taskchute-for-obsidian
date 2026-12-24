@@ -1,3 +1,4 @@
+import type { AiTaskHost } from '@/features/ai-task/types'
 import type { JobSchedule } from './botSchedule'
 
 /** Which projects a Bot looks after: these notes, or every open one. */
@@ -13,6 +14,8 @@ export interface Bot {
   room: string
   createdAt: string
   projects: BotProjects
+  /** The AI it works and talks with; null for the default one. */
+  host: AiTaskHost | null
   /** What it does by itself, and when. */
   jobs: readonly BotJob[]
   /** Before they were notes, `bot.json` had the schedules of the first three. */

@@ -22,6 +22,7 @@ import { checkAcpSetup, signInToAgent, type AcpSetupDeps } from './acp/acpSetup'
 import { getAiQuotas } from './quota/AiQuotas'
 import { chatThreadStoreOf } from './chat/ChatThreadStore'
 import { ChatConversation, type ChatConversationDeps } from './chat/ChatConversation'
+import { BotNoteFollower } from './chat/BotNoteFollower'
 import { ChatLearner } from './chat/ChatLearner'
 import { ChatRecorder } from './chat/chatRecorder'
 import type { SharedChatStore } from './chat/SharedChatStore'
@@ -79,7 +80,7 @@ export interface AiTaskPluginLike {
    */
   licenseManager?: { isActive: () => boolean }
   manifest?: { version: string }
-  bots?: { chats: { instructions(room: string): Promise<string | undefined> } }
+  bots?: { chats: { instructions(room: string): Promise<string | undefined>; writeNotes(room: string, blockId: string, code: string): void } }
   sharedChats?: SharedChatStore
   aiTaskManager?: Pick<AiTaskManager, 'ask'>
   _log?: PluginLogFn
@@ -402,10 +403,18 @@ export function createAiTaskManager(plugin: AiTaskPluginLike): AiTaskManager | u
         new ChatRecorder(plugin.sharedChats, conversation, thread, (path) =>
           vaultPathOf(path, vaultBasePath(plugin.app), !Platform.isLinux),
         )
+      const bots = plugin.bots?.chats
+      const notes =
+        bots &&
+        new BotNoteFollower(conversation, (blockId, code) => {
+          const room = thread()?.bot
+          if (room !== undefined) bots.writeNotes(room, blockId, code)
+        })
       const learner = new ChatLearner(conversation, thread, learn, ({ host, sessionId }, count) => chatThreads.learned(host, sessionId, count))
       return {
         look: () => {
           recorder?.look()
+          notes?.look()
           learner.look()
         },
       }

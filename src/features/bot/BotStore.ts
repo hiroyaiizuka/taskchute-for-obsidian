@@ -1,12 +1,15 @@
 import { TFile, TFolder, normalizePath, type App, type TAbstractFile } from 'obsidian'
 import { t } from '@/i18n'
+import { AI_TASK_HOSTS, type AiTaskHost } from '@/features/ai-task/types'
 import type { PathManagerLike } from '@/types'
 import { formatDate, formatTime } from '@/utils/date'
 import { safeNoteName } from '@/utils/safeNoteName'
 import { listFilesInFolder, listFoldersInFolder } from '@/utils/vaultFiles'
+import type { BotNotes } from './botPrompt'
+import { AGENTS_NOTE, MEMORY_NOTE, SKILLS_FOLDER, SOUL_NOTE } from './botNoteNames'
 import { countField, readNoteParts, textField, writeNoteParts, type NoteParts } from './botNote'
 import type { JobChange } from './botJobChange'
-import { changeJobNote, giveJobId, inJobOrder, newJobNote, originalJobs, readJobNote, type JobInput } from './botJobs'
+import { changeJobNote, giveJobId, inJobOrder, newBotJobs, newJobNote, originalJobs, readJobNote, type JobInput } from './botJobs'
 import {
   targetOf,
   type Bot,
@@ -20,8 +23,6 @@ import {
   type BotSuggestionStatus,
 } from './botTypes'
 
-export const SOUL_NOTE = 'SOUL.md'
-export const MEMORY_NOTE = 'MEMORY.md'
 const SETTINGS_FILE = 'bot.json'
 const SCHEMA_VERSION = 1
 /** Of `bot.json`: from 2 on the schedules are notes. The old ones stay in it for the plugins of before. */
@@ -169,7 +170,7 @@ export class BotStore {
 
   // --- the Bots ---
 
-  async create(name: string, projects: BotProjects): Promise<Bot> {
+  async create(name: string, projects: BotProjects, { about = '', host = null }: { about?: string; host?: AiTaskHost | null } = {}): Promise<Bot> {
     const room = this.roomOf(name)
     await this.ensureFolder(room)
     const settings = {
@@ -177,12 +178,14 @@ export class BotStore {
       id: newId('bot'),
       createdAt: new Date().toISOString(),
       projects,
+      ...(host === null ? {} : { host }),
       archived: false,
     }
     try {
-      await this.app.vault.create(`${room}/${SOUL_NOTE}`, defaultSoul(name))
+      await this.app.vault.create(`${room}/${SOUL_NOTE}`, about.trim() === '' ? defaultSoul(name) : `# ${name}\n\n${about.trim()}\n`)
+      await this.app.vault.create(`${room}/${AGENTS_NOTE}`, '')
       await this.app.vault.create(`${room}/${MEMORY_NOTE}`, '')
-      await this.writeOriginalJobs(room, originalJobs())
+      await this.writeOriginalJobs(room, newBotJobs())
       await this.app.vault.create(`${room}/${SETTINGS_FILE}`, `${JSON.stringify(settings, null, 2)}\n`)
     } catch (error) {
       // Half a room would hold on to the name without being a Bot.
@@ -206,6 +209,10 @@ export class BotStore {
 
   async setArchived(bot: Bot, archived: boolean): Promise<void> {
     await this.changeSettings(bot, (settings) => ({ ...settings, archived }))
+  }
+
+  async setHost(bot: Bot, host: AiTaskHost): Promise<void> {
+    await this.changeSettings(bot, (settings) => ({ ...settings, host }))
   }
 
   // --- its schedules ---
@@ -447,6 +454,34 @@ export class BotStore {
 
   // --- the notes of a Bot ---
 
+  /** What a Bot goes by, as it is given each time. */
+  async notesOf(room: string): Promise<BotNotes> {
+    const skills = await Promise.all(this.skills(room).map(async (file) => ({ name: file.basename, text: await this.app.vault.read(file) })))
+    return {
+      soul: await this.readNote(`${room}/${SOUL_NOTE}`),
+      agents: await this.readNote(`${room}/${AGENTS_NOTE}`),
+      memory: await this.readNote(`${room}/${MEMORY_NOTE}`),
+      skills,
+    }
+  }
+
+  /** The notes with the steps it repeats, by name. */
+  skills(room: string): TFile[] {
+    return listFilesInFolder(this.app, `${room}/${SKILLS_FOLDER}`, { markdownOnly: true, recursive: false }).sort((a, b) => a.basename.localeCompare(b.basename))
+  }
+
+  /** Changes a note of a Bot in one go; one that is not there begins empty. */
+  async changeText(path: string, change: (text: string) => string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (file instanceof TFile) await this.app.vault.process(file, change)
+    else await this.writeNote(path, change(''))
+  }
+
+  async removeNote(path: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path)
+    if (file) await this.app.fileManager.trashFile(file)
+  }
+
   async readNote(path: string): Promise<string> {
     const file = this.app.vault.getAbstractFileByPath(path)
     return file instanceof TFile ? this.app.vault.read(file) : ''
@@ -542,6 +577,7 @@ export class BotStore {
         room: path,
         createdAt: typeof settings['createdAt'] === 'string' ? settings['createdAt'] : '',
         projects: readProjects(settings['projects']),
+        host: AI_TASK_HOSTS.find((host) => host === settings['host']) ?? null,
         jobs: hasJobNotes ? await this.readJobs(path) : originalJobs(settings['schedule']),
         hasJobNotes,
         archived: settings['archived'] === true,

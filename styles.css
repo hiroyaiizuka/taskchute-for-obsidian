@@ -14447,8 +14447,72 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   border-top: 1px solid var(--background-modifier-border);
 }
 
-.bot-projects__count,
-.bot-create__projects {
+.bot-memo__skills:empty {
+  display: none;
+}
+
+.bot-memo__skill {
+  flex: 1 1 auto;
+}
+
+.bot-create label.form-group {
+  display: block;
+}
+
+.bot-create textarea.form-input {
+  resize: vertical;
+}
+
+.bot-create__link {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.bot-create__project,
+.bot-create__link > button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bot-written {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+}
+
+.bot-written__note {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.bot-written__line.is-added::before {
+  content: "+ ";
+  color: var(--text-success);
+}
+
+.bot-written__skill {
+  max-height: 160px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.bot-written.is-undone > .bot-written__line,
+.bot-written.is-undone > .bot-written__skill {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.bot-projects__count {
   color: var(--text-muted);
   font-size: var(--font-ui-small);
 }
