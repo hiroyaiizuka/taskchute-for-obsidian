@@ -3,6 +3,7 @@
  * open (LEV-726). The numbers are those of the lines the change is held to.
  */
 import { Notice } from 'obsidian'
+import type { TaskInstance } from '@/types'
 import { setObsidianLanguage } from '@tests/utils/locale'
 import { flush } from './aiRunTurnsHarness'
 import { DAY, EarlierChat, HOUR, REPORT, TIMERS } from './earlierChatHarness'
@@ -188,6 +189,47 @@ describe('▶ today while the chat of an earlier day cannot be ended', () => {
     expect(days.live()).toHaveLength(1)
     expect(days.live()[0].id).not.toBe(earlier.id)
     expect(days.fronted).toEqual([days.live()[0].id])
+    expect(refused()).toEqual([])
+  })
+})
+
+describe('a start time typed into a row, while the chat of an earlier day is open', () => {
+  const type = async (time: string, row = app.row(REPORT)): Promise<void> => {
+    const { taskTimeController } = app.views[0] as unknown as {
+      taskTimeController: { transitionToRunningWithStart(inst: TaskInstance, time: string): Promise<void> }
+    }
+    await taskTimeController.transitionToRunningWithStart(row, time)
+    await flush()
+  }
+
+  test('that chat waits since its reply: it ends, and the AI of today starts with the timer', async () => {
+    await days.startAndLeave()
+    await days.nextDay()
+    await type('08:40')
+    expect(days.logged()).toEqual(['Report 16 09:00-09:00'])
+    expect(days.timers()).toEqual(['Report 17 08:40'])
+    expect(days.prompts()).toEqual([1, 1])
+    expect(days.live()).toHaveLength(1)
+  })
+
+  test('that chat is still needed: nothing is timed, and the notice of ▶ says why', async () => {
+    const earlier = await days.startAndLeave('in the middle of a reply')
+    await days.nextDay()
+    await type('08:40')
+    expect(days.timers()).toEqual(['Report 16 09:00'])
+    expect(app.states()).toEqual({ Report: 'idle' })
+    expect(days.notices()).toEqual([WORKING])
+    expect(days.fronted).toEqual([earlier.id])
+  })
+
+  test('on the list of that day, a second row shares its AI as before', async () => {
+    const earlier = await days.startAndLeave('in the middle of a reply')
+    const copy = await app.duplicate(REPORT)
+    app.wait(DAY)
+    days.forget()
+    await type('10:00', copy)
+    expect(days.timers()).toEqual(['Report 16 09:00', 'Report 16 10:00'])
+    expect(days.live().map(({ id }) => id)).toEqual([earlier.id])
     expect(refused()).toEqual([])
   })
 })

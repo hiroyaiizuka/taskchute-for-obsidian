@@ -415,6 +415,17 @@ export class Obsidian {
     await flush()
   }
 
+  /** Another device starts the timer of the row, whose AI is not on this one. */
+  async startElsewhere(path: string, view = this.views[0], start = new Date()): Promise<void> {
+    const { instanceId, task } = this.row(path, view)
+    const timer: RunningTaskRecord = {
+      date: this.today, taskTitle: task.name, taskPath: path, taskId: task.taskId, instanceId, startTime: start.toISOString(),
+    }
+    this.vault.put(`${LOG_DATA}/running-task.json`, JSON.stringify([...this.timers(), timer]))
+    await view.reloadTasksAndRestore()
+    await flush()
+  }
+
   async stop(path: string, view = this.views[0]): Promise<void> {
     await view.stopInstance(this.row(path, view))
     await flush()

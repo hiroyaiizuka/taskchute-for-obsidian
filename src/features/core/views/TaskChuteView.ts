@@ -531,6 +531,12 @@ export class TaskChuteView
         await this.aiTaskObsidianLinkCoordinator.handleSourceStopped(inst)
         await this.aiTaskLinkSync.afterStopped(inst)
       },
+      canStart: async (inst) => {
+        const run = readAiTaskConfig(inst.task.frontmatter) && this.plugin.aiTaskManager?.getActiveRunForTask(inst.task.path)
+        // On the list of an earlier day the timer is of that day, as its AI is.
+        return !run || this.getCurrentDateString() !== this.formatDateKey(new Date()) ||
+          !(await this.isRunOfEarlierDay(run)) || this.endEarlierChat(inst, run, 'manual')
+      },
       onInstanceStarted: async (inst) => {
         this.maybeStartAiRunForInstance(inst)
         await this.aiTaskObsidianLinkCoordinator.handleSourceStarted(inst)
@@ -1145,11 +1151,7 @@ export class TaskChuteView
     const active = manager.getActiveRunForTask(inst.task.path)
     if (active) {
       if (!(await this.isRunOfEarlierDay(active))) return { kind: 'not-needed' }
-      const earlier = await endEarlierDayRun(this.plugin, active, { evenIfUsedToday: true })
-      if (earlier !== 'ended') {
-        this.notifyEarlierChatOpen(inst, active, trigger, earlier === 'failed' ? undefined : earlier)
-        return { kind: 'failed' }
-      }
+      if (!(await this.endEarlierChat(inst, active, trigger))) return { kind: 'failed' }
     }
 
     // Older injected test doubles intentionally implement only startRun.
@@ -1243,8 +1245,11 @@ export class TaskChuteView
     return (days.pop() ?? this.formatDateKey(new Date(run.startedAt))) < today
   }
 
-  private notifyEarlierChatOpen(inst: TaskInstance, run: AiRunRecord, trigger: AiRunTrigger, hold?: EarlierChatHold): void {
-    const { reason = 'open', human = '' } = hold ?? {}
+  /** For the AI of today to start; false, and says why, when that chat is still needed. */
+  private async endEarlierChat(inst: TaskInstance, run: AiRunRecord, trigger: AiRunTrigger): Promise<boolean> {
+    const outcome = await endEarlierDayRun(this.plugin, run, { evenIfUsedToday: true })
+    if (outcome === 'ended') return true
+    const { reason, human = '' }: Omit<EarlierChatHold, 'runId'> = outcome === 'failed' ? { reason: 'open' } : outcome
     new Notice(
       this.tv(
         reason === 'open' ? "aiTask.notices.earlierChatOpen" : `aiTask.notices.earlierChatNeeded.${reason}`,
@@ -1255,6 +1260,7 @@ export class TaskChuteView
     )
     // Where the AI of today would have come up.
     if (trigger === 'manual' || this.app.workspace.getMostRecentLeaf?.() === this.leaf) void showAiChatRun(this.app, run.id)
+    return false
   }
 
   private reservePreparedAiRun(
