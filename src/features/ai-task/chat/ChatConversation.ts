@@ -126,11 +126,13 @@ export class ChatConversation {
   private unsent: ChatDraft | null = null
   /** Handed to the agent, which has it in its own history. */
   private given: ChatDraft | null = null
+  /** Sent for the user, who did not write it. */
+  private automatic: ChatDraft | null = null
   /** On screen, but the agent never got it before the chat was over. */
   private left: ChatDraft | undefined
   private sessionId_: string | undefined
-  /** Opened here, and nothing was sent to the agent in it. */
-  private isBlank = false
+  /** Opened here, and nothing was sent to the agent in it, which keeps no such conversation. */
+  isBlank = false
   /** The instructions have not gone out yet. */
   private owesInstructions = false
   /** What happened beside the chat since the last message. */
@@ -217,10 +219,10 @@ export class ChatConversation {
     this.setPhase({ kind: 'ended' })
   }
 
-  /** Starts the agent and opens the conversation; `draft` is its first message. */
+  /** Starts the agent and opens the conversation; `draft` is its first message, which the user did not write. */
   start(draft?: ChatDraft): void {
     if (draft) this.show(draft)
-    this.unsent = draft ?? null
+    this.unsent = this.automatic = draft ?? null
     void this.open()
   }
 
@@ -273,9 +275,10 @@ export class ChatConversation {
     return this.left
   }
 
-  /** What the agent never got, and so does not know of when the chat is gone on with. It is given once. */
+  /** What the user wrote and the agent never got, and so does not know of when the chat is gone on with. It is given once. */
   takeUndelivered(): ChatDraft | undefined {
-    const undelivered = joinDrafts([this.left, this.unsent === this.given ? null : this.unsent, ...this.queue_])
+    const isDone = this.unsent === this.given || this.unsent === this.automatic
+    const undelivered = joinDrafts([this.left, isDone ? null : this.unsent, ...this.queue_])
     this.left = undefined
     this.unsent = null
     this.queue_ = []
@@ -347,7 +350,7 @@ export class ChatConversation {
   goOn(text: string): void {
     if (this.phase_.kind !== 'interrupted') return
     if (this.wasCutOff) {
-      this.unsent = { text, attachments: [] }
+      this.unsent = this.automatic = { text, attachments: [] }
       this.show(this.unsent)
       this.wasCutOff = false
     }

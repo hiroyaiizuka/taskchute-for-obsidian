@@ -383,10 +383,14 @@ describe('ChatConversation', () => {
 
   test('a message that was refused for the sign-in is not one the agent has', async () => {
     const { chat, clients } = await started()
+    clients[0].finish()
+    await flush()
+    chat.send(text('second'))
+    await flush()
     clients[0].fail(new AcpAuthRequiredError('expired', []))
     await flush()
     chat.end()
-    expect(chat.takeUndelivered()?.text).toBe('first')
+    expect(chat.takeUndelivered()?.text).toBe('second')
   })
 
   test.each(['its note', 'the instructions'])('a message is not one the agent has while %s is read', async (what) => {
@@ -472,11 +476,12 @@ describe('ChatConversation', () => {
     expect(shown(chat)).toEqual(['user: first'])
   })
 
-  test('ended while the agent is still starting: nothing is left running', async () => {
+  test('ended while the agent is still starting: nothing is left running, and what it was started with is not taken for the words of the user', async () => {
     const { chat, clients } = fakeConversation()
     chat.start(text('first'))
     chat.end()
     await flush()
+    expect(chat.takeUndelivered()).toBeUndefined()
     expect(clients.filter((client) => !client.stopped)).toEqual([])
     expect(chat.phase.kind).toBe('ended')
   })

@@ -74,6 +74,8 @@ interface NewChat {
   bot?: string
   /** Sent at once. */
   send?: string
+  /** The tab whose draft goes along, as its chat cannot be opened any more. */
+  from?: ChatTab
 }
 
 type Shown = { kind: 'run'; runId: string; record?: AiRunRecord } | { kind: 'past'; chat: PastChat }
@@ -85,7 +87,9 @@ interface ChatTab {
   host: AiTaskHost
   title: string
   runId?: string
+  /** Undefined while its AI keeps nothing of it. */
   sessionId?: string
+  origin?: ChatOrigin
   /** Of a past chat. */
   item?: AgentSessionListItem
   /** What was being written when another tab was opened. */
@@ -376,11 +380,15 @@ export class ChatView extends ItemView {
       this.openRun(tab.runId)
       return
     }
-    const isLast = this.press({ tab })
+    const press = this.press({ tab })
+    let isPressed = tab.sessionId === undefined
+    const isLast = (): boolean => (isPressed = press())
     const opened = tab.item
       ? await this.openPast(tab.item, isLast)
       : tab.sessionId !== undefined && (await this.openFromHistory(new Set([threadKey(tab.host, tab.sessionId)]), isLast))
-    if (!opened) this.dropTab(tab)
+    if (opened) return
+    if (!tab.draft) this.dropTab(tab)
+    else if (isPressed) this.openNew({ host: tab.host, project: tab.origin?.project, bot: tab.origin?.bot, from: tab })
   }
 
   private async closeTab(id: string): Promise<void> {
@@ -477,7 +485,8 @@ export class ChatView extends ItemView {
     tab ??= { kind: 'chat', id: runId ?? `${conversation.host}:${sessionId ?? ''}`, host: conversation.host, title: '' }
     if (!this.tabs.includes(tab)) this.tabs.push(tab)
     this.closed.delete(tab)
-    return Object.assign(tab, { runId, sessionId, item: shown.kind === 'past' ? shown.chat.item : undefined })
+    const origin = this.originOf(shown.kind === 'run' ? shown.record : undefined, conversation)
+    return Object.assign(tab, { runId, sessionId, origin, item: shown.kind === 'past' ? shown.chat.item : undefined })
   }
 
   /** A terminal is there while its shell runs, also one that ran on while Obsidian was closed. */
@@ -656,7 +665,7 @@ export class ChatView extends ItemView {
   }
 
   /** A new chat of no task. One that nothing was sent to yet is opened again. */
-  openNew({ host, draft, project, bot, send }: NewChat): void {
+  openNew({ host, draft, project, bot, send, from }: NewChat): void {
     const { manager } = this
     if (!manager) return
     const settings = this.host.settings()
@@ -665,13 +674,14 @@ export class ChatView extends ItemView {
     const same = unsent.find((record) => (host === undefined || record.host === host) && record.origin?.project === project && record.origin?.bot === bot)
     // The chat on screen is left for another: what was being written goes along.
     const shownId = this.shown?.kind === 'run' ? this.shownRecord()?.id : undefined
-    const leaves = same?.id !== shownId && unsent.some(({ id }) => id === shownId)
-    const left = this.chatTab
-    const isLast = this.press({ runId: same?.id })
+    const leaves = from !== undefined || (same?.id !== shownId && unsent.some(({ id }) => id === shownId))
+    const left = from ?? this.chatTab
+    const isLast = this.press({ tab: from, runId: same?.id })
     const open = (runId: string): void => {
       this.openRun(runId)
       const written = leaves ? left?.draft : draft
       if (leaves && left) left.draft = undefined
+      if (from) this.dropTab(from)
       if (written) this.screen?.composer.restore(written)
       this.screen?.composer.focus()
     }
@@ -899,6 +909,7 @@ export class ChatView extends ItemView {
     const isGone = this.shown?.kind === 'run' && !this.manager?.getRun(this.shown.runId)
     const draft = joinDrafts([isGone ? this.conversation?.takeUndelivered() : null, this.screen?.composer.draft])
     if (this.chatTab && draft) this.chatTab.draft = draft
+    if (this.chatTab && isGone && this.conversation?.isBlank) this.chatTab.sessionId = undefined
     this.unwatchConversation?.()
     this.unwatchConversation = null
     if (this.screen) {
@@ -1150,6 +1161,18 @@ export class ChatView extends ItemView {
     new Notice(t('aiChat.notSent', 'Your message to “{name}” was not sent. It is still there when you open the chat again.', { name: tab.title }))
   }
 
+  /** A chat that was stopped is let go of: what its AI never got is in its tab, which is back when it was closed. */
+  private keepUndelivered(record: AiRunRecord): void {
+    const conversation = this.manager?.getConversation(record.id)
+    // The one on screen is asked once it is left.
+    const draft = this.chatTab?.runId === record.id ? undefined : conversation?.takeUndelivered()
+    if (!conversation || !draft) return
+    const tab = this.tabOf({ kind: 'run', runId: record.id, record }, conversation)
+    tab.title ||= this.botOf(tab.origin ?? {})?.name ?? titleOf(record.taskName, conversation)
+    if (conversation.isBlank) tab.sessionId = undefined
+    this.giveBack(tab, draft)
+  }
+
   private async resumeAlone(chat: PastChat): Promise<string | null> {
     const record = await this.manager?.resumeAgentSession({ host: chat.host, sessionId: chat.sessionId, cwd: chat.cwd, name: chat.title })
     return record?.id ?? null
@@ -1182,11 +1205,16 @@ export class ChatView extends ItemView {
     this.manager = this.host.manager()
     // AI was turned off: what was on its way is not sent any more.
     for (const tab of this.closed) if (tab.resuming && tab.resuming.manager !== this.manager) this.giveBack(tab, tab.resuming.draft)
+    // No list has a chat that was stopped before its AI kept it: only its tab leads to what was written.
+    for (const tab of this.manager ? this.closed : []) {
+      if (tab.sessionId !== undefined || this.manager?.getRun(tab.runId ?? '')) continue
+      this.closed.delete(tab)
+      this.tabs.push(tab)
+    }
     this.followTerminals()
     this.unwatchManager =
       this.manager?.onChange((record, change) => {
-        const tab = change === 'persisted' && record.status === 'stopped' ? this.chatTabOf(record.id) : undefined
-        if (tab && tab !== this.chatTab) this.giveBack(tab, this.manager?.getConversation(record.id)?.takeUndelivered())
+        if (change === 'persisted' && record.status === 'stopped') this.keepUndelivered(record)
         this.scheduleList(change === 'persisted')
         this.scheduleDraw()
       }) ?? null
