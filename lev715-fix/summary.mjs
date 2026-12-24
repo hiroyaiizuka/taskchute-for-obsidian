@@ -40,6 +40,15 @@ table(
     one.whileHalted.noticeShown, one.whileHalted.quiet, one.whileHalted.beforeThePress, one.byThePageBefore,
   ]),
 )
+const passing = (seen) => (seen ?? []).map((one) => `${one.name} ${one.event} ${one.afterNewPageMs}`).join(", ") || "-"
+table(
+  "(e): the control, the same vault opened again with TaskChute turned off (ms from the start of the new page)",
+  ["scene", "TaskChute runs", "4 s later", "at the end", "names that came and went in the vault's folder", "the same with TaskChute, not started"],
+  all.filter((one) => one.withoutTaskChute).map((one) => [
+    `${one.piece} ${one.version} ${one.name.split("-start-").at(-1).replace(".json", "")}`,
+    one.withoutTaskChute.taskChuteRuns, one.withoutTaskChute.quiet, one.withoutTaskChute.atTheEnd, passing(one.withoutTaskChute.names), passing(one.namesWhileHalted),
+  ]),
+)
 table(
   "(f): ways to give the configuration folder another name",
   ["version", "way", "worked", "after a reload", "after closing and opening", "storage", "answer", "error"],

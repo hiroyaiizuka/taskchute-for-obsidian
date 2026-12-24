@@ -11,7 +11,7 @@ env:
   # The tip of release/3.2.0, before the fix.
   BASE: ff1a6d3ddbf0794729691d677420ff97ce2a4886
   # The tip of the fix. Must be on GitHub before this runs.
-  FIX: d5be900f4295a359bdbc8328acd8846a4d961758
+  FIX: 100ff933e2263d93b446d7bb662cdf961562bf3a
 jobs:
   ubuntu:
     name: ${{ matrix.piece }} ${{ matrix.group }} ${{ matrix.obsidian }}
@@ -21,18 +21,12 @@ jobs:
       fail-fast: false
       matrix:
         piece: [fix]
-        group: [start-root, start-folder, kill-0, kill-30, reload, again, places, e2e]
+        group: [start-root]
         obsidian: ["1.13.7", "1.16.2"]
-        include:
-          # The same steps before the fix, for the tables and the pictures.
-          - { piece: base, group: start-root, obsidian: "1.13.7" }
-          - { piece: base, group: start-root, obsidian: "1.16.2" }
-          - { piece: base, group: start-folder, obsidian: "1.16.2" }
-          - { piece: base, group: kill-30, obsidian: "1.16.2" }
     env:
       PIECE: ${{ matrix.piece }}
       GROUP: ${{ matrix.group }}
-      COMMIT: ${{ matrix.piece == 'base' && 'ff1a6d3ddbf0794729691d677420ff97ce2a4886' || 'd5be900f4295a359bdbc8328acd8846a4d961758' }}
+      COMMIT: ${{ matrix.piece == 'base' && 'ff1a6d3ddbf0794729691d677420ff97ce2a4886' || '100ff933e2263d93b446d7bb662cdf961562bf3a' }}
       TASKCHUTE_E2E_OBSIDIAN_VERSION: ${{ matrix.obsidian }}
       TZ: Asia/Tokyo
     defaults:

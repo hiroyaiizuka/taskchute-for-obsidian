@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
 import { PLUGIN_ID, openTaskChute } from "../../helpers/aiTask"
 import { COPY, FILE, FIXED, OUT, PIECE, PLUGIN, VERSION, kindOf, parsed, putAway, readIfThere, save } from "./lev715-fix-shared"
-import { type Snapshot, changes, snapshot } from "./lev715-fix-snapshot"
+import { type Snapshot, byTaskChute, changes, snapshot, watchVault } from "./lev715-fix-snapshot"
 
 // Scenes (a) and (e): Obsidian is started again on a settings file that is whole, missing, empty or cut short, with the
 // copy and without it. The same steps run on the version before the fix, for the tables and the pictures.
@@ -194,6 +194,30 @@ async function startAgain(page: Page): Promise<number> {
   return Date.now() - from
 }
 
+/**
+ * The control for the scenes that do not start: the same vault with the same broken file and no copy, opened again with
+ * TaskChute turned off. What changes now is Obsidian's own doing.
+ */
+async function withoutTaskChute(page: Page, vaultDir: string, before: string, lastsMs: number) {
+  await page.evaluate((id) => window.app.plugins.disablePlugin(id), PLUGIN_ID)
+  // Turned off for the next start too.
+  fs.writeFileSync(path.join(vaultDir, ".obsidian", "community-plugins.json"), "[]")
+  await page.waitForTimeout(2_000)
+  putAway(path.join(vaultDir, FOLDER, COPY))
+  fs.writeFileSync(path.join(vaultDir, FOLDER, FILE), before)
+  const broken = snapshot(vaultDir)
+  const names = watchVault(vaultDir)
+  await page.reload()
+  await page.waitForFunction(() => window.app?.workspace?.layoutReady === true, undefined, { timeout: 60_000 })
+  const newPageAt = await page.evaluate(() => performance.timeOrigin)
+  await page.waitForTimeout(4_000)
+  const quiet = changes(broken, snapshot(vaultDir), newPageAt)
+  await page.waitForTimeout(lastsMs)
+  const atTheEnd = changes(broken, snapshot(vaultDir), newPageAt)
+  const taskChuteRuns = await page.evaluate((id) => !!window.app.plugins.plugins[id], PLUGIN_ID)
+  return { taskChuteRuns, quiet, atTheEnd, names: names(newPageAt) }
+}
+
 interface Scene {
   before: string | null
   /** Whether the copy the plugin has made is there. */
@@ -212,7 +236,7 @@ for (const [name, scene] of Object.entries(SCENES)) {
     test.use({ seedVault: { ...SEED, [`${FOLDER}/${FILE}`]: WHOLE } })
 
     test(`start on ${name}`, async ({ obsidian }) => {
-      test.setTimeout(180_000)
+      test.setTimeout(300_000)
       const { page, vaultDir } = obsidian
       const file = path.join(vaultDir, FOLDER, FILE)
       const copy = path.join(vaultDir, FOLDER, COPY)
@@ -246,6 +270,7 @@ for (const [name, scene] of Object.entries(SCENES)) {
       obsidian.errors.splice(0)
 
       const times: Record<string, Snapshot> = { broken: snapshot(vaultDir) }
+      const names = scene.copy ? null : watchVault(vaultDir)
       const startedAfterMs = await startAgain(page)
       const newPageAt = await page.evaluate(() => performance.timeOrigin)
       const halted = FIXED && !scene.copy
@@ -259,18 +284,20 @@ for (const [name, scene] of Object.entries(SCENES)) {
       const said = await notices(page)
       const copyWrittenAgain = copyWritten !== null && fs.statSync(copy).mtimeMs !== copyWritten
       const result: Record<string, unknown> = { name, layout: LAYOUT, settled, startedAfterMs, quiet, said, copyWrittenAgain, openedBefore, byThePageBefore }
+      const haltedForMs = name === "empty-no-copy" ? 65_000 : 1_000
       const keep = () => save(`start-${LAYOUT}-${name}`, { ...result, errors: obsidian.errors })
 
       if (halted) {
         result.entrances = await entrances(page)
         await shot(page, `${name}-halted`)
         // Longer than a minute has the timers of a plugin that runs: one that has not started has none.
-        await page.waitForTimeout(name === "empty-no-copy" ? 65_000 : 1_000)
+        await page.waitForTimeout(haltedForMs)
         result.beforeThePress = look(vaultDir)
         times.beforeThePress = snapshot(vaultDir)
         result.files = Object.keys(times.broken)
         result.whileHalted = Object.fromEntries(["noticeShown", "quiet", "beforeThePress"]
           .map((time) => [time, changes(times.broken, times[time], newPageAt)]))
+        result.namesWhileHalted = names?.(newPageAt)
         keep()
         await page.locator(".notice button").click()
         await page.waitForFunction((id) => `${id}:open-taskchute-view` in window.app.commands.commands, PLUGIN_ID)
@@ -285,6 +312,8 @@ for (const [name, scene] of Object.entries(SCENES)) {
       result.outcome = outcome
       result.sameAsWhole = name === "whole" ? null : sorted(outcome) === sorted(reference())
       await shot(page, `${name}-list`)
+      const control = halted ? await withoutTaskChute(page, vaultDir, scene.before ?? "", haltedForMs) : null
+      result.withoutTaskChute = control
       keep()
       obsidian.errors.splice(0)
 
@@ -317,8 +346,9 @@ for (const [name, scene] of Object.entries(SCENES)) {
         expect(said.join()).toContain("TaskChute を始めていません")
         // Not one file of the vault was written, made, moved or taken away by the page that has not started. What the page
         // before it did as it went is in the table, below zero.
-        const since = Object.values(result.whileHalted as Record<string, ReturnType<typeof changes>>).flat()
-        expect(since.filter(({ afterNewPageMs }) => afterNewPageMs === null || afterNewPageMs >= 0)).toEqual([])
+        const whileHalted = Object.values(result.whileHalted as Record<string, ReturnType<typeof changes>>).flat()
+        expect(control?.taskChuteRuns).toBe(false)
+        expect(byTaskChute(whileHalted, control?.quiet ?? [])).toEqual([])
         expect(result.files).toEqual(expect.arrayContaining([`${FOLDER}/${FILE}`, `${LOGS}/${MONTH}-state.json`]))
         expect(quiet.day).toEqual(openedBefore?.day)
         expect(result.beforeThePress).toMatchObject({
