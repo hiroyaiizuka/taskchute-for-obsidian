@@ -41,23 +41,32 @@ export async function useFinger(page: Page, size: { width: number; height: numbe
   return cdp
 }
 
-/** Resizes the window until the list, not the window, is `width` wide, as its container queries count it. */
+/**
+ * Resizes the window until the list, not the window, is `width` wide, as its
+ * container queries count it. A margin takes the fraction of a pixel that a
+ * split or zoomed pane can have and a window cannot.
+ */
 export async function setListWidth(page: Page, cdp: CDPSession, width: number, height = 900): Promise<void> {
   const list = page.locator(".taskchute-view-root .task-list")
   let viewport = await page.evaluate(() => window.innerWidth)
   await expect(async () => {
-    const now = await list.evaluate((el) => {
+    const now = await list.evaluate((el: HTMLElement, wanted) => {
+      el.style.marginRight = ""
       const probe = el.appendChild(document.createElement("div"))
       probe.setAttribute("style", "position: absolute; width: 100cqw; height: 0")
-      const container = Math.round(probe.getBoundingClientRect().width)
+      const measure = () => probe.getBoundingClientRect().width
+      const spare = measure() - wanted
+      if (spare > 0 && spare < 1) el.style.marginRight = `${spare}px`
+      const container = measure()
       probe.remove()
       return container
-    })
-    viewport += width - now
-    if (now !== width) {
+    }, width)
+    const off = Math.abs(now - width) > 0.05
+    viewport += Math.ceil(width - now)
+    if (off) {
       await cdp.send("Emulation.setDeviceMetricsOverride", { width: viewport, height, deviceScaleFactor: 1, mobile: false })
     }
-    expect(now).toBe(width)
+    expect(now).toBeCloseTo(width, 1)
   }).toPass({ timeout: 20_000 })
 }
 
@@ -163,6 +172,7 @@ export function readRows(elapsed: string | null) {
   if (elapsed) document.querySelectorAll(".task-timer-display").forEach((el) => (el.textContent = elapsed))
   const list = document.querySelector(".taskchute-view-root .task-list")!
   const origin = list.getBoundingClientRect().left
+  const firstTop = list.querySelector(".task-item")!.getBoundingClientRect().top
   return Array.from(list.querySelectorAll<HTMLElement>(".task-item"), (row) => {
     const box = row.getBoundingClientRect()
     const starts: Record<string, number> = {}
@@ -202,11 +212,20 @@ export function readRows(elapsed: string | null) {
         if (wide > 0.6 && high > 0.6) wrong.push(`${a} over ${b}`)
       }
     })
+    // Unseen until the row is hovered: the frame that offers to set a project.
+    const offer = row.querySelector<HTMLElement>(".taskchute-project-placeholder")
+    if (offer && offer.getBoundingClientRect().width > 0) {
+      const end = offer.getBoundingClientRect().right
+      if (offer.scrollWidth > offer.clientWidth || end > offer.parentElement!.getBoundingClientRect().right + 0.6) {
+        wrong.push("Set project does not fit")
+      }
+    }
     const name = row.querySelector<HTMLElement>(".task-name")!
     const nameRect = name.getBoundingClientRect()
     return {
       file: row.dataset.taskPath ?? "",
       starts,
+      top: round(box.top - firstTop),
       nameWidth: round(nameRect.width),
       nameEnd: name.scrollWidth > name.clientWidth ? round(nameRect.right - origin) : null,
       badgesStart: badges.length ? round(badges[0].left - origin) : null,

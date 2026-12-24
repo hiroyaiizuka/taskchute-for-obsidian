@@ -86,7 +86,7 @@ export class TaskItemActionController {
         attr: {
           role: 'button',
           title: this.host.tv('project.tooltipAssigned', 'Project: {title}', { title: displayTitle }),
-          'aria-label': displayTitle,
+          'aria-label': this.host.tv('project.tooltipAssigned', 'Project: {title}', { title: displayTitle }),
         },
       })
       projectButton.createSpan( { cls: 'taskchute-project-icon', text: '📁' })

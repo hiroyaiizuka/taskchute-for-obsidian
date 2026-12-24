@@ -3832,6 +3832,7 @@ body.is-phone .taskchute-modal .modal-button-container {
   color: var(--text-muted);
   font-size: 13px;
   min-width: 100px;
+  white-space: nowrap;
 }
 
 /* Content text is now provided from TS with i18n; pseudo-element removed */
@@ -4725,7 +4726,7 @@ body.is-phone .taskchute-modal .modal-button-container {
   }
 }
 
-@container taskchute-list (min-width: 441px) and (max-width: 640px) {
+@container taskchute-list (width > 440px) and (max-width: 640px) {
   .task-item .tc-estimate-actual {
     display: none;
   }
@@ -4813,7 +4814,7 @@ body.is-phone .taskchute-modal .modal-button-container {
     grid-column: routine;
   }
 
-  @container taskchute-list (min-width: 401px) {
+  @container taskchute-list (width > 400px) {
     .task-list__rows .task-item__main {
       display: grid;
       grid-template-columns: var(--tc-main-columns, subgrid);
@@ -4852,14 +4853,14 @@ body.is-phone .taskchute-modal .modal-button-container {
     }
   }
 
-  @container taskchute-list (min-width: 641px) {
+  @container taskchute-list (width > 640px) {
     .task-list__rows :is(.tc-estimate-cell, .task-duration, .task-timer-display, .tc-estimate-actual) {
       grid-row: 1;
       text-align: right;
     }
   }
 
-  @container taskchute-list (min-width: 901px) {
+  @container taskchute-list (width > 900px) {
     .task-list__rows .task-name-container {
       display: grid;
       grid-template-columns: subgrid;
@@ -4871,8 +4872,8 @@ body.is-phone .taskchute-modal .modal-button-container {
     }
 
     .task-list__rows .taskchute-project-display {
-      /* 130px in a 901px list, so that a short name still fits before it. */
-      width: min(100cqw - 771px, 190px);
+      /* 136px in a 901px list: a short name fits before it, and "Set project" in it. */
+      width: min(100cqw - 765px, 190px);
     }
 
     .task-list__rows .taskchute-project-button {
@@ -4882,7 +4883,7 @@ body.is-phone .taskchute-modal .modal-button-container {
 
   /* Two lines: the clock and the estimate side by side under the name. Under
      401px there is no room for both, and each row wraps them as above. */
-  @container taskchute-list (min-width: 401px) and (max-width: 440px) {
+  @container taskchute-list (width > 400px) and (max-width: 440px) {
     .task-list__rows {
       --tc-main-columns: [name time] 104px [estimate] minmax(0, 1fr) [project comment];
       --tc-cell-gap: 0px;
@@ -4892,12 +4893,11 @@ body.is-phone .taskchute-modal .modal-button-container {
 
   /* A finger's bigger controls leave no name on one line here. */
   @media (pointer: coarse) {
-    @container taskchute-list (min-width: 441px) and (max-width: 520px) {
+    @container taskchute-list (width > 440px) and (max-width: 520px) {
       .task-list__rows > .task-item {
         --tc-main-columns: [name time] 104px [estimate] minmax(0, 1fr) [project comment];
         --tc-cell-gap: 0px;
         --tc-estimate-display: flex;
-        --tc-row-comment-width: var(--tc-row-control-size);
       }
 
       .task-list__rows .tc-estimate-actual {

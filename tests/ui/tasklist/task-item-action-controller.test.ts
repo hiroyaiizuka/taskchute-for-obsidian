@@ -123,7 +123,7 @@ describe('TaskItemActionController', () => {
     expect(button).toBeTruthy()
     // A narrow list shows the folder alone, so the name is in the label too.
     expect(button.getAttribute('role')).toBe('button')
-    expect(button.getAttribute('aria-label')).toBe(button.querySelector('.taskchute-project-name')?.textContent)
+    expect(button.getAttribute('aria-label')).toBe(button.title)
     button.dispatchEvent(new Event('click'))
     expect(host.showUnifiedProjectModal).toHaveBeenCalledWith(inst)
 

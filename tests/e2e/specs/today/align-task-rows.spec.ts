@@ -9,7 +9,7 @@ import { misaligned, mixedDayRow, openMixedDay, readRows, setEstimates, setListW
 /** A row of one line is its button, 4px above and below it, and the line under it. */
 const ONE_LINE = 9.5
 
-const places = (rows: RowReading[]) => rows.map((r) => [r.starts, r.nameWidth, r.height])
+const places = (rows: RowReading[]) => rows.map((r) => [r.starts, r.nameWidth, r.top, r.height])
 
 /** The grip shows only while the mouse is on its row, and showing it moves nothing in any row. */
 async function expectGripMovesNothing(page: Page, rest: RowReading[], where: string): Promise<void> {
@@ -44,6 +44,9 @@ async function expectAligned(page: Page, widths: number[], { mouse, twoLines = [
     expect(rows).toHaveLength(10)
     expect.soft(misaligned(rows, width), `columns ${where}`).toEqual([])
     expect.soft(rows.flatMap((r) => r.wrong.map((w) => `${r.file}: ${w}`)), `overlaps ${where}`).toEqual([])
+    // Even where names are cut, a row without badges says what it is.
+    const gone = rows.filter((r) => r.badgesStart === null && r.nameWidth < 20).map((r) => `${r.file}: ${r.nameWidth}`)
+    expect.soft(gone, `names gone ${where}`).toEqual([])
     if (!twoLines.includes(width)) {
       const tall = rows.filter((r) => r.aroundButton > ONE_LINE).map((r) => `${r.file}: ${r.height}`)
       expect.soft(tall, `tall rows ${where}`).toEqual([])
@@ -85,10 +88,12 @@ test.describe("Read a day of mixed rows down its columns", () => {
       const { page } = obsidian
       await enableAiTasks(page, writeFakeClaude(testInfo.outputPath("bin"), "runs-until-killed"))
       await openMixedDay(page)
-      const names = await expectAligned(page, [1100, 960, 930, 901, 900, 840, 760, 640, 480, 441, 430, 575], {
+      // The grip is read as soon as the mouse is on it, not while it fades in.
+      await page.addStyleTag({ content: ".drag-handle { transition: none !important; }" })
+      const names = await expectAligned(page, [1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 480, 441, 440.5, 430, 575], {
         mouse: true,
         twoLines: [430],
-        tight: [480, 441],
+        tight: [480, 441, 440.5],
       })
 
       // At 575px a finished row has no room for its measured time, so the estimate's label says it.
@@ -107,9 +112,9 @@ test.describe("Read a day of mixed rows down its columns", () => {
     const { page } = obsidian
     await useFinger(page, { width: 1100, height: 900 })
     await openMixedDay(page)
-    const names = await expectAligned(page, [1100, 960, 930, 901, 900, 840, 760, 640, 575, 549, 521, 480, 430], {
+    const names = await expectAligned(page, [1100, 960, 930, 901, 900.5, 900, 840, 760, 640.5, 640, 575, 549, 521, 480, 440.5, 430], {
       mouse: false,
-      twoLines: [480, 430],
+      twoLines: [480, 440.5, 430],
       tight: [549, 521],
     })
     await expectAlignedWithoutEstimates(page, false, names)

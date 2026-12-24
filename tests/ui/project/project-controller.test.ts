@@ -195,7 +195,7 @@ describe('ProjectController', () => {
     const name = projectDisplay.querySelector('.taskchute-project-name')
     const link = projectDisplay.querySelector('.taskchute-external-link')
 
-    expect(button?.getAttribute('aria-label')).toBe('Alpha')
+    expect(button?.getAttribute('aria-label')).toBe(button?.getAttribute('title'))
     expect(name?.textContent).toBe('Alpha')
     expect(link).toBeTruthy()
   })

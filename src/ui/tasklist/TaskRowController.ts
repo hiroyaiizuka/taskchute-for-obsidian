@@ -272,7 +272,7 @@ export default class TaskRowController {
    * The duration column: elapsed time while running, the measured total once
    * done, and nothing at all otherwise. An idle row used to render an empty
    * `.task-duration-placeholder` here to keep the grid's track count fixed;
-   * the row is a flex line now, so an absent element simply takes no width.
+   * the list's shared columns keep its place now.
    *
    * @param parent the row's `.task-item__main` column.
    */
@@ -302,7 +302,7 @@ export default class TaskRowController {
   }
 
   /**
-   * LEV-500: the estimate at the end of the text column. Pressing it opens the
+   * LEV-500: the estimate, between the clock and the duration. Pressing it opens the
    * box to type one. A finished row shows the estimate it was finished with and
    * the measured time beside it, and is no longer editable. AI tasks have no
    * estimate: they run beside the person's day, not in it.

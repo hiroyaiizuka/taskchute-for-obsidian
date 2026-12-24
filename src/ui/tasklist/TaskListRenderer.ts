@@ -366,7 +366,7 @@ export default class TaskListRenderer {
     this.createDragHandle(taskItem, inst, slot, idx)
     this.rowController.renderPlayStopButton(taskItem, inst, isFutureTask)
 
-    // The row is a flex line: grip, play, this column, then the trailing
+    // The row takes the list's columns: grip, play, this one, then the trailing
     // controls. Everything textual lives in the column so that a phone can
     // stack the name over the clock by flipping one `flex-direction`, while
     // the controls beside it keep setting the row's height.
