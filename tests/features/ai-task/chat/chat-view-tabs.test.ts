@@ -399,6 +399,26 @@ describe('what was pressed last is on screen', () => {
     expect(pane.stopAsked).toEqual([])
   })
 
+  test.each(['before', 'after'])('a new chat, though something was sent in the empty one before it; that one goes on (sent %s the new one was asked for)', async (order) => {
+    await pane.pick('Claude')
+    const [[id, empty]] = pane.talks
+    const send = async (): Promise<void> => {
+      await pane.send('do this')
+      await settle(100)
+    }
+    if (order === 'before') await send()
+    const start = pane.waits.hold('start')
+    pane.view.openNew({ project: 'Course.md' })
+    if (order === 'after') await send()
+    await start()
+    expect(empty.sent).toEqual(['do this'])
+    expect(pane.stopAsked).toEqual([])
+    expect(pane.runs.get(id)?.status).toBe('running')
+    expect(pane.tabs).toEqual(['Terminal', 'A', 'do this', 'New chat'])
+    await pane.press('do this')
+    expect(pane.talk).toContain('do this')
+  })
+
   test('a terminal, though a chat was begun with a message; that one goes on', async () => {
     const start = pane.waits.hold('start')
     pane.view.openNew({ send: 'Good morning' })

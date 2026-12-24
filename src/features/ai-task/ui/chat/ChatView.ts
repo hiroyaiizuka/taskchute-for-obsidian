@@ -672,10 +672,11 @@ export class ChatView extends ItemView {
           return
         }
         open(record.id)
-        // The other empty chat is of no use any more.
+        // The other empty chat is of no use any more, unless something was sent in it since.
+        const empty = new Set(this.unsentRuns().map(({ id }) => id))
         for (const { id } of unsent) {
           const tab = this.chatTabOf(id)
-          if (tab?.draft) continue
+          if (tab?.draft || !empty.has(id)) continue
           manager.stopRun(id)
           if (tab) this.dropTab(tab)
         }

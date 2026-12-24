@@ -56,6 +56,7 @@ function talk(sessionId: string, items: readonly unknown[]): FakeTalk {
       made.sent.push(draft.text)
       made.items.push({ id: made.items.length + 1, kind: 'user', text: draft.text, attachments: [] })
       if (made.phase.kind !== 'opening') made.phase = { kind: 'working' }
+      changed.forEach((listener) => listener())
     },
   }
   return made
