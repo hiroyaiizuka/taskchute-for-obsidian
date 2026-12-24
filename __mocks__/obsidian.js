@@ -38,6 +38,8 @@ const ItemView = function () {
   this.registerDomEvent = jest.fn()
 }
 
+class WorkspaceSplit {}
+
 const WorkspaceLeaf = jest.fn().mockImplementation(() => ({
   setViewState: jest.fn(),
   getViewState: jest.fn(),
@@ -495,6 +497,7 @@ module.exports = {
   Plugin,
   ItemView,
   WorkspaceLeaf,
+  WorkspaceSplit,
   TFile,
   TFolder,
   Modal,

@@ -1,6 +1,7 @@
 import { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
 import { VIEW_TYPE_TASKCHUTE } from '@/types'
 
+import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
 import type { TaskChutePluginLike } from '@/types'
 
 const STARTED_RUN = {
@@ -232,6 +233,98 @@ describe('TaskChuteViewController background activation', () => {
     session?.close()
     session?.close()
     expect(backgroundLeaf.detach).toHaveBeenCalledTimes(1)
+  })
+
+  describe('out of sight', () => {
+    const methods: Array<keyof TaskChuteView> = ['runDueAmbientAiTasks']
+    const standIn = { getViewType: () => VIEW_TYPE_TASKCHUTE }
+
+    function openOutOfSight(options: { deferred?: boolean; userLeaves?: MockLeaf[] } = {}) {
+      const view = { ...standIn, runDueAmbientAiTasks: jest.fn(), syncAmbientAiTaskRuns: jest.fn() }
+      const leaf = {
+        view: options.deferred ? standIn : view,
+        isDeferred: options.deferred === true,
+        loadIfDeferred: jest.fn(async () => {
+          leaf.view = view
+          leaf.isDeferred = false
+        }),
+        setViewState: jest.fn().mockResolvedValue(undefined),
+        detach: jest.fn(),
+      }
+      const workspace = {
+        getMostRecentLeaf: jest.fn(() => ({ view: { getViewType: () => 'markdown' } })),
+        getLeaf: jest.fn(() => leaf),
+        setActiveLeaf: jest.fn(),
+        createLeafInParent: jest.fn(() => leaf),
+        getLeavesOfType: () => options.userLeaves ?? [],
+      }
+      const controller = new TaskChuteViewController({ app: { workspace } } as unknown as TaskChutePluginLike)
+      return { controller, leaf, view, workspace }
+    }
+
+    test('opens no tab and leaves the screen in front alone', async () => {
+      const { controller, leaf, view, workspace } = openOutOfSight()
+
+      const session = await controller.createBackgroundView(methods)
+      expect(session?.view).toBe(view)
+      session?.close()
+
+      expect(workspace.getLeaf).not.toHaveBeenCalled()
+      expect(workspace.setActiveLeaf).not.toHaveBeenCalled()
+      expect(leaf.detach).toHaveBeenCalledTimes(1)
+    })
+
+    test('loads the view when Obsidian left a stand-in for it', async () => {
+      const { controller, view } = openOutOfSight({ deferred: true })
+
+      expect((await controller.createBackgroundView(methods))?.view).toBe(view)
+    })
+
+    test('hears of stops and starts until it closes, after the views on screen', async () => {
+      const shown = { ...standIn }
+      const { controller, view } = openOutOfSight({ userLeaves: [{ view: shown }] })
+
+      const session = await controller.createBackgroundView(methods)
+      expect(controller.getViews()).toEqual([shown, view])
+      expect(controller.getView()).toBe(shown)
+      controller.syncAmbientAiTaskRuns(shown as never, [STARTED_RUN], '2026-07-15')
+      expect(view.syncAmbientAiTaskRuns).toHaveBeenCalledWith([STARTED_RUN], '2026-07-15')
+
+      session?.close()
+      expect(controller.getViews()).toEqual([shown])
+    })
+
+    test('stays open for its work when the plugin goes, and closes with it', async () => {
+      const { controller, leaf } = openOutOfSight()
+      const session = await controller.createBackgroundView(methods)
+
+      controller.dispose()
+      expect(leaf.detach).not.toHaveBeenCalled()
+
+      session?.close()
+      expect(leaf.detach).toHaveBeenCalledTimes(1)
+      expect(controller.getViews()).toEqual([])
+    })
+
+    test('closes as soon as it is open when the plugin went meanwhile, and nothing works in it', async () => {
+      const { controller, leaf } = openOutOfSight()
+      const making = controller.createBackgroundView(methods)
+
+      controller.dispose()
+      expect(leaf.detach).not.toHaveBeenCalled()
+
+      expect(await making).toBeNull()
+      expect(leaf.detach).toHaveBeenCalledTimes(1)
+    })
+
+    test('closes when it could not be opened', async () => {
+      const { controller, leaf } = openOutOfSight()
+      leaf.setViewState.mockRejectedValue(new Error('no view'))
+
+      expect(await controller.createBackgroundView(methods)).toBeNull()
+      expect(leaf.detach).toHaveBeenCalledTimes(1)
+      expect(controller.getViews()).toEqual([])
+    })
   })
 
   test('restores the original leaf immediately and again if background owns focus at close', async () => {

@@ -28,9 +28,14 @@ import {
 import { AiBinaryNotFoundError } from '@/features/ai-task/services/BinaryLocator'
 import { AiTaskAmbientScheduler } from '@/features/ai-task/services/AiTaskAmbientScheduler'
 import { AiTaskAmbientScheduleStateStore } from '@/features/ai-task/services/AiTaskAmbientScheduleStateStore'
+import {
+  forgetRetainedAiTaskManager,
+  retainAiTaskManager,
+} from '@/features/ai-task/services/AiTaskRuntimeLease'
 import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
 import { isOwnedByTaskNote } from '@/features/ai-task/services/taskRunOwner'
 import { TaskExecutionService } from '@/features/core/services/TaskExecutionService'
+import TaskChutePlusPlugin from '@/main'
 import type { AiRunRecord } from '@/features/ai-task/types'
 import type { TaskChutePluginLike, TaskInstance } from '@/types'
 import { Device, TASK_ID, taskFile, type Window } from './aiRunTurnsHarness'
@@ -3147,12 +3152,12 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
     const inst = makeAmbientInstance()
     inst.state = 'running'
     view.taskInstances = [inst]
-    const openRun = jest.fn()
+    const openStartedRun = jest.fn()
     ;(
       view as unknown as {
-        aiRunPaneController: { openRun: jest.Mock }
+        aiRunPaneController: { openStartedRun: jest.Mock }
       }
-    ).aiRunPaneController = { openRun }
+    ).aiRunPaneController = { openStartedRun }
 
     view.syncAmbientAiTaskRuns(
       [
@@ -3166,9 +3171,9 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
       '2026-07-15',
     )
 
-    // AiRunPaneController.openRun owns reveal + uncollapse + selection. The
+    // AiRunPaneController.openStartedRun owns reveal + uncollapse + selection. The
     // final call therefore leaves the last run from this scheduler tick open.
-    expect(openRun.mock.calls.map(([runId]) => runId)).toEqual([
+    expect(openStartedRun.mock.calls.map(([runId]) => runId)).toEqual([
       'ai-run-ambient-a',
       'ai-run-ambient-b',
     ])
@@ -3388,6 +3393,120 @@ describe('TaskChuteView with a real AI manager', () => {
       await settle()
 
       expect(stop.mock.calls).toContainEqual([RENAMED, expect.objectContaining({ evenIfRenamed: false })])
+    })
+  })
+
+  describe('the plugin is switched off', () => {
+    const dueAt = new Date(2026, 11, 16, 9, 0)
+    /** The timers in the file that every copy of the plugin reads. */
+    let timers: string[]
+
+    /** A copy of the plugin with the AI at work in this window, and the view it starts AI tasks in. */
+    const load = () => {
+      const plugin = createPluginStub()
+      Object.assign(plugin, { aiTaskManager: window.manager, aiTaskLifecycleActive: true })
+      Object.assign(plugin.app.workspace, { getLeavesOfType: () => [] })
+      const { view, execution } = createView(plugin)
+      view.currentDate = new Date(2026, 11, 16)
+      view.reloadTasksAndRestore = jest.fn(async () => undefined)
+      const inst = makeInstance({ ...AI_NOTE, isRoutine: true, scheduled_time: '09:00' })
+      Object.assign(inst.task, { file: taskFile(ORIGINAL), path: ORIGINAL, isRoutine: true, scheduledTime: '09:00' })
+      view.taskInstances = [inst]
+      execution.startInstance.mockImplementation(async (row) => {
+        Object.assign(row, { state: 'running', startTime: new Date(dueAt) })
+        timers.push(row.instanceId)
+        return true
+      })
+      Object.assign(view, {
+        removeRunningTaskRecord: async () => {
+          timers = []
+          return 1
+        },
+      })
+      return {
+        view, inst, execution,
+        off: () => TaskChutePlusPlugin.prototype.onunload.call(plugin as unknown as TaskChutePlusPlugin),
+      }
+    }
+
+    beforeEach(() => {
+      timers = []
+      device.frontmatter.set(ORIGINAL, AI_NOTE)
+      retainAiTaskManager(createPluginStub().app, window.manager)
+    })
+
+    afterEach(() => {
+      forgetRetainedAiTaskManager(window.manager)
+    })
+
+    test.each([
+      ['its view reads the day', (old: ReturnType<typeof load>) => {
+        old.view.reloadTasksAndRestore = jest.fn(async () => old.off())
+      }],
+      ['the CLI is looked for', (old: ReturnType<typeof load>) => {
+        const prepareRun = window.manager.prepareRun.bind(window.manager)
+        jest.spyOn(window.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
+          const prepared = await prepareRun(...args)
+          old.off()
+          return prepared
+        })
+      }],
+      ['the timer is saved', (old: ReturnType<typeof load>) => {
+        const start = old.execution.startInstance.getMockImplementation()!
+        old.execution.startInstance.mockImplementation(async (row) => {
+          const started = await start(row)
+          old.off()
+          return started
+        })
+      }],
+    ])('while %s for an AI due now: the next copy starts it, once', async (_when, switchOff) => {
+      const old = load()
+      switchOff(old)
+
+      expect(await old.view.runDueAmbientAiTasks([ORIGINAL], dueAt)).toEqual({ satisfiedPaths: [], startedRuns: [] })
+      expect([window.children.length, window.manager.getRuns().length, timers.length]).toEqual([0, 0, 0])
+
+      const next = load()
+      expect((await next.view.runDueAmbientAiTasks([ORIGINAL], dueAt)).satisfiedPaths).toEqual([ORIGINAL])
+      expect(window.children).toHaveLength(1)
+      expect(window.manager.getRuns().map(({ status }) => status)).toEqual(['running'])
+      expect(timers).toHaveLength(1)
+    })
+
+    // The next copy would find a timer saved now, and take the task for started today.
+    test.each([
+      ['at its time', ({ view }: ReturnType<typeof load>) => view.runDueAmbientAiTasks([ORIGINAL], dueAt)],
+      ['with ▶', ({ view, inst }: ReturnType<typeof load>) => view.startInstance(inst)],
+    ])('while the CLI is looked for %s: no timer is saved and nothing is said', async (_how, start) => {
+      const old = load()
+      const prepareRun = window.manager.prepareRun.bind(window.manager)
+      jest.spyOn(window.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
+        const prepared = await prepareRun(...args)
+        old.off()
+        return prepared
+      })
+
+      await start(old)
+
+      expect(old.execution.startInstance).not.toHaveBeenCalled()
+      expect(old.inst.state).toBe('idle')
+      expect(Notice).not.toHaveBeenCalled()
+      expect(window.children).toHaveLength(0)
+    })
+
+    test('while ■ saves the timer: the AI still stops', async () => {
+      const { view, inst, execution, off } = load()
+      await view.startInstance(inst)
+      expect(window.children).toHaveLength(1)
+      execution.stopInstance.mockImplementation(async (row) => {
+        row.state = 'done'
+        off()
+        return true
+      })
+
+      await view.stopInstance(inst)
+
+      expect(window.children[0].killed).toEqual(['SIGTERM'])
     })
   })
 
