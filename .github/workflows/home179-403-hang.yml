@@ -1,0 +1,118 @@
+name: Home179 where Obsidian hangs with the run ledger, three builds in turn on one machine
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-403-hang.yml]
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: machine ${{ matrix.part }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      LEDGER: 900750479781311db7ad24ec2ca780316371f629
+      RELEASE: f600b3e553c1504ab73738882b615dae080d1871
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.LEDGER }}
+          path: ledger
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.RELEASE }}
+          path: release
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display, libraries and gdb
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64 gdb
+      - name: Build the three
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C ledger rev-parse HEAD)" = "$LEDGER"
+          test "$(git -C release rev-parse HEAD)" = "$RELEASE"
+          pack() { mkdir -p "$GITHUB_WORKSPACE/built/$2"; cp "$1/main.js" "$1/manifest.json" "$1/styles.css" "$GITHUB_WORKSPACE/built/$2/"; }
+          (cd ledger && npm ci --no-fund --no-audit --ignore-scripts && npm run build)
+          (cd release && npm ci --no-fund --no-audit --ignore-scripts && npm run build)
+          pack release release
+          pack ledger ledger
+          cd ledger
+          F=src/features/ai-task/ledger/createRunLedger.ts
+          node -e '
+            const fs = require("node:fs"); const f = process.argv[1]; const s = fs.readFileSync(f, "utf8")
+            const from = "return require(\u0027timers\u0027) as LedgerTimer"
+            if (s.split(from).length !== 2) throw new Error("not once")
+            fs.writeFileSync(f, s.replace(from, "return { setInterval: (c, m) => window.setInterval(c, m), clearInterval: (h) => window.clearInterval(h as number), setTimeout: (c, m) => window.setTimeout(c, m), clearTimeout: (h) => window.clearTimeout(h as number) } as LedgerTimer"))
+          ' "$F"
+          npm run build
+          cd ..
+          pack ledger windowtimer
+          (cd built && sha256sum */main.js | tee ../built.txt)
+          test "$(cut -d' ' -f1 built.txt | sort -u | wc -l)" = 3
+      - name: Take turns
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p out/hang
+          cat > watch.sh <<'EOF'
+          # An Obsidian usually lives about seven seconds here. One older than 28 is looked into, once.
+          while sleep 3; do
+            ps -eo pid=,etimes=,args= | grep -- "--remote-debugging-port=" | grep -v -- "--type=" | grep -v grep | while read -r pid age _; do
+              [ "$age" -ge 28 ] || continue
+              [ -e "out/hang/$pid.txt" ] && continue
+              {
+                echo "main $pid, $age s, during: $(tail -n 1 out/now.txt)"
+                for n in 1 2; do ps -eLo pid,ppid,tid,stat,pcpu,time,wchan:28,comm --forest | grep -iE "obsidian|PID" || true; sleep 1; done
+                for p in $pid $(pgrep -g "$(ps -o pgid= -p "$pid" | tr -d ' ')" || true); do
+                  kind=$(tr '\0' '\n' < "/proc/$p/cmdline" | grep -m1 -- "^--type=" || echo main)
+                  case "$kind" in main|--type=renderer) ;; *) continue ;; esac
+                  echo "=== gdb $p $kind"
+                  sudo timeout 40 gdb -p "$p" -batch -ex "set pagination off" -ex "thread apply all bt 30" 2>/dev/null | grep -E "^(Thread|#)" | cut -c1-220 || true
+                done
+              } > "out/hang/$pid.txt" 2>&1
+            done
+          done
+          EOF
+          bash watch.sh &
+          WATCH=$!
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME || os.homedir()===os.userInfo().homedir) process.exit(1)'
+          cd ledger
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          turns=(release ledger windowtimer)
+          for round in 0 1 2 3 4 5 6 7 8 9; do
+            for k in 0 1 2; do
+              v=${turns[$(( (round + k) % 3 ))]}
+              echo "$v round $round" >> ../out/now.txt
+              # A failure is what is counted, so it does not stop the job.
+              TASKCHUTE_E2E_PLUGIN_DIR="$GITHUB_WORKSPACE/built/$v" nice -n 15 xvfb-run -a npm run test:e2e -- choose-ai-agents.spec.ts -g "manages enabled AI agents" --repeat-each=6 --reporter=list > "../out/$v-$round.log" 2>&1 || true
+              echo "$v $round $(grep -cE '^ +✓' "../out/$v-$round.log") ok $(grep -cE '^ +✘' "../out/$v-$round.log") failed"
+            done
+          done | tee ../out/summary.txt
+          kill "$WATCH" || true
+          ls ../out/hang
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: home179-403-hang-${{ matrix.part }}
+          path: |
+            out
+            built.txt
+          retention-days: 14
+          if-no-files-found: error
