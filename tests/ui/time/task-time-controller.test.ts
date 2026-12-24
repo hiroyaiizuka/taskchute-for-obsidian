@@ -1,3 +1,4 @@
+import { TimerSaveFailedError, TimerWriteUnconfirmedError } from '@/features/core/services/RunningTasksService'
 import { Notice } from 'obsidian'
 import TaskTimeController, { TaskTimeControllerHost } from '@/ui/time/TaskTimeController'
 import type { TaskInstance } from '@/types'
@@ -207,8 +208,12 @@ describe('TaskTimeController', () => {
     }
   })
 
-  test('transitionToRunningWithStart still runs the start hook when running-state persistence rejects', async () => {
-    const persistenceError = new Error('running state failed')
+  test.each([
+    [new Error('running state failed'), 'Failed to save running task'],
+    [new TimerWriteUnconfirmedError(), 'Could not confirm the timer change. Reload before retrying.'],
+    [new TimerSaveFailedError(new Error('disk full'), false), 'Failed to save.'],
+    [new TimerSaveFailedError(new Error('disk full'), true), 'Failed to save. Restart Obsidian.'],
+  ])('failed timer persistence leaves the task idle without starting AI (%s)', async (persistenceError, notice) => {
     const onInstanceStarted = jest.fn(async () => Promise.resolve())
     const host = {
       ...createHost(new Date('2025-10-09T00:00:00Z')),
@@ -236,10 +241,11 @@ describe('TaskTimeController', () => {
       ) => Promise<void>
     }).transitionToRunningWithStart.bind(controller)
 
-    await expect(transition(instance, '10:00')).rejects.toBe(persistenceError)
+    await transition(instance, '10:00')
 
-    expect(instance.state).toBe('running')
-    expect(onInstanceStarted).toHaveBeenCalledWith(instance)
+    expect(instance.state).toBe('idle')
+    expect(onInstanceStarted).not.toHaveBeenCalled()
+    expect(Notice).toHaveBeenCalledWith(notice)
     expect(host.renderTaskList).not.toHaveBeenCalled()
   })
 

@@ -1,6 +1,8 @@
+import { sha256 } from '@noble/hashes/sha2'
+import { bytesToHex } from '@noble/hashes/utils'
 import type { App, TFile, WorkspaceLeaf } from 'obsidian'
-import type { AiProposal, AiProposalGoal, AiProposalLog, AiProposalTask } from './AiProposal'
-import { logLines, type AiProposalApplyResult } from './AiProposalApplier'
+import { AI_PROPOSAL_UPDATE_KEYS, type AiProposal, type AiProposalGoal, type AiProposalLog, type AiProposalTask, type AiProposalUpdateKey } from './AiProposal'
+import { creationKey, logLines, type AiProposalApplyResult } from './AiProposalApplier'
 
 type OpenNotesWorkspace = Pick<App['workspace'], 'getLeaf' | 'getLeavesOfType' | 'createLeafInParent' | 'createLeafBySplit'>
 
@@ -50,40 +52,61 @@ export async function openWrittenNotes(
   }
 }
 
-/**
- * Stands in for the confirm screen while a note made with AI is being
- * filled. `keepNew` keeps everything except tasks, goals and log lines an
- * earlier proposal of the same session already wrote, so a revised proposal
- * adds only what is new; `remember` records what was written, after the
- * write, so what failed is tried again. Updates to the note are always kept:
- * they replace, not add.
- */
+export function updateKey(field: AiProposalUpdateKey, value: string): string {
+  return 'update:' + field + ':' + bytesToHex(sha256(value))
+}
+
+/** Remember only successful writes, and of an updated field only the latest, so an earlier text can be proposed again. */
 export function proposalRevisions(seed: Iterable<string> = []): {
+  merge: (keys: Iterable<string>) => void
   keepNew: (proposal: AiProposal) => AiProposal
   remember: (kept: AiProposal, result: AiProposalApplyResult) => void
   /** What has been written so far, to keep across a restart and pass back as `seed`. */
   written: () => string[]
 } {
-  const written = new Set<string>(seed)
-  const taskKey = (task: AiProposalTask) => `task:${task.name.trim().toLowerCase()}`
-  const goalKey = (goal: AiProposalGoal) => `goal:${goal.name.trim().toLowerCase()}`
+  const written = new Set<string>()
+  // A record that could not be saved still names these. They must not come back from it.
+  const replaced = new Set<string>()
+  const add = (key: string) => {
+    const field = /^update:\w+:/u.exec(key)?.[0]
+    const earlier = field ? [...written].filter(old => old !== key && old.startsWith(field)) : []
+    for (const old of earlier) {
+      written.delete(old)
+      replaced.add(old)
+    }
+    replaced.delete(key)
+    written.add(key)
+  }
+  for (const key of seed) add(key)
+  const taskKey = (task: AiProposalTask) => creationKey('task', task.name)
+  const goalKey = (goal: AiProposalGoal) => creationKey('goal', goal.name)
   // The line as it is written into the note, so a change only in line breaks is the same line.
   const logKey = (line: AiProposalLog) => `log:${logLines([line])}`
+  const newUpdates = (proposal: AiProposal) => {
+    if (!proposal.update) return
+    const update = { ...proposal.update }
+    for (const field of AI_PROPOSAL_UPDATE_KEYS[proposal.target.kind]) {
+      const value = update[field]
+      if (value && written.has(updateKey(field, value))) delete update[field]
+    }
+    return update
+  }
   return {
+    merge: keys => { for (const key of keys) if (!replaced.has(key)) add(key) },
     keepNew: (proposal) => ({
       ...proposal,
+      update: newUpdates(proposal),
       tasks: proposal.tasks.filter((task) => !written.has(taskKey(task))),
       goals: proposal.goals.filter((goal) => !written.has(goalKey(goal))),
       log: proposal.log.filter((line) => !written.has(logKey(line))),
     }),
     remember: (kept, result) => {
-      const failed = (kind: 'task' | 'goal') =>
-        new Set(result.failed.filter((item) => item.kind === kind).map((item) => item.name))
-      const failedTasks = failed('task')
-      const failedGoals = failed('goal')
-      for (const task of kept.tasks) if (!failedTasks.has(task.name)) written.add(taskKey(task))
-      for (const goal of kept.goals) if (!failedGoals.has(goal.name)) written.add(goalKey(goal))
+      for (const key of result.createdKeys) written.add(key)
       if (result.logged > 0) for (const line of kept.log) written.add(logKey(line))
+      for (const field of result.updatedFields) {
+        const value = kept.update?.[field]
+        if (value) add(updateKey(field, value))
+      }
     },
     written: () => [...written],
   }

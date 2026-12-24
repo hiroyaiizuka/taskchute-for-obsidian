@@ -198,8 +198,9 @@ export function parseAiProposal(input: unknown): AiProposalParseResult {
 
   const seen = new Set<string>()
   for (const [i, task] of tasks.entries()) {
-    if (task.name && seen.has(task.name)) errors.push(`tasks[${i}].name repeats "${task.name}"`)
-    seen.add(task.name)
+    const key = task.name.toLowerCase()
+    if (key && seen.has(key)) errors.push(`tasks[${i}].name repeats "${task.name}"`)
+    seen.add(key)
   }
 
   let update: AiProposalUpdate | undefined
