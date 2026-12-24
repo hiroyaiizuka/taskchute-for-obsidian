@@ -12347,7 +12347,7 @@ button.goals-view__to-tree:hover {
   flex-direction: column;
 }
 
-.ai-chat:not(.is-chat) > .ai-chat__chat,
+.ai-chat:not(.is-chat, .is-only-chat) > .ai-chat__chat,
 .ai-chat.is-chat:not(.is-wide) > .ai-chat__list {
   display: none;
 }
@@ -12357,6 +12357,7 @@ button.goals-view__to-tree:hover {
   border-inline-end: 1px solid var(--divider-color);
 }
 
+.ai-chat.is-only-chat .ai-chat__back,
 .ai-chat.is-wide .ai-chat__back,
 .ai-chat.is-wide .ai-chat__new {
   display: none;
@@ -12649,6 +12650,28 @@ button.goals-view__to-tree:hover {
 .ai-chat,
 .ai-setup {
   --taskchute-icon-size: var(--icon-s);
+}
+
+/* The chat with one Bot, before there is one. */
+
+.ai-chat__start {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: var(--size-4-2) var(--ai-chat-gutter) var(--size-4-12);
+}
+
+.ai-chat__start > button.ai-chat__start-button {
+  justify-content: flex-start;
+  height: auto;
+  padding: var(--size-4-4);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-l);
+  background: var(--background-primary);
+  box-shadow: none;
+  color: var(--text-faint);
+  cursor: text;
 }
 
 /* What was said. The gutter keeps it at a readable width in the middle. */
@@ -13619,6 +13642,64 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   background: none;
 }
 
+/* A Bot: the chat with it, and beside it what it does. Each scrolls by itself. */
+.bot-view__main.is-bot {
+  gap: 0;
+  overflow: hidden;
+  padding: 0;
+}
+
+.bot-view__main.is-bot > .bot-view__bot {
+  flex: 0 0 auto;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.bot-view__main.is-bot > .bot-view__columns {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column-reverse;
+  min-height: 0;
+}
+
+.bot-view__main.is-bot.is-wide > .bot-view__columns {
+  flex-direction: row;
+}
+
+.bot-view__columns > .workspace-leaf-content {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.bot-view__columns > .workspace-leaf-content > .view-header,
+.bot-view__main.is-bot:not(.is-wide, .is-chat) > .bot-view__columns > .workspace-leaf-content {
+  display: none;
+}
+
+.bot-view__side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bot-view__main.is-bot .bot-view__side {
+  flex: 1 1 0;
+  overflow-y: auto;
+  min-width: 0;
+  padding: 16px 20px 28px;
+}
+
+.bot-view__main.is-bot.is-wide .bot-view__side {
+  flex: 0 0 min(400px, 45%);
+  border-inline-start: 1px solid var(--background-modifier-border);
+}
+
+.bot-view__main.is-bot.is-chat .bot-view__side {
+  flex: 0 0 auto;
+  padding-bottom: 12px;
+}
+
 .bot-view__content {
   display: flex;
   flex: 1 1 auto;
@@ -13788,7 +13869,6 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   margin-inline-start: auto;
 }
 
-.bot-view__bot > .bot-view__talk,
 .project-screen__header > .project-screen__talk {
   border: 1px solid var(--background-modifier-border);
   background: transparent;
@@ -13925,7 +14005,8 @@ body:not(.is-mobile) .bot-view__row:is(:hover, :focus-within) > .bot-badge {
   }
 
   /* As high as the screen, so that its own button stays at the bottom of it. */
-  .bot-view__main.is-project {
+  .bot-view__main.is-project,
+  .bot-view__main.is-bot {
     flex: 0 0 100%;
   }
 

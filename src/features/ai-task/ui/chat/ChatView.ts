@@ -82,7 +82,13 @@ const WIDE = 640
 const DRAW_EVERY_MS = 60
 const LIVE = new Set<AiRunRecord['status']>(['starting', 'running', 'stopping'])
 
-/** The chats with the AIs, in the right sidebar: the list, and one chat. */
+/** Those that are open, to leave alone the empty chat another one shows. */
+const openViews = new Set<ChatView>()
+
+/**
+ * The chats with the AIs, in the right sidebar: the list, and one chat. As a
+ * part of the Bots' screen it is the chat with one Bot, without the list.
+ */
 export class ChatView extends ItemView {
   private list: ChatList | null = null
   private chatEl!: HTMLElement
@@ -102,10 +108,14 @@ export class ChatView extends ItemView {
   private readonly currentScreen: CurrentChatScreen
   /** While a past chat is being started again. */
   private resuming = false
+  /** The past chat the manager has open is the one this view asked for. */
+  private hasViewed = false
 
   constructor(
     leaf: WorkspaceLeaf,
     private readonly host: ChatViewHost,
+    /** The folder of the only Bot it is for. */
+    private readonly onlyBot?: string,
   ) {
     super(leaf)
     this.currentScreen = new CurrentChatScreen(host.app)
@@ -127,6 +137,14 @@ export class ChatView extends ItemView {
     this.contentEl.empty()
     this.contentEl.addClass('ai-chat')
     this.registerEvent(this.host.app.metadataCache.on('changed', () => this.rereadPassed()))
+    openViews.add(this)
+    if (this.onlyBot !== undefined) {
+      this.contentEl.addClass('is-only-chat')
+      this.chatEl = this.contentEl.createDiv({ cls: 'ai-chat__chat' })
+      this.watchManager()
+      this.showList()
+      return
+    }
     this.list = new ChatList(this.contentEl, {
       active: () => this.activeChats(),
       history: () => this.manager?.getSessionHistory(),
@@ -162,9 +180,10 @@ export class ChatView extends ItemView {
   async onClose(): Promise<void> {
     window.clearTimeout(this.drawTimer)
     window.clearTimeout(this.listTimer)
+    openViews.delete(this)
     this.unwatchManager?.()
     this.leaveChat()
-    this.manager?.closeViewedConversation()
+    this.closeViewed()
     this.list?.destroy()
     this.list = null
     this.contentEl.empty()
@@ -233,19 +252,45 @@ export class ChatView extends ItemView {
     return this.host.sharedChats?.()?.list().find((chat) => chat.id === id)
   }
 
-  /** The list; beside a wide chat it is there anyway. */
+  /** The list; beside a wide chat it is there anyway. Without a list, the way into the chat with the Bot. */
   showList(tab?: ChatListTab): void {
+    if (this.onlyBot !== undefined) {
+      this.showOnlyBot(this.onlyBot)
+      return
+    }
     if (this.elsewhere) this.leaveChat()
     this.contentEl.removeClass('is-chat')
     if (tab) this.list?.showTab(tab)
     this.list?.render()
   }
 
+  /** The last chat with the Bot; an agent is started for a new one only once the user asks for it. */
+  private showOnlyBot(room: string): void {
+    this.leaveChat()
+    if (this.showLastOf(room)) return
+    const start = this.chatEl.createDiv({ cls: 'ai-chat__start' })
+    textButton(start, t('aiChat.messageBot', 'Talk to the bot'), () => this.openBot(room), 'ai-chat__start-button')
+  }
+
+  private showLastOf(room: string): boolean {
+    const last = this.lastChatWith(room, (status) => LIVE.has(status) || status === 'interrupted')
+    if (last) this.openRun(last.id)
+    return last !== undefined
+  }
+
+  private lastChatWith(room: string, isShown: (status: AiRunRecord['status']) => boolean): AiRunRecord | undefined {
+    return (this.manager?.getRuns() ?? [])
+      .filter((record) => {
+        const conversation = record.mode === 'chat' && isShown(record.status) ? this.manager?.getConversation(record.id) : undefined
+        // Of a run from before a restart only the store of the chats knows the Bot.
+        return conversation !== undefined && this.originOf(record, conversation).bot === room
+      })
+      .sort((left, right) => right.startedAt - left.startedAt)[0]
+  }
+
   /** The chat with a Bot that is open, or a new one. */
   openBot(room: string): void {
-    const live = (this.manager?.getRuns() ?? [])
-      .filter((record) => record.mode === 'chat' && LIVE.has(record.status) && record.origin?.bot === room)
-      .sort((left, right) => right.startedAt - left.startedAt)[0]
+    const live = this.lastChatWith(room, (status) => LIVE.has(status))
     if (live) {
       this.openRun(live.id)
       this.screen?.composer.focus()
@@ -321,7 +366,7 @@ export class ChatView extends ItemView {
       (record) => {
         open(record.id)
         // The other empty chat is of no use any more.
-        for (const left of unsent) manager.stopRun(left.id)
+        for (const left of unsent) if (!isShownElsewhere(left.id, this)) manager.stopRun(left.id)
       },
       (error: unknown) => notifyFailure(error),
     )
@@ -432,6 +477,7 @@ export class ChatView extends ItemView {
     const title = manager.getChatThreads()?.find(item.host, item.id)?.name || item.title
     const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title, item }
     const conversation = manager.viewConversation(chat)
+    this.hasViewed = true
     this.show({ kind: 'past', chat }, conversation)
   }
 
@@ -469,11 +515,22 @@ export class ChatView extends ItemView {
     }
     this.shown = shown
     // The history on screen is of a chat that ended: its agent is not needed.
-    if (shown.kind === 'run') this.manager?.closeViewedConversation()
+    if (shown.kind === 'run') this.closeViewed()
     this.contentEl.addClass('is-chat')
     this.draw()
     this.screen?.messages.showEnd()
     this.list?.render()
+  }
+
+  /** Another view may have one open. */
+  private closeViewed(): void {
+    if (this.hasViewed) this.manager?.closeViewedConversation()
+    this.hasViewed = false
+  }
+
+  /** Whether it is the chat on screen here. */
+  isShowing(runId: string): boolean {
+    return this.shown?.kind === 'run' && this.shown.runId === runId
   }
 
   private leaveChat(): void {
@@ -644,10 +701,13 @@ export class ChatView extends ItemView {
     endEl.empty()
     const cards: ChatCardHost = {
       openSetup: () => this.openSetup(conversation),
-      openList: () => {
-        this.leaveChat()
-        this.showList()
-      },
+      openList:
+        this.onlyBot !== undefined
+          ? undefined
+          : () => {
+              this.leaveChat()
+              this.showList()
+            },
     }
     const ask = t('aiChat.interrupted.ask', 'Continue')
     if (this.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
@@ -762,6 +822,8 @@ export class ChatView extends ItemView {
     this.manager = this.host.manager()
     this.unwatchManager =
       this.manager?.onChange((_record, change) => {
+        // The chats from before a restart are read after the screen is there.
+        if (this.onlyBot !== undefined && !this.shown) this.showLastOf(this.onlyBot)
         this.scheduleList(change === 'persisted')
         this.scheduleDraw()
       }) ?? null
@@ -778,6 +840,10 @@ export class ChatView extends ItemView {
       else this.list?.render()
     }, 300)
   }
+}
+
+function isShownElsewhere(runId: string, here: ChatView): boolean {
+  return [...openViews].some((view) => view !== here && view.isShowing(runId))
 }
 
 function hasMessages(conversation: ChatConversation): boolean {

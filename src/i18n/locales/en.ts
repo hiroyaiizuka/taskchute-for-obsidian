@@ -2049,6 +2049,7 @@ export const en = {
     },
     suggestions: "Suggestions",
     tab: {
+      chat: "Chat",
       home: "Home",
       memo: "Notes",
     },
