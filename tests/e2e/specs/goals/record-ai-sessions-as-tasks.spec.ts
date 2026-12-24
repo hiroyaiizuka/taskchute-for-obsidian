@@ -137,6 +137,10 @@ async function setUp(page: Page, cli: string): Promise<void> {
 async function openFromMenu(page: Page, section: "tree" | "goals" | "projects"): Promise<void> {
   await openTaskChute(page)
   const view = page.locator(".taskchute-view-root")
+  if (section === "tree") {
+    await view.locator('[data-screen="tree"]').click()
+    return
+  }
   await view.locator(".drawer-toggle").click()
   await view.locator(`.navigation-nav-item[data-section="${section}"]`).click()
 }
@@ -300,6 +304,30 @@ test.describe("A conversation with AI about a goal or a project is a task of the
     await arrows.first().click()
     await expect.poll(() => rowState(taskRow(page, run.taskPath)), { timeout: 20_000 }).toBe("done")
     await page.screenshot({ path: testInfo.outputPath("task-list-ended-while-another-day-shown.png") })
+  })
+
+  test("The conversation is listed under its goal, and another is started from there", async ({ obsidian, home }, testInfo) => {
+    const { page } = obsidian
+    const agent = writeFakeAgent(home!)
+    await setUp(page, agent.cli)
+    await fromTreeRow(page, "goal", "brainstorm")
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(1)
+
+    await page.locator(".ai-chat__back").click()
+    const list = page.locator(".ai-chat__list")
+    await list.locator(".ai-chat__list-tab", { hasText: "All" }).click()
+    const goal = list.locator(`[data-section="goals"] [data-note="${GOAL_PATH}"]`)
+    await expect(goal.locator(".ai-chat__group-name")).toHaveText(`🎯 ${GOAL}`)
+    await expect(goal.locator(".ai-chat__row:visible")).toHaveCount(1)
+    await expect(list.locator(".ai-chat__row:visible")).toHaveCount(1)
+    await page.screenshot({ path: testInfo.outputPath("chats-of-a-goal.png") })
+
+    await goal.getByRole("button", { name: "New chat", exact: true }).click()
+    await expect(page.locator(".menu .menu-item-title")).toHaveText(["Brainstorm", "Advance"])
+    await page.locator(".menu .menu-item", { hasText: "Advance" }).click()
+    await expect.poll(() => agent.messages().length, { timeout: 30_000 }).toBe(2)
+    await page.locator(".ai-chat__back").click()
+    await expect(goal.locator(".ai-chat__row:visible")).toHaveCount(2)
   })
 
   test("Reopening the conversation from the history runs the same task again under a new run id", async ({ obsidian, home }, testInfo) => {

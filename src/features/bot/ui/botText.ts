@@ -1,6 +1,6 @@
 import { getCurrentLocale, t } from '@/i18n'
 import { parseTime } from '@/utils/date'
-import { nextTime, type JobSchedule } from '../botSchedule'
+import type { JobSchedule } from '../botSchedule'
 import { jobNameOf } from '../botJobs'
 import type { BotJob, BotRun } from '../botTypes'
 
@@ -54,17 +54,15 @@ function startOfDay(at: Date): number {
 }
 
 /** When a job runs, or that it is off. */
-export function stateText(schedule: JobSchedule): string {
+export function stateText(schedule: Pick<JobSchedule, 'on' | 'days' | 'times'>): string {
   return schedule.on ? scheduleText(schedule) : `${scheduleText(schedule)} · ${t('bot.schedule.off', 'Off')}`
 }
 
-/** A job's row: when it runs, and when next. */
-export function jobText(schedule: Pick<BotJob, 'on' | 'days' | 'times' | 'problem'>, now: Date): string {
+/** A job's row: when it runs, or why it does not. */
+export function jobText(schedule: Pick<BotJob, 'on' | 'days' | 'times' | 'problem'>): string {
   if (schedule.problem === 'times') return t('bot.schedule.unreadable', 'Its days or times cannot be read')
   if (schedule.problem === 'sameId') return t('bot.schedule.sameId', 'There is another note with the same ID')
-  const next = schedule.on ? nextTime(schedule, now) : null
-  const state = next ? t('bot.schedule.next', 'next {time}', { time: dayAndClock(next, now) }) : t('bot.schedule.off', 'Off')
-  return `${scheduleText(schedule)} · ${state}`
+  return stateText(schedule)
 }
 
 /** What came of a run, for its row. */

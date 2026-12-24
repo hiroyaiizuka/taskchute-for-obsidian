@@ -1,5 +1,5 @@
 import type { App } from 'obsidian'
-import { ChatList, type ActiveChat, type ChatListHost } from '@/features/ai-task/ui/chat/ChatList'
+import { ChatList, type ActiveChat, type ChatListHost, type ChatPlace } from '@/features/ai-task/ui/chat/ChatList'
 import { ChatMessages } from '@/features/ai-task/ui/chat/ChatMessages'
 import { interruptedCard, setupCard, signInCard } from '@/features/ai-task/ui/chat/ChatCards'
 import type { AgentSessionHistory, AgentSessionListItem, AgentSessionPageRequest } from '@/features/ai-task/sessions/AgentSessionHistory'
@@ -21,6 +21,10 @@ jest.mock('obsidian', () => {
     }
     getValue(): string {
       return this.input.value
+    }
+    setValue(value: string): this {
+      this.input.value = value
+      return this
     }
   }
   return {
@@ -89,6 +93,32 @@ describe('what was said', () => {
     await draw()
     expect(el.querySelector('.ai-chat__tool-status')?.classList.contains('is-completed')).toBe(true)
     expect(el.querySelector<HTMLDetailsElement>('details.ai-chat__tool')?.open).toBe(true)
+  })
+
+  test('what a reply made is below it once the reply is over, and says when it was written again', async () => {
+    const { chat, client, el, draw } = await drawn()
+    const write = (toolCallId: string, path: string) =>
+      client.events.onUpdate({ sessionUpdate: 'tool_call', toolCallId, title: 'Write', kind: 'edit', status: 'completed', content: [{ type: 'diff', path, newText: 'x' }] })
+    const cards = () => Array.from(el.querySelectorAll('.ai-chat__products'), (group) => Array.from(group.querySelectorAll('.ai-product__text'), (row) => row.textContent))
+    write('1', 'Docs/Plan.md')
+    write('2', 'Docs/Plan.md')
+    write('3', '.taskchute/inbox/proposal.json')
+    client.say('Done')
+    await draw()
+    expect(cards()).toEqual([])
+    client.finish()
+    await flush()
+    await draw()
+    expect(cards()).toEqual([['PlanNote']])
+    expect(el.querySelector('.ai-chat__products')?.previousElementSibling?.querySelector('.ai-chat__reply')).not.toBeNull()
+
+    chat.send({ text: 'again', attachments: [] })
+    await flush()
+    write('4', 'Docs/Plan.md')
+    client.finish()
+    await flush()
+    await draw()
+    expect(cards()).toEqual([['PlanNote'], ['PlanNote · Updated, version 2']])
   })
 
   test('a permission is answered with its buttons, which are gone then', async () => {
@@ -207,8 +237,11 @@ describe('the list', () => {
       elsewhere: () => [],
       openElsewhere: jest.fn(),
       projectName: (path) => path.replace(/^.*\/|\.md$/gu, ''),
+      goalName: (path) => path.replace(/^.*\/|\.md$/gu, ''),
+      screenName: () => '📁 Course',
       create: jest.fn(),
       createIn: jest.fn(),
+      createForGoal: jest.fn(),
       chooseProject: jest.fn(),
       folded: { has: (id) => folded.has(id), toggle: (id) => void (folded.delete(id) || folded.add(id)) },
       ...over,
@@ -244,7 +277,7 @@ describe('the list', () => {
     row?.querySelector<HTMLElement>('.nav-file-title')?.click()
     expect(host.openElsewhere).toHaveBeenCalledWith('far')
 
-    list.el.querySelector<HTMLElement>('[aria-label="Archived"]')?.click()
+    button(list.el.querySelector('.ai-chat__list-nav')!, 'Archive').click()
     await flush()
     expect(titles()).toEqual([])
   })
@@ -252,12 +285,12 @@ describe('the list', () => {
   test('an archived chat leaves the list and is found under the archived ones', async () => {
     const { list, titles, history } = setUp([past('b'), past('c', { archived: true })], { active: () => [] })
     await list.refresh()
-    button(list.el, 'Archive').click()
+    button(list.el.querySelector('.ai-chat__row')!, 'Archive').click()
     expect(history.archiveSession).toHaveBeenCalledWith('claude', 'b')
     expect(titles()).toEqual([])
     expect(list.el.querySelector('.ai-chat__list-message')?.textContent).toBe('No chats have run in this vault yet.')
 
-    list.el.querySelector<HTMLElement>('[aria-label="Archived"]')?.click()
+    button(list.el.querySelector('.ai-chat__list-nav')!, 'Archive').click()
     await flush()
     expect(titles()).toEqual(['Past c'])
     button(list.el, 'Take out of the archive').click()
@@ -266,34 +299,106 @@ describe('the list', () => {
 
   const course = 'Projects/Course.md'
   const known = () =>
-    new Map([
+    new Map<string, ChatPlace & { name: string }>([
       ['claude:b', { name: 'Named by its task', project: course, onScreen: false }],
       ['claude:c', { name: '', onScreen: true }],
     ])
 
-  test('all chats are listed under their projects, the ones of none last', async () => {
-    const { list, titles, host } = setUp([past('b'), past('c'), past('d')], { active: () => [{ ...running, project: 'Projects/News.md' }], known })
-    await list.refresh()
-    const heads = Array.from(list.el.querySelectorAll('.ai-chat__group-name'), (el) => el.textContent)
-    expect(heads).toEqual(['News', 'Course', 'No project'])
-    expect(titles()).toEqual(['Running', 'Named by its task', 'Past c', 'Past d'])
+  const headings = (list: ChatList) =>
+    Array.from(list.el.querySelectorAll('.ai-chat__section:not(.is-hidden) .ai-chat__list-heading, .ai-chat__age:not(.is-hidden)'), (el) => el.textContent)
 
-    const head = list.el.querySelector<HTMLElement>('.ai-chat__group-head')
-    button(head!, 'New chat').click()
+  test('all chats are listed once, by what they are about', async () => {
+    const goal = 'Goals/Ship.md'
+    const places = () =>
+      new Map<string, ChatPlace & { name: string }>([
+        ...known(),
+        ['claude:g', { name: '', goal, isTask: true, onScreen: false }],
+        // A project's chat, though it has a goal and is a task's.
+        ['claude:p', { name: '', project: course, goal, isTask: true, onScreen: false }],
+        ['claude:t', { name: '', isTask: true, onScreen: false }],
+      ])
+    const { list, titles, host } = setUp(['b', 'c', 'd', 'g', 'p', 't'].map((id) => past(id)), {
+      active: () => [{ ...running, project: 'Projects/News.md' }],
+      known: places,
+    })
+    await list.refresh()
+    expect(headings(list)).toEqual(['Goals', 'Projects', 'Tasks', 'Sessions', 'Past week'])
+    const heads = Array.from(list.el.querySelectorAll('.ai-chat__group-name'), (el) => el.textContent)
+    expect(heads).toEqual(['🎯 Ship', '📁 News', '📁 Course'])
+    expect(titles()).toEqual(['Past g', 'Running', 'Named by its task', 'Past p', 'Past t', 'Past c', 'Past d'])
+
+    const [goalHead, head] = Array.from(list.el.querySelectorAll<HTMLElement>('.ai-chat__group-head'))
+    const plus = button(goalHead, 'New chat')
+    plus.click()
+    expect(host.createForGoal).toHaveBeenCalledWith(goal, plus)
+    button(head, 'New chat').click()
     expect(host.createIn).toHaveBeenCalledWith('Projects/News.md')
-    expect(head?.getAttribute('aria-expanded')).toBe('true')
-    head?.click()
+    expect(head.getAttribute('aria-expanded')).toBe('true')
+    head.click()
     list.render()
-    expect(head?.getAttribute('aria-expanded')).toBe('false')
+    expect(head.getAttribute('aria-expanded')).toBe('false')
     // The one that waits is seen while it is folded away.
-    expect(head?.querySelector('.ai-chat__group-waiting')?.classList.contains('is-waiting')).toBe(true)
+    expect(head.querySelector('.ai-chat__group-waiting')?.classList.contains('is-waiting')).toBe(true)
+  })
+
+  test('the other chats are parted by their age', async () => {
+    const day = 24 * 3_600_000
+    const { list } = setUp([past('b'), past('c', { updatedAt: Date.now() - 8 * day }), past('d', { updatedAt: Date.now() - 20 * day })], { active: () => [] })
+    await list.refresh()
+    expect(headings(list)).toEqual(['Projects', 'Sessions', 'Past week', 'Past 2 weeks', 'Older'])
+  })
+
+  test('without a screen there is nothing to choose between: all are listed', async () => {
+    let name: string | undefined = '📁 Course'
+    const { list, titles, host } = setUp([past('b'), past('c')], { active: () => [], known, screenName: () => name })
+    list.showTab('screen')
+    await list.refresh()
+    const tabs = list.el.querySelector('.ai-chat__list-tabs')
+    expect(tabs?.textContent).toBe('📁 CourseAll')
+    expect(titles()).toEqual(['Past c'])
+    button(list.el, 'New chat').click()
+    expect(host.create).toHaveBeenCalled()
+    name = undefined
+    list.render()
+    await flush()
+    expect(tabs?.classList.contains('is-hidden')).toBe(true)
+    expect(titles()).toEqual(['Named by its task', 'Past c'])
+    button(list.el, 'New chat').click()
+    expect(host.createIn).toHaveBeenCalledWith(undefined)
+  })
+
+  test('read again, the rows stay in place unless they changed', async () => {
+    const items = [past('b')]
+    const { list, titles } = setUp(items, { active: () => [] })
+    await list.refresh()
+    const row = list.el.querySelector('.ai-chat__row')
+    await list.refresh()
+    expect(list.el.querySelector('.ai-chat__row')).toBe(row)
+    items.unshift(past('new'))
+    await list.refresh()
+    expect(titles()).toEqual(['Past new', 'Past b'])
+  })
+
+  test('the search is opened by its button, and closed it finds nothing any more', async () => {
+    const { list, history } = setUp([past('b')], { active: () => [] })
+    await list.refresh()
+    const search = list.el.querySelector('.ai-chat__list-search')
+    const input = search?.querySelector('input')
+    expect(search?.classList.contains('is-hidden')).toBe(true)
+    button(list.el, 'Search').click()
+    expect(search?.classList.contains('is-hidden')).toBe(false)
+    if (input) input.value = 'words'
+    button(list.el, 'Search').click()
+    await flush()
+    expect(search?.classList.contains('is-hidden')).toBe(true)
+    expect(history.page).toHaveBeenLastCalledWith(expect.objectContaining({ query: '' }))
   })
 
   test('a search shows what it finds in a folded project', async () => {
     const { list, titles, host } = setUp([past('b')], { active: () => [], known })
     host.folded.toggle(course)
     await list.refresh()
-    const group = () => list.el.querySelector(`[data-project="${course}"]`)
+    const group = () => list.el.querySelector(`[data-note="${course}"]`)
     expect(group()?.classList.contains('is-folded')).toBe(true)
     const input = list.el.querySelector('input')
     if (input) input.value = 'task'
@@ -331,7 +436,7 @@ describe('the list', () => {
     shown = 'x'
     list.render()
     await flush()
-    expect(list.el.querySelector('.ai-chat__list-message')?.textContent).toBe('This screen has no chats yet.')
+    expect(list.el.querySelector('.ai-chat__list-message')?.textContent).toBe('“📁 Course” has no chats yet.')
   })
 
   test('says that AI is off', async () => {

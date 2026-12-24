@@ -4,7 +4,7 @@ import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { ItemView, Menu, Notice, TFile, setIcon, type ViewStateResult, type WorkspaceLeaf } from 'obsidian'
 import { t } from '@/i18n'
 import { VIEW_TYPE_GOALS, type TaskChutePluginLike } from '@/types'
-import { getGoalFolderPath, isGoalFeatureEnabled } from '../GoalConfig'
+import { getGoalFolderPath, goalName, isGoalFeatureEnabled } from '../GoalConfig'
 import { GoalNameTakenError, GoalRepository, type GoalNote } from '../GoalRepository'
 import { buildGoalTree, formatDue, type GoalTreeNode} from '../GoalTreeModel'
 import { readGoalTreeInputs } from '../GoalTreeData'
@@ -175,7 +175,11 @@ export class GoalsView extends ItemView {
 
   /** The chats about the goal shown. */
   chatScope(): ChatScope {
-    return { has: ({ goal }) => goal !== undefined && goal === this.drawnPath }
+    const goal = this.drawnPath === null ? null : this.app.vault.getFileByPath(this.drawnPath)
+    return {
+      title: goal ? `🎯 ${goalName(goal.basename)}` : this.getDisplayText(),
+      has: ({ goal }) => goal !== undefined && goal === this.drawnPath,
+    }
   }
 
   /** Called when the goal setting changes (viewNotifications). */
@@ -289,7 +293,7 @@ export class GoalsView extends ItemView {
     const create = actions.createEl('button', {
       cls: 'mod-cta goals-view__create',
       attr: { type: 'button' },
-      text: t('goals.tree.create', 'Create goal'),
+      text: t('goals.screen.create', 'Create goal'),
     })
     create.addEventListener('click', (event) => {
       event.preventDefault()

@@ -16,9 +16,14 @@ import { createResizeHandle } from '@/ui/components/resizeHandle'
 import { showUndoNotice } from '@/ui/components/undoNotice'
 import { createIconSpan } from '@/ui/icons'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
+import { createScreenButtons } from '@/ui/navigation/screenButtons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { viewIconId } from '@/ui/viewIcons'
 import { safeNoteName } from '@/utils/safeNoteName'
+import { replyOnlyHost, replyOnlyHosts } from '@/features/ai-task/acp/replyOnlyHost'
+import { agentLabel } from '@/features/ai-task/chat/chatWording'
+import type { AiTaskHost } from '@/features/ai-task/types'
+import { chatsToShow } from '@/features/ai-task/chat/chatsToShow'
 import type { BotPlugin, BotService } from '../BotService'
 import { BotNameTakenError } from '../BotStore'
 import { TopGoals, findTarget, projectsOf } from '../botScope'
@@ -26,6 +31,7 @@ import { targetOf, type Bot, type BotItem, type BotSuggestion } from '../botType
 import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import { BotHome } from './BotHome'
 import { BotMemo } from './BotMemo'
+import { BotOutputs } from './BotOutputs'
 import { openCreateBot } from './CreateBotModal'
 import { drawBadge } from './botButton'
 
@@ -42,7 +48,8 @@ const WIDTHS = { list: { min: 160, max: 420, usual: 245 }, side: { min: 280, max
 /** What the columns beside a border leave to the middle. */
 const MIN_CHAT = 320
 
-type BotTab = 'home' | 'memo'
+const TABS = ['home', 'memo', 'outputs'] as const
+type BotTab = (typeof TABS)[number]
 type Column = keyof typeof WIDTHS
 
 interface BotViewState {
@@ -63,6 +70,7 @@ export class BotView extends ItemView {
   private mainEl!: HTMLElement
   private home: BotHome | null = null
   private memo: BotMemo | null = null
+  private outputs: BotOutputs | null = null
   private project: ProjectView | null = null
   private chat: ChatView | null = null
   /** What is beside the chat, or in a drawer over it. */
@@ -90,7 +98,7 @@ export class BotView extends ItemView {
   }
 
   getDisplayText(): string {
-    return t('bot.title', 'Bot')
+    return t('bot.screen', 'Command center')
   }
 
   getIcon(): string {
@@ -113,8 +121,9 @@ export class BotView extends ItemView {
     this.contentEl.empty()
     this.contentEl.addClass('bot-view')
     const heading = this.contentEl.createDiv({ cls: 'taskchute-screen-heading bot-view__header' })
-    createScreenMenuButton(heading, this.plugin, 'bots')
-    heading.createEl('h2', { cls: 'bot-view__title', text: t('bot.title', 'Bot') })
+    createScreenMenuButton(heading, this.plugin, null)
+    heading.createEl('h2', { cls: 'bot-view__title', text: t('bot.screen', 'Command center') })
+    this.drawScreenButtons(heading)
     this.bodyEl = this.contentEl.createDiv({ cls: 'bot-view__body' })
     this.listEl = this.bodyEl.createDiv({ cls: 'bot-view__list' })
     this.resizeHandle(this.bodyEl, 'list')
@@ -153,6 +162,7 @@ export class BotView extends ItemView {
         notesChanged()
       }),
     )
+    this.register(this.plugin.sharedChats?.onChange(() => this.draw()) ?? (() => undefined))
     this.register(getAiQuotas(this.app).onChange(() => this.draw()))
     this.registerInterval(window.setInterval(() => this.draw(), CLOCK_MS))
     this.app.workspace.onLayoutReady(notesChanged)
@@ -171,11 +181,21 @@ export class BotView extends ItemView {
   /** Every chat, or those of the project on screen. */
   chatScope(): ChatScope {
     const project = this.projectPath
-    return project === null ? { has: () => true } : { project, has: (origin) => origin.project === project }
+    if (project === null) return { has: () => true }
+    const file = this.app.vault.getFileByPath(project)
+    return { title: `📁 ${file ? projectDisplayName(this.plugin, file) : ''}`, project, has: (origin) => origin.project === project }
+  }
+
+  /** The ways to the other screens; the tree comes and goes with goals. */
+  private drawScreenButtons(heading: HTMLElement): void {
+    heading.querySelector('.taskchute-screen-buttons')?.remove()
+    createScreenButtons(heading, this.plugin, 'bots', () => undefined)
   }
 
   /** Goals were turned on or off (viewNotifications). */
   onGoalFeatureSettingsChanged(): void {
+    const heading = this.contentEl.querySelector<HTMLElement>('.bot-view__header')
+    if (heading) this.drawScreenButtons(heading)
     this.goals = null
     this.draw()
     this.project?.onGoalFeatureSettingsChanged()
@@ -295,6 +315,20 @@ export class BotView extends ItemView {
     const menu = new Menu()
     menu.addItem((item) => item.setTitle(t('bot.rename', 'Rename')).setIcon('pencil').onClick(() => this.renameBot(bot)))
     menu.addSeparator()
+    const hosts = this.hosts()
+    if (hosts.length > 1) {
+      const used = hosts.find((host) => host === bot.host) ?? hosts[0]
+      menu.addItem((item) => item.setTitle(t('bot.ai', 'AI to use')).setIsLabel(true))
+      for (const host of hosts) {
+        menu.addItem((item) =>
+          item
+            .setTitle(agentLabel(host))
+            .setChecked(host === used)
+            .onClick(() => this.save(this.service.store.setHost(bot, host))),
+        )
+      }
+      menu.addSeparator()
+    }
     menu.addItem((item) => item.setTitle(t('bot.archive', 'Archive')).setIcon('archive').onClick(() => void this.archiveBot(bot)))
     this.addDelete(menu, bot)
     return menu
@@ -330,14 +364,17 @@ export class BotView extends ItemView {
       projects: () =>
         listOpenProjects(this.app, this.plugin.pathManager).map((file) => ({ path: file.path, name: projectDisplayName(this.plugin, file) })),
       createProject: (onCreated) => openCreateProject(this.plugin, (file) => onCreated(file.path)),
-      create: async (name, projects) => {
+      hosts: this.hosts(),
+      create: async ({ name, about, host, projects }) => {
         try {
           const isFirst = this.service.store.bots.length === 0
-          const bot = await this.service.store.create(name, projects)
+          const bot = await this.service.store.create(name, projects, { about, host })
           // The first one works where it was made. After that, none chosen means it was turned off.
           if (isFirst && this.service.runner.host === 'none') await this.service.runner.runHere()
-          this.tab = 'home'
           this.showBot(bot.id)
+          // Where what is settled in the chat can be seen.
+          this.showTab('memo')
+          this.chat?.openNew({ bot: bot.room, send: t('bot.create.firstWords', 'Let’s settle your role') })
           return true
         } catch (error) {
           return this.nameTaken(error)
@@ -350,6 +387,13 @@ export class BotView extends ItemView {
         return `Bot ${number}`
       },
     })
+  }
+
+  /** The AI a Bot can work with, the usual one first. */
+  private hosts(): AiTaskHost[] {
+    const { settings } = this.plugin
+    const usual = replyOnlyHost(settings)
+    return replyOnlyHosts(settings).sort((left, right) => Number(right === usual) - Number(left === usual))
   }
 
   /** Says that the name is taken, and returns false; any other error goes on. */
@@ -436,7 +480,10 @@ export class BotView extends ItemView {
       else if (bot) this.buildBot(bot)
       else this.buildNone()
     }
-    if (bot) this.home?.draw(bot)
+    if (bot) {
+      this.home?.draw(bot)
+      this.outputs?.draw(bot.room)
+    }
     void this.memo?.update()
     const badge = this.mainEl.querySelector<HTMLElement>('.bot-view__open-list .bot-badge')
     if (badge) drawBadge(badge, this.service.store.waiting())
@@ -447,6 +494,7 @@ export class BotView extends ItemView {
     this.memo?.destroy()
     this.memo = null
     this.home = null
+    this.outputs = null
     this.sideEl = null
     this.sideButton = null
     this.isDrawerOpen = false
@@ -597,14 +645,15 @@ export class BotView extends ItemView {
     this.memo?.destroy()
     this.memo = null
     this.home = null
+    this.outputs = null
     side.empty()
     const top = side.createDiv({ cls: 'bot-view__side-top' })
     const tabsEl = top.createDiv({
       cls: 'ai-board-view-switch project-screen__tabs bot-view__tabs',
       attr: { role: 'group', 'aria-label': t('projectScreen.tabs.label', 'What to show') },
     })
-    const names: Record<BotTab, string> = { home: t('bot.tab.home', 'Home'), memo: t('bot.tab.memo', 'Notes') }
-    for (const tab of ['home', 'memo'] as const) {
+    const names: Record<BotTab, string> = { home: t('bot.tab.home', 'Home'), memo: t('bot.tab.memo', 'Notes'), outputs: t('aiChat.outputs', 'Outputs') }
+    for (const tab of TABS) {
       const isActive = tab === this.tab
       const button = tabsEl.createEl('button', {
         cls: `ai-board-view-switch__segment${isActive ? ' is-active' : ''}`,
@@ -618,6 +667,11 @@ export class BotView extends ItemView {
     const content = side.createDiv({ cls: `bot-view__content is-${shown}` })
     if (shown === 'memo') {
       this.memo = new BotMemo(content, bot, this.service.store, (path) => void this.openNote(path))
+      return
+    }
+    if (shown === 'outputs') {
+      this.outputs = new BotOutputs(content, this.app, () => chatsToShow(this.plugin))
+      this.outputs.draw(bot.room)
       return
     }
     this.home = new BotHome(content, {

@@ -1,6 +1,6 @@
 import { chatScreenChanged, type ChatScope } from '@/features/ai-task/chat/chatScreen'
 import { viewIconId } from '@/ui/viewIcons'
-import { createBotButton } from '@/features/bot/ui/botButton'
+import { createScreenButtons } from '@/ui/navigation/screenButtons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { ItemView, Menu, Notice, TFile, setIcon, type WorkspaceLeaf } from 'obsidian'
 import { RecipeService } from '@/features/recipe/services/RecipeService'
@@ -89,7 +89,7 @@ export class GoalTreeView extends ItemView {
   private treeEl: HTMLElement | null = null
   /** The goal tree's AI sessions open in a terminal under the tree. */
   private readonly disposers = new Set<() => void>()
-  private stopBotButton = (): void => undefined
+  private stopScreenButtons = (): void => undefined
   /** A drop is being saved; the next one waits for the tree drawn from it, or it would plan against the old one. */
   private arranging = false
   /** A drop's writes are still running; unlike `arranging`, a redraw part way does not clear it. */
@@ -162,7 +162,7 @@ export class GoalTreeView extends ItemView {
     aiPickerWithin(this.contentEl)?.()
     this.drag.cancel()
     window.clearTimeout(this.refreshTimer)
-    this.stopBotButton()
+    this.stopScreenButtons()
     for (const dispose of [...this.disposers]) dispose()
     this.disposers.clear()
     this.containerEl.empty()
@@ -178,7 +178,7 @@ export class GoalTreeView extends ItemView {
       children.forEach(add)
     }
     this.shownTree.forEach(add)
-    return { has: ({ goal, project }) => paths.has(goal ?? '') || paths.has(project ?? '') }
+    return { title: this.getDisplayText(), has: ({ goal, project }) => paths.has(goal ?? '') || paths.has(project ?? '') }
   }
 
   /** Called when the goal setting changes (viewNotifications). */
@@ -526,16 +526,16 @@ export class GoalTreeView extends ItemView {
     }
   }
 
-  /** The heading, then at the top right the filter (when there is a tree; `hiddenCount` is what it hides) and "Create goal". */
+  /** The heading, then at the top right the filter (when there is a tree; `hiddenCount` is what it hides), the other screens and "Create goal". */
   private renderHeader(root: HTMLElement, canCreate: boolean, hiddenCount?: number): void {
     const header = root.createDiv({ cls: 'goal-tree-view__header' })
     const heading = header.createDiv({ cls: 'taskchute-screen-heading' })
-    createScreenMenuButton(heading, this.plugin, 'tree')
+    createScreenMenuButton(heading, this.plugin, null)
     heading.createEl('h2', { cls: 'goal-tree-view__title', text: t('goals.tree.title', 'Tree') })
     const actions = header.createDiv({ cls: 'goal-tree-view__actions' })
-    this.stopBotButton()
-    this.stopBotButton = () => undefined
-    createBotButton(actions, this.plugin, (stop) => (this.stopBotButton = stop))
+    this.stopScreenButtons()
+    this.stopScreenButtons = () => undefined
+    const screens = createScreenButtons(actions, this.plugin, 'tree', (stop) => (this.stopScreenButtons = stop))
     if (!canCreate) return
     if (hiddenCount !== undefined) {
       renderFilterControl(actions, {
@@ -554,6 +554,7 @@ export class GoalTreeView extends ItemView {
       attr: { type: 'button' },
       text: t('goals.tree.create', 'Create goal'),
     })
+    actions.insertBefore(screens, button)
     button.addEventListener('click', (event) => {
       event.preventDefault()
       openCreateGoal(this.plugin, () => this.scheduleRefresh())

@@ -49,6 +49,7 @@ import {
   type TaskTimerChangeOutcome,
 } from "@/features/core/services/RequestedTaskChange"
 import type { RunningTaskRecord } from "@/features/core/services/RunningTasksService"
+import type { OnlyTimer } from "@/features/ai-task/uri/AiRequestHandler"
 import NavigationController from "@/ui/navigation/NavigationController"
 import ProjectController from "@/ui/project/ProjectController"
 import { GoogleCalendarService } from "@/features/calendar/services/GoogleCalendarService"
@@ -163,8 +164,6 @@ import type {
  * App#loadLocalStorage — device-local by design, never synced with the vault).
  */
 export const AI_TASK_BOARD_VIEW_STORAGE_KEY = 'taskchute-plus.ai-task-board-view'
-
-const AI_TASK_BOARD_VIEWS: readonly AiTaskBoardView[] = ['human', 'ai', 'mixed']
 
 /**
  * Why a timer stops. 'settling': its AI ended, or was lost sight of (a renamed
@@ -285,7 +284,7 @@ export class TaskChuteView
     dispose: () => void
   } | null = null
   /** Selected board view (render-only filter); restored in the constructor */
-  private aiTaskBoardView: AiTaskBoardView = 'mixed'
+  private aiTaskBoardView: AiTaskBoardView = 'human'
   /**
    * Per-instance generation used to invalidate an async AI preflight/start
    * when stop (or a newer start) wins the race before dispatch completes.
@@ -386,7 +385,7 @@ export class TaskChuteView
     this.plugin = plugin
     this.app = plugin.app
 
-    // Restore the per-device board view (invalid/missing values → 'mixed')
+    // Restore the per-device board view (anything but 'ai' → 'human')
     this.aiTaskBoardView = this.loadAiTaskBoardView()
 
     // Initialize current date
@@ -548,6 +547,7 @@ export class TaskChuteView
       ),
       recipeService: this.recipeService,
       getAiTaskBoardView: () => this.getAiTaskBoardView(),
+      showBoardOf: (path) => this.showBoardOf(path),
       taskReuseService: this.taskReuseService,
       hasInstanceForPathToday: (path) => this.hasInstanceForPathToday(path),
       duplicateInstanceForPath: (path, options) =>
@@ -728,8 +728,8 @@ export class TaskChuteView
         ...this.taskInstances,
         ...this.linkedAiTaskCandidates,
       ],
-      startLinkedAiTask: async (target) => {
-        const started = await this.startLinkedAiTask(target)
+      startLinkedAiTask: async (target, source) => {
+        const started = await this.startLinkedAiTask(target, undefined, source)
         return started === 'held-by-another-note' ? null : started
       },
       stopLinkedAiTask: (target) => this.stopLinkedAiTask(target, 'user'),
@@ -1030,7 +1030,7 @@ export class TaskChuteView
 
   /**
    * Effective board view for rendering: while the AI Task feature is
-   * disabled (toggle OFF or mobile) the board ALWAYS behaves as 'mixed',
+   * disabled (toggle OFF or mobile) the board shows every task ('mixed'),
    * regardless of what an earlier session stored.
    */
   public getAiTaskBoardView(): AiTaskBoardView {
@@ -1055,10 +1055,11 @@ export class TaskChuteView
     if (typeof app.saveLocalStorage === 'function') {
       app.saveLocalStorage(AI_TASK_BOARD_VIEW_STORAGE_KEY, view)
     }
+    this.taskHeaderController.refreshBoardViewActiveState()
     this.renderTaskList()
   }
 
-  /** Read the stored board view; anything unexpected falls back to 'mixed' */
+  /** Read the stored board view; 'mixed' was one until 3.2.0 */
   private loadAiTaskBoardView(): AiTaskBoardView {
     const app = this.app as unknown as {
       loadLocalStorage?: (key: string) => unknown
@@ -1067,8 +1068,15 @@ export class TaskChuteView
       typeof app.loadLocalStorage === 'function'
         ? app.loadLocalStorage(AI_TASK_BOARD_VIEW_STORAGE_KEY)
         : null
-    const match = AI_TASK_BOARD_VIEWS.find((view) => view === stored)
-    return match ?? 'mixed'
+    return stored === 'ai' ? 'ai' : 'human'
+  }
+
+  /** Goes to the list the task is on: one just made or changed is not to vanish. */
+  private showBoardOf(path: string): void {
+    if (!this.isAiTaskFeatureEnabled()) return
+    const frontmatter = this.app.metadataCache.getCache(path)?.frontmatter
+    const boardView = frontmatter?.['ai_task'] === true ? 'ai' : 'human'
+    if (boardView !== this.aiTaskBoardView) this.setAiTaskBoardView(boardView)
   }
 
   private async startAiRun(
@@ -1088,6 +1096,8 @@ export class TaskChuteView
     prepared?: PreparedAiRun,
     reservation?: AiTaskStartReservation,
   ): Promise<AiRunRecord | null> {
+    // The next copy of the plugin takes the AI over. Started from here it can fail and leave its timer behind.
+    if (this.plugin.aiTaskLifecycleActive === false) return null
     const file = inst.task.file
     if (!file) {
       this.notifyAiRunError(new Error(inst.task.path))
@@ -1199,6 +1209,8 @@ export class TaskChuteView
           if (!prepared) return { kind: 'failed' }
         }
       }
+      // A timer saved now would have the next copy of the plugin take the task for started.
+      if (this.plugin.aiTaskLifecycleActive === false) return { kind: 'failed' }
       this.notifyAiRunArgs(prepared, trigger)
       return { kind: 'ready', prepared }
     } catch (error) {
@@ -1274,6 +1286,32 @@ export class TaskChuteView
     return !originalWasKnownToView && original.state === 'running'
       ? original
       : undefined
+  }
+
+  /**
+   * The row to go on with once a start is prepared. Preparing takes seconds at
+   * times (on Windows, the first check for a terminal), and a reload meanwhile
+   * replaces the rows: a start of the old one would be taken for cancelled.
+   * Null when the task was started or finished meanwhile.
+   */
+  private async currentRowForAiStart(inst: TaskInstance): Promise<TaskInstance | null> {
+    await this.taskReloadCoordinator.settled()
+    const row = this.rowAfterReload(inst)
+    return row.state === inst.state ? row : null
+  }
+
+  /** The row a reload put in place of this one; the same one when there is none. */
+  private rowAfterReload(inst: TaskInstance): TaskInstance {
+    const rows = [...this.taskInstances, ...this.linkedAiTaskCandidates]
+    if (!inst.instanceId || rows.includes(inst)) return inst
+    const path = inst.task.file?.path ?? inst.task.path
+    return (
+      rows.find((row) => row.instanceId === inst.instanceId) ??
+      // A task's first row of the day is named after its note, which may have been renamed.
+      rows.find((row) =>
+        row.task.path === path && row.date === inst.date && !row.isDuplicate && !inst.isDuplicate) ??
+      inst
+    )
   }
 
   private beginAiStartAttempt(inst: TaskInstance): number {
@@ -1413,7 +1451,7 @@ export class TaskChuteView
       }
 
       const manager = this.plugin.aiTaskManager
-      if (!manager) break
+      if (!manager || this.plugin.aiTaskLifecycleActive === false) break
 
       const alreadySatisfied = pathInstances.some(
         (instance) => instance.state !== 'idle',
@@ -1547,6 +1585,7 @@ export class TaskChuteView
   private async startLinkedAiTask(
     target: TaskInstance,
     choice?: AiLaunchChoice,
+    source?: TaskInstance,
   ): Promise<TaskInstance | 'held-by-another-note' | null> {
     // The link must never mutate timer state when the AI subsystem is not
     // available. maybeStartAiRunForInstance is intentionally a no-op in that
@@ -1563,7 +1602,7 @@ export class TaskChuteView
       this.plugin.aiTaskManager === managerAtDispatch && this.isPickedTaskCurrent(file, path, id, choice)
     )
     if (!current()) return null
-    const targetGeneration = this.beginAiStartAttempt(target)
+    let targetGeneration = this.beginAiStartAttempt(target)
     const preflight = await this.prepareAiRunForInstance(
       target,
       managerAtDispatch,
@@ -1602,7 +1641,14 @@ export class TaskChuteView
     }
 
     try {
-      if (!this.isCurrentAiStartAttempt(target, targetGeneration)) return null
+      const row = await this.currentRowForAiStart(target)
+      if (!row || !this.isCurrentAiStartAttempt(target, targetGeneration)) return null
+      // The human task it goes with may have been stopped on its new row.
+      if (source?.state === 'running' && this.rowAfterReload(source).state !== 'running') return null
+      if (row !== target) {
+        target = row
+        targetGeneration = this.beginAiStartAttempt(row)
+      }
 
       let startedTarget = target
       const mustMaterialize =
@@ -1757,7 +1803,7 @@ export class TaskChuteView
     inst: TaskInstance,
     manager: AiTaskManager,
   ): Promise<AmbientAiTaskStartedRun | 'held-by-another-note' | null> {
-    const startGeneration = this.beginAiStartAttempt(inst)
+    let startGeneration = this.beginAiStartAttempt(inst)
     const preflight = await this.prepareAiRunForInstance(inst, manager, 'automatic')
     if (preflight.kind === 'failed') {
       return preflight.heldByAnotherNote ? 'held-by-another-note' : null
@@ -1771,12 +1817,18 @@ export class TaskChuteView
         return isHeldByAnotherNote(error) ? 'held-by-another-note' : null
       }
     }
-    const originalWasKnownToView =
-      this.taskInstances.includes(inst) ||
-      this.linkedAiTaskCandidates.includes(inst)
 
     try {
-      if (!this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      const row = await this.currentRowForAiStart(inst)
+      if (!row || !this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      if (row !== inst) {
+        inst = row
+        startGeneration = this.beginAiStartAttempt(row)
+      }
+      const originalWasKnownToView =
+        this.taskInstances.includes(inst) ||
+        this.linkedAiTaskCandidates.includes(inst)
+
       const snapshot: TimerStartSnapshot = {
         state: inst.state,
         startTime: inst.startTime,
@@ -3039,7 +3091,12 @@ export class TaskChuteView
   /** The chats of the tasks on the list. */
   chatScope(): ChatScope {
     const paths = new Set(this.taskInstances.map(({ task }) => task.path))
-    return { has: ({ task }) => task !== undefined && paths.has(task) }
+    const { currentDate } = this
+    const title =
+      currentDate.toDateString() === new Date().toDateString()
+        ? t("aiChat.screenToday", "Today's tasks")
+        : t("aiChat.screenDay", "Tasks of {date}", { date: `${currentDate.getMonth() + 1}/${currentDate.getDate()}` })
+    return { title, has: ({ task }) => task !== undefined && paths.has(task) }
   }
 
   renderTaskList(): void {
@@ -3798,9 +3855,9 @@ export class TaskChuteView
    * `stop-timer` of obsidian://taskchute (LEV-459): ■ on every running timer
    * of the note, the rows this view shows and the timers of another day.
    * With `endedAt` (a session whose AI CLI ended then, LEV-607), only the
-   * timers started by then, stopped at it.
+   * timers started by then, stopped at it. With `only`, that one timer.
    */
-  async stopTaskTimersForRequest(taskPath: string, endedAt?: Date): Promise<void> {
+  async stopTaskTimersForRequest(taskPath: string, endedAt?: Date, only?: OnlyTimer): Promise<void> {
     const startedBy = (start: number | undefined) =>
       endedAt === undefined || (start !== undefined && start <= endedAt.getTime())
     // Freeze both sets before the first stop. A later start during a log
@@ -3811,14 +3868,19 @@ export class TaskChuteView
       inst, date: inst.date ?? this.getCurrentDateString(), id: inst.instanceId, start: inst.startTime?.getTime(),
     }))
     const pending = new Set((await this.runningTasksService.loadAll()).filter(record =>
-      record.taskPath === taskPath && startedBy(Date.parse(record.startTime)),
+      record.taskPath === taskPath && startedBy(Date.parse(record.startTime)) &&
+      (!only || (record.date === only.timer.date && record.instanceId === only.timer.instanceId &&
+        record.startTime === only.timer.startTime)),
     ))
     const stop = async (inst: TaskInstance): Promise<void> => {
+      if (only && !only.atWork()) return
       // One failing must not leave the note's other timers running.
-      const stopped = endedAt === undefined ? this.stopInstance(inst) : this.stopInstanceFor('cli-ended', inst, endedAt)
+      // `only` stops its own AI: the coupling of ■ goes by the note.
+      const stopped = !only && endedAt === undefined ? this.stopInstance(inst) : this.stopInstanceFor('cli-ended', inst, endedAt)
       await stopped.catch((error: unknown) => {
         console.error('[TaskChuteView] Failed to stop a timer for an outside request', error)
       })
+      if (inst.state === 'done') only?.stopped()
     }
     for (const { inst, date, id, start } of onScreen) {
       if (inst.state !== 'running' || inst.instanceId !== id || inst.task.path !== taskPath ||
@@ -3830,6 +3892,7 @@ export class TaskChuteView
         if (!Number.isFinite(savedStart)) continue
         if (savedStart !== start) inst.startTime = new Date(savedStart)
       }
+      if (only && !saved) continue
       const match = saved ?? [...pending].find(record =>
         record.date === date && !record.instanceId && Date.parse(record.startTime) === start,
       )
@@ -4000,7 +4063,7 @@ export class TaskChuteView
 
   /** Resolves the running instance the start produced, or null when it did not start. */
   private async startInstanceCore(inst: TaskInstance): Promise<TaskInstance | null> {
-    const startGeneration = this.beginAiStartAttempt(inst)
+    let startGeneration = this.beginAiStartAttempt(inst)
     const manager = this.plugin.aiTaskManager
     const preflight = manager
       ? await this.prepareAiRunForInstance(inst, manager, 'manual')
@@ -4016,13 +4079,18 @@ export class TaskChuteView
         return null
       }
     }
-    const originalWasKnownToView =
-      this.taskInstances.includes(inst) ||
-      this.linkedAiTaskCandidates.includes(inst)
 
     try {
       // A stop or a newer play action that happened during preflight wins.
-      if (!this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      const row = preflight.kind === 'ready' ? await this.currentRowForAiStart(inst) : inst
+      if (!row || !this.isCurrentAiStartAttempt(inst, startGeneration)) return null
+      if (row !== inst) {
+        inst = row
+        startGeneration = this.beginAiStartAttempt(row)
+      }
+      const originalWasKnownToView =
+        this.taskInstances.includes(inst) ||
+        this.linkedAiTaskCandidates.includes(inst)
 
       const snapshot: TimerStartSnapshot = {
         state: inst.state,
@@ -4817,6 +4885,7 @@ export class TaskChuteView
   /** LEV-420/421: goal entry points come and go with the setting. */
   public onGoalFeatureSettingsChanged(): void {
     this.navigationController.refreshNavigationItems()
+    this.taskHeaderController.refreshScreenButtons()
     this.renderTaskList()
   }
 

@@ -542,16 +542,22 @@ describe('style regressions', () => {
     expect(mobileRule).toMatch(/opacity:\s*0\.6;/)
   })
 
-  test('"+ Add step" lines up with the step inputs: past the grip, short of the remove button (LEV-345)', () => {
+  test('"Add step" lines up with the step inputs: past the grip, short of the × (LEV-345, LEV-677)', () => {
     const css = styles()
-    const rule = readRule(css, '.recipe-editor-fields .recipe-add-step-button {')
-    expect(rule).toContain('width: calc(100% - 18px - 8px - 34px - 8px)')
-    expect(rule).toContain('margin-left: calc(18px + 8px)')
-    expect(rule).toContain('height: var(--input-height)')
-    const mobile = readRule(css, '.is-mobile .recipe-editor-fields .recipe-add-step-button {')
+    const rule = readRule(css, '.recipe-editor-fields .taskchute-add-row {')
+    expect(rule).toContain('width: calc(100% - 18px - 8px - 24px - 8px)')
+    expect(rule).toContain('margin: 8px 0 0 calc(18px + 8px)')
+    expect(readRule(css, '.taskchute-remove-row {')).toContain('width: 24px')
+    const mobile = readRule(css, '.is-mobile .recipe-editor-fields .taskchute-add-row {')
+    expect(mobile).toContain('width: calc(100% - 28px - 8px - 24px - 8px)')
     expect(mobile).toContain('margin-left: calc(28px + 8px)')
     // The grip it measures past is that wide on a phone.
     expect(readRule(css, '.is-mobile .recipe-editor-fields .recipe-list-drag-handle {')).toContain('width: 28px')
+    // The × keeps the width a tablet gave it, so the button stops short of that.
+    expect(readRule(css, '.is-tablet .recipe-editor-fields .taskchute-remove-row {')).toContain('width: 58px')
+    expect(readRule(css, '.is-tablet .recipe-editor-fields .taskchute-add-row {')).toContain(
+      'width: calc(100% - 40px - 8px - 58px - 8px)',
+    )
   })
 
   test('"Remove recipe" sits below Cancel on a phone (LEV-345)', () => {

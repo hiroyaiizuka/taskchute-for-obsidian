@@ -31,6 +31,16 @@ describe('parseForegroundSnapshot', () => {
     expect(parseForegroundSnapshot(at(29431, SUPERVISOR, ZSH))).toEqual({ program: null })
   })
 
+  test.each(['python3', 'node', '-bash', 'bash', 'ruby /usr/bin/irb'])('%s that waits for input is a program, named or not', (args) => {
+    const rows = at(500, SUPERVISOR, ZSH, `500 29431 500 500 S+ ttys017 ${args}`)
+    expect(parseForegroundSnapshot(rows)?.program?.pid).toBe(500)
+  })
+
+  test.each(['S', 'T'])('the shell at its prompt, with a job behind it (%s)', (stat) => {
+    const rows = at(29431, SUPERVISOR, ZSH, `500 29431 500 29431 ${stat} ttys017 sleep 900`, `501 500 500 29431 ${stat} ttys017 cat`)
+    expect(parseForegroundSnapshot(rows)).toEqual({ program: null, background: { pid: 500, name: 'sleep' } })
+  })
+
   test("a job the shell started is the program, named from its command line", () => {
     const rows = at(
       39066,

@@ -1,7 +1,10 @@
+import type { AiTaskHost } from '@/features/ai-task/types'
 import type { ReplyBlock } from '@/features/ai-task/chat/replyBlocks'
 
 /** The Bots, as far as a chat with one of them shows. A Bot is named by its folder. */
 export interface ChatBots {
+  /** The AI it talks with; undefined for the default one. */
+  host(room: string): AiTaskHost | undefined
   /** Undefined when it is gone. */
   name(room: string): string | undefined
   /** What it did last; empty when nothing. */
