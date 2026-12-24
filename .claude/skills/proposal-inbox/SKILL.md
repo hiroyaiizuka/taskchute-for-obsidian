@@ -17,7 +17,7 @@ it replaces text, notes what it wrote in `.written.json`, and removes the file.
 ## Run
 
 ```bash
-node .claude/skills/proposal-inbox/check.mjs --code                  # the code, about a minute
+node .claude/skills/proposal-inbox/check.mjs --code                  # the code, one to two minutes
 TLA2TOOLS=<tla2tools.jar> node .claude/skills/proposal-inbox/check.mjs   # and the model, with Java 11+
 npm run test:e2e -- specs/goals/review-ai-proposal.spec.ts           # in Obsidian
 ```
@@ -45,7 +45,7 @@ on no other. It is not a required check. It holds the version and checksum of TL
 
 ## Which code a step stands for
 
-Synced with `41919a78`. Paths are under `src/features/goal/`.
+Synced with `c1a89466`. Paths are under `src/features/goal/`.
 
 | Step | Code |
 | --- | --- |
@@ -62,7 +62,8 @@ After a change here, confirm each row, then move the commit above forward.
 
 `Once` does not hold when Obsidian itself quits, or its window reloads, after a task is made and before
 `.written.json` is saved. The task is offered again, and saving it makes a second note. The model
-shows the path when `Quits` is `TRUE`. The replay therefore asks only for `Kept` there.
+shows the path when `Quits` is `TRUE`. The replay therefore asks only for `Kept` when Obsidian quits
+during a save, and for `Once` too when it quits with the review open or after the save.
 
 ## Not covered
 

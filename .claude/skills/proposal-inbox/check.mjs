@@ -26,7 +26,7 @@ const FAULTS = [
     file: inbox, from: "          if (previous !== text || await adapter.read(path) !== text) return\n", to: "",
   },
   {
-    name: "noRecord", rule: "Once", test: /is saved once when the plugin stops/,
+    name: "noRecord", rule: "Once", test: /is saved once when Obsidian quits outside a save/,
     file: inbox, from: "    await adapter.write(path, JSON.stringify(keys))\n", to: "",
   },
   {

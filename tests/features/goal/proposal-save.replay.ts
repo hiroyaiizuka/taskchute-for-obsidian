@@ -99,6 +99,17 @@ describe.each(['conversation', 'list'] as const)('a proposal saved from the %s',
     }), { tasks: true, body: 'Draft' })
   })
 
+  test.each([false, true])('is saved once when Obsidian quits outside a save (saved before: %s)', async before => {
+    const disk = proposalDisk('project')
+    await propose(disk, from)
+    if (before) await approve(from)
+    await disk.restart()
+    await resend(disk)
+    await disk.watch()
+    await saveLeftovers(disk)
+    expect({ tasks: tasks(disk), body: body(disk) }).toEqual({ tasks: ['Later', 'Once'], body: 'Draft' })
+  })
+
   test('leaves a revised one that arrives at any step to be saved as well', async () => {
     each(await atEveryStep(from, async (disk, goOn) => {
       disk.send(revised)
