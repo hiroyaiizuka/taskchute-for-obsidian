@@ -68,11 +68,11 @@ jobs:
           grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
           cp ../scene/crash/keep-chat-after-crash.spec.ts tests/e2e/specs/ai-pane/keep-chat-after-crash.spec.ts
           if [ "$RUNNER_OS" = Linux ]; then screen=(xvfb-run -a --server-args="-screen 0 1600x1000x24"); else screen=(env); fi
-          "${screen[@]}" npm run test:e2e -- specs/ai-pane/keep-chat-after-crash -g 'Facts: the start button of a task that was stopped' --repeat-each=3 --reporter=list 2>&1 | tee run.log
+          "${screen[@]}" npm run test:e2e -- specs/ai-pane/keep-chat-after-crash -g 'Facts: an older chat of a task' --repeat-each=3 --reporter=list 2>&1 | tee run.log
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: stopped-${{ matrix.side }}-${{ matrix.os }}
+          name: older-${{ matrix.side }}-${{ matrix.os }}
           path: |
             subject/run.log
             subject/e2e-results/output/**/*.png

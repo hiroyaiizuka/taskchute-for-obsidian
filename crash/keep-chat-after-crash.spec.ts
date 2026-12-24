@@ -666,6 +666,61 @@ test.describe("Keep an AI chat when Obsidian goes away", () => {
     })
   }
 
+  test("Facts: an older chat of a task goes on while the task runs", async ({ obsidian, home }, info) => {
+    test.setTimeout(150_000)
+    const { page, vaultDir } = obsidian
+    const facts: Record<string, unknown> = { how: "stop, start again, go on with the older chat" }
+    const ownNote = path.join(vaultDir, "written-by-the-chat-that-went-on.md")
+    const sizes = () => ({ wentOn: fs.existsSync(ownNote) ? fs.statSync(ownNote).size : 0, started: sizeOfNote(vaultDir) })
+    const goesOn = writing(vaultDir).map((step): FakeStep => (typeof step === "object" && "write" in step ? { write: { file: ownNote, text: "y\n" } } : step))
+    const rows = page.locator(`.taskchute-view-root .task-item[data-task-path="${TASK}"]`)
+    const screenOf = async () => {
+      const states: string[] = []
+      for (const row of await rows.all()) states.push(await rowState(row))
+      return { rows: states, timers: (await readRunningTaskPaths(vaultDir)).length, living: agentPids(home!).length, sizes: sizes() }
+    }
+    const said = new Set<string>()
+    try {
+      const agent = writeFakeAgent(home!, { turns: [writing(vaultDir), goesOn] })
+      await startTask(page, agent)
+      await expect(page.locator(".ai-chat__reply")).toHaveCount(1, { timeout: 20_000 })
+      await sleep(3 * SECOND)
+      await rows.first().locator(".play-stop-button").click()
+      await expect.poll(() => agentPids(home!).length, { timeout: 20_000 }).toBe(0)
+      await sleep(2 * SECOND)
+      facts["stopped"] = await screenOf()
+      await rows.last().locator(".play-stop-button").click()
+      await expect.poll(() => agentPids(home!).length, { timeout: 20_000 }).toBe(1)
+      await sleep(3 * SECOND)
+      const task = agentPids(home!)
+      facts["startedAgain"] = await screenOf()
+
+      await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-session-history`)
+      const older = page.locator(".ai-chat__row:not([data-run])").first()
+      facts["listed"] = await page.locator(".ai-chat__row").allInnerTexts()
+      await older.click({ timeout: 10_000 })
+      await page.locator(".ai-chat__input").fill("Continue", { timeout: 10_000 })
+      const at = Date.now()
+      await page.locator(".ai-chat__input").press("Enter")
+      const seen: Record<string, unknown>[] = []
+      for (const second of [0.5, 1, 2, 4, 7, 10]) {
+        await sleep(Math.max(0, at + second * SECOND - Date.now()))
+        for (const text of await page.locator(".modal, .notice").allInnerTexts()) said.add(text.replace(/\s+/g, " ").slice(0, 200))
+        const living = agentPids(home!)
+        seen.push({ atMs: Date.now() - at, living: living.length, ofTask: living.filter((pid) => task.includes(pid)).length, sizes: sizes() })
+      }
+      facts["afterGoingOn"] = seen
+      facts["said"] = [...said]
+      facts["screen"] = await screenOf()
+      await page.screenshot({ path: info.outputPath("older-chat.png") })
+    } catch (error) {
+      facts["stoppedBy"] = String(error).replace(/\s+/g, " ").slice(0, 300)
+      await page.screenshot({ path: info.outputPath("stopped-by.png") }).catch(() => undefined)
+    } finally {
+      fact(facts)
+    }
+  })
+
   test("Facts: what a person does that reloads the window", async ({ obsidian }) => {
     test.setTimeout(150_000)
     const { page } = obsidian
