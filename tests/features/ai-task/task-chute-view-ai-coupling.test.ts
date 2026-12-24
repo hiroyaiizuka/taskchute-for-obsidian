@@ -3380,6 +3380,27 @@ describe('TaskChuteView with a real AI manager', () => {
       expect(timers).toHaveLength(1)
     })
 
+    // The next copy would find a timer saved now, and take the task for started today.
+    test.each([
+      ['at its time', ({ view }: ReturnType<typeof load>) => view.runDueAmbientAiTasks([ORIGINAL], dueAt)],
+      ['with ▶', ({ view, inst }: ReturnType<typeof load>) => view.startInstance(inst)],
+    ])('while the CLI is looked for %s: no timer is saved and nothing is said', async (_how, start) => {
+      const old = load()
+      const prepareRun = window.manager.prepareRun.bind(window.manager)
+      jest.spyOn(window.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
+        const prepared = await prepareRun(...args)
+        old.off()
+        return prepared
+      })
+
+      await start(old)
+
+      expect(old.execution.startInstance).not.toHaveBeenCalled()
+      expect(old.inst.state).toBe('idle')
+      expect(Notice).not.toHaveBeenCalled()
+      expect(window.children).toHaveLength(0)
+    })
+
     test('while ■ saves the timer: the AI still stops', async () => {
       const { view, inst, execution, off } = load()
       await view.startInstance(inst)
