@@ -1,0 +1,69 @@
+name: LEV-738 comment race
+# Runs two throwaway tests on the released version and on the release branch. Lives on ci/lev-738-comment-race only.
+on:
+  push:
+    branches: [ci/lev-738-comment-race]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: 3.1.13
+            commit: af9ccf03f60cd68bf530e72046856792d91b1314
+          - version: release-3.2.0
+            commit: 7ffd273d1d23dfecf156c4e585f7de1ef7c8a7e2
+    env:
+      TZ: Asia/Tokyo
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.commit }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: probe
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p proof
+          export PROOF="$PWD/proof"
+          cp probe/tests/services/lev-738-comment-race.test.ts tests/services/
+          cp probe/tests/e2e/specs/today/lev-738-comment-race.spec.ts tests/e2e/specs/today/
+          export REAL_HOME="$HOME"
+          HOME=$(mktemp -d)
+          export HOME SHELL=/bin/bash LANG=C.UTF-8
+          unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+          node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
+          npm ci --no-fund --no-audit --ignore-scripts
+          failed=0
+          npx jest --runInBand --coverage=false --verbose tests/services/lev-738-comment-race.test.ts 2>&1 | tee "$PROOF/jest.log" || failed=1
+          npm run build
+          export TASKCHUTE_E2E_SKIP_BUILD=1
+          sed -i 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
+          grep -F '["--use-mock-keychain", "--no-sandbox",' tests/e2e/obsidian/launch.ts
+          xvfb-run -a npm run test:e2e -- specs/today/lev-738-comment-race.spec.ts --reporter=list 2>&1 | tee "$PROOF/e2e.log" || failed=1
+          grep -h LEV738 "$PROOF/jest.log" "$PROOF/report.txt"
+          exit "$failed"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev-738-${{ matrix.version }}
+          path: proof/
+          retention-days: 90
+          if-no-files-found: error
