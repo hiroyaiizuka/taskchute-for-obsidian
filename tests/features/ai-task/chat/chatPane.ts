@@ -362,6 +362,8 @@ export function fakeChatList(): unknown {
 /** What each terminal got on its command line; `type` presses a key in it. */
 export interface FakeScreen {
   puts: string[]
+  /** Its shell takes no paste as a whole: several lines would run. */
+  runsLines?: boolean
   type(keys: string): void
 }
 export const screens: FakeScreen[] = []
@@ -380,6 +382,7 @@ export function fakeTerminalScreen(): unknown {
         focus: () => el.focus(),
         dispose: () => undefined,
         putText: (text: string) => {
+          if (screen.runsLines && text.trim().includes('\n')) return false
           screen.puts.push(text)
           // As xterm does with a text that is pasted.
           screen.type(`\x1b[200~${text.trim().replace(/\n/gu, '\r')}\x1b[201~`)

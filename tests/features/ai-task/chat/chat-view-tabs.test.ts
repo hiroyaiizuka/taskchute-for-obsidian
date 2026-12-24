@@ -676,6 +676,17 @@ describe('the button that puts a command in a terminal', () => {
     expect(screens.map(({ puts }) => puts)).toEqual([[put]])
   })
 
+  test('copies several lines that the shell would run, without what cannot be seen in them', async () => {
+    pane.replies.set('A', '```sh\necho 日本\u001b[201~\u000f語\r\necho a\u200bb\u202e \u6587\u200b\u5b57\n```')
+    await pane.pick('New terminal')
+    screens[0].runsLines = true
+    await pane.openPast('A')
+    pane.putButtons[0].click()
+    await settle(5000)
+    expect(screens[0].puts).toEqual([])
+    expect(pane.copied).toEqual(['echo 日本[201~語\necho ab \u6587\u200b\u5b57'])
+  })
+
   test.each([
     ['has no prompt', 'added 120 packages'],
     ['has a document in a command', '$ cat > a.txt <<EOF\nrm -rf old\nEOF\n$ npm test'],

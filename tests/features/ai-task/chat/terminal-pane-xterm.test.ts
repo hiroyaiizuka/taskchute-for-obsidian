@@ -1,4 +1,4 @@
-/** A terminal of the chat pane over the real xterm: what it sends by itself is not what the person typed. */
+/** A terminal of the chat pane over the real xterm: what a command is when it arrives, and what counts as typed. */
 import path from 'node:path'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AiRunRecord } from '@/features/ai-task/types'
@@ -14,6 +14,11 @@ let write: (output: string) => void
 
 beforeEach(() => {
   jest.useFakeTimers()
+  Object.assign(Element.prototype, {
+    hasClass(this: Element, name: string) {
+      return this.classList.contains(name)
+    },
+  })
   window.matchMedia = () => ({ addListener: () => undefined, removeListener: () => undefined }) as unknown as MediaQueryList
   jest.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   sent = []
@@ -43,6 +48,39 @@ async function shell(output: string): Promise<void> {
   write(output)
   await jest.advanceTimersByTimeAsync(200)
 }
+
+describe('a command arrives as it is seen', () => {
+  const arrives = async (command: string): Promise<string> => {
+    await shell('\x1b[?2004h$ ')
+    await pane.put(command)
+    return sent.join('').replace('\x1b[200~', '').replace('\x1b[201~', '')
+  }
+
+  test.each([
+    ['a Persian name, with the joiner between its letters', 'rm "\u0645\u06CC\u200C\u062E\u0648\u0627\u0647\u0645.md"'],
+    ['Japanese with its marks apart', 'open "\u30AB\u3099\u30A4\u30C8\u3099.md" \u306F\u309A'],
+    ['emoji that are joined', 'cat "👨\u200D👩\u200D👧.md" "👩🏽\u200D💻.md" "❤\uFE0F\u200D🔥.md"'],
+    ['a Japanese name with a character of a rare form', 'open 葛\u{E0100}城.md'],
+    ['spaces of other widths', 'echo a\u3000b\u2003c'],
+  ])('all of %s', async (_what, command) => {
+    expect(await arrives(command)).toBe(command)
+  })
+
+  test.each([
+    ['a space without a width between letters', 'rm a\u200Bb', 'rm ab'],
+    ['one beside a letter', 'rm 日\u200Bb a\u200B本', 'rm 日b a本'],
+    ['several in a row, of which one is beside a letter', 'rm 日\u200B\uFE0F\u2060b', 'rm 日b'],
+    ['one at an end', '\u200Brm 日\u200B', 'rm 日'],
+    ['a form of a letter', 'echo a\uFE0Fb\u{E0101}', 'echo ab'],
+    ['a filler, a joiner of graphemes and a line separator', 'echo a\u3164b\u034Fc\u2028d', 'echo abcd'],
+    ['a tag', 'echo a\u{E0041}', 'echo a'],
+    ['a change of direction, also in Japanese and Persian', 'echo a\u202Eb 日\u202E本\u2066語 \u0645\u200E\u06CC\u061C\u062E', 'echo ab 日本語 \u0645\u06CC\u062E'],
+    ['what ends the paste, in Japanese', 'echo 日本\x1b[201~語', 'echo 日本[201~語'],
+    ['the keys for this and for the next line, in Japanese', 'echo 日\x0f本\x85語\x7f', 'echo 日本語'],
+  ])('without %s', async (_what, command, arrived) => {
+    expect(await arrives(command)).toBe(arrived)
+  })
+})
 
 test.each([
   ['which terminal it is', '\x1b[c'],
