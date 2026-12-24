@@ -61,7 +61,7 @@ export function stateText(schedule: JobSchedule): string {
 /** A job's row: when it runs, and when next. */
 export function jobText(schedule: Pick<BotJob, 'on' | 'days' | 'times' | 'problem'>, now: Date): string {
   if (schedule.problem === 'times') return t('bot.schedule.unreadable', 'Its days or times cannot be read')
-  if (schedule.problem === 'sameId') return t('bot.schedule.sameId', 'There is another note with the same id')
+  if (schedule.problem === 'sameId') return t('bot.schedule.sameId', 'There is another note with the same ID')
   const next = schedule.on ? nextTime(schedule, now) : null
   const state = next ? t('bot.schedule.next', 'next {time}', { time: dayAndClock(next, now) }) : t('bot.schedule.off', 'Off')
   return `${scheduleText(schedule)} · ${state}`

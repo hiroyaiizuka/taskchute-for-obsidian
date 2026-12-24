@@ -2053,7 +2053,7 @@ export const en = {
       needsTimes: "Choose the days and enter the times.",
       needsWhat: "Enter what to do.",
       removeTime: "Remove this time",
-      sameId: "There is another note with the same id",
+      sameId: "There is another note with the same ID",
       times: "Times",
       unreadable: "Its days or times cannot be read",
       what: "What to do",
