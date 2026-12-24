@@ -16,8 +16,6 @@ case "$PIECE" in
   # The tests of the fix on the code without it.
   reverted) sha="$BASE"; patch="$scene/hidden.patch" ;;
   main | main-reverted) sha="$V3112"; patch="$scene/main.patch" ;;
-  # As main, but the old plugin has no AI any more once it is off: is that enough?
-  main-guard) sha="$V3112"; patch="$scene/main-guard.patch" ;;
   fix320 | fix320-reverted) sha="$V320"; patch="$scene/fix320.patch" ;;
   *) echo "unknown piece" >&2; exit 1 ;;
 esac
@@ -63,7 +61,8 @@ case "$GROUP" in
   repeat) grep=(--grep 'scene repeat-') ;;
   wide) grep=(--grep 'scene wide( |$)') ;;
   away) grep=(--grep 'scene away( |$)') ;;
-  reload) grep=(--grep 'scene reload-') ;;
+  # One round of every delay; the rounds run side by side.
+  reload-[123]) grep=(--grep "scene reload-[0-9]+-${GROUP#reload-}( |\$)") ;;
   # The tests that ship with the fix.
   product) files=(specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts specs/ai-pane/leave-nothing-after-background-start.spec.ts specs/ai-pane/start-at-scheduled-time.spec.ts) ;;
   # What the starts and stops write down, as before.

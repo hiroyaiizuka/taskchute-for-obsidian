@@ -658,9 +658,9 @@ test("scene callers", async ({ obsidian, home }) => {
 })
 
 /** The plugin is turned off and on again (an update does that) this long after the check that starts the AI. */
-for (const after of [null, 0, 50, 100, 200, 300, 500, 800, 1200, 2000]) {
+for (const after of [60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200]) {
   for (const round of [1, 2, 3]) {
-    const name = `reload-${after ?? "none"}-${round}`
+    const name = `reload-${after}-${round}`
     test(`scene ${name}`, async ({ obsidian, home }) => {
       test.setTimeout(90_000)
       const { page, vaultDir, errors, consoleLines } = obsidian
@@ -678,17 +678,15 @@ for (const after of [null, 0, 50, 100, 200, 300, 500, 800, 1200, 2000]) {
           const plugins = window.app.plugins as unknown as { disablePlugin(id: string): Promise<void>; enablePlugin(id: string): Promise<void> }
           const at = Date.now()
           window.dispatchEvent(new Event("focus"))
-          if (wait !== null) {
-            await new Promise((resolve) => setTimeout(resolve, wait))
-            await plugins.disablePlugin(id)
-            await plugins.enablePlugin(id)
-          }
+          await new Promise((resolve) => setTimeout(resolve, wait))
+          await plugins.disablePlugin(id)
+          await plugins.enablePlugin(id)
           return at
         },
         [PLUGIN_ID, after] as const,
       )
       const backMs = Date.now() - startedAt
-      if (after !== null) await (enableAiTasks as (page: Page, cli: string, mode: string) => Promise<void>)(page, ai.cli, "terminal")
+      await (enableAiTasks as (page: Page, cli: string, mode: string) => Promise<void>)(page, ai.cli, "terminal")
       const now = async () => ({
         runs: await page.evaluate((id) => {
           interface Run { taskPath: string; status: string; errorMessage?: string }

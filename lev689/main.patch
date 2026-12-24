@@ -221,10 +221,28 @@ index 9232a354..19369ca1 100644
    private keyboardIsElsewhere(): boolean {
      const doc = this.root?.ownerDocument
 diff --git a/src/features/core/views/TaskChuteView.ts b/src/features/core/views/TaskChuteView.ts
-index 859b5ab2..1c13d814 100644
+index 859b5ab2..4424367f 100644
 --- a/src/features/core/views/TaskChuteView.ts
 +++ b/src/features/core/views/TaskChuteView.ts
-@@ -1485,7 +1485,7 @@ export class TaskChuteView
+@@ -1068,6 +1068,8 @@ export class TaskChuteView
+     prepared?: PreparedAiRun,
+     reservation?: AiTaskStartReservation,
+   ): Promise<AiRunRecord | null> {
++    // The next copy of the plugin takes the AI over. Started from here it can fail and leave its timer behind.
++    if (this.plugin.aiTaskLifecycleActive === false) return null
+     const file = inst.task.file
+     if (!file) {
+       this.notifyAiRunError(new Error(inst.task.path))
+@@ -1412,7 +1414,7 @@ export class TaskChuteView
+       }
+ 
+       const manager = this.plugin.aiTaskManager
+-      if (!manager) break
++      if (!manager || this.plugin.aiTaskLifecycleActive === false) break
+ 
+       const alreadySatisfied = pathInstances.some(
+         (instance) => instance.state !== 'idle',
+@@ -1485,7 +1487,7 @@ export class TaskChuteView
      // and select the exact newly-started terminal. Calling in start order
      // intentionally leaves the final run selected when one tick starts many.
      for (const run of uniqueRuns.values()) {
@@ -245,6 +263,18 @@ index a112f3e3..74425b82 100644
      this.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE).forEach((leaf) => {
        if (leaf.view && leaf.view.onunload) {
          leaf.view.onunload()
+diff --git a/src/types/index.ts b/src/types/index.ts
+index 0ff58ccb..5b87b8b6 100644
+--- a/src/types/index.ts
++++ b/src/types/index.ts
+@@ -176,6 +176,7 @@ export type TaskChutePluginLike = Pick<
+   | "routineAliasService"
+   | "dayStateService"
+   | "aiTaskManager"
++  | "aiTaskLifecycleActive"
+   | "licenseManager"
+   | "saveSettings"
+   | "_log"
 diff --git a/tests/app/taskchute/taskchute-view-controller.test.ts b/tests/app/taskchute/taskchute-view-controller.test.ts
 index 50c4f6b4..0bd8418c 100644
 --- a/tests/app/taskchute/taskchute-view-controller.test.ts
@@ -573,7 +603,7 @@ index 00000000..de3c29c9
 +})
 diff --git a/tests/e2e/specs/ai-pane/leave-nothing-after-background-start.spec.ts b/tests/e2e/specs/ai-pane/leave-nothing-after-background-start.spec.ts
 new file mode 100644
-index 00000000..9332ad39
+index 00000000..a065c383
 --- /dev/null
 +++ b/tests/e2e/specs/ai-pane/leave-nothing-after-background-start.spec.ts
 @@ -0,0 +1,224 @@
@@ -796,7 +826,7 @@ index 00000000..9332ad39
 +      await expect.poll(() => claude.starts()).toBe(1)
 +      await expectNothingLeft(page, 1)
 +      expect(claude.starts()).toBe(1)
-+      expect(await startedPaths(page)).toEqual([DUE])
++      expect(await aiRuns(page)).toEqual([{ taskPath: DUE, status: "running" }])
 +      expect(await readRunningTaskPaths(vaultDir)).toEqual([DUE])
 +    })
 +  }
@@ -891,10 +921,25 @@ index 1607fd31..2c95662c 100644
      test('closing a secondary panel selected run returns the keyboard focus to the primary terminal', () => {
        controller.mount(container)
 diff --git a/tests/features/ai-task/task-chute-view-ai-coupling.test.ts b/tests/features/ai-task/task-chute-view-ai-coupling.test.ts
-index 842f860a..b9080097 100644
+index 842f860a..851d841a 100644
 --- a/tests/features/ai-task/task-chute-view-ai-coupling.test.ts
 +++ b/tests/features/ai-task/task-chute-view-ai-coupling.test.ts
-@@ -3147,12 +3147,12 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
+@@ -28,9 +28,14 @@ import {
+ import { AiBinaryNotFoundError } from '@/features/ai-task/services/BinaryLocator'
+ import { AiTaskAmbientScheduler } from '@/features/ai-task/services/AiTaskAmbientScheduler'
+ import { AiTaskAmbientScheduleStateStore } from '@/features/ai-task/services/AiTaskAmbientScheduleStateStore'
++import {
++  forgetRetainedAiTaskManager,
++  retainAiTaskManager,
++} from '@/features/ai-task/services/AiTaskRuntimeLease'
+ import { AiRequestHandler } from '@/features/ai-task/uri/AiRequestHandler'
+ import { isOwnedByTaskNote } from '@/features/ai-task/services/taskRunOwner'
+ import { TaskExecutionService } from '@/features/core/services/TaskExecutionService'
++import TaskChutePlusPlugin from '@/main'
+ import type { AiRunRecord } from '@/features/ai-task/types'
+ import type { TaskChutePluginLike, TaskInstance } from '@/types'
+ import { Device, TASK_ID, taskFile, type Window } from './aiRunTurnsHarness'
+@@ -3147,12 +3152,12 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
      const inst = makeAmbientInstance()
      inst.state = 'running'
      view.taskInstances = [inst]
@@ -910,7 +955,7 @@ index 842f860a..b9080097 100644
  
      view.syncAmbientAiTaskRuns(
        [
-@@ -3166,9 +3166,9 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
+@@ -3166,9 +3171,9 @@ describe('TaskChuteView Ambient AI routine bridge', () => {
        '2026-07-15',
      )
  
@@ -922,3 +967,103 @@ index 842f860a..b9080097 100644
        'ai-run-ambient-a',
        'ai-run-ambient-b',
      ])
+@@ -3391,6 +3396,99 @@ describe('TaskChuteView with a real AI manager', () => {
+     })
+   })
+ 
++  describe('the plugin is switched off', () => {
++    const dueAt = new Date(2026, 11, 16, 9, 0)
++    /** The timers in the file that every copy of the plugin reads. */
++    let timers: string[]
++
++    /** A copy of the plugin with the AI at work in this window, and the view it starts AI tasks in. */
++    const load = () => {
++      const plugin = createPluginStub()
++      Object.assign(plugin, { aiTaskManager: window.manager, aiTaskLifecycleActive: true })
++      Object.assign(plugin.app.workspace, { getLeavesOfType: () => [] })
++      const { view, execution } = createView(plugin)
++      view.currentDate = new Date(2026, 11, 16)
++      view.reloadTasksAndRestore = jest.fn(async () => undefined)
++      const inst = makeInstance({ ...AI_NOTE, isRoutine: true, scheduled_time: '09:00' })
++      Object.assign(inst.task, { file: taskFile(ORIGINAL), path: ORIGINAL, isRoutine: true, scheduledTime: '09:00' })
++      view.taskInstances = [inst]
++      execution.startInstance.mockImplementation(async (row) => {
++        Object.assign(row, { state: 'running', startTime: new Date(dueAt) })
++        timers.push(row.instanceId)
++        return true
++      })
++      Object.assign(view, {
++        removeRunningTaskRecord: async () => {
++          timers = []
++          return 1
++        },
++      })
++      return {
++        view, inst, execution,
++        off: () => TaskChutePlusPlugin.prototype.onunload.call(plugin as unknown as TaskChutePlusPlugin),
++      }
++    }
++
++    beforeEach(() => {
++      timers = []
++      device.frontmatter.set(ORIGINAL, AI_NOTE)
++      retainAiTaskManager(createPluginStub().app, window.manager)
++    })
++
++    afterEach(() => {
++      forgetRetainedAiTaskManager(window.manager)
++    })
++
++    test.each([
++      ['its view reads the day', (old: ReturnType<typeof load>) => {
++        old.view.reloadTasksAndRestore = jest.fn(async () => old.off())
++      }],
++      ['the CLI is looked for', (old: ReturnType<typeof load>) => {
++        const prepareRun = window.manager.prepareRun.bind(window.manager)
++        jest.spyOn(window.manager, 'prepareRun').mockImplementationOnce(async (...args) => {
++          const prepared = await prepareRun(...args)
++          old.off()
++          return prepared
++        })
++      }],
++      ['the timer is saved', (old: ReturnType<typeof load>) => {
++        const start = old.execution.startInstance.getMockImplementation()!
++        old.execution.startInstance.mockImplementation(async (row) => {
++          const started = await start(row)
++          old.off()
++          return started
++        })
++      }],
++    ])('while %s for an AI due now: the next copy starts it, once', async (_when, switchOff) => {
++      const old = load()
++      switchOff(old)
++
++      expect(await old.view.runDueAmbientAiTasks([ORIGINAL], dueAt)).toEqual({ satisfiedPaths: [], startedRuns: [] })
++      expect([window.children.length, window.manager.getRuns().length, timers.length]).toEqual([0, 0, 0])
++
++      const next = load()
++      expect((await next.view.runDueAmbientAiTasks([ORIGINAL], dueAt)).satisfiedPaths).toEqual([ORIGINAL])
++      expect(window.children).toHaveLength(1)
++      expect(window.manager.getRuns().map(({ status }) => status)).toEqual(['running'])
++      expect(timers).toHaveLength(1)
++    })
++
++    test('while ■ saves the timer: the AI still stops', async () => {
++      const { view, inst, execution, off } = load()
++      await view.startInstance(inst)
++      expect(window.children).toHaveLength(1)
++      execution.stopInstance.mockImplementation(async (row) => {
++        row.state = 'done'
++        off()
++        return true
++      })
++
++      await view.stopInstance(inst)
++
++      expect(window.children[0].killed).toEqual(['SIGTERM'])
++    })
++  })
++
+   describe('start-ai for a note while the AI of another one with its taskId', () => {
+     const COPY = 'TaskChute/Task/copy.md'
+ 

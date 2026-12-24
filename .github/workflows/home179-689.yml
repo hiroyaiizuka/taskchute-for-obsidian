@@ -22,22 +22,31 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Run 5: the plugin turned off and on as an AI task starts, before and after the fix.
+        # Run 6: the plugin turned off and on 60 to 200 ms after the check, before and after the fix.
         include:
-          - { piece: main-reverted, group: reload, obsidian: "1.13.7" }
-          - { piece: main-reverted, group: reload, obsidian: "1.16.2" }
-          - { piece: main, group: reload, obsidian: "1.13.7" }
-          - { piece: main, group: reload, obsidian: "1.16.2" }
-          - { piece: main-guard, group: reload, obsidian: "1.13.7" }
-          - { piece: main-guard, group: reload, obsidian: "1.16.2" }
-          - { piece: fix320-reverted, group: reload, obsidian: "1.16.2" }
-          - { piece: fix320, group: reload, obsidian: "1.16.2" }
-          # The tests that ship with the fix.
-          - { piece: main-guard, group: product, obsidian: "1.16.2" }
+          - { piece: main-reverted, group: reload-1, obsidian: "1.16.2" }
+          - { piece: main-reverted, group: reload-2, obsidian: "1.16.2" }
+          - { piece: main-reverted, group: reload-3, obsidian: "1.16.2" }
+          - { piece: main, group: reload-1, obsidian: "1.16.2" }
+          - { piece: main, group: reload-2, obsidian: "1.16.2" }
+          - { piece: main, group: reload-3, obsidian: "1.16.2" }
+          - { piece: fix320-reverted, group: reload-1, obsidian: "1.16.2" }
+          - { piece: fix320-reverted, group: reload-2, obsidian: "1.16.2" }
+          - { piece: fix320-reverted, group: reload-3, obsidian: "1.16.2" }
+          - { piece: fix320, group: reload-1, obsidian: "1.16.2" }
+          - { piece: fix320, group: reload-2, obsidian: "1.16.2" }
+          - { piece: fix320, group: reload-3, obsidian: "1.16.2" }
+          # The tests that ship with the fix, those there were, and the typing itself.
+          - { piece: main, group: product, obsidian: "1.13.7" }
+          - { piece: main, group: product, obsidian: "1.16.2" }
+          - { piece: main, group: existing-1, obsidian: "1.13.7" }
+          - { piece: main, group: existing-2, obsidian: "1.13.7" }
+          - { piece: main, group: unit, obsidian: "1.13.7" }
+          - { piece: main, group: typing, obsidian: "1.16.2" }
+          - { piece: main, group: list, obsidian: "1.16.2" }
           - { piece: fix320, group: product, obsidian: "1.16.2" }
-          # Meant to fail: the same tests on the code without the fix.
-          - { piece: main-reverted, group: product, obsidian: "1.16.2" }
-          - { piece: fix320-reverted, group: product, obsidian: "1.16.2" }
+          - { piece: fix320, group: unit, obsidian: "1.13.7" }
+          - { piece: fix320, group: typing, obsidian: "1.16.2" }
     env:
       PIECE: ${{ matrix.piece }}
       GROUP: ${{ matrix.group }}
@@ -71,6 +80,62 @@ jobs:
         if: always()
         with:
           name: lev689-${{ matrix.piece }}-${{ matrix.group }}-${{ matrix.obsidian }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/*.png
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
+
+  # Apart from the others: a macOS runner can keep it waiting. The table does not wait for it.
+  macos:
+    name: macOS ${{ matrix.piece }} ${{ matrix.group }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        piece: [main]
+        group: [typing, list, product]
+    env:
+      PIECE: ${{ matrix.piece }}
+      GROUP: ${{ matrix.group }}
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: "1.13.7"
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.BASE }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install Obsidian
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir installer
+          cd installer
+          gh release download "v$TASKCHUTE_E2E_OBSIDIAN_VERSION" --repo obsidianmd/obsidian-releases --pattern "Obsidian-$TASKCHUTE_E2E_OBSIDIAN_VERSION.dmg"
+          hdiutil attach -nobrowse -mountpoint "$PWD/image" "Obsidian-$TASKCHUTE_E2E_OBSIDIAN_VERSION.dmg"
+          cp -R "image/Obsidian.app" /Applications/
+      - name: Run
+        run: bash scene/lev689/run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev689-macos-${{ matrix.piece }}-${{ matrix.group }}
           path: |
             out/**
             subject/e2e-results/output/**/*.png
