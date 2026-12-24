@@ -22,7 +22,7 @@ jobs:
           - name: lint
             run: npm run lint && npm run build && npm run review:obsidian
     env:
-      SUBJECT: a5f2ea474372987121256140f93f60827e4a1b21
+      SUBJECT: cd9b63893984d1e3e75ce057a59c15362766f173
     steps:
       - uses: actions/checkout@v7
         with:

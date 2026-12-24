@@ -1,0 +1,61 @@
+name: Home179 LEV-703 half written to a Bot
+# What is half written to a Bot, after a new chat on the right, in a real Obsidian.
+# A throwaway vault with made-up notes and a fake AI only: no secrets, no real AI.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-703.yml, lev703/**]
+permissions:
+  contents: read
+env:
+  # The release branch the fix is for.
+  BASE: 185e9044a200d70412e20c301d823881df272c91
+jobs:
+  ubuntu:
+    name: ${{ matrix.piece }} ${{ matrix.obsidian }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { piece: fixed, obsidian: "1.13.7" }
+          - { piece: fixed, obsidian: "1.16.2" }
+          # The new test on the code without the fix. Green when it fails where the text is compared.
+          - { piece: reverted, obsidian: "1.13.7" }
+    env:
+      PIECE: ${{ matrix.piece }}
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: ${{ matrix.obsidian }}
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: subject
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk fonts-noto-color-emoji libnss3 libasound2t64
+      - name: Run
+        run: bash scene/lev703/run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lev703-${{ matrix.piece }}-${{ matrix.obsidian }}
+          path: |
+            out/**
+            subject/e2e-results/output/**/error-context.md
+          retention-days: 14
+          if-no-files-found: warn
