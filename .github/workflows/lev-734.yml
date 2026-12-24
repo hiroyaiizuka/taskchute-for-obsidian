@@ -16,7 +16,7 @@ jobs:
     env:
       BASE: 7ffd273d1d23dfecf156c4e585f7de1ef7c8a7e2
       # "compare": before and after. "all": the whole suite.
-      MODE: compare
+      MODE: all
       TZ: Asia/Tokyo
     steps:
       - uses: actions/checkout@v7
@@ -37,7 +37,7 @@ jobs:
           set -euo pipefail
           git rev-parse HEAD
           # Only this workflow and the picture spec are added to the pull request's own head.
-          git log -1 --format='pull request head: %H' HEAD^
+          git log -1 --format='pull request head: %H' HEAD^^
           mkdir -p proof
           PROOF="$PWD/proof"
           export REAL_HOME="$HOME"
