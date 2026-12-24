@@ -193,6 +193,8 @@ test("after Obsidian reloads, only a chat that still owed an answer says it was 
   await expect(chat(page).locator(".ai-chat__reply").last()).toHaveText("Let me see.")
   await reload()
   await expect(cutOff).toBeVisible()
+  // There is no list in the middle.
+  await expect(cutOff.getByRole("button")).toHaveText(["Continue"])
 })
 
 test("the chat and what waits are side by side, and are tabs where it is narrow", async ({ obsidian, home }) => {
@@ -233,7 +235,8 @@ test("no agent starts before the user wants to talk, and the chats on the right 
   const agent = writeFakeAgent(home!, { turns: [[reply("Hello.")]] })
   await enableAiTasks(page, agent.cli)
   await makeBot(page)
-  await expect(botView(page).getByRole("button", { name: "Talk to the bot" })).toBeVisible()
+  const start = botView(page).getByRole("button", { name: "Talk to the bot" })
+  await start.evaluate((el) => el.setAttribute("data-first", ""))
   expect(agent.starts()).toEqual([])
 
   // An empty chat in the right sidebar, with room for it beside the two.
@@ -249,7 +252,9 @@ test("no agent starts before the user wants to talk, and the chats on the right 
   await right.locator('.nav-action-button[aria-label="New chat"]').click()
   await right.locator("textarea").fill("Not sent yet")
 
-  await botView(page).getByRole("button", { name: "Talk to the bot" }).click()
+  // The same one as before the other chat began: a press on it is never lost.
+  await expect(start).toHaveAttribute("data-first")
+  await start.click()
   await middle.locator("textarea").fill("How are things?")
   await middle.locator("textarea").press("Enter")
   await expect(middle.locator(".ai-chat__reply")).toHaveText("Hello.")

@@ -677,10 +677,13 @@ export class ChatView extends ItemView {
     endEl.empty()
     const cards: ChatCardHost = {
       openSetup: () => this.openSetup(conversation),
-      openList: () => {
-        this.leaveChat()
-        this.showList()
-      },
+      openList:
+        this.onlyBot !== undefined
+          ? undefined
+          : () => {
+              this.leaveChat()
+              this.showList()
+            },
     }
     const ask = t('aiChat.interrupted.ask', 'Continue')
     if (this.resuming || phase.kind === 'working' || (phase.kind === 'opening' && (this.shown?.kind === 'past' || hasMessages(conversation)))) {
