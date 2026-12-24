@@ -346,6 +346,8 @@ export class ChatPane {
               list: () => this.withBot.map((id) => ({ id, host: 'claude', sessionId: id, name: id, bot: BOT })),
               find: (_host: string, id: string) => (this.withBot.includes(id) ? { id, host: 'claude', sessionId: id, name: id, bot: BOT } : undefined),
             },
+      liveRunOf: (id: string) =>
+        [...this.runs.values()].find((run) => ['starting', 'running', 'stopping'].includes(run.status) && this.talks.get(run.id)?.sessionId === id),
       supportsShellSessions: () => this.shells === 'supported',
       settleShellSessionSupport: () => this.waits.of('shell support'),
       getTerminalWindowsPty: () => undefined,

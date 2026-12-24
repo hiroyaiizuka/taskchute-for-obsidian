@@ -1,6 +1,6 @@
 import type { Page } from "@playwright/test"
 import { expect, test } from "../../fixtures"
-import { TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
+import { PLUGIN_ID, TASK_FOLDER, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
 import { reply, writeFakeAgent, type FakeAgent } from "../../helpers/fakeAgent"
 import { createNotes } from "../../helpers/vault"
 
@@ -39,6 +39,28 @@ async function startWorking(page: Page, home: string): Promise<FakeAgent> {
 async function stopTask(page: Page): Promise<void> {
   await taskRow(page, TASK).locator(".play-stop-button").click()
   await expect.poll(() => rowState(taskRow(page, TASK))).toBe("done")
+}
+
+/** Tasks do not start until what this returns is called: on a slow device the person has the time for more. */
+async function holdStarts(page: Page): Promise<() => Promise<void>> {
+  await page.evaluate((id) => {
+    type Start = (...args: unknown[]) => Promise<unknown>
+    const { aiTaskManager: manager } = window.app.plugins.plugins[id] as { aiTaskManager: { startRun: Start } }
+    const start = manager.startRun.bind(manager)
+    const isLetGo = new Promise<void>((resolve) => window.addEventListener("e2e:start", () => resolve(), { once: true }))
+    manager.startRun = async (...args) => {
+      await isLetGo
+      return start(...args)
+    }
+  }, PLUGIN_ID)
+  return () => page.evaluate(() => void window.dispatchEvent(new Event("e2e:start")))
+}
+
+async function openAnotherChat(page: Page): Promise<void> {
+  await page.locator(".ai-chat__new").click()
+  await page.locator(".menu .menu-item", { hasText: "Claude" }).click()
+  await expect(page.locator(".ai-chat__open-tab-button")).toHaveCount(2)
+  await expect(waiting(page)).toHaveCount(0)
 }
 
 test.describe("Stop the AI while messages wait for it", () => {
@@ -107,18 +129,35 @@ test.describe("Stop the AI while messages wait for it", () => {
     await say(page, "Also add a table")
     await expect(waiting(page)).toHaveText("Also add a table")
     await stopTask(page)
-    const tabs = page.locator(".ai-chat__open-tab-button")
-    await page.locator(".ai-chat__new").click()
-    await page.locator(".menu .menu-item", { hasText: "Claude" }).click()
-    await expect(tabs).toHaveCount(2)
-    await expect(waiting(page)).toHaveCount(0)
-    await tabs.first().click()
+    await openAnotherChat(page)
+    await page.locator(".ai-chat__open-tab-button").first().click()
     await expect(waiting(page)).toHaveText("Also add a table")
 
     await say(page, "Make it shorter")
     await expect(answer(page, "First answer.")).toBeVisible({ timeout: 20_000 })
     await expect(sendNow(page)).toBeVisible()
     await expect(waiting(page)).toHaveText("Also add a table")
+    expect(agent.messages()).toEqual(["Draft it.", "Make it shorter"])
+  })
+
+  test("after ■, the waiting message is still there when the person was in another chat while this one started again", async ({ obsidian, home }) => {
+    const { page } = obsidian
+    const agent = await startWorking(page, home!)
+    await say(page, "Also add a table")
+    await expect(waiting(page)).toHaveText("Also add a table")
+    await stopTask(page)
+    const letGo = await holdStarts(page)
+    await say(page, "Make it shorter")
+    await openAnotherChat(page)
+    await page.locator(".ai-chat__open-tab-button").first().click()
+    await expect(waiting(page)).toHaveText("Also add a table")
+    expect(agent.messages()).toEqual(["Draft it."])
+
+    await letGo()
+    await expect(answer(page, "First answer.")).toBeVisible({ timeout: 20_000 })
+    await expect(sendNow(page)).toBeVisible()
+    await expect(waiting(page)).toHaveText("Also add a table")
+    await expect(labels(page)).toHaveText("Not sent")
     expect(agent.messages()).toEqual(["Draft it.", "Make it shorter"])
   })
 })

@@ -466,6 +466,8 @@ export class ChatView extends ItemView {
       this.openRun(tab.runId)
       return
     }
+    // It may have got its id after another tab was opened.
+    tab.sessionId ??= tab.conversation?.sessionId
     const isLast = this.press({ tab })
     const opened = tab.item
       ? await this.openPast(tab.item, isLast)
@@ -561,7 +563,7 @@ export class ChatView extends ItemView {
   private tabOf(shown: Shown, conversation: ChatConversation): PaneChat {
     const runId = shown.kind === 'run' ? shown.runId : undefined
     const sessionId = conversation.sessionId ?? (shown.kind === 'past' ? shown.chat.sessionId : undefined)
-    const isIt = (tab: PaneChat): boolean => (runId !== undefined && tab.runId === runId) || (sessionId !== undefined && tab.host === conversation.host && tab.sessionId === sessionId)
+    const isIt = (tab: PaneChat): boolean => (runId !== undefined && tab.runId === runId) || (sessionId !== undefined && tab.host === conversation.host && (tab.sessionId ?? tab.conversation?.sessionId) === sessionId)
     let tab = [...this.paneTabs, ...this.closed].find((each): each is PaneChat => each.kind === 'chat' && isIt(each))
     tab ??= { kind: 'chat', id: runId ?? `${conversation.host}:${sessionId ?? ''}`, host: conversation.host, title: '' }
     if (!this.paneTabs.includes(tab)) this.paneTabs.push(tab)
@@ -1056,8 +1058,14 @@ export class ChatView extends ItemView {
       return false
     }
     if (!isShown) return true
-    const title = manager.getChatThreads()?.find(item.host, item.id)?.name || item.title
-    const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title, item }
+    const thread = manager.getChatThreads()?.find(item.host, item.id)
+    // It may have been started again meanwhile. What waits is its run's then, and is not taken from it.
+    const live = thread && manager.liveRunOf(thread.id)
+    if (live) {
+      this.openRun(live.id)
+      return true
+    }
+    const chat: PastChat = { host: item.host, sessionId: item.id, cwd: item.cwd, title: thread?.name || item.title, item }
     const conversation = manager.viewConversation(chat)
     this.hasViewed = true
     this.show({ kind: 'past', chat }, conversation)
@@ -1162,6 +1170,8 @@ export class ChatView extends ItemView {
     this.screen = null
     this.conversation = null
     this.shown = null
+    const last = this.chatTab?.conversation
+    if (this.chatTab && last?.phase.kind === 'ended' && last.queue.length === 0) this.chatTab.conversation = undefined
     this.chatTab = null
     this.elsewhere = null
     this.chatEl.empty()
@@ -1396,7 +1406,8 @@ export class ChatView extends ItemView {
         // Stopped already, it takes no message: all of them stay in the chat as it was.
         if (started.phase.kind === 'ended') started = undefined
         else {
-          started.takeQueue(conversation)
+          // Another tab may have been opened and this one again: they wait in what it showed last.
+          started.takeQueue(tab.conversation ?? conversation)
           started.send(draft)
           if (record?.status === 'interrupted') manager.releaseRun(record.id)
           Object.assign(tab, { runId: next, item: undefined, conversation: started })
