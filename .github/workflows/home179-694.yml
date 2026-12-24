@@ -9,8 +9,8 @@ permissions:
   contents: read
 env:
   # The release branch, and the fix.
-  BASE: 7c4cb0f4a0734394153175de0c49c9bc76da51a2
-  FIXED: ec59b27582bff112e40c7bfb1f816d0abe8c50ec
+  BASE: f600b3e553c1504ab73738882b615dae080d1871
+  FIXED: ce8cabe61d21ba2810673fff97db9a6ea661024c
 jobs:
   obsidian:
     name: ${{ matrix.job }} ${{ matrix.piece }}
@@ -29,9 +29,11 @@ jobs:
           - { job: spec, piece: fault-estimate }
           - { job: spec, piece: fault-grip }
           - { job: spec, piece: fault-project }
+          - { job: spec, piece: fault-edges }
           - { job: pictures, piece: before }
           - { job: pictures, piece: after }
           - { job: draw, piece: both }
+          - { job: watch, piece: grip }
           - { job: today, piece: after }
     env:
       JOB: ${{ matrix.job }}
@@ -85,6 +87,9 @@ jobs:
             pictures)
               cp "$GITHUB_WORKSPACE/scene/lev694/specs/today/lev694-pictures.spec.ts" tests/e2e/specs/today/
               files=(specs/today/lev694-pictures.spec.ts) ;;
+            watch)
+              cp "$GITHUB_WORKSPACE/scene/lev694/specs/today/"lev694-grip-watch*.ts tests/e2e/specs/today/
+              files=(specs/today/lev694-grip-watch.spec.ts) ;;
             draw)
               export LEV694_BUILDS="$RUNNER_TEMP/builds"
               for build in before after; do
@@ -158,8 +163,8 @@ jobs:
           git show "$BASE:styles.css" > "$out/before.css"
           status=0
           for engine in webkit chromium; do
-            ENGINE="$engine" CHECK=1 node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed,typical,en,off 1100,960,930,901,900,840,760,700,640,575,430 | tee "$out/$engine.txt" || status=1
-            ENGINE="$engine" CHECK=overlaps node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed,en 549,548,540,530,521,520,488,480,470,460,450,441 | tee "$out/$engine-tight.txt" || status=1
+            ENGINE="$engine" CHECK=1 node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed,typical,en,off 1100,960,930,905,901,900.5,900,840,760,700,640.5,640,575,440,430 | tee "$out/$engine.txt" || status=1
+            ENGINE="$engine" CHECK=overlaps node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed,en 549,548,540,530,521,520,488,480,470,460,450,441,440.5 | tee "$out/$engine-tight.txt" || status=1
             ENGINE="$engine" node "$scene/final.cjs" "$PWD" styles.css "$scene/rows-after.json" "$out/before.css" "$scene/rows-before.json" mixed 460,390 | tee "$out/$engine-known-limits.txt"
           done
           exit "$status"

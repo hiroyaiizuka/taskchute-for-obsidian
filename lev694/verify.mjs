@@ -35,6 +35,11 @@ const EXPECTED = {
   // The grip has no place until the mouse is on its row.
   "fault-grip": { [MOUSE]: ["pointing at a grip in a 1100px list", "pointing at a grip in a 575px list"] },
   // The project's box is as wide in a 901px list as in a 1100px one.
+  // Between two whole widths no rule applies.
+  "fault-edges": {
+    [MOUSE]: ["names gone in a 440.5px list", "tall rows in a 640.5px list", "columns in a 900.5px list"],
+    [FINGER]: ["names gone in a 440.5px list", "columns in a 900.5px list"],
+  },
   "fault-project": { [FINGER]: ["short names cut in a 901px list"] },
 }
 const expected = EXPECTED[piece]
