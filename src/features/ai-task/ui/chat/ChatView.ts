@@ -1,5 +1,5 @@
 import { ItemView, Menu, Notice, debounce, type App, type WorkspaceLeaf } from 'obsidian'
-import { getCurrentLocale, t } from '@/i18n'
+import { t } from '@/i18n'
 import { VIEW_TYPE_AI_CHAT, type TaskChuteSettings } from '@/types'
 import { showConfirmModal } from '@/ui/modals/ConfirmModal'
 import type { ChatConversation, ChatDraft } from '@/features/ai-task/chat/ChatConversation'
@@ -10,7 +10,7 @@ import { threadKey, type ChatOrigin } from '@/features/ai-task/chat/ChatThreadSt
 import type { SharedChat, SharedChatStore } from '@/features/ai-task/chat/SharedChatStore'
 import { wasCutOff } from '@/features/ai-task/chat/wasCutOff'
 import { splitReply } from '@/features/ai-task/chat/replyBlocks'
-import { chatAgentName } from '@/features/ai-task/chat/chatWording'
+import { chatAgentName, dayAndTime } from '@/features/ai-task/chat/chatWording'
 import type { AiTaskManager } from '@/features/ai-task/services/AiTaskManager'
 import type { AgentSessionListItem } from '@/features/ai-task/sessions/AgentSessionHistory'
 import type { AiRunRecord, AiTaskHost } from '@/features/ai-task/types'
@@ -605,7 +605,8 @@ export class ChatView extends ItemView {
     const own = new Set(this.manager?.getChatThreads()?.list().map(({ id }) => id))
     const scope = this.currentScreen.scope()
     return shared
-      .filter(({ id }) => !own.has(id))
+      // Those with a Bot are listed on the device they are on.
+      .filter(({ id, bot }) => bot === undefined && !own.has(id))
       .map((chat) => ({ ...this.placeOf(chat, scope), id: chat.id, host: chat.host, title: chat.name, updatedAt: chat.updatedAt }))
   }
 
@@ -1072,17 +1073,6 @@ function lastText(conversation: ChatConversation): string {
 }
 
 /** "Yesterday 18:40", in the language of the screens. */
-function dayAndTime(at: number): string {
-  const locale = getCurrentLocale()
-  const day = (time: number): number => new Date(time).setHours(0, 0, 0, 0)
-  const days = Math.round((day(at) - day(Date.now())) / 86_400_000)
-  const time = new Date(at).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
-  const date =
-    days > -2
-      ? new Intl.RelativeTimeFormat(locale, { numeric: 'auto' }).format(days, 'day')
-      : new Date(at).toLocaleDateString(locale, { year: 'numeric', month: 'short', day: 'numeric' })
-  return `${date} ${time}`
-}
 
 function notifyGone(): void {
   new Notice(t('aiChat.gone', 'This chat can no longer be found (its file or folder is gone).'))

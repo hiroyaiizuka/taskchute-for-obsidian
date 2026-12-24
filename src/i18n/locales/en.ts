@@ -1842,6 +1842,12 @@ export const en = {
     closeConfirm: "Stop the AI and close?",
     cancel: "Cancel",
     outputs: "Outputs",
+    product: {
+      artifact: "Artifact",
+      note: "Note",
+      file: "File",
+      again: "Updated, version {count}",
+    },
     elsewhere: {
       tag: "Another computer",
       title: "This chat was started on another computer",

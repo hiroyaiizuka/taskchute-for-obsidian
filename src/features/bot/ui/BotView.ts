@@ -20,6 +20,7 @@ import { createScreenButtons } from '@/ui/navigation/screenButtons'
 import { createScreenMenuButton } from '@/ui/navigation/screenMenu'
 import { viewIconId } from '@/ui/viewIcons'
 import { safeNoteName } from '@/utils/safeNoteName'
+import { chatsToShow } from '@/features/ai-task/chat/chatsToShow'
 import type { BotPlugin, BotService } from '../BotService'
 import { BotNameTakenError } from '../BotStore'
 import { TopGoals, findTarget, projectsOf } from '../botScope'
@@ -27,6 +28,7 @@ import { targetOf, type Bot, type BotItem, type BotSuggestion } from '../botType
 import { getAiQuotas } from '@/features/ai-task/quota/AiQuotas'
 import { BotHome } from './BotHome'
 import { BotMemo } from './BotMemo'
+import { BotOutputs } from './BotOutputs'
 import { openCreateBot } from './CreateBotModal'
 import { drawBadge } from './botButton'
 
@@ -43,7 +45,8 @@ const WIDTHS = { list: { min: 160, max: 420, usual: 245 }, side: { min: 280, max
 /** What the columns beside a border leave to the middle. */
 const MIN_CHAT = 320
 
-type BotTab = 'home' | 'memo'
+const TABS = ['home', 'memo', 'outputs'] as const
+type BotTab = (typeof TABS)[number]
 type Column = keyof typeof WIDTHS
 
 interface BotViewState {
@@ -64,6 +67,7 @@ export class BotView extends ItemView {
   private mainEl!: HTMLElement
   private home: BotHome | null = null
   private memo: BotMemo | null = null
+  private outputs: BotOutputs | null = null
   private project: ProjectView | null = null
   private chat: ChatView | null = null
   /** What is beside the chat, or in a drawer over it. */
@@ -155,6 +159,7 @@ export class BotView extends ItemView {
         notesChanged()
       }),
     )
+    this.register(this.plugin.sharedChats?.onChange(() => this.draw()) ?? (() => undefined))
     this.register(getAiQuotas(this.app).onChange(() => this.draw()))
     this.registerInterval(window.setInterval(() => this.draw(), CLOCK_MS))
     this.app.workspace.onLayoutReady(notesChanged)
@@ -440,7 +445,10 @@ export class BotView extends ItemView {
       else if (bot) this.buildBot(bot)
       else this.buildNone()
     }
-    if (bot) this.home?.draw(bot)
+    if (bot) {
+      this.home?.draw(bot)
+      this.outputs?.draw(bot.room)
+    }
     void this.memo?.update()
     const badge = this.mainEl.querySelector<HTMLElement>('.bot-view__open-list .bot-badge')
     if (badge) drawBadge(badge, this.service.store.waiting())
@@ -451,6 +459,7 @@ export class BotView extends ItemView {
     this.memo?.destroy()
     this.memo = null
     this.home = null
+    this.outputs = null
     this.sideEl = null
     this.sideButton = null
     this.isDrawerOpen = false
@@ -601,14 +610,15 @@ export class BotView extends ItemView {
     this.memo?.destroy()
     this.memo = null
     this.home = null
+    this.outputs = null
     side.empty()
     const top = side.createDiv({ cls: 'bot-view__side-top' })
     const tabsEl = top.createDiv({
       cls: 'ai-board-view-switch project-screen__tabs bot-view__tabs',
       attr: { role: 'group', 'aria-label': t('projectScreen.tabs.label', 'What to show') },
     })
-    const names: Record<BotTab, string> = { home: t('bot.tab.home', 'Home'), memo: t('bot.tab.memo', 'Notes') }
-    for (const tab of ['home', 'memo'] as const) {
+    const names: Record<BotTab, string> = { home: t('bot.tab.home', 'Home'), memo: t('bot.tab.memo', 'Notes'), outputs: t('aiChat.outputs', 'Outputs') }
+    for (const tab of TABS) {
       const isActive = tab === this.tab
       const button = tabsEl.createEl('button', {
         cls: `ai-board-view-switch__segment${isActive ? ' is-active' : ''}`,
@@ -622,6 +632,11 @@ export class BotView extends ItemView {
     const content = side.createDiv({ cls: `bot-view__content is-${shown}` })
     if (shown === 'memo') {
       this.memo = new BotMemo(content, bot, this.service.store, (path) => void this.openNote(path))
+      return
+    }
+    if (shown === 'outputs') {
+      this.outputs = new BotOutputs(content, this.app, () => chatsToShow(this.plugin))
+      this.outputs.draw(bot.room)
       return
     }
     this.home = new BotHome(content, {

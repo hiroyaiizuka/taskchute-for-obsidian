@@ -1838,6 +1838,12 @@ export const ja = {
     closeConfirm: "AI を止めて閉じますか",
     cancel: "キャンセル",
     outputs: "成果物",
+    product: {
+      artifact: "Artifact",
+      note: "ノート",
+      file: "ファイル",
+      again: "{count}回目に更新",
+    },
     elsewhere: {
       tag: "ほかのパソコン",
       title: "ほかのパソコンで始めた会話です",
