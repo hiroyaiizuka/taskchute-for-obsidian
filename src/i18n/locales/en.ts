@@ -474,6 +474,26 @@ export const en = {
         alreadyRunning: "An AI run is already in progress for this task.",
         earlierChatOpen:
           '"{name}" was not started. Its chat from an earlier day is still open. If you are done with it, close it with × and press ▶ again.',
+        earlierChatNeeded: {
+          working: '"{name}" was not started. Its AI from an earlier day is still working. Press ▶ again when it is done.',
+          asking:
+            '"{name}" was not started. Its chat from an earlier day is waiting for your answer. Answer it or close it with ×, and press ▶ again.',
+          unsent:
+            '"{name}" was not started. Its chat from an earlier day has a message that was not sent yet. If you close it with ×, that message is not sent.',
+          human:
+            '"{name}" was not started. "{human}" is still being timed since an earlier day. Press ■ on the list of that day to end both timers.',
+        },
+        todayHeld: {
+          open: 'Today\'s run of "{name}" has not started, because its earlier chat is still open. Close that chat with × and it starts within a minute.',
+          working:
+            'Today\'s run of "{name}" has not started, because its AI from an earlier day is still working. It starts within a minute once its reply is complete or you close that chat with ×.',
+          asking:
+            'Today\'s run of "{name}" has not started, because its chat from an earlier day is waiting for your answer. Close that chat with × and it starts within a minute.',
+          unsent:
+            'Today\'s run of "{name}" has not started, because its chat from an earlier day has a message that was not sent yet. Close that chat with × and it starts within a minute, but that message is not sent.',
+          human:
+            'Today\'s run of "{name}" has not started, because "{human}" is still being timed since an earlier day. Press ■ on the list of that day: both timers end, and it starts within a minute.',
+        },
         startFailed: "Failed to start AI run: {message}",
         followUpFailed: "Failed to send follow-up: {message}",
         sessionUnavailable: "This run has no session to resume.",

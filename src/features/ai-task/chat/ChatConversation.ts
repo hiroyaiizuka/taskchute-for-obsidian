@@ -94,6 +94,8 @@ export interface ChatConversationDeps {
   shown?: readonly ChatItem[]
   /** What was said, for the log. */
   onEvent?(event: AiStreamEvent): void
+  /** The user did something in it; not what it does by itself, nor that it is read. */
+  onUsed?(): void
   /** What is left of the account's plan, each time the agent says so. */
   onQuota?(status: QuotaStatusResponse): void
   createClient?: (options: { launch: AcpLaunch; events: AcpClientEvents }) => AcpClient
@@ -199,6 +201,7 @@ export class ChatConversation {
   /** Sends a message, or keeps it until the agent is free. */
   send(draft: ChatDraft): void {
     if (this.ended || (draft.text.trim().length === 0 && draft.attachments.length === 0)) return
+    this.deps.onUsed?.()
     if (this.phase_.kind === 'idle' && this.client) {
       this.show(draft)
       void this.run(draft)
@@ -223,6 +226,11 @@ export class ChatConversation {
 
   /** Sends the first waiting message, after a stop or an error left them waiting. */
   sendQueued(): void {
+    this.deps.onUsed?.()
+    this.sendNext()
+  }
+
+  private sendNext(): void {
     if (this.phase_.kind !== 'idle' || !this.client) return
     const [next, ...rest] = this.queue_
     if (!next) return
@@ -241,6 +249,7 @@ export class ChatConversation {
     const { client } = this
     const draft = this.queue_.find((queued) => queued.id === id)
     if (!client || !draft || !this.canSendNow(draft)) return
+    this.deps.onUsed?.()
     const turn = this.steered
     // Out of the queue at once: the turn may end meanwhile, and would send it too.
     this.unqueue(id)
@@ -262,7 +271,7 @@ export class ChatConversation {
     this.queue_ = [draft, ...this.queue_]
     this.changed()
     // The turn ended just before: it goes out as the next message.
-    if (taken === false) this.sendQueued()
+    if (taken === false) this.sendNext()
   }
 
   private mentionUnread(texts: readonly string[]): void {
@@ -272,10 +281,13 @@ export class ChatConversation {
 
   /** Stops the reply that is being written; the conversation goes on. */
   stopReply(): void {
-    if (this.phase_.kind === 'working') this.client?.cancelTurn()
+    if (this.phase_.kind !== 'working') return
+    this.deps.onUsed?.()
+    this.client?.cancelTurn()
   }
 
   answer(itemId: number, optionId: string): void {
+    this.deps.onUsed?.()
     this.questions.get(itemId)?.({ outcome: 'selected', optionId })
   }
 
@@ -296,6 +308,7 @@ export class ChatConversation {
 
   /** Looks again at what the agent needs, and goes on when it is there. */
   async recheckSetup(): Promise<void> {
+    this.deps.onUsed?.()
     await this.checkSetup()
   }
 
@@ -326,6 +339,7 @@ export class ChatConversation {
   /** After a sign-in outside the plugin. A running agent may hold on to being signed out, so it is started anew. */
   async recheckSignIn(): Promise<void> {
     if (this.phase_.kind !== 'signIn') return
+    this.deps.onUsed?.()
     const { methods } = this.phase_
     this.setPhase({ kind: 'signIn', methods, state: 'checking' })
     await this.open({ checkingSignIn: true })
@@ -334,6 +348,7 @@ export class ChatConversation {
   /** Goes on after the agent's process ended by itself; `text` asks it to, when it was in the middle of something. */
   goOn(text: string): void {
     if (this.phase_.kind !== 'interrupted') return
+    this.deps.onUsed?.()
     if (this.wasCutOff) {
       this.unsent = { text, attachments: [] }
       this.show(this.unsent)
@@ -391,7 +406,7 @@ export class ChatConversation {
     if (first) void this.run(first)
     else {
       this.setPhase({ kind: 'idle' })
-      this.sendQueued()
+      this.sendNext()
     }
   }
 
@@ -601,7 +616,7 @@ export class ChatConversation {
     else if (reason === 'max_tokens' || reason === 'max_turn_requests') this.addNotice('limit')
     this.setPhase({ kind: 'idle' })
     // After a stop the waiting messages stay, so nothing goes out that the user did not mean to send.
-    if (reason !== 'cancelled') this.sendQueued()
+    if (reason !== 'cancelled') this.sendNext()
   }
 
   /** Whether the reply only says that nobody is signed in; one that mentions it is an answer like any other. */

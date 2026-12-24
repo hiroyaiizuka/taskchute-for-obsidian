@@ -567,6 +567,19 @@ describe('the AI that was started to look at a past chat', () => {
   })
 })
 
+test('what is being written stays when the AI on screen is ended from elsewhere, and is there to be sent', async () => {
+  pane.addRun('report', 'Report')
+  await pane.openRun('report')
+  pane.write('half a message')
+  pane.talks.get('report')!.phase = { kind: 'ended' }
+  await pane.change('report', { status: 'stopped' })
+  pane.runs.delete('report')
+  await settle(1000)
+  expect(pane.tabs).toEqual(['Report'])
+  expect(pane.screen).toBe('chat Report')
+  expect(pane.input.value).toBe('half a message')
+})
+
 describe('the × of a chat', () => {
   const statusOf = (run: string): string | undefined => pane.runs.get(run)?.status
   const presses = {
