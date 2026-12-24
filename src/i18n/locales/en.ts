@@ -1676,7 +1676,8 @@ export const en = {
     roomFailed: "Could not prepare the project AI folder. Starting the session anyway.",
     existingFolderHint: "Found in a folder with the same name. Saving links it to this project.",
     existingLinkedFolderHint: "Found in {path}. Saving links it to this project.",
-    changedExternally: "AGENTS.md was changed outside this dialog. Reopen to see the latest text without overwriting it.",
+    changedExternally: "AGENTS.md was changed outside this dialog, so nothing was saved. What you wrote is still here. Copy it, then open this again to see the latest text.",
+    readFailed: "Could not read the AI instructions. Saving here leaves them as they are. To try again, open this again.",
   },
   // LEV-422: what was learned in a chat, added to the project's MEMORY.md.
   projectMemory: {

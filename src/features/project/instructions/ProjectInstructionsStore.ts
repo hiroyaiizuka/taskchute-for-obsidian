@@ -70,6 +70,12 @@ function inQueue<T>(work: () => Promise<T>): Promise<T> {
   return next
 }
 
+/** The instructions as the edit dialog showed them. `linksMoved`: it has renamed notes since, so Obsidian may have rewritten links in them. */
+export interface ShownInstructions {
+  text: string
+  linksMoved: boolean
+}
+
 /** The project note as it was when its AI was picked. The store checks it before writing and reports its own writes. */
 export interface PickedProject {
   revision: { readonly path: string; readonly version: number | undefined; wrote(version: number): void }
@@ -263,14 +269,19 @@ export class ProjectInstructionsStore {
    * makes nothing; empty text with a room empties AGENTS.md (the room and the
    * link stay, so the next save writes to the same place). An old
    * instructions note is moved into a room first.
+   *
+   * With `shown`, text that is still as shown is not written, and
+   * {@link InstructionsChangedError} is thrown, with nothing saved, when the
+   * instructions are no longer the ones that were shown.
    */
-  save(projectFile: TFile, text: string): Promise<TFile | null> {
-    return inQueue(() => this.saveNow(projectFile, text))
+  save(projectFile: TFile, text: string, shown?: ShownInstructions): Promise<TFile | null> {
+    return inQueue(() => this.saveNow(projectFile, text, shown))
   }
 
-  private async saveNow(projectFile: TFile, text: string): Promise<TFile | null> {
+  private async saveNow(projectFile: TFile, text: string, shown?: ShownInstructions): Promise<TFile | null> {
     const { vault } = this.app
     const body = text.trim()
+    const edited = !shown || body !== normalizeLineEndings(shown.text).trim()
     let note = this.findNote(projectFile)
     let linked: { path: string | null; link: string | null } | null = null
     let selfLinked = false
@@ -282,11 +293,15 @@ export class ProjectInstructionsStore {
         if (found instanceof TFile) note = found
       }
     }
-    if (note && this.isLegacyNote(note)) note = await this.migrateNow(projectFile, undefined, note)
+    if (note && this.isLegacyNote(note)) {
+      if (edited) assertShown(await vault.read(note), shown)
+      note = await this.migrateNow(projectFile, undefined, note)
+    }
     if (note) {
-      await vault.process(note, (content) => replaceBody(content, body))
+      if (edited) await vault.process(note, (content) => replaceBody(assertShown(content, shown), body))
       return note
     }
+    if (!edited) return null
     if (selfLinked && linked?.path) {
       const current = await vault.adapter.read(linked.path)
       if (stripFrontmatter(normalizeLineEndings(current)).trim() === normalizeLineEndings(body)) return null
@@ -296,12 +311,13 @@ export class ProjectInstructionsStore {
     const { path, link } = linked ?? (await this.linkedPath(projectFile))
     if (path) {
       // Linked, but Obsidian had not caught up (a sync that has just run), so
-      // `text` was written without seeing this file: only a blank one is filled.
+      // `text` was written without seeing this file: only one still as shown, or blank, is filled.
       const dest = vault.getAbstractFileByPath(path)
       if (!(dest instanceof TFile)) throw new Error(`Obsidian does not list it yet: ${path}`)
-      await vault.process(dest, (content) => fillBlank(content, `${body}\n`))
+      await vault.process(dest, (content) => replaceBody(assertShown(content, shown ?? { text: '', linksMoved: false }), body))
       return dest
     }
+    if (shown?.text.trim()) throw new InstructionsChangedError(`The instructions are gone: ${projectFile.path}`)
     const { agents } = await this.createRoom(projectFile, link, `${body}\n`)
     return agents
   }
@@ -610,6 +626,17 @@ function withoutLink(content: string): string {
   const rest = { ...frontmatter }
   delete rest[PROJECT_INSTRUCTIONS_LINK_KEY]
   return JSON.stringify([rest, exists ? content.slice(contentStart) : content])
+}
+
+/** `content`, if its text is still the one `shown`; its properties and line endings do not count. Throws when it is not. */
+function assertShown(content: string, shown: ShownInstructions | undefined): string {
+  const textOf = (value: string) => {
+    const text = stripFrontmatter(normalizeLineEndings(value)).trim()
+    // Obsidian can write a moved link in too many ways to compare, so each line is cut where its links are.
+    return shown?.linksMoved ? text.replace(/\[.*[\])]/g, '') : text
+  }
+  if (shown && textOf(content) !== textOf(shown.text)) throw new InstructionsChangedError('AGENTS.md has text now that was not shown')
+  return content
 }
 
 /** `text` for an AGENTS.md that was blank a moment ago; throws when it no longer is. */
