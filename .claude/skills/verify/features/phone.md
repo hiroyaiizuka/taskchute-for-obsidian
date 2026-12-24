@@ -11,7 +11,7 @@ The screens fit a narrow pane beside a note, and the plugin also runs in Obsidia
 ## How to get to it (user POV)
 
 - Narrow on a computer: drag the border of a pane or sidebar, split the pane, or make the window small.
-- Phone or tablet: open the vault in Obsidian's mobile app. The screens open from the same commands and the same ☰ menu.
+- Phone or tablet: open the vault in Obsidian's mobile app. The screens open from the same commands, the same ☰ menu and the same icons at the top right.
 - Phone layout on a computer: run `app.emulateMobile(true)` in Obsidian's developer console, and `false` to go back. This is what the specs do.
 
 ## Driving it with Playwright

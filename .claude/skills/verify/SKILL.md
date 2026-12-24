@@ -66,7 +66,7 @@ The next run replaces `e2e-results/`. Copy what you want to keep before that.
 ## Helper
 
 `check-map.mjs` compares the map with the repository. It fails when a feature file is not in
-the index (or the reverse), a section is missing, a link or a spec the text names is gone, a spec
+the index (or the reverse), a section is missing, a relative link or a `specs/` path the text names is gone, a spec
 has no place in the map, or a command names a spec or title that does not exist. It starts no Obsidian. It looks at whole
 spec files, so it does not notice a new test in a spec that the map already runs.
 

@@ -37,6 +37,7 @@ Preconditions: each spec puts the synthetic Claude CLI in place and turns AI on 
 - **See that little is left of the plan.** The synthetic Claude CLI says that 12% is left. Run a [Bot](./bots.md), then press `Talk` and send a message. Run `npm run test:e2e -- specs/ai-pane/show-what-is-left.spec.ts -g "little left is told over the message box"`. `12% left · resets …` with the AI's logo is beside the Bot first, then over the message box instead. The spec also gives a model that is not in use only 3%. In the code that limit is not told, but no check looks for its absence.
 - **Not covered yet: go on with a task's chat after a reload.** The reload test stops at the row and the kept run. The closest is the reload of [a Bot's chat](./bots.md).
 - **Not covered yet: the `/` list, pictures, and files added with the mouse.** No spec types `/` (the synthetic Claude CLI offers `/review` and `/compact`), opens the ＋ menu (`Add image`, `Add file`, `Commands`), pastes or drops a picture, or removes an added file.
+- **Not covered yet: a new chat from the ＋ in the row of tabs.** The specs only choose `New terminal` there.
 - **Not covered yet: the rest of waiting, asking and stopping.** A waiting message that goes out by itself when the reply ends, `Edit` on it, `Allow for this chat`, a stop while a question is open, and `Open the list of chats` on the card.
 - **Not covered yet: reading a long chat.** Unfolding a step or its changes, `Thinking`, a plan, `Show all`, `Copy`, a link to a note, and scrolling up while a reply is written.
 
