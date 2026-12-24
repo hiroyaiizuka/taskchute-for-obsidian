@@ -1,0 +1,61 @@
+name: Home179 how often the linked pair is read too early
+# A throwaway vault with made-up notes and a fake AI only: no secrets, no real AI.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [.github/workflows/home179-link-read.yml, link-read/**]
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    name: release and ${{ matrix.name }} in turn
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: pr517, fix: edb4ba7e0a86462bade99ec407af012b817a8537 }
+          - { name: pr518, fix: 100ff933e2263d93b446d7bb662cdf961562bf3a }
+    env:
+      BASE: 7ffd273d1d23dfecf156c4e585f7de1ef7c8a7e2
+      FIX: ${{ matrix.fix }}
+      BLOCKS: "4"
+      ROUNDS: "10"
+      TASKCHUTE_E2E_OBSIDIAN_VERSION: "1.13.7"
+      TZ: Asia/Tokyo
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: scene
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: base
+          ref: ${{ env.BASE }}
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          path: fix
+          ref: ${{ env.FIX }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Install display and libraries
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq xvfb xauth fonts-noto-cjk libnss3 libasound2t64
+      - name: Run
+        run: bash scene/link-read/run.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: link-read-${{ matrix.name }}
+          path: out/**
+          retention-days: 14
+          if-no-files-found: warn
