@@ -873,13 +873,16 @@ export class ChatView extends ItemView {
     const leaves = same?.id !== shownId && unsent.some(({ id }) => id === shownId)
     const left = this.chatTab
     const isLast = this.press({ runId: same?.id })
-    const open = (runId: string): void => {
+    const open = (runId: string): boolean => {
       this.openRun(runId)
+      // It may have ended meanwhile: what was written stays where it is.
+      if (this.shown?.kind !== 'run' || this.shown.runId !== runId) return false
       if (leaves && shownId !== undefined) this.drafts.delete(shownId)
       const written = leaves ? left?.draft : draft
       if (leaves && left) left.draft = undefined
       if (written) this.screen?.composer.restore(written)
       this.screen?.composer.focus()
+      return true
     }
     if (same) {
       // They may have been written or changed since it was opened.
@@ -902,7 +905,10 @@ export class ChatView extends ItemView {
           if (send === undefined && !isWanted) manager.stopRun(record.id)
           return
         }
-        open(record.id)
+        if (!open(record.id)) {
+          this.fillScreen()
+          return
+        }
         // The other empty chat is of no use any more.
         for (const { id } of unsent) {
           const tab = this.chatTabOf(id)

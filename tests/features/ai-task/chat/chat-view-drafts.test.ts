@@ -30,6 +30,9 @@ jest.mock('obsidian', () => {
     registerEvent = (): void => undefined
   }
   class Menu {
+    constructor() {
+      mockMenu.clear()
+    }
     addItem(fill: (item: unknown) => void): this {
       let title = ''
       const item = {
@@ -63,24 +66,33 @@ jest.mock('@/features/ai-task/ui/chat/ChatList', () => ({
 
 const settle = (): Promise<void> => jest.advanceTimersByTimeAsync(400).then(() => undefined)
 
+let made = 0
 const runs = new Map<string, { record: AiRunRecord; chat: ChatConversation }>()
 const listeners = new Set<(record: AiRunRecord, change: string) => void>()
+/** Has the one past chat. */
+const history = {
+  refresh: () => Promise.resolve(),
+  page: () => Promise.resolve({ items: [{ host: 'claude', id: 'session of past', cwd: '/vault', title: 'Of last week' }] }),
+  canResume: () => Promise.resolve(true),
+}
 const manager = {
   getRuns: () => Array.from(runs.values(), ({ record }) => record),
   getRun: (id: string) => runs.get(id)?.record,
   getConversation: (id: string) => runs.get(id)?.chat,
-  getChatThreads: () => undefined,
-  getSessionHistory: () => ({ folder: '/vault' }),
+  getChatThreads: () => ({ list: () => [{ id: 'past', host: 'claude', sessionId: 'session of past', name: 'Of last week' }], find: () => undefined }),
+  getSessionHistory: () => ({ folder: '/vault', history }),
+  viewConversation: () => fakeConversation({ sessionId: 'session of past' }).chat,
   closeViewedConversation: () => undefined,
   readInstructions: () => Promise.resolve(),
   supportsShellSessions: () => false,
   settleShellSessionSupport: () => Promise.resolve(),
   onChange: (listener: (record: AiRunRecord, change: string) => void) => (listeners.add(listener), () => listeners.delete(listener)),
   startAgentSession: ({ host, project, bot }: { host: AiTaskHost; project?: string; bot?: string }) => {
-    const id = `test-${tests}/run-${runs.size + 1}`
+    made += 1
+    const id = `test-${tests}/run-${made}`
     const setUp = (client: FakeAcpClient): void => void (client.newSession = () => Promise.resolve(`session of ${id}`))
     const { chat } = fakeConversation({ host, setUp })
-    const record: AiRunRecord = { id, host, mode: 'chat', status: 'running', taskPath: '', taskName: '', events: [], startedAt: runs.size, origin: { project, bot } }
+    const record: AiRunRecord = { id, host, mode: 'chat', status: 'running', taskPath: '', taskName: '', events: [], startedAt: made, origin: { project, bot } }
     runs.set(id, { record, chat })
     chat.start()
     return Promise.resolve(record)
@@ -90,6 +102,7 @@ const manager = {
     if (!run) return
     run.record.status = 'stopped'
     run.chat.end()
+    runs.delete(id)
     listeners.forEach((listener) => listener(run.record, 'updated'))
   },
 }
@@ -207,6 +220,7 @@ const live = (): string[] => manager.getRuns().filter(({ status }) => status ===
 beforeEach(() => {
   jest.useFakeTimers()
   tests += 1
+  made = 0
   runs.clear()
   listeners.clear()
   stored.clear()
@@ -360,6 +374,8 @@ async function slowly(what: 'readInstructions' | 'startAgentSession', during: ()
   let go = (): void => undefined
   const gate = new Promise<void>((done) => (go = done))
   const { readInstructions, startAgentSession } = manager
+  const { canResume } = history
+  history.canResume = () => gate.then(() => true)
   if (what === 'readInstructions') manager.readInstructions = () => gate
   else manager.startAgentSession = (options) => gate.then(() => startAgentSession(options))
   try {
@@ -368,6 +384,7 @@ async function slowly(what: 'readInstructions' | 'startAgentSession', during: ()
     await settle()
   } finally {
     Object.assign(manager, { readInstructions, startAgentSession })
+    history.canResume = canResume
   }
 }
 
@@ -436,6 +453,34 @@ describe.each([
     })
     if (open.has(bot)) expect([bot.input?.value, bot.images]).toEqual([text, images])
     expect(await draftsWith(room)).toEqual([[text, images]])
+  })
+})
+
+describe('what is written to a Bot stays when a past chat is pressed, and the empty one with the other AI ends before it opens', () => {
+  test.each<[string, (bot: Pane, right: Pane) => Promise<void>]>([
+    ['with ×', (bot) => bot.press(CLOSE_TAB, 2)],
+    ['by a new chat about a project on the right', (_bot, right) => right.newChat('Projects/Course site.md')],
+  ])('%s', async (_how, end) => {
+    const room = newBot()
+    stored.set('taskchute-plus.bot-chat-tabs.v1', { [room]: { ids: ['', 'past'], active: '' } })
+    const bot = await openBot(room)
+    const right = new Pane()
+    await settle()
+    right.view.openNew({ bot: room })
+    await settle()
+    await right.pick('Codex')
+    await bot.pick('Codex')
+    await bot.pick('Claude')
+    bot.write('half')
+    await bot.paste('plan.png')
+    expect(bot.tabs).toEqual(['New chat', 'Of last week', 'New chat'])
+    await slowly('readInstructions', async () => {
+      await bot.pick('Codex')
+      await bot.press(TAB, 1)
+      await end(bot, right)
+      expect(live()).not.toContain('run-2')
+    })
+    expect(await draftsWith(room)).toEqual([['half', ['plan.png']]])
   })
 })
 

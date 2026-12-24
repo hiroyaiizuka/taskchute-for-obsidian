@@ -71,6 +71,9 @@ const KEPT: readonly (readonly Step[])[] = [
   ['middle', 'past', 'past:first', 'write', 'new', 'write', 'tab:0', 'send', 'reply', 'tab:1', 'new:codex', 'send'],
   ['row:a', 'write', 'middle', 'past', 'past:first', 'write', 'put', 'pane:other', 'enter', 'tab:0', 'send', 'reply'],
   ['middle', 'past', 'past:first', 'put', 'reload', 'close', 'middle', 'write', 'send'],
+  // The chat that is to come on screen ends before it does: what is being written stays where it is.
+  ['new', 'write', '~new:course', 'middle', 'new', 'disk'],
+  ['middle', 'new', 'pane:other', 'bot', 'new:codex', 'pane:other', 'past', 'past:first', 'tab:0', 'write', '~new:codex', '~tab:1', 'pane:other', 'new:course', 'disk', 'disk'],
 ]
 
 const env = (name: string, otherwise: number): number => Number(process.env[`CHAT_TABS_${name}`] ?? otherwise)
