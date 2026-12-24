@@ -4682,11 +4682,17 @@ body.is-phone .taskchute-modal .modal-button-container {
    responds to the pane it is in rather than to the window. */
 @container taskchute-list (max-width: 900px) {
   /* The project is the first thing to give way: it is context for the name, and
-     the name is what the row is for. The name asks for its full width, and the
+     the name is what the row is for. The name asks for up to 240px, and the
      project gives up practically all that is missing, down to the folder, a
-     letter and the link. */
+     letter and the link. What the project leaves over goes to the name. */
   .task-item__main > .task-name-container {
     flex-basis: auto;
+  }
+
+  .task-item .task-name {
+    flex-grow: 1;
+    width: 240px;
+    max-width: max-content;
   }
 
   .task-item .taskchute-project-display {
