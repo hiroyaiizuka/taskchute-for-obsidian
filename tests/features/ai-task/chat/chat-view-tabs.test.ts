@@ -537,3 +537,22 @@ describe('a command after another one', () => {
     expect(lines()).toEqual([['npm install\n', 'npm install\n'], ['cd site\nnpm test\n']])
   })
 })
+
+describe('the button that puts a command in a terminal', () => {
+  test.each([
+    ['of a console, only what was typed at its prompt', '```console\n$ npm install\nadded 120 packages\n$ npm test\n```', 'npm install\nnpm test'],
+    ['of another shell, all of it', '```bash\necho $HOME\n$ odd\n```', 'echo $HOME\n$ odd\n'],
+  ])('puts, %s', async (_what, reply, put) => {
+    pane.replies.set('A', reply)
+    await pane.openPast('A')
+    pane.putButtons[0].click()
+    await settle(5000)
+    expect(screens.map(({ puts }) => puts)).toEqual([[put]])
+  })
+
+  test('is not there for a console without a prompt', async () => {
+    pane.replies.set('A', '```console\nadded 120 packages\n```')
+    await pane.openPast('A')
+    expect(pane.putButtons).toHaveLength(0)
+  })
+})

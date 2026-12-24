@@ -42,6 +42,14 @@ const END_DISTANCE = 40
 /** Code blocks in these are for a terminal. */
 const COMMAND_LANGUAGES = new Set(['bash', 'sh', 'zsh', 'shell', 'console', 'fish', 'powershell'].map((name) => `language-${name}`))
 
+/** A console shows what was answered, too: the commands are what follows its prompt. */
+function commandOf(code: HTMLElement): string {
+  const text = code.textContent ?? ''
+  if (!code.hasClass('language-console')) return text
+  const typed = text.split('\n').filter((line) => line.startsWith('$ '))
+  return typed.map((line) => line.slice(2)).join('\n')
+}
+
 interface Drawn {
   item: ChatItem
   el: HTMLElement
@@ -215,8 +223,10 @@ export class ChatMessages extends Component {
     const { toTerminal } = this
     const code = pre.querySelector('code')
     if (!toTerminal || !code || !Array.from(code.classList).some((name) => COMMAND_LANGUAGES.has(name))) return
+    const command = commandOf(code)
+    if (command === '') return
     pre.addClass('has-command')
-    const button = iconButton(pre, 'square-terminal', t('aiChat.toTerminalHint', 'Put in the terminal. Enter runs it.'), () => toTerminal(code.textContent ?? ''))
+    const button = iconButton(pre, 'square-terminal', t('aiChat.toTerminalHint', 'Put in the terminal. Enter runs it.'), () => toTerminal(command))
     button.addClass('ai-chat__to-terminal')
     button.createSpan({ text: t('aiChat.toTerminal', 'Put in terminal') })
   }
