@@ -1,0 +1,42 @@
+name: Home179 how long a past conversation takes to open
+# Times session/load through the product's own AcpClient with the pinned AI programs, against a fake API on 127.0.0.1. Dummy keys only: no secrets.
+on:
+  push:
+    branches: [ci/home179-obsidian]
+    paths: [slow-open/run.mjs]
+permissions:
+  contents: read
+jobs:
+  probe:
+    name: ${{ matrix.host }} ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel]
+        host: [claude, codex]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PROBE_HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - run: node slow-open/run.mjs "$RUNNER_TEMP/slow-open" "$PROBE_HOST"
+      - if: always()
+        run: cat "$RUNNER_TEMP/slow-open/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: slow-open-${{ matrix.host }}-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/slow-open/summary.md
+            ${{ runner.temp }}/slow-open/result.json
+            ${{ runner.temp }}/slow-open/home-files.txt
+            ${{ runner.temp }}/slow-open/tools-offered.json
+            ${{ runner.temp }}/slow-open/golden
+          retention-days: 14
