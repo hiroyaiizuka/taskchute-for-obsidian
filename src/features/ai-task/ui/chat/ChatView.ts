@@ -705,6 +705,7 @@ export class ChatView extends ItemView {
     this.elsewhere = null
     this.chatEl.empty()
     this.contentEl.removeClass('is-chat')
+    this.containerEl.removeClass('has-quota')
   }
 
   private buildChat(conversation: ChatConversation): void {
@@ -845,7 +846,7 @@ export class ChatView extends ItemView {
     screen.messages.render()
     this.drawQueue(conversation, screen.queueEl)
     this.drawEnd(conversation)
-    screen.quota.draw(conversation)
+    this.containerEl.toggleClass('has-quota', screen.quota.draw(conversation))
     screen.composer.setOptions(this.composerOptions(conversation))
     screen.messages.follow()
   }

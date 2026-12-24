@@ -15,11 +15,13 @@ export class ChatQuota {
     this.el = parent.createDiv({ cls: 'ai-chat__quota' })
   }
 
-  draw(conversation: ChatConversation): void {
+  /** Returns whether there is something to tell. */
+  draw(conversation: ChatConversation): boolean {
     const now = new Date()
     const limit = lowLimit(this.quotas.get(conversation.host), now, modelOf(conversation))
     this.el.empty()
     if (limit) drawQuota(this.el, conversation.host, limit, now)
+    return limit !== null
   }
 }
 
