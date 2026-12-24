@@ -3102,11 +3102,12 @@ body.is-phone .taskchute-modal .modal-button-container {
   }
 
   /* The ways to the other screens and the optional terminal action (off by
-     default) have no room left on the top row, so they take the far end of the second one.
-     The filter starts at column 2, which leaves this cell free. */
+     default) have no room left on the top row, so they take the far end of
+     the second one. They span the row: in column 1 alone they would widen it and
+     push the date off centre and the add action out of a narrow pane. */
   .top-bar-container.has-board-view-switch .robot-terminal-button,
   .top-bar-container.has-board-view-switch .taskchute-screen-buttons {
-    grid-column: 1;
+    grid-column: 1 / -1;
     grid-row: 2;
     justify-self: start;
   }
