@@ -13,7 +13,7 @@ for (const entry of fs.readdirSync(root, { recursive: true, withFileTypes: true 
   const artifact = path.relative(root, file).split(path.sep)[0]
   found.push({ ...data, where: `${data.piece}${artifact.includes("macos") ? " macOS" : ""} ${/\d+\.\d+\.\d+/.exec(artifact)?.[0] ?? ""}`.trim() })
 }
-const ORDER = ["v3111", "v3112", "beta14", "base", "beside", "hidden"]
+const ORDER = ["v3111", "v3112", "beta14", "base", "beside", "hidden", "main", "fix320"]
 found.sort((a, b) => a.scene.localeCompare(b.scene) || ORDER.indexOf(a.piece) - ORDER.indexOf(b.piece) || a.where.localeCompare(b.where))
 const row = (cells) => `| ${cells.map((cell) => String(cell ?? "").replaceAll("|", "/")).join(" | ")} |`
 const print = (head, rows) => {

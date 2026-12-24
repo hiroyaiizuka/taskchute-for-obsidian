@@ -15,14 +15,16 @@ case "$PIECE" in
   hidden | beside) sha="$BASE"; patch="$scene/$PIECE.patch" ;;
   # The tests of the fix on the code without it.
   reverted) sha="$BASE"; patch="$scene/hidden.patch" ;;
+  main | main-reverted) sha="$V3112"; patch="$scene/main.patch" ;;
+  fix320 | fix320-reverted) sha="$V320"; patch="$scene/fix320.patch" ;;
   *) echo "unknown piece" >&2; exit 1 ;;
 esac
 git checkout --quiet --detach "$sha"
 test "$(git rev-parse HEAD)" = "$sha"
 only=()
-if [ "$PIECE" = reverted ]; then only=(--exclude='src/*'); fi
+if [[ "$PIECE" = *reverted ]]; then only=(--exclude='src/*'); fi
 if [ -n "$patch" ]; then git apply --verbose ${only[@]+"${only[@]}"} "$patch"; fi
-if [ "$PIECE" = reverted ]; then git diff --quiet -- src; fi
+if [[ "$PIECE" = *reverted ]]; then git diff --quiet -- src; fi
 git diff --stat
 
 export REAL_HOME="$HOME"
@@ -32,6 +34,14 @@ unset ZDOTDIR HISTFILE XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_H
 node -e 'const os=require("node:os"); if(os.homedir()!==process.env.HOME || os.homedir()===process.env.REAL_HOME) process.exit(1)'
 
 npm ci --no-fund --no-audit --ignore-scripts
+if [ "$GROUP" = unit ]; then
+  # Everything is run even when one fails, so that one run tells it all.
+  failed=0
+  for step in typecheck lint test:unit; do
+    npm run "$step" 2>&1 | tee "$out/${step/:/-}.log" || failed=1
+  done
+  exit "$failed"
+fi
 perl -pi -e 's/\["--no-sandbox",/["--use-mock-keychain", "--no-sandbox",/' tests/e2e/obsidian/launch.ts
 grep -F '"--use-mock-keychain"' tests/e2e/obsidian/launch.ts
 
@@ -52,9 +62,13 @@ case "$GROUP" in
   wide) grep=(--grep 'scene wide( |$)') ;;
   away) grep=(--grep 'scene away( |$)') ;;
   # The tests that ship with the fix.
-  product) files=(specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts specs/ai-pane/start-at-scheduled-time.spec.ts) ;;
+  product) files=(specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts specs/ai-pane/leave-nothing-after-background-start.spec.ts specs/ai-pane/start-at-scheduled-time.spec.ts) ;;
   # What the starts and stops write down, as before.
-  existing-1) files=(specs/ai-pane/control-by-uri.spec.ts specs/today/run-task-from-another-screen.spec.ts specs/ai-pane/start-at-scheduled-time.spec.ts) ;;
+  existing-1)
+    files=(specs/ai-pane/control-by-uri.spec.ts specs/app/settle-on-view-rebuild.spec.ts)
+    for file in specs/today/run-task-from-another-screen.spec.ts specs/ai-pane/keep-terminal-across-plugin-reloads.spec.ts; do
+      if [ -f "tests/e2e/$file" ]; then files+=("$file"); fi
+    done ;;
   existing-2) files=(specs/goals/record-ai-sessions-as-tasks.spec.ts) ;;
   *) echo "unknown group" >&2; exit 1 ;;
 esac

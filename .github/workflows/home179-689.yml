@@ -13,6 +13,7 @@ env:
   V3112: 264d1fef8c00cc48c8ae1e950265eecf2fbfba13
   BETA14: 1433be69e1e098ca05e6de7ff4a77caaa8ba5a45
   BASE: e5458af8a822ca17a0e35e53b253e02ec57709d4
+  V320: 1402ab3b3ff121c898a810871ccd543a813b58cc
 jobs:
   ubuntu:
     name: ${{ matrix.piece }} ${{ matrix.group }} ${{ matrix.obsidian }}
@@ -21,14 +22,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Run 2: the versions people have now. Where the keys went, and what run 1 did not measure.
-        piece: [v3112, beta14]
-        group: [typing, wide, list, repeat]
+        # Run 3: the fix, on 3.1.12 (main) and on the release branch (fix320).
+        piece: [main, fix320]
+        group: [typing, tabs, list, repeat, away, callers, product, existing-1, existing-2, unit]
         obsidian: ["1.13.7"]
         include:
-          - { piece: v3112, group: busy, obsidian: "1.13.7" }
-          - { piece: v3112, group: away, obsidian: "1.13.7" }
-          - { piece: v3112, group: pictures, obsidian: "1.13.7" }
+          - { piece: main, group: busy, obsidian: "1.13.7" }
+          - { piece: main, group: pictures, obsidian: "1.13.7" }
+          - { piece: main, group: typing, obsidian: "1.13.4" }
+          - { piece: main, group: typing, obsidian: "1.16.2" }
+          - { piece: main, group: product, obsidian: "1.16.2" }
+          # The versions before, with the AI in a terminal as people have it.
+          - { piece: v3112, group: typing, obsidian: "1.13.7" }
+          # Meant to fail: the tests that ship with the fix, on the code without it.
+          - { piece: main-reverted, group: product, obsidian: "1.13.7" }
+          - { piece: fix320-reverted, group: product, obsidian: "1.13.7" }
     env:
       PIECE: ${{ matrix.piece }}
       GROUP: ${{ matrix.group }}

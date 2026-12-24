@@ -1,0 +1,614 @@
+diff --git a/__mocks__/obsidian.js b/__mocks__/obsidian.js
+index de4cb107..7be6289f 100644
+--- a/__mocks__/obsidian.js
++++ b/__mocks__/obsidian.js
+@@ -51,6 +51,8 @@ class Component {
+   registerEvent() {}
+ }
+ 
++class WorkspaceSplit {}
++
+ const WorkspaceLeaf = jest.fn().mockImplementation(() => ({
+   setViewState: jest.fn(),
+   getViewState: jest.fn(),
+@@ -509,6 +511,7 @@ module.exports = {
+   Component,
+   ItemView,
+   WorkspaceLeaf,
++  WorkspaceSplit,
+   TFile,
+   TFolder,
+   Modal,
+diff --git a/src/app/taskchute/TaskChuteViewController.ts b/src/app/taskchute/TaskChuteViewController.ts
+index db515df7..9a4d4411 100644
+--- a/src/app/taskchute/TaskChuteViewController.ts
++++ b/src/app/taskchute/TaskChuteViewController.ts
+@@ -1,4 +1,4 @@
+-import { Notice } from 'obsidian'
++import { Notice, WorkspaceSplit } from 'obsidian'
+ ;
+ 
+ import { t } from "@/i18n";
+@@ -7,7 +7,7 @@ import { showLeaf } from "@/utils/showLeaf";
+ import { showAiChats } from "@/features/ai-task/ui/chat/showAiChat";
+ import { changeTaskTimer } from "@/features/core/services/changeTaskTimer";
+ 
+-import type { TFile, WorkspaceLeaf } from "obsidian";
++import type { TFile, Workspace, WorkspaceLeaf } from "obsidian";
+ import type { TaskChutePluginLike } from "@/types";
+ import type { TaskTimerChange, TaskTimerChangeOutcome } from "@/features/core/services/RequestedTaskChange";
+ import type {
+@@ -20,9 +20,26 @@ export interface TaskChuteBackgroundViewSession {
+   close(): void
+ }
+ 
++/** Obsidian's typings leave the constructor out. */
++type SplitConstructor = new (workspace: Workspace, direction: 'vertical') => WorkspaceSplit
++
++/**
++ * A leaf that is on no screen. A new tab always comes to the front, which takes
++ * the keyboard from the note the person is typing in (LEV-689).
++ */
++function createOffScreenLeaf(workspace: Workspace): WorkspaceLeaf | null {
++  try {
++    const split = new (WorkspaceSplit as unknown as SplitConstructor)(workspace, 'vertical')
++    return workspace.createLeafInParent(split, 0)
++  } catch {
++    return null
++  }
++}
++
+ export class TaskChuteViewController {
+-  /** The tabs of createBackgroundView, which close by themselves in a moment. */
+-  private readonly backgroundLeaves = new Set<WorkspaceLeaf>()
++  /** The leaves of createBackgroundView, which close by themselves in a moment, each with its close once it is open. */
++  private readonly backgroundLeaves = new Map<WorkspaceLeaf, (() => void) | null>()
++  private disposed = false
+ 
+   constructor(private readonly plugin: TaskChutePluginLike) {}
+ 
+@@ -32,6 +49,18 @@ export class TaskChuteViewController {
+       .filter((leaf) => !this.backgroundLeaves.has(leaf))
+   }
+ 
++  /** Those on screen first, then the background ones, which Obsidian does not list. */
++  private getAllLeaves(): WorkspaceLeaf[] {
++    const listed = this.plugin.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE)
++    return [...new Set([...listed, ...this.backgroundLeaves.keys()])]
++  }
++
++  /** As the plugin unloads: Obsidian does not know of a leaf that is on no screen. */
++  dispose(): void {
++    this.disposed = true
++    for (const close of [...this.backgroundLeaves.values()]) close?.()
++  }
++
+   isViewActive(): boolean {
+     const activeLeaf = this.plugin.app.workspace.getMostRecentLeaf()
+     if (!activeLeaf?.view || this.backgroundLeaves.has(activeLeaf)) return false
+@@ -63,8 +92,7 @@ export class TaskChuteViewController {
+    * view is a stand-in, and it reads its rows once it is shown.
+    */
+   getViews(): TaskChuteView[] {
+-    return this.plugin.app.workspace
+-      .getLeavesOfType(VIEW_TYPE_TASKCHUTE)
++    return this.getAllLeaves()
+       .filter((leaf) => !leaf.isDeferred)
+       .map((leaf) => leaf.view as TaskChuteView | undefined)
+       .filter(
+@@ -133,8 +161,8 @@ export class TaskChuteViewController {
+   ): Promise<TaskChuteBackgroundViewSession | null> {
+     const { workspace } = this.plugin.app
+     const originalActiveLeaf = workspace.getMostRecentLeaf()
+-    const leaf = workspace.getLeaf('tab')
+-    this.backgroundLeaves.add(leaf)
++    const leaf = createOffScreenLeaf(workspace) ?? workspace.getLeaf('tab')
++    this.backgroundLeaves.set(leaf, null)
+     let closed = false
+     const restoreOriginalIfBackgroundActive = (): void => {
+       if (
+@@ -182,6 +210,8 @@ export class TaskChuteViewController {
+         type: VIEW_TYPE_TASKCHUTE,
+         active: false,
+       })
++      // Out of sight, it may be left as a stand-in without the view's methods.
++      if (leaf.isDeferred) await leaf.loadIfDeferred()
+       // Obsidian still activates a newly-created 'tab' leaf even when the
+       // requested view state says active:false. Restore immediately so the
+       // user's visible TaskChute pane receives and displays the new run while
+@@ -197,10 +227,11 @@ export class TaskChuteViewController {
+             (method) => typeof candidate[method] === 'function',
+           ),
+       )
+-      if (!usable || !candidate) {
++      if (this.disposed || !usable || !candidate) {
+         close()
+         return null
+       }
++      this.backgroundLeaves.set(leaf, close)
+       return { view: candidate, close }
+     } catch (error) {
+       close()
+@@ -227,8 +258,7 @@ export class TaskChuteViewController {
+     if (startedRuns.length === 0) return
+ 
+     const visited = new Set<TaskChuteView>()
+-    const leaves = this.plugin.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE)
+-    for (const leaf of leaves) {
++    for (const leaf of this.getAllLeaves()) {
+       const candidate = leaf.view as TaskChuteView | undefined
+       if (!candidate || candidate === sourceView || visited.has(candidate)) {
+         continue
+diff --git a/src/main.ts b/src/main.ts
+index c99456d8..f2caad13 100644
+--- a/src/main.ts
++++ b/src/main.ts
+@@ -214,6 +214,7 @@ export default class TaskChutePlusPlugin extends Plugin {
+     }
+ 
+     // Clean up views
++    this.viewController?.dispose?.()
+     this.app.workspace.getLeavesOfType(VIEW_TYPE_TASKCHUTE).forEach((leaf) => {
+       if (leaf.view && leaf.view.onunload) {
+         leaf.view.onunload()
+diff --git a/tests/app/taskchute/taskchute-view-controller.test.ts b/tests/app/taskchute/taskchute-view-controller.test.ts
+index 76a97472..b534ce31 100644
+--- a/tests/app/taskchute/taskchute-view-controller.test.ts
++++ b/tests/app/taskchute/taskchute-view-controller.test.ts
+@@ -1,6 +1,7 @@
+ import { TaskChuteViewController } from '@/app/taskchute/TaskChuteViewController'
+ import { VIEW_TYPE_TASKCHUTE } from '@/types'
+ 
++import type { TaskChuteView } from '@/features/core/views/TaskChuteView'
+ import type { TaskChutePluginLike } from '@/types'
+ 
+ const STARTED_RUN = {
+@@ -234,6 +235,100 @@ describe('TaskChuteViewController background activation', () => {
+     expect(backgroundLeaf.detach).toHaveBeenCalledTimes(1)
+   })
+ 
++  // LEV-689: a tab made for the background view came to the front and took the
++  // keyboard from the note the person was typing in.
++  describe('out of sight', () => {
++    const methods: Array<keyof TaskChuteView> = ['runDueAmbientAiTasks']
++    const standIn = { getViewType: () => VIEW_TYPE_TASKCHUTE }
++
++    function openOutOfSight(options: { deferred?: boolean; userLeaves?: MockLeaf[] } = {}) {
++      const view = { ...standIn, runDueAmbientAiTasks: jest.fn(), syncAmbientAiTaskRuns: jest.fn() }
++      const leaf = {
++        view: options.deferred ? standIn : view,
++        isDeferred: options.deferred === true,
++        loadIfDeferred: jest.fn(async () => {
++          leaf.view = view
++          leaf.isDeferred = false
++        }),
++        setViewState: jest.fn().mockResolvedValue(undefined),
++        detach: jest.fn(),
++      }
++      const workspace = {
++        getMostRecentLeaf: jest.fn(() => ({ view: { getViewType: () => 'markdown' } })),
++        getLeaf: jest.fn(() => leaf),
++        setActiveLeaf: jest.fn(),
++        createLeafInParent: jest.fn(() => leaf),
++        getLeavesOfType: () => options.userLeaves ?? [],
++      }
++      const controller = new TaskChuteViewController({ app: { workspace } } as unknown as TaskChutePluginLike)
++      return { controller, leaf, view, workspace }
++    }
++
++    test('opens no tab and leaves the screen in front alone', async () => {
++      const { controller, leaf, view, workspace } = openOutOfSight()
++
++      const session = await controller.createBackgroundView(methods)
++      expect(session?.view).toBe(view)
++      session?.close()
++
++      expect(workspace.getLeaf).not.toHaveBeenCalled()
++      expect(workspace.setActiveLeaf).not.toHaveBeenCalled()
++      expect(leaf.detach).toHaveBeenCalledTimes(1)
++    })
++
++    test('loads the view when Obsidian left a stand-in for it', async () => {
++      const { controller, view } = openOutOfSight({ deferred: true })
++
++      expect((await controller.createBackgroundView(methods))?.view).toBe(view)
++    })
++
++    test('hears of stops and starts until it closes, after the views on screen', async () => {
++      const shown = { ...standIn }
++      const { controller, view } = openOutOfSight({ userLeaves: [{ view: shown }] })
++
++      const session = await controller.createBackgroundView(methods)
++      expect(controller.getViews()).toEqual([shown, view])
++      expect(controller.getView()).toBe(shown)
++      controller.syncAmbientAiTaskRuns(shown as never, [STARTED_RUN], '2026-07-15')
++      expect(view.syncAmbientAiTaskRuns).toHaveBeenCalledWith([STARTED_RUN], '2026-07-15')
++
++      session?.close()
++      expect(controller.getViews()).toEqual([shown])
++    })
++
++    test('closes with the plugin, once', async () => {
++      const { controller, leaf } = openOutOfSight()
++      const session = await controller.createBackgroundView(methods)
++
++      controller.dispose()
++      expect(leaf.detach).toHaveBeenCalledTimes(1)
++      expect(controller.getViews()).toEqual([])
++
++      session?.close()
++      expect(leaf.detach).toHaveBeenCalledTimes(1)
++    })
++
++    test('closes as soon as it is open when the plugin went meanwhile, and nothing works in it', async () => {
++      const { controller, leaf } = openOutOfSight()
++      const making = controller.createBackgroundView(methods)
++
++      controller.dispose()
++      expect(leaf.detach).not.toHaveBeenCalled()
++
++      expect(await making).toBeNull()
++      expect(leaf.detach).toHaveBeenCalledTimes(1)
++    })
++
++    test('closes when it could not be opened', async () => {
++      const { controller, leaf } = openOutOfSight()
++      leaf.setViewState.mockRejectedValue(new Error('no view'))
++
++      expect(await controller.createBackgroundView(methods)).toBeNull()
++      expect(leaf.detach).toHaveBeenCalledTimes(1)
++      expect(controller.getViews()).toEqual([])
++    })
++  })
++
+   test('opening TaskChute while a background view works opens another tab, which stays', async () => {
+     const taskChuteLeaf = () => ({
+       view: { getViewType: () => VIEW_TYPE_TASKCHUTE },
+diff --git a/tests/e2e/specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts b/tests/e2e/specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts
+new file mode 100644
+index 00000000..40dcac40
+--- /dev/null
++++ b/tests/e2e/specs/ai-pane/keep-typing-while-ai-task-starts.spec.ts
+@@ -0,0 +1,113 @@
++import type { Page } from "@playwright/test"
++import { expect, test } from "../../fixtures"
++import { TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, rowState, taskRow, todayKey } from "../../helpers/aiTask"
++import { writeFakeAgent } from "../../helpers/fakeAgent"
++import { createNotes } from "../../helpers/vault"
++
++// LEV-689: an AI task that started at its time brought another tab to the
++// front for a moment. What was typed after that was gone or went to the top of
++// the note.
++
++const NOTE = "Notes/Draft.md"
++/** The note, with the typing on an empty line among others. */
++const noteWith = (typed: string) => `---\nkind: draft\n---\nFirst line.\n\n${typed}\n\nLast line.\n`
++const TYPING_LINE = 5
++const DUE = `${TASK_FOLDER}/Morning summary.md`
++
++/** Opens the note with the caret in it, and the AI task whose time has come: the next check starts it. */
++async function writeInNote(page: Page, cli: string): Promise<void> {
++  await enableAiTasks(page, cli)
++  const today = await todayKey(page)
++  await createNotes(page, { [NOTE]: noteWith("") })
++  await page.evaluate(async ([file, line]) => {
++    interface Editor { getValue(): string; setCursor(at: { line: number; ch: number }): void; focus(): void }
++    const app = window.app as unknown as {
++      vault: { getAbstractFileByPath(path: string): unknown }
++      workspace: { getLeaf(newLeaf: boolean): { openFile(file: unknown): Promise<void>; view: { editor: Editor } } }
++    }
++    const leaf = app.workspace.getLeaf(false)
++    await leaf.openFile(app.vault.getAbstractFileByPath(file))
++    leaf.view.editor.setCursor({ line, ch: 0 })
++    leaf.view.editor.focus()
++  }, [NOTE, TYPING_LINE] as const)
++  await createNotes(page, {
++    [DUE]: [
++      "---", "tags:", "  - task", `target_date: "${today}"`, 'scheduled_time: "00:00"', "ai_task: true", "ai_task_host: claude", "---",
++      "", "## Prompt", "", "Summarize the notes.", "",
++    ].join("\n"),
++  })
++  await page.evaluate(() => {
++    const seen = new Set<string>()
++    ;(window as unknown as { seenTabs: Set<string> }).seenTabs = seen
++    const look = () => {
++      const tabs = document.querySelectorAll(".mod-root .workspace-tab-header")
++      seen.add(Array.from(tabs, (tab) => tab.getAttribute("data-type")).join())
++    }
++    look()
++    new MutationObserver(look).observe(document.body, { childList: true, subtree: true })
++  })
++}
++
++const started = async (page: Page) => (await aiRuns(page)).map((run) => run.taskPath)
++
++/** The note has what was typed where it was typed and is otherwise as before, the caret is after it, and no other tab or pane came up. */
++async function expectUndisturbed(page: Page, typed: string): Promise<void> {
++  const now = () =>
++    page.evaluate(() => {
++      const { activeEditor, rightSplit } = window.app.workspace as unknown as {
++        activeEditor: { editor: { getValue(): string; getCursor(): { line: number; ch: number }; hasFocus(): boolean } } | null
++        rightSplit: { collapsed: boolean }
++      }
++      const editor = activeEditor?.editor
++      return {
++        text: editor?.getValue(),
++        caret: [editor?.getCursor().line, editor?.getCursor().ch],
++        focused: editor?.hasFocus(),
++        tabs: [...(window as unknown as { seenTabs: Set<string> }).seenTabs],
++        rightClosed: rightSplit.collapsed,
++      }
++    })
++  await expect.poll(now).toEqual({ text: noteWith(typed), caret: [TYPING_LINE, typed.length], focused: true, tabs: ["markdown"], rightClosed: true })
++}
++
++test.describe("Go on writing in a note while an AI task starts at its time", () => {
++  test("every key typed before, during and after the start is in the note", async ({ obsidian, home }) => {
++    // The check that starts the task comes once a minute.
++    test.setTimeout(120_000)
++    const { page } = obsidian
++    await writeInNote(page, writeFakeAgent(home!).cli)
++
++    let typed = ""
++    const type = async (word: string) => {
++      await page.keyboard.type(word, { delay: 40 })
++      typed += word
++    }
++    for (let i = 0; i < 300 && (await started(page)).length === 0; i++) await type(`${i} `)
++    for (let i = 0; i < 10; i++) await type(`after${i} `)
++
++    expect(await started(page)).toEqual([DUE])
++    await expectUndisturbed(page, typed)
++    await openTaskChute(page)
++    await expect.poll(() => rowState(taskRow(page, DUE))).toBe("running")
++  })
++
++  test("a Japanese conversion under way goes on to its end", async ({ obsidian, home }) => {
++    const { page } = obsidian
++    await writeInNote(page, writeFakeAgent(home!).cli)
++    const cdp = await page.context().newCDPSession(page)
++    const convert = async (text: string) => {
++      await cdp.send("Input.imeSetComposition", { text, selectionStart: text.length, selectionEnd: text.length })
++      await page.waitForTimeout(100)
++    }
++
++    await convert("きょう")
++    // The scheduler also checks when the window gets focus.
++    await page.evaluate(() => window.dispatchEvent(new Event("focus")))
++    for (let i = 0; i < 100 && (await started(page)).length === 0; i++) await convert(i % 2 ? "今日は" : "きょうは")
++    for (const text of ["今日はいい", "今日はいいてんき", "今日はいい天気"]) await convert(text)
++    await cdp.send("Input.insertText", { text: "今日はいい天気" })
++
++    expect(await started(page)).toEqual([DUE])
++    await expectUndisturbed(page, "今日はいい天気")
++  })
++})
+diff --git a/tests/e2e/specs/ai-pane/leave-nothing-after-background-start.spec.ts b/tests/e2e/specs/ai-pane/leave-nothing-after-background-start.spec.ts
+new file mode 100644
+index 00000000..b6e44db3
+--- /dev/null
++++ b/tests/e2e/specs/ai-pane/leave-nothing-after-background-start.spec.ts
+@@ -0,0 +1,189 @@
++import path from "node:path"
++import type { Page } from "@playwright/test"
++import { expect, test } from "../../fixtures"
++import { PLUGIN_ID, TASK_FOLDER, aiRuns, enableAiTasks, openTaskChute, readRunningTaskPaths, rowState, taskRow, todayKey } from "../../helpers/aiTask"
++import { writeFakeAgent } from "../../helpers/fakeAgent"
++import { createNotes } from "../../helpers/vault"
++
++// LEV-689: the TaskChute view an AI task starts in at its time is on no
++// screen, so nobody would see one that was left behind.
++
++const DUE = `${TASK_FOLDER}/Morning summary.md`
++const DUE_TOO = `${TASK_FOLDER}/Inbox review.md`
++const DUE_NEXT = `${TASK_FOLDER}/Meeting notes.md`
++
++interface Watched {
++  views: { isClosingOrClosed: boolean; containerEl: HTMLElement; timerService: unknown }[]
++  breakNext: boolean
++  left(): { made: number; open: number; listeners: number }
++}
++type WatchedWindow = Window & { watched: Watched }
++
++/** AI tasks whose time has come: the next check starts them. */
++async function addDue(page: Page, ...files: string[]): Promise<void> {
++  const today = await todayKey(page)
++  const note = [
++    "---", "tags:", "  - task", `target_date: "${today}"`, 'scheduled_time: "00:00"', "ai_task: true", "ai_task_host: claude", "---",
++    "", "## Prompt", "", "Summarize the notes.", "",
++  ].join("\n")
++  await createNotes(page, Object.fromEntries(files.map((file) => [file, note])))
++}
++
++/** Keeps every TaskChute view Obsidian makes from here on, and counts who listens to it. */
++async function watchViews(page: Page): Promise<void> {
++  await page.evaluate(() => {
++    type Create = (leaf: unknown) => Watched["views"][number]
++    type Source = { _: Record<string, unknown[]> }
++    const { viewRegistry, ...app } = window.app as unknown as {
++      viewRegistry: { getViewCreatorByType(type: string): Create | undefined }
++      workspace: Source
++      vault: Source
++      metadataCache: Source
++    }
++    const sources = [app.workspace, app.vault, app.metadataCache]
++    const listeners = () => sources.flatMap((source) => Object.values(source._)).reduce((sum, list) => sum + list.length, 0)
++    const before = listeners()
++    const watched: Watched = {
++      views: [],
++      breakNext: false,
++      left: () => ({
++        made: watched.views.length,
++        open: watched.views.filter((view) => !view.isClosingOrClosed || view.containerEl.isConnected || view.timerService).length,
++        listeners: listeners() - before,
++      }),
++    }
++    ;(window as unknown as WatchedWindow).watched = watched
++    const creatorOf = viewRegistry.getViewCreatorByType.bind(viewRegistry)
++    viewRegistry.getViewCreatorByType = (type) => {
++      const create = creatorOf(type)
++      if (!create || type !== "taskchute-view") return create
++      return (leaf) => {
++        const view = create(leaf)
++        watched.views.push(view)
++        if (watched.breakNext) Object.assign(view, { onOpen: () => Promise.reject(new Error("The view cannot open")) })
++        watched.breakNext = false
++        return view
++      }
++    }
++  })
++}
++
++const check = (page: Page) => page.evaluate(() => void window.dispatchEvent(new Event("focus")))
++const startedPaths = async (page: Page) => (await aiRuns(page)).map((run) => run.taskPath).sort()
++
++async function expectNothingLeft(page: Page, made: number): Promise<void> {
++  const left = () => page.evaluate(() => (window as unknown as WatchedWindow).watched.left())
++  await expect.poll(async () => (await left()).made).toBeGreaterThanOrEqual(made)
++  await expect.poll(left).toMatchObject({ open: 0, listeners: 0 })
++  // Nothing opens late, either.
++  await page.waitForTimeout(1_500)
++  expect(await left()).toMatchObject({ open: 0, listeners: 0 })
++}
++
++test.describe("Start AI tasks at their time and leave nothing behind", () => {
++  test("a task whose AI is not on the computer is not left running", async ({ obsidian, home }) => {
++    const { page, vaultDir } = obsidian
++    await enableAiTasks(page, path.join(home!, "not-there", "claude"))
++    await addDue(page, DUE)
++    await watchViews(page)
++
++    await check(page)
++
++    await expectNothingLeft(page, 1)
++    await expect.poll(() => readRunningTaskPaths(vaultDir)).toEqual([])
++    await openTaskChute(page)
++    await expect.poll(() => rowState(taskRow(page, DUE))).toBe("idle")
++  })
++
++  test("an error as the view opens leaves no view, and the task starts once at most", async ({ obsidian, home }) => {
++    const { page } = obsidian
++    const agent = writeFakeAgent(home!, { turns: [["until-stopped"]] })
++    await enableAiTasks(page, agent.cli)
++    await addDue(page, DUE)
++    await watchViews(page)
++
++    await page.evaluate(() => {
++      ;(window as unknown as WatchedWindow).watched.breakNext = true
++    })
++    await check(page)
++
++    await expectNothingLeft(page, 1)
++    await check(page)
++    await expectNothingLeft(page, 1)
++    expect(agent.messages().length).toBeLessThanOrEqual(1)
++  })
++
++  test("tasks due together and one that comes due meanwhile start once each", async ({ obsidian, home }) => {
++    const { page, vaultDir } = obsidian
++    const agent = writeFakeAgent(home!, { turns: [["until-stopped"]] })
++    await enableAiTasks(page, agent.cli)
++    await addDue(page, DUE, DUE_TOO)
++    await watchViews(page)
++
++    await check(page)
++    await check(page)
++    await addDue(page, DUE_NEXT)
++    await expect(async () => {
++      await check(page)
++      expect(await startedPaths(page)).toEqual([DUE_TOO, DUE_NEXT, DUE])
++    }).toPass({ timeout: 20_000 })
++
++    await expectNothingLeft(page, 2)
++    await expect.poll(() => agent.messages().length).toBe(3)
++    expect(await startedPaths(page)).toEqual([DUE_TOO, DUE_NEXT, DUE])
++    expect((await readRunningTaskPaths(vaultDir)).sort()).toEqual([DUE_TOO, DUE_NEXT, DUE])
++  })
++
++  for (const moment of ["opening", "open", "starting the AI"] as const) {
++    test(`the plugin turned off and on while the view is ${moment} starts the task once`, async ({ obsidian, home }) => {
++      const { page, vaultDir } = obsidian
++      const agent = writeFakeAgent(home!, { turns: [["until-stopped"]] })
++      await enableAiTasks(page, agent.cli)
++      await addDue(page, DUE)
++      await watchViews(page)
++
++      await page.evaluate(
++        async ([id, when]) => {
++          interface Session { view: { runDueAmbientAiTasks(...args: unknown[]): Promise<unknown> } }
++          const plugins = window.app.plugins as unknown as {
++            plugins: Record<string, { taskChuteViews: { createBackgroundView(...args: unknown[]): Promise<Session | null> } }>
++            disablePlugin(id: string): Promise<void>
++            enablePlugin(id: string): Promise<void>
++          }
++          const views = plugins.plugins[id].taskChuteViews
++          const make = views.createBackgroundView.bind(views)
++          await new Promise<void>((resolve) => {
++            const offAndOn = () => void plugins.disablePlugin(id).then(() => plugins.enablePlugin(id)).then(resolve)
++            views.createBackgroundView = async (...args) => {
++              const making = make(...args)
++              if (when === "opening") offAndOn()
++              const session = await making
++              if (when === "open") offAndOn()
++              if (session && when === "starting the AI") {
++                const run = session.view.runDueAmbientAiTasks.bind(session.view)
++                session.view.runDueAmbientAiTasks = (...due) => {
++                  const running = run(...due)
++                  offAndOn()
++                  return running
++                }
++              }
++              return session
++            }
++            window.dispatchEvent(new Event("focus"))
++          })
++        },
++        [PLUGIN_ID, moment] as const,
++      )
++      await enableAiTasks(page, agent.cli)
++      await expect(async () => {
++        await check(page)
++        expect(await startedPaths(page)).toEqual([DUE])
++      }).toPass({ timeout: 20_000 })
++
++      await expectNothingLeft(page, 1)
++      await expect.poll(() => agent.messages().length).toBe(1)
++      expect(await startedPaths(page)).toEqual([DUE])
++      expect(await readRunningTaskPaths(vaultDir)).toEqual([DUE])
++    })
++  }
++})
+diff --git a/tests/e2e/specs/ai-pane/start-at-scheduled-time.spec.ts b/tests/e2e/specs/ai-pane/start-at-scheduled-time.spec.ts
+index ac19a1b5..48eb411f 100644
+--- a/tests/e2e/specs/ai-pane/start-at-scheduled-time.spec.ts
++++ b/tests/e2e/specs/ai-pane/start-at-scheduled-time.spec.ts
+@@ -46,14 +46,22 @@ test("TaskChute opened while a due AI task starts in the background stays open",
+     return !!app.metadataCache.getCache(file)?.frontmatter
+   }, DUE)
+ 
+-  // The scheduler checks when the window gets focus; TaskChute opens as soon as its tab is there.
+-  await page.evaluate(async (command) => {
+-    const view = () => document.querySelector(".taskchute-view-root")
+-    window.dispatchEvent(new Event("focus"))
+-    for (let i = 0; i < 500 && !view(); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+-    if (!view()) throw new Error("The due task did not start")
++  // The scheduler checks when the window gets focus; TaskChute opens while the view the task starts in is being made.
++  await page.evaluate(async ([id, command]) => {
++    const { taskChuteViews: views } = window.app.plugins.plugins[id] as {
++      taskChuteViews: { createBackgroundView(...args: unknown[]): Promise<unknown> }
++    }
++    const make = views.createBackgroundView.bind(views)
++    await new Promise<void>((resolve) => {
++      views.createBackgroundView = (...args) => {
++        const made = make(...args)
++        resolve()
++        return made
++      }
++      window.dispatchEvent(new Event("focus"))
++    })
+     window.app.commands.executeCommandById(command)
+-  }, `${PLUGIN_ID}:open-taskchute-view`)
++  }, [PLUGIN_ID, `${PLUGIN_ID}:open-taskchute-view`] as const)
+ 
+   await expect.poll(async () => (await aiRuns(page)).map((run) => run.taskPath)).toEqual([DUE])
+   await page.waitForTimeout(1_000)

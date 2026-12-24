@@ -47,11 +47,10 @@ async function fakeAi(home: string): Promise<{ cli: string; starts(): number }> 
     const agent = writeFakeAgent(home, { turns: [["until-stopped"]] })
     return { cli: agent.cli, starts: () => agent.messages().length }
   }
-  // 3.1.11 runs `claude -p`.
+  // 3.1 runs the CLI itself, in a terminal.
   const log = path.join(home, "starts.log")
   const source = [
     `if (process.argv.includes("--version")) { console.log("2.9.0"); process.exit(0) }`,
-    `if (!process.argv.includes("-p")) process.exit(0)`,
     `require("node:fs").appendFileSync(${JSON.stringify(log)}, "start\\n")`,
     `console.log(JSON.stringify({ type: "system", subtype: "init", session_id: "fake", model: "fake" }))`,
     `setTimeout(() => {}, 600000)`,
@@ -268,7 +267,8 @@ async function planStart(page: Page): Promise<{ time: string; tick: number }> {
 
 async function setUp(page: Page, home: string) {
   const ai = await fakeAi(home)
-  await enableAiTasks(page, ai.cli)
+  // In 3.1 the third one chooses the terminal, which is what people see; 3.2.0 has no such choice.
+  await (enableAiTasks as (page: Page, cli: string, mode: string) => Promise<void>)(page, ai.cli, "terminal")
   const today = await todayKey(page)
   await createNotes(page, {
     [NOTE]: longNote("Draft"),
@@ -536,7 +536,6 @@ test("scene away", async ({ obsidian, home }) => {
 
 /** The note has the keyboard while other programs and other screens ask for a background view. */
 test("scene callers", async ({ obsidian, home }) => {
-  test.skip(!HAS_CHAT, "3.1.11 has other helpers for these starts")
   test.setTimeout(300_000)
   const { page, vaultDir, errors } = obsidian
   await resizeTo(page, 575)
@@ -606,11 +605,15 @@ test("scene callers", async ({ obsidian, home }) => {
   await typeWhile("uri: start-ai", () => uri({ op: "start-ai", taskId: "tc-task-lev689-uri" }))
   await typeWhile("uri: stop-ai", () => uri({ op: "stop-ai", taskId: "tc-task-lev689-uri" }))
   await typeWhile("uri: stop-timer", () => uri({ op: "stop-timer", taskId: "tc-task-lev689-uri" }))
-  await typeWhile("changeTaskTimer: start", () => change("start"))
-  await typeWhile("changeTaskTimer: stop", () => change("stop"))
+  if (HAS_CHAT) {
+    await typeWhile("changeTaskTimer: start", () => change("start"))
+    await typeWhile("changeTaskTimer: stop", () => change("stop"))
+  }
   await typeWhile("uri: settling interrupted runs (the same view, asked for directly)", () => settle(page))
 
   // A goal's conversation: started by a click on the tree, ended while the person types in the note.
+  // In 3.1 the specs that ship with it go through this (group existing-2).
+  if (HAS_CHAT) {
   const { startFromAiMenu } = await import("../../helpers/aiLaunchMenu")
   await page.evaluate((id) => window.app.commands.executeCommandById(id), `${PLUGIN_ID}:open-goal-tree`)
   const goal = page.locator('.goal-tree__item[data-goal-path="Goals/Launch.md"] > .goal-tree__row')
@@ -632,6 +635,7 @@ test("scene callers", async ({ obsidian, home }) => {
     await expect.poll(() => readRunningTaskPaths(vaultDir), { timeout: 20_000 }).toEqual([])
     return answer
   })
+  }
 
   const rec = await stopRecording(page)
   const steps = results.map((r) => ({
@@ -650,7 +654,7 @@ test("scene callers", async ({ obsidian, home }) => {
   }
   save("callers", { ...result, rec })
   console.log(JSON.stringify({ piece: PIECE, scene: "callers", ...result }))
-  expect(rec.background.length).toBeGreaterThan(4)
+  expect(rec.background.length).toBeGreaterThan(HAS_CHAT ? 4 : 3)
 })
 
 /** A timer changed from another screen in the phone layout, which has no row of tabs. */
